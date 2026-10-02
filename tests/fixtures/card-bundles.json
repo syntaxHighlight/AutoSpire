@@ -1,0 +1,3049 @@
+{
+  "provenance": {
+    "game_build": "24724944",
+    "ascension": 0,
+    "runtime": "9.0.20",
+    "seed": "autospire-probe-01",
+    "engine_commit": "084d1aa3d8e118ca7ce8d8774ad16d6be9c92367",
+    "scenario": "Neow option0 then debug native Scroll Boxes obtain; not a natural run",
+    "sources_sha256": {
+      "integrations/sts2-cli/AutoSpireObservation.cs": "7dd2eb551808ddee0b80c0f07414939322a0ba03bf21f1ea84f1171ebed35968",
+      "integrations/sts2-cli/AutoSpireRewards.cs": "e79e29262222b9c79f51d0d124362103c1b6c65fbb53746597a94cb5f70c9f98",
+      "scripts/patch_engine.py": "43d0f8a9ea745dd3c9d0d9411ec3dcee22f90c85c567e10a3b2383b47ffa008a"
+    }
+  },
+  "before": {
+    "type": "decision",
+    "decision": "bundle_select",
+    "context": {
+      "act": 1,
+      "act_name": "Overgrowth",
+      "floor": 1,
+      "room_type": "Map",
+      "boss": {
+        "id": "CEREMONIAL_BEAST_BOSS",
+        "name": "Ceremonial Beast"
+      }
+    },
+    "bundles": [
+      {
+        "index": 0,
+        "cards": [
+          {
+            "name": "Anger",
+            "cost": 0,
+            "type": "Attack",
+            "rarity": "Common",
+            "description": "Deal {Damage:diff()} damage.\nAdd a copy of this card into your Discard Pile.",
+            "stats": {
+              "damage": 6
+            },
+            "keywords": null
+          },
+          {
+            "name": "Armaments",
+            "cost": 1,
+            "type": "Skill",
+            "rarity": "Common",
+            "description": "Gain {Block:diff()} Block.\nUpgrade {IfUpgraded:show:ALL cards|a card} in your Hand.",
+            "stats": {
+              "block": 5
+            },
+            "keywords": null
+          },
+          {
+            "name": "Expect a Fight",
+            "cost": 3,
+            "type": "Skill",
+            "rarity": "Uncommon",
+            "description": "Gain {CalculatedBlock:diff()} Block.\nGains {CalculationExtra:diff()} additional Block for each Strength you have.",
+            "stats": {
+              "calculationbase": 15,
+              "calculationextra": 5,
+              "calculatedblock": 15
+            },
+            "keywords": null
+          }
+        ]
+      },
+      {
+        "index": 1,
+        "cards": [
+          {
+            "name": "Cinder",
+            "cost": 2,
+            "type": "Attack",
+            "rarity": "Common",
+            "description": "Deal {Damage:diff()} damage.\nExhaust 1 card at random.",
+            "stats": {
+              "damage": 18
+            },
+            "keywords": null
+          },
+          {
+            "name": "Shrug It Off",
+            "cost": 1,
+            "type": "Skill",
+            "rarity": "Common",
+            "description": "Gain {Block:diff()} Block.\nDraw {Cards:diff()} card.",
+            "stats": {
+              "block": 8,
+              "cards": 1
+            },
+            "keywords": null
+          },
+          {
+            "name": "Pillage",
+            "cost": 1,
+            "type": "Attack",
+            "rarity": "Uncommon",
+            "description": "Deal {Damage:diff()} damage.\nDraw cards until you draw a non-Attack card.",
+            "stats": {
+              "damage": 6
+            },
+            "keywords": null
+          }
+        ]
+      }
+    ],
+    "player": {
+      "name": "The Ironclad",
+      "hp": 80,
+      "max_hp": 80,
+      "block": 0,
+      "gold": 99,
+      "relics": [
+        {
+          "name": "Burning Blood",
+          "description": "At the end of combat, heal {Heal} HP.",
+          "vars": {
+            "Heal": 6
+          }
+        },
+        {
+          "name": "Winged Boots",
+          "description": "You may ignore paths when choosing the next rooms to travel to {Rooms} times.",
+          "vars": {
+            "Rooms": 3
+          }
+        },
+        {
+          "name": "Scroll Boxes",
+          "description": "Upon pickup, choose 1 of 2 packs of cards to add to your Deck.",
+          "vars": null
+        }
+      ],
+      "potions": [],
+      "deck_size": 10,
+      "deck": [
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.DEFEND_IRONCLAD",
+          "name": "Defend",
+          "cost": 1,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {Block:diff()} Block.",
+          "stats": {
+            "block": 5
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "block": 8
+            },
+            "description": "Gain {Block:diff()} Block.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.DEFEND_IRONCLAD",
+          "name": "Defend",
+          "cost": 1,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {Block:diff()} Block.",
+          "stats": {
+            "block": 5
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "block": 8
+            },
+            "description": "Gain {Block:diff()} Block.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.DEFEND_IRONCLAD",
+          "name": "Defend",
+          "cost": 1,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {Block:diff()} Block.",
+          "stats": {
+            "block": 5
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "block": 8
+            },
+            "description": "Gain {Block:diff()} Block.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.DEFEND_IRONCLAD",
+          "name": "Defend",
+          "cost": 1,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {Block:diff()} Block.",
+          "stats": {
+            "block": 5
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "block": 8
+            },
+            "description": "Gain {Block:diff()} Block.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.BASH",
+          "name": "Bash",
+          "cost": 2,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.\nApply {VulnerablePower:diff()} Vulnerable.",
+          "stats": {
+            "damage": 8,
+            "vulnerablepower": 2
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 2,
+            "stats": {
+              "damage": 10,
+              "vulnerablepower": 3
+            },
+            "description": "Deal {Damage:diff()} damage.\nApply {VulnerablePower:diff()} Vulnerable.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        }
+      ]
+    },
+    "autospire": {
+      "schema": "autospire-observation-v1",
+      "character": "CHARACTER.IRONCLAD",
+      "cards": [
+        {
+          "ref": "7c161966e55247e596a96f97858ca235",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "f22b1eaad5834a9bad6bda57db8da8f5",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "77d5f22bd03f441484fd5a81a35799ed",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "f9ad0d78fade487b9d7c8bdd0b82764b",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "c85c8ad7660c4bb084079f16ddd38806",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "9b3cfa01b9fd4ea5aa7da920774ef842",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "985ee7402a68409b8fc4c5c61efcdb2a",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "66fed4052b6540c997cb59567c341233",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "59d565273f5a429b8fe8a463308f331d",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "9f1347eb409d4292b817f6bee898bf9a",
+          "kind": "CARD.BASH",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 2,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "8",
+            "vulnerablepower": "2"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "f05a8826006b4d93b5f4a397d110d90d",
+          "kind": "CARD.ANGER",
+          "zone": "offer",
+          "index": null,
+          "upgrade": 0,
+          "cost": 0,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Common",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "3d9baae9b20a4135b91bbcb72cca0e63",
+          "kind": "CARD.ARMAMENTS",
+          "zone": "offer",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Common",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "90216c7d4ea746e98acff571ea1f03d8",
+          "kind": "CARD.EXPECT_A_FIGHT",
+          "zone": "offer",
+          "index": null,
+          "upgrade": 0,
+          "cost": 3,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Uncommon",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "calculationbase": "15",
+            "calculationextra": "5",
+            "calculatedblock": "15"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "7d9a928e3639438e8635317908fd260a",
+          "kind": "CARD.CINDER",
+          "zone": "offer",
+          "index": null,
+          "upgrade": 0,
+          "cost": 2,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Common",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "18"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "8e35d5c5476d48d6a8ae83751774b249",
+          "kind": "CARD.SHRUG_IT_OFF",
+          "zone": "offer",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Common",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "8",
+            "cards": "1"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "9866a886a2e64a13a01a93ae6837e319",
+          "kind": "CARD.PILLAGE",
+          "zone": "offer",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Uncommon",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        }
+      ],
+      "enemies": null,
+      "potions": [],
+      "legal_actions": [
+        {
+          "tokens": [
+            "select_bundle",
+            "77bc0dff2996419483b56b4526427b8c"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "select_bundle",
+            "args": {
+              "bundle_index": 0
+            }
+          }
+        },
+        {
+          "tokens": [
+            "select_bundle",
+            "47a796b7256b459d9d3e1a4f02bde782"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "select_bundle",
+            "args": {
+              "bundle_index": 1
+            }
+          }
+        }
+      ],
+      "revision": "f1da0c6c4250436bb05be10d4e77040b",
+      "effects": [],
+      "pets": null,
+      "relics": [
+        {
+          "ref": "59a6d16eae414cb08bb9e911b9950410",
+          "kind": "RELIC.BURNING_BLOOD",
+          "counter": null,
+          "status": "Normal",
+          "stack_count": 1,
+          "stats": {
+            "heal": "6"
+          }
+        },
+        {
+          "ref": "6ca960fb153e4d94aba78fae895bc25e",
+          "kind": "RELIC.WINGED_BOOTS",
+          "counter": 3,
+          "status": "Normal",
+          "stack_count": 1,
+          "stats": {
+            "rooms": "3"
+          }
+        },
+        {
+          "ref": "58f9088e1ca3416585c43084aa3ab295",
+          "kind": "RELIC.SCROLL_BOXES",
+          "counter": null,
+          "status": "Normal",
+          "stack_count": 1,
+          "stats": {}
+        }
+      ],
+      "orbs": null,
+      "orb_slots": null,
+      "stars": null,
+      "player_turn": null,
+      "map": [
+        {
+          "ref": "map:0:2:0",
+          "kind": "Monster",
+          "row": 2,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:3:0"
+          ]
+        },
+        {
+          "ref": "map:0:3:0",
+          "kind": "Monster",
+          "row": 3,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:4:0"
+          ]
+        },
+        {
+          "ref": "map:0:4:0",
+          "kind": "Monster",
+          "row": 4,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:5:0",
+            "map:0:5:1"
+          ]
+        },
+        {
+          "ref": "map:0:5:0",
+          "kind": "Monster",
+          "row": 5,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:6:0"
+          ]
+        },
+        {
+          "ref": "map:0:6:0",
+          "kind": "Monster",
+          "row": 6,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:7:1"
+          ]
+        },
+        {
+          "ref": "map:0:10:0",
+          "kind": "RestSite",
+          "row": 10,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:11:0"
+          ]
+        },
+        {
+          "ref": "map:0:11:0",
+          "kind": "Unknown",
+          "row": 11,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:12:0"
+          ]
+        },
+        {
+          "ref": "map:0:12:0",
+          "kind": "Elite",
+          "row": 12,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:13:0"
+          ]
+        },
+        {
+          "ref": "map:0:13:0",
+          "kind": "Monster",
+          "row": 13,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:14:0"
+          ]
+        },
+        {
+          "ref": "map:0:14:0",
+          "kind": "Monster",
+          "row": 14,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:15:0"
+          ]
+        },
+        {
+          "ref": "map:0:15:0",
+          "kind": "RestSite",
+          "row": 15,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:16:3"
+          ]
+        },
+        {
+          "ref": "map:0:1:1",
+          "kind": "Monster",
+          "row": 1,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:2:0"
+          ]
+        },
+        {
+          "ref": "map:0:5:1",
+          "kind": "Unknown",
+          "row": 5,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:6:2",
+            "map:0:6:1"
+          ]
+        },
+        {
+          "ref": "map:0:6:1",
+          "kind": "Monster",
+          "row": 6,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:7:1"
+          ]
+        },
+        {
+          "ref": "map:0:7:1",
+          "kind": "Monster",
+          "row": 7,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:8:2",
+            "map:0:8:1"
+          ]
+        },
+        {
+          "ref": "map:0:8:1",
+          "kind": "RestSite",
+          "row": 8,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:9:1"
+          ]
+        },
+        {
+          "ref": "map:0:9:1",
+          "kind": "Treasure",
+          "row": 9,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:10:0"
+          ]
+        },
+        {
+          "ref": "map:0:13:1",
+          "kind": "Monster",
+          "row": 13,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:14:0"
+          ]
+        },
+        {
+          "ref": "map:0:2:2",
+          "kind": "Shop",
+          "row": 2,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:3:2"
+          ]
+        },
+        {
+          "ref": "map:0:3:2",
+          "kind": "Monster",
+          "row": 3,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:4:2"
+          ]
+        },
+        {
+          "ref": "map:0:4:2",
+          "kind": "Monster",
+          "row": 4,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:5:3"
+          ]
+        },
+        {
+          "ref": "map:0:6:2",
+          "kind": "RestSite",
+          "row": 6,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:7:1"
+          ]
+        },
+        {
+          "ref": "map:0:8:2",
+          "kind": "Monster",
+          "row": 8,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:9:3",
+            "map:0:9:1"
+          ]
+        },
+        {
+          "ref": "map:0:12:2",
+          "kind": "Shop",
+          "row": 12,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:13:1"
+          ]
+        },
+        {
+          "ref": "map:0:1:3",
+          "kind": "Monster",
+          "row": 1,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:2:3",
+            "map:0:2:2"
+          ]
+        },
+        {
+          "ref": "map:0:2:3",
+          "kind": "Unknown",
+          "row": 2,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:3:4"
+          ]
+        },
+        {
+          "ref": "map:0:5:3",
+          "kind": "Monster",
+          "row": 5,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:6:3"
+          ]
+        },
+        {
+          "ref": "map:0:6:3",
+          "kind": "Monster",
+          "row": 6,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:7:3"
+          ]
+        },
+        {
+          "ref": "map:0:7:3",
+          "kind": "RestSite",
+          "row": 7,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:8:3"
+          ]
+        },
+        {
+          "ref": "map:0:8:3",
+          "kind": "Unknown",
+          "row": 8,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:9:3",
+            "map:0:9:4"
+          ]
+        },
+        {
+          "ref": "map:0:9:3",
+          "kind": "Treasure",
+          "row": 9,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:10:3"
+          ]
+        },
+        {
+          "ref": "map:0:10:3",
+          "kind": "Monster",
+          "row": 10,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:11:3"
+          ]
+        },
+        {
+          "ref": "map:0:11:3",
+          "kind": "Elite",
+          "row": 11,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:12:2",
+            "map:0:12:3"
+          ]
+        },
+        {
+          "ref": "map:0:12:3",
+          "kind": "RestSite",
+          "row": 12,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:13:3"
+          ]
+        },
+        {
+          "ref": "map:0:13:3",
+          "kind": "Unknown",
+          "row": 13,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:14:3"
+          ]
+        },
+        {
+          "ref": "map:0:14:3",
+          "kind": "Unknown",
+          "row": 14,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:15:3"
+          ]
+        },
+        {
+          "ref": "map:0:15:3",
+          "kind": "RestSite",
+          "row": 15,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:16:3"
+          ]
+        },
+        {
+          "ref": "map:0:1:4",
+          "kind": "Monster",
+          "row": 1,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:2:4"
+          ]
+        },
+        {
+          "ref": "map:0:2:4",
+          "kind": "Monster",
+          "row": 2,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:3:5"
+          ]
+        },
+        {
+          "ref": "map:0:3:4",
+          "kind": "Monster",
+          "row": 3,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:4:5"
+          ]
+        },
+        {
+          "ref": "map:0:7:4",
+          "kind": "RestSite",
+          "row": 7,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:8:3"
+          ]
+        },
+        {
+          "ref": "map:0:9:4",
+          "kind": "Treasure",
+          "row": 9,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:10:5"
+          ]
+        },
+        {
+          "ref": "map:0:13:4",
+          "kind": "Monster",
+          "row": 13,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:14:3"
+          ]
+        },
+        {
+          "ref": "map:0:14:4",
+          "kind": "Monster",
+          "row": 14,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:15:3"
+          ]
+        },
+        {
+          "ref": "map:0:3:5",
+          "kind": "Monster",
+          "row": 3,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:4:5"
+          ]
+        },
+        {
+          "ref": "map:0:4:5",
+          "kind": "Unknown",
+          "row": 4,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:5:5",
+            "map:0:5:6"
+          ]
+        },
+        {
+          "ref": "map:0:5:5",
+          "kind": "Unknown",
+          "row": 5,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:6:5"
+          ]
+        },
+        {
+          "ref": "map:0:6:5",
+          "kind": "Elite",
+          "row": 6,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:7:6",
+            "map:0:7:4"
+          ]
+        },
+        {
+          "ref": "map:0:10:5",
+          "kind": "Monster",
+          "row": 10,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:11:6"
+          ]
+        },
+        {
+          "ref": "map:0:12:5",
+          "kind": "Unknown",
+          "row": 12,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:13:5",
+            "map:0:13:4"
+          ]
+        },
+        {
+          "ref": "map:0:13:5",
+          "kind": "Elite",
+          "row": 13,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:14:4"
+          ]
+        },
+        {
+          "ref": "map:0:15:5",
+          "kind": "RestSite",
+          "row": 15,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:16:3"
+          ]
+        },
+        {
+          "ref": "map:0:1:6",
+          "kind": "Monster",
+          "row": 1,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:2:6"
+          ]
+        },
+        {
+          "ref": "map:0:2:6",
+          "kind": "Shop",
+          "row": 2,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:3:5"
+          ]
+        },
+        {
+          "ref": "map:0:5:6",
+          "kind": "Monster",
+          "row": 5,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:6:5"
+          ]
+        },
+        {
+          "ref": "map:0:7:6",
+          "kind": "Monster",
+          "row": 7,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:8:6"
+          ]
+        },
+        {
+          "ref": "map:0:8:6",
+          "kind": "Monster",
+          "row": 8,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:9:6"
+          ]
+        },
+        {
+          "ref": "map:0:9:6",
+          "kind": "Treasure",
+          "row": 9,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:10:5"
+          ]
+        },
+        {
+          "ref": "map:0:11:6",
+          "kind": "Monster",
+          "row": 11,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:12:6",
+            "map:0:12:5"
+          ]
+        },
+        {
+          "ref": "map:0:12:6",
+          "kind": "Elite",
+          "row": 12,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:13:6"
+          ]
+        },
+        {
+          "ref": "map:0:13:6",
+          "kind": "Monster",
+          "row": 13,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:14:6"
+          ]
+        },
+        {
+          "ref": "map:0:14:6",
+          "kind": "Unknown",
+          "row": 14,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:15:5"
+          ]
+        },
+        {
+          "ref": "map:0:0:3",
+          "kind": "Ancient",
+          "row": 0,
+          "col": 3,
+          "visited": true,
+          "current": true,
+          "children": [
+            "map:0:1:1",
+            "map:0:1:3",
+            "map:0:1:4",
+            "map:0:1:6"
+          ]
+        },
+        {
+          "ref": "map:0:16:3",
+          "kind": "Boss",
+          "row": 16,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": []
+        }
+      ],
+      "prompt": {
+        "kind": "bundle_select",
+        "source": "RELIC.SCROLL_BOXES",
+        "min_select": 1,
+        "max_select": 1,
+        "candidates": [
+          {
+            "ref": "77bc0dff2996419483b56b4526427b8c",
+            "index": 0,
+            "cards": [
+              "f05a8826006b4d93b5f4a397d110d90d",
+              "3d9baae9b20a4135b91bbcb72cca0e63",
+              "90216c7d4ea746e98acff571ea1f03d8"
+            ]
+          },
+          {
+            "ref": "47a796b7256b459d9d3e1a4f02bde782",
+            "index": 1,
+            "cards": [
+              "7d9a928e3639438e8635317908fd260a",
+              "8e35d5c5476d48d6a8ae83751774b249",
+              "9866a886a2e64a13a01a93ae6837e319"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "action": [
+    "select_bundle",
+    "77bc0dff2996419483b56b4526427b8c"
+  ],
+  "after": {
+    "type": "decision",
+    "decision": "map_select",
+    "context": {
+      "act": 1,
+      "act_name": "Overgrowth",
+      "floor": 1,
+      "room_type": "Map",
+      "boss": {
+        "id": "CEREMONIAL_BEAST_BOSS",
+        "name": "Ceremonial Beast"
+      }
+    },
+    "choices": [
+      {
+        "col": 1,
+        "row": 1,
+        "type": "Monster"
+      },
+      {
+        "col": 3,
+        "row": 1,
+        "type": "Monster"
+      },
+      {
+        "col": 4,
+        "row": 1,
+        "type": "Monster"
+      },
+      {
+        "col": 6,
+        "row": 1,
+        "type": "Monster"
+      }
+    ],
+    "player": {
+      "name": "The Ironclad",
+      "hp": 80,
+      "max_hp": 80,
+      "block": 0,
+      "gold": 99,
+      "relics": [
+        {
+          "name": "Burning Blood",
+          "description": "At the end of combat, heal {Heal} HP.",
+          "vars": {
+            "Heal": 6
+          }
+        },
+        {
+          "name": "Winged Boots",
+          "description": "You may ignore paths when choosing the next rooms to travel to {Rooms} times.",
+          "vars": {
+            "Rooms": 3
+          }
+        },
+        {
+          "name": "Scroll Boxes",
+          "description": "Upon pickup, choose 1 of 2 packs of cards to add to your Deck.",
+          "vars": null
+        }
+      ],
+      "potions": [],
+      "deck_size": 13,
+      "deck": [
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.DEFEND_IRONCLAD",
+          "name": "Defend",
+          "cost": 1,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {Block:diff()} Block.",
+          "stats": {
+            "block": 5
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "block": 8
+            },
+            "description": "Gain {Block:diff()} Block.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.DEFEND_IRONCLAD",
+          "name": "Defend",
+          "cost": 1,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {Block:diff()} Block.",
+          "stats": {
+            "block": 5
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "block": 8
+            },
+            "description": "Gain {Block:diff()} Block.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.DEFEND_IRONCLAD",
+          "name": "Defend",
+          "cost": 1,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {Block:diff()} Block.",
+          "stats": {
+            "block": 5
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "block": 8
+            },
+            "description": "Gain {Block:diff()} Block.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.DEFEND_IRONCLAD",
+          "name": "Defend",
+          "cost": 1,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {Block:diff()} Block.",
+          "stats": {
+            "block": 5
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "block": 8
+            },
+            "description": "Gain {Block:diff()} Block.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.BASH",
+          "name": "Bash",
+          "cost": 2,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.\nApply {VulnerablePower:diff()} Vulnerable.",
+          "stats": {
+            "damage": 8,
+            "vulnerablepower": 2
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 2,
+            "stats": {
+              "damage": 10,
+              "vulnerablepower": 3
+            },
+            "description": "Deal {Damage:diff()} damage.\nApply {VulnerablePower:diff()} Vulnerable.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.ANGER",
+          "name": "Anger",
+          "cost": 0,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.\nAdd a copy of this card into your Discard Pile.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 0,
+            "stats": {
+              "damage": 8
+            },
+            "description": "Deal {Damage:diff()} damage.\nAdd a copy of this card into your Discard Pile.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.ARMAMENTS",
+          "name": "Armaments",
+          "cost": 1,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {Block:diff()} Block.\nUpgrade {IfUpgraded:show:ALL cards|a card} in your Hand.",
+          "stats": {
+            "block": 5
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "block": 5
+            },
+            "description": "Gain {Block:diff()} Block.\nUpgrade {IfUpgraded:show:ALL cards|a card} in your Hand.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.EXPECT_A_FIGHT",
+          "name": "Expect a Fight",
+          "cost": 3,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {CalculatedBlock:diff()} Block.\nGains {CalculationExtra:diff()} additional Block for each Strength you have.",
+          "stats": {
+            "calculationbase": 15,
+            "calculationextra": 5,
+            "calculatedblock": 15
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 3,
+            "stats": {
+              "calculationbase": 16,
+              "calculationextra": 8,
+              "calculatedblock": 16
+            },
+            "description": "Gain {CalculatedBlock:diff()} Block.\nGains {CalculationExtra:diff()} additional Block for each Strength you have.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        }
+      ]
+    },
+    "act": 1,
+    "act_name": "Overgrowth",
+    "floor": 1,
+    "autospire": {
+      "schema": "autospire-observation-v1",
+      "character": "CHARACTER.IRONCLAD",
+      "cards": [
+        {
+          "ref": "7c161966e55247e596a96f97858ca235",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "f22b1eaad5834a9bad6bda57db8da8f5",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "77d5f22bd03f441484fd5a81a35799ed",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "f9ad0d78fade487b9d7c8bdd0b82764b",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "c85c8ad7660c4bb084079f16ddd38806",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "9b3cfa01b9fd4ea5aa7da920774ef842",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "985ee7402a68409b8fc4c5c61efcdb2a",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "66fed4052b6540c997cb59567c341233",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "59d565273f5a429b8fe8a463308f331d",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "9f1347eb409d4292b817f6bee898bf9a",
+          "kind": "CARD.BASH",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 2,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "8",
+            "vulnerablepower": "2"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "f05a8826006b4d93b5f4a397d110d90d",
+          "kind": "CARD.ANGER",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 0,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Common",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "3d9baae9b20a4135b91bbcb72cca0e63",
+          "kind": "CARD.ARMAMENTS",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Common",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "90216c7d4ea746e98acff571ea1f03d8",
+          "kind": "CARD.EXPECT_A_FIGHT",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 3,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Uncommon",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "calculationbase": "15",
+            "calculationextra": "5",
+            "calculatedblock": "15"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        }
+      ],
+      "enemies": null,
+      "potions": [],
+      "legal_actions": [
+        {
+          "tokens": [
+            "select_map_node",
+            "map:0:1:1"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "select_map_node",
+            "args": {
+              "col": 1,
+              "row": 1
+            }
+          }
+        },
+        {
+          "tokens": [
+            "select_map_node",
+            "map:0:1:3"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "select_map_node",
+            "args": {
+              "col": 3,
+              "row": 1
+            }
+          }
+        },
+        {
+          "tokens": [
+            "select_map_node",
+            "map:0:1:4"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "select_map_node",
+            "args": {
+              "col": 4,
+              "row": 1
+            }
+          }
+        },
+        {
+          "tokens": [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "select_map_node",
+            "args": {
+              "col": 6,
+              "row": 1
+            }
+          }
+        }
+      ],
+      "revision": "1c6a10bcc4bd477b80d80c8264d4c6bc",
+      "effects": [],
+      "pets": null,
+      "relics": [
+        {
+          "ref": "59a6d16eae414cb08bb9e911b9950410",
+          "kind": "RELIC.BURNING_BLOOD",
+          "counter": null,
+          "status": "Normal",
+          "stack_count": 1,
+          "stats": {
+            "heal": "6"
+          }
+        },
+        {
+          "ref": "6ca960fb153e4d94aba78fae895bc25e",
+          "kind": "RELIC.WINGED_BOOTS",
+          "counter": 3,
+          "status": "Normal",
+          "stack_count": 1,
+          "stats": {
+            "rooms": "3"
+          }
+        },
+        {
+          "ref": "58f9088e1ca3416585c43084aa3ab295",
+          "kind": "RELIC.SCROLL_BOXES",
+          "counter": null,
+          "status": "Normal",
+          "stack_count": 1,
+          "stats": {}
+        }
+      ],
+      "orbs": null,
+      "orb_slots": null,
+      "stars": null,
+      "player_turn": null,
+      "map": [
+        {
+          "ref": "map:0:2:0",
+          "kind": "Monster",
+          "row": 2,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:3:0"
+          ]
+        },
+        {
+          "ref": "map:0:3:0",
+          "kind": "Monster",
+          "row": 3,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:4:0"
+          ]
+        },
+        {
+          "ref": "map:0:4:0",
+          "kind": "Monster",
+          "row": 4,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:5:0",
+            "map:0:5:1"
+          ]
+        },
+        {
+          "ref": "map:0:5:0",
+          "kind": "Monster",
+          "row": 5,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:6:0"
+          ]
+        },
+        {
+          "ref": "map:0:6:0",
+          "kind": "Monster",
+          "row": 6,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:7:1"
+          ]
+        },
+        {
+          "ref": "map:0:10:0",
+          "kind": "RestSite",
+          "row": 10,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:11:0"
+          ]
+        },
+        {
+          "ref": "map:0:11:0",
+          "kind": "Unknown",
+          "row": 11,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:12:0"
+          ]
+        },
+        {
+          "ref": "map:0:12:0",
+          "kind": "Elite",
+          "row": 12,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:13:0"
+          ]
+        },
+        {
+          "ref": "map:0:13:0",
+          "kind": "Monster",
+          "row": 13,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:14:0"
+          ]
+        },
+        {
+          "ref": "map:0:14:0",
+          "kind": "Monster",
+          "row": 14,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:15:0"
+          ]
+        },
+        {
+          "ref": "map:0:15:0",
+          "kind": "RestSite",
+          "row": 15,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:16:3"
+          ]
+        },
+        {
+          "ref": "map:0:1:1",
+          "kind": "Monster",
+          "row": 1,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:2:0"
+          ]
+        },
+        {
+          "ref": "map:0:5:1",
+          "kind": "Unknown",
+          "row": 5,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:6:2",
+            "map:0:6:1"
+          ]
+        },
+        {
+          "ref": "map:0:6:1",
+          "kind": "Monster",
+          "row": 6,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:7:1"
+          ]
+        },
+        {
+          "ref": "map:0:7:1",
+          "kind": "Monster",
+          "row": 7,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:8:2",
+            "map:0:8:1"
+          ]
+        },
+        {
+          "ref": "map:0:8:1",
+          "kind": "RestSite",
+          "row": 8,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:9:1"
+          ]
+        },
+        {
+          "ref": "map:0:9:1",
+          "kind": "Treasure",
+          "row": 9,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:10:0"
+          ]
+        },
+        {
+          "ref": "map:0:13:1",
+          "kind": "Monster",
+          "row": 13,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:14:0"
+          ]
+        },
+        {
+          "ref": "map:0:2:2",
+          "kind": "Shop",
+          "row": 2,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:3:2"
+          ]
+        },
+        {
+          "ref": "map:0:3:2",
+          "kind": "Monster",
+          "row": 3,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:4:2"
+          ]
+        },
+        {
+          "ref": "map:0:4:2",
+          "kind": "Monster",
+          "row": 4,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:5:3"
+          ]
+        },
+        {
+          "ref": "map:0:6:2",
+          "kind": "RestSite",
+          "row": 6,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:7:1"
+          ]
+        },
+        {
+          "ref": "map:0:8:2",
+          "kind": "Monster",
+          "row": 8,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:9:3",
+            "map:0:9:1"
+          ]
+        },
+        {
+          "ref": "map:0:12:2",
+          "kind": "Shop",
+          "row": 12,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:13:1"
+          ]
+        },
+        {
+          "ref": "map:0:1:3",
+          "kind": "Monster",
+          "row": 1,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:2:3",
+            "map:0:2:2"
+          ]
+        },
+        {
+          "ref": "map:0:2:3",
+          "kind": "Unknown",
+          "row": 2,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:3:4"
+          ]
+        },
+        {
+          "ref": "map:0:5:3",
+          "kind": "Monster",
+          "row": 5,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:6:3"
+          ]
+        },
+        {
+          "ref": "map:0:6:3",
+          "kind": "Monster",
+          "row": 6,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:7:3"
+          ]
+        },
+        {
+          "ref": "map:0:7:3",
+          "kind": "RestSite",
+          "row": 7,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:8:3"
+          ]
+        },
+        {
+          "ref": "map:0:8:3",
+          "kind": "Unknown",
+          "row": 8,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:9:3",
+            "map:0:9:4"
+          ]
+        },
+        {
+          "ref": "map:0:9:3",
+          "kind": "Treasure",
+          "row": 9,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:10:3"
+          ]
+        },
+        {
+          "ref": "map:0:10:3",
+          "kind": "Monster",
+          "row": 10,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:11:3"
+          ]
+        },
+        {
+          "ref": "map:0:11:3",
+          "kind": "Elite",
+          "row": 11,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:12:2",
+            "map:0:12:3"
+          ]
+        },
+        {
+          "ref": "map:0:12:3",
+          "kind": "RestSite",
+          "row": 12,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:13:3"
+          ]
+        },
+        {
+          "ref": "map:0:13:3",
+          "kind": "Unknown",
+          "row": 13,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:14:3"
+          ]
+        },
+        {
+          "ref": "map:0:14:3",
+          "kind": "Unknown",
+          "row": 14,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:15:3"
+          ]
+        },
+        {
+          "ref": "map:0:15:3",
+          "kind": "RestSite",
+          "row": 15,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:16:3"
+          ]
+        },
+        {
+          "ref": "map:0:1:4",
+          "kind": "Monster",
+          "row": 1,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:2:4"
+          ]
+        },
+        {
+          "ref": "map:0:2:4",
+          "kind": "Monster",
+          "row": 2,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:3:5"
+          ]
+        },
+        {
+          "ref": "map:0:3:4",
+          "kind": "Monster",
+          "row": 3,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:4:5"
+          ]
+        },
+        {
+          "ref": "map:0:7:4",
+          "kind": "RestSite",
+          "row": 7,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:8:3"
+          ]
+        },
+        {
+          "ref": "map:0:9:4",
+          "kind": "Treasure",
+          "row": 9,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:10:5"
+          ]
+        },
+        {
+          "ref": "map:0:13:4",
+          "kind": "Monster",
+          "row": 13,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:14:3"
+          ]
+        },
+        {
+          "ref": "map:0:14:4",
+          "kind": "Monster",
+          "row": 14,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:15:3"
+          ]
+        },
+        {
+          "ref": "map:0:3:5",
+          "kind": "Monster",
+          "row": 3,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:4:5"
+          ]
+        },
+        {
+          "ref": "map:0:4:5",
+          "kind": "Unknown",
+          "row": 4,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:5:5",
+            "map:0:5:6"
+          ]
+        },
+        {
+          "ref": "map:0:5:5",
+          "kind": "Unknown",
+          "row": 5,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:6:5"
+          ]
+        },
+        {
+          "ref": "map:0:6:5",
+          "kind": "Elite",
+          "row": 6,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:7:6",
+            "map:0:7:4"
+          ]
+        },
+        {
+          "ref": "map:0:10:5",
+          "kind": "Monster",
+          "row": 10,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:11:6"
+          ]
+        },
+        {
+          "ref": "map:0:12:5",
+          "kind": "Unknown",
+          "row": 12,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:13:5",
+            "map:0:13:4"
+          ]
+        },
+        {
+          "ref": "map:0:13:5",
+          "kind": "Elite",
+          "row": 13,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:14:4"
+          ]
+        },
+        {
+          "ref": "map:0:15:5",
+          "kind": "RestSite",
+          "row": 15,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:16:3"
+          ]
+        },
+        {
+          "ref": "map:0:1:6",
+          "kind": "Monster",
+          "row": 1,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:2:6"
+          ]
+        },
+        {
+          "ref": "map:0:2:6",
+          "kind": "Shop",
+          "row": 2,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:3:5"
+          ]
+        },
+        {
+          "ref": "map:0:5:6",
+          "kind": "Monster",
+          "row": 5,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:6:5"
+          ]
+        },
+        {
+          "ref": "map:0:7:6",
+          "kind": "Monster",
+          "row": 7,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:8:6"
+          ]
+        },
+        {
+          "ref": "map:0:8:6",
+          "kind": "Monster",
+          "row": 8,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:9:6"
+          ]
+        },
+        {
+          "ref": "map:0:9:6",
+          "kind": "Treasure",
+          "row": 9,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:10:5"
+          ]
+        },
+        {
+          "ref": "map:0:11:6",
+          "kind": "Monster",
+          "row": 11,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:12:6",
+            "map:0:12:5"
+          ]
+        },
+        {
+          "ref": "map:0:12:6",
+          "kind": "Elite",
+          "row": 12,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:13:6"
+          ]
+        },
+        {
+          "ref": "map:0:13:6",
+          "kind": "Monster",
+          "row": 13,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:14:6"
+          ]
+        },
+        {
+          "ref": "map:0:14:6",
+          "kind": "Unknown",
+          "row": 14,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:15:5"
+          ]
+        },
+        {
+          "ref": "map:0:0:3",
+          "kind": "Ancient",
+          "row": 0,
+          "col": 3,
+          "visited": true,
+          "current": true,
+          "children": [
+            "map:0:1:1",
+            "map:0:1:3",
+            "map:0:1:4",
+            "map:0:1:6"
+          ]
+        },
+        {
+          "ref": "map:0:16:3",
+          "kind": "Boss",
+          "row": 16,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": []
+        }
+      ]
+    }
+  }
+}

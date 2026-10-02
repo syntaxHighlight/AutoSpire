@@ -1,0 +1,55 @@
+{
+  "purpose": "Redacted, minimal evidence distilled from one public v0.111.0 replay; it is not a training fixture.",
+  "retrieved_at": "2026-10-02",
+  "source": {
+    "browse_endpoint": "https://spire-codex.com/api/replays?build_id=v0.111.0&limit=1",
+    "replay_endpoint_shape": "https://spire-codex.com/api/runs/{run_hash}/replay",
+    "replay_url": "https://spire-codex.com/api/runs/33aa17883752e74b/replay",
+    "raw_sha256": "2e811fefb47d8ffb91a74a8f4d251df3f1da9ef6737327e2ab7d9870516a3d96",
+    "redaction": "The account token, username, seed, start time, localized prose, and full journal are intentionally omitted. The public run hash remains solely to make this evidence reproducible."
+  },
+  "header": {
+    "replay_version": 7,
+    "run_schema_version": 9,
+    "build_id": "v0.111.0",
+    "mod_version": "v1.1.0",
+    "character": "IRONCLAD",
+    "ascension": 10,
+    "game_mode": "standard",
+    "player_count": 1,
+    "capture_status": "complete",
+    "line_count": 1231
+  },
+  "observed_record_counts": {
+    "decision": 29,
+    "play": 98,
+    "end_turn": 50,
+    "draw_order": 7,
+    "shuffle": 10
+  },
+  "minimal_local_decision_pair": {
+    "task": "Choose one offered card-reward option by its local option index.",
+    "observation_fragment": {
+      "decision_type": "card_reward",
+      "n_presented": 3,
+      "n_selectable": 3,
+      "decline_available": true,
+      "options": [
+        {"option_index": 0, "option_kind": "card", "option_id": "FORGOTTEN_RITUAL", "instance_id": 26, "up": 0, "presented": true, "selectable": true},
+        {"option_index": 1, "option_kind": "card", "option_id": "THUNDERCLAP", "instance_id": 27, "up": 0, "presented": true, "selectable": true},
+        {"option_index": 2, "option_kind": "card", "option_id": "DRUM_OF_BATTLE", "instance_id": 28, "up": 0, "presented": true, "selectable": true}
+      ]
+    },
+    "action_label": {"option_index": 0, "option_id": "FORGOTTEN_RITUAL", "instance_id": 26},
+    "scope_limit": "This is a decision-surface label only. The replay did not carry a complete pre-decision player-observable state tensor."
+  },
+  "non_observable_fields_present": [
+    "header.seed",
+    "header.start_time",
+    "header.mods",
+    "header.harmony_owners",
+    "draw_order.order_c",
+    "draw_order.order_deck_c",
+    "shuffle.order_c"
+  ]
+}

@@ -1,0 +1,339 @@
+"""Frozen categorical vocabulary, variable-size collation and entity projections."""
+
+import hashlib
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any, cast
+
+import torch
+from torch import Tensor, nn
+
+from autospire.numbers import (
+    Availability,
+    DecimalCodec,
+    DecimalEmbedding,
+    NumberCodec,
+    NumberEmbedding,
+    PackedDecimal,
+    PackedNumber,
+)
+from autospire.observation import Observation, ProtocolError
+
+
+@dataclass(frozen=True)
+class Layout:
+    categories: tuple[str, ...]
+    numbers: tuple[str, ...]
+
+
+RELATION_ROUNDS = 3
+
+LAYOUTS = {
+    "reward": Layout(("kind", "model_id"), ("amount", "enabled")),
+    "terminal": Layout(("kind",), ()),
+    "choice": Layout(("kind", "action", "context"), ("enabled", "price")),
+    "bundle": Layout((), ("size",)),
+    "reward_alternative": Layout(("kind", "after_selected"), ()),
+    "prompt": Layout(("kind", "source"), ("min_select", "max_select")),
+    "map_node": Layout(("kind",), ("row", "col", "visited", "current")),
+    "relic": Layout(("kind", "status"), ("counter", "stack_count")),
+    "power": Layout(("kind", "stack_type", "power_type"), ("amount",)),
+    "card_effect": Layout(("kind", "effect_type"), ("amount",)),
+    "pet": Layout(("kind",), ("hp", "max_hp", "block")),
+    "orb": Layout(("kind",), ("position", "passive", "evoke")),
+    "potion": Layout(("kind", "target_type", "usage"), ("position",)),
+    "context": Layout(("phase", "boss", "room_type"), ("ascension", "act", "floor", "round")),
+    "player": Layout(
+        ("kind",),
+        (
+            "hp",
+            "max_hp",
+            "block",
+            "gold",
+            "energy",
+            "max_energy",
+            "stars",
+            "orb_slots",
+            "player_turn",
+        ),
+    ),
+    "card": Layout(
+        (
+            "kind",
+            "zone",
+            "card_type",
+            "rarity",
+            "target_type",
+            "cost_kind",
+            "star_cost_kind",
+            "exhaust_on_next_play",
+            "retain_this_turn",
+            "sly_this_turn",
+        ),
+        ("cost", "star_cost", "upgrade", "position"),
+    ),
+    "enemy": Layout(("kind",), ("hp", "max_hp", "block", "position")),
+    "attribute": Layout(("kind", "source"), ("amount",)),
+    "intent": Layout(("kind",), ("damage", "hits")),
+}
+
+# Fixed field scales, independent of batch; schema changes require a protocol revision.
+SCALES = {
+    "hp": 100.0,
+    "max_hp": 100.0,
+    "block": 100.0,
+    "gold": 100.0,
+    "damage": 100.0,
+    "amount": 100.0,
+}
+
+
+@dataclass(frozen=True)
+class Vocabulary:
+    categories: dict[str, tuple[str, ...]]
+    relations: tuple[str, ...]
+    protocol: str = "autospire-v1"
+    game_build: str = "24724944"
+    catalog_fingerprint: str | None = None
+
+    def fingerprint(self) -> str:
+        payload = {
+            "categories": self.categories,
+            "relations": self.relations,
+            "protocol": self.protocol,
+            "game_build": self.game_build,
+            "catalog": self.catalog_fingerprint,
+        }
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+    def with_catalog(self, catalog: dict[str, Any]) -> "Vocabulary":
+        if (
+            catalog.get("schema") != "autospire-catalog-v1"
+            or catalog.get("game_build") != self.game_build
+        ):
+            raise ProtocolError("incompatible static catalogue")
+        categories = dict(self.categories)
+        supported = {
+            f"{kind}:{field}" for kind, layout in LAYOUTS.items() for field in layout.categories
+        }
+        for field, values in catalog["categories"].items():
+            if (
+                field not in supported
+                or not isinstance(values, list)
+                or any(not isinstance(v, str) or not v for v in values)
+            ):
+                raise ProtocolError("invalid catalogue categories")
+            categories[field] = tuple(sorted(set(categories.get(field, ())) | set(values)))
+        digest = hashlib.sha256(json.dumps(catalog, sort_keys=True).encode()).hexdigest()
+        return Vocabulary(categories, self.relations, self.protocol, self.game_build, digest)
+
+    @classmethod
+    def from_observations(cls, observations: Sequence[Observation]) -> "Vocabulary":
+        """Build a frozen snapshot for a declared corpus; unseen categories fail closed."""
+        categories: dict[str, set[str]] = {}
+        relations: set[str] = set()
+        for observation in observations:
+            if observation.protocol != "autospire-v1" or observation.game_build != "24724944":
+                raise ProtocolError("vocabulary version mismatch")
+            observation.validate()
+            for entity in observation.entities:
+                if entity.entity_type not in LAYOUTS:
+                    raise ProtocolError(f"unknown entity type: {entity.entity_type}")
+                layout = LAYOUTS[entity.entity_type]
+                if set(entity.categories) != set(layout.categories) or set(entity.numbers) != set(
+                    layout.numbers
+                ):
+                    raise ProtocolError("entity fields do not match layout")
+                for field, value in entity.categories.items():
+                    categories.setdefault(f"{entity.entity_type}:{field}", set()).add(value)
+            relations.update(r.kind for r in observation.relations)
+        return cls(
+            {key: tuple(sorted(values)) for key, values in sorted(categories.items())},
+            tuple(sorted(relations)),
+        )
+
+
+@dataclass(frozen=True)
+class EntityGroup:
+    locations: Tensor
+    categories: Tensor
+    numbers: dict[str, PackedNumber | PackedDecimal]
+
+
+@dataclass(frozen=True)
+class EntityBatch:
+    groups: dict[str, EntityGroup]
+    mask: Tensor
+    relations: Tensor
+    references: tuple[tuple[str, ...], ...]
+    vocabulary_fingerprint: str
+
+    def to(self, device: str | torch.device) -> "EntityBatch":
+        return EntityBatch(
+            {
+                kind: EntityGroup(
+                    group.locations.to(device),
+                    group.categories.to(device),
+                    {field: value.to(device) for field, value in group.numbers.items()},
+                )
+                for kind, group in self.groups.items()
+            },
+            self.mask.to(device),
+            self.relations.to(device),
+            self.references,
+            self.vocabulary_fingerprint,
+        )
+
+
+def collate(
+    observations: Sequence[Observation], vocabulary: Vocabulary, *, max_entities: int = 4096
+) -> EntityBatch:
+    if not observations:
+        raise ProtocolError("empty observation batch")
+    largest = max(len(o.entities) for o in observations)
+    if largest > max_entities:
+        raise ProtocolError("entity resource limit exceeded")
+    mask = torch.zeros((len(observations), largest), dtype=torch.bool)
+    rows: dict[str, list[tuple[int, int]]] = {}
+    edges: list[list[int]] = []
+    for batch_index, observation in enumerate(observations):
+        if (
+            observation.protocol != vocabulary.protocol
+            or observation.game_build != vocabulary.game_build
+        ):
+            raise ProtocolError("batch version mismatch")
+        observation.validate()
+        mask[batch_index, : len(observation.entities)] = True
+        indices = {e.ref: i for i, e in enumerate(observation.entities)}
+        for entity_index, entity in enumerate(observation.entities):
+            if entity.entity_type not in LAYOUTS:
+                raise ProtocolError("unknown entity type")
+            rows.setdefault(entity.entity_type, []).append((batch_index, entity_index))
+        for edge in observation.relations:
+            if edge.kind not in vocabulary.relations:
+                raise ProtocolError("unknown relation")
+            edges.append(
+                [
+                    batch_index,
+                    indices[edge.source],
+                    vocabulary.relations.index(edge.kind),
+                    indices[edge.target],
+                ]
+            )
+    groups = {}
+    for entity_type, locations in rows.items():
+        layout = LAYOUTS[entity_type]
+        entities = [observations[b].entities[i] for b, i in locations]
+        category_rows = []
+        for entity in entities:
+            if set(entity.categories) != set(layout.categories) or set(entity.numbers) != set(
+                layout.numbers
+            ):
+                raise ProtocolError("entity fields do not match layout")
+            ids = []
+            for field in layout.categories:
+                values = vocabulary.categories.get(f"{entity_type}:{field}", ())
+                if entity.categories[field] not in values:
+                    raise ProtocolError(
+                        f"unknown category: {entity_type}:{field}:{entity.categories[field]}"
+                    )
+                ids.append(values.index(entity.categories[field]))
+            category_rows.append(ids)
+        numeric: dict[str, PackedNumber | PackedDecimal] = {}
+        for field in layout.numbers:
+            number_values = [e.numbers[field] for e in entities]
+            if field == "ascension" and any(
+                v.status != Availability.KNOWN or v.value is None or not 0 <= v.value <= 10
+                for v in number_values
+            ):
+                raise ProtocolError("ascension outside exact embedding range")
+            if field == "amount":
+                numeric[field] = DecimalCodec(SCALES.get(field, 10.0)).pack(
+                    [v.value for v in number_values], [v.status for v in number_values]
+                )
+            else:
+                if any(v.value is not None and type(v.value) is not int for v in number_values):
+                    raise ProtocolError("non-integer in integer field")
+                numeric[field] = NumberCodec(SCALES.get(field, 10.0)).pack(
+                    [cast(int | None, v.value) for v in number_values],
+                    [v.status for v in number_values],
+                )
+        groups[entity_type] = EntityGroup(
+            torch.tensor(locations, dtype=torch.int64),
+            torch.tensor(category_rows, dtype=torch.int64),
+            numeric,
+        )
+    return EntityBatch(
+        groups,
+        mask,
+        torch.tensor(edges, dtype=torch.int64).reshape(-1, 4),
+        tuple(tuple(e.ref for e in o.entities) for o in observations),
+        vocabulary.fingerprint(),
+    )
+
+
+class EntityEncoder(nn.Module):
+    def __init__(self, vocabulary: Vocabulary, dimension: int = 64) -> None:
+        super().__init__()
+        self.dimension = dimension
+        self.category_embeddings = nn.ModuleDict()
+        self.number_embeddings = nn.ModuleDict()
+        self.projections = nn.ModuleDict()
+        for kind, layout in LAYOUTS.items():
+            for field in layout.categories:
+                key = f"{kind}:{field}"
+                self.category_embeddings[key] = nn.Embedding(
+                    max(1, len(vocabulary.categories.get(key, ()))), 8
+                )
+            for field in layout.numbers:
+                self.number_embeddings[f"{kind}:{field}"] = (
+                    nn.Embedding(11, 8)
+                    if field == "ascension"
+                    else DecimalEmbedding(8)
+                    if field == "amount"
+                    else NumberEmbedding(10, 8)
+                )
+            self.projections[kind] = nn.Linear(
+                8 * (len(layout.categories) + len(layout.numbers)), dimension
+            )
+        self.relation_embedding = nn.Embedding(max(1, len(vocabulary.relations)), dimension)
+        self.relation_projection = nn.Sequential(
+            nn.Linear(2 * dimension, dimension), nn.GELU(), nn.Linear(dimension, dimension)
+        )
+
+    def forward(self, batch: EntityBatch) -> Tensor:
+        device = self.relation_embedding.weight.device
+        output = torch.zeros((*batch.mask.shape, self.dimension), device=device)
+        for kind, group in batch.groups.items():
+            layout = LAYOUTS[kind]
+            categories = group.categories.to(device)
+            components = [
+                self.category_embeddings[f"{kind}:{field}"](categories[:, i])
+                for i, field in enumerate(layout.categories)
+            ]
+            for field in layout.numbers:
+                packed = group.numbers[field]
+                module = self.number_embeddings[f"{kind}:{field}"]
+                if field == "ascension":
+                    assert isinstance(packed, PackedNumber)
+                    components.append(module(packed.values.to(device)))
+                else:
+                    components.append(module(packed))
+            vectors = self.projections[kind](torch.cat(components, dim=-1))
+            locations = group.locations.to(device)
+            output[locations[:, 0], locations[:, 1]] = vectors
+        if batch.relations.numel():
+            edges = batch.relations.to(device)
+            b, source, kind_ids, target = edges.unbind(1)
+            target_flat = b * batch.mask.shape[1] + target
+            # Three hops preserve attribute→card→bundle→prompt ownership. Nonlinear
+            # messages bind category/value pairs; sums retain repeated entity counts.
+            for _ in range(RELATION_ROUNDS):
+                messages = self.relation_projection(
+                    torch.cat((output[b, source], self.relation_embedding(kind_ids)), -1)
+                )
+                flat = output.reshape(-1, self.dimension)
+                aggregate = torch.zeros_like(flat).index_add(0, target_flat, messages)
+                output = (flat + aggregate).reshape_as(output)
+        return output * batch.mask.to(device).unsqueeze(-1)

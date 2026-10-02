@@ -1,0 +1,2206 @@
+{
+  "provenance": {
+    "game_build": "24724944",
+    "engine_commit": "084d1aa3d8e118ca7ce8d8774ad16d6be9c92367",
+    "extension_sha256": "feae6ea4e47842fac2beac65943ad7ca7f626ec874dfc957c29daf086ad35453",
+    "seed": "autospire-probe-01"
+  },
+  "before": {
+    "type": "decision",
+    "decision": "combat_play",
+    "context": {
+      "act": 1,
+      "act_name": "Overgrowth",
+      "floor": 2,
+      "room_type": "Monster",
+      "boss": {
+        "id": "CEREMONIAL_BEAST_BOSS",
+        "name": "Ceremonial Beast"
+      }
+    },
+    "round": 1,
+    "energy": 3,
+    "max_energy": 3,
+    "hand": [
+      {
+        "index": 0,
+        "id": "CARD.STRIKE_IRONCLAD",
+        "name": "Strike",
+        "cost": 1,
+        "type": "Attack",
+        "rarity": "Basic",
+        "can_play": true,
+        "target_type": "AnyEnemy",
+        "stats": {
+          "damage": 6
+        },
+        "description": "Deal {Damage:diff()} damage.",
+        "damage_by_target": [
+          {
+            "target_index": 0,
+            "name": "Twig Slime (S)",
+            "damage": 6
+          },
+          {
+            "target_index": 1,
+            "name": "Twig Slime (M)",
+            "damage": 6
+          },
+          {
+            "target_index": 2,
+            "name": "Leaf Slime (S)",
+            "damage": 6
+          }
+        ]
+      },
+      {
+        "index": 1,
+        "id": "CARD.STRIKE_IRONCLAD",
+        "name": "Strike",
+        "cost": 1,
+        "type": "Attack",
+        "rarity": "Basic",
+        "can_play": true,
+        "target_type": "AnyEnemy",
+        "stats": {
+          "damage": 6
+        },
+        "description": "Deal {Damage:diff()} damage.",
+        "damage_by_target": [
+          {
+            "target_index": 0,
+            "name": "Twig Slime (S)",
+            "damage": 6
+          },
+          {
+            "target_index": 1,
+            "name": "Twig Slime (M)",
+            "damage": 6
+          },
+          {
+            "target_index": 2,
+            "name": "Leaf Slime (S)",
+            "damage": 6
+          }
+        ]
+      },
+      {
+        "index": 2,
+        "id": "CARD.BASH",
+        "name": "Bash",
+        "cost": 2,
+        "type": "Attack",
+        "rarity": "Basic",
+        "can_play": true,
+        "target_type": "AnyEnemy",
+        "stats": {
+          "damage": 8,
+          "vulnerablepower": 2
+        },
+        "description": "Deal {Damage:diff()} damage.\nApply {VulnerablePower:diff()} Vulnerable.",
+        "damage_by_target": [
+          {
+            "target_index": 0,
+            "name": "Twig Slime (S)",
+            "damage": 8
+          },
+          {
+            "target_index": 1,
+            "name": "Twig Slime (M)",
+            "damage": 8
+          },
+          {
+            "target_index": 2,
+            "name": "Leaf Slime (S)",
+            "damage": 8
+          }
+        ]
+      },
+      {
+        "index": 3,
+        "id": "CARD.DEFEND_IRONCLAD",
+        "name": "Defend",
+        "cost": 1,
+        "type": "Skill",
+        "rarity": "Basic",
+        "can_play": true,
+        "target_type": "Self",
+        "stats": {
+          "block": 5
+        },
+        "description": "Gain {Block:diff()} Block."
+      },
+      {
+        "index": 4,
+        "id": "CARD.DEFEND_IRONCLAD",
+        "name": "Defend",
+        "cost": 1,
+        "type": "Skill",
+        "rarity": "Basic",
+        "can_play": true,
+        "target_type": "Self",
+        "stats": {
+          "block": 5
+        },
+        "description": "Gain {Block:diff()} Block."
+      }
+    ],
+    "enemies": [
+      {
+        "index": 0,
+        "name": "Twig Slime (S)",
+        "hp": 8,
+        "max_hp": 8,
+        "block": 0,
+        "intents": [
+          {
+            "type": "Attack",
+            "damage": 4
+          }
+        ],
+        "intends_attack": true,
+        "powers": null
+      },
+      {
+        "index": 1,
+        "name": "Twig Slime (M)",
+        "hp": 26,
+        "max_hp": 26,
+        "block": 0,
+        "intents": [
+          {
+            "type": "StatusCard"
+          }
+        ],
+        "intends_attack": false,
+        "powers": null
+      },
+      {
+        "index": 2,
+        "name": "Leaf Slime (S)",
+        "hp": 12,
+        "max_hp": 12,
+        "block": 0,
+        "intents": [
+          {
+            "type": "Attack",
+            "damage": 3
+          }
+        ],
+        "intends_attack": true,
+        "powers": null
+      }
+    ],
+    "player": {
+      "name": "The Ironclad",
+      "hp": 80,
+      "max_hp": 80,
+      "block": 0,
+      "gold": 99,
+      "relics": [
+        {
+          "name": "Burning Blood",
+          "description": "At the end of combat, heal {Heal} HP.",
+          "vars": {
+            "Heal": 6
+          }
+        },
+        {
+          "name": "Winged Boots",
+          "description": "You may ignore paths when choosing the next rooms to travel to {Rooms} times.",
+          "vars": {
+            "Rooms": 3
+          }
+        }
+      ],
+      "potions": [],
+      "deck_size": 10,
+      "deck": [
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.DEFEND_IRONCLAD",
+          "name": "Defend",
+          "cost": 1,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {Block:diff()} Block.",
+          "stats": {
+            "block": 5
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "block": 8
+            },
+            "description": "Gain {Block:diff()} Block.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.DEFEND_IRONCLAD",
+          "name": "Defend",
+          "cost": 1,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {Block:diff()} Block.",
+          "stats": {
+            "block": 5
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "block": 8
+            },
+            "description": "Gain {Block:diff()} Block.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.DEFEND_IRONCLAD",
+          "name": "Defend",
+          "cost": 1,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {Block:diff()} Block.",
+          "stats": {
+            "block": 5
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "block": 8
+            },
+            "description": "Gain {Block:diff()} Block.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.DEFEND_IRONCLAD",
+          "name": "Defend",
+          "cost": 1,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {Block:diff()} Block.",
+          "stats": {
+            "block": 5
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "block": 8
+            },
+            "description": "Gain {Block:diff()} Block.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.BASH",
+          "name": "Bash",
+          "cost": 2,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.\nApply {VulnerablePower:diff()} Vulnerable.",
+          "stats": {
+            "damage": 8,
+            "vulnerablepower": 2
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 2,
+            "stats": {
+              "damage": 10,
+              "vulnerablepower": 3
+            },
+            "description": "Deal {Damage:diff()} damage.\nApply {VulnerablePower:diff()} Vulnerable.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        }
+      ]
+    },
+    "player_powers": null,
+    "draw_pile_count": 5,
+    "discard_pile_count": 0,
+    "autospire": {
+      "schema": "autospire-observation-v1",
+      "character": "CHARACTER.IRONCLAD",
+      "cards": [
+        {
+          "ref": "5cce7f6a43ed4777bb4ece45573eb913",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "a4e9910c4032410c8cee14f45a21c8fc",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "1c2ed56fdec44e01af0cce98d87dfa00",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "5eea6ee602c64eb2967a4da9a775fccf",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "eaa914ec00314d29be24551927fef40e",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "5aa436ba0cb84dce8cbcf283f6021a3c",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "f6e92f095694487b9f9be3ae08d740e6",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "689a36a240694eeabfa2fbe79f71be16",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "9dfccaf0e0b74e1a980debe2338aa38e",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "01e687c0ae534dad86d0e1256f2fa5c6",
+          "kind": "CARD.BASH",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 2,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "8",
+            "vulnerablepower": "2"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "c40e7281f2cc42f7b7c51c5dd22069ce",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "hand",
+          "index": 0,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": true,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "e4ca375aa86c401f9a786e8d9f634d45",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "hand",
+          "index": 1,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": true,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "6e490fd7d1e641cda6ec6093a6d20ceb",
+          "kind": "CARD.BASH",
+          "zone": "hand",
+          "index": 2,
+          "upgrade": 0,
+          "cost": 2,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": true,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "8",
+            "vulnerablepower": "2"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "829c1ccfc05c426da44b40ea43dff677",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "hand",
+          "index": 3,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": true,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "a9f4970637e14def96d8f32621ddcd21",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "hand",
+          "index": 4,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": true,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "0a04accec34c4de09a3beb33e96868f3",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "draw",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "131457db18c0411fb72d0a0eed9666f3",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "draw",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "4244133ea1c34971bf2e766209696160",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "draw",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "78e18ead370e4a39aaa680642557ab33",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "draw",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "f38db987406b41fea45aeec14ae6f6e5",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "draw",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        }
+      ],
+      "enemies": [
+        {
+          "index": 0,
+          "ref": "6e319eab784147088a994c154c75d741",
+          "kind": "MONSTER.TWIG_SLIME_S"
+        },
+        {
+          "index": 1,
+          "ref": "03ab177578774ffbac35944dc6d19a83",
+          "kind": "MONSTER.TWIG_SLIME_M"
+        },
+        {
+          "index": 2,
+          "ref": "2f99c7aefed64b10a641d13ceccc23e0",
+          "kind": "MONSTER.LEAF_SLIME_S"
+        }
+      ],
+      "potions": [],
+      "legal_actions": [
+        {
+          "tokens": [
+            "play_card",
+            "c40e7281f2cc42f7b7c51c5dd22069ce",
+            "6e319eab784147088a994c154c75d741"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 0,
+              "target_index": 0
+            }
+          }
+        },
+        {
+          "tokens": [
+            "play_card",
+            "c40e7281f2cc42f7b7c51c5dd22069ce",
+            "03ab177578774ffbac35944dc6d19a83"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 0,
+              "target_index": 1
+            }
+          }
+        },
+        {
+          "tokens": [
+            "play_card",
+            "c40e7281f2cc42f7b7c51c5dd22069ce",
+            "2f99c7aefed64b10a641d13ceccc23e0"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 0,
+              "target_index": 2
+            }
+          }
+        },
+        {
+          "tokens": [
+            "play_card",
+            "e4ca375aa86c401f9a786e8d9f634d45",
+            "6e319eab784147088a994c154c75d741"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 1,
+              "target_index": 0
+            }
+          }
+        },
+        {
+          "tokens": [
+            "play_card",
+            "e4ca375aa86c401f9a786e8d9f634d45",
+            "03ab177578774ffbac35944dc6d19a83"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 1,
+              "target_index": 1
+            }
+          }
+        },
+        {
+          "tokens": [
+            "play_card",
+            "e4ca375aa86c401f9a786e8d9f634d45",
+            "2f99c7aefed64b10a641d13ceccc23e0"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 1,
+              "target_index": 2
+            }
+          }
+        },
+        {
+          "tokens": [
+            "play_card",
+            "6e490fd7d1e641cda6ec6093a6d20ceb",
+            "6e319eab784147088a994c154c75d741"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 2,
+              "target_index": 0
+            }
+          }
+        },
+        {
+          "tokens": [
+            "play_card",
+            "6e490fd7d1e641cda6ec6093a6d20ceb",
+            "03ab177578774ffbac35944dc6d19a83"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 2,
+              "target_index": 1
+            }
+          }
+        },
+        {
+          "tokens": [
+            "play_card",
+            "6e490fd7d1e641cda6ec6093a6d20ceb",
+            "2f99c7aefed64b10a641d13ceccc23e0"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 2,
+              "target_index": 2
+            }
+          }
+        },
+        {
+          "tokens": [
+            "play_card",
+            "829c1ccfc05c426da44b40ea43dff677"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 3
+            }
+          }
+        },
+        {
+          "tokens": [
+            "play_card",
+            "a9f4970637e14def96d8f32621ddcd21"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 4
+            }
+          }
+        },
+        {
+          "tokens": [
+            "end_turn"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "end_turn",
+            "args": {}
+          }
+        }
+      ],
+      "revision": "9e1ba668000d4e3aa99e4eda6cb55dcc",
+      "effects": [],
+      "pets": [],
+      "relics": [
+        {
+          "ref": "583859b13ff14fd5a8ef19854d35453c",
+          "kind": "RELIC.BURNING_BLOOD",
+          "counter": null,
+          "status": "Normal",
+          "stack_count": 1,
+          "stats": {
+            "heal": "6"
+          }
+        },
+        {
+          "ref": "5c615723d6304ffe8acc2f9aad5e7d80",
+          "kind": "RELIC.WINGED_BOOTS",
+          "counter": 3,
+          "status": "Normal",
+          "stack_count": 1,
+          "stats": {
+            "rooms": "3"
+          }
+        }
+      ],
+      "orbs": [],
+      "orb_slots": 0,
+      "stars": null,
+      "player_turn": 1
+    }
+  },
+  "after": {
+    "type": "decision",
+    "decision": "combat_play",
+    "context": {
+      "act": 1,
+      "act_name": "Overgrowth",
+      "floor": 2,
+      "room_type": "Monster",
+      "boss": {
+        "id": "CEREMONIAL_BEAST_BOSS",
+        "name": "Ceremonial Beast"
+      }
+    },
+    "round": 1,
+    "energy": 2,
+    "max_energy": 3,
+    "hand": [
+      {
+        "index": 0,
+        "id": "CARD.STRIKE_IRONCLAD",
+        "name": "Strike",
+        "cost": 1,
+        "type": "Attack",
+        "rarity": "Basic",
+        "can_play": true,
+        "target_type": "AnyEnemy",
+        "stats": {
+          "damage": 6
+        },
+        "description": "Deal {Damage:diff()} damage.",
+        "damage_by_target": [
+          {
+            "target_index": 0,
+            "name": "Twig Slime (S)",
+            "damage": 6
+          },
+          {
+            "target_index": 1,
+            "name": "Twig Slime (M)",
+            "damage": 6
+          },
+          {
+            "target_index": 2,
+            "name": "Leaf Slime (S)",
+            "damage": 6
+          }
+        ]
+      },
+      {
+        "index": 1,
+        "id": "CARD.BASH",
+        "name": "Bash",
+        "cost": 2,
+        "type": "Attack",
+        "rarity": "Basic",
+        "can_play": true,
+        "target_type": "AnyEnemy",
+        "stats": {
+          "damage": 8,
+          "vulnerablepower": 2
+        },
+        "description": "Deal {Damage:diff()} damage.\nApply {VulnerablePower:diff()} Vulnerable.",
+        "damage_by_target": [
+          {
+            "target_index": 0,
+            "name": "Twig Slime (S)",
+            "damage": 8
+          },
+          {
+            "target_index": 1,
+            "name": "Twig Slime (M)",
+            "damage": 8
+          },
+          {
+            "target_index": 2,
+            "name": "Leaf Slime (S)",
+            "damage": 8
+          }
+        ]
+      },
+      {
+        "index": 2,
+        "id": "CARD.DEFEND_IRONCLAD",
+        "name": "Defend",
+        "cost": 1,
+        "type": "Skill",
+        "rarity": "Basic",
+        "can_play": true,
+        "target_type": "Self",
+        "stats": {
+          "block": 5
+        },
+        "description": "Gain {Block:diff()} Block."
+      },
+      {
+        "index": 3,
+        "id": "CARD.DEFEND_IRONCLAD",
+        "name": "Defend",
+        "cost": 1,
+        "type": "Skill",
+        "rarity": "Basic",
+        "can_play": true,
+        "target_type": "Self",
+        "stats": {
+          "block": 5
+        },
+        "description": "Gain {Block:diff()} Block."
+      }
+    ],
+    "enemies": [
+      {
+        "index": 0,
+        "name": "Twig Slime (S)",
+        "hp": 2,
+        "max_hp": 8,
+        "block": 0,
+        "intents": [
+          {
+            "type": "Attack",
+            "damage": 4
+          }
+        ],
+        "intends_attack": true,
+        "powers": null
+      },
+      {
+        "index": 1,
+        "name": "Twig Slime (M)",
+        "hp": 26,
+        "max_hp": 26,
+        "block": 0,
+        "intents": [
+          {
+            "type": "StatusCard"
+          }
+        ],
+        "intends_attack": false,
+        "powers": null
+      },
+      {
+        "index": 2,
+        "name": "Leaf Slime (S)",
+        "hp": 12,
+        "max_hp": 12,
+        "block": 0,
+        "intents": [
+          {
+            "type": "Attack",
+            "damage": 3
+          }
+        ],
+        "intends_attack": true,
+        "powers": null
+      }
+    ],
+    "player": {
+      "name": "The Ironclad",
+      "hp": 80,
+      "max_hp": 80,
+      "block": 0,
+      "gold": 99,
+      "relics": [
+        {
+          "name": "Burning Blood",
+          "description": "At the end of combat, heal {Heal} HP.",
+          "vars": {
+            "Heal": 6
+          }
+        },
+        {
+          "name": "Winged Boots",
+          "description": "You may ignore paths when choosing the next rooms to travel to {Rooms} times.",
+          "vars": {
+            "Rooms": 3
+          }
+        }
+      ],
+      "potions": [],
+      "deck_size": 10,
+      "deck": [
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.STRIKE_IRONCLAD",
+          "name": "Strike",
+          "cost": 1,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.",
+          "stats": {
+            "damage": 6
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "damage": 9
+            },
+            "description": "Deal {Damage:diff()} damage.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.DEFEND_IRONCLAD",
+          "name": "Defend",
+          "cost": 1,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {Block:diff()} Block.",
+          "stats": {
+            "block": 5
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "block": 8
+            },
+            "description": "Gain {Block:diff()} Block.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.DEFEND_IRONCLAD",
+          "name": "Defend",
+          "cost": 1,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {Block:diff()} Block.",
+          "stats": {
+            "block": 5
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "block": 8
+            },
+            "description": "Gain {Block:diff()} Block.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.DEFEND_IRONCLAD",
+          "name": "Defend",
+          "cost": 1,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {Block:diff()} Block.",
+          "stats": {
+            "block": 5
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "block": 8
+            },
+            "description": "Gain {Block:diff()} Block.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.DEFEND_IRONCLAD",
+          "name": "Defend",
+          "cost": 1,
+          "type": "Skill",
+          "upgraded": false,
+          "description": "Gain {Block:diff()} Block.",
+          "stats": {
+            "block": 5
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 1,
+            "stats": {
+              "block": 8
+            },
+            "description": "Gain {Block:diff()} Block.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        },
+        {
+          "id": "CARD.BASH",
+          "name": "Bash",
+          "cost": 2,
+          "type": "Attack",
+          "upgraded": false,
+          "description": "Deal {Damage:diff()} damage.\nApply {VulnerablePower:diff()} Vulnerable.",
+          "stats": {
+            "damage": 8,
+            "vulnerablepower": 2
+          },
+          "keywords": null,
+          "after_upgrade": {
+            "cost": 2,
+            "stats": {
+              "damage": 10,
+              "vulnerablepower": 3
+            },
+            "description": "Deal {Damage:diff()} damage.\nApply {VulnerablePower:diff()} Vulnerable.",
+            "added_keywords": null,
+            "removed_keywords": null
+          }
+        }
+      ]
+    },
+    "player_powers": null,
+    "draw_pile_count": 5,
+    "discard_pile_count": 1,
+    "autospire": {
+      "schema": "autospire-observation-v1",
+      "character": "CHARACTER.IRONCLAD",
+      "cards": [
+        {
+          "ref": "5cce7f6a43ed4777bb4ece45573eb913",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "a4e9910c4032410c8cee14f45a21c8fc",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "1c2ed56fdec44e01af0cce98d87dfa00",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "5eea6ee602c64eb2967a4da9a775fccf",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "eaa914ec00314d29be24551927fef40e",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "5aa436ba0cb84dce8cbcf283f6021a3c",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "f6e92f095694487b9f9be3ae08d740e6",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "689a36a240694eeabfa2fbe79f71be16",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "9dfccaf0e0b74e1a980debe2338aa38e",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "01e687c0ae534dad86d0e1256f2fa5c6",
+          "kind": "CARD.BASH",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 2,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "8",
+            "vulnerablepower": "2"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "e4ca375aa86c401f9a786e8d9f634d45",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "hand",
+          "index": 0,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": true,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "6e490fd7d1e641cda6ec6093a6d20ceb",
+          "kind": "CARD.BASH",
+          "zone": "hand",
+          "index": 1,
+          "upgrade": 0,
+          "cost": 2,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": true,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "8",
+            "vulnerablepower": "2"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "829c1ccfc05c426da44b40ea43dff677",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "hand",
+          "index": 2,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": true,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "a9f4970637e14def96d8f32621ddcd21",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "hand",
+          "index": 3,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": true,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "0a04accec34c4de09a3beb33e96868f3",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "draw",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "131457db18c0411fb72d0a0eed9666f3",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "draw",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "4244133ea1c34971bf2e766209696160",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "draw",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "78e18ead370e4a39aaa680642557ab33",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "draw",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "f38db987406b41fea45aeec14ae6f6e5",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "draw",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "c40e7281f2cc42f7b7c51c5dd22069ce",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "discard",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        }
+      ],
+      "enemies": [
+        {
+          "index": 0,
+          "ref": "6e319eab784147088a994c154c75d741",
+          "kind": "MONSTER.TWIG_SLIME_S"
+        },
+        {
+          "index": 1,
+          "ref": "03ab177578774ffbac35944dc6d19a83",
+          "kind": "MONSTER.TWIG_SLIME_M"
+        },
+        {
+          "index": 2,
+          "ref": "2f99c7aefed64b10a641d13ceccc23e0",
+          "kind": "MONSTER.LEAF_SLIME_S"
+        }
+      ],
+      "potions": [],
+      "legal_actions": [
+        {
+          "tokens": [
+            "play_card",
+            "e4ca375aa86c401f9a786e8d9f634d45",
+            "6e319eab784147088a994c154c75d741"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 0,
+              "target_index": 0
+            }
+          }
+        },
+        {
+          "tokens": [
+            "play_card",
+            "e4ca375aa86c401f9a786e8d9f634d45",
+            "03ab177578774ffbac35944dc6d19a83"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 0,
+              "target_index": 1
+            }
+          }
+        },
+        {
+          "tokens": [
+            "play_card",
+            "e4ca375aa86c401f9a786e8d9f634d45",
+            "2f99c7aefed64b10a641d13ceccc23e0"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 0,
+              "target_index": 2
+            }
+          }
+        },
+        {
+          "tokens": [
+            "play_card",
+            "6e490fd7d1e641cda6ec6093a6d20ceb",
+            "6e319eab784147088a994c154c75d741"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 1,
+              "target_index": 0
+            }
+          }
+        },
+        {
+          "tokens": [
+            "play_card",
+            "6e490fd7d1e641cda6ec6093a6d20ceb",
+            "03ab177578774ffbac35944dc6d19a83"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 1,
+              "target_index": 1
+            }
+          }
+        },
+        {
+          "tokens": [
+            "play_card",
+            "6e490fd7d1e641cda6ec6093a6d20ceb",
+            "2f99c7aefed64b10a641d13ceccc23e0"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 1,
+              "target_index": 2
+            }
+          }
+        },
+        {
+          "tokens": [
+            "play_card",
+            "829c1ccfc05c426da44b40ea43dff677"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 2
+            }
+          }
+        },
+        {
+          "tokens": [
+            "play_card",
+            "a9f4970637e14def96d8f32621ddcd21"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "play_card",
+            "args": {
+              "card_index": 3
+            }
+          }
+        },
+        {
+          "tokens": [
+            "end_turn"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "end_turn",
+            "args": {}
+          }
+        }
+      ],
+      "revision": "f983431f68cc4be08b319a3d86ebb6ea",
+      "effects": [],
+      "pets": [],
+      "relics": [
+        {
+          "ref": "583859b13ff14fd5a8ef19854d35453c",
+          "kind": "RELIC.BURNING_BLOOD",
+          "counter": null,
+          "status": "Normal",
+          "stack_count": 1,
+          "stats": {
+            "heal": "6"
+          }
+        },
+        {
+          "ref": "5c615723d6304ffe8acc2f9aad5e7d80",
+          "kind": "RELIC.WINGED_BOOTS",
+          "counter": 3,
+          "status": "Normal",
+          "stack_count": 1,
+          "stats": {
+            "rooms": "3"
+          }
+        }
+      ],
+      "orbs": [],
+      "orb_slots": 0,
+      "stars": null,
+      "player_turn": 1
+    }
+  }
+}
