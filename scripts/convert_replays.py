@@ -1,4 +1,4 @@
-"""Conservative batch replay conversion; export only completed, checked combat segments.
+"""Conservative replay conversion with optional checked noncombat demonstrations.
 
 Unsupported mechanics stop a run. Pending combat samples are discarded on failure.
 This extends the pinned feasibility probe; checks are partial, not full engine-state equality.
@@ -716,7 +716,7 @@ def reward_completion(logs, index, kind, decision_id, model_id=None):
     return None
 
 
-def convert(logs, engine, *, unlock_profile="all"):
+def convert(logs, engine, *, unlock_profile="all", include_noncombat=False):
     if unlock_profile not in {"all", "ironclad3_locked", "ironclad6_locked"}:
         raise ValueError("Unsupported unlock profile")
     segment = (
@@ -724,6 +724,8 @@ def convert(logs, engine, *, unlock_profile="all"):
         if unlock_profile == "all"
         else functools.partial(_convert_segment, unlock_profile=unlock_profile)
     )
+    if include_noncombat:
+        segment = functools.partial(segment, include_noncombat=True)
     # Eligibility is a whole-source decision, before retaining any prefix.
     console = next((e for e in logs if e.get("t") == "console"), None)
     first = logs[0] if logs else {}
@@ -786,11 +788,14 @@ def convert(logs, engine, *, unlock_profile="all"):
     return result, samples
 
 
-def _convert_segment(logs, engine, *, unlock_profile="all"):
+def _convert_segment(logs, engine, *, unlock_profile="all", include_noncombat=False):
     h = logs[0]
     history = []
     samples = []
     pending = []
+    noncombat = []
+    noncombat_at_combat_start = 0
+    accepted_noncombat = 0
     completed_combats = 0
     combat_finished = False
     current_coord = None
@@ -841,6 +846,15 @@ def _convert_segment(logs, engine, *, unlock_profile="all"):
 
     def cards(zone):
         return [v for v in state["autospire"]["cards"] if v["zone"] == zone]
+
+    def commit_noncombat(count, scope):
+        nonlocal accepted_noncombat
+        for sample in noncombat[:count]:
+            sample["validation_scope"] = scope
+            sample["validated_at_sequence"] = seq
+            samples.append(sample)
+        accepted_noncombat += count
+        del noncombat[:count]
 
     def hand_matches():
         return collections.Counter(c["ref"] for c in cards("hand")) == collections.Counter(
@@ -1002,6 +1016,23 @@ def _convert_segment(logs, engine, *, unlock_profile="all"):
                     **({"action_origin": action_origin} if action_origin else {}),
                 }
             )
+        elif (
+            include_noncombat
+            and prefix[0] not in {"skip_reward", "leave_rewards", "leave_room"}
+            and action_origin != "replay_navigation"
+            and seq not in architect_dialogues
+        ):
+            # These labels reconstruct logged choices, not exact UI click order.
+            # Keep them provisional until a later combat or terminal check validates the path.
+            noncombat.append(
+                {
+                    "sequence": seq,
+                    "observation": {k: v for k, v in snapshot.items() if k != "replay_evidence"},
+                    "action": list(prefix),
+                    "sample_scope": "noncombat",
+                    "action_origin": action_origin or "reconstructed_log_choice",
+                }
+            )
         history.append(
             {
                 "sequence": seq,
@@ -1094,7 +1125,7 @@ def _convert_segment(logs, engine, *, unlock_profile="all"):
         if state["decision"] in ("event_choice", "rest_site"):
             space = ActionSpace.from_response(state)
             check(len(space.commands) == 1, "ambiguous proceed")
-            act(next(iter(space.commands)))
+            act(next(iter(space.commands)), action_origin="replay_navigation")
         check(state["decision"] == "map_select", "expected map")
 
     try:
@@ -1262,6 +1293,8 @@ def _convert_segment(logs, engine, *, unlock_profile="all"):
                     samples.extend(pending)
                     pending.clear()
                     completed_combats += 1
+                    commit_noncombat(noncombat_at_combat_start, "following_checked_combat")
+                    noncombat_at_combat_start = 0
                     combat_finished = False
                 if t == "turn":
                     recorded_side = e["side"]
@@ -1532,6 +1565,7 @@ def _convert_segment(logs, engine, *, unlock_profile="all"):
                         em[enemy["cid"]] = actual["ref"]
                         enemy_hp[enemy["cid"]] = enemy["hp"]
                         checks["initial_enemy"] += 1
+                    noncombat_at_combat_start = len(noncombat)
                 elif (
                     t == "draw_order"
                     and logged_deck
@@ -2229,6 +2263,12 @@ def _convert_segment(logs, engine, *, unlock_profile="all"):
             "actions": history,
         }
 
+    if include_noncombat:
+        if result.get("success"):
+            commit_noncombat(len(noncombat), "full_run")
+        samples.sort(key=lambda sample: sample["sequence"])
+        result["noncombat_samples"] = accepted_noncombat
+        result["discarded_noncombat"] = len(noncombat)
     result.update(
         {
             "actions": history,
@@ -2267,6 +2307,10 @@ def main():
     parser.add_argument("--dataset", type=Path, required=True)
     parser.add_argument("--engine", type=Path, required=True)
     parser.add_argument("--run-hash")
+    parser.add_argument(
+        "--include-noncombat", action="store_true",
+        help="Export noncombat choices validated by a later completed combat or terminal check",
+    )
     parser.add_argument(
         "--profiles", type=Path, help="Source-hash-bound replay profile assignments"
     )
@@ -2313,7 +2357,10 @@ def main():
                 [],
             )
         else:
-            result, samples = convert(logs, args.engine, unlock_profile=profile["unlock_profile"])
+            result, samples = convert(
+                logs, args.engine, unlock_profile=profile["unlock_profile"],
+                include_noncombat=args.include_noncombat,
+            )
         result.update(
             {
                 "run_hash": row["run_hash"],
@@ -2330,6 +2377,7 @@ def main():
                 "game_version_admission": "v0.111.0-any-build-suffix",
                 "converter_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 "replay_eligibility_version": 1,
+                "sample_scope": "combat_and_checked_noncombat_v1" if args.include_noncombat else "combat",
                 "replay_profile": profile,
                 "engine_fingerprint": fingerprint,
             }
@@ -2351,6 +2399,8 @@ def main():
                 previous = json.loads(result_path.read_text())
                 if (
                     previous.get("source_sha256") == row["sha256"]
+                    and previous.get("sample_scope", "combat")
+                    == ("combat_and_checked_noncombat_v1" if args.include_noncombat else "combat")
                     and previous.get("replay_profile") == replay_profile(row)
                     and previous.get("engine_fingerprint") == fingerprint
                     and previous.get("converter_sha256")
@@ -2369,6 +2419,8 @@ def main():
             ]
             if args.profiles:
                 command.extend(["--profiles", str(args.profiles)])
+            if args.include_noncombat:
+                command.append("--include-noncombat")
             try:
                 process = subprocess.Popen(
                     command,

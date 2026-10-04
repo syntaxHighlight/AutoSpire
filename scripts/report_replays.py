@@ -40,6 +40,9 @@ def build_report(dataset):
         raise ValueError("Incomplete or duplicate conversion results")
     converters, engines = set(), set()
     records = []
+    noncombat_total = 0
+    noncombat_partial = 0
+    decisions = collections.Counter()
     for row in rows:
         key = row["run_hash"]
         raw = gzip.decompress(Path(expected[key]["path"]).read_bytes())
@@ -55,12 +58,30 @@ def build_report(dataset):
         lines = samples.splitlines()
         if len(lines) != row["samples"] or (row.get("excluded") and lines):
             raise ValueError(f"Invalid sample count: {key}")
+        noncombat_count = 0
         for line in lines:
             sample = json.loads(line)
             if sample.get("replay_profile") != row["replay_profile"]:
                 raise ValueError(f"Sample profile mismatch: {key}")
             if "replay_evidence" in sample["observation"]:
                 raise ValueError(f"Replay evidence leaked: {key}")
+            if sample.get("sample_scope") == "noncombat":
+                scope = sample.get("validation_scope")
+                if (
+                    scope not in {"following_checked_combat", "full_run"}
+                    or (scope == "full_run" and not row.get("success"))
+                    or not sample["sequence"] <= sample.get("validated_at_sequence", -1)
+                    <= row["last_sequence"]
+                ):
+                    raise ValueError(f"Invalid noncombat validation boundary: {key}")
+                noncombat_count += 1
+            if sample.get("action"):
+                decisions[sample["observation"]["decision"]] += 1
+        if noncombat_count != row.get("noncombat_samples", 0):
+            raise ValueError(f"Noncombat sample count mismatch: {key}")
+        noncombat_total += noncombat_count
+        if not row.get("success"):
+            noncombat_partial += noncombat_count
         records.append(
             {
                 **{
@@ -83,6 +104,8 @@ def build_report(dataset):
             "usable_runs": sum(r["samples"] > 0 for r in rows),
             "completed_combats": sum(r["completed_combats"] for r in rows),
             "samples": sum(r["samples"] for r in rows),
+            "noncombat_samples": noncombat_total,
+            "noncombat_samples_from_partial_runs": noncombat_partial,
             "full_runs": sum(bool(r.get("success")) for r in rows),
             "full_victory_runs": sum(bool(r.get("success") and r.get("victory")) for r in rows),
             "configured_full_runs": sum(
@@ -90,6 +113,7 @@ def build_report(dataset):
             ),
         },
         "categories": dict(collections.Counter(r["category"] for r in records)),
+        "samples_by_decision": dict(decisions),
         "stop_reasons": dict(collections.Counter(r.get("error", "complete") for r in rows)),
         "runs": records,
     }

@@ -16,7 +16,9 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 
-@pytest.mark.parametrize("fault", [None, "source", "duplicate", "excluded", "profile"])
+@pytest.mark.parametrize(
+    "fault", [None, "source", "duplicate", "excluded", "profile", "noncombat_count", "boundary"]
+)
 def test_report_validates_source_and_samples(tmp_path, fault):
     raw = b'{"t":"header"}\n'
     source = tmp_path / "raw.gz"
@@ -45,6 +47,13 @@ def test_report_validates_source_and_samples(tmp_path, fault):
         row["excluded"] = True
     if fault == "profile":
         sample["replay_profile"] = {"unlock_profile": "other"}
+    if fault in {"noncombat_count", "boundary"}:
+        row.update(noncombat_samples=1, last_sequence=10)
+        if fault == "boundary":
+            sample.update(
+                sample_scope="noncombat", validation_scope="following_checked_combat",
+                sequence=5, validated_at_sequence=11,
+            )
     (tmp_path / "converted").mkdir()
     (tmp_path / "converted/a.samples.jsonl.gz").write_bytes(
         gzip.compress((json.dumps(sample) + "\n").encode())
