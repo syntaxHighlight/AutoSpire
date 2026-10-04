@@ -1,13 +1,13 @@
 """Bounded native reward choices: full potion slots, relic skip and nested pickup."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
 from autospire.actions import ActionSpace
 from autospire.engine import EngineClient
 from autospire.observation import ObservationAdapter, ProtocolError
+from autospire.provenance import engine_provenance
 
 
 def main() -> None:
@@ -109,11 +109,6 @@ def main() -> None:
         assert all(r["kind"] != "relic" for r in state["autospire"]["rewards"])
         act("leave_rewards")
         assert state["decision"] == "map_select"
-    root = Path(__file__).resolve().parents[1]
-    sources = [
-        *sorted((root / "integrations/sts2-cli").glob("*.cs")),
-        root / "scripts/patch_engine.py",
-    ]
     args.output.write_text(
         json.dumps(
             {
@@ -121,12 +116,8 @@ def main() -> None:
                     "game_build": "24724944",
                     "ascension": 0,
                     "runtime": ".NET 9.0.20",
-                    "engine_commit": "084d1aa3d8e118ca7ce8d8774ad16d6be9c92367",
+                    **engine_provenance(args.engine),
                     "scenario": "Controlled native reward injection after real combat; not a natural run",
-                    "sources_sha256": {
-                        str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
-                        for p in sources
-                    },
                 },
                 "steps": steps,
             },

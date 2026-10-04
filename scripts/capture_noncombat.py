@@ -1,7 +1,6 @@
 """Capture bounded native event, smith, shop purchase and removal decision chains."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -9,6 +8,7 @@ from typing import Any
 from autospire.actions import ActionSpace
 from autospire.engine import EngineClient
 from autospire.observation import ObservationAdapter
+from autospire.provenance import engine_provenance
 
 
 def main() -> None:
@@ -85,10 +85,6 @@ def main() -> None:
             next(p for p in ActionSpace.from_response(state).commands if p[0] == "leave_room"),
             "empty_wallet",
         )
-    root = Path(__file__).resolve().parents[1]
-    sources = list((root / "integrations/sts2-cli").glob("*.cs")) + [
-        root / "scripts/patch_engine.py"
-    ]
     args.output.write_text(
         json.dumps(
             {
@@ -97,12 +93,8 @@ def main() -> None:
                     "ascension": 0,
                     "runtime": "9.0.20",
                     "seed": "autospire-probe-01",
-                    "engine_commit": "084d1aa3d8e118ca7ce8d8774ad16d6be9c92367",
+                    **engine_provenance(args.engine),
                     "scenario": "debug room/gold injection; native choices; not a natural run",
-                    "sources_sha256": {
-                        str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
-                        for p in sources
-                    },
                 },
                 "steps": steps,
             },

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from autospire.actions import ActionSpace
-from autospire.observation import ProtocolError
+from autospire.wire import ProtocolError, decision_response
 
 
 class EngineError(RuntimeError):
@@ -78,7 +78,7 @@ class EngineClient:
             response: dict[str, Any] = json.loads(line)
             if response.get("type") == "error":
                 raise EngineError(str(response.get("message")))
-            return response
+            return decision_response(response)
 
     def request(self, command: dict[str, Any]) -> dict[str, Any]:
         with self._lock:

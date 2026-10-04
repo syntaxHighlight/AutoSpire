@@ -4,7 +4,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
-from autospire.observation import ProtocolError
+from autospire.wire import ProtocolError, decision_response
 
 
 @dataclass(frozen=True)
@@ -12,10 +12,14 @@ class CardSelection:
     candidates: dict[str, int]
     minimum: int
     maximum: int
+    cancelable: bool = False
 
     @classmethod
     def parse(cls, prompt: dict[str, Any]) -> "CardSelection":
         minimum, maximum = prompt.get("min_select"), prompt.get("max_select")
+        cancelable = prompt.get("cancelable", False)
+        if type(cancelable) is not bool:
+            raise ProtocolError("invalid selection cancellation flag")
         entries = prompt.get("candidates")
         if not isinstance(entries, list) or type(minimum) is not int or type(maximum) is not int:
             raise ProtocolError("malformed selection bounds")
@@ -35,7 +39,7 @@ class CardSelection:
             candidates[ref] = index
         if not 0 <= minimum <= maximum or minimum > len(candidates):
             raise ProtocolError("impossible selection bounds")
-        return cls(candidates, minimum, min(maximum, len(candidates)))
+        return cls(candidates, minimum, min(maximum, len(candidates)), cancelable)
 
     def options(self, prefix: tuple[str, ...]) -> tuple[str, ...]:
         selected = prefix[1:]
@@ -46,13 +50,15 @@ class CardSelection:
             len(set(selected)) != len(selected)
             or any(ref not in self.candidates for ref in selected)
             or len(selected) > self.maximum
-            or (finished and len(selected) < self.minimum)
+            or (
+                finished and len(selected) < self.minimum and not (self.cancelable and not selected)
+            )
         ):
             raise ProtocolError("illegal selection prefix")
         if finished:
             return ()
         choices = set(self.candidates) - set(selected) if len(selected) < self.maximum else set()
-        if len(selected) >= self.minimum:
+        if len(selected) >= self.minimum or (self.cancelable and not selected):
             choices.add("finish")
         return tuple(sorted(choices))
 
@@ -66,8 +72,9 @@ class ActionSpace:
 
     @classmethod
     def from_response(cls, raw: dict[str, Any]) -> "ActionSpace":
+        raw = decision_response(raw)
         extension = raw.get("autospire", {})
-        if extension.get("schema") != "autospire-observation-v1":
+        if extension.get("schema") not in {"autospire-observation-v1", "autospire-observation-v2"}:
             raise ProtocolError("missing action extension")
         revision = extension.get("revision")
         if not isinstance(revision, str) or not revision:
@@ -260,3 +267,22 @@ class ActionSpace:
         prefix = ("select_cards", *(by_index[index] for index in indices), "finish")
         if command != self.command(prefix, revision=self.revision):
             raise ProtocolError("illegal decision command")
+
+    def tokens(self, command: dict[str, Any], *, revision: str) -> tuple[str, ...]:
+        """Resolve a concrete engine command against this decision's legal instances.
+
+        Selection order is preserved; no combinations are enumerated. Never reuse
+        references from another decision, even when model IDs are identical.
+        """
+        if revision != self.revision:
+            raise ProtocolError("stale action revision")
+        self.validate_command(command)
+        if self.selection is not None:
+            by_index = {str(index): ref for ref, index in self.selection.candidates.items()}
+            text = command["args"]["indices"]
+            indices = text.split(",") if text else []
+            return ("select_cards", *(by_index[index] for index in indices), "finish")
+        matches = [tokens for tokens, candidate in self.commands.items() if candidate == command]
+        if len(matches) != 1:
+            raise ProtocolError("ambiguous decision command")
+        return matches[0]

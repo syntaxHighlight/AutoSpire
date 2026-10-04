@@ -5,10 +5,8 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from autospire.numbers import Availability
-
-
-class ProtocolError(ValueError):
-    pass
+from autospire.wire import ProtocolError as ProtocolError
+from autospire.wire import decision_response
 
 
 @dataclass(frozen=True)
@@ -78,8 +76,12 @@ class ObservationAdapter:
         self.ascension = ascension
 
     def encode(self, raw: dict[str, Any]) -> Observation:
+        raw = decision_response(raw)
         extension = raw.get("autospire")
-        if not isinstance(extension, dict) or extension.get("schema") != "autospire-observation-v1":
+        if not isinstance(extension, dict) or extension.get("schema") not in {
+            "autospire-observation-v1",
+            "autospire-observation-v2",
+        }:
             raise ProtocolError("missing or unsupported observation extension")
         required = {
             "character",
@@ -102,6 +104,7 @@ class ObservationAdapter:
             "prompt",
             "choices",
             "rewards",
+            "state",
         }:
             raise ProtocolError("unsupported or incomplete observation extension fields")
         phase = raw.get("decision")
@@ -162,7 +165,7 @@ class ObservationAdapter:
                 raise ProtocolError("missing reward entries")
             for reward in extension["rewards"]:
                 if (
-                    reward["kind"] not in {"gold", "potion", "relic", "card"}
+                    reward["kind"] not in {"gold", "potion", "relic", "card", "special_card"}
                     or type(reward["enabled"]) is not bool
                 ):
                     raise ProtocolError("invalid reward entry")
@@ -178,6 +181,15 @@ class ObservationAdapter:
                     )
                 )
                 relations.append(Relation(reward["ref"], "choice_in", "context"))
+                if reward["kind"] == "special_card":
+                    offered = [c for c in extension["cards"] if c["ref"] == reward.get("card")]
+                    if (
+                        len(offered) != 1
+                        or offered[0]["zone"] != "offer"
+                        or offered[0]["kind"] != reward["model_id"]
+                    ):
+                        raise ProtocolError("invalid special card reward instance")
+                    relations.append(Relation(offered[0]["ref"], "offered_by", reward["ref"]))
         if phase == "game_over":
             if type(raw.get("victory")) is not bool:
                 raise ProtocolError("missing terminal result")
@@ -198,7 +210,7 @@ class ObservationAdapter:
                     "prompt",
                     "prompt",
                     {"kind": phase, "source": prompt["source"]},
-                    {"min_select": integer(1), "max_select": integer(1)},
+                    {"min_select": integer(1), "max_select": integer(1), "cancelable": integer(0)},
                 )
             )
             for bundle in prompt["candidates"]:
@@ -221,7 +233,7 @@ class ObservationAdapter:
                     "prompt",
                     "prompt",
                     {"kind": "card_reward", "source": prompt["source"]},
-                    {"min_select": integer(1), "max_select": integer(1)},
+                    {"min_select": integer(1), "max_select": integer(1), "cancelable": integer(0)},
                 )
             )
             relations.extend(
@@ -255,6 +267,7 @@ class ObservationAdapter:
                     {
                         "min_select": integer(space.selection.minimum),
                         "max_select": integer(space.selection.maximum),
+                        "cancelable": integer(int(space.selection.cancelable)),
                     },
                 )
             )

@@ -35,7 +35,7 @@ LAYOUTS = {
     "choice": Layout(("kind", "action", "context"), ("enabled", "price")),
     "bundle": Layout((), ("size",)),
     "reward_alternative": Layout(("kind", "after_selected"), ()),
-    "prompt": Layout(("kind", "source"), ("min_select", "max_select")),
+    "prompt": Layout(("kind", "source"), ("min_select", "max_select", "cancelable")),
     "map_node": Layout(("kind",), ("row", "col", "visited", "current")),
     "relic": Layout(("kind", "status"), ("counter", "stack_count")),
     "power": Layout(("kind", "stack_type", "power_type"), ("amount",)),
@@ -88,6 +88,67 @@ SCALES = {
     "amount": 100.0,
 }
 
+# Protocol-defined values must not depend on which examples happened to be sampled.
+PROTOCOL_CATEGORIES = {
+    "context:phase": (
+        "combat_play",
+        "map_select",
+        "card_select",
+        "card_reward",
+        "bundle_select",
+        "shop",
+        "event_choice",
+        "rest_site",
+        "game_over",
+        "reward_screen",
+    ),
+    "context:boss": ("unknown",),
+    "card:zone": ("hand", "deck", "draw", "discard", "exhaust", "play", "offer"),
+    "card:cost_kind": ("fixed", "x", "unplayable"),
+    "card:star_cost_kind": ("fixed", "x", "not_applicable", "unknown"),
+    **{
+        f"card:{flag}": ("false", "true")
+        for flag in ("exhaust_on_next_play", "retain_this_turn", "sly_this_turn")
+    },
+    "terminal:kind": ("victory", "defeat"),
+    "prompt:kind": ("card_select", "card_reward", "bundle_select"),
+    "prompt:source": (
+        "unknown",
+        "choose_option",
+        "select_map_node",
+        "take_reward",
+        "buy_card",
+        "buy_relic",
+        "buy_potion",
+        "remove_card",
+        "end_turn",
+    ),
+    "choice:action": (
+        "choose_option",
+        "buy_card",
+        "buy_relic",
+        "buy_potion",
+        "remove_card",
+        "leave_room",
+    ),
+    "choice:context": ("shop", "rest_site", "event_choice"),
+    "attribute:source": ("instance", "visible", "keyword"),
+    "card_effect:effect_type": ("enchantment", "affliction"),
+    "reward:kind": ("gold", "potion", "relic", "card", "special_card"),
+    "reward:model_id": ("none",),
+}
+PROTOCOL_RELATIONS = (
+    "owned_by",
+    "effect_of",
+    "attribute_of",
+    "intent_of",
+    "choice_in",
+    "candidate_for",
+    "member_of",
+    "map_edge",
+    "offered_by",
+)
+
 
 @dataclass(frozen=True)
 class Vocabulary:
@@ -131,8 +192,8 @@ class Vocabulary:
     @classmethod
     def from_observations(cls, observations: Sequence[Observation]) -> "Vocabulary":
         """Build a frozen snapshot for a declared corpus; unseen categories fail closed."""
-        categories: dict[str, set[str]] = {}
-        relations: set[str] = set()
+        categories = {key: set(values) for key, values in PROTOCOL_CATEGORIES.items()}
+        relations = set(PROTOCOL_RELATIONS)
         for observation in observations:
             if observation.protocol != "autospire-v1" or observation.game_build != "24724944":
                 raise ProtocolError("vocabulary version mismatch")

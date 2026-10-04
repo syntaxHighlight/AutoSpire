@@ -83,3 +83,71 @@ def test_optional_empty_selection_and_raw_command_validation():
     raw["autospire"]["prompt"]["min_select"] = 1
     with pytest.raises(ProtocolError, match="bounds"):
         ActionSpace.from_response(raw)
+
+
+def test_cancelable_selection_allows_empty_but_not_partial_required_set():
+    raw = fixture()["before"]
+    raw["decision"] = "card_select"
+    raw["autospire"]["legal_actions"] = []
+    raw["autospire"]["prompt"] = {
+        "kind": "card_select",
+        "min_select": 2,
+        "max_select": 2,
+        "cancelable": True,
+        "candidates": [{"ref": "card-a", "index": 0}, {"ref": "card-b", "index": 1}],
+    }
+    space = ActionSpace.from_response(raw)
+    assert "finish" in space.options(("select_cards",))
+    assert "finish" not in space.options(("select_cards", "card-a"))
+    command = space.command(("select_cards", "finish"), revision=space.revision)
+    assert command["args"] == {"indices": ""}
+    assert space.tokens(command, revision=space.revision) == ("select_cards", "finish")
+    with pytest.raises(ProtocolError):
+        space.command(("select_cards", "card-a", "finish"), revision=space.revision)
+
+
+def test_command_to_tokens_roundtrip_including_ordered_selection():
+    raw = fixture()["before"]
+    space = ActionSpace.from_response(raw)
+    for tokens, command in space.commands.items():
+        assert space.tokens(command, revision=space.revision) == tokens
+    raw["decision"] = "card_select"
+    raw["autospire"]["legal_actions"] = []
+    raw["autospire"]["prompt"] = {
+        "kind": "card_select",
+        "min_select": 0,
+        "max_select": 2,
+        "candidates": [{"ref": "card-a", "index": 0}, {"ref": "card-b", "index": 1}],
+    }
+    space = ActionSpace.from_response(raw)
+    for tokens in [("select_cards", "finish"), ("select_cards", "card-b", "card-a", "finish")]:
+        command = space.command(tokens, revision=space.revision)
+        assert space.tokens(command, revision=space.revision) == tokens
+    with pytest.raises(ProtocolError, match="stale"):
+        space.tokens(command, revision="old")
+
+
+def test_all_fixture_legal_commands_roundtrip_even_without_demonstrations():
+    from autospire.policy import SYMBOLS
+
+    checked = 0
+
+    def visit(value):
+        nonlocal checked
+        if isinstance(value, dict):
+            if "decision" in value and "legal_actions" in value.get("autospire", {}):
+                space = ActionSpace.from_response(value)
+                for tokens, command in space.commands.items():
+                    assert tokens[0] in SYMBOLS
+                    assert space.tokens(command, revision=space.revision) == tokens
+                    assert space.command(tokens, revision=space.revision) == command
+                    checked += 1
+            for child in value.values():
+                visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+
+    for path in (Path(__file__).parent / "fixtures").glob("*.json"):
+        visit(json.loads(path.read_text()))
+    assert checked > 100

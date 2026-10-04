@@ -96,3 +96,25 @@ def test_nested_relation_vectors_preserve_attribute_binding_and_multiplicity():
     torch.testing.assert_close(vectors[0, 0], vectors[1, 1])
     torch.testing.assert_close(vectors[0, 1], vectors[1, 0])
     assert not torch.allclose(vectors[0, 0], vectors[2, 0])
+
+
+@pytest.mark.parametrize(
+    "entity_type,field,value",
+    [("card", "retain_this_turn", "true"), ("context", "boss", "VANTOM_BOSS")],
+)
+def test_catalog_covers_legal_values_absent_from_training(entity_type, field, value):
+    fixture = json.loads((Path(__file__).parent / "fixtures/combat-extended.json").read_text())
+    original = CombatAdapter(game_build="24724944", ascension=0).encode(fixture["before"])
+    original = replace(
+        original,
+        entities=(next(e for e in original.entities if e.entity_type == entity_type),),
+        relations=(),
+    )
+    catalog = json.loads((Path(__file__).parents[1] / "data/catalog-24724944.json").read_text())
+    vocabulary = Vocabulary.from_observations([original]).with_catalog(catalog)
+    entity = next(e for e in original.entities if e.entity_type == entity_type)
+    unseen = replace(entity, categories={**entity.categories, field: value})
+    observation = replace(
+        original, entities=tuple(unseen if e.ref == entity.ref else e for e in original.entities)
+    )
+    collate([observation], vocabulary)

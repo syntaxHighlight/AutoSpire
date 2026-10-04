@@ -1,12 +1,12 @@
 """Capture two observations per character and one extra Silent effect-expiration state."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
 from autospire.actions import ActionSpace
 from autospire.engine import EngineClient
+from autospire.provenance import engine_provenance
 
 
 def main() -> None:
@@ -49,14 +49,10 @@ def main() -> None:
                     ("end_turn",), revision=next_space.revision
                 )
             print(character, before["decision"], "->", after["decision"])
-    root = Path(__file__).resolve().parents[1]
     payload = {
         "provenance": {
             "game_build": "24724944",
-            "engine_commit": "084d1aa3d8e118ca7ce8d8774ad16d6be9c92367",
-            "extension_sha256": hashlib.sha256(
-                (root / "integrations/sts2-cli/AutoSpireObservation.cs").read_bytes()
-            ).hexdigest(),
+            **engine_provenance(args.engine),
             "ascension": 10,
             "seed": "autospire-roles-04",
             "scenario": "debug enter_room; not a natural run trajectory",

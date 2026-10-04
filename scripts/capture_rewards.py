@@ -1,13 +1,13 @@
 """Bounded native card-reward capture with reroll, selection and a second reward skip."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
 from autospire.actions import ActionSpace
 from autospire.engine import EngineClient
 from autospire.observation import ObservationAdapter
+from autospire.provenance import engine_provenance
 
 
 def main() -> None:
@@ -71,12 +71,6 @@ def main() -> None:
         steps.append({"before": state, "action": ("leave_rewards",), "after": after})
         state = after
         assert state["decision"] == "map_select"
-    root = Path(__file__).resolve().parents[1]
-    sources = [
-        root / "integrations/sts2-cli/AutoSpireObservation.cs",
-        root / "integrations/sts2-cli/AutoSpireRewards.cs",
-        root / "scripts/patch_engine.py",
-    ]
     args.output.write_text(
         json.dumps(
             {
@@ -84,11 +78,7 @@ def main() -> None:
                     "game_build": "24724944",
                     "ascension": 0,
                     "seed": "autospire-reward-06",
-                    "engine_commit": "084d1aa3d8e118ca7ce8d8774ad16d6be9c92367",
-                    "sources_sha256": {
-                        str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
-                        for p in sources
-                    },
+                    **engine_provenance(args.engine),
                     "scenario": "debug relic/potion injection and enter_room; not a natural run",
                 },
                 "steps": steps,

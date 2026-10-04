@@ -1,0 +1,169 @@
+[
+  {
+    "source_run": "b79e145b04f11684",
+    "expected_action": "select_cards",
+    "events": [
+      {
+        "t": "header",
+        "s": 0,
+        "seed": "9ERP6R00D4PW",
+        "character": "IRONCLAD",
+        "ascension": 10
+      },
+      {
+        "t": "outcome",
+        "s": 7,
+        "floor": 1,
+        "act": 1,
+        "decision_id": 1,
+        "decision_type": "event",
+        "outcome": "chosen",
+        "option_index": 1,
+        "option_id": "NEOW.pages.INITIAL.options.LEAD_PAPERWEIGHT"
+      },
+      {
+        "t": "pick",
+        "s": 9,
+        "floor": 1,
+        "act": 1,
+        "n_picked": 1,
+        "selector": "human",
+        "cards": [
+          {
+            "c": 12,
+            "id": "DRAMATIC_ENTRANCE",
+            "up": 0
+          }
+        ]
+      },
+      {
+        "t": "outcome",
+        "s": 14,
+        "floor": 1,
+        "act": 1,
+        "decision_id": 2,
+        "decision_type": "map_node",
+        "outcome": "chosen",
+        "option_index": 1,
+        "option_id": "5,1"
+      }
+    ],
+    "provenance": {
+      "game_build": "v0.111.0+41cef1ea",
+      "replay_version": 7,
+      "scope": "Minimal public replay decision prefix; account fields and unrelated events removed",
+      "source": "https://spire-codex.com/api/runs/b79e145b04f11684/replay"
+    }
+  },
+  {
+    "source_run": "53fb39bf43b79345",
+    "expected_action": "select_card_reward",
+    "events": [
+      {
+        "t": "header",
+        "s": 0,
+        "seed": "A8ZZ04VLU0HS",
+        "character": "REGENT",
+        "ascension": 5
+      },
+      {
+        "t": "outcome",
+        "s": 7,
+        "floor": 1,
+        "act": 1,
+        "decision_id": 1,
+        "decision_type": "event",
+        "outcome": "chosen",
+        "option_index": 1,
+        "option_id": "NEOW.pages.INITIAL.options.KALEIDOSCOPE"
+      },
+      {
+        "t": "decision",
+        "s": 9,
+        "decision_id": 2,
+        "decision_type": "card_reward",
+        "options": [
+          {
+            "option_index": 0,
+            "option_kind": "card",
+            "option_id": "PULL_AGGRO",
+            "instance_id": 12,
+            "up": 0,
+            "presented": true,
+            "selectable": true
+          },
+          {
+            "option_index": 1,
+            "option_kind": "card",
+            "option_id": "LOOP",
+            "instance_id": 13,
+            "up": 0,
+            "presented": true,
+            "selectable": true
+          },
+          {
+            "option_index": 2,
+            "option_kind": "card",
+            "option_id": "WHIRLWIND",
+            "instance_id": 14,
+            "up": 0,
+            "presented": true,
+            "selectable": true
+          }
+        ]
+      },
+      {
+        "t": "decision",
+        "s": 10,
+        "decision_id": 3,
+        "decision_type": "card_reward",
+        "options": [
+          {
+            "option_index": 0,
+            "option_kind": "card",
+            "option_id": "BODY_SLAM",
+            "instance_id": 15,
+            "up": 0,
+            "presented": true,
+            "selectable": true
+          },
+          {
+            "option_index": 1,
+            "option_kind": "card",
+            "option_id": "BORROWED_TIME",
+            "instance_id": 16,
+            "up": 0,
+            "presented": true,
+            "selectable": true
+          },
+          {
+            "option_index": 2,
+            "option_kind": "card",
+            "option_id": "PREPARED",
+            "instance_id": 17,
+            "up": 0,
+            "presented": true,
+            "selectable": true
+          }
+        ]
+      },
+      {
+        "t": "acquire",
+        "s": 11,
+        "floor": 1,
+        "act": 1,
+        "decision_id": 3,
+        "source": "reward",
+        "c": 16,
+        "id": "BORROWED_TIME",
+        "option_index": 1
+      }
+    ],
+    "provenance": {
+      "game_build": "v0.111.0+41cef1ea",
+      "replay_version": 7,
+      "scope": "Minimal public replay decision prefix; account fields and unrelated events removed",
+      "source": "https://spire-codex.com/api/runs/53fb39bf43b79345/replay"
+    }
+  }
+]

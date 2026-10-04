@@ -1,13 +1,13 @@
 """Capture a bounded, controlled Gambler's Brew selection and its resulting state."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
 from autospire.actions import ActionSpace
 from autospire.engine import EngineClient
 from autospire.observation import ObservationAdapter
+from autospire.provenance import engine_provenance
 
 
 def main() -> None:
@@ -49,7 +49,6 @@ def main() -> None:
         assert before["autospire"]["prompt"]["source"] == "POTION.GAMBLERS_BREW"
         discarded = {c["ref"] for c in after["autospire"]["cards"] if c["zone"] == "discard"}
         assert set(pair) <= discarded
-    root = Path(__file__).resolve().parents[1]
     args.output.write_text(
         json.dumps(
             {
@@ -57,10 +56,7 @@ def main() -> None:
                     "game_build": "24724944",
                     "ascension": 0,
                     "seed": "autospire-prompts-06",
-                    "engine_commit": "084d1aa3d8e118ca7ce8d8774ad16d6be9c92367",
-                    "extension_sha256": hashlib.sha256(
-                        (root / "integrations/sts2-cli/AutoSpireObservation.cs").read_bytes()
-                    ).hexdigest(),
+                    **engine_provenance(args.engine),
                     "scenario": "debug potion injection and enter_room; not a natural run",
                 },
                 "before": before,

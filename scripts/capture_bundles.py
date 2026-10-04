@@ -1,13 +1,13 @@
 """Capture native Scroll Boxes pickup, selection, and the resulting deck."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
 from autospire.actions import ActionSpace
 from autospire.engine import EngineClient
 from autospire.observation import ObservationAdapter
+from autospire.provenance import engine_provenance
 
 
 def main() -> None:
@@ -41,12 +41,6 @@ def main() -> None:
         )
         deck = {c["ref"] for c in after["autospire"]["cards"] if c["zone"] == "deck"}
         assert set(selected["cards"]) <= deck
-    root = Path(__file__).resolve().parents[1]
-    sources = [
-        root / "integrations/sts2-cli/AutoSpireObservation.cs",
-        root / "integrations/sts2-cli/AutoSpireRewards.cs",
-        root / "scripts/patch_engine.py",
-    ]
     args.output.write_text(
         json.dumps(
             {
@@ -55,12 +49,8 @@ def main() -> None:
                     "ascension": 0,
                     "runtime": "9.0.20",
                     "seed": "autospire-probe-01",
-                    "engine_commit": "084d1aa3d8e118ca7ce8d8774ad16d6be9c92367",
+                    **engine_provenance(args.engine),
                     "scenario": "Neow option0 then debug native Scroll Boxes obtain; not a natural run",
-                    "sources_sha256": {
-                        str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
-                        for p in sources
-                    },
                 },
                 "before": before,
                 "action": prefix,
