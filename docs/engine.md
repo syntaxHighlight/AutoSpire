@@ -23,6 +23,8 @@ UV_CACHE_DIR=.local/uv-cache uv run --project . python scripts/probe_environment
 
 无头兼容层只补齐实际需要的方法签名和表现层调用，不重新实现游戏规则。已修复的 `Node.GetIndex(bool)`、`Callable.From<T>(Func<T>)` 行为由子仓库 `tests/GodotStubs.Smoke` 和主仓库 `tests/test_godot_compatibility.py` 约束。特殊卡牌奖励使用原生领取流程；读取私有 `_card` 字段的适配边界需要在升级游戏版本时重新验证。
 
+删牌奖励以 `card_removal` 暴露，沿用原生领取与选牌流程；新建词表包含此类别，已有冻结词表不会自动扩展。重放器按遗物奖励的选择开始记录提交动作，并用同房间的完成记录核对嵌套效果。卡包选择要求卡牌与升级等级完整匹配，适配层在恢复原生操作前记录选择证据。Amalgamator 与 PunchOff 的兼容补丁仅在测试运行时缺少游戏节点时省略屏幕震动，保留删牌、加牌、奖励和事件完成逻辑。这些行为由 `tests/test_replay_reward_recovery.py` 的真实引擎测试覆盖。
+
 采集脚本记录实际提交、dirty 状态和源码哈希。`.local/`、子仓库 `lib/` 和构建输出不进入版本控制；长期最小测试输入位于 `tests/fixtures`。
 
 ## 本地源码迁移

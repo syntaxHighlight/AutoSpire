@@ -134,7 +134,7 @@ PROTOCOL_CATEGORIES = {
     "choice:context": ("shop", "rest_site", "event_choice"),
     "attribute:source": ("instance", "visible", "keyword"),
     "card_effect:effect_type": ("enchantment", "affliction"),
-    "reward:kind": ("gold", "potion", "relic", "card", "special_card"),
+    "reward:kind": ("gold", "potion", "relic", "card", "special_card", "card_removal"),
     "reward:model_id": ("none",),
 }
 PROTOCOL_RELATIONS = (

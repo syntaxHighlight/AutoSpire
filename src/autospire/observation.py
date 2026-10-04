@@ -165,7 +165,8 @@ class ObservationAdapter:
                 raise ProtocolError("missing reward entries")
             for reward in extension["rewards"]:
                 if (
-                    reward["kind"] not in {"gold", "potion", "relic", "card", "special_card"}
+                    reward["kind"]
+                    not in {"gold", "potion", "relic", "card", "special_card", "card_removal"}
                     or type(reward["enabled"]) is not bool
                 ):
                     raise ProtocolError("invalid reward entry")

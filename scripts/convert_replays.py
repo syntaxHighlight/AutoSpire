@@ -690,6 +690,32 @@ def replay_restarts(logs):
     return branches, canonical
 
 
+def reward_completion(logs, index, kind, decision_id, model_id=None):
+    """Bind an input to its completion within this room, including nested rewards."""
+    if decision_id is None:
+        return None
+    for event in logs[index + 1 :]:
+        if event["t"] in {
+            "room",
+            "room_exit",
+            "header",
+            "resume",
+            "gap",
+            "console",
+            "end",
+            "replay_pause",
+        }:
+            break
+        if (
+            event["t"] == "resolve"
+            and event.get("reward_kind") == kind
+            and event.get("decision_id") == decision_id
+            and (model_id is None or event.get("id") == model_id)
+        ):
+            return event["s"]
+    return None
+
+
 def convert(logs, engine, *, unlock_profile="all"):
     if unlock_profile not in {"all", "ironclad3_locked", "ironclad6_locked"}:
         raise ValueError("Unsupported unlock profile")
@@ -775,6 +801,7 @@ def _convert_segment(logs, engine, *, unlock_profile="all"):
     em = {}
     expected_hand = []
     selection_offers = {}
+    started_rewards = {}
     started_rest = None
     removal_cost = None
     awaiting_flush_check = False
@@ -1119,6 +1146,35 @@ def _convert_segment(logs, engine, *, unlock_profile="all"):
                     recorded_upgrades[e["c"]] = {"id": e["id"], "count": previous["count"] + 1}
                 if t == "decision":
                     selection_offers[e["decision_id"]] = e
+                    # The recorder emits relic_reward when selection starts, whereas
+                    # resolve follows all nested effects (including card selection).
+                    if (
+                        e.get("decision_type") == "relic_reward"
+                        and state["decision"] == "reward_screen"
+                    ):
+                        options = e.get("options", [])
+                        check(
+                            len(options) == e.get("n_presented") == e.get("n_selectable") == 1
+                            and options[0].get("option_kind") == "relic"
+                            and options[0].get("presented") is True
+                            and options[0].get("selectable") is True,
+                            "invalid relic reward offer",
+                        )
+                        model_id = options[0]["option_id"]
+                        completion = reward_completion(
+                            logs, index, "RelicReward", e["decision_id"], model_id
+                        )
+                        check(completion is not None, "missing relic reward completion")
+                        matches = [
+                            r
+                            for r in state["autospire"]["rewards"]
+                            if r["kind"] == "relic" and r["model_id"] == "RELIC." + model_id
+                        ]
+                        check(len(matches) == 1, "relic reward offer mismatch")
+                        check(completion not in started_rewards, "duplicate reward start")
+                        started_rewards[completion] = matches[0]
+                        act(("take_reward", matches[0]["ref"]))
+                        checks["early_relic_reward"] += 1
                     if (
                         e.get("decision_type") == "rest"
                         and state["decision"] == "rest_site"
@@ -1655,6 +1711,48 @@ def _convert_segment(logs, engine, *, unlock_profile="all"):
                         expected_hand.remove(e["c"])
                     checks["pre_action_hand"] += 1
                 elif t == "pick" and e.get("selector") == "human":
+                    if state["decision"] == "bundle_select":
+                        observed = {c["ref"]: c for c in state["autospire"]["cards"]}
+                        signature = [("CARD." + c["id"], c.get("up", 0)) for c in e["cards"]]
+                        bundles = [
+                            b
+                            for b in state["autospire"]["prompt"]["candidates"]
+                            if [(observed[r]["kind"], observed[r]["upgrade"]) for r in b["cards"]]
+                            == signature
+                        ]
+                        check(
+                            len(bundles) == 1 and e["n_picked"] == len(signature),
+                            "bundle selection mismatch",
+                        )
+                        command("select_bundle", {"bundle_index": bundles[0]["index"]})
+                        consume_pick(e)
+                        check(
+                            all(
+                                any(c["ref"] == ref for c in cards("deck"))
+                                for ref in bundles[0]["cards"]
+                            ),
+                            "selected bundle not added to deck",
+                        )
+                        checks["bundle_selection"] += 1
+                        continue
+                    if (
+                        state["decision"] == "reward_screen"
+                        and e.get("decision_type") == "deck_select_remove"
+                    ):
+                        rewards = [
+                            r for r in state["autospire"]["rewards"] if r["kind"] == "card_removal"
+                        ]
+                        completion = reward_completion(
+                            logs, index, "CardRemovalReward", e.get("decision_id")
+                        )
+                        check(
+                            len(rewards) == 1 and completion is not None,
+                            "card removal reward mismatch",
+                        )
+                        check(completion not in started_rewards, "duplicate reward start")
+                        started_rewards[completion] = rewards[0]
+                        act(("take_reward", rewards[0]["ref"]))
+                        checks["card_removal_reward"] += 1
                     space = ActionSpace.from_response(state)
                     if space.selection is None:
                         if "selections" in state.get("replay_evidence", {}):
@@ -1973,7 +2071,31 @@ def _convert_segment(logs, engine, *, unlock_profile="all"):
                     "GoldReward",
                     "PotionReward",
                     "RelicReward",
+                    "CardRemovalReward",
                 ):
+                    if seq in started_rewards:
+                        reward = started_rewards.pop(seq)
+                        check(
+                            not any(
+                                r["ref"] == reward["ref"]
+                                for r in state["autospire"].get("rewards", [])
+                            ),
+                            "reward still pending at completion",
+                        )
+                        if reward["kind"] == "relic":
+                            check(
+                                any(
+                                    r["kind"] == reward["model_id"]
+                                    for r in state["autospire"]["relics"]
+                                ),
+                                "completed relic reward not owned",
+                            )
+                        checks["reward_completion"] += 1
+                        continue
+                    check(
+                        e["reward_kind"] != "CardRemovalReward",
+                        "card removal without recorded selection",
+                    )
                     kind = {"GoldReward": "gold", "PotionReward": "potion", "RelicReward": "relic"}[
                         e["reward_kind"]
                     ]
