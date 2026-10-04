@@ -1,0 +1,48 @@
+# 本地引擎
+
+游戏固定为 Steam public-beta build `24724944`（`v0.111.0+41cef1ea`），执行运行时固定 .NET `9.0.20`。仅使用隔离的游戏副本，不修改 Steam 安装，不提交或分发游戏 DLL。早期 .NET 10 实验存在 Harmony 补丁失败，不能作为有效运行配置。
+
+## 构建与执行
+
+引擎唯一源码位于 `vendor/sts2-cli` submodule；不再维护 `integrations/sts2-cli` 副本或字符串替换安装器。先按子仓库 `setup.sh` 准备本地依赖，再从项目根执行：
+
+```sh
+DOTNET_CLI_HOME="$PWD/.local/dotnet-home" NUGET_PACKAGES="$PWD/.local/nuget" \
+  dotnet build vendor/sts2-cli/src/Sts2Headless/Sts2Headless.csproj
+export AUTOSPIRE_DOTNET="$PWD/.local/dotnet-runtime/dotnet"
+export AUTOSPIRE_ENGINE="$PWD/vendor/sts2-cli"
+UV_CACHE_DIR=.local/uv-cache uv run --project . python scripts/probe_environment.py \
+  --engine vendor/sts2-cli --output .local/probe.jsonl
+```
+
+原游戏 DLL 的首次验证 SHA256 为 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`；上游 setup 处理后的隔离副本为 `6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711`。最新实际引擎与 DLL 指纹以 [V1 验收](validation/replay-v1-100.md) 为准；首次真实出牌证据保存在 `tests/fixtures/combat-roundtrip.json`。
+
+## 源码边界
+
+`autospire-observation-v2` 的 `autospire.state` 是 Python 观察与动作解析的共同决策快照。v2 缺失快照时明确失败，不回退混用 CLI 顶层字段；v1 历史夹具仍可读取。`AutoSpireOperations.cs` 统一等待决策、挂起操作、选择后续执行及错误传播，奖励、事件、商店通过原生游戏操作执行。
+
+无头兼容层只补齐实际需要的方法签名和表现层调用，不重新实现游戏规则。已修复的 `Node.GetIndex(bool)`、`Callable.From<T>(Func<T>)` 行为由子仓库 `tests/GodotStubs.Smoke` 和主仓库 `tests/test_godot_compatibility.py` 约束。特殊卡牌奖励使用原生领取流程；读取私有 `_card` 字段的适配边界需要在升级游戏版本时重新验证。
+
+采集脚本记录实际提交、dirty 状态和源码哈希。`.local/`、子仓库 `lib/` 和构建输出不进入版本控制；长期最小测试输入位于 `tests/fixtures`。
+
+## 本地源码迁移
+
+定制提交未发布，`.gitmodules` 暂指向上游，上游不能提供这些本地提交。旧 `.local/sts2-cli-autospire.bundle` 只保存生成当时的 Git 源码历史，不包含后续未提交修改、游戏 DLL 或构建产物，不能据此恢复最新 V1 工作区。V1 引擎源码现已保存为本地提交 `fdd1a3e`；迁移时应使用包含该提交的源码或重新生成的 bundle。
+
+需要迁移时，先保存所需源码修改为本地提交，再生成并校验 bundle：
+
+```sh
+git -C vendor/sts2-cli bundle create "$PWD/.local/sts2-cli-autospire.bundle" autospire
+git -C vendor/sts2-cli bundle verify "$PWD/.local/sts2-cli-autospire.bundle"
+```
+
+在已取得匹配主仓库 gitlink、且 `vendor/sts2-cli` 尚不存在的新工作副本中，传入 bundle 后执行：
+
+```sh
+git submodule init
+git clone -b autospire /absolute/path/sts2-cli-autospire.bundle vendor/sts2-cli
+git submodule absorbgitdirs vendor/sts2-cli
+git submodule update --no-fetch vendor/sts2-cli
+```
+
+游戏依赖和运行时仍需单独准备。当前验收不是仅凭一个 Git 提交即可复现的已发布发行版。

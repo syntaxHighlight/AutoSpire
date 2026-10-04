@@ -1,7 +1,46 @@
-.local/
-.venv/
+# Local runtime, replay downloads, captures, backups and models
+/.local/
+/.venv/
+/outputs/
+/checkpoints/
+/runs/
+*.log
+*.jsonl
+*.jsonl.gz
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.bundle
+
+# Python caches, packaging and coverage
 __pycache__/
+*.py[cod]
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 *.egg-info/
+/build/
+/dist/
+.coverage
+.coverage.*
+/htmlcov/
+/coverage.xml
+
+# Native build products and game binaries
+bin/
+obj/
+*.dll
+*.pdb
+
+# Local credentials, editor state and OS metadata
+.env
+.env.*
+!.env.example
+.DS_Store
+._*
+/.idea/
+/.vscode/
+*.swp
+*.swo
+*~

@@ -14,4 +14,4 @@
 
 ## Completion
 
-完成日期：2026-10-02。真实选路、地图重排/过滤与 Boss 连通测试通过；Winged Boots 非相邻节点真实受控测试通过。证据及复现见 `docs/validation/map-05.md`。
+完成日期：2026-10-02。真实选路、地图重排/过滤与 Boss 连通测试通过；Winged Boots 非相邻节点真实受控测试通过。证据及复现见 `docs/validation/protocol.md`。

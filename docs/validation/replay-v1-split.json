@@ -1,0 +1,47 @@
+{
+  "dataset_version": "replay-v1-2026-10-04",
+  "random_seed": 42,
+  "independent_groups": 22,
+  "split_runs": {
+    "train": [
+      "b79e145b04f11684",
+      "143c566acbf16ff0",
+      "79ad6e9c890a70c0",
+      "33aa17883752e74b",
+      "5c32db88746d7b06",
+      "815349adb7b3bead",
+      "1403f1b33bd5f818",
+      "43f3bd98de614dfa",
+      "72cf6af304088aef",
+      "eef07dd513f68b6f",
+      "3e90115f87c51c78",
+      "e91197f5611b3232",
+      "00e7dd27c0de0fa6",
+      "2390aac8b5b567b1",
+      "71ba2b98b6963c1d",
+      "792515faa8fdcf03",
+      "ced8d96f6e665110",
+      "214374ead492f78e",
+      "6941a4ef19ec84bb",
+      "acbae33a8533c7ea",
+      "216c7092668b31e9",
+      "03647743b9c30421",
+      "38ed28465f068247",
+      "6b2c081a9f85103f",
+      "0672d25947a3ca02",
+      "53fb39bf43b79345",
+      "601ffc5072cbc0dc",
+      "f0eace23188483b5",
+      "7599b461001b9f07"
+    ],
+    "validation": [
+      "c6a70109c143c896",
+      "e5acfb6d413d87ff",
+      "134e051d648605d7",
+      "1e128426c174ddd6",
+      "2326304ca15081a8",
+      "8e0fd3e7c77bb4e2",
+      "2a05b0b9bfe6c124"
+    ]
+  }
+}

@@ -14,4 +14,4 @@
 
 ## Completion
 
-完成日期：2026-10-02。固定 build 24724944 与 sts2-cli commit 084d1aa3d8e118ca7ce8d8774ad16d6be9c92367。真实 Strike 出牌验证能量 3→2、目标 HP 8→2。复现方法、字段缺口及证据见 `docs/validation/environment-01.md`；这不代表全游戏兼容。
+完成日期：2026-10-02。固定 build 24724944 与 sts2-cli commit 084d1aa3d8e118ca7ce8d8774ad16d6be9c92367。真实 Strike 出牌验证能量 3→2、目标 HP 8→2。复现方法、字段缺口及证据见 `docs/engine.md`；这不代表全游戏兼容。

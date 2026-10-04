@@ -13,7 +13,7 @@
 
 ## Completion
 
-2026-10-02：完成。原生奖励选择、重抽、第二份奖励跳过、Scroll Boxes 卡包与多选已接通。复现与范围见 [验证记录](../../../docs/validation/prompts-06.md)。相关动作/提示/真实引擎回归 8 项通过，mypy 与 ruff 通过。发现并修正 .NET 10 导致 Harmony 补丁未生效的问题，当前执行固定 .NET 9.0.20；历史夹具不倒填来源。后续 07 继续接商店、事件、休息处。
+2026-10-02：完成。原生奖励选择、重抽、第二份奖励跳过、Scroll Boxes 卡包与多选已接通。复现与范围见 [验证记录](../../../docs/validation/protocol.md)。相关动作/提示/真实引擎回归 8 项通过，mypy 与 ruff 通过。发现并修正 .NET 10 导致 Harmony 补丁未生效的问题，当前执行固定 .NET 9.0.20；历史夹具不倒填来源。后续 07 继续接商店、事件、休息处。
 
 ## Comments
 
@@ -21,4 +21,4 @@
 
 ## Final review correction
 
-最终审查补全非卡牌奖励：原生金币、药水、遗物及卡牌奖励统一进入 `reward_screen`，策略显式领取、跳过或离开；槽满药水可先丢弃再领取。新增真实 `reward-screen.json` 及 `capture_reward_screen.py`，覆盖 Scroll Boxes 后续卡包。卡牌 Skip 依照原生返回值保留奖励，允许重新打开；`leave_rewards` 明确跳过剩余奖励。详见 [最终审查](../../../docs/validation/final-review.md)。
+最终审查补全非卡牌奖励：原生金币、药水、遗物及卡牌奖励统一进入 `reward_screen`，策略显式领取、跳过或离开；槽满药水可先丢弃再领取。新增真实 `reward-screen.json` 及 `capture_reward_screen.py`，覆盖 Scroll Boxes 后续卡包。卡牌 Skip 依照原生返回值保留奖励，允许重新打开；`leave_rewards` 明确跳过剩余奖励。详见 [最终审查](../../../docs/validation/protocol.md)。

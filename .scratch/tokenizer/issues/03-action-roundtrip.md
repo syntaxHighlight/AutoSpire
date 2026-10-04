@@ -15,4 +15,4 @@
 
 ## Completion
 
-完成日期：2026-10-02。真实引擎验证无目标出牌、目标与无目标药水、结束回合和新选牌提示；前缀和旧 revision 拒绝测试通过。复现与范围见 `docs/validation/actions-03.md`。
+完成日期：2026-10-02。真实引擎验证无目标出牌、目标与无目标药水、结束回合和新选牌提示；前缀和旧 revision 拒绝测试通过。复现与范围见 `docs/validation/protocol.md`。

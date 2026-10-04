@@ -4,7 +4,9 @@
 
 ## 当前进度
 
-任务 01–09 已完成：实体张量、分步合法动作、完整决策阶段代表性样本，以及约 32 万参数的稠密 Transformer 接入。CPU/MPS 前向、反向、保存加载及基准已验证，详见 [模型报告](docs/validation/model-08.md)。最终验证为 43 项测试全部通过（含真实引擎与 MPS），见 [最终审查](docs/validation/final-review.md)。[公开 replay 调查](docs/validation/replay-09.md)表明可支持部分局部选择监督，但不能直接构造完整战斗行为克隆数据；尚未训练通关策略。
+任务 01–09 已完成：实体张量、分步合法动作、完整决策阶段代表性样本，以及约 32 万参数的稠密 Transformer 接入。CPU/MPS 前向、反向、保存加载及基准已验证，详见 [模型报告](docs/validation/model.md)。已完成首次 bootstrap（见同一模型报告），尚未验证自主通关能力。
+
+路径重放工具 V1 已收尾。[最新 100 条验收](docs/validation/replay-v1-100.md)：16 条完整重放（15 条死亡、1 条胜利，其中 1 条使用推断解锁配置）；36 条轨迹提供 357 场已校验战斗、7,741 个动作样本，全部通过编码审计。新数据划分为 29 条训练轨迹、7 条验证轨迹，本轮未训练模型。统计以这次验收为准。协议覆盖见 [协议验证](docs/validation/protocol.md)。
 
 ## Python 开发环境
 
@@ -21,21 +23,29 @@ CPU 测试不需要安装游戏。测试夹具记录来源及游戏版本；游�
 
 ## 本地真实环境
 
-先阅读 [环境验证报告](docs/validation/environment-01.md)，准备固定版本的 sts2-cli 与游戏副本。应用项目的观察扩展后重新构建：
+引擎源码由 `vendor/sts2-cli` submodule 管理，直接修改该仓库中的 C# 源码并创建子仓库提交；不再运行字符串替换安装器。先阅读 [本地引擎说明](docs/engine.md)，准备固定版本的游戏副本。新环境在子仓库内按其 `setup.sh` 准备本地游戏依赖，再从项目根构建：
 
 ```sh
-python3 scripts/patch_engine.py .local/wuhao21-sts2-cli-084d1aa
-dotnet build .local/wuhao21-sts2-cli-084d1aa/src/Sts2Headless/Sts2Headless.csproj
+dotnet build vendor/sts2-cli/src/Sts2Headless/Sts2Headless.csproj
 export AUTOSPIRE_DOTNET="$PWD/.local/dotnet-runtime/dotnet"
-python3 scripts/probe_environment.py \
-  --engine .local/wuhao21-sts2-cli-084d1aa \
+export AUTOSPIRE_ENGINE="$PWD/vendor/sts2-cli"
+uv run --project . python scripts/probe_environment.py \
+  --engine vendor/sts2-cli \
   --output .local/probe.jsonl
 ```
 
 运行必须使用 .NET 9（本机验证版本 9.0.20）。可以通过微软 dotnet-install 脚本，将 `--runtime dotnet --version 9.0.20 --install-dir "$PWD/.local/dotnet-runtime" --no-path` 安装到项目内；已在 PATH 安装 .NET 9 时无需设置 `AUTOSPIRE_DOTNET`。禁止向 .NET 10 跨主版本滚动：上游 Harmony 在该环境补丁失败，卡包会自动选择。项目扩展会检查此条件并明确终止。
 
-`.local/` 是未提交的运行支持与临时证据目录；构建依赖、第三方源码和游戏 DLL 保留于此。长期最小夹具在 tests/fixtures，结论在 docs/validation。清理时仅处理本任务创建且不再使用的产物。
+当前定制提交仅在本地；`.gitmodules` 暂留上游 URL，上游没有这些提交，其他机器不能仅靠 `git submodule update --init` 恢复它们。迁移与本地 bundle 恢复方法见 [本地引擎说明](docs/engine.md)。后续发布定制仓库时，再修改 URL。
+
+`.local/` 是未提交的运行支持与临时证据目录；子仓库的 `lib/`、构建输出也被忽略，游戏 DLL 不纳入任何 Git 提交。长期最小夹具在 tests/fixtures，结论在 docs/validation。文档只保留当前说明、最新验收及必要的模型基准证据；被新验收替代的阶段报告不继续堆积。
 
 ## 当前协议限制
 
-词表由明确观察语料与 `data/catalog-24724944.json` 的静态目录合并并冻结，随模型保存。目录覆盖注册模型 ID，动态事件选项等仍需语料；未知类别或关系明确报错。代表性验证不等于穷举所有机制。模型采用 PyTorch 与 Transformers 层栈，CPU/MPS 均支持；本机 batch=4 的极小模型实测 CPU 更快。
+支持进程内战斗重载、检查点一致的未完成事件重载，以及存档点牌组匹配，具体条件见 [V1 验收](docs/validation/replay-v1-100.md)。不精确实例映射仅按存档点牌组的顺序及完整属性校验，不搜索排列或候选分支。水晶球操作恢复已停止投入；缺少揭格／工具输入时明确停止，只保留此前通过校验的完整战斗。
+
+含控制台命令或缺少开局的日志整局排除，包括此前已验证片段。转换结果记录 `replay_eligibility_version=1`；训练入口拒绝未经筛选的旧样本。特定解锁配置可在全程校验通过后接受，但必须绑定原始日志哈希，记录为推断配置；同一源轨迹只导出一份样本。配置见 [replay-profiles-v1.json](data/replay-profiles-v1.json)。
+
+V1 不承诺所有公开日志都能恢复；环境不兼容、输入缺失和剩余适配差异见最新验收报告。完整胜利路径包含 [Architect 剧情对话归一化](docs/validation/replay-v1-100.md)，仍要求原生胜利结算通过。选牌取消权限和[特殊卡牌奖励](docs/validation/protocol.md)已改变观察／词表，旧模型需要迁移或重训。
+
+词表由协议固定类别/关系、明确观察语料与 `data/catalog-24724944.json` 的静态目录合并并冻结，随模型保存。布尔值、阶段、牌区等不依赖训练样本；目录覆盖注册模型 ID 和游戏枚举，并使用与观察一致的 Boss 标识。动态事件选项等仍需语料；未知类别或关系明确报错。词表改变后需重新训练或显式迁移检查点，不能按旧索引直接复用权重。代表性验证不等于穷举所有机制。模型采用 PyTorch 与 Transformers 层栈，CPU/MPS 均支持；本机 batch=4 的极小模型实测 CPU 更快。
