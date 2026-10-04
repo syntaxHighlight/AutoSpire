@@ -302,7 +302,7 @@ def cached_journal(path, expected_hash, listed_build=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--cache-manifest", type=Path, default=Path("data/replay-manifest-v1.json"))
+    parser.add_argument("--cache-manifest", type=Path, required=True)
     parser.add_argument("--max-candidates", type=int, default=6000)
     parser.add_argument("--max-downloads", type=int, default=6000)
     parser.add_argument("--max-body-bytes", type=int, default=1024 * 1024 * 1024)

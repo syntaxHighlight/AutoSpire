@@ -3,7 +3,13 @@ name = "autospire"
 version = "0.1.0"
 description = "Observable entity encoding for Slay the Spire 2 policies"
 requires-python = ">=3.12"
-dependencies = ["torch>=2.8", "transformers>=4.56"]
+dependencies = [
+    "pyyaml>=6",
+    "rich>=13",
+    "tensorboard>=2.20",
+    "torch>=2.8",
+    "transformers>=4.56",
+]
 
 [dependency-groups]
 dev = ["pytest>=8", "mypy>=1.15", "ruff>=0.12"]

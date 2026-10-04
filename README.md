@@ -51,3 +51,17 @@ uv run --project . python scripts/probe_environment.py \
 V1 不承诺所有公开日志都能恢复；环境不兼容、输入缺失和剩余适配差异见最新验收报告。完整胜利路径包含 [Architect 剧情对话归一化](docs/validation/replay-v1-100.md)，仍要求原生胜利结算通过。选牌取消权限和[特殊卡牌奖励](docs/validation/protocol.md)已改变观察／词表，旧模型需要迁移或重训。
 
 词表由协议固定类别/关系、训练观察与 `data/catalog-24724944.json` 的静态目录合并并冻结，随模型保存。目录包含注册模型、古代事件选项声明、事件页面和可见属性名称等；同一模型或事件选项在实体、候选和提示来源中[共享身份索引及 embedding](docs/validation/vocabulary.md)。未知类别或关系仍明确报错，训练默认不再过滤未覆盖类别。共享身份已更新 tensor schema，旧 checkpoint 需要重训或显式迁移。代表性验证不等于穷举所有机制。模型采用 PyTorch 与 Transformers 层栈，CPU/MPS 均支持；历史极小模型 batch=4 的本机实测 CPU 更快。
+
+
+## 训练实验
+
+模型尺寸、Muon/AdamW、训练设备与日志由 [YAML 配置](configs/train/muon-d128.yaml)管理：
+
+```sh
+uv run --project . python -u scripts/bootstrap_policy.py --config configs/train/muon-d128.yaml
+uv run --project . tensorboard --logdir .local/training --host 127.0.0.1 --port 6006
+```
+
+第二条命令在另一个终端运行，浏览器打开 http://127.0.0.1:6006。
+命令行可覆盖 YAML；每次实验需使用独立输出目录。完整说明见
+[训练配置与可视化](docs/validation/model.md#yaml-实验配置与训练可视化)。

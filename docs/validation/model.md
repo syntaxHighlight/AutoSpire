@@ -58,4 +58,183 @@ uv run --project . python scripts/benchmark_policy.py --device mps --steps 10 --
 
 训练使用 182 个动作；验证原有 163 个，其中 98 个因旧词表未覆盖类别被排除，剩余 65 个动作、51 个非强制决策。验证 token 交叉熵从 0.7656 降至 0.5632，非强制完整动作匹配率从 1.96% 到 39.22%（20/51）。这些指标只说明旧训练管线可运行，不能作为当前数据、词表或自主通关能力的成绩。缺少玩家标识时也不能保证玩家独立性。
 
-后续补齐了固定类别、目录和动作映射，重放 V1 已重新筛选数据并通过全量编码审计，但没有重训模型。旧数据和检查点位于 `.local/bootstrap-100/`；训练入口为 `scripts/bootstrap_policy.py --dataset <经过当前资格筛选的数据集> --epochs 8`。旧转换结果不能绕过当前整局排除规则直接复用。
+后续补齐了固定类别、目录和动作映射，重放 V1 已重新筛选数据并通过全量编码审计，但没有重训模型。2026-10-04 已清理旧的 `.local/bootstrap-100/` 原始日志、转换结果和检查点，仅保留历史指标。当前训练使用 `.local/replay-decisions-2026-10-04/`，入口见下文。
+
+## 调整训练配置与 Muon
+
+训练入口支持 `--dimension`（默认 64）、`--encoder-layers`（2）、
+`--decoder-layers`（1）、`--heads`（4）。维度必须能被头数整除。
+FFN 宽度固定为维度的 4 倍，实体类别嵌入宽度和关系传播轮数仍由协议实现固定。
+`--max-entities`（4096）和 `--max-action-tokens`（512）是资源上限，
+不是截断长度；越界报错。完整模型配置随 checkpoint 保存。
+
+默认优化器仍为 AdamW，便于复现旧入口行为。传入 `--optimizer muon` 启用
+PyTorch 原生 Muon：隐藏线性层的二维权重使用 Muon，所有嵌入、归一化、
+偏置以及符号／指针输出头使用 AdamW。两个优化器共用一次反向传播和全局梯度裁剪。
+参见 [PyTorch Muon 文档](https://docs.pytorch.org/docs/stable/generated/torch.optim.Muon.html)。
+若环境没有原生 Muon，明确报错，不静默退回 AdamW；当前锁定的 PyTorch 2.14.1 支持它。
+
+以下命令使用当前模型尺寸和最新数据；学习率是实验起点，尚未在完整数据上调优：
+
+```sh
+UV_CACHE_DIR=.local/uv-cache uv run --project . python -u scripts/bootstrap_policy.py \
+  --dataset .local/replay-decisions-2026-10-04 \
+  --output .local/train-muon-d64 \
+  --dimension 64 --encoder-layers 2 --decoder-layers 1 --heads 4 \
+  --optimizer muon --muon-lr 0.02 --muon-momentum 0.95 \
+  --lr 0.0003 --weight-decay 0.01 --epochs 8 --batch-size 16
+```
+
+`--lr` 控制 AdamW 学习率，`--muon-lr` 单独控制 Muon；权重衰减同时应用于两者。
+Muon 使用原生默认的 Nesterov、5 次 Newton–Schulz 迭代及默认学习率缩放规则。
+训练默认使用 CPU、4 线程、种子 42，可由配置调整；training.seed 控制初始化和训练打乱，data.split_seed 独立控制数据划分。
+可将维度改为 128 做容量对照，头数仍可为 4；同时更换输出目录以保留实验结果。
+增大维度会提高参数量及内存开销，不能直接沿用不同尺寸的旧权重。
+
+指标写入输出目录的 `bootstrap-metrics.json`，包含训练参数、优化器分组参数量和每轮指标；
+模型在全部 epoch 完成后写入 `model/`。不传 `--output` 时仍写入数据集目录。
+非恢复运行使用已有训练产物的输出目录会被拒绝，避免覆盖模型或混合曲线；支持下述断点续训；尚无自动最佳模型保存。
+
+
+## YAML 实验配置与训练可视化
+
+完整配置示例位于 [muon-d128.yaml](../../configs/train/muon-d128.yaml)。
+在项目根目录执行：
+
+```sh
+uv sync
+UV_CACHE_DIR=.local/uv-cache uv run --project . python -u scripts/bootstrap_policy.py \
+  --config configs/train/muon-d128.yaml
+```
+
+命令行参数优先于 YAML，YAML 优先于默认值。比如对照更大模型：
+
+```sh
+uv run --project . python -u scripts/bootstrap_policy.py \
+  --config configs/train/muon-d128.yaml \
+  --dimension 128 --output .local/training/muon-d128
+```
+
+YAML 按 model、optimizer、training、data、output、logging 分组；
+未知字段、重复键、错误类型及无效参数会报错。相对路径统一相对于启动工作目录
+（上述命令使用项目根），不相对于 YAML 文件。最终生效配置包含所有默认值和覆盖值，
+保存在输出目录的 resolved-config.yaml，可作为下一次运行的配置，但需覆盖输出目录。
+旧的纯命令行启动方式继续支持。
+
+training.device 可选 cpu、mps、cuda；不可用的设备明确报错，不自动回退。
+模型、输入及保存后重载模型都使用指定设备。当前新增训练流程只在 CPU 上验收，
+Muon 的 MPS/CUDA 运行尚未验证。training.threads 控制 PyTorch CPU 线程数。
+
+默认开启 TensorBoard。在另一个终端启动：
+
+```sh
+uv run --project . tensorboard --logdir .local/training --host 127.0.0.1 --port 6006
+```
+
+浏览器打开 http://127.0.0.1:6006，可比较该目录下不同实验。
+事件文件位于每个实验的 tensorboard/。接入使用
+[PyTorch SummaryWriter](https://docs.pytorch.org/docs/stable/tensorboard.html)。
+
+- step 横轴：训练 batch 的 token 交叉熵、裁剪前梯度范数、Muon/AdamW 各自学习率。
+- epoch 横轴：训练／验证 token 交叉熵、验证完整动作匹配率、随机合法前缀基线、
+  非强制决策数、每轮训练耗时（不含验证）。
+- 初始验证记录在 epoch 0，之后每轮写入并刷新；有效配置记录在文本面板。
+
+logging.log_every（默认 50）控制 step 指标与终端进度的记录间隔，
+每轮第一个 batch 也记录；事件最多约 10 秒自动刷新一次。
+加载数据及初始验证期间有阶段提示，曲线需等待对应计算完成。
+设置 logging.tensorboard: false 或传 --no-tensorboard 可关闭事件写入，
+JSON 指标与最终配置仍保留。writer 在正常结束或异常退出时关闭。
+这些是离线模仿指标，不代表自主游戏胜率。
+
+
+## 流式读取与数据拆分
+
+训练不再缓存全部 Observation 和 ActionSpace。先流式扫描训练来源构建词表，
+再逐条预检查训练／验证来源，保留计数和类别错误统计；之后每轮重新打开压缩文件。
+完整预检查仍发生在第一次训练前，因此启动需要扫描时间，但不会保留全部样本。
+验证来源不参与词表构建；缺失类别默认失败，显式允许排除时仍记录准确排除数。
+动作合法性、关系与编码检查保持启用。
+
+data 配置支持：
+
+```yaml
+data:
+  dataset: .local/replay-decisions-2026-10-04
+  shuffle_buffer: 256
+  validation_fraction: 0.2
+  split_seed: 42
+  allow_vocabulary_exclusions: false
+```
+
+- shuffle_buffer 是常驻打乱缓冲区的样本数上限（正整数），不是字节上限。
+  每轮先打乱训练来源顺序，再用有界缓冲区混合样本；每条样本恰好使用一次，
+  包括最后不足一个 batch 的部分。它不是全局均匀随机排列。
+  内存主要取决于缓冲区、batch、词表和模型；轨迹索引与统计仍常驻内存。
+- validation_fraction 表示分给验证集的玩家／种子连通组比例，必须在 0 和 1 之间；
+  四舍五入并保证训练、验证至少各一组。由于组大小不同，样本比例不保证恰好相同。
+  目前只有训练集与验证集，没有额外测试集。
+- split_seed 固定时，相同来源列表和比例产生相同划分；调整 training.seed 不改变划分。
+  数据集来源变化后划分可能改变。共享玩家或种子的轨迹始终留在同一集合；
+  仅一组时明确拒绝训练，不回退到逐样本随机划分。
+- 验证集按来源顺序流式读取，不打乱。实际 run 划分、可用样本数和排除数仍写入
+  bootstrap-metrics.json；现有数据目录中的 split.json 不会自动导入。
+
+命令行对应 --shuffle-buffer、--validation-fraction、--split-seed。
+减小缓冲区能降低样本常驻内存，代价是混合程度下降；每轮重新解压和编码也增加 CPU/I/O 开销。
+
+
+## Step 检查点与断点恢复
+
+配置文件支持以下设置（示例已启用）：
+
+```yaml
+checkpoint:
+  every_steps: 100
+  every_epoch: true
+  keep_last: 2
+  resume: ""
+```
+
+every_steps 表示每完成多少次优化更新保存一次，0 关闭按 step 保存。
+every_epoch 控制完整训练和验证一轮后额外保存。
+keep_last 为保留的最近检查点份数，至少为 1。
+文件写入临时文件后原子替换，再清理超出份数的旧文件。
+检查点位于输出目录 checkpoints/，文件名带累计 step 和下一步所在 epoch。
+两种保存触发点均计入保留份数。
+
+中断后，把 resume 改成 latest（从同一输出目录选择最近检查点），
+或在命令行传 --resume latest；也可指定某个 .pt 文件路径。
+恢复旧于当前输出最新记录的检查点时需指定新输出目录。
+epochs 是目标总轮数，不是追加轮数；可以增加。
+模型、优化器、batch 大小、种子、数据拆分及设备等训练参数必须保持一致；
+保存频率、日志参数和输出目录允许改变。
+
+检查点包含模型、Muon/AdamW 状态、Python/PyTorch/设备随机数状态、
+global step、轮内累计损失、指标历史，以及打乱缓冲区索引和读取进度。
+恢复会重新做词表及数据检查，并校验来源文件内容与目录的哈希，
+拒绝数据、词表或 schema 变化。缓冲区通过重新扫描当前轮已读取部分来重建，
+不重新执行这些样本的梯度更新；因此恢复不是即时跳转，压缩数据扫描仍有成本。
+缓冲区排空阶段和最后不足一个 batch 的恢复也受支持。
+
+恢复后的 TensorBoard 写入同一实验目录下独立 resume 子运行，
+以避免旧事件中的 step 与 epoch 两种坐标混淆。模型更新指标保持累计，
+轮内恢复的 train_seconds 只统计本次进程执行该轮的耗时。
+CPU 测试验证了模拟轮内中断后，最终参数与不中断训练逐元素相同；
+MPS/CUDA 续训尚未在本机验收。训练进程仍须重新启动，旧进程不会自动应用新代码。
+
+## 终端进度与 Ctrl+C
+
+终端使用 Rich 显示一条阶段进度和最近 6 条日志的固定面板，
+包含词表构建、覆盖检查、训练 batch、验证 batch 和最终保存阶段。
+不再连续打印 JSON；完整指标仍写入 JSON 和 TensorBoard。
+logging.log_every 控制 step 摘要和 TensorBoard step 指标频率，进度每个 batch 更新。
+
+训练更新期间第一次 Ctrl+C 请求安全停止：完成当前 batch 的两个优化器更新，
+立即保存一个检查点（不受 every_steps 间隔限制），关闭日志 writer 后以退出码 130 退出，
+不打印 KeyboardInterrupt traceback。随后可用 --resume latest 恢复。
+再次 Ctrl+C 将立即中断，保留此前已完整写入的检查点，不保存半次更新。
+
+预检查、验证或最终模型保存阶段收到 Ctrl+C 会直接干净退出；
+这些阶段不尝试将进行中的操作写成新检查点。没有已保存检查点时，
+需要重新启动；有检查点时从最近一次完整保存恢复。正在运行的旧进程必须重启才会采用新行为。

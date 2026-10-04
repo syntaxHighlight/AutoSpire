@@ -73,3 +73,418 @@ def test_unknown_categories_fail_training_unless_exclusion_is_explicit():
     )
     assert valid == []
     assert len(errors) == 2
+
+
+@pytest.mark.parametrize("optimizer_name", ["adamw", "muon"])
+def test_optimizer_partition_and_real_policy_update(optimizer_name):
+    import json
+
+    import torch
+
+    from autospire.actions import ActionSpace
+    from autospire.observation import ObservationAdapter
+    from autospire.policy import PolicyModel
+    from autospire.tensors import Vocabulary, collate
+
+    torch.set_num_threads(2)
+    sample = json.loads((Path(__file__).parent / "fixtures/card-selection.json").read_text())
+    observation = ObservationAdapter(game_build="24724944", ascension=0).encode(sample["before"])
+    vocabulary = Vocabulary.from_observations([observation])
+    args = _module.parse_args([
+        "--dataset", "unused", "--optimizer", optimizer_name,
+        "--dimension", "32", "--encoder-layers", "1", "--decoder-layers", "2",
+    ])
+    model = PolicyModel(_module.model_config(args, vocabulary))
+    assert model.policy_config.dimension == 32
+    assert len(model.decoder.layer) == 2
+    optimizers = _module.build_optimizers(model, args)
+    assigned = [p for opt in optimizers for group in opt.param_groups for p in group["params"]]
+    assert len({id(p) for p in assigned}) == len(assigned)
+    assert {id(p) for p in assigned} == {id(p) for p in model.parameters()}
+    if optimizer_name == "muon":
+        muon_ids = {id(p) for g in optimizers[0].param_groups for p in g["params"]}
+        assert isinstance(optimizers[0], torch.optim.Muon)
+        assert all(p.ndim == 2 for g in optimizers[0].param_groups for p in g["params"])
+        assert id(model.encoder.layer[0].attention.self.query.weight) in muon_ids
+        for module in model.modules():
+            if isinstance(module, (torch.nn.Embedding, torch.nn.LayerNorm)):
+                assert all(id(p) not in muon_ids for p in module.parameters())
+        for head in (model.symbol_head, model.pointer_query, model.pointer_key):
+            assert id(head.weight) not in muon_ids
+
+    watched = [model.encoder.layer[0].attention.self.query.weight, model.symbols.weight]
+    before = [p.detach().clone() for p in watched]
+    space = ActionSpace.from_response(sample["before"])
+    for _ in range(2):
+        for opt in optimizers:
+            opt.zero_grad(set_to_none=True)
+        loss = model.loss(model.encode(collate([observation], vocabulary)),
+                          [space], [tuple(sample["action"])])
+        assert torch.isfinite(loss)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        for opt in optimizers:
+            opt.step()
+    assert all(torch.isfinite(p).all() for p in model.parameters())
+    assert all(not torch.equal(old, new) for old, new in zip(before, watched, strict=True))
+
+
+@pytest.mark.parametrize("flag,value", [
+    ("--batch-size", "0"), ("--epochs", "-1"), ("--lr", "nan"),
+    ("--muon-lr", "0"), ("--muon-momentum", "1"), ("--weight-decay", "-1"),
+])
+def test_training_rejects_invalid_options(flag, value):
+    with pytest.raises(SystemExit):
+        _module.parse_args(["--dataset", "unused", flag, value])
+
+
+@pytest.mark.parametrize("tensorboard", [True, False])
+def test_muon_training_cli_saves_configuration_and_model(tmp_path, monkeypatch, tensorboard):
+    import gzip
+    import json
+    import sys
+
+    import yaml
+
+    dataset = tmp_path / "dataset"
+    converted = dataset / "converted"
+    converted.mkdir(parents=True)
+    sample = json.loads((Path(__file__).parent / "fixtures/card-selection.json").read_text())
+    rows = []
+    for name in ("a", "b"):
+        rows.append({
+            "run_hash": name, "player_group": name, "seed_hash": name,
+            "samples": 1, "replay_eligibility_version": 1, "ascension": 0,
+        })
+        with gzip.open(converted / f"{name}.samples.jsonl.gz", "wt") as target:
+            target.write(json.dumps({"observation": sample["before"], "action": sample["action"]})
+                         + "\n")
+    (dataset / "conversion-summary.json").write_text(json.dumps(rows))
+    output = tmp_path / "experiment"
+    config = tmp_path / "train.yaml"
+    config.write_text(yaml.safe_dump({
+        "data": {"dataset": str(dataset)},
+        "output": {"directory": str(output)},
+        "optimizer": {"name": "muon", "muon_lr": 0.01},
+        "model": {"dimension": 32, "encoder_layers": 1},
+        "training": {"epochs": 3, "seed": 17, "threads": 2},
+        "logging": {"tensorboard": tensorboard, "log_every": 1},
+    }))
+    monkeypatch.setattr(sys, "argv", [
+        "bootstrap_policy", "--config", str(config), "--epochs", "1",
+    ])
+    _module.main()
+    report = json.loads((output / "bootstrap-metrics.json").read_text())
+    assert report["checkpoint_reload_verified"]
+    assert len(report["epochs"]) == 1
+    assert report["training_config"]["muon_lr"] == 0.01
+    assert [group["type"] for group in report["optimizer_groups"]] == ["Muon", "AdamW"]
+    config = json.loads((output / "model/config.json").read_text())
+    assert config["dimension"] == 32
+    assert config["encoder_layers"] == 1
+    assert not (dataset / "model").exists()
+    resolved = yaml.safe_load((output / "resolved-config.yaml").read_text())
+    assert resolved["training"]["epochs"] == 1
+    assert report["seed"] == 17
+    assert resolved["logging"]["tensorboard"] is tensorboard
+    if tensorboard:
+        from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+        events = EventAccumulator(str(output / "tensorboard" / "initial")).Reload()
+        assert len(events.Scalars("train/step_token_ce")) == 1
+        assert events.Scalars("learning_rate/Muon")[0].value == pytest.approx(0.01)
+        assert events.Scalars("learning_rate/AdamW")[0].value == pytest.approx(0.0003)
+        validation = events.Scalars("validation/token_ce")
+        assert [event.step for event in validation] == [0, 1]
+        assert validation[-1].value == pytest.approx(report["epochs"][0]["validation"]["token_ce"])
+        assert events.Scalars("loss/train")[0].value == pytest.approx(
+            report["epochs"][0]["train_token_ce"]
+        )
+    else:
+        assert not (output / "tensorboard").exists()
+    with pytest.raises(ValueError, match="already contains"):
+        _module.main()
+
+
+
+def test_yaml_precedence_and_resolved_roundtrip(tmp_path):
+    import yaml
+
+    config = tmp_path / "experiment.yaml"
+    config.write_text(
+        "model:\n  dimension: 128\noptimizer:\n  name: muon\n"
+        "data:\n  dataset: example\n  allow_vocabulary_exclusions: true\n"
+        "training:\n  seed: 17\nlogging:\n  tensorboard: true\n"
+    )
+    args = _module.parse_args([
+        "--config", str(config), "--dimension", "32", "--no-tensorboard",
+        "--no-allow-vocabulary-exclusions",
+    ])
+    assert args.dimension == 32
+    assert args.optimizer == "muon"
+    assert args.seed == 17
+    assert args.epochs == 8
+    assert not args.tensorboard
+    assert not args.allow_vocabulary_exclusions
+    config.write_text(yaml.safe_dump(_module.resolved_config(args)))
+    restored = _module.parse_args(["--config", str(config)])
+    assert _module.resolved_config(restored) == _module.resolved_config(args)
+
+
+@pytest.mark.parametrize("text", [
+    "unknown: {}",
+    "model:\n  dimensoin: 64",
+    "model:\n  dimension: true",
+    "model:\n  dimension: '64'",
+    "training:\n  device: mystery",
+    "optimizer:\n  name: mystery",
+    "optimizer:\n  adamw_lr: .nan",
+    "logging:\n  tensorboard: 'false'",
+    "training:\n  threads: 0",
+    "model:\n  dimension: 32\n  dimension: 64",
+    "model: []",
+    "[]",
+])
+def test_yaml_rejects_bad_configuration(tmp_path, text):
+    config = tmp_path / "bad.yaml"
+    config.write_text(text)
+    with pytest.raises(SystemExit):
+        _module.parse_args(["--config", str(config), "--dataset", "unused"])
+
+
+def test_buffered_shuffle_is_bounded_repeatable_and_complete():
+    import random
+
+    read = 0
+
+    def source():
+        nonlocal read
+        for i in range(10000):
+            read += 1
+            yield i
+
+    stream = _module.buffered_shuffle(source(), 8, random.Random(7))
+    first = next(stream)
+    assert read <= 9  # buffer plus one incoming sample, not the full source
+    result = [first, *stream]
+    assert sorted(result) == list(range(10000))
+    assert result == list(_module.buffered_shuffle(range(10000), 8, random.Random(7)))
+    assert result != list(_module.buffered_shuffle(range(10000), 8, random.Random(8)))
+    assert list(_module.buffered_shuffle(range(3), 8, random.Random(7)))
+
+
+def test_stream_batches_include_tail_without_reading_ahead():
+    read = []
+
+    def source():
+        for i in range(7):
+            read.append(i)
+            yield i
+
+    batches = _module.sample_batches(source(), 3)
+    assert next(batches) == [0, 1, 2]
+    assert read == [0, 1, 2]
+    assert list(batches) == [[3, 4, 5], [6]]
+
+
+def test_reader_opens_later_runs_only_when_consumed(tmp_path):
+    import gzip
+    import json
+
+    converted = tmp_path / "converted"
+    converted.mkdir()
+    sample = json.loads((Path(__file__).parent / "fixtures/card-selection.json").read_text())
+    with gzip.open(converted / "a.samples.jsonl.gz", "wt") as target:
+        target.write(json.dumps({"observation": sample["before"], "action": sample["action"]}) + "\n")
+    rows = [{"run_hash": name, "ascension": 0, "samples": 1} for name in ("a", "missing")]
+    stream = _module.read_samples(tmp_path, rows)
+    assert next(stream)[2] == tuple(sample["action"])
+    with pytest.raises(FileNotFoundError):
+        next(stream)
+    # Each pass reopens the source instead of consuming a stored list.
+    assert len(list(_module.read_samples(tmp_path, rows[:1]))) == 1
+
+
+def test_configurable_split_preserves_groups_and_nonempty_partitions():
+    rows = [
+        {"run_hash": str(i), "player_group": str(i), "seed_hash": str(i)}
+        for i in range(10)
+    ]
+    validation, groups = split_runs(rows, seed=9, validation_fraction=0.3)
+    assert groups == 10 and len(validation) == 3
+    assert split_runs(rows, seed=9, validation_fraction=0.3)[0] == validation
+    assert split_runs(rows, seed=10, validation_fraction=0.3)[0] != validation
+    assert len(split_runs(rows, validation_fraction=0.99)[0]) == 9
+    assert len(split_runs(rows, validation_fraction=0.01)[0]) == 1
+    args = _module.parse_args([
+        "--dataset", "unused", "--validation-fraction", "0.3",
+        "--split-seed", "9", "--seed", "17", "--shuffle-buffer", "8",
+    ])
+    assert args.split_seed == 9 and args.seed == 17 and args.shuffle_buffer == 8
+
+
+def test_streaming_pipeline_retains_only_buffer_and_batches():
+    import random
+    import weakref
+
+    live = weakref.WeakSet()
+    peak = 0
+
+    class Sample:
+        pass
+
+    def source():
+        nonlocal peak
+        for _ in range(1000):
+            item = Sample()
+            live.add(item)
+            peak = max(peak, len(live))
+            yield item
+
+    count = 0
+    for batch in _module.sample_batches(
+        _module.buffered_shuffle(source(), 16, random.Random(42)), 7,
+    ):
+        count += len(batch)
+    assert count == 1000
+    # Previous consumer batch + next batch + shuffle buffer and generator locals.
+    assert peak <= 16 + 2 * 7 + 3
+
+
+@pytest.mark.parametrize("flag,value", [
+    ("--shuffle-buffer", "0"),
+    ("--validation-fraction", "0"),
+    ("--validation-fraction", "1"),
+    ("--validation-fraction", "nan"),
+    ("--split-seed", "-1"),
+])
+def test_stream_configuration_rejects_invalid_bounds(flag, value):
+    with pytest.raises(SystemExit):
+        _module.parse_args(["--dataset", "unused", flag, value])
+
+
+@pytest.mark.parametrize("interrupt_kind", ["crash", "sigint"])
+def test_mid_epoch_checkpoint_resume_matches_uninterrupted_training(
+    tmp_path, monkeypatch, interrupt_kind,
+):
+    import gzip
+    import json
+    import sys
+
+    import torch
+
+    dataset = tmp_path / "data"
+    (dataset / "converted").mkdir(parents=True)
+    sample = json.loads((Path(__file__).parent / "fixtures/card-selection.json").read_text())
+    rows = []
+    for name in ("a", "b"):
+        rows.append({"run_hash": name, "player_group": name, "seed_hash": name,
+                     "samples": 5, "replay_eligibility_version": 1, "ascension": 0})
+        with gzip.open(dataset / "converted" / f"{name}.samples.jsonl.gz", "wt") as target:
+            for _ in range(5):
+                target.write(json.dumps({
+                    "observation": sample["before"], "action": sample["action"],
+                }) + "\n")
+    (dataset / "conversion-summary.json").write_text(json.dumps(rows))
+    common = [
+        "bootstrap_policy", "--dataset", str(dataset), "--optimizer", "muon",
+        "--dimension", "16", "--encoder-layers", "1", "--epochs", "2",
+        "--batch-size", "2", "--shuffle-buffer", "2", "--no-tensorboard",
+        "--checkpoint-every-steps", "1", "--checkpoint-keep-last", "2",
+    ]
+    reference = tmp_path / "reference"
+    interrupted = tmp_path / "interrupted"
+    monkeypatch.setattr(sys, "argv", common + ["--output", str(reference)])
+    _module.main()
+    save = _module.save_checkpoint
+
+    def interrupt(*args, **kwargs):
+        save(*args, **kwargs)
+        raise RuntimeError("simulated interruption")
+
+    monkeypatch.setattr(sys, "argv", common + ["--output", str(interrupted)])
+    if interrupt_kind == "crash":
+        monkeypatch.setattr(_module, "save_checkpoint", interrupt)
+        with pytest.raises(RuntimeError, match="simulated"):
+            _module.main()
+        monkeypatch.setattr(_module, "save_checkpoint", save)
+    else:
+        import signal
+
+        original_step = torch.optim.Muon.step
+
+        def signal_during_update(self, *args, **kwargs):
+            result = original_step(self, *args, **kwargs)
+            signal.raise_signal(signal.SIGINT)
+            return result
+
+        monkeypatch.setattr(torch.optim.Muon, "step", signal_during_update)
+        assert _module.main() == 130
+        monkeypatch.setattr(torch.optim.Muon, "step", original_step)
+    monkeypatch.setattr(sys, "argv", common + [
+        "--output", str(interrupted), "--resume", "latest",
+    ])
+    _module.main()
+    left = torch.load(sorted((reference / "checkpoints").glob("*.pt"))[-1], weights_only=True)
+    right = torch.load(sorted((interrupted / "checkpoints").glob("*.pt"))[-1], weights_only=True)
+    assert left["step"] == right["step"] == 6
+    for key in left["model"]:
+        torch.testing.assert_close(left["model"][key], right["model"][key], rtol=0, atol=0)
+    for a, b in zip(left["report"]["epochs"], right["report"]["epochs"], strict=True):
+        assert a["train_token_ce"] == b["train_token_ce"]
+        assert a["validation"] == b["validation"]
+    assert len(list((interrupted / "checkpoints").glob("*.pt"))) == 2
+    # Model size or data changes must not silently resume.
+    monkeypatch.setattr(sys, "argv", common + [
+        "--output", str(interrupted), "--resume", "latest", "--dimension", "32",
+    ])
+    with pytest.raises(ValueError, match="configuration"):
+        _module.main()
+
+
+def test_shuffle_state_restores_both_filling_and_draining():
+    import random
+
+    for consumed in (2, 9):
+        stream = _module.ResumableShuffle(iter(range(11)), 4, random.Random(7))
+        prefix = [next(stream) for _ in range(consumed)]
+        restored = _module.ResumableShuffle(
+            iter(range(11)), 4, random.Random(99), stream.state_dict(),
+        )
+        remaining = list(stream)
+        assert list(restored) == remaining
+        assert sorted(prefix + remaining) == list(range(11))
+
+
+def test_ctrl_c_during_preflight_exits_without_traceback(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setattr(sys, "argv", [
+        "bootstrap_policy", "--dataset", str(tmp_path / "data"),
+        "--output", str(tmp_path / "run"), "--no-tensorboard",
+    ])
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(_module, "train", interrupted)
+    try:
+        result = _module.main()
+    except KeyboardInterrupt:
+        pytest.fail("Ctrl+C escapes main and produces a traceback")
+    assert result == 130
+
+
+def test_rich_log_panel_is_bounded_and_plain_text():
+    from rich.console import Console
+
+    ui = _module.TrainingUI()
+    for index in range(20):
+        ui.log(f"message {index} [not markup]")
+    console = Console(record=True, width=100)
+    console.print(ui.render())
+    text = console.export_text()
+    assert "训练日志" in text
+    assert "message 19 [not markup]" in text
+    assert "message 0 " not in text
+    assert len(ui.messages) == 6

@@ -16,7 +16,7 @@ from autospire.replay_compatibility import game_version_matches
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", type=Path, default=Path("data/replay-manifest-v1.json"))
+    parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--engine", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--run-hash")

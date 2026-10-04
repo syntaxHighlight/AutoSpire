@@ -1,0 +1,36 @@
+model:
+  dimension: 128
+  encoder_layers: 4
+  decoder_layers: 1
+  heads: 8
+  max_entities: 4096
+  max_action_tokens: 512
+optimizer:
+  name: muon
+  muon_lr: 0.02
+  muon_momentum: 0.95
+  adamw_lr: 0.0003
+  weight_decay: 0.01
+training:
+  epochs: 4
+  batch_size: 32
+  seed: 42
+  device: mps
+  threads: 4
+data:
+  dataset: .local/replay-decisions-2026-10-04
+  shuffle_buffer: 256
+  validation_fraction: 0.1
+  split_seed: 42
+  allow_vocabulary_exclusions: false
+output:
+  directory: .local/training/muon-d128
+logging:
+  tensorboard: true
+  log_every: 5
+
+checkpoint:
+  every_steps: 1000
+  every_epoch: true
+  keep_last: 2
+  resume: ""

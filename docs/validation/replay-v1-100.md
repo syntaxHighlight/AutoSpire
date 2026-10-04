@@ -59,28 +59,14 @@ Architect 的 `RUN_MANAGER` 死亡属于原生胜利清理。只在连续编号�
 - 全批报告核对原始日志哈希、100 条结果唯一性、转换器及引擎指纹一致性、样本数量、配置一致性、排除来源零样本和观察中无 `replay_evidence`。
 - 按玩家或种子相连分组：22 个独立组，固定随机种子 42，29 条训练轨迹、7 条验证轨迹。词表仅从训练观察和固定目录构建；全量 7,741 个样本通过编码及合法动作往返审计。
 
-机器证据：[逐条验收](replay-v1-100.json)、[数据划分](replay-v1-split.json)、[编码审计](replay-v1-encoding.json)、[引擎源码指纹](replay-v1-engine.json)。固定输入见 [manifest](../../data/replay-manifest-v1.json)，配置见 [profiles](../../data/replay-profiles-v1.json)。逐条验收记录未压缩原始日志和样本 SHA256，以及转换器和实际 DLL 指纹。
+机器证据：[逐条验收](replay-v1-100.json)、[数据划分](replay-v1-split.json)、[编码审计](replay-v1-encoding.json)、[引擎源码指纹](replay-v1-engine.json)。历史配置见 [profiles](../../data/replay-profiles-v1.json)。逐条验收记录未压缩原始日志和样本 SHA256，以及转换器和实际 DLL 指纹；旧固定输入清单已随原始日志清理。
 
 使用游戏 build 24724944、.NET 9.0.20。引擎基准提交为 `42a868173c0ab04836778c51786c48d53c45be13`，包含尚未提交的本地修改；源码指纹与实际 DLL 指纹才代表本轮运行版本，单独检出该提交不能复现。验收运行当时未创建提交或发布仓库。随后按用户要求将同一引擎源码提交为 `fdd1a3e`；已核对全部 C# 源码哈希与本次证据一致，保留原始运行 provenance。
 
-## 本地复现
+## 历史输入清理
 
-从项目根执行，先按 README 准备游戏依赖并构建当前引擎。固定 manifest 引用已有 `.local/bootstrap-100/raw/` 原始文件，必须保留这些文件，且哈希应一致；不应重新抽取“最新 100 条”代替本批输入。原始游戏 DLL、日志与生成样本没有纳入版本控制。
+2026-10-04 按用户决定清理 `.local/bootstrap-100/` 及 `data/replay-manifest-v1.json`：其中仍被当前数据清单引用的 38 份原始日志已迁入 `.local/replay-census-2026-10-04/raw/`，核对内容哈希并更新清单路径；其余旧日志、转换结果和模型已删除。不再维护这批固定 100 局的本地复现，以上结果仅作为历史证据保留。
 
-```sh
-mkdir -p .local/replay-v1-2026-10-04
-cp data/replay-manifest-v1.json .local/replay-v1-2026-10-04/manifest.json
-export AUTOSPIRE_DOTNET="$PWD/.local/dotnet-runtime/dotnet"
-export AUTOSPIRE_ENGINE="$PWD/vendor/sts2-cli"
-export UV_CACHE_DIR=.local/uv-cache
-uv run --project . python scripts/convert_replays.py \
-  --dataset .local/replay-v1-2026-10-04 --engine vendor/sts2-cli \
-  --profiles data/replay-profiles-v1.json
-uv run --project . python scripts/report_replays.py \
-  --dataset .local/replay-v1-2026-10-04 --output .local/replay-v1-report.json
-uv run --project . python scripts/audit_replay_encoding.py \
-  --dataset .local/replay-v1-2026-10-04 \
-  --split docs/validation/replay-v1-split.json --output .local/replay-v1-encoding.json
-```
+当前数据集与转换命令见[决策样本提取](replay-decisions.md)。保留 `.local/replay-decisions-2026-10-04/` 和其 manifest 引用的 `.local/replay-census-2026-10-04/raw/` 原始日志。下载候选脚本的 `--cache-manifest` 和 V6 探查脚本的 `--manifest` 均需显式指定现存输入清单。
 
 V1 表示当前约定范围内的转换、筛选和审计闭环完成，不表示所有日志或游戏机制均已支持，也不表示模型已具备自主通关能力。
