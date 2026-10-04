@@ -47,3 +47,29 @@ def test_training_rejects_unscreened_legacy_samples():
             {"samples": 5, "replay_eligibility_version": 1},
         ]
     ) == [{"samples": 5, "replay_eligibility_version": 1}]
+
+
+def test_unknown_categories_fail_training_unless_exclusion_is_explicit():
+    from autospire.observation import Entity, Observation
+    from autospire.tensors import Vocabulary
+
+    obs = Observation(
+        "24724944",
+        "autospire-v1",
+        (
+            Entity(
+                "choice",
+                "choice",
+                {"kind": "new_option", "context": "new_page"},
+                {},
+            ),
+        ),
+        (),
+    )
+    with pytest.raises(ValueError, match="new_option.*new_page|new_page.*new_option"):
+        _module.covered_samples([(obs, None, ())], Vocabulary.from_observations([]))
+    valid, errors = _module.covered_samples(
+        [(obs, None, ())], Vocabulary.from_observations([]), allow_exclusions=True
+    )
+    assert valid == []
+    assert len(errors) == 2

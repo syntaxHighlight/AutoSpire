@@ -99,7 +99,9 @@ class EngineClient:
                 self._process.stdin.write(json.dumps(command) + "\n")
                 self._process.stdin.flush()
                 response = self._receive()
-                self.current = previous if command.get("cmd") == "get_map" else response
+                self.current = (
+                    previous if command.get("cmd") in {"get_map", "autospire_catalog"} else response
+                )
                 return response
             except BaseException:
                 self.close()

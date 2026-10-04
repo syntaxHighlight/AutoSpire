@@ -118,3 +118,101 @@ def test_catalog_covers_legal_values_absent_from_training(entity_type, field, va
         original, entities=tuple(unseen if e.ref == entity.ref else e for e in original.entities)
     )
     collate([observation], vocabulary)
+
+
+@pytest.mark.parametrize(
+    "identity", ["RELIC.PRECISE_SCISSORS", "DARV.pages.INITIAL.options.EMPTY_CAGE"]
+)
+def test_identity_learned_as_choice_transfers_to_prompt(identity):
+    from autospire.observation import Entity, Number, Observation
+
+    choice = Observation(
+        "24724944",
+        "autospire-v1",
+        (
+            Entity(
+                "choice",
+                "choice",
+                {"kind": identity, "action": "choose_option", "context": "event_choice"},
+                {"enabled": Number(1), "price": Number(0)},
+            ),
+        ),
+        (),
+    )
+    prompt = Observation(
+        "24724944",
+        "autospire-v1",
+        (
+            Entity(
+                "prompt",
+                "prompt",
+                {"kind": "card_select", "source": identity},
+                {"min_select": Number(1), "max_select": Number(1), "cancelable": Number(0)},
+            ),
+        ),
+        (),
+    )
+    vocabulary = Vocabulary.from_observations([choice])
+    choice_batch, prompt_batch = collate([choice], vocabulary), collate([prompt], vocabulary)
+    assert (
+        choice_batch.groups["choice"].categories[0, 0]
+        == prompt_batch.groups["prompt"].categories[0, 1]
+    )
+    encoder = EntityEncoder(vocabulary, dimension=16)
+    shared = encoder.category_embeddings["identity"]
+    optimizer = torch.optim.SGD(shared.parameters(), lr=0.1)
+    before = encoder(prompt_batch).detach().clone()
+    encoder(choice_batch).square().sum().backward()
+    optimizer.step()
+    assert not torch.allclose(before, encoder(prompt_batch))
+    assert "choice:kind" not in encoder.category_embeddings
+    assert "prompt:source" not in encoder.category_embeddings
+    assert identity not in vocabulary.categories.get("card:kind", ())
+
+
+def test_role_local_labels_are_not_shared_and_all_unknowns_are_reported():
+    from autospire.observation import Entity, Observation
+
+    vocabulary = Vocabulary({"choice:kind": ("unknown",), "prompt:source": ("unknown",)}, ())
+    assert (
+        vocabulary.category_indices["choice:kind"]["unknown"]
+        != vocabulary.category_indices["prompt:source"]["unknown"]
+    )
+    obs = Observation(
+        "24724944",
+        "autospire-v1",
+        (
+            Entity(
+                "choice",
+                "choice",
+                {"kind": "missing", "context": "missing_page"},
+                {},
+            ),
+        ),
+        (),
+    )
+    assert vocabulary.missing_categories(obs) == (
+        ("choice:context", "missing_page"),
+        ("choice:kind", "missing"),
+    )
+
+
+def test_static_catalog_covers_event_declarations_without_demonstrations():
+    catalog = json.loads((Path(__file__).parents[1] / "data/catalog-24724944.json").read_text())
+    vocabulary = Vocabulary.from_observations([]).with_catalog(catalog)
+    expected = {
+        "prompt:source": [
+            "RELIC.PRECISE_SCISSORS",
+            "RELIC.PRECARIOUS_SHEARS",
+            "PAEL.pages.INITIAL.options.PAELS_TOOTH",
+        ],
+        "choice:kind": [
+            "DARV.pages.INITIAL.options.EMPTY_CAGE",
+            "TANX.pages.INITIAL.options.TRI_BOOMERANG",
+            "ROUND_TEA_PARTY.pages.PICK_FIGHT.options.CONTINUE_FIGHT",
+        ],
+        "choice:context": ["EVENT.BATTLEWORN_DUMMY:BATTLEWORN_DUMMY.pages.INITIAL.description"],
+        "attribute:kind": ["foulpotions", "setting1hp", "setting2hp", "setting3hp"],
+    }
+    for field, values in expected.items():
+        assert set(values) <= set(vocabulary.categories[field])

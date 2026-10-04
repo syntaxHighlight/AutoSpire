@@ -50,4 +50,4 @@ uv run --project . python scripts/probe_environment.py \
 
 V1 不承诺所有公开日志都能恢复；环境不兼容、输入缺失和剩余适配差异见最新验收报告。完整胜利路径包含 [Architect 剧情对话归一化](docs/validation/replay-v1-100.md)，仍要求原生胜利结算通过。选牌取消权限和[特殊卡牌奖励](docs/validation/protocol.md)已改变观察／词表，旧模型需要迁移或重训。
 
-词表由协议固定类别/关系、明确观察语料与 `data/catalog-24724944.json` 的静态目录合并并冻结，随模型保存。布尔值、阶段、牌区等不依赖训练样本；目录覆盖注册模型 ID 和游戏枚举，并使用与观察一致的 Boss 标识。动态事件选项等仍需语料；未知类别或关系明确报错。词表改变后需重新训练或显式迁移检查点，不能按旧索引直接复用权重。代表性验证不等于穷举所有机制。模型采用 PyTorch 与 Transformers 层栈，CPU/MPS 均支持；本机 batch=4 的极小模型实测 CPU 更快。
+词表由协议固定类别/关系、训练观察与 `data/catalog-24724944.json` 的静态目录合并并冻结，随模型保存。目录包含注册模型、古代事件选项声明、事件页面和可见属性名称等；同一模型或事件选项在实体、候选和提示来源中[共享身份索引及 embedding](docs/validation/vocabulary.md)。未知类别或关系仍明确报错，训练默认不再过滤未覆盖类别。共享身份已更新 tensor schema，旧 checkpoint 需要重训或显式迁移。代表性验证不等于穷举所有机制。模型采用 PyTorch 与 Transformers 层栈，CPU/MPS 均支持；历史极小模型 batch=4 的本机实测 CPU 更快。

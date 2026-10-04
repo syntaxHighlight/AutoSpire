@@ -2,8 +2,9 @@
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any, cast
 
 import torch
@@ -28,6 +29,32 @@ class Layout:
 
 
 RELATION_ROUNDS = 3
+
+# Semantic identities share parameters; role-local labels (e.g. "unknown") do not.
+IDENTITY_FIELDS = {
+    "card:kind": ("CARD.",),
+    "relic:kind": ("RELIC.",),
+    "potion:kind": ("POTION.",),
+    "power:kind": ("POWER.",),
+    "enemy:kind": ("MONSTER.",),
+    "pet:kind": ("MONSTER.",),
+    "orb:kind": ("ORB.",),
+    "player:kind": ("CHARACTER.",),
+    "card_effect:kind": ("ENCHANTMENT.", "AFFLICTION."),
+    "choice:kind": ("CARD.", "RELIC.", "POTION."),
+    "prompt:source": ("CARD.", "RELIC.", "POTION."),
+    "reward:model_id": ("CARD.", "RELIC.", "POTION."),
+}
+IDENTITY_SCHEMA = "semantic-identity-sharing-v1"
+
+
+def identity_key(field: str, value: str) -> str:
+    if value.startswith(IDENTITY_FIELDS[field]) or (
+        field in {"choice:kind", "prompt:source"} and ".pages." in value and ".options." in value
+    ):
+        return value
+    return f"{field}={value}"
+
 
 LAYOUTS = {
     "reward": Layout(("kind", "model_id"), ("amount", "enabled")),
@@ -158,6 +185,60 @@ class Vocabulary:
     game_build: str = "24724944"
     catalog_fingerprint: str | None = None
 
+    def __post_init__(self) -> None:
+        categories = {key: set(values) for key, values in self.categories.items()}
+        identities = {
+            identity_key(field, value)
+            for field in IDENTITY_FIELDS
+            for value in categories.get(field, ())
+        }
+        # One observed semantic ID is known in all roles which can legally contain it.
+        for field in IDENTITY_FIELDS:
+            for value in identities:
+                if "=" not in value and identity_key(field, value) == value:
+                    categories.setdefault(field, set()).add(value)
+        object.__setattr__(
+            self,
+            "categories",
+            {key: tuple(sorted(values)) for key, values in sorted(categories.items())},
+        )
+
+    @cached_property
+    def identities(self) -> tuple[str, ...]:
+        return tuple(
+            sorted(
+                {
+                    identity_key(field, value)
+                    for field in IDENTITY_FIELDS
+                    for value in self.categories.get(field, ())
+                }
+            )
+        )
+
+    @cached_property
+    def category_indices(self) -> dict[str, dict[str, int]]:
+        shared = {value: index for index, value in enumerate(self.identities)}
+        return {
+            field: {
+                value: shared[identity_key(field, value)] if field in IDENTITY_FIELDS else index
+                for index, value in enumerate(values)
+            }
+            for field, values in self.categories.items()
+        }
+
+    def missing_categories(self, observation: Observation) -> tuple[tuple[str, str], ...]:
+        """Return every unknown field/value pair, once per observation."""
+        return tuple(
+            sorted(
+                {
+                    (f"{entity.entity_type}:{field}", value)
+                    for entity in observation.entities
+                    for field, value in entity.categories.items()
+                    if value not in self.category_indices.get(f"{entity.entity_type}:{field}", {})
+                }
+            )
+        )
+
     def fingerprint(self) -> str:
         payload = {
             "categories": self.categories,
@@ -165,6 +246,7 @@ class Vocabulary:
             "protocol": self.protocol,
             "game_build": self.game_build,
             "catalog": self.catalog_fingerprint,
+            "identity_schema": IDENTITY_SCHEMA,
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
@@ -190,7 +272,7 @@ class Vocabulary:
         return Vocabulary(categories, self.relations, self.protocol, self.game_build, digest)
 
     @classmethod
-    def from_observations(cls, observations: Sequence[Observation]) -> "Vocabulary":
+    def from_observations(cls, observations: Iterable[Observation]) -> "Vocabulary":
         """Build a frozen snapshot for a declared corpus; unseen categories fail closed."""
         categories = {key: set(values) for key, values in PROTOCOL_CATEGORIES.items()}
         relations = set(PROTOCOL_RELATIONS)
@@ -294,12 +376,12 @@ def collate(
                 raise ProtocolError("entity fields do not match layout")
             ids = []
             for field in layout.categories:
-                values = vocabulary.categories.get(f"{entity_type}:{field}", ())
+                values = vocabulary.category_indices.get(f"{entity_type}:{field}", {})
                 if entity.categories[field] not in values:
                     raise ProtocolError(
                         f"unknown category: {entity_type}:{field}:{entity.categories[field]}"
                     )
-                ids.append(values.index(entity.categories[field]))
+                ids.append(values[entity.categories[field]])
             category_rows.append(ids)
         numeric: dict[str, PackedNumber | PackedDecimal] = {}
         for field in layout.numbers:
@@ -339,11 +421,14 @@ class EntityEncoder(nn.Module):
         super().__init__()
         self.dimension = dimension
         self.category_embeddings = nn.ModuleDict()
+        self.category_embeddings["identity"] = nn.Embedding(max(1, len(vocabulary.identities)), 8)
         self.number_embeddings = nn.ModuleDict()
         self.projections = nn.ModuleDict()
         for kind, layout in LAYOUTS.items():
             for field in layout.categories:
                 key = f"{kind}:{field}"
+                if key in IDENTITY_FIELDS:
+                    continue
                 self.category_embeddings[key] = nn.Embedding(
                     max(1, len(vocabulary.categories.get(key, ()))), 8
                 )
@@ -370,7 +455,9 @@ class EntityEncoder(nn.Module):
             layout = LAYOUTS[kind]
             categories = group.categories.to(device)
             components = [
-                self.category_embeddings[f"{kind}:{field}"](categories[:, i])
+                self.category_embeddings[
+                    "identity" if f"{kind}:{field}" in IDENTITY_FIELDS else f"{kind}:{field}"
+                ](categories[:, i])
                 for i, field in enumerate(layout.categories)
             ]
             for field in layout.numbers:

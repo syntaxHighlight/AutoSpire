@@ -1,0 +1,25 @@
+{
+  "dataset_version": "replay-decisions-2026-10-04",
+  "identity_schema": "semantic-identity-sharing-v1",
+  "tensor_schema": "a13dfb84eef90a1d4b68dd8893a2cf6171253e614d10efe20ccb9e1e91f8c4d3",
+  "catalog_sha256": "3f99a60863142ea141818c70998276a577da6eab69634065cea9b04280eb8670",
+  "split_sha256": "ce3ce4838979819b2cef0ad0dbd9d89624fae685e44e439a70ad06da0a2a99e5",
+  "audit": {
+    "samples": 51638,
+    "passed": 51638,
+    "failed_samples": 0,
+    "errors": {},
+    "examples": {},
+    "vocabulary_fingerprint": "2fb59684a85c406f4960fbc5baa8122a1feffb1445ba13f6736b43bd23b961de"
+  },
+  "vocabulary_sources": [
+    "training observations only",
+    "fixed game model/ancient option declarations",
+    "fixed localization declarations"
+  ],
+  "training_run_count": 199,
+  "validation_run_count": 63,
+  "training_samples": 38574,
+  "validation_samples": 13064,
+  "policy_training_performed": false
+}

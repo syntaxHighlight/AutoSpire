@@ -10,7 +10,7 @@ from pathlib import Path
 import torch
 
 from autospire.actions import ActionSpace
-from autospire.observation import ObservationAdapter, ProtocolError
+from autospire.observation import ObservationAdapter
 from autospire.policy import PolicyConfig, PolicyModel
 from autospire.tensors import Vocabulary, collate
 
@@ -45,11 +45,36 @@ def eligible_rows(summaries):
     return rows
 
 
+def covered_samples(samples, vocabulary, *, allow_exclusions=False):
+    """Unknown categories require an explicit opt-in to exclude whole samples."""
+    valid = []
+    errors = collections.Counter()
+    for sample in samples:
+        missing = vocabulary.missing_categories(sample[0])
+        if missing:
+            errors.update(f"unknown category: {field}:{value}" for field, value in missing)
+        else:
+            # Malformed observations and other protocol failures are never filtered.
+            collate([sample[0]], vocabulary)
+            valid.append(sample)
+    if errors and not allow_exclusions:
+        raise ValueError(
+            "Frozen vocabulary does not cover the dataset; fix the catalogue or explicitly "
+            "use --allow-vocabulary-exclusions: " + json.dumps(dict(errors), sort_keys=True)
+        )
+    return valid, dict(errors)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", type=Path, required=True)
     parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument(
+        "--allow-vocabulary-exclusions",
+        action="store_true",
+        help="Explicitly exclude samples with unknown categories and report their counts",
+    )
     args = parser.parse_args()
     torch.set_num_threads(4)
     torch.manual_seed(42)
@@ -73,14 +98,13 @@ def main():
     vocabulary = Vocabulary.from_observations([s[0] for s in partitions["train"]])
     vocabulary = vocabulary.with_catalog(json.loads(Path("data/catalog-24724944.json").read_text()))
     exclusions = collections.Counter()
+    excluded_samples = {}
     for name, samples in partitions.items():
-        valid = []
-        for sample in samples:
-            try:
-                collate([sample[0]], vocabulary)
-                valid.append(sample)
-            except ProtocolError as error:
-                exclusions[name + ": " + str(error)] += 1
+        valid, errors = covered_samples(
+            samples, vocabulary, allow_exclusions=args.allow_vocabulary_exclusions
+        )
+        exclusions.update({name + ": " + error: count for error, count in errors.items()})
+        excluded_samples[name] = len(samples) - len(valid)
         partitions[name] = valid
     if any(not samples for samples in partitions.values()):
         raise ValueError(f"Empty partition after frozen-vocabulary filtering: {exclusions}")
@@ -139,6 +163,7 @@ def main():
         },
         "samples": {name: len(samples) for name, samples in partitions.items()},
         "excluded": dict(exclusions),
+        "excluded_samples": excluded_samples,
         "epochs": [],
         "limitations": [
             "Partial replay checks, not full-state equivalence",

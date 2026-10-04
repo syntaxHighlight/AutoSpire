@@ -16,6 +16,8 @@ from transformers.models.bert.modeling_bert import BertEncoder
 from autospire.actions import ActionSpace
 from autospire.observation import ProtocolError
 from autospire.tensors import (
+    IDENTITY_FIELDS,
+    IDENTITY_SCHEMA,
     LAYOUTS,
     RELATION_ROUNDS,
     SCALES,
@@ -49,6 +51,7 @@ SYMBOLS = (
 
 def schema_fingerprint() -> str:
     payload = {
+        "identity": {"schema": IDENTITY_SCHEMA, "fields": IDENTITY_FIELDS},
         "relations": {"rounds": RELATION_ROUNDS, "message": "mlp-gelu-sum-v1"},
         "layouts": {k: asdict(v) for k, v in LAYOUTS.items()},
         "scales": SCALES,
