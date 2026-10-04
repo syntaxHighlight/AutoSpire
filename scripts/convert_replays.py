@@ -21,6 +21,7 @@ from pathlib import Path
 from autospire.actions import ActionSpace
 from autospire.engine import EngineClient
 from autospire.observation import ObservationAdapter
+from autospire.replay_compatibility import game_version_matches
 
 
 def architect_ending_dialogues(logs):
@@ -2171,7 +2172,10 @@ def main():
         logs = [json.loads(line) for line in data.splitlines() if line.strip()]
         header = logs[0]
         reason = None
-        if header.get("build_id_full") != "v0.111.0+41cef1ea" or header.get("replay_version") != 7:
+        if (
+            not game_version_matches(header, row.get("build_id"))
+            or header.get("replay_version") != 7
+        ):
             reason = "unsupported_version"
         elif header.get("player_count") != 1:
             reason = "multiplayer"
@@ -2199,6 +2203,9 @@ def main():
                     str(row.get("player_token") or row["run_hash"]).encode()
                 ).hexdigest(),
                 "source_sha256": row["sha256"],
+                "source_build_id_full": header.get("build_id_full"),
+                "source_replay_version": header.get("replay_version"),
+                "game_version_admission": "v0.111.0-any-build-suffix",
                 "converter_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                 "replay_eligibility_version": 1,
                 "replay_profile": profile,
