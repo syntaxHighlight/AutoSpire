@@ -29,7 +29,19 @@ UV_CACHE_DIR=.local/uv-cache uv run --project . python scripts/probe_environment
 
 ## 本地源码迁移
 
-定制提交未发布，`.gitmodules` 暂指向上游，上游不能提供这些本地提交。旧 `.local/sts2-cli-autospire.bundle` 只保存生成当时的 Git 源码历史，不包含后续未提交修改、游戏 DLL 或构建产物，不能据此恢复最新 V1 工作区。V1 引擎源码现已保存为本地提交 `fdd1a3e`；迁移时应使用包含该提交的源码或重新生成的 bundle。
+定制源码已发布到私有仓库 [syntaxHighlight/sts2-cli](https://github.com/syntaxHighlight/sts2-cli)，
+`.gitmodules` 指向该仓库，`autospire` 为默认分支，保留上游 Git 历史。
+上游为公开仓库，GitHub 不支持将其原生 fork 设为私有，因此使用独立私有副本；
+本地子仓库的 `upstream` 远端指向 `wuhao21/sts2-cli`，`origin` 指向私有副本。
+取得私有仓库访问权限并配置 GitHub 认证后，新工作区可直接执行：
+
+```sh
+git submodule update --init vendor/sts2-cli
+```
+
+无法访问私有仓库时，仍可使用下方 bundle 方式迁移。
+旧 `.local/sts2-cli-autospire.bundle` 只保存生成当时的 Git 源码历史，不包含后续修改、
+游戏 DLL 或构建产物；迁移前应重新生成，以包含当前主仓库 gitlink 对应的提交。
 
 需要迁移时，先保存所需源码修改为本地提交，再生成并校验 bundle：
 
