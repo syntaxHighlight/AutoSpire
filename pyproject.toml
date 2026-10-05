@@ -8,6 +8,7 @@ dependencies = [
     "rich>=13",
     "tensorboard>=2.20",
     "torch>=2.8",
+    "trackio>=0.40.0",
     "transformers>=4.56",
 ]
 

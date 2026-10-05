@@ -52,7 +52,8 @@ SYMBOLS = (
 def schema_fingerprint() -> str:
     payload = {
         "identity": {"schema": IDENTITY_SCHEMA, "fields": IDENTITY_FIELDS},
-        "relations": {"rounds": RELATION_ROUNDS, "message": "mlp-gelu-sum-v1"},
+        "relations": {"rounds": RELATION_ROUNDS, "message": "mlp-gelu-sum-gru-v2"},
+        "action_head": "shared-symbol-entity-pointer-v2",
         "layouts": {k: asdict(v) for k, v in LAYOUTS.items()},
         "scales": SCALES,
         "symbols": SYMBOLS,
@@ -75,6 +76,9 @@ class PolicyConfig(PretrainedConfig):  # type: ignore[no-untyped-call]
         max_entities: int = 4096,
         max_action_tokens: int = 512,
         tensor_schema: str | None = None,
+        identity_embedding_dim: int = 8,
+        category_embedding_dim: int = 8,
+        number_embedding_dim: int = 8,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -87,6 +91,10 @@ class PolicyConfig(PretrainedConfig):  # type: ignore[no-untyped-call]
             raise ProtocolError("invalid policy dimensions")
         if max_entities < 1 or max_action_tokens < 2:
             raise ProtocolError("invalid policy resource limits")
+        if any(type(width) is not int or width < 1 for width in (
+            identity_embedding_dim, category_embedding_dim, number_embedding_dim,
+        )):
+            raise ProtocolError("embedding dimensions must be positive integers")
         if tensor_schema is not None and tensor_schema != schema_fingerprint():
             raise ProtocolError("incompatible tensor schema")
         self.vocabulary = (
@@ -100,6 +108,9 @@ class PolicyConfig(PretrainedConfig):  # type: ignore[no-untyped-call]
         self.heads = heads
         self.max_entities = max_entities
         self.max_action_tokens = max_action_tokens
+        self.identity_embedding_dim = identity_embedding_dim
+        self.category_embedding_dim = category_embedding_dim
+        self.number_embedding_dim = number_embedding_dim
         self.tensor_schema = schema_fingerprint()
 
     def to_diff_dict(self) -> dict[str, Any]:
@@ -146,7 +157,12 @@ class PolicyModel(PreTrainedModel):  # type: ignore[no-untyped-call]
             raw["game_build"],
             raw.get("catalog_fingerprint"),
         )
-        self.entities = EntityEncoder(self.vocabulary, config.dimension)
+        self.entities = EntityEncoder(
+            self.vocabulary, config.dimension,
+            identity_embedding_dim=config.identity_embedding_dim,
+            category_embedding_dim=config.category_embedding_dim,
+            number_embedding_dim=config.number_embedding_dim,
+        )
 
         def backbone(layers: int, decoder: bool) -> BertEncoder:
             cfg = BertConfig(
@@ -168,7 +184,6 @@ class PolicyModel(PreTrainedModel):  # type: ignore[no-untyped-call]
         self.decoder = backbone(config.decoder_layers, True)
         self.symbols = nn.Embedding(len(SYMBOLS) + 1, config.dimension)  # last = BOS
         self.positions = nn.Embedding(config.max_action_tokens, config.dimension)
-        self.symbol_head = nn.Linear(config.dimension, len(SYMBOLS))
         self.pointer_query = nn.Linear(config.dimension, config.dimension, bias=False)
         self.pointer_key = nn.Linear(config.dimension, config.dimension, bias=False)
         self.post_init()  # type: ignore[no-untyped-call]
@@ -242,9 +257,12 @@ class PolicyModel(PreTrainedModel):  # type: ignore[no-untyped-call]
             use_cache=False,
         ).last_hidden_state
         query = decoded[torch.arange(len(prefixes), device=self.device), sizes_tensor - 1]
-        symbol_logits = self.symbol_head(query)
-        pointer_logits = torch.einsum(
-            "bd,bnd->bn", self.pointer_query(query), self.pointer_key(memory.hidden)
+        candidate_bank = torch.cat(
+            (self.symbols.weight[None, :len(SYMBOLS)].expand(len(prefixes), -1, -1),
+             memory.hidden), dim=1,
+        )
+        candidate_logits = torch.einsum(
+            "bd,bnd->bn", self.pointer_query(query), self.pointer_key(candidate_bank)
         ) / math.sqrt(self.policy_config.dimension)
         score_indices = []
         score_masks = []
@@ -260,7 +278,7 @@ class PolicyModel(PreTrainedModel):  # type: ignore[no-untyped-call]
                     raise ProtocolError("legal option lacks an encoded entity")
             score_indices.append(row + [0] * (width - len(row)))
             score_masks.append([True] * len(row) + [False] * (width - len(row)))
-        logits = torch.cat((symbol_logits, pointer_logits), -1).gather(
+        logits = candidate_logits.gather(
             1, torch.tensor(score_indices, device=self.device)
         )
         logits = logits.masked_fill(~torch.tensor(score_masks, device=self.device), -math.inf)

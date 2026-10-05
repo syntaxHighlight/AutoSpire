@@ -1,5 +1,121 @@
 # 模型结构与验证
 
+## Trackio 本地监控
+
+默认使用精简监控，仅记录 9 条曲线：训练／验证 CE、验证完整动作准确率、战斗／非战斗
+准确率、最后一层实体表示趋同比例、全局梯度范数、裁剪比例和训练速度。
+默认探针只读取固定验证样本的最后一层表示，不运行训练集探针、候选解码、案例表或逐层分析。
+使用 `--diagnostics` 或 `logging.diagnostics: true` 才启用下文的完整诊断项。
+已有实验的历史曲线保留；精简设置影响重启后的新记录，新实验界面最清晰。
+
+当前 `configs/train/muon.yaml` 默认启用 Trackio、关闭 TensorBoard。安装依赖后运行：
+
+```sh
+uv run --project . python -u scripts/bootstrap_policy.py --config configs/train/muon.yaml
+```
+
+训练自动启动看板，访问 http://127.0.0.1:7860。项目名为 `autospire`，数据默认保存在 `.local/trackio/`。
+已有本地 Trackio 服务时复用（应使用相同的存储目录），不会关闭它；本次训练启动的服务随训练退出关闭。
+训练后独立查看结果：`uv run --project . python scripts/view_training.py`。
+使用 `--no-dashboard` 或 `logging.dashboard: false` 关闭自动启动，仍继续记录数据。
+可在训练和独立看板命令中设置同一个 `TRACKIO_DIR` 改变本地存储位置。
+训练接入明确禁用环境变量中的远程 Space、Server、Bucket 和 webhook 目的地，不上传数据。
+run 名由输出目录名及绝对路径摘要组成；同目录续训接入同一 run，新输出目录创建新 run。
+默认参数保持旧 CLI 行为；使用 `--trackio` 显式开启，或使用当前 YAML。
+已运行的训练进程不会热加载新监控。旧 TensorBoard 日志没有自动导入，也无法补回未采集的诊断指标。
+
+```yaml
+logging:
+  tensorboard: false
+  trackio: true
+  dashboard: true
+  diagnostics: false
+  log_every: 10
+  probe_every: 250
+  probe_samples: 64
+```
+
+以下为完整诊断模式的指标说明；默认只记录上述关键曲线。
+
+- 所有 Trackio 曲线使用累计优化步数；epoch 是诊断模式的附加指标。
+- `train/`：batch CE、裁剪前全局梯度范数、窗口裁剪比例和样本吞吐。
+  `gradient/`：各顶层模块裁剪前梯度范数；`update_ratio_sample/`：各模块首个有梯度参数
+  的实际更新范数／更新前参数范数，是参数抽样而非整个模块的更新比例。
+  学习率分别记录 Muon、AdamW；MPS 记录张量和驱动分配 MB，不等于峰值显存。
+- `validation/`：每轮完整验证，按 domain（战斗／非战斗）、phase 和真实动作类型分项，
+  记录样本数、非强制决策数、完整动作匹配率、合法随机基线及 token CE。
+  `choice/` 只统计多候选步骤，并拆分真实 token 为符号还是实体；准确率使用教师强制前缀，
+  与自由解码的完整动作准确率不同。战斗中的选牌按 context.round 归入战斗。
+- `probe/train`、`probe/validation`：每 250 步运行固定的 64 条样本。
+  分别对整个通过预检查的训练／验证来源做确定性蓄水池采样，扫描时只保留少量原始记录；
+  使用独立 RNG，固定数据和 split_seed 下重启／续训选样不变。
+  记录相同的分项评估，以及各编码层实体差异、相对差异、向量范数、差异小于 1e-5 的比例。
+  每个观察取首对身份不同的卡牌，同时记录有效配对数量；这是诊断抽样，不代表全量分布。
+  候选侧记录归一化熵、top-2 分数间隔、实体分数范围，以及近乎并列比例。
+  同身份卡牌等合法等价候选也可能同分，不能仅凭 tie 比例断言模型退化。
+- `cases/`：探针前 8 个样本的多候选步骤表，包含阶段、人类动作、自由解码动作、
+  教师强制前缀、候选名称及概率。不是最坏案例排名。
+- `probe/*/seconds` 单独记录诊断成本。探针无梯度、恢复模型模式和 Python／PyTorch／设备 RNG，
+  不改变优化过程。窗口吞吐排除探针和轮末验证；轮训练耗时仍包含探针和保存成本。
+
+`probe_every: 0` 关闭固定探针；分项全量验证仍然记录。Trackio 自动系统采集关闭，
+避免额外 Apple GPU 采集依赖，当前仅直接采集 PyTorch MPS 分配和训练吞吐。
+监控用于观察，不会因表示趋同自动中断训练或修改超参数。
+
+验证包含真实 Trackio 本地 SQLite 写入、表格、续训同一 run，以及开关监控后的 CPU
+模型权重逐元素一致性对照。监控和训练入口测试 54 项通过，本机 MPS 探针额外 1 项通过，
+确认模式及设备随机状态保留；ruff、mypy 通过。本地看板 HTTP 返回 200。
+
+## 2026-10-05 门控关系传播与共享指针头
+
+入口仍沿有类型关系传播三轮，保留两层 GELU 消息网络与求和聚合，以传递
+属性→卡牌→卡包→提示的归属及重复数量。目标更新改为 `GRUCell(聚合消息, 原表示)`，
+三轮共享参数；无入边的实体保持原表示，padding 保持零。GRU 参数使用 AdamW，
+消息网络中的隐藏线性权重仍按现有规则使用 Muon。
+
+战斗与非战斗继续共享一个动作头。符号 embedding（不含 BOS）与上下文实体表示
+组成候选库，统一通过 `pointer_key`，与 `pointer_query` 点积并按维度平方根缩放。
+合法候选映射、动作前缀及教师强制协议保持不变；移除独立的符号分类头。
+本次没有增加候选 glimpse、改变 Transformer 深度或归一化方式。
+
+这两项变化更新模型 schema 指纹，旧 model/ 和训练检查点不能直接加载或续训，
+需要新训练。`configs/train/muon.yaml` 使用独立输出目录
+`.local/training/muon-gru-shared-d384`，历史结果不覆盖。
+
+### 参数规模与表达能力
+
+以下按已有训练模型的冻结词表统计，身份／类别／数值嵌入宽度固定为 32/16/16，
+decoder 为 1 层、heads 为 8；是精确参数计数，不是新训练成绩。
+
+| 维度 / encoder 层数 | 新结构总参数 |
+| --- | ---: |
+| 128 / 2 | 1,233,840 |
+| 256 / 4 | 5,603,376 |
+| 384 / 4 | 12,033,968 |
+| 384 / 8 | 19,131,824 |
+
+384/8 的入口实体编码为 2,070,320 参数，观察 encoder 为 14,195,712（约 74.2%），
+动作 decoder 为 2,366,592，两个共享评分投影合计 294,912，其余为符号和位置嵌入。
+旧结构同配置为 18,252,099；新增 GRU 887,040、删除符号分类头 7,315，净增 879,725。
+
+已有实验使用 41,782 条训练决策，但轨迹内样本相关，不能把样本数当作独立观测数，
+也不能仅凭参数／样本比例判断容量够不够。更直接的证据是旧 checkpoint 的表示趋同：
+验证来源列表前 8 条轨迹各取前 8 个观察，在每个观察选择首对不同身份的卡牌，
+64 对全部在最后一层达到最大绝对差小于 1e-5。输入差异中位数为 2.52，
+encoder 第 2/4/6/8 层后依次约 0.462 / 0.0323 / 6.01e-5 / 5.96e-7。
+该抽查并非随机全量评估，但表明问题在编码器之后已经发生，单纯增加评分头参数
+无法恢复丢失的区别。本次入口和头修改是否改善它，需要重训验证，不能预先保证。
+
+建议先保持 384/8 完成结构对照，再单独比较 384/4（深度）和 256/4（宽度），
+固定数据划分，分别记录战斗／非战斗指标、逐层实体差异与固定训练子集拟合结果。
+只有较宽模型在训练拟合和独立验证上稳定改善，才有依据继续扩容。
+共享点积头的表达依赖 query/key 的上游非线性表示；小型输出头本身不是容量不足的证据。
+
+验证：tensors、policy、bootstrap、policy_export 定向测试 68 项通过，沙箱内跳过的
+MPS 前向／反向及 CPU 一致性测试在本机单独通过；ruff、mypy 和 diff 空白检查通过。
+覆盖关系归属与重复数量、无入边实体保留、统一候选评分、梯度、保存加载、续训及图导出。
+尚未运行新结构的完整训练，也没有新的胜率或收敛结论。
+
 2026-10-02 的模型与基准记录；数值对应当时词表和目录，不代表当前重放数据上的新训练结果。当前数据验收见 [重放 V1](replay-v1-100.md)。
 
 2026-10-04 已改用[共享身份词表](vocabulary.md)，补全非战斗静态类别并更新 tensor schema。以下历史参数量、性能和旧 checkpoint 不代表这次接口修复后的训练成绩；最新数据见[决策提取](replay-decisions.md)。
@@ -64,7 +180,13 @@ uv run --project . python scripts/benchmark_policy.py --device mps --steps 10 --
 
 训练入口支持 `--dimension`（默认 64）、`--encoder-layers`（2）、
 `--decoder-layers`（1）、`--heads`（4）。维度必须能被头数整除。
-FFN 宽度固定为维度的 4 倍，实体类别嵌入宽度和关系传播轮数仍由协议实现固定。
+FFN 宽度固定为维度的 4 倍，关系传播保持三轮。
+实体嵌入支持 `--identity-embedding-dim`、`--category-embedding-dim`、
+`--number-embedding-dim`，分别控制共享身份、其他类别、数值特征的输出宽度，
+均须为正整数，缺省为 8。实体拼接投影的输入宽度自动计算；关系嵌入仍使用 dimension。
+对应 YAML 字段位于 model 下，完整保存到模型配置和训练检查点。
+旧模型配置未包含这些字段时按 8 加载；修改宽度后需要新实验，不能恢复旧尺寸权重。
+当前 muon-d256.yaml 将身份嵌入设为 32，其他两类保留 8。
 `--max-entities`（4096）和 `--max-action-tokens`（512）是资源上限，
 不是截断长度；越界报错。完整模型配置随 checkpoint 保存。
 
@@ -98,21 +220,21 @@ Muon 使用原生默认的 Nesterov、5 次 Newton–Schulz 迭代及默认学�
 
 ## YAML 实验配置与训练可视化
 
-完整配置示例位于 [muon-d128.yaml](../../configs/train/muon-d128.yaml)。
+完整配置示例位于 [muon-d256.yaml](../../configs/train/muon-d256.yaml)。
 在项目根目录执行：
 
 ```sh
 uv sync
 UV_CACHE_DIR=.local/uv-cache uv run --project . python -u scripts/bootstrap_policy.py \
-  --config configs/train/muon-d128.yaml
+  --config configs/train/muon-d256.yaml
 ```
 
 命令行参数优先于 YAML，YAML 优先于默认值。比如对照更大模型：
 
 ```sh
 uv run --project . python -u scripts/bootstrap_policy.py \
-  --config configs/train/muon-d128.yaml \
-  --dimension 128 --output .local/training/muon-d128
+  --config configs/train/muon-d256.yaml \
+  --dimension 384 --output .local/training/muon-d384
 ```
 
 YAML 按 model、optimizer、training、data、output、logging 分组；
@@ -122,7 +244,7 @@ YAML 按 model、optimizer、training、data、output、logging 分组；
 旧的纯命令行启动方式继续支持。
 
 training.device 可选 cpu、mps、cuda；不可用的设备明确报错，不自动回退。
-模型、输入及保存后重载模型都使用指定设备。当前新增训练流程只在 CPU 上验收，
+模型和输入使用指定设备。最终模型保存后直接结束训练；保存／重载一致性由模型测试覆盖。当前新增训练流程只在 CPU 上验收，
 Muon 的 MPS/CUDA 运行尚未验证。training.threads 控制 PyTorch CPU 线程数。
 
 默认开启 TensorBoard。在另一个终端启动：
@@ -150,8 +272,8 @@ JSON 指标与最终配置仍保留。writer 在正常结束或异常退出时�
 
 ## 流式读取与数据拆分
 
-训练不再缓存全部 Observation 和 ActionSpace。先流式扫描训练来源构建词表，
-再逐条预检查训练／验证来源，保留计数和类别错误统计；之后每轮重新打开压缩文件。
+训练不缓存全部 Observation 和 ActionSpace。先流式扫描训练来源构建词表，
+再逐条预检查训练／验证来源，保留计数和类别错误统计；训练读取支持全局和缓冲两种乱序。
 完整预检查仍发生在第一次训练前，因此启动需要扫描时间，但不会保留全部样本。
 验证来源不参与词表构建；缺失类别默认失败，显式允许排除时仍记录准确排除数。
 动作合法性、关系与编码检查保持启用。
@@ -161,13 +283,21 @@ data 配置支持：
 ```yaml
 data:
   dataset: .local/replay-decisions-2026-10-04
+  shuffle_mode: global
   shuffle_buffer: 256
   validation_fraction: 0.2
   split_seed: 42
   allow_vocabulary_exclusions: false
 ```
 
-- shuffle_buffer 是常驻打乱缓冲区的样本数上限（正整数），不是字节上限。
+- shuffle_mode: global 在启动时将通过预检查的训练记录解压到输出目录中的临时文件，
+  内存仅保留记录偏移、长度、来源难度和样本排列。每轮对全部训练样本索引进行随机排列，
+  跨玩家、跨轨迹混合，每个样本恰好使用一次；按需解码当前 batch。
+  临时文件需要容纳未压缩训练记录，正常结束、异常和安全中断均关闭并清理。
+  每次启动或恢复重建临时索引；验证集仍按来源流式读取，不写入训练索引。
+- shuffle_mode: buffered 保留旧的有界缓冲方式，也是省略字段时的兼容默认值。
+  当前 muon-d256.yaml 显式启用 global。shuffle_buffer 只影响 buffered 模式，
+  是常驻打乱缓冲区的样本数上限（正整数），不是字节上限。
   每轮先打乱训练来源顺序，再用有界缓冲区混合样本；每条样本恰好使用一次，
   包括最后不足一个 batch 的部分。它不是全局均匀随机排列。
   内存主要取决于缓冲区、batch、词表和模型；轨迹索引与统计仍常驻内存。
@@ -180,8 +310,10 @@ data:
 - 验证集按来源顺序流式读取，不打乱。实际 run 划分、可用样本数和排除数仍写入
   bootstrap-metrics.json；现有数据目录中的 split.json 不会自动导入。
 
-命令行对应 --shuffle-buffer、--validation-fraction、--split-seed。
-减小缓冲区能降低样本常驻内存，代价是混合程度下降；每轮重新解压和编码也增加 CPU/I/O 开销。
+命令行对应 --shuffle-mode、--shuffle-buffer、--validation-fraction、--split-seed。
+buffered 模式下减小缓冲区能降低样本常驻内存，代价是混合程度下降；每轮重新解压和编码也增加 CPU/I/O 开销。
+global 模式不保留轨迹内时间顺序，但保留每条样本内部的完整动作顺序。
+按玩家／种子隔离训练与验证用于防止泄漏，与训练样本是否相邻无关。
 
 
 ## Step 检查点与断点恢复
@@ -212,8 +344,8 @@ epochs 是目标总轮数，不是追加轮数；可以增加。
 
 检查点包含模型、Muon/AdamW 状态、Python/PyTorch/设备随机数状态、
 global step、轮内累计损失、指标历史，以及打乱缓冲区索引和读取进度。
-恢复会重新做词表及数据检查，并校验来源文件内容与目录的哈希，
-拒绝数据、词表或 schema 变化。缓冲区通过重新扫描当前轮已读取部分来重建，
+恢复会校验来源文件内容与静态目录的哈希，并加载匹配的预检查缓存（未命中时重建），
+拒绝数据、词表或 schema 变化。buffered 模式的缓冲区通过重新扫描当前轮已读取部分来重建，
 不重新执行这些样本的梯度更新；因此恢复不是即时跳转，压缩数据扫描仍有成本。
 缓冲区排空阶段和最后不足一个 batch 的恢复也受支持。
 
@@ -222,6 +354,41 @@ global step、轮内累计损失、指标历史，以及打乱缓冲区索引和
 轮内恢复的 train_seconds 只统计本次进程执行该轮的耗时。
 CPU 测试验证了模拟轮内中断后，最终参数与不中断训练逐元素相同；
 MPS/CUDA 续训尚未在本机验收。训练进程仍须重新启动，旧进程不会自动应用新代码。
+
+global 模式保存完整样本排列与已消费位置；恢复时重建磁盘记录索引后继续该排列，
+不执行此前样本的梯度更新。旧检查点缺少嵌入宽度和 shuffle_mode 时，分别按 8 和 buffered
+解释；修改嵌入宽度或乱序模式需要新实验。新检查点额外保存 policy_config（含冻结词表），
+因此无需训练数据即可重建模型用于结构导出。
+
+## 在 Netron 查看计算图
+
+checkpoints/*.pt 是包含模型权重、优化器、随机状态和数据读取进度的续训快照，
+不是计算图。model/ 是最终 Hugging Face 模型，配置与 safetensors 权重分开保存。
+仅查看权重不能得到完整运算连接；无需为了可视化改变续训格式。
+
+使用支持 torch.export 的新版 [Netron](https://github.com/lutzroeder/netron) 打开独立导出的 `.pt2`：
+
+```sh
+uv run --project . python scripts/export_policy_graph.py \
+  --model .local/training/muon-d256/model \
+  --sample tests/fixtures/card-selection.json \
+  --prefix select_cards \
+  --output .local/training/muon-d256/policy-graph.pt2
+```
+
+--model 也接受本次更新后保存的 checkpoints/*.pt。旧续训快照没有完整词表配置，
+应使用其最终 model/；不能仅凭权重猜测身份映射。
+--sample 接受含 before/observation 的单条 JSON 或原始引擎响应，
+--ascension 指定来源难度（默认 0），--prefix 指定尚未完成的合法动作前缀。
+
+导出覆盖该观察的实体编码、三轮关系传播、Transformer 编码器、解码器和候选评分。
+这是固定观察布局、实体引用、候选映射、动作前缀及张量形状的一步计算图，
+仅包含该样本涉及的实体类型和分支；不包含 act() 的 Python 自回归循环、环境交互或全部协议分支，
+不作为通用部署模型。可换代表性样本和前缀查看其他路径。
+旁边的 policy-graph.json 记录输入名称、形状、候选和范围限制。
+导出会检查原模型、导出图、保存重载图的评分一致性，并拒绝覆盖已有导出文件。
+2026-10-04 使用选牌夹具的小模型验证导出重载一致性，并通过 Netron 上游 main
+的 `test/models.js <graph.pt2> measure` 加载、校验和渲染检查；未验证用户本机的 Netron 版本。
 
 ## 终端进度与 Ctrl+C
 
@@ -238,3 +405,35 @@ logging.log_every 控制 step 摘要和 TensorBoard step 指标频率，进度�
 预检查、验证或最终模型保存阶段收到 Ctrl+C 会直接干净退出；
 这些阶段不尝试将进行中的操作写成新检查点。没有已保存检查点时，
 需要重新启动；有检查点时从最近一次完整保存恢复。正在运行的旧进程必须重启才会采用新行为。
+
+
+## 词表与预检查缓存
+
+默认启用缓存，供重复实验和断点恢复复用：
+
+```yaml
+cache:
+  enabled: true
+  directory: ""
+  rebuild: false
+```
+
+directory 为空时使用数据集下的 .cache/preflight/，也可指定共享缓存目录；
+相对路径仍相对于启动工作目录。enabled: false（--no-preflight-cache）
+关闭读取和写入缓存；rebuild: true（--rebuild-cache）强制重新预检查并替换对应缓存。
+
+缓存保存冻结词表、词表指纹、实际 run 拆分、接受／排除样本数、错误类别统计、
+每个来源中被排除样本的行索引。不缓存解码后的全部样本，保持流式内存边界。
+key 绑定输入文件内容、来源元数据、静态目录、split_seed、validation_fraction、
+排除策略、训练脚本及 autospire 源码内容、PyTorch/Transformers 版本。
+模型尺寸、优化器学习率及 batch 大小变化不影响这个数据预检查缓存。
+
+每次启动仍读取压缩文件计算内容哈希，避免仅凭文件名或修改时间误用缓存；
+命中后跳过 JSON 解压、词表重建和逐样本预检查。实际训练仍解压、适配观察、
+检查动作合法性并按 batch 编码，不重复执行单样本 collate。
+允许排除时依据绑定数据哈希的行索引跳过对应样本，其他记录保持原顺序。
+
+缓存为带内容摘要的 JSON，通过临时文件原子替换写入；损坏或结构不匹配时重建。
+Rich 日志显示命中／重建状态，指标 JSON 的 preflight_cache 字段记录结果。
+不同缓存键保留独立文件，不自动清理其他实验缓存。
+这项缓存主要减少启动与恢复等待，不缓存每轮的 JSON 解压和观察适配。

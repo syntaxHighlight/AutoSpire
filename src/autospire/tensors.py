@@ -417,11 +417,21 @@ def collate(
 
 
 class EntityEncoder(nn.Module):
-    def __init__(self, vocabulary: Vocabulary, dimension: int = 64) -> None:
+    def __init__(
+        self, vocabulary: Vocabulary, dimension: int = 64, *,
+        identity_embedding_dim: int = 8, category_embedding_dim: int = 8,
+        number_embedding_dim: int = 8,
+    ) -> None:
         super().__init__()
+        if any(type(width) is not int or width < 1 for width in (
+            identity_embedding_dim, category_embedding_dim, number_embedding_dim,
+        )):
+            raise ProtocolError("embedding dimensions must be positive integers")
         self.dimension = dimension
         self.category_embeddings = nn.ModuleDict()
-        self.category_embeddings["identity"] = nn.Embedding(max(1, len(vocabulary.identities)), 8)
+        self.category_embeddings["identity"] = nn.Embedding(
+            max(1, len(vocabulary.identities)), identity_embedding_dim,
+        )
         self.number_embeddings = nn.ModuleDict()
         self.projections = nn.ModuleDict()
         for kind, layout in LAYOUTS.items():
@@ -430,23 +440,26 @@ class EntityEncoder(nn.Module):
                 if key in IDENTITY_FIELDS:
                     continue
                 self.category_embeddings[key] = nn.Embedding(
-                    max(1, len(vocabulary.categories.get(key, ()))), 8
+                    max(1, len(vocabulary.categories.get(key, ()))), category_embedding_dim
                 )
             for field in layout.numbers:
                 self.number_embeddings[f"{kind}:{field}"] = (
-                    nn.Embedding(11, 8)
+                    nn.Embedding(11, number_embedding_dim)
                     if field == "ascension"
-                    else DecimalEmbedding(8)
+                    else DecimalEmbedding(number_embedding_dim)
                     if field == "amount"
-                    else NumberEmbedding(10, 8)
+                    else NumberEmbedding(10, number_embedding_dim)
                 )
             self.projections[kind] = nn.Linear(
-                8 * (len(layout.categories) + len(layout.numbers)), dimension
+                sum(identity_embedding_dim if f"{kind}:{field}" in IDENTITY_FIELDS
+                    else category_embedding_dim for field in layout.categories)
+                + number_embedding_dim * len(layout.numbers), dimension
             )
         self.relation_embedding = nn.Embedding(max(1, len(vocabulary.relations)), dimension)
         self.relation_projection = nn.Sequential(
             nn.Linear(2 * dimension, dimension), nn.GELU(), nn.Linear(dimension, dimension)
         )
+        self.relation_update = nn.GRUCell(dimension, dimension)
 
     def forward(self, batch: EntityBatch) -> Tensor:
         device = self.relation_embedding.weight.device
@@ -475,6 +488,8 @@ class EntityEncoder(nn.Module):
             edges = batch.relations.to(device)
             b, source, kind_ids, target = edges.unbind(1)
             target_flat = b * batch.mask.shape[1] + target
+            incoming = torch.zeros(output.shape[0] * output.shape[1], device=device)
+            incoming = incoming.index_add(0, target_flat, torch.ones_like(target_flat, dtype=output.dtype))
             # Three hops preserve attribute→card→bundle→prompt ownership. Nonlinear
             # messages bind category/value pairs; sums retain repeated entity counts.
             for _ in range(RELATION_ROUNDS):
@@ -483,5 +498,7 @@ class EntityEncoder(nn.Module):
                 )
                 flat = output.reshape(-1, self.dimension)
                 aggregate = torch.zeros_like(flat).index_add(0, target_flat, messages)
-                output = (flat + aggregate).reshape_as(output)
+                updated = self.relation_update(aggregate, flat)
+                # Nodes with no incoming edges keep their own observable features.
+                output = torch.where(incoming[:, None] > 0, updated, flat).reshape_as(output)
         return output * batch.mask.to(device).unsqueeze(-1)

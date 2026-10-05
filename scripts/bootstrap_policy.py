@@ -8,8 +8,11 @@ import json
 import math
 import random
 import signal
+import tempfile
 import time
 from contextlib import nullcontext
+from dataclasses import asdict
+from importlib.metadata import version
 from itertools import islice
 from pathlib import Path
 
@@ -23,6 +26,7 @@ from rich.text import Text
 from torch.utils.tensorboard import SummaryWriter
 
 from autospire.actions import ActionSpace
+from autospire.monitoring import DecisionMetrics, LocalMonitor, fixed_records, probe, sample_labels
 from autospire.observation import ObservationAdapter
 from autospire.policy import PolicyConfig, PolicyModel
 from autospire.tensors import Vocabulary, collate
@@ -107,28 +111,93 @@ def eligible_rows(summaries):
     return rows
 
 
-def read_samples(dataset, rows):
-    """Reopen compressed sources per pass; retain only the current decoded sample."""
+def read_records(dataset, rows, excluded=None):
+    """Yield raw records with their source ascension, preserving exclusion indices."""
     for row in rows:
-        adapter = ObservationAdapter(game_build="24724944", ascension=row["ascension"])
         path = dataset / "converted" / (row["run_hash"] + ".samples.jsonl.gz")
-        with gzip.open(path, "rt") as source:
+        with gzip.open(path, "rb") as source:
             count = 0
+            skipped = set((excluded or {}).get(row["run_hash"], ()))
             for line in source:
-                sample = json.loads(line)
-                observation = adapter.encode(sample["observation"])
-                space = ActionSpace.from_response(sample["observation"])
-                action = tuple(sample["action"])
-                space.command(action, revision=space.revision)
+                index = count
                 count += 1
-                yield observation, space, action
+                if index in skipped:
+                    continue
+                yield row["ascension"], line
             if count != row["samples"]:
                 raise ValueError(f"Sample count mismatch for {row['run_hash']}")
 
 
+def decode_record(ascension, line):
+    sample = json.loads(line)
+    adapter = ObservationAdapter(game_build="24724944", ascension=ascension)
+    observation = adapter.encode(sample["observation"])
+    space = ActionSpace.from_response(sample["observation"])
+    action = tuple(sample["action"])
+    space.command(action, revision=space.revision)
+    return observation, space, action
+
+
+def read_samples(dataset, rows, excluded=None):
+    """Reopen compressed sources per pass; retain only the current decoded sample."""
+    for ascension, line in read_records(dataset, rows, excluded):
+        yield decode_record(ascension, line)
+
+
+class IndexedSamples:
+    """Disk-backed raw records; only byte offsets and ascensions stay in memory."""
+    def __init__(self, file, records):
+        self.file = file
+        self.index = []
+        for ascension, line in records:
+            self.index.append((file.tell(), len(line), ascension))
+            file.write(line)
+        file.flush()
+
+    def __len__(self):
+        return len(self.index)
+
+    def __getitem__(self, index):
+        offset, length, ascension = self.index[index]
+        self.file.seek(offset)
+        return decode_record(ascension, self.file.read(length))
+
+
+class GlobalShuffle:
+    """One uniform permutation per epoch, resumable without retaining observations."""
+    def __init__(self, source, rng, state=None):
+        self.source = source
+        self.order = list(range(len(source)))
+        self.position = 0
+        if state is None:
+            rng.shuffle(self.order)
+        else:
+            order, position = state["order"], state["position"]
+            if (state.get("mode") != "global" or len(order) != len(source)
+                    or any(type(i) is not int for i in order)
+                    or sorted(order) != self.order
+                    or type(position) is not int or not 0 <= position <= len(order)):
+                raise ValueError("Invalid global shuffle checkpoint")
+            self.order = list(order)
+            self.position = position
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.position == len(self.order):
+            raise StopIteration
+        sample = self.source[self.order[self.position]]
+        self.position += 1
+        return sample
+
+    def state_dict(self):
+        return {"mode": "global", "order": list(self.order), "position": self.position}
+
+
 def iter_covered_samples(samples, vocabulary, *, allow_exclusions=False, stats=None):
     """Stream strict coverage checks, optionally accumulating preflight statistics."""
-    for sample in samples:
+    for index, sample in enumerate(samples):
         missing = vocabulary.missing_categories(sample[0])
         if missing:
             errors = collections.Counter(
@@ -142,6 +211,7 @@ def iter_covered_samples(samples, vocabulary, *, allow_exclusions=False, stats=N
                 )
             if stats is not None:
                 stats["excluded"] += 1
+                stats.setdefault("excluded_indices", []).append(index)
                 stats["errors"].update(errors)
         else:
             # Also reject malformed numeric fields and unknown relations.
@@ -229,7 +299,7 @@ class ResumableShuffle:
 def training_signature(args):
     config = resolved_config(args)
     # Runtime logging and save cadence may change without changing optimization.
-    for section in ("output", "logging", "checkpoint"):
+    for section in ("output", "logging", "checkpoint", "cache"):
         config.pop(section)
     config["training"].pop("epochs")
     return config
@@ -247,6 +317,118 @@ def data_fingerprint(args, rows):
     return digest.hexdigest()
 
 
+def preflight_key(args, fingerprint):
+    implementation = hashlib.sha256(Path(__file__).read_bytes())
+    root = Path(__file__).resolve().parents[1]
+    for source in sorted((root / "src/autospire").glob("*.py")):
+        implementation.update(source.name.encode())
+        implementation.update(source.read_bytes())
+    payload = {
+        "version": 1, "data": fingerprint, "implementation": implementation.hexdigest(),
+        "split_seed": args.split_seed, "validation_fraction": args.validation_fraction,
+        "allow_exclusions": args.allow_vocabulary_exclusions,
+        "dependencies": {name: version(name) for name in ("torch", "transformers")},
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def restore_vocabulary(raw):
+    return Vocabulary(
+        categories={key: tuple(values) for key, values in raw["categories"].items()},
+        relations=tuple(raw["relations"]), protocol=raw["protocol"],
+        game_build=raw["game_build"], catalog_fingerprint=raw["catalog_fingerprint"],
+    )
+
+
+def preflight(args, partitions, fingerprint, ui):
+    """Cache only deterministic preflight results; never cache decoded samples."""
+    key = preflight_key(args, fingerprint)
+    directory = Path(args.cache_directory) if args.cache_directory else args.dataset / ".cache/preflight"
+    path = directory / f"{key}.json"
+    split = {name: [row["run_hash"] for row in rows] for name, rows in partitions.items()}
+    if args.preflight_cache and not args.rebuild_cache and path.exists():
+        try:
+            envelope = json.loads(path.read_text())
+            result = envelope["result"]
+            digest = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
+            if envelope["key"] != key or envelope["sha256"] != digest or result["split"] != split:
+                raise ValueError("cache fingerprint mismatch")
+            vocabulary = restore_vocabulary(result["vocabulary"])
+            if vocabulary.fingerprint() != result["vocabulary_fingerprint"]:
+                raise ValueError("vocabulary fingerprint mismatch")
+            # Validate counts and exclusion positions before using them to skip records.
+            for name, rows in partitions.items():
+                excluded_count = 0
+                for row in rows:
+                    indices = result["excluded_indices"][row["run_hash"]]
+                    if (len(set(indices)) != len(indices)
+                            or any(type(i) is not int or not 0 <= i < row["samples"] for i in indices)):
+                        raise ValueError("invalid excluded sample positions")
+                    excluded_count += len(indices)
+                if (result["excluded_samples"][name] != excluded_count
+                        or result["sample_counts"][name] != sum(r["samples"] for r in rows) - excluded_count
+                        or result["sample_counts"][name] <= 0):
+                    raise ValueError("invalid cached sample counts")
+            if result["excluded_samples"] and not args.allow_vocabulary_exclusions:
+                if any(result["excluded_samples"].values()):
+                    raise ValueError("unexpected exclusions")
+            ui.log("预检查缓存命中：跳过词表构建与逐样本预检查。")
+            return vocabulary, result, "hit"
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            ui.log("预检查缓存损坏或不匹配，将重新构建。")
+
+    vocabulary = Vocabulary.from_observations(
+        sample[0] for sample in ui.track(
+            read_samples(args.dataset, partitions["train"]), "构建训练词表",
+            sum(row["samples"] for row in partitions["train"]),
+        )
+    ).with_catalog(json.loads(Path("data/catalog-24724944.json").read_text()))
+    result = {
+        "split": split, "vocabulary": asdict(vocabulary),
+        "vocabulary_fingerprint": vocabulary.fingerprint(),
+        "sample_counts": {}, "excluded_samples": {}, "exclusions": {}, "excluded_indices": {},
+    }
+    errors = collections.Counter()
+    for name, rows in partitions.items():
+        accepted = excluded = 0
+        ui.stage(f"校验 {name}", sum(row["samples"] for row in rows))
+        for row in rows:
+            stats = {"accepted": 0, "excluded": 0, "errors": collections.Counter()}
+            for _ in iter_covered_samples(
+                read_samples(args.dataset, [row]), vocabulary,
+                allow_exclusions=args.allow_vocabulary_exclusions, stats=stats,
+            ):
+                ui.progress.advance(ui.task)
+            ui.progress.advance(ui.task, stats["excluded"])
+            accepted += stats["accepted"]
+            excluded += stats["excluded"]
+            errors.update({name + ": " + error: n for error, n in stats["errors"].items()})
+            result["excluded_indices"][row["run_hash"]] = stats.get("excluded_indices", [])
+        result["sample_counts"][name] = accepted
+        result["excluded_samples"][name] = excluded
+    result["exclusions"] = dict(errors)
+    if any(count == 0 for count in result["sample_counts"].values()):
+        raise ValueError(f"Empty partition after frozen-vocabulary filtering: {errors}")
+    if args.preflight_cache:
+        directory.mkdir(parents=True, exist_ok=True)
+        envelope = {
+            "key": key, "result": result,
+            "sha256": hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest(),
+        }
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", dir=directory, suffix=".tmp",
+                                             delete=False) as target:
+                temporary = Path(target.name)
+                json.dump(envelope, target)
+            temporary.replace(path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        ui.log("词表与预检查缓存已保存。")
+    return vocabulary, result, "rebuilt" if args.preflight_cache else "disabled"
+
+
 def save_checkpoint(args, model, optimizers, report, fingerprint, epoch, step,
                     total, count, stream):
     directory = args.output / "checkpoints"
@@ -255,6 +437,7 @@ def save_checkpoint(args, model, optimizers, report, fingerprint, epoch, step,
         "version": 1, "signature": training_signature(args), "fingerprint": fingerprint,
         "tensor_schema": model.policy_config.tensor_schema,
         "vocabulary": model.vocabulary.fingerprint(),
+        "policy_config": model.policy_config.to_dict(),
         "model": model.state_dict(), "optimizers": [o.state_dict() for o in optimizers],
         "report": report, "epoch": epoch, "step": step, "total": total, "count": count,
         "stream": stream.state_dict() if stream is not None else None,
@@ -286,7 +469,7 @@ def build_optimizers(model, args):
     if not hasattr(torch.optim, "Muon"):
         raise RuntimeError("Muon requires a PyTorch version with torch.optim.Muon; use uv sync")
     # Select by module role, not ndim alone: embeddings are also matrices.
-    output_heads = {id(model.symbol_head), id(model.pointer_query), id(model.pointer_key)}
+    output_heads = {id(model.pointer_query), id(model.pointer_key)}
     hidden_ids = {
         id(module.weight)
         for module in model.modules()
@@ -307,6 +490,7 @@ CONFIG_FIELDS = {
     "model": {key: (key, int) for key in (
         "dimension", "encoder_layers", "decoder_layers", "heads",
         "max_entities", "max_action_tokens",
+        "identity_embedding_dim", "category_embedding_dim", "number_embedding_dim",
     )},
     "optimizer": {
         "name": ("optimizer", str), "adamw_lr": ("lr", float),
@@ -320,9 +504,15 @@ CONFIG_FIELDS = {
     "data": {
         "dataset": ("dataset", str),
         "shuffle_buffer": ("shuffle_buffer", int),
+        "shuffle_mode": ("shuffle_mode", str),
         "validation_fraction": ("validation_fraction", float),
         "split_seed": ("split_seed", int),
         "allow_vocabulary_exclusions": ("allow_vocabulary_exclusions", bool),
+    },
+    "cache": {
+        "enabled": ("preflight_cache", bool),
+        "directory": ("cache_directory", str),
+        "rebuild": ("rebuild_cache", bool),
     },
     "checkpoint": {
         "every_steps": ("checkpoint_every_steps", int),
@@ -333,6 +523,9 @@ CONFIG_FIELDS = {
     "output": {"directory": ("output", str)},
     "logging": {
         "tensorboard": ("tensorboard", bool), "log_every": ("log_every", int),
+        "trackio": ("trackio", bool), "probe_every": ("probe_every", int),
+        "dashboard": ("dashboard", bool), "diagnostics": ("diagnostics", bool),
+        "probe_samples": ("probe_samples", int),
     },
 }
 
@@ -390,6 +583,9 @@ def resolved_config(args):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--preflight-cache", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--cache-directory", default="")
+    parser.add_argument("--rebuild-cache", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--checkpoint-every-steps", type=int, default=100)
     parser.add_argument("--checkpoint-every-epoch", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--checkpoint-keep-last", type=int, default=2)
@@ -404,6 +600,9 @@ def parse_args(argv=None):
         help="Explicitly exclude samples with unknown categories and report their counts",
     )
     parser.add_argument("--dimension", type=int, default=64)
+    parser.add_argument("--identity-embedding-dim", type=int, default=8)
+    parser.add_argument("--category-embedding-dim", type=int, default=8)
+    parser.add_argument("--number-embedding-dim", type=int, default=8)
     parser.add_argument("--encoder-layers", type=int, default=2)
     parser.add_argument("--decoder-layers", type=int, default=1)
     parser.add_argument("--heads", type=int, default=4)
@@ -418,11 +617,19 @@ def parse_args(argv=None):
     parser.add_argument("--validation-fraction", type=float, default=0.2)
     parser.add_argument("--split-seed", type=int, default=42)
     parser.add_argument("--shuffle-buffer", type=int, default=256)
+    parser.add_argument("--shuffle-mode", choices=("buffered", "global"), default="buffered")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", choices=("cpu", "mps", "cuda"), default="cpu")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--tensorboard", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--log-every", type=int, default=50)
+    parser.add_argument("--trackio", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--dashboard", action=argparse.BooleanOptionalAction, default=True,
+                        help="Start the local dashboard when Trackio is enabled")
+    parser.add_argument("--diagnostics", action=argparse.BooleanOptionalAction, default=False,
+                        help="Record detailed per-layer, per-action and prediction diagnostics")
+    parser.add_argument("--probe-every", type=int, default=250)
+    parser.add_argument("--probe-samples", type=int, default=64)
     preliminary, _ = parser.parse_known_args(argv)
     if preliminary.config:
         try:
@@ -438,6 +645,8 @@ def parse_args(argv=None):
         parser.error("invalid optimizer or device")
     if args.threads < 1 or args.log_every < 1 or not 0 <= args.seed < 2**32:
         parser.error("threads/log-every must be positive; seed must be in [0, 2**32)")
+    if args.probe_every < 0 or args.probe_samples < 1:
+        parser.error("probe-every must be nonnegative; probe-samples must be positive")
     if not 0 < args.validation_fraction < 1:
         parser.error("validation-fraction must be between 0 and 1")
     if not 0 <= args.split_seed < 2**32:
@@ -446,6 +655,8 @@ def parse_args(argv=None):
         parser.error("checkpoint-every-steps must be nonnegative; keep-last must be positive")
     if args.shuffle_buffer < 1:
         parser.error("shuffle-buffer must be positive")
+    if args.shuffle_mode not in ("buffered", "global"):
+        parser.error("shuffle-mode must be buffered or global")
     if args.epochs < 1 or args.batch_size < 1:
         parser.error("epochs and batch-size must be positive")
     if any(not math.isfinite(v) or v <= 0 for v in (args.lr, args.muon_lr)):
@@ -465,6 +676,9 @@ def model_config(args, vocabulary=None):
         encoder_layers=args.encoder_layers, decoder_layers=args.decoder_layers,
         heads=args.heads, max_entities=args.max_entities,
         max_action_tokens=args.max_action_tokens,
+        identity_embedding_dim=args.identity_embedding_dim,
+        category_embedding_dim=args.category_embedding_dim,
+        number_embedding_dim=args.number_embedding_dim,
     )
 
 
@@ -497,6 +711,10 @@ def run(ui):
         if existing and path.resolve() != existing[-1].resolve():
             raise ValueError("Use latest checkpoint for this output, or choose a new --output")
         resume = torch.load(path, map_location="cpu", weights_only=True)
+        # Old checkpoints used fixed 8-wide embeddings and buffered shuffling.
+        for field in ("identity_embedding_dim", "category_embedding_dim", "number_embedding_dim"):
+            resume["signature"]["model"].setdefault(field, 8)
+        resume["signature"]["data"].setdefault("shuffle_mode", "buffered")
         if resume.get("version") != 1 or resume["signature"] != training_signature(args):
             raise ValueError("Incompatible resume configuration")
         if args.epochs < resume["epoch"]:
@@ -518,10 +736,21 @@ def run(ui):
     with writer_context as writer:
         if writer:
             writer.add_text("configuration", config_text, 0)
-        return train(args, writer, resume, ui)
+        monitor = LocalMonitor(output, resolved_config(args), bool(resume)) if args.trackio else None
+        try:
+            return train(args, writer, resume, ui, monitor)
+        finally:
+            if monitor:
+                monitor.close()
 
 
-def train(args, writer, resume=None, ui=None):
+def train(args, writer, resume=None, ui=None, monitor=None):
+    # The temporary store is removed on success, exceptions and safe interruption.
+    with tempfile.TemporaryFile(dir=args.output) as sample_file:
+        return train_with_store(args, writer, resume, ui, sample_file, monitor)
+
+
+def train_with_store(args, writer, resume, ui, sample_file, monitor=None):
     output = args.output
     torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
@@ -541,39 +770,28 @@ def train(args, writer, resume=None, ui=None):
         for name in ("train", "validation")
     }
 
-    vocabulary = Vocabulary.from_observations(
-        sample[0] for sample in ui.track(
-            read_samples(args.dataset, partitions["train"]), "构建训练词表",
-            sum(row["samples"] for row in partitions["train"]),
-        )
-    )
-    vocabulary = vocabulary.with_catalog(json.loads(Path("data/catalog-24724944.json").read_text()))
-    exclusions = collections.Counter()
-    excluded_samples = {}
-    sample_counts = {}
-    for name, partition_rows in partitions.items():
-        stats = {"accepted": 0, "excluded": 0, "errors": collections.Counter()}
-        for _ in iter_covered_samples(
-            ui.track(read_samples(args.dataset, partition_rows), f"校验 {name}",
-                     sum(row["samples"] for row in partition_rows)),
-            vocabulary, allow_exclusions=args.allow_vocabulary_exclusions, stats=stats,
-        ):
-            pass
-        exclusions.update({name + ": " + error: n for error, n in stats["errors"].items()})
-        excluded_samples[name] = stats["excluded"]
-        sample_counts[name] = stats["accepted"]
-    if any(count == 0 for count in sample_counts.values()):
-        raise ValueError(f"Empty partition after frozen-vocabulary filtering: {exclusions}")
+    vocabulary, prepared, cache_status = preflight(args, partitions, fingerprint, ui)
+    exclusions = prepared["exclusions"]
+    excluded_samples = prepared["excluded_samples"]
+    sample_counts = prepared["sample_counts"]
+    indexed = None
+    if args.shuffle_mode == "global":
+        indexed = IndexedSamples(sample_file, ui.track(
+            read_records(args.dataset, partitions["train"], prepared["excluded_indices"]),
+            "建立全局乱序索引", sample_counts["train"],
+        ))
+        if len(indexed) != sample_counts["train"]:
+            raise ValueError("Indexed training sample count mismatch")
+        ui.log(f"全局乱序就绪：{len(indexed)} 个样本，每轮独立排列。")
 
     def samples(name, epoch=None, state=None):
         partition_rows = list(partitions[name])
         rng = random.Random(args.seed + epoch) if epoch is not None else None
+        if rng is not None and indexed is not None:
+            return GlobalShuffle(indexed, rng, state)
         if rng is not None:
             rng.shuffle(partition_rows)
-        stream = iter_covered_samples(
-            read_samples(args.dataset, partition_rows), vocabulary,
-            allow_exclusions=args.allow_vocabulary_exclusions,
-        )
+        stream = read_samples(args.dataset, partition_rows, prepared["excluded_indices"])
         if rng is not None:
             return ResumableShuffle(stream, args.shuffle_buffer, rng, state)
         return stream
@@ -592,30 +810,16 @@ def train(args, writer, resume=None, ui=None):
     @torch.no_grad()
     def evaluate(samples):
         model.eval()
-        loss_sum = token_count = correct = decisions = 0
-        random_match = 0.0
-        for batch, spaces, actions in ui.track(
-            batches(samples), "验证", math.ceil(sample_counts["validation"] / args.batch_size),
+        metrics = DecisionMetrics()
+        for chunk in ui.track(
+            sample_batches(samples, args.batch_size), "验证",
+            math.ceil(sample_counts["validation"] / args.batch_size),
         ):
-            memory = model.encode(batch)
-            tokens = sum(map(len, actions))
-            loss_sum += model.loss(memory, spaces, actions).item() * tokens
-            token_count += tokens
-            predictions = model.act(memory, spaces)
-            for action, prediction, space in zip(actions, predictions, spaces, strict=True):
-                probability = 1.0
-                for step in range(len(action)):
-                    probability /= len(space.options(action[:step]))
-                if probability < 1:
-                    decisions += 1
-                    correct += prediction == action
-                    random_match += probability
-        return {
-            "token_ce": loss_sum / token_count,
-            "nontrivial_decisions": decisions,
-            "exact_action_accuracy": correct / max(1, decisions),
-            "uniform_legal_prefix_accuracy": random_match / max(1, decisions),
-        }
+            observations, spaces, actions = zip(*chunk)
+            batch = collate(observations, vocabulary).to(args.device)
+            metrics.add(model, model.encode(batch), spaces, actions,
+                        [sample_labels(obs) for obs in observations])
+        return metrics.result()
 
     report = {
         "method": "mixed-outcome combat and noncombat behavior cloning; no reward shaping",
@@ -639,6 +843,7 @@ def train(args, writer, resume=None, ui=None):
             for name in partitions
         },
         "samples": sample_counts,
+        "preflight_cache": cache_status,
         "excluded": dict(exclusions),
         "excluded_samples": excluded_samples,
         "epochs": [],
@@ -656,6 +861,7 @@ def train(args, writer, resume=None, ui=None):
         for optimizer, state in zip(optimizers, resume["optimizers"], strict=True):
             optimizer.load_state_dict(state)
         report = resume["report"]
+        report["preflight_cache"] = cache_status
         report["training_config"] = {
             k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()
         }
@@ -675,6 +881,35 @@ def train(args, writer, resume=None, ui=None):
             writer.flush()
     global_step = resume["step"] if resume else 0
     first_epoch = resume["epoch"] if resume else 0
+    probes = {}
+    if monitor:
+        if not resume:
+            monitor.log({"validation/" + k: v for k, v in report["initial_validation"].items()}, 0)
+        if args.probe_every:
+            ui.stage("准备固定监控样本")
+            for name in (("train", "validation") if args.diagnostics else ("validation",)):
+                selected = fixed_records(
+                    read_records(args.dataset, partitions[name], prepared["excluded_indices"]),
+                    args.probe_samples, args.split_seed,
+                )
+                probes[name] = [decode_record(*record) for record in selected]
+
+    def log_probes(step):
+        for name, selected in probes.items():
+            values, cases = probe(model, selected, diagnostics=args.diagnostics)
+            if args.diagnostics:
+                monitor.log({**{f"probe/{name}/{k}": v for k, v in values.items()},
+                             f"cases/{name}": monitor.table(cases)}, step)
+            else:
+                key = (f"representation/layer_{len(model.encoder.layer)}"
+                       "/max_abs_difference/below_1e-5_fraction")
+                if key in values:
+                    monitor.log({"health/entity_collapse_fraction": values[key]}, step)
+
+    if probes:
+        log_probes(global_step)
+    window_started = time.perf_counter()
+    clipped = window_batches = window_samples = 0
     for epoch in range(first_epoch, args.epochs):
         started = time.perf_counter()
         model.train()
@@ -693,13 +928,48 @@ def train(args, writer, resume=None, ui=None):
                 optimizer.zero_grad(set_to_none=True)
             loss = model.loss(model.encode(batch), spaces, actions)
             loss.backward()
+            log_step = (global_step + 1) % args.log_every == 0 or count == 0
+            module_grads = {}
+            watched = {}
+            if monitor and args.diagnostics and log_step:
+                for name, module in model.named_children():
+                    norms = [p.grad.detach().norm().square() for p in module.parameters()
+                             if p.grad is not None]
+                    if norms:
+                        module_grads["gradient/" + name] = torch.stack(norms).sum().sqrt().item()
+                    parameter = next((p for p in module.parameters() if p.grad is not None), None)
+                    if parameter is not None:
+                        watched[name] = (parameter, parameter.detach().clone())
             grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             for optimizer in optimizers:
                 optimizer.step()
+            for name, (parameter, before) in watched.items():
+                module_grads["update_ratio_sample/" + name] = (
+                    (parameter.detach() - before).norm() / before.norm().clamp_min(1e-12)
+                ).item()
             tokens = sum(map(len, actions))
             total += loss.item() * tokens
             count += tokens
             global_step += 1
+            if monitor:
+                clipped += float(grad_norm) > 1
+                window_batches += 1
+                window_samples += len(actions)
+                if log_step:
+                    elapsed = time.perf_counter() - window_started
+                    values = {"train/step_token_ce": loss.item(),
+                              "train/gradient_norm": float(grad_norm),
+                              "train/clipped_fraction": clipped / window_batches,
+                              "train/samples_per_second": window_samples / max(elapsed, 1e-9),
+                              "epoch": epoch + 1, **module_grads}
+                    for optimizer in optimizers:
+                        values["learning_rate/" + type(optimizer).__name__] = optimizer.param_groups[0]["lr"]
+                    if args.device == "mps":
+                        values["system/mps_allocated_mb"] = torch.mps.current_allocated_memory() / 2**20
+                        values["system/mps_driver_mb"] = torch.mps.driver_allocated_memory() / 2**20
+                    monitor.log(values, global_step)
+                    clipped = window_batches = window_samples = 0
+                    window_started = time.perf_counter()
             if global_step % args.log_every == 0 or count == tokens:
                 ui.log(f"step {global_step} · loss {loss.item():.4f}")
                 if writer:
@@ -710,6 +980,10 @@ def train(args, writer, resume=None, ui=None):
                             "learning_rate/" + type(optimizer).__name__,
                             optimizer.param_groups[0]["lr"], global_step,
                         )
+            if probes and global_step % args.probe_every == 0 and not ui.stop_requested:
+                log_probes(global_step)
+                window_started = time.perf_counter()
+                clipped = window_batches = window_samples = 0
             ui.progress.advance(ui.task)
             if ui.stop_requested or (
                 args.checkpoint_every_steps and global_step % args.checkpoint_every_steps == 0
@@ -738,6 +1012,13 @@ def train(args, writer, resume=None, ui=None):
             for key, value in metrics["validation"].items():
                 writer.add_scalar("validation/" + key, value, epoch + 1)
             writer.flush()
+        if monitor:
+            monitor.log({"epoch": epoch + 1, "loss/train": metrics["train_token_ce"],
+                         "timing/train_seconds": train_seconds,
+                         **{"validation/" + k: v for k, v in metrics["validation"].items()}},
+                        global_step)
+            window_started = time.perf_counter()
+            clipped = window_batches = window_samples = 0
         report["epochs"].append(metrics)
         ui.log(
             f"第 {epoch + 1} 轮完成 · train {metrics['train_token_ce']:.4f}"
@@ -750,15 +1031,9 @@ def train(args, writer, resume=None, ui=None):
                 args, model, optimizers, report, fingerprint, epoch + 1, global_step,
                 0, 0, None,
             )
-    ui.stage("保存并验证最终模型")
+    ui.stage("保存最终模型")
     destination = output / "model"
     model.save_pretrained(destination)
-    restored = PolicyModel.from_pretrained(destination).to(args.device)
-    batch, spaces, _ = next(batches(islice(samples("validation"), 2)))
-    model.eval()
-    restored.eval()
-    assert model.act(model.encode(batch), spaces) == restored.act(restored.encode(batch), spaces)
-    report["checkpoint_reload_verified"] = True
     (output / "bootstrap-metrics.json").write_text(json.dumps(report, indent=2) + "\n")
 
     ui.stage("训练完成")

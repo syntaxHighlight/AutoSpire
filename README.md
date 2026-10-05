@@ -55,13 +55,14 @@ V1 不承诺所有公开日志都能恢复；环境不兼容、输入缺失和�
 
 ## 训练实验
 
-模型尺寸、Muon/AdamW、训练设备与日志由 [YAML 配置](configs/train/muon-d128.yaml)管理：
+模型尺寸、Muon/AdamW、训练设备与日志由 [YAML 配置](configs/train/muon.yaml)管理：
 
 ```sh
-uv run --project . python -u scripts/bootstrap_policy.py --config configs/train/muon-d128.yaml
-uv run --project . tensorboard --logdir .local/training --host 127.0.0.1 --port 6006
+uv run --project . python -u scripts/bootstrap_policy.py --config configs/train/muon.yaml
 ```
 
-第二条命令在另一个终端运行，浏览器打开 http://127.0.0.1:6006。
+训练自动启动本地 Trackio 看板，浏览器打开 http://127.0.0.1:7860。
+数据保存在 `.local/trackio/`；当前 YAML 已启用固定样本诊断和分项验证。
+训练结束后可用 `uv run --project . python scripts/view_training.py` 独立查看历史结果。
 命令行可覆盖 YAML；每次实验需使用独立输出目录。完整说明见
 [训练配置与可视化](docs/validation/model.md#yaml-实验配置与训练可视化)。

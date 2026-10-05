@@ -9,6 +9,7 @@
 *.jsonl.gz
 *.safetensors
 *.pt
+*.pt2
 *.pth
 *.ckpt
 *.bundle

@@ -96,6 +96,9 @@ def test_nested_relation_vectors_preserve_attribute_binding_and_multiplicity():
     torch.testing.assert_close(vectors[0, 0], vectors[1, 1])
     torch.testing.assert_close(vectors[0, 1], vectors[1, 0])
     assert not torch.allclose(vectors[0, 0], vectors[2, 0])
+    isolated = encoder(collate([replace(original, relations=())], vocabulary))
+    # Attributes have no incoming edges, so propagation must leave them unchanged.
+    torch.testing.assert_close(vectors[0, 4:], isolated[0, 4:])
 
 
 @pytest.mark.parametrize(

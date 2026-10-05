@@ -7,7 +7,7 @@ import torch
 
 from autospire.actions import ActionSpace
 from autospire.observation import ObservationAdapter, ProtocolError
-from autospire.policy import PolicyConfig, PolicyModel
+from autospire.policy import SYMBOLS, PolicyConfig, PolicyModel
 from autospire.tensors import Vocabulary, collate
 
 
@@ -34,7 +34,8 @@ def examples():
     return observations, spaces, actions
 
 
-def test_policy_trains_and_decodes_legal_actions_from_one_encoding(tmp_path):
+@pytest.mark.parametrize("widths", [(8, 8, 8), (32, 12, 16)])
+def test_policy_trains_and_decodes_legal_actions_from_one_encoding(tmp_path, widths):
     torch.manual_seed(7)
     observations, spaces, actions = examples()
     catalog = json.loads(
@@ -44,7 +45,9 @@ def test_policy_trains_and_decodes_legal_actions_from_one_encoding(tmp_path):
     assert len(vocabulary.categories["card:kind"]) > 500
     model = PolicyModel(
         PolicyConfig(
-            vocabulary=vocabulary, dimension=32, encoder_layers=1, decoder_layers=1, heads=4
+            vocabulary=vocabulary, dimension=32, encoder_layers=1, decoder_layers=1, heads=4,
+            identity_embedding_dim=widths[0], category_embedding_dim=widths[1],
+            number_embedding_dim=widths[2],
         )
     )
     memory = model.encode(collate(observations, vocabulary))
@@ -53,6 +56,7 @@ def test_policy_trains_and_decodes_legal_actions_from_one_encoding(tmp_path):
     loss.backward()
     assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
     assert model.entities.relation_projection[0].weight.grad.abs().sum() > 0
+    assert model.entities.relation_update.weight_hh.grad.abs().sum() > 0
     model.eval()
     with torch.no_grad():
         decoded = model.act(memory, spaces)
@@ -61,10 +65,39 @@ def test_policy_trains_and_decodes_legal_actions_from_one_encoding(tmp_path):
     model.save_pretrained(tmp_path)
     saved = json.loads((tmp_path / "config.json").read_text())
     assert saved["tensor_schema"] == model.policy_config.tensor_schema
+    assert saved["identity_embedding_dim"] == widths[0]
+    assert saved["category_embedding_dim"] == widths[1]
+    assert saved["number_embedding_dim"] == widths[2]
     restored = PolicyModel.from_pretrained(tmp_path)
     with torch.no_grad():
         other = restored.encode(collate(observations, restored.vocabulary))
     torch.testing.assert_close(memory.hidden, other.hidden)
+    if widths == (8, 8, 8):
+        # Historical model configs omitted all three fixed-width fields.
+        for field in ("identity_embedding_dim", "category_embedding_dim", "number_embedding_dim"):
+            saved.pop(field)
+        (tmp_path / "config.json").write_text(json.dumps(saved))
+        legacy = PolicyModel.from_pretrained(tmp_path).eval()
+        with torch.no_grad():
+            torch.testing.assert_close(memory.hidden, legacy.encode(collate(observations, vocabulary)).hidden)
+
+
+def test_symbols_and_entities_with_same_representation_receive_same_score():
+    observations, spaces, _ = examples()
+    vocabulary = Vocabulary.from_observations(observations)
+    model = PolicyModel(PolicyConfig(vocabulary=vocabulary, dimension=32, encoder_layers=1)).eval()
+    space = spaces[0]
+    memory = model.encode(collate([observations[0]], vocabulary))
+    first = next(t for t in space.options(("select_cards",)) if t != "finish")
+    prefix = ("select_cards", first)
+    candidate = next(t for t in space.options(prefix) if t != "finish")
+    hidden = memory.hidden.clone()
+    hidden[0, memory.references[0].index(candidate)] = model.symbols.weight[SYMBOLS.index("finish")]
+    scores = model.score(replace(memory, hidden=hidden), [prefix], [space])
+    torch.testing.assert_close(
+        scores.logits[0, scores.tokens[0].index(candidate)],
+        scores.logits[0, scores.tokens[0].index("finish")],
+    )
 
 
 def test_entity_reordering_preserves_pointer_scores_and_prefix_changes_predictions():

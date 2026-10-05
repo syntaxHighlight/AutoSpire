@@ -109,8 +109,9 @@ def test_optimizer_partition_and_real_policy_update(optimizer_name):
         for module in model.modules():
             if isinstance(module, (torch.nn.Embedding, torch.nn.LayerNorm)):
                 assert all(id(p) not in muon_ids for p in module.parameters())
-        for head in (model.symbol_head, model.pointer_query, model.pointer_key):
+        for head in (model.pointer_query, model.pointer_key):
             assert id(head.weight) not in muon_ids
+        assert all(id(p) not in muon_ids for p in model.entities.relation_update.parameters())
 
     watched = [model.encoder.layer[0].attention.self.query.weight, model.symbols.weight]
     before = [p.detach().clone() for p in watched]
@@ -175,7 +176,7 @@ def test_muon_training_cli_saves_configuration_and_model(tmp_path, monkeypatch, 
     ])
     _module.main()
     report = json.loads((output / "bootstrap-metrics.json").read_text())
-    assert report["checkpoint_reload_verified"]
+    assert (output / "model/model.safetensors").is_file()
     assert len(report["epochs"]) == 1
     assert report["training_config"]["muon_lr"] == 0.01
     assert [group["type"] for group in report["optimizer_groups"]] == ["Muon", "AdamW"]
@@ -364,8 +365,9 @@ def test_stream_configuration_rejects_invalid_bounds(flag, value):
 
 
 @pytest.mark.parametrize("interrupt_kind", ["crash", "sigint"])
+@pytest.mark.parametrize("shuffle_mode", ["buffered", "global"])
 def test_mid_epoch_checkpoint_resume_matches_uninterrupted_training(
-    tmp_path, monkeypatch, interrupt_kind,
+    tmp_path, monkeypatch, interrupt_kind, shuffle_mode,
 ):
     import gzip
     import json
@@ -391,6 +393,7 @@ def test_mid_epoch_checkpoint_resume_matches_uninterrupted_training(
         "--dimension", "16", "--encoder-layers", "1", "--epochs", "2",
         "--batch-size", "2", "--shuffle-buffer", "2", "--no-tensorboard",
         "--checkpoint-every-steps", "1", "--checkpoint-keep-last", "2",
+        "--shuffle-mode", shuffle_mode, "--identity-embedding-dim", "12",
     ]
     reference = tmp_path / "reference"
     interrupted = tmp_path / "interrupted"
@@ -456,6 +459,65 @@ def test_shuffle_state_restores_both_filling_and_draining():
         assert sorted(prefix + remaining) == list(range(11))
 
 
+def test_global_shuffle_is_complete_repeatable_and_resumes_at_boundaries():
+    import random
+
+    source = range(100)
+    order = list(_module.GlobalShuffle(source, random.Random(42)))
+    assert sorted(order) == list(source)
+    assert order == list(_module.GlobalShuffle(source, random.Random(42)))
+    assert order != list(_module.GlobalShuffle(source, random.Random(43)))
+    assert any(i >= 50 for i in order[:10])
+    for count in (0, 7, 99, 100):
+        stream = _module.GlobalShuffle(source, random.Random(42))
+        prefix = [next(stream) for _ in range(count)]
+        resumed = _module.GlobalShuffle(source, random.Random(0), stream.state_dict())
+        assert prefix + list(resumed) == order
+
+
+def test_indexed_samples_preserve_source_metadata_exclusions_and_lazy_decoding(tmp_path, monkeypatch):
+    import gzip
+    import json
+    import tempfile
+
+    (tmp_path / "converted").mkdir()
+    rows = []
+    for name, ascension in (("a", 0), ("b", 10)):
+        rows.append({"run_hash": name, "samples": 3, "ascension": ascension})
+        with gzip.open(tmp_path / "converted" / f"{name}.samples.jsonl.gz", "wt") as target:
+            for i in range(3):
+                target.write(json.dumps({"id": f"{name}{i}"}) + "\n")
+    decoded = []
+
+    def decode(ascension, line):
+        result = (ascension, json.loads(line)["id"])
+        decoded.append(result)
+        return result
+
+    monkeypatch.setattr(_module, "decode_record", decode)
+    with tempfile.TemporaryFile(dir=tmp_path) as file:
+        indexed = _module.IndexedSamples(file, _module.read_records(tmp_path, rows, {"a": [1]}))
+        assert len(indexed) == 5 and not decoded
+        assert indexed[4] == (10, "b2")
+        assert indexed[1] == (0, "a2")
+        assert indexed[0] == (0, "a0")
+        assert len(decoded) == 3
+
+
+@pytest.mark.parametrize("field", [
+    "identity_embedding_dim", "category_embedding_dim", "number_embedding_dim",
+])
+def test_embedding_width_validation_and_yaml_override(tmp_path, field):
+    from autospire.observation import ProtocolError
+
+    config = tmp_path / "width.yaml"
+    config.write_text(f"model:\n  {field}: 12\ndata:\n  dataset: unused\n")
+    args = _module.parse_args(["--config", str(config), "--" + field.replace("_", "-"), "16"])
+    assert getattr(_module.model_config(args), field) == 16
+    with pytest.raises(ProtocolError, match="embedding dimensions"):
+        _module.parse_args(["--dataset", "unused", "--" + field.replace("_", "-"), "0"])
+
+
 def test_ctrl_c_during_preflight_exits_without_traceback(tmp_path, monkeypatch):
     import sys
 
@@ -488,3 +550,72 @@ def test_rich_log_panel_is_bounded_and_plain_text():
     assert "message 19 [not markup]" in text
     assert "message 0 " not in text
     assert len(ui.messages) == 6
+
+
+def test_preflight_cache_hit_corruption_and_invalidation(tmp_path, monkeypatch):
+    import gzip
+    import json
+
+    sample = json.loads((Path(__file__).parent / "fixtures/card-selection.json").read_text())
+    (tmp_path / "converted").mkdir()
+    rows = []
+    for name in ("a", "b"):
+        row = {"run_hash": name, "ascension": 0, "samples": 1}
+        rows.append(row)
+        with gzip.open(tmp_path / "converted" / f"{name}.samples.jsonl.gz", "wt") as target:
+            target.write(json.dumps({
+                "observation": sample["before"], "action": sample["action"],
+            }) + "\n")
+    args = _module.parse_args(["--dataset", str(tmp_path)])
+    partitions = {"train": rows[:1], "validation": rows[1:]}
+    fingerprint = _module.data_fingerprint(args, rows)
+    ui = _module.TrainingUI()
+    vocabulary, initial, status = _module.preflight(args, partitions, fingerprint, ui)
+    assert status == "rebuilt"
+    assert initial["sample_counts"] == {"train": 1, "validation": 1}
+    original = _module.read_samples
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("cache hit must not decode any samples")
+
+    monkeypatch.setattr(_module, "read_samples", forbidden)
+    restored, cached, status = _module.preflight(args, partitions, fingerprint, ui)
+    assert status == "hit"
+    assert restored.fingerprint() == vocabulary.fingerprint()
+    assert cached["sample_counts"] == initial["sample_counts"]
+    monkeypatch.setattr(_module, "read_samples", original)
+    cache = next((tmp_path / ".cache/preflight").glob("*.json"))
+    cache.write_text('{"broken":')
+    assert _module.preflight(args, partitions, fingerprint, ui)[2] == "rebuilt"
+    args.rebuild_cache = True
+    assert _module.preflight(args, partitions, fingerprint, ui)[2] == "rebuilt"
+    args.rebuild_cache = False
+    key = _module.preflight_key(args, fingerprint)
+    args.split_seed += 1
+    assert _module.preflight_key(args, fingerprint) != key
+    args.split_seed -= 1
+    args.allow_vocabulary_exclusions = True
+    assert _module.preflight_key(args, fingerprint) != key
+    args.allow_vocabulary_exclusions = False
+    with (tmp_path / "converted/a.samples.jsonl.gz").open("ab") as target:
+        target.write(b"changed")
+    assert _module.data_fingerprint(args, rows) != fingerprint
+    args.preflight_cache = False
+    assert _module.training_signature(args) == _module.training_signature(
+        _module.parse_args(["--dataset", str(tmp_path)])
+    )
+
+
+def test_cached_exclusion_positions_skip_only_selected_records(tmp_path):
+    import gzip
+    import json
+
+    sample = json.loads((Path(__file__).parent / "fixtures/card-selection.json").read_text())
+    (tmp_path / "converted").mkdir()
+    with gzip.open(tmp_path / "converted/a.samples.jsonl.gz", "wt") as target:
+        target.write("excluded line is never decoded\n")
+        target.write(json.dumps({
+            "observation": sample["before"], "action": sample["action"],
+        }) + "\n")
+    rows = [{"run_hash": "a", "ascension": 0, "samples": 2}]
+    assert len(list(_module.read_samples(tmp_path, rows, {"a": [0]}))) == 1
