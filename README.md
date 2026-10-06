@@ -60,7 +60,7 @@ uv run --project . python scripts/maintenance/probe_environment.py \
 
 ## 本地文件组织
 
-`configs/train/muon.yaml` 是维护中的模仿训练入口。
+`configs/train/muon.yaml` 和 `configs/rl/local.yaml` 是维护中的训练入口。
 绑定本机模型、输出目录的实验配置放在 `.local/experiments/`，新实验从通用配置复制并指定独立输出目录。
 已运行实验的实际参数以各输出目录内的 `resolved-config` 为准。
 
@@ -83,12 +83,12 @@ uv run --project . python scripts/maintenance/probe_environment.py \
 
 ## 脚本入口
 
-`scripts/` 根目录保留日常训练入口 `bootstrap_policy.py`。
+`scripts/` 根目录只保留日常训练与查看入口：`bootstrap_policy.py`、`train_rl.py`、`report_rl.py`。
 
 | 子目录 | 保留工具 |
 | --- | --- |
 | `scripts/replays/` | 候选下载、转换、报告、编码审计 |
-| `scripts/maintenance/` | 静态目录采集、环境检查、模型基准和导出 |
+| `scripts/maintenance/` | 静态目录采集、环境检查、模型基准、导出、词表迁移 |
 
 固定 100 局下载器、V6 探针和六个旧场景采集脚本已退役。现有最小夹具及测试保留；
 采集历史可通过 Git 查阅，需要新增场景时按当前协议构建受控回归输入。
@@ -119,3 +119,19 @@ uv run --project . python -u scripts/bootstrap_policy.py --config configs/train/
 训练结束后可用 `TRACKIO_DIR="$PWD/.local/training/trackio" uv run --project . trackio show --project autospire --host 127.0.0.1` 独立查看历史结果。
 命令行可覆盖 YAML；每次实验需使用独立输出目录。完整说明见
 [训练配置与可视化](docs/validation/model.md#yaml-实验配置与训练可视化)。
+
+## 强化学习
+
+已提供全角色 A0 的 PPO + GAE 入口，支持多引擎并发采样、合批策略推理、共享编码器的价值头、
+检查点恢复与独立分角色评估。准备正式模仿模型后运行：
+
+```sh
+uv run --project . python -u scripts/train_rl.py --config configs/rl/local.yaml \
+  --model /absolute/path/to/imitation-artifact --output .local/rl/experiment-01
+```
+
+默认先执行 10 轮；每轮按完整游戏动作计数。并发数可用 `--num-envs` 调整。
+用相同配置及输出目录加 `--resume --rounds 110`，表示在第 10 轮后追加 100 轮。
+现有 d64/d256 产物仅用于测试，本入口不会自动选择它们。
+目前已验证实现与真实引擎并发动作链路，尚未执行正式学习实验或证明胜率提升。
+完整配置、测量、恢复和验收边界见[强化学习说明](docs/validation/rl.md)。
