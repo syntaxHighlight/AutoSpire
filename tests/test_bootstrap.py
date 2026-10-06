@@ -109,7 +109,7 @@ def test_optimizer_partition_and_real_policy_update(optimizer_name):
         for module in model.modules():
             if isinstance(module, (torch.nn.Embedding, torch.nn.LayerNorm)):
                 assert all(id(p) not in muon_ids for p in module.parameters())
-        for head in (model.pointer_query, model.pointer_key):
+        for head in (model.pointer_query, model.pointer_key, model.symbol_head):
             assert id(head.weight) not in muon_ids
         assert all(id(p) not in muon_ids for p in model.entities.relation_update.parameters())
 
@@ -169,6 +169,7 @@ def test_muon_training_cli_saves_configuration_and_model(tmp_path, monkeypatch, 
         "optimizer": {"name": "muon", "muon_lr": 0.01},
         "model": {"dimension": 32, "encoder_layers": 1},
         "training": {"epochs": 3, "seed": 17, "threads": 2},
+        "compilation": {"enabled": not tensorboard, "backend": "aot_eager"},
         "logging": {"tensorboard": tensorboard, "log_every": 1},
     }))
     monkeypatch.setattr(sys, "argv", [
@@ -238,8 +239,13 @@ def test_yaml_precedence_and_resolved_roundtrip(tmp_path):
     "model:\n  dimension: true",
     "model:\n  dimension: '64'",
     "training:\n  device: mystery",
+    "compilation:\n  backend: mystery",
     "optimizer:\n  name: mystery",
     "optimizer:\n  adamw_lr: .nan",
+    "optimizer:\n  muon_adjust_lr_fn: mystery",
+    "schedule:\n  name: mystery",
+    "schedule:\n  warmup_ratio: 1.0",
+    "schedule:\n  min_lr_ratio: .nan",
     "logging:\n  tensorboard: 'false'",
     "training:\n  threads: 0",
     "model:\n  dimension: 32\n  dimension: 64",
@@ -366,8 +372,9 @@ def test_stream_configuration_rejects_invalid_bounds(flag, value):
 
 @pytest.mark.parametrize("interrupt_kind", ["crash", "sigint"])
 @pytest.mark.parametrize("shuffle_mode", ["buffered", "global"])
+@pytest.mark.parametrize("schedule", ["constant", "cosine"])
 def test_mid_epoch_checkpoint_resume_matches_uninterrupted_training(
-    tmp_path, monkeypatch, interrupt_kind, shuffle_mode,
+    tmp_path, monkeypatch, interrupt_kind, shuffle_mode, schedule,
 ):
     import gzip
     import json
@@ -394,6 +401,8 @@ def test_mid_epoch_checkpoint_resume_matches_uninterrupted_training(
         "--batch-size", "2", "--shuffle-buffer", "2", "--no-tensorboard",
         "--checkpoint-every-steps", "1", "--checkpoint-keep-last", "2",
         "--shuffle-mode", shuffle_mode, "--identity-embedding-dim", "12",
+        "--lr-schedule", schedule, "--warmup-ratio", "0.2",
+        "--muon-adjust-lr-fn", "match_rms_adamw", "--muon-lr", "0.0003",
     ]
     reference = tmp_path / "reference"
     interrupted = tmp_path / "interrupted"
@@ -431,6 +440,9 @@ def test_mid_epoch_checkpoint_resume_matches_uninterrupted_training(
     left = torch.load(sorted((reference / "checkpoints").glob("*.pt"))[-1], weights_only=True)
     right = torch.load(sorted((interrupted / "checkpoints").glob("*.pt"))[-1], weights_only=True)
     assert left["step"] == right["step"] == 6
+    assert left["schedulers"] == right["schedulers"]
+    for a, b in zip(left["optimizers"], right["optimizers"], strict=True):
+        assert a["param_groups"] == b["param_groups"]
     for key in left["model"]:
         torch.testing.assert_close(left["model"][key], right["model"][key], rtol=0, atol=0)
     for a, b in zip(left["report"]["epochs"], right["report"]["epochs"], strict=True):
@@ -573,17 +585,17 @@ def test_preflight_cache_hit_corruption_and_invalidation(tmp_path, monkeypatch):
     vocabulary, initial, status = _module.preflight(args, partitions, fingerprint, ui)
     assert status == "rebuilt"
     assert initial["sample_counts"] == {"train": 1, "validation": 1}
-    original = _module.read_samples
+    original = _module.build_preflight
 
     def forbidden(*args, **kwargs):
         raise AssertionError("cache hit must not decode any samples")
 
-    monkeypatch.setattr(_module, "read_samples", forbidden)
+    monkeypatch.setattr(_module, "build_preflight", forbidden)
     restored, cached, status = _module.preflight(args, partitions, fingerprint, ui)
     assert status == "hit"
     assert restored.fingerprint() == vocabulary.fingerprint()
     assert cached["sample_counts"] == initial["sample_counts"]
-    monkeypatch.setattr(_module, "read_samples", original)
+    monkeypatch.setattr(_module, "build_preflight", original)
     cache = next((tmp_path / ".cache/preflight").glob("*.json"))
     cache.write_text('{"broken":')
     assert _module.preflight(args, partitions, fingerprint, ui)[2] == "rebuilt"
@@ -619,3 +631,99 @@ def test_cached_exclusion_positions_skip_only_selected_records(tmp_path):
         }) + "\n")
     rows = [{"run_hash": "a", "ascension": 0, "samples": 2}]
     assert len(list(_module.read_samples(tmp_path, rows, {"a": [0]}))) == 1
+
+
+def test_preflight_key_only_tracks_data_and_preprocessing_options(tmp_path, monkeypatch):
+    args = _module.parse_args(["--dataset", str(tmp_path)])
+    key = _module.preflight_key(args, "source-content")
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("cache key must not read implementation files")
+
+    monkeypatch.setattr(Path, "read_bytes", forbidden)
+    args.cache_workers = 3
+    args.shuffle_mode = "buffered"
+    args.shuffle_buffer += 1
+    args.dimension *= 2
+    args.batch_size *= 2
+    assert _module.preflight_key(args, "source-content") == key
+    assert _module.preflight_key(args, "changed-content") != key
+    args.validation_fraction = 0.3
+    assert _module.preflight_key(args, "source-content") != key
+
+
+def test_parallel_preflight_matches_serial_and_propagates_source_errors(tmp_path):
+    import gzip
+    import json
+
+    from autospire.tensors import Vocabulary
+
+    sample = json.loads((Path(__file__).parent / "fixtures/protocol/card-selection.json").read_text())
+    (tmp_path / "converted").mkdir()
+    rows = [{"run_hash": name, "ascension": i, "samples": 1}
+            for i, name in enumerate(("a", "b", "c", "d"))]
+    for row in rows:
+        with gzip.open(tmp_path / "converted" / f"{row['run_hash']}.samples.jsonl.gz", "wt") as f:
+            f.write(json.dumps({"observation": sample["before"], "action": sample["action"]}) + "\n")
+    args = _module.parse_args(["--dataset", str(tmp_path), "--cache-workers", "1"])
+    partitions = {"train": rows[:2], "validation": rows[2:]}
+    fingerprint = _module.data_fingerprint(args, rows)
+    vocabulary, serial, _ = _module.preflight(args, partitions, fingerprint, _module.TrainingUI())
+    reference = Vocabulary.from_observations(
+        sample[0] for sample in _module.read_samples(tmp_path, rows[:2])
+    ).with_catalog(json.loads(Path("data/catalog-24724944.json").read_text()))
+    assert vocabulary.fingerprint() == reference.fingerprint()
+    args.cache_workers = 2
+    assert _module.preflight(args, partitions, fingerprint, _module.TrainingUI())[2] == "hit"
+    args.rebuild_cache = True
+    restored, parallel, status = _module.preflight(
+        args, partitions, fingerprint, _module.TrainingUI(),
+    )
+    assert status == "rebuilt"
+    assert restored.fingerprint() == vocabulary.fingerprint()
+    assert parallel == serial
+    rows[0]["samples"] = 2
+    with pytest.raises(ValueError, match="Sample count mismatch for a"):
+        _module.preflight(args, partitions, fingerprint, _module.TrainingUI())
+
+
+def test_negative_cache_workers_rejected(tmp_path):
+    with pytest.raises(SystemExit):
+        _module.parse_args(["--dataset", str(tmp_path), "--cache-workers", "-1"])
+
+
+@pytest.mark.parametrize("total_steps,warmup_ratio", [(20, 0.2), (20, 0.0), (1, 0.05)])
+def test_cosine_warmup_curve_and_floor(total_steps, warmup_ratio):
+    import math
+
+    import torch
+
+    args = _module.parse_args([
+        "--dataset", "unused", "--lr-schedule", "cosine",
+        "--warmup-ratio", str(warmup_ratio), "--min-lr-ratio", "0.1",
+    ])
+    optimizers = [torch.optim.AdamW([torch.nn.Parameter(torch.ones(2))], lr=lr)
+                  for lr in (3e-4, 6e-4)]
+    schedulers = _module.build_schedulers(optimizers, args, total_steps)
+    rates = []
+    for _ in range(total_steps):
+        rates.append([opt.param_groups[0]["lr"] for opt in optimizers])
+        for opt, scheduler in zip(optimizers, schedulers, strict=True):
+            opt.step()
+            scheduler.step()
+    warmup_steps = min(math.ceil(total_steps * warmup_ratio), total_steps - 1)
+    assert rates[0][0] == pytest.approx(3e-4 / (warmup_steps + 1))
+    assert rates[warmup_steps][0] == pytest.approx(3e-4)
+    assert all(a[0] < b[0] for a, b in zip(rates[:warmup_steps], rates[1:]))
+    assert all(a[0] > b[0] for a, b in zip(rates[warmup_steps:], rates[warmup_steps + 1:]))
+    assert all(rate[1] == pytest.approx(rate[0] * 2) for rate in rates)
+    assert optimizers[0].param_groups[0]["lr"] == pytest.approx(3e-5)
+
+
+def test_cosine_training_horizon_is_part_of_resume_signature():
+    def signature(schedule, epochs):
+        return _module.training_signature(_module.parse_args([
+            "--dataset", "unused", "--lr-schedule", schedule, "--epochs", str(epochs),
+        ]))
+    assert signature("cosine", 4) != signature("cosine", 6)
+    assert signature("constant", 4) == signature("constant", 6)

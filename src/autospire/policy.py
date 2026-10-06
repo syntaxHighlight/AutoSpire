@@ -5,20 +5,24 @@ import json
 import math
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, cast
 
 import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
-from transformers import BertConfig, PretrainedConfig, PreTrainedModel
+from transformers import BertConfig, LlamaConfig, PretrainedConfig, PreTrainedModel
 from transformers.models.bert.modeling_bert import BertEncoder
+from transformers.models.llama.modeling_llama import LlamaMLP
 
 from autospire.actions import ActionSpace
+from autospire.numbers import SCALAR_BUCKET_BOUNDARIES
 from autospire.observation import ProtocolError
 from autospire.tensors import (
+    DISCRETE_NUMBER_LIMITS,
     IDENTITY_FIELDS,
     IDENTITY_SCHEMA,
     LAYOUTS,
+    RATIO_FIELDS,
     RELATION_ROUNDS,
     SCALES,
     EntityBatch,
@@ -53,12 +57,20 @@ def schema_fingerprint() -> str:
     payload = {
         "identity": {"schema": IDENTITY_SCHEMA, "fields": IDENTITY_FIELDS},
         "relations": {"rounds": RELATION_ROUNDS, "message": "mlp-gelu-sum-gru-v2"},
-        "action_head": "shared-symbol-entity-pointer-v2",
+        "action_head": "symbol-classifier-entity-pointer-v3",
+        "backbone": "bert-post-ln-swiglu-4x-v1",
+        "attention_relations": "per-head-directed-additive-shared-v1",
         "layouts": {k: asdict(v) for k, v in LAYOUTS.items()},
         "scales": SCALES,
         "symbols": SYMBOLS,
         "integers": "int32-sign-digits10-v1",
         "decimals": "dotnet96-sign-digits29-scale28-v1",
+        "numeric_embedding": {
+            "version": "semantic-buckets-continuous-silu-v1",
+            "discrete_limits": DISCRETE_NUMBER_LIMITS,
+            "scalar_boundaries": SCALAR_BUCKET_BOUNDARIES,
+            "ratios": RATIO_FIELDS,
+        },
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
@@ -140,6 +152,33 @@ class ActionScores:
     tokens: tuple[tuple[str, ...], ...]
 
 
+class RelationAttentionBias(nn.Module):
+    """Graphormer-style per-head edge bias, with distinct reading directions.
+
+    For source -> target, [target, source] reads the incoming edge and
+    [source, target] reads its inverse. Parallel relations add, rather than
+    overwriting each other. Non-neighbors remain globally visible.
+    """
+
+    def __init__(self, relations: int, heads: int) -> None:
+        super().__init__()
+        self.heads = heads
+        self.edges = nn.Embedding(max(1, 2 * relations), heads)
+
+    def forward(self, mask: Tensor, relations: Tensor) -> Tensor:
+        batch, length = mask.shape
+        bias = self.edges.weight.new_zeros((batch * length * length, self.heads))
+        if relations.numel():
+            b, source, kind, target = relations.unbind(1)
+            incoming = (b * length + target) * length + source
+            outgoing = (b * length + source) * length + target
+            indices = torch.cat((incoming, outgoing))
+            values = self.edges(torch.cat((2 * kind, 2 * kind + 1)))
+            bias = bias.index_add(0, indices, values)
+        bias = bias.reshape(batch, length, length, self.heads).permute(0, 3, 1, 2)
+        return bias.masked_fill(~mask[:, None, None, :], torch.finfo(bias.dtype).min)
+
+
 class PolicyModel(PreTrainedModel):  # type: ignore[no-untyped-call]
     config_class = PolicyConfig
     _supports_sdpa = True
@@ -178,15 +217,39 @@ class PolicyModel(PreTrainedModel):  # type: ignore[no-untyped-call]
             )
             cfg._attn_implementation = "sdpa"
             # Use the transformer stack directly: no BERT word or position embeddings.
-            return BertEncoder(cfg)  # type: ignore[no-untyped-call]
+            stack = BertEncoder(cfg)  # type: ignore[no-untyped-call]
+            # Reuse HF's SwiGLU implementation and BERT's residual/LayerNorm.
+            # BertOutput receives the unexpanded state and applies the whole FFN.
+            mlp_config = LlamaConfig(
+                hidden_size=config.dimension, intermediate_size=4 * config.dimension,
+                num_attention_heads=config.heads, num_key_value_heads=config.heads,
+                hidden_act="silu", mlp_bias=False,
+            )
+            for layer in stack.layer:
+                layer.intermediate = nn.Identity()
+                cast(Any, layer).output.dense = LlamaMLP(mlp_config)  # type: ignore[no-untyped-call]
+            return stack
 
         self.encoder = backbone(config.encoder_layers, False)
         self.decoder = backbone(config.decoder_layers, True)
+        self.relation_bias = RelationAttentionBias(len(self.vocabulary.relations), config.heads)
         self.symbols = nn.Embedding(len(SYMBOLS) + 1, config.dimension)  # last = BOS
         self.positions = nn.Embedding(config.max_action_tokens, config.dimension)
         self.pointer_query = nn.Linear(config.dimension, config.dimension, bias=False)
         self.pointer_key = nn.Linear(config.dimension, config.dimension, bias=False)
+        self.symbol_head = nn.Linear(config.dimension, len(SYMBOLS))
         self.post_init()  # type: ignore[no-untyped-call]
+        # Begin with unbiased global attention; relation parameters learn from CE.
+        nn.init.zeros_(self.relation_bias.edges.weight)
+
+    def compile_backbones(self, backend: str = "inductor") -> None:
+        """Compile tensor-only stacks in place, preserving state_dict names.
+
+        Compilation is lazy and errors are not suppressed. The action protocol,
+        entity assembly remain outside the compiled stacks.
+        """
+        self.encoder.compile(backend=backend, dynamic=True)
+        self.decoder.compile(backend=backend, dynamic=True)
 
     def encode(self, batch: EntityBatch) -> PolicyMemory:
         if batch.vocabulary_fingerprint != self.vocabulary.fingerprint():
@@ -197,8 +260,7 @@ class PolicyModel(PreTrainedModel):  # type: ignore[no-untyped-call]
             raise ProtocolError("empty observation")
         batch = batch.to(self.device)
         embedded = self.entities(batch)
-        mask = torch.zeros((len(batch.references), 1, 1, batch.mask.shape[1]), device=self.device)
-        mask = mask.masked_fill(~batch.mask[:, None, None, :], torch.finfo(embedded.dtype).min)
+        mask = self.relation_bias(batch.mask, batch.relations).to(embedded.dtype)
         hidden = self.encoder(embedded, attention_mask=mask, use_cache=False).last_hidden_state
         hidden = hidden * batch.mask.unsqueeze(-1)
         return PolicyMemory(hidden, batch.mask, batch.references)
@@ -257,13 +319,11 @@ class PolicyModel(PreTrainedModel):  # type: ignore[no-untyped-call]
             use_cache=False,
         ).last_hidden_state
         query = decoded[torch.arange(len(prefixes), device=self.device), sizes_tensor - 1]
-        candidate_bank = torch.cat(
-            (self.symbols.weight[None, :len(SYMBOLS)].expand(len(prefixes), -1, -1),
-             memory.hidden), dim=1,
-        )
-        candidate_logits = torch.einsum(
-            "bd,bnd->bn", self.pointer_query(query), self.pointer_key(candidate_bank)
+        entity_logits = torch.einsum(
+            "bd,bnd->bn", self.pointer_query(query), self.pointer_key(memory.hidden)
         ) / math.sqrt(self.policy_config.dimension)
+        # Symbols (including finish) and entities still compete in one legal softmax.
+        candidate_logits = torch.cat((self.symbol_head(query), entity_logits), dim=1)
         score_indices = []
         score_masks = []
         width = max(map(len, options))

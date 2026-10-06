@@ -40,6 +40,8 @@ def test_metrics_match_training_loss_and_probe_preserves_state(device):
     assert abs(metrics.result()["token_ce"] - expected) < 1e-6
     with torch.no_grad():
         model.pointer_key.weight.zero_()
+        model.symbol_head.weight.zero_()
+        model.symbol_head.bias.zero_()
     rng = torch.get_rng_state().clone()
     gpu_rng = torch.mps.get_rng_state().clone() if device == "mps" else None
     python_rng = random.getstate()
@@ -65,6 +67,22 @@ def test_fixed_sampling_does_not_consume_global_rng():
     assert len(set(a)) == 32
     assert any(x >= 32 for x in a)
     assert before == random.getstate()
+
+
+def test_probe_does_not_compile_temporary_diagnostic_hooks():
+    obs, space, action = example()
+    model = PolicyModel(PolicyConfig(
+        vocabulary=Vocabulary.from_observations([obs]), dimension=16, encoder_layers=1,
+    ))
+
+    def reject_compilation(graph, inputs):
+        raise AssertionError("Probe must not compile hook-dependent graphs")
+
+    model.encoder.compile(backend=reject_compilation)
+    model.decoder.compile(backend=reject_compilation)
+    values, rows = probe(model, [(obs, space, action)], diagnostics=True)
+    assert rows and values["choice/all/count"] > 0
+    assert model.training
 
 
 @pytest.mark.parametrize("diagnostics", [False, True])
@@ -141,7 +159,8 @@ def test_dashboard_starts_without_blocking_and_reuses_existing_server(monkeypatc
 
     monkeypatch.setattr(monitoring, "urlopen", absent)
     api = SimpleNamespace(show=show)
-    assert monitoring.start_dashboard(api) is server
+    assert monitoring.start_dashboard(api, "autospire-rl") is server
+    assert calls[0]["project"] == "autospire-rl"
     assert calls[0]["block_thread"] is False
     assert calls[0]["share"] is False
     monkeypatch.setattr(monitoring, "urlopen", lambda *a, **kw: io.BytesIO(b"<title>Trackio</title>"))

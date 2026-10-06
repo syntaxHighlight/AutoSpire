@@ -28,6 +28,29 @@ def test_mixed_length_batch_encodes_entities_with_relations_and_backpropagates()
         collate(observations, vocab, max_entities=1)
 
 
+def test_player_ratios_reach_entity_projection_without_changing_observation_fields():
+    from autospire.observation import Entity, Number, Observation
+
+    player = Entity("player", "player", {"kind": "CHARACTER.IRONCLAD"}, {
+        "hp": Number(40), "max_hp": Number(80), "block": Number(0), "gold": Number(100),
+        "energy": Number(2), "max_energy": Number(3), "stars": Number(0),
+        "orb_slots": Number(0), "player_turn": Number(1),
+    })
+    obs = Observation("24724944", "autospire-v1", (player,), ())
+    vocab = Vocabulary.from_observations([obs])
+    encoder = EntityEncoder(vocab, dimension=32)
+    inputs = []
+    handle = encoder.projections["player"].register_forward_pre_hook(
+        lambda module, args: inputs.append(args[0].detach())
+    )
+    try:
+        vectors = encoder(collate([obs], vocab))
+    finally:
+        handle.remove()
+    torch.testing.assert_close(inputs[0][0, -4:], torch.tensor([.5, 1., 2/3, 1.]))
+    assert vectors.shape == (1, 1, 32)
+
+
 def test_entity_reordering_is_equivariant_and_unknown_categories_fail_closed():
     fixture = json.loads((Path(__file__).parent / "fixtures/protocol/combat-extended.json").read_text())
     original = CombatAdapter(game_build="24724944", ascension=0).encode(fixture["before"])

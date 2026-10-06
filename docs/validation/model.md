@@ -1,5 +1,98 @@
 # 模型结构与验证
 
+## 当前结构：分离头、SwiGLU、关系偏置与 GRU
+
+`configs/train/muon.yaml` 使用 d128、6 层 encoder、2 层 decoder、8 个注意力头，
+身份／类别／数值嵌入宽度为 32/16/16。按现有预检查词表计 2,738,751（约 274 万）参数；
+精确值随冻结词表变化，训练报告会记录。输出目录为
+`.local/training/muon-gru-bias-swiglu-split-d128-scheduled`。
+
+- 保留三轮共享参数的 GELU 消息网络、求和聚合和 GRU 更新。
+- encoder/decoder 的 FFN 使用 Transformers `LlamaMLP` 的 SwiGLU，
+  中间维度为 4d；保留 BERT 原有残差、LayerNorm 和 SDPA 注意力。
+- encoder 的每个注意力头加入有向关系偏置，跨层共享，零初始化。
+  对 source→target，`[target, source]` 表示接收者读取来源，反向使用独立参数；
+  多种关系累加，无边为零偏置，仍允许全局注意力。padding 保持屏蔽。
+  实现参考 [Graphormer GraphAttnBias](https://github.com/microsoft/Graphormer/blob/main/graphormer/modules/graphormer_layers.py)，
+  未引入其最短路径预处理或图分类网络。
+- 动作符号使用独立线性分类头，实体使用 query/key 指针头。
+  两类 logits 在合法候选中共同归一化，`finish` 与卡牌可以直接竞争。
+  状态编码和动作 decoder 仍由战斗／非战斗共享。
+- 符号分类头、实体指针头、关系偏置 embedding 和 GRU 使用 AdamW；
+  SwiGLU 等隐藏线性权重使用 Muon。
+
+### 优化器与学习率调度
+
+当前 YAML 将 Muon 的 `muon_adjust_lr_fn` 设为 `match_rms_adamw`，
+Muon 与 AdamW 的峰值学习率均为 `3e-4`。`schedule.name: cosine` 使用
+PyTorch `LinearLR`、`CosineAnnealingLR` 与 `SequentialLR`：前 5% 更新步数
+（向上取整）线性 warmup，随后 cosine 衰减，最低学习率为峰值的 10%（`3e-5`）。
+首步学习率为峰值除以 `(warmup_steps + 1)`，完成 warmup 后达到峰值；
+完成最后一次更新后的学习率达到下限。只有一步的训练跳过 warmup。
+
+调度在每次 optimizer 更新后推进，日志记录本次更新实际使用的学习率。
+两组优化器共享调度进度，分别按各自峰值缩放；检查点保存并恢复全部调度状态。
+启用 cosine 时总 epochs 属于恢复配置，续训不能修改总轮数，否则曲线会改变。
+命令行默认仍为 `--lr-schedule constant`，可通过 `--warmup-ratio` 和
+`--min-lr-ratio` 覆盖 YAML；constant 不执行 warmup。新输出目录保留旧基线结果。
+
+### 按字段语义的数值嵌入
+
+共享身份和类别嵌入保持 32/16 维。数值字段各自产生 16 维表示：
+
+- 费用、升级、位置、能量、选择数量、布尔状态等采用常用范围内的独立整数桶。
+  `DISCRETE_NUMBER_LIMITS` 只是桶范围，不是合法值上限；负值和超范围值使用
+  下溢／上溢桶，并继续提供连续量级特征，不截断原始数据。
+- HP、护甲、金币、价格、伤害、属性量等采用固定非均匀桶，阈值围绕零密集、
+  在尾部稀疏。金币与价格统一以 100 缩放；桶不依赖当前 batch 或训练统计。
+- 桶 embedding（8 维）、可用状态 embedding（4 维）和两个连续特征拼接，
+  经 `Linear → SiLU → Linear` 映射到 16 维。连续特征为缩放值截取到 [-4,4]，
+  以及有符号 `log1p` 值除以 4；尾部的量级仍由对数特征提供。
+  未知／不适用值的桶和连续特征屏蔽，仅保留各自的状态表示，区别于已知 0。
+- player/enemy/pet 补充 HP/max_HP；player 另补 energy/max_energy。
+  每个比例同时提供有效性位。分母未知、不适用或非正时比例无效；
+  有效比例裁到 [-4,4]，原始分子分母仍分别嵌入。
+
+原始 int32 和 .NET decimal 的精确存储与数位仍保留，游戏观察协议不变。
+模型不再将十进制数位逐个查表；浮点学习特征不保证区分源范围内的所有相邻极大数。
+新嵌入及比例输入已记录在模型 schema 中，不提供旧嵌入适配路径。
+
+2026-10-05 验证：115 项相关测试通过，2 项因 MPS 不可用跳过，ruff/mypy 通过。
+覆盖缺失状态、零、符号、超范围值、完整 decimal 范围、比例有效性、端到端梯度、
+保存恢复、编译入口、导出和 RL 调用。CPU 数值模块短测（1024 个值、FP32、
+2 线程、5 次热身后 30 次前向反向均值）整数路径由 0.502 ms 降至 0.267 ms，
+小数路径由 1.029 ms 降至 0.265 ms；不含打包、设备传输、优化器或整个模型，
+不能据此推断完整训练加速或准确率改善。未进行新结构的正式训练。
+
+### 编译与主干验证
+
+YAML 默认尝试编译 encoder/decoder；命令行默认仍不编译：
+
+```yaml
+compilation:
+  enabled: true
+  backend: inductor
+```
+
+使用 PyTorch 原地 `Module.compile(dynamic=True)`，保持参数名及保存格式；
+动作协议、实体组装和关系偏置构建留在 eager。临时诊断 hook 通过 eager 探针运行，
+避免反复编译监控图。首次验证、首次反向及新形状可能产生编译开销。
+`--no-compile` 关闭，`--compile-backend aot_eager` 用于编译链路诊断而非加速。
+编译错误直接报告，不静默降级；后端/开关可在恢复时调整，不保证跨后端逐位一致。
+
+数值嵌入更新前的 2026-10-05 CPU 验证（FP32、2 线程、batch=2，
+热身后 5 步前向反向均值；以下保留作编译链路测量记录）：
+
+| 模型与输入 | 首次编译前向反向 | eager | Inductor |
+| --- | ---: | ---: | ---: |
+| d32、1/1 层、选牌夹具 | 35.6 s | 8.9 ms | 8.3 ms |
+| 当前 d128、6/2 层、2 条真实决策（各 92 实体、2 token） | 45.5 s | 16.9 ms | 15.9 ms |
+
+不含优化器更新和数据读取；loss 与参数梯度通过数值一致性检查。
+相关测试 94 项通过、2 项因 MPS 不可用跳过，覆盖保存恢复、编译训练入口、
+图导出、关系方向/多重边、实体重排、诊断探针与 RL 策略调用；ruff、mypy 通过。
+短测提升约 6%，不代表完整数据吞吐或准确率收益；尚未启动正式训练，MPS 编译未验证。
+
 ## Trackio 本地监控
 
 默认使用精简监控，仅记录 9 条曲线：训练／验证 CE、验证完整动作准确率、战斗／非战斗
@@ -66,7 +159,9 @@ logging:
 模型权重逐元素一致性对照。监控和训练入口测试 54 项通过，本机 MPS 探针额外 1 项通过，
 确认模式及设备随机状态保留；ruff、mypy 通过。本地看板 HTTP 返回 200。
 
-## 2026-10-05 门控关系传播与共享指针头
+## 历史结构：2026-10-05 门控关系传播与共享指针头
+
+本节保留当时的结构和测量记录，已由上方当前结构替代。
 
 入口仍沿有类型关系传播三轮，保留两层 GELU 消息网络与求和聚合，以传递
 属性→卡牌→卡包→提示的归属及重复数量。目标更新改为 `GRUCell(聚合消息, 原表示)`，
@@ -417,17 +512,21 @@ cache:
   enabled: true
   directory: ""
   rebuild: false
+  workers: 0
 ```
 
 directory 为空时使用数据集下的 .cache/preflight/，也可指定共享缓存目录；
 相对路径仍相对于启动工作目录。enabled: false（--no-preflight-cache）
 关闭读取和写入缓存；rebuild: true（--rebuild-cache）强制重新预检查并替换对应缓存。
+workers（--cache-workers）控制生成进程数：0 按 CPU 数自动选择，最多 8 个，
+且不超过分区中的最大来源数；1 使用串行路径。词表构建和逐样本校验均按来源文件
+并行处理，再按来源顺序汇总。每个 worker 的 Torch 运算线程数为 1，避免线程过量。
 
 缓存保存冻结词表、词表指纹、实际 run 拆分、接受／排除样本数、错误类别统计、
 每个来源中被排除样本的行索引。不缓存解码后的全部样本，保持流式内存边界。
 key 绑定输入文件内容、来源元数据、静态目录、split_seed、validation_fraction、
-排除策略、训练脚本及 autospire 源码内容、PyTorch/Transformers 版本。
-模型尺寸、优化器学习率及 batch 大小变化不影响这个数据预检查缓存。
+排除策略。不绑定源码或依赖版本；预处理实现变化后需手动清理缓存或使用 rebuild。
+模型尺寸、优化器学习率、batch 大小、乱序设置和 workers 变化不影响缓存。
 
 每次启动仍读取压缩文件计算内容哈希，避免仅凭文件名或修改时间误用缓存；
 命中后跳过 JSON 解压、词表重建和逐样本预检查。实际训练仍解压、适配观察、

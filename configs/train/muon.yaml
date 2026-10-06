@@ -1,25 +1,38 @@
 model:
-  dimension: 256
+  dimension: 128
   identity_embedding_dim: 32
   category_embedding_dim: 16
   number_embedding_dim: 16
   encoder_layers: 6
-  decoder_layers: 1
+  decoder_layers: 2
   heads: 8
-  max_entities: 4096
-  max_action_tokens: 512
+  max_entities: 1024
+  max_action_tokens: 16
+
 optimizer:
   name: muon
   muon_lr: 0.0003
   muon_momentum: 0.95
+  muon_adjust_lr_fn: match_rms_adamw
   adamw_lr: 0.0003
   weight_decay: 0.01
+
+schedule:
+  name: cosine
+  warmup_ratio: 0.05
+  min_lr_ratio: 0.1
+
 training:
   epochs: 4
-  batch_size: 16
+  batch_size: 32
   seed: 42
   device: mps
   threads: 4
+
+compilation:
+  enabled: true
+  backend: inductor
+
 data:
   dataset: .local/data/replay-decisions-2026-10-04
   shuffle_buffer: 256
@@ -27,8 +40,10 @@ data:
   validation_fraction: 0.05
   split_seed: 42
   allow_vocabulary_exclusions: false
+
 output:
-  directory: .local/training/muon-gru-shared-d256
+  directory: .local/training/muon-gru-bias-swiglu-split-d128-scheduled
+
 logging:
   tensorboard: false
   trackio: true
@@ -48,3 +63,4 @@ cache:
   enabled: true
   directory: ""
   rebuild: false
+  workers: 4

@@ -109,27 +109,6 @@ class DecimalCodec:
         )
 
 
-class DecimalEmbedding(nn.Module):
-    def __init__(self, output_dim: int) -> None:
-        super().__init__()
-        self.digits = nn.Embedding(10, 4)
-        self.sign = nn.Embedding(3, 4)
-        self.status = nn.Embedding(3, 4)
-        self.scale = nn.Embedding(29, 4)
-        self.projection = nn.Linear(29 * 4 + 14, output_dim)
-
-    def forward(self, packed: PackedDecimal) -> Tensor:
-        device = self.projection.weight.device
-        components = [
-            self.digits(packed.digits.to(device)).flatten(-2),
-            self.sign(packed.sign.to(device)),
-            self.status(packed.status.to(device)),
-            self.scale(packed.scale.to(device)),
-            packed.quantity.to(device),
-        ]
-        return cast(Tensor, self.projection(torch.cat(components, -1)))
-
-
 class NumberCodec:
     def __init__(self, scale: float, bits: int = 32) -> None:
         if not math.isfinite(scale) or scale <= 0:
@@ -168,25 +147,57 @@ class NumberCodec:
         return PackedNumber(integers, status_tensor, digits, integers.sign() + 1, quantity)
 
 
-class NumberEmbedding(nn.Module):
-    def __init__(
-        self, width: int, output_dim: int, *, use_quantity: bool = True, use_digits: bool = True
-    ) -> None:
+# Thresholds apply after field scaling. Dense near zero, coarser in the tails.
+SCALAR_BUCKET_BOUNDARIES = (
+    -16., -8., -4., -2., -1., -.5, -.25, -.125, -.0625,
+    0., .0625, .125, .25, .5, 1., 2., 4., 8., 16., 32., 64., 128.,
+)
+
+
+class SemanticNumberEmbedding(nn.Module):
+    """Field-local buckets + smooth magnitude features, independent of batch stats.
+
+    Exact values/digits remain in the packed protocol; this learned representation
+    prioritizes magnitude and thresholds rather than decimal digit arithmetic.
+    Discrete tails have separate under/overflow buckets and retain magnitude.
+    """
+
+    def __init__(self, output_dim: int, *, discrete_max: int | None = None) -> None:
         super().__init__()
-        self.use_quantity = use_quantity
-        self.use_digits = use_digits
-        self.digits = nn.Embedding(10, 4)
-        self.sign = nn.Embedding(3, 4)
+        self.discrete_max = discrete_max
+        self.register_buffer("boundaries", torch.tensor(SCALAR_BUCKET_BOUNDARIES))
+        self.buckets = nn.Embedding(
+            discrete_max + 3 if discrete_max is not None else len(SCALAR_BUCKET_BOUNDARIES) + 1,
+            8,
+        )
         self.status = nn.Embedding(3, 4)
-        self.projection = nn.Linear(
-            8 + (width * 4 if use_digits else 0) + (2 if use_quantity else 0), output_dim
+        self.projection = nn.Sequential(
+            nn.Linear(14, output_dim), nn.SiLU(), nn.Linear(output_dim, output_dim),
         )
 
-    def forward(self, packed: PackedNumber) -> Tensor:
-        device = self.projection.weight.device
-        components = [self.status(packed.status.to(device)), self.sign(packed.sign.to(device))]
-        if self.use_digits:
-            components.append(self.digits(packed.digits.to(device)).flatten(-2))
-        if self.use_quantity:
-            components.append(packed.quantity.to(device))
-        return cast(Tensor, self.projection(torch.cat(components, dim=-1)))
+    def forward(self, packed: PackedNumber | PackedDecimal) -> Tensor:
+        device = self.buckets.weight.device
+        status = packed.status.to(device)
+        known = status == Availability.KNOWN
+        quantity = packed.quantity.to(device)
+        quantity = torch.where(known[:, None], quantity, 0.)
+        if self.discrete_max is not None:
+            assert isinstance(packed, PackedNumber)
+            indices = packed.values.to(device).clamp(-1, self.discrete_max + 1) + 1
+        else:
+            indices = torch.bucketize(quantity[:, 0].contiguous(), cast(Tensor, self.boundaries))
+        features = torch.stack((quantity[:, 0].clamp(-4., 4.), quantity[:, 1] / 4.), -1)
+        buckets = self.buckets(indices) * known[:, None]
+        return cast(Tensor, self.projection(torch.cat((self.status(status), buckets, features), -1)))
+
+
+def ratio_features(numerator: PackedNumber, denominator: PackedNumber) -> Tensor:
+    """A bounded ratio and validity bit; missing/zero denominators are not zero HP."""
+    valid = (
+        (numerator.status == Availability.KNOWN)
+        & (denominator.status == Availability.KNOWN)
+        & (denominator.values > 0)
+    )
+    ratio = numerator.values.float() / denominator.values.float().clamp_min(1.)
+    ratio = torch.where(valid, ratio, 0.).clamp(-4., 4.)
+    return torch.stack((ratio, valid.to(ratio.dtype)), -1)

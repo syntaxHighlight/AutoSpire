@@ -2,17 +2,18 @@
 
 import argparse
 import collections
-import gzip
 import hashlib
 import json
 import math
+import multiprocessing
+import os
 import random
 import signal
 import tempfile
 import time
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
 from dataclasses import asdict
-from importlib.metadata import version
 from itertools import islice
 from pathlib import Path
 
@@ -25,10 +26,17 @@ from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeEl
 from rich.text import Text
 from torch.utils.tensorboard import SummaryWriter
 
-from autospire.actions import ActionSpace
 from autospire.monitoring import DecisionMetrics, LocalMonitor, fixed_records, probe, sample_labels
-from autospire.observation import ObservationAdapter
 from autospire.policy import PolicyConfig, PolicyModel
+from autospire.preflight import (
+    check_source,
+    decode_record,
+    initialize_worker,
+    iter_covered_samples,
+    read_records,
+    read_samples,
+    source_vocabulary,
+)
 from autospire.tensors import Vocabulary, collate
 
 
@@ -111,39 +119,6 @@ def eligible_rows(summaries):
     return rows
 
 
-def read_records(dataset, rows, excluded=None):
-    """Yield raw records with their source ascension, preserving exclusion indices."""
-    for row in rows:
-        path = dataset / "converted" / (row["run_hash"] + ".samples.jsonl.gz")
-        with gzip.open(path, "rb") as source:
-            count = 0
-            skipped = set((excluded or {}).get(row["run_hash"], ()))
-            for line in source:
-                index = count
-                count += 1
-                if index in skipped:
-                    continue
-                yield row["ascension"], line
-            if count != row["samples"]:
-                raise ValueError(f"Sample count mismatch for {row['run_hash']}")
-
-
-def decode_record(ascension, line):
-    sample = json.loads(line)
-    adapter = ObservationAdapter(game_build="24724944", ascension=ascension)
-    observation = adapter.encode(sample["observation"])
-    space = ActionSpace.from_response(sample["observation"])
-    action = tuple(sample["action"])
-    space.command(action, revision=space.revision)
-    return observation, space, action
-
-
-def read_samples(dataset, rows, excluded=None):
-    """Reopen compressed sources per pass; retain only the current decoded sample."""
-    for ascension, line in read_records(dataset, rows, excluded):
-        yield decode_record(ascension, line)
-
-
 class IndexedSamples:
     """Disk-backed raw records; only byte offsets and ascensions stay in memory."""
     def __init__(self, file, records):
@@ -193,32 +168,6 @@ class GlobalShuffle:
 
     def state_dict(self):
         return {"mode": "global", "order": list(self.order), "position": self.position}
-
-
-def iter_covered_samples(samples, vocabulary, *, allow_exclusions=False, stats=None):
-    """Stream strict coverage checks, optionally accumulating preflight statistics."""
-    for index, sample in enumerate(samples):
-        missing = vocabulary.missing_categories(sample[0])
-        if missing:
-            errors = collections.Counter(
-                f"unknown category: {field}:{value}" for field, value in missing
-            )
-            if not allow_exclusions:
-                raise ValueError(
-                    "Frozen vocabulary does not cover the dataset; fix the catalogue or "
-                    "explicitly use --allow-vocabulary-exclusions: "
-                    + json.dumps(dict(errors), sort_keys=True)
-                )
-            if stats is not None:
-                stats["excluded"] += 1
-                stats.setdefault("excluded_indices", []).append(index)
-                stats["errors"].update(errors)
-        else:
-            # Also reject malformed numeric fields and unknown relations.
-            collate([sample[0]], vocabulary)
-            if stats is not None:
-                stats["accepted"] += 1
-            yield sample
 
 
 def covered_samples(samples, vocabulary, *, allow_exclusions=False):
@@ -299,9 +248,10 @@ class ResumableShuffle:
 def training_signature(args):
     config = resolved_config(args)
     # Runtime logging and save cadence may change without changing optimization.
-    for section in ("output", "logging", "checkpoint", "cache"):
+    for section in ("output", "logging", "checkpoint", "cache", "compilation"):
         config.pop(section)
-    config["training"].pop("epochs")
+    if args.lr_schedule == "constant":
+        config["training"].pop("epochs")
     return config
 
 
@@ -318,16 +268,10 @@ def data_fingerprint(args, rows):
 
 
 def preflight_key(args, fingerprint):
-    implementation = hashlib.sha256(Path(__file__).read_bytes())
-    root = Path(__file__).resolve().parents[1]
-    for source in sorted((root / "src/autospire").glob("*.py")):
-        implementation.update(source.name.encode())
-        implementation.update(source.read_bytes())
     payload = {
-        "version": 1, "data": fingerprint, "implementation": implementation.hexdigest(),
+        "version": 1, "data": fingerprint,
         "split_seed": args.split_seed, "validation_fraction": args.validation_fraction,
         "allow_exclusions": args.allow_vocabulary_exclusions,
-        "dependencies": {name: version(name) for name in ("torch", "transformers")},
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
@@ -377,38 +321,19 @@ def preflight(args, partitions, fingerprint, ui):
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             ui.log("预检查缓存损坏或不匹配，将重新构建。")
 
-    vocabulary = Vocabulary.from_observations(
-        sample[0] for sample in ui.track(
-            read_samples(args.dataset, partitions["train"]), "构建训练词表",
-            sum(row["samples"] for row in partitions["train"]),
-        )
-    ).with_catalog(json.loads(Path("data/catalog-24724944.json").read_text()))
-    result = {
-        "split": split, "vocabulary": asdict(vocabulary),
-        "vocabulary_fingerprint": vocabulary.fingerprint(),
-        "sample_counts": {}, "excluded_samples": {}, "exclusions": {}, "excluded_indices": {},
-    }
-    errors = collections.Counter()
-    for name, rows in partitions.items():
-        accepted = excluded = 0
-        ui.stage(f"校验 {name}", sum(row["samples"] for row in rows))
-        for row in rows:
-            stats = {"accepted": 0, "excluded": 0, "errors": collections.Counter()}
-            for _ in iter_covered_samples(
-                read_samples(args.dataset, [row]), vocabulary,
-                allow_exclusions=args.allow_vocabulary_exclusions, stats=stats,
-            ):
-                ui.progress.advance(ui.task)
-            ui.progress.advance(ui.task, stats["excluded"])
-            accepted += stats["accepted"]
-            excluded += stats["excluded"]
-            errors.update({name + ": " + error: n for error, n in stats["errors"].items()})
-            result["excluded_indices"][row["run_hash"]] = stats.get("excluded_indices", [])
-        result["sample_counts"][name] = accepted
-        result["excluded_samples"][name] = excluded
-    result["exclusions"] = dict(errors)
-    if any(count == 0 for count in result["sample_counts"].values()):
-        raise ValueError(f"Empty partition after frozen-vocabulary filtering: {errors}")
+    workers = min(
+        args.cache_workers or min(8, os.cpu_count() or 1),
+        max(len(rows) for rows in partitions.values()),
+    )
+    ui.log(f"预检查使用 {workers} 个进程。")
+    context = (
+        ProcessPoolExecutor(
+            max_workers=workers, mp_context=multiprocessing.get_context("spawn"),
+            initializer=initialize_worker,
+        ) if workers > 1 else nullcontext(None)
+    )
+    with context as pool:
+        vocabulary, result = build_preflight(args, partitions, split, ui, pool)
     if args.preflight_cache:
         directory.mkdir(parents=True, exist_ok=True)
         envelope = {
@@ -429,8 +354,52 @@ def preflight(args, partitions, fingerprint, ui):
     return vocabulary, result, "rebuilt" if args.preflight_cache else "disabled"
 
 
+def build_preflight(args, partitions, split, ui, pool):
+    # Only compact vocabularies/statistics cross process boundaries, never samples.
+    def ordered_map(function, tasks):
+        return pool.map(function, tasks) if pool is not None else map(function, tasks)
+
+    categories = collections.defaultdict(set)
+    relations = set()
+    rows = partitions["train"]
+    ui.stage("构建训练词表", sum(row["samples"] for row in rows))
+    for row, partial in zip(rows, ordered_map(
+        source_vocabulary, ((args.dataset, row) for row in rows),
+    ), strict=True):
+        for field, values in partial.categories.items():
+            categories[field].update(values)
+        relations.update(partial.relations)
+        ui.progress.advance(ui.task, row["samples"])
+    vocabulary = Vocabulary(
+        {field: tuple(sorted(values)) for field, values in categories.items()},
+        tuple(sorted(relations)),
+    ).with_catalog(json.loads(Path("data/catalog-24724944.json").read_text()))
+    result = {
+        "split": split, "vocabulary": asdict(vocabulary),
+        "vocabulary_fingerprint": vocabulary.fingerprint(),
+        "sample_counts": {}, "excluded_samples": {}, "exclusions": {}, "excluded_indices": {},
+    }
+    errors = collections.Counter()
+    for name, rows in partitions.items():
+        accepted = excluded = 0
+        ui.stage(f"校验 {name}", sum(row["samples"] for row in rows))
+        tasks = ((args.dataset, row, vocabulary, args.allow_vocabulary_exclusions) for row in rows)
+        for row, stats in zip(rows, ordered_map(check_source, tasks), strict=True):
+            ui.progress.advance(ui.task, stats["accepted"] + stats["excluded"])
+            accepted += stats["accepted"]
+            excluded += stats["excluded"]
+            errors.update({name + ": " + error: n for error, n in stats["errors"].items()})
+            result["excluded_indices"][row["run_hash"]] = stats.get("excluded_indices", [])
+        result["sample_counts"][name] = accepted
+        result["excluded_samples"][name] = excluded
+    result["exclusions"] = dict(errors)
+    if any(count == 0 for count in result["sample_counts"].values()):
+        raise ValueError(f"Empty partition after frozen-vocabulary filtering: {errors}")
+    return vocabulary, result
+
+
 def save_checkpoint(args, model, optimizers, report, fingerprint, epoch, step,
-                    total, count, stream):
+                    total, count, stream, schedulers):
     directory = args.output / "checkpoints"
     directory.mkdir(exist_ok=True)
     state = {
@@ -439,6 +408,7 @@ def save_checkpoint(args, model, optimizers, report, fingerprint, epoch, step,
         "vocabulary": model.vocabulary.fingerprint(),
         "policy_config": model.policy_config.to_dict(),
         "model": model.state_dict(), "optimizers": [o.state_dict() for o in optimizers],
+        "schedulers": [s.state_dict() for s in schedulers],
         "report": report, "epoch": epoch, "step": step, "total": total, "count": count,
         "stream": stream.state_dict() if stream is not None else None,
         "python_rng": random.getstate(), "torch_rng": torch.get_rng_state(),
@@ -469,7 +439,7 @@ def build_optimizers(model, args):
     if not hasattr(torch.optim, "Muon"):
         raise RuntimeError("Muon requires a PyTorch version with torch.optim.Muon; use uv sync")
     # Select by module role, not ndim alone: embeddings are also matrices.
-    output_heads = {id(model.pointer_query), id(model.pointer_key)}
+    output_heads = {id(model.pointer_query), id(model.pointer_key), id(model.symbol_head)}
     hidden_ids = {
         id(module.weight)
         for module in model.modules()
@@ -480,10 +450,36 @@ def build_optimizers(model, args):
     return [
         torch.optim.Muon(
             hidden, lr=args.muon_lr, momentum=args.muon_momentum,
-            weight_decay=args.weight_decay,
+            weight_decay=args.weight_decay, adjust_lr_fn=args.muon_adjust_lr_fn,
         ),
         torch.optim.AdamW(other, lr=args.lr, weight_decay=args.weight_decay),
     ]
+
+
+def build_schedulers(optimizers, args, total_steps):
+    """Native PyTorch schedules, advanced once per completed optimizer update."""
+    if args.lr_schedule == "constant":
+        return []
+    warmup_steps = min(math.ceil(total_steps * args.warmup_ratio), total_steps - 1)
+    schedulers = []
+    for optimizer in optimizers:
+        peak_lr = optimizer.param_groups[0]["lr"]
+        cosine = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=total_steps - warmup_steps,
+            eta_min=peak_lr * args.min_lr_ratio,
+        )
+        if warmup_steps:
+            warmup = torch.optim.lr_scheduler.LinearLR(
+                optimizer, start_factor=1 / (warmup_steps + 1),
+                end_factor=1.0, total_iters=warmup_steps,
+            )
+            scheduler = torch.optim.lr_scheduler.SequentialLR(
+                optimizer, schedulers=[warmup, cosine], milestones=[warmup_steps],
+            )
+        else:
+            scheduler = cosine
+        schedulers.append(scheduler)
+    return schedulers
 
 
 CONFIG_FIELDS = {
@@ -495,11 +491,19 @@ CONFIG_FIELDS = {
     "optimizer": {
         "name": ("optimizer", str), "adamw_lr": ("lr", float),
         "muon_lr": ("muon_lr", float), "muon_momentum": ("muon_momentum", float),
+        "muon_adjust_lr_fn": ("muon_adjust_lr_fn", str),
         "weight_decay": ("weight_decay", float),
+    },
+    "schedule": {
+        "name": ("lr_schedule", str), "warmup_ratio": ("warmup_ratio", float),
+        "min_lr_ratio": ("min_lr_ratio", float),
     },
     "training": {
         "epochs": ("epochs", int), "batch_size": ("batch_size", int),
         "seed": ("seed", int), "device": ("device", str), "threads": ("threads", int),
+    },
+    "compilation": {
+        "enabled": ("compile", bool), "backend": ("compile_backend", str),
     },
     "data": {
         "dataset": ("dataset", str),
@@ -513,6 +517,7 @@ CONFIG_FIELDS = {
         "enabled": ("preflight_cache", bool),
         "directory": ("cache_directory", str),
         "rebuild": ("rebuild_cache", bool),
+        "workers": ("cache_workers", int),
     },
     "checkpoint": {
         "every_steps": ("checkpoint_every_steps", int),
@@ -583,8 +588,13 @@ def resolved_config(args):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compile", action=argparse.BooleanOptionalAction, default=False,
+                        help="Compile encoder/decoder in place; first execution includes compilation")
+    parser.add_argument("--compile-backend", choices=("inductor", "aot_eager"), default="inductor")
     parser.add_argument("--preflight-cache", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--cache-directory", default="")
+    parser.add_argument("--cache-workers", type=int, default=0,
+                        help="Preflight processes; 0 selects up to 8 CPU workers")
     parser.add_argument("--rebuild-cache", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--checkpoint-every-steps", type=int, default=100)
     parser.add_argument("--checkpoint-every-epoch", action=argparse.BooleanOptionalAction, default=True)
@@ -612,6 +622,11 @@ def parse_args(argv=None):
     parser.add_argument("--lr", type=float, default=3e-4, help="AdamW learning rate")
     parser.add_argument("--muon-lr", type=float, default=0.02)
     parser.add_argument("--muon-momentum", type=float, default=0.95)
+    parser.add_argument("--muon-adjust-lr-fn", choices=("original", "match_rms_adamw"),
+                        default="original")
+    parser.add_argument("--lr-schedule", choices=("constant", "cosine"), default="constant")
+    parser.add_argument("--warmup-ratio", type=float, default=0.05)
+    parser.add_argument("--min-lr-ratio", type=float, default=0.1)
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--output", type=Path, help="Output directory; defaults to dataset")
     parser.add_argument("--validation-fraction", type=float, default=0.2)
@@ -643,6 +658,10 @@ def parse_args(argv=None):
     args.output = Path(args.output) if args.output is not None else args.dataset
     if args.optimizer not in ("adamw", "muon") or args.device not in ("cpu", "mps", "cuda"):
         parser.error("invalid optimizer or device")
+    if args.compile_backend not in ("inductor", "aot_eager"):
+        parser.error("compile-backend must be inductor or aot_eager")
+    if args.cache_workers < 0:
+        parser.error("cache-workers must be nonnegative")
     if args.threads < 1 or args.log_every < 1 or not 0 <= args.seed < 2**32:
         parser.error("threads/log-every must be positive; seed must be in [0, 2**32)")
     if args.probe_every < 0 or args.probe_samples < 1:
@@ -663,6 +682,14 @@ def parse_args(argv=None):
         parser.error("learning rates must be finite and positive")
     if not math.isfinite(args.weight_decay) or args.weight_decay < 0:
         parser.error("weight-decay must be finite and nonnegative")
+    if args.muon_adjust_lr_fn not in ("original", "match_rms_adamw"):
+        parser.error("invalid muon-adjust-lr-fn")
+    if args.lr_schedule not in ("constant", "cosine"):
+        parser.error("invalid lr-schedule")
+    if not 0 <= args.warmup_ratio < 1:
+        parser.error("warmup-ratio must be in [0, 1)")
+    if not 0 <= args.min_lr_ratio <= 1:
+        parser.error("min-lr-ratio must be in [0, 1]")
     if not 0 <= args.muon_momentum < 1:
         parser.error("muon-momentum must be in [0, 1)")
     # Validate model dimensions before loading the dataset.
@@ -797,7 +824,12 @@ def train_with_store(args, writer, resume, ui, sample_file, monitor=None):
         return stream
 
     model = PolicyModel(model_config(args, vocabulary)).to(args.device)
+    if args.compile:
+        ui.log(f"torch.compile：{args.compile_backend}，首次执行包含编译开销；失败时可用 --no-compile。")
+        model.compile_backbones(args.compile_backend)
     optimizers = build_optimizers(model, args)
+    steps_per_epoch = math.ceil(sample_counts["train"] / args.batch_size)
+    schedulers = build_schedulers(optimizers, args, steps_per_epoch * args.epochs)
 
     def batches(samples):
         for batch in sample_batches(samples, args.batch_size):
@@ -860,6 +892,8 @@ def train_with_store(args, writer, resume, ui, sample_file, monitor=None):
         model.load_state_dict(resume["model"])
         for optimizer, state in zip(optimizers, resume["optimizers"], strict=True):
             optimizer.load_state_dict(state)
+        for scheduler, state in zip(schedulers, resume["schedulers"], strict=True):
+            scheduler.load_state_dict(state)
         report = resume["report"]
         report["preflight_cache"] = cache_status
         report["training_config"] = {
@@ -920,7 +954,6 @@ def train_with_store(args, writer, resume, ui, sample_file, monitor=None):
             "train", epoch, resume["stream"] if resume and epoch == first_epoch else None,
         )
         ui.defer_interrupt = True
-        steps_per_epoch = math.ceil(sample_counts["train"] / args.batch_size)
         ui.stage(f"训练 {epoch + 1}/{args.epochs}", steps_per_epoch,
                  global_step - epoch * steps_per_epoch)
         for batch, spaces, actions in batches(stream):
@@ -980,6 +1013,8 @@ def train_with_store(args, writer, resume, ui, sample_file, monitor=None):
                             "learning_rate/" + type(optimizer).__name__,
                             optimizer.param_groups[0]["lr"], global_step,
                         )
+            for scheduler in schedulers:
+                scheduler.step()
             if probes and global_step % args.probe_every == 0 and not ui.stop_requested:
                 log_probes(global_step)
                 window_started = time.perf_counter()
@@ -990,7 +1025,7 @@ def train_with_store(args, writer, resume, ui, sample_file, monitor=None):
             ):
                 path = save_checkpoint(
                     args, model, optimizers, report, fingerprint, epoch, global_step,
-                    total, count, stream,
+                    total, count, stream, schedulers,
                 )
                 ui.log(f"检查点已保存：{path.name}")
             if ui.stop_requested:
@@ -1029,7 +1064,7 @@ def train_with_store(args, writer, resume, ui, sample_file, monitor=None):
         if args.checkpoint_every_epoch:
             save_checkpoint(
                 args, model, optimizers, report, fingerprint, epoch + 1, global_step,
-                0, 0, None,
+                0, 0, None, schedulers,
             )
     ui.stage("保存最终模型")
     destination = output / "model"

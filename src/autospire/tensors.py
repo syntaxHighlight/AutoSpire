@@ -13,11 +13,11 @@ from torch import Tensor, nn
 from autospire.numbers import (
     Availability,
     DecimalCodec,
-    DecimalEmbedding,
     NumberCodec,
-    NumberEmbedding,
     PackedDecimal,
     PackedNumber,
+    SemanticNumberEmbedding,
+    ratio_features,
 )
 from autospire.observation import Observation, ProtocolError
 
@@ -111,8 +111,24 @@ SCALES = {
     "max_hp": 100.0,
     "block": 100.0,
     "gold": 100.0,
+    "price": 100.0,
     "damage": 100.0,
     "amount": 100.0,
+}
+
+# These are common-range buckets, not protocol bounds: tails retain magnitude.
+DISCRETE_NUMBER_LIMITS = {
+    "ascension": 10, "enabled": 1, "cancelable": 1, "visited": 1,
+    "current": 1, "player_turn": 1, "cost": 10, "star_cost": 16,
+    "upgrade": 8, "position": 63, "act": 4, "row": 32, "col": 16,
+    "energy": 16, "max_energy": 16, "stars": 32, "orb_slots": 16,
+    "min_select": 32, "max_select": 32, "size": 32, "hits": 16,
+    "stack_count": 32, "floor": 64, "round": 32,
+}
+RATIO_FIELDS = {
+    "player": (("hp", "max_hp"), ("energy", "max_energy")),
+    "enemy": (("hp", "max_hp"),),
+    "pet": (("hp", "max_hp"),),
 }
 
 # Protocol-defined values must not depend on which examples happened to be sampled.
@@ -443,17 +459,14 @@ class EntityEncoder(nn.Module):
                     max(1, len(vocabulary.categories.get(key, ()))), category_embedding_dim
                 )
             for field in layout.numbers:
-                self.number_embeddings[f"{kind}:{field}"] = (
-                    nn.Embedding(11, number_embedding_dim)
-                    if field == "ascension"
-                    else DecimalEmbedding(number_embedding_dim)
-                    if field == "amount"
-                    else NumberEmbedding(10, number_embedding_dim)
+                self.number_embeddings[f"{kind}:{field}"] = SemanticNumberEmbedding(
+                    number_embedding_dim, discrete_max=DISCRETE_NUMBER_LIMITS.get(field),
                 )
             self.projections[kind] = nn.Linear(
                 sum(identity_embedding_dim if f"{kind}:{field}" in IDENTITY_FIELDS
                     else category_embedding_dim for field in layout.categories)
-                + number_embedding_dim * len(layout.numbers), dimension
+                + number_embedding_dim * len(layout.numbers)
+                + 2 * len(RATIO_FIELDS.get(kind, ())), dimension
             )
         self.relation_embedding = nn.Embedding(max(1, len(vocabulary.relations)), dimension)
         self.relation_projection = nn.Sequential(
@@ -476,11 +489,11 @@ class EntityEncoder(nn.Module):
             for field in layout.numbers:
                 packed = group.numbers[field]
                 module = self.number_embeddings[f"{kind}:{field}"]
-                if field == "ascension":
-                    assert isinstance(packed, PackedNumber)
-                    components.append(module(packed.values.to(device)))
-                else:
-                    components.append(module(packed))
+                components.append(module(packed))
+            for numerator, denominator in RATIO_FIELDS.get(kind, ()):
+                num, denom = group.numbers[numerator], group.numbers[denominator]
+                assert isinstance(num, PackedNumber) and isinstance(denom, PackedNumber)
+                components.append(ratio_features(num.to(device), denom.to(device)))
             vectors = self.projections[kind](torch.cat(components, dim=-1))
             locations = group.locations.to(device)
             output[locations[:, 0], locations[:, 1]] = vectors

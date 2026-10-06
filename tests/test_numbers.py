@@ -3,7 +3,13 @@ from decimal import Decimal
 import pytest
 import torch
 
-from autospire.numbers import Availability, NumberCodec
+from autospire.numbers import (
+    Availability,
+    DecimalCodec,
+    NumberCodec,
+    SemanticNumberEmbedding,
+    ratio_features,
+)
 
 
 def test_decimal_coefficients_are_exact_including_full_dotnet_precision():
@@ -52,3 +58,51 @@ def test_unknown_and_not_applicable_have_distinct_status_and_no_payload():
     assert packed.values.tolist() == [0, 0]
     with pytest.raises(ValueError, match="must not carry"):
         NumberCodec(scale=100).pack([73], [Availability.UNKNOWN])
+
+
+@pytest.mark.parametrize("discrete_max", [None, 10])
+def test_semantic_numbers_distinguish_missing_zero_sign_and_overflow(discrete_max):
+    torch.manual_seed(31)
+    packed = NumberCodec(scale=10).pack(
+        [None, None, 0, -1, 1, 100, 200, -(2**31), 2**31 - 1],
+        [Availability.UNKNOWN, Availability.NOT_APPLICABLE] + [Availability.KNOWN] * 7,
+    )
+    module = SemanticNumberEmbedding(16, discrete_max=discrete_max)
+    result = module(packed)
+    assert torch.isfinite(result).all()
+    # Even outside the discrete range, magnitudes must not collapse to one bucket value.
+    for a, b in [(0, 1), (0, 2), (1, 2), (3, 4), (5, 6), (7, 8)]:
+        assert not torch.allclose(result[a], result[b])
+    result.square().sum().backward()
+    assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in module.parameters())
+    assert module.status.weight.grad.abs().sum() > 0
+    assert module.buckets.weight.grad.abs().sum() > 0
+
+
+def test_semantic_decimal_embedding_handles_fractions_and_full_source_range():
+    torch.manual_seed(32)
+    packed = DecimalCodec(scale=100).pack(
+        [Decimal("0.25"), Decimal("0.5"), Decimal("79228162514264337593543950335")],
+        [Availability.KNOWN] * 3,
+    )
+    module = SemanticNumberEmbedding(16)
+    result = module(packed)
+    assert not torch.allclose(result[0], result[1])
+    assert torch.isfinite(result).all()
+    result.square().sum().backward()
+    assert all(torch.isfinite(p.grad).all() for p in module.parameters())
+
+
+def test_ratio_features_preserve_valid_zero_and_mark_unavailable_denominators():
+    codec = NumberCodec(scale=100)
+    numerator = codec.pack(
+        [40, 80, 0, 10, None, 10],
+        [Availability.KNOWN] * 4 + [Availability.UNKNOWN, Availability.KNOWN],
+    )
+    denominator = codec.pack(
+        [80, 160, 80, 0, 80, None],
+        [Availability.KNOWN] * 5 + [Availability.NOT_APPLICABLE],
+    )
+    torch.testing.assert_close(ratio_features(numerator, denominator), torch.tensor([
+        [.5, 1.], [.5, 1.], [0., 1.], [0., 0.], [0., 0.], [0., 0.],
+    ]))
