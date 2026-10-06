@@ -8,7 +8,7 @@ from autospire.observation import ProtocolError
 
 
 def fixture():
-    return json.loads((Path(__file__).parent / "fixtures/combat-actions.json").read_text())
+    return json.loads((Path(__file__).parent / "fixtures/protocol/combat-actions.json").read_text())
 
 
 def test_prefixes_use_instances_and_reject_stale_or_incomplete_commands():
@@ -148,6 +148,6 @@ def test_all_fixture_legal_commands_roundtrip_even_without_demonstrations():
             for child in value:
                 visit(child)
 
-    for path in (Path(__file__).parent / "fixtures").glob("*.json"):
+    for path in (Path(__file__).parent / "fixtures").rglob("*.json"):
         visit(json.loads(path.read_text()))
     assert checked > 100

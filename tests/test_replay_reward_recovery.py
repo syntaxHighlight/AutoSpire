@@ -14,12 +14,12 @@ from autospire.observation import ObservationAdapter
 
 ROOT = Path(__file__).parents[1]
 SPEC = importlib.util.spec_from_file_location(
-    "recovery_converter", ROOT / "scripts/convert_replays.py"
+    "recovery_converter", ROOT / "scripts/replays/convert_replays.py"
 )
 assert SPEC is not None and SPEC.loader is not None
 converter = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(converter)
-CASES = json.loads((ROOT / "tests/fixtures/replay-reward-prefixes.json").read_text())
+CASES = json.loads((ROOT / "tests/fixtures/replay/replay-reward-prefixes.json").read_text())
 
 
 @pytest.fixture

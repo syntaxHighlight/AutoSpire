@@ -46,7 +46,7 @@ class LocalMonitor:
     def __init__(self, output: Path, config: dict[str, Any], resume: bool = False) -> None:
         # Trackio resolves its storage directory on import. Keep this process local,
         # even if the user's shell has a remote Trackio destination configured.
-        os.environ.setdefault("TRACKIO_DIR", str(Path(".local/trackio").resolve()))
+        os.environ.setdefault("TRACKIO_DIR", str(Path(".local/training/trackio").resolve()))
         os.environ["GRADIO_ANALYTICS_ENABLED"] = "False"
         for key in ("TRACKIO_SPACE_ID", "TRACKIO_SERVER_URL", "TRACKIO_BUCKET_ID",
                     "TRACKIO_DATASET_ID", "TRACKIO_WEBHOOK_URL"):

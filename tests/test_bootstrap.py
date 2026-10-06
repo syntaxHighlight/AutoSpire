@@ -87,7 +87,7 @@ def test_optimizer_partition_and_real_policy_update(optimizer_name):
     from autospire.tensors import Vocabulary, collate
 
     torch.set_num_threads(2)
-    sample = json.loads((Path(__file__).parent / "fixtures/card-selection.json").read_text())
+    sample = json.loads((Path(__file__).parent / "fixtures/protocol/card-selection.json").read_text())
     observation = ObservationAdapter(game_build="24724944", ascension=0).encode(sample["before"])
     vocabulary = Vocabulary.from_observations([observation])
     args = _module.parse_args([
@@ -150,7 +150,7 @@ def test_muon_training_cli_saves_configuration_and_model(tmp_path, monkeypatch, 
     dataset = tmp_path / "dataset"
     converted = dataset / "converted"
     converted.mkdir(parents=True)
-    sample = json.loads((Path(__file__).parent / "fixtures/card-selection.json").read_text())
+    sample = json.loads((Path(__file__).parent / "fixtures/protocol/card-selection.json").read_text())
     rows = []
     for name in ("a", "b"):
         rows.append({
@@ -294,7 +294,7 @@ def test_reader_opens_later_runs_only_when_consumed(tmp_path):
 
     converted = tmp_path / "converted"
     converted.mkdir()
-    sample = json.loads((Path(__file__).parent / "fixtures/card-selection.json").read_text())
+    sample = json.loads((Path(__file__).parent / "fixtures/protocol/card-selection.json").read_text())
     with gzip.open(converted / "a.samples.jsonl.gz", "wt") as target:
         target.write(json.dumps({"observation": sample["before"], "action": sample["action"]}) + "\n")
     rows = [{"run_hash": name, "ascension": 0, "samples": 1} for name in ("a", "missing")]
@@ -377,7 +377,7 @@ def test_mid_epoch_checkpoint_resume_matches_uninterrupted_training(
 
     dataset = tmp_path / "data"
     (dataset / "converted").mkdir(parents=True)
-    sample = json.loads((Path(__file__).parent / "fixtures/card-selection.json").read_text())
+    sample = json.loads((Path(__file__).parent / "fixtures/protocol/card-selection.json").read_text())
     rows = []
     for name in ("a", "b"):
         rows.append({"run_hash": name, "player_group": name, "seed_hash": name,
@@ -556,7 +556,7 @@ def test_preflight_cache_hit_corruption_and_invalidation(tmp_path, monkeypatch):
     import gzip
     import json
 
-    sample = json.loads((Path(__file__).parent / "fixtures/card-selection.json").read_text())
+    sample = json.loads((Path(__file__).parent / "fixtures/protocol/card-selection.json").read_text())
     (tmp_path / "converted").mkdir()
     rows = []
     for name in ("a", "b"):
@@ -610,7 +610,7 @@ def test_cached_exclusion_positions_skip_only_selected_records(tmp_path):
     import gzip
     import json
 
-    sample = json.loads((Path(__file__).parent / "fixtures/card-selection.json").read_text())
+    sample = json.loads((Path(__file__).parent / "fixtures/protocol/card-selection.json").read_text())
     (tmp_path / "converted").mkdir()
     with gzip.open(tmp_path / "converted/a.samples.jsonl.gz", "wt") as target:
         target.write("excluded line is never decoded\n")

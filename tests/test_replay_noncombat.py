@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).parents[1]
-SPEC = importlib.util.spec_from_file_location("noncombat_converter", ROOT / "scripts/convert_replays.py")
+SPEC = importlib.util.spec_from_file_location("noncombat_converter", ROOT / "scripts/replays/convert_replays.py")
 assert SPEC is not None and SPEC.loader is not None
 converter = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(converter)
@@ -17,7 +17,7 @@ SPEC.loader.exec_module(converter)
 @pytest.mark.parametrize("ending", ["valid", "missing", "wrong_deck"])
 @pytest.mark.parametrize("enabled", [False, True])
 def test_noncombat_export_requires_opt_in_and_valid_terminal(monkeypatch, ending, enabled):
-    before = json.loads((ROOT / "tests/fixtures/noncombat.json").read_text())["steps"][0]["before"]
+    before = json.loads((ROOT / "tests/fixtures/protocol/noncombat.json").read_text())["steps"][0]["before"]
     before["replay_evidence"] = {"private": "must not reach training"}
     choice = before["autospire"]["choices"][0]
     terminal = copy.deepcopy(before)
@@ -70,8 +70,8 @@ def test_noncombat_export_requires_opt_in_and_valid_terminal(monkeypatch, ending
 
 @pytest.mark.parametrize("combat_valid", [False, True])
 def test_failed_run_keeps_only_noncombat_prefix_with_checked_following_combat(monkeypatch, combat_valid):
-    before = json.loads((ROOT / "tests/fixtures/noncombat.json").read_text())["steps"][0]["before"]
-    combat = json.loads((ROOT / "tests/fixtures/generated-card-states.json").read_text())["frames"]["before"]
+    before = json.loads((ROOT / "tests/fixtures/protocol/noncombat.json").read_text())["steps"][0]["before"]
+    combat = json.loads((ROOT / "tests/fixtures/replay/generated-card-states.json").read_text())["frames"]["before"]
     combat.pop("replay_evidence", None)
     after = copy.deepcopy(combat)
     if combat_valid:

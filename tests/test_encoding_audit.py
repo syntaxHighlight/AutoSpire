@@ -11,7 +11,7 @@ from autospire.tensors import Vocabulary
 
 ROOT = Path(__file__).parents[1]
 SPEC = importlib.util.spec_from_file_location(
-    "encoding_audit", ROOT / "scripts/audit_replay_encoding.py"
+    "encoding_audit", ROOT / "scripts/replays/audit_replay_encoding.py"
 )
 assert SPEC is not None and SPEC.loader is not None
 module = importlib.util.module_from_spec(SPEC)
@@ -19,7 +19,7 @@ SPEC.loader.exec_module(module)
 
 
 def test_audit_collects_all_missing_values_and_checks_action_independently():
-    raw = json.loads((ROOT / "tests/fixtures/combat-extended.json").read_text())["before"]
+    raw = json.loads((ROOT / "tests/fixtures/protocol/combat-extended.json").read_text())["before"]
     observation = ObservationAdapter(game_build="24724944", ascension=0).encode(raw)
     vocabulary = Vocabulary.from_observations([observation])
     context = next(e for e in observation.entities if e.entity_type == "context")

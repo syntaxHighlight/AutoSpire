@@ -1,7 +1,7 @@
 """Conservative replay conversion with optional checked noncombat demonstrations.
 
 Unsupported mechanics stop a run. Pending combat samples are discarded on failure.
-This extends the pinned feasibility probe; checks are partial, not full engine-state equality.
+Checks are partial, not full engine-state equality.
 """
 
 import argparse

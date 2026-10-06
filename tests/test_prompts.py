@@ -9,7 +9,7 @@ from autospire.tensors import EntityEncoder, Vocabulary, collate
 
 
 def test_real_multiselect_retains_combat_context_and_card_instance_identity():
-    fixture = json.loads((Path(__file__).parent / "fixtures/card-selection.json").read_text())
+    fixture = json.loads((Path(__file__).parent / "fixtures/protocol/card-selection.json").read_text())
     before, after = fixture["before"], fixture["after"]
     adapter = ObservationAdapter(game_build="24724944", ascension=0)
     observations = [adapter.encode(state) for state in (before, after)]
@@ -34,7 +34,7 @@ def test_real_multiselect_retains_combat_context_and_card_instance_identity():
 
 
 def test_native_reward_reroll_then_take_then_skip_second_reward():
-    fixture = json.loads((Path(__file__).parent / "fixtures/card-rewards.json").read_text())
+    fixture = json.loads((Path(__file__).parent / "fixtures/protocol/card-rewards.json").read_text())
     reroll, take, skip = [s for s in fixture["steps"] if s["before"]["decision"] == "card_reward"]
     adapter = ObservationAdapter(game_build="24724944", ascension=0)
     for step in fixture["steps"]:
@@ -62,7 +62,7 @@ def test_native_reward_reroll_then_take_then_skip_second_reward():
 
 
 def test_scroll_boxes_selects_a_bundle_and_preserves_membership():
-    fixture = json.loads((Path(__file__).parent / "fixtures/card-bundles.json").read_text())
+    fixture = json.loads((Path(__file__).parent / "fixtures/protocol/card-bundles.json").read_text())
     adapter = ObservationAdapter(game_build="24724944", ascension=0)
     before, after = fixture["before"], fixture["after"]
     observation = adapter.encode(before)

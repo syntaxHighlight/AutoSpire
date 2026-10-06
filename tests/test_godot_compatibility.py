@@ -20,7 +20,7 @@ def test_dense_vegetation_rest_heals_then_offers_the_native_fight(monkeypatch):
         import importlib.util
 
         spec = importlib.util.spec_from_file_location(
-            "convert_rest", Path(__file__).parents[1] / "scripts/convert_replays.py"
+            "convert_rest", Path(__file__).parents[1] / "scripts/replays/convert_replays.py"
         )
         converter = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(converter)

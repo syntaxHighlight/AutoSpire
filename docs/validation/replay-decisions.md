@@ -1,6 +1,6 @@
 # 重放决策样本提取
 
-2026-10-04，基于 `.local/replay-recovery-2026-10-04` 的同一批 323 条来源重新转换，输出至 `.local/replay-decisions-2026-10-04`。262 条轨迹贡献 51,638 个样本；原有 40,092 个战斗样本数量逐轨迹一致，新增 11,546 个非战斗样本，其中 7,795 个来自未完整重放轨迹。完整重放仍为 80 条，包含 1 条胜利。
+2026-10-04，基于 `.local/replay-recovery-2026-10-04` 的同一批 323 条来源重新转换，输出至 `.local/data/replay-decisions-2026-10-04`。262 条轨迹贡献 51,638 个样本；原有 40,092 个战斗样本数量逐轨迹一致，新增 11,546 个非战斗样本，其中 7,795 个来自未完整重放轨迹。完整重放仍为 80 条，包含 1 条胜利。
 
 | 新增决策阶段 | 样本数 |
 | --- | ---: |
@@ -34,12 +34,12 @@
 将待处理来源的 manifest 放入新数据目录，沿用 README 的本地引擎环境：
 
 ```sh
-UV_CACHE_DIR=.local/uv-cache uv run --project . python scripts/convert_replays.py \
-  --dataset .local/replay-decisions-2026-10-04 --engine vendor/sts2-cli \
+UV_CACHE_DIR=.local/cache/uv uv run --project . python scripts/replays/convert_replays.py \
+  --dataset .local/data/replay-decisions-2026-10-04 --engine vendor/sts2-cli \
   --profiles data/replay-profiles-v1.json --include-noncombat
-UV_CACHE_DIR=.local/uv-cache uv run --project . python scripts/report_replays.py \
-  --dataset .local/replay-decisions-2026-10-04 \
-  --output .local/replay-decisions-2026-10-04/replay-report.json
+UV_CACHE_DIR=.local/cache/uv uv run --project . python scripts/replays/report_replays.py \
+  --dataset .local/data/replay-decisions-2026-10-04 \
+  --output .local/data/replay-decisions-2026-10-04/replay-report.json
 ```
 
 新数据目录包含原有战斗和新增非战斗样本，不能与旧战斗目录直接拼接，否则会重复训练同一战斗。训练/验证应按整条轨迹及玩家/种子关联分组，禁止把同局的战斗与非战斗拆到两侧。需要重新构建训练集词表并检查验证集动态事件类别；动作往返通过不等于冻结词表可编码所有样本。
@@ -51,4 +51,4 @@ UV_CACHE_DIR=.local/uv-cache uv run --project . python scripts/report_replays.py
 - 初次审计时，验证有 13 个样本遇到未见类别，历史机器证据保留在 `vocabulary_errors`。随后完成[共享身份与目录修复](vocabulary.md)，同一划分下全量 51,638 个样本均通过冻结词表及动作往返审计；没有删除样本或用验证观察扩表。训练入口现默认在词表缺项时停止。
 - 定向测试包含原生引擎，共 207 项通过；随后报告新增边界检查对应的 7 项测试通过。Ruff 与 diff 空白检查通过。没有启动模型训练。
 
-最小机器证据与固定划分见 [replay-decisions.json](replay-decisions.json)。逐轨迹来源/样本哈希和完整结果保存在 `.local/replay-decisions-2026-10-04/replay-report.json`；历史对照审计结果保存在同目录的 `encoding-audit.json`。依赖旧 recovery 数据的临时 `audit.py` 已随清理移除，当前编码审计使用 `scripts/audit_replay_encoding.py`，命令见[词表验证](vocabulary.md)。历史战斗样本逐条对照不再具备本地复现输入。
+最小机器证据与固定划分见 [replay-decisions.json](evidence/replay-decisions.json)。逐轨迹来源/样本哈希和完整结果保存在 `.local/data/replay-decisions-2026-10-04/replay-report.json`；历史对照审计结果保存在同目录的 `encoding-audit.json`。依赖旧 recovery 数据的临时 `audit.py` 已随清理移除，当前编码审计使用 `scripts/replays/audit_replay_encoding.py`，命令见[词表验证](vocabulary.md)。历史战斗样本逐条对照不再具备本地复现输入。

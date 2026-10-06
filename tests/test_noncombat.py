@@ -11,7 +11,7 @@ from autospire.tensors import EntityEncoder, Vocabulary, collate
 
 
 def steps():
-    return json.loads((Path(__file__).parent / "fixtures/noncombat.json").read_text())["steps"]
+    return json.loads((Path(__file__).parent / "fixtures/protocol/noncombat.json").read_text())["steps"]
 
 
 def test_native_shop_purchases_charge_displayed_price_and_removal_is_used_once():

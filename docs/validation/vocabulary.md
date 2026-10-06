@@ -30,13 +30,13 @@
 
 保留原 199 条训练轨迹 / 63 条验证轨迹的划分，训练 38,574 个样本、验证 13,064 个样本。全量 51,638 个样本通过冻结词表编码及合法动作往返，零排除、零缺项；原来受影响的 13 个样本全部可编码。
 
-机器证据见 [vocabulary.json](vocabulary.json)，包含目录文件哈希、固定划分哈希、词表指纹与 tensor schema。全套测试 325 通过、1 个 MPS 测试因设备不可用跳过；新增目录重复读取测试及目录修复后的地图查询回归另行通过。mypy、Ruff、主/子仓库 diff 空白检查通过。引擎构建 0 错误，4 条已有警告。
+机器证据见 [vocabulary.json](evidence/vocabulary.json)，包含目录文件哈希、固定划分哈希、词表指纹与 tensor schema。全套测试 325 通过、1 个 MPS 测试因设备不可用跳过；新增目录重复读取测试及目录修复后的地图查询回归另行通过。mypy、Ruff、主/子仓库 diff 空白检查通过。引擎构建 0 错误，4 条已有警告。
 
 复现全量审计：
 
 ```sh
-UV_CACHE_DIR=.local/uv-cache uv run --project . python scripts/audit_replay_encoding.py \
-  --dataset .local/replay-decisions-2026-10-04 \
-  --split .local/replay-decisions-2026-10-04/split.json \
-  --output .local/replay-decisions-2026-10-04/identity-vocabulary-audit.json
+UV_CACHE_DIR=.local/cache/uv uv run --project . python scripts/replays/audit_replay_encoding.py \
+  --dataset .local/data/replay-decisions-2026-10-04 \
+  --split .local/data/replay-decisions-2026-10-04/split.json \
+  --output .local/data/replay-decisions-2026-10-04/identity-vocabulary-audit.json
 ```

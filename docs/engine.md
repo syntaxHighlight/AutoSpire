@@ -7,15 +7,15 @@
 引擎唯一源码位于 `vendor/sts2-cli` submodule；不再维护 `integrations/sts2-cli` 副本或字符串替换安装器。先按子仓库 `setup.sh` 准备本地依赖，再从项目根执行：
 
 ```sh
-DOTNET_CLI_HOME="$PWD/.local/dotnet-home" NUGET_PACKAGES="$PWD/.local/nuget" \
+DOTNET_CLI_HOME="$PWD/.local/runtime/dotnet-home" NUGET_PACKAGES="$PWD/.local/cache/nuget" \
   dotnet build vendor/sts2-cli/src/Sts2Headless/Sts2Headless.csproj
-export AUTOSPIRE_DOTNET="$PWD/.local/dotnet-runtime/dotnet"
+export AUTOSPIRE_DOTNET="$PWD/.local/runtime/dotnet/dotnet"
 export AUTOSPIRE_ENGINE="$PWD/vendor/sts2-cli"
-UV_CACHE_DIR=.local/uv-cache uv run --project . python scripts/probe_environment.py \
-  --engine vendor/sts2-cli --output .local/probe.jsonl
+UV_CACHE_DIR=.local/cache/uv uv run --project . python scripts/maintenance/probe_environment.py \
+  --engine vendor/sts2-cli --output .local/diagnostics/probe.jsonl
 ```
 
-原游戏 DLL 的首次验证 SHA256 为 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`；上游 setup 处理后的隔离副本为 `6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711`。最新实际引擎与 DLL 指纹以 [V1 验收](validation/replay-v1-100.md) 为准；首次真实出牌证据保存在 `tests/fixtures/combat-roundtrip.json`。
+原游戏 DLL 的首次验证 SHA256 为 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`；上游 setup 处理后的隔离副本为 `6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711`。最新实际引擎与 DLL 指纹以 [V1 验收](validation/replay-v1-100.md) 为准；首次真实出牌证据保存在 `tests/fixtures/protocol/combat-roundtrip.json`。
 
 ## 源码边界
 
@@ -40,14 +40,15 @@ git submodule update --init vendor/sts2-cli
 ```
 
 无法访问私有仓库时，仍可使用下方 bundle 方式迁移。
-旧 `.local/sts2-cli-autospire.bundle` 只保存生成当时的 Git 源码历史，不包含后续修改、
-游戏 DLL 或构建产物；迁移前应重新生成，以包含当前主仓库 gitlink 对应的提交。
+旧 bundle 和重复源码备份已删除；需要迁移时重新生成 bundle，以包含当前主仓库
+gitlink 对应的提交。bundle 不包含未提交修改、游戏 DLL 或构建产物。
 
 需要迁移时，先保存所需源码修改为本地提交，再生成并校验 bundle：
 
 ```sh
-git -C vendor/sts2-cli bundle create "$PWD/.local/sts2-cli-autospire.bundle" autospire
-git -C vendor/sts2-cli bundle verify "$PWD/.local/sts2-cli-autospire.bundle"
+mkdir -p .local/diagnostics
+git -C vendor/sts2-cli bundle create "$PWD/.local/diagnostics/sts2-cli-autospire.bundle" autospire
+git -C vendor/sts2-cli bundle verify "$PWD/.local/diagnostics/sts2-cli-autospire.bundle"
 ```
 
 在已取得匹配主仓库 gitlink、且 `vendor/sts2-cli` 尚不存在的新工作副本中，传入 bundle 后执行：
@@ -60,3 +61,6 @@ git submodule update --no-fetch vendor/sts2-cli
 ```
 
 游戏依赖和运行时仍需单独准备。当前验收不是仅凭一个 Git 提交即可复现的已发布发行版。
+
+旧本地引擎副本中两份未提交源码的差异保存在 `.local/diagnostics/legacy-engine.patch`，
+基于 `084d1aa`。该补丁仅作历史保留，不自动应用到当前引擎。

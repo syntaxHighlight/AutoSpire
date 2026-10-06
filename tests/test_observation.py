@@ -8,7 +8,7 @@ from autospire.observation import CombatAdapter, ProtocolError
 
 
 def sample():
-    return json.loads((Path(__file__).parent / "fixtures/combat-extended.json").read_text())
+    return json.loads((Path(__file__).parent / "fixtures/protocol/combat-extended.json").read_text())
 
 
 def test_real_instances_survive_play_and_hidden_order_does_not_change_observation():

@@ -12,17 +12,18 @@
 
 ## 保留的最小证据
 
-下表路径相对于 `tests/fixtures/`；对应 `tests/test_*.py` 持续验证协议。
+下表路径相对于 `tests/fixtures/`；`protocol/` 保存协议快照，`replay/` 保存回放回归输入及配套状态。对应 `tests/test_*.py` 持续验证协议。
 
 | 范围 | 夹具与覆盖 |
 | --- | --- |
-| 战斗与数值 | `combat-roundtrip.json`、`combat-extended.json`、`combat-actions.json`：出牌、目标/无目标药水、结束回合、实例迁移；数值、未知字段和张量重排另有契约测试 |
-| 五角色与效果 | `characters.json`：A10 五角色、星辰、充能球、Osty、Weak 施加与到期；附魔/灾厄关系部分使用合成契约样本 |
-| 地图 | `map.json`：可见连接、当前/访问状态与 Boss；Winged Boots 非相邻路线由真实受控集成测试验证 |
-| 提示与奖励 | `card-selection.json`、`card-rewards.json`、`card-bundles.json`、`reward-screen.json`：多选、重抽、卡包、嵌套奖励、满槽药水与离开奖励 |
-| 非战斗 | `noncombat.json`：Neow、Smith、商店购买和移除、Morphic Grove、零金币；满槽药水有独立真实测试 |
-| 生成与变形 | `replay-generated-card.json`、`replay-transformed-card.json`、`replay-flush-boundary.json` 及对应状态夹具：原生实例对应、能量与回合末手牌边界 |
-| 终局 | `terminal.json`：终局可编码，解码为空且拒绝提交动作 |
+| 战斗与数值 | `protocol/combat-roundtrip.json`、`protocol/combat-extended.json`、`protocol/combat-actions.json`：出牌、目标/无目标药水、结束回合、实例迁移；数值、未知字段和张量重排另有契约测试 |
+| 五角色与效果 | `protocol/characters.json`：A10 五角色、星辰、充能球、Osty、Weak 施加与到期；附魔/灾厄关系部分使用合成契约样本 |
+| 地图 | `protocol/map.json`：可见连接、当前/访问状态与 Boss；Winged Boots 非相邻路线由真实受控集成测试验证 |
+| 提示与奖励 | `protocol/card-selection.json`、`protocol/card-rewards.json`、`protocol/card-bundles.json`、`protocol/reward-screen.json`：多选、重抽、卡包、嵌套奖励、满槽药水与离开奖励 |
+| 非战斗 | `protocol/noncombat.json`：Neow、Smith、商店购买和移除、Morphic Grove、零金币；满槽药水有独立真实测试 |
+| 生成与变形 | `replay/replay-generated-card.json`、`replay/replay-transformed-card.json`、`replay/replay-flush-boundary.json` 及 `replay/generated-card-states.json`、`replay/transformed-card-states.json`：原生实例对应、能量与回合末手牌边界 |
+| 回放提示与奖励恢复 | `replay/replay-prompts.json`、`replay/replay-reward-prefixes.json`：离线提示对应及奖励前缀恢复 |
+| 终局 | `protocol/terminal.json`：终局可编码，解码为空且拒绝提交动作 |
 
 选牌使用实例身份和完整候选校验，重复同名候选不能任意按索引配对。抽牌、生成、自动出牌及变形记录只供离线对应与核验。回放时检查的是明确的状态检查点，不宣称所有效果、RNG 和内部状态逐位一致。
 
@@ -31,9 +32,17 @@
 从项目根按 [引擎说明](../engine.md) 构建和设置环境后执行：
 
 ```sh
-UV_CACHE_DIR=.local/uv-cache uv run --project . pytest -q
-UV_CACHE_DIR=.local/uv-cache uv run --project . mypy
-UV_CACHE_DIR=.local/uv-cache uv run --project . ruff check src scripts tests
+UV_CACHE_DIR=.local/cache/uv uv run --project . pytest -q
+UV_CACHE_DIR=.local/cache/uv uv run --project . mypy
+UV_CACHE_DIR=.local/cache/uv uv run --project . ruff check src scripts tests
 ```
 
-真实引擎测试依赖 `AUTOSPIRE_ENGINE` 和 `AUTOSPIRE_DOTNET`；MPS 测试需要本机 GPU 可用。采集入口为 `scripts/capture_*.py`，只在需要更新夹具时按具体目标运行，不为文档整理重新采集。模型结构与历史性能见 [模型验证](model.md)。
+真实引擎测试依赖 `AUTOSPIRE_ENGINE` 和 `AUTOSPIRE_DOTNET`；MPS 测试需要本机 GPU 可用。
+模型结构与历史性能见 [模型验证](model.md)。
+
+当前保留 `scripts/maintenance/capture_catalog.py --engine vendor/sts2-cli --output data/catalog-24724944.json`
+用于更新运行所需的静态目录。六个初始场景采集脚本已退役，源码可从 Git 历史查阅。
+现有夹具保留原始来源，由回归测试持续读取，不因脚本退役而删除或重新采集。
+新增场景应按当前引擎协议构建受控输入；临时探查先输出到 `.local/diagnostics/`，
+只有需要长期回归覆盖的最小样本才放入夹具目录。
+报告的 JSON 证据统一放在 `docs/validation/evidence/`，由对应报告链接说明用途。

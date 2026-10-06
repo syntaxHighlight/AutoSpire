@@ -9,7 +9,7 @@ import pytest
 from autospire.engine import EngineClient
 
 _spec = importlib.util.spec_from_file_location(
-    "convert_architect", Path(__file__).parents[1] / "scripts/convert_replays.py"
+    "convert_architect", Path(__file__).parents[1] / "scripts/replays/convert_replays.py"
 )
 assert _spec and _spec.loader
 _module = importlib.util.module_from_spec(_spec)

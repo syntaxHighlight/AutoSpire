@@ -11,7 +11,7 @@ from autospire.policy import PolicyConfig, PolicyModel
 from autospire.tensors import Vocabulary
 
 _spec = importlib.util.spec_from_file_location(
-    "export_policy_graph", Path(__file__).parents[1] / "scripts/export_policy_graph.py",
+    "export_policy_graph", Path(__file__).parents[1] / "scripts/maintenance/export_policy_graph.py",
 )
 assert _spec is not None and _spec.loader is not None
 _module = importlib.util.module_from_spec(_spec)
@@ -20,7 +20,7 @@ _spec.loader.exec_module(_module)
 
 def test_export_contains_executable_encoder_decoder_and_matches_checkpoint(tmp_path):
     torch.set_num_threads(2)
-    raw = json.loads((Path(__file__).parent / "fixtures/card-selection.json").read_text())["before"]
+    raw = json.loads((Path(__file__).parent / "fixtures/protocol/card-selection.json").read_text())["before"]
     observation = ObservationAdapter(game_build="24724944", ascension=0).encode(raw)
     vocabulary = Vocabulary.from_observations([observation])
     model = PolicyModel(PolicyConfig(

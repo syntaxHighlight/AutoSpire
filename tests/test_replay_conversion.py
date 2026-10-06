@@ -9,12 +9,12 @@ from pathlib import Path
 import pytest
 
 _spec = importlib.util.spec_from_file_location(
-    "convert_replays", Path(__file__).parents[1] / "scripts/convert_replays.py"
+    "convert_replays", Path(__file__).parents[1] / "scripts/replays/convert_replays.py"
 )
 assert _spec is not None and _spec.loader is not None
 _module = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_module)
-CASES = json.loads((Path(__file__).parent / "fixtures/replay-prompts.json").read_text())
+CASES = json.loads((Path(__file__).parent / "fixtures/replay/replay-prompts.json").read_text())
 
 
 @pytest.mark.parametrize("boundary", ["play", "turn", "pick", "potion_start", "end_turn"])
@@ -30,7 +30,7 @@ def test_energy_payment_never_crosses_another_input_or_turn(boundary):
 
 @pytest.mark.parametrize("fault", [None, "energy_changed", "wrong_payment", "no_payment"])
 def test_free_action_can_defer_energy_only_until_a_valid_payment(monkeypatch, fault):
-    state = json.loads((Path(__file__).parent / "fixtures/generated-card-states.json").read_text())[
+    state = json.loads((Path(__file__).parent / "fixtures/replay/generated-card-states.json").read_text())[
         "frames"
     ]["before"]
     state["energy"] = 4
@@ -137,7 +137,7 @@ def test_free_action_can_defer_energy_only_until_a_valid_payment(monkeypatch, fa
     "effect", ["lightning", "glass", "dark_lightning", "ethereal", "ethereal_juggernaut", "plating"]
 )
 def test_terminal_passive_reconstructs_only_a_verified_end_turn(monkeypatch, fault, effect):
-    state = json.loads((Path(__file__).parent / "fixtures/generated-card-states.json").read_text())[
+    state = json.loads((Path(__file__).parent / "fixtures/replay/generated-card-states.json").read_text())[
         "frames"
     ]["before"]
     state["enemies"][0]["hp"] = 4 if fault == "preceding_damage" else 1
@@ -372,7 +372,7 @@ def test_crystal_sphere_stops_before_unrecorded_minigame_inputs(monkeypatch, opt
 
 @pytest.mark.parametrize("fault", [None, "hp", "kind", "duplicate", "missing"])
 def test_spawn_history_preserves_enemies_absent_from_decision_snapshot(monkeypatch, fault):
-    state = json.loads((Path(__file__).parent / "fixtures/generated-card-states.json").read_text())[
+    state = json.loads((Path(__file__).parent / "fixtures/replay/generated-card-states.json").read_text())[
         "frames"
     ]["before"]
     state["replay_evidence"] = {
@@ -474,7 +474,7 @@ def test_selected_card_transfer_rejects_aliases_and_leaves_unselected_changes_un
 def test_repeated_resolution_consumes_native_history_without_submitting_again(
     monkeypatch, wrong_index, turn_end
 ):
-    state = json.loads((Path(__file__).parent / "fixtures/generated-card-states.json").read_text())[
+    state = json.loads((Path(__file__).parent / "fixtures/replay/generated-card-states.json").read_text())[
         "frames"
     ]["before"]
     hand = [c for c in state["autospire"]["cards"] if c["zone"] == "hand"]
@@ -563,7 +563,7 @@ def test_repeated_resolution_consumes_native_history_without_submitting_again(
 
 @pytest.mark.parametrize("wrong_kind", [False, True])
 def test_automatic_nonhand_selection_requires_matching_native_choice(monkeypatch, wrong_kind):
-    state = json.loads((Path(__file__).parent / "fixtures/generated-card-states.json").read_text())[
+    state = json.loads((Path(__file__).parent / "fixtures/replay/generated-card-states.json").read_text())[
         "frames"
     ]["before"]
     selected = next(c for c in state["autospire"]["cards"] if c["zone"] == "draw")
@@ -718,7 +718,7 @@ def test_deck_selection_translates_visible_index_past_disabled_card():
 
 @pytest.mark.parametrize("step_index, kind", [(1, "upgrade"), (6, "remove")])
 def test_selection_surface_opens_native_smith_or_shop_flow_once(monkeypatch, step_index, kind):
-    steps = json.loads((Path(__file__).parent / "fixtures/noncombat.json").read_text())["steps"]
+    steps = json.loads((Path(__file__).parent / "fixtures/protocol/noncombat.json").read_text())["steps"]
     opening, selection = steps[step_index : step_index + 2]
     state = opening["after"]
     deck = [c for c in state["autospire"]["cards"] if c["zone"] == "deck"]
@@ -817,7 +817,7 @@ def test_replay_executes_pending_prompts(case):
 
 
 def test_acquire_uses_existing_reward_prompt_without_opening_reward_list(monkeypatch):
-    steps = json.loads((Path(__file__).parent / "fixtures/card-rewards.json").read_text())["steps"]
+    steps = json.loads((Path(__file__).parent / "fixtures/protocol/card-rewards.json").read_text())["steps"]
     step = next(s for s in steps if s["action"][0] == "select_card_reward")
     state = step["before"]
     ref = step["action"][1]
@@ -867,7 +867,7 @@ def test_acquire_uses_existing_reward_prompt_without_opening_reward_list(monkeyp
 def test_gold_reward_matches_amount_without_guessing_between_duplicates(
     monkeypatch, amounts, expected
 ):
-    steps = json.loads((Path(__file__).parent / "fixtures/card-rewards.json").read_text())["steps"]
+    steps = json.loads((Path(__file__).parent / "fixtures/protocol/card-rewards.json").read_text())["steps"]
     state = copy.deepcopy(
         next(s["before"] for s in steps if s["before"]["decision"] == "reward_screen")
     )
@@ -920,8 +920,8 @@ def test_gold_reward_matches_amount_without_guessing_between_duplicates(
 
 def test_room_entry_after_map_outcome_does_not_repeat_travel(monkeypatch):
     fixture = Path(__file__).parent / "fixtures"
-    travel = json.loads((fixture / "map.json").read_text())
-    steps = json.loads((fixture / "noncombat.json").read_text())["steps"]
+    travel = json.loads((fixture / "protocol/map.json").read_text())
+    steps = json.loads((fixture / "protocol/noncombat.json").read_text())["steps"]
     shop = next(s["before"] for s in steps if s["before"]["decision"] == "shop")
     from autospire.actions import ActionSpace
 
@@ -973,7 +973,7 @@ def test_generated_card_preserves_hand_alignment(stop):
     engine = os.environ.get("AUTOSPIRE_ENGINE")
     if not engine:
         pytest.skip("requires pinned local engine")
-    case = json.loads((Path(__file__).parent / "fixtures/replay-generated-card.json").read_text())
+    case = json.loads((Path(__file__).parent / "fixtures/replay/replay-generated-card.json").read_text())
     result, _ = _module.convert([e for e in case["events"] if e["s"] <= stop], Path(engine))
     assert any(a["sequence"] == stop and a["action"] == "play_card" for a in result["actions"]), (
         result
@@ -999,7 +999,7 @@ def test_generated_card_preserves_hand_alignment(stop):
 )
 def test_generated_card_minimal_transition(monkeypatch, corruption, expected_error):
     frames = json.loads(
-        (Path(__file__).parent / "fixtures/generated-card-states.json").read_text()
+        (Path(__file__).parent / "fixtures/replay/generated-card-states.json").read_text()
     )["frames"]
     before, after = frames["before"], frames["after"]
     blade = next(c for c in after["autospire"]["cards"] if c["kind"] == "CARD.SOVEREIGN_BLADE")
@@ -1125,7 +1125,7 @@ def test_transformed_card_replaces_hand_instance():
     engine = os.environ.get("AUTOSPIRE_ENGINE")
     if not engine:
         pytest.skip("requires pinned local engine")
-    case = json.loads((Path(__file__).parent / "fixtures/replay-transformed-card.json").read_text())
+    case = json.loads((Path(__file__).parent / "fixtures/replay/replay-transformed-card.json").read_text())
     result, _ = _module.convert(case["events"], Path(engine))
     assert any(a["sequence"] == 309 and a["action"] == "play_card" for a in result["actions"]), (
         result
@@ -1151,7 +1151,7 @@ def test_transformation_identity_transition(monkeypatch, fault):
     from autospire.actions import ActionSpace
 
     frames = json.loads(
-        (Path(__file__).parent / "fixtures/transformed-card-states.json").read_text()
+        (Path(__file__).parent / "fixtures/replay/transformed-card-states.json").read_text()
     )["frames"]
     before, prompt, after = frames["before_play"], frames["before"], frames["after"]
     hand = [c for c in before["autospire"]["cards"] if c["zone"] == "hand"]
@@ -1284,7 +1284,7 @@ def test_turn_end_effect_cards_do_not_survive_flush(missing_draw):
     engine = os.environ.get("AUTOSPIRE_ENGINE")
     if not engine:
         pytest.skip("requires pinned local engine")
-    case = json.loads((Path(__file__).parent / "fixtures/replay-flush-boundary.json").read_text())
+    case = json.loads((Path(__file__).parent / "fixtures/replay/replay-flush-boundary.json").read_text())
     events = [e for e in case["events"] if not (missing_draw and e["s"] == 517)]
     result, _ = _module.convert(events, Path(engine))
     if missing_draw:
@@ -1303,7 +1303,7 @@ def test_post_flush_waits_for_recorded_turn_start_generation(
     monkeypatch, missing_generation, next_input
 ):
     frames = json.loads(
-        (Path(__file__).parent / "fixtures/generated-card-states.json").read_text()
+        (Path(__file__).parent / "fixtures/replay/generated-card-states.json").read_text()
     )["frames"]
     before, after = frames["before"], frames["after"]
     known = {c["ref"] for c in before["autospire"]["cards"]}

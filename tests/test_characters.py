@@ -8,7 +8,7 @@ from autospire.tensors import Vocabulary, collate
 
 
 def samples():
-    return json.loads((Path(__file__).parent / "fixtures/characters.json").read_text())[
+    return json.loads((Path(__file__).parent / "fixtures/protocol/characters.json").read_text())[
         "characters"
     ]
 

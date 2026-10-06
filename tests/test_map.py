@@ -7,7 +7,7 @@ from autospire.observation import ObservationAdapter
 
 
 def sample():
-    return json.loads((Path(__file__).parent / "fixtures/map.json").read_text())
+    return json.loads((Path(__file__).parent / "fixtures/protocol/map.json").read_text())
 
 
 def test_map_selection_and_graph_are_stable_under_node_reordering():

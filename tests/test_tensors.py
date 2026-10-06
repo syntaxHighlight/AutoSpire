@@ -10,7 +10,7 @@ from autospire.tensors import EntityEncoder, Vocabulary, collate
 
 
 def test_mixed_length_batch_encodes_entities_with_relations_and_backpropagates():
-    fixture = json.loads((Path(__file__).parent / "fixtures/combat-extended.json").read_text())
+    fixture = json.loads((Path(__file__).parent / "fixtures/protocol/combat-extended.json").read_text())
     adapter = CombatAdapter(game_build="24724944", ascension=0)
     observations = [adapter.encode(fixture[k]) for k in ("before", "after")]
     vocab = Vocabulary.from_observations(observations)
@@ -29,7 +29,7 @@ def test_mixed_length_batch_encodes_entities_with_relations_and_backpropagates()
 
 
 def test_entity_reordering_is_equivariant_and_unknown_categories_fail_closed():
-    fixture = json.loads((Path(__file__).parent / "fixtures/combat-extended.json").read_text())
+    fixture = json.loads((Path(__file__).parent / "fixtures/protocol/combat-extended.json").read_text())
     original = CombatAdapter(game_build="24724944", ascension=0).encode(fixture["before"])
     vocabulary = Vocabulary.from_observations([original])
     reordered = replace(original, entities=tuple(reversed(original.entities)))
@@ -106,7 +106,7 @@ def test_nested_relation_vectors_preserve_attribute_binding_and_multiplicity():
     [("card", "retain_this_turn", "true"), ("context", "boss", "VANTOM_BOSS")],
 )
 def test_catalog_covers_legal_values_absent_from_training(entity_type, field, value):
-    fixture = json.loads((Path(__file__).parent / "fixtures/combat-extended.json").read_text())
+    fixture = json.loads((Path(__file__).parent / "fixtures/protocol/combat-extended.json").read_text())
     original = CombatAdapter(game_build="24724944", ascension=0).encode(fixture["before"])
     original = replace(
         original,

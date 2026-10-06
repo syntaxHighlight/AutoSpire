@@ -35,8 +35,8 @@ def main() -> None:
         raise RuntimeError("MPS must be available with CPU fallback disabled")
     torch.manual_seed(21)
     torch.set_num_threads(4)
-    root = Path(__file__).resolve().parents[1]
-    fixtures = root / "tests/fixtures"
+    root = Path(__file__).resolve().parents[2]
+    fixtures = root / "tests/fixtures/protocol"
     samples = [
         json.loads((fixtures / name).read_text())
         for name in ("card-selection.json", "card-bundles.json", "map.json")

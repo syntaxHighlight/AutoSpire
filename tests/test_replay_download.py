@@ -14,7 +14,7 @@ from autospire.replay_compatibility import LEGACY_BUILD_ALIAS
 
 spec = importlib.util.spec_from_file_location(
     "download_replay_candidates",
-    Path(__file__).parents[1] / "scripts/download_replay_candidates.py",
+    Path(__file__).parents[1] / "scripts/replays/download_replay_candidates.py",
 )
 assert spec and spec.loader
 module = importlib.util.module_from_spec(spec)

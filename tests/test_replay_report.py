@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 spec = importlib.util.spec_from_file_location(
-    "report_replays", Path(__file__).parents[1] / "scripts/report_replays.py"
+    "report_replays", Path(__file__).parents[1] / "scripts/replays/report_replays.py"
 )
 assert spec and spec.loader
 module = importlib.util.module_from_spec(spec)

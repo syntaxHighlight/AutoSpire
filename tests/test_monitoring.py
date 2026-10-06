@@ -18,7 +18,7 @@ from autospire.tensors import Vocabulary, collate
 
 
 def example():
-    sample = json.loads((Path(__file__).parent / "fixtures/card-selection.json").read_text())
+    sample = json.loads((Path(__file__).parent / "fixtures/protocol/card-selection.json").read_text())
     obs = ObservationAdapter(game_build="24724944", ascension=0).encode(sample["before"])
     return obs, ActionSpace.from_response(sample["before"]), tuple(sample["action"])
 
@@ -72,7 +72,7 @@ def test_trackio_training_and_resume_stay_local(tmp_path, diagnostics):
     root = Path(__file__).resolve().parents[1]
     dataset = tmp_path / "dataset"
     (dataset / "converted").mkdir(parents=True)
-    sample = json.loads((root / "tests/fixtures/card-selection.json").read_text())
+    sample = json.loads((root / "tests/fixtures/protocol/card-selection.json").read_text())
     rows = []
     for name in ("a", "b"):
         rows.append(dict(run_hash=name, player_group=name, seed_hash=name,

@@ -41,7 +41,7 @@
 
 ## 重放方法与信息边界
 
-原始资料是 Spire Codex replay journal，不能直接作为逐步观察快照。固定批次由 `scripts/download_replays.py` 经 `GET /api/replays` 和 `GET /api/runs/{run_hash}/replay` 获取；run 摘要导出不能替代 replay。v7 录制器记录的 seed、精确版本、RNG counter、实例及输入事件用于离线重建，模型观察仍来自正常引擎接口并经白名单转换。历史来源核查对应 [服务端固定提交](https://github.com/ptrlrd/spire-codex/tree/fa412c4d887db4e1475ed6b04886e3a6b8d0db2d) 和 [录制器固定提交](https://github.com/ptrlrd/spire-codex-mod/tree/8fe3273cd9557e38574266485bc44b2b495a2b50)。
+原始资料是 Spire Codex replay journal，不能直接作为逐步观察快照。历史固定批次由现已退役的 100 局下载器经 `GET /api/replays` 和 `GET /api/runs/{run_hash}/replay` 获取；run 摘要导出不能替代 replay。v7 录制器记录的 seed、精确版本、RNG counter、实例及输入事件用于离线重建，模型观察仍来自正常引擎接口并经白名单转换。历史来源核查对应 [服务端固定提交](https://github.com/ptrlrd/spire-codex/tree/fa412c4d887db4e1475ed6b04886e3a6b8d0db2d) 和 [录制器固定提交](https://github.com/ptrlrd/spire-codex-mod/tree/8fe3273cd9557e38574266485bc44b2b495a2b50)。
 
 转换器通过原生合法操作重建轨迹，核对初始敌人、抽牌与出牌实例、手牌、HP、能量、金币、奖励和终局牌组／遗物／药水。导出已完成且通过校验的战斗及战斗内选牌决策，不包含全部地图、商店、奖励等路径决策训练样本；完整重放不等于全部内部状态逐字段一致。
 
@@ -59,14 +59,14 @@ Architect 的 `RUN_MANAGER` 死亡属于原生胜利清理。只在连续编号�
 - 全批报告核对原始日志哈希、100 条结果唯一性、转换器及引擎指纹一致性、样本数量、配置一致性、排除来源零样本和观察中无 `replay_evidence`。
 - 按玩家或种子相连分组：22 个独立组，固定随机种子 42，29 条训练轨迹、7 条验证轨迹。词表仅从训练观察和固定目录构建；全量 7,741 个样本通过编码及合法动作往返审计。
 
-机器证据：[逐条验收](replay-v1-100.json)、[数据划分](replay-v1-split.json)、[编码审计](replay-v1-encoding.json)、[引擎源码指纹](replay-v1-engine.json)。历史配置见 [profiles](../../data/replay-profiles-v1.json)。逐条验收记录未压缩原始日志和样本 SHA256，以及转换器和实际 DLL 指纹；旧固定输入清单已随原始日志清理。
+机器证据：[逐条验收](evidence/replay-v1-100.json)、[数据划分](evidence/replay-v1-split.json)、[编码审计](evidence/replay-v1-encoding.json)、[引擎源码指纹](evidence/replay-v1-engine.json)。历史配置见 [profiles](../../data/replay-profiles-v1.json)。逐条验收记录未压缩原始日志和样本 SHA256，以及转换器和实际 DLL 指纹；旧固定输入清单已随原始日志清理。
 
 使用游戏 build 24724944、.NET 9.0.20。引擎基准提交为 `42a868173c0ab04836778c51786c48d53c45be13`，包含尚未提交的本地修改；源码指纹与实际 DLL 指纹才代表本轮运行版本，单独检出该提交不能复现。验收运行当时未创建提交或发布仓库。随后按用户要求将同一引擎源码提交为 `fdd1a3e`；已核对全部 C# 源码哈希与本次证据一致，保留原始运行 provenance。
 
 ## 历史输入清理
 
-2026-10-04 按用户决定清理 `.local/bootstrap-100/` 及 `data/replay-manifest-v1.json`：其中仍被当前数据清单引用的 38 份原始日志已迁入 `.local/replay-census-2026-10-04/raw/`，核对内容哈希并更新清单路径；其余旧日志、转换结果和模型已删除。不再维护这批固定 100 局的本地复现，以上结果仅作为历史证据保留。
+2026-10-04 按用户决定清理 `.local/bootstrap-100/` 及 `data/replay-manifest-v1.json`：其中仍被当前数据清单引用的 38 份原始日志已迁入 `.local/data/replay-census-2026-10-04/raw/`，核对内容哈希并更新清单路径；其余旧日志、转换结果和模型已删除。不再维护这批固定 100 局的本地复现，以上结果仅作为历史证据保留。
 
-当前数据集与转换命令见[决策样本提取](replay-decisions.md)。保留 `.local/replay-decisions-2026-10-04/` 和其 manifest 引用的 `.local/replay-census-2026-10-04/raw/` 原始日志。下载候选脚本的 `--cache-manifest` 和 V6 探查脚本的 `--manifest` 均需显式指定现存输入清单。
+当前数据集与转换命令见[决策样本提取](replay-decisions.md)。保留 `.local/data/replay-decisions-2026-10-04/` 和其 manifest 引用的 `.local/data/replay-census-2026-10-04/raw/` 原始日志。当前下载入口为 `scripts/replays/download_replay_candidates.py`，`--cache-manifest` 需显式指定现存输入清单；V6 实验入口已退役。
 
 V1 表示当前约定范围内的转换、筛选和审计闭环完成，不表示所有日志或游戏机制均已支持，也不表示模型已具备自主通关能力。

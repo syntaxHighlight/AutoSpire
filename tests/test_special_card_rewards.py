@@ -71,7 +71,7 @@ def test_special_card_reward_preserves_instance_and_native_action(action, monkey
             import importlib.util
 
             spec = importlib.util.spec_from_file_location(
-                "convert_special_reward", Path(__file__).parents[1] / "scripts/convert_replays.py"
+                "convert_special_reward", Path(__file__).parents[1] / "scripts/replays/convert_replays.py"
             )
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)

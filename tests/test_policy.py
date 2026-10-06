@@ -15,17 +15,17 @@ def examples():
     root = Path(__file__).parent / "fixtures"
     samples = [
         json.loads((root / name).read_text())
-        for name in ("card-selection.json", "card-bundles.json")
+        for name in ("protocol/card-selection.json", "protocol/card-bundles.json")
     ]
-    samples += json.loads((root / "card-rewards.json").read_text())["steps"]
-    samples += json.loads((root / "noncombat.json").read_text())["steps"]
-    samples += json.loads((root / "reward-screen.json").read_text())["steps"]
-    samples.append(json.loads((root / "map.json").read_text()))
+    samples += json.loads((root / "protocol/card-rewards.json").read_text())["steps"]
+    samples += json.loads((root / "protocol/noncombat.json").read_text())["steps"]
+    samples += json.loads((root / "protocol/reward-screen.json").read_text())["steps"]
+    samples.append(json.loads((root / "protocol/map.json").read_text()))
     adapter = ObservationAdapter(game_build="24724944", ascension=0)
     observations = [adapter.encode(s["before"]) for s in samples]
     spaces = [ActionSpace.from_response(s["before"]) for s in samples]
     actions = [tuple(s["action"]) for s in samples]
-    character_samples = json.loads((root / "characters.json").read_text())["characters"]
+    character_samples = json.loads((root / "protocol/characters.json").read_text())["characters"]
     adapter = ObservationAdapter(game_build="24724944", ascension=10)
     for sample in character_samples.values():
         observations.append(adapter.encode(sample["before"]))
@@ -163,7 +163,7 @@ def test_policy_rejects_schema_vocabulary_and_resource_mismatches():
 
 
 def test_terminal_observation_encodes_but_cannot_submit_an_action():
-    fixture = json.loads((Path(__file__).parent / "fixtures/terminal.json").read_text())
+    fixture = json.loads((Path(__file__).parent / "fixtures/protocol/terminal.json").read_text())
     state = fixture["state"]
     observation = ObservationAdapter(game_build="24724944", ascension=0).encode(state)
     assert (

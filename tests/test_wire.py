@@ -10,7 +10,7 @@ from autospire.wire import decision_response
 
 
 def responses():
-    raw = json.loads((Path(__file__).parent / "fixtures/combat-extended.json").read_text())[
+    raw = json.loads((Path(__file__).parent / "fixtures/protocol/combat-extended.json").read_text())[
         "before"
     ]
     modern = deepcopy(raw)

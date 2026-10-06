@@ -181,7 +181,7 @@ def test_replay_matches_reward_groups_and_unlinked_acquisition(monkeypatch, corr
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
-        "convert_native_rewards", Path(__file__).parents[1] / "scripts/convert_replays.py"
+        "convert_native_rewards", Path(__file__).parents[1] / "scripts/replays/convert_replays.py"
     )
     converter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(converter)
@@ -271,7 +271,7 @@ def test_replay_rest_opens_rewards_before_recorded_completion(monkeypatch):
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
-        "convert_rest_rewards", Path(__file__).parents[1] / "scripts/convert_replays.py"
+        "convert_rest_rewards", Path(__file__).parents[1] / "scripts/replays/convert_replays.py"
     )
     converter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(converter)
@@ -347,7 +347,7 @@ def test_replay_duplicate_dexterity_potions_require_verified_equivalence(monkeyp
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
-        "convert_duplicate_potion", Path(__file__).parents[1] / "scripts/convert_replays.py"
+        "convert_duplicate_potion", Path(__file__).parents[1] / "scripts/replays/convert_replays.py"
     )
     converter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(converter)
@@ -414,7 +414,7 @@ def test_replay_restarts_neow_from_verified_entry(monkeypatch, wrong_hp):
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
-        "convert_restart_neow", Path(__file__).parents[1] / "scripts/convert_replays.py"
+        "convert_restart_neow", Path(__file__).parents[1] / "scripts/replays/convert_replays.py"
     )
     converter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(converter)
@@ -531,7 +531,7 @@ def test_resumed_checkpoint_waits_for_recorded_room_entry(monkeypatch):
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
-        "convert_resume_entry", Path(__file__).parents[1] / "scripts/convert_replays.py"
+        "convert_resume_entry", Path(__file__).parents[1] / "scripts/replays/convert_replays.py"
     )
     converter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(converter)
@@ -644,7 +644,7 @@ def test_void_form_native_turn_end_is_not_submitted_twice(monkeypatch, interveni
     import importlib.util
 
     spec = importlib.util.spec_from_file_location(
-        "convert_void_turn", Path(__file__).parents[1] / "scripts/convert_replays.py"
+        "convert_void_turn", Path(__file__).parents[1] / "scripts/replays/convert_replays.py"
     )
     converter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(converter)

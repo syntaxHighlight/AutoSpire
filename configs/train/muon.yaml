@@ -21,7 +21,7 @@ training:
   device: mps
   threads: 4
 data:
-  dataset: .local/replay-decisions-2026-10-04
+  dataset: .local/data/replay-decisions-2026-10-04
   shuffle_buffer: 256
   shuffle_mode: global
   validation_fraction: 0.05

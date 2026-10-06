@@ -14,9 +14,9 @@
 uv run --project . python -u scripts/bootstrap_policy.py --config configs/train/muon.yaml
 ```
 
-训练自动启动看板，访问 http://127.0.0.1:7860。项目名为 `autospire`，数据默认保存在 `.local/trackio/`。
+训练自动启动看板，访问 http://127.0.0.1:7860。项目名为 `autospire`，数据默认保存在 `.local/training/trackio/`。
 已有本地 Trackio 服务时复用（应使用相同的存储目录），不会关闭它；本次训练启动的服务随训练退出关闭。
-训练后独立查看结果：`uv run --project . python scripts/view_training.py`。
+训练后独立查看结果：`TRACKIO_DIR="$PWD/.local/training/trackio" uv run --project . trackio show --project autospire --host 127.0.0.1`。
 使用 `--no-dashboard` 或 `logging.dashboard: false` 关闭自动启动，仍继续记录数据。
 可在训练和独立看板命令中设置同一个 `TRACKIO_DIR` 改变本地存储位置。
 训练接入明确禁用环境变量中的远程 Space、Server、Bucket 和 webhook 目的地，不上传数据。
@@ -130,7 +130,7 @@ MPS 前向／反向及 CPU 一致性测试在本机单独通过；ruff、mypy �
 
 ## 协议与目录
 
-`data/catalog-24724944.json` 通过原生已初始化 ModelDb 导出 1,660 个注册 ID 及 20 类静态类别字段，约 135 KB；仅含静态定义，无隐藏运行状态或 RNG。复现脚本 `scripts/capture_catalog.py`。`Vocabulary.with_catalog` 将静态类别与指定观察语料的运行时键合并，随后冻结索引；目录哈希与完整类别映射随模型配置保存。
+`data/catalog-24724944.json` 通过原生已初始化 ModelDb 导出 1,660 个注册 ID 及 20 类静态类别字段，约 135 KB；仅含静态定义，无隐藏运行状态或 RNG。复现脚本 `scripts/maintenance/capture_catalog.py`。`Vocabulary.with_catalog` 将静态类别与指定观察语料的运行时键合并，随后冻结索引；目录哈希与完整类别映射随模型配置保存。
 
 目录不声称枚举了每种动态事件页面/选项键或所有运行时属性组合。未见的运行时类别仍明确报错，须在训练前补充语料并重建版本化词表，不能中途扩表改变已有索引。批处理携带词表指纹；模型拒绝不匹配映射。配置另保存布局、数值方案、尺度与动作符号的 schema 指纹，并拒绝不兼容值。
 
@@ -142,7 +142,7 @@ MPS 前向／反向及 CPU 一致性测试在本机单独通过；ruff、mypy �
 
 本机 M4 Pro，macOS 26.6.2；MPS 必须在允许访问本机 GPU 的进程中执行，未启用 CPU fallback。五项模型测试全部通过：训练与合法动作解码、保存加载一致性、实体重排与前缀依赖、CPU/MPS 前向一致性与有限梯度、版本/词表/资源失败路径及终局行为（部分检查合在同一项）。CPU/MPS FP32 比较使用 `atol=rtol=2e-4`。
 
-基准使用 33 个真实受控观察，九类决策、五角色，56–131 个实体；按实体数分桶，batch=4（末桶可更小），2 次预热、10 次测量。模型训练包含 forward、loss、backward、AdamW；张量准备与传输另计。数据见 [CPU 基准](policy-cpu-08.json) 与 [MPS 基准](policy-mps-08.json)。
+基准使用 33 个真实受控观察，九类决策、五角色，56–131 个实体；按实体数分桶，batch=4（末桶可更小），2 次预热、10 次测量。模型训练包含 forward、loss、backward、AdamW；张量准备与传输另计。数据见 [CPU 基准](evidence/policy-cpu-08.json) 与 [MPS 基准](evidence/policy-mps-08.json)。
 
 | 指标 | CPU，4线程 | MPS |
 | --- | ---: | ---: |
@@ -160,8 +160,9 @@ MPS 前向／反向及 CPU 一致性测试在本机单独通过；ruff、mypy �
 
 ```sh
 uv run --project . pytest tests/test_policy.py
-uv run --project . python scripts/benchmark_policy.py --device cpu --steps 10 --output .local/cpu.json
-uv run --project . python scripts/benchmark_policy.py --device mps --steps 10 --output .local/mps.json
+mkdir -p .local/diagnostics
+uv run --project . python scripts/maintenance/benchmark_policy.py --device cpu --steps 10 --output .local/diagnostics/cpu.json
+uv run --project . python scripts/maintenance/benchmark_policy.py --device mps --steps 10 --output .local/diagnostics/mps.json
 ```
 
 本票不包含策略训练至通关、胜率评估或完整强化学习系统。静态目录与小样本验证不能证明所有游戏机制已穷尽覆盖。
@@ -170,11 +171,11 @@ uv run --project . python scripts/benchmark_policy.py --device mps --steps 10 --
 
 ## 首次行为克隆实验（历史基线）
 
-2026-10-02 对最初 100 条公开日志提取 11 局、21 场战斗、345 个动作，训练 8 个 epoch。CPU 4 线程、batch 16、AdamW、学习率 0.0003、随机种子 42；按已知玩家和种子分组，训练 8 局、验证 3 局。详细指标保留在 [bootstrap 证据](bootstrap-100.json)。
+2026-10-02 对最初 100 条公开日志提取 11 局、21 场战斗、345 个动作，训练 8 个 epoch。CPU 4 线程、batch 16、AdamW、学习率 0.0003、随机种子 42；按已知玩家和种子分组，训练 8 局、验证 3 局。详细指标保留在 [bootstrap 证据](evidence/bootstrap-100.json)。
 
 训练使用 182 个动作；验证原有 163 个，其中 98 个因旧词表未覆盖类别被排除，剩余 65 个动作、51 个非强制决策。验证 token 交叉熵从 0.7656 降至 0.5632，非强制完整动作匹配率从 1.96% 到 39.22%（20/51）。这些指标只说明旧训练管线可运行，不能作为当前数据、词表或自主通关能力的成绩。缺少玩家标识时也不能保证玩家独立性。
 
-后续补齐了固定类别、目录和动作映射，重放 V1 已重新筛选数据并通过全量编码审计，但没有重训模型。2026-10-04 已清理旧的 `.local/bootstrap-100/` 原始日志、转换结果和检查点，仅保留历史指标。当前训练使用 `.local/replay-decisions-2026-10-04/`，入口见下文。
+后续补齐了固定类别、目录和动作映射，重放 V1 已重新筛选数据并通过全量编码审计，但没有重训模型。2026-10-04 已清理旧的 `.local/bootstrap-100/` 原始日志、转换结果和检查点，仅保留历史指标。当前训练使用 `.local/data/replay-decisions-2026-10-04/`，入口见下文。
 
 ## 调整训练配置与 Muon
 
@@ -186,7 +187,7 @@ FFN 宽度固定为维度的 4 倍，关系传播保持三轮。
 均须为正整数，缺省为 8。实体拼接投影的输入宽度自动计算；关系嵌入仍使用 dimension。
 对应 YAML 字段位于 model 下，完整保存到模型配置和训练检查点。
 旧模型配置未包含这些字段时按 8 加载；修改宽度后需要新实验，不能恢复旧尺寸权重。
-当前 muon-d256.yaml 将身份嵌入设为 32，其他两类保留 8。
+当前 muon.yaml 将身份嵌入设为 32，其他两类设为 16。
 `--max-entities`（4096）和 `--max-action-tokens`（512）是资源上限，
 不是截断长度；越界报错。完整模型配置随 checkpoint 保存。
 
@@ -199,8 +200,8 @@ PyTorch 原生 Muon：隐藏线性层的二维权重使用 Muon，所有嵌入�
 以下命令使用当前模型尺寸和最新数据；学习率是实验起点，尚未在完整数据上调优：
 
 ```sh
-UV_CACHE_DIR=.local/uv-cache uv run --project . python -u scripts/bootstrap_policy.py \
-  --dataset .local/replay-decisions-2026-10-04 \
+UV_CACHE_DIR=.local/cache/uv uv run --project . python -u scripts/bootstrap_policy.py \
+  --dataset .local/data/replay-decisions-2026-10-04 \
   --output .local/train-muon-d64 \
   --dimension 64 --encoder-layers 2 --decoder-layers 1 --heads 4 \
   --optimizer muon --muon-lr 0.02 --muon-momentum 0.95 \
@@ -220,20 +221,20 @@ Muon 使用原生默认的 Nesterov、5 次 Newton–Schulz 迭代及默认学�
 
 ## YAML 实验配置与训练可视化
 
-完整配置示例位于 [muon-d256.yaml](../../configs/train/muon-d256.yaml)。
+完整配置示例位于 [muon.yaml](../../configs/train/muon.yaml)。
 在项目根目录执行：
 
 ```sh
 uv sync
-UV_CACHE_DIR=.local/uv-cache uv run --project . python -u scripts/bootstrap_policy.py \
-  --config configs/train/muon-d256.yaml
+UV_CACHE_DIR=.local/cache/uv uv run --project . python -u scripts/bootstrap_policy.py \
+  --config configs/train/muon.yaml
 ```
 
 命令行参数优先于 YAML，YAML 优先于默认值。比如对照更大模型：
 
 ```sh
 uv run --project . python -u scripts/bootstrap_policy.py \
-  --config configs/train/muon-d256.yaml \
+  --config configs/train/muon.yaml \
   --dimension 384 --output .local/training/muon-d384
 ```
 
@@ -282,7 +283,7 @@ data 配置支持：
 
 ```yaml
 data:
-  dataset: .local/replay-decisions-2026-10-04
+  dataset: .local/data/replay-decisions-2026-10-04
   shuffle_mode: global
   shuffle_buffer: 256
   validation_fraction: 0.2
@@ -296,7 +297,7 @@ data:
   临时文件需要容纳未压缩训练记录，正常结束、异常和安全中断均关闭并清理。
   每次启动或恢复重建临时索引；验证集仍按来源流式读取，不写入训练索引。
 - shuffle_mode: buffered 保留旧的有界缓冲方式，也是省略字段时的兼容默认值。
-  当前 muon-d256.yaml 显式启用 global。shuffle_buffer 只影响 buffered 模式，
+  当前 muon.yaml 显式启用 global。shuffle_buffer 只影响 buffered 模式，
   是常驻打乱缓冲区的样本数上限（正整数），不是字节上限。
   每轮先打乱训练来源顺序，再用有界缓冲区混合样本；每条样本恰好使用一次，
   包括最后不足一个 batch 的部分。它不是全局均匀随机排列。
@@ -369,9 +370,9 @@ checkpoints/*.pt 是包含模型权重、优化器、随机状态和数据读取
 使用支持 torch.export 的新版 [Netron](https://github.com/lutzroeder/netron) 打开独立导出的 `.pt2`：
 
 ```sh
-uv run --project . python scripts/export_policy_graph.py \
+uv run --project . python scripts/maintenance/export_policy_graph.py \
   --model .local/training/muon-d256/model \
-  --sample tests/fixtures/card-selection.json \
+  --sample tests/fixtures/protocol/card-selection.json \
   --prefix select_cards \
   --output .local/training/muon-d256/policy-graph.pt2
 ```
