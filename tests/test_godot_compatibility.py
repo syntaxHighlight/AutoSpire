@@ -166,3 +166,17 @@ def test_reattach_segments_death_reaches_native_reward_screen():
         )
         assert state["decision"] == "reward_screen", "all segments died but combat did not finish"
         assert not any("MissingMethodException" in line for line in client.stderr)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not os.environ.get("AUTOSPIRE_ENGINE"), reason="local engine not configured")
+def test_crystal_sphere_reaches_a_decision_without_vector_stub_failure():
+    with EngineClient(Path(os.environ["AUTOSPIRE_ENGINE"]), allow_debug=True) as client:
+        client.request({"cmd": "start_run", "character": "Defect", "seed": "rl-eval-42-1"})
+        state = client.request({"cmd": "enter_room", "type": "event", "event": "CRYSTAL_SPHERE"})
+        choice = next(c for c in state["autospire"]["choices"]
+                      if c["kind"].endswith(".UNCOVER_FUTURE"))
+        state = client.submit(("choose_option", choice["ref"]),
+                              revision=ActionSpace.from_response(state).revision)
+        assert ActionSpace.from_response(state).commands
+        assert not any("MissingMethodException" in line for line in client.stderr)

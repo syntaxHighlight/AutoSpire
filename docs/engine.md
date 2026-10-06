@@ -27,6 +27,28 @@ UV_CACHE_DIR=.local/cache/uv uv run --project . python scripts/maintenance/probe
 
 采集脚本记录实际提交、dirty 状态和源码哈希。`.local/`、子仓库 `lib/` 和构建输出不进入版本控制；长期最小测试输入位于 `tests/fixtures`。
 
+2026-10-06：修复 Burst 重复施放 Survivor 时丢失第二次弃牌选择的问题。
+选择完成的任务回调可同步创建下一个选择，因此必须先清理旧选择，再完成任务；取消选择复用相同逻辑。
+此前会错误返回 combat_play，下一次出牌触发引擎内部 10 秒超时，提高 Python engine_timeout 无法修复。
+`tests/test_replay_reward_recovery.py::test_burst_survivor_preserves_second_discard_selection`
+覆盖两次弃牌及后续攻击，相关测试共 12 项通过。本地引擎已重新构建。
+
+2026-10-06：补齐 Godot.Vector2I.One 的静态属性 ABI（值为 (1,1)），并完整接入
+CrystalSphere 小游戏。仅补该属性仍会在 NCrystalSphereScreen.ShowScreen 空引用；
+现在只替换显示层，工具及格子通过协议选择，原生 CellClicked、PlayMinigame、奖励同步器
+继续负责揭格、诅咒、金币、药水、选牌和事件完成。强化学习可用可见信息控制器托管揭格；
+付款分支和奖励领取仍由模型决定。
+
+协议复用 event_choice / choose_option，choice context 为 EVENT.CRYSTAL_SPHERE:minigame，
+kind 为 crystal_sphere_small / crystal_sphere_big。index=2*(y*11+x)+tool（Small=0，Big=1）。
+242 个选择记录包含两种工具及全部格子的可见状态，只有未揭格合法；一次动作同时确定工具
+和格子，避免工具切换空循环。隐藏格绝不读取 Item 或输出奖励类型，已揭格只输出可见奖励
+类别及稀有度，不泄露隐藏布局、物品占地范围。两种付款分支及原生奖励/选牌续接均有真实测试。
+
+新增 18 个目录类别值，不改变张量布局或动作符号。启用托管时网格不会送入模型，旧词表无需扩容；
+仅直接用模型选格需要迁移。配置见 [强化学习说明](validation/rl.md#crystalsphere-托管)。
+GodotStubs.Smoke 同时验证 One 属性签名和值；用本地 .NET 9 执行其编译产物。
+
 ## 本地源码迁移
 
 定制源码已发布到私有仓库 [syntaxHighlight/sts2-cli](https://github.com/syntaxHighlight/sts2-cli)，

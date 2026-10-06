@@ -170,3 +170,36 @@ def test_reward_completion_cannot_cross_unrelated_input(fault):
     else:
         events.pop()
     assert converter.reward_completion(events, 0, "RelicReward", 7, "NEW_LEAF") is None
+
+
+@pytest.mark.integration
+def test_burst_survivor_preserves_second_discard_selection(engine):
+    """Resolving the first choice must not erase the inline continuation's next choice."""
+    with EngineClient(engine, allow_debug=True) as client:
+        client.request({"cmd": "start_run", "character": "Silent", "seed": "rl-train-42-1091"})
+        client.request({
+            "cmd": "set_player", "hp": 1000, "max_hp": 1000,
+            "deck": ["BURST", "SURVIVOR", "STRIKE_SILENT", "DEFEND_SILENT", "INJURY"],
+        })
+        state = client.request({
+            "cmd": "enter_room", "type": "combat", "encounter": "FUZZY_WURM_CRAWLER_WEAK",
+        })
+        for kind in ("BURST", "SURVIVOR"):
+            card = next(c for c in state["autospire"]["cards"]
+                        if c["zone"] == "hand" and c["kind"] == "CARD." + kind)
+            state = submit(client, state, "play_card", card_index=card["index"])
+        assert state["decision"] == "card_select"
+        for kind in ("INJURY", "DEFEND_SILENT"):
+            space = ActionSpace.from_response(state)
+            assert space.selection is not None, "Burst must expose both Survivor discards"
+            card = next(c for c in state["autospire"]["cards"]
+                        if c["kind"] == "CARD." + kind and c["ref"] in space.selection.candidates)
+            state = submit(client, state, "select_cards",
+                           indices=str(space.selection.candidates[card["ref"]]))
+        assert state["decision"] == "combat_play"
+        assert not any(c["zone"] == "play" for c in state["autospire"]["cards"])
+        strike = next(c for c in state["autospire"]["cards"]
+                      if c["zone"] == "hand" and c["kind"] == "CARD.STRIKE_SILENT")
+        before = state["enemies"][0]["hp"]
+        state = submit(client, state, "play_card", card_index=strike["index"], target_index=0)
+        assert state["enemies"][0]["hp"] == before - 6
