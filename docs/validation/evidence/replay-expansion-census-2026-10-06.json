@@ -1,0 +1,84 @@
+{
+  "date": "2026-10-06",
+  "progress": {
+    "updated_at": "2026-10-06T09:40:21.388847+00:00",
+    "phase": "download_budget_reached",
+    "authentication": "anonymous",
+    "requests_per_minute": 60.0,
+    "indexed": 5335,
+    "index_complete": true,
+    "total_is_lower_bound": true,
+    "screened": 200,
+    "counts": {
+      "rejected": 92,
+      "ready": 103,
+      "unavailable": 5
+    },
+    "reasons": {
+      "unsupported_run_modifiers": 7,
+      "eligible": 103,
+      "declared_gameplay_mod": 77,
+      "unsupported_version": 3,
+      "excluded_missing_run_start": 2,
+      "http_404_curl_0": 5,
+      "excluded_console_commands": 3
+    },
+    "response_body_bytes_read": 13679268
+  },
+  "old_indexed": 4844,
+  "new_index_entries": 491,
+  "old_entries_absent": 0,
+  "new_listed_wins": 118,
+  "new_by_character": {
+    "NECROBINDER": 89,
+    "IRONCLAD": 122,
+    "DEFECT": 71,
+    "SILENT": 127,
+    "REGENT": 56,
+    "HEXAGHOST-HEXAGHOST": 1,
+    "LUCANAMOD-LUCANA_CHARACTER": 1,
+    "SNECKO-SNECKO": 1,
+    "WATCHER": 2,
+    "INTOTHESPIREVERSE-SHADOW_IRONCLAD": 3,
+    "INTOTHESPIREVERSE-SHADOW_REGENT": 3,
+    "INTOTHESPIREVERSE-SHADOW_SILENT": 2,
+    "MAIDEN_SUCCUBUS_CHARACTER_MAIDEN_SUCCUBUS_CHARACTER": 1,
+    "ORI-ORI_CHARACTER": 2,
+    "TOUHOUFAIRIESMOD-PLACEHOLDER_FAIRY": 1,
+    "NYMPH_CHARACTER_NYMPH_CHARACTER": 2,
+    "BLOOMTENDER-BLOOMTENDER": 1,
+    "PICKLERFRIGIL-PICKLER_FRIGIL": 1,
+    "BRANDEDMOD-BRANDED": 2,
+    "KAKAROTMOD-KAKAROT": 1,
+    "OVELLE_CHARACTER_OVELLE_CHARACTER": 1,
+    "KIBA-KIBA": 1
+  },
+  "ready_by_character": {
+    "IRONCLAD": 33,
+    "DEFECT": 15,
+    "SILENT": 22,
+    "NECROBINDER": 16,
+    "REGENT": 17
+  },
+  "ready_listed_wins": 25,
+  "ready_a0": 4,
+  "ready_recorder_versions": {
+    "7": 103
+  },
+  "source_paths": {
+    "index": ".local/data/replay-census-2026-10-06/index.json",
+    "screening": ".local/data/replay-census-2026-10-06/screening.json",
+    "manifest": ".local/data/replay-census-2026-10-06/manifest.json"
+  },
+  "sha256": {
+    "index.json": "b1cfab9fadd0821042e3648c802977858bba3094b70df3d04306fa44691e9c33",
+    "screening.json": "5fe103a559119440eda38d76147e754e64180b4bd2b44b63d0ad8c8e55bc9917",
+    "manifest.json": "18241f88b9be675b0daf054d5f6979ddfa438d5b5b991b241bd74b48cad850a0"
+  },
+  "limits": {
+    "source_downloads": 200,
+    "response_body_bytes": 134217728,
+    "requests_per_minute": 60
+  },
+  "candidate_is_not_replay_validated": true
+}

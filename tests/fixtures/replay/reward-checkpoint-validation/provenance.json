@@ -1,0 +1,26 @@
+{
+  "source-667": {
+    "original_gzip_sha256": "2104cc24159d89c31063f1551125de80c4fd4a282ba059b00912d4f9a78cd5f8",
+    "original_frame": ".local/data/reward-checkpoint-54316-capture-complete-initial/source-667.json.gz",
+    "projection": "No private evidence or saved/ready hidden-state fields omitted; public display prose omitted."
+  },
+  "source-672": {
+    "original_gzip_sha256": "3923a2800528eba83c5341061411e360ff2ac512949a2e1be6de3f0021e92c1e",
+    "original_frame": ".local/data/reward-checkpoint-54316-capture-complete-initial/source-672.json.gz",
+    "projection": "No private evidence or saved/ready hidden-state fields omitted; public display prose omitted."
+  },
+  "after-restore": {
+    "original_gzip_sha256": "f5340bf6edff356e461775e8a7c87a28d16e837dde9c39344f36e00d656308d6",
+    "original_frame": ".local/data/reward-checkpoint-54316-capture-complete-initial/after-restore.json.gz",
+    "projection": "No private evidence or saved/ready hidden-state fields omitted; public display prose omitted."
+  },
+  "fixture_sha256": "785f1bed5fb6677dbad85212433ebd8c63615795b2ccb453e0e81c81b1925c77",
+  "raw_source_sha256": "cbb66a045e9478040f104c0e3a6aacbc1a6033ba886a4d5af27152d6db2513b2",
+  "raw_fixture": "../reward-checkpoint-source-54316c8606c1d13e.jsonl.gz",
+  "native_build_sha256": "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711",
+  "resume_sequence": 674,
+  "capture_action_ordinal": 17,
+  "driver_actual_exit": 0,
+  "native_pid": 9965,
+  "native_actual_exit": 0
+}

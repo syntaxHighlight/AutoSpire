@@ -14,11 +14,10 @@
 
 ## 使用
 
-通用入口是 `configs/rl/local.yaml`。本机专用的
-[long-d128.yaml](../../.local/experiments/long-d128.yaml)、
-[long-d128-guarded.yaml](../../.local/experiments/long-d128-guarded.yaml) 和一次性迁移配置
-已移至 `.local/experiments/`，不随仓库分发。历史运行的实际参数以输出目录内
-`resolved-config.json` 为准；当前 YAML 不能替代运行记录，也不能直接覆盖已有实验。
+通用入口是 `configs/rl/local.yaml`，默认读取 `configs/train/muon.yaml` 新训练的
+`.local/training/imitation-baseline/model`，输出 `.local/rl/ppo-baseline/`。
+旧本机配置和产物已归档至 `.local/archive/2026-10-06-before-baseline/`，不用于新基线。
+以下历史验证段落中的旧路径仅记录当时来源。
 
 新实验将通用配置复制到 `.local/experiments/`，修改模型路径和 output 为新的空目录。
 中断后使用同一配置和输出目录，显式追加 `--resume`；延长训练时增加 rounds 累计目标。
@@ -28,29 +27,28 @@ macOS 可在命令前加 `caffeinate -i` 防止空闲休眠。
 准备可用的模仿模型后，从项目根执行：
 
 ```sh
-uv run --project . python -u scripts/train_rl.py \
-  --config configs/rl/local.yaml \
-  --model /absolute/path/to/imitation-artifact \
-  --output .local/rl/experiment-01
+uv run --project . python -u -m autospire.cli.train --stage ppo \
+  --config configs/rl/local.yaml
 ```
 
 模型入口接受导出的模型目录、包含 policy_config 的模仿训练检查点，或模仿实验目录。
 实验目录会优先使用导出模型，否则选取最新完整检查点。加载时固定副本为 initial.pt，
 后续模仿训练继续产生的新检查点不会替换该对照。缺失权重和不兼容词表/schema 明确失败。
-默认配置中的模型路径是待提供的位置，不会自动采用已有测试训练产物。
+默认模型需要先完成新的模仿训练；不会从旧归档中自动选择模型。
 
-首次运行要求输出目录为空。配置默认进行 10 轮，每轮 256 个完整游戏动作，4 个引擎，CPU、
-2 个 PyTorch 线程。它们是可复现的起始设置，不是已针对正式模型测出的最优配置。
+首次运行要求输出目录为空。配置默认进行 10 轮，每轮 1,024 个完整游戏动作，8 个引擎，CPU、
+4 个 PyTorch 线程，PPO minibatch 64，启用编译、休息点防循环和水晶球可见信息托管。
+初始策略和第 10 轮各评估 25 局（每角色 5 局），只用于观察趋势；统计判断最低要求仍为
+每角色 20 局。另建实验并覆盖 `--eval-games-per-character 20` 才达到该样本要求。
+这些是可复现的起始设置，不是已针对正式模型测出的最优配置。
 目录中的 resolved-config.json 是最终配置，manifest.json 固定来源、初始模型哈希、
 实际引擎 DLL 哈希、评估种子、统计方法及进度定义。
 
 10 轮验收通过后，沿用相同配置和输出目录，再增加 100 轮：
 
 ```sh
-uv run --project . python -u scripts/train_rl.py \
-  --config configs/rl/local.yaml \
-  --model /absolute/path/to/imitation-artifact \
-  --output .local/rl/experiment-01 --resume --rounds 110
+uv run --project . python -u -m autospire.cli.train --stage ppo \
+  --config configs/rl/local.yaml --resume --rounds 110
 ```
 
 rounds 是目标累计轮次，因此 10 → 110 是追加 100 轮。继续使用第 10 轮的权重和优化器；
@@ -147,7 +145,8 @@ dashboard: true
 ```
 
 CLI 支持 --trackio / --no-trackio、--dashboard / --no-dashboard。
---no-dashboard 只关闭自动启动看板，仍记录数据；--no-trackio 则关闭整个监控接入。
+--no-dashboard 只关闭自动启动看板，仍记录数据；--no-trackio 关闭 Trackio 接入，
+终端进度、JSON 指标和状态快照仍可用。
 运行时访问 http://127.0.0.1:7860；已有 Trackio 服务会被复用。训练结束后也可运行
 `TRACKIO_DIR="$PWD/.local/training/trackio" uv run --project . trackio show --project autospire-rl --host 127.0.0.1` 查看历史，默认数据位于 .local/training/trackio/。
 
@@ -159,7 +158,7 @@ CLI 支持 --trackio / --no-trackio、--dashboard / --no-dashboard。
 不会删除或迁移旧曲线。运行中的进程需正常中断后用同一 YAML 加 --resume 启动才会生效；
 新项目从此次启动的轮次开始记录，不补写旧历史。已有看板服务无需重启，切换项目即可。
 
-默认只记录两组图表：
+看板先展示概览，再提供学习效果、分角色比较与运行诊断：
 
 | 分组 | 指标 | 用途 |
 | --- | --- | --- |
@@ -168,20 +167,29 @@ CLI 支持 --trackio / --no-trackio、--dashboard / --no-dashboard。
 | overview | approximate_kl | 每轮策略变化 |
 | overview | explained_variance | 采样价值对 GAE 回报的解释程度；回报方差近零时不记录 |
 | overview | actions_per_second | 采样吞吐 |
+| evaluation | macro 与各角色的 floors / win_rate | 初始值、当前值、差值和配对区间；games 是该角色评估局数 |
+| evaluation | truncated_games / baseline、candidate | 初始与当前策略各自的预算截断局数 |
+| sampling | all 与各角色的 floors / win_rate / games | 当前训练轮次内完成局的平均推进楼层、胜率、局数；无完成局不记录零胜率 |
+| initial_policy | all 与各角色的 floors / win_rate / games | 初始策略独立评估统计 |
+| learning | policy_loss / value_loss / conditional_entropy / value_error_rmse | 优化目标、条件熵和价值预测误差 |
+| runtime | sampling_seconds / update_seconds / complete_actions / completed_games | 本轮耗时及累计训练进度 |
 | diagnostics | update_completion_percent | 实际更新小批次数 / 计划小批次数 × 100%，显示提前停止损失了多少更新预算 |
 | diagnostics | stopping_kl_ratio | 触发停止的小批次 KL / 停止阈值；大于 1 表示越过阈值，未触发停止为 0 |
 | diagnostics | value_error_relative | 更新前价值 RMSE / GAE 回报标准差；回报方差近零时不记录 |
 
-共 5 类概览信息（7 个标量）和 3 个诊断指标，不再为各角色、每种损失和固定探针生成图表。
 初始/当前使用相邻命名的独立指标；首次基线结束后显示 initial，候选评估完成后显示 current。
-Trackio 自动生成图表，不定制多曲线图。终端输出同样精简，额外保留轮次和累计动作数。
+Trackio 自动生成图表。终端采用共享的 Rich 进度与指标表：阶段进度、训练轮次、当前引擎
+角色/幕/楼层、本轮完成局表现、独立评估表现、采样吞吐与最近完整检查点。
+当前游戏位置只代表活动游戏，阶段切换时清除；采样完成局与独立评估结果分别显示。
+`progress.json` 在阶段切换及检查点保存时更新，采样/评估期间最多约每秒写入一次；
+它保留更新时间、轻量游戏位置及最近学习指标，不保留完整状态轨迹，也不证明进程仍存活。
 完整 PPO、耗时、完成局和固定探针保存在 metrics.json，分角色结果和置信区间保存在
 baseline.json、evaluation-*.json、comparison-*.json。每角色 5 局仍仅用于观察趋势。
 
 无需翻曲线即可读取中文诊断报告：
 
 ```sh
-uv run --project . python scripts/report_rl.py --config .local/experiments/long-d128.yaml
+uv run --project . python -m autospire.cli.train --stage ppo --status --output /path/to/ppo-run
 ```
 
 只读 JSON，不启动训练或引擎。报告解释训练进度、最近完整配对效果、较新未完成评估里的
@@ -210,7 +218,7 @@ revision 和临时实体引用变化不视作游戏进展。卡牌奖励跳过�
 模仿初始策略重新开始，开启揭格托管，并在新目录重算基线；每角色 1 局，共 5 局，仅做快速检查：
 
 ```sh
-caffeinate -i uv run --project . python -u scripts/train_rl.py --config .local/experiments/long-d128-guarded.yaml
+caffeinate -i uv run --project . python -u -m autospire.cli.rl --config .local/experiments/long-d128-guarded.yaml
 ```
 
 真实验证：第 40 轮模型原先卡住的四个角色/种子均成功越过升级取消点，屏蔽生效分别
@@ -340,12 +348,12 @@ failure.json 保存阶段、错误、最近完整轮次、丢弃/尝试动作计
 ## 验证命令
 
 ```sh
-uv run --project . pytest -q tests/test_rl_policy.py tests/test_rollout.py tests/test_ppo.py \
-  tests/test_rl_training.py tests/test_rl_diagnostics.py tests/test_policy.py \
-  tests/test_bootstrap.py tests/test_monitoring.py
+uv run --project . pytest -q tests/training/rl/test_rl_policy.py tests/training/rl/test_rollout.py tests/training/rl/test_ppo.py \
+  tests/training/rl/test_rl_training.py tests/training/rl/test_rl_diagnostics.py tests/policy/test_policy.py \
+  tests/training/imitation/test_bootstrap.py tests/monitoring/test_monitoring.py
 AUTOSPIRE_ENGINE="$PWD/vendor/sts2-cli" \
 AUTOSPIRE_DOTNET="$PWD/.local/runtime/dotnet/dotnet" \
-uv run --project . pytest -q tests/test_rl_engine_integration.py
+uv run --project . pytest -q tests/training/rl/test_rl_engine_integration.py
 uv run --project . mypy
 uv run --project . ruff check src tests scripts
 ```

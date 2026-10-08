@@ -1,0 +1,1582 @@
+{
+  "scope": "Fixed 20-run v6 and 20-run v7 directed regression set; iteration 2; not a corpus success-rate estimate.",
+  "groups": {
+    "v6": {
+      "iteration": 2,
+      "manifest_sha256": "e06c3a35267d849bf19baf2f8f380a6c6daabf81402347b7ca42d04ae4ecc001",
+      "baseline": {
+        "runs": 20,
+        "samples": 0,
+        "successes": 0,
+        "completed_combats": 0,
+        "noncombat_samples": 0,
+        "converter_sha256": "549d75f58db0d542e4931cf9920b4994b3f09eb02330d588d5cb0bd9112629d2",
+        "engine_fingerprint": {
+          "Sts2Headless.dll": "2b1d5cbda960e99c19cbfa50088bb516e445dd351441fa315c05e76c3e027c41",
+          "GodotSharp.dll": "cff88d1b3c56cf676b5264c691a8c84c60d8c366bb2d15ada14a42509cbbb20e",
+          "sts2.dll": "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711"
+        }
+      },
+      "after_fingerprints": {
+        "converter_sha256s": [
+          "54f3c8a313816c9e64a3410f642068603d9380dd2757003cf7b2cbd73918fd99"
+        ],
+        "legacy_hp_adapter_sha256s": [
+          "6272a18ae172345dae239965d85791cd3ad6f39bd82abcde85c79f6f572dc526"
+        ],
+        "engine_fingerprints": [
+          {
+            "Sts2Headless.dll": "8c5a17e1f835fa5207d02613336dca219b3e0a369603d2cd2dc0ab94434fc285",
+            "GodotSharp.dll": "cff88d1b3c56cf676b5264c691a8c84c60d8c366bb2d15ada14a42509cbbb20e",
+            "sts2.dll": "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711"
+          }
+        ],
+        "single_converter_for_all_runs": true,
+        "single_helper_for_all_runs": true,
+        "game_dll_matches_baseline": true
+      },
+      "after": {
+        "runs": 20,
+        "samples": 381,
+        "successes": 0,
+        "completed_combats": 19,
+        "noncombat_samples": 61,
+        "failure_categories": {
+          "'id'": 1,
+          "ambiguous picked card instance": 1,
+          "card reward offer mismatch or ambiguity": 1,
+          "combat result mismatch": 1,
+          "enemy count mismatch": 3,
+          "event option mismatch": 6,
+          "gold mismatch": 1,
+          "illegal action prefix": 1,
+          "initial enemy mismatch": 2,
+          "not terminal": 1,
+          "unsupported reload/gap": 2
+        }
+      },
+      "expected_runs": 20,
+      "all_runs_compared": true,
+      "source_hashes_match": true,
+      "baseline_samples_count_valid": true,
+      "after_samples_count_valid": true,
+      "sample_sequences_equal_runs": 10,
+      "observable_samples_equal_runs": 10,
+      "action_summaries_equal_runs": 9,
+      "action_changed_fields": {
+        "$action_present": 395
+      },
+      "records": [
+        {
+          "run_hash": "0434c647c2dde299",
+          "manifest_source_sha256": "b61a0f29766c7a37121ae699833b030801b0967a9444595ec76133f198580d55",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 13,
+            "error": "initial enemy mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 13,
+            "error": "initial enemy mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 0,
+            "after": 0
+          }
+        },
+        {
+          "run_hash": "27ab93dcd02ba92e",
+          "manifest_source_sha256": "216515f01a4734cce0ead83137d668f9a8ec5d80af512ea484efe5416c946713",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 12,
+            "error": "enemy count mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 12,
+            "error": "enemy count mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 0,
+            "after": 0
+          }
+        },
+        {
+          "run_hash": "47d6e6052b3b3dd0",
+          "manifest_source_sha256": "ddd05166af0149badfc831d01bb8ab320063ccb69d27d224dbf10ad4f9361993",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 14,
+            "error": "enemy count mismatch",
+            "restart_error": "restart: room identity changed"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 14,
+            "error": "enemy count mismatch",
+            "restart_error": "restart: room identity changed"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 0,
+            "after": 0
+          }
+        },
+        {
+          "run_hash": "996e282596c2befe",
+          "manifest_source_sha256": "60f901a2bf515cdce6a6f0e2fbb6164dba64f773e438d6346a2066b18b4d0b0e",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 38,
+            "error": "pre-action hand mismatch",
+            "restart_error": "restart: restart: unsupported or changed in-process room"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 11,
+            "completed_combats": 1,
+            "last_sequence": 84,
+            "error": "unsupported reload/gap",
+            "restart_error": "restart: restart: unsupported or changed in-process room"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": false,
+          "observable_samples_equal": false,
+          "observable_sample_mismatch_count": 11,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": false,
+          "action_summaries_equal": false,
+          "action_changed_fields": {
+            "$action_present": 12
+          },
+          "sample_counts": {
+            "before": 0,
+            "after": 11
+          }
+        },
+        {
+          "run_hash": "05384d3e046176dd",
+          "manifest_source_sha256": "83aa2ae902fde5988733079a473f0371fb5abd22fa846975033d8fe755948bb2",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 42,
+            "error": "pre-action hand mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 65,
+            "completed_combats": 3,
+            "last_sequence": 327,
+            "error": "event option mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": false,
+          "observable_samples_equal": false,
+          "observable_sample_mismatch_count": 65,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": false,
+          "action_summaries_equal": false,
+          "action_changed_fields": {
+            "$action_present": 63
+          },
+          "sample_counts": {
+            "before": 0,
+            "after": 65
+          }
+        },
+        {
+          "run_hash": "42287106c424eac9",
+          "manifest_source_sha256": "ec4f4e460fdecceef551b545a2fd30a2e9df350bf22a5ddb626d22accdd64a85",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 34,
+            "error": "missing player HP baseline",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 39,
+            "completed_combats": 2,
+            "last_sequence": 231,
+            "error": "event option mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": false,
+          "observable_samples_equal": false,
+          "observable_sample_mismatch_count": 39,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": false,
+          "action_summaries_equal": false,
+          "action_changed_fields": {
+            "$action_present": 40
+          },
+          "sample_counts": {
+            "before": 0,
+            "after": 39
+          }
+        },
+        {
+          "run_hash": "58e6775b94f4bf6b",
+          "manifest_source_sha256": "2d7d4fd47986feeab318d708668e7db63c01e774234c8471aa0b0d0161a7961d",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 14,
+            "error": "unpaired hp loss",
+            "restart_error": null
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 76,
+            "completed_combats": 2,
+            "last_sequence": 370,
+            "error": "event option mismatch",
+            "restart_error": null
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": false,
+          "observable_samples_equal": false,
+          "observable_sample_mismatch_count": 76,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": false,
+          "action_summaries_equal": false,
+          "action_changed_fields": {
+            "$action_present": 78
+          },
+          "sample_counts": {
+            "before": 0,
+            "after": 76
+          }
+        },
+        {
+          "run_hash": "b07bb43c3ed5551f",
+          "manifest_source_sha256": "3d4efa613743a36e517b1a3e8d279b99fd0f469cfaeb482de48e0cdf9312e157",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 9,
+            "error": "ambiguous picked card instance",
+            "restart_error": null
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 9,
+            "error": "ambiguous picked card instance",
+            "restart_error": null
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 0,
+            "after": 0
+          }
+        },
+        {
+          "run_hash": "0c2dfaaed2fc425f",
+          "manifest_source_sha256": "6673cf4871a2197eed65a1be894eb2993d60d8e1eaedec701884d1a8a0fd1c98",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 41,
+            "error": "pre-action hand mismatch",
+            "restart_error": "restart: restart: unsupported or changed in-process room"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 25,
+            "completed_combats": 2,
+            "last_sequence": 139,
+            "error": "unsupported reload/gap",
+            "restart_error": "restart: restart: unsupported or changed in-process room"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": false,
+          "observable_samples_equal": false,
+          "observable_sample_mismatch_count": 25,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": false,
+          "action_summaries_equal": false,
+          "action_changed_fields": {
+            "$action_present": 21
+          },
+          "sample_counts": {
+            "before": 0,
+            "after": 25
+          }
+        },
+        {
+          "run_hash": "320021dc689c4318",
+          "manifest_source_sha256": "d7aa9bd2736d3963b44143fe43e65b39053eb482b535605022b12ebeb939e4d8",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 19,
+            "error": "player HP mismatch local=60 expected=75",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 12,
+            "completed_combats": 1,
+            "last_sequence": 193,
+            "error": "combat result mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": false,
+          "observable_samples_equal": false,
+          "observable_sample_mismatch_count": 12,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": false,
+          "action_summaries_equal": false,
+          "action_changed_fields": {
+            "$action_present": 26
+          },
+          "sample_counts": {
+            "before": 0,
+            "after": 12
+          }
+        },
+        {
+          "run_hash": "aeabf2a38cfd51fc",
+          "manifest_source_sha256": "37e9f29c3d0fb98cea3a9b256db8abf3d971b2ae446cea2d2a0fe6551a557c08",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 24,
+            "error": "initial enemy mismatch",
+            "restart_error": "restart: restart: unsupported or changed in-process room"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 24,
+            "error": "initial enemy mismatch",
+            "restart_error": "restart: restart: unsupported or changed in-process room"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 0,
+            "after": 0
+          }
+        },
+        {
+          "run_hash": "f902a142d1681e24",
+          "manifest_source_sha256": "8d93a05d42d3b913254bf015d0408c81d9f36d09b3eacbe7dddaba93ebf06bb8",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 38,
+            "error": "missing player HP baseline",
+            "restart_error": null
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 55,
+            "error": "illegal action prefix",
+            "restart_error": null
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": false,
+          "action_summaries_equal": false,
+          "action_changed_fields": {
+            "$action_present": 3
+          },
+          "sample_counts": {
+            "before": 0,
+            "after": 0
+          }
+        },
+        {
+          "run_hash": "0053ddd7548819ed",
+          "manifest_source_sha256": "bfd7c8345bdbdc800a693ec288d04e2c73e1fd7079feddaa71ada38b6d79d0f4",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 13,
+            "error": "not terminal",
+            "restart_error": null
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 13,
+            "error": "not terminal",
+            "restart_error": null
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 0,
+            "after": 0
+          }
+        },
+        {
+          "run_hash": "5d1a46cf476ace0d",
+          "manifest_source_sha256": "2151737d9771172c7a44dab55afe139da051b3b41ef29f88439122812dcba682",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 14,
+            "error": "unpaired hp loss",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 52,
+            "completed_combats": 3,
+            "last_sequence": 294,
+            "error": "gold mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": false,
+          "observable_samples_equal": false,
+          "observable_sample_mismatch_count": 52,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": false,
+          "action_summaries_equal": false,
+          "action_changed_fields": {
+            "$action_present": 56
+          },
+          "sample_counts": {
+            "before": 0,
+            "after": 52
+          }
+        },
+        {
+          "run_hash": "ecfd02dde4ef9245",
+          "manifest_source_sha256": "19e68efea72324431aaaad06d4750bb792bc72e79b222932468cc91c14002d53",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 12,
+            "error": "card reward offer mismatch or ambiguity",
+            "restart_error": "restart: run identity or environment changed"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 12,
+            "error": "card reward offer mismatch or ambiguity",
+            "restart_error": "restart: run identity or environment changed"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 0,
+            "after": 0
+          }
+        },
+        {
+          "run_hash": "64e7ade1ded460e0",
+          "manifest_source_sha256": "f5c0291e1df6f1d1da23f58f6265f5aad922eea0747da3c2a37bb00a9fd051a9",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 14,
+            "error": "unpaired hp loss",
+            "restart_error": null
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 55,
+            "completed_combats": 2,
+            "last_sequence": 325,
+            "error": "event option mismatch",
+            "restart_error": null
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": false,
+          "observable_samples_equal": false,
+          "observable_sample_mismatch_count": 55,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": false,
+          "action_summaries_equal": false,
+          "action_changed_fields": {
+            "$action_present": 60
+          },
+          "sample_counts": {
+            "before": 0,
+            "after": 55
+          }
+        },
+        {
+          "run_hash": "0121f569f781178e",
+          "manifest_source_sha256": "913872cb96a732d1c9acd3ef84b68b91a78db737a59a0efb5ee904f24850f0f6",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 27,
+            "error": "enemy count mismatch",
+            "restart_error": "restart: room identity changed"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 27,
+            "error": "enemy count mismatch",
+            "restart_error": "restart: room identity changed"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 0,
+            "after": 0
+          }
+        },
+        {
+          "run_hash": "7b1498afb95b2b9d",
+          "manifest_source_sha256": "3e042c3050522cca8b84b6d1449c0d2210f7adcb6a759c55b012bf29a9062890",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 38,
+            "error": "pre-action hand mismatch",
+            "restart_error": "restart: room identity changed"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 21,
+            "completed_combats": 1,
+            "last_sequence": 119,
+            "error": "event option mismatch",
+            "restart_error": "restart: room identity changed"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": false,
+          "observable_samples_equal": false,
+          "observable_sample_mismatch_count": 21,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": false,
+          "action_summaries_equal": false,
+          "action_changed_fields": {
+            "$action_present": 20
+          },
+          "sample_counts": {
+            "before": 0,
+            "after": 21
+          }
+        },
+        {
+          "run_hash": "d10081a2bdedf508",
+          "manifest_source_sha256": "b5283a4087b9deeab0a221c4bb00942006cee71811f3a61a03caba462d158ef6",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 11,
+            "error": "'id'",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 11,
+            "error": "'id'",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 0,
+            "after": 0
+          }
+        },
+        {
+          "run_hash": "732c48f9335b7090",
+          "manifest_source_sha256": "b05c514a3fbf508504459f2d31b7e920a2473cb1ec83ca88a1b92ac0174366d7",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 108,
+            "error": "pre-action hand mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 25,
+            "completed_combats": 2,
+            "last_sequence": 168,
+            "error": "event option mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": false,
+          "observable_samples_equal": false,
+          "observable_sample_mismatch_count": 25,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": false,
+          "action_summaries_equal": false,
+          "action_changed_fields": {
+            "$action_present": 16
+          },
+          "sample_counts": {
+            "before": 0,
+            "after": 25
+          }
+        }
+      ],
+      "semantic_comparison_scope": {
+        "compared": "all sample fields plus action. Only UUID refs from recognized autospire entity arrays are projected to their full visible entity descriptors; legal-action-only refs are projected to exact native command+args; choice.card UUIDs use owning choice kind+stats; nested card enchantment/affliction refs are omitted while all attached fields remain. References to recognized entities (including effects.owner) are resolved; unknown opaque strings remain exact. Draw-zone cards are a multiset with every card attribute retained. Omit only autospire.revision and top-level source_admission/replay_profile metadata.",
+        "action_summaries": "exact per-sequence action records, with changed fields counted rather than ignored"
+      }
+    },
+    "v7": {
+      "iteration": 2,
+      "manifest_sha256": "4220a3bb2a2312b69ad6c47a420fed4d3cd676c20bb543c368f6e78ddf3f615a",
+      "baseline": {
+        "runs": 20,
+        "samples": 3086,
+        "successes": 2,
+        "completed_combats": 112,
+        "noncombat_samples": 682,
+        "converter_sha256": "549d75f58db0d542e4931cf9920b4994b3f09eb02330d588d5cb0bd9112629d2",
+        "engine_fingerprint": {
+          "Sts2Headless.dll": "2b1d5cbda960e99c19cbfa50088bb516e445dd351441fa315c05e76c3e027c41",
+          "GodotSharp.dll": "cff88d1b3c56cf676b5264c691a8c84c60d8c366bb2d15ada14a42509cbbb20e",
+          "sts2.dll": "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711"
+        }
+      },
+      "after_fingerprints": {
+        "converter_sha256s": [
+          "54f3c8a313816c9e64a3410f642068603d9380dd2757003cf7b2cbd73918fd99"
+        ],
+        "legacy_hp_adapter_sha256s": [
+          "6272a18ae172345dae239965d85791cd3ad6f39bd82abcde85c79f6f572dc526"
+        ],
+        "engine_fingerprints": [
+          {
+            "Sts2Headless.dll": "8c5a17e1f835fa5207d02613336dca219b3e0a369603d2cd2dc0ab94434fc285",
+            "GodotSharp.dll": "cff88d1b3c56cf676b5264c691a8c84c60d8c366bb2d15ada14a42509cbbb20e",
+            "sts2.dll": "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711"
+          }
+        ],
+        "single_converter_for_all_runs": true,
+        "single_helper_for_all_runs": true,
+        "game_dll_matches_baseline": true
+      },
+      "after": {
+        "runs": 20,
+        "samples": 3086,
+        "successes": 2,
+        "completed_combats": 112,
+        "noncombat_samples": 682,
+        "failure_categories": {
+          "acquire without pending card reward": 2,
+          "ambiguous potion instance": 1,
+          "bundle selection mismatch": 1,
+          "combat result mismatch": 3,
+          "enemy HP mismatch cid=5 local=40 expected=37": 1,
+          "enemy count mismatch": 1,
+          "event option mismatch": 1,
+          "not terminal": 2,
+          "recorded play absent from native history": 1,
+          "recorded selection absent from native history": 2,
+          "reward mismatch": 2,
+          "success": 2,
+          "unsupported reload/gap": 1
+        }
+      },
+      "expected_runs": 20,
+      "all_runs_compared": true,
+      "source_hashes_match": true,
+      "baseline_samples_count_valid": true,
+      "after_samples_count_valid": true,
+      "sample_sequences_equal_runs": 20,
+      "observable_samples_equal_runs": 20,
+      "action_summaries_equal_runs": 20,
+      "action_changed_fields": {},
+      "records": [
+        {
+          "run_hash": "8f5f608f3cfb193e",
+          "manifest_source_sha256": "e9183b3fc4a6c8028a7af01b90f7514ad244ba0d77d8ceb9bd2f4697f762a6c0",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 19,
+            "error": "bundle selection mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 19,
+            "error": "bundle selection mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 0,
+            "after": 0
+          }
+        },
+        {
+          "run_hash": "58c9c776ccbe86dc",
+          "manifest_source_sha256": "5088782cc2a457346ed3ccaa1ee0031f9399817a77002c19244b45e3f2a3569a",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 202,
+            "completed_combats": 9,
+            "last_sequence": 1319,
+            "error": "recorded play absent from native history",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 202,
+            "completed_combats": 9,
+            "last_sequence": 1319,
+            "error": "recorded play absent from native history",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 202,
+            "after": 202
+          }
+        },
+        {
+          "run_hash": "80e628f0de868df7",
+          "manifest_source_sha256": "ecafbedae204dd2040bb9e49e88b9c0f03cb2ee4683d82e87f55c42a8891ce20",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 106,
+            "completed_combats": 5,
+            "last_sequence": 917,
+            "error": "combat result mismatch",
+            "restart_error": null
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 106,
+            "completed_combats": 5,
+            "last_sequence": 917,
+            "error": "combat result mismatch",
+            "restart_error": null
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 106,
+            "after": 106
+          }
+        },
+        {
+          "run_hash": "0908f3e6eaf99ee1",
+          "manifest_source_sha256": "9235159d44afd322698749bec6e9575da9917409b75189500cdf24e05dbb67e9",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 72,
+            "completed_combats": 3,
+            "last_sequence": 576,
+            "error": "combat result mismatch",
+            "restart_error": null
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 72,
+            "completed_combats": 3,
+            "last_sequence": 576,
+            "error": "combat result mismatch",
+            "restart_error": null
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 72,
+            "after": 72
+          }
+        },
+        {
+          "run_hash": "5550e4d49cc81738",
+          "manifest_source_sha256": "31fc7c45c149175c708b5e30ab923fb632cf7ccd05f779a1999d3815ba1f7d86",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 779,
+            "completed_combats": 23,
+            "last_sequence": 5575,
+            "error": "reward mismatch",
+            "restart_error": null
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 779,
+            "completed_combats": 23,
+            "last_sequence": 5575,
+            "error": "reward mismatch",
+            "restart_error": null
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 779,
+            "after": 779
+          }
+        },
+        {
+          "run_hash": "938ec79003a175b6",
+          "manifest_source_sha256": "4d573c625153b69ef07620c8807c92bd575c2aad6b8dcc10328a685d047ec05b",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 12,
+            "error": "not terminal",
+            "restart_error": "restart: missing exit/header boundary"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 12,
+            "error": "not terminal",
+            "restart_error": "restart: missing exit/header boundary"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 0,
+            "after": 0
+          }
+        },
+        {
+          "run_hash": "49a0099d8a02e011",
+          "manifest_source_sha256": "652473348a05a19c165837bc8c68280cbc8085441703f29399feedd27f62aaa1",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 7,
+            "error": "event option mismatch",
+            "restart_error": null
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 7,
+            "error": "event option mismatch",
+            "restart_error": null
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 0,
+            "after": 0
+          }
+        },
+        {
+          "run_hash": "770ceb0401ec347a",
+          "manifest_source_sha256": "270df93a326a49fdb9a23585d76c9fde49a09c3c16ca0b0fcb2a6b0c44fa81a5",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 68,
+            "completed_combats": 3,
+            "last_sequence": 736,
+            "error": "unsupported reload/gap",
+            "restart_error": "restart: restart: saved deck differs from room entry"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 68,
+            "completed_combats": 3,
+            "last_sequence": 736,
+            "error": "unsupported reload/gap",
+            "restart_error": "restart: restart: saved deck differs from room entry"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 68,
+            "after": 68
+          }
+        },
+        {
+          "run_hash": "5c22c6faf6fda7d2",
+          "manifest_source_sha256": "0ecba68d139521abf8e246bc86e11f3a1072ef4128ab43bf9c79ce1efc2aa9fd",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 19,
+            "error": "enemy count mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 0,
+            "completed_combats": 0,
+            "last_sequence": 19,
+            "error": "enemy count mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 0,
+            "after": 0
+          }
+        },
+        {
+          "run_hash": "13d80bc984737997",
+          "manifest_source_sha256": "7ec524b2333f4e1e3df42df05779534e647af1ed36b665415a881fb1e9cecd86",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 28,
+            "completed_combats": 2,
+            "last_sequence": 223,
+            "error": "enemy HP mismatch cid=5 local=40 expected=37",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 28,
+            "completed_combats": 2,
+            "last_sequence": 223,
+            "error": "enemy HP mismatch cid=5 local=40 expected=37",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 28,
+            "after": 28
+          }
+        },
+        {
+          "run_hash": "7222106631dad39d",
+          "manifest_source_sha256": "396e3100b965a4793d2dd74739ad298b2b462eb199f553039c05bfe5c8a18be6",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 213,
+            "completed_combats": 9,
+            "last_sequence": 1773,
+            "error": "combat result mismatch",
+            "restart_error": null
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 213,
+            "completed_combats": 9,
+            "last_sequence": 1773,
+            "error": "combat result mismatch",
+            "restart_error": null
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 213,
+            "after": 213
+          }
+        },
+        {
+          "run_hash": "1f9e5cadc2ffa412",
+          "manifest_source_sha256": "8da50a9cfb8f2123dd3246e8db1e3b46f146a791e2d39c38e589e789b01b8d11",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": true,
+            "samples": 233,
+            "completed_combats": 9,
+            "last_sequence": 1685,
+            "error": null,
+            "restart_error": null
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": true,
+            "samples": 233,
+            "completed_combats": 9,
+            "last_sequence": 1685,
+            "error": null,
+            "restart_error": null
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 233,
+            "after": 233
+          }
+        },
+        {
+          "run_hash": "4ee455089e2ee6e2",
+          "manifest_source_sha256": "b76a0114f7551d5009ff295be053ddc19499580c8cb076fd5c8306c999df8060",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 43,
+            "completed_combats": 3,
+            "last_sequence": 350,
+            "error": "not terminal",
+            "restart_error": "restart: room identity changed"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 43,
+            "completed_combats": 3,
+            "last_sequence": 350,
+            "error": "not terminal",
+            "restart_error": "restart: room identity changed"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 43,
+            "after": 43
+          }
+        },
+        {
+          "run_hash": "67c977c44dbb4eac",
+          "manifest_source_sha256": "2eef81bfd8e6269a2ccb6290fce032cf923a81e301e47d29a53a237509185679",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 587,
+            "completed_combats": 18,
+            "last_sequence": 4735,
+            "error": "recorded selection absent from native history",
+            "restart_error": "restart: unsupported room"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 587,
+            "completed_combats": 18,
+            "last_sequence": 4735,
+            "error": "recorded selection absent from native history",
+            "restart_error": "restart: unsupported room"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 587,
+            "after": 587
+          }
+        },
+        {
+          "run_hash": "576b407af8d1ca8c",
+          "manifest_source_sha256": "9aa516ab99b5d7426d0eea19b8fc093804828ce1c1c1001db013a701d1d4756e",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 15,
+            "completed_combats": 1,
+            "last_sequence": 142,
+            "error": "acquire without pending card reward",
+            "restart_error": null
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 15,
+            "completed_combats": 1,
+            "last_sequence": 142,
+            "error": "acquire without pending card reward",
+            "restart_error": null
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 15,
+            "after": 15
+          }
+        },
+        {
+          "run_hash": "10d23f58871a6c2b",
+          "manifest_source_sha256": "ecfca209552384968ebb01d0b5769499486ea141a06ab8ac0029430da05e6c33",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 99,
+            "completed_combats": 4,
+            "last_sequence": 993,
+            "error": "ambiguous potion instance",
+            "restart_error": "restart: missing exit/header boundary"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 99,
+            "completed_combats": 4,
+            "last_sequence": 993,
+            "error": "ambiguous potion instance",
+            "restart_error": "restart: missing exit/header boundary"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 99,
+            "after": 99
+          }
+        },
+        {
+          "run_hash": "228dae00568cacb1",
+          "manifest_source_sha256": "4fd4a2e67fe06c7d249b872b7159fe0262b8e67774cdb419b19f900b67d65bf0",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 300,
+            "completed_combats": 9,
+            "last_sequence": 1858,
+            "error": "recorded selection absent from native history",
+            "restart_error": "restart: unsupported room"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 300,
+            "completed_combats": 9,
+            "last_sequence": 1858,
+            "error": "recorded selection absent from native history",
+            "restart_error": "restart: unsupported room"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 300,
+            "after": 300
+          }
+        },
+        {
+          "run_hash": "c323ab6941984e44",
+          "manifest_source_sha256": "a01e11dbe072d9b7cf5109b71fdae19af78469af3f59a18bed9d4fd66106369f",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 150,
+            "completed_combats": 6,
+            "last_sequence": 907,
+            "error": "reward mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 150,
+            "completed_combats": 6,
+            "last_sequence": 907,
+            "error": "reward mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 150,
+            "after": 150
+          }
+        },
+        {
+          "run_hash": "9e392b44012ac25b",
+          "manifest_source_sha256": "a955996e37bcb0a587b8f74e59a46d09f6e55d1bb172697f39988487ecd48cf1",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": false,
+            "samples": 84,
+            "completed_combats": 4,
+            "last_sequence": 583,
+            "error": "acquire without pending card reward",
+            "restart_error": null
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": false,
+            "samples": 84,
+            "completed_combats": 4,
+            "last_sequence": 583,
+            "error": "acquire without pending card reward",
+            "restart_error": null
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 84,
+            "after": 84
+          }
+        },
+        {
+          "run_hash": "2a05b0b9bfe6c124",
+          "manifest_source_sha256": "b34dd54fc1d3ad4490b63b2ed1b61f2dae5f22beafa7691628a5bd552919d293",
+          "baseline_source_sha256_matches_manifest": true,
+          "before": {
+            "success": true,
+            "samples": 107,
+            "completed_combats": 4,
+            "last_sequence": 645,
+            "error": null,
+            "restart_error": null
+          },
+          "after_source_sha256_matches_manifest": true,
+          "after": {
+            "success": true,
+            "samples": 107,
+            "completed_combats": 4,
+            "last_sequence": 645,
+            "error": null,
+            "restart_error": null
+          },
+          "samples_file_matches_result_count": true,
+          "baseline_samples_file_matches_result_count": true,
+          "sample_sequences_equal": true,
+          "observable_samples_equal": true,
+          "observable_sample_mismatch_count": 0,
+          "observable_sample_mismatches": [],
+          "action_sequences_equal": true,
+          "action_summaries_equal": true,
+          "action_changed_fields": {},
+          "sample_counts": {
+            "before": 107,
+            "after": 107
+          }
+        }
+      ],
+      "semantic_comparison_scope": {
+        "compared": "all sample fields plus action. Only UUID refs from recognized autospire entity arrays are projected to their full visible entity descriptors; legal-action-only refs are projected to exact native command+args; choice.card UUIDs use owning choice kind+stats; nested card enchantment/affliction refs are omitted while all attached fields remain. References to recognized entities (including effects.owner) are resolved; unknown opaque strings remain exact. Draw-zone cards are a multiset with every card attribute retained. Omit only autospire.revision and top-level source_admission/replay_profile metadata.",
+        "action_summaries": "exact per-sequence action records, with changed fields counted rather than ignored"
+      }
+    }
+  },
+  "comparison_self_check": {
+    "visible_hp_change_detected": true,
+    "card_attribute_change_detected": true,
+    "action_change_detected": true
+  },
+  "validation": {
+    "tests_passed": 314,
+    "ruff": "passed",
+    "mypy_hp_adapter": "passed",
+    "independent_review": "P2 fixed and verified; no remaining blocking findings"
+  }
+}

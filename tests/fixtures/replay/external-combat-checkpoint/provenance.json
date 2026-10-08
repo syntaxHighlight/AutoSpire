@@ -1,0 +1,38 @@
+{
+  "source_sha256": "b76a0114f7551d5009ff295be053ddc19499580c8cb076fd5c8306c999df8060",
+  "build_sha256": "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711",
+  "source_fixture": "../reward-branch-callbacks/source.jsonl.gz",
+  "native_fixture_sha256": "67d323564b08197cf7c4566edabf724ce8d1e984ac2c02b698040c254916b77c",
+  "second_ready_fixture_sha256": "a79c1aa9104b28ce85f588ade2edcedb86034eb018a89c3910b4693fe453dcb8",
+  "capture_frames_sha256": "67d323564b08197cf7c4566edabf724ce8d1e984ac2c02b698040c254916b77c",
+  "actual_capture_native_pid": 51011,
+  "actual_capture_native_exit": 0,
+  "actual_capture_restores": 2,
+  "actual_input_sequences": [
+    1913,
+    1947
+  ],
+  "identity_rebase_note": "Tests arm from independently captured accepted second-ready and rebase only historical receipt identity to current capture; no test claims actual third restore.",
+  "actual_removed_card_input": {
+    "after_revision": "494dcda4b8474d168a77f19262cdfd9c",
+    "before_revision": "1b1f76fcbecb49dca6946a316c9bd6ed",
+    "command": {
+      "action": "select_cards",
+      "args": {
+        "indices": "0"
+      },
+      "cmd": "action"
+    },
+    "source_index": 1898,
+    "source_sequence": 1898,
+    "tokens": [
+      "select_cards",
+      "e553c0e9f86e4b6da6cad6db467914b6",
+      "finish"
+    ]
+  },
+  "restored_fixture_sha256": "92af5337f7bc1316cba959c4a61ea6615e0a1537e2da2f00f9e33f5b06fb38bf",
+  "restored_native_pid": 90386,
+  "restored_native_exit": 0,
+  "restored_native_load_count": 3
+}

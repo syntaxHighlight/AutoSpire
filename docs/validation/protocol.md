@@ -12,7 +12,7 @@
 
 ## 保留的最小证据
 
-下表路径相对于 `tests/fixtures/`；`protocol/` 保存协议快照，`replay/` 保存回放回归输入及配套状态。对应 `tests/test_*.py` 持续验证协议。
+下表路径相对于 `tests/fixtures/`；`protocol/` 保存协议快照，`replay/` 保存回放回归输入及配套状态。对应 `tests/**/test_*.py` 持续验证协议。
 
 | 范围 | 夹具与覆盖 |
 | --- | --- |

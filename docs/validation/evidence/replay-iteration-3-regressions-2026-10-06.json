@@ -1,0 +1,1776 @@
+{
+  "date": "2026-10-06",
+  "validation": {
+    "tests_passed": 363,
+    "test_scope": "314 existing replay/admission/report/training-input tests including native engine, plus 49 navigation tests. Full combined run passed 361 before two final navigation cases were added; final navigation file passed all 49.",
+    "ruff": "passed",
+    "independent_review": "Two P2 findings (enchantment evidence and multi-page effect loss) fixed. Four independent negative reproductions rejected; no remaining blockers.",
+    "reviewed_converter_sha256": "c17a72a181f77e7484c26e9125fd6fce1e61b611475ab6649e46ea0658f9e7fc",
+    "v7_regression_runs": 20,
+    "v7_observable_samples_and_actions_equal": 20,
+    "known_victory_regressions": 2,
+    "known_victory_observable_samples_equal": 2,
+    "comparison_self_check": "HP, card upgrade and action mutations detected; only known protocol references and unordered draw piles are canonicalized. Special-card reward card references resolve to the complete visible card descriptor. Bundle card references likewise resolve to complete card descriptors; card-property mutations remain detected.",
+    "comparison_tool_sha256": "627728731de2d8131b9ab54dc03761b9fb0f6a0b65af9c662e7f2d319bb27f59",
+    "comparison_base_sha256": "a275dd7ced3b390fbb6066c0b22c277f50893b21da59b593e36a5922683f3f8e",
+    "all_v6_baseline_samples_and_sample_actions_preserved": 427,
+    "all_v6_sources_with_more_samples": 96,
+    "all_v6_execution_errors": 0
+  },
+  "v7_comparison": {
+    "manifest_sha256": "4220a3bb2a2312b69ad6c47a420fed4d3cd676c20bb543c368f6e78ddf3f615a",
+    "runs": 20,
+    "baseline_samples_preserved": 20,
+    "all_samples_equal": 20,
+    "baseline_actions_preserved": 20,
+    "all_actions_equal": 20,
+    "improved_sample_counts": 0,
+    "reduced_sample_counts": 0,
+    "records": [
+      {
+        "run_hash": "8f5f608f3cfb193e",
+        "source_sha256": "e9183b3fc4a6c8028a7af01b90f7514ad244ba0d77d8ceb9bd2f4697f762a6c0",
+        "before": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 19,
+          "error": "bundle selection mismatch"
+        },
+        "after": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 19,
+          "error": "bundle selection mismatch"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "ed8bcc59a358f8a2734f26a7e56f4e1a2fa978ac9cc93ee7e3441b01b2639eab"
+      },
+      {
+        "run_hash": "58c9c776ccbe86dc",
+        "source_sha256": "5088782cc2a457346ed3ccaa1ee0031f9399817a77002c19244b45e3f2a3569a",
+        "before": {
+          "samples": 202,
+          "completed_combats": 9,
+          "noncombat_samples": 57,
+          "success": false,
+          "victory": null,
+          "last_sequence": 1319,
+          "error": "recorded play absent from native history"
+        },
+        "after": {
+          "samples": 202,
+          "completed_combats": 9,
+          "noncombat_samples": 57,
+          "success": false,
+          "victory": null,
+          "last_sequence": 1319,
+          "error": "recorded play absent from native history"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "5a1faead28028c4fd57ac4d65f4a442dcafe223ea7a91b35fa3ae23300c0565b"
+      },
+      {
+        "run_hash": "80e628f0de868df7",
+        "source_sha256": "ecafbedae204dd2040bb9e49e88b9c0f03cb2ee4683d82e87f55c42a8891ce20",
+        "before": {
+          "samples": 106,
+          "completed_combats": 5,
+          "noncombat_samples": 37,
+          "success": false,
+          "victory": null,
+          "last_sequence": 917,
+          "error": "combat result mismatch"
+        },
+        "after": {
+          "samples": 106,
+          "completed_combats": 5,
+          "noncombat_samples": 37,
+          "success": false,
+          "victory": null,
+          "last_sequence": 917,
+          "error": "combat result mismatch"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "7e3e69126ce6e180c589637c706cd12aad2154b13044898d5a1f5b5d24f9ebeb"
+      },
+      {
+        "run_hash": "0908f3e6eaf99ee1",
+        "source_sha256": "9235159d44afd322698749bec6e9575da9917409b75189500cdf24e05dbb67e9",
+        "before": {
+          "samples": 72,
+          "completed_combats": 3,
+          "noncombat_samples": 13,
+          "success": false,
+          "victory": null,
+          "last_sequence": 576,
+          "error": "combat result mismatch"
+        },
+        "after": {
+          "samples": 72,
+          "completed_combats": 3,
+          "noncombat_samples": 13,
+          "success": false,
+          "victory": null,
+          "last_sequence": 576,
+          "error": "combat result mismatch"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "21805d0077e91ce6e7c88ad450b218bbdbd55e6c29e6abab61718bd8cf309cf3"
+      },
+      {
+        "run_hash": "5550e4d49cc81738",
+        "source_sha256": "31fc7c45c149175c708b5e30ab923fb632cf7ccd05f779a1999d3815ba1f7d86",
+        "before": {
+          "samples": 779,
+          "completed_combats": 23,
+          "noncombat_samples": 150,
+          "success": false,
+          "victory": null,
+          "last_sequence": 5575,
+          "error": "reward mismatch"
+        },
+        "after": {
+          "samples": 779,
+          "completed_combats": 23,
+          "noncombat_samples": 150,
+          "success": false,
+          "victory": null,
+          "last_sequence": 5575,
+          "error": "reward mismatch"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "107a4d99140920efb8cd33b815428a892bd057530895542b552950e5ce5b3bd9"
+      },
+      {
+        "run_hash": "938ec79003a175b6",
+        "source_sha256": "4d573c625153b69ef07620c8807c92bd575c2aad6b8dcc10328a685d047ec05b",
+        "before": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 12,
+          "error": "not terminal"
+        },
+        "after": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 12,
+          "error": "not terminal"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "e1fb95f007c76cc21ef7ef7adda2ba06009cbbec43539b6ee6bb7eb60e79c02a"
+      },
+      {
+        "run_hash": "49a0099d8a02e011",
+        "source_sha256": "652473348a05a19c165837bc8c68280cbc8085441703f29399feedd27f62aaa1",
+        "before": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 7,
+          "error": "event option mismatch"
+        },
+        "after": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 7,
+          "error": "event option mismatch"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "154a0432adc5156ab9c83fa27254035610d466823f774eee41fbbcdf4338dabf"
+      },
+      {
+        "run_hash": "770ceb0401ec347a",
+        "source_sha256": "270df93a326a49fdb9a23585d76c9fde49a09c3c16ca0b0fcb2a6b0c44fa81a5",
+        "before": {
+          "samples": 68,
+          "completed_combats": 3,
+          "noncombat_samples": 16,
+          "success": false,
+          "victory": null,
+          "last_sequence": 736,
+          "error": "unsupported reload/gap"
+        },
+        "after": {
+          "samples": 68,
+          "completed_combats": 3,
+          "noncombat_samples": 16,
+          "success": false,
+          "victory": null,
+          "last_sequence": 736,
+          "error": "unsupported reload/gap"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "ec51024449ac94dd86827e4c7de730e68496880c0df7f34847f1dd08a4e2077f"
+      },
+      {
+        "run_hash": "5c22c6faf6fda7d2",
+        "source_sha256": "0ecba68d139521abf8e246bc86e11f3a1072ef4128ab43bf9c79ce1efc2aa9fd",
+        "before": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 19,
+          "error": "enemy count mismatch"
+        },
+        "after": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 19,
+          "error": "enemy count mismatch"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "1fc32a41d1fade239899c897bee71e9c4755f2e375b43f70528ccee4e595a38f"
+      },
+      {
+        "run_hash": "13d80bc984737997",
+        "source_sha256": "7ec524b2333f4e1e3df42df05779534e647af1ed36b665415a881fb1e9cecd86",
+        "before": {
+          "samples": 28,
+          "completed_combats": 2,
+          "noncombat_samples": 6,
+          "success": false,
+          "victory": null,
+          "last_sequence": 223,
+          "error": "enemy HP mismatch cid=5 local=40 expected=37"
+        },
+        "after": {
+          "samples": 28,
+          "completed_combats": 2,
+          "noncombat_samples": 6,
+          "success": false,
+          "victory": null,
+          "last_sequence": 223,
+          "error": "enemy HP mismatch cid=5 local=40 expected=37"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "ff48117129cf1fcba64786de76d5d0fc12a33934dc9195346aad9ffed9ce8124"
+      },
+      {
+        "run_hash": "7222106631dad39d",
+        "source_sha256": "396e3100b965a4793d2dd74739ad298b2b462eb199f553039c05bfe5c8a18be6",
+        "before": {
+          "samples": 213,
+          "completed_combats": 9,
+          "noncombat_samples": 60,
+          "success": false,
+          "victory": null,
+          "last_sequence": 1773,
+          "error": "combat result mismatch"
+        },
+        "after": {
+          "samples": 213,
+          "completed_combats": 9,
+          "noncombat_samples": 60,
+          "success": false,
+          "victory": null,
+          "last_sequence": 1773,
+          "error": "combat result mismatch"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "826fb1c4b0d8acb1e8e6fd69fc84a0159dae34e0238d8a0b31ed3828c8e2fc91"
+      },
+      {
+        "run_hash": "1f9e5cadc2ffa412",
+        "source_sha256": "8da50a9cfb8f2123dd3246e8db1e3b46f146a791e2d39c38e589e789b01b8d11",
+        "before": {
+          "samples": 233,
+          "completed_combats": 9,
+          "noncombat_samples": 55,
+          "success": true,
+          "victory": false,
+          "last_sequence": 1685,
+          "error": null
+        },
+        "after": {
+          "samples": 233,
+          "completed_combats": 9,
+          "noncombat_samples": 55,
+          "success": true,
+          "victory": false,
+          "last_sequence": 1685,
+          "error": null
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "b58b7cf4cc473ec2a27d9c55a8801ebda4adb943bb03658abd529dddb7a4ad9a"
+      },
+      {
+        "run_hash": "4ee455089e2ee6e2",
+        "source_sha256": "b76a0114f7551d5009ff295be053ddc19499580c8cb076fd5c8306c999df8060",
+        "before": {
+          "samples": 43,
+          "completed_combats": 3,
+          "noncombat_samples": 12,
+          "success": false,
+          "victory": null,
+          "last_sequence": 350,
+          "error": "not terminal"
+        },
+        "after": {
+          "samples": 43,
+          "completed_combats": 3,
+          "noncombat_samples": 12,
+          "success": false,
+          "victory": null,
+          "last_sequence": 350,
+          "error": "not terminal"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "426dcaaf5c2a693cf35b21f38c19176daee0b2cec76e1dcc60259dcf343cfd57"
+      },
+      {
+        "run_hash": "67c977c44dbb4eac",
+        "source_sha256": "2eef81bfd8e6269a2ccb6290fce032cf923a81e301e47d29a53a237509185679",
+        "before": {
+          "samples": 587,
+          "completed_combats": 18,
+          "noncombat_samples": 113,
+          "success": false,
+          "victory": null,
+          "last_sequence": 4735,
+          "error": "recorded selection absent from native history"
+        },
+        "after": {
+          "samples": 587,
+          "completed_combats": 18,
+          "noncombat_samples": 113,
+          "success": false,
+          "victory": null,
+          "last_sequence": 4735,
+          "error": "recorded selection absent from native history"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "3d890133a4415549e57092316a2649d3500582ac6d55e0dd0e654d095de5a374"
+      },
+      {
+        "run_hash": "576b407af8d1ca8c",
+        "source_sha256": "9aa516ab99b5d7426d0eea19b8fc093804828ce1c1c1001db013a701d1d4756e",
+        "before": {
+          "samples": 15,
+          "completed_combats": 1,
+          "noncombat_samples": 2,
+          "success": false,
+          "victory": null,
+          "last_sequence": 142,
+          "error": "acquire without pending card reward"
+        },
+        "after": {
+          "samples": 15,
+          "completed_combats": 1,
+          "noncombat_samples": 2,
+          "success": false,
+          "victory": null,
+          "last_sequence": 142,
+          "error": "acquire without pending card reward"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "af4220c68bb0a88ea222a5e0fabed7d7010aba7a860af47145d4f1521ceb9f84"
+      },
+      {
+        "run_hash": "10d23f58871a6c2b",
+        "source_sha256": "ecfca209552384968ebb01d0b5769499486ea141a06ab8ac0029430da05e6c33",
+        "before": {
+          "samples": 99,
+          "completed_combats": 4,
+          "noncombat_samples": 15,
+          "success": false,
+          "victory": null,
+          "last_sequence": 993,
+          "error": "ambiguous potion instance"
+        },
+        "after": {
+          "samples": 99,
+          "completed_combats": 4,
+          "noncombat_samples": 15,
+          "success": false,
+          "victory": null,
+          "last_sequence": 993,
+          "error": "ambiguous potion instance"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "fe1236e68aca7ce7c6c25222f841267e81d002272c2a004046744b2a88ebd3c5"
+      },
+      {
+        "run_hash": "228dae00568cacb1",
+        "source_sha256": "4fd4a2e67fe06c7d249b872b7159fe0262b8e67774cdb419b19f900b67d65bf0",
+        "before": {
+          "samples": 300,
+          "completed_combats": 9,
+          "noncombat_samples": 63,
+          "success": false,
+          "victory": null,
+          "last_sequence": 1858,
+          "error": "recorded selection absent from native history"
+        },
+        "after": {
+          "samples": 300,
+          "completed_combats": 9,
+          "noncombat_samples": 63,
+          "success": false,
+          "victory": null,
+          "last_sequence": 1858,
+          "error": "recorded selection absent from native history"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "a757686f50555b4a3b146c57acd930bb573649e044252c154d03708dd7e2257c"
+      },
+      {
+        "run_hash": "c323ab6941984e44",
+        "source_sha256": "a01e11dbe072d9b7cf5109b71fdae19af78469af3f59a18bed9d4fd66106369f",
+        "before": {
+          "samples": 150,
+          "completed_combats": 6,
+          "noncombat_samples": 45,
+          "success": false,
+          "victory": null,
+          "last_sequence": 907,
+          "error": "reward mismatch"
+        },
+        "after": {
+          "samples": 150,
+          "completed_combats": 6,
+          "noncombat_samples": 45,
+          "success": false,
+          "victory": null,
+          "last_sequence": 907,
+          "error": "reward mismatch"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "835b07de479126390f4093b2bfa224840cf3718a47ddf1af2499a50e23a1d38d"
+      },
+      {
+        "run_hash": "9e392b44012ac25b",
+        "source_sha256": "a955996e37bcb0a587b8f74e59a46d09f6e55d1bb172697f39988487ecd48cf1",
+        "before": {
+          "samples": 84,
+          "completed_combats": 4,
+          "noncombat_samples": 19,
+          "success": false,
+          "victory": null,
+          "last_sequence": 583,
+          "error": "acquire without pending card reward"
+        },
+        "after": {
+          "samples": 84,
+          "completed_combats": 4,
+          "noncombat_samples": 19,
+          "success": false,
+          "victory": null,
+          "last_sequence": 583,
+          "error": "acquire without pending card reward"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "48f2dbd963b2bd5b5393f650df6fe09f0893a765a93ad2e7f4fcdda16c7f988b"
+      },
+      {
+        "run_hash": "2a05b0b9bfe6c124",
+        "source_sha256": "b34dd54fc1d3ad4490b63b2ed1b61f2dae5f22beafa7691628a5bd552919d293",
+        "before": {
+          "samples": 107,
+          "completed_combats": 4,
+          "noncombat_samples": 19,
+          "success": true,
+          "victory": false,
+          "last_sequence": 645,
+          "error": null
+        },
+        "after": {
+          "samples": 107,
+          "completed_combats": 4,
+          "noncombat_samples": 19,
+          "success": true,
+          "victory": false,
+          "last_sequence": 645,
+          "error": null
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "360167f0967adbb4a19e94c633f5482f47740059ea1772aff514d50dba4eecce"
+      }
+    ],
+    "converter_sha256": "c17a72a181f77e7484c26e9125fd6fce1e61b611475ab6649e46ea0658f9e7fc",
+    "baseline_converter_sha256": "54f3c8a313816c9e64a3410f642068603d9380dd2757003cf7b2cbd73918fd99"
+  },
+  "known_victory_comparison": [
+    {
+      "run_hash": "143c566acbf16ff0",
+      "before": 780,
+      "after": 780,
+      "observable_samples_equal": true,
+      "first_difference": null
+    },
+    {
+      "run_hash": "89b46d3d21997f74",
+      "before": 527,
+      "after": 527,
+      "observable_samples_equal": true,
+      "first_difference": null
+    }
+  ],
+  "native_navigation_probes": {
+    "scope": "Six fixed iteration-2 navigation blockers and two reviewer enchantment controls; private native evidence only, no training admission change.",
+    "invocation": "AUTOSPIRE_DOTNET=$PWD/.local/runtime/dotnet/dotnet UV_CACHE_DIR=.local/cache/uv uv run --project . python -u - <<'PY'\nsource = \"import json,gzip,importlib.util,hashlib\\nfrom pathlib import Path\\nroot=Path.cwd()\\nspec=importlib.util.spec_from_file_location('navigation_probe',root/'scripts/replays/convert_replays.py')\\nmodule=importlib.util.module_from_spec(spec)\\nspec.loader.exec_module(module)\\nby={r['run_hash']:r for r in json.loads((root/'.local/data/replay-iteration-2-v6-all/manifest.json').read_text())['runs']}\\nfixed=['05384d3e046176dd','42287106c424eac9','58e6775b94f4bf6b','64e7ade1ded460e0','7b1498afb95b2b9d','732c48f9335b7090']\\nrecords=[]\\nfor run_hash in fixed+['e9119185e5f00f00','678688de19ea52fe']:\\n    row=by[run_hash]\\n    logs=[json.loads(line) for line in gzip.open(row['path'],'rt')]\\n    baseline=json.loads((root/f'.local/data/replay-iteration-2-v6-all/converted/{run_hash}.result.json').read_text())\\n    result,samples=module.convert(logs,root/'vendor/sts2-cli',include_noncombat=True)\\n    records.append({'run_hash':run_hash,'role':'fixed_six_navigation_blockers' if run_hash in fixed else 'reviewer_enchantment_control','source_sha256':row['sha256'],'baseline':{k:baseline.get(k) for k in ('error','last_sequence','samples','completed_combats')},'after':{k:result.get(k) for k in ('success','error','last_sequence','samples','completed_combats','restart_error','unvalidated_departures')},'normalized_navigation':result['normalized_navigation'],'validated_event_stages':result['validated_event_stages'],'checks':{k:v for k,v in result['checks'].items() if 'event' in k}})\\n    print(json.dumps({'run_hash':run_hash,**records[-1]['after'],'event_checks':records[-1]['checks']},ensure_ascii=False),flush=True)\\ndlls={'Sts2Headless.dll':root/'vendor/sts2-cli/src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll','GodotSharp.dll':root/'vendor/sts2-cli/src/Sts2Headless/bin/Debug/net9.0/GodotSharp.dll','sts2.dll':root/'vendor/sts2-cli/lib/sts2.dll'}\\npayload={'scope':'Six fixed iteration-2 navigation blockers and two reviewer enchantment controls; private native evidence only, no training admission change.','invocation':globals().get('invocation'),'python_source':globals().get('source'),'converter_sha256':hashlib.sha256((root/'scripts/replays/convert_replays.py').read_bytes()).hexdigest(),'engine_fingerprint':{name:hashlib.sha256(path.read_bytes()).hexdigest() for name,path in dlls.items()},'records':records}\\n(root/'.local/diagnostics/replay-iteration-3/navigation-probes.json').write_text(json.dumps(payload,indent=2,ensure_ascii=False)+'\\\\n')\\n\"\nexec(source)\nPY",
+    "python_source": "import json,gzip,importlib.util,hashlib\nfrom pathlib import Path\nroot=Path.cwd()\nspec=importlib.util.spec_from_file_location('navigation_probe',root/'scripts/replays/convert_replays.py')\nmodule=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\nby={r['run_hash']:r for r in json.loads((root/'.local/data/replay-iteration-2-v6-all/manifest.json').read_text())['runs']}\nfixed=['05384d3e046176dd','42287106c424eac9','58e6775b94f4bf6b','64e7ade1ded460e0','7b1498afb95b2b9d','732c48f9335b7090']\nrecords=[]\nfor run_hash in fixed+['e9119185e5f00f00','678688de19ea52fe']:\n    row=by[run_hash]\n    logs=[json.loads(line) for line in gzip.open(row['path'],'rt')]\n    baseline=json.loads((root/f'.local/data/replay-iteration-2-v6-all/converted/{run_hash}.result.json').read_text())\n    result,samples=module.convert(logs,root/'vendor/sts2-cli',include_noncombat=True)\n    records.append({'run_hash':run_hash,'role':'fixed_six_navigation_blockers' if run_hash in fixed else 'reviewer_enchantment_control','source_sha256':row['sha256'],'baseline':{k:baseline.get(k) for k in ('error','last_sequence','samples','completed_combats')},'after':{k:result.get(k) for k in ('success','error','last_sequence','samples','completed_combats','restart_error','unvalidated_departures')},'normalized_navigation':result['normalized_navigation'],'validated_event_stages':result['validated_event_stages'],'checks':{k:v for k,v in result['checks'].items() if 'event' in k}})\n    print(json.dumps({'run_hash':run_hash,**records[-1]['after'],'event_checks':records[-1]['checks']},ensure_ascii=False),flush=True)\ndlls={'Sts2Headless.dll':root/'vendor/sts2-cli/src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll','GodotSharp.dll':root/'vendor/sts2-cli/src/Sts2Headless/bin/Debug/net9.0/GodotSharp.dll','sts2.dll':root/'vendor/sts2-cli/lib/sts2.dll'}\npayload={'scope':'Six fixed iteration-2 navigation blockers and two reviewer enchantment controls; private native evidence only, no training admission change.','invocation':globals().get('invocation'),'python_source':globals().get('source'),'converter_sha256':hashlib.sha256((root/'scripts/replays/convert_replays.py').read_bytes()).hexdigest(),'engine_fingerprint':{name:hashlib.sha256(path.read_bytes()).hexdigest() for name,path in dlls.items()},'records':records}\n(root/'.local/diagnostics/replay-iteration-3/navigation-probes.json').write_text(json.dumps(payload,indent=2,ensure_ascii=False)+'\\n')\n",
+    "converter_sha256": "c17a72a181f77e7484c26e9125fd6fce1e61b611475ab6649e46ea0658f9e7fc",
+    "engine_fingerprint": {
+      "Sts2Headless.dll": "8c5a17e1f835fa5207d02613336dca219b3e0a369603d2cd2dc0ab94434fc285",
+      "GodotSharp.dll": "cff88d1b3c56cf676b5264c691a8c84c60d8c366bb2d15ada14a42509cbbb20e",
+      "sts2.dll": "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711"
+    },
+    "records": [
+      {
+        "run_hash": "05384d3e046176dd",
+        "role": "fixed_six_navigation_blockers",
+        "source_sha256": "83aa2ae902fde5988733079a473f0371fb5abd22fa846975033d8fe755948bb2",
+        "baseline": {
+          "error": "event option mismatch",
+          "last_sequence": 327,
+          "samples": 65,
+          "completed_combats": 3
+        },
+        "after": {
+          "success": false,
+          "error": "recorded selection absent from native history",
+          "last_sequence": 329,
+          "samples": 65,
+          "completed_combats": 3,
+          "restart_error": "abandoned attempt failed validation",
+          "unvalidated_departures": 0
+        },
+        "normalized_navigation": [
+          {
+            "sequence": 10,
+            "decision_id": 2,
+            "event_id": "NEOW",
+            "recorder_version": 6,
+            "origin": "v6_completed_neow_navigation",
+            "choice_sequence": 7,
+            "relic_sequence": 8
+          },
+          {
+            "sequence": 327,
+            "decision_id": 7,
+            "event_id": "ROOM_FULL_OF_CHEESE",
+            "recorder_version": 6,
+            "origin": "v6_completed_event_navigation",
+            "choice_sequence": 321,
+            "choice_decision_id": 6,
+            "room_sequence": 319,
+            "native_context": "EVENT.ROOM_FULL_OF_CHEESE:ROOM_FULL_OF_CHEESE.pages.INITIAL.description",
+            "completed_action_sequence": 322
+          }
+        ],
+        "validated_event_stages": [
+          {
+            "choice_sequence": 321,
+            "checked_at_sequence": 327,
+            "room_sequence": 319,
+            "event_id": "ROOM_FULL_OF_CHEESE",
+            "effect_sequences": [
+              322,
+              323,
+              324,
+              325,
+              326
+            ],
+            "origin": "v6_native_event_effect_checkpoint"
+          }
+        ],
+        "checks": {
+          "completed_event_deck": 1,
+          "completed_event_relic": 0,
+          "completed_event_checkpoint": 1,
+          "v6_event_navigation_normalized": 1
+        }
+      },
+      {
+        "run_hash": "42287106c424eac9",
+        "role": "fixed_six_navigation_blockers",
+        "source_sha256": "ec4f4e460fdecceef551b545a2fd30a2e9df350bf22a5ddb626d22accdd64a85",
+        "baseline": {
+          "error": "event option mismatch",
+          "last_sequence": 231,
+          "samples": 39,
+          "completed_combats": 2
+        },
+        "after": {
+          "success": false,
+          "error": "recorded selection absent from native history",
+          "last_sequence": 298,
+          "samples": 56,
+          "completed_combats": 3,
+          "restart_error": "abandoned attempt failed validation",
+          "unvalidated_departures": 0
+        },
+        "normalized_navigation": [
+          {
+            "sequence": 14,
+            "decision_id": 2,
+            "event_id": "NEOW",
+            "recorder_version": 6,
+            "origin": "v6_completed_neow_navigation",
+            "choice_sequence": 7,
+            "relic_sequence": 8
+          },
+          {
+            "sequence": 231,
+            "decision_id": 6,
+            "event_id": "SUNKEN_TREASURY",
+            "recorder_version": 6,
+            "origin": "v6_completed_event_navigation",
+            "choice_sequence": 228,
+            "choice_decision_id": 5,
+            "room_sequence": 226,
+            "native_context": "EVENT.SUNKEN_TREASURY:SUNKEN_TREASURY.pages.INITIAL.description",
+            "completed_action_sequence": 228
+          }
+        ],
+        "validated_event_stages": [
+          {
+            "choice_sequence": 228,
+            "checked_at_sequence": 231,
+            "room_sequence": 226,
+            "event_id": "SUNKEN_TREASURY",
+            "effect_sequences": [
+              229,
+              230
+            ],
+            "origin": "v6_native_event_effect_checkpoint"
+          }
+        ],
+        "checks": {
+          "completed_event_relic": 0,
+          "completed_event_checkpoint": 1,
+          "v6_event_navigation_normalized": 1
+        }
+      },
+      {
+        "run_hash": "58e6775b94f4bf6b",
+        "role": "fixed_six_navigation_blockers",
+        "source_sha256": "2d7d4fd47986feeab318d708668e7db63c01e774234c8471aa0b0d0161a7961d",
+        "baseline": {
+          "error": "event option mismatch",
+          "last_sequence": 370,
+          "samples": 76,
+          "completed_combats": 2
+        },
+        "after": {
+          "success": false,
+          "error": "acquire without pending card reward",
+          "last_sequence": 556,
+          "samples": 116,
+          "completed_combats": 3,
+          "restart_error": null,
+          "unvalidated_departures": 0
+        },
+        "normalized_navigation": [
+          {
+            "sequence": 17,
+            "decision_id": 3,
+            "event_id": "NEOW",
+            "recorder_version": 6,
+            "origin": "v6_completed_neow_navigation",
+            "choice_sequence": 7,
+            "relic_sequence": 8
+          },
+          {
+            "sequence": 370,
+            "decision_id": 8,
+            "event_id": "DOORS_OF_LIGHT_AND_DARK",
+            "recorder_version": 6,
+            "origin": "v6_completed_event_navigation",
+            "choice_sequence": 364,
+            "choice_decision_id": 6,
+            "room_sequence": 362,
+            "native_context": "EVENT.DOORS_OF_LIGHT_AND_DARK:DOORS_OF_LIGHT_AND_DARK.pages.INITIAL.description",
+            "completed_action_sequence": 366
+          }
+        ],
+        "validated_event_stages": [
+          {
+            "choice_sequence": 364,
+            "checked_at_sequence": 370,
+            "room_sequence": 362,
+            "event_id": "DOORS_OF_LIGHT_AND_DARK",
+            "effect_sequences": [
+              365,
+              366,
+              367,
+              368,
+              369
+            ],
+            "origin": "v6_native_event_effect_checkpoint"
+          }
+        ],
+        "checks": {
+          "completed_event_deck": 1,
+          "completed_event_relic": 0,
+          "completed_event_checkpoint": 1,
+          "v6_event_navigation_normalized": 1
+        }
+      },
+      {
+        "run_hash": "64e7ade1ded460e0",
+        "role": "fixed_six_navigation_blockers",
+        "source_sha256": "f5c0291e1df6f1d1da23f58f6265f5aad922eea0747da3c2a37bb00a9fd051a9",
+        "baseline": {
+          "error": "event option mismatch",
+          "last_sequence": 325,
+          "samples": 55,
+          "completed_combats": 2
+        },
+        "after": {
+          "success": false,
+          "error": "recorded selection absent from native history",
+          "last_sequence": 522,
+          "samples": 102,
+          "completed_combats": 4,
+          "restart_error": null,
+          "unvalidated_departures": 0
+        },
+        "normalized_navigation": [
+          {
+            "sequence": 17,
+            "decision_id": 3,
+            "event_id": "NEOW",
+            "recorder_version": 6,
+            "origin": "v6_completed_neow_navigation",
+            "choice_sequence": 7,
+            "relic_sequence": 8
+          },
+          {
+            "sequence": 325,
+            "decision_id": 8,
+            "event_id": "DOORS_OF_LIGHT_AND_DARK",
+            "recorder_version": 6,
+            "origin": "v6_completed_event_navigation",
+            "choice_sequence": 319,
+            "choice_decision_id": 6,
+            "room_sequence": 317,
+            "native_context": "EVENT.DOORS_OF_LIGHT_AND_DARK:DOORS_OF_LIGHT_AND_DARK.pages.INITIAL.description",
+            "completed_action_sequence": 321
+          },
+          {
+            "sequence": 411,
+            "decision_id": 11,
+            "event_id": "BRAIN_LEECH",
+            "recorder_version": 6,
+            "origin": "v6_completed_event_navigation",
+            "choice_sequence": 406,
+            "choice_decision_id": 10,
+            "room_sequence": 404,
+            "native_context": "EVENT.BRAIN_LEECH:BRAIN_LEECH.pages.INITIAL.description",
+            "completed_action_sequence": 407
+          }
+        ],
+        "validated_event_stages": [
+          {
+            "choice_sequence": 319,
+            "checked_at_sequence": 325,
+            "room_sequence": 317,
+            "event_id": "DOORS_OF_LIGHT_AND_DARK",
+            "effect_sequences": [
+              320,
+              321,
+              322,
+              323,
+              324
+            ],
+            "origin": "v6_native_event_effect_checkpoint"
+          },
+          {
+            "choice_sequence": 406,
+            "checked_at_sequence": 411,
+            "room_sequence": 404,
+            "event_id": "BRAIN_LEECH",
+            "effect_sequences": [
+              407,
+              408,
+              409,
+              410
+            ],
+            "origin": "v6_native_event_effect_checkpoint"
+          }
+        ],
+        "checks": {
+          "completed_event_deck": 2,
+          "completed_event_relic": 0,
+          "completed_event_checkpoint": 2,
+          "v6_event_navigation_normalized": 2
+        }
+      },
+      {
+        "run_hash": "7b1498afb95b2b9d",
+        "role": "fixed_six_navigation_blockers",
+        "source_sha256": "3e042c3050522cca8b84b6d1449c0d2210f7adcb6a759c55b012bf29a9062890",
+        "baseline": {
+          "error": "event option mismatch",
+          "last_sequence": 119,
+          "samples": 21,
+          "completed_combats": 1
+        },
+        "after": {
+          "success": false,
+          "error": "unmapped spawned enemy",
+          "last_sequence": 325,
+          "samples": 54,
+          "completed_combats": 3,
+          "restart_error": "restart: room identity changed",
+          "unvalidated_departures": 0
+        },
+        "normalized_navigation": [
+          {
+            "sequence": 13,
+            "decision_id": 2,
+            "event_id": "NEOW",
+            "recorder_version": 6,
+            "origin": "v6_completed_neow_navigation",
+            "choice_sequence": 7,
+            "relic_sequence": 8
+          },
+          {
+            "sequence": 119,
+            "decision_id": 6,
+            "event_id": "SELF_HELP_BOOK",
+            "recorder_version": 6,
+            "origin": "v6_completed_event_navigation",
+            "choice_sequence": 113,
+            "choice_decision_id": 4,
+            "room_sequence": 111,
+            "native_context": "EVENT.SELF_HELP_BOOK:SELF_HELP_BOOK.pages.INITIAL.description",
+            "completed_action_sequence": 115
+          },
+          {
+            "sequence": 261,
+            "decision_id": 10,
+            "event_id": "SUNKEN_STATUE",
+            "recorder_version": 6,
+            "origin": "v6_completed_event_navigation",
+            "choice_sequence": 258,
+            "choice_decision_id": 9,
+            "room_sequence": 256,
+            "native_context": "EVENT.SUNKEN_STATUE:SUNKEN_STATUE.pages.INITIAL.description",
+            "completed_action_sequence": 258
+          }
+        ],
+        "validated_event_stages": [
+          {
+            "choice_sequence": 113,
+            "checked_at_sequence": 119,
+            "room_sequence": 111,
+            "event_id": "SELF_HELP_BOOK",
+            "effect_sequences": [
+              114,
+              115,
+              116,
+              117,
+              118
+            ],
+            "origin": "v6_native_event_effect_checkpoint"
+          },
+          {
+            "choice_sequence": 258,
+            "checked_at_sequence": 261,
+            "room_sequence": 256,
+            "event_id": "SUNKEN_STATUE",
+            "effect_sequences": [
+              259,
+              260
+            ],
+            "origin": "v6_native_event_effect_checkpoint"
+          }
+        ],
+        "checks": {
+          "completed_event_deck": 1,
+          "completed_event_relic": 1,
+          "completed_event_enchantment": 1,
+          "completed_event_checkpoint": 2,
+          "v6_event_navigation_normalized": 2
+        }
+      },
+      {
+        "run_hash": "732c48f9335b7090",
+        "role": "fixed_six_navigation_blockers",
+        "source_sha256": "b05c514a3fbf508504459f2d31b7e920a2473cb1ec83ca88a1b92ac0174366d7",
+        "baseline": {
+          "error": "event option mismatch",
+          "last_sequence": 168,
+          "samples": 25,
+          "completed_combats": 2
+        },
+        "after": {
+          "success": false,
+          "error": "enemy HP mismatch cid=9 local=58 expected=51",
+          "last_sequence": 225,
+          "samples": 35,
+          "completed_combats": 3,
+          "restart_error": "abandoned attempt failed validation",
+          "unvalidated_departures": 0
+        },
+        "normalized_navigation": [
+          {
+            "sequence": 13,
+            "decision_id": 2,
+            "event_id": "NEOW",
+            "recorder_version": 6,
+            "origin": "v6_completed_neow_navigation",
+            "choice_sequence": 7,
+            "relic_sequence": 8
+          },
+          {
+            "sequence": 14,
+            "decision_id": 2,
+            "event_id": "NEOW",
+            "recorder_version": 6,
+            "origin": "v6_completed_neow_navigation",
+            "choice_sequence": 7,
+            "relic_sequence": 8
+          },
+          {
+            "sequence": 168,
+            "decision_id": 6,
+            "event_id": "MORPHIC_GROVE",
+            "recorder_version": 6,
+            "origin": "v6_completed_event_navigation",
+            "choice_sequence": 165,
+            "choice_decision_id": 5,
+            "room_sequence": 163,
+            "native_context": "EVENT.MORPHIC_GROVE:MORPHIC_GROVE.pages.INITIAL.description",
+            "completed_action_sequence": 165
+          }
+        ],
+        "validated_event_stages": [
+          {
+            "choice_sequence": 165,
+            "checked_at_sequence": 168,
+            "room_sequence": 163,
+            "event_id": "MORPHIC_GROVE",
+            "effect_sequences": [
+              166,
+              167
+            ],
+            "origin": "v6_native_event_effect_checkpoint"
+          }
+        ],
+        "checks": {
+          "completed_event_relic": 0,
+          "completed_event_checkpoint": 1,
+          "v6_event_navigation_normalized": 1
+        }
+      },
+      {
+        "run_hash": "e9119185e5f00f00",
+        "role": "reviewer_enchantment_control",
+        "source_sha256": "071b47225322d53af161aebd4eaa5f27c0c187b1766d3e2cc8bcc82ef07b924f",
+        "baseline": {
+          "error": "event option mismatch",
+          "last_sequence": 216,
+          "samples": 43,
+          "completed_combats": 2
+        },
+        "after": {
+          "success": false,
+          "error": "gold mismatch",
+          "last_sequence": 216,
+          "samples": 43,
+          "completed_combats": 2,
+          "restart_error": null,
+          "unvalidated_departures": 0
+        },
+        "normalized_navigation": [
+          {
+            "sequence": 18,
+            "decision_id": 4,
+            "event_id": "NEOW",
+            "recorder_version": 6,
+            "origin": "v6_completed_neow_navigation",
+            "choice_sequence": 7,
+            "relic_sequence": 8
+          }
+        ],
+        "validated_event_stages": [],
+        "checks": {}
+      },
+      {
+        "run_hash": "678688de19ea52fe",
+        "role": "reviewer_enchantment_control",
+        "source_sha256": "f0e1d826977baa97e3a5c09d81347f089def737b4f28dcd8cc3afaf0427dffb1",
+        "baseline": {
+          "error": "event option mismatch",
+          "last_sequence": 297,
+          "samples": 58,
+          "completed_combats": 2
+        },
+        "after": {
+          "success": false,
+          "error": "recorded selection absent from native history",
+          "last_sequence": 922,
+          "samples": 183,
+          "completed_combats": 6,
+          "restart_error": "restart: restart: unsupported or changed in-process room",
+          "unvalidated_departures": 0
+        },
+        "normalized_navigation": [
+          {
+            "sequence": 11,
+            "decision_id": 2,
+            "event_id": "NEOW",
+            "recorder_version": 6,
+            "origin": "v6_completed_neow_navigation",
+            "choice_sequence": 7,
+            "relic_sequence": 8
+          },
+          {
+            "sequence": 297,
+            "decision_id": 9,
+            "event_id": "SELF_HELP_BOOK",
+            "recorder_version": 6,
+            "origin": "v6_completed_event_navigation",
+            "choice_sequence": 291,
+            "choice_decision_id": 7,
+            "room_sequence": 289,
+            "native_context": "EVENT.SELF_HELP_BOOK:SELF_HELP_BOOK.pages.INITIAL.description",
+            "completed_action_sequence": 293
+          }
+        ],
+        "validated_event_stages": [
+          {
+            "choice_sequence": 291,
+            "checked_at_sequence": 297,
+            "room_sequence": 289,
+            "event_id": "SELF_HELP_BOOK",
+            "effect_sequences": [
+              292,
+              293,
+              294,
+              295,
+              296
+            ],
+            "origin": "v6_native_event_effect_checkpoint"
+          }
+        ],
+        "checks": {
+          "completed_event_deck": 1,
+          "completed_event_relic": 0,
+          "completed_event_enchantment": 1,
+          "completed_event_checkpoint": 1,
+          "v6_event_navigation_normalized": 1
+        }
+      }
+    ]
+  },
+  "v6_fixed_comparison": {
+    "manifest_sha256": "e06c3a35267d849bf19baf2f8f380a6c6daabf81402347b7ca42d04ae4ecc001",
+    "runs": 20,
+    "baseline_samples_preserved": 20,
+    "all_samples_equal": 15,
+    "baseline_actions_preserved": 20,
+    "all_actions_equal": 14,
+    "improved_sample_counts": 5,
+    "reduced_sample_counts": 0,
+    "records": [
+      {
+        "run_hash": "0434c647c2dde299",
+        "source_sha256": "b61a0f29766c7a37121ae699833b030801b0967a9444595ec76133f198580d55",
+        "before": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 13,
+          "error": "initial enemy mismatch"
+        },
+        "after": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 13,
+          "error": "initial enemy mismatch"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "a62f97a3228a90b35ded9ac52f2b5d2e8a6e83fa4a1f245658b47e70d4e8e075"
+      },
+      {
+        "run_hash": "27ab93dcd02ba92e",
+        "source_sha256": "216515f01a4734cce0ead83137d668f9a8ec5d80af512ea484efe5416c946713",
+        "before": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 12,
+          "error": "enemy count mismatch"
+        },
+        "after": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 12,
+          "error": "enemy count mismatch"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "068bd5afdd302327d87da8e8e688d724f473abb5cb4008929123f4c7ac92a74b"
+      },
+      {
+        "run_hash": "47d6e6052b3b3dd0",
+        "source_sha256": "ddd05166af0149badfc831d01bb8ab320063ccb69d27d224dbf10ad4f9361993",
+        "before": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 14,
+          "error": "enemy count mismatch"
+        },
+        "after": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 14,
+          "error": "enemy count mismatch"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "421e2522167af736d31fdc4724b941e4590f5b736afa1ad2c9c8dccb015c2225"
+      },
+      {
+        "run_hash": "996e282596c2befe",
+        "source_sha256": "60f901a2bf515cdce6a6f0e2fbb6164dba64f773e438d6346a2066b18b4d0b0e",
+        "before": {
+          "samples": 11,
+          "completed_combats": 1,
+          "noncombat_samples": 2,
+          "success": false,
+          "victory": null,
+          "last_sequence": 84,
+          "error": "unsupported reload/gap"
+        },
+        "after": {
+          "samples": 11,
+          "completed_combats": 1,
+          "noncombat_samples": 2,
+          "success": false,
+          "victory": null,
+          "last_sequence": 84,
+          "error": "unsupported reload/gap"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "941e7d5794517b8c58372ebcf5f92881f930e114bc9b471d1f94acf2f186de2c"
+      },
+      {
+        "run_hash": "05384d3e046176dd",
+        "source_sha256": "83aa2ae902fde5988733079a473f0371fb5abd22fa846975033d8fe755948bb2",
+        "before": {
+          "samples": 65,
+          "completed_combats": 3,
+          "noncombat_samples": 13,
+          "success": false,
+          "victory": null,
+          "last_sequence": 327,
+          "error": "event option mismatch"
+        },
+        "after": {
+          "samples": 65,
+          "completed_combats": 3,
+          "noncombat_samples": 13,
+          "success": false,
+          "victory": null,
+          "last_sequence": 329,
+          "error": "recorded selection absent from native history"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": false,
+        "normalized_event_navigation": 1,
+        "sample_sha256": "16ac757921707a92a7c054f7cd7338be9d682a71367cb9023b4c3d47cf29f856"
+      },
+      {
+        "run_hash": "42287106c424eac9",
+        "source_sha256": "ec4f4e460fdecceef551b545a2fd30a2e9df350bf22a5ddb626d22accdd64a85",
+        "before": {
+          "samples": 39,
+          "completed_combats": 2,
+          "noncombat_samples": 5,
+          "success": false,
+          "victory": null,
+          "last_sequence": 231,
+          "error": "event option mismatch"
+        },
+        "after": {
+          "samples": 56,
+          "completed_combats": 3,
+          "noncombat_samples": 15,
+          "success": false,
+          "victory": null,
+          "last_sequence": 298,
+          "error": "recorded selection absent from native history"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": false,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": false,
+        "normalized_event_navigation": 1,
+        "sample_sha256": "b069c2f6e045208e4bccd92d63521e2fb60c7ee3d7b9904736a162737c10fdc8"
+      },
+      {
+        "run_hash": "58e6775b94f4bf6b",
+        "source_sha256": "2d7d4fd47986feeab318d708668e7db63c01e774234c8471aa0b0d0161a7961d",
+        "before": {
+          "samples": 76,
+          "completed_combats": 2,
+          "noncombat_samples": 7,
+          "success": false,
+          "victory": null,
+          "last_sequence": 370,
+          "error": "event option mismatch"
+        },
+        "after": {
+          "samples": 116,
+          "completed_combats": 3,
+          "noncombat_samples": 14,
+          "success": false,
+          "victory": null,
+          "last_sequence": 556,
+          "error": "acquire without pending card reward"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": false,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": false,
+        "normalized_event_navigation": 1,
+        "sample_sha256": "745e6c8de24e1f732fbb12e556ee1480dc5adc3d17743daaab1effbf5f36c598"
+      },
+      {
+        "run_hash": "b07bb43c3ed5551f",
+        "source_sha256": "3d4efa613743a36e517b1a3e8d279b99fd0f469cfaeb482de48e0cdf9312e157",
+        "before": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 9,
+          "error": "ambiguous picked card instance"
+        },
+        "after": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 9,
+          "error": "ambiguous picked card instance"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "d539413210217f1b855062647d61129122eee3065f8009daa94a514a185cd1e8"
+      },
+      {
+        "run_hash": "0c2dfaaed2fc425f",
+        "source_sha256": "6673cf4871a2197eed65a1be894eb2993d60d8e1eaedec701884d1a8a0fd1c98",
+        "before": {
+          "samples": 25,
+          "completed_combats": 2,
+          "noncombat_samples": 6,
+          "success": false,
+          "victory": null,
+          "last_sequence": 139,
+          "error": "unsupported reload/gap"
+        },
+        "after": {
+          "samples": 25,
+          "completed_combats": 2,
+          "noncombat_samples": 6,
+          "success": false,
+          "victory": null,
+          "last_sequence": 139,
+          "error": "unsupported reload/gap"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "9a496dcf639e7f03fc56c30ae51f0e2731cf8101250eb4de65eee4c13af447ad"
+      },
+      {
+        "run_hash": "320021dc689c4318",
+        "source_sha256": "d7aa9bd2736d3963b44143fe43e65b39053eb482b535605022b12ebeb939e4d8",
+        "before": {
+          "samples": 12,
+          "completed_combats": 1,
+          "noncombat_samples": 2,
+          "success": false,
+          "victory": null,
+          "last_sequence": 193,
+          "error": "combat result mismatch"
+        },
+        "after": {
+          "samples": 12,
+          "completed_combats": 1,
+          "noncombat_samples": 2,
+          "success": false,
+          "victory": null,
+          "last_sequence": 193,
+          "error": "combat result mismatch"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "ee11ba608e836b9a8cf15439218f1286531cb2a69aecfd19ab66496a4b26fc7b"
+      },
+      {
+        "run_hash": "aeabf2a38cfd51fc",
+        "source_sha256": "37e9f29c3d0fb98cea3a9b256db8abf3d971b2ae446cea2d2a0fe6551a557c08",
+        "before": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 24,
+          "error": "initial enemy mismatch"
+        },
+        "after": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 24,
+          "error": "initial enemy mismatch"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "62e684ab3632b644cf7c1efa9b3369f5fee7dc926d0c8e8c6e055c2d5d278caa"
+      },
+      {
+        "run_hash": "f902a142d1681e24",
+        "source_sha256": "8d93a05d42d3b913254bf015d0408c81d9f36d09b3eacbe7dddaba93ebf06bb8",
+        "before": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 55,
+          "error": "illegal action prefix"
+        },
+        "after": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 55,
+          "error": "illegal action prefix"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "a1a57a22e7292741409a1c1373ef12058081cc23cdd9c43141af4aacf23fffaa"
+      },
+      {
+        "run_hash": "0053ddd7548819ed",
+        "source_sha256": "bfd7c8345bdbdc800a693ec288d04e2c73e1fd7079feddaa71ada38b6d79d0f4",
+        "before": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 13,
+          "error": "not terminal"
+        },
+        "after": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 13,
+          "error": "not terminal"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "07521814cbf0475d4dfbf46b9b68f50942b63edc17f493c74bd099b7eb8e3484"
+      },
+      {
+        "run_hash": "5d1a46cf476ace0d",
+        "source_sha256": "2151737d9771172c7a44dab55afe139da051b3b41ef29f88439122812dcba682",
+        "before": {
+          "samples": 52,
+          "completed_combats": 3,
+          "noncombat_samples": 11,
+          "success": false,
+          "victory": null,
+          "last_sequence": 294,
+          "error": "gold mismatch"
+        },
+        "after": {
+          "samples": 52,
+          "completed_combats": 3,
+          "noncombat_samples": 11,
+          "success": false,
+          "victory": null,
+          "last_sequence": 294,
+          "error": "gold mismatch"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "f21b5dcd826a3f0f4b3baaca16e4f1415f242b1a51dfd8ba6fa2e666fd58ac22"
+      },
+      {
+        "run_hash": "ecfd02dde4ef9245",
+        "source_sha256": "19e68efea72324431aaaad06d4750bb792bc72e79b222932468cc91c14002d53",
+        "before": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 12,
+          "error": "card reward offer mismatch or ambiguity"
+        },
+        "after": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 12,
+          "error": "card reward offer mismatch or ambiguity"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "9a86a0f12ce469e8535eeb3c8eaff946202a3e2dadc45eb95a372dc551a9687d"
+      },
+      {
+        "run_hash": "64e7ade1ded460e0",
+        "source_sha256": "f5c0291e1df6f1d1da23f58f6265f5aad922eea0747da3c2a37bb00a9fd051a9",
+        "before": {
+          "samples": 55,
+          "completed_combats": 2,
+          "noncombat_samples": 6,
+          "success": false,
+          "victory": null,
+          "last_sequence": 325,
+          "error": "event option mismatch"
+        },
+        "after": {
+          "samples": 102,
+          "completed_combats": 4,
+          "noncombat_samples": 20,
+          "success": false,
+          "victory": null,
+          "last_sequence": 522,
+          "error": "recorded selection absent from native history"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": false,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": false,
+        "normalized_event_navigation": 2,
+        "sample_sha256": "60410017e599d3eca708c070acad23d24425780d159a0770fe34acb3aa61fce0"
+      },
+      {
+        "run_hash": "0121f569f781178e",
+        "source_sha256": "913872cb96a732d1c9acd3ef84b68b91a78db737a59a0efb5ee904f24850f0f6",
+        "before": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 27,
+          "error": "enemy count mismatch"
+        },
+        "after": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 27,
+          "error": "enemy count mismatch"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "744354c996566373759fede44361aa9a6046efb5472d2ddef0b824358b1d6c79"
+      },
+      {
+        "run_hash": "7b1498afb95b2b9d",
+        "source_sha256": "3e042c3050522cca8b84b6d1449c0d2210f7adcb6a759c55b012bf29a9062890",
+        "before": {
+          "samples": 21,
+          "completed_combats": 1,
+          "noncombat_samples": 2,
+          "success": false,
+          "victory": null,
+          "last_sequence": 119,
+          "error": "event option mismatch"
+        },
+        "after": {
+          "samples": 54,
+          "completed_combats": 3,
+          "noncombat_samples": 14,
+          "success": false,
+          "victory": null,
+          "last_sequence": 325,
+          "error": "unmapped spawned enemy"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": false,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": false,
+        "normalized_event_navigation": 2,
+        "sample_sha256": "9b8d113bd2c2f80613b35baf0a4cbf107d05b45a0287f4936e318ec342bd6f7b"
+      },
+      {
+        "run_hash": "d10081a2bdedf508",
+        "source_sha256": "b5283a4087b9deeab0a221c4bb00942006cee71811f3a61a03caba462d158ef6",
+        "before": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 11,
+          "error": "'id'"
+        },
+        "after": {
+          "samples": 0,
+          "completed_combats": 0,
+          "noncombat_samples": 0,
+          "success": false,
+          "victory": null,
+          "last_sequence": 11,
+          "error": "'id'"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": true,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": true,
+        "normalized_event_navigation": 0,
+        "sample_sha256": "2fb139c3ab9389f942c1423bb6853e4d76de5c7d03fe96118cbbd179d930ef2e"
+      },
+      {
+        "run_hash": "732c48f9335b7090",
+        "source_sha256": "b05c514a3fbf508504459f2d31b7e920a2473cb1ec83ca88a1b92ac0174366d7",
+        "before": {
+          "samples": 25,
+          "completed_combats": 2,
+          "noncombat_samples": 7,
+          "success": false,
+          "victory": null,
+          "last_sequence": 168,
+          "error": "event option mismatch"
+        },
+        "after": {
+          "samples": 35,
+          "completed_combats": 3,
+          "noncombat_samples": 13,
+          "success": false,
+          "victory": null,
+          "last_sequence": 225,
+          "error": "enemy HP mismatch cid=9 local=58 expected=51"
+        },
+        "baseline_samples_preserved": true,
+        "mismatches": [],
+        "all_samples_equal": false,
+        "baseline_actions_preserved": true,
+        "all_actions_equal": false,
+        "normalized_event_navigation": 1,
+        "sample_sha256": "7bf6f380a73a6e0685d5f48e76b6e9b817d50a24ffabe9b1d35f9f88f47d53e1"
+      }
+    ],
+    "converter_sha256": "c17a72a181f77e7484c26e9125fd6fce1e61b611475ab6649e46ea0658f9e7fc",
+    "baseline_converter_sha256": "54f3c8a313816c9e64a3410f642068603d9380dd2757003cf7b2cbd73918fd99"
+  }
+}

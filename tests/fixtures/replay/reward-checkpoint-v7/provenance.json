@@ -1,0 +1,30 @@
+{
+  "kind": "actual_single_native_capture",
+  "source_run_hash": "b82cebc2b4a7281b",
+  "raw_fixture": "../reward-checkpoint-source-b82cebc2b4a7281b.jsonl.gz",
+  "raw_source_sha256": "727204a95146d3a10ff8e0ac73946280c64839e457d75423b22efabf4b32c23e",
+  "fixture_sha256": "0b9f27679c0ce0345b0d571ba61b6f2697f1446fe004c2f4e4df9a5da4753cf7",
+  "resume_sequence": 312,
+  "native_build_sha256": "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711",
+  "capture_action_ordinal": 8,
+  "execution_summary_sha256": "703d02e7a1a2a23e767df33bffa02d41b48e40e1abe06974b2d621d348d6c1f3",
+  "frozen_package_sha256": "a0921dd2a0023a2ebf440b2394fe1d88fce8165447673e72633770b9da3ec707",
+  "runtime_sha256": "d923393aa5e3defb6f9bc173256278b02fd5c5e53440c69c7c57808580e94a91",
+  "runtime_files": 112,
+  "native_pid": 39118,
+  "native_exit": 0,
+  "driver_pid": 39117,
+  "driver_exit": 0,
+  "restores": 1,
+  "frame_count": 3,
+  "frame_bytes": 300562,
+  "stop_sequence": 1181,
+  "source_terminal_reason": "death",
+  "diagnostic_path": ".local/diagnostics/replay-iteration-4/reward-v7-validation-v2",
+  "not_claimed": [
+    "uploader mods independently certified non-gameplay",
+    "full_console false proves no console capability",
+    "unrecorded relic counters verified against source",
+    "source has no hooks"
+  ]
+}

@@ -1,0 +1,2089 @@
+{
+  "date": "2026-10-06",
+  "scope": "Fixed 20 v6 + 20 v7 sources; directed stratified pilot, not corpus success estimate.",
+  "comparison": "Remove sample provenance metadata and sort unordered draw-pile cards by visible attributes and bijectively rename per-sample random 32-hex runtime refs/revisions in traversal order; compare all remaining sample fields.",
+  "sample_scope": "combat_and_checked_noncombat_v1",
+  "unlock_profile": "all",
+  "converter_sha256": "549d75f58db0d542e4931cf9920b4994b3f09eb02330d588d5cb0bd9112629d2",
+  "admission_sha256": "a6eee8282ff7ce72e0b106203ad7d0c73cd19842a56fa6088d3e0dd57ae9aaca",
+  "groups": {
+    "v6": {
+      "manifest_sha256": "e06c3a35267d849bf19baf2f8f380a6c6daabf81402347b7ca42d04ae4ecc001",
+      "baseline_converter_sha256": "2a921e62f1d61dbf2e53f054bb6f7c7e26654d79e577c270f5c4dba462af1b13",
+      "baseline_engine_fingerprint": {
+        "Sts2Headless.dll": "cbb7a63682e1261eec78bc1df194bfef608059f95ed62b1ae913ceb29576c9d9",
+        "GodotSharp.dll": "c852d24d9235b38d006e1a314688c225fd41248abc9e4f23e91f7b54c3e7c7b0",
+        "sts2.dll": "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711"
+      },
+      "before": {
+        "runs": 20,
+        "samples": 0,
+        "successes": 0,
+        "completed_combats": 0
+      },
+      "after": {
+        "input_runs": 20,
+        "usable_runs": 0,
+        "completed_combats": 0,
+        "samples": 0,
+        "noncombat_samples": 0,
+        "noncombat_samples_from_partial_runs": 0,
+        "full_runs": 0,
+        "full_victory_runs": 0,
+        "configured_full_runs": 0
+      },
+      "stop_reasons": {
+        "initial enemy mismatch": 2,
+        "enemy count mismatch": 3,
+        "pre-action hand mismatch": 5,
+        "missing player HP baseline": 2,
+        "unpaired hp loss": 3,
+        "ambiguous picked card instance": 1,
+        "player HP mismatch local=60 expected=75": 1,
+        "not terminal": 1,
+        "card reward offer mismatch or ambiguity": 1,
+        "'id'": 1
+      },
+      "all_samples_equal_after_runtime_ref_normalization": true,
+      "submitted_action_summaries_equal": false,
+      "sample_sequences_equal": true,
+      "records": [
+        {
+          "run_hash": "0434c647c2dde299",
+          "source_sha256": "b61a0f29766c7a37121ae699833b030801b0967a9444595ec76133f198580d55",
+          "character": "IRONCLAD",
+          "ascension": 10,
+          "listed_win": 0,
+          "normalized_navigation": [
+            {
+              "sequence": 10,
+              "decision_id": 2,
+              "event_id": "NEOW",
+              "recorder_version": 6,
+              "origin": "v6_completed_neow_navigation",
+              "choice_sequence": 7,
+              "relic_sequence": 8
+            }
+          ],
+          "inferred_room_depths": [
+            {
+              "sequence": 4,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            },
+            {
+              "sequence": 12,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {
+            "v6_neow_navigation_normalized": 1
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 10,
+            "error": "event option mismatch",
+            "restart_error": "restart: restart: unsupported or changed in-process room"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 13,
+            "error": "initial enemy mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": false,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "27ab93dcd02ba92e",
+          "source_sha256": "216515f01a4734cce0ead83137d668f9a8ec5d80af512ea484efe5416c946713",
+          "character": "IRONCLAD",
+          "ascension": 2,
+          "listed_win": 1,
+          "normalized_navigation": [
+            {
+              "sequence": 10,
+              "decision_id": 2,
+              "event_id": "NEOW",
+              "recorder_version": 6,
+              "origin": "v6_completed_neow_navigation",
+              "choice_sequence": 7,
+              "relic_sequence": 8
+            }
+          ],
+          "inferred_room_depths": [
+            {
+              "sequence": 4,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            },
+            {
+              "sequence": 11,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {
+            "v6_neow_navigation_normalized": 1
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 10,
+            "error": "event option mismatch",
+            "restart_error": "restart: room identity changed"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 12,
+            "error": "enemy count mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": false,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "47d6e6052b3b3dd0",
+          "source_sha256": "ddd05166af0149badfc831d01bb8ab320063ccb69d27d224dbf10ad4f9361993",
+          "character": "IRONCLAD",
+          "ascension": 10,
+          "listed_win": 1,
+          "normalized_navigation": [
+            {
+              "sequence": 12,
+              "decision_id": 2,
+              "event_id": "NEOW",
+              "recorder_version": 6,
+              "origin": "v6_completed_neow_navigation",
+              "choice_sequence": 7,
+              "relic_sequence": 8
+            }
+          ],
+          "inferred_room_depths": [
+            {
+              "sequence": 4,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            },
+            {
+              "sequence": 13,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {
+            "v6_neow_navigation_normalized": 1
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 12,
+            "error": "event option mismatch",
+            "restart_error": "restart: room identity changed"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 14,
+            "error": "enemy count mismatch",
+            "restart_error": "restart: room identity changed"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": false,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "996e282596c2befe",
+          "source_sha256": "60f901a2bf515cdce6a6f0e2fbb6164dba64f773e438d6346a2066b18b4d0b0e",
+          "character": "IRONCLAD",
+          "ascension": 10,
+          "listed_win": 0,
+          "normalized_navigation": [
+            {
+              "sequence": 12,
+              "decision_id": 2,
+              "event_id": "NEOW",
+              "recorder_version": 6,
+              "origin": "v6_completed_neow_navigation",
+              "choice_sequence": 7,
+              "relic_sequence": 8
+            }
+          ],
+          "inferred_room_depths": [
+            {
+              "sequence": 4,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            },
+            {
+              "sequence": 13,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {
+            "v6_neow_navigation_normalized": 1,
+            "initial_enemy": 1,
+            "native_drawn_instance": 10,
+            "v6_turn_energy_unknown": 2,
+            "enemy_hp": 3,
+            "native_cost_paid": 2,
+            "native_stars_paid": 2,
+            "native_card_play": 2,
+            "pre_action_hand": 2
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 12,
+            "error": "event option mismatch",
+            "restart_error": "restart: restart: unsupported or changed in-process room"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 38,
+            "error": "pre-action hand mismatch",
+            "restart_error": "restart: restart: unsupported or changed in-process room"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": false,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "05384d3e046176dd",
+          "source_sha256": "83aa2ae902fde5988733079a473f0371fb5abd22fa846975033d8fe755948bb2",
+          "character": "SILENT",
+          "ascension": 10,
+          "listed_win": 0,
+          "normalized_navigation": [
+            {
+              "sequence": 10,
+              "decision_id": 2,
+              "event_id": "NEOW",
+              "recorder_version": 6,
+              "origin": "v6_completed_neow_navigation",
+              "choice_sequence": 7,
+              "relic_sequence": 8
+            }
+          ],
+          "inferred_room_depths": [
+            {
+              "sequence": 4,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            },
+            {
+              "sequence": 11,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {
+            "v6_neow_navigation_normalized": 1,
+            "initial_enemy": 3,
+            "native_drawn_instance": 12,
+            "v6_turn_energy_unknown": 2,
+            "enemy_hp": 10,
+            "native_cost_paid": 3,
+            "native_stars_paid": 3,
+            "native_card_play": 3,
+            "pre_action_hand": 3,
+            "native_generated_instance": 3
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 10,
+            "error": "event option mismatch",
+            "restart_error": "restart: room identity changed"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 42,
+            "error": "pre-action hand mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": false,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "42287106c424eac9",
+          "source_sha256": "ec4f4e460fdecceef551b545a2fd30a2e9df350bf22a5ddb626d22accdd64a85",
+          "character": "SILENT",
+          "ascension": 10,
+          "listed_win": 1,
+          "normalized_navigation": [
+            {
+              "sequence": 14,
+              "decision_id": 2,
+              "event_id": "NEOW",
+              "recorder_version": 6,
+              "origin": "v6_completed_neow_navigation",
+              "choice_sequence": 7,
+              "relic_sequence": 8
+            }
+          ],
+          "inferred_room_depths": [
+            {
+              "sequence": 4,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            },
+            {
+              "sequence": 15,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {
+            "native_selection": 1,
+            "v6_neow_navigation_normalized": 1,
+            "initial_enemy": 1,
+            "native_drawn_instance": 7,
+            "v6_turn_energy_unknown": 1,
+            "enemy_hp": 3,
+            "native_cost_paid": 3,
+            "native_stars_paid": 3,
+            "native_card_play": 3,
+            "pre_action_hand": 3
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 14,
+            "error": "event option mismatch",
+            "restart_error": "restart: room identity changed"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 34,
+            "error": "missing player HP baseline",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": false,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "58e6775b94f4bf6b",
+          "source_sha256": "2d7d4fd47986feeab318d708668e7db63c01e774234c8471aa0b0d0161a7961d",
+          "character": "SILENT",
+          "ascension": 10,
+          "listed_win": 1,
+          "normalized_navigation": [],
+          "inferred_room_depths": [
+            {
+              "sequence": 4,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {
+            "native_selection": 1,
+            "deck_selection_offer": 1
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 14,
+            "error": "unpaired hp loss",
+            "restart_error": null
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 14,
+            "error": "unpaired hp loss",
+            "restart_error": null
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "b07bb43c3ed5551f",
+          "source_sha256": "3d4efa613743a36e517b1a3e8d279b99fd0f469cfaeb482de48e0cdf9312e157",
+          "character": "SILENT",
+          "ascension": 10,
+          "listed_win": 0,
+          "normalized_navigation": [],
+          "inferred_room_depths": [
+            {
+              "sequence": 4,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {},
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 9,
+            "error": "ambiguous picked card instance",
+            "restart_error": null
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 9,
+            "error": "ambiguous picked card instance",
+            "restart_error": null
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "0c2dfaaed2fc425f",
+          "source_sha256": "6673cf4871a2197eed65a1be894eb2993d60d8e1eaedec701884d1a8a0fd1c98",
+          "character": "DEFECT",
+          "ascension": 8,
+          "listed_win": 0,
+          "normalized_navigation": [
+            {
+              "sequence": 11,
+              "decision_id": 2,
+              "event_id": "NEOW",
+              "recorder_version": 6,
+              "origin": "v6_completed_neow_navigation",
+              "choice_sequence": 7,
+              "relic_sequence": 8
+            }
+          ],
+          "inferred_room_depths": [
+            {
+              "sequence": 4,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            },
+            {
+              "sequence": 12,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {
+            "gold": 5,
+            "v6_neow_navigation_normalized": 1,
+            "initial_enemy": 1,
+            "native_drawn_instance": 10,
+            "v6_turn_energy_unknown": 2,
+            "enemy_hp": 4,
+            "native_cost_paid": 3,
+            "native_stars_paid": 3,
+            "native_card_play": 3,
+            "pre_action_hand": 3
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 11,
+            "error": "event option mismatch",
+            "restart_error": "restart: restart: unsupported or changed in-process room"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 41,
+            "error": "pre-action hand mismatch",
+            "restart_error": "restart: restart: unsupported or changed in-process room"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": false,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "320021dc689c4318",
+          "source_sha256": "d7aa9bd2736d3963b44143fe43e65b39053eb482b535605022b12ebeb939e4d8",
+          "character": "DEFECT",
+          "ascension": 8,
+          "listed_win": 1,
+          "normalized_navigation": [],
+          "inferred_room_depths": [
+            {
+              "sequence": 17,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {
+            "gold": 1
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 11,
+            "error": "not terminal",
+            "restart_error": "restart: room identity changed"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 19,
+            "error": "player HP mismatch local=60 expected=75",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": false,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "aeabf2a38cfd51fc",
+          "source_sha256": "37e9f29c3d0fb98cea3a9b256db8abf3d971b2ae446cea2d2a0fe6551a557c08",
+          "character": "DEFECT",
+          "ascension": 10,
+          "listed_win": 1,
+          "normalized_navigation": [
+            {
+              "sequence": 21,
+              "decision_id": 3,
+              "event_id": "NEOW",
+              "recorder_version": 6,
+              "origin": "v6_completed_neow_navigation",
+              "choice_sequence": 15,
+              "relic_sequence": 16
+            }
+          ],
+          "inferred_room_depths": [
+            {
+              "sequence": 13,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            },
+            {
+              "sequence": 23,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {
+            "v6_neow_navigation_normalized": 1
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 10,
+            "error": "unsupported reload/gap",
+            "restart_error": "restart: restart: unsupported or changed in-process room"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 24,
+            "error": "initial enemy mismatch",
+            "restart_error": "restart: restart: unsupported or changed in-process room"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": false,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "f902a142d1681e24",
+          "source_sha256": "8d93a05d42d3b913254bf015d0408c81d9f36d09b3eacbe7dddaba93ebf06bb8",
+          "character": "DEFECT",
+          "ascension": 8,
+          "listed_win": 0,
+          "normalized_navigation": [
+            {
+              "sequence": 13,
+              "decision_id": 2,
+              "event_id": "NEOW",
+              "recorder_version": 6,
+              "origin": "v6_completed_neow_navigation",
+              "choice_sequence": 7,
+              "relic_sequence": 8
+            }
+          ],
+          "inferred_room_depths": [
+            {
+              "sequence": 4,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            },
+            {
+              "sequence": 14,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {
+            "gold": 4,
+            "v6_neow_navigation_normalized": 1,
+            "initial_enemy": 2,
+            "native_drawn_instance": 5,
+            "v6_turn_energy_unknown": 1,
+            "enemy_hp": 6,
+            "native_cost_paid": 3,
+            "native_stars_paid": 3,
+            "native_card_play": 3,
+            "pre_action_hand": 3
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 13,
+            "error": "event option mismatch",
+            "restart_error": null
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 38,
+            "error": "missing player HP baseline",
+            "restart_error": null
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": false,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "0053ddd7548819ed",
+          "source_sha256": "bfd7c8345bdbdc800a693ec288d04e2c73e1fd7079feddaa71ada38b6d79d0f4",
+          "character": "NECROBINDER",
+          "ascension": 3,
+          "listed_win": 0,
+          "normalized_navigation": [
+            {
+              "sequence": 10,
+              "decision_id": 2,
+              "event_id": "NEOW",
+              "recorder_version": 6,
+              "origin": "v6_completed_neow_navigation",
+              "choice_sequence": 7,
+              "relic_sequence": 8
+            },
+            {
+              "sequence": 11,
+              "decision_id": 2,
+              "event_id": "NEOW",
+              "recorder_version": 6,
+              "origin": "v6_completed_neow_navigation",
+              "choice_sequence": 7,
+              "relic_sequence": 8
+            }
+          ],
+          "inferred_room_depths": [
+            {
+              "sequence": 4,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {
+            "v6_neow_navigation_normalized": 2
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 10,
+            "error": "event option mismatch",
+            "restart_error": null
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 13,
+            "error": "not terminal",
+            "restart_error": null
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "5d1a46cf476ace0d",
+          "source_sha256": "2151737d9771172c7a44dab55afe139da051b3b41ef29f88439122812dcba682",
+          "character": "NECROBINDER",
+          "ascension": 10,
+          "listed_win": 1,
+          "normalized_navigation": [],
+          "inferred_room_depths": [
+            {
+              "sequence": 4,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {
+            "native_selection": 1,
+            "deck_selection_offer": 1
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 14,
+            "error": "unpaired hp loss",
+            "restart_error": "restart: restart: unsupported or changed in-process room"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 14,
+            "error": "unpaired hp loss",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "ecfd02dde4ef9245",
+          "source_sha256": "19e68efea72324431aaaad06d4750bb792bc72e79b222932468cc91c14002d53",
+          "character": "NECROBINDER",
+          "ascension": 1,
+          "listed_win": 1,
+          "normalized_navigation": [],
+          "inferred_room_depths": [
+            {
+              "sequence": 4,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {},
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 12,
+            "error": "card reward offer mismatch or ambiguity",
+            "restart_error": "restart: run identity or environment changed"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 12,
+            "error": "card reward offer mismatch or ambiguity",
+            "restart_error": "restart: run identity or environment changed"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "64e7ade1ded460e0",
+          "source_sha256": "f5c0291e1df6f1d1da23f58f6265f5aad922eea0747da3c2a37bb00a9fd051a9",
+          "character": "NECROBINDER",
+          "ascension": 10,
+          "listed_win": 0,
+          "normalized_navigation": [],
+          "inferred_room_depths": [
+            {
+              "sequence": 4,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {
+            "native_selection": 1,
+            "deck_selection_offer": 1
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 14,
+            "error": "unpaired hp loss",
+            "restart_error": null
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 14,
+            "error": "unpaired hp loss",
+            "restart_error": null
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "0121f569f781178e",
+          "source_sha256": "913872cb96a732d1c9acd3ef84b68b91a78db737a59a0efb5ee904f24850f0f6",
+          "character": "REGENT",
+          "ascension": 1,
+          "listed_win": 1,
+          "normalized_navigation": [
+            {
+              "sequence": 23,
+              "decision_id": 3,
+              "event_id": "NEOW",
+              "recorder_version": 6,
+              "origin": "v6_completed_neow_navigation",
+              "choice_sequence": 17,
+              "relic_sequence": 18
+            }
+          ],
+          "inferred_room_depths": [
+            {
+              "sequence": 15,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            },
+            {
+              "sequence": 24,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {
+            "gold": 2,
+            "player_hp": 2,
+            "restarted_room_checkpoint": 1,
+            "v6_neow_navigation_normalized": 1
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 9,
+            "error": "not terminal",
+            "restart_error": "restart: room identity changed"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 27,
+            "error": "enemy count mismatch",
+            "restart_error": "restart: room identity changed"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": false,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "7b1498afb95b2b9d",
+          "source_sha256": "3e042c3050522cca8b84b6d1449c0d2210f7adcb6a759c55b012bf29a9062890",
+          "character": "REGENT",
+          "ascension": 10,
+          "listed_win": 1,
+          "normalized_navigation": [
+            {
+              "sequence": 13,
+              "decision_id": 2,
+              "event_id": "NEOW",
+              "recorder_version": 6,
+              "origin": "v6_completed_neow_navigation",
+              "choice_sequence": 7,
+              "relic_sequence": 8
+            }
+          ],
+          "inferred_room_depths": [
+            {
+              "sequence": 4,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            },
+            {
+              "sequence": 14,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {
+            "v6_neow_navigation_normalized": 1,
+            "initial_enemy": 1,
+            "native_drawn_instance": 10,
+            "v6_turn_energy_unknown": 2,
+            "enemy_hp": 4,
+            "native_cost_paid": 3,
+            "native_stars_paid": 3,
+            "native_card_play": 3,
+            "pre_action_hand": 3
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 13,
+            "error": "event option mismatch",
+            "restart_error": "restart: room identity changed"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 38,
+            "error": "pre-action hand mismatch",
+            "restart_error": "restart: room identity changed"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": false,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "d10081a2bdedf508",
+          "source_sha256": "b5283a4087b9deeab0a221c4bb00942006cee71811f3a61a03caba462d158ef6",
+          "character": "REGENT",
+          "ascension": 10,
+          "listed_win": 0,
+          "normalized_navigation": [],
+          "inferred_room_depths": [
+            {
+              "sequence": 4,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {},
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 11,
+            "error": "'id'",
+            "restart_error": "restart: room identity changed"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 11,
+            "error": "'id'",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "732c48f9335b7090",
+          "source_sha256": "b05c514a3fbf508504459f2d31b7e920a2473cb1ec83ca88a1b92ac0174366d7",
+          "character": "REGENT",
+          "ascension": 9,
+          "listed_win": 0,
+          "normalized_navigation": [
+            {
+              "sequence": 13,
+              "decision_id": 2,
+              "event_id": "NEOW",
+              "recorder_version": 6,
+              "origin": "v6_completed_neow_navigation",
+              "choice_sequence": 7,
+              "relic_sequence": 8
+            },
+            {
+              "sequence": 14,
+              "decision_id": 2,
+              "event_id": "NEOW",
+              "recorder_version": 6,
+              "origin": "v6_completed_neow_navigation",
+              "choice_sequence": 7,
+              "relic_sequence": 8
+            }
+          ],
+          "inferred_room_depths": [
+            {
+              "sequence": 4,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            },
+            {
+              "sequence": 52,
+              "depth": 1,
+              "origin": "v6_direct_map_entry"
+            }
+          ],
+          "checks": {
+            "native_selection": 1,
+            "v6_neow_navigation_normalized": 2,
+            "initial_enemy": 3,
+            "native_drawn_instance": 15,
+            "v6_turn_energy_unknown": 3,
+            "gold": 9,
+            "player_hp": 9,
+            "enemy_hp": 21,
+            "restarted_room_checkpoint": 1,
+            "native_cost_paid": 7,
+            "native_stars_paid": 7,
+            "native_card_play": 7,
+            "pre_action_hand": 7,
+            "native_generated_instance": 3
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 13,
+            "error": "event option mismatch",
+            "restart_error": "restart: room identity changed"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 108,
+            "error": "pre-action hand mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": false,
+          "sample_sequences_equal": true
+        }
+      ]
+    },
+    "v7": {
+      "manifest_sha256": "4220a3bb2a2312b69ad6c47a420fed4d3cd676c20bb543c368f6e78ddf3f615a",
+      "baseline_converter_sha256": "2a921e62f1d61dbf2e53f054bb6f7c7e26654d79e577c270f5c4dba462af1b13",
+      "baseline_engine_fingerprint": {
+        "Sts2Headless.dll": "cbb7a63682e1261eec78bc1df194bfef608059f95ed62b1ae913ceb29576c9d9",
+        "GodotSharp.dll": "c852d24d9235b38d006e1a314688c225fd41248abc9e4f23e91f7b54c3e7c7b0",
+        "sts2.dll": "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711"
+      },
+      "before": {
+        "runs": 20,
+        "samples": 3086,
+        "successes": 2,
+        "completed_combats": 112
+      },
+      "after": {
+        "input_runs": 20,
+        "usable_runs": 16,
+        "completed_combats": 112,
+        "samples": 3086,
+        "noncombat_samples": 682,
+        "noncombat_samples_from_partial_runs": 608,
+        "full_runs": 2,
+        "full_victory_runs": 0,
+        "configured_full_runs": 0
+      },
+      "stop_reasons": {
+        "bundle selection mismatch": 1,
+        "recorded play absent from native history": 1,
+        "combat result mismatch": 3,
+        "reward mismatch": 2,
+        "not terminal": 2,
+        "event option mismatch": 1,
+        "unsupported reload/gap": 1,
+        "enemy count mismatch": 1,
+        "enemy HP mismatch cid=5 local=40 expected=37": 1,
+        "complete": 2,
+        "recorded selection absent from native history": 2,
+        "acquire without pending card reward": 2,
+        "ambiguous potion instance": 1
+      },
+      "all_samples_equal_after_runtime_ref_normalization": false,
+      "submitted_action_summaries_equal": true,
+      "sample_sequences_equal": true,
+      "records": [
+        {
+          "run_hash": "8f5f608f3cfb193e",
+          "source_sha256": "e9183b3fc4a6c8028a7af01b90f7514ad244ba0d77d8ceb9bd2f4697f762a6c0",
+          "character": "IRONCLAD",
+          "ascension": 3,
+          "listed_win": 1,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {
+            "gold": 1,
+            "player_hp": 1,
+            "restarted_room_checkpoint": 1
+          },
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 19,
+            "error": "bundle selection mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 19,
+            "error": "bundle selection mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "58c9c776ccbe86dc",
+          "source_sha256": "5088782cc2a457346ed3ccaa1ee0031f9399817a77002c19244b45e3f2a3569a",
+          "character": "IRONCLAD",
+          "ascension": 10,
+          "listed_win": 1,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {
+            "initial_enemy": 10,
+            "opening_card_identity": 170,
+            "native_drawn_instance": 209,
+            "turn_energy": 37,
+            "pre_action_energy": 92,
+            "player_hp": 136,
+            "enemy_hp": 143,
+            "native_cost_paid": 125,
+            "native_stars_paid": 125,
+            "native_card_play": 125,
+            "pre_action_hand": 125,
+            "flush_boundary": 27,
+            "post_flush_hand": 27,
+            "native_selection": 4,
+            "deck_selection_offer": 3,
+            "gold": 120,
+            "native_generated_instance": 22,
+            "early_relic_reward": 5,
+            "reward_completion": 5,
+            "rest_before_effects": 1,
+            "native_enemy_spawn": 4,
+            "selected_combat_card_transfer": 1
+          },
+          "before": {
+            "samples": 202,
+            "completed_combats": 9,
+            "success": false,
+            "last_sequence": 1319,
+            "error": "recorded play absent from native history",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after": {
+            "samples": 202,
+            "completed_combats": 9,
+            "success": false,
+            "last_sequence": 1319,
+            "error": "recorded play absent from native history",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "80e628f0de868df7",
+          "source_sha256": "ecafbedae204dd2040bb9e49e88b9c0f03cb2ee4683d82e87f55c42a8891ce20",
+          "character": "IRONCLAD",
+          "ascension": 10,
+          "listed_win": 0,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {
+            "native_selection": 5,
+            "deck_selection_offer": 4,
+            "initial_enemy": 6,
+            "opening_card_identity": 87,
+            "native_drawn_instance": 160,
+            "turn_energy": 31,
+            "player_hp": 77,
+            "enemy_hp": 99,
+            "native_cost_paid": 72,
+            "native_stars_paid": 72,
+            "native_card_play": 72,
+            "pre_action_hand": 72,
+            "flush_boundary": 26,
+            "post_flush_hand": 25,
+            "shop_payment": 3,
+            "gold": 64,
+            "early_relic_reward": 2,
+            "reward_completion": 2,
+            "native_generated_instance": 13,
+            "selected_combat_card_transfer": 1,
+            "native_enemy_spawn": 4
+          },
+          "before": {
+            "samples": 106,
+            "completed_combats": 5,
+            "success": false,
+            "last_sequence": 917,
+            "error": "combat result mismatch",
+            "restart_error": null
+          },
+          "after": {
+            "samples": 106,
+            "completed_combats": 5,
+            "success": false,
+            "last_sequence": 917,
+            "error": "combat result mismatch",
+            "restart_error": null
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "0908f3e6eaf99ee1",
+          "source_sha256": "9235159d44afd322698749bec6e9575da9917409b75189500cdf24e05dbb67e9",
+          "character": "IRONCLAD",
+          "ascension": 10,
+          "listed_win": 0,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {
+            "native_selection": 1,
+            "initial_enemy": 7,
+            "opening_card_identity": 55,
+            "native_drawn_instance": 102,
+            "turn_energy": 20,
+            "player_hp": 62,
+            "enemy_hp": 98,
+            "native_cost_paid": 62,
+            "native_stars_paid": 62,
+            "native_card_play": 62,
+            "pre_action_hand": 59,
+            "flush_boundary": 17,
+            "post_flush_hand": 16,
+            "native_generated_instance": 11,
+            "shop_payment": 1,
+            "gold": 48
+          },
+          "before": {
+            "samples": 72,
+            "completed_combats": 3,
+            "success": false,
+            "last_sequence": 576,
+            "error": "combat result mismatch",
+            "restart_error": null
+          },
+          "after": {
+            "samples": 72,
+            "completed_combats": 3,
+            "success": false,
+            "last_sequence": 576,
+            "error": "combat result mismatch",
+            "restart_error": null
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "5550e4d49cc81738",
+          "source_sha256": "31fc7c45c149175c708b5e30ab923fb632cf7ccd05f779a1999d3815ba1f7d86",
+          "character": "SILENT",
+          "ascension": 10,
+          "listed_win": 1,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {
+            "native_selection": 53,
+            "initial_enemy": 38,
+            "opening_card_identity": 515,
+            "native_drawn_instance": 700,
+            "turn_energy": 91,
+            "player_hp": 534,
+            "enemy_hp": 697,
+            "native_cost_paid": 503,
+            "native_stars_paid": 503,
+            "native_card_play": 503,
+            "pre_action_hand": 503,
+            "pre_action_energy": 294,
+            "selected_combat_card_transfer": 26,
+            "flush_boundary": 98,
+            "post_flush_hand": 97,
+            "gold": 520,
+            "native_generated_instance": 157,
+            "cancelled_selection": 6,
+            "shop_payment": 6,
+            "deck_selection_offer": 7,
+            "automatic_native_selection": 17,
+            "deferred_turn_energy": 29,
+            "deferred_energy_neutral_action": 17,
+            "early_relic_reward": 9,
+            "reward_completion": 9,
+            "native_enemy_spawn": 9,
+            "restarted_room_checkpoint": 3
+          },
+          "before": {
+            "samples": 779,
+            "completed_combats": 23,
+            "success": false,
+            "last_sequence": 5575,
+            "error": "reward mismatch",
+            "restart_error": null
+          },
+          "after": {
+            "samples": 779,
+            "completed_combats": 23,
+            "success": false,
+            "last_sequence": 5575,
+            "error": "reward mismatch",
+            "restart_error": null
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "938ec79003a175b6",
+          "source_sha256": "4d573c625153b69ef07620c8807c92bd575c2aad6b8dcc10328a685d047ec05b",
+          "character": "SILENT",
+          "ascension": 10,
+          "listed_win": 1,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {},
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 12,
+            "error": "not terminal",
+            "restart_error": "restart: missing exit/header boundary"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 12,
+            "error": "not terminal",
+            "restart_error": "restart: missing exit/header boundary"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "49a0099d8a02e011",
+          "source_sha256": "652473348a05a19c165837bc8c68280cbc8085441703f29399feedd27f62aaa1",
+          "character": "SILENT",
+          "ascension": 5,
+          "listed_win": 0,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {},
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 7,
+            "error": "event option mismatch",
+            "restart_error": null
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 7,
+            "error": "event option mismatch",
+            "restart_error": null
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "770ceb0401ec347a",
+          "source_sha256": "270df93a326a49fdb9a23585d76c9fde49a09c3c16ca0b0fcb2a6b0c44fa81a5",
+          "character": "SILENT",
+          "ascension": 10,
+          "listed_win": 0,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {
+            "initial_enemy": 9,
+            "opening_card_identity": 64,
+            "native_drawn_instance": 103,
+            "turn_energy": 19,
+            "pre_action_energy": 48,
+            "player_hp": 59,
+            "enemy_hp": 126,
+            "native_cost_paid": 59,
+            "native_stars_paid": 59,
+            "native_card_play": 59,
+            "pre_action_hand": 55,
+            "native_selection": 6,
+            "selected_combat_card_transfer": 5,
+            "flush_boundary": 18,
+            "post_flush_hand": 15,
+            "deck_selection_offer": 1,
+            "gold": 43
+          },
+          "before": {
+            "samples": 68,
+            "completed_combats": 3,
+            "success": false,
+            "last_sequence": 736,
+            "error": "unsupported reload/gap",
+            "restart_error": "restart: restart: saved deck differs from room entry"
+          },
+          "after": {
+            "samples": 68,
+            "completed_combats": 3,
+            "success": false,
+            "last_sequence": 736,
+            "error": "unsupported reload/gap",
+            "restart_error": "restart: restart: saved deck differs from room entry"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "5c22c6faf6fda7d2",
+          "source_sha256": "0ecba68d139521abf8e246bc86e11f3a1072ef4128ab43bf9c79ce1efc2aa9fd",
+          "character": "DEFECT",
+          "ascension": 1,
+          "listed_win": 1,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {},
+          "before": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 19,
+            "error": "enemy count mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after": {
+            "samples": 0,
+            "completed_combats": 0,
+            "success": false,
+            "last_sequence": 19,
+            "error": "enemy count mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "13d80bc984737997",
+          "source_sha256": "7ec524b2333f4e1e3df42df05779534e647af1ed36b665415a881fb1e9cecd86",
+          "character": "DEFECT",
+          "ascension": 5,
+          "listed_win": 1,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {
+            "initial_enemy": 5,
+            "opening_card_identity": 42,
+            "native_drawn_instance": 38,
+            "turn_energy": 7,
+            "pre_action_energy": 17,
+            "player_hp": 21,
+            "enemy_hp": 25,
+            "native_cost_paid": 17,
+            "native_stars_paid": 17,
+            "native_card_play": 17,
+            "pre_action_hand": 17,
+            "flush_boundary": 5,
+            "native_generated_instance": 5,
+            "post_flush_hand": 4,
+            "inferred_terminal_turn_end": 1,
+            "gold": 7
+          },
+          "before": {
+            "samples": 28,
+            "completed_combats": 2,
+            "success": false,
+            "last_sequence": 223,
+            "error": "enemy HP mismatch cid=5 local=40 expected=37",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after": {
+            "samples": 28,
+            "completed_combats": 2,
+            "success": false,
+            "last_sequence": 223,
+            "error": "enemy HP mismatch cid=5 local=40 expected=37",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "7222106631dad39d",
+          "source_sha256": "396e3100b965a4793d2dd74739ad298b2b462eb199f553039c05bfe5c8a18be6",
+          "character": "DEFECT",
+          "ascension": 10,
+          "listed_win": 0,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {
+            "initial_enemy": 15,
+            "opening_card_identity": 179,
+            "native_drawn_instance": 233,
+            "turn_energy": 30,
+            "pre_action_energy": 109,
+            "player_hp": 137,
+            "enemy_hp": 182,
+            "native_cost_paid": 130,
+            "native_stars_paid": 130,
+            "native_card_play": 130,
+            "pre_action_hand": 125,
+            "flush_boundary": 40,
+            "post_flush_hand": 33,
+            "gold": 129,
+            "deferred_turn_energy": 13,
+            "rest_before_effects": 2,
+            "native_selection": 6,
+            "selected_combat_card_transfer": 3,
+            "native_generated_instance": 7,
+            "early_relic_reward": 3,
+            "reward_completion": 3,
+            "deck_selection_offer": 3,
+            "deferred_energy_neutral_action": 1,
+            "native_non_draw_return": 2,
+            "native_enemy_spawn": 4
+          },
+          "before": {
+            "samples": 213,
+            "completed_combats": 9,
+            "success": false,
+            "last_sequence": 1773,
+            "error": "combat result mismatch",
+            "restart_error": null
+          },
+          "after": {
+            "samples": 213,
+            "completed_combats": 9,
+            "success": false,
+            "last_sequence": 1773,
+            "error": "combat result mismatch",
+            "restart_error": null
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "1f9e5cadc2ffa412",
+          "source_sha256": "8da50a9cfb8f2123dd3246e8db1e3b46f146a791e2d39c38e589e789b01b8d11",
+          "character": "DEFECT",
+          "ascension": 10,
+          "listed_win": 0,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {
+            "initial_enemy": 14,
+            "opening_card_identity": 138,
+            "native_drawn_instance": 245,
+            "turn_energy": 45,
+            "gold": 146,
+            "player_hp": 146,
+            "enemy_hp": 207,
+            "restarted_room_checkpoint": 2,
+            "native_cost_paid": 152,
+            "native_stars_paid": 152,
+            "native_card_play": 152,
+            "pre_action_hand": 132,
+            "flush_boundary": 39,
+            "native_generated_instance": 14,
+            "post_flush_hand": 36,
+            "inferred_terminal_turn_end": 1,
+            "shop_payment": 2,
+            "native_selection": 5,
+            "selected_combat_card_transfer": 3,
+            "native_non_draw_return": 2,
+            "native_enemy_spawn": 5,
+            "early_relic_reward": 2,
+            "reward_completion": 2,
+            "deck_selection_offer": 1,
+            "rest_before_effects": 1,
+            "cancelled_selection": 1,
+            "terminal_hp_deck_relics_gold_potions": 1
+          },
+          "before": {
+            "samples": 233,
+            "completed_combats": 9,
+            "success": true,
+            "last_sequence": 1685,
+            "error": null,
+            "restart_error": null
+          },
+          "after": {
+            "samples": 233,
+            "completed_combats": 9,
+            "success": true,
+            "last_sequence": 1685,
+            "error": null,
+            "restart_error": null
+          },
+          "samples_equal_after_runtime_ref_normalization": false,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "4ee455089e2ee6e2",
+          "source_sha256": "b76a0114f7551d5009ff295be053ddc19499580c8cb076fd5c8306c999df8060",
+          "character": "NECROBINDER",
+          "ascension": 10,
+          "listed_win": 1,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {
+            "initial_enemy": 5,
+            "opening_card_identity": 35,
+            "native_drawn_instance": 50,
+            "turn_energy": 10,
+            "pre_action_energy": 22,
+            "player_hp": 27,
+            "enemy_hp": 29,
+            "native_cost_paid": 24,
+            "native_stars_paid": 24,
+            "native_card_play": 24,
+            "pre_action_hand": 24,
+            "flush_boundary": 7,
+            "post_flush_hand": 7,
+            "native_selection": 1,
+            "deck_selection_offer": 1,
+            "gold": 21,
+            "native_generated_instance": 4
+          },
+          "before": {
+            "samples": 43,
+            "completed_combats": 3,
+            "success": false,
+            "last_sequence": 350,
+            "error": "not terminal",
+            "restart_error": "restart: room identity changed"
+          },
+          "after": {
+            "samples": 43,
+            "completed_combats": 3,
+            "success": false,
+            "last_sequence": 350,
+            "error": "not terminal",
+            "restart_error": "restart: room identity changed"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "67c977c44dbb4eac",
+          "source_sha256": "2eef81bfd8e6269a2ccb6290fce032cf923a81e301e47d29a53a237509185679",
+          "character": "NECROBINDER",
+          "ascension": 10,
+          "listed_win": 1,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {
+            "initial_enemy": 29,
+            "opening_card_identity": 314,
+            "native_drawn_instance": 626,
+            "turn_energy": 77,
+            "pre_action_energy": 306,
+            "player_hp": 382,
+            "enemy_hp": 570,
+            "native_cost_paid": 361,
+            "native_stars_paid": 361,
+            "native_card_play": 361,
+            "pre_action_hand": 361,
+            "flush_boundary": 87,
+            "post_flush_hand": 83,
+            "native_selection": 29,
+            "deck_selection_offer": 8,
+            "gold": 362,
+            "restarted_room_checkpoint": 2,
+            "native_generated_instance": 30,
+            "native_enemy_spawn": 8,
+            "deferred_turn_energy": 24,
+            "early_relic_reward": 5,
+            "reward_completion": 5,
+            "deferred_energy_neutral_action": 18,
+            "selected_combat_card_transfer": 20,
+            "cancelled_selection": 1
+          },
+          "before": {
+            "samples": 587,
+            "completed_combats": 18,
+            "success": false,
+            "last_sequence": 4735,
+            "error": "recorded selection absent from native history",
+            "restart_error": "restart: unsupported room"
+          },
+          "after": {
+            "samples": 587,
+            "completed_combats": 18,
+            "success": false,
+            "last_sequence": 4735,
+            "error": "recorded selection absent from native history",
+            "restart_error": "restart: unsupported room"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "576b407af8d1ca8c",
+          "source_sha256": "9aa516ab99b5d7426d0eea19b8fc093804828ce1c1c1001db013a701d1d4756e",
+          "character": "NECROBINDER",
+          "ascension": 7,
+          "listed_win": 0,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {
+            "initial_enemy": 2,
+            "opening_card_identity": 11,
+            "native_drawn_instance": 20,
+            "turn_energy": 4,
+            "player_hp": 11,
+            "enemy_hp": 17,
+            "native_cost_paid": 10,
+            "native_stars_paid": 10,
+            "native_card_play": 10,
+            "pre_action_hand": 10,
+            "flush_boundary": 3,
+            "post_flush_hand": 3,
+            "native_selection": 1
+          },
+          "before": {
+            "samples": 15,
+            "completed_combats": 1,
+            "success": false,
+            "last_sequence": 142,
+            "error": "acquire without pending card reward",
+            "restart_error": null
+          },
+          "after": {
+            "samples": 15,
+            "completed_combats": 1,
+            "success": false,
+            "last_sequence": 142,
+            "error": "acquire without pending card reward",
+            "restart_error": null
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "10d23f58871a6c2b",
+          "source_sha256": "ecfca209552384968ebb01d0b5769499486ea141a06ab8ac0029430da05e6c33",
+          "character": "NECROBINDER",
+          "ascension": 10,
+          "listed_win": 0,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {
+            "initial_enemy": 7,
+            "opening_card_identity": 70,
+            "native_drawn_instance": 157,
+            "turn_energy": 26,
+            "gold": 88,
+            "player_hp": 88,
+            "enemy_hp": 102,
+            "native_cost_paid": 82,
+            "native_stars_paid": 82,
+            "native_card_play": 82,
+            "pre_action_hand": 82,
+            "flush_boundary": 25,
+            "post_flush_hand": 21,
+            "restarted_room_checkpoint": 1,
+            "native_generated_instance": 11,
+            "shop_payment": 2
+          },
+          "before": {
+            "samples": 99,
+            "completed_combats": 4,
+            "success": false,
+            "last_sequence": 993,
+            "error": "ambiguous potion instance",
+            "restart_error": "restart: missing exit/header boundary"
+          },
+          "after": {
+            "samples": 99,
+            "completed_combats": 4,
+            "success": false,
+            "last_sequence": 993,
+            "error": "ambiguous potion instance",
+            "restart_error": "restart: missing exit/header boundary"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "228dae00568cacb1",
+          "source_sha256": "4fd4a2e67fe06c7d249b872b7159fe0262b8e67774cdb419b19f900b67d65bf0",
+          "character": "REGENT",
+          "ascension": 10,
+          "listed_win": 1,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {
+            "early_relic_reward": 5,
+            "reward_completion": 5,
+            "initial_enemy": 13,
+            "opening_card_identity": 158,
+            "native_drawn_instance": 253,
+            "turn_energy": 42,
+            "pre_action_energy": 123,
+            "player_hp": 189,
+            "enemy_hp": 212,
+            "native_cost_paid": 174,
+            "native_stars_paid": 174,
+            "native_card_play": 174,
+            "pre_action_hand": 174,
+            "native_generated_instance": 84,
+            "flush_boundary": 34,
+            "post_flush_hand": 34,
+            "native_selection": 29,
+            "deck_selection_offer": 3,
+            "shop_payment": 1,
+            "gold": 171,
+            "selected_combat_card_transfer": 27,
+            "transformed_instance": 8,
+            "native_non_draw_return": 4,
+            "rest_before_effects": 2,
+            "native_enemy_spawn": 4,
+            "forged_damage": 18,
+            "deferred_turn_energy": 1
+          },
+          "before": {
+            "samples": 300,
+            "completed_combats": 9,
+            "success": false,
+            "last_sequence": 1858,
+            "error": "recorded selection absent from native history",
+            "restart_error": "restart: unsupported room"
+          },
+          "after": {
+            "samples": 300,
+            "completed_combats": 9,
+            "success": false,
+            "last_sequence": 1858,
+            "error": "recorded selection absent from native history",
+            "restart_error": "restart: unsupported room"
+          },
+          "samples_equal_after_runtime_ref_normalization": false,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "c323ab6941984e44",
+          "source_sha256": "a01e11dbe072d9b7cf5109b71fdae19af78469af3f59a18bed9d4fd66106369f",
+          "character": "REGENT",
+          "ascension": 5,
+          "listed_win": 1,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {
+            "native_selection": 2,
+            "deck_selection_offer": 2,
+            "initial_enemy": 11,
+            "opening_card_identity": 95,
+            "native_drawn_instance": 137,
+            "turn_energy": 25,
+            "player_hp": 89,
+            "enemy_hp": 127,
+            "native_cost_paid": 81,
+            "native_stars_paid": 81,
+            "native_card_play": 81,
+            "pre_action_hand": 80,
+            "flush_boundary": 19,
+            "post_flush_hand": 19,
+            "gold": 76,
+            "shop_payment": 3,
+            "native_generated_instance": 6,
+            "forged_damage": 17,
+            "early_relic_reward": 2,
+            "reward_completion": 2,
+            "rest_before_effects": 1
+          },
+          "before": {
+            "samples": 150,
+            "completed_combats": 6,
+            "success": false,
+            "last_sequence": 907,
+            "error": "reward mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "after": {
+            "samples": 150,
+            "completed_combats": 6,
+            "success": false,
+            "last_sequence": 907,
+            "error": "reward mismatch",
+            "restart_error": "abandoned attempt failed validation"
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "9e392b44012ac25b",
+          "source_sha256": "a955996e37bcb0a587b8f74e59a46d09f6e55d1bb172697f39988487ecd48cf1",
+          "character": "REGENT",
+          "ascension": 10,
+          "listed_win": 0,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {
+            "initial_enemy": 6,
+            "opening_card_identity": 50,
+            "native_drawn_instance": 90,
+            "turn_energy": 18,
+            "pre_action_energy": 43,
+            "player_hp": 55,
+            "enemy_hp": 63,
+            "native_cost_paid": 51,
+            "native_stars_paid": 51,
+            "native_card_play": 51,
+            "pre_action_hand": 51,
+            "flush_boundary": 14,
+            "post_flush_hand": 14,
+            "gold": 39
+          },
+          "before": {
+            "samples": 84,
+            "completed_combats": 4,
+            "success": false,
+            "last_sequence": 583,
+            "error": "acquire without pending card reward",
+            "restart_error": null
+          },
+          "after": {
+            "samples": 84,
+            "completed_combats": 4,
+            "success": false,
+            "last_sequence": 583,
+            "error": "acquire without pending card reward",
+            "restart_error": null
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        },
+        {
+          "run_hash": "2a05b0b9bfe6c124",
+          "source_sha256": "b34dd54fc1d3ad4490b63b2ed1b61f2dae5f22beafa7691628a5bd552919d293",
+          "character": "REGENT",
+          "ascension": 10,
+          "listed_win": 0,
+          "normalized_navigation": [],
+          "inferred_room_depths": [],
+          "checks": {
+            "native_selection": 4,
+            "initial_enemy": 4,
+            "opening_card_identity": 57,
+            "native_drawn_instance": 113,
+            "turn_energy": 22,
+            "player_hp": 71,
+            "enemy_hp": 86,
+            "native_cost_paid": 66,
+            "native_stars_paid": 66,
+            "native_card_play": 66,
+            "pre_action_hand": 66,
+            "flush_boundary": 19,
+            "post_flush_hand": 18,
+            "gold": 53,
+            "selected_combat_card_transfer": 3,
+            "transformed_instance": 3,
+            "native_generated_instance": 14,
+            "native_enemy_spawn": 4,
+            "terminal_hp_deck_relics_gold_potions": 1
+          },
+          "before": {
+            "samples": 107,
+            "completed_combats": 4,
+            "success": true,
+            "last_sequence": 645,
+            "error": null,
+            "restart_error": null
+          },
+          "after": {
+            "samples": 107,
+            "completed_combats": 4,
+            "success": true,
+            "last_sequence": 645,
+            "error": null,
+            "restart_error": null
+          },
+          "samples_equal_after_runtime_ref_normalization": true,
+          "submitted_action_summaries_equal": true,
+          "sample_sequences_equal": true
+        }
+      ]
+    }
+  },
+  "engine_fingerprint": {
+    "GodotSharp.dll": "cff88d1b3c56cf676b5264c691a8c84c60d8c366bb2d15ada14a42509cbbb20e",
+    "Sts2Headless.dll": "2b1d5cbda960e99c19cbfa50088bb516e445dd351441fa315c05e76c3e027c41",
+    "sts2.dll": "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711"
+  },
+  "recorder_source_evidence": [
+    {
+      "recorder_version": 6,
+      "commit": "d630f60df7a465ec65eeadfd80526a632164886d",
+      "source_path": "Code/Replay/ReplayHooks.cs",
+      "url": "https://raw.githubusercontent.com/ptrlrd/spire-codex-mod/d630f60df7a465ec65eeadfd80526a632164886d/Code/Replay/ReplayHooks.cs",
+      "sha256": "e60a8c268ff488a4b6119869c4ac7649c7247aafeb0013a793d46b35be59a50e",
+      "relevant_line_ranges": [
+        [
+          263,
+          271
+        ],
+        [
+          945,
+          962
+        ],
+        [
+          982,
+          996
+        ]
+      ]
+    },
+    {
+      "recorder_version": 7,
+      "commit": "8600222a8a201cb9fedfa1d1a2393fe97454a5de",
+      "source_path": "Code/Replay/ReplayHooks.cs",
+      "url": "https://raw.githubusercontent.com/ptrlrd/spire-codex-mod/8600222a8a201cb9fedfa1d1a2393fe97454a5de/Code/Replay/ReplayHooks.cs",
+      "sha256": "fae3b82aede5192e235943bf2a1a6815e379f6f7027603dc9fea51e22b30fa37",
+      "relevant_line_ranges": [
+        [
+          186,
+          191
+        ],
+        [
+          1218,
+          1237
+        ]
+      ]
+    }
+  ],
+  "validation": {
+    "tests_passed": 262,
+    "ruff": "passed",
+    "mypy_replay_admission": "passed",
+    "independent_review": "no_blocking_findings",
+    "game_dll_unchanged": true,
+    "headless_and_dependency_binaries_rebuilt": true
+  }
+}

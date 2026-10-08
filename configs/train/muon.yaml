@@ -1,13 +1,15 @@
+# Fresh imitation baseline. Run from the repository root; do not use --resume initially.
+# PPO's maintained config consumes this run's exported model after training completes.
 model:
-  dimension: 128
+  dimension: 64
   identity_embedding_dim: 32
   category_embedding_dim: 16
   number_embedding_dim: 16
-  encoder_layers: 6
+  encoder_layers: 10
   decoder_layers: 2
-  heads: 8
-  max_entities: 1024
-  max_action_tokens: 16
+  heads: 4
+  max_entities: 2048
+  max_action_tokens: 128
 
 optimizer:
   name: muon
@@ -23,8 +25,8 @@ schedule:
   min_lr_ratio: 0.1
 
 training:
-  epochs: 4
-  batch_size: 32
+  epochs: 6
+  batch_size: 64
   seed: 42
   device: mps
   threads: 4
@@ -37,12 +39,12 @@ data:
   dataset: .local/data/replay-decisions-2026-10-04
   shuffle_buffer: 256
   shuffle_mode: global
-  validation_fraction: 0.05
+  validation_fraction: 0.1
   split_seed: 42
   allow_vocabulary_exclusions: false
 
 output:
-  directory: .local/training/muon-gru-bias-swiglu-split-d128-scheduled
+  directory: .local/training/imitation-baseline
 
 logging:
   tensorboard: false

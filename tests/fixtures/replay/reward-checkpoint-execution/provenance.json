@@ -1,0 +1,28 @@
+{
+  "source-667": {
+    "original_gzip_sha256": "2104cc24159d89c31063f1551125de80c4fd4a282ba059b00912d4f9a78cd5f8",
+    "original_frame": ".local/data/reward-checkpoint-54316-capture-complete-initial/source-667.json.gz",
+    "projection": "Complete actual canonical state object retained; other capture locals excluded."
+  },
+  "source-672": {
+    "original_gzip_sha256": "3923a2800528eba83c5341061411e360ff2ac512949a2e1be6de3f0021e92c1e",
+    "original_frame": ".local/data/reward-checkpoint-54316-capture-complete-initial/source-672.json.gz",
+    "projection": "Complete actual canonical state object retained; other capture locals excluded."
+  },
+  "after-restore": {
+    "original_gzip_sha256": "f5340bf6edff356e461775e8a7c87a28d16e837dde9c39344f36e00d656308d6",
+    "original_frame": ".local/data/reward-checkpoint-54316-capture-complete-initial/after-restore.json.gz",
+    "projection": "Complete actual canonical state object retained; other capture locals excluded."
+  },
+  "fixture_sha256": "9a86ef1506c683a5713df8f301337c4d12637aed8c741bf9066f6af9eb44c8a1",
+  "raw_source_sha256": "cbb66a045e9478040f104c0e3a6aacbc1a6033ba886a4d5af27152d6db2513b2",
+  "raw_fixture": "../reward-checkpoint-source-54316c8606c1d13e.jsonl.gz",
+  "native_build_sha256": "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711",
+  "resume_sequence": 674,
+  "capture_action_ordinal": 17,
+  "driver_actual_exit": 0,
+  "native_pid": 9965,
+  "native_actual_exit": 0,
+  "test_intermediate_states": "Synthetic unit fixtures, not actual native response captures.",
+  "projection": "Actual canonical state objects from three persisted capture frames; no source model labels or other capture locals retained."
+}

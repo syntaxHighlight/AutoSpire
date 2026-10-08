@@ -1,26 +1,29 @@
-# Start with 10 acceptance rounds. After reviewing results, resume with --rounds 110
-# for 100 additional rounds. All five characters use A0 and full unlocks.
-# Supply a real imitation artifact via --model; existing test runs are not selected.
-model: .local/training/pretrained/model
-output: .local/rl/first
+# Fresh PPO baseline: first complete configs/train/muon.yaml, then start without --resume.
+# Five evaluation games per character show trends only. For a separate confirmation run,
+# override --eval-games-per-character 20 and use a new --output directory.
+# All five characters use A0 and full unlocks. No automatic chaining of stages.
+model: .local/training/imitation-baseline/model
+output: .local/rl/ppo-baseline
 engine: vendor/sts2-cli
 device: cpu
-threads: 2
-num_envs: 4
-rollout_size: 256
+threads: 4
+num_envs: 8
+rollout_size: 1024
 rounds: 10
 seed: 42
 reward_per_floor: 0.005
 max_episode_actions: 10000
+rest_site_guard: true
+crystal_controller: visible-v1
 engine_timeout: 30.0
 eval_every: 10
-eval_games_per_character: 20
+eval_games_per_character: 5
 eval_minimum_games: 20
 bootstrap_samples: 2000
 trackio: true
 dashboard: true
 # Opt in after comparing warmup and steady-state costs for the intended model/device.
-compile: false
+compile: true
 compile_backend: inductor
 diagnostics: true
 probe_every: 10
@@ -35,4 +38,4 @@ ppo:
   max_grad_norm: 0.5
   target_kl: 0.02
   epochs: 4
-  minibatch_size: 16
+  minibatch_size: 64

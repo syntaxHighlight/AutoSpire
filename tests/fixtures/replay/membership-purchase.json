@@ -1,0 +1,3119 @@
+{
+  "source": [
+    {
+      "t": "room",
+      "s": 703,
+      "ms": 323275,
+      "floor": 14,
+      "act": 1,
+      "kind": "merchant",
+      "coord": "0,13"
+    },
+    {
+      "t": "shop",
+      "s": 704,
+      "ms": 323297,
+      "floor": 14,
+      "act": 1,
+      "gold": 324,
+      "removal_cost": 100,
+      "removal_stocked": true,
+      "cards": [
+        {
+          "slot": 0,
+          "id": "SPITE",
+          "cost": 38,
+          "stocked": true,
+          "sale": true,
+          "pool": "character"
+        },
+        {
+          "slot": 1,
+          "id": "MOLTEN_FIST",
+          "cost": 49,
+          "stocked": true,
+          "sale": false,
+          "pool": "character"
+        },
+        {
+          "slot": 2,
+          "id": "TREMBLE",
+          "cost": 50,
+          "stocked": true,
+          "sale": false,
+          "pool": "character"
+        },
+        {
+          "slot": 3,
+          "id": "BLOOD_WALL",
+          "cost": 52,
+          "stocked": true,
+          "sale": false,
+          "pool": "character"
+        },
+        {
+          "slot": 4,
+          "id": "INFLAME",
+          "cost": 74,
+          "stocked": true,
+          "sale": false,
+          "pool": "character"
+        },
+        {
+          "slot": 5,
+          "id": "PRODUCTION",
+          "cost": 90,
+          "stocked": true,
+          "sale": false,
+          "pool": "colorless"
+        },
+        {
+          "slot": 6,
+          "id": "ENTROPY",
+          "cost": 171,
+          "stocked": true,
+          "sale": false,
+          "pool": "colorless"
+        }
+      ],
+      "relics": [
+        {
+          "slot": 0,
+          "id": "PAPER_PHROG",
+          "cost": 199,
+          "stocked": true,
+          "sale": false
+        },
+        {
+          "slot": 1,
+          "id": "WAR_PAINT",
+          "cost": 180,
+          "stocked": true,
+          "sale": false
+        },
+        {
+          "slot": 2,
+          "id": "MEMBERSHIP_CARD",
+          "cost": 208,
+          "stocked": true,
+          "sale": false
+        }
+      ],
+      "potions": [
+        {
+          "slot": 0,
+          "id": "VULNERABLE_POTION",
+          "cost": 50,
+          "stocked": true,
+          "sale": false
+        },
+        {
+          "slot": 1,
+          "id": "SPEED_POTION",
+          "cost": 50,
+          "stocked": true,
+          "sale": false
+        },
+        {
+          "slot": 2,
+          "id": "COLORLESS_POTION",
+          "cost": 50,
+          "stocked": true,
+          "sale": false
+        }
+      ]
+    },
+    {
+      "t": "relic",
+      "s": 705,
+      "ms": 328828,
+      "floor": 14,
+      "act": 1,
+      "id": "MEMBERSHIP_CARD"
+    },
+    {
+      "t": "buy",
+      "s": 706,
+      "ms": 328831,
+      "floor": 14,
+      "act": 1,
+      "kind": "relic",
+      "slot": 2,
+      "id": "MEMBERSHIP_CARD",
+      "cost_current": 104,
+      "cost_resource": "gold",
+      "gold_on_hand": 116
+    },
+    {
+      "t": "shop",
+      "s": 707,
+      "ms": 328878,
+      "floor": 14,
+      "act": 1,
+      "gold": 116,
+      "removal_cost": 50,
+      "removal_stocked": true,
+      "cards": [
+        {
+          "slot": 0,
+          "id": "SPITE",
+          "cost": 19,
+          "stocked": true,
+          "sale": true,
+          "pool": "character"
+        },
+        {
+          "slot": 1,
+          "id": "MOLTEN_FIST",
+          "cost": 24,
+          "stocked": true,
+          "sale": false,
+          "pool": "character"
+        },
+        {
+          "slot": 2,
+          "id": "TREMBLE",
+          "cost": 25,
+          "stocked": true,
+          "sale": false,
+          "pool": "character"
+        },
+        {
+          "slot": 3,
+          "id": "BLOOD_WALL",
+          "cost": 26,
+          "stocked": true,
+          "sale": false,
+          "pool": "character"
+        },
+        {
+          "slot": 4,
+          "id": "INFLAME",
+          "cost": 37,
+          "stocked": true,
+          "sale": false,
+          "pool": "character"
+        },
+        {
+          "slot": 5,
+          "id": "PRODUCTION",
+          "cost": 45,
+          "stocked": true,
+          "sale": false,
+          "pool": "colorless"
+        },
+        {
+          "slot": 6,
+          "id": "ENTROPY",
+          "cost": 85,
+          "stocked": true,
+          "sale": false,
+          "pool": "colorless"
+        }
+      ],
+      "relics": [
+        {
+          "slot": 0,
+          "id": "PAPER_PHROG",
+          "cost": 99,
+          "stocked": true,
+          "sale": false
+        },
+        {
+          "slot": 1,
+          "id": "WAR_PAINT",
+          "cost": 90,
+          "stocked": true,
+          "sale": false
+        },
+        {
+          "slot": 2,
+          "cost": 104,
+          "stocked": false,
+          "sale": false
+        }
+      ],
+      "potions": [
+        {
+          "slot": 0,
+          "id": "VULNERABLE_POTION",
+          "cost": 25,
+          "stocked": true,
+          "sale": false
+        },
+        {
+          "slot": 1,
+          "id": "SPEED_POTION",
+          "cost": 25,
+          "stocked": true,
+          "sale": false
+        },
+        {
+          "slot": 2,
+          "id": "COLORLESS_POTION",
+          "cost": 25,
+          "stocked": true,
+          "sale": false
+        }
+      ]
+    }
+  ],
+  "before": {
+    "cards": [
+      {
+        "index": 0,
+        "name": "Spite",
+        "type": "Attack",
+        "rarity": "Uncommon",
+        "card_cost": 0,
+        "description": "Deal {Damage:diff()} damage.\nIf you lost HP this turn,\nhits {Repeat:diff()} times.",
+        "stats": {
+          "damage": 5,
+          "repeat": 2
+        },
+        "keywords": null,
+        "after_upgrade": {
+          "cost": 0,
+          "stats": {
+            "damage": 5,
+            "repeat": 3
+          },
+          "description": "Deal {Damage:diff()} damage.\nIf you lost HP this turn,\nhits {Repeat:diff()} times.",
+          "added_keywords": null,
+          "removed_keywords": null
+        },
+        "cost": 38,
+        "is_stocked": true,
+        "on_sale": true
+      },
+      {
+        "index": 1,
+        "name": "Molten Fist",
+        "type": "Attack",
+        "rarity": "Common",
+        "card_cost": 1,
+        "description": "Deal {Damage:diff()} damage.\nDouble the enemy's Vulnerable.",
+        "stats": {
+          "damage": 10
+        },
+        "keywords": [
+          "Exhaust"
+        ],
+        "after_upgrade": {
+          "cost": 1,
+          "stats": {
+            "damage": 14
+          },
+          "description": "Deal {Damage:diff()} damage.\nDouble the enemy's Vulnerable.",
+          "added_keywords": null,
+          "removed_keywords": null
+        },
+        "cost": 49,
+        "is_stocked": true,
+        "on_sale": false
+      },
+      {
+        "index": 2,
+        "name": "Tremble",
+        "type": "Skill",
+        "rarity": "Common",
+        "card_cost": 1,
+        "description": "Apply {VulnerablePower:diff()} Vulnerable.",
+        "stats": {
+          "vulnerablepower": 3
+        },
+        "keywords": [
+          "Exhaust"
+        ],
+        "after_upgrade": {
+          "cost": 1,
+          "stats": {
+            "vulnerablepower": 4
+          },
+          "description": "Apply {VulnerablePower:diff()} Vulnerable.",
+          "added_keywords": null,
+          "removed_keywords": null
+        },
+        "cost": 50,
+        "is_stocked": true,
+        "on_sale": false
+      },
+      {
+        "index": 3,
+        "name": "Blood Wall",
+        "type": "Skill",
+        "rarity": "Common",
+        "card_cost": 2,
+        "description": "Lose {HpLoss:diff()} HP.\nGain {Block:diff()} Block.",
+        "stats": {
+          "hploss": 2,
+          "block": 16
+        },
+        "keywords": null,
+        "after_upgrade": {
+          "cost": 2,
+          "stats": {
+            "hploss": 2,
+            "block": 20
+          },
+          "description": "Lose {HpLoss:diff()} HP.\nGain {Block:diff()} Block.",
+          "added_keywords": null,
+          "removed_keywords": null
+        },
+        "cost": 52,
+        "is_stocked": true,
+        "on_sale": false
+      },
+      {
+        "index": 4,
+        "name": "Inflame",
+        "type": "Power",
+        "rarity": "Uncommon",
+        "card_cost": 1,
+        "description": "Gain {StrengthPower:diff()} Strength.",
+        "stats": {
+          "strengthpower": 2
+        },
+        "keywords": null,
+        "after_upgrade": {
+          "cost": 1,
+          "stats": {
+            "strengthpower": 3
+          },
+          "description": "Gain {StrengthPower:diff()} Strength.",
+          "added_keywords": null,
+          "removed_keywords": null
+        },
+        "cost": 74,
+        "is_stocked": true,
+        "on_sale": false
+      },
+      {
+        "index": 5,
+        "name": "Production",
+        "type": "Skill",
+        "rarity": "Uncommon",
+        "card_cost": 0,
+        "description": "Gain {Energy:energyIcons()}.",
+        "stats": {
+          "energy": 2
+        },
+        "keywords": [
+          "Exhaust"
+        ],
+        "after_upgrade": {
+          "cost": 0,
+          "stats": {
+            "energy": 3
+          },
+          "description": "Gain {Energy:energyIcons()}.",
+          "added_keywords": null,
+          "removed_keywords": null
+        },
+        "cost": 90,
+        "is_stocked": true,
+        "on_sale": false
+      },
+      {
+        "index": 6,
+        "name": "Entropy",
+        "type": "Power",
+        "rarity": "Rare",
+        "card_cost": 1,
+        "description": "At the start of your turn, Transform {Cards:diff()} {Cards:plural:card|cards} in your Hand.",
+        "stats": {
+          "cards": 1
+        },
+        "keywords": null,
+        "after_upgrade": {
+          "cost": 1,
+          "stats": {
+            "cards": 1
+          },
+          "description": "At the start of your turn, Transform {Cards:diff()} {Cards:plural:card|cards} in your Hand.",
+          "added_keywords": [
+            "Innate"
+          ],
+          "removed_keywords": null
+        },
+        "cost": 171,
+        "is_stocked": true,
+        "on_sale": false
+      }
+    ],
+    "relics": [
+      {
+        "index": 0,
+        "name": "Paper Phrog",
+        "description": "Enemies with Vulnerable take 75% more damage rather than 50%.",
+        "cost": 199,
+        "is_stocked": true
+      },
+      {
+        "index": 1,
+        "name": "War Paint",
+        "description": "Upon pickup, Upgrade {Cards} random {Cards:plural:Skill|Skills}.",
+        "cost": 180,
+        "is_stocked": true
+      },
+      {
+        "index": 2,
+        "name": "Membership Card",
+        "description": "{Discount}% discount on all products!",
+        "cost": 208,
+        "is_stocked": true
+      }
+    ],
+    "potions": [
+      {
+        "index": 0,
+        "name": "Vulnerable Potion",
+        "description": "Apply {VulnerablePower} Vulnerable.",
+        "cost": 50,
+        "is_stocked": true
+      },
+      {
+        "index": 1,
+        "name": "Speed Potion",
+        "description": "Gain {DexterityPower} Dexterity. At the end of your turn, lose {DexterityPower} Dexterity.",
+        "cost": 50,
+        "is_stocked": true
+      },
+      {
+        "index": 2,
+        "name": "Colorless Potion",
+        "description": "Choose 1 of 3 random Colorless cards to add into your Hand. It's free to play this turn.",
+        "cost": 50,
+        "is_stocked": true
+      }
+    ],
+    "card_removal_cost": 100,
+    "replay_evidence": {
+      "gold_history_version": 1,
+      "gold_changes": [
+        {
+          "cursor": 0,
+          "before": 99,
+          "after": 109,
+          "delta": 10,
+          "operation": "gain_gold",
+          "requested": 10,
+          "loss_type": null,
+          "was_stolen_back": false,
+          "player_ref": "e1db1ac958fc4bccbb06518525962319",
+          "player_kind": "CHARACTER.IRONCLAD",
+          "act": 1,
+          "floor": 2,
+          "act_floor": 2,
+          "room_type": "Monster",
+          "room_kind": "ENCOUNTER.SLIMES_WEAK",
+          "round": 3,
+          "cause_ref": null,
+          "cause_kind": null,
+          "actor_ref": null,
+          "actor_kind": null,
+          "actor_slot": null
+        },
+        {
+          "cursor": 1,
+          "before": 109,
+          "after": 119,
+          "delta": 10,
+          "operation": "gain_gold",
+          "requested": 10,
+          "loss_type": null,
+          "was_stolen_back": false,
+          "player_ref": "e1db1ac958fc4bccbb06518525962319",
+          "player_kind": "CHARACTER.IRONCLAD",
+          "act": 1,
+          "floor": 4,
+          "act_floor": 4,
+          "room_type": "Monster",
+          "room_kind": "ENCOUNTER.SHRINKER_BEETLE_WEAK",
+          "round": 2,
+          "cause_ref": null,
+          "cause_kind": null,
+          "actor_ref": null,
+          "actor_kind": null,
+          "actor_slot": null
+        },
+        {
+          "cursor": 2,
+          "before": 119,
+          "after": 129,
+          "delta": 10,
+          "operation": "gain_gold",
+          "requested": 10,
+          "loss_type": null,
+          "was_stolen_back": false,
+          "player_ref": "e1db1ac958fc4bccbb06518525962319",
+          "player_kind": "CHARACTER.IRONCLAD",
+          "act": 1,
+          "floor": 6,
+          "act_floor": 6,
+          "room_type": "Monster",
+          "room_kind": "ENCOUNTER.NIBBITS_WEAK",
+          "round": 4,
+          "cause_ref": null,
+          "cause_kind": null,
+          "actor_ref": null,
+          "actor_kind": null,
+          "actor_slot": null
+        },
+        {
+          "cursor": 3,
+          "before": 129,
+          "after": 155,
+          "delta": 26,
+          "operation": "gain_gold",
+          "requested": 26,
+          "loss_type": null,
+          "was_stolen_back": false,
+          "player_ref": "e1db1ac958fc4bccbb06518525962319",
+          "player_kind": "CHARACTER.IRONCLAD",
+          "act": 1,
+          "floor": 8,
+          "act_floor": 8,
+          "room_type": "Elite",
+          "room_kind": "ENCOUNTER.BYGONE_EFFIGY_ELITE",
+          "round": 5,
+          "cause_ref": null,
+          "cause_kind": null,
+          "actor_ref": null,
+          "actor_kind": null,
+          "actor_slot": null
+        },
+        {
+          "cursor": 4,
+          "before": 155,
+          "after": 170,
+          "delta": 15,
+          "operation": "gain_gold",
+          "requested": 15,
+          "loss_type": null,
+          "was_stolen_back": false,
+          "player_ref": "e1db1ac958fc4bccbb06518525962319",
+          "player_kind": "CHARACTER.IRONCLAD",
+          "act": 1,
+          "floor": 8,
+          "act_floor": 8,
+          "room_type": "Elite",
+          "room_kind": "ENCOUNTER.BYGONE_EFFIGY_ELITE",
+          "round": 5,
+          "cause_ref": null,
+          "cause_kind": null,
+          "actor_ref": null,
+          "actor_kind": null,
+          "actor_slot": null
+        },
+        {
+          "cursor": 5,
+          "before": 170,
+          "after": 203,
+          "delta": 33,
+          "operation": "gain_gold",
+          "requested": 33,
+          "loss_type": null,
+          "was_stolen_back": false,
+          "player_ref": "e1db1ac958fc4bccbb06518525962319",
+          "player_kind": "CHARACTER.IRONCLAD",
+          "act": 1,
+          "floor": 10,
+          "act_floor": 10,
+          "room_type": "Treasure",
+          "room_kind": null,
+          "round": null,
+          "cause_ref": null,
+          "cause_kind": null,
+          "actor_ref": null,
+          "actor_kind": null,
+          "actor_slot": null
+        },
+        {
+          "cursor": 6,
+          "before": 203,
+          "after": 234,
+          "delta": 31,
+          "operation": "gain_gold",
+          "requested": 31,
+          "loss_type": null,
+          "was_stolen_back": false,
+          "player_ref": "e1db1ac958fc4bccbb06518525962319",
+          "player_kind": "CHARACTER.IRONCLAD",
+          "act": 1,
+          "floor": 11,
+          "act_floor": 11,
+          "room_type": "Elite",
+          "room_kind": "ENCOUNTER.PHROG_PARASITE_ELITE",
+          "round": 7,
+          "cause_ref": null,
+          "cause_kind": null,
+          "actor_ref": null,
+          "actor_kind": null,
+          "actor_slot": null
+        },
+        {
+          "cursor": 7,
+          "before": 234,
+          "after": 249,
+          "delta": 15,
+          "operation": "gain_gold",
+          "requested": 15,
+          "loss_type": null,
+          "was_stolen_back": false,
+          "player_ref": "e1db1ac958fc4bccbb06518525962319",
+          "player_kind": "CHARACTER.IRONCLAD",
+          "act": 1,
+          "floor": 11,
+          "act_floor": 11,
+          "room_type": "Elite",
+          "room_kind": "ENCOUNTER.PHROG_PARASITE_ELITE",
+          "round": 7,
+          "cause_ref": null,
+          "cause_kind": null,
+          "actor_ref": null,
+          "actor_kind": null,
+          "actor_slot": null
+        },
+        {
+          "cursor": 8,
+          "before": 249,
+          "after": 264,
+          "delta": 15,
+          "operation": "gain_gold",
+          "requested": 15,
+          "loss_type": null,
+          "was_stolen_back": false,
+          "player_ref": "e1db1ac958fc4bccbb06518525962319",
+          "player_kind": "CHARACTER.IRONCLAD",
+          "act": 1,
+          "floor": 11,
+          "act_floor": 11,
+          "room_type": "Elite",
+          "room_kind": "ENCOUNTER.PHROG_PARASITE_ELITE",
+          "round": 7,
+          "cause_ref": null,
+          "cause_kind": null,
+          "actor_ref": null,
+          "actor_kind": null,
+          "actor_slot": null
+        },
+        {
+          "cursor": 9,
+          "before": 264,
+          "after": 294,
+          "delta": 30,
+          "operation": "gain_gold",
+          "requested": 30,
+          "loss_type": null,
+          "was_stolen_back": false,
+          "player_ref": "e1db1ac958fc4bccbb06518525962319",
+          "player_kind": "CHARACTER.IRONCLAD",
+          "act": 1,
+          "floor": 13,
+          "act_floor": 13,
+          "room_type": "Elite",
+          "room_kind": "ENCOUNTER.BYRDONIS_ELITE",
+          "round": 3,
+          "cause_ref": null,
+          "cause_kind": null,
+          "actor_ref": null,
+          "actor_kind": null,
+          "actor_slot": null
+        },
+        {
+          "cursor": 10,
+          "before": 294,
+          "after": 309,
+          "delta": 15,
+          "operation": "gain_gold",
+          "requested": 15,
+          "loss_type": null,
+          "was_stolen_back": false,
+          "player_ref": "e1db1ac958fc4bccbb06518525962319",
+          "player_kind": "CHARACTER.IRONCLAD",
+          "act": 1,
+          "floor": 13,
+          "act_floor": 13,
+          "room_type": "Elite",
+          "room_kind": "ENCOUNTER.BYRDONIS_ELITE",
+          "round": 3,
+          "cause_ref": null,
+          "cause_kind": null,
+          "actor_ref": null,
+          "actor_kind": null,
+          "actor_slot": null
+        },
+        {
+          "cursor": 11,
+          "before": 309,
+          "after": 324,
+          "delta": 15,
+          "operation": "gain_gold",
+          "requested": 15,
+          "loss_type": null,
+          "was_stolen_back": false,
+          "player_ref": "e1db1ac958fc4bccbb06518525962319",
+          "player_kind": "CHARACTER.IRONCLAD",
+          "act": 1,
+          "floor": 13,
+          "act_floor": 13,
+          "room_type": "Elite",
+          "room_kind": "ENCOUNTER.BYRDONIS_ELITE",
+          "round": 3,
+          "cause_ref": null,
+          "cause_kind": null,
+          "actor_ref": null,
+          "actor_kind": null,
+          "actor_slot": null
+        }
+      ],
+      "energy_player_ref": "e1db1ac958fc4bccbb06518525962319"
+    },
+    "autospire": {
+      "schema": "autospire-observation-v2",
+      "state": {
+        "type": "decision",
+        "decision": "shop",
+        "player": {
+          "name": "The Ironclad",
+          "hp": 22,
+          "max_hp": 71,
+          "block": 0,
+          "gold": 324,
+          "relics": [
+            {
+              "name": "Burning Blood",
+              "description": "At the end of combat, heal {Heal} HP.",
+              "vars": {
+                "Heal": 6
+              }
+            },
+            {
+              "name": "Hefty Tablet",
+              "description": "Upon pickup, choose 1 of {Cards} Rare cards to add to your Deck, and add 1 Injury to your Deck.",
+              "vars": {
+                "Cards": 3
+              }
+            },
+            {
+              "name": "Lucky Fysh",
+              "description": "Whenever you add a card to your Deck, gain {Gold} Gold.",
+              "vars": {
+                "Gold": 15
+              }
+            },
+            {
+              "name": "Amethyst Aubergine",
+              "description": "Enemies drop {Gold} additional Gold.",
+              "vars": {
+                "Gold": 15
+              }
+            },
+            {
+              "name": "Joss Paper",
+              "description": "Every {ExhaustAmount} times you Exhaust a card, draw {Cards} {Cards:plural:card|cards}.",
+              "vars": {
+                "ExhaustAmount": 5,
+                "Cards": 1
+              }
+            },
+            {
+              "name": "Anchor",
+              "description": "Start each combat with {Block} Block.",
+              "vars": {
+                "Block": 10
+              }
+            }
+          ],
+          "potions": [
+            {
+              "index": 0,
+              "name": "Ashwater",
+              "description": "Exhaust any number of cards in your Hand.",
+              "vars": null,
+              "target_type": "AnyPlayer"
+            }
+          ],
+          "deck_size": 20,
+          "deck": [
+            {
+              "id": "CARD.STRIKE_IRONCLAD",
+              "name": "Strike",
+              "cost": 1,
+              "type": "Attack",
+              "upgraded": false,
+              "description": "Deal {Damage:diff()} damage.",
+              "stats": {
+                "damage": 6
+              },
+              "keywords": null,
+              "after_upgrade": {
+                "cost": 1,
+                "stats": {
+                  "damage": 9
+                },
+                "description": "Deal {Damage:diff()} damage.",
+                "added_keywords": null,
+                "removed_keywords": null
+              }
+            },
+            {
+              "id": "CARD.STRIKE_IRONCLAD",
+              "name": "Strike",
+              "cost": 1,
+              "type": "Attack",
+              "upgraded": false,
+              "description": "Deal {Damage:diff()} damage.",
+              "stats": {
+                "damage": 6
+              },
+              "keywords": null,
+              "after_upgrade": {
+                "cost": 1,
+                "stats": {
+                  "damage": 9
+                },
+                "description": "Deal {Damage:diff()} damage.",
+                "added_keywords": null,
+                "removed_keywords": null
+              }
+            },
+            {
+              "id": "CARD.STRIKE_IRONCLAD",
+              "name": "Strike",
+              "cost": 1,
+              "type": "Attack",
+              "upgraded": true,
+              "description": "Deal {Damage:diff()} damage.",
+              "stats": {
+                "damage": 9
+              },
+              "keywords": null,
+              "after_upgrade": null
+            },
+            {
+              "id": "CARD.STRIKE_IRONCLAD",
+              "name": "Strike",
+              "cost": 1,
+              "type": "Attack",
+              "upgraded": false,
+              "description": "Deal {Damage:diff()} damage.",
+              "stats": {
+                "damage": 6
+              },
+              "keywords": null,
+              "after_upgrade": {
+                "cost": 1,
+                "stats": {
+                  "damage": 9
+                },
+                "description": "Deal {Damage:diff()} damage.",
+                "added_keywords": null,
+                "removed_keywords": null
+              }
+            },
+            {
+              "id": "CARD.STRIKE_IRONCLAD",
+              "name": "Strike",
+              "cost": 1,
+              "type": "Attack",
+              "upgraded": false,
+              "description": "Deal {Damage:diff()} damage.",
+              "stats": {
+                "damage": 6
+              },
+              "keywords": null,
+              "after_upgrade": {
+                "cost": 1,
+                "stats": {
+                  "damage": 9
+                },
+                "description": "Deal {Damage:diff()} damage.",
+                "added_keywords": null,
+                "removed_keywords": null
+              }
+            },
+            {
+              "id": "CARD.DEFEND_IRONCLAD",
+              "name": "Defend",
+              "cost": 1,
+              "type": "Skill",
+              "upgraded": false,
+              "description": "Gain {Block:diff()} Block.",
+              "stats": {
+                "block": 5
+              },
+              "keywords": null,
+              "after_upgrade": {
+                "cost": 1,
+                "stats": {
+                  "block": 8
+                },
+                "description": "Gain {Block:diff()} Block.",
+                "added_keywords": null,
+                "removed_keywords": null
+              }
+            },
+            {
+              "id": "CARD.DEFEND_IRONCLAD",
+              "name": "Defend",
+              "cost": 1,
+              "type": "Skill",
+              "upgraded": false,
+              "description": "Gain {Block:diff()} Block.",
+              "stats": {
+                "block": 5
+              },
+              "keywords": null,
+              "after_upgrade": {
+                "cost": 1,
+                "stats": {
+                  "block": 8
+                },
+                "description": "Gain {Block:diff()} Block.",
+                "added_keywords": null,
+                "removed_keywords": null
+              }
+            },
+            {
+              "id": "CARD.DEFEND_IRONCLAD",
+              "name": "Defend",
+              "cost": 1,
+              "type": "Skill",
+              "upgraded": true,
+              "description": "Gain {Block:diff()} Block.",
+              "stats": {
+                "block": 8
+              },
+              "keywords": null,
+              "after_upgrade": null
+            },
+            {
+              "id": "CARD.DEFEND_IRONCLAD",
+              "name": "Defend",
+              "cost": 1,
+              "type": "Skill",
+              "upgraded": false,
+              "description": "Gain {Block:diff()} Block.",
+              "stats": {
+                "block": 5
+              },
+              "keywords": null,
+              "after_upgrade": {
+                "cost": 1,
+                "stats": {
+                  "block": 8
+                },
+                "description": "Gain {Block:diff()} Block.",
+                "added_keywords": null,
+                "removed_keywords": null
+              }
+            },
+            {
+              "id": "CARD.BASH",
+              "name": "Bash",
+              "cost": 2,
+              "type": "Attack",
+              "upgraded": false,
+              "description": "Deal {Damage:diff()} damage.\nApply {VulnerablePower:diff()} Vulnerable.",
+              "stats": {
+                "damage": 8,
+                "vulnerablepower": 2
+              },
+              "keywords": null,
+              "after_upgrade": {
+                "cost": 2,
+                "stats": {
+                  "damage": 10,
+                  "vulnerablepower": 3
+                },
+                "description": "Deal {Damage:diff()} damage.\nApply {VulnerablePower:diff()} Vulnerable.",
+                "added_keywords": null,
+                "removed_keywords": null
+              }
+            },
+            {
+              "id": "CARD.ASCENDERS_BANE",
+              "name": "Ascender's Bane",
+              "cost": 0,
+              "type": "Curse",
+              "upgraded": false,
+              "description": "",
+              "stats": null,
+              "keywords": [
+                "Eternal",
+                "Unplayable",
+                "Ethereal"
+              ],
+              "after_upgrade": null
+            },
+            {
+              "id": "CARD.FIEND_FIRE",
+              "name": "Fiend Fire",
+              "cost": 2,
+              "type": "Attack",
+              "upgraded": true,
+              "description": "Exhaust your Hand.\nDeal {Damage:diff()} damage for each card Exhausted.",
+              "stats": {
+                "damage": 10
+              },
+              "keywords": [
+                "Exhaust"
+              ],
+              "after_upgrade": null
+            },
+            {
+              "id": "CARD.INJURY",
+              "name": "Injury",
+              "cost": 0,
+              "type": "Curse",
+              "upgraded": false,
+              "description": "",
+              "stats": null,
+              "keywords": [
+                "Unplayable"
+              ],
+              "after_upgrade": null
+            },
+            {
+              "id": "CARD.SECOND_WIND",
+              "name": "Second Wind",
+              "cost": 1,
+              "type": "Skill",
+              "upgraded": false,
+              "description": "Exhaust all non-Attack cards in your Hand. Gain {Block:diff()} Block for each card Exhausted.",
+              "stats": {
+                "block": 5
+              },
+              "keywords": null,
+              "after_upgrade": {
+                "cost": 1,
+                "stats": {
+                  "block": 7
+                },
+                "description": "Exhaust all non-Attack cards in your Hand. Gain {Block:diff()} Block for each card Exhausted.",
+                "added_keywords": null,
+                "removed_keywords": null
+              }
+            },
+            {
+              "id": "CARD.STONE_ARMOR",
+              "name": "Stone Armor",
+              "cost": 1,
+              "type": "Power",
+              "upgraded": false,
+              "description": "Gain {PlatingPower:diff()} Plating.",
+              "stats": {
+                "platingpower": 4
+              },
+              "keywords": null,
+              "after_upgrade": {
+                "cost": 1,
+                "stats": {
+                  "platingpower": 6
+                },
+                "description": "Gain {PlatingPower:diff()} Plating.",
+                "added_keywords": null,
+                "removed_keywords": null
+              }
+            },
+            {
+              "id": "CARD.SHOCKWAVE",
+              "name": "Shockwave",
+              "cost": 2,
+              "type": "Skill",
+              "upgraded": false,
+              "description": "Apply {Power:diff()} Weak and Vulnerable to ALL enemies.",
+              "stats": {
+                "power": 3
+              },
+              "keywords": [
+                "Exhaust"
+              ],
+              "after_upgrade": {
+                "cost": 2,
+                "stats": {
+                  "power": 5
+                },
+                "description": "Apply {Power:diff()} Weak and Vulnerable to ALL enemies.",
+                "added_keywords": null,
+                "removed_keywords": null
+              }
+            },
+            {
+              "id": "CARD.ANGER",
+              "name": "Anger",
+              "cost": 0,
+              "type": "Attack",
+              "upgraded": false,
+              "description": "Deal {Damage:diff()} damage.\nAdd a copy of this card into your Discard Pile.",
+              "stats": {
+                "damage": 6
+              },
+              "keywords": null,
+              "after_upgrade": {
+                "cost": 0,
+                "stats": {
+                  "damage": 8
+                },
+                "description": "Deal {Damage:diff()} damage.\nAdd a copy of this card into your Discard Pile.",
+                "added_keywords": null,
+                "removed_keywords": null
+              }
+            },
+            {
+              "id": "CARD.TAUNT",
+              "name": "Taunt",
+              "cost": 1,
+              "type": "Skill",
+              "upgraded": true,
+              "description": "Gain {Block:diff()} Block.\nApply {VulnerablePower:diff()} Vulnerable.",
+              "stats": {
+                "block": 7,
+                "vulnerablepower": 2
+              },
+              "keywords": null,
+              "after_upgrade": null
+            },
+            {
+              "id": "CARD.UNMOVABLE",
+              "name": "Unmovable",
+              "cost": 2,
+              "type": "Power",
+              "upgraded": false,
+              "description": "The first time you gain Block from a card each turn, double the amount gained.",
+              "stats": null,
+              "keywords": null,
+              "after_upgrade": {
+                "cost": 1,
+                "stats": null,
+                "description": "The first time you gain Block from a card each turn, double the amount gained.",
+                "added_keywords": null,
+                "removed_keywords": null
+              }
+            },
+            {
+              "id": "CARD.COLOSSUS",
+              "name": "Colossus",
+              "cost": 1,
+              "type": "Skill",
+              "upgraded": false,
+              "description": "Gain {Block:diff()} Block.\nYou receive 50% less damage from Vulnerable enemies this turn.",
+              "stats": {
+                "block": 4,
+                "colossus": 1
+              },
+              "keywords": null,
+              "after_upgrade": {
+                "cost": 1,
+                "stats": {
+                  "block": 7,
+                  "colossus": 1
+                },
+                "description": "Gain {Block:diff()} Block.\nYou receive 50% less damage from Vulnerable enemies this turn.",
+                "added_keywords": null,
+                "removed_keywords": null
+              }
+            }
+          ]
+        },
+        "context": {
+          "act": 1,
+          "act_name": "Overgrowth",
+          "floor": 14,
+          "room_type": "Shop",
+          "boss": {
+            "id": "CEREMONIAL_BEAST_BOSS",
+            "name": "Ceremonial Beast"
+          }
+        }
+      },
+      "character": "CHARACTER.IRONCLAD",
+      "cards": [
+        {
+          "ref": "a4e863fc9e5445c5be641d18a4b97de5",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "e2e20dbadb4e479792a1154144f899c8",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "576995f8ecb946d094b30476b2c09c86",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 1,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "9"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "cd998f0264654d03af372d2858f46d22",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "3ebbce507a99474e92563a838afe2397",
+          "kind": "CARD.STRIKE_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "8efac1f2e17f482abc2780a21b8b3b35",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "f92fcf3e3998423ca406e44f18577f87",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "9e2deadeac1f44e9b64c56b257ee59ac",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 1,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "8"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "d6aee0d1528a413e950322529dea0bb4",
+          "kind": "CARD.DEFEND_IRONCLAD",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Basic",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "a566c098ed6b47039895482af9bc4927",
+          "kind": "CARD.BASH",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 2,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Basic",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "8",
+            "vulnerablepower": "2"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "8519cfcf615741adafb0f122e70eff1d",
+          "kind": "CARD.ASCENDERS_BANE",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": null,
+          "cost_kind": "unplayable",
+          "star_cost": null,
+          "card_type": "Curse",
+          "rarity": "Curse",
+          "target_type": "None",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {},
+          "keywords": [
+            "Eternal",
+            "Ethereal",
+            "Unplayable"
+          ],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "05fd1c49ea0341c8a5d58e9340393651",
+          "kind": "CARD.FIEND_FIRE",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 1,
+          "cost": 2,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Rare",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "10"
+          },
+          "keywords": [
+            "Exhaust"
+          ],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "a9a978742ae2444e97accbf190bcdb53",
+          "kind": "CARD.INJURY",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": null,
+          "cost_kind": "unplayable",
+          "star_cost": null,
+          "card_type": "Curse",
+          "rarity": "Curse",
+          "target_type": "None",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {},
+          "keywords": [
+            "Unplayable"
+          ],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "7b8dab5d817f4ad99e32d7b2ca0b63af",
+          "kind": "CARD.SECOND_WIND",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Uncommon",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "a1093171acc74c7cb3cada95e4b08c3f",
+          "kind": "CARD.STONE_ARMOR",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Power",
+          "rarity": "Uncommon",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "platingpower": "4"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "018327f12f8042f49f1aeabd1e04d003",
+          "kind": "CARD.SHOCKWAVE",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 2,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Uncommon",
+          "target_type": "AllEnemies",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "power": "3"
+          },
+          "keywords": [
+            "Exhaust"
+          ],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "4b8e0bbc08f549b5941a1cc85a8ff3eb",
+          "kind": "CARD.ANGER",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 0,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Common",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "73fa6125bd584f0392511de8a4da293f",
+          "kind": "CARD.TAUNT",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 1,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Common",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "7",
+            "vulnerablepower": "2"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "e98a32fc39eb47f6bedb1823f3e6b929",
+          "kind": "CARD.UNMOVABLE",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 2,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Power",
+          "rarity": "Rare",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {},
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "fade5ec0407746889eb631797dc8eba6",
+          "kind": "CARD.COLOSSUS",
+          "zone": "deck",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Uncommon",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "4",
+            "colossus": "1"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "601a68c6bd4f4af6bc9e3efcedc72473",
+          "kind": "CARD.SPITE",
+          "zone": "offer",
+          "index": null,
+          "upgrade": 0,
+          "cost": 0,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Uncommon",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "5",
+            "repeat": "2"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "c28417d4cae7435b9aea8bf69cd084e1",
+          "kind": "CARD.MOLTEN_FIST",
+          "zone": "offer",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Attack",
+          "rarity": "Common",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "10"
+          },
+          "keywords": [
+            "Exhaust"
+          ],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "b5f37aaf98e94a34a9530f6ca91edb0f",
+          "kind": "CARD.TREMBLE",
+          "zone": "offer",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Common",
+          "target_type": "AnyEnemy",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "vulnerablepower": "3"
+          },
+          "keywords": [
+            "Exhaust"
+          ],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "eeaec4b17f1443daa7ef26dcfc560556",
+          "kind": "CARD.BLOOD_WALL",
+          "zone": "offer",
+          "index": null,
+          "upgrade": 0,
+          "cost": 2,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Common",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "hploss": "2",
+            "block": "16"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "b84b6ea115404cf88476ccc58ce5e94c",
+          "kind": "CARD.INFLAME",
+          "zone": "offer",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Power",
+          "rarity": "Uncommon",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "strengthpower": "2"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "c4d6a0d130ae4f8ab6cd59a0da011ccb",
+          "kind": "CARD.PRODUCTION",
+          "zone": "offer",
+          "index": null,
+          "upgrade": 0,
+          "cost": 0,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Skill",
+          "rarity": "Uncommon",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "energy": "2"
+          },
+          "keywords": [
+            "Exhaust"
+          ],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        },
+        {
+          "ref": "9ff14ae5282e4b02a979976fce0a7b87",
+          "kind": "CARD.ENTROPY",
+          "zone": "offer",
+          "index": null,
+          "upgrade": 0,
+          "cost": 1,
+          "cost_kind": "fixed",
+          "star_cost": null,
+          "card_type": "Power",
+          "rarity": "Rare",
+          "target_type": "Self",
+          "can_play": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "cards": "1"
+          },
+          "keywords": [],
+          "exhaust_on_next_play": false,
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "enchantment": null,
+          "affliction": null
+        }
+      ],
+      "enemies": null,
+      "potions": [
+        {
+          "ref": "bdd18377fbc945d79aa870f6bc905cb5",
+          "kind": "POTION.ASHWATER",
+          "index": 0,
+          "target_type": "AnyPlayer",
+          "usage": "CombatOnly"
+        }
+      ],
+      "legal_actions": [
+        {
+          "tokens": [
+            "buy_card",
+            "ac726dfd3fd94c56b7335f8a6692e443"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "buy_card",
+            "args": {
+              "card_index": 0
+            }
+          }
+        },
+        {
+          "tokens": [
+            "buy_card",
+            "8f1dd72cf31b47cabc20a7445b96ca53"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "buy_card",
+            "args": {
+              "card_index": 1
+            }
+          }
+        },
+        {
+          "tokens": [
+            "buy_card",
+            "f63d26322ff54bff872fb89ec97da770"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "buy_card",
+            "args": {
+              "card_index": 2
+            }
+          }
+        },
+        {
+          "tokens": [
+            "buy_card",
+            "b8e2d525199040728a4457c31ebe6c17"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "buy_card",
+            "args": {
+              "card_index": 3
+            }
+          }
+        },
+        {
+          "tokens": [
+            "buy_card",
+            "a9c429a8281144b9867bfbd6fcae664e"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "buy_card",
+            "args": {
+              "card_index": 4
+            }
+          }
+        },
+        {
+          "tokens": [
+            "buy_card",
+            "210bdcd3f36e435894e4a6124f927175"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "buy_card",
+            "args": {
+              "card_index": 5
+            }
+          }
+        },
+        {
+          "tokens": [
+            "buy_card",
+            "a08fdad34d744e2aa8a520e09e5bb8e6"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "buy_card",
+            "args": {
+              "card_index": 6
+            }
+          }
+        },
+        {
+          "tokens": [
+            "buy_relic",
+            "a06cd35161274aeda3eeaa808cac36f3"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "buy_relic",
+            "args": {
+              "relic_index": 0
+            }
+          }
+        },
+        {
+          "tokens": [
+            "buy_relic",
+            "3589d50faf4140daa2a671bdbcdf77eb"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "buy_relic",
+            "args": {
+              "relic_index": 1
+            }
+          }
+        },
+        {
+          "tokens": [
+            "buy_relic",
+            "65f2949656554a8fa9ed65341d5ff100"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "buy_relic",
+            "args": {
+              "relic_index": 2
+            }
+          }
+        },
+        {
+          "tokens": [
+            "buy_potion",
+            "5d47bef74c1f4e6db4f2cda3e90b55bc"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "buy_potion",
+            "args": {
+              "potion_index": 0
+            }
+          }
+        },
+        {
+          "tokens": [
+            "buy_potion",
+            "7a52828f118a497cbe204cd19d5b97ad"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "buy_potion",
+            "args": {
+              "potion_index": 1
+            }
+          }
+        },
+        {
+          "tokens": [
+            "buy_potion",
+            "920f9d9902d74af79a822aa2ee731cef"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "buy_potion",
+            "args": {
+              "potion_index": 2
+            }
+          }
+        },
+        {
+          "tokens": [
+            "remove_card",
+            "7701f353e18d4207a8088c56f1292bdf"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "remove_card",
+            "args": {}
+          }
+        },
+        {
+          "tokens": [
+            "leave_room",
+            "54d6eb9368ac4812b369c46e860c2954"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "leave_room",
+            "args": {}
+          }
+        },
+        {
+          "tokens": [
+            "discard_potion",
+            "bdd18377fbc945d79aa870f6bc905cb5"
+          ],
+          "command": {
+            "cmd": "action",
+            "action": "discard_potion",
+            "args": {
+              "potion_index": 0
+            }
+          }
+        }
+      ],
+      "revision": "c4bf908d7db548babb49d36c66741ec2",
+      "effects": [],
+      "pets": [],
+      "relics": [
+        {
+          "ref": "6a04d39fd8d242ddbdaaa198c95f50b2",
+          "kind": "RELIC.BURNING_BLOOD",
+          "counter": null,
+          "status": "Normal",
+          "stack_count": 1,
+          "stats": {
+            "heal": "6"
+          }
+        },
+        {
+          "ref": "1177c5ee095045fb873785d6ea5351fd",
+          "kind": "RELIC.HEFTY_TABLET",
+          "counter": null,
+          "status": "Normal",
+          "stack_count": 1,
+          "stats": {
+            "cards": "3"
+          }
+        },
+        {
+          "ref": "e0b766acac384b33814c715111bdadd0",
+          "kind": "RELIC.LUCKY_FYSH",
+          "counter": null,
+          "status": "Normal",
+          "stack_count": 1,
+          "stats": {
+            "gold": "15"
+          }
+        },
+        {
+          "ref": "bd78f2c651fb444aba985d08fd70e934",
+          "kind": "RELIC.AMETHYST_AUBERGINE",
+          "counter": null,
+          "status": "Normal",
+          "stack_count": 1,
+          "stats": {
+            "gold": "15"
+          }
+        },
+        {
+          "ref": "b8f3dd7e20c5467f8ae32b0b2128df45",
+          "kind": "RELIC.JOSS_PAPER",
+          "counter": 0,
+          "status": "Normal",
+          "stack_count": 1,
+          "stats": {
+            "exhaustamount": "5",
+            "cards": "1"
+          }
+        },
+        {
+          "ref": "13c4473b214e4a1384cbb78c7f576997",
+          "kind": "RELIC.ANCHOR",
+          "counter": null,
+          "status": "Normal",
+          "stack_count": 1,
+          "stats": {
+            "block": "10"
+          }
+        }
+      ],
+      "orbs": [],
+      "orb_slots": 0,
+      "stars": null,
+      "player_turn": 3,
+      "map": [
+        {
+          "ref": "map:0:1:0",
+          "kind": "Monster",
+          "row": 1,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:2:0",
+            "map:0:2:1"
+          ]
+        },
+        {
+          "ref": "map:0:2:0",
+          "kind": "Monster",
+          "row": 2,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:3:1"
+          ]
+        },
+        {
+          "ref": "map:0:4:0",
+          "kind": "Monster",
+          "row": 4,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:5:0"
+          ]
+        },
+        {
+          "ref": "map:0:5:0",
+          "kind": "Monster",
+          "row": 5,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:6:1"
+          ]
+        },
+        {
+          "ref": "map:0:7:0",
+          "kind": "RestSite",
+          "row": 7,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:8:0"
+          ]
+        },
+        {
+          "ref": "map:0:8:0",
+          "kind": "Monster",
+          "row": 8,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:9:1"
+          ]
+        },
+        {
+          "ref": "map:0:11:0",
+          "kind": "Unknown",
+          "row": 11,
+          "col": 0,
+          "visited": true,
+          "current": false,
+          "children": [
+            "map:0:12:0"
+          ]
+        },
+        {
+          "ref": "map:0:12:0",
+          "kind": "Elite",
+          "row": 12,
+          "col": 0,
+          "visited": true,
+          "current": false,
+          "children": [
+            "map:0:13:0"
+          ]
+        },
+        {
+          "ref": "map:0:13:0",
+          "kind": "Shop",
+          "row": 13,
+          "col": 0,
+          "visited": true,
+          "current": true,
+          "children": [
+            "map:0:14:0"
+          ]
+        },
+        {
+          "ref": "map:0:14:0",
+          "kind": "Elite",
+          "row": 14,
+          "col": 0,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:15:1"
+          ]
+        },
+        {
+          "ref": "map:0:2:1",
+          "kind": "Unknown",
+          "row": 2,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:3:1"
+          ]
+        },
+        {
+          "ref": "map:0:3:1",
+          "kind": "Monster",
+          "row": 3,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:4:2",
+            "map:0:4:0"
+          ]
+        },
+        {
+          "ref": "map:0:6:1",
+          "kind": "Unknown",
+          "row": 6,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:7:0",
+            "map:0:7:2"
+          ]
+        },
+        {
+          "ref": "map:0:8:1",
+          "kind": "Unknown",
+          "row": 8,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:9:1"
+          ]
+        },
+        {
+          "ref": "map:0:9:1",
+          "kind": "Treasure",
+          "row": 9,
+          "col": 1,
+          "visited": true,
+          "current": false,
+          "children": [
+            "map:0:10:1"
+          ]
+        },
+        {
+          "ref": "map:0:10:1",
+          "kind": "Elite",
+          "row": 10,
+          "col": 1,
+          "visited": true,
+          "current": false,
+          "children": [
+            "map:0:11:2",
+            "map:0:11:0"
+          ]
+        },
+        {
+          "ref": "map:0:12:1",
+          "kind": "Elite",
+          "row": 12,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:13:2"
+          ]
+        },
+        {
+          "ref": "map:0:15:1",
+          "kind": "RestSite",
+          "row": 15,
+          "col": 1,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:16:3"
+          ]
+        },
+        {
+          "ref": "map:0:1:2",
+          "kind": "Monster",
+          "row": 1,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:2:2"
+          ]
+        },
+        {
+          "ref": "map:0:2:2",
+          "kind": "Monster",
+          "row": 2,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:3:2"
+          ]
+        },
+        {
+          "ref": "map:0:3:2",
+          "kind": "Unknown",
+          "row": 3,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:4:2"
+          ]
+        },
+        {
+          "ref": "map:0:4:2",
+          "kind": "Shop",
+          "row": 4,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:5:2"
+          ]
+        },
+        {
+          "ref": "map:0:5:2",
+          "kind": "Unknown",
+          "row": 5,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:6:1",
+            "map:0:6:3"
+          ]
+        },
+        {
+          "ref": "map:0:7:2",
+          "kind": "Elite",
+          "row": 7,
+          "col": 2,
+          "visited": true,
+          "current": false,
+          "children": [
+            "map:0:8:2",
+            "map:0:8:1"
+          ]
+        },
+        {
+          "ref": "map:0:8:2",
+          "kind": "RestSite",
+          "row": 8,
+          "col": 2,
+          "visited": true,
+          "current": false,
+          "children": [
+            "map:0:9:3",
+            "map:0:9:1"
+          ]
+        },
+        {
+          "ref": "map:0:11:2",
+          "kind": "Monster",
+          "row": 11,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:12:1",
+            "map:0:12:3",
+            "map:0:12:2"
+          ]
+        },
+        {
+          "ref": "map:0:12:2",
+          "kind": "Monster",
+          "row": 12,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:13:2"
+          ]
+        },
+        {
+          "ref": "map:0:13:2",
+          "kind": "Monster",
+          "row": 13,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:14:3",
+            "map:0:14:2"
+          ]
+        },
+        {
+          "ref": "map:0:14:2",
+          "kind": "Elite",
+          "row": 14,
+          "col": 2,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:15:3"
+          ]
+        },
+        {
+          "ref": "map:0:4:3",
+          "kind": "Unknown",
+          "row": 4,
+          "col": 3,
+          "visited": true,
+          "current": false,
+          "children": [
+            "map:0:5:3"
+          ]
+        },
+        {
+          "ref": "map:0:5:3",
+          "kind": "Monster",
+          "row": 5,
+          "col": 3,
+          "visited": true,
+          "current": false,
+          "children": [
+            "map:0:6:4",
+            "map:0:6:3"
+          ]
+        },
+        {
+          "ref": "map:0:6:3",
+          "kind": "RestSite",
+          "row": 6,
+          "col": 3,
+          "visited": true,
+          "current": false,
+          "children": [
+            "map:0:7:2",
+            "map:0:7:3"
+          ]
+        },
+        {
+          "ref": "map:0:7:3",
+          "kind": "Unknown",
+          "row": 7,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:8:2",
+            "map:0:8:3"
+          ]
+        },
+        {
+          "ref": "map:0:8:3",
+          "kind": "Unknown",
+          "row": 8,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:9:3"
+          ]
+        },
+        {
+          "ref": "map:0:9:3",
+          "kind": "Treasure",
+          "row": 9,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:10:3"
+          ]
+        },
+        {
+          "ref": "map:0:10:3",
+          "kind": "Unknown",
+          "row": 10,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:11:2"
+          ]
+        },
+        {
+          "ref": "map:0:12:3",
+          "kind": "RestSite",
+          "row": 12,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:13:3",
+            "map:0:13:2"
+          ]
+        },
+        {
+          "ref": "map:0:13:3",
+          "kind": "Elite",
+          "row": 13,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:14:4"
+          ]
+        },
+        {
+          "ref": "map:0:14:3",
+          "kind": "Monster",
+          "row": 14,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:15:4"
+          ]
+        },
+        {
+          "ref": "map:0:15:3",
+          "kind": "RestSite",
+          "row": 15,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:16:3"
+          ]
+        },
+        {
+          "ref": "map:0:1:4",
+          "kind": "Monster",
+          "row": 1,
+          "col": 4,
+          "visited": true,
+          "current": false,
+          "children": [
+            "map:0:2:4",
+            "map:0:2:5"
+          ]
+        },
+        {
+          "ref": "map:0:2:4",
+          "kind": "Unknown",
+          "row": 2,
+          "col": 4,
+          "visited": true,
+          "current": false,
+          "children": [
+            "map:0:3:4"
+          ]
+        },
+        {
+          "ref": "map:0:3:4",
+          "kind": "Monster",
+          "row": 3,
+          "col": 4,
+          "visited": true,
+          "current": false,
+          "children": [
+            "map:0:4:5",
+            "map:0:4:4",
+            "map:0:4:3"
+          ]
+        },
+        {
+          "ref": "map:0:4:4",
+          "kind": "Monster",
+          "row": 4,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:5:3"
+          ]
+        },
+        {
+          "ref": "map:0:6:4",
+          "kind": "Monster",
+          "row": 6,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:7:3",
+            "map:0:7:5"
+          ]
+        },
+        {
+          "ref": "map:0:14:4",
+          "kind": "Monster",
+          "row": 14,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:15:4"
+          ]
+        },
+        {
+          "ref": "map:0:15:4",
+          "kind": "RestSite",
+          "row": 15,
+          "col": 4,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:16:3"
+          ]
+        },
+        {
+          "ref": "map:0:2:5",
+          "kind": "Monster",
+          "row": 2,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:3:4",
+            "map:0:3:5"
+          ]
+        },
+        {
+          "ref": "map:0:3:5",
+          "kind": "Unknown",
+          "row": 3,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:4:5"
+          ]
+        },
+        {
+          "ref": "map:0:4:5",
+          "kind": "Monster",
+          "row": 4,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:5:5"
+          ]
+        },
+        {
+          "ref": "map:0:5:5",
+          "kind": "Shop",
+          "row": 5,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:6:4"
+          ]
+        },
+        {
+          "ref": "map:0:7:5",
+          "kind": "RestSite",
+          "row": 7,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:8:6"
+          ]
+        },
+        {
+          "ref": "map:0:12:5",
+          "kind": "Monster",
+          "row": 12,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:13:5"
+          ]
+        },
+        {
+          "ref": "map:0:13:5",
+          "kind": "Unknown",
+          "row": 13,
+          "col": 5,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:14:4"
+          ]
+        },
+        {
+          "ref": "map:0:8:6",
+          "kind": "Monster",
+          "row": 8,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:9:6"
+          ]
+        },
+        {
+          "ref": "map:0:9:6",
+          "kind": "Treasure",
+          "row": 9,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:10:6"
+          ]
+        },
+        {
+          "ref": "map:0:10:6",
+          "kind": "Elite",
+          "row": 10,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:11:6"
+          ]
+        },
+        {
+          "ref": "map:0:11:6",
+          "kind": "RestSite",
+          "row": 11,
+          "col": 6,
+          "visited": false,
+          "current": false,
+          "children": [
+            "map:0:12:5"
+          ]
+        },
+        {
+          "ref": "map:0:0:3",
+          "kind": "Ancient",
+          "row": 0,
+          "col": 3,
+          "visited": true,
+          "current": false,
+          "children": [
+            "map:0:1:0",
+            "map:0:1:2",
+            "map:0:1:4"
+          ]
+        },
+        {
+          "ref": "map:0:16:3",
+          "kind": "Boss",
+          "row": 16,
+          "col": 3,
+          "visited": false,
+          "current": false,
+          "children": []
+        }
+      ],
+      "choices": [
+        {
+          "ref": "ac726dfd3fd94c56b7335f8a6692e443",
+          "kind": "CARD.SPITE",
+          "action": "buy_card",
+          "context": "shop",
+          "argument": "card_index",
+          "index": 0,
+          "enabled": true,
+          "price": 38,
+          "card": "601a68c6bd4f4af6bc9e3efcedc72473",
+          "stats": {}
+        },
+        {
+          "ref": "8f1dd72cf31b47cabc20a7445b96ca53",
+          "kind": "CARD.MOLTEN_FIST",
+          "action": "buy_card",
+          "context": "shop",
+          "argument": "card_index",
+          "index": 1,
+          "enabled": true,
+          "price": 49,
+          "card": "c28417d4cae7435b9aea8bf69cd084e1",
+          "stats": {}
+        },
+        {
+          "ref": "f63d26322ff54bff872fb89ec97da770",
+          "kind": "CARD.TREMBLE",
+          "action": "buy_card",
+          "context": "shop",
+          "argument": "card_index",
+          "index": 2,
+          "enabled": true,
+          "price": 50,
+          "card": "b5f37aaf98e94a34a9530f6ca91edb0f",
+          "stats": {}
+        },
+        {
+          "ref": "b8e2d525199040728a4457c31ebe6c17",
+          "kind": "CARD.BLOOD_WALL",
+          "action": "buy_card",
+          "context": "shop",
+          "argument": "card_index",
+          "index": 3,
+          "enabled": true,
+          "price": 52,
+          "card": "eeaec4b17f1443daa7ef26dcfc560556",
+          "stats": {}
+        },
+        {
+          "ref": "a9c429a8281144b9867bfbd6fcae664e",
+          "kind": "CARD.INFLAME",
+          "action": "buy_card",
+          "context": "shop",
+          "argument": "card_index",
+          "index": 4,
+          "enabled": true,
+          "price": 74,
+          "card": "b84b6ea115404cf88476ccc58ce5e94c",
+          "stats": {}
+        },
+        {
+          "ref": "210bdcd3f36e435894e4a6124f927175",
+          "kind": "CARD.PRODUCTION",
+          "action": "buy_card",
+          "context": "shop",
+          "argument": "card_index",
+          "index": 5,
+          "enabled": true,
+          "price": 90,
+          "card": "c4d6a0d130ae4f8ab6cd59a0da011ccb",
+          "stats": {}
+        },
+        {
+          "ref": "a08fdad34d744e2aa8a520e09e5bb8e6",
+          "kind": "CARD.ENTROPY",
+          "action": "buy_card",
+          "context": "shop",
+          "argument": "card_index",
+          "index": 6,
+          "enabled": true,
+          "price": 171,
+          "card": "9ff14ae5282e4b02a979976fce0a7b87",
+          "stats": {}
+        },
+        {
+          "ref": "a06cd35161274aeda3eeaa808cac36f3",
+          "kind": "RELIC.PAPER_PHROG",
+          "action": "buy_relic",
+          "context": "shop",
+          "argument": "relic_index",
+          "index": 0,
+          "enabled": true,
+          "price": 199,
+          "card": null,
+          "stats": {}
+        },
+        {
+          "ref": "3589d50faf4140daa2a671bdbcdf77eb",
+          "kind": "RELIC.WAR_PAINT",
+          "action": "buy_relic",
+          "context": "shop",
+          "argument": "relic_index",
+          "index": 1,
+          "enabled": true,
+          "price": 180,
+          "card": null,
+          "stats": {
+            "cards": "2"
+          }
+        },
+        {
+          "ref": "65f2949656554a8fa9ed65341d5ff100",
+          "kind": "RELIC.MEMBERSHIP_CARD",
+          "action": "buy_relic",
+          "context": "shop",
+          "argument": "relic_index",
+          "index": 2,
+          "enabled": true,
+          "price": 208,
+          "card": null,
+          "stats": {
+            "discount": "50"
+          }
+        },
+        {
+          "ref": "5d47bef74c1f4e6db4f2cda3e90b55bc",
+          "kind": "POTION.VULNERABLE_POTION",
+          "action": "buy_potion",
+          "context": "shop",
+          "argument": "potion_index",
+          "index": 0,
+          "enabled": true,
+          "price": 50,
+          "card": null,
+          "stats": {
+            "vulnerablepower": "3"
+          }
+        },
+        {
+          "ref": "7a52828f118a497cbe204cd19d5b97ad",
+          "kind": "POTION.SPEED_POTION",
+          "action": "buy_potion",
+          "context": "shop",
+          "argument": "potion_index",
+          "index": 1,
+          "enabled": true,
+          "price": 50,
+          "card": null,
+          "stats": {
+            "dexteritypower": "5"
+          }
+        },
+        {
+          "ref": "920f9d9902d74af79a822aa2ee731cef",
+          "kind": "POTION.COLORLESS_POTION",
+          "action": "buy_potion",
+          "context": "shop",
+          "argument": "potion_index",
+          "index": 2,
+          "enabled": true,
+          "price": 50,
+          "card": null,
+          "stats": {}
+        },
+        {
+          "ref": "7701f353e18d4207a8088c56f1292bdf",
+          "kind": "remove_card",
+          "action": "remove_card",
+          "context": "shop",
+          "argument": null,
+          "index": 0,
+          "enabled": true,
+          "price": 100,
+          "card": null,
+          "stats": {}
+        },
+        {
+          "ref": "54d6eb9368ac4812b369c46e860c2954",
+          "kind": "leave_room",
+          "action": "leave_room",
+          "context": "shop",
+          "argument": null,
+          "index": 0,
+          "enabled": true,
+          "price": null,
+          "card": null,
+          "stats": {}
+        }
+      ]
+    },
+    "type": "decision",
+    "decision": "shop",
+    "player": {
+      "hp": 22,
+      "max_hp": 71,
+      "gold": 324,
+      "relics": [
+        {
+          "name": "Burning Blood",
+          "description": "At the end of combat, heal {Heal} HP.",
+          "vars": {
+            "Heal": 6
+          }
+        },
+        {
+          "name": "Hefty Tablet",
+          "description": "Upon pickup, choose 1 of {Cards} Rare cards to add to your Deck, and add 1 Injury to your Deck.",
+          "vars": {
+            "Cards": 3
+          }
+        },
+        {
+          "name": "Lucky Fysh",
+          "description": "Whenever you add a card to your Deck, gain {Gold} Gold.",
+          "vars": {
+            "Gold": 15
+          }
+        },
+        {
+          "name": "Amethyst Aubergine",
+          "description": "Enemies drop {Gold} additional Gold.",
+          "vars": {
+            "Gold": 15
+          }
+        },
+        {
+          "name": "Joss Paper",
+          "description": "Every {ExhaustAmount} times you Exhaust a card, draw {Cards} {Cards:plural:card|cards}.",
+          "vars": {
+            "ExhaustAmount": 5,
+            "Cards": 1
+          }
+        },
+        {
+          "name": "Anchor",
+          "description": "Start each combat with {Block} Block.",
+          "vars": {
+            "Block": 10
+          }
+        }
+      ]
+    },
+    "context": {
+      "act": 1,
+      "act_name": "Overgrowth",
+      "floor": 14,
+      "room_type": "Shop",
+      "boss": {
+        "id": "CEREMONIAL_BEAST_BOSS",
+        "name": "Ceremonial Beast"
+      }
+    }
+  }
+}

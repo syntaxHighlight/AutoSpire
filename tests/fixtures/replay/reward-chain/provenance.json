@@ -1,0 +1,27 @@
+{
+  "fixture_sha256": "9f23a09d38bd1ef9a26114396a75b165028d9c4b7cb4c4a518a8970f33f735f2",
+  "native_build_sha256": "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711",
+  "source_sha256": "b76a0114f7551d5009ff295be053ddc19499580c8cb076fd5c8306c999df8060",
+  "origin": ".local/diagnostics/replay-iteration-4/reward-chain-capture-v1",
+  "actual_ending_input": {
+    "after_revision": "d9d03f4f2ab94a64867b6004f29bab8c",
+    "before_revision": "fdedcabd0e204839abee2a769fbb7d06",
+    "command": {
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      },
+      "cmd": "action"
+    },
+    "source_sequence": 1664,
+    "tokens": [
+      "play_card",
+      "a31d81feb48f40fda916807492477a50",
+      "abe5cfa2af534adb91444141d0ba1229"
+    ]
+  },
+  "collection": "Three actual frames; no second restore. Source fixture shared with reward-branch-callbacks.",
+  "first_ready_fixture_sha256": "2fab3c8180570b8fa1e9b6be0b32500db2074bf83ebddca81926201e936ac02c",
+  "first_ready_origin": "reward-six-callbacks-v3: actual original/saved and restore frames"
+}

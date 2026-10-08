@@ -1,0 +1,22 @@
+[
+  {
+    "run_hash": "54316c8606c1d13e",
+    "fixture": "reward-checkpoint-source-54316c8606c1d13e.jsonl.gz",
+    "source_sha256": "cbb66a045e9478040f104c0e3a6aacbc1a6033ba886a4d5af27152d6db2513b2",
+    "compressed_sha256": "dd22edf0cd9245c52f6e85f8d1b52b5f7fba9b2ed17e5c9c6c8affb110d2cfb1",
+    "resume_sequence": 674,
+    "listed_build": "v0.111.0",
+    "recorder_version": 6,
+    "provenance": "Complete immutable original source; dense sequence and full admission preserved. No shortened synthetic source."
+  },
+  {
+    "run_hash": "b82cebc2b4a7281b",
+    "fixture": "reward-checkpoint-source-b82cebc2b4a7281b.jsonl.gz",
+    "source_sha256": "727204a95146d3a10ff8e0ac73946280c64839e457d75423b22efabf4b32c23e",
+    "compressed_sha256": "1d8a0246e9f2ac3ded03ab26a376c9654d984a25b220fddb6e8c7c04d0133b7c",
+    "resume_sequence": 312,
+    "listed_build": "v0.111.0",
+    "recorder_version": 7,
+    "provenance": "Complete immutable original source; dense sequence and full admission preserved. No shortened synthetic source."
+  }
+]

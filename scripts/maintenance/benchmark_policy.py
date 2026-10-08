@@ -12,11 +12,11 @@ from pathlib import Path
 import torch
 import transformers
 
-from autospire.actions import ActionSpace
-from autospire.engine import EngineClient
-from autospire.observation import ObservationAdapter
-from autospire.policy import PolicyConfig, PolicyModel
-from autospire.tensors import Vocabulary, collate
+from autospire.encoding.tensors import Vocabulary, collate
+from autospire.game.actions import ActionSpace
+from autospire.game.engine import EngineClient
+from autospire.game.observation import ObservationAdapter
+from autospire.policy.model import PolicyConfig, PolicyModel
 
 
 def main() -> None:

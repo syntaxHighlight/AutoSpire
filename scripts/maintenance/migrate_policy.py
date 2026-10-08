@@ -7,7 +7,7 @@ from typing import Any
 
 import yaml  # type: ignore[import-untyped]
 
-from autospire.policy_migration import migrate_policy
+from autospire.policy.migration import migrate_policy
 
 
 class ConfigLoader(yaml.SafeLoader):  # type: ignore[misc]

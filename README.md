@@ -14,12 +14,50 @@
 
 ```sh
 uv sync --python 3.12
-uv run --project . pytest tests/test_numbers.py tests/test_observation.py tests/test_tensors.py
+uv run --project . pytest tests/game/test_numbers.py tests/game/test_observation.py tests/encoding/test_tensors.py
 uv run --project . mypy
 uv run --project . ruff check src tests scripts
 ```
 
 CPU 测试不需要安装游戏。测试夹具记录来源及游戏版本；游戏 DLL 不随项目提供。
+
+## 重放数据
+
+统一入口是 `python -m autospire.cli.replay`，默认读取 [configs/replays/local.yaml](configs/replays/local.yaml)。
+配置中的相对路径始终基于项目根目录，命令行同名参数覆盖 YAML。
+默认配置使用本机已准备的 v0.111.0 引擎和 v6/v7 来源清单；在其它机器上需修改 `engine`、`dotnet` 和 `sources`。
+
+```sh
+# 只检查配置、引擎和全部来源哈希，不启动重放或创建输出
+uv run --project . python -m autospire.cli.replay check
+
+# 每个数据组内并行 4 条来源，单条总超时 240 秒
+uv run --project . python -m autospire.cli.replay run --workers 4 --worker-timeout 240
+
+# 运行中自动显示 Rich 实时进度；可单独重新生成报告
+uv run --project . python -m autospire.cli.replay report
+
+# 只处理 v7；数据组可用重复 --source 指定
+uv run --project . python -m autospire.cli.replay run --source v7
+
+# 新实验目录会固定当前版本的代码与引擎
+uv run --project . python -m autospire.cli.replay run --output .local/data/replay-runs/experiment-2
+```
+
+`workers` 控制同时转换的路径数，数据组依次运行；`worker_timeout` 是一条来源所有恢复策略的总时间预算。
+`recovery: auto` 统一选择已验证的重建或原生恢复，`off` 使用普通重建；`reload_limit` 是每次原生执行的恢复次数上限。
+`include_noncombat` 控制非战斗样本，`reuse` 控制相同指纹结果的缓存复用。命令行也支持 `--no-reuse`、`--no-include-noncombat`。
+v6 的 `allow_unknown_environment` 按数据组配置，候选标记和训练准入保持独立。
+
+首次 `run` 在输出目录保存 `run.json`、固定的 `snapshot/` 与 `engine/`；各组样本及报告在 `datasets/<name>/`。
+同目录续跑使用固定版本，允许调整并发、超时和缓存策略；改变来源、恢复或采样配置必须使用新输出目录。
+`last-invocation.json` 记录最近一次实际配置。诊断命令通过 `python -m autospire.replay.execution.command` 和 `python -m autospire.replay.validation.report` 启动。
+包布局对应运行目录 `format_version=2`；旧布局的运行目录会在启动前拒绝，请指定新的 `--output`。
+运行时直接展示 Rich 进度条，优先显示完整记录局数、胜负结算局数和通关局数，并显示样本数、战斗数和耗时。
+完整记录包含通过末尾状态与效果校验的非战斗退出记录；胜负结算仍要求原生 `game_over`，退出不计作胜利或死亡。
+空记录、未完成战斗、尚未解决的重载边界不计入完整记录。更新代码或引擎后须用新的 `--output` 目录重跑；已有目录继续使用冻结快照。
+子进程明细保存在各数据组的 `conversion.log`、`report.log`，失败时终端显示日志尾部。
+`status` 命令保留为离线 JSON 查询入口。
 
 ## 本地真实环境
 
@@ -58,10 +96,58 @@ uv run --project . python scripts/maintenance/probe_environment.py \
 夹具用途及更新入口见 [协议验证](docs/validation/protocol.md)。
 证据文件保留采集当时的路径、哈希和元数据，不随目录整理改写历史记录。
 
+## Module 组织与依赖
+
+`src/autospire` 按职责分包，命令入口不持有业务实现：
+
+| 包 | 职责 |
+| --- | --- |
+| `game` | 引擎协议、玩家可知观察、合法动作与数值表示 |
+| `encoding` | 观察的词表与张量编码 |
+| `policy` | 策略模型、产物读取与词表迁移 |
+| `replay` | 采集、验收、证据、恢复及回放执行 |
+| `training` | 训练输入、模仿训练及强化学习 |
+| `monitoring` | 指标、诊断、进度与终端呈现 |
+| `cli` | 参数解析、资源装配和命令分派 |
+
+依赖朝向为 `cli → replay/training → policy → encoding → game`。
+监控可以读取模型与编码事实；回放和训练可以调用监控，但二者不互相依赖。
+策略产物读取不依赖训练入口，包内实现不导入 `scripts`。
+导入方向由架构测试约束。
+
+完整检查包括 `ruff check src tests scripts` 与测试套件；
+基础表示、模型、监控、训练输入和 PPO module 可单独通过严格类型检查。
+动态回放和模仿训练实现尚未全部类型化，当前全量 `mypy` 仍会报告这些 module 的错误。
+
+回放的 `ingestion`、`validation`、`evidence`、`recovery`、`execution` 分别集中其规则；
+样本事务独占待定样本与已验证前缀，恢复会话统一来源顺序及恢复预算。
+`execution.command` 装配批处理，`converter` 选择执行策略；卡牌历史的两个 tracker
+分别持有自动出牌与回合末移牌的证据生命周期。`evidence.source_*` 解释来源语法，
+`recovery.reward_branch` 持有原始奖励分支的输入及封口证明，恢复会话只消费该证明。
+战斗开局校验与跨场景选牌分别归入 `combat_opening`、`card_selection`；
+事件页基线、奖励窗口与弃药腾位凭据由专属对象持有，导航执行负责推进和提交。
+回放片段通过 `DeckIdentity`、`ResourceLedger`、`InputSubmission` 分别管理永久牌组身份、
+资源账本和输入提交状态；这些对象同时持有对应行为，不再作为片段的继承混入。
+药水、效果药水、被动回合、被动 HP 与提前提交的手动出牌分别持有自己的待完成状态、
+来源校验及完成流程。`execution.boundaries` 集中不同恢复场景的接受条件，并保持输入前
+证据消费的原有顺序；外部恢复可丢弃旧战斗历史，仍必须拒绝未完成的输入。
+片段通过 `execution.segment_start` 的启动类型选择普通执行、战斗或奖励回放、原生恢复及
+恢复会话。构造阶段检查来源、epoch 和客户端归属；启动信息与会话推进中的当前恢复 owner
+分开管理，不再通过多组可空参数拼装执行模式。
+进程内恢复与外部战斗恢复组合使用 `PreRoomLifecycle`，共同管理捕获、入场、恢复尝试和 epoch，
+各自保留来源及引用隔离证明。奖励与外部战斗恢复共用不可变的 `SavedSourceSnapshotProof`；
+v6 缺失药水遥测仍表示未知，v7 的完整槽位及遗物校验仍为必需。
+模拟器执行游戏规则、原生奖励和存档恢复，并输出实际操作证据；转换器负责来源格式解释、
+实例身份对应、证据消费和样本接受。旧记录器遗漏输入的识别属于来源适配，不能代替原生执行。
+训练的 `data`、`imitation`、`rl` 分别持有数据准备和两种训练流程；
+完整训练轮次的持久化先提交检查点，再更新指标镜像。
+`scripts/train.py` 和 `scripts/replay.py` 是便于直接执行的薄入口，维护工具在 `scripts/maintenance`。
+
 ## 本地文件组织
 
 `configs/train/muon.yaml` 和 `configs/rl/local.yaml` 是维护中的训练入口。
-绑定本机模型、输出目录的实验配置放在 `.local/experiments/`，新实验从通用配置复制并指定独立输出目录。
+这两个配置组成新的基线起点：模仿训练输出供 PPO 显式加载，两阶段仍分别启动。
+后续变体配置放在 `.local/experiments/`，每个变体指定独立输出目录。
 已运行实验的实际参数以各输出目录内的 `resolved-config` 为准。
 
 | `.local/` 路径 | 用途 |
@@ -69,25 +155,29 @@ uv run --project . python scripts/maintenance/probe_environment.py \
 | `runtime/` | .NET 9 运行时及 CLI 工作目录 |
 | `cache/` | uv、NuGet 可再生成缓存 |
 | `data/` | 原始回放与当前训练数据；manifest 已指向新位置 |
-| `training/` | 模仿训练；`pretrained/` 为迁移模型，`trackio/` 为看板数据 |
+| `training/` | 新模仿基线 `imitation-baseline/`；`trackio/` 为新看板数据 |
 | `rl/` | 强化学习实验与检查点 |
 | `experiments/` | 本机实验及一次性迁移配置 |
+| `archive/` | 已退出当前实验起点的旧配置、模型与看板记录 |
 | `diagnostics/` | 必要验证结果与旧引擎差异补丁 |
 | `secrets/` | 本地凭据，目录仅当前用户可访问 |
 
 旧源码副本、准备仓库、bundle、临时探针和过期转换报告已删除。
 旧引擎副本中独有的两份源码差异保存在 `diagnostics/legacy-engine.patch`，基于
-`084d1aa`，已验证可还原。模仿训练与 RL 实验输出路径保留；数据搬移仅更新
-清单路径及模仿检查点的数据路径字段，不改变模型、优化器、随机状态或样本。
+`084d1aa`，已验证可还原。2026-10-06 重置实验起点时，旧模仿模型、迁移模型、
+Trackio 数据及三份本地实验配置归档至 `.local/archive/2026-10-06-before-baseline/`。
+训练数据、引擎、运行时与必要诊断材料继续保留；新基线从头训练。
 历史运行报告中的原始路径仍作为来源记录保留。
 
 ## 脚本入口
 
-`scripts/` 根目录只保留日常训练与查看入口：`bootstrap_policy.py`、`train_rl.py`、`report_rl.py`。
+日常训练统一使用 `python -m autospire.cli.train --stage imitation|ppo`，两个阶段分别启动。
+单独命令为 `autospire.cli.imitation`、`autospire.cli.rl` 和 `autospire.cli.report_rl`。
 
 | 子目录 | 保留工具 |
 | --- | --- |
-| `scripts/replays/` | 候选下载、转换、报告、编码审计 |
+| `autospire.replay.ingestion.download` / `archive` | 候选下载与原始回放归档 |
+| `autospire.replay.execution.command` / `autospire.replay.validation.report` | 转换与验收报告 |
 | `scripts/maintenance/` | 静态目录采集、环境检查、模型基准、导出、词表迁移 |
 
 固定 100 局下载器、V6 探针和六个旧场景采集脚本已退役。现有最小夹具及测试保留；
@@ -99,7 +189,7 @@ uv run --project . python scripts/maintenance/probe_environment.py \
 
 含控制台命令或缺少开局的日志整局排除，包括此前已验证片段。转换结果记录 `replay_eligibility_version=1`；训练入口拒绝未经筛选的旧样本。特定解锁配置可在全程校验通过后接受，但必须绑定原始日志哈希，记录为推断配置；同一源轨迹只导出一份样本。配置见 [replay-profiles-v1.json](data/replay-profiles-v1.json)。
 
-下载与转换现接受 `v0.111.0` 的不同构建后缀，原始完整版本仍保留；列表标为该版本的已知 `0.1.0+41cef1ea4657c524aa50e870df009e56337e8c32` 写法也可作为候选。引擎仍固定为 build `24724944`，候选准入不代表跨构建重放已验证。正式转换要求 replay v7；V6 实验入口已移除。下载筛选规则 v2 会在恢复时重新检查旧规则因版本拒绝的 v7 来源。
+下载与转换现接受 `v0.111.0` 的不同构建后缀，原始完整版本仍保留；列表标为该版本的已知 `0.1.0+41cef1ea4657c524aa50e870df009e56337e8c32` 写法也可作为候选。引擎仍固定为 build `24724944`，候选准入不代表跨构建重放已验证。转换器按 header 适配 replay v6/v7；缺少模组环境信息的来源仅能通过 `--allow-unknown-environment` 导出独立 v2 候选，现有训练入口仍拒绝自动加载。适配结果和限制见 [v6 第三轮迭代](docs/validation/replay-iteration-3.md)。下载筛选规则 v2 会在恢复时重新检查旧规则因版本拒绝的 v7 来源。
 
 V1 不承诺所有公开日志都能恢复；环境不兼容、输入缺失和剩余适配差异见最新验收报告。完整胜利路径包含 [Architect 剧情对话归一化](docs/validation/replay-v1-100.md)，仍要求原生胜利结算通过。选牌取消权限和[特殊卡牌奖励](docs/validation/protocol.md)已改变观察／词表，旧模型需要迁移或重训。
 
@@ -110,12 +200,18 @@ V1 不承诺所有公开日志都能恢复；环境不兼容、输入缺失和�
 
 模型尺寸、Muon/AdamW、训练设备与日志由 [YAML 配置](configs/train/muon.yaml)管理：
 
+起点为 d64、10 层编码器/2 层解码器，Muon、MPS、batch 64、6 epochs、seed 42。
+默认启用编译；可用 `--no-compile` 关闭，或用 `--device cpu` 改为 CPU。
+验证集按玩家/种子连通组划分 10%，当前数据对应训练 41,782 条、验证 9,856 条
+（预检查前计数，连通组大小不同，因此样本比例不等于 10%）。输出目录是
+`.local/training/imitation-baseline/`，首次启动不加 `--resume`。
+
 ```sh
-uv run --project . python -u scripts/bootstrap_policy.py --config configs/train/muon.yaml
+uv run --project . python -u -m autospire.cli.train --stage imitation --config configs/train/muon.yaml
 ```
 
 训练自动启动本地 Trackio 看板，浏览器打开 http://127.0.0.1:7860。
-数据保存在 `.local/training/trackio/`；当前 YAML 已启用固定样本诊断和分项验证。
+数据保存在 `.local/training/trackio/`；当前 YAML 关闭固定样本诊断，保留分项验证。
 训练结束后可用 `TRACKIO_DIR="$PWD/.local/training/trackio" uv run --project . trackio show --project autospire --host 127.0.0.1` 独立查看历史结果。
 命令行可覆盖 YAML；每次实验需使用独立输出目录。完整说明见
 [训练配置与可视化](docs/validation/model.md#yaml-实验配置与训练可视化)。
@@ -123,15 +219,35 @@ uv run --project . python -u scripts/bootstrap_policy.py --config configs/train/
 ## 强化学习
 
 已提供全角色 A0 的 PPO + GAE 入口，支持多引擎并发采样、合批策略推理、共享编码器的价值头、
-检查点恢复与独立分角色评估。准备正式模仿模型后运行：
+检查点恢复与独立分角色评估。上面的模仿训练完成后，显式启动 PPO：
 
 ```sh
-uv run --project . python -u scripts/train_rl.py --config configs/rl/local.yaml \
-  --model /absolute/path/to/imitation-artifact --output .local/rl/experiment-01
+uv run --project . python -u -m autospire.cli.train --stage ppo --config configs/rl/local.yaml
 ```
 
-默认先执行 10 轮；每轮按完整游戏动作计数。并发数可用 `--num-envs` 调整。
+默认加载 `.local/training/imitation-baseline/model`，输出 `.local/rl/ppo-baseline/`。
+先执行 10 轮，每轮 1,024 个完整游戏动作，8 个引擎，CPU；PPO minibatch 为 64。
+休息点防循环、可见信息水晶球托管与编译开启。并发数可用 `--num-envs` 调整。
+初始策略及第 10 轮各评估 25 局（每角色 5 局），用于检查流程和观察趋势，不能确认胜率提升。
+需要确认效果时，新建输出目录并使用 `--eval-games-per-character 20`。
 用相同配置及输出目录加 `--resume --rounds 110`，表示在第 10 轮后追加 100 轮。
-现有 d64/d256 产物仅用于测试，本入口不会自动选择它们。
 目前已验证实现与真实引擎并发动作链路，尚未执行正式学习实验或证明胜率提升。
 完整配置、测量、恢复和验收边界见[强化学习说明](docs/validation/rl.md)。
+
+两个阶段都支持 `--config`、`--output`、`--device`、`--resume`；命令行覆盖阶段配置。
+模仿训练的 `--resume` 默认选择最近检查点，也可指定路径；PPO 从输出目录中的完整检查点恢复。
+用 `--stage imitation --help` 或 `--stage ppo --help` 查看各阶段参数。
+
+终端共享阶段进度、耗时、可估算的剩余时间和学习指标表格。模仿训练显示损失与完整游戏动作
+准确率；PPO 显示当前游戏位置、训练采样的平均推进楼层与胜率，以及独立评估对初始策略的变化。
+没有完成局时显示“暂无结果”。看板另提供分角色楼层、胜率、评估区间、截断局数和 PPO 学习指标。
+
+只读查看保存的实验状态：
+
+```sh
+uv run --project . python -m autospire.cli.train --stage imitation --status --output /path/to/imitation-run
+uv run --project . python -m autospire.cli.train --stage ppo --status --output /path/to/ppo-run
+```
+
+状态查看不加载模型或启动引擎。PPO 的 `progress.json` 保存最近阶段快照与更新时间；
+快照不代表进程仍然存活。训练采样与独立评估分别统计，不能用采样表现代替配对评估结论。

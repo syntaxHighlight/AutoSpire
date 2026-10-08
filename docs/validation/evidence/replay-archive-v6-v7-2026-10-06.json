@@ -1,0 +1,92 @@
+{
+  "date": "2026-10-06",
+  "scope": {
+    "game_version": "v0.111.0",
+    "recorder_versions": [
+      6,
+      7
+    ],
+    "players": 1,
+    "submitted_since": "2026-09-27T00:00:00Z",
+    "purpose": "raw_archive_only"
+  },
+  "progress": {
+    "updated_at": "2026-10-06T10:05:55.363528+00:00",
+    "phase": "finished",
+    "indexed": 5335,
+    "processed": 2050,
+    "resolved": 5335,
+    "index_complete": true,
+    "submitted_since": "2026-09-27T00:00:00Z",
+    "requests_per_minute": 120,
+    "counts": {
+      "archived": 1571,
+      "out_of_scope": 462,
+      "unavailable": 17,
+      "outside_time_window": 3285
+    },
+    "reasons": {
+      "archived": 1571,
+      "outside_recorder_versions": 462,
+      "http_404_curl_0": 17,
+      "before_submitted_since": 3285
+    },
+    "response_body_bytes_read": 129536774
+  },
+  "recorder_versions": {
+    "7": 1081,
+    "6": 490
+  },
+  "reused_sources": 426,
+  "newly_archived_sources": 1145,
+  "compressed_bytes": 175417483,
+  "uncompressed_bytes": 884823364,
+  "independent_flags": {
+    "environment_metadata_missing": 490,
+    "declared_gameplay_mod": 412,
+    "contains_console_event": 79
+  },
+  "integrity": {
+    "sources_verified_on_resume": 1571,
+    "pending": 0,
+    "method": "Full gzip decode and uncompressed SHA256 match; incremental JSON parsing; unchanged transfer byte count on final resume"
+  },
+  "source_paths": {
+    "index.json": ".local/data/replay-archive-v0.111.0-v6-v7-2026-10-06/index.json",
+    "archive-state.json": ".local/data/replay-archive-v0.111.0-v6-v7-2026-10-06/archive-state.json",
+    "archive-manifest.json": ".local/data/replay-archive-v0.111.0-v6-v7-2026-10-06/archive-manifest.json",
+    "progress.json": ".local/data/replay-archive-v0.111.0-v6-v7-2026-10-06/progress.json"
+  },
+  "sha256": {
+    "index.json": "b1cfab9fadd0821042e3648c802977858bba3094b70df3d04306fa44691e9c33",
+    "archive-state.json": "5e203a86e4d1c672d1df5d3b39b5f1342d86c41e048ae18fda4a937445ee21bf",
+    "archive-manifest.json": "f2dadaf800da080023ae9bdf03fea347888454a947f6ff616723c6b29051d617"
+  },
+  "implementation_sha256": {
+    "scripts/replays/archive_replays.py": "2fe37f81790b289eececffcb1ab3e54fc6032790e8e4eedd98b1eef2e3a9a2f9",
+    "scripts/replays/download_replay_candidates.py": "26f180baa3d6b4fad6ce709cf75578915db9b76807aaaae946e494d51d38b26b"
+  },
+  "tests": {
+    "targeted_passed": 45,
+    "ruff": "passed"
+  },
+  "unavailable_runs": [
+    "5361924733aee5b2",
+    "5881aca87d999880",
+    "41415d0e6925d4b3",
+    "44229826663542f6",
+    "6298b91c7b0bacaf",
+    "ddd919c4188045c7",
+    "c9598e0cbfcd4c7a",
+    "695688c66f554666",
+    "e0cf0246ac9d8ddd",
+    "59e42703db14eb57",
+    "9ee1b3c1d767fb9d",
+    "d334d65c9b9797d2",
+    "b8f433ba8743356a",
+    "e5d37d5d2d2b9112",
+    "de668988b5ee1f50",
+    "979257861ef4f8a1",
+    "a6a6290bcb89affe"
+  ]
+}

@@ -35,7 +35,7 @@
 复现全量审计：
 
 ```sh
-UV_CACHE_DIR=.local/cache/uv uv run --project . python scripts/replays/audit_replay_encoding.py \
+UV_CACHE_DIR=.local/cache/uv uv run --project . python scripts/maintenance/audit_replay_encoding.py \
   --dataset .local/data/replay-decisions-2026-10-04 \
   --split .local/data/replay-decisions-2026-10-04/split.json \
   --output .local/data/replay-decisions-2026-10-04/identity-vocabulary-audit.json

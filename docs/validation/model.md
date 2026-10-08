@@ -2,10 +2,12 @@
 
 ## 当前结构：分离头、SwiGLU、关系偏置与 GRU
 
-`configs/train/muon.yaml` 使用 d128、6 层 encoder、2 层 decoder、8 个注意力头，
-身份／类别／数值嵌入宽度为 32/16/16。按现有预检查词表计 2,738,751（约 274 万）参数；
-精确值随冻结词表变化，训练报告会记录。输出目录为
-`.local/training/muon-gru-bias-swiglu-split-d128-scheduled`。
+`configs/train/muon.yaml` 使用 d64、10 层 encoder、2 层 decoder、4 个注意力头，
+身份／类别／数值嵌入宽度为 32/16/16。此前预检查词表对应 2,738,751（约 274 万）参数；
+新起点的精确值随冻结词表与资源上限变化，训练报告会记录。输出目录为
+`.local/training/imitation-baseline`。旧运行已归档，新的起点从头训练。
+当前资源上限为 2,048 个实体和 128 个动作 token；
+这不表示每个 batch 都填充到上限。
 
 - 保留三轮共享参数的 GELU 消息网络、求和聚合和 GRU 更新。
 - encoder/decoder 的 FFN 使用 Transformers `LlamaMLP` 的 SwiGLU，
@@ -33,6 +35,9 @@ PyTorch `LinearLR`、`CosineAnnealingLR` 与 `SequentialLR`：前 5% 更新步�
 调度在每次 optimizer 更新后推进，日志记录本次更新实际使用的学习率。
 两组优化器共享调度进度，分别按各自峰值缩放；检查点保存并恢复全部调度状态。
 启用 cosine 时总 epochs 属于恢复配置，续训不能修改总轮数，否则曲线会改变。
+已完成轮次后可显式使用 `--continue-training --lr-schedule constant`，从轮末检查点
+保留模型、优化器状态和随机状态，并按新配置设置固定学习率及总轮数。
+该模式只允许改变学习率、调度和总轮数，要求检查点位于完整轮次边界；建议使用独立输出目录。
 命令行默认仍为 `--lr-schedule constant`，可通过 `--warmup-ratio` 和
 `--min-lr-ratio` 覆盖 YAML；constant 不执行 warmup。新输出目录保留旧基线结果。
 
@@ -66,11 +71,11 @@ PyTorch `LinearLR`、`CosineAnnealingLR` 与 `SequentialLR`：前 5% 更新步�
 
 ### 编译与主干验证
 
-YAML 默认尝试编译 encoder/decoder；命令行默认仍不编译：
+新的基线 YAML 与命令行默认均不编译；先验证学习过程，再显式启用编译比较成本：
 
 ```yaml
 compilation:
-  enabled: true
+  enabled: false
   backend: inductor
 ```
 
@@ -104,7 +109,7 @@ compilation:
 当前 `configs/train/muon.yaml` 默认启用 Trackio、关闭 TensorBoard。安装依赖后运行：
 
 ```sh
-uv run --project . python -u scripts/bootstrap_policy.py --config configs/train/muon.yaml
+uv run --project . python -u -m autospire.cli.train --stage imitation --config configs/train/muon.yaml
 ```
 
 训练自动启动看板，访问 http://127.0.0.1:7860。项目名为 `autospire`，数据默认保存在 `.local/training/trackio/`。
@@ -254,7 +259,7 @@ MPS 前向／反向及 CPU 一致性测试在本机单独通过；ruff、mypy �
 复现入口：
 
 ```sh
-uv run --project . pytest tests/test_policy.py
+uv run --project . pytest tests/policy/test_policy.py
 mkdir -p .local/diagnostics
 uv run --project . python scripts/maintenance/benchmark_policy.py --device cpu --steps 10 --output .local/diagnostics/cpu.json
 uv run --project . python scripts/maintenance/benchmark_policy.py --device mps --steps 10 --output .local/diagnostics/mps.json
@@ -295,7 +300,7 @@ PyTorch 原生 Muon：隐藏线性层的二维权重使用 Muon，所有嵌入�
 以下命令使用当前模型尺寸和最新数据；学习率是实验起点，尚未在完整数据上调优：
 
 ```sh
-UV_CACHE_DIR=.local/cache/uv uv run --project . python -u scripts/bootstrap_policy.py \
+UV_CACHE_DIR=.local/cache/uv uv run --project . python -u -m autospire.cli.imitation \
   --dataset .local/data/replay-decisions-2026-10-04 \
   --output .local/train-muon-d64 \
   --dimension 64 --encoder-layers 2 --decoder-layers 1 --heads 4 \
@@ -321,14 +326,14 @@ Muon 使用原生默认的 Nesterov、5 次 Newton–Schulz 迭代及默认学�
 
 ```sh
 uv sync
-UV_CACHE_DIR=.local/cache/uv uv run --project . python -u scripts/bootstrap_policy.py \
+UV_CACHE_DIR=.local/cache/uv uv run --project . python -u -m autospire.cli.imitation \
   --config configs/train/muon.yaml
 ```
 
 命令行参数优先于 YAML，YAML 优先于默认值。比如对照更大模型：
 
 ```sh
-uv run --project . python -u scripts/bootstrap_policy.py \
+uv run --project . python -u -m autospire.cli.imitation \
   --config configs/train/muon.yaml \
   --dimension 384 --output .local/training/muon-d384
 ```

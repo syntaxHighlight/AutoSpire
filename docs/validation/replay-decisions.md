@@ -34,10 +34,10 @@
 将待处理来源的 manifest 放入新数据目录，沿用 README 的本地引擎环境：
 
 ```sh
-UV_CACHE_DIR=.local/cache/uv uv run --project . python scripts/replays/convert_replays.py \
+UV_CACHE_DIR=.local/cache/uv uv run --project . python -m autospire.replay.execution.converter \
   --dataset .local/data/replay-decisions-2026-10-04 --engine vendor/sts2-cli \
   --profiles data/replay-profiles-v1.json --include-noncombat
-UV_CACHE_DIR=.local/cache/uv uv run --project . python scripts/replays/report_replays.py \
+UV_CACHE_DIR=.local/cache/uv uv run --project . python -m autospire.replay.validation.report \
   --dataset .local/data/replay-decisions-2026-10-04 \
   --output .local/data/replay-decisions-2026-10-04/replay-report.json
 ```
@@ -51,4 +51,4 @@ UV_CACHE_DIR=.local/cache/uv uv run --project . python scripts/replays/report_re
 - 初次审计时，验证有 13 个样本遇到未见类别，历史机器证据保留在 `vocabulary_errors`。随后完成[共享身份与目录修复](vocabulary.md)，同一划分下全量 51,638 个样本均通过冻结词表及动作往返审计；没有删除样本或用验证观察扩表。训练入口现默认在词表缺项时停止。
 - 定向测试包含原生引擎，共 207 项通过；随后报告新增边界检查对应的 7 项测试通过。Ruff 与 diff 空白检查通过。没有启动模型训练。
 
-最小机器证据与固定划分见 [replay-decisions.json](evidence/replay-decisions.json)。逐轨迹来源/样本哈希和完整结果保存在 `.local/data/replay-decisions-2026-10-04/replay-report.json`；历史对照审计结果保存在同目录的 `encoding-audit.json`。依赖旧 recovery 数据的临时 `audit.py` 已随清理移除，当前编码审计使用 `scripts/replays/audit_replay_encoding.py`，命令见[词表验证](vocabulary.md)。历史战斗样本逐条对照不再具备本地复现输入。
+最小机器证据与固定划分见 [replay-decisions.json](evidence/replay-decisions.json)。逐轨迹来源/样本哈希和完整结果保存在 `.local/data/replay-decisions-2026-10-04/replay-report.json`；历史对照审计结果保存在同目录的 `encoding-audit.json`。依赖旧 recovery 数据的临时 `audit.py` 已随清理移除，当前编码审计使用 `scripts/maintenance/audit_replay_encoding.py`，命令见[词表验证](vocabulary.md)。历史战斗样本逐条对照不再具备本地复现输入。

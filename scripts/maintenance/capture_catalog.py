@@ -4,8 +4,8 @@ import argparse
 import json
 from pathlib import Path
 
-from autospire.engine import EngineClient
-from autospire.provenance import engine_provenance
+from autospire.game.engine import EngineClient
+from autospire.training.data.provenance import engine_provenance
 
 
 def main() -> None:

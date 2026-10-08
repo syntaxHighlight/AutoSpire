@@ -1,0 +1,62 @@
+{
+  "baseline": ".local/diagnostics/replay-iteration-4/v7-reward-six-callbacks-extraction-coverage.json",
+  "baseline_sha256": "dde3067a4d45432be485a1a5c49f0821f5b05ec27c61432eda84cc6b22f6ea11",
+  "previous_queue": ".local/diagnostics/replay-iteration-4/recovery-queue-v7-reward",
+  "summary": {
+    "retained_exit_truncation_pending_closeout": {
+      "sources": 80,
+      "remaining_complete_combats": 0,
+      "retained_samples": 7196
+    },
+    "quarantined_external_models": {
+      "sources": 27,
+      "remaining_complete_combats": 274,
+      "retained_samples": 0
+    },
+    "retained_no_remaining_complete_combats": {
+      "sources": 15,
+      "remaining_complete_combats": 0,
+      "retained_samples": 1787
+    },
+    "active_combat_recovery": {
+      "sources": 717,
+      "remaining_complete_combats": 7852,
+      "retained_samples": 88103
+    },
+    "retained_game_terminal": {
+      "sources": 169,
+      "remaining_complete_combats": 0,
+      "retained_samples": 40401
+    }
+  },
+  "artifacts": {
+    "active-v6-manifest.json": {
+      "path": ".local/diagnostics/replay-iteration-4/recovery-queue-v7-six-callbacks/active-v6-manifest.json",
+      "sha256": "8725fc76a745b272dd2f0f29d53c661627b24b907d35369913014082e2021228"
+    },
+    "retained_exit_truncation_pending_closeout.json": {
+      "path": ".local/diagnostics/replay-iteration-4/recovery-queue-v7-six-callbacks/retained_exit_truncation_pending_closeout.json",
+      "sha256": "5c1e974fd30caac42970f114611ea050a8b661e326505212405805aa79205b9a"
+    },
+    "active-v7-manifest.json": {
+      "path": ".local/diagnostics/replay-iteration-4/recovery-queue-v7-six-callbacks/active-v7-manifest.json",
+      "sha256": "fd0fa4e2079af941581f35734d68830236c321ac7f040e5654fcc12caa56258c"
+    },
+    "quarantined_external_models.json": {
+      "path": ".local/diagnostics/replay-iteration-4/recovery-queue-v7-six-callbacks/quarantined_external_models.json",
+      "sha256": "23e36de5af11f7b8ebfcccc00131b9359ceb329aae1ebb1f23906dfc980d1c01"
+    },
+    "retained_no_remaining_complete_combats.json": {
+      "path": ".local/diagnostics/replay-iteration-4/recovery-queue-v7-six-callbacks/retained_no_remaining_complete_combats.json",
+      "sha256": "7b278c07cc9c8744218e67639765d13b39d1ae8a6dd0ab0ebb5195a88b99ce6e"
+    },
+    "active_combat_recovery.json": {
+      "path": ".local/diagnostics/replay-iteration-4/recovery-queue-v7-six-callbacks/active_combat_recovery.json",
+      "sha256": "da711ef5fea030bd4faa6289d10c9d53e3b603eca5a326547b41d9e6a2f6b8e8"
+    },
+    "retained_game_terminal.json": {
+      "path": ".local/diagnostics/replay-iteration-4/recovery-queue-v7-six-callbacks/retained_game_terminal.json",
+      "sha256": "90cc5e18309f0c59ef21f3ce59eb9e9dae3667906fd347a63547ad8079cd345b"
+    }
+  }
+}

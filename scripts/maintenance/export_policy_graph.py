@@ -8,10 +8,10 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from autospire.actions import ActionSpace
-from autospire.observation import ObservationAdapter
-from autospire.policy import PolicyConfig, PolicyModel
-from autospire.tensors import EntityBatch, EntityGroup, collate
+from autospire.encoding.tensors import EntityBatch, EntityGroup, collate
+from autospire.game.actions import ActionSpace
+from autospire.game.observation import ObservationAdapter
+from autospire.policy.model import PolicyConfig, PolicyModel
 
 
 class PolicyGraph(nn.Module):

@@ -67,6 +67,6 @@ Architect 的 `RUN_MANAGER` 死亡属于原生胜利清理。只在连续编号�
 
 2026-10-04 按用户决定清理 `.local/bootstrap-100/` 及 `data/replay-manifest-v1.json`：其中仍被当前数据清单引用的 38 份原始日志已迁入 `.local/data/replay-census-2026-10-04/raw/`，核对内容哈希并更新清单路径；其余旧日志、转换结果和模型已删除。不再维护这批固定 100 局的本地复现，以上结果仅作为历史证据保留。
 
-当前数据集与转换命令见[决策样本提取](replay-decisions.md)。保留 `.local/data/replay-decisions-2026-10-04/` 和其 manifest 引用的 `.local/data/replay-census-2026-10-04/raw/` 原始日志。当前下载入口为 `scripts/replays/download_replay_candidates.py`，`--cache-manifest` 需显式指定现存输入清单；V6 实验入口已退役。
+当前数据集与转换命令见[决策样本提取](replay-decisions.md)。保留 `.local/data/replay-decisions-2026-10-04/` 和其 manifest 引用的 `.local/data/replay-census-2026-10-04/raw/` 原始日志。当前下载入口为 `src/autospire/replay/ingestion/download.py`，`--cache-manifest` 需显式指定现存输入清单；V6 实验入口已退役。
 
 V1 表示当前约定范围内的转换、筛选和审计闭环完成，不表示所有日志或游戏机制均已支持，也不表示模型已具备自主通关能力。
