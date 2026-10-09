@@ -4,6 +4,18 @@ from copy import deepcopy
 from typing import Any
 
 
+def execution_order(sample: dict[str, Any]) -> tuple[int, int]:
+    """Keep early parent inputs before their choices, including restored segments.
+
+    Historical samples do not have execution coordinates; their source order
+    remains the available ordering without modifying the saved artifact.
+    """
+    return (
+        sample.get("submission_index", sample.get("submission_sequence", sample["sequence"])),
+        sample.get("execution_ordinal", 0),
+    )
+
+
 class SampleTransaction:
     """Own combat and noncombat labels until their validation gate commits them.
 
@@ -69,5 +81,5 @@ class SampleTransaction:
 
     def publish(self, *, chronological: bool) -> list[dict[str, Any]]:
         if chronological:
-            self._committed.sort(key=lambda sample: sample["sequence"])
+            self._committed.sort(key=execution_order)
         return self.committed

@@ -5,7 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any, Callable, cast
+from typing import Any, cast
+
+from .acceptance import assess_candidate
+from .acceptance import bind_recording_completion as bind_recording_completion
 
 
 def require(ok: bool, message: str) -> None:
@@ -22,31 +25,6 @@ def reload_budget(value: Any) -> int:
     return int(value)
 
 
-def bind_recording_completion(
-    execution: tuple[dict[str, Any], list[dict[str, Any]]], logs: list[dict[str, Any]]
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Bind a segment's checked exit to the entire admitted source before selection."""
-    result, samples = execution
-    result = dict(result)
-    proof = result.get("recording_end") or {}
-    end = logs[-1] if logs else {}
-    result["recording_complete"] = bool(
-        result.get("success")
-        or (
-            samples
-            and proof.get("origin") == "checked_recording_exit_v1"
-            and not result.get("restart_error")
-            and result.get("error") == "not terminal"
-            and proof.get("sequence") == result.get("last_sequence") == end.get("s")
-            and end.get("t") == "end"
-            and end.get("terminal_reason") == "left_run"
-            and end.get("capture_status") == "complete"
-            and end.get("is_game_over") is False
-        )
-    )
-    return result, samples
-
-
 def select_execution(
     ordinary: tuple[dict[str, Any], list[dict[str, Any]]],
     native: tuple[dict[str, Any], list[dict[str, Any]]] | None,
@@ -55,67 +33,24 @@ def select_execution(
     candidate_strategy: str = "native_checkpoint",
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Choose one verified execution; never splice states or labels across runs."""
-    from collections import defaultdict
-
-    from autospire.replay.recovery.checkpoint_execution import sample_projection
-
-    project = cast(Callable[..., str], sample_projection)
-
-    previous, old_samples = ordinary
+    previous = ordinary[0]
     prior_audit = previous.get("recovery_strategy", {})
     selected, reason = prior_audit.get("selected", "reconstruction"), "native_not_needed"
     use_candidate = False
     if native is not None:
-        candidate, new_samples = native
         reason = "native_does_not_extend_validated_result"
-        eligible = (
-            len(new_samples) >= len(old_samples)
-            and candidate.get("completed_combats", 0) >= previous.get("completed_combats", 0)
-            and (
-                not previous.get("recording_complete")
-                or candidate.get("recording_complete")
-                or candidate.get("success")
-            )
-            and (
-                not previous.get("success")
-                or candidate.get("success")
-                and candidate.get("victory") == previous.get("victory")
-            )
-        )
-        improvement = (
-            len(new_samples) > len(old_samples)
-            or candidate.get("completed_combats", 0) > previous.get("completed_combats", 0)
-            or candidate.get("success")
-            and not previous.get("success")
-            or candidate.get("recording_complete")
-            and not previous.get("recording_complete")
-        )
-        if eligible and improvement:
-            grouped: dict[int, list[dict[str, Any]]] = defaultdict(list)
-            offsets: dict[int, int] = defaultdict(int)
-            for sample in new_samples:
-                grouped[sample["sequence"]].append(sample)
-            reason = "native_prefix_differs"
-            for old in old_samples:
-                sequence = old["sequence"]
-                ordinal = offsets[sequence]
-                offsets[sequence] += 1
-                matches = grouped[sequence]
-                if ordinal >= len(matches):
-                    break
-                new = matches[ordinal]
-                try:
-                    equal = not any(
-                        old.get(k) != new.get(k) for k in ("sample_scope", "replay_resume_sequence")
-                    ) and project([old], ascension=ascension) == project([new], ascension=ascension)
-                except (ValueError, TypeError, KeyError, IndexError) as exc:
-                    reason = "native_prefix_not_comparable: " + str(exc)
-                    break
-                if not equal:
-                    break
-            else:
+        assessment = assess_candidate(ordinary, native, ascension=ascension)
+        if assessment.improves:
+            error = assessment.preservation_error
+            if error is None:
                 selected, reason = candidate_strategy, "validated_prefix_preserved"
                 use_candidate = True
+            elif error.startswith("validated prefix not comparable: "):
+                reason = "native_prefix_not_comparable: " + error.removeprefix(
+                    "validated prefix not comparable: "
+                )
+            elif error == "validated prefix differs":
+                reason = "native_prefix_differs"
     result, samples = native if use_candidate and native is not None else ordinary
     result = dict(result)
     result["recovery_strategy"] = {
@@ -201,7 +136,10 @@ class RecoveryHandoff:
                     and self.capture_json == frozen(owner.epoch.validation.saved.capture.metadata)
                     and self.resume_indices
                     == (*owner.plan.earlier_resume_indices, owner.plan.resume_index)
-                    and self.start_sequence == owner.plan.new_offer["s"],
+                    and self.start_sequence == owner.plan.new_offer["s"]
+                    and owner._last_source == owner.plan.new_offer_index - 1
+                    and owner._ordinal == owner.epoch.validation.saved.capture.action_ordinal
+                    and owner.entry is not None,
                     "reward handoff proof changed",
                 )
             else:
@@ -269,7 +207,7 @@ class RecoveryHandoff:
 class RecoverySession:
     """Reserve each chronological restore once across all adapter types."""
 
-    def __init__(self, raw: bytes, build_sha256: str, *, limit: int, unified: bool = False):
+    def __init__(self, raw: bytes, build_sha256: str, *, limit: int):
         self.raw, self.build_sha256, self.limit = raw, build_sha256, reload_budget(limit)
         rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
         self.resumes = tuple(row["s"] for row in rows if row.get("t") == "resume")
@@ -278,7 +216,6 @@ class RecoverySession:
         self.reason: str | None = None
         self.chain: Any = None
         self.plans: list[Any] = []
-        self.unified = unified
         self.completed_combats = 0
 
     def reserve(self, owner: Any, sequence: int, client: Any) -> None:
@@ -326,11 +263,7 @@ class RecoverySession:
             return None
         plan = next((p for p in self.plans if p.resume_index == next_index), None)
         try:
-            if plan is not None and (
-                self.unified
-                or self.chain is None
-                or len(self.chain.steps) < self.chain.reload_limit
-            ):
+            if plan is not None:
                 if self.chain is None:
                     self.chain = reward_chain.RewardCheckpointChain(
                         [p for p in self.plans if p.resume_index >= next_index],
@@ -346,9 +279,6 @@ class RecoverySession:
                     )
                     self.chain.steps.append(owner)
                 return owner
-            if plan is not None:
-                self.reason = "reward reload budget exhausted"
-                return None
             owner = in_process.ExternalCombatCheckpointExecution(handoff, client)
             self.owners.append(owner)
             return owner

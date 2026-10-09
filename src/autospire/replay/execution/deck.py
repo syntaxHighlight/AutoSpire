@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import autospire.replay.evidence.deck_identity as deck_identity_adapter
 
-from .boundaries import require_source_idle
+from .boundaries import require_deck_transition
 from .restart_planning import (
     ordered_deck_bindings,
 )
@@ -150,27 +150,11 @@ class DeckIdentity:
             deck_identity_adapter.require_pre_navigation_boundary(
                 run.state, following, chain[-1].room_json
             )
-        require_source_idle(run, "deck identity transition")
-        run.inputs.require_input_boundary(run, ("deck_identity_transition",))
-        run.inputs.checkpoint(run)
+        require_deck_transition(run)
         # The default path owns only its existing consumers. Do not manufacture
         # HP/damage/energy cursors for journals without a run-wide consumer.
         # Identity conversion preserves their complete histories unchanged.
         before = deck_identity_adapter.frozen(run.state)
-        evidence = run.state.get("replay_evidence", {})
-        run.require_native_obligations_idle("deck identity transition")
-        for key, cursor in (
-            ("selections", run.selection_cursor),
-            ("generated_cards", run.generated_cursor),
-            ("drawn_cards", run.drawn_cursor),
-            ("played_cards", run.played_cursor),
-            ("spawned_enemies", run.spawned_cursor),
-        ):
-            if key in evidence:
-                run.check(
-                    type(evidence[key]) is list and cursor == len(evidence[key]),
-                    "deck identity transition has unread native " + key,
-                )
         nonidentity = deck_identity_adapter.frozen(
             {
                 "cm": run.cm,

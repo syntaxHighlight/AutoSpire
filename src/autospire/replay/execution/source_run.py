@@ -32,7 +32,9 @@ def _convert_source_run(args, manifest, output, artifacts, admission_fingerprint
     }
 
     def publish(result, samples, *, pending=False):
-        result, samples = deepcopy((result, samples))
+        result = deepcopy(result)
+        # Publication adds sample metadata but never mutates observations.
+        samples = [dict(sample) for sample in samples]
         result, samples = recovery_session_adapter.bind_recording_completion(
             (result, samples), logs
         )
@@ -63,8 +65,11 @@ def _convert_source_run(args, manifest, output, artifacts, admission_fingerprint
             sample["replay_profile"] = profile
             sample["source_admission"] = source_admission
         if pending:
-            bundles.write_conversion_bundle(
+            result = bundles.write_conversion_bundle(
                 output / "validated-baseline", row["run_hash"], result, samples
+            )
+            return bundles.copy_conversion_bundle(
+                output / "validated-baseline", output, row["run_hash"], result
             )
         return bundles.write_conversion_bundle(output, row["run_hash"], result, samples)
 
@@ -80,15 +85,11 @@ def _convert_source_run(args, manifest, output, artifacts, admission_fingerprint
             args.engine,
             unlock_profile=profile["unlock_profile"],
             include_noncombat=args.include_noncombat,
-            checkpoint_raw=data if args.checkpoint_recovery else None,
-            reward_checkpoint_raw=data if args.reward_checkpoint_recovery else None,
-            reward_checkpoint_allow_unknown_environment=args.allow_unknown_environment,
-            reward_checkpoint_listed_build=row.get("build_id"),
-            in_process_checkpoint_recovery=args.in_process_checkpoint_recovery,
-            reward_checkpoint_reload_limit=args.reward_checkpoint_reload_limit,
-            external_combat_checkpoint_recovery=args.external_combat_checkpoint_recovery,
-            recovery_session=args.recovery_session,
-            checkpoint_reload_limit=args.checkpoint_reload_limit,
+            recovery_raw=data if args.recovery == "auto" else None,
+            allow_unknown_environment=args.allow_unknown_environment,
+            listed_build=row.get("build_id"),
+            reload_limit=args.reload_limit,
+            search_limit=getattr(args, "search_limit", 32),
             recovery_baseline_sink=lambda execution: publish(*execution, pending=True),
         )
     result = publish(result, samples)

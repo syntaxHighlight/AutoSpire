@@ -1,8 +1,8 @@
 """Runtime rules within one replay execution attempt."""
 
 import json
-from copy import deepcopy
 
+from autospire.replay.evidence.source_inputs import classify_source
 from autospire.replay.evidence.source_rewards import event_reward_instance_offer
 
 from .card_selection import consume_selection
@@ -11,24 +11,6 @@ from .restart_planning import ordered_deck_bindings
 
 
 class RuntimeExecution:
-    def require_native_obligations_idle(self, boundary):
-        evidence = self.state.get("replay_evidence", {})
-        for key in (
-            "pending_energy_sets",
-            "pending_turn_end_cards",
-            "pending_blocked_auto",
-            "pending_creature_death_transitions",
-        ):
-            if key in evidence:
-                self.check(
-                    type(evidence[key]) is list and evidence[key] == [],
-                    boundary + " has pending native " + key,
-                )
-        self.check(
-            evidence.get("pending_selection_cause") is None,
-            boundary + " has pending native selection",
-        )
-
     def check(self, ok, message):
         if not ok:
             raise ValueError(message)
@@ -37,8 +19,9 @@ class RuntimeExecution:
         return [v for v in self.state["autospire"]["cards"] if v["zone"] == zone]
 
     def dispatch_source(self):
-        if self.t == "outcome" and self.e.get("outcome") == "chosen":
-            return self.apply_outcome()
+        source = classify_source(self.e, self.index)
+        if source.role == "choice_result" and source.kind in {"event", "map"}:
+            raise ValueError("unorganized event or map input")
         elif self.t == "room":
             return self.apply_room()
         elif self.t == "combat_start":
@@ -61,17 +44,17 @@ class RuntimeExecution:
             return self.apply_draw()
         elif self.t == "play_blocked":
             return self.apply_play_blocked()
-        elif self.t == "play" and (self.e.get("auto") or self.e.get("play_index", 0) > 0):
+        elif source.kind == "automatic_play":
             return self.apply_automatic_play()
-        elif self.t == "play":
+        elif source.kind == "manual_play":
             return self.apply_manual_play()
-        elif self.t == "pick" and self.e.get("selector") == "human":
+        elif source.kind == "selection":
             return consume_selection(self)
         elif self.t in {"discard", "exhaust"}:
             return self.apply_card_departure()
         elif self.t == "flush":
             return self.apply_flush()
-        elif self.t == "end_turn" and self.e["side"] == "player":
+        elif source.role == "input" and source.kind == "end_turn":
             return self.apply_end_turn()
         elif self.t == "transform" and "round" in self.state:
             return self.apply_transform()
@@ -94,11 +77,11 @@ class RuntimeExecution:
             and self.recorder_version == 6
             and self.e.get("id") == "ENERGY_POTION"
         ):
-            return self.potions.apply_legacy_energy_potion(self)
+            raise ValueError("unorganized energy potion input")
         elif self.t == "potion_start":
-            return self.potions.apply_potion_start(self)
+            raise ValueError("unorganized potion start input")
         elif self.t == "potion_dropped":
-            return self.potions.apply_potion_dropped(self)
+            raise ValueError("unorganized potion discard input")
         elif self.t == "buy":
             return self.apply_buy()
         elif self.t == "rest":
@@ -118,7 +101,7 @@ class RuntimeExecution:
             and self.state["decision"] == "reward_screen"
             and any(r["kind"] == "special_card" for r in self.state["autospire"].get("rewards", []))
         ):
-            return self.apply_special_card()
+            raise ValueError("unorganized special card input")
         elif self.t == "acquire" and (
             self.e.get("source") == "reward"
             or (
@@ -134,22 +117,16 @@ class RuntimeExecution:
                 and self.logs[self.index + 1].get("reward_kind") == "CardReward"
             )
         ):
-            return self.apply_card_reward()
+            raise ValueError("unorganized card reward input")
         elif self.t == "end":
             return self.apply_terminal()
 
     def before_source(self):
         if self.segment_start_sequence is not None and self.e["s"] < self.segment_start_sequence:
             return True
-        self.resource_source = deepcopy(self.e) if self.checkpoint_execution is not None else None
         if (
-            self.in_process_checkpoint_epoch is not None
-            and self.e["s"] < self.in_process_checkpoint_epoch.start_source_sequence
-        ):
-            return True
-        if (
-            self.checkpoint_epoch is not None
-            and self.index < self.checkpoint_epoch.lineage.resumed_room_index
+            self.external_combat_epoch is not None
+            and self.e["s"] < self.external_combat_epoch.start_source_sequence
         ):
             return True
         if (
@@ -161,6 +138,8 @@ class RuntimeExecution:
             self.turn_end_cards.finish_source(self, self.logs[self.index - 1], self.index - 1)
         self.passive_turn.finalize_source(self)
         self.effect_potion.finalize_source(self)
+        self.potion_inputs.finish_drained(self, before_source=True)
+        self.combat_inputs.finish_drained(self, before_source=True)
         self.resources.before_source()
         self.seq = self.e["s"]
         if self.resources.pending_book_shop_heal is not None:
@@ -177,6 +156,10 @@ class RuntimeExecution:
             self.reward_checkpoint_execution.completed_source(self.logs[self.index - 1]["s"])
 
     def source_windows(self):
+        if (self.creature_ledger is not None and self.creature_ledger.pending_sources
+                and self.t in {"room", "room_exit", "header", "act", "resume", "replay_resume",
+                               "gap", "combat_start", "combat_end", "turn", "replay_pause", "end"}):
+            self.creature_ledger.require_idle()
         if self.pending_special_reward is not None:
             proof = self.pending_special_reward
             offset = self.index - proof["source_index"]
@@ -248,7 +231,3 @@ class RuntimeExecution:
                     self.deck.bindings = bindings
                 self.resources.pending_shop_relic = None
                 self.checks["native_shop_relic_effect_completed"] += 1
-        for completion_sequence, proof in list(self.legacy_relic_rewards.items()):
-            if proof.get("completed") and self.index > proof["check_index"]:
-                self.check_legacy_relic_effects(proof, self.index)
-                del self.legacy_relic_rewards[completion_sequence]

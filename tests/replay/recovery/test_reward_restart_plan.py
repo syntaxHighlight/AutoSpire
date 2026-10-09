@@ -44,6 +44,52 @@ def changed(version, mutate):
     return b"".join((json.dumps(r) + "\n").encode() for r in rows), record
 
 
+def test_repeated_source_planning_decodes_raw_only_once(monkeypatch):
+    import autospire.replay.recovery.reward_restart_plan as planning
+
+    raw, record = source()
+    raw += b"\n\n\n"  # A distinct byte key, independent of earlier tests.
+    decode = planning._decode
+    calls = []
+
+    def counted(value):
+        calls.append(value)
+        return decode(value)
+
+    monkeypatch.setattr(planning, "_decode", counted)
+    first = plan(raw, record)
+    for _ in range(3):
+        current = plan(raw, record)
+        current.require_source(raw)
+        assert current == first
+    assert len(calls) == 1
+
+
+def test_reused_plan_preserves_isolation_and_checks_every_cache_key():
+    from dataclasses import replace
+
+    raw, record = source()
+    first = plan(raw, record)
+    first.saved_header["starting_deck"].clear()
+    assert plan(raw, record).saved_header["starting_deck"]
+    with pytest.raises(ValueError, match="source rows changed"):
+        replace(first, source_rows_json=first.source_rows_json[:-1]).require_source(raw)
+    with pytest.raises(ValueError, match="source digest"):
+        first.require_source(raw + b"\n")
+    for overrides in (
+        {"allow_unknown_environment": False},
+        {"resume_sequence": first.resume_index + 1},
+        {"resume_sequence": True},
+        {"source_sha256": "0" * 64},
+    ):
+        options = dict(source_sha256=first.source_sha256, resume_sequence=first.resume_index,
+                       listed_build=record["listed_build"], allow_unknown_environment=True)
+        with pytest.raises(ValueError):
+            plan_reward_restart(raw, **(options | overrides))
+    other = plan_reward_restart(raw, **(options | {"listed_build": "v0.0.0"}))
+    assert other.listed_build == "v0.0.0" and other != first
+
+
 @pytest.mark.parametrize("version", [6, 7])
 def test_real_completed_reward_save_structure_keeps_complete_raw_branch(version):
     raw, record = source(version)

@@ -31,6 +31,107 @@ def observe(ledger, rows):
     ledger.observe({"creature_history_version": 1, "creature_combat_ref": "combat", "creature_events": rows})
 
 
+def test_repeated_history_observation_copies_each_row_only_once(monkeypatch):
+    import autospire.replay.evidence.creatures as creatures
+
+    copied = []
+
+    def copy_rows(value):
+        copied.extend(value)
+        return deepcopy(value)
+
+    monkeypatch.setattr(creatures, "deepcopy", copy_rows)
+    ledger = CreatureTimeline("combat", "player", 1, 8)
+    rows = []
+    for cursor in range(10):
+        rows.append({**power(cursor), "details": {"values": [cursor]}})
+        observe(ledger, rows)
+        observe(ledger, rows)
+    assert len(copied) == len(rows)
+    rows[-1]["details"]["values"].append(999)
+    assert ledger.rows[-1]["details"]["values"] == [9]
+    with pytest.raises(ValueError, match="history changed"):
+        observe(ledger, rows)
+
+
+def test_deferred_effects_keep_source_values_and_require_complete_reconciliation():
+    ledger = CreatureTimeline("combat", "player", 1, 8)
+    observe(ledger, [])
+    source = source_power()
+    ledger.record(source)
+    source["n"] = 999
+    ledger.require_idle(allow_source_pending=True)
+    assert ledger.bindings == {} and ledger.proofs == []
+    with pytest.raises(ValueError, match="absent from native history"):
+        ledger.require_idle()
+    observe(ledger, [power()])
+    ledger.require_idle()
+    assert ledger.bindings == {13: "fat"}
+    assert ledger.deferred_sequences == [616]
+    assert not ledger.pending_sources
+
+
+@pytest.mark.parametrize("fault", ["amount", "duplicate", "order"])
+def test_deferred_effects_never_skip_contradictions_or_duplicates(fault):
+    ledger = CreatureTimeline("combat", "player", 1, 8)
+    observe(ledger, [])
+    ledger.record(source_power())
+    if fault == "duplicate":
+        ledger.record(source_power(s=617))
+    native = power()
+    if fault == "amount":
+        native["n"] += 1
+    elif fault == "order":
+        native["event"] = "move"
+    observe(ledger, [native])
+    with pytest.raises(ValueError):
+        ledger.require_idle()
+
+
+def test_native_ahead_effects_remain_pending_until_source_arrives():
+    ledger = CreatureTimeline("combat", "player", 1, 8)
+    observe(ledger, [power()])
+    ledger.require_idle(allow_native_pending=True)
+    assert ledger.cursor == 0 and ledger.proofs == []
+    with pytest.raises(ValueError, match="unmatched native creature event"):
+        ledger.require_idle()
+    ledger.record(source_power())
+    ledger.require_idle()
+    assert len(ledger.proofs) == 1
+
+
+@pytest.mark.parametrize("fault", [None, "unknown", "different_input", "same_target", "damage", "amount"])
+def test_only_independent_powers_from_one_input_can_change_recording_order(fault):
+    ledger = CreatureTimeline("combat", "player", 1, 8)
+    ledger.bindings = {13: "fat", 14: "other"}
+    first = power()
+    second = {**power(1), "target_ref": "other"}
+    source = source_power(tgt_cid=14)
+    if fault == "unknown":
+        ledger.bindings.pop(14)
+    elif fault == "same_target":
+        second["target_ref"] = "fat"
+    elif fault == "damage":
+        first["event"] = "hit"
+    elif fault == "amount":
+        source["n"] += 1
+    if fault == "different_input":
+        observe(ledger, [first])
+    observe(ledger, [first, second])
+    if fault:
+        with pytest.raises(ValueError):
+            ledger.record(source)
+    else:
+        ledger.record(source)
+        assert ledger.cursor == 0
+        with pytest.raises(ValueError, match="unmatched native"):
+            ledger.require_idle()
+        ledger.record(source_power(s=617))
+        ledger.require_idle()
+        assert [p["native_cursor"] for p in ledger.proofs] == [1, 0]
+        assert ledger.reordered_sequences == [616]
+
+
 def test_power_before_spawn_binds_actual_fat_not_first_added_sneaky():
     ledger = CreatureTimeline("combat", "player", 1, 8)
     observe(ledger, [power(), spawn("sneaky", "SNEAKY_GREMLIN", 1), spawn("fat", "FAT_GREMLIN", 2)])

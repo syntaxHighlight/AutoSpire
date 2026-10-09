@@ -44,8 +44,12 @@ uv run --project . python -m autospire.cli.replay run --source v7
 uv run --project . python -m autospire.cli.replay run --output .local/data/replay-runs/experiment-2
 ```
 
-`workers` 控制同时转换的路径数，数据组依次运行；`worker_timeout` 是一条来源所有恢复策略的总时间预算。
-`recovery: auto` 统一选择已验证的重建或原生恢复，`off` 使用普通重建；`reload_limit` 是每次原生执行的恢复次数上限。
+`workers` 控制同时转换的路径数，数据组依次运行；`worker_timeout` 是一条来源普通重建与原生恢复的总时间预算。
+`recovery: auto` 统一选择已验证的重建或原生恢复，`off` 使用普通重建；`reload_limit` 是统一恢复会话共享的恢复次数上限。
+`search_limit`（命令行 `--search-limit`）默认 32，限制输入歧义搜索的额外完整重放次数及额外引擎启动次数，0 关闭重试；普通重建和原生恢复共享该预算。修改预算需要新的输出目录。
+
+歧义搜索只处理已记录输入的实例歧义：先按来源字段与原生合法动作筛选同名牌、药水、奖励、购买或选项实例，再从相同起点独立重放候选。候选遇到首个来源矛盾即停止，尝试下一个；找到第一条保留既有已验证前缀、并通过校验到原始记录结尾的路径后立即接纳，不再枚举以证明唯一性。`input_search.status=feasible`、`policy=first_validated_path` 表示可行重建，不代表唯一还原。无解、执行异常或预算耗尽保留首次歧义前的已验证前缀；不拼接不同候选，也不重复导出多条候选。搜索不补造缺失输入，不用敌人、伤害或效果差异反推动作，不修改引擎状态迎合日志。每处候选最多 256 个，选牌组合枚举最多访问 4,096 个节点，超限明确停止；审计记录预算类型与首个前缀差异。
+所有重试均检查已验证前缀是否保留，重载验证中的公共历史输入复用同一选择。引擎超时、协议故障等标记为 `execution_error`，不能作为排除候选的证据。
 `include_noncombat` 控制非战斗样本，`reuse` 控制相同指纹结果的缓存复用。命令行也支持 `--no-reuse`、`--no-include-noncombat`。
 v6 的 `allow_unknown_environment` 按数据组配置，候选标记和训练准入保持独立。
 
@@ -121,7 +125,11 @@ uv run --project . python scripts/maintenance/probe_environment.py \
 
 回放的 `ingestion`、`validation`、`evidence`、`recovery`、`execution` 分别集中其规则；
 样本事务独占待定样本与已验证前缀，恢复会话统一来源顺序及恢复预算。
-`execution.command` 装配批处理，`converter` 选择执行策略；卡牌历史的两个 tracker
+`execution.command` 装配批处理，`converter` 分派入口，`reconstruction` 独占普通重建，
+`recovery_selection` 比较普通重建与统一原生恢复的完整结果；两种策略内部共用 `recovery.input_search` 的有限输入搜索，恢复执行器不回调整个转换入口。休息点的
+输入触发归入 `rest_navigation`，实际选牌复用 `card_selection`。完整选项索引与卡牌身份匹配
+只负责解析所选实例，共用一次选牌提交、历史消费及后处理。回放层直接提交原生动作 token，
+不再将已知引用转成命令参数后反解；合法动作及 revision 由引擎客户端验证。卡牌历史的两个 tracker
 分别持有自动出牌与回合末移牌的证据生命周期。`evidence.source_*` 解释来源语法，
 `recovery.reward_branch` 持有原始奖励分支的输入及封口证明，恢复会话只消费该证明。
 战斗开局校验与跨场景选牌分别归入 `combat_opening`、`card_selection`；
@@ -129,13 +137,14 @@ uv run --project . python scripts/maintenance/probe_environment.py \
 回放片段通过 `DeckIdentity`、`ResourceLedger`、`InputSubmission` 分别管理永久牌组身份、
 资源账本和输入提交状态；这些对象同时持有对应行为，不再作为片段的继承混入。
 药水、效果药水、被动回合、被动 HP 与提前提交的手动出牌分别持有自己的待完成状态、
-来源校验及完成流程。`execution.boundaries` 集中不同恢复场景的接受条件，并保持输入前
-证据消费的原有顺序；外部恢复可丢弃旧战斗历史，仍必须拒绝未完成的输入。
-片段通过 `execution.segment_start` 的启动类型选择普通执行、战斗或奖励回放、原生恢复及
-恢复会话。构造阶段检查来源、epoch 和客户端归属；启动信息与会话推进中的当前恢复 owner
+来源校验及完成流程。`execution.boundaries` 统一输入、片段结束、战斗提交、终局及恢复的校验组合，
+持有证据消费与释放顺序；调用方只选择当前场景。外部恢复可丢弃旧战斗历史，仍必须拒绝未完成的输入。
+`recovery.acceptance` 统一候选的前缀保护与完整性判断，搜索负责分支和预算，恢复选择负责比较收益；
+来源 EOF 只代表已遍历当前记录，不冒充胜负结算，也不单独触发待定样本提交。
+片段通过 `execution.segment_start` 的启动类型选择普通执行、恢复会话及会话内的奖励或战斗恢复。构造阶段检查来源、epoch 和客户端归属；启动信息与会话推进中的当前恢复 owner
 分开管理，不再通过多组可空参数拼装执行模式。
-进程内恢复与外部战斗恢复组合使用 `PreRoomLifecycle`，共同管理捕获、入场、恢复尝试和 epoch，
-各自保留来源及引用隔离证明。奖励与外部战斗恢复共用不可变的 `SavedSourceSnapshotProof`；
+战斗恢复使用 `PreRoomLifecycle` 管理捕获、入场、恢复尝试和 epoch，保留来源及引用隔离证明。连续奖励恢复和混合恢复共用 `RecoveryHandoff`，
+奖励与外部战斗恢复共用不可变的 `SavedSourceSnapshotProof`；
 v6 缺失药水遥测仍表示未知，v7 的完整槽位及遗物校验仍为必需。
 模拟器执行游戏规则、原生奖励和存档恢复，并输出实际操作证据；转换器负责来源格式解释、
 实例身份对应、证据消费和样本接受。旧记录器遗漏输入的识别属于来源适配，不能代替原生执行。
@@ -185,7 +194,17 @@ Trackio 数据及三份本地实验配置归档至 `.local/archive/2026-10-06-be
 
 ## 当前协议限制
 
-支持进程内战斗重载、检查点一致的未完成事件重载，以及存档点牌组匹配，具体条件见 [V1 验收](docs/validation/replay-v1-100.md)。不精确实例映射仅按存档点牌组的顺序及完整属性校验，不搜索排列或候选分支。水晶球操作恢复已停止投入；缺少揭格／工具输入时明确停止，只保留此前通过校验的完整战斗。
+当前保留普通重建与统一恢复会话；会话按来源顺序处理可证明的奖励和外部战斗恢复。旧的 interrupted-command-tail 战斗恢复及奖励后的独立进程内恢复执行器已退役，新转换可能较历史版本保留更短的已验证前缀。已有原始记录、样本和历史报告保留；[V1 验收](docs/validation/replay-v1-100.md)描述的是当时版本，不能代表当前覆盖率。底层转换命令统一使用 `--recovery auto|off` 和 `--reload-limit`，不再接受旧的多个恢复开关。不精确实例映射仅按存档点牌组的顺序及完整属性校验，不搜索排列或候选分支。水晶球操作恢复已停止投入；缺少揭格／工具输入时明确停止，只保留此前通过校验的完整战斗。
+
+旧遗物奖励不再根据后续升级、删牌和加牌效果反推领取输入；未启动且缺少身份的遗物完成记录会明确停止。
+没有 `end_turn` 记录的胜利尾段，也不再根据光球、能力或遗物效果补交结束回合；这可能减少 v6 和 v7 的终局覆盖。
+致命手牌自伤也不再依据卡牌种类及死亡效果补交缺失的结束回合输入；相应的专属终局消费协议已删除，
+原生取消操作的格式解析和普通明确输入后的死亡验证保留。
+有明确输入、但效果回调早于动作记录的顺序适配仍保留。选牌仅对符合来源约束的原生合法实例进行有限搜索；已知来源身份不因后续校验失败而改选。
+
+v6 战斗效果支持双向延迟对账：来源 `hit`、`power`、`move` 或原生记录先到时，保留证据，后续明确输入及来源记录到达后继续匹配。来源先到的待对齐记录不得跨回合；两边未对齐记录都不得用于提交战斗样本，也不得跨房间、恢复或记录结束边界。动作合法性、目标、选牌及专用效果窗口仍即时检查，不根据效果补造动作。一般效果保留顺序；仅同一原生输入内、相同施加者对已绑定的不同目标连续施加同种状态时允许来源换序，伤害、死亡、同目标及跨输入效果不放宽。数值和身份仍须完全匹配。
+
+v6 多页事件保留每页结束时的原生状态与来源效果，到事件退出时统一核对金币／血量快照、药水库存、牌组、遗物及附魔。下一页不能用新状态覆盖前一页的证据；奖励身份、选牌完成和原生历史仍在推进前检查。审计中的 `validated_event_stages` 区分 `observed_at_sequence` 与 `checked_at_sequence`；`creature_evidence` 中的 `deferred_sequences`、`pending_source_sequences`、`deferred_native_cursors`、`reordered_sequences` 分别记录来源暂存、仍待对齐、原生暂存及换序匹配。
 
 含控制台命令或缺少开局的日志整局排除，包括此前已验证片段。转换结果记录 `replay_eligibility_version=1`；训练入口拒绝未经筛选的旧样本。特定解锁配置可在全程校验通过后接受，但必须绑定原始日志哈希，记录为推断配置；同一源轨迹只导出一份样本。配置见 [replay-profiles-v1.json](data/replay-profiles-v1.json)。
 

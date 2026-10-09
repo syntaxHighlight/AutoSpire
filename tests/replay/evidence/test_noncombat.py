@@ -67,7 +67,10 @@ def test_noncombat_export_requires_opt_in_and_valid_terminal(monkeypatch, ending
 
 
 @pytest.mark.parametrize("combat_valid", [False, True])
-def test_failed_run_keeps_only_noncombat_prefix_with_checked_following_combat(monkeypatch, combat_valid):
+@pytest.mark.parametrize("boundary", ["decision", "room_exit"])
+def test_failed_run_keeps_only_noncombat_prefix_with_checked_following_combat(
+    monkeypatch, combat_valid, boundary,
+):
     before = json.loads((ROOT / "tests/fixtures/protocol/noncombat.json").read_text())["steps"][0]["before"]
     combat = json.loads((ROOT / "tests/fixtures/replay/generated-card-states.json").read_text())["frames"]["before"]
     combat.pop("replay_evidence", None)
@@ -105,7 +108,7 @@ def test_failed_run_keeps_only_noncombat_prefix_with_checked_following_combat(mo
         ]},
         {"s": 3, "t": "end_turn", "side": "player"},
         {"s": 4, "t": "combat_end", "result": "victory"},
-        {"s": 5, "t": "decision", "decision_id": 1},
+        {"s": 5, "t": boundary, "decision_id": 1},
         {"s": 6, "t": "end"},
     ]
     result, samples = converter.convert(events, ROOT, include_noncombat=True)

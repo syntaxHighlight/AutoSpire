@@ -1,9 +1,9 @@
 """Rewards rules within one replay execution attempt."""
 
-import collections
+from collections import Counter
 from copy import deepcopy
-from decimal import Decimal
 
+from autospire.game.actions import ActionSpace
 from autospire.replay.evidence.shop_relic import MembershipCardPurchase
 from autospire.replay.evidence.source_rewards import (
     check_gold_reward_removal,
@@ -14,241 +14,11 @@ from autospire.replay.evidence.source_rewards import (
 )
 
 from .event_rewards import EventRewardWindow
-from .restart_planning import ordered_deck_bindings
+from .input_choices import choose_input
+from .noncombat_inputs import InputCommand, candidate_key
 
 
 class RewardsExecution:
-    def legacy_relic_completion(self, index):
-        if self.current_room is None or any(
-            self.e.get(k) != self.current_room.get(k) or self.e.get(k) is None
-            for k in ("act", "floor")
-        ):
-            return None
-        for following in self.logs[index + 1 :]:
-            if following["t"] in {
-                "room",
-                "room_exit",
-                "act",
-                "header",
-                "replay_resume",
-                "replay_pause",
-                "resume",
-                "remap",
-                "gap",
-                "console",
-                "end",
-                "combat_start",
-            }:
-                return None
-            if any(following.get(k) != self.current_room[k] for k in ("act", "floor")):
-                return None
-            if following["t"] == "outcome" and following.get("decision_type") not in {
-                "relic_reward",
-                "card_reward",
-            }:
-                return None
-            if following["t"] == "resolve" and following.get("reward_kind") == "RelicReward":
-                if "id" not in following and (
-                    self.e.get("decision_id") is None
-                    or following.get("decision_id") in (None, self.e["decision_id"])
-                ):
-                    return following
-                return None
-        return None
-
-    def start_legacy_relic_reward(self, index):
-        completion = self.legacy_relic_completion(index)
-        if completion is None:
-            return
-        matches = [
-            r
-            for r in self.state["autospire"].get("rewards", [])
-            if r["kind"] == "relic" and r["model_id"] == "RELIC." + self.e["id"]
-        ]
-        if not matches:
-            return  # Native automatic acquisitions belong to the enclosing ledger.
-        self.check(
-            len(matches) == 1 and matches[0].get("enabled") is True,
-            "ambiguous legacy relic reward acquisition",
-        )
-        self.check(
-            completion["s"] not in self.started_rewards, "duplicate legacy relic reward binding"
-        )
-        # Snapshot matching supplies permanent identity for random upgrade effects.
-        # Do not invent a cid/ref bridge from the post-upgrade deck.
-        self.deck.bind_deck_selection(self)
-        reward = matches[0]
-        proof = {
-            "source_index": index,
-            "sequence": self.seq,
-            "completion_sequence": completion["s"],
-            "room_sequence": self.current_room["s"],
-            "act": self.e["act"],
-            "floor": self.e["floor"],
-            "prior_relics": collections.Counter(
-                r["kind"].split(".", 1)[1] for r in self.state["autospire"]["relics"]
-            ),
-            "prior_deck": {c["ref"]: c for c in self.cards("deck")},
-        }
-        completion_index = next(
-            i for i in range(index + 1, len(self.logs)) if self.logs[i] is completion
-        )
-        check_index = completion_index
-        while check_index + 1 < len(self.logs):
-            following = self.logs[check_index + 1]
-            if following["t"] not in {
-                "acquire",
-                "deck",
-                "upgrade",
-                "hp",
-                "gold",
-                "potion_got",
-                "potion_used",
-            }:
-                break
-            self.check(
-                all(following.get(k) == proof[k] for k in ("act", "floor")),
-                "legacy relic reward trailing effect location mismatch",
-            )
-            check_index += 1
-        proof["check_index"] = check_index
-        self.started_rewards[completion["s"]] = reward
-        self.legacy_relic_rewards[completion["s"]] = proof
-        self.inputs.act(
-            self, ("take_reward", reward["ref"]), action_origin="v6_relic_reward_before_acquisition"
-        )
-        self.check(
-            collections.Counter(
-                r["kind"].split(".", 1)[1] for r in self.state["autospire"]["relics"]
-            )[self.e["id"]]
-            >= proof["prior_relics"][self.e["id"]] + 1,
-            "native legacy relic acquisition missing",
-        )
-        self.checks["v6_relic_reward_before_acquisition"] += 1
-
-    def check_legacy_relic_effects(self, proof, index):
-        # A deferred check runs before the next source boundary is processed;
-        # that upcoming event may already name the following floor.
-        self.check(
-            self.current_room is not None and self.current_room["s"] == proof["room_sequence"],
-            "legacy relic reward location mismatch",
-        )
-        self.check_v6_history()
-        evidence = self.state.get("replay_evidence", {})
-        for name, cursor in (
-            ("selections", self.selection_cursor),
-            ("generated_cards", self.generated_cursor),
-            ("drawn_cards", self.drawn_cursor),
-            ("played_cards", self.played_cursor),
-            ("spawned_enemies", self.spawned_cursor),
-        ):
-            if name in evidence:
-                self.check(
-                    cursor == len(evidence[name]), "unmatched native relic reward history: " + name
-                )
-        self.inputs.checkpoint(self)
-        self.check(
-            collections.Counter(
-                p["kind"].split(".", 1)[1] for p in self.state["autospire"]["potions"]
-            )
-            == self.resources.expected_potions,
-            "legacy relic reward potion mismatch",
-        )
-        effects = self.logs[proof["source_index"] : index]
-        self.check(
-            all(all(effect.get(k) == proof[k] for k in ("act", "floor")) for effect in effects),
-            "legacy relic reward effect location mismatch",
-        )
-        expected_relics = proof["prior_relics"] + collections.Counter(
-            effect["id"] for effect in effects if effect["t"] == "relic"
-        )
-        self.check(
-            collections.Counter(
-                r["kind"].split(".", 1)[1] for r in self.state["autospire"]["relics"]
-            )
-            == expected_relics,
-            "legacy relic reward acquisition mismatch",
-        )
-        expected_deck = {ref: dict(c) for ref, c in proof["prior_deck"].items()}
-        for effect in effects:
-            if effect["t"] == "upgrade":
-                ref = self.deck.bindings.get(effect.get("c"))
-                self.check(
-                    ref in expected_deck and expected_deck[ref]["kind"] == "CARD." + effect["id"],
-                    "unbound legacy relic upgrade instance",
-                )
-                expected_deck[ref]["upgrade"] += 1
-            elif effect["t"] == "remove":
-                ref = self.deck.bindings.get(effect.get("c"))
-                self.check(
-                    ref in expected_deck and expected_deck[ref]["kind"] == "CARD." + effect["id"],
-                    "unbound legacy relic removal instance",
-                )
-                del expected_deck[ref]
-            elif effect["t"] in {"transform", "enchant"}:
-                raise ValueError("unsupported legacy relic card mutation evidence")
-
-        def signature(card):
-            enchantment = card.get("enchantment") or {}
-            return (
-                card["kind"],
-                card["upgrade"],
-                enchantment.get("kind"),
-                Decimal(str(enchantment.get("amount", 0))),
-            )
-
-        native_deck = {c["ref"]: c for c in self.cards("deck")}
-        self.check(
-            all(ref not in native_deck for ref in proof["prior_deck"] if ref not in expected_deck),
-            "legacy relic removed deck instance still present",
-        )
-        for ref, expected in expected_deck.items():
-            actual = native_deck.get(ref)
-            self.check(
-                actual is not None and signature(actual) == signature(expected),
-                "legacy relic deck instance mismatch",
-            )
-        acquisitions = [effect for effect in effects if effect["t"] == "acquire"]
-        self.check(
-            all(
-                type(effect.get("c")) is int
-                and effect["c"] > 0
-                and effect["c"] not in self.deck.bindings
-                and effect["c"] not in self.deck.retired
-                for effect in acquisitions
-            )
-            and len({effect["c"] for effect in acquisitions}) == len(acquisitions),
-            "legacy relic acquired source identity reused",
-        )
-        additions = collections.Counter(
-            signature(c) for ref, c in native_deck.items() if ref not in proof["prior_deck"]
-        )
-        acquired = collections.Counter(
-            (
-                "CARD." + effect["id"],
-                effect.get("up", 0),
-                "ENCHANTMENT." + effect["enchantment"] if effect.get("enchantment") else None,
-                Decimal(str(effect.get("amount", 0))),
-            )
-            for effect in acquisitions
-        )
-        self.check(additions == acquired, "legacy relic acquired deck mismatch")
-        deck = next((effect for effect in reversed(effects) if effect["t"] == "deck"), None)
-        if deck is not None:
-            self.deck.require_live_deck(deck["cards"])
-            ordered_deck_bindings(deck["cards"], self.cards("deck"), self.deck.bindings)
-        self.checks["v6_relic_reward_effect_checkpoint"] += 1
-        self.normalized_relic_rewards.append(
-            {
-                "sequence": proof["sequence"],
-                "completion_sequence": proof["completion_sequence"],
-                "checked_at_sequence": self.seq,
-                "room_sequence": proof["room_sequence"],
-                "origin": "v6_source_acquisition_bound_native_relic_reward",
-                "effect_sequences": [effect["s"] for effect in effects],
-            }
-        )
-
     def apply_buy(self):
         self.check(self.e.get("cost_resource") == "gold", "unsupported shop currency")
         if self.resources.pending_shop_relic is not None:
@@ -267,6 +37,7 @@ class RewardsExecution:
             else:
                 self.resources.expected_gold = self.e["gold_on_hand"]
             self.checks["shop_payment"] += 1
+            self.noncombat_inputs.complete_effects(self)
             return True
         if self.e["kind"] == "removal_service":
             self.check(
@@ -284,15 +55,46 @@ class RewardsExecution:
                 self.resources.expected_gold = self.e["gold_on_hand"]
             self.resources.removal_cost = None
             self.checks["shop_payment"] += 1
+            self.noncombat_inputs.complete_effects(self)
             return True
+        raise ValueError("buy without organized input")
+
+    def input_buy(self):
+        self.check(self.e.get("cost_resource") == "gold", "unsupported shop currency")
+        native = self.state["autospire"].get("choices", [])
+        cards = {card["ref"]: card for card in self.state["autospire"]["cards"]}
+        legal = ActionSpace.from_response(self.state).commands
         choices = [
             c
-            for c in self.state["autospire"].get("choices", [])
+            for c in native
             if c["action"] == "buy_" + self.e["kind"]
             and c["kind"].split(".", 1)[-1] == self.e["id"]
+            and (c["action"], c["ref"]) in legal
+            and ("option_index" not in self.e or c.get("index") == self.e["option_index"])
+            and (
+                self.e["kind"] != "card"
+                or "up" not in self.e
+                or c.get("card") in cards
+                and cards[c["card"]]["upgrade"] == self.e["up"]
+            )
         ]
-        self.check(len(choices) == 1, "shop choice mismatch")
-        if choices[0]["price"] != self.e["cost_current"] and self.e.get("id") == "MEMBERSHIP_CARD":
+        priced = [choice for choice in choices if choice["price"] == self.e["cost_current"]]
+        if not priced and self.e.get("id") == "MEMBERSHIP_CARD":
+            priced = choices
+        chosen = choose_input(
+            self,
+            "buy_" + self.e["kind"],
+            priced,
+            key=lambda item: (
+                *candidate_key(item, native, "action", "kind", "price"),
+                cards.get(item.get("card"), {}).get("upgrade"),
+            ),
+            message="shop choice mismatch" if not choices or priced else "shop price mismatch",
+            slot="shop",
+        )
+        if self.e["kind"] == "relic":
+            prior_relics = Counter(relic["kind"] for relic in self.state["autospire"]["relics"])
+        if chosen["price"] != self.e["cost_current"] and self.e.get("id") == "MEMBERSHIP_CARD":
             self.resources.membership_payment = MembershipCardPurchase(
                 self.logs,
                 self.index,
@@ -302,12 +104,16 @@ class RewardsExecution:
                 self.resources.source_shop_room_sequence,
             )
         else:
-            self.check(choices[0]["price"] == self.e["cost_current"], "shop price mismatch")
+            self.check(chosen["price"] == self.e["cost_current"], "shop price mismatch")
         if self.resources.pending_book_shop_heal is not None:
             self.resources.pending_book_shop_heal.begin(
-                (choices[0]["action"], choices[0]["ref"]), self.seq, self.state
+                (chosen["action"], chosen["ref"]), self.seq, self.state
             )
-        self.inputs.act(self, (choices[0]["action"], choices[0]["ref"]))
+        yield InputCommand((chosen["action"], chosen["ref"]))
+        if self.e["kind"] == "relic":
+            self.check(sum(relic["kind"] == chosen["kind"]
+                           for relic in self.state["autospire"]["relics"])
+                       == prior_relics[chosen["kind"]] + 1, "purchased relic not acquired")
         if self.resources.pending_book_shop_heal is not None:
             heal = self.resources.pending_book_shop_heal.complete(self.state)
             self.deck.remember_deck_pick(self, heal["source_card_id"], heal["permanent_card_ref"])
@@ -358,14 +164,9 @@ class RewardsExecution:
                 )
                 self.inferred_rest = None
             self.started_rest = None
+            self.noncombat_inputs.complete_effects(self)
             return True
-        choices = [
-            c
-            for c in self.state["autospire"].get("choices", [])
-            if c["kind"].lower() == self.e["option"]
-        ]
-        self.check(len(choices) == 1, "rest choice mismatch")
-        self.inputs.act(self, ("choose_option", choices[0]["ref"]))
+        raise ValueError("rest without organized input")
 
     def apply_special_reward(self):
         self.check(
@@ -383,6 +184,7 @@ class RewardsExecution:
         )
         self.pending_special_reward = None
         self.checks["special_card_reward"] += 1
+        self.noncombat_inputs.complete_effects(self)
 
     def apply_reward(self):
         if self.seq in self.started_rewards:
@@ -398,14 +200,29 @@ class RewardsExecution:
                     any(r["kind"] == reward["model_id"] for r in self.state["autospire"]["relics"]),
                     "completed relic reward not owned",
                 )
-            if self.seq in self.legacy_relic_rewards:
-                proof = self.legacy_relic_rewards[self.seq]
-                proof["completed"] = True
-                if proof["check_index"] == self.index:
-                    self.check_legacy_relic_effects(proof, self.index)
-                    del self.legacy_relic_rewards[self.seq]
+                if "relic_inventory_before" in reward:
+                    self.check(Counter(relic["kind"].split(".", 1)[1]
+                                       for relic in self.state["autospire"]["relics"])
+                               == reward["relic_inventory_before"] + reward["relic_inventory_gain"],
+                               "event relic reward effect inventory mismatch")
+                    self.check(self.event_reward_scope(), "event relic completion lost parent scope")
+                    self.event_choice.rewards.complete_native_reward(
+                        reward, self.e, self.seq, self.state, self.state, self.check
+                    )
             self.checks["reward_completion"] += 1
+            self.noncombat_inputs.complete_effects(self)
             return True
+        self.check(
+            self.e.get("reward_kind") != "RelicReward" or "id" in self.e,
+            "relic reward completion without recorded input",
+        )
+        self.check(
+            self.e.get("reward_kind") != "CardRemovalReward",
+            "card removal without recorded selection",
+        )
+        raise ValueError("reward completion without organized input")
+
+    def input_reward(self, *, reward_id=None):
         self.check(
             self.e["reward_kind"] != "CardRemovalReward",
             "card removal without recorded selection",
@@ -413,27 +230,47 @@ class RewardsExecution:
         kind = {"GoldReward": "gold", "PotionReward": "potion", "RelicReward": "relic"}[
             self.e["reward_kind"]
         ]
-        if self.recorder_version == 6 and kind == "relic" and "id" not in self.e:
-            raise ValueError("missing legacy relic reward acquisition binding")
+        model = self.e.get("id", reward_id)
+        self.check(reward_id is None or self.e.get("id", reward_id) == reward_id,
+                   "organized reward identity mismatch")
+        self.check(
+            kind != "relic" or isinstance(model, str),
+            "relic reward completion without recorded input",
+        )
+        native = self.state["autospire"].get("rewards", [])
+        legal = ActionSpace.from_response(self.state).commands
         rewards = [
             r
-            for r in self.state["autospire"].get("rewards", [])
+            for r in native
             if r["kind"] == kind
             and (
                 r["amount"] == self.e["gold"]
                 if kind == "gold"
-                else r["model_id"].split(".", 1)[1] == self.e["id"]
+                else r["model_id"].split(".", 1)[1] == model
             )
+            and ("take_reward", r["ref"]) in legal
+            and ("reward_index" not in self.e or r.get("index") == self.e["reward_index"])
         ]
         equivalent = kind == "potion" and equivalent_potion_choices(rewards, "take_reward")
         equivalent_gold = kind == "gold" and equivalent_gold_rewards(self.state, rewards)
-        self.check(len(rewards) == 1 or equivalent or equivalent_gold, "reward mismatch")
         chosen = (
-            min(rewards, key=lambda r: r["index"]) if equivalent or equivalent_gold else rewards[0]
+            min(rewards, key=lambda r: r["index"])
+            if equivalent or equivalent_gold
+            else choose_input(
+                self,
+                "take_reward",
+                rewards,
+                key=lambda item: candidate_key(item, native, "kind", "model_id", "amount"),
+                message="reward mismatch",
+                slot="reward",
+            )
         )
+        self.started_rewards[self.seq] = chosen
         previous_rewards = self.state["autospire"].get("rewards", [])
-        self.inputs.act(
-            self,
+        if reward_id is not None:
+            deck_members = Counter((card["ref"], card["kind"])
+                                   for card in self.state["autospire"]["cards"] if card["zone"] == "deck")
+        yield InputCommand(
             ("take_reward", chosen["ref"]),
             action_origin=(
                 "equivalent_gold_reward"
@@ -443,6 +280,11 @@ class RewardsExecution:
                 else None
             ),
         )
+        if reward_id is not None:
+            self.check(deck_members == Counter(
+                (card["ref"], card["kind"]) for card in self.state["autospire"]["cards"]
+                if card["zone"] == "deck"
+            ), "legacy relic reward changed deck members")
         if equivalent_gold:
             check_gold_reward_removal(
                 previous_rewards, self.state["autospire"].get("rewards", []), chosen
@@ -451,7 +293,7 @@ class RewardsExecution:
         if equivalent:
             self.checks["equivalent_potion_reward"] += 1
 
-    def apply_special_card(self):
+    def input_special_card(self):
         completion_index = special_card_reward_completion(self.logs, self.index, self.current_room)
         self.check(self.pending_special_reward is None, "duplicate special card reward input")
         rewards = [
@@ -478,13 +320,19 @@ class RewardsExecution:
             "card_ref": offered[0]["ref"],
             "reward_ref": reward["ref"],
         }
-        self.inputs.act(self, ("take_reward", reward["ref"]))
+        yield InputCommand(("take_reward", reward["ref"]), completion_index=completion_index)
         self.check(
             any(c["ref"] == offered[0]["ref"] for c in self.cards("deck")),
             "special card reward not added to deck",
         )
 
-    def apply_card_reward(self):
+    def input_card_reward(self):
+        completion_index = (
+            self.index + 1
+            if self.index + 1 < len(self.logs)
+            and self.logs[self.index + 1].get("reward_kind") == "CardReward"
+            else self.index
+        )
         instance_offer = event_reward_instance_offer(
             self.e, dict(enumerate(self.reward_offer_history)), self.current_room
         )
@@ -520,18 +368,53 @@ class RewardsExecution:
         offered_cards = [o for o in offer["options"] if o["option_kind"] == "card"] if offer else []
         signature = [("CARD." + o["option_id"], o.get("up", 0)) for o in offered_cards]
         if self.state["decision"] == "reward_screen":
+            native = self.state["autospire"]["rewards"]
+            legal = ActionSpace.from_response(self.state).commands
             matches = [
                 r
                 for r in self.state.get("replay_evidence", {}).get("reward_offers", [])
                 if [(c["kind"], c["upgrade"]) for c in r["cards"]] == signature
             ]
             if offer is None:
-                matches = [r for r in self.state["autospire"]["rewards"] if r["kind"] == "card"]
-            self.check(len(matches) == 1, "card reward offer mismatch or ambiguity")
-            event_reward_bound = self.bind_event_card_reward(offer, matches[0]["ref"])
-            self.inputs.act(
+                # The acquired card constrains its parent reward too. Do not
+                # open unrelated offers and search their contents afterwards.
+                native_offers = self.state.get("replay_evidence", {}).get("reward_offers", [])
+                matches = [
+                    r for r in native_offers
+                    if any(
+                        card["kind"] == "CARD." + self.e["id"]
+                        and ("up" not in self.e or card["upgrade"] == self.e["up"])
+                        and ("option_index" not in self.e or index == self.e["option_index"])
+                        for index, card in enumerate(r["cards"])
+                    )
+                ]
+                if not native_offers:
+                    matches = [r for r in native if r["kind"] == "card"
+                               and ("take_reward", r["ref"]) in legal
+                               and ("reward_index" not in self.e
+                                    or r.get("index") == self.e["reward_index"])]
+                    self.check(len(matches) <= 1, "card reward lacks native offer identity")
+            refs = {reward["ref"] for reward in matches}
+            rewards = [
+                reward
+                for reward in native
+                if reward["ref"] in refs
+                and reward["kind"] == "card"
+                and ("take_reward", reward["ref"]) in legal
+                and ("reward_index" not in self.e or reward.get("index") == self.e["reward_index"])
+            ]
+            chosen = choose_input(
                 self,
-                ("take_reward", matches[0]["ref"]),
+                "take_reward",
+                rewards,
+                key=lambda item: candidate_key(item, native, "kind", "model_id", "amount"),
+                message="card reward offer mismatch or ambiguity",
+                slot="reward",
+            )
+            event_reward_bound = self.bind_event_card_reward(offer, chosen["ref"])
+            yield InputCommand(
+                ("take_reward", chosen["ref"]),
+                completion_index=completion_index,
                 event_reward_continuation=event_reward_bound,
             )
         else:
@@ -547,19 +430,42 @@ class RewardsExecution:
             choice = [o for o in offered_cards if o.get("instance_id") == self.e["c"]]
             self.check(len(choice) == 1, "card reward instance mismatch")
             option_index = choice[0]["option_index"]
+            self.check(
+                self.e.get("option_index", option_index) == option_index,
+                "card reward index mismatch",
+            )
         else:
-            option_index = self.e["option_index"]
-        self.check(
-            self.e.get("option_index", option_index) == option_index,
-            "card reward index mismatch",
-        )
-        candidate = next(v for v in options if v["index"] == option_index)
-        card = next(v for v in self.state["autospire"]["cards"] if v["ref"] == candidate["ref"])
-        self.check(card["kind"] == "CARD." + self.e["id"], "card reward mismatch")
-        self.inputs.act(
+            option_index = self.e.get("option_index")
+        legal = ActionSpace.from_response(self.state).commands
+        by_ref = {card["ref"]: card for card in actual}
+        candidates = [
+            candidate
+            for candidate in options
+            if (option_index is None or candidate["index"] == option_index)
+            and ("select_card_reward", candidate["ref"]) in legal
+            and by_ref[candidate["ref"]]["kind"] == "CARD." + self.e["id"]
+            and ("up" not in self.e or by_ref[candidate["ref"]]["upgrade"] == self.e["up"])
+        ]
+        candidate = choose_input(
             self,
+            "select_card_reward",
+            candidates,
+            key=lambda item: (
+                *candidate_key(item, options),
+                by_ref[item["ref"]]["kind"],
+                by_ref[item["ref"]]["upgrade"],
+            ),
+            message="card reward mismatch",
+            slot="card",
+        )
+        yield InputCommand(
             ("select_card_reward", candidate["ref"]),
+            completion_index=completion_index,
             event_reward_continuation=event_reward_bound,
+        )
+        self.check(
+            any(c["ref"] == candidate["ref"] for c in self.cards("deck")),
+            "selected reward card missing from native deck",
         )
         if self.current_room is not None:
             self.consumed_reward_instances.add((self.reward_instance_epoch, self.e.get("c")))

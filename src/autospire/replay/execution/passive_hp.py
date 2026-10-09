@@ -72,7 +72,8 @@ class PassiveHpLifecycle:
         self.pending = proof
         return proof
 
-    def require_idle(self, run):
+    def require_drained(self, run):
+        """Verify source consumption without releasing another owner's HP proof."""
         if self.pending is None:
             return
         evidence = run.state.get("replay_evidence", {})
@@ -88,6 +89,9 @@ class PassiveHpLifecycle:
             proof["cursor"] == len(proof["history"]) and proof["callback"] is None,
             "unmatched native passive player HP",
         )
+
+    def require_idle(self, run):
+        self.require_drained(run)
         self.pending = None
 
     def consume(self, run, event, event_index):

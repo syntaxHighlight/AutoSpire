@@ -5,47 +5,72 @@ from decimal import Decimal
 from autospire.game.actions import ActionSpace
 from autospire.replay.evidence.player_healing import prove_player_heal
 
+from .noncombat_inputs import InputCommand
+
 
 class RestNavigationExecution:
-    def legacy_rest_completion(self, index):
+    def start_rest_option(self, option, *, legacy=False, selection_count=None):
+        legal = ActionSpace.from_response(self.state).commands
+        choices = [
+            c
+            for c in self.state["autospire"].get("choices", [])
+            if c["kind"].lower() == option
+            and c["enabled"]
+            and ("choose_option", c["ref"]) in legal
+            and (not legacy or c["context"] == "rest_site")
+            and (
+                option != "cook"
+                or (c["enabled"] and Decimal(c["stats"].get("cards", "0")) == selection_count)
+            )
+        ]
         self.check(
-            self.current_room is not None
-            and self.current_room.get("kind") == "restsite"
-            and all(
-                self.e.get(k) == self.current_room.get(k) and self.e.get(k) is not None
-                for k in ("act", "floor")
-            ),
-            "unbound legacy rest selection",
+            len(choices) == 1,
+            {
+                "smith": "missing smith action for deck selection",
+                "cook": "missing rest removal action",
+                "heal": "missing rest action before healing effects",
+            }.get(option, f"missing native rest option {option}"),
         )
-        effects = []
-        for following in self.logs[index + 1 :]:
-            if following["t"] in {
-                "room",
-                "room_exit",
-                "act",
-                "header",
-                "replay_resume",
-                "replay_pause",
-                "resume",
-                "remap",
-                "gap",
-                "console",
-                "end",
-                "combat_start",
-            }:
-                break
+        yield InputCommand(
+            ("choose_option", choices[0]["ref"]),
+            action_origin=(
+                f"v6_rest_{option}_before_" + ("pick" if option == "smith" else "effect")
+                if legacy
+                else None
+            ),
+        )
+        self.started_rest = option
+
+    def rest_completion(self, index, *, legacy=False):
+        if legacy:
             self.check(
-                all(following.get(k) == self.current_room[k] for k in ("act", "floor")),
-                "legacy rest effect location mismatch",
+                self.current_room is not None
+                and self.current_room.get("kind") == "restsite"
+                and all(
+                    self.e.get(k) == self.current_room.get(k) and self.e.get(k) is not None
+                    for k in ("act", "floor")
+                ),
+                "unbound legacy rest selection",
             )
-            if following["t"] == "rest":
-                self.check(not following.get("mimicked"), "mimicked legacy rest selection")
-                return following, effects
+        completion_index = self.noncombat_inputs.rest_ends.get(index)
+        if completion_index is None:
+            if legacy:
+                raise ValueError("missing same-room legacy rest completion")
+            return None, []
+        completion = self.logs[completion_index]
+        effects = self.logs[index + 1 : completion_index]
+        if legacy:
+            for following in [*effects, completion]:
+                self.check(
+                    all(following.get(k) == self.current_room[k] for k in ("act", "floor")),
+                    "legacy rest effect location mismatch",
+                )
+            self.check(not completion.get("mimicked"), "mimicked legacy rest selection")
             self.check(
-                following["t"] in {"pick", "upgrade", "hp"}, "unsupported legacy rest effect trace"
+                all(following["t"] in {"pick", "upgrade", "hp"} for following in effects),
+                "unsupported legacy rest effect trace",
             )
-            effects.append(following)
-        raise ValueError("missing same-room legacy rest completion")
+        return completion, effects
 
     def rest_resources(self):
         return {
@@ -59,8 +84,8 @@ class RestNavigationExecution:
             ],
         }
 
-    def legacy_rest_pick(self, index):
-        completion, effects = self.legacy_rest_completion(index)
+    def start_legacy_rest_selection(self):
+        completion, effects = self.rest_completion(self.index, legacy=True)
         self.check(
             "selections" in self.state.get("replay_evidence", {}),
             "missing native rest selection evidence",
@@ -92,9 +117,7 @@ class RestNavigationExecution:
             )
         before_resources = self.rest_resources()
         before_evidence = self.state["replay_evidence"]
-        self.inputs.act(
-            self, ("choose_option", smith[0]["ref"]), action_origin="v6_rest_smith_before_pick"
-        )
+        yield from self.start_rest_option("smith", legacy=True)
         space = ActionSpace.from_response(self.state)
         self.check(
             self.state["decision"] == "card_select" and space.selection is not None,
@@ -102,12 +125,16 @@ class RestNavigationExecution:
         )
         if cancel:
             self.check(space.selection.cancelable, "native smith selection cannot cancel")
-            self.inputs.command(self, "select_cards", {"indices": ""})
-            self.check(
-                "selections" in self.state.get("replay_evidence", {}),
-                "missing native rest selection evidence",
-            )
-            self.consume_pick(self.e)
+        return completion, effects, before_resources, before_evidence
+
+    def complete_legacy_rest_selection(self, context, selected):
+        completion, effects, before_resources, before_evidence = context
+        self.check(
+            "selections" in self.state.get("replay_evidence", {}),
+            "missing native rest selection evidence",
+        )
+        cancel = self.e["n_picked"] == 0
+        if cancel:
             self.check(
                 self.state["replay_evidence"]
                 == {**before_evidence, "selections": before_evidence["selections"] + [[]]},
@@ -119,36 +146,6 @@ class RestNavigationExecution:
             )
             self.checks["v6_rest_cancelled_selection"] += 1
         else:
-            self.deck.bind_deck_selection(self)
-            by_ref = {card["ref"]: card for card in self.cards("deck")}
-            selected = []
-            for picked in self.e["cards"]:
-                known = self.deck.deck_pick_ref(self, picked)
-                matches = [
-                    card
-                    for ref, card in by_ref.items()
-                    if ref in space.selection.candidates
-                    and card["kind"] == "CARD." + picked["id"]
-                    and card["upgrade"] == picked.get("up", 0)
-                    and (known is None or ref == known)
-                ]
-                self.check(len(matches) == 1, "ambiguous legacy smith card instance")
-                self.deck.remember_deck_pick(self, picked["c"], matches[0]["ref"])
-                selected.append(matches[0])
-            self.check(
-                len({card["ref"] for card in selected}) == len(selected),
-                "duplicate legacy smith selection",
-            )
-            self.inputs.command(
-                self,
-                "select_cards",
-                {"indices": ",".join(str(space.selection.candidates[c["ref"]]) for c in selected)},
-            )
-            self.check(
-                "selections" in self.state.get("replay_evidence", {}),
-                "missing native rest selection evidence",
-            )
-            self.consume_pick(self.e)
             self.check(
                 all(
                     any(
@@ -157,7 +154,7 @@ class RestNavigationExecution:
                         and card["upgrade"] == before["upgrade"] + 1
                         for card in self.cards("deck")
                     )
-                    for before in selected
+                    for _, before in selected
                 ),
                 "native legacy smith upgrade mismatch",
             )
@@ -186,34 +183,18 @@ class RestNavigationExecution:
             self.recorder_version == 6
             and self.t == "hp"
             and self.e.get("src") == "heal"
-            and self.state["decision"] == "rest_site"
-            and self.started_rest is None
+            and self.started_rest == "heal"
+            and self.noncombat_inputs.legacy_heal_before is not None
             and self.current_room is not None
             and self.current_room.get("kind") == "restsite"
         ):
-            completion, effects = self.legacy_rest_completion(self.index)
+            completion, effects = self.rest_completion(self.index, legacy=True)
             self.check(
                 completion["option"] == "heal" and not effects, "legacy rest heal trace mismatch"
             )
-            choices = [
-                c
-                for c in self.state["autospire"]["choices"]
-                if c["kind"] == "HEAL" and c["enabled"] and c["context"] == "rest_site"
-            ]
-            self.check(len(choices) == 1, "missing native legacy heal action")
-            before_heal_hp = self.state["player"]["hp"]
-            before_heal_max = self.state["player"]["max_hp"]
-            before_heal_evidence = self.state.get("replay_evidence", {})
-            heal_provenance = {}
-            self.inputs.act(
-                self,
-                ("choose_option", choices[0]["ref"]),
-                action_origin="v6_rest_heal_before_effect",
-            )
-            before_frame = {
-                "player": {"hp": before_heal_hp, "max_hp": before_heal_max},
-                "replay_evidence": before_heal_evidence,
-            }
+            before_frame = self.noncombat_inputs.legacy_heal_before
+            self.noncombat_inputs.legacy_heal_before = None
+            before_heal_max = before_frame["player"]["max_hp"]
             heal = prove_player_heal(
                 before_frame,
                 self.state,

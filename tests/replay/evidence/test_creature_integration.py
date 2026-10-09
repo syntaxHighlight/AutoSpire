@@ -30,7 +30,7 @@ def row(event, cursor, *, actor="enemy", target=None, kind="NIBBIT", **fields):
 
 
 def run(monkeypatch, *, fault=None, version=6, native=True, explicit=False, boundary="pause", passive=False,
-        retired=False, history_version=1, healing=None):
+        retired=False, history_version=1, healing=None, deferred=False, native_ahead=False):
     map_state = json.loads((ROOT / "tests/fixtures/protocol/map.json").read_text())["before"]
     before = json.loads((ROOT / "tests/fixtures/replay/generated-card-states.json").read_text())["frames"]["before"]
     known_card = copy.deepcopy(next(c for c in before["autospire"]["cards"] if c["zone"] == "hand"))
@@ -96,6 +96,15 @@ def run(monkeypatch, *, fault=None, version=6, native=True, explicit=False, boun
                  "blocked": 0, "killed": False} for cid, (_, kind, _) in zip([14, 13], spawn_specs)],
               {"t": "turn", "side": "player", "n": 3, "energy": 3},
               {"t": "replay_pause"}]
+    if deferred:
+        move_index = next(i for i, e in enumerate(source) if e["t"] == "move")
+        source.insert(move_index - 1, source.pop(move_index))
+    if native_ahead:
+        move_index = next(i for i, e in enumerate(source) if e["t"] == "move")
+        late = source[move_index:move_index + 2]
+        del source[move_index:move_index + 2]
+        second_input = next(i for i, e in enumerate(source) if e["t"] == "end_turn" and e["n"] == 2)
+        source[second_input + 1:second_input + 1] = late
     if fault == "missing_initial_power":
         source.pop(2)
     elif fault == "opening_identity":
@@ -223,6 +232,13 @@ def run(monkeypatch, *, fault=None, version=6, native=True, explicit=False, boun
             return copy.deepcopy(self.current)
 
         def submit(self, prefix, *, revision):
+            if retired:
+                from autospire.game.actions import ActionSpace
+
+                # This fixture deliberately exposes an unavailable next map
+                # coordinate. Match the real client's token validation before
+                # accepting navigation or mutating the retired combat frame.
+                ActionSpace.from_response(self.current).command(prefix, revision=revision)
             commands.append(prefix)
             self.current = before if prefix[0] == "select_map_node" else after if len(commands) == 2 else final
             if prefix[0] == "leave_rewards":
@@ -252,6 +268,33 @@ def test_ordered_hooks_bind_preopening_and_preadd_powers_then_untargeted_unknown
     assert proof["hp"]["fat"] == 15 and proof["hp"]["sneaky"] == 12
     assert proof["cursor"] == proof["native_count"] == 7
     assert samples == []
+
+
+@pytest.mark.parametrize("fault", [None, "wrong_actor", "wrong_power", "duplicate_hit"])
+def test_recorder_ahead_effect_is_reconciled_before_combat_commit(monkeypatch, fault):
+    (result, samples), commands = run(monkeypatch, deferred=True, boundary="commit", fault=fault)
+    if fault:
+        assert result["completed_combats"] == 0
+        assert samples == []
+    else:
+        assert result["completed_combats"] == 1, result
+        assert len(samples) == 2
+        assert [c[0] for c in commands] == ["select_map_node", "end_turn", "end_turn"]
+        proof = result["creature_evidence"][0]
+        assert proof["deferred_sequences"]
+        assert proof["pending_source_sequences"] == []
+        assert proof["cursor"] == proof["native_count"] == 7
+
+
+@pytest.mark.parametrize("fault", [None, "wrong_power", "missing_hit"])
+def test_native_ahead_effects_do_not_block_next_input_but_must_match_before_commit(monkeypatch, fault):
+    (result, samples), commands = run(monkeypatch, native_ahead=True, boundary="commit", fault=fault)
+    if fault:
+        assert result["completed_combats"] == 0 and samples == []
+    else:
+        assert result["completed_combats"] == 1, result
+        assert len(samples) == 2
+        assert [c[0] for c in commands] == ["select_map_node", "end_turn", "end_turn"]
 
 
 @pytest.mark.parametrize("fault", ["missing_initial_power", "opening_identity", "marker", "wrong_power",
@@ -331,7 +374,7 @@ def test_retired_lastcombat_on_legal_noncombat_input_must_be_exactly_sealed(monk
         # The next map coordinate is intentionally unavailable. The legal
         # reward exit must finish and retain its sealed receipt before that
         # independent navigation failure, without restoring old CID bindings.
-        assert result["error"] == "illegal decision command", result
+        assert result["error"] == "illegal action prefix", result
         assert result["completed_combats"] == 1
         assert len(result["creature_evidence"]) == 1
     else:

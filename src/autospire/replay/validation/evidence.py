@@ -7,6 +7,22 @@ import json
 from pathlib import Path
 
 
+def validate_worker_failure(row, source):
+    """Recognize only the supervisor's zero-evidence failure, never a conversion."""
+    error = row.get("error", "")
+    if not (
+        set(row) == {"run_hash", "samples", "error"}
+        and type(row["samples"]) is int
+        and row["samples"] == 0
+        and (error == "worker_timeout" or error.startswith(("worker_error: ", "worker_output_error: ")))
+    ):
+        return False
+    raw = gzip.decompress(Path(source["path"]).read_bytes())
+    if hashlib.sha256(raw).hexdigest() != source["sha256"]:
+        raise ValueError(f"Source evidence missing or changed: {row['run_hash']}")
+    return True
+
+
 def validate_source(row, source, *, allow_unknown_environment=False):
     key = row["run_hash"]
     raw = gzip.decompress(Path(source["path"]).read_bytes())

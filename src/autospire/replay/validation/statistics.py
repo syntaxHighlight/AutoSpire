@@ -28,7 +28,8 @@ def stop_category(row):
         return "unsupported_crystal_sphere"
     if error in {"not terminal", "missing terminal"} and row.get("restart_error"):
         return "restart_validation_failure"
-    if error in {"not terminal", "missing terminal", "incomplete_capture"}:
+    if error in {"not terminal", "missing terminal", "incomplete_capture",
+                 "incomplete combat recording exit"}:
         return "nonterminal_recording"
     if error == "unsupported reload/gap":
         return "unsupported_reload"

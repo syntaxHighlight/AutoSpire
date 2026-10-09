@@ -353,7 +353,7 @@ def _source_lineage(plan: RewardRestartPlan) -> dict[str, Any]:
 def validate_saved_reward_checkpoint(
     plan: RewardRestartPlan, raw_source: bytes, state: object, *, expected_build_sha256: str,
     expected_capture_action_ordinal: int,
-    prior_ready: ReadyRewardCheckpointValidation | RecoveryHandoff | None = None,
+    prior_ready: RecoveryHandoff | None = None,
 ) -> SavedRewardCheckpointValidation:
     """Bind a full raw source plan to original ready state and immutable native save.
 
@@ -428,7 +428,9 @@ def validate_saved_reward_checkpoint(
     _require(ev.get("reward_checkpoint_ready") is None, "original capture is not legacy reward view")
     if prior_ready is None:
         _require(ev.get("restored_checkpoint") is None, "original capture is not legacy reward view")
-    elif isinstance(prior_ready, RecoveryHandoff):
+    else:
+        _require(type(prior_ready) is RecoveryHandoff, "missing prior ready validation")
+        assert isinstance(prior_ready, RecoveryHandoff)
         previous = prior_ready.capture
         _require(previous is not None, "prior session lacks owned capture")
         assert previous is not None
@@ -444,21 +446,6 @@ def validate_saved_reward_checkpoint(
                  and (cap.player_ref, cap.player_creature_ref, cap.run_ref)
                  == (domain["potion_use_owner_ref"], domain["energy_player_ref"], domain["potion_use_run_ref"]),
                  "historical session receipt or prior restored domain changed")
-    else:
-        _require(type(prior_ready) is ReadyRewardCheckpointValidation, "missing prior ready validation")
-        assert isinstance(prior_ready, ReadyRewardCheckpointValidation)
-        prior = prior_ready.saved
-        _require(prior.plan.source_sha256 == plan.source_sha256
-                 and plan.earlier_resume_indices == (*prior.plan.earlier_resume_indices, prior.plan.resume_index)
-                 and prior.capture.build_sha256 == cap.build_sha256
-                 and _json(ev.get("restored_checkpoint")) == _json(prior_ready.receipt)
-                 and cap.epoch == prior_ready.epoch
-                 and cap.checkpoint_id != prior.capture.checkpoint_id
-                 and cap.action_ordinal > prior.capture.action_ordinal
-                 and cap.save_generation >= prior.capture.save_generation
-                 and (cap.player_ref, cap.player_creature_ref, cap.run_ref)
-                 == (prior_ready.player_ref, prior_ready.player_creature_ref, prior_ready.run_ref),
-                 "historical reward receipt or prior ready domain changed")
     for row in (h, resume, room, plan.old_offer, plan.new_offer, plan.completed_combat_end):
         _require(_int(row.get("act"), "source act", 1) == cap.act
                  and _int(row.get("floor"), "source floor", 1) == cap.floor,

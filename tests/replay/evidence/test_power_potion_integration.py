@@ -132,7 +132,9 @@ def test_unproved_callback_or_completion_cannot_reach_acceptance(monkeypatch, fa
     (result, samples), commands = replay(monkeypatch, fault=fault)
     assert result["error"] not in {"validated reload boundary", "missing terminal"}, result
     assert samples == [] and len(commands) <= 1
-    if fault in {"sequence_alias", "wrong_location", "intervening_input", "unfinished_old_history"}:
+    # Buffered callbacks may reach an explicit intervening input, but the
+    # mismatched effect/completion still prevents accepting any samples.
+    if fault in {"sequence_alias", "wrong_location", "unfinished_old_history"}:
         assert commands == []
     elif fault == "other_explicit_start":
         assert commands == [("use_potion", "other")]

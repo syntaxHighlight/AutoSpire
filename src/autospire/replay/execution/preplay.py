@@ -1,6 +1,5 @@
 from copy import deepcopy
 
-import autospire.replay.evidence.energy as energy_adapter
 import autospire.replay.evidence.preplay as preplay_adapter
 
 
@@ -23,44 +22,15 @@ class PreplayLifecycle:
                 "preplay crossed recorded completion trace",
             )
 
-    def start(self, run):
-        if (
-            self.pending is None
-            and run.potions.power is None
-            and not run.potions.explicit_starts
-            and run.potions.energy is None
-            and run.potions.selection is None
-            and run.creature_ledger.opening_bound
-            and run.creature_ledger.cursor == len(run.creature_ledger.rows)
-            and run.passive_turn.command_ready(run, allow_unresolved_energy=True)
-        ):
-            proof = preplay_adapter.plan_legacy_preplay(
-                run.logs,
-                run.index,
-                recorder_version=run.recorder_version,
-                state=run.state,
-                room=run.current_room,
-                cards=run.cm,
-                enemies=run.em,
-            )
-            if proof is not None:
-                if "energy_history_version" in run.state.get("replay_evidence", {}):
-                    energy_adapter.require_energy_idle(run.state)
-                before_preplay, before_ledger = run.state, deepcopy(run.creature_ledger)
-                run.inputs.submit_manual_play(
-                    run,
-                    proof.trace[-1],
-                    proof.completion_index,
-                    source_sequence=proof.trace[-1]["s"],
-                )
-                native_boundary = preplay_adapter.validate_legacy_preplay(
-                    proof,
-                    before_preplay,
-                    run.state,
-                    before_ledger,
-                )
-                self.pending = {"plan": proof, "native_boundary": native_boundary}
-                run.checks["v6_preplay_submitted"] += 1
+    def bind(self, run, proof, before_preplay, before_ledger):
+        native_boundary = preplay_adapter.validate_legacy_preplay(
+            proof,
+            before_preplay,
+            run.state,
+            before_ledger,
+        )
+        self.pending = {"plan": proof, "native_boundary": native_boundary}
+        run.checks["v6_preplay_submitted"] += 1
 
     def require_idle(self, run):
         run.check(self.pending is None, "preplay input before recorded completion")

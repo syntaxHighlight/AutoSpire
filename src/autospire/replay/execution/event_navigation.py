@@ -2,13 +2,17 @@
 
 import collections
 
+from autospire.game.actions import ActionSpace
+
 from .completed_event_navigation import CompletedEventNavigation
 from .event_rewards import EventRewardWindow
 from .event_stage import EventChoiceStage
+from .input_choices import choose_input
+from .noncombat_inputs import InputCommand, candidate_key
 
 
 class EventNavigationExecution:
-    def check_completed_event_effects(self, choice, index):
+    def check_completed_event_effects(self, choice, index, *, defer=False):
         self.check_v6_history()
         evidence = self.state.get("replay_evidence", {})
         for name, cursor in (
@@ -21,20 +25,26 @@ class EventNavigationExecution:
             if name in evidence:
                 self.check(cursor == len(evidence[name]), "unmatched native event history: " + name)
         self.check(not self.resources.unresolved_turn_energy, "unresolved completed event energy")
-        self.inputs.checkpoint(self)
-        self.check(
+        resource_errors = []
+
+        def resource_check(ok, message):
+            if not ok:
+                resource_errors.append(message)
+
+        self.inputs.checkpoint(self, resource_check=resource_check if defer else None)
+        (resource_check if defer else self.check)(
             collections.Counter(
                 p["kind"].split(".", 1)[1] for p in self.state["autospire"]["potions"]
             )
             == self.resources.expected_potions,
             "completed event potion mismatch",
         )
-        self.validated_event_stages.append(
-            choice.check_effects(
-                self.logs, index, self.state, self.cards("deck"), self.seq, self.checks, self.check
-            )
+        self.event_effects.capture(
+            choice, self.logs, index, self.state, self.cards("deck"), self.seq, resource_errors,
         )
-        self.checks["completed_event_checkpoint"] += 1
+        if not defer:
+            self.event_effects.settle(self)
+        self.noncombat_inputs.complete_event(self, choice.source_index)
 
     def event_reward_scope(self):
         return self.event_choice is not None and self.event_choice.in_reward_scope(
@@ -78,8 +88,16 @@ class EventNavigationExecution:
             check=self.check,
         )
 
-    def apply_outcome(self):
+    def input_outcome(self):
         if self.e["decision_type"] == "event":
+            self.check(
+                self.e["option_id"]
+                not in {
+                    "CRYSTAL_SPHERE.pages.INITIAL.options.UNCOVER_FUTURE",
+                    "CRYSTAL_SPHERE.pages.INITIAL.options.PAYMENT_PLAN",
+                },
+                "missing crystal sphere cell/tool input trace",
+            )
             offer = self.selection_offers.get(self.e.get("decision_id"), {})
             if self.completed_event_navigation is not None:
                 repeated = self.completed_event_navigation.repeat(
@@ -143,9 +161,9 @@ class EventNavigationExecution:
                         self.check,
                     )
                     if self.state["decision"] == "reward_screen":
-                        self.inputs.act(
-                            self,
+                        yield InputCommand(
                             ("leave_rewards",),
+                            mechanical=True,
                             action_origin="v6_event_reward_navigation",
                             event_reward_continuation=True,
                         )
@@ -239,7 +257,7 @@ class EventNavigationExecution:
                 # The recorder omits the reward-screen proceed input.
                 # Let the native final-boss transition choose the event;
                 # the recorded option must still match below.
-                self.inputs.act(self, ("leave_rewards",))
+                yield InputCommand(("leave_rewards",), mechanical=True)
                 self.checks["inferred_architect_proceed"] += 1
                 if self.seq in self.architect_proceeds:
                     choices = self.state["autospire"].get("choices", [])
@@ -271,42 +289,49 @@ class EventNavigationExecution:
                     self.normalized_dialogue_sequences.append(self.seq)
                     self.checks["architect_dialogue_normalized"] += 1
                     return True
+            self.check(bool(opts), "event option mismatch")
             if len(opts) > 1:
-                offer = self.selection_offers.get(self.e.get("decision_id"))
+                duplicate_offer = self.selection_offers.get(self.e.get("decision_id"))
                 choices = self.state["autospire"].get("choices", [])
-                self.check(
-                    offer is not None
-                    and offer.get("decision_type") == "event"
-                    and len(offer["options"]) == len(choices),
-                    "event offer mismatch",
-                )
-                for option, choice in zip(offer["options"], choices):
+                if duplicate_offer is not None:
                     self.check(
-                        option["option_index"] == choice["index"]
-                        and option["option_id"] == choice["kind"]
-                        and option["selectable"] == choice["enabled"],
+                        duplicate_offer.get("decision_type") == "event"
+                        and len(duplicate_offer["options"]) == len(choices),
                         "event offer mismatch",
                     )
-                opts = [c for c in opts if c["index"] == self.e["option_index"]]
-            self.check(len(opts) == 1, "event option mismatch")
-            self.check(
-                self.e["option_id"]
-                not in {
-                    "CRYSTAL_SPHERE.pages.INITIAL.options.UNCOVER_FUTURE",
-                    "CRYSTAL_SPHERE.pages.INITIAL.options.PAYMENT_PLAN",
-                },
-                "missing crystal sphere cell/tool input trace",
+                    for option, choice in zip(duplicate_offer["options"], choices):
+                        self.check(
+                            option["option_index"] == choice["index"]
+                            and option["option_id"] == choice["kind"]
+                            and option["selectable"] == choice["enabled"],
+                            "event offer mismatch",
+                        )
+            native = self.state["autospire"].get("choices", [])
+            legal = ActionSpace.from_response(self.state).commands
+            opts = [
+                choice
+                for choice in opts
+                if choice.get("enabled") is True
+                and ("choose_option", choice["ref"]) in legal
+                and ("option_index" not in self.e or choice["index"] == self.e["option_index"])
+            ]
+            native_choice = choose_input(
+                self,
+                "choose_option",
+                opts,
+                key=lambda item: candidate_key(item, native, "kind", "context", "enabled"),
+                message="event option mismatch",
+                slot="event",
             )
-            native_choice = opts[0]
             native_phase = self.state["decision"]
             if self.event_choice is not None and native_phase == "event_choice":
-                # Validate this page before a real next-page choice
-                # replaces its native state and effect baseline.
-                self.check_completed_event_effects(self.event_choice, self.index)
+                # Freeze this page before the next choice changes native state.
+                # Event exit validates all pages together against these snapshots.
+                self.check_completed_event_effects(self.event_choice, self.index, defer=True)
             prior_event_relics = collections.Counter(
                 r["kind"].split(".", 1)[1] for r in self.state["autospire"]["relics"]
             )
-            self.inputs.act(self, ("choose_option", native_choice["ref"]))
+            yield InputCommand(("choose_option", native_choice["ref"]))
             offered = [
                 o
                 for o in offer.get("options", [])
@@ -364,6 +389,5 @@ class EventNavigationExecution:
                     "grants_relic": offered[0]["grants_relic"],
                 }
         elif self.e["decision_type"] == "map_node":
-            self.inputs.leave_to_map(self)
-            col, row = map(int, self.e["option_id"].split(","))
-            self.inputs.command(self, "select_map_node", {"col": col, "row": row})
+            yield from self.noncombat_inputs.leave_to_map(self)
+            yield from self.map_input(self.e["option_id"])

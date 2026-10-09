@@ -2,26 +2,19 @@
 
 import collections
 from copy import deepcopy
-from decimal import Decimal
 
 import autospire.replay.evidence.energy as energy_adapter
-import autospire.replay.evidence.turn_end_cards as turn_end_card_adapter
-import autospire.replay.recovery.in_process_checkpoint as in_process_checkpoint_adapter
-from autospire.game.actions import ActionSpace
 from autospire.replay.evidence.source_turns import (
-    auto_play_turn_end,
     play_energy_payment,
-    source_combat_round,
 )
 
-from .boundaries import require_completed_inputs
+from .boundaries import require_checkpoint, require_input_boundary
 
 
 class InputSubmission:
     def __init__(self):
         self.history = []
         self.pending_turn_checkpoint = False
-        self.submitted_turn_end = None
         self.created_refs = set()
         self.last_action_prefix = None
         self.last_action_combat = False
@@ -29,114 +22,30 @@ class InputSubmission:
         self.transition_cards = {}
         self.pending_resume_checkpoint = False
 
-    def checkpoint(self, run, *, abandoned_tail=None):
-        run.check(
-            run.resources.pending_book_shop_heal is None, "unfinished Book shop healing purchase"
-        )
-        if run.checkpoint_execution is not None:
-            run.checkpoint_execution.resources.idle(run.state)
-        require_completed_inputs(run, abandoned_tail=abandoned_tail)
-        run.resources.gold_boundary(run)
-        run.check_flush_hand()
-        for cid, damage in run.forged_damage.items() if "round" in run.state else ():
-            matches = [c for c in run.state["autospire"]["cards"] if c["ref"] == run.cm[cid]]
-            run.check(len(matches) == 1, "forged card instance absent")
-            run.check(
-                Decimal(matches[0]["stats"]["damage"]) == Decimal(str(damage)),
-                "forged damage mismatch",
-            )
-            run.checks["forged_damage"] += 1
-        run.resources.checkpoint(
-            run.state,
-            enemies=run.em,
-            creature_enabled=run.creature_enabled,
-            check=run.check,
-            checks=run.checks,
-        )
-        self.pending_turn_checkpoint = False
+    def checkpoint(self, run, *, resource_check=None):
+        require_checkpoint(run, resource_check=resource_check)
 
-    def require_input_boundary(self, run, action, *, energy_neutral=False, abandoned_tail=None):
-        if run.resources.pending_book_shop_heal is not None:
-            run.check(
-                run.resources.pending_book_shop_heal.started
-                and not run.resources.pending_book_shop_heal.attempted
-                and tuple(action) == run.resources.pending_book_shop_heal.command
-                and run.seq == run.resources.pending_book_shop_heal.buy_event["s"],
-                "unowned input during Book shop healing",
-            )
-        require_completed_inputs(run, abandoned_tail=abandoned_tail)
-        run.check_v6_history(allow_pending_departures=action[0] == "end_turn")
-        if self.pending_turn_checkpoint or self.pending_resume_checkpoint:
-            self.checkpoint(run, abandoned_tail=abandoned_tail)
-        if self.pending_resume_checkpoint:
-            run.check(
-                collections.Counter(
-                    p["kind"].split(".", 1)[1] for p in run.state["autospire"]["potions"]
-                )
-                == run.resources.expected_potions,
-                "resumed potion inventory mismatch",
-            )
-            self.pending_resume_checkpoint = False
-            run.checks["restarted_room_checkpoint"] += 1
-        if (
-            run.recorder_version == 6
-            and run.resources.expected_energy is None
-            and "round" in run.state
-        ):
-            run.check(
-                run.state.get("replay_evidence", {}).get("card_payment_version") == 1,
-                "missing native card payment evidence",
-            )
-        run.check(
-            not run.resources.unresolved_turn_energy or energy_neutral,
-            "unresolved turn energy mismatch",
-        )
-        if "spawned_enemies" in run.state.get("replay_evidence", {}):
-            run.check(
-                run.spawned_cursor == len(run.state["replay_evidence"]["spawned_enemies"]),
-                "unmatched native enemy spawn",
-            )
-        if "selections" in run.state.get("replay_evidence", {}):
-            run.check(
-                run.selection_cursor == len(run.state["replay_evidence"]["selections"]),
-                "unmatched native selection",
-            )
-        if "round" in run.state and "replay_evidence" in run.state:
-            run.check(
-                run.generated_cursor == len(run.state["replay_evidence"]["generated_cards"]),
-                "unmatched native card generation",
-            )
-            if "drawn_cards" in run.state["replay_evidence"]:
-                run.check(
-                    run.drawn_cursor == len(run.state["replay_evidence"]["drawn_cards"]),
-                    "unmatched native card draw",
-                )
-            if "played_cards" in run.state["replay_evidence"]:
-                run.check(
-                    run.played_cursor == len(run.state["replay_evidence"]["played_cards"]),
-                    "unmatched native card play",
-                )
-        space = ActionSpace.from_response(run.state)
-        run.adapter.encode(run.state)
-        if run.checkpoint_execution is not None:
-            run.checkpoint_execution.resources.idle(run.state)
-        return space
+    def require_input_boundary(self, run, action, *, energy_neutral=False):
+        return require_input_boundary(run, action, energy_neutral=energy_neutral)
 
     def act(
         self,
         run,
         prefix,
         *,
+        source_input,
         energy_neutral=False,
         action_origin=None,
         event_reward_continuation=False,
-        source_sequence=None,
-        source_event=None,
+        reward_model=None,
+        reward_completion_deferred=False,
     ):
-        action_sequence = run.seq if source_sequence is None else source_sequence
-        energy_event = run.e if source_event is None else source_event
+        action_sequence = source_input.source_sequence
+        energy_event = run.logs[source_input.source_index]
+        submission_sequence = run.logs[run.index]["s"]
         early_submission = (
-            {"early_submission_sequence": run.seq} if action_sequence != run.seq else {}
+            {"early_submission_sequence": submission_sequence}
+            if source_input.source_index != run.index else {}
         )
         if run.event_choice is not None and run.event_choice.has_deferred_skip:
             # CardReward.OnSelect(null) unsubscribes relic callbacks immediately.
@@ -152,7 +61,8 @@ class InputSubmission:
         resolved_event_reward = None
         if run.event_reward_scope() and prefix[0] == "take_reward" and run.e.get("t") == "resolve":
             resolved_event_reward = run.event_choice.rewards.bind_native_completion(
-                prefix[1], run.e, run.seq, run.state, run.check
+                prefix[1], run.e, run.seq, run.state, run.check, model=reward_model,
+                deferred=reward_completion_deferred,
             )
             if resolved_event_reward is not None:
                 event_reward_continuation = True
@@ -181,35 +91,30 @@ class InputSubmission:
         if run.blocked_auto.timeline is not None and "round" not in snapshot:
             run.blocked_auto.retire(run)
         if prefix[0] == "end_turn":
-            run.turn_end_cards.bind_input(run, action_sequence)
-        blocked_proof = run.blocked_auto.freeze_input(run, prefix, action_sequence, energy_event)
+            run.turn_end_cards.bind_input(run, action_sequence, source_input=source_input)
+        blocked_proof = run.blocked_auto.freeze_input(run, prefix, action_sequence, energy_event,
+                                                     source_input=source_input)
         if not run.resources.unresolved_turn_energy:
             # The source has now reached the next actual input. Until this
             # boundary, even an anchored balance must validate later writes
             # belonging to the preceding translated action.
             run.resources.energy_translation_cursor = None
+        ordinal = run.input_order.mark_submitted(source_input, at_index=run.index)
+        submission = {
+            "execution_ordinal": ordinal,
+            "submission_sequence": submission_sequence,
+            "submission_index": run.index,
+            "source_index": source_input.source_index,
+        }
         run.state = run.client.submit(tuple(prefix), revision=space.revision)
         if run.reward_checkpoint_execution is not None:
             run.reward_checkpoint_execution.record_input(
                 action_sequence, tuple(prefix), snapshot, run.state
             )
-        if run.in_process_checkpoint_execution is not None and (
-            run.in_process_checkpoint_epoch is None
-            or isinstance(
-                run.in_process_checkpoint_execution,
-                in_process_checkpoint_adapter.ExternalCombatCheckpointExecution,
-            )
-        ):
-            run.in_process_checkpoint_execution.record_input(
+        if run.external_combat_execution is not None:
+            run.external_combat_execution.record_input(
                 action_sequence, tuple(prefix), snapshot, run.state
             )
-        if run.checkpoint_execution is not None:
-            matches = [i for i, row in enumerate(run.logs) if row.get("s") == action_sequence]
-            run.check(len(matches) == 1, "checkpoint actual input source index ambiguous")
-            run.checkpoint_execution.record_input(
-                matches[0], action_sequence, prefix, snapshot, run.state
-            )
-            run.checkpoint_execution.resources.observe(run.state)
         run.turn_end_cards.observe(run)
         run.blocked_auto.bind_after_input(run, blocked_proof)
         run.observe_creatures()
@@ -284,10 +189,12 @@ class InputSubmission:
         self.created_refs = {c["ref"] for c in run.state["autospire"]["cards"]} - {
             c["ref"] for c in snapshot["autospire"]["cards"]
         }
-        if before == "combat_play" or (before == "card_select" and "round" in snapshot):
+        mechanical = source_input.mechanical
+        if not mechanical and (before == "combat_play" or (before == "card_select" and "round" in snapshot)):
             run.sample_transaction.record(
                 {
                     "sequence": action_sequence,
+                    **submission,
                     "observation": {k: v for k, v in snapshot.items() if k != "replay_evidence"},
                     "action": list(prefix),
                     **({"action_origin": action_origin} if action_origin else {}),
@@ -297,7 +204,9 @@ class InputSubmission:
             )
         elif (
             run.include_noncombat
-            and prefix[0] not in {"skip_reward", "leave_rewards", "leave_room"}
+            and not mechanical
+            and prefix[0] not in {"skip_reward", "leave_room"}
+            and (prefix[0] != "leave_rewards" or source_input.parameters.get("outcome") == "skip")
             and action_origin != "replay_navigation"
             and run.seq not in run.architect_dialogues
         ):
@@ -305,7 +214,8 @@ class InputSubmission:
             # Keep them provisional until a later combat or terminal check validates the path.
             run.sample_transaction.record(
                 {
-                    "sequence": run.seq,
+                    "sequence": action_sequence,
+                    **submission,
                     "observation": {k: v for k, v in snapshot.items() if k != "replay_evidence"},
                     "action": list(prefix),
                     "sample_scope": "noncombat",
@@ -316,6 +226,8 @@ class InputSubmission:
         self.history.append(
             {
                 "sequence": action_sequence,
+                **submission,
+                **({"mechanical": True} if mechanical else {}),
                 "phase": before,
                 "action": prefix[0],
                 "next_phase": run.state["decision"],
@@ -325,14 +237,14 @@ class InputSubmission:
                 **early_submission,
             }
         )
-        if resolved_event_reward is not None:
+        if resolved_event_reward is not None and not reward_completion_deferred:
             potion_completed = run.event_choice.rewards.complete_native_reward(
                 resolved_event_reward, run.e, run.seq, snapshot, run.state, run.check
             )
             if potion_completed:
                 run.checks["v6_event_potion_space_completed"] += 1
 
-    def submit_manual_play(self, run, event, event_index, *, source_sequence=None):
+    def submit_manual_play(self, run, event, event_index, *, source_input):
         previous = play_energy_payment(run.logs, event_index)
         paid = event.get("cost_paid")
         if previous is not None and type(paid) is int and paid > 0 and previous.get("d") == -paid:
@@ -386,109 +298,12 @@ class InputSubmission:
             run,
             prefix,
             energy_neutral=paid == 0,
-            source_sequence=source_sequence,
-            source_event=event,
-            action_origin="v6_effects_before_manual_play" if source_sequence is not None else None,
+            source_input=source_input,
+            action_origin="v6_effects_before_manual_play"
+            if source_input.submit_before_index < source_input.source_index else None,
         )
         if before_round is not None and run.state.get("round", before_round) > before_round:
-            # Cards such as Void Form end the turn inside their native
-            # play operation. The recorder's end_turn is its effect.
-            boundary = auto_play_turn_end(run.logs, event_index)
-            run.check(boundary is not None, "native turn advance without recorded end turn")
-            run.check(self.submitted_turn_end is None, "overlapping native turn end")
-            if run.turn_end_cards.available:
-                evidence = run.state["replay_evidence"]
-                run.check(
-                    run.state["round"] == before_round + 1
-                    and run.turn_end_cards.pending_input is None
-                    and evidence.get("turn_end_card_events")
-                    == before_turn_evidence.get("turn_end_card_events")
-                    and all(
-                        evidence.get(k) == before_turn_evidence.get(k)
-                        and isinstance(evidence.get(k), str)
-                        and bool(evidence[k])
-                        for k in ("turn_end_card_combat_ref", "turn_end_card_player_ref")
-                    ),
-                    "unproved card-induced turn-end operations",
-                )
-                run.check(
-                    all(
-                        ev.get("turn_end_card_combat_ref") == ev.get("creature_combat_ref")
-                        and ev.get("turn_end_card_player_ref") == ev.get("energy_player_ref")
-                        for ev in (before_turn_evidence, evidence)
-                    ),
-                    "card-induced turn-end owner mismatch",
-                )
-                matches = [
-                    (i, row)
-                    for i, row in enumerate(run.logs[event_index + 1 :], start=event_index + 1)
-                    if row.get("s") == boundary
-                ]
-                run.check(len(matches) == 1, "ambiguous card-induced end turn completion")
-                completion_index, completion = matches[0]
-                run.check(
-                    run.current_room is not None
-                    and source_combat_round(completion, run.recorder_version) == before_round
-                    and all(
-                        type(row.get(k)) is int and row[k] == run.current_room.get(k)
-                        for row in (event, completion)
-                        for k in ("act", "floor")
-                    ),
-                    "card-induced end turn source mismatch",
-                )
-                if run.turn_end_cards.timeline is None:
-                    # This may be the combat's first end-turn input. Its empty
-                    # transfer journal still owns a real flush position, which
-                    # the following ordinary end turn must not consume again.
-                    run.turn_end_cards.timeline = turn_end_card_adapter.TurnEndCardTimeline(
-                        combat_ref=evidence["turn_end_card_combat_ref"],
-                        player_ref=evidence["energy_player_ref"],
-                        player_kind="CHARACTER." + run.h["character"],
-                        pcs_ref=evidence.get("energy_pcs_ref"),
-                        act=run.current_room.get("act"),
-                        floor=run.current_room.get("floor"),
-                        act_floor=run.state["context"].get("floor"),
-                    )
-                    run.turn_end_cards.timeline.observe(evidence)
-                # The actual card command advanced the round. It may reuse the
-                # existing flush proof only if it added no implicit transfers.
-                run.turn_end_cards.pending_input = {
-                    "source_sequence": boundary,
-                    "submitted_sequence": run.seq,
-                    "completion_index": completion_index,
-                    "completion_event": deepcopy(completion),
-                    "room_sequence": run.current_room["s"],
-                    "round": before_round,
-                    "combat_ref": evidence["turn_end_card_combat_ref"],
-                    "hand": list(run.expected_hand),
-                    "cards": before_turn_cards,
-                    "source_index": event_index,
-                    "closed": False,
-                }
-            self.submitted_turn_end = boundary
-            run.checks["native_card_turn_end"] += 1
-
-    def command(self, run, name, args):
-        if name == "select_map_node" and run.deck.plan is not None:
-            entry = run.deck.plan.before_navigation(run.index, f"{args['col']},{args['row']}")
-            if entry is not None:
-                run.deck.consume_deck_identity(run, *entry)
-        space = ActionSpace.from_response(run.state)
-        self.act(
-            run,
-            space.tokens({"cmd": "action", "action": name, "args": args}, revision=space.revision),
-            energy_neutral=name == "select_cards",
-        )
-        if name == "select_map_node":
-            run.current_coord = f"{args['col']},{args['row']}"
-
-    def leave_to_map(self, run):
-        if run.state["decision"] == "reward_screen":
-            self.act(run, ("leave_rewards",))
-        if run.state["decision"] == "shop":
-            self.command(run, "leave_room", {})
-        if run.state["decision"] in ("event_choice", "rest_site"):
-            space = ActionSpace.from_response(run.state)
-            run.check(len(space.commands) == 1, "ambiguous proceed")
-            self.act(run, next(iter(space.commands)), action_origin="replay_navigation")
-        run.check(run.state["decision"] == "map_select", "expected map")
+            run.combat_inputs.satisfy_card_turn(
+                run, source_input, event, event_index, before_round,
+                before_turn_evidence, before_turn_cards,
+            )

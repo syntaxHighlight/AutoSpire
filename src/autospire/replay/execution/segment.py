@@ -5,8 +5,7 @@ import json
 from contextlib import nullcontext
 
 import autospire.replay.evidence.blocked_auto as blocked_auto_adapter
-import autospire.replay.recovery.checkpoint_execution as checkpoint_execution_adapter
-import autospire.replay.recovery.in_process_checkpoint as in_process_checkpoint_adapter
+import autospire.replay.recovery.in_process_checkpoint as external_combat_adapter
 import autospire.replay.recovery.recovery_session as recovery_session_adapter
 import autospire.replay.recovery.reward_checkpoint_execution as reward_checkpoint_execution_adapter
 from autospire.game.engine import EngineClient
@@ -18,18 +17,30 @@ from autospire.replay.evidence.source_ending import (
 from autospire.replay.evidence.v6_hp import (
     normalize_legacy_hp,
 )
+from autospire.replay.recovery.input_search import (
+    InputAmbiguity,
+    SearchBudgetExceeded,
+    before_engine_start,
+    mark_execution_error,
+)
 
 from .actions import InputSubmission
 from .blocked_auto_tracking import BlockedAutoTracking
+from .boundaries import require_segment_end
 from .card_history import CardHistoryExecution
 from .combat import CombatExecution
+from .combat_inputs import CombatInputs
 from .creatures import CreaturesExecution
 from .deck import DeckIdentity
 from .effects import EffectPotionLifecycle
 from .event_navigation import EventNavigationExecution
+from .event_stage import EventEffectJournal
+from .input_order import InputOrder
 from .navigation import NavigationExecution
+from .noncombat_inputs import NoncombatInputs
 from .passive import PassiveTurnLifecycle
 from .passive_hp import PassiveHpLifecycle
+from .potion_inputs import PotionInputs
 from .potions import PotionLifecycle
 from .preplay import PreplayLifecycle
 from .resources import ResourceLedger
@@ -40,7 +51,6 @@ from .rewards import RewardsExecution
 from .runtime import RuntimeExecution
 from .samples import SampleTransaction
 from .segment_start import (
-    CombatRestore,
     NewRun,
     PreRoomRestore,
     RewardRestore,
@@ -85,16 +95,18 @@ class SegmentExecution(
             self.h, plan=start.identity_plan if type(start) is NewRun else None
         )
         self.resources = ResourceLedger(self.h)
+        self.input_order = InputOrder(self.logs)
+        self.combat_inputs = CombatInputs(self.logs, self.input_order)
+        self.noncombat_inputs = NoncombatInputs(self.logs, self.input_order)
         self.inputs = InputSubmission()
         self.potions = PotionLifecycle()
+        self.potion_inputs = PotionInputs(self.logs, self.input_order)
         self.effect_potion = EffectPotionLifecycle()
         self.passive_turn = PassiveTurnLifecycle()
         self.passive_hp = PassiveHpLifecycle()
         self.preplay = PreplayLifecycle()
         self.sample_transaction = SampleTransaction(
-            start.preserved_samples
-            if type(start) in {CombatRestore, RewardRestore, PreRoomRestore}
-            else ()
+            start.preserved_samples if type(start) in {RewardRestore, PreRoomRestore} else ()
         )
         self.terminal_death_combat_proved = False
         self.combat_finished = False
@@ -109,11 +121,10 @@ class SegmentExecution(
         self.consumed_reward_instances = set()
         self.started_rewards = {}
         self.pending_special_reward = None
-        self.legacy_relic_rewards = {}
-        self.normalized_relic_rewards = []
         self.started_rest = None
         self.inferred_rest = None
         self.normalized_rest = []
+        self.validated_selection_declines = []
         self.awaiting_flush_check = False
         self.pending_flush_checkpoint = False
         self.seq = -1
@@ -140,6 +151,7 @@ class SegmentExecution(
         self.completed_event_navigation = None
         self.recovered_event_potion_spaces = []
         self.validated_event_stages = []
+        self.event_effects = EventEffectJournal()
         self.inferred_room_depths = []
 
         self.recorder_version = self.h.get("replay_version")
@@ -159,6 +171,9 @@ class SegmentExecution(
 
     def run(self):
         try:
+            if self.checkpoint_client is None:
+                before_engine_start()
+            reached_eof = False
             with (
                 nullcontext(self.checkpoint_client)
                 if self.checkpoint_client is not None
@@ -166,8 +181,7 @@ class SegmentExecution(
                     self.engine,
                     **(
                         {"allow_replay_checkpoints": True}
-                        if self.checkpoint_execution is not None
-                        or self.reward_checkpoint_execution is not None
+                        if self.reward_checkpoint_execution is not None
                         or self.external_combat_checkpoint_context is not None
                         else {}
                     ),
@@ -176,32 +190,21 @@ class SegmentExecution(
                 self.initialize_engine()
                 for self.index, self.e in enumerate(self.logs):
                     outcome = self.consume_source()
+                    if outcome is None or type(outcome) is bool:
+                        self.noncombat_inputs.after_source(self)
+                        self.potion_inputs.after_source(self)
+                        self.combat_inputs.after_source(self)
                     if outcome is True:
                         continue
                     if outcome is False:
                         break
                     if outcome is not None:
                         return outcome
-                    if self.checkpoint_execution is not None:
-                        self.checkpoint_execution.resources.consume(
-                            self.resource_source,
-                            self.state,
-                            enemies=self.em,
-                            card_ref=self.cm.get(self.resource_source.get("c")),
-                        )
-                if self.logs:
-                    self.turn_end_cards.finish_source(self, self.logs[-1])
-                self.turn_end_cards.require_idle(self)
-                self.passive_turn.finalize_source(self)
-                self.passive_turn.require_idle(self)
-                self.effect_potion.finalize_source(self)
-                self.effect_potion.require_idle(self)
-                self.check(self.potions.energy is None, "missing energy potion completion")
-                self.check(self.potions.power is None, "missing power potion completion")
-                self.check(self.preplay.pending is None, "missing preplay completion")
-                self.passive_hp.require_idle(self)
-                if self.checkpoint_execution is not None:
-                    self.checkpoint_execution.resources.idle(self.state)
+                else:
+                    reached_eof = True
+                require_segment_end(self)
+                if reached_eof:
+                    self.result["source_complete"] = True
         except Exception as exc:
             self.result = {
                 "success": False,
@@ -209,19 +212,30 @@ class SegmentExecution(
                 "error": str(exc) or type(exc).__name__,
                 "actions": self.inputs.history,
             }
+            if isinstance(exc, InputAmbiguity):
+                self.result["input_ambiguity"] = exc.as_dict()
+            elif isinstance(exc, SearchBudgetExceeded):
+                self.result["input_search_budget_exhausted"] = True
+            else:
+                incomplete = mark_execution_error(exc)
+                if incomplete is not None:
+                    self.result["input_search_incomplete"] = incomplete
         return self.finish()
 
     def consume_source(self):
         for consume in (
             self.before_source,
             self.restore_reward,
-            self.restore_in_process,
+            self.restore_external_combat,
             lambda: self.deck.source_identity(self),
-            self.restore_combat,
             self.source_windows,
             self.source_navigation,
-            self.source_rest,
+            lambda: self.input_order.guard_source(self.index),
             self.source_decisions,
+            lambda: self.potion_inputs.submit_due(self),
+            lambda: self.combat_inputs.submit_due(self),
+            lambda: self.noncombat_inputs.submit_due(self),
+            self.source_rest,
             self.source_creatures,
             lambda: self.resources.source_resources(self),
             lambda: self.resources.source_inventory(self),
@@ -232,27 +246,26 @@ class SegmentExecution(
         return self.dispatch_source()
 
     def initialize_engine(self):
-        if self.in_process_checkpoint_epoch is not None:
-            execution = self.in_process_checkpoint_execution
+        if self.external_combat_epoch is not None:
+            execution = self.external_combat_execution
             self.check(
                 execution is not None
-                and execution.lifecycle.epoch is self.in_process_checkpoint_epoch
+                and execution.lifecycle.epoch is self.external_combat_epoch
                 and execution.lifecycle.client is self.client,
                 "foreign in-process checkpoint epoch/client",
             )
             self.state = self.client.current
             self.check(
-                self.in_process_checkpoint_epoch.state_json
-                == in_process_checkpoint_adapter.frozen(self.state),
+                self.external_combat_epoch.state_json == external_combat_adapter.frozen(self.state),
                 "in-process restored frame changed",
             )
-            seed = json.loads(self.in_process_checkpoint_epoch.resources_json)
+            seed = json.loads(self.external_combat_epoch.resources_json)
             self.resources.seed_saved(seed)
-            self.current_coord = self.in_process_checkpoint_epoch.coordinate
+            self.current_coord = self.external_combat_epoch.coordinate
             self.deck.bind_fresh(
                 self.h["starting_deck"], self.cards("deck"), retired=execution.retired_source_ids
             )
-            self.checks["in_process_fresh_deck_binding"] += 1
+            self.checks["external_combat_fresh_deck_binding"] += 1
         elif self.reward_checkpoint_epoch is not None:
             execution = self.reward_checkpoint_execution
             self.check(
@@ -282,33 +295,6 @@ class SegmentExecution(
             self.current_room = execution.plan.original_room
             self.deck.bind_fresh(self.h["starting_deck"], self.cards("deck"))
             self.checks["reward_checkpoint_fresh_deck_binding"] += 1
-        elif self.checkpoint_epoch is not None:
-            self.check(
-                self.checkpoint_execution is not None
-                and self.checkpoint_execution.client is self.client
-                and any(seed is self.checkpoint_epoch for seed in self.checkpoint_execution.epochs),
-                "foreign checkpoint epoch or client",
-            )
-            self.state = self.client.current
-            seed = json.loads(self.checkpoint_epoch.resources_json)
-            self.check(
-                all(
-                    type(self.state["player"].get(k)) is int and self.state["player"][k] == seed[n]
-                    for k, n in (("hp", "current_hp"), ("max_hp", "max_hp"), ("gold", "gold"))
-                ),
-                "checkpoint fresh resource seed mismatch",
-            )
-            self.resources.seed_saved(seed, allow_missing_potion_id=True)
-            self.check(
-                self.resources.expected_potions
-                == collections.Counter(
-                    p["kind"].split(".", 1)[1] for p in self.state["autospire"]["potions"]
-                ),
-                "checkpoint fresh potion seed mismatch",
-            )
-            cap = self.checkpoint_epoch.validation.saved.capture
-            self.current_coord = f"{cap.coordinate[0]},{cap.coordinate[1]}"
-            self.deck.logged_cards = {card["c"]: card for card in self.h["starting_deck"]}
         else:
             self.state = self.client.request(
                 {
@@ -317,11 +303,6 @@ class SegmentExecution(
                     "ascension": self.h["ascension"],
                     "seed": self.h["seed"],
                     "replay_evidence": True,
-                    **(
-                        {"replay_checkpoints": True}
-                        if self.checkpoint_execution is not None
-                        else {}
-                    ),
                     **(
                         {"replay_checkpoints": True, "replay_reward_checkpoints": True}
                         if self.reward_checkpoint_execution is not None
@@ -351,15 +332,6 @@ class SegmentExecution(
                     ),
                 }
             )
-        if self.checkpoint_execution is not None:
-            self.checkpoint_execution.client = self.client
-            self.checkpoint_execution.resources = checkpoint_execution_adapter.ResourceConsumption(
-                self.state,
-                player_kind="CHARACTER." + self.h["character"],
-                startup=self.checkpoint_execution.prove_startup(self.state)
-                if self.checkpoint_epoch is None
-                else None,
-            )
         if self.reward_checkpoint_execution is not None and self.reward_checkpoint_epoch is None:
             self.reward_checkpoint_execution.observe_start(self.state, self.client)
         if self.external_combat_checkpoint_context is not None:
@@ -369,9 +341,9 @@ class SegmentExecution(
                 handoff = recovery_session_adapter.RecoveryHandoff.reward(
                     self.reward_checkpoint_execution
                 )
-            elif self.in_process_checkpoint_epoch is not None:
+            elif self.external_combat_epoch is not None:
                 handoff = recovery_session_adapter.RecoveryHandoff.combat(
-                    self.in_process_checkpoint_execution,
+                    self.external_combat_execution,
                     completed_combats=context.completed_combats,
                 )
             elif self.reward_checkpoint_execution is None:
@@ -393,15 +365,11 @@ class SegmentExecution(
                         successor, reward_checkpoint_execution_adapter.RewardCheckpointExecution
                     ):
                         self.reward_checkpoint_execution = successor
-                        self.in_process_checkpoint_execution = None
+                        self.external_combat_execution = None
                     else:
-                        self.in_process_checkpoint_execution = successor
-                        self.in_process_checkpoint_epoch = None
+                        self.external_combat_execution = successor
+                        self.external_combat_epoch = None
                         self.reward_checkpoint_execution = None
-        elif self.reward_checkpoint_epoch is not None and self.reward_checkpoint_chain is not None:
-            self.reward_checkpoint_execution = self.reward_checkpoint_chain.advance(
-                self.reward_checkpoint_execution, self.client
-            )
         creature_version = self.state.get("replay_evidence", {}).get("creature_history_version")
         self.creature_available = type(creature_version) is int and creature_version in {1, 2, 3}
         self.creature_enabled = self.recorder_version == 6 and self.creature_available

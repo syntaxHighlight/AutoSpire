@@ -2,7 +2,6 @@
 
 These assertions bind recorder snapshots to one native save. They never certify
 capture causality, branch teardown, input ownership or restored object identity.
-The older combat checkpoint's stricter deck contract remains independent.
 """
 
 import json
@@ -13,7 +12,11 @@ from decimal import Decimal
 from typing import Any, cast
 
 from autospire.replay.evidence.saved_properties import validate_source_relics
-from autospire.replay.recovery.checkpoint import _source_rng
+from autospire.replay.evidence.source_rng import (
+    PLAYER_RNG_STREAMS,
+    RUN_RNG_STREAMS,
+    SOURCE_RNG_STREAMS,
+)
 
 _ID = re.compile(r"[A-Z][A-Z0-9_]*\Z")
 
@@ -70,6 +73,27 @@ def _amount(value: object) -> Decimal:
     number = Decimal(str(value))
     _require(number.is_finite() and number >= 0, "nonfinite or negative enchantment amount")
     return number
+
+
+def _source_rng(source: object, saved: dict[str, Any], player: dict[str, Any]) -> tuple[tuple[str, int], ...]:
+    counters = _dict(source, "source RNG")
+    _require(counters.keys() == set(SOURCE_RNG_STREAMS), "missing or unsupported source RNG streams")
+    run_rng = _dict(_dict(saved.get("rng"), "saved RNG").get("rngs"), "saved run RNG streams")
+    player_rng = _dict(_dict(player.get("rng"), "saved player RNG").get("rngs"), "saved player RNG streams")
+    _require(run_rng.keys() == set(RUN_RNG_STREAMS)
+             and player_rng.keys() == set(PLAYER_RNG_STREAMS), "unsupported native RNG streams")
+    result = []
+    for name in SOURCE_RNG_STREAMS:
+        table, key = (player_rng, name.removeprefix("player_")) if name.startswith("player_") else (run_rng, name)
+        native = _dict(table[key], "native RNG stream")
+        _require(native.keys() == {"counter", "s0", "s1", "s2", "s3"}, "native RNG state fields")
+        for word in ("s0", "s1", "s2", "s3"):
+            _require(_int(native[word], "native RNG word") < 2**64, "native RNG word overflow")
+        counter = _int(counters[name], "source RNG counter")
+        _require(counter == _int(native["counter"], "native RNG counter"), "saved RNG mismatch: " + name)
+        result.append((name, counter))
+    return tuple(result)
+
 
 
 def validate_saved_deck(source: object, native: object, *, added_floor: bool = False) -> tuple[int, ...]:

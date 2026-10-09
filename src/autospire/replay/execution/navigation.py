@@ -1,19 +1,42 @@
 """Navigation rules within one replay execution attempt."""
 
 from copy import deepcopy
-from decimal import Decimal
 
-from autospire.game.actions import ActionSpace
-from autospire.replay.evidence.shop_relic import PunchDaggerPurchase
-from autospire.replay.evidence.source_cards import deck_pick_indices
-from autospire.replay.evidence.source_rewards import reward_completion
-
+from .boundaries import commit_completed_combat
 from .combat_opening import prove_opening_selection
+from .noncombat_inputs import InputCommand
 from .restart_planning import ordered_deck_bindings
 
 
 class NavigationExecution:
+    def map_input(self, coord):
+        col, row = map(int, coord.split(","))
+        coord = f"{col},{row}"
+        if self.deck.plan is not None:
+            entry = self.deck.plan.before_navigation(self.index, coord)
+            if entry is not None:
+                self.deck.consume_deck_identity(self, *entry)
+        nodes = [
+            node
+            for node in self.state["autospire"]["map"]
+            if (node["col"], node["row"]) == (col, row)
+        ]
+        self.check(len(nodes) == 1, "ambiguous map node")
+        yield InputCommand(("select_map_node", nodes[0]["ref"]), operation="map")
+        self.current_coord = coord
+
     def source_navigation(self):
+        following = self.logs[self.index + 1] if self.index + 1 < len(self.logs) else {}
+        entering_shop = (
+            self.t == "shop"
+            and following.get("t") == "room"
+            and following.get("kind") == "merchant"
+            and following.get("coord") is not None
+            and all(
+                self.e.get(k) is not None and self.e[k] == following.get(k)
+                for k in ("act", "floor")
+            )
+        )
         if self.t == "replay_resume":
             self.passive_hp.require_idle(self)
             self.creature_boundary()
@@ -50,12 +73,23 @@ class NavigationExecution:
             # The restart planner independently validates the saved deck
             # and explicit remap. Source cids now belong to a new epoch.
             self.deck.resume(self.e["header"], self.seq)
-        if self.t in ("room", "room_exit", "replay_resume", "header", "act", "combat_start"):
+        # Merchant stock is recorded before room entry. Close the old event
+        # while its native state is still available, excluding the new stock.
+        if entering_shop or self.t in (
+            "room", "room_exit", "replay_resume", "header", "act", "combat_start"
+        ):
+            if self.event_choice is not None:
+                self.check_completed_event_effects(self.event_choice, self.index)
+            self.event_effects.settle(self)
             self.check(
                 not (self.event_choice is not None and self.event_choice.has_deferred_skip),
                 "unsupported event boundary after deferred reward skip",
             )
             self.event_choice = None
+        if self.t in {"replay_pause", "end"} and self.event_choice is not None:
+            self.check_completed_event_effects(self.event_choice, self.index)
+        if self.t in {"replay_pause", "end"}:
+            self.event_effects.settle(self)
         if self.event_choice is not None and self.event_choice.has_deferred_skip:
             self.check(
                 all(
@@ -124,7 +158,6 @@ class NavigationExecution:
             self.resources.source_shop_room_sequence = (
                 self.current_room["s"] if self.current_room is not None else None
             )
-            following = self.logs[self.index + 1] if self.index + 1 < len(self.logs) else {}
             if (
                 (
                     self.state["decision"] in {"map_select", "reward_screen"}
@@ -137,13 +170,7 @@ class NavigationExecution:
                         > (self.current_room["s"] if self.current_room is not None else -1)
                     )
                 )
-                and following.get("t") == "room"
-                and following.get("kind") == "merchant"
-                and following.get("coord") is not None
-                and all(
-                    self.e.get(k) is not None and self.e[k] == following.get(k)
-                    for k in ("act", "floor")
-                )
+                and entering_shop
             ):
                 # Merchant inventory is emitted just before room entry.
                 # Only this adjacent snapshot can bind the next room;
@@ -166,53 +193,6 @@ class NavigationExecution:
             "end",
         }:
             raise ValueError("inferred rest crossed source boundary")
-        if self.legacy_relic_rewards and self.t in {
-            "room",
-            "room_exit",
-            "act",
-            "header",
-            "replay_resume",
-            "replay_pause",
-            "end",
-        }:
-            raise ValueError("legacy relic reward crossed source boundary")
-        if (
-            self.recorder_version == 6
-            and self.t == "relic"
-            and self.state["decision"] == "reward_screen"
-        ):
-            self.start_legacy_relic_reward(self.index)
-        if (
-            self.t == "relic"
-            and self.e.get("id") == "PUNCH_DAGGER"
-            and self.state["decision"] == "shop"
-        ):
-            self.check(
-                self.resources.pending_shop_relic is None, "PUNCH_DAGGER purchase already pending"
-            )
-            self.resources.pending_shop_relic = PunchDaggerPurchase(
-                self.logs,
-                self.index,
-                self.state,
-                self.current_room,
-                self.resources.source_shop,
-                self.resources.source_shop_room_sequence,
-            )
-            self.inputs.act(
-                self,
-                ("buy_relic", self.resources.pending_shop_relic.choice_ref),
-                action_origin="native_punch_dagger_purchase_before_recorded_effect",
-            )
-            self.resources.pending_shop_relic.observe_purchase(self.state)
-            space = ActionSpace.from_response(self.state)
-            self.check(space.selection is not None, "PUNCH_DAGGER missing native selection surface")
-            deck_pick_indices(
-                self.resources.pending_shop_relic.trace[2],
-                self.resources.pending_shop_relic.trace[1],
-                space.selection.candidates,
-                self.state["autospire"]["cards"],
-            )
-            self.checks["native_shop_relic_before_effect"] += 1
 
     def source_decisions(self):
         if self.t == "deck":
@@ -223,135 +203,18 @@ class NavigationExecution:
             self.selection_offers[self.e["decision_id"]] = self.e
             if self.e.get("decision_type") == "card_reward":
                 self.reward_offer_history.append(self.e)
-            # The recorder emits relic_reward when selection starts, whereas
-            # resolve follows all nested effects (including card selection).
-            if (
-                self.e.get("decision_type") == "relic_reward"
-                and self.state["decision"] == "reward_screen"
-            ):
-                options = self.e.get("options", [])
-                self.check(
-                    len(options) == self.e.get("n_presented") == self.e.get("n_selectable") == 1
-                    and options[0].get("option_kind") == "relic"
-                    and options[0].get("presented") is True
-                    and options[0].get("selectable") is True,
-                    "invalid relic reward offer",
-                )
-                model_id = options[0]["option_id"]
-                completion = reward_completion(
-                    self.logs, self.index, "RelicReward", self.e["decision_id"], model_id
-                )
-                self.check(completion is not None, "missing relic reward completion")
-                matches = [
-                    r
-                    for r in self.state["autospire"]["rewards"]
-                    if r["kind"] == "relic" and r["model_id"] == "RELIC." + model_id
-                ]
-                self.check(len(matches) == 1, "relic reward offer mismatch")
-                self.check(completion not in self.started_rewards, "duplicate reward start")
-                self.started_rewards[completion] = matches[0]
-                self.inputs.act(self, ("take_reward", matches[0]["ref"]))
-                self.checks["early_relic_reward"] += 1
-            if (
-                self.e.get("decision_type") == "rest"
-                and self.state["decision"] == "rest_site"
-                and self.index + 1 < len(self.logs)
-                and self.logs[self.index + 1].get("t") == "hp"
-                and self.logs[self.index + 1].get("src") == "heal"
-                and self.logs[self.index + 1].get("dst") == "player"
-            ):
-                # Rest is logged after its rewards finish. The immediate heal
-                # and matching completion identify the input before that effect.
-                for later in self.logs[self.index + 1 :]:
-                    if later["t"] in (
-                        "room",
-                        "room_exit",
-                        "header",
-                        "resume",
-                        "gap",
-                        "console",
-                        "end",
-                    ):
-                        break
-                    if later["t"] == "rest":
-                        if (
-                            later.get("decision_id") == self.e["decision_id"]
-                            and later["option"] == "heal"
-                            and not later.get("mimicked")
-                        ):
-                            choices = [
-                                c
-                                for c in self.state["autospire"]["choices"]
-                                if c["kind"].lower() == "heal"
-                            ]
-                            self.check(
-                                len(choices) == 1,
-                                "missing rest action before healing effects",
-                            )
-                            self.inputs.act(self, ("choose_option", choices[0]["ref"]))
-                            self.started_rest = "heal"
-                            self.checks["rest_before_effects"] += 1
-                        break
-            if (
-                self.e.get("decision_type") == "deck_select_upgrade"
-                and self.state["decision"] == "rest_site"
-            ):
-                choices = [
-                    c
-                    for c in self.state["autospire"].get("choices", [])
-                    if c["kind"].lower() == "smith"
-                ]
-                self.check(len(choices) == 1, "missing smith action for deck selection")
-                self.inputs.act(self, ("choose_option", choices[0]["ref"]))
-                self.started_rest = "smith"
-            elif (
-                self.e.get("decision_type") == "deck_select_remove"
-                and self.state["decision"] == "rest_site"
-            ):
-                choices = [
-                    c
-                    for c in self.state["autospire"].get("choices", [])
-                    if c["kind"].lower() == "cook"
-                    and c["enabled"]
-                    and Decimal(c["stats"].get("cards", "0"))
-                    == self.e.get("min_select")
-                    == self.e.get("max_select")
-                ]
-                self.check(len(choices) == 1, "missing rest removal action")
-                self.inputs.act(self, ("choose_option", choices[0]["ref"]))
-                self.started_rest = "cook"
-            elif (
-                self.e.get("decision_type") == "deck_select_remove"
-                and self.state["decision"] == "shop"
-            ):
-                removal_choices = [
-                    c
-                    for c in self.state["autospire"].get("choices", [])
-                    if c["action"] == "remove_card"
-                ]
-                self.check(len(removal_choices) == 1, "missing shop removal service")
-                self.resources.removal_cost = removal_choices[0]["price"]
-                if self.resources.gold_ledger is not None:
-                    self.resources.gold_removal_service = self.resources.bind_gold_removal_service(
-                        self, self.index, self.resources.removal_cost
-                    )
-                self.inputs.command(self, "remove_card", {})
         if self.t == "act":
             self.current_coord = None
         if (
             self.combat_finished
-            and self.t in ("decision", "resolve", "outcome", "room", "end")
+            and self.t in ("decision", "resolve", "outcome", "room_exit", "room", "end")
             and self.resources.deferred_gold_reward_sequence != self.seq
         ):
             # Source effects can follow combat_end. Prove their native
             # history before accepting this combat's pending samples.
-            self.check_v6_history()
-            self.inputs.checkpoint(self)
-            self.sample_transaction.commit_combat()
-            self.commit_noncombat(
-                self.sample_transaction.combat_start_cutoff, "following_checked_combat"
-            )
-            self.combat_finished = False
+            # Close before leaving the room: a later restart can replace
+            # the next room entry, but must not move this validation boundary.
+            commit_completed_combat(self)
         if (
             self.reward_checkpoint_execution is not None
             and self.reward_checkpoint_execution.epoch is None
@@ -369,18 +232,6 @@ class NavigationExecution:
             )
 
     def apply_room(self):
-        if (
-            self.e.get("coord")
-            and self.e["coord"] != self.current_coord
-            and self.state["decision"] in ("reward_screen", "map_select", "shop")
-            and not (
-                self.resumed_room
-                and self.resumed_room.get("resume_mode") == "continue_finished_event"
-            )
-        ):
-            self.inputs.leave_to_map(self)
-            col, row = map(int, self.e["coord"].split(","))
-            self.inputs.command(self, "select_map_node", {"col": col, "row": row})
         if self.resumed_room is not None:
             resumed_opening_selection = False
             if (

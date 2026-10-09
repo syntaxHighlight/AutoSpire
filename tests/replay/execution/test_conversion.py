@@ -282,7 +282,7 @@ def test_free_action_can_defer_energy_only_until_a_valid_payment(monkeypatch, fa
 @pytest.mark.parametrize(
     "effect", ["lightning", "glass", "dark_lightning", "ethereal", "ethereal_juggernaut", "plating"]
 )
-def test_terminal_passive_reconstructs_only_a_verified_end_turn(monkeypatch, fault, effect):
+def test_terminal_effects_do_not_invent_an_unrecorded_end_turn(monkeypatch, fault, effect):
     state = json.loads((Path(__file__).parents[2] / "fixtures/replay/generated-card-states.json").read_text())[
         "frames"
     ]["before"]
@@ -456,22 +456,13 @@ def test_terminal_passive_reconstructs_only_a_verified_end_turn(monkeypatch, fau
         events.insert(-2, {"t": "outcome", "s": 109, "outcome": "cancelled"})
     monkeypatch.setattr(execution_segment, "EngineClient", Client)
     result, samples = _module.convert(events, Path("."))
-    if fault in ("missing_trigger", "intervening_input"):
-        assert submitted == []
-        assert result["error"] == "combat result mismatch", result
-    elif fault == "wrong_result":
-        assert submitted == [("end_turn",)]
-        assert result["error"] == "terminal turn-end result mismatch", result
-        assert samples == []
-    else:
-        assert submitted == (
-            [("play_card", hand[2]["ref"], state["autospire"]["enemies"][0]["ref"])]
-            if fault == "preceding_damage"
-            else []
-        ) + [("end_turn",)], result
-        assert result["checks"]["inferred_terminal_turn_end"] == 1
-        assert result["completed_combats"] == 1
-        assert len(samples) == (2 if fault == "preceding_damage" else 1)
+    assert submitted == (
+        [("play_card", hand[2]["ref"], state["autospire"]["enemies"][0]["ref"])]
+        if fault == "preceding_damage" else []
+    ), result
+    assert result["error"] == "combat result mismatch", result
+    assert result["completed_combats"] == 0
+    assert samples == []
 
 
 @pytest.mark.parametrize("option", ["UNCOVER_FUTURE", "PAYMENT_PLAN"])
@@ -1064,7 +1055,11 @@ def test_gold_reward_matches_amount_without_guessing_between_duplicates(
 
         def submit(self, action, *, revision):
             submitted.append(action)
-            return state
+            after = copy.deepcopy(state)
+            after["autospire"]["rewards"] = [
+                reward for reward in after["autospire"]["rewards"] if reward["ref"] != action[1]
+            ]
+            return after
 
     monkeypatch.setattr(execution_segment, "EngineClient", Client)
     result, _ = _module.convert(
@@ -1073,6 +1068,7 @@ def test_gold_reward_matches_amount_without_guessing_between_duplicates(
             {"t": "resolve", "s": 1, "reward_kind": "GoldReward", "gold": 11},
         ],
         Path("."),
+        search_limit=0,
     )
     assert result["error"] == (expected or "missing terminal")
     assert submitted == ([] if expected else [("take_reward", f"{1:032x}")])

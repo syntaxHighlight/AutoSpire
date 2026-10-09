@@ -4,9 +4,34 @@ import autospire.replay.evidence.energy as energy_adapter
 import autospire.replay.evidence.potion_selection as potion_selection_adapter
 import autospire.replay.evidence.potion_use as potion_use_adapter
 import autospire.replay.evidence.power_potion as power_potion_adapter
+from autospire.game.actions import ActionSpace
 from autospire.replay.evidence.source_rewards import equivalent_potion_choices
 
-from .event_potion_space import EventPotionSpace
+from .input_choices import choose_input
+from .noncombat_inputs import InputCommand
+
+
+def _legal_potion_choices(run, operation, *, target_ref=None, source=None):
+    source = run.e if source is None else source
+    space = ActionSpace.from_response(run.state)
+    if 'potion_index' in source:
+        run.check(type(source['potion_index']) is int and source['potion_index'] >= 0,
+                  'invalid recorded potion slot')
+    candidates = []
+    for potion in run.state['autospire']['potions']:
+        if potion['kind'] != 'POTION.' + source['id']:
+            continue
+        if 'potion_index' in source and potion['index'] != source['potion_index']:
+            continue
+        tokens = (operation, potion['ref'])
+        if target_ref is not None:
+            tokens += (target_ref,)
+        if tokens in space.commands:
+            run.check(type(potion['index']) is int and potion['index'] >= 0,
+                      'invalid native potion slot')
+            candidates.append(potion)
+    run.check(bool(candidates), 'no legal matching potion instance')
+    return candidates
 
 
 class PotionLifecycle:
@@ -21,6 +46,9 @@ class PotionLifecycle:
         self.power = None
         self.recovered_powers = []
         self.last_power_completion = None
+        self.active_input = None
+        self.prompt_parent = None
+        self.recorded_selection = None
 
     def apply_power_potion(self, run):
         proof = self.power["plan"]
@@ -81,7 +109,7 @@ class PotionLifecycle:
         self.last_energy_completion = run.index
         run.checks["paired_energy_potion_completion"] += 1
 
-    def apply_legacy_energy_potion(self, run):
+    def prepare_energy_input(self, run):
         run.check(
             not self.explicit_starts,
             "unpaired energy potion during explicit potion use",
@@ -97,10 +125,8 @@ class PotionLifecycle:
             run.state, run.state, character=run.h["character"], act=proof.act, floor=proof.floor
         )
         before_potion = run.state
-        run.inputs.act(
-            run,
-            ("use_potion", proof.potion_ref),
-            energy_neutral=True,
+        yield run.index, run.index, InputCommand(
+            ("use_potion", proof.potion_ref), energy_neutral=True,
             action_origin="v6_missing_potion_start",
         )
         potion_use_adapter.validate_legacy_energy_potion(
@@ -124,90 +150,74 @@ class PotionLifecycle:
         self.last_energy_completion = run.index
         run.checks["v6_native_energy_potion_use"] += 1
 
-    def apply_potion_start(self, run):
-        if run.recorder_version == 6 and run.e.get("id") == "ENERGY_POTION":
+    def prepare_explicit_input(self, run, completion_index, *, source_index=None):
+        source_index = run.index if source_index is None else source_index
+        source = run.logs[source_index]
+        if run.recorder_version == 6 and source.get("id") == "ENERGY_POTION":
             run.check(
                 run.current_room is not None
                 and run.current_room.get("kind") == "combat"
                 and all(
-                    type(run.e.get(k)) is int and run.e[k] == run.current_room.get(k)
+                    type(source.get(k)) is int and source[k] == run.current_room.get(k)
                     for k in ("act", "floor")
                 ),
                 "energy potion start source mismatch",
             )
-        candidates = [
-            p for p in run.state["autospire"]["potions"] if p["kind"] == "POTION." + run.e["id"]
-        ]
-        equivalent = equivalent_potion_choices(candidates, "use_potion")
-        run.check(len(candidates) == 1 or equivalent, "ambiguous potion instance")
-        chosen = min(candidates, key=lambda p: p["index"]) if equivalent else candidates[0]
+        target_ref = run.em[source['target_cid']] if 'target_cid' in source else None
+        candidates = _legal_potion_choices(run, 'use_potion', target_ref=target_ref, source=source)
+        equivalent = equivalent_potion_choices(candidates, 'use_potion')
+        if len(candidates) == 1:
+            chosen = candidates[0]
+        elif equivalent:
+            chosen = min(candidates, key=lambda p: p['index'])
+        else:
+            chosen = choose_input(run, 'use_potion', candidates, key=lambda p: p['index'],
+                                  message='ambiguous potion instance')
         prefix = ["use_potion", chosen["ref"]]
-        if "target_cid" in run.e:
-            prefix.append(run.em[run.e["target_cid"]])
-        run.inputs.act(
-            run,
-            prefix,
-            energy_neutral=True,
-            action_origin="equivalent_potion_instance" if equivalent else None,
+        if target_ref is not None:
+            prefix.append(target_ref)
+        yield source_index, completion_index, InputCommand(
+            prefix, energy_neutral=True,
+            action_origin=('v6_potion_before_selection' if source_index != run.index
+                           else 'equivalent_potion_instance' if equivalent else None),
         )
         if equivalent:
-            run.checks["equivalent_potion_use"] += 1
-        run.resources.expected_potions[run.e["id"]] -= 1
-        if run.recorder_version == 6:
-            self.explicit_starts.append(
-                {
-                    "id": run.e["id"],
-                    "room_sequence": run.current_room["s"]
-                    if run.current_room is not None
-                    else None,
-                    "act": run.e.get("act"),
-                    "floor": run.e.get("floor"),
-                }
-            )
-        if run.recorder_version == 6 and run.e.get("id") == "ENERGY_POTION":
+            run.checks['equivalent_potion_use'] += 1
+        run.resources.expected_potions[source["id"]] -= 1
+        if run.state["decision"] in {"card_select", "bundle_select"}:
+            self.prompt_parent = self.active_input
+        self.explicit_starts.append(
+            {
+                "id": source["id"],
+                "room_sequence": run.current_room["s"]
+                if run.current_room is not None
+                else None,
+                "act": source.get("act"),
+                "floor": source.get("floor"),
+            }
+        )
+        if run.recorder_version == 6 and source.get("id") == "ENERGY_POTION":
             self.energy = {
                 "sequence": run.seq,
                 "room_sequence": run.current_room["s"],
-                "act": run.e["act"],
-                "floor": run.e["floor"],
+                "act": source["act"],
+                "floor": source["floor"],
             }
+        return chosen
 
-    def apply_potion_dropped(self, run):
+    def prepare_discard_input(self, run):
         candidates = [
             p for p in run.state["autospire"]["potions"] if p["kind"] == "POTION." + run.e["id"]
         ]
-        # Native event effects may already have consumed this potion.
         before_count = run.resources.expected_potions[run.e["id"]]
         run.check(before_count > 0, "unexpected potion discard")
         if len(candidates) == before_count:
-            run.check(len(candidates) == 1, "ambiguous potion discard")
-            potion_space = None
-            if run.event_reward_scope() and run.state["decision"] == "reward_screen":
-                potion_space = EventPotionSpace.prepare(
-                    run.event_choice,
-                    candidates[0],
-                    state=run.state,
-                    event=run.e,
-                    sequence=run.seq,
-                    logs=run.logs,
-                    index=run.index,
-                    expected_potions=run.resources.expected_potions,
-                    check=run.check,
-                )
-            run.inputs.act(
-                run,
-                ("discard_potion", candidates[0]["ref"]),
-                event_reward_continuation=potion_space is not None,
+            candidates = _legal_potion_choices(run, 'discard_potion')
+            chosen = candidates[0] if len(candidates) == 1 else choose_input(
+                run, 'discard_potion', candidates, key=lambda p: p['index'],
+                message='ambiguous potion discard',
             )
-            if potion_space is not None:
-                run.check(
-                    run.event_reward_scope() and run.state["decision"] == "reward_screen",
-                    "event potion space changed room phase",
-                )
-                proof = potion_space.after_discard(run.state, run.check)
-                run.event_choice.rewards.pending_potion_space = proof
-                run.recovered_event_potion_spaces.append(proof)
-                run.checks["v6_event_potion_space"] += 1
+            yield run.index, run.index, InputCommand(("discard_potion", chosen['ref']))
         else:
             run.check(len(candidates) == before_count - 1, "potion removal effect mismatch")
             run.checks["potion_removal_effect"] += 1
@@ -295,11 +305,14 @@ class PotionLifecycle:
                 "legacy potion selection crossed completion boundary",
             )
 
-    def start_power(self, run):
+    def prepare_power_input(self, run):
         if (
             run.t == "power"
+            and run.creature_enabled
+            and run.creature_ledger is not None
             and self.power is None
             and not self.explicit_starts
+            and self.recorded_selection is None
             and self.energy is None
             and self.selection is None
             and run.creature_ledger.opening_bound
@@ -317,10 +330,9 @@ class PotionLifecycle:
             )
             if proof is not None:
                 before_potion = run.state
-                run.inputs.act(
-                    run,
-                    ("use_potion", proof.potion_ref),
-                    action_origin="v6_missing_potion_start",
+                completion_index = run.index + len(proof.trace) - 1
+                yield completion_index, completion_index, InputCommand(
+                    ("use_potion", proof.potion_ref), action_origin="v6_missing_potion_start",
                 )
                 power_potion_adapter.validate_legacy_power_potion(proof, before_potion, run.state)
                 self.power = {
@@ -328,6 +340,7 @@ class PotionLifecycle:
                     "index": run.index,
                     "room_sequence": run.current_room["s"],
                     "native_end_cursor": len(run.state["replay_evidence"]["creature_events"]),
+                    "source_input": self.active_input,
                 }
 
     @property
@@ -337,6 +350,7 @@ class PotionLifecycle:
             and self.energy is None
             and self.power is None
             and not self.explicit_starts
+            and self.recorded_selection is None
         )
 
     def inputs_idle(self, run):
@@ -346,7 +360,8 @@ class PotionLifecycle:
         run.check(self.energy is None, "energy potion input before recorded completion")
         run.check(self.power is None, "power potion input before recorded completion")
 
-    def prepare_selection(self, run, selections):
+    def prepare_selection_input(self, run):
+        selections = run.state.get("replay_evidence", {}).get("selections", [])
         potion_plan = None
         if run.selection_cursor == len(selections):
             potion_plan = potion_selection_adapter.plan_legacy_potion_selection(
@@ -360,10 +375,9 @@ class PotionLifecycle:
             )
         if potion_plan is not None:
             before_potion = run.state
-            run.inputs.act(
-                run,
-                ("use_potion", potion_plan.potion_ref),
-                energy_neutral=True,
+            completion_index = run.index + 2
+            yield completion_index, completion_index, InputCommand(
+                ("use_potion", potion_plan.potion_ref), energy_neutral=True,
                 action_origin="v6_potion_before_selection",
             )
             selected_ref = potion_selection_adapter.validate_legacy_potion_prompt(
@@ -378,10 +392,58 @@ class PotionLifecycle:
                 "selection_cursor": run.selection_cursor,
                 "generated_cursor": run.generated_cursor,
                 "selected": False,
+                "source_input": self.active_input,
             }
             run.resources.expected_potions[potion_plan.potion_kind.split(".", 1)[1]] -= 1
             run.checks["v6_potion_before_selection"] += 1
-        return potion_plan
+        elif run.selection_cursor == len(selections):
+            completion_index = potion_selection_adapter.selection_potion_completion(
+                run.logs, run.index, recorder_version=run.recorder_version,
+                state=run.state, room=run.current_room,
+            )
+            if completion_index is None:
+                return
+            source = run.logs[completion_index]
+            run.check(not any(key in source for key in ('target', 'target_cid', 'target_ref')),
+                      'unsupported recorded selection potion target')
+            before = deepcopy(run.state)
+            chosen = yield from self.prepare_explicit_input(
+                run, completion_index, source_index=completion_index,
+            )
+            prompt = run.state['autospire'].get('prompt') or {}
+            run.check(run.state.get('decision') == 'card_select'
+                      and prompt.get('kind') == 'card_select'
+                      and prompt.get('source') == chosen['kind'],
+                      'recorded selection potion native prompt mismatch')
+            self.recorded_selection = {
+                'before': before, 'potion': chosen, 'completion_index': completion_index,
+            }
+            run.checks['v6_potion_before_selection'] += 1
+
+    def complete_recorded_selection(self, run):
+        proof = self.recorded_selection
+        if proof is None or run.index != proof['completion_index']:
+            return
+        potion_selection_adapter.validate_recorded_selection_potion(
+            proof['before'], run.state, proof['potion'],
+        )
+        self.recovered_selections.append({
+            'source_sequence': self.active_input.source_sequence,
+            'completion_sequence': run.seq, 'source_index': self.active_input.source_index,
+            'potion_kind': proof['potion']['kind'], 'potion_index': proof['potion']['index'],
+            'origin': 'v6_potion_before_selection', 'completed': True,
+        })
+        self.last_selection_completion = run.index
+        self.recorded_selection = None
+        run.checks['v6_potion_selection_completed'] += 1
+
+    @property
+    def selection_plan(self):
+        return self.selection["plan"] if self.selection is not None else None
+
+    @property
+    def selection_parent(self):
+        return self.selection["source_input"] if self.selection is not None else self.prompt_parent
 
     def complete_selection_pick(self, run, potion_plan):
         potion_selection_adapter.validate_legacy_potion_selection(

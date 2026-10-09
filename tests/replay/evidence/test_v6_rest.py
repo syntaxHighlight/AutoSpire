@@ -25,6 +25,8 @@ def rest_run(
     heal_before_hp=55,
     heal_before_max=70,
     display_heal_amount=None,
+    offered=False,
+    starting_deck=None,
 ):
     steps = json.loads((ROOT / "tests/fixtures/protocol/noncombat.json").read_text())["steps"]
     before, middle = steps[1]["before"], steps[2]["before"]
@@ -62,6 +64,7 @@ def rest_run(
             "character": "IRONCLAD",
             "ascension": 0,
             "seed": "rest",
+            **({"starting_deck": starting_deck} if starting_deck is not None else {}),
         },
         {"t": "room", **location, "kind": "restsite"},
         *[
@@ -83,6 +86,62 @@ def rest_run(
         ),
         {"t": "rest", **location, "option": "heal" if heal else "smith"},
     ]
+    if offered:
+        deck = [c for c in middle["autospire"]["cards"] if c["zone"] == "deck"]
+        candidates = {c["ref"] for c in middle["autospire"]["prompt"]["candidates"]}
+        options = [
+            {
+                "option_index": i,
+                "instance_id": 10 if c["ref"] == chosen["ref"] else i + 100,
+                "option_id": c["kind"].split(".", 1)[1],
+                "up": c["upgrade"],
+                "presented": True,
+                "selectable": c["ref"] in candidates,
+            }
+            for i, c in enumerate(deck)
+        ]
+        expanded = [
+            *events[:2],
+            {"t": "decision", **location, "decision_id": 1, "decision_type": "rest"},
+        ]
+        rest_decision_id = 1
+        for event in events[2:]:
+            if event["t"] == "pick":
+                decision_id = len(expanded) + 1
+                expanded.append(
+                    {
+                        "t": "decision",
+                        **location,
+                        "decision_id": decision_id,
+                        "decision_type": "deck_select_upgrade",
+                        "options": options,
+                        "min_select": 1,
+                        "max_select": 1,
+                        "n_presented": len(options),
+                        "n_selectable": len(candidates),
+                    }
+                )
+                event.update(decision_id=decision_id, decision_type="deck_select_upgrade")
+                for card in event["cards"]:
+                    card["option_index"] = next(
+                        o["option_index"] for o in options if o["instance_id"] == card["c"]
+                    )
+            elif event["t"] == "hp":
+                if cancels:
+                    rest_decision_id = len(expanded) + 1
+                    expanded.append(
+                        {
+                            "t": "decision",
+                            **location,
+                            "decision_id": rest_decision_id,
+                            "decision_type": "rest",
+                        }
+                    )
+                event["dst"] = "player"
+            elif event["t"] == "rest":
+                event["decision_id"] = rest_decision_id
+            expanded.append(event)
+        events = expanded
     if native_heal:
         events[-2].update(d=source_heal_delta, hp=heal_before_hp + source_heal_delta)
         if later_damage:
@@ -299,6 +358,52 @@ def test_v6_cancel_then_heal_executes_before_hp_effect(monkeypatch, cancels):
         "choose_option"
     ]
     assert result["checks"]["v6_rest_heal_before_effect"] == 1
+
+
+@pytest.mark.parametrize("version", [6, 7])
+@pytest.mark.parametrize("heal,cancels", [(False, 0), (False, 1), (True, 0), (True, 1)])
+def test_explicit_rest_offers_share_selection_and_cancellation(monkeypatch, version, heal, cancels):
+    result, _, submitted = rest_run(
+        monkeypatch, version=version, heal=heal, cancels=cancels, offered=True
+    )
+    assert result["error"] == "missing terminal", result
+    assert [a[0] for a in submitted] == ["choose_option", "select_cards"] * cancels + (
+        ["choose_option"] if heal else ["choose_option", "select_cards"]
+    )
+    assert result["checks"].get("native_selection", 0) == cancels + int(not heal)
+    assert result["checks"].get("rest_before_effects", 0) == int(heal)
+    assert result["normalized_rest"] == []
+
+
+@pytest.mark.parametrize("offered", [False, True])
+@pytest.mark.parametrize("snapshot", ["matching", "unknown_kind", "missing_card"])
+def test_legacy_rest_cancel_does_not_bind_unselected_deck_instances(monkeypatch, offered, snapshot):
+    steps = json.loads((ROOT / "tests/fixtures/protocol/noncombat.json").read_text())["steps"]
+    source_deck = [
+        {"c": i + 1, "id": c["kind"].split(".", 1)[1], "up": c["upgrade"]}
+        for i, c in enumerate(steps[1]["before"]["autospire"]["cards"])
+        if c["zone"] == "deck"
+    ]
+    if snapshot == "unknown_kind":
+        source_deck[0]["id"] = "UNKNOWN_CARD"
+    elif snapshot == "missing_card":
+        source_deck.pop()
+    result, _, submitted = rest_run(
+        monkeypatch, cancels=1, heal=True, offered=offered, starting_deck=source_deck
+    )
+    # Legacy cancellation proves only the empty selection and unchanged rest
+    # resources. Explicit offers retain their existing full-deck binding gate.
+    if offered and snapshot != "matching":
+        assert result["error"] == {
+            "unknown_kind": "ordered deck metadata mismatch",
+            "missing_card": "ordered deck size mismatch",
+        }[snapshot], result
+        assert [a[0] for a in submitted] == ["choose_option"]
+    else:
+        assert result["error"] == "missing terminal", result
+        assert [a[0] for a in submitted] == ["choose_option", "select_cards", "choose_option"]
+        assert len(result["validated_deck_bindings"]) == int(offered)
+        assert result["checks"].get("v6_ordered_deck_binding", 0) == int(offered)
 
 
 @pytest.mark.parametrize(

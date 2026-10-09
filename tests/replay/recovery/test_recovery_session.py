@@ -133,3 +133,30 @@ def test_external_boundary_does_not_need_abandoned_effect_identity():
     value.prove_source_teardown(state, windows_idle=True, abandoned_attempt=abandoned_attempt(value))
     assert "creature_binding_receipts" not in value.teardown
     assert all(row["native_event_consumed"] is False for row in value.teardown["records"])
+
+
+def test_reward_successor_uses_only_shared_session_budget(monkeypatch):
+    import autospire.replay.recovery.reward_checkpoint_execution as reward_execution
+
+    session, owners, client = session_owners(2)
+    session.reserve(owners[0], 1, client)
+    owners[0].loads.append({'status': 'validated_ready'})
+    # The old per-reward limit is already reached; the session still has one load.
+    session.chain = SimpleNamespace(steps=[owners[0]], reload_limit=1)
+    plan = SimpleNamespace(resume_index=2)
+    session.plans = [plan]
+    handoff = SimpleNamespace(raw=session.raw, build_sha256='build', resume_indices=(1,))
+    calls = []
+
+    def successor(actual_plan, raw, **kwargs):
+        calls.append(actual_plan)
+        assert kwargs['_handoff'] is handoff and raw == session.raw
+        return owners[1]
+
+    monkeypatch.setattr(reward_execution, 'RewardCheckpointExecution', successor)
+    assert session.next_owner(client, handoff) is owners[1]
+    assert session.chain.steps == owners[:2] and calls == [plan]
+    session.reserve(owners[1], 2, client)
+    owners[1].loads.append({'status': 'validated_ready'})
+    assert session.next_owner(client, handoff) is None
+    assert session.reason == 'shared reload budget exhausted' and calls == [plan]

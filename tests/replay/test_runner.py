@@ -66,6 +66,9 @@ def test_freeze_resume_override_and_mutation_guards(tmp_path):
     assert (Path(config['output']) / 'snapshot/src/autospire/module.py').read_text() == '# pinned code\n'
     with pytest.raises(ValueError, match='不同'):
         runner.validate_run({**config, 'recovery': 'off'}, inputs)
+    runner.validate_run({**config, 'search_limit': 32}, inputs)
+    with pytest.raises(ValueError, match='不同'):
+        runner.validate_run({**config, 'search_limit': 0}, inputs)
     frozen = Path(config['output']) / 'engine/lib/sts2.dll'
     frozen.write_bytes(b'changed')
     with pytest.raises(ValueError, match='固定运行文件'):
@@ -90,7 +93,8 @@ def test_run_uses_snapshot_options_reports_and_status(tmp_path, monkeypatch):
     command, options = calls[0]
     assert command[command.index('--workers') + 1] == '3'
     assert command[command.index('--worker-timeout') + 1] == '90'
-    assert command[command.index('--checkpoint-reload-limit') + 1] == '6'
+    assert command[command.index('--reload-limit') + 1] == '6'
+    assert command[command.index('--search-limit') + 1] == '32'
     assert '--allow-unknown-environment' in command and '--reuse' in command
     assert options['env']['PYTHONPATH'].endswith('/snapshot/src')
     assert calls[1][0][1:3] == ['-m', 'autospire.replay.validation.report']
@@ -102,9 +106,11 @@ def test_run_uses_snapshot_options_reports_and_status(tmp_path, monkeypatch):
 
 def test_off_recovery_and_no_reuse_do_not_forward_positive_flags(tmp_path):
     _, config = setup(tmp_path)
-    config.update(recovery='off', reuse=False, include_noncombat=False)
+    config.update(recovery='off', reuse=False, include_noncombat=False, search_limit=0)
     args = runner.command(config, config['sources'][0], report=False)
-    assert not {'--recovery-session', '--reuse', '--include-noncombat'}.intersection(args)
+    assert not {'--reuse', '--include-noncombat'}.intersection(args)
+    assert args[args.index('--recovery') + 1] == 'off'
+    assert args[args.index('--search-limit') + 1] == '0'
 
 
 def test_old_snapshot_layout_is_rejected_before_starting_a_child(tmp_path, monkeypatch):

@@ -11,9 +11,8 @@ class PassiveTurnLifecycle:
         self.recovered = []
 
     def command_ready(self, run, *, allow_unresolved_energy=False):
-        # A terminal suffix can begin inside the preceding action's effects.
-        # Infer a new input only after the recorded state has caught up with
-        # that already-completed native action.
+        # Submit the next recorded input only after source effects have
+        # caught up with the preceding native action.
         try:
             run.turn_end_cards.require_idle(run)
         except ValueError:
@@ -81,11 +80,7 @@ class PassiveTurnLifecycle:
             histories["blocked_auto_cursor"] = "blocked_auto_events"
         return histories
 
-    def start(self, run, plan):
-        before = run.state
-        cards_before_turn = [
-            card for card in before["autospire"]["cards"] if card["zone"] == "hand"
-        ]
+    def require_ready(self, run, before):
         old = before["replay_evidence"]
         ordinary = run.effect_potion.live_cursors(run, local=False)
         run.check(
@@ -112,14 +107,13 @@ class PassiveTurnLifecycle:
             and old.get("pending_energy_sets") == [],
             "passive turn missing resource capability",
         )
-        before_ledger = deepcopy(run.creature_ledger)
+
+    def bind(self, run, plan, before, before_ledger):
+        cards_before_turn = [
+            card for card in before["autospire"]["cards"] if card["zone"] == "hand"
+        ]
+        old = before["replay_evidence"]
         round_number = before["round"]
-        run.inputs.act(
-            run,
-            ("end_turn",),
-            source_sequence=plan["trace"][-1]["s"],
-            action_origin="v6_passive_effects_before_end_turn",
-        )
         new = run.state["replay_evidence"]
         run.check(
             all(
@@ -147,20 +141,13 @@ class PassiveTurnLifecycle:
             and new.get("potion_uses", []) == old.get("potion_uses", []),
             "passive turn unsupported resource effect",
         )
-        if plan["terminal"]:
-            run.check(
-                run.state["decision"] == "reward_screen",
-                "passive terminal turn did not finish combat",
-            )
-            next_round = round_number
-        else:
-            run.check(
-                run.state["decision"] == "combat_play"
-                and type(run.state.get("round")) is int
-                and run.state["round"] == round_number + 1,
-                "passive turn did not reach next player round",
-            )
-            next_round = run.state["round"]
+        run.check(
+            run.state["decision"] == "combat_play"
+            and type(run.state.get("round")) is int
+            and run.state["round"] == round_number + 1,
+            "passive turn did not reach next player round",
+        )
+        next_round = run.state["round"]
         start = {
             key: len(old[history])
             for key, history in self.native_cursor_histories(run, old).items()
@@ -184,8 +171,7 @@ class PassiveTurnLifecycle:
         energy = new["energy_changes"][start["energy_cursor"] :]
         if energy:
             run.check(
-                not plan["terminal"]
-                and len(energy) == 2
+                len(energy) == 2
                 and energy[0].get("operation") == "reset_energy"
                 and energy[0].get("requested") is None
                 and energy[0].get("before") == energy[0].get("after") == before["energy"]
@@ -238,8 +224,6 @@ class PassiveTurnLifecycle:
                         and known["upgrade"] == row.get("card_upgrade"),
                         "passive hand card identity mismatch",
                     )
-        if plan["terminal"]:
-            preview.require_idle()
         if new["player_hp_changes"] != old["player_hp_changes"]:
             run.passive_hp.capture(run, before, run.state)
         frozen = (
@@ -262,7 +246,7 @@ class PassiveTurnLifecycle:
             "floor": run.current_room["floor"],
             "round": round_number,
             "next_round": next_round,
-            "next_turn_consumed": plan["terminal"],
+            "next_turn_consumed": False,
             "completed": False,
             "next_index": plan["source_index"],
             "last_sequence": plan["trace"][0]["s"] - 1,
@@ -273,8 +257,6 @@ class PassiveTurnLifecycle:
             "energy_cursor": start["energy_cursor"],
             "evidence": deepcopy({k: new.get(k) for k in frozen}),
         }
-        if not plan["terminal"]:
-            run.inputs.submitted_turn_end = plan["trace"][-1]["s"]
         run.checks["v6_passive_turn_submitted"] += 1
 
     def live_cursors(self, run):
@@ -342,7 +324,7 @@ class PassiveTurnLifecycle:
                 "room_sequence": proof["room_sequence"],
                 "combat_ref": proof["combat_ref"],
                 "round": proof["round"],
-                "terminal": proof["terminal"],
+                "terminal": False,
                 "completed": True,
                 "origin": "v6_passive_effects_before_end_turn",
                 "trace": deepcopy(proof["trace"]),

@@ -65,6 +65,24 @@ def test_actual_save_and_native_ready_are_separate_phases_and_domains():
     assert not hasattr(result, "entry_proof") and not hasattr(result, "consumer_cursors")
 
 
+@pytest.mark.parametrize("change", ["missing_word", "bool_word", "overflow", "missing_counter", "float_counter", "extra_stream"])
+def test_shared_saved_rng_validation_retains_exact_native_contract(change):
+    state = deepcopy(FRAMES["source-667"])
+    streams = state["replay_evidence"]["checkpoint"]["saved_projection"]["rng"]["rngs"]
+    row = streams["shuffle"]
+    if change == "missing_word":
+        del row["s0"]
+    elif change == "missing_counter":
+        del row["counter"]
+    elif change == "extra_stream":
+        streams["unknown"] = deepcopy(row)
+    else:
+        key, value = {"bool_word": ("s0", True), "overflow": ("s3", 2**64), "float_counter": ("counter", 0.0)}[change]
+        row[key] = value
+    with pytest.raises(ValueError, match="RNG"):
+        saved(state)
+
+
 def test_legitimate_abandoned_branch_and_native_offer_controls_are_preserved():
     before = deepcopy(FRAMES["source-672"])
     assert before["player"]["gold"] == 77 != saved().saved_player["gold"]

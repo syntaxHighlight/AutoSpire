@@ -56,9 +56,10 @@ class RewardCheckpointChain:
         plan = candidates[0]
         require(plan.earlier_resume_indices == successful, "reward chain resume prefix is not contiguous")
         require(previous.raw == self.raw and previous.build_sha256 == self.build_sha256
-                and previous._last_source == previous.plan.new_offer_index - 1
-                and previous._handoff is not None and previous._handoff.previous is previous
-                and previous._handoff.resumes == successful, "reward chain handoff identity changed")
+                and previous._handoff is not None and previous._handoff.predecessor is previous
+                and previous._handoff.resume_indices == successful, "reward chain handoff identity changed")
+        assert previous._handoff is not None
+        previous._handoff.require_current(client)
         try:
             following = RewardCheckpointExecution(plan, self.raw, build_sha256=self.build_sha256,
                                                   _handoff=previous._handoff)

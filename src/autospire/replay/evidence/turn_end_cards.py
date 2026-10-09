@@ -9,22 +9,6 @@ def _require(ok, message):
         raise ValueError('turn-end cards: ' + message)
 
 
-def _same_json(left, right):
-    if type(left) is not type(right):
-        return False
-    if type(left) is dict:
-        return left.keys() == right.keys() and all(_same_json(left[key], right[key]) for key in left)
-    if type(left) is list:
-        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
-    return left == right
-
-
-TERMINAL_AUXILIARY_KEYS = ('gold_history_version', 'gold_changes', 'energy_history_version',
-    'energy_changes', 'energy_player_ref', 'energy_pcs_ref', 'pending_energy_sets',
-    'creature_history_version', 'creature_combat_ref', 'creature_events',
-    'creature_death_transition_version', 'pending_creature_death_transitions', 'player_damage_received')
-
-
 _IDENTITY = ('operation_id', 'ordinal', 'card_ref', 'card_kind', 'upgrade',
              'card_owner_ref', 'player_ref', 'player_kind', 'pcs_ref', 'combat_ref',
              'act', 'floor', 'act_floor', 'round')
@@ -45,17 +29,6 @@ class TurnEndTransfer:
     last_cursor: int
     target_pile: str = 'Discard'
     caused_by_ethereal: bool = False
-
-
-@dataclass(frozen=True)
-class TurnEndCancellation:
-    operation_id: int
-    ordinal: int
-    card_id: int
-    card_ref: str
-    first_cursor: int
-    last_cursor: int
-    play_cancelled: bool
 
 
 class TurnEndCardTimeline:
@@ -80,9 +53,8 @@ class TurnEndCardTimeline:
         self._flush_index = -1
         self._version = None
         self._pending = []
-        self._terminal_pending = None
 
-    def observe(self, evidence, *, allow_terminal_cancellation=False):
+    def observe(self, evidence):
         _require(type(evidence.get('turn_end_card_history_version')) is int
                  and evidence['turn_end_card_history_version'] == 4,
                  'unsupported capability')
@@ -96,17 +68,7 @@ class TurnEndCardTimeline:
         pending = evidence.get('pending_turn_end_cards')
         _require(type(pending) is list and all(type(row) is dict for row in pending),
                  'pending or faulted operation')
-        if self._terminal_pending is not None:
-            _require(pending == self._terminal_pending
-                     and all(type(row.get('operation_id')) is int for row in pending),
-                     'terminal pending disposition changed')
-        elif pending:
-            _require(allow_terminal_cancellation
-                     and all(type(row) is dict and set(row) == {'operation_id', 'status'}
-                             and type(row['operation_id']) is int and row['operation_id'] > 0
-                             and row['status'] == 'ending_cancelled' for row in pending)
-                     and len({row['operation_id'] for row in pending}) == len(pending),
-                     'pending or faulted operation')
+        _require(not pending, 'pending or faulted operation')
         rows = evidence.get('turn_end_card_events')
         _require(type(rows) is list and len(rows) >= len(self._rows)
                  and all(type(row) is dict and row.keys() == old.keys()
@@ -142,8 +104,6 @@ class TurnEndCardTimeline:
                     _require(row['target_pile'] is None and row['caused_by_ethereal'] is False,
                              'invalid cancellation completion')
                 completed.add(row['operation_id'])
-        _require(self._terminal_pending is None or len(rows) == len(self._rows),
-                 'terminal history extended')
         self._rows = deepcopy(rows)
         self._pending = deepcopy(pending)
         self._version = version
@@ -166,18 +126,16 @@ class TurnEndCardTimeline:
                  and type(flush.get('round')) is int and flush['round'] == source_round,
                  'flush round mismatch')
         _require(type(end) is int and self.cursor <= end <= len(self._rows), 'invalid flush cursor')
-        _require(not self._pending and self._terminal_pending is None, 'terminal cancellation at ordinary flush')
-        proofs, cancellations, last_id = self._parse_operations(end, source_round=source_round,
+        _require(not self._pending, 'terminal cancellation at ordinary flush')
+        proofs, last_id = self._parse_operations(end, source_round=source_round,
             previous_hand=previous_hand, card_refs=card_refs, before_cards=before_cards)
-        _require(not cancellations, 'terminal cancellation at ordinary flush')
         moved = {proof.card_ref for proof in proofs}
         remaining = [cid for cid in previous_hand if card_refs[cid] not in moved]
         self.cursor, self._operation_id, self._last_round = end, last_id, source_round
         self._flush_index += 1
         return remaining, proofs
 
-    def _parse_operations(self, end, *, source_round, previous_hand, card_refs, before_cards,
-                          allow_cancellation=False):
+    def _parse_operations(self, end, *, source_round, previous_hand, card_refs, before_cards):
         _require(len(set(previous_hand)) == len(previous_hand)
                  and all(type(cid) is int and cid in card_refs for cid in previous_hand),
                  'invalid source hand')
@@ -212,126 +170,14 @@ class TurnEndCardTimeline:
                 operations[op_id][1] = row
         _require(all(completion is not None for _, completion in operations.values()),
                  'flush splits incomplete operation')
-        proofs, cancellations = [], []
+        proofs = []
         for op_id, (first, completion) in operations.items():
             shared = (op_id, first['ordinal'], refs[first['card_ref']], first['card_ref'],
                       first['cursor'], completion['cursor'])
-            if completion['disposition'] == 'transferred':
-                proofs.append(TurnEndTransfer(*shared, completion['target_pile'],
-                                              completion['caused_by_ethereal']))
-            else:
-                _require(allow_cancellation, 'terminal cancellation at ordinary flush')
-                cancellations.append(TurnEndCancellation(*shared, completion['play_cancelled']))
-        return tuple(proofs), tuple(cancellations), last_id
-
-    def consume_terminal(self, *, source_end, native_state, source_round, previous_hand, card_refs, before_cards,
-                         input_action, input_start_cursor, damage_validated, input_evidence,
-                         gold_consumed=False, creature_consumed=False):
-        """Seal a death boundary; cancelled requests never become transfers.
-
-        The caller must first bind and execute the real end-turn input and
-        validate its recorded damage/HP callbacks with their existing ledgers.
-        Other source streams and final inventory still require their own closure.
-        """
-        _require(self._version == 4 and self._terminal_pending is None,
-                 'unsupported or repeated terminal disposition')
-        _require(type(input_action) is tuple and input_action == ('end_turn',)
-                 and type(input_start_cursor) is int and input_start_cursor == self.cursor
-                 and damage_validated is True, 'unbound or unvalidated terminal input')
-        _require(source_end.get('t') == 'end' and source_end.get('terminal_reason') == 'death'
-                 and source_end.get('is_game_over') is True and source_end.get('capture_status') == 'complete'
-                 and type(source_end.get('hp')) is int and source_end['hp'] == 0,
-                 'missing complete source death')
-        _require(native_state.get('decision') == 'game_over' and native_state.get('victory') is False
-                 and type(native_state.get('player', {}).get('hp')) is int
-                 and native_state['player']['hp'] == 0, 'missing native death')
-        _require(type(source_round) is int and source_round > 0 and source_round >= self._last_round,
-                 'terminal round mismatch')
-        # The ending state must carry this very journal and owner epoch.
-        # A detached game_over snapshot is not an input completion receipt.
-        self.observe(native_state.get('replay_evidence', {}), allow_terminal_cancellation=True)
-        self._validate_terminal_auxiliary(input_evidence, native_state['replay_evidence'], source_round,
-                                          gold_consumed=gold_consumed, creature_consumed=creature_consumed)
-        proofs, cancellations, last_id = self._parse_operations(len(self._rows), source_round=source_round,
-            previous_hand=previous_hand, card_refs=card_refs, before_cards=before_cards, allow_cancellation=True)
-        _require(bool(cancellations) and self._pending == [
-            {'operation_id': p.operation_id, 'status': 'ending_cancelled'} for p in cancellations],
-            'terminal pending does not match cancelled operations')
-        self.cursor, self._operation_id, self._last_round = len(self._rows), last_id, source_round
-        self._terminal_pending = deepcopy(self._pending)
-        return proofs, cancellations
-
-    def _validate_terminal_auxiliary(self, before, after, source_round, *, gold_consumed, creature_consumed):
-        """Close streams without consumers, allowing only verified damage projection.
-
-        The v7 terminal damage adapter already checks each player DamageResult
-        against the source. Its duplicate creature hit can be proved from that
-        very result; other creature effects need their own source consumer.
-        """
-        _require(type(before) is dict, 'missing terminal input histories')
-        for key in ('pending_energy_sets', 'pending_creature_death_transitions'):
-            _require(all(key not in evidence or type(evidence[key]) is list and evidence[key] == []
-                         for evidence in (before, after)), 'pending terminal ' + key)
-        for key in TERMINAL_AUXILIARY_KEYS:
-            if key in ('creature_events', 'player_damage_received'):
-                continue
-            if key == 'energy_pcs_ref' and before.get(key) == self.domain['pcs_ref'] and after.get(key) is None:
-                # Native game_over detaches the public energy PCS pointer.
-                # The bound turn-end journal retains this exact input PCS;
-                # its energy history must still remain wholly unchanged.
-                _require(key in before and key in after, 'terminal energy PCS disappeared')
-                continue
-            if key == 'gold_changes' and gold_consumed is True:
-                continue
-            if key in ('creature_death_transition_version', 'pending_creature_death_transitions') and creature_consumed is True:
-                continue
-            _require((key in before) == (key in after)
-                     and (key not in before or _same_json(before[key], after[key])),
-                     'unconsumed terminal ' + key)
-        for key in ('gold_changes', 'creature_events', 'player_damage_received'):
-            _require((key in before) == (key in after), 'terminal history capability changed: ' + key)
-            if key in before:
-                _require(type(before[key]) is list and type(after[key]) is list
-                         and _same_json(before[key], after[key][:len(before[key])]),
-                         'terminal history prefix changed: ' + key)
-        if 'creature_events' not in before or creature_consumed is True:
-            return
-        start = len(before['creature_events'])
-        added = after['creature_events'][start:]
-        if not added:
-            return
-        _require(type(before.get('creature_history_version')) is int
-                 and before['creature_history_version'] == 3
-                 and 'player_damage_received' in before, 'unsupported terminal creature effects')
-        damage = after['player_damage_received'][len(before['player_damage_received']):]
-        _require(len(added) == len(damage) and bool(damage), 'unconsumed terminal creature effects')
-        shared = ('unblocked_damage', 'blocked_damage', 'overkill_damage', 'was_block_broken',
-            'was_fully_blocked', 'was_target_killed', 'props', 'receiver_ref', 'player_ref', 'player_kind',
-            'act', 'floor', 'act_floor', 'room_type', 'room_kind', 'round',
-            'card_ref', 'card_kind', 'card_upgrade', 'card_owner_ref')
-        for offset, (row, result) in enumerate(zip(added, damage)):
-            _require(type(row) is dict and type(result) is dict and all(key in result for key in shared)
-                     and result.get('dealer_ref') == result.get('receiver_ref') == self.domain['player_ref']
-                     and result.get('dealer_kind') == result.get('receiver_kind') == self.domain['player_kind']
-                     and result.get('dealer_slot') is None and type(result.get('was_target_killed')) is bool
-                     and all(type(result.get(key)) is int and result[key] >= 0 for key in (
-                         'unblocked_damage', 'blocked_damage', 'overkill_damage', 'card_upgrade'))
-                     and all(type(result.get(key)) is bool for key in ('was_block_broken', 'was_fully_blocked'))
-                     and type(result.get('props')) is str and type(result.get('card_ref')) is str
-                     and result.get('card_owner_ref') == self.domain['player_ref']
-                     and all(type(result.get(key)) is type(value) and result[key] == value
-                             for key, value in {**self.domain, 'round': source_round}.items()
-                             if key not in ('pcs_ref', 'combat_ref')),
-                     'terminal creature damage owner mismatch')
-            expected = {key: result[key] for key in shared}
-            expected.update(cursor=start + offset, event='hit', combat_ref=self.domain['combat_ref'],
-                            pcs_ref=self.domain['pcs_ref'], side='player', result_props=result['props'])
-            for actor in ('actor', 'target'):
-                expected.update({actor + '_ref': self.domain['player_ref'], actor + '_kind': self.domain['player_kind'],
-                    actor + '_slot': None, actor + '_is_player': True, actor + '_is_enemy': False,
-                    actor + '_is_pet': False, actor + '_is_alive': not result['was_target_killed'],
-                    actor + '_side': 'player'})
-            _require(_same_json(row, expected), 'unconsumed terminal creature damage projection')
+            _require(completion['disposition'] == 'transferred', 'terminal cancellation at ordinary flush')
+            proofs.append(TurnEndTransfer(*shared, completion['target_pile'],
+                                          completion['caused_by_ethereal']))
+        return tuple(proofs), last_id
 
     def require_idle(self):
         _require(self.cursor == len(self._rows), 'unconsumed native operations')

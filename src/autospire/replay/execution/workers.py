@@ -32,16 +32,16 @@ def run_conversion_worker(command, worker_output, output, run_hash, *, timeout=1
             failure = "worker_timeout"
     except OSError as exc:
         failure = "worker_error: " + str(exc)
+    selected_output = worker_output
     try:
-        result, samples = bundles.read_conversion_bundle(worker_output, run_hash)
+        result, _ = bundles.read_conversion_bundle(selected_output, run_hash)
     except (OSError, ValueError, KeyError, TypeError, EOFError) as exc:
         failure = failure or "worker_output_error: " + str(exc)
         try:
             # Keep a separate committed baseline through the two-file native
             # publication, including a kill between its sample/result replaces.
-            result, samples = bundles.read_conversion_bundle(
-                worker_output / "validated-baseline", run_hash
-            )
+            selected_output = worker_output / "validated-baseline"
+            result, _ = bundles.read_conversion_bundle(selected_output, run_hash)
         except (OSError, ValueError, KeyError, TypeError, EOFError):
             return {"run_hash": run_hash, "samples": 0, "error": failure}
     if not failure and result.get("recovery_strategy", {}).get("reason") == "native_pending":
@@ -60,33 +60,20 @@ def run_conversion_worker(command, worker_output, output, run_hash, *, timeout=1
                     "error": failure,
                 },
             )
-    return bundles.write_conversion_bundle(output, run_hash, result, samples)
+    return bundles.copy_conversion_bundle(selected_output, output, run_hash, result)
 
 
 def _cached_conversion_matches(previous, row, artifacts, admission_fingerprint):
     """Published and reused results share one exact, type-sensitive identity."""
-    defaults = {
-        "checkpoint_recovery": False,
-        "reward_checkpoint_reload_limit": 1,
-        "external_combat_checkpoint_recovery": False,
-        "recovery_session": False,
-        "checkpoint_reload_limit": 8,
-        "sample_scope": "combat",
-    }
-    skipped = (
-        set()
-        if artifacts["external_combat_checkpoint_recovery"]
-        else {"checkpoint_reload_limit", "external_combat_checkpoint_execution_fingerprint"}
-    )
     return (
         previous.get("source_sha256") == row["sha256"]
         and previous.get("replay_profile") == profiles.replay_profile(row)
         and previous.get("source_admission", {}).get("policy_sha256") == admission_fingerprint
         and all(
-            type(previous.get(key, defaults.get(key))) is type(value)
-            and previous.get(key, defaults.get(key)) == value
+            key in previous
+            and type(previous[key]) is type(value)
+            and previous[key] == value
             for key, value in artifacts.items()
-            if key not in skipped
         )
     )
 
@@ -117,20 +104,8 @@ def _convert_batch(args, manifest, output, artifacts, admission_fingerprint):
             command.append("--include-noncombat")
         if args.allow_unknown_environment:
             command.append("--allow-unknown-environment")
-        if args.checkpoint_recovery:
-            command.append("--checkpoint-recovery")
-        if args.reward_checkpoint_recovery:
-            command.append("--reward-checkpoint-recovery")
-            command.extend(
-                ["--reward-checkpoint-reload-limit", str(args.reward_checkpoint_reload_limit)]
-            )
-        if args.in_process_checkpoint_recovery:
-            command.append("--in-process-checkpoint-recovery")
-        if args.recovery_session:
-            command += ["--recovery-session"]
-        command += ["--checkpoint-reload-limit", str(args.checkpoint_reload_limit)]
-        if args.external_combat_checkpoint_recovery:
-            command.append("--external-combat-checkpoint-recovery")
+        command += ["--recovery", args.recovery, "--reload-limit", str(args.reload_limit)]
+        command += ["--search-limit", str(getattr(args, "search_limit", 32))]
         import tempfile
 
         worker_output = Path(tempfile.mkdtemp(prefix=row["run_hash"] + "-", dir=output))

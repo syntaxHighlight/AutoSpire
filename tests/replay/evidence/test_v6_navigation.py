@@ -11,7 +11,7 @@ import autospire.replay.execution.segment as execution_segment
 ROOT = Path(__file__).parents[3]
 
 
-def event_run(monkeypatch, *, fault=None, version=6, repeat=False, multipage=False):
+def event_run(monkeypatch, *, fault=None, version=6, repeat=False, multipage=False, tail=()):
     before = json.loads((ROOT / "tests/fixtures/protocol/noncombat.json").read_text())["steps"][0][
         "before"
     ]
@@ -178,6 +178,7 @@ def event_run(monkeypatch, *, fault=None, version=6, repeat=False, multipage=Fal
                 "option_id": "PROCEED",
             },
         )
+    events.extend(copy.deepcopy(tail))
     for seq, event in enumerate(events):
         event["s"] = seq
     original = copy.deepcopy(events)
@@ -300,24 +301,66 @@ def test_explicit_enchantment_requires_native_instance_and_snapshot_proof(
         "completed event enchantment mismatch",
         "completed event deck mismatch",
     }, result
-    assert len(submitted) == 1
+    assert len(submitted) == (2 if multipage else 1)
     assert samples == []
 
 
-def test_each_native_event_page_is_checked_before_next_choice(monkeypatch):
+def test_native_event_pages_are_frozen_then_checked_together_at_exit(monkeypatch):
     result, _, submitted = event_run(monkeypatch, multipage=True)
     assert result["error"] == "missing terminal", result
     assert len(submitted) == 2
     assert result["checks"]["completed_event_checkpoint"] == 2
     assert [s["choice_sequence"] for s in result["validated_event_stages"]] == [4, 7]
+    stages = result["validated_event_stages"]
+    assert stages[0]["observed_at_sequence"] < stages[0]["checked_at_sequence"]
+    assert stages[0]["checked_at_sequence"] == stages[1]["checked_at_sequence"]
     assert result["normalized_navigation"][0]["choice_sequence"] == 7
+
+
+@pytest.mark.parametrize("fault", [None, "location", "not_merchant", "nonadjacent"])
+def test_event_closes_before_adjacent_next_room_shop_snapshot(monkeypatch, fault):
+    shop = {"t": "shop", "act": 1, "floor": 4}
+    room = {"t": "room", "act": 1, "floor": 4, "kind": "merchant", "coord": "2,3"}
+    tail = [shop, room]
+    if fault == "location":
+        shop["floor"] = 5
+    elif fault == "not_merchant":
+        room["kind"] = "event"
+    elif fault == "nonadjacent":
+        tail.insert(1, {"t": "diagnostic", "act": 1, "floor": 4})
+    result, _, _ = event_run(monkeypatch, tail=tail)
+    if fault:
+        assert result["error"] == "completed event effect location mismatch"
+    else:
+        assert result["error"] != "completed event effect location mismatch"
+        assert result["validated_event_stages"][-1]["checked_at_sequence"] == 8
+        assert result["validated_event_stages"][-1]["effect_sequences"] == [5, 6, 7]
+
+
+@pytest.mark.parametrize("fault", ["location", "deck"])
+def test_next_shop_boundary_still_validates_preceding_event_effects(monkeypatch, fault):
+    effect = (
+        {"t": "diagnostic", "act": 1, "floor": 4}
+        if fault == "location"
+        else {"t": "deck", "act": 1, "floor": 3, "cards": []}
+    )
+    result, _, submitted = event_run(monkeypatch, tail=[
+        effect,
+        {"t": "shop", "act": 1, "floor": 4},
+        {"t": "room", "act": 1, "floor": 4, "kind": "merchant", "coord": "2,3"},
+    ])
+    assert result["error"] == (
+        "completed event effect location mismatch" if fault == "location"
+        else "completed event deck mismatch"
+    )
+    assert len(submitted) == 1
 
 
 @pytest.mark.parametrize("fault", ["gold", "hp", "deck", "relic", "owned_relic"])
 def test_later_native_page_cannot_hide_earlier_effect_mismatch(monkeypatch, fault):
     result, samples, submitted = event_run(monkeypatch, multipage=True, fault=fault)
     assert result["normalized_navigation"] == [], result
-    assert len(submitted) == 1
+    assert len(submitted) == 2
     assert samples == []
 
 

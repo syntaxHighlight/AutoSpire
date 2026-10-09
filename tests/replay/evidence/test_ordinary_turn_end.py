@@ -132,7 +132,9 @@ def test_known_future_input_never_bypasses_source_native_callback_or_boundary(mo
     (result, samples), commands = replay(monkeypatch, fault=fault)
     assert result["error"] not in {"validated reload boundary", "missing terminal"}, result
     assert samples == []
-    if fault in {"old_history", "room", "round", "card", "input", "terminal_without_input"}:
+    # A recorded input may now execute before a buffered effect contradicts
+    # its native result; no samples from that combat may be accepted.
+    if fault in {"old_history", "room", "round", "input", "terminal_without_input"}:
         assert commands == []
 
 

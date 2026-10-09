@@ -1,20 +1,10 @@
 """Creatures rules within one replay execution attempt."""
 
-import collections
 from copy import deepcopy
-from decimal import Decimal
 
 import autospire.replay.evidence.creatures as creature_adapter
 import autospire.replay.evidence.energy as energy_adapter
-import autospire.replay.evidence.terminal as terminal_adapter
-import autospire.replay.recovery.in_process_checkpoint as in_process_checkpoint_adapter
-from autospire.replay.evidence.source_turns import (
-    legacy_passive_turn_end_plan,
-    lightning_turn_end_boundary,
-    regen_turn_end_boundary,
-    terminal_ethereal_tail,
-    terminal_turn_end_effect,
-)
+from autospire.replay.evidence.source_turns import source_combat_round
 
 
 class CreaturesExecution:
@@ -24,31 +14,19 @@ class CreaturesExecution:
                 self.creature_ledger is not None and self.pending_creature_combat is None,
                 "source creature event outside bound combat",
             )
-            self.potions.start_power(self)
-            if (
-                self.t == "hit"
-                and self.recorded_side == "player"
-                and self.inputs.submitted_turn_end is None
-                and self.state["decision"] == "combat_play"
-                and self.creature_ledger.cursor == len(self.creature_ledger.rows)
-                and (
-                    boundary := lightning_turn_end_boundary(
-                        self.logs, self.index, self.state.get("round")
-                    )
-                )
-                is not None
-                and self.passive_turn.command_ready(self)
-            ):
-                # The recorder writes end_turn after passive hooks. Submit
-                # that exact input once, then prove every callback normally.
-                self.inputs.act(self, ("end_turn",), source_sequence=boundary)
-                self.inputs.submitted_turn_end = boundary
-                self.checks["native_creature_passive_turn_end"] += 1
-            self.preplay.start(self)
-            self.creature_ledger.consume(self.e)
+            if self.passive_turn.pending is not None or self.effect_potion.pending is not None:
+                # Owned legacy windows need the exact current native cursor.
+                self.creature_ledger.reconcile()
+                self.check(not self.creature_ledger.pending_sources,
+                           "deferred creature effects entered owned window")
+                self.creature_ledger.consume(self.e)
+                matched = [self.e]
+            else:
+                matched = self.creature_ledger.record(self.e)
             self.sync_creature_spawns()
             self.passive_turn.consume_damage(self, self.e)
-            self.checks["native_creature_" + self.t] += 1
+            for row in matched:
+                self.checks["native_creature_" + row["t"]] += 1
         if (
             self.creature_enabled
             and self.creature_ledger is not None
@@ -114,6 +92,9 @@ class CreaturesExecution:
         combat_ref = evidence.get("creature_combat_ref")
         if self.creature_ledger is not None and combat_ref == self.creature_ledger.combat_ref:
             self.creature_ledger.observe(evidence)
+            for row in self.creature_ledger.reconcile():
+                self.checks["native_creature_" + row["t"]] += 1
+            self.sync_creature_spawns()
             return
         if combat_ref is None:
             self.check(
@@ -190,41 +171,35 @@ class CreaturesExecution:
         self.project_creatures()
         self.checks["native_creature_combat_domain"] += 1
 
-    def creature_boundary(self, *, abandoned_tail=None):
+    def creature_boundary(self, *, allow_source_pending=False):
         if not self.creature_enabled:
             return
         self.check(self.pending_creature_combat is None, "native creature combat room not bound")
         if self.creature_ledger is not None:
             self.observe_creatures()
-            if abandoned_tail is not None:
-                self.check(
-                    self.in_process_checkpoint_execution is not None
-                    and self.in_process_checkpoint_execution.tail is abandoned_tail
-                    and abandoned_tail.state_json
-                    == in_process_checkpoint_adapter.frozen(self.state)
-                    and self.creature_ledger.cursor == abandoned_tail.cursor
-                    and len(self.creature_ledger.rows) == abandoned_tail.native_count,
-                    "foreign abandoned creature tail",
-                )
-                entities, stats = self.state["autospire"]["enemies"], self.state["enemies"]
-                self.check(
-                    len(entities) == len(stats)
-                    and all(
-                        entity["ref"] in self.creature_ledger.hp
-                        and entity["kind"] == self.creature_ledger.kinds[entity["ref"]]
-                        and current["hp"] == self.creature_ledger.hp[entity["ref"]]
-                        for entity, current in zip(entities, stats, strict=True)
-                    ),
-                    "abandoned tail changed unaccounted enemy HP",
-                )
-                return  # Cursor stays unread; the whole unfinished attempt is discarded.
-            self.creature_ledger.require_idle()
+            pending = (self.creature_ledger.pending_sources
+                       or self.creature_ledger.cursor < len(self.creature_ledger.rows))
+            if allow_source_pending and pending:
+                self.check(all(self.e.get(key) == getattr(self.creature_ledger, key)
+                               for key in ("act", "floor")),
+                           "deferred creature effects crossed source location")
+                if self.e.get("t") == "end_turn":
+                    self.check(source_combat_round(self.e, self.recorder_version)
+                               == self.state.get("round"),
+                               "deferred creature effects crossed source round")
+            self.creature_ledger.require_idle(allow_source_pending=allow_source_pending,
+                                              allow_native_pending=allow_source_pending)
             self.sync_creature_spawns()
+            if allow_source_pending and self.creature_ledger.cursor < len(self.creature_ledger.rows):
+                # Preserve the actual native state for the next legal command.
+                # Source HP accounting is checked after its late effects arrive.
+                return
             if self.state["decision"] == "combat_play" or (
                 self.state["decision"] == "card_select" and "round" in self.state
             ):
                 self.creature_ledger.check_enemies(
-                    self.state["autospire"].get("enemies", []), self.state.get("enemies", [])
+                    self.state["autospire"].get("enemies", []), self.state.get("enemies", []),
+                    allow_source_pending=allow_source_pending,
                 )
                 self.checks["native_creature_hp"] += len(self.state["autospire"].get("enemies", []))
             else:
@@ -241,7 +216,7 @@ class CreaturesExecution:
                 and self.e.get("side") == "player"
                 and type(self.recorded_round) is int
                 and self.recorded_round == self.state.get("round")
-                and self.inputs.submitted_turn_end is None
+                and self.combat_inputs.pending_turn is None
                 and self.passive_hp.pending.get("end_turn_consumed") is True
                 and self.passive_hp.pending["callback"] is None
                 and self.passive_hp.pending["cursor"] == len(self.passive_hp.pending["history"])
@@ -259,267 +234,5 @@ class CreaturesExecution:
                 if "energy_history_version" in self.state.get("replay_evidence", {}):
                     energy_adapter.require_energy_idle(self.state)
                 self.passive_hp.require_idle(self)
-        if (
-            self.creature_enabled
-            and self.t == "hp"
-            and self.recorded_side == "player"
-            and self.state["decision"] == "combat_play"
-            and self.inputs.submitted_turn_end is None
-            and type(self.recorded_round) is int
-            and self.recorded_round == self.state.get("round")
-            and self.passive_hp.pending is None
-            and self.preplay.pending is None
-            and self.potions.power is None
-            and self.potions.energy is None
-            and self.potions.selection is None
-            and not self.potions.explicit_starts
-            and self.current_room is not None
-            and self.current_room.get("kind") == "combat"
-            and self.creature_ledger is not None
-            and self.creature_ledger.opening_bound
-            and self.creature_ledger.cursor == len(self.creature_ledger.rows)
-            and type(self.state.get("replay_evidence", {}).get("player_hp_history_version")) is int
-            and self.state["replay_evidence"]["player_hp_history_version"] == 1
-            and (
-                end_index := regen_turn_end_boundary(
-                    self.logs, self.index, self.state.get("round"), self.h["character"]
-                )
-            )
-            is not None
-            and self.passive_turn.command_ready(self)
-        ):
-            effects = [
-                effect
-                for effect in self.state["autospire"].get("effects", [])
-                if effect.get("kind") == "POWER.REGEN_POWER" and effect.get("owner") == "player"
-            ]
-            self.check(
-                len(effects) == 1
-                and type(effects[0].get("amount")) is int
-                and effects[0]["amount"] == self.e["d"]
-                and isinstance(effects[0].get("ref"), str)
-                and type(self.resources.expected_hp) is int
-                and self.e["hp"] == self.resources.expected_hp + self.e["d"]
-                and all(self.e.get(k) == self.current_room.get(k) for k in ("act", "floor")),
-                "passive Regen source proposal mismatch",
-            )
-            if "energy_history_version" in self.state["replay_evidence"]:
-                energy_adapter.require_energy_idle(self.state)
-            before_passive = self.state
-            before_ledger = deepcopy(self.creature_ledger)
-            trace = deepcopy(self.logs[self.index : end_index + 1])
-            # The explicit input is recorded after BeforeSideTurnEndEarly.
-            # This proves this input's effect values, not a journal Heal caller.
-            self.inputs.act(self, ("end_turn",), source_sequence=self.logs[end_index]["s"])
-            proof = self.passive_hp.capture(self, before_passive, self.state)
-            self.check(
-                proof["cursor"] < len(proof["history"]), "passive Regen has no actual HP write"
-            )
-            preview = deepcopy(before_ledger)
-            preview.observe(self.state["replay_evidence"])
-            preview.consume(trace[2])
-            power = preview.rows[preview.last_source_event_cursor]
-            self.check(
-                power.get("power_ref") == effects[0]["ref"]
-                and power.get("round") == self.recorded_round
-                and Decimal(power.get("amount_after", "-1"))
-                == Decimal(str(effects[0]["amount"])) - 1,
-                "native passive Regen decrement mismatch",
-            )
-            self.passive_hp.bind_end_turn(
-                source_index=self.index,
-                completion_index=end_index,
-                trace=trace,
-                clamp_request=(proof["cursor"], self.e["d"]),
-            )
-            self.inputs.submitted_turn_end = self.logs[end_index]["s"]
-            self.checks["native_regen_passive_turn_end"] += 1
-        if (
-            self.recorder_version == 6
-            and self.creature_enabled
-            and self.t in {"hp", "hit"}
-            and self.state["decision"] == "combat_play"
-            and self.recorded_side == "player"
-            and type(self.recorded_round) is int
-            and self.recorded_round == self.state.get("round")
-            and self.inputs.submitted_turn_end is None
-            and self.passive_turn.pending is None
-            and self.passive_hp.pending is None
-            and self.preplay.pending is None
-            and self.potions.inputs_idle(self)
-            and self.creature_ledger is not None
-            and self.creature_ledger.opening_bound
-            and all(
-                type(self.state["replay_evidence"].get(k)) is int
-                and self.state["replay_evidence"][k] == 1
-                for k in (
-                    "player_hp_history_version",
-                    "player_damage_history_version",
-                    "energy_history_version",
-                )
-            )
-            and self.creature_ledger.cursor == len(self.creature_ledger.rows)
-            and self.passive_turn.command_ready(self)
-        ):
-            plan = legacy_passive_turn_end_plan(
-                self.logs,
-                self.index,
-                round_number=self.recorded_round,
-                hand=self.cards("hand"),
-                orbs=self.state["autospire"].get("orbs", []),
-                room=self.current_room,
-            )
-            if (
-                plan is not None
-                and lightning_turn_end_boundary(self.logs, self.index, self.recorded_round) is None
-            ):
-                # Preserve the existing explicit orb-input path, which
-                # also handles a suspended choice or victory before the
-                # next player round. This new window covers only traces
-                # that the earlier path cannot bind.
-                self.passive_turn.start(self, plan)
-                self.passive_turn.source_to_finalize = (deepcopy(self.e), self.index)
         if self.t == "hp" and self.e.get("dst") == "player" and self.passive_hp.pending is not None:
             self.proved_passive_hp = self.passive_hp.consume(self, self.e, self.index)
-        if (
-            self.recorded_side == "player"
-            and self.state["decision"] == "combat_play"
-            and (
-                terminal_proof := terminal_adapter.terminal_hand_damage(
-                    self.logs,
-                    self.index,
-                    self.cards("hand"),
-                    hp=self.state["player"]["hp"],
-                    block=self.state["player"]["block"],
-                )
-            )
-            is not None
-            and self.passive_turn.command_ready(self)
-        ):
-            self.inputs.checkpoint(self)
-            self.check(
-                collections.Counter(c["ref"] for c in self.cards("hand"))
-                == collections.Counter(self.cm[cid] for cid in self.expected_hand),
-                "terminal hand-damage hand mismatch",
-            )
-            before_hp_evidence = self.state.get("replay_evidence", {})
-            self.check(
-                before_hp_evidence.get("player_hp_history_version") == 1,
-                "missing native terminal HP history",
-            )
-            self.check(
-                before_hp_evidence.get("player_damage_history_version") == 1,
-                "missing native terminal damage history",
-            )
-            self.inputs.act(self, ("end_turn",), action_origin="native_terminal_hand_damage")
-            terminal_adapter.validate_terminal_hp_changes(
-                before_hp_evidence,
-                self.state.get("replay_evidence", {}),
-                terminal_proof,
-                player_kind="CHARACTER." + self.h["character"],
-            )
-            terminal_adapter.validate_terminal_damage(
-                before_hp_evidence,
-                self.state.get("replay_evidence", {}),
-                terminal_proof,
-                player_kind="CHARACTER." + self.h["character"],
-            )
-            if self.turn_end_cards.pending_input is not None:
-                self.check(
-                    self.turn_end_cards.pending_input.get("input_action") == ("end_turn",)
-                    and self.turn_end_cards.pending_input["source_sequence"]
-                    == terminal_proof["end_sequence"],
-                    "terminal damage input completion mismatch",
-                )
-                self.turn_end_cards.pending_input["terminal_damage_validated"] = True
-            self.check(
-                self.state["decision"] == "game_over"
-                and self.state.get("victory") is False
-                and self.state["player"]["hp"] == 0,
-                "terminal hand-damage result mismatch",
-            )
-            self.checks["inferred_terminal_hand_damage"] += 1
-        if (
-            self.recorded_side == "player"
-            and self.state["decision"] == "combat_play"
-            and (cause := terminal_turn_end_effect(self.logs, self.index)) is not None
-        ):
-            if cause in {"LIGHTNING_ORB", "GLASS_ORB"}:
-                recorded_orbs = []
-                for following in self.logs[self.index :]:
-                    if following["t"] == "combat_end":
-                        break
-                    if following["t"] == "orb_passive":
-                        recorded_orbs.append(("ORB." + following["id"], following["val"]))
-                available = (
-                    recorded_orbs
-                    == [
-                        (orb["kind"], orb["passive"])
-                        for orb in self.state["autospire"].get("orbs", [])
-                        # Plasma's passive runs at turn start, not turn end.
-                        if orb["kind"] != "ORB.PLASMA_ORB"
-                    ][: len(recorded_orbs)]
-                )
-            elif cause == "PLATING_JUGGERNAUT":
-                effects = {
-                    effect["kind"]: effect["amount"]
-                    for effect in self.state["autospire"].get("effects", [])
-                    if effect["owner"] == "player"
-                }
-                available = (
-                    effects.get("POWER.PLATING_POWER", 0) > 0
-                    and effects["POWER.PLATING_POWER"] == self.e.get("n")
-                    and effects.get("POWER.JUGGERNAUT_POWER", 0) > 0
-                    and self.state["player"]["block"] + self.e["n"] == self.e.get("left")
-                )
-            elif cause == "ETHEREAL_EXHAUST":
-                exhausted, killer = terminal_ethereal_tail(self.logs, self.index)
-                hand_by_ref = {c["ref"]: c for c in self.cards("hand")}
-                effects = {
-                    effect["kind"]: effect["amount"]
-                    for effect in self.state["autospire"].get("effects", [])
-                    if effect["owner"] == "player"
-                }
-                damage_source = (
-                    any(
-                        relic["kind"] == "RELIC.CHARONS_ASHES"
-                        for relic in self.state["autospire"].get("relics", [])
-                    )
-                    if killer == "CHARONS_ASHES"
-                    else effects.get("POWER.JUGGERNAUT_POWER", 0) > 0
-                    and effects.get("POWER.FEEL_NO_PAIN_POWER", 0) > 0
-                )
-                available = (
-                    damage_source
-                    and len({event["c"] for event in exhausted}) == len(exhausted)
-                    and all(
-                        (card := hand_by_ref.get(self.cm.get(event["c"]))) is not None
-                        and card["kind"] == "CARD." + event["id"]
-                        and "Ethereal" in card["keywords"]
-                        for event in exhausted
-                    )
-                )
-            else:
-                available = any(
-                    effect["kind"] == "POWER.THE_BOMB_POWER"
-                    and effect["owner"] == "player"
-                    and effect["amount"] == 1
-                    for effect in self.state["autospire"].get("effects", [])
-                )
-            if available and self.passive_turn.command_ready(self):
-                # Victory can interrupt BeforeSideTurnEnd before the recorder
-                # emits end_turn. Validate the state before that passive suffix,
-                # then let the native end-turn hooks prove the recorded victory.
-                self.inputs.checkpoint(self)
-                self.check(
-                    collections.Counter(c["ref"] for c in self.cards("hand"))
-                    == collections.Counter(self.cm[cid] for cid in self.expected_hand),
-                    "terminal turn-end hand mismatch",
-                )
-                self.inputs.act(self, ("end_turn",))
-                self.check(
-                    self.state["decision"] == "reward_screen",
-                    "terminal turn-end result mismatch",
-                )
-                self.checks["inferred_terminal_turn_end"] += 1
-        self.effect_potion.start(self)

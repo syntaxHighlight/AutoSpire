@@ -23,7 +23,6 @@ class TurnEndCardTracking:
     pending_input: dict[str, Any] | None = None
     retired_evidence: dict[str, dict[str, Any]] = field(default_factory=dict)
     transfers: list[dict[str, Any]] = field(default_factory=list)
-    terminal_dispositions: list[dict[str, Any]] = field(default_factory=list)
 
     def observe(self, run):
         evidence = run.state.get("replay_evidence", {})
@@ -60,24 +59,7 @@ class TurnEndCardTracking:
                 combat == self.timeline.domain["combat_ref"],
                 "turn-end card epoch changed before source boundary",
             )
-            proof = self.pending_input
-            completion = proof.get("completion_event", {}) if proof is not None else {}
-            terminal_window = (
-                proof is not None
-                and proof.get("input_action") == ("end_turn",)
-                and proof.get("completion_index") == len(run.logs) - 1
-                and completion.get("t") == "end"
-                and completion.get("terminal_reason") == "death"
-                and completion.get("capture_status") == "complete"
-                and completion.get("is_game_over") is True
-                and type(completion.get("hp")) is int
-                and completion["hp"] == 0
-                and run.state.get("decision") == "game_over"
-                and run.state.get("victory") is False
-                and type(run.state.get("player", {}).get("hp")) is int
-                and run.state["player"]["hp"] == 0
-            )
-            self.timeline.observe(evidence, allow_terminal_cancellation=terminal_window)
+            self.timeline.observe(evidence)
         else:
             run.check(
                 evidence["turn_end_card_events"] == []
@@ -110,7 +92,7 @@ class TurnEndCardTracking:
             )
             self.timeline = None
 
-    def bind_input(self, run, action_sequence):
+    def bind_input(self, run, action_sequence, *, source_input=None):
         if not self.available:
             return
         # v6 records ordinary turn-end exhaustion before end_turn. Those
@@ -166,14 +148,16 @@ class TurnEndCardTracking:
             self.timeline.observe(evidence)
         run.check(type(run.state.get("round")) is int, "turn-end card input round missing")
         source = next(
-            (event for event in run.logs[run.index :] if event.get("s") == action_sequence), None
+            (event for i, event in enumerate(run.logs[run.index :], start=run.index)
+             if event.get("s") == action_sequence
+             and (source_input is None or i == source_input.source_index)), None
         )
         completion = action_sequence if source and source.get("t") == "end_turn" else None
         if completion is None:
             completion = auto_play_turn_end(run.logs, run.index)
         if completion is None:
-            # Existing terminal inference owns its source effects. Empty card
-            # history can finish there; a nonempty journal still needs a flush.
+            # An automatic play can finish combat before the recorded end_turn.
+            # Empty card history can close there; other operations need a flush.
             source = next(
                 (
                     event
@@ -191,6 +175,7 @@ class TurnEndCardTracking:
             (i, row)
             for i, row in enumerate(run.logs[run.index :], start=run.index)
             if row.get("s") == completion
+            and (source_input is None or i == source_input.completion_index)
         ]
         run.check(len(matches) == 1, "ambiguous turn-end card source completion")
         completion_index, completion_event = matches[0]
@@ -228,15 +213,6 @@ class TurnEndCardTracking:
             "draw_start_cursor": run.drawn_cursor,
             "source_index": run.index,
             "closed": False,
-            "input_action": ("end_turn",),
-            "input_start_cursor": self.timeline.cursor if self.timeline is not None else 0,
-            "terminal_input_evidence": deepcopy(
-                {
-                    key: evidence[key]
-                    for key in turn_end_card_adapter.TERMINAL_AUXILIARY_KEYS
-                    if key in evidence
-                }
-            ),
             "departure_start_cursor": run.departure_cursor,
             "pending_departure_sources": [
                 {
@@ -453,11 +429,12 @@ class TurnEndCardTracking:
 
     def finish_source(self, run, event, event_index=None):
         proof = self.pending_input
-        if proof is None or event["s"] != proof["source_sequence"]:
+        source_index = run.index if event_index is None else event_index
+        if proof is None or source_index != proof["completion_index"]:
             return
         run.blocked_auto.require_idle(run)
         run.check(
-            (run.index if event_index is None else event_index) == proof["completion_index"]
+            event["s"] == proof["source_sequence"]
             and json.dumps(event, sort_keys=True)
             == json.dumps(proof["completion_event"], sort_keys=True),
             "turn-end card source completion changed",
@@ -471,61 +448,6 @@ class TurnEndCardTracking:
         if run.recorder_version == 7 and event["t"] == "end_turn" and not proof["closed"]:
             proof["completed"] = True
             return
-        if (
-            not proof["closed"]
-            and event["t"] == "end"
-            and run.state.get("replay_evidence", {}).get("pending_turn_end_cards")
-        ):
-            run.check(
-                run.index == len(run.logs) - 1 and proof.get("terminal_damage_validated") is True,
-                "unvalidated terminal turn-end damage",
-            )
-            self.observe(run)
-            run.check(self.timeline is not None, "unbound terminal turn-end journal")
-            run.resources.gold_boundary(run)
-            run.creature_boundary()
-            preview = deepcopy(self.timeline)
-            transfers, cancellations = preview.consume_terminal(
-                source_end=event,
-                native_state=run.state,
-                source_round=proof["round"],
-                previous_hand=proof["hand"],
-                card_refs=run.cm,
-                before_cards=proof["cards"],
-                input_action=proof["input_action"],
-                input_start_cursor=proof["input_start_cursor"],
-                damage_validated=proof["terminal_damage_validated"],
-                input_evidence=proof["terminal_input_evidence"],
-                gold_consumed=run.resources.gold_ledger is not None,
-                creature_consumed=run.creature_enabled and run.creature_ledger is not None,
-            )
-            run.check(
-                all(not transfer.caused_by_ethereal for transfer in transfers),
-                "terminal turn-end exhaust requires source departure proof",
-            )
-            # This disposition closes only the turn-end journal. Existing
-            # terminal callback and inventory checks still govern export.
-            self.timeline = preview
-            proof["closed"] = True
-            run.checks["native_terminal_turn_end_transfer"] += len(transfers)
-            run.checks["native_terminal_turn_end_cancellation"] += len(cancellations)
-            self.terminal_dispositions.append(
-                {
-                    "completion_sequence": proof["source_sequence"],
-                    "submitted_sequence": proof["submitted_sequence"],
-                    "room_sequence": proof["room_sequence"],
-                    "source_index": proof["source_index"],
-                    "completion_index": proof["completion_index"],
-                    "round": proof["round"],
-                    "combat_ref": proof["combat_ref"],
-                    "input_action": list(proof["input_action"]),
-                    "input_start_cursor": proof["input_start_cursor"],
-                    "final_cursor": preview.cursor,
-                    "transfers": [vars(transfer) for transfer in transfers],
-                    "cancellations": [vars(cancellation) for cancellation in cancellations],
-                    "origin": "native_terminal_turn_end_disposition",
-                }
-            )
         if not proof["closed"]:
             self.observe(run)
             run.check(

@@ -216,7 +216,7 @@ def test_default_budget_retains_original_owner_and_does_not_create_second_step()
     assert len(chain.steps) == 1
 
 
-@pytest.mark.parametrize("fault", ["client", "ready", "cursor", "token", "build"])
+@pytest.mark.parametrize("fault", ["client", "ready", "cursor", "ordinal", "token", "build"])
 def test_handoff_cannot_be_forged_or_skip_previous_owned_boundary(fault):
     chain, previous, client = first_ready_chain()
     if fault == "client":
@@ -225,10 +225,12 @@ def test_handoff_cannot_be_forged_or_skip_previous_owned_boundary(fault):
         client.current["autospire"]["revision"] = "foreign"
     elif fault == "cursor":
         previous._last_source -= 1
+    elif fault == "ordinal":
+        previous._ordinal += 1
     elif fault == "token":
-        from autospire.replay.recovery.reward_checkpoint_execution import _RewardHandoff
+        from dataclasses import replace
 
-        previous._handoff = _RewardHandoff(object(), (352,))
+        previous._handoff = replace(previous._handoff, predecessor=object())
     elif fault == "build":
         chain.build_sha256 = "foreign"
     with pytest.raises((ValueError, AttributeError)):
@@ -259,15 +261,16 @@ def rebase_prior_ready(value):
     actual = FRAMES["source-1664-after"]["replay_evidence"]
     ready = value._prior_ready
     receipt = actual["restored_checkpoint"]
-    cap = replace(ready.saved.capture, checkpoint_id=receipt["id"])
-    value._prior_ready = replace(
-        ready,
-        saved=replace(ready.saved, capture=cap),
-        player_ref=actual["potion_use_owner_ref"],
-        player_creature_ref=actual["energy_player_ref"],
-        run_ref=actual["potion_use_run_ref"],
-        receipt_json=frozen(receipt),
+    capture = ready.capture
+    capture["id"] = receipt["id"]
+    state = ready.state
+    state["replay_evidence"].update(
+        potion_use_owner_ref=actual["potion_use_owner_ref"],
+        energy_player_ref=actual["energy_player_ref"],
+        potion_use_run_ref=actual["potion_use_run_ref"],
+        restored_checkpoint=receipt,
     )
+    value._prior_ready = replace(ready, capture_json=frozen(capture), state_json=frozen(state))
     return value._prior_ready
 
 
@@ -279,7 +282,7 @@ def test_unsupported_next_owner_keeps_verified_incoming_epoch_without_load(monke
     def unsupported(*args, **kwargs):
         raise ValueError("unsupported original reward branch callback")
 
-    monkeypatch.setattr(module, "RewardCheckpointExecution", unsupported)
+    monkeypatch.setattr(module.RewardCheckpointExecution, "__init__", unsupported)
     assert chain.advance(previous, client) is previous
     assert (
         len(chain.steps) == 1
@@ -357,7 +360,8 @@ def test_historical_saved_gate_requires_exact_prior_ready(fault):
     value = chain.advance(previous, client)
     prior = rebase_prior_ready(value)
     state = deepcopy(FRAMES["source-1664-after"])
-    cap = prior.saved.capture
+    cap = prior.capture
+    from autospire.replay.recovery.reward_checkpoint_execution import frozen
     if fault == "missing":
         prior = None
     elif fault == "foreign_type":
@@ -365,23 +369,25 @@ def test_historical_saved_gate_requires_exact_prior_ready(fault):
     elif fault == "receipt":
         state["replay_evidence"]["restored_checkpoint"]["native_reload_count"] = 99
     elif fault == "epoch":
-        prior = replace(prior, epoch=1)
+        prior_state = prior.state
+        prior_state["replay_evidence"]["checkpoint_epoch"] = 1
+        prior = replace(prior, state_json=frozen(prior_state))
     elif fault in {"player", "creature", "run"}:
-        field = {"player": "player_ref", "creature": "player_creature_ref", "run": "run_ref"}[fault]
-        prior = replace(prior, **{field: "foreign"})
+        field = {"player": "potion_use_owner_ref", "creature": "energy_player_ref", "run": "potion_use_run_ref"}[fault]
+        prior_state = prior.state
+        prior_state["replay_evidence"][field] = "foreign"
+        prior = replace(prior, state_json=frozen(prior_state))
     elif fault == "source":
-        prior = replace(
-            prior,
-            saved=replace(prior.saved, plan=replace(prior.saved.plan, source_sha256="0" * 64)),
-        )
+        prior = replace(prior, raw=b"foreign")
     else:
         changes = {
-            "id": {"checkpoint_id": state["replay_evidence"]["checkpoint"]["id"]},
-            "ordinal": {"action_ordinal": 29},
+            "id": {"id": state["replay_evidence"]["checkpoint"]["id"]},
+            "ordinal": {"capture_action_ordinal": 29},
             "generation": {"save_generation": 999},
             "build": {"build_sha256": "0" * 64},
         }[fault]
-        prior = replace(prior, saved=replace(prior.saved, capture=replace(cap, **changes)))
+        cap.update(changes)
+        prior = replace(prior, capture_json=frozen(cap))
     with pytest.raises(ValueError):
         validate_saved_reward_checkpoint(
             PLANS[1],

@@ -1,5 +1,77 @@
 """Bind recorded card identities and selections to native evidence."""
 
+from collections import Counter
+
+
+def closed_deck_selection_decline(logs, index):
+    """An unlabelled empty UI pick belongs to one adjacent, closed decline."""
+    if not 0 < index < len(logs) - 1:
+        return None
+    offer, pick, outcome = logs[index - 1:index + 2]
+    kind = offer.get('decision_type')
+    if not (
+        offer.get('t') == 'decision' and kind in {'deck_select_upgrade', 'deck_select_remove'}
+        and offer.get('source') == 'deck_select' and offer.get('decline_available') is True
+        and type(offer.get('decision_id')) is int
+        and pick.get('t') == 'pick' and pick.get('selector') == 'human'
+        and type(pick.get('n_picked')) is int and pick['n_picked'] == 0
+        and pick.get('cards') == []
+        and 'decision_id' not in pick and 'decision_type' not in pick
+        and outcome.get('t') == 'outcome' and outcome.get('outcome') == 'decline'
+        and outcome.get('decision_id') == offer['decision_id']
+        and outcome.get('decision_type') == kind
+        and type(outcome.get('n_selected')) is int and outcome['n_selected'] == 0
+        and outcome.get('selected_option_indices') == []
+        and all(type(row.get('s')) is int for row in (offer, pick, outcome))
+        and offer['s'] < pick['s'] < outcome['s']
+        and all(type(row.get(key)) is int and row[key] == offer.get(key)
+                for row in (offer, pick, outcome) for key in ('act', 'floor'))
+    ):
+        return None
+    return index - 1, index, index + 1
+
+
+def validate_declined_deck_offer(offer, observed_cards, bindings):
+    """A cancelled filtered offer must still describe real, distinct deck cards."""
+    def require(ok, message):
+        if not ok:
+            raise ValueError('declined deck selection: ' + message)
+
+    options = offer.get('options')
+    require(isinstance(options, list) and type(offer.get('n_presented')) is int
+            and len(options) == offer['n_presented'], 'offer count mismatch')
+    require(type(offer.get('n_selectable')) is int
+            and sum(option.get('selectable') is True for option in options) == offer['n_selectable'],
+            'availability count mismatch')
+    require(type(offer.get('min_select')) is int and type(offer.get('max_select')) is int
+            and 0 <= offer['min_select'] <= offer['max_select'] <= offer['n_selectable'],
+            'invalid selection bounds')
+    native = [card for card in observed_cards if card['zone'] == 'deck']
+    by_ref = {card['ref']: card for card in native}
+    require(len(by_ref) == len(native), 'native deck identity aliases')
+    counts = Counter((card['kind'], card['upgrade']) for card in native)
+    ids, refs = set(), set()
+    for index, option in enumerate(options):
+        cid, ref = option.get('instance_id'), bindings.get(option.get('instance_id'))
+        require(type(option.get('option_index')) is int and option['option_index'] == index
+                and type(cid) is int and cid > 0 and cid not in ids,
+                'invalid offered identity')
+        require(option.get('presented') is True and type(option.get('selectable')) is bool
+                and option.get('option_kind') == offer.get('select_kind')
+                and isinstance(option.get('option_id'), str) and bool(option['option_id'])
+                and type(option.get('up', 0)) is int and option.get('up', 0) >= 0,
+                'invalid offered card')
+        signature = ('CARD.' + option['option_id'], option.get('up', 0))
+        require(counts[signature] > 0, 'offered card absent from native deck')
+        counts[signature] -= 1
+        if ref is not None:
+            card = by_ref.get(ref)
+            require(ref not in refs and card is not None
+                    and (card['kind'], card['upgrade']) == signature,
+                    'offered card identity mismatch')
+            refs.add(ref)
+        ids.add(cid)
+
 
 def retained_hand(event, previous_hand, card_refs):
     """AfterFlush describes all retained cards, not all earlier hand departures."""
@@ -59,7 +131,7 @@ def native_retained_hand(event, previous_hand, card_refs, before_cards):
     return [source_ids[card["ref"]] for card in event["retained"]]
 
 
-def deck_pick_indices(pick, offer, candidates, observed_cards):
+def deck_pick_indices(pick, offer, candidates, observed_cards, *, bindings=None):
     """Use recorded indices only after validating the complete native selection surface."""
 
     def require(ok, message):
@@ -75,7 +147,22 @@ def deck_pick_indices(pick, offer, candidates, observed_cards):
     options = offer.get("options", [])
     deck = [c for c in observed_cards if c.get("zone") == "deck"]
     require(len(options) == offer.get("n_presented"), "deck selection offer count mismatch")
-    if len(options) != len(deck):
+    indices = [option.get('option_index') for option in options]
+    require(all(type(index) is int for index in indices)
+            and set(indices) == set(range(len(options))), 'invalid deck selection option index')
+    if bindings is not None:
+        by_ref = {card['ref']: card for card in deck}
+        require(len(by_ref) == len(deck), 'native deck offer identity mismatch')
+        source_ids = [option.get('instance_id') for option in options]
+        require(all(type(cid) is int for cid in source_ids)
+                and len(set(source_ids)) == len(source_ids), 'invalid deck selection instance')
+        refs = [bindings.get(cid) for cid in source_ids]
+        require(all(isinstance(ref, str) and ref in by_ref for ref in refs)
+                and len(set(refs)) == len(refs),
+                'native deck offer identity mismatch')
+        by_index = {option['option_index']: by_ref[ref] for option, ref in zip(options, refs)}
+        deck = [by_index[index] for index in range(len(options))]
+    elif len(options) != len(deck):
         # Some recorder hooks capture only the filtered selector candidates;
         # others capture the full deck including disabled cards.
         require(
@@ -84,10 +171,6 @@ def deck_pick_indices(pick, offer, candidates, observed_cards):
         )
         by_ref = {c["ref"]: c for c in observed_cards}
         deck = [by_ref[ref] for ref, _ in sorted(candidates.items(), key=lambda item: item[1])]
-    require(
-        {o.get("option_index") for o in options} == set(range(len(deck))),
-        "invalid deck selection option index",
-    )
     offered = {}
     instances = set()
     selectable_refs = set()

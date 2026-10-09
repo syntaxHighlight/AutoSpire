@@ -87,8 +87,11 @@ def selection_run(monkeypatch, *, version=6, initial=True, intervening=None, rel
     native = [c for c in state["autospire"]["cards"] if c["zone"] == "deck"]
     source = [{"c": i + 1, "id": c["kind"].split(".", 1)[1], "up": c["upgrade"]}
               for i, c in enumerate(native)]
-    chosen = native[1]
     picked = source[1]
+    event_page = steps[9]["before"]
+    event_choice = event_page["autospire"]["choices"][0]
+    reopen = {"t": "outcome", "decision_type": "event", "outcome": "chosen",
+              "option_id": event_choice["kind"]}
     events = [{"t": "header", "replay_version": version, "character": "IRONCLAD", "ascension": 0,
                "seed": "deck", **({"starting_deck": source} if initial else {})},
               {"t": "pick", "selector": "human", "n_picked": 1, "cards": [picked]}]
@@ -100,16 +103,20 @@ def selection_run(monkeypatch, *, version=6, initial=True, intervening=None, rel
             options[1]["instance_id"] = 999
         elif typed == "swap":
             options[0]["instance_id"], options[1]["instance_id"] = options[1]["instance_id"], options[0]["instance_id"]
+        elif typed == "duplicate":
+            options[1]["instance_id"] = options[0]["instance_id"]
         events.insert(1, {"t": "decision", "decision_id": 1, "decision_type": "deck_select_upgrade",
                           "options": options, "n_presented": len(options), "n_selectable": len(options),
                           "min_select": 1, "max_select": 1})
         events[2].update(decision_id=1, decision_type="deck_select_upgrade",
                          cards=[{**picked, "c": options[1]["instance_id"], "option_index": 1}])
     if intervening is not None:
-        events += [{"t": "deck", "cards": intervening}, {"t": "deck", "cards": source}, events[1].copy()]
+        events += [{"t": "deck", "cards": intervening}, {"t": "deck", "cards": source},
+                   reopen.copy(), events[1].copy()]
     if reload:
         saved = [{**c, "c": c["c"] + 100} for c in source]
         events += [{"t": "replay_resume", "header": {"replay_version": version, "starting_deck": saved}},
+                   reopen.copy(),
                    {"t": "pick", "selector": "human", "n_picked": 1, "cards": [saved[1]]}]
     for seq, event in enumerate(events):
         event["s"] = seq
@@ -131,8 +138,23 @@ def selection_run(monkeypatch, *, version=6, initial=True, intervening=None, rel
 
         def submit(self, prefix, *, revision):
             submitted.append(prefix)
-            selections.append([{k: chosen[k] for k in ("ref", "kind", "upgrade")}])
             response = copy.deepcopy(state)
+            if prefix[0] == "select_cards":
+                by_ref = {card["ref"]: card for card in native}
+                selections.append([{k: by_ref[ref][k] for k in ("ref", "kind", "upgrade")}
+                                   for ref in prefix[1:-1]])
+                # Selection completed. A later explicit event choice opens
+                # the next prompt; this response has no outstanding selection.
+                response.update(decision="event_choice", event_name=event_page["event_name"],
+                                options=copy.deepcopy(event_page["options"]))
+                response["autospire"].update(prompt=None,
+                    choices=copy.deepcopy(event_page["autospire"]["choices"]),
+                    legal_actions=copy.deepcopy([
+                        action for action in event_page["autospire"]["legal_actions"]
+                        if action["tokens"][0] == "choose_option"
+                    ]))
+            else:
+                assert prefix == ("choose_option", event_choice["ref"])
             response["replay_evidence"]["selections"] = copy.deepcopy(selections)
             return response
 
@@ -159,29 +181,33 @@ def test_without_v6_order_evidence_duplicate_selection_stays_ambiguous(monkeypat
 def test_only_latest_complete_snapshot_is_checked_at_stable_selection(monkeypatch):
     result, commands = selection_run(monkeypatch, intervening=[])
     assert result["error"] == "missing terminal", result
-    assert len(commands) == 2
+    assert [command[0] for command in commands] == ["select_cards", "choose_option", "select_cards"]
     assert [row["snapshot_sequence"] for row in result["validated_deck_bindings"]] == [0, 3]
 
 
 def test_declared_resume_rebuilds_source_epoch_from_saved_full_deck(monkeypatch):
     result, commands = selection_run(monkeypatch, reload=True)
     assert result["error"] == "missing terminal", result
-    assert len(commands) == 2
+    assert [command[0] for command in commands] == ["select_cards", "choose_option", "select_cards"]
     assert [row["epoch"] for row in result["validated_deck_bindings"]] == [0, 1]
 
 
-@pytest.mark.parametrize("typed,error", [("unknown", "picked instance absent from ordered deck"),
-                                         ("swap", "native deck offer identity mismatch")])
+@pytest.mark.parametrize("typed,error", [("unknown", "native deck offer identity mismatch"),
+                                         ("duplicate", "invalid deck selection instance")])
 def test_typed_deck_offer_cannot_override_complete_persistent_identity(monkeypatch, typed, error):
     result, commands = selection_run(monkeypatch, typed=typed)
     assert result["error"] == error, result
     assert commands == []
 
 
-def test_typed_deck_offer_preserves_ordered_instance_positive(monkeypatch):
-    result, commands = selection_run(monkeypatch, typed="valid")
+@pytest.mark.parametrize("typed,native_index", [("valid", 1), ("swap", 0)])
+def test_typed_deck_offer_preserves_ordered_instance_positive(monkeypatch, typed, native_index):
+    result, commands = selection_run(monkeypatch, typed=typed)
     assert result["error"] == "missing terminal", result
     assert len(commands) == 1
+    steps = json.loads((ROOT / "tests/fixtures/protocol/noncombat.json").read_text())["steps"]
+    native = [card for card in steps[2]["before"]["autospire"]["cards"] if card["zone"] == "deck"]
+    assert commands[0] == ("select_cards", native[native_index]["ref"], "finish")
     assert result["checks"]["native_selection"] == 1
 
 

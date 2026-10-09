@@ -7,12 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-import autospire.replay.execution.combat_recovery as execution_combat_recovery
 import autospire.replay.execution.recovery_source as execution_recovery_source
 import autospire.replay.execution.restart_planning as execution_restart_planning
 import autospire.replay.execution.reward_recovery as execution_reward_recovery
 import autospire.replay.execution.segment as execution_segment
-import autospire.replay.recovery.checkpoint_execution as projection
+import autospire.replay.recovery.projection as projection
 from autospire.replay.recovery.recovery_session import bind_recording_completion, select_execution
 
 
@@ -63,6 +62,14 @@ def test_matching_extension_returns_native_whole_result_and_never_splices():
     assert result['recovery_strategy']['samples_spliced'] is False
 
 
+def test_candidate_cannot_reorder_validated_parent_and_child_inputs():
+    old = execution([30, 20])
+    new = execution([20, 30, 40], combats=2)
+    result, samples = select_execution(old, new, ascension=0)
+    assert samples is old[1]
+    assert result['recovery_strategy']['reason'] == 'native_prefix_differs'
+
+
 @pytest.mark.parametrize('candidate', [None, execution([]), execution([10])])
 def test_failed_or_unneeded_native_keeps_original(candidate):
     old = execution([10, 20])
@@ -91,8 +98,7 @@ def test_unified_entry_reuses_ordinary_planner_and_executor(monkeypatch, kind, t
     monkeypatch.setattr(execution_restart_planning, '_replay_restart_plan', plan)
     monkeypatch.setattr(execution_segment, '_convert_segment', segment)
     monkeypatch.setattr(execution_reward_recovery, 'convert_reward_checkpoint_replay', native)
-    result, samples = converter.convert(logs, Path('unused'), reward_checkpoint_raw=json.dumps(logs[0]).encode() + b'\n' + b'\n'.join(json.dumps(r).encode() for r in logs[1:]),
-                                        recovery_session=True)
+    result, samples = converter.convert(logs, Path('unused'), recovery_raw=json.dumps(logs[0]).encode() + b'\n' + b'\n'.join(json.dumps(r).encode() for r in logs[1:]))
     assert calls == ['ordinary_plan', 'ordinary_execute'] + ([] if terminal else ['native_execute'])
     assert len(samples) == 2 and result['recovery_strategy']['selected'] == 'reconstruction'
 
@@ -115,25 +121,13 @@ def test_source_rejected_before_either_execution(monkeypatch, fault):
     monkeypatch.setattr(execution_restart_planning, '_replay_restart_plan', lambda *a: pytest.fail('engine planning before admission'))
     monkeypatch.setattr(execution_reward_recovery, 'convert_reward_checkpoint_replay', lambda *a, **kw: pytest.fail('native before admission'))
     raw = b'{}' if fault == 'raw' else json.dumps(logs[0]).encode()
-    result, samples = converter.convert(logs, Path('unused'), reward_checkpoint_raw=raw, recovery_session=True)
+    result, samples = converter.convert(logs, Path('unused'), recovery_raw=raw)
     assert samples == [] and not result['success']
     assert ('raw source rows changed' if fault == 'raw' else 'declared_gameplay_mod') in result['error']
 
 
-def test_legacy_native_result_remains_whole_when_later_strategy_is_shorter():
-    old = execution([10])
-    legacy = execution([10, 20], combats=2)
-    best = select_execution(old, legacy, ascension=0, candidate_strategy='legacy_in_process')
-    final, samples = select_execution(best, execution([10]), ascension=0)
-    assert final['recovery_strategy']['selected'] == 'legacy_in_process'
-    assert samples is legacy[1]
-    assert [row['strategy'] for row in final['recovery_strategy']['attempts']] == [
-        'reconstruction', 'legacy_in_process', 'native_checkpoint']
-
-
-@pytest.mark.parametrize('candidate_success,limit,resumes', [(True, 1, 1), (False, 1, 1), (True, 1, 2)])
-def test_unified_entry_reuses_interrupted_combat_executor_with_independent_budget(
-        monkeypatch, candidate_success, limit, resumes):
+@pytest.mark.parametrize('limit,resumes', [(1, 1), (1, 2), (8, 2)])
+def test_unified_entry_attempts_only_one_session_with_shared_budget(monkeypatch, limit, resumes):
     import autospire.replay.execution.converter as converter
     logs = [{'s': 0, 't': 'header', 'ascension': 0}, {'s': 1, 't': 'room', 'kind': 'combat'}]
     logs.extend({'s': i + 2, 't': 'resume'} for i in range(resumes))
@@ -143,23 +137,27 @@ def test_unified_entry_reuses_interrupted_combat_executor_with_independent_budge
     monkeypatch.setattr(execution_restart_planning, '_replay_restart_plan', lambda rows:
                         ([], rows, [], SimpleNamespace(schedule=[])))
     monkeypatch.setattr(execution_segment, '_convert_segment', lambda *a, **kw: execution([10]))
-    def combat(*args, **kwargs):
-        calls.append('combat')
-        assert args[0] == raw and args[1] == logs
-        return execution([10, 20], success=candidate_success, combats=2)
     def native(*args, **kwargs):
-        calls.append('native')
-        assert kwargs['checkpoint_reload_limit'] == limit
+        calls.append(kwargs)
+        assert args[:2] == (raw, logs)
         return execution([])
-    monkeypatch.setattr(execution_combat_recovery, 'convert_checkpoint_replay', combat)
     monkeypatch.setattr(execution_reward_recovery, 'convert_reward_checkpoint_replay', native)
-    result, samples = converter.convert(logs, Path('unused'), reward_checkpoint_raw=raw,
-        recovery_session=True, checkpoint_reload_limit=limit, recovery_baseline_sink=persisted.append)
-    attempted = resumes <= limit
-    assert calls == (['combat'] if attempted else []) + ([] if attempted and candidate_success else ['native'])
-    assert result['recovery_strategy']['selected'] == ('legacy_combat_checkpoint' if attempted else 'reconstruction')
-    assert len(samples) == (2 if attempted else 1)
-    assert len(persisted) == (2 if attempted else 1)
+    result, samples = converter.convert(logs, Path('unused'), recovery_raw=raw,
+        reload_limit=limit, recovery_baseline_sink=persisted.append)
+    assert len(calls) == 1 and calls[0]['reload_limit'] == limit
+    assert result['recovery_strategy']['selected'] == 'reconstruction'
+    assert len(samples) == 1 and len(persisted) == 1
+    assert persisted[0][1] == samples
+
+
+def test_default_entry_only_reconstructs(monkeypatch):
+    import autospire.replay.execution.converter as converter
+    import autospire.replay.execution.reconstruction as reconstruction
+    expected = execution([10])
+    monkeypatch.setattr(reconstruction, 'reconstruct', lambda *a, **kw: expected)
+    monkeypatch.setattr(execution_reward_recovery, 'convert_reward_checkpoint_replay',
+                        lambda *a, **kw: pytest.fail('default must only reconstruct'))
+    assert converter.convert([{'t': 'header', 's': 0}], Path('unused')) is expected
 
 
 @pytest.mark.parametrize('fault', [None, 'restart', 'earlier_end', 'empty'])
@@ -183,3 +181,23 @@ def test_full_recording_is_a_source_bound_strategy_improvement(fault):
         # A longer partial prefix may not replace a fully checked recording.
         protected, _ = select_execution(new, execution([10, 12]), ascension=0)
         assert protected['recording_complete']
+
+
+@pytest.mark.parametrize('completion', ['source_complete', 'recording_end'])
+def test_complete_recording_path_does_not_start_another_recovery_strategy(monkeypatch, completion):
+    from autospire.replay.execution import recovery_selection
+
+    logs = [{'t': 'header', 's': 0, 'ascension': 0}, {'t': 'resume', 's': 1},
+            {'t': 'end', 's': 2}]
+    ordinary = ({'success': False, completion: True}, [])
+    monkeypatch.setattr(recovery_selection.recovery_source, 'validate_recovery_source',
+                        lambda *a, **kw: logs)
+    monkeypatch.setattr(recovery_selection.reconstruction, 'reconstruct', lambda *a, **kw: ordinary)
+    monkeypatch.setattr(recovery_selection.reward_recovery, 'convert_reward_checkpoint_replay',
+                        lambda *a, **kw: pytest.fail('already validated through source end'))
+    result, samples = recovery_selection.convert_recovery_session(
+        logs, Path('unused'), unlock_profile='all', include_noncombat=True,
+        recovery_raw=b'', allow_unknown_environment=False, listed_build=None,
+        reload_limit=8, recovery_baseline_sink=None,
+    )
+    assert result[completion] and samples == []

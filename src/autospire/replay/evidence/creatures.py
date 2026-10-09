@@ -5,6 +5,7 @@ use a stage-specific native baseline, explicitly not a source HP observation.
 Matched source damage and proved native healing change that baseline;
 unrelated HP writes reject.
 """
+from collections import deque
 from copy import deepcopy
 
 
@@ -101,6 +102,12 @@ class CreatureTimeline:
         self.pending_death_transitions = []
         self.consumed_death_transitions = set()
         self.consumed_transition_fatal_hits = set()
+        self.pending_sources = deque()
+        self.deferred_sequences = []
+        self.native_batches = []
+        self.matched_out_of_order = set()
+        self.reordered_sequences = []
+        self.deferred_native_cursors = set()
 
     def bind_opening(self, recorded, native, *, opening_cursor):
         _require(not self.opening_bound, "creature opening identity reused")
@@ -141,18 +148,21 @@ class CreatureTimeline:
         rows = evidence.get("creature_events")
         _require(isinstance(rows, list) and rows[:len(self.rows)] == self.rows
                  and len(rows) >= len(self.rows), "native creature history changed")
-        for i, row in enumerate(rows[len(self.rows):], len(self.rows)):
+        added = rows[len(self.rows):]
+        for i, row in enumerate(added, len(self.rows)):
             _require(isinstance(row, dict) and type(row.get("cursor")) is int and row["cursor"] == i
                      and row.get("combat_ref") == self.combat_ref
                      and row.get("player_ref") == self.player_ref
                      and row.get("act") == self.act and row.get("floor") == self.floor,
                      "native creature event domain mismatch")
-        self.rows = deepcopy(rows)
+        self.native_batches.extend([len(self.rows)] * len(added))
+        self.rows.extend(deepcopy(added))
         self.history_version = version
         if version == 3:
             self.pending_death_transitions = list(pending)
 
     def _drain_spawns(self):
+        self._advance_matched()
         while self.cursor < len(self.rows) and self.rows[self.cursor].get("event") in {
                 "spawn", "heal", "death_transition_max_hp"}:
             row = self.rows[self.cursor]
@@ -275,10 +285,41 @@ class CreatureTimeline:
         self.consumed_transition_fatal_hits.add(fatal)
         self.cursor += 3
 
-    def consume(self, source):
+    def _advance_matched(self):
+        while self.cursor in self.matched_out_of_order:
+            self.matched_out_of_order.remove(self.cursor)
+            self.cursor += 1
+
+    def _independent_power_cursor(self, source):
+        """Only permute one input's adjacent applications to already bound targets."""
+        first = self.rows[self.cursor]
+        target = self.bindings.get(source.get("tgt_cid"))
+        if source.get("t") != "power" or target is None or first.get("event") != "power":
+            return self.cursor
+        group = []
+        targets = set()
+        key = (first.get("actor_ref"), first.get("power_kind"))
+        for index in range(self.cursor, len(self.rows)):
+            row = self.rows[index]
+            if (self.native_batches[index] != self.native_batches[self.cursor]
+                    or row.get("event") != "power"
+                    or (row.get("actor_ref"), row.get("power_kind")) != key):
+                break
+            ref = row.get("target_ref")
+            if (ref not in self.bindings.values() or ref == row.get("actor_ref")
+                    or ref in targets):
+                return self.cursor
+            targets.add(ref)
+            if index not in self.matched_out_of_order:
+                group.append(index)
+        return next((index for index in group if self.rows[index].get("target_ref") == target),
+                    self.cursor)
+
+    def consume(self, source, *, independent=False):
         self._drain_spawns()
         _require(self.cursor < len(self.rows), "source creature event absent from native history")
-        row = self.rows[self.cursor]
+        cursor = self._independent_power_cursor(source) if independent else self.cursor
+        row = self.rows[cursor]
         bindings = match_creature_event(source, row, self.bindings)
         if row["event"] == "hit" and row.get("target_is_enemy") is True:
             ref = row["target_ref"]
@@ -290,11 +331,37 @@ class CreatureTimeline:
                 self.hp[ref] = remaining
             else:
                 self.unanchored_damage.add(ref)
-        self.proofs.append({"source_sequence": source.get("s"), "native_cursor": self.cursor,
+        self.proofs.append({"source_sequence": source.get("s"), "native_cursor": cursor,
                             "bindings": {cid: ref for cid, ref in bindings.items() if cid not in self.bindings}})
         self.bindings = bindings
-        self.last_source_event_cursor = self.cursor
-        self.cursor += 1
+        self.last_source_event_cursor = cursor
+        if cursor != self.cursor:
+            self.reordered_sequences.append(source.get("s"))
+        self.matched_out_of_order.add(cursor)
+        self._advance_matched()
+
+    def record(self, source):
+        """Buffer recorder-ahead effects without guessing their native result."""
+        _require(source.get("t") in {"hit", "power", "move"}
+                 and type(source.get("act")) is int and source["act"] == self.act
+                 and type(source.get("floor")) is int and source["floor"] == self.floor,
+                 "source creature event domain mismatch")
+        self.pending_sources.append(deepcopy(source))
+        matched = self.reconcile()
+        if self.pending_sources:
+            self.deferred_sequences.append(source.get("s"))
+        return matched
+
+    def reconcile(self):
+        """Match every available effect in order; real contradictions fail now."""
+        matched = []
+        while self.pending_sources:
+            self._drain_spawns()
+            if self.cursor == len(self.rows):
+                break
+            self.consume(self.pending_sources[0], independent=True)
+            matched.append(self.pending_sources.popleft())
+        return matched
 
     def drain_spawns(self):
         """Import consecutive native creation/healing rows, never skip callbacks."""
@@ -337,13 +404,21 @@ class CreatureTimeline:
                  and type(source.get("hp")) is int and source["hp"] == self.hp[ref],
                  "unsupported or contradictory source enemy HP assignment")
 
-    def require_idle(self):
+    def require_idle(self, *, allow_source_pending=False, allow_native_pending=False):
+        self.reconcile()
         self._drain_spawns()
+        _require(allow_source_pending or not self.pending_sources,
+                 "source creature event absent from native history")
         _require(not self.pending_death_transitions, "pending native death transition")
-        _require(self.cursor == len(self.rows), "unmatched native creature event")
+        if allow_native_pending:
+            self.deferred_native_cursors.update(
+                index for index in range(self.cursor, len(self.rows))
+                if index not in self.matched_out_of_order
+            )
+        _require(allow_native_pending or self.cursor == len(self.rows), "unmatched native creature event")
 
-    def check_enemies(self, entities, stats):
-        self.require_idle()
+    def check_enemies(self, entities, stats, *, allow_source_pending=False):
+        self.require_idle(allow_source_pending=allow_source_pending)
         _require(not self.unanchored_damage, "enemy damage lacks native creation baseline")
         _require(len(entities) == len(stats), "native enemy surface mismatch")
         for entity, current in zip(entities, stats):

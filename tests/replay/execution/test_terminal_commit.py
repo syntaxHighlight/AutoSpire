@@ -12,10 +12,17 @@ ROOT = Path(__file__).parents[3]
 
 
 def replay(monkeypatch, *, fault=None, combat_end=False, terminal_generation=False, version=6,
-           victory_generation=False, recording_exit=False, exit_cleanup=False):
+           victory_generation=False, recording_exit=False, exit_cleanup=False,
+           missing_input_card=None, missing_potion_completion=False):
     before = json.loads((ROOT / 'tests/fixtures/replay/generated-card-states.json').read_text())['frames']['before']
     before['context'].update(act=1, floor=2)
     hand = [c for c in before['autospire']['cards'] if c['zone'] == 'hand']
+    if missing_input_card:
+        before['player'].update(hp=6, block=0)
+        for card in hand[:2]:
+            card['kind'] = 'CARD.' + missing_input_card
+        for card in before['hand'][:2]:
+            card['id'] = 'CARD.' + missing_input_card
     before['replay_evidence'] = dict(
         card_payment_version=1, hand_flush_version=1, card_departure_version=1,
         played_cards=[], generated_cards=[], selections=[], card_departures=[], hand_flushes=[],
@@ -41,6 +48,30 @@ def replay(monkeypatch, *, fault=None, combat_end=False, terminal_generation=Fal
                            for c in after['autospire']['cards'] if c['zone'] == 'deck'],
                final_relics=[r['kind'].split('.', 1)[1] for r in after['autospire']['relics']])
     events.append(end)
+    if missing_input_card:
+        events.remove(next(event for event in events if event['t'] == 'end_turn'))
+        props = ['unpowered', 'move'] + (['unblockable'] if missing_input_card == 'BECKON' else [])
+        for frame in (before, after):
+            frame['replay_evidence'].update(player_hp_history_version=1, player_hp_changes=[],
+                player_damage_history_version=1, player_damage_received=[])
+        current_hp = 6
+        for i, damage in enumerate((5, 1)):
+            after['replay_evidence']['player_hp_changes'].append(dict(cursor=i,
+                before=current_hp, after=current_hp-damage, delta=-damage,
+                player_kind='CHARACTER.REGENT', player_ref='player', act=1, floor=2))
+            after['replay_evidence']['player_damage_received'].append(dict(cursor=i,
+                card_ref=hand[i]['ref'], card_kind='CARD.' + missing_input_card,
+                card_upgrade=hand[i]['upgrade'], card_owner_ref='player',
+                player_kind='CHARACTER.REGENT', player_ref='player', act=1, floor=2,
+                hp_cursor=i+1, unblocked_damage=damage, blocked_damage=0,
+                overkill_damage=0 if i == 0 else 4, was_target_killed=i == 1,
+                was_fully_blocked=False, was_block_broken=False, props=', '.join(props)))
+            events.insert(-1, dict(t='hit', src='player', dst='player', card=missing_input_card,
+                dmg=damage, blocked=0, overkill=0 if i == 0 else 4, killed=i == 1,
+                dmg_type=props))
+            current_hp -= damage
+        events.insert(-1, dict(t='death', tgt='player', killed_by=missing_input_card,
+                              removal_prevented=False))
     if recording_exit:
         after.update(decision='reward_screen')
         after.pop('victory', None)
@@ -74,6 +105,14 @@ def replay(monkeypatch, *, fault=None, combat_end=False, terminal_generation=Fal
         after['replay_evidence']['generated_cards'].append(dict(ref='lethal-anger', kind='CARD.ANGER'))
         events.insert(-1, dict(t='generate', c=999, id='ANGER' if fault != 'generation_kind' else 'STRIKE'))
         events.insert(-1, dict(t='combat_end', result='victory'))
+    if missing_potion_completion:
+        before['autospire']['potions'] = [dict(ref='potion', kind='POTION.BLOCK_POTION', index=0,
+                                             target_type='Self', usage='CombatOnly')]
+        before['autospire']['legal_actions'].append(dict(tokens=['use_potion', 'potion'],
+            command=dict(cmd='action', action='use_potion', args=dict(potion_index=0))))
+        events[0]['potions'] = [dict(id='BLOCK_POTION')]
+        pos = next(i for i, event in enumerate(events) if event['t'] == 'end_turn')
+        events.insert(pos, dict(t='potion_start', id='BLOCK_POTION'))
     if fault in {'generated_cards', 'drawn_cards', 'played_cards', 'selections', 'spawned_enemies',
                  'card_departures', 'hand_flushes'}:
         after['replay_evidence'][fault].append({'unconsumed': True})
@@ -107,6 +146,15 @@ def replay(monkeypatch, *, fault=None, combat_end=False, terminal_generation=Fal
         def __exit__(self, *args): pass
         def request(self, command): return deepcopy(before)
         def submit(self, prefix, *, revision):
+            assert missing_input_card is None, 'terminal effects must not synthesize an input'
+            if missing_potion_completion and prefix == ('use_potion', 'potion'):
+                consumed = deepcopy(before)
+                consumed['autospire']['potions'] = []
+                consumed['autospire']['legal_actions'] = [
+                    action for action in consumed['autospire']['legal_actions']
+                    if action['tokens'][0] != 'use_potion'
+                ]
+                return consumed
             assert prefix == ('end_turn',)
             return deepcopy(after)
 
@@ -114,14 +162,25 @@ def replay(monkeypatch, *, fault=None, combat_end=False, terminal_generation=Fal
     return execution_segment._convert_segment(events, ROOT)
 
 
-def test_ordinary_death_commits_final_combat_without_inferred_hand_input(monkeypatch):
-    result, samples = replay(monkeypatch)
+@pytest.mark.parametrize('version', [6, 7])
+def test_recorded_end_turn_death_commits_final_combat(monkeypatch, version):
+    result, samples = replay(monkeypatch, version=version)
     assert result['success'] and result['victory'] is False, result
     assert result['completed_combats'] == 1 and len(samples) == 1
     assert result['checks'].get('inferred_terminal_hand_damage', 0) == 0
     assert result['checks']['terminal_death_combat_committed'] == 1
     assert result['discarded_pending'] == 0
     assert result['terminal_combat_commit']['samples'] == 1
+
+
+@pytest.mark.parametrize('version', [6, 7])
+@pytest.mark.parametrize('card', ['TOXIC', 'INFECTION', 'BECKON', 'WITHER'])
+def test_fatal_hand_effects_without_recorded_end_turn_do_not_submit_or_commit(monkeypatch, card, version):
+    result, samples = replay(monkeypatch, version=version, missing_input_card=card)
+    assert not result['success'] and result['error'], result
+    assert result['actions'] == [] and samples == []
+    assert result['completed_combats'] == 0
+    assert 'terminal_combat_commit' not in result
 
 
 def test_explicit_combat_end_is_not_counted_twice(monkeypatch):
@@ -140,6 +199,15 @@ def test_winning_action_generation_consumes_receipt_before_combat_commit(monkeyp
     result, samples = replay(monkeypatch, victory_generation=True)
     assert result['completed_combats'] == 1 and len(samples) == 1, result
     assert result['checks']['native_generated_instance'] == 1
+
+
+def test_winning_combat_does_not_commit_an_uncompleted_potion_input(monkeypatch):
+    result, samples = replay(monkeypatch, version=7, victory_generation=True,
+                             missing_potion_completion=True)
+    assert result['error'] == 'input order: unfinished source input', result
+    assert not samples and result['completed_combats'] == 0, result
+    potion = next(item for item in result['input_order'] if item['operation'] == 'potion')
+    assert potion['submitted'] and not potion['source_consumed'] and not potion['effects_complete']
 
 
 def test_winning_action_generation_requires_matching_receipt(monkeypatch):

@@ -65,12 +65,6 @@ class RewardEpoch:
     start_source_sequence: int
 
 
-@dataclass(frozen=True, slots=True)
-class _RewardHandoff:
-    previous: "RewardCheckpointExecution"
-    resumes: tuple[int, ...]
-
-
 class RewardCheckpointExecution:
     """One raw-source session, one original branch and at most one owned load."""
 
@@ -80,12 +74,12 @@ class RewardCheckpointExecution:
         raw: bytes,
         *,
         build_sha256: str,
-        _handoff: "_RewardHandoff | RecoveryHandoff | None" = None,
+        _handoff: RecoveryHandoff | None = None,
     ):
         require(type(plan) is RewardRestartPlan, "foreign source plan")
         plan.require_source(raw)
         require(
-            not plan.earlier_resume_indices or type(_handoff) in {_RewardHandoff, RecoveryHandoff},
+            not plan.earlier_resume_indices or type(_handoff) is RecoveryHandoff,
             "earlier reward reload execution unsupported",
         )
         require(
@@ -112,14 +106,15 @@ class RewardCheckpointExecution:
         self.entry: dict[str, Any] | None = None
         self._cleanup_receipt: dict[str, Any] | None = None
         self._native_epoch: int | None = None
-        self._handoff: _RewardHandoff | None = None
-        self._prior_ready: ReadyRewardCheckpointValidation | RecoveryHandoff | None = None
+        self._handoff: RecoveryHandoff | None = None
+        self._prior_ready: RecoveryHandoff | None = None
         self.committed_combat_offset = 0
         self._adopt_handoff(_handoff)
 
-    def _adopt_handoff(self, _handoff: _RewardHandoff | RecoveryHandoff | None) -> None:
+    def _adopt_handoff(self, _handoff: RecoveryHandoff | None) -> None:
         plan, raw, build_sha256 = self.plan, self.raw, self.build_sha256
-        if isinstance(_handoff, RecoveryHandoff):
+        require(_handoff is None or type(_handoff) is RecoveryHandoff, "foreign recovery handoff")
+        if _handoff is not None:
             _handoff.require_current(_handoff.client)
             require(
                 _handoff.raw == raw
@@ -140,29 +135,6 @@ class RewardCheckpointExecution:
                 - 1
             )
             self.committed_combat_offset = _handoff.completed_combats
-        elif _handoff is not None:
-            assert isinstance(_handoff, _RewardHandoff)
-            previous = _handoff.previous
-            require(
-                previous._handoff is _handoff
-                and previous.epoch is not None
-                and previous.loads[-1]["status"] == "validated_ready"
-                and previous.raw == raw
-                and previous.build_sha256 == build_sha256
-                and plan.earlier_resume_indices == _handoff.resumes
-                and previous._last_source == previous.plan.new_offer_index - 1
-                and frozen(previous.client.current)
-                == frozen(previous.epoch.validation.ready_state),
-                "invalid same-session reward handoff",
-            )
-            require(previous.entry is not None, "handoff lacks committed combat prefix")
-            assert previous.entry is not None and previous.epoch is not None
-            self._prior_ready = previous.epoch.validation
-            self.client = previous.client
-            self._native_epoch = previous.epoch.validation.epoch
-            self._ordinal = previous._ordinal
-            self._last_source = previous.plan.new_offer_index - 1
-            self.committed_combat_offset = previous.entry["completed_combats"]
 
     def source_index(self, sequence: int) -> int:
         require(type(sequence) is int, "source sequence must be an integer")
@@ -459,9 +431,6 @@ class RewardCheckpointExecution:
         )
         self.epoch = epoch
         self._native_epoch = ready.epoch
-        self._handoff = _RewardHandoff(
-            self, (*self.plan.earlier_resume_indices, self.plan.resume_index)
-        )
         self._last_source = self.plan.new_offer_index - 1
         self.loads[-1].update(
             status="validated_ready",
@@ -469,6 +438,7 @@ class RewardCheckpointExecution:
             new_revision=ready.revision,
             saved_sha256=cap.save_sha256,
         )
+        self._handoff = RecoveryHandoff.reward(self)
         return epoch
 
     def audit(self) -> dict[str, Any]:

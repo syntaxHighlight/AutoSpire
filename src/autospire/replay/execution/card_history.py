@@ -8,7 +8,7 @@ from autospire.replay.evidence.source_cards import native_retained_hand, track_s
 
 
 class CardHistoryExecution:
-    def consume_pick(self, event, *, combat=None):
+    def consume_pick(self, event, *, combat=None, bindings=None):
         choices = self.state.get("replay_evidence", {}).get("selections")
         if choices is None:
             return
@@ -22,8 +22,9 @@ class CardHistoryExecution:
         )
         if combat is None:
             combat = "round" in self.state
+        self.check(bindings is None or not combat, 'permanent selection bindings used in combat')
         permanent = self.deck.uses_permanent_deck_ledger(self) and not combat
-        identity = self.deck.bindings if permanent else self.cm
+        identity = bindings if bindings is not None else self.deck.bindings if permanent else self.cm
         for card, actual in zip(event["cards"], selected):
             if permanent:
                 deck_identity_adapter.require_live_cid(card["c"], self.deck.retired)
@@ -32,7 +33,8 @@ class CardHistoryExecution:
                 "native selection metadata mismatch",
             )
             self.check(
-                card["c"] not in identity or identity[card["c"]] == actual["ref"],
+                (bindings is None and card["c"] not in identity)
+                or identity.get(card["c"]) == actual["ref"],
                 "native selection identity mismatch",
             )
             if self.event_choice is not None:

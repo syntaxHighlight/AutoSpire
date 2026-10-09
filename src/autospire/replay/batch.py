@@ -30,7 +30,9 @@ def _sha(path: Path) -> str:
 
 
 def _identity(config: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in config.items() if k not in {'workers', 'worker_timeout', 'reuse'}}
+    return {'search_limit': 32} | {
+        k: v for k, v in config.items() if k not in {'workers', 'worker_timeout', 'reuse'}
+    }
 
 
 def check_inputs(config: dict[str, Any], root: Path) -> dict[str, Any]:
@@ -76,7 +78,7 @@ def validate_run(config: dict[str, Any], inputs: dict[str, Any] | None = None) -
     metadata = _read(output / 'run.json')
     if metadata.get('format_version') != 2:
         raise ValueError('输出目录的代码快照布局不兼容，请指定新的 --output')
-    if metadata['identity'] != _identity(config):
+    if _identity(metadata['identity']) != _identity(config):
         raise ValueError('输出目录已有不同的数据或恢复配置，请指定新的 --output；并发、超时和 reuse 可原地调整')
     if inputs is not None and metadata['input_fingerprints'] != inputs['input_fingerprints']:
         raise ValueError('原始来源清单或引擎已改变，请指定新的 --output')
@@ -144,8 +146,8 @@ def command(config: dict[str, Any], source: dict[str, Any], *, report: bool) -> 
             args.append('--include-noncombat')
         if config['reuse']:
             args.append('--reuse')
-        if config['recovery'] == 'auto':
-            args += ['--recovery-session', '--checkpoint-reload-limit', str(config['reload_limit'])]
+        args += ['--recovery', config['recovery'], '--reload-limit', str(config['reload_limit'])]
+        args += ['--search-limit', str(config.get('search_limit', 32))]
     if source['allow_unknown_environment']:
         args.append('--allow-unknown-environment')
     return args

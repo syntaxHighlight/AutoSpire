@@ -3,69 +3,6 @@
 from copy import deepcopy
 
 
-def terminal_ethereal_tail(events, index):
-    """Require recorded ethereal exhausts and their passive damage in a terminal tail."""
-    if events[index]["t"] not in {"block", "hit", "exhaust"}:
-        return None
-    exhausted = []
-    killer = None
-    for following in events[index:]:
-        if following["t"] == "combat_end":
-            return (
-                (exhausted, killer)
-                if exhausted and killer and following["result"] == "victory"
-                else None
-            )
-        if following["t"] not in {"block", "hit", "exhaust", "death", "power", "power_lost"}:
-            return None
-        if following["t"] == "exhaust":
-            if not following.get("ethereal"):
-                return None
-            exhausted.append(following)
-        if following["t"] == "death" and following.get("killed_by") in {
-            "CHARONS_ASHES",
-            "JUGGERNAUT_POWER",
-        }:
-            killer = following["killed_by"]
-    return None
-
-
-def terminal_turn_end_effect(events, index):
-    """Recognize a terminal passive-effect suffix with no recorded command boundary."""
-    if terminal_ethereal_tail(events, index):
-        return "ETHEREAL_EXHAUST"
-    event = events[index]
-    damage_orbs = {"LIGHTNING_ORB", "GLASS_ORB"}
-    if event["t"] == "orb_passive" and event.get("id") in damage_orbs | {"DARK_ORB", "FROST_ORB"}:
-        cause = "ORB_PASSIVES"
-    elif event["t"] == "block" and event.get("src") == "player":
-        cause = "PLATING_JUGGERNAUT"
-    elif event["t"] == "hit" and event.get("src") == "player" and "card" not in event:
-        cause = "THE_BOMB_POWER"
-    else:
-        return None
-    matching_death = False
-    seen_damage_orbs = set()
-    for following in events[index:]:
-        if following["t"] == "combat_end":
-            return cause if matching_death and following["result"] == "victory" else None
-        if following["t"] not in {"orb_passive", "hit", "death", "power_lost", "block", "power"}:
-            return None
-        if following["t"] == "orb_passive" and following.get("id") in damage_orbs:
-            seen_damage_orbs.add(following["id"])
-        if following["t"] == "death":
-            killed_by = following.get("killed_by")
-            if cause == "ORB_PASSIVES" and killed_by in seen_damage_orbs:
-                cause = killed_by
-            if (
-                killed_by == cause
-                or (cause in damage_orbs and killed_by in seen_damage_orbs)
-                or (cause == "PLATING_JUGGERNAUT" and killed_by == "JUGGERNAUT_POWER")
-            ):
-                matching_death = True
-    return None
-
-
 def source_combat_round(event, recorder_version):
     """v7's explicit round is distinct from its local player turn counter n."""
     if type(event.get("n")) is not int or event["n"] <= 0:
@@ -192,7 +129,7 @@ def regen_turn_end_boundary(events, index, round_number, character):
 
 
 def legacy_passive_turn_end_plan(events, index, *, round_number, hand, orbs, room):
-    """Bind an omitted v6 input to current hand/orbs and one source boundary."""
+    """Bind effects preceding an explicitly recorded v6 end-turn input."""
     first = events[index]
     anchor = first
     if first.get("t") == "hp":
@@ -262,23 +199,6 @@ def legacy_passive_turn_end_plan(events, index, *, round_number, hand, orbs, roo
                 "source_index": index,
                 "completion_index": index + offset,
                 "trace": deepcopy(events[index : index + offset + 1]),
-                "terminal": False,
-            }
-        if event["t"] == "combat_end":
-            if (
-                not orb_anchor
-                or event.get("result") != "victory"
-                or any(
-                    e["t"] != "hit" or e.get("src") != "player" or e.get("card") is not None
-                    for e in events[index : index + offset]
-                )
-            ):
-                return None
-            return {
-                "source_index": index,
-                "completion_index": index + offset,
-                "trace": deepcopy(events[index : index + offset + 1]),
-                "terminal": True,
             }
         if event["t"] not in allowed:
             return None

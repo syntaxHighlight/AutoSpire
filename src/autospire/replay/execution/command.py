@@ -12,7 +12,7 @@ from . import artifacts, source_run, workers
 
 
 def _conversion_arguments():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--dataset", type=Path, required=True)
     parser.add_argument("--engine", type=Path, required=True)
     parser.add_argument("--run-hash")
@@ -45,69 +45,31 @@ def _conversion_arguments():
         action="store_true",
         help="Export separately marked candidates whose source omits mod metadata",
     )
-    recovery = parser.add_mutually_exclusive_group()
-    recovery.add_argument(
-        "--checkpoint-recovery",
-        action="store_true",
-        help="Validate raw abandoned combat attempts and execute engine-owned checkpoint loads (opt-in)",
-    )
-    recovery.add_argument(
-        "--reward-checkpoint-recovery",
-        action="store_true",
-        help="Execute the original reward branch before an engine-owned reward checkpoint load (opt-in)",
+    parser.add_argument(
+        "--recovery",
+        choices=("auto", "off"),
+        default="off",
+        help="Supplement reconstruction with one native recovery session (default: off)",
     )
     parser.add_argument(
-        "--in-process-checkpoint-recovery",
-        action="store_true",
-        help="Restore one later exact in-process room restart after reward recovery (opt-in)",
-    )
-    parser.add_argument(
-        "--reward-checkpoint-reload-limit",
-        type=int,
-        default=1,
-        help="Maximum chronological reward loads in one native session (default: 1)",
-    )
-    parser.add_argument(
-        "--external-combat-checkpoint-recovery",
-        action="store_true",
-        help="Restore chronological external combat reloads in the same session (opt-in)",
-    )
-    parser.add_argument(
-        "--recovery-session",
-        action="store_true",
-        help="Choose a validated reconstruction or native recovery execution preserving its proven samples",
-    )
-    parser.add_argument(
-        "--checkpoint-reload-limit",
+        "--reload-limit",
         type=int,
         default=8,
-        help="Maximum restore attempts within each native execution (default: 8)",
+        help="Maximum chronological restore attempts in the recovery session (default: 8)",
+    )
+    parser.add_argument(
+        "--search-limit", type=int, default=32,
+        help="Maximum extra candidate replays and engine starts (default: 32; 0 disables retries)",
     )
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be a positive integer")
     if not math.isfinite(args.worker_timeout) or args.worker_timeout <= 0:
         parser.error("--worker-timeout must be finite and positive")
-    if args.recovery_session:
-        args.reward_checkpoint_recovery = True
-        args.external_combat_checkpoint_recovery = True
-        args.reward_checkpoint_reload_limit = args.checkpoint_reload_limit
-    if args.checkpoint_reload_limit < 1 or args.reward_checkpoint_reload_limit < 1:
-        parser.error("reload budgets must be positive integers")
-    if args.external_combat_checkpoint_recovery and (
-        not args.reward_checkpoint_recovery or args.in_process_checkpoint_recovery
-    ):
-        parser.error(
-            "--external-combat-checkpoint-recovery requires raw-source recovery without in-process recovery"
-        )
-    if args.reward_checkpoint_reload_limit != 1 and (
-        not args.reward_checkpoint_recovery or args.in_process_checkpoint_recovery
-    ):
-        parser.error(
-            "--reward-checkpoint-reload-limit 2 requires reward recovery without in-process recovery"
-        )
-    if args.in_process_checkpoint_recovery and not args.reward_checkpoint_recovery:
-        parser.error("--in-process-checkpoint-recovery requires --reward-checkpoint-recovery")
+    if args.reload_limit < 1:
+        parser.error("--reload-limit must be a positive integer")
+    if args.search_limit < 0:
+        parser.error("--search-limit must be a nonnegative integer")
     return args
 
 

@@ -178,8 +178,7 @@ class PreRoomLifecycle:
 
 
     def restore(self, client: Any, state: dict[str, Any], *, noncombat: list[dict[str, Any]],
-                discarded_pending: int, windows_idle: bool,
-                abandoned_tail: tuple[str, str] | None = None) -> InProcessEpoch:
+                discarded_pending: int, windows_idle: bool) -> InProcessEpoch:
         require(self.capture is not None and self.noncombat_json is not None and client is self.client
                 and not self.loads and self.epoch is None, "restore lacks owned unused entry")
         assert self.capture is not None and self.entry_json is not None
@@ -188,9 +187,6 @@ class PreRoomLifecycle:
         require(state["replay_evidence"].get("checkpoint") == cap and state["replay_evidence"].get("checkpoint_epoch") == cap["epoch"], "entry save stale")
         self.loads.append({"source_sequence": self.context.target["s"], "checkpoint_id": cap["id"], "expected_epoch": cap["epoch"],
                            "discarded_pending_samples": discarded_pending, "status": "attempted"})
-        if abandoned_tail is not None:
-            require(abandoned_tail[0] == frozen(state), "abandoned tail state changed")
-            self.loads[-1]["abandoned_tail"] = json.loads(abandoned_tail[1])
         after = client.restore_replay_checkpoint(cap["id"], expected_epoch=cap["epoch"])
         ev = after["replay_evidence"]
         receipt = ev["restored_checkpoint"]
@@ -218,7 +214,7 @@ class PreRoomLifecycle:
         require(frozen({k: v for k, v in entry.items() if k not in {"autospire", "replay_evidence"}}) ==
                 frozen({k: v for k, v in after.items() if k not in {"autospire", "replay_evidence"}}),
                 "restored public opening differs")
-        from autospire.replay.recovery.checkpoint_execution import sample_projection
+        from autospire.replay.recovery.projection import sample_projection
         checked_projection = cast(Callable[..., str], sample_projection)
         def projection(frame: dict[str, Any]) -> str:
             command = next(iter(ActionSpace.from_response(frame).commands))

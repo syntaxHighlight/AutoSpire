@@ -1,13 +1,11 @@
 """Omitted effect inputs keep real prefix and suffix consumption boundaries."""
 
-import json
 from copy import deepcopy
 from pathlib import Path
 
 import pytest
 
 import autospire.replay.execution.segment as execution_segment
-from autospire.replay.execution.segment_start import CombatReplay, NewRun
 from tests.replay.evidence.test_creature_integration import (
     test_creature_helper_fingerprint_invalidates_reuse as verify_helper_cache,
 )
@@ -258,21 +256,9 @@ def test_completed_first_window_releases_before_next_different_potion(monkeypatc
     assert [row['early_submission_sequence'] for row in result['actions']] == [10, 12]
 
 
-def draw_replay(monkeypatch, *, kind='SWIFT_POTION', fault=None, leading_shuffle=False, checkpoint=False):
+def draw_replay(monkeypatch, *, kind='SWIFT_POTION', fault=None):
     from tests.replay.evidence.test_effect_potion import draw_fixture
     before, after, room, trace, _ = draw_fixture(kind, shuffle=kind == 'SNECKO_OIL')
-    if leading_shuffle:
-        trace.insert(0, dict(t='shuffle', act=1, floor=1))
-    if checkpoint:
-        for frame in (before, after):
-            ev = frame['replay_evidence']
-            ev['energy_history_version'] = 1
-            reset = deepcopy(ev['energy_changes'][0])
-            reset.update(cursor=0, operation='reset_energy', requested=None, before=0, after=0, delta=0)
-            ev['energy_changes'].insert(0, reset)
-            for i, row in enumerate(ev['energy_changes']):
-                row['cursor'] = i
-        after['replay_evidence']['potion_uses'][0]['energy_cursor'] += 1
     opening = [dict(ref=local['ref'], kind=local['kind'], hp=20, max_hp=20)
                for local in before['autospire']['enemies']]
     for frame in (before, after):
@@ -355,20 +341,7 @@ def draw_replay(monkeypatch, *, kind='SWIFT_POTION', fault=None, leading_shuffle
             return deepcopy(after)
 
     monkeypatch.setattr(execution_segment, 'EngineClient', Client)
-    session = None
-    if checkpoint:
-        from types import SimpleNamespace
-
-        from autospire.replay.recovery.checkpoint_execution import CheckpointExecution
-        from tests.replay.recovery.test_checkpoint_execution import real_plan
-        plan = real_plan()
-        session = CheckpointExecution(plan, build_sha256='test', target=plan.restart, recover=True)
-        session.plan = SimpleNamespace(row=lambda i: deepcopy(source[i]),
-                                   source_rows_json=tuple(json.dumps(row) for row in source))
-        session.lineage_at_entry = lambda index: None
-        session.prove_startup = lambda state: None
-        session.prove_opening = lambda *args, **kwargs: None
-    return execution_segment._convert_segment(source, ROOT, start=CombatReplay(session) if session is not None else NewRun()), commands
+    return execution_segment._convert_segment(source, ROOT), commands
 
 
 @pytest.mark.parametrize('kind', ['SWIFT_POTION', 'CLARITY', 'SNECKO_OIL', 'CURE_ALL'])
@@ -390,20 +363,6 @@ def test_draw_effect_window_cannot_skip_source_or_other_native_streams(monkeypat
     (result, samples), commands = draw_replay(monkeypatch, fault=fault)
     assert result['error'] != 'validated reload boundary' and not samples, result
     assert not result['recovered_effect_potions'] and len(commands) <= 1
-
-
-@pytest.mark.parametrize('kind', ['SWIFT_POTION', 'CLARITY', 'SNECKO_OIL', 'CURE_ALL'])
-@pytest.mark.parametrize('leading_shuffle', [False, True])
-def test_checkpoint_draw_potion_uses_same_input_proof_and_normal_fifos(monkeypatch, kind, leading_shuffle):
-    (result, _), commands = draw_replay(monkeypatch, kind=kind, checkpoint=True, leading_shuffle=leading_shuffle)
-    assert result['error'] == 'validated reload boundary', result
-    assert commands == [('use_potion', 'potion')]
-    proof = result['recovered_effect_potions'][0]
-    assert proof['completed'] and proof['trace'][0]['t'] == ('shuffle' if leading_shuffle else 'draw')
-    if kind == 'CURE_ALL':
-        assert proof['energy_input']['origin'] == 'native_input_proved'
-        assert proof['energy_input']['end_cursor'] == proof['energy_input']['start_cursor'] + 1
-        assert result['checks']['native_input_proved_potion_energy'] == 1
 
 
 def test_explicit_start_keeps_original_once_only_path_without_draw_inference(monkeypatch):

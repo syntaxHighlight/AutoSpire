@@ -3,11 +3,50 @@
 import gzip
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
 from autospire.replay.validation.acceptance import build_report
 from autospire.replay.validation.statistics import stop_category
+
+
+@pytest.mark.parametrize("error", ["worker_timeout", "worker_error: crashed", "worker_output_error: missing"])
+@pytest.mark.parametrize("only_failure", [False, True])
+def test_report_counts_worker_without_committed_bundle(tmp_path, error, only_failure):
+    test_report_validates_source_and_samples(tmp_path, None)
+    manifest_path = tmp_path / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    failed_source = {**manifest["runs"][0], "run_hash": "b"}
+    manifest["runs"] = [failed_source] if only_failure else [*manifest["runs"], failed_source]
+    manifest_path.write_text(json.dumps(manifest))
+    summary = tmp_path / "conversion-summary.json"
+    rows = [] if only_failure else json.loads(summary.read_text())
+    rows.append({"run_hash": "b", "samples": 0, "error": error})
+    summary.write_text(json.dumps(rows))
+    # A stale bundle is not evidence for this attempt and must not be read.
+    (tmp_path / "converted/b.samples.jsonl.gz").write_bytes(b"stale")
+    report = build_report(tmp_path)
+    assert report["categories"]["execution_error"] == 1
+    assert report["counts"]["input_runs"] == len(rows)
+    assert report["counts"]["samples"] == (0 if only_failure else 1)
+    assert report["counts"]["completed_combats"] == (0 if only_failure else 1)
+    assert report["counts"]["full_runs"] == (0 if only_failure else 1)
+    if only_failure:
+        assert "converter_sha256" not in report
+    Path(failed_source["path"]).write_bytes(gzip.compress(b"changed"))
+    with pytest.raises(ValueError, match="Source evidence missing or changed"):
+        build_report(tmp_path)
+
+
+@pytest.mark.parametrize("extra", [{"samples": 1}, {"samples": False}, {"success": True},
+                                  {"source_sha256": "wrong"}, {"error": "worker_unknown"}])
+def test_worker_failure_cannot_bypass_result_validation(tmp_path, extra):
+    test_report_validates_source_and_samples(tmp_path, None)
+    row = {"run_hash": "a", "samples": 0, "error": "worker_timeout", **extra}
+    (tmp_path / "conversion-summary.json").write_text(json.dumps([row]))
+    with pytest.raises(ValueError):
+        build_report(tmp_path)
 
 
 @pytest.mark.parametrize("error", ["not terminal", "missing terminal"])

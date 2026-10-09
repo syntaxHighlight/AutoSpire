@@ -16,6 +16,7 @@ from autospire.replay.evidence.potion_input import (
     validate_potion_resources,
 )
 from autospire.replay.evidence.potion_marker import validate_simple_player_potion_marker
+from autospire.replay.evidence.source_inputs import classify_source
 
 _SUPPORTED = {"ATTACK_POTION", "SKILL_POTION", "COLORLESS_POTION", "POWER_POTION"}
 
@@ -23,6 +24,53 @@ _SUPPORTED = {"ATTACK_POTION", "SKILL_POTION", "COLORLESS_POTION", "POWER_POTION
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise ValueError(message)
+
+
+def selection_potion_completion(logs, index, *, recorder_version, state, room):
+    """Find a recorded use after this pick, without crossing another input.
+
+    The marker identifies the potion; the native prompt and consumed histories
+    must subsequently prove that this selection actually belongs to it.
+    """
+    if (recorder_version != 6 or state.get('decision') != 'combat_play'
+            or 'round' not in state or room is None or room.get('kind') != 'combat'):
+        return None
+    pick = logs[index]
+    if classify_source(pick, index).kind != 'selection':
+        return None
+    for position in range(index + 1, len(logs)):
+        row = logs[position]
+        record = classify_source(row, position)
+        if (record.role != 'effect' or row.get('t') in {'turn', 'end_turn'}
+                or any(type(row.get(k)) is not int or row[k] != room.get(k)
+                       for k in ('act', 'floor'))):
+            return None
+        if row.get('t') == 'potion_used':
+            _require(isinstance(row.get('id'), str) and bool(row['id']),
+                     'missing recorded selection potion kind')
+            _require(all(type(pick.get(k)) is int and pick[k] == room.get(k)
+                         for k in ('act', 'floor')),
+                     'recorded selection potion source location mismatch')
+            return position
+    return None
+
+
+def validate_recorded_selection_potion(before, after, potion):
+    """Normal consumers own the effects; prove their exact potion boundary."""
+    validate_potion_removal(before, after, potion_ref=potion['ref'], potion_kind=potion['kind'],
+                           potion_index=potion['index'], label='recorded selection potion')
+    _require(validate_simple_player_potion_marker(
+        before, after, potion_ref=potion['ref'], potion_kind=potion['kind']),
+        'missing recorded selection potion native marker')
+    validate_potion_history_changes(
+        before, after,
+        allowed={'potion_uses', 'selections', 'generated_cards', 'drawn_cards',
+                 'played_cards', 'card_departures', 'creature_events'},
+        label='recorded selection potion',
+    )
+    _require(len(after['replay_evidence']['selections'])
+             == len(before['replay_evidence']['selections']) + 1,
+             'recorded selection potion native selection count mismatch')
 
 
 @dataclass(frozen=True)

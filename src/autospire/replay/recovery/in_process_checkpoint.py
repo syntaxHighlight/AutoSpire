@@ -1,18 +1,11 @@
-"""One engine-owned in-process room restart after a reward checkpoint recovery.
-
-This owner binds a real map action, exact source remap and saved projection.
-It does not infer an equivalent state, edit source rows or drain old consumers.
-The converter must seal its normal input boundary before calling restore.
-"""
+"""An external combat reload owned by the unified recovery session."""
 
 import hashlib
 import json
 from copy import deepcopy
-from dataclasses import dataclass
 from typing import Any
 
 from autospire.game.actions import ActionSpace
-from autospire.replay.recovery.checkpoint import _deck, _source_rng
 from autospire.replay.recovery.checkpoint_lifecycle import (
     InProcessEpoch,
     PreRoomEntryContext,
@@ -33,168 +26,6 @@ def require(ok: bool, message: str) -> None:
 
 def frozen(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
-
-
-@dataclass(frozen=True, slots=True)
-class AbandonedPowerTail:
-    state_json: str
-    cursor: int
-    native_count: int
-    audit_json: str
-
-
-class InProcessCheckpointExecution:
-    """First exact in-process restart only; failed restores cannot be retried."""
-
-    def __init__(self, raw: bytes, *, after_sequence: int, build_sha256: str):
-        self.raw_sha256 = hashlib.sha256(raw).hexdigest()
-        self.rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
-        require(bool(self.rows) and all(type(row.get("s")) is int for row in self.rows)
-                and len({row["s"] for row in self.rows}) == len(self.rows), "duplicate source sequence")
-        self.indices = {row["s"]: i for i, row in enumerate(self.rows)}
-        targets = [row for row in self.rows if row["s"] > after_sequence
-                   and row.get("t") == "remap" and row.get("in_process") is True]
-        require(bool(targets), "no later in-process restart")
-        self.target = targets[0]
-        index = self.indices[self.target["s"]]
-        require(self.target.get("exact") is True, "inexact remap")
-        require(index + 4 < len(self.rows), "truncated restart")
-        self.deck, self.room = self.rows[index + 1:index + 3]
-        require(self.deck["t"] == "deck" and self.room["t"] == "room" and self.room.get("kind") == "combat", "unsupported restart shape")
-        self.opening: dict[str, Any] = next((r for r in self.rows[index + 3:] if r["t"] in {"combat_start", "room", "remap", "end"}), {})
-        require(self.opening.get("t") == "combat_start", "missing resumed opening")
-        previous = [row for row in self.rows[:index] if row["t"] == "room"]
-        require(bool(previous), "missing original room")
-        self.original_room = previous[-1]
-        require(self.original_room["s"] > after_sequence and all(self.original_room.get(k) == self.room.get(k)
-                == self.target.get(k) for k in ("act", "floor")), "restart room location differs")
-        require(all(self.original_room.get(k) == self.room.get(k) for k in ("kind", "id", "coord")), "restart room differs")
-        require(self.room.get("id") == self.opening.get("encounter"), "restart encounter differs")
-        mapping = self.target.get("cards")
-        require(isinstance(mapping, list) and all(isinstance(p, dict) and set(p) == {"from", "to"}
-                and all(type(p[k]) is int and p[k] > 0 for k in ("from", "to")) for p in mapping), "invalid remap")
-        require(len({p["from"] for p in mapping}) == len({p["to"] for p in mapping}) == len(mapping), "ambiguous remap")
-        self.old_by_new = {p["to"]: p["from"] for p in mapping}
-        require({c["c"] for c in self.deck["cards"]} == set(self.old_by_new) and
-                len(self.deck["cards"]) == len(mapping), "remap is not full ordered deck")
-        self.original_deck = [{**c, "c": self.old_by_new[c["c"]]} for c in self.deck["cards"]]
-        self.entry_input_sequence = self.original_room["s"]
-        self.boundary_sequence = self.target["s"]
-        self.resume_sequence = self.target["s"]
-        self.build_sha256 = build_sha256
-        self.lifecycle = PreRoomLifecycle(
-            PreRoomEntryContext(frozen(self.rows), frozen(self.original_room), frozen(self.room),
-                                frozen(self.opening), frozen(self.target), frozen(self.original_deck),
-                                frozen(self.epoch_header()), self.entry_input_sequence, self.resume_sequence,
-                                self.build_sha256, self.raw_sha256),
-            validate_source_save=self.validate_source_save,
-            validate_permanent_bindings=self.validate_permanent_bindings,
-            validate_restored_boundary=self.validate_restored_boundary,
-        )
-        self.tail: AbandonedPowerTail | None = None
-
-
-    def record_input(self, sequence: int, tokens: tuple[str, ...], before: dict[str, Any], after: dict[str, Any]) -> None:
-        self.lifecycle.record_input(sequence, tokens, before, after)
-
-    def validate_source_save(self, cap: dict[str, Any]) -> None:
-        saved = cap["saved_projection"]
-        player = saved["players"][0]
-        _source_rng(self.target["rng_state"], saved, player)
-        _deck(self.deck["cards"], player["deck"])
-
-    def epoch_header(self) -> dict[str, Any]:
-        return {**self.rows[0], "s": self.target["s"], "starting_deck": self.deck["cards"]}
-
-    def enter(self, state: dict[str, Any], noncombat: list[dict[str, Any]], bindings: dict[int, str],
-              ordered_bindings: dict[int, str], client: Any, *, source_deck: list[dict[str, Any]],
-              source_deck_sequence: int) -> None:
-        self.lifecycle.enter(state, noncombat, bindings, ordered_bindings, client,
-                             source_deck=source_deck, source_deck_sequence=source_deck_sequence)
-
-    def validate_permanent_bindings(self, state: dict[str, Any], bindings: dict[int, str],
-                                    ordered_bindings: dict[int, str]) -> None:
-        require(set(ordered_bindings) == set(self.old_by_new.values()) and
-                all(ordered_bindings.get(cid) == ref for cid, ref in bindings.items()), "original permanent bindings changed")
-
-    @property
-    def retired_source_ids(self) -> frozenset[int]:
-        return frozenset(self.old_by_new.values())
-
-    def prove_abandoned_power_tail(self, state: dict[str, Any], ledger: Any, *, windows_idle: bool) -> AbandonedPowerTail | None:
-        require(self.lifecycle.capture is not None and self.lifecycle.noncombat_json is not None and not self.lifecycle.loads and windows_idle,
-                "abandoned tail lacks owned idle source boundary")
-        rows = state["replay_evidence"]["creature_events"]
-        if ledger.cursor == len(rows):
-            return None
-        require(self.lifecycle.last_input is not None and self.lifecycle.last_input["tokens"] == ("end_turn",),
-                "tail lacks actual final end_turn")
-        assert self.lifecycle.last_input is not None
-        last = self.lifecycle.last_input
-        source = self.rows[self.indices[last["sequence"]]]
-        require(source.get("t") == "end_turn" and source.get("side") == "player", "tail input is not source end_turn")
-        before, after = json.loads(last["before_json"]), json.loads(last["after_json"])
-        require(frozen(state) == last["after_json"], "state changed after final actual input")
-        old, new = before["replay_evidence"], after["replay_evidence"]
-        require(old.get("creature_combat_ref") == new.get("creature_combat_ref") == ledger.combat_ref
-                and old.get("energy_player_ref") == new.get("energy_player_ref") == ledger.player_ref,
-                "abandoned tail foreign domain")
-        previous = old["creature_events"]
-        require(type(ledger.cursor) is int and len(previous) <= ledger.cursor == len(rows) - 1
-                and rows[:len(previous)] == previous and ledger.rows == rows,
-                "tail is not a single new append-only event")
-        start, stop = self.indices[last["sequence"]], self.indices[self.target["s"]]
-        turns = [r for r in self.rows[start + 1:stop] if r.get("t") == "turn" and r.get("side") == "player"]
-        require(bool(turns), "tail has no final source player turn")
-        turn = turns[-1]
-        require(before.get("round") == source.get("n") and after.get("round") == turn.get("n") == source["n"] + 1
-                and all(r.get("t") == "map" for r in self.rows[self.indices[turn["s"]] + 1:stop]),
-                "tail is not at player turn immediately before reload")
-        require(not any((r.get("t") in {"pick", "potion_start", "potion_used", "outcome"}
-                        or r.get("t") == "play" and r.get("auto") is not True
-                        or r.get("t") == "end_turn" and r.get("side") == "player")
-                        for r in self.rows[start + 1:stop]), "source has a later old input")
-        row = rows[ledger.cursor]
-        require(row.get("event") == "power" and row.get("cursor") == ledger.cursor
-                and row.get("combat_ref") == ledger.combat_ref and row.get("player_ref") == ledger.player_ref
-                and row.get("actor_ref") == ledger.player_ref and row.get("actor_is_player") is True
-                and row.get("target_ref") in ledger.bindings.values() and row.get("target_ref") in ledger.hp
-                and row.get("target_is_enemy") is True
-                and row.get("target_kind") == ledger.kinds[row["target_ref"]]
-                and row.get("round") == turn["n"] and row.get("side") == "player"
-                and all(row.get(k) == self.room[k] for k in ("act", "floor")),
-                "unsupported abandoned non-HP power suffix")
-        entities, stats = state["autospire"]["enemies"], state["enemies"]
-        require(len(entities) == len(stats) and all(
-                entity["ref"] in ledger.bindings.values() and entity["ref"] in ledger.hp
-                and entity["kind"] == ledger.kinds[entity["ref"]]
-                and current["hp"] == ledger.hp[entity["ref"]]
-                for entity, current in zip(entities, stats, strict=True)), "unaccounted enemy HP in abandoned tail")
-        require(not ledger.pending_death_transitions and not ledger.unanchored_damage
-                and all(new.get(k) == [] for k in ("pending_energy_sets", "pending_turn_end_cards",
-                    "pending_blocked_auto", "pending_creature_death_transitions")), "pending native task in abandoned tail")
-        audit = {"status": "unverified_source_abandoned_tail", "source_input": source,
-                 "command": last["command"], "source_player_turn": turn["s"],
-                 "before_response_sha256": hashlib.sha256(last["before_json"].encode()).hexdigest(),
-                 "after_response_sha256": hashlib.sha256(last["after_json"].encode()).hexdigest(),
-                 "before_native_count": len(previous), "original_cursor": ledger.cursor,
-                 "native_count": len(rows), "complete_tail": deepcopy(row)}
-        tail = AbandonedPowerTail(frozen(state), ledger.cursor, len(rows), frozen(audit))
-        self.tail = tail
-        return tail
-
-    def restore(self, client: Any, state: dict[str, Any], *, noncombat: list[dict[str, Any]],
-                discarded_pending: int, windows_idle: bool) -> InProcessEpoch:
-        tail = (self.tail.state_json, self.tail.audit_json) if self.tail is not None else None
-        return self.lifecycle.restore(client, state, noncombat=noncombat,
-                                      discarded_pending=discarded_pending, windows_idle=windows_idle,
-                                      abandoned_tail=tail)
-
-    def validate_restored_boundary(self, before: dict[str, Any], after: dict[str, Any]) -> None:
-        pass
-
-    def audit(self) -> dict[str, Any]:
-        return self.lifecycle.audit()
 
 
 class ExternalCombatCheckpointExecution:

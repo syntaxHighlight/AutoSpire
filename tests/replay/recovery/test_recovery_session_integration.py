@@ -52,7 +52,7 @@ def test_combat_to_reward_segment_does_not_notify_preceding_source(monkeypatch):
     following.completed_source = complete
     following.source_index = source_index
     monkeypatch.setattr(RecoverySession, "next_owner", lambda *args: following)
-    context = RecoverySession(owner.raw, owner.build_sha256, limit=4, unified=True)
+    context = RecoverySession(owner.raw, owner.build_sha256, limit=4)
     context.owners, context.chain = [owner], chain
     # Rehydrate the reservations belonging to these already validated fixture
     # owners; the restored origin must retain the same session budget.
@@ -81,10 +81,10 @@ def test_unified_cli_worker_and_cache_share_mode_budget_and_helpers(monkeypatch,
         return {"samples": 0, "success": False}, []
 
     monkeypatch.setattr(converter, "convert", convert)
-    argv = ["convert", "--dataset", str(tmp_path), "--engine", "unused", "--recovery-session", "--checkpoint-reload-limit", "5"]
+    argv = ["convert", "--dataset", str(tmp_path), "--engine", "unused", "--recovery", "auto", "--reload-limit", "5"]
     monkeypatch.setattr(sys, "argv", argv + ["--run-hash", "test"])
     execution_command.main()
-    assert calls[0]["recovery_session"] is True and calls[0]["checkpoint_reload_limit"] == 5
+    assert calls[0]["recovery_raw"] == raw and calls[0]["reload_limit"] == 5
     output = tmp_path / "converted/test.result.json"
     result = json.loads(output.read_text())
     assert result["recovery_session"] is True and result["checkpoint_reload_limit"] == 5
@@ -113,6 +113,37 @@ def test_unified_cli_worker_and_cache_share_mode_budget_and_helpers(monkeypatch,
     execution_command.main()
     assert len(workers) == (0 if fault is None else 1)
     if workers:
-        assert "--recovery-session" in workers[0]
-        pos = workers[0].index("--checkpoint-reload-limit")
+        assert workers[0][workers[0].index("--recovery") + 1] == "auto"
+        pos = workers[0].index("--reload-limit")
         assert workers[0][pos + 1] == "5"
+
+
+def test_native_entry_always_uses_unified_session_budget(monkeypatch):
+    import autospire.replay.execution.recovery_source as recovery_source
+    import autospire.replay.execution.reward_recovery as reward_recovery
+    import autospire.replay.recovery.reward_restart_plan as reward_plan
+
+    rows = [{'t': 'header', 's': 0}, {'t': 'resume', 's': 10}, {'t': 'resume', 's': 20}]
+    raw = b'\n'.join(json.dumps(row).encode() for row in rows)
+    monkeypatch.setattr(recovery_source, 'validate_recovery_source', lambda *a, **kw: rows)
+    monkeypatch.setattr(execution_artifacts, 'engine_fingerprint', lambda _: {'sts2.dll': 'fixture'})
+
+    def unsupported(*args, **kwargs):
+        raise ValueError('not a reward resume')
+
+    monkeypatch.setattr(reward_plan, 'plan_reward_restart', unsupported)
+    observed = []
+
+    def execute(logs, engine, **kwargs):
+        session = kwargs['start'].session
+        observed.append(session)
+        assert session.limit == 2
+        assert session.resumes == (10, 20) and session.plans == []
+        return {'success': False, 'samples': 0, 'completed_combats': 0}, []
+
+    monkeypatch.setattr(execution_segment, '_convert_segment', execute)
+    result, samples = reward_recovery.convert_reward_checkpoint_replay(
+        raw, rows, Path('unused'), reload_limit=2
+    )
+    assert len(observed) == 1 and samples == []
+    assert result['reward_checkpoint_execution']['status'] == 'no_reward_owner'

@@ -10,7 +10,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import autospire.replay.evidence.blocked_auto as blocked_auto_adapter
-from autospire.replay.evidence.source_turns import auto_play_turn_end, source_combat_round
 
 
 @dataclass(eq=False)
@@ -92,7 +91,7 @@ class BlockedAutoTracking:
             )
         }
 
-    def freeze_input(self, run, prefix, action_sequence, source):
+    def freeze_input(self, run, prefix, action_sequence, source, *, source_input=None):
         if not self.available or "round" not in run.state:
             return None
         evidence = run.state["replay_evidence"]
@@ -103,6 +102,7 @@ class BlockedAutoTracking:
             anchor = self.roomless_combat
             matches = [
                 (i, event) for i, event in enumerate(run.logs) if event.get("s") == action_sequence
+                and (source_input is None or i == source_input.source_index)
             ]
             run.check(
                 run.recorder_version == 7
@@ -164,6 +164,7 @@ class BlockedAutoTracking:
             )
         matches = [
             (i, event) for i, event in enumerate(run.logs) if event.get("s") == action_sequence
+                and (source_input is None or i == source_input.source_index)
         ]
         run.check(
             len(matches) == 1
@@ -261,29 +262,6 @@ class BlockedAutoTracking:
             return
         run.check(self.available, "recorded blocked auto lacks native capability")
         self.observe(run)
-        if self.timeline is None or self.timeline.cursor == len(self.timeline.rows):
-            boundary = auto_play_turn_end(run.logs, run.index)
-            completion = next(
-                (event for event in run.logs[run.index + 1 :] if event.get("s") == boundary), None
-            )
-            run.check(
-                run.state.get("decision") == "combat_play"
-                and run.inputs.submitted_turn_end is None
-                and run.effect_potion.pending is None
-                and run.passive_turn.pending is None
-                and completion is not None
-                and completion.get("side") == "player"
-                and source_combat_round(completion, run.recorder_version) == run.state.get("round"),
-                "blocked auto missing actual input or explicit end turn",
-            )
-            run.inputs.act(
-                run,
-                ("end_turn",),
-                source_sequence=boundary,
-                source_event=completion,
-                action_origin="blocked_auto_before_recorded_end_turn",
-            )
-            run.inputs.submitted_turn_end = boundary
         run.check(
             self.timeline is not None
             and self.input is not None

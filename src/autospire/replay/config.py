@@ -14,6 +14,7 @@ _DEFAULTS: dict[str, Any] = {
     "worker_timeout": 180,
     "recovery": "auto",
     "reload_limit": 8,
+    "search_limit": 32,
     "include_noncombat": True,
     "reuse": True,
 }
@@ -66,9 +67,9 @@ def load_config(
         raise ValueError(f"replay config missing required keys: {', '.join(sorted(missing))}")
     for key in ("engine", "dotnet", "output"):
         config[key] = _path(config[key], root=root, label=key)
-    for key in ("workers", "reload_limit"):
+    for key in ("workers", "reload_limit", "search_limit"):
         value = config[key]
-        minimum = 1
+        minimum = 0 if key == "search_limit" else 1
         if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
             raise ValueError(f"{key} must be an integer >= {minimum}")
     timeout = config["worker_timeout"]

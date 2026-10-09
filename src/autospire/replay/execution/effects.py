@@ -5,6 +5,8 @@ import autospire.replay.evidence.effect_potion as effect_potion_adapter
 import autospire.replay.evidence.energy as energy_adapter
 import autospire.replay.evidence.potion_marker as potion_marker_adapter
 
+from .noncombat_inputs import InputCommand
+
 
 class EffectPotionLifecycle:
     def __init__(self):
@@ -12,6 +14,7 @@ class EffectPotionLifecycle:
         self.source_to_finalize = None
         self.recovered = []
         self.last_completion = None
+        self.source_to_finalize_index = -1
 
     def live_cursors(self, run, *, local=True):
         cursors = {
@@ -90,6 +93,11 @@ class EffectPotionLifecycle:
                 ),
             }
         )
+        source_input = proof["source_input"]
+        run.input_order.finish_effects(
+            source_input, at_index=run.index,
+            before_source=self.source_to_finalize_index < run.index,
+        )
         self.pending = None
         run.checks["v6_effect_potion_completed"] += 1
 
@@ -101,6 +109,7 @@ class EffectPotionLifecycle:
         event, event_index = self.source_to_finalize
         window = self.pending["window"]
         window.consume_source(event, event_index, self.live_cursors(run))
+        self.source_to_finalize_index = event_index
         self.source_to_finalize = None
         if (
             window.used
@@ -109,7 +118,7 @@ class EffectPotionLifecycle:
         ):
             self.complete(run)
 
-    def start(self, run):
+    def prepare_input(self, run):
         if (
             run.creature_enabled
             and run.creature_ledger is not None
@@ -159,11 +168,8 @@ class EffectPotionLifecycle:
                     "effect potion prior histories not consumed",
                 )
                 # The source completion authorizes this one actual input.
-                run.inputs.act(
-                    run,
-                    plan.command,
-                    action_origin="v6_missing_potion_start",
-                    source_sequence=plan.trace[-1]["s"],
+                yield plan.completion_index, plan.completion_index, InputCommand(
+                    plan.command, action_origin="v6_missing_potion_start",
                 )
                 new = run.state["replay_evidence"]
                 run.check(
@@ -190,10 +196,6 @@ class EffectPotionLifecycle:
                     plan, before_effect, run.state, before_ledger, live
                 )
                 if window.energy_input is not None:
-                    if run.checkpoint_execution is not None:
-                        run.checkpoint_execution.resources.consume_potion_energy_input(
-                            window.energy_input, run.state
-                        )
                     if run.resources.expected_energy is not None:
                         run.check(
                             type(run.resources.expected_energy) is int
@@ -220,6 +222,7 @@ class EffectPotionLifecycle:
                 )
                 self.pending = {
                     "window": window,
+                    "source_input": run.potions.active_input,
                     "evidence": deepcopy({key: new.get(key) for key in frozen_keys}),
                     "hp_cursor": len(old["player_hp_changes"]),
                     "damage_cursor": len(old["player_damage_received"]),

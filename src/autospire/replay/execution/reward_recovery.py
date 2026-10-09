@@ -1,16 +1,16 @@
-"""Prepare and audit reward and chronological native recovery executions."""
+"""Prepare reward owners for one chronological native recovery session."""
 
 import hashlib
 
-import autospire.replay.recovery.in_process_checkpoint as in_process_checkpoint_adapter
 import autospire.replay.recovery.recovery_session as recovery_session_adapter
 import autospire.replay.recovery.reward_checkpoint_chain as reward_checkpoint_chain_adapter
 import autospire.replay.recovery.reward_checkpoint_execution as reward_checkpoint_execution_adapter
 import autospire.replay.recovery.reward_restart_plan as reward_checkpoint_plan_adapter
+from autospire.replay.recovery.input_search import mark_execution_error
 
 from . import artifacts, recovery_source
 from . import segment as segment_execution
-from .segment_start import LegacyCombatContinuation, RewardReplay, SessionReplay
+from .segment_start import SessionReplay
 
 
 def convert_reward_checkpoint_replay(
@@ -18,43 +18,27 @@ def convert_reward_checkpoint_replay(
     logs,
     engine,
     *,
-    ordinary_executor,
     unlock_profile="all",
     include_noncombat=False,
     allow_unknown_environment=False,
     listed_build=None,
-    in_process_checkpoint_recovery=False,
-    reward_checkpoint_reload_limit=1,
-    external_combat_checkpoint_recovery=False,
-    recovery_session=False,
-    checkpoint_reload_limit=8,
+    reload_limit=8,
 ):
-    """Execute the complete original reward branch before one same-client load."""
-    execution, chain = None, None
-    external_context = (
-        recovery_session_adapter.RecoverySession(
-            raw,
-            artifacts.engine_fingerprint(engine)["sts2.dll"],
-            limit=checkpoint_reload_limit,
-            unified=recovery_session,
-        )
-        if external_combat_checkpoint_recovery or recovery_session
-        else None
-    )
-    reward_checkpoint_chain_adapter.validate_reload_limit(reward_checkpoint_reload_limit)
-    if (external_combat_checkpoint_recovery or recovery_session) and in_process_checkpoint_recovery:
-        raise ValueError("Session recovery cannot combine legacy in-process recovery")
-    if reward_checkpoint_reload_limit != 1 and in_process_checkpoint_recovery:
-        raise ValueError("Two reward loads do not support in-process recovery")
+    """Replay the raw source using one shared budget for all native restore owners."""
+    chain = None
     try:
-        source_sha = hashlib.sha256(raw).hexdigest()
         rows = recovery_source.validate_recovery_source(
             raw,
             logs,
             listed_build=listed_build,
             allow_unknown_environment=allow_unknown_environment,
         )
-        plans, unsupported = [], []
+        build_sha256 = artifacts.engine_fingerprint(engine)["sts2.dll"]
+        session = recovery_session_adapter.RecoverySession(
+            raw, build_sha256, limit=reload_limit
+        )
+        source_sha = hashlib.sha256(raw).hexdigest()
+        plans = []
         for row in rows:
             if row.get("t") != "resume":
                 continue
@@ -66,99 +50,47 @@ def convert_reward_checkpoint_replay(
                     listed_build=listed_build,
                     allow_unknown_environment=allow_unknown_environment,
                 )
-                # Validate the initial owner's grammar now; later owners need
-                # the same-session ready handoff and are never preconstructed.
+                # Later owners require a validated same-session handoff.
                 if not plan.earlier_resume_indices:
                     reward_checkpoint_execution_adapter.RewardCheckpointExecution(
-                        plan, raw, build_sha256=artifacts.engine_fingerprint(engine)["sts2.dll"]
+                        plan, raw, build_sha256=build_sha256
                     )
                 plans.append(plan)
-            except (ValueError, KeyError, TypeError) as exc:
-                unsupported.append({"resume_sequence": row["s"], "reason": str(exc)})
+            except (ValueError, KeyError, TypeError):
+                # The session tries its combat owner at the same chronological
+                # boundary. Unsupported grammar never skips a source resume.
                 continue
-        if (not plans or plans[0].earlier_resume_indices) and external_context is None:
-            # No native recovery has started. An unsupported reload shape must
-            # not discard the prefix that the ordinary converter can validate.
-            result, samples = ordinary_executor(
-                logs, engine, unlock_profile=unlock_profile, include_noncombat=include_noncombat
-            )
-            result["reward_checkpoint_execution"] = {
-                "enabled": True,
-                "status": "unsupported_plan",
-                "fallback": "ordinary",
-                "reason": "no supported raw reward recovery plan",
-                "candidates": unsupported,
-                "executed_reloads": [],
-            }
-            return result, samples
         if plans and not plans[0].earlier_resume_indices:
             chain = reward_checkpoint_chain_adapter.RewardCheckpointChain(
-                plans,
-                raw,
-                build_sha256=artifacts.engine_fingerprint(engine)["sts2.dll"],
-                reload_limit=checkpoint_reload_limit
-                if recovery_session
-                else reward_checkpoint_reload_limit,
+                plans, raw, build_sha256=build_sha256, reload_limit=reload_limit
             )
-            execution = chain.pending
-        if external_context is not None:
-            external_context.chain, external_context.plans = chain, plans
-        in_process, in_process_error = None, None
-        if in_process_checkpoint_recovery:
-            try:
-                in_process = in_process_checkpoint_adapter.InProcessCheckpointExecution(
-                    raw,
-                    after_sequence=execution.plan.resume["s"],
-                    build_sha256=artifacts.engine_fingerprint(engine)["sts2.dll"],
-                )
-            except (ValueError, KeyError, TypeError) as exc:
-                in_process_error = str(exc)
+        session.chain, session.plans = chain, plans
         result, samples = segment_execution._convert_segment(
             logs,
             engine,
             unlock_profile=unlock_profile,
             include_noncombat=include_noncombat,
-            start=(
-                SessionReplay(external_context)
-                if external_context is not None
-                else RewardReplay(
-                    execution,
-                    LegacyCombatContinuation(in_process, chain)
-                    if in_process is not None
-                    else chain,
-                )
-            ),
+            start=SessionReplay(session),
         )
-        if external_context is not None:
-            chain = external_context.chain
+        chain = session.chain
         result["reward_checkpoint_execution"] = (
             chain.audit()
             if chain is not None
             else {"enabled": True, "executed_reloads": [], "status": "no_reward_owner"}
         )
-        if external_context is not None:
-            owners = external_context.owners
-            audits = [owner.audit() for owner in owners]
-            result["external_combat_checkpoint_execution"] = {
-                "enabled": True,
-                "mode": "external_combat",
-                "steps": audits,
-                "status": "owned_chain" if owners else "unsupported_plan",
-                "reason": external_context.reason,
-                "executed_reloads": [v for audit in audits for v in audit["executed_reloads"]],
-                "actual_inputs": [v for audit in audits for v in audit["actual_inputs"]],
-            }
-        if in_process is not None:
-            result["in_process_checkpoint_execution"] = in_process.audit()
-        elif in_process_checkpoint_recovery:
-            result["in_process_checkpoint_execution"] = {
-                "enabled": True,
-                "status": "unsupported_plan",
-                "reason": in_process_error,
-                "executed_reloads": [],
-            }
+        audits = [owner.audit() for owner in session.owners]
+        result["external_combat_checkpoint_execution"] = {
+            "enabled": True,
+            "mode": "external_combat",
+            "steps": audits,
+            "status": "owned_chain" if audits else "unsupported_plan",
+            "reason": session.reason,
+            "executed_reloads": [v for audit in audits for v in audit["executed_reloads"]],
+            "actual_inputs": [v for audit in audits for v in audit["actual_inputs"]],
+        }
         return result, samples
     except Exception as exc:
+        incomplete = mark_execution_error(exc)
         return {
             "success": False,
             "error": str(exc),
@@ -166,6 +98,7 @@ def convert_reward_checkpoint_replay(
             "completed_combats": 0,
             "last_sequence": -1,
             "actions": [],
+            **({"input_search_incomplete": incomplete} if incomplete is not None else {}),
             "reward_checkpoint_execution": chain.audit()
             if chain is not None
             else {"enabled": True},

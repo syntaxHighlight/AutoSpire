@@ -40,7 +40,8 @@ class EventRewardWindow:
 
     @property
     def has_pending(self):
-        return bool(self.active_card_reward or self.pending_potion_space or self.skipped_rewards)
+        return bool(self.active_card_reward or self.pending_potion_space or self.skipped_rewards
+                    or any(not reward["completed"] for reward in self.reward_bindings))
 
     def take_active_card(self):
         proof, self.active_card_reward = self.active_card_reward, None
@@ -236,7 +237,7 @@ class EventRewardWindow:
             ],
         }
 
-    def bind_native_completion(self, reward_ref, event, sequence, state, check):
+    def bind_native_completion(self, reward_ref, event, sequence, state, check, *, model=None, deferred=False):
         reward = next(
             (
                 r
@@ -254,7 +255,7 @@ class EventRewardWindow:
                 and (
                     reward["amount"] == event.get("gold")
                     if kind == "gold"
-                    else reward.get("model_id", "").split(".", 1)[-1] == event.get("id")
+                    else reward.get("model_id", "").split(".", 1)[-1] == event.get("id", model)
                 ),
                 "event reward completion binding mismatch",
             )
@@ -270,6 +271,12 @@ class EventRewardWindow:
                     and event.get("reward_kind") == "PotionReward",
                     "event potion space reward completion mismatch",
                 )
+            if deferred:
+                self.reward_bindings.append({
+                    "native_ref": reward["ref"], "source_sequence": sequence,
+                    "completion_sequence": sequence, "reward_kind": event["reward_kind"],
+                    "completed": False,
+                })
         return reward
 
     def complete_native_reward(self, reward, event, sequence, before, state, check):
@@ -277,7 +284,15 @@ class EventRewardWindow:
             not any(r["ref"] == reward["ref"] for r in state["autospire"].get("rewards", [])),
             "event reward still pending after completion",
         )
-        self.reward_bindings.append(
+        pending = [binding for binding in self.reward_bindings
+                   if binding["native_ref"] == reward["ref"]]
+        if pending:
+            check(len(pending) == 1 and pending[0]["completed"] is False
+                  and pending[0]["completion_sequence"] == sequence,
+                  "event native reward completion reused or changed")
+            pending[0]["completed"] = True
+        else:
+            self.reward_bindings.append(
             {
                 "native_ref": reward["ref"],
                 "source_sequence": sequence,
@@ -285,7 +300,7 @@ class EventRewardWindow:
                 "reward_kind": event["reward_kind"],
                 "completed": True,
             }
-        )
+            )
         if self.pending_potion_space:
             proof = self.take_potion_space()
             retained = event_potion_inventory(before, check)

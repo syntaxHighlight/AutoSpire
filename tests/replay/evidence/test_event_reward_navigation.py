@@ -13,7 +13,8 @@ ROOT = Path(__file__).parents[3]
 
 
 def reward_run(monkeypatch, *, mode="screen", fault=None, version=6, stale_event_acquire=False,
-               special=False, special_callback=True, exit_before_proceed=False, exit_cleanup=False):
+               special=False, special_callback=True, exit_before_proceed=False, exit_cleanup=False,
+               recording_exit=False):
     initial = json.loads((ROOT / "tests/fixtures/protocol/noncombat.json").read_text())["steps"][0]["before"]
     template = json.loads((ROOT / "tests/fixtures/protocol/card-rewards.json").read_text())["steps"][2]["before"]
     event_id = "NEOW" if mode == "skip" else "BRAIN_LEECH"
@@ -225,10 +226,11 @@ def reward_run(monkeypatch, *, mode="screen", fault=None, version=6, stale_event
         acquire_index = next(i for i, e in enumerate(events) if e['t'] == 'acquire')
         events.insert(acquire_index, {'t': 'room_exit' if fault == 'reward_room_exit' else 'room',
                                      **loc, 'kind': 'event', 'id': event_id})
-    if exit_before_proceed:
+    if exit_before_proceed or recording_exit:
         # The source really chose skip, but this adapter defers its native
         # operation until PROCEED. Matching the final inventory cannot prove it.
-        events = events[:-2]
+        if exit_before_proceed:
+            events = events[:-2]
         if exit_cleanup:
             events.append(dict(t='hp', **loc, dst='player', hp=0, d=-after['player']['hp']))
         events.append(dict(t='end', **loc, terminal_reason='left_run', capture_status='complete',
@@ -288,7 +290,10 @@ def test_special_reward_starts_at_acquisition_before_counter(monkeypatch, callba
                                    "special_missing_completion", "special_duplicate_completion"])
 def test_special_reward_rejects_unverified_callback_or_completion(monkeypatch, fault):
     result, _, _ = reward_run(monkeypatch, special=True, fault=fault)
-    assert "special card reward" in result.get("error", ""), result
+    if fault in {"special_trace_floor", "special_trace_zero"}:
+        assert result["error"] == "input order: unfinished input crossed source scope", result
+    else:
+        assert "special card reward" in result.get("error", ""), result
 
 
 @pytest.mark.parametrize("mode", ["direct", "screen", "skip"])
@@ -311,12 +316,29 @@ def test_recording_exit_requires_recorded_reward_skip_to_be_executed(monkeypatch
     assert [action[0] for action in submitted] == ['choose_option', 'take_reward', 'select_card_reward']
     if mode == 'skip':
         boundary = 'recording-exit cleanup' if exit_cleanup else 'recording end'
-        assert result['error'] == boundary + ' has pending event reward', result
+        assert result['error'] == boundary + ' has pending source obligation', result
         assert not result.get('recording_end')
         assert not samples
     else:
         assert result.get('recording_end'), result
         assert not result['success'] and len(samples) == 3
+
+
+def test_recorded_skip_owns_the_single_native_leave_and_player_label(monkeypatch):
+    result, samples, submitted = reward_run(monkeypatch, mode="skip", recording_exit=True)
+    assert result.get("recording_end"), result
+    assert submitted.count(("leave_rewards",)) == 1
+    skip = next(item for item in result["input_order"] if item["operation"] == "leave_rewards")
+    proceed = next(item for item in result["input_order"] if item["operation"] == "event_navigation")
+    assert skip["source_consumed"] and skip["effects_complete"] and not skip["derived"]
+    assert proceed["derived"] and proceed["effects_complete"]
+    assert skip["ordinal"] == proceed["ordinal"]
+    leave = next(item for item in result["actions"] if item["action"] == "leave_rewards")
+    assert leave["sequence"] == skip["source_sequence"]
+    assert leave["submission_index"] > leave["source_index"]
+    assert not leave.get("mechanical")
+    labels = [item for item in samples if item["action"] == ["leave_rewards"]]
+    assert len(labels) == 1 and labels[0]["sequence"] == skip["source_sequence"]
 
 
 def test_event_gold_reward_requires_actual_matching_native_completion(monkeypatch):

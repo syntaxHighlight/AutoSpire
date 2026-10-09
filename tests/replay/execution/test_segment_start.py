@@ -8,19 +8,13 @@ import pytest
 from autospire.replay.evidence.deck_identity import DeckIdentityPlan
 from autospire.replay.execution.segment import SegmentExecution
 from autospire.replay.execution.segment_start import (
-    CombatReplay,
-    CombatRestore,
-    LegacyCombatContinuation,
     NewRun,
-    RewardReplay,
+    PreRoomRestore,
     RewardRestore,
     SessionReplay,
 )
-from autospire.replay.recovery.checkpoint_execution import CheckpointEpochSeed, CheckpointExecution
-from autospire.replay.recovery.in_process_checkpoint import InProcessCheckpointExecution
 from autospire.replay.recovery.recovery_session import RecoverySession
 from autospire.replay.recovery.reward_checkpoint_chain import RewardCheckpointChain
-from tests.replay.recovery.test_checkpoint_execution import real_plan
 from tests.replay.recovery.test_reward_checkpoint_chain import BUILD, PLANS, RAW
 from tests.replay.recovery.test_reward_checkpoint_integration import PLAN, resumed_client
 
@@ -71,33 +65,6 @@ def test_changed_source_is_rejected_during_segment_construction():
         SegmentExecution(rows, Path("unused"), start=RewardRestore(owner, epoch, client))
 
 
-@pytest.mark.parametrize("mode", ["combat", "reward"])
-def test_restored_owner_cannot_be_submitted_as_a_new_replay(mode):
-    if mode == "reward":
-        owner, _, _, _ = resumed_client()
-        origin = RewardReplay
-    else:
-        plan = real_plan()
-        owner = CheckpointExecution(plan, build_sha256="test", target=plan.restart, recover=True)
-        owner.client = object()
-        origin = CombatReplay
-    with pytest.raises(ValueError, match="replay already started"):
-        origin(owner)
-
-
-def test_combat_restore_requires_the_exact_owned_epoch_and_client():
-    plan = real_plan()
-    owner = CheckpointExecution(plan, build_sha256="test", target=plan.restart, recover=True)
-    owner.client = object()
-    epoch = CheckpointEpochSeed(owner.plan.restart, object(), "{}", "{}", "[]")
-    owner.epochs.append(epoch)
-    assert CombatRestore(owner, epoch, owner.client).epoch is epoch
-    with pytest.raises(ValueError, match="foreign checkpoint epoch or client"):
-        CombatRestore(owner, replace(epoch), owner.client)
-    with pytest.raises(ValueError, match="foreign checkpoint epoch or client"):
-        CombatRestore(owner, epoch, object())
-
-
 @pytest.mark.parametrize("pending", [None, object()])
 def test_session_rejects_missing_or_foreign_pending_reward(pending):
     chain = RewardCheckpointChain(PLANS, RAW, build_sha256=BUILD)
@@ -122,8 +89,9 @@ def test_session_rechecks_chain_changed_after_origin_construction():
 def test_reward_restore_rejects_foreign_session(fault):
     owner, epoch, client, _ = resumed_client()
     session = RecoverySession(owner.raw, owner.build_sha256, limit=4)
-    session.attempts.append({"owner": owner, "client": client,
-                             "resume_sequence": epoch.resume_source_sequence})
+    session.attempts.append(
+        {"owner": owner, "client": client, "resume_sequence": epoch.resume_source_sequence}
+    )
     if fault == "raw":
         session.raw = b"foreign"
     elif fault == "build":
@@ -157,27 +125,12 @@ def test_old_nullable_constructor_contract_is_removed():
         SegmentExecution(source_rows(), Path("unused"), checkpoint_epoch=object())
 
 
-def test_reward_restored_epoch_can_arm_its_future_legacy_combat_owner():
-    owner, epoch, client, _ = resumed_client()
-    future = InProcessCheckpointExecution(
-        owner.raw, after_sequence=owner.plan.resume["s"], build_sha256=owner.build_sha256
-    )
-    start = RewardRestore(owner, epoch, client,
-                          continuation=LegacyCombatContinuation(future))
-    run = SegmentExecution(source_rows(), Path("unused"), start=start)
-    run.client = client
-    run.initialize_engine()
-    assert run.reward_checkpoint_epoch is epoch
-    assert run.in_process_checkpoint_execution is future
-    assert run.in_process_checkpoint_epoch is None
-    assert run.segment_start_sequence == epoch.start_source_sequence
-
-
 def test_checkpoint_origin_rejects_an_incomplete_owner_source():
     owner, epoch, client, _ = resumed_client()
     with pytest.raises(ValueError, match="reward checkpoint source rows changed"):
-        SegmentExecution(source_rows()[:1], Path("unused"),
-                         start=RewardRestore(owner, epoch, client))
+        SegmentExecution(
+            source_rows()[:1], Path("unused"), start=RewardRestore(owner, epoch, client)
+        )
 
 
 def test_reward_restored_epoch_can_continue_its_reserved_session():
@@ -190,3 +143,39 @@ def test_reward_restored_epoch_can_continue_its_reserved_session():
     session.attempts[-1]["owner"] = object()
     with pytest.raises(ValueError, match="lacks this restored owner's reservation"):
         SegmentExecution(source_rows(), Path("unused"), start=start)
+
+
+@pytest.mark.parametrize("fault", [None, "epoch", "client", "missing_session"])
+def test_external_restore_retains_epoch_client_and_session_ownership(fault):
+    from tests.replay.recovery.test_external_combat_checkpoint import (
+        abandoned_attempt,
+        entered,
+        synthetic_restored_opening,
+    )
+
+    owner, chain, client, frames, labels = entered()
+    before = frames["action1947-after-before-exit1954"]
+    owner.prove_source_teardown(
+        before, windows_idle=True, abandoned_attempt=abandoned_attempt(owner)
+    )
+    after = synthetic_restored_opening(owner, frames)
+    client.restore_replay_checkpoint = lambda *args, **kwargs: after
+    epoch = owner.restore(client, before, noncombat=labels, discarded_pending=5, windows_idle=True)
+    session = RecoverySession(owner.raw, owner.build_sha256, limit=4)
+    for step in chain.steps:
+        session.reserve(step, step.plan.resume["s"], client)
+    session.reserve(owner, epoch.resume_source_sequence, client)
+    if fault == "epoch":
+        epoch = replace(epoch)
+    elif fault == "client":
+        client = object()
+    elif fault == "missing_session":
+        session = None
+    if fault is None:
+        start = PreRoomRestore(owner, epoch, client, noncombat=labels, continuation=session)
+        run = SegmentExecution(owner.rows, Path("unused"), start=start)
+        assert run.external_combat_execution is owner
+        assert run.external_combat_checkpoint_context is session
+    else:
+        with pytest.raises(ValueError, match="foreign in-process checkpoint|requires its recovery"):
+            PreRoomRestore(owner, epoch, client, continuation=session)

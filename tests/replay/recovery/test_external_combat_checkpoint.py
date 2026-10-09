@@ -13,9 +13,6 @@ from pathlib import Path
 
 import pytest
 
-import autospire.replay.execution.artifacts as execution_artifacts
-import autospire.replay.execution.command as execution_command
-import autospire.replay.execution.workers as execution_workers
 from autospire.game.actions import ActionSpace
 from autospire.game.wire import decision_response
 from autospire.replay.recovery.in_process_checkpoint import (
@@ -405,66 +402,6 @@ def test_actual_restored_reference_gate_checks_map_separately_without_prefix_wai
         old["future_native_object"] = new["future_native_object"] = {"ref": "map:1:999:999"}
     with pytest.raises(ValueError):
         value.validate_restored_boundary(actual["before"], actual["after"])
-
-
-@pytest.mark.parametrize("args", [[],
-    ["--reward-checkpoint-recovery", "--reward-checkpoint-reload-limit", "2", "--in-process-checkpoint-recovery"]])
-def test_explicit_external_cli_cannot_change_legacy_in_process_mode(monkeypatch, tmp_path, args):
-    import sys
-
-    monkeypatch.setattr(sys, "argv", ["convert", "--dataset", str(tmp_path), "--engine", str(tmp_path),
-                                      "--external-combat-checkpoint-recovery", *args])
-    with pytest.raises(SystemExit) as error:
-        execution_command.main()
-    assert error.value.code == 2
-
-
-@pytest.mark.parametrize("enabled,fault,reused", [(False, None, True), (False, "missing_flag", True),
-    (False, "integer_flag", False), (True, None, True), (True, "missing_flag", False),
-    (True, "integer_flag", False), (True, "missing_fingerprint", False)])
-def test_external_cache_requires_boolean_mode_and_own_helper_fingerprint(monkeypatch, tmp_path, enabled, fault, reused):
-    import sys
-
-    import autospire.replay.execution.converter as converter
-    raw = json.dumps({"t": "header", "replay_version": 7, "build_id_full": "v0.111.0+41cef1ea",
-        "player_count": 1, "character": "IRONCLAD", "game_mode": "standard", "modifiers": [],
-        "floor": 0, "ascension": 0, "seed": "fixture", "mods": []}).encode()
-    source = tmp_path / "source.gz"
-    source.write_bytes(gzip.compress(raw))
-    (tmp_path / "manifest.json").write_text(json.dumps({"runs": [{"run_hash": "test", "path": str(source),
-        "win": False, "sha256": hashlib.sha256(raw).hexdigest()}]}))
-    monkeypatch.setattr(execution_artifacts, "engine_fingerprint", lambda _: {"engine": "fixture"})
-    monkeypatch.setattr(converter, "convert", lambda *a, **k: ({"samples": 0, "success": False}, []))
-    argv = ["convert", "--dataset", str(tmp_path), "--engine", "unused"]
-    if enabled:
-        argv.extend(["--reward-checkpoint-recovery", "--reward-checkpoint-reload-limit", "2",
-                     "--external-combat-checkpoint-recovery"])
-    monkeypatch.setattr(sys, "argv", argv + ["--run-hash", "test"])
-    execution_command.main()
-    output = tmp_path / "converted/test.result.json"
-    result = json.loads(output.read_text())
-    if fault == "missing_flag":
-        result.pop("external_combat_checkpoint_recovery")
-    elif fault == "integer_flag":
-        result["external_combat_checkpoint_recovery"] = int(enabled)
-    elif fault == "missing_fingerprint":
-        result.pop("external_combat_checkpoint_execution_fingerprint")
-    output.write_text(json.dumps(result))
-    workers = []
-
-    class Worker:
-        returncode = 1
-
-        def __init__(self, *a, **k):
-            workers.append(a)
-
-        def communicate(self, **k):
-            return "", "fixture worker"
-
-    monkeypatch.setattr(execution_workers.subprocess, "Popen", Worker)
-    monkeypatch.setattr(sys, "argv", argv + ["--reuse"])
-    execution_command.main()
-    assert len(workers) == (0 if reused else 1)
 
 
 @pytest.mark.parametrize("kind", ["hit", "attack", "block", "unknown_future_effect", "power_lost"])

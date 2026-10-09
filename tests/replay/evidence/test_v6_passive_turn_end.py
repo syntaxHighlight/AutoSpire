@@ -363,11 +363,12 @@ def test_nonfatal_hand_damage_uses_real_end_turn_once(monkeypatch, loss):
     assert result["checks"]["v6_passive_player_damage"] == 1
 
 
-def test_terminal_orb_requires_actual_input_and_complete_combat(monkeypatch):
-    (result, _), commands = replay(monkeypatch, terminal=True)
-    assert result["error"] == "validated reload boundary", result
-    assert commands == [("end_turn",)] and result["completed_combats"] == 1
-    assert result["recovered_passive_turn_ends"][0]["terminal"]
+def test_terminal_orb_without_recorded_input_stops_before_submission(monkeypatch):
+    (result, samples), commands = replay(monkeypatch, terminal=True)
+    assert result["error"] == "source creature event absent from native history", result
+    assert commands == [] and result["completed_combats"] == 0
+    assert samples == []
+    assert result["recovered_passive_turn_ends"] == []
 
 
 def test_existing_explicit_orb_input_keeps_victory_before_next_round(monkeypatch):

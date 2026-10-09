@@ -10,9 +10,10 @@ import json
 import re
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import lru_cache
 from typing import Any, NoReturn, cast
 
-from autospire.replay.evidence.opening_rng import SOURCE_RNG_STREAMS
+from autospire.replay.evidence.source_rng import SOURCE_RNG_STREAMS
 from autospire.replay.validation.admission import admit_replay
 
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -88,6 +89,12 @@ def _decode(raw: bytes) -> list[dict[str, Any]]:
     return rows
 
 
+@lru_cache(maxsize=2)
+def _source_rows(raw: bytes) -> tuple[str, ...]:
+    """Retain only immutable, strictly decoded source rows for recent recordings."""
+    return tuple(_json(row) for row in _decode(raw))
+
+
 @dataclass(frozen=True, slots=True)
 class RewardSourceRange:
     """Half-open array positions; raw recorder sequence is retained separately."""
@@ -142,7 +149,7 @@ class RewardRestartPlan:
             "source digest changed",
         )
         _require(
-            tuple(_json(row) for row in _decode(raw)) == self.source_rows_json,
+            _source_rows(raw) == self.source_rows_json,
             "source rows changed",
         )
 
@@ -299,7 +306,24 @@ def plan_reward_restart(
         and hashlib.sha256(raw_source).hexdigest() == source_sha256,
         "source digest mismatch",
     )
-    rows = _decode(raw_source)
+    # Cache immutable plans only. Unsupported argument types still pass through
+    # the normal validators rather than failing while hashing a cache key.
+    planner = (
+        _cached_plan_reward_restart
+        if type(resume_sequence) is int and type(listed_build) in (str, type(None))
+        and type(allow_unknown_environment) is bool
+        else _plan_reward_restart
+    )
+    return planner(raw_source, source_sha256, resume_sequence, listed_build,
+                   allow_unknown_environment)
+
+
+def _plan_reward_restart(
+    raw_source: bytes, source_sha256: str, resume_sequence: int,
+    listed_build: object, allow_unknown_environment: bool,
+) -> RewardRestartPlan:
+    source_rows = _source_rows(raw_source)
+    rows = [json.loads(row) for row in source_rows]
     admission = admit_replay(
         rows, listed_build, allow_unknown_environment=allow_unknown_environment
     )
@@ -599,7 +623,7 @@ def plan_reward_restart(
         )
     return RewardRestartPlan(
         source_sha256,
-        tuple(_json(row) for row in rows),
+        source_rows,
         room_i,
         start_i,
         ce,
@@ -618,3 +642,6 @@ def plan_reward_restart(
         None if potions is None else _json(potions),
         listed_build if isinstance(listed_build, str) else None,
     )
+
+
+_cached_plan_reward_restart = lru_cache(maxsize=4, typed=True)(_plan_reward_restart)

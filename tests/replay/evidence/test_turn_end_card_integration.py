@@ -372,7 +372,7 @@ def test_recorded_early_departure_still_requires_actual_native_departure(monkeyp
         assert not samples and result["completed_combats"] == 0, result
 
 
-def passive_with_journal(monkeypatch, *, fault=None, terminal=False):
+def passive_with_journal(monkeypatch, *, fault=None, terminal=False, explicit=False):
     import inspect
 
     import tests.replay.evidence.test_v6_passive_turn_end as passive
@@ -417,7 +417,7 @@ def passive_with_journal(monkeypatch, *, fault=None, terminal=False):
         return real(logs, engine)
 
     monkeypatch.setattr(passive.execution_segment, "_convert_segment", convert)
-    return passive.replay(monkeypatch, terminal=terminal)
+    return passive.replay(monkeypatch, terminal=terminal, fault="explicit_terminal" if explicit else None)
 
 
 def test_v7_source_flush_before_end_turn_uses_one_recorded_input(monkeypatch):
@@ -517,7 +517,7 @@ def test_early_window_eof_cannot_submit_partial_combat(monkeypatch):
 
 
 def test_terminal_empty_journal_keeps_existing_orb_proof(monkeypatch):
-    (result, _), commands = passive_with_journal(monkeypatch, terminal=True)
+    (result, _), commands = passive_with_journal(monkeypatch, terminal=True, explicit=True)
     assert result["error"] == "validated reload boundary", result
     assert result["completed_combats"] == 1 and commands == [("end_turn",)]
     assert result["turn_end_card_cursor"] == 0
@@ -525,7 +525,7 @@ def test_terminal_empty_journal_keeps_existing_orb_proof(monkeypatch):
 
 def test_terminal_without_flush_cannot_swallow_completed_operations(monkeypatch):
     (result, samples), commands = passive_with_journal(
-        monkeypatch, terminal=True, fault="terminal_operations"
+        monkeypatch, terminal=True, explicit=True, fault="terminal_operations"
     )
     assert not samples and commands == [("end_turn",)]
     assert "lacks native flush" in result["error"], result

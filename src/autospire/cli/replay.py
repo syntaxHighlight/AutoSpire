@@ -20,6 +20,7 @@ def main(argv=None):
     parser.add_argument('--workers', type=int)
     parser.add_argument('--worker-timeout', type=float, help='每条来源转换的总超时，秒')
     parser.add_argument('--reload-limit', type=int, help='每次原生执行允许的恢复次数')
+    parser.add_argument('--search-limit', type=int, help='额外候选重放和引擎启动上限，0 关闭重试')
     parser.add_argument('--recovery', choices=['auto', 'off'])
     parser.add_argument('--include-noncombat', action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument('--reuse', action=argparse.BooleanOptionalAction, default=None)

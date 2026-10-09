@@ -1,6 +1,7 @@
 """Accepted event-page baseline and explicit effect checkpoint."""
 
 import collections
+from copy import deepcopy
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -43,6 +44,9 @@ class EventChoiceStage:
 
     def check_effects(self, logs, index, state, deck_cards, sequence, checks, check):
         effects = logs[self.source_index + 1 : index]
+        return self.check_effect_rows(effects, state, deck_cards, sequence, checks, check)
+
+    def check_effect_rows(self, effects, state, deck_cards, sequence, checks, check):
         check(
             all(
                 all(effect.get(k, getattr(self, k)) == getattr(self, k) for k in ("act", "floor"))
@@ -121,3 +125,31 @@ class EventChoiceStage:
             "effect_sequences": [effect["s"] for effect in effects],
             "origin": "v6_native_event_effect_checkpoint",
         }
+
+
+class EventEffectJournal:
+    """Keep each page's evidence until event exit; later pages cannot mask it."""
+
+    def __init__(self):
+        self.pending = []
+
+    def capture(self, choice, logs, index, state, deck, sequence, resource_errors):
+        self.pending.append(deepcopy((
+            choice, logs[choice.source_index + 1:index],
+            {"autospire": {"relics": state["autospire"]["relics"]}}, deck, sequence, resource_errors,
+        )))
+
+    def settle(self, run):
+        checks = collections.Counter()
+        proofs = []
+        for choice, effects, state, deck, sequence, errors in self.pending:
+            for error in errors:
+                run.check(False, error)
+            proofs.append(choice.check_effect_rows(effects, state, deck, sequence, checks, run.check))
+        for proof in proofs:
+            proof["observed_at_sequence"] = proof["checked_at_sequence"]
+            proof["checked_at_sequence"] = run.seq
+        run.validated_event_stages.extend(proofs)
+        run.checks.update(checks)
+        run.checks["completed_event_checkpoint"] += len(proofs)
+        self.pending.clear()

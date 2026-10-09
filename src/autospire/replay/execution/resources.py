@@ -10,7 +10,7 @@ from autospire.replay.evidence.v6_hp import (
     plan_book_shop_heal,
 )
 
-from .boundaries import require_source_idle
+from .boundaries import require_recording_cleanup
 
 
 class ResourceLedger:
@@ -44,12 +44,12 @@ class ResourceLedger:
         self.resume_hp_updated = False
         self.resume_gold_updated = False
 
-    def seed_saved(self, saved, *, allow_missing_potion_id=False):
+    def seed_saved(self, saved):
         self.expected_hp, self.expected_gold = saved["current_hp"], saved["gold"]
         self.expected_potions = collections.Counter(
             potion["id"].split(".", 1)[1]
             for potion in saved.get("potions", [])
-            if potion is not None and (not allow_missing_potion_id or potion.get("id") is not None)
+            if potion is not None
         )
 
     def before_source(self):
@@ -268,9 +268,7 @@ class ResourceLedger:
             if terminal_adapter.recording_exit_hp_cleanup(
                 run.logs, run.index, run.state, recorder_version=run.recorder_version
             ):
-                require_source_idle(run, "recording-exit cleanup", allow_finished_combat=True)
-                run.require_native_obligations_idle("recording-exit cleanup")
-                run.inputs.checkpoint(run)
+                require_recording_cleanup(run)
                 self.normalized_hp.append(
                     {
                         "sequence": run.seq,
@@ -300,10 +298,6 @@ class ResourceLedger:
                 expected_hp=self.expected_hp,
             )
             if book_heal is not None:
-                run.check(
-                    run.checkpoint_execution is None,
-                    "Book shop healing unsupported with checkpoint resource owner",
-                )
                 run.inputs.checkpoint(
                     run
                 )  # Prove the real prior HP and all existing consumers first.

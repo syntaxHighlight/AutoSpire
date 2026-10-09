@@ -371,9 +371,10 @@ def mapped_selection_run(monkeypatch, *, version, typed=True, fault=None, combat
         1, identity.frozen(room), 4, identity.frozen(source[4]), identity.frozen(source[4]))
     picked = old[:2] if fault == "retired" or combat else saved[:2]
     selected_indices = [0, 1]
-    if fault == "alias":
+    if fault in {"alias", "reordered_offer"}:
         duplicate = next(i for i, card in enumerate(saved) if i > 1 and card["id"] == saved[0]["id"])
-        selected_indices[0] = duplicate
+        if fault == "reordered_offer":
+            selected_indices[0] = duplicate
     canonical = [header, source[3],
                  {"t": "outcome", "s": 5, "act": 1, "floor": 1, "outcome": "chosen",
                   "decision_type": "event", "option_id": "MORPHIC_GROVE.pages.INITIAL.options.GROUP"}]
@@ -383,8 +384,10 @@ def mapped_selection_run(monkeypatch, *, version, typed=True, fault=None, combat
         for card, index in zip(pick["cards"], selected_indices):
             card["option_index"] = index
         offered = copy.deepcopy(old if fault == "retired" else saved)
-        if fault == "alias":
+        if fault == "reordered_offer":
             offered[0]["c"], offered[duplicate]["c"] = offered[duplicate]["c"], offered[0]["c"]
+        elif fault == "alias":
+            offered[duplicate]["c"] = offered[0]["c"]
         canonical.append({"t": "decision", "s": 6, "decision_id": 1, "decision_type": "deck_select_transform",
                           "options": [{"option_index": i, "option_kind": "card", "option_id": card["id"],
                                        "instance_id": card["c"], "up": card["up"],
@@ -409,9 +412,9 @@ def mapped_selection_run(monkeypatch, *, version, typed=True, fault=None, combat
                           "id": target["kind"].split(".", 1)[1], "up": target["upgrade"],
                           "option_index": option["index"]})
     plan = identity.DeckIdentityPlan.create(source, canonical, [(1, (proof,))])
-    selected = [{k: native[i][k] for k in ("ref", "kind", "upgrade")} for i in selected_indices]
+    selected = [{k: native[i][k] for k in ("ref", "kind", "upgrade")} for i in range(2)]
     initial["replay_evidence"] = prompt["replay_evidence"] = {"selections": []}
-    finished["replay_evidence"] = {"selections": [selected]}
+    finished["replay_evidence"] = {"selections": [] if acquisition is not None else [selected]}
     if combat:
         # A completed combat selection uses physically distinct clones even if
         # their source CIDs overlap retired permanent IDs.
@@ -432,7 +435,16 @@ def mapped_selection_run(monkeypatch, *, version, typed=True, fault=None, combat
             return initial
         def submit(self, prefix, **kwargs):
             commands.append(list(prefix))
-            return prompt if len(commands) == 1 else finished
+            if len(commands) == 1:
+                return prompt
+            response = copy.deepcopy(finished)
+            if prefix[0] == "select_cards":
+                by_ref = {card["ref"]: card for card in prompt["autospire"]["cards"]}
+                response["replay_evidence"]["selections"] = [[
+                    {key: by_ref[ref][key] for key in ("ref", "kind", "upgrade")}
+                    for ref in prefix[1:-1]
+                ]]
+            return response
 
     monkeypatch.setattr(execution_segment, "EngineClient", Client)
     result, samples = execution_segment._convert_segment(canonical, ROOT, start=NewRun(plan))
@@ -446,7 +458,8 @@ def mapped_selection_run(monkeypatch, *, version, typed=True, fault=None, combat
 def test_mapped_permanent_selection_uses_ledger_before_native_input(monkeypatch, version, typed, fault):
     result, commands, selected = mapped_selection_run(monkeypatch, version=version, typed=typed, fault=fault)
     if fault:
-        assert "retired permanent identity" in result["error"], result
+        assert result["error"] == ("native deck offer identity mismatch" if typed
+                                   else "deck identity: invalid or retired permanent identity"), result
         assert len(commands) == 1 and "native_selection" not in result["checks"]
     else:
         assert result["error"] == "missing terminal", result
@@ -457,14 +470,26 @@ def test_mapped_permanent_selection_uses_ledger_before_native_input(monkeypatch,
 @pytest.mark.parametrize("version", [6, 7])
 def test_typed_mapped_permanent_selection_rejects_same_kind_native_alias(monkeypatch, version):
     result, commands, _ = mapped_selection_run(monkeypatch, version=version, fault="alias")
-    assert result["error"] == "native deck offer identity mismatch", result
+    assert result["error"] == "invalid deck selection instance", result
     assert len(commands) == 1
+
+
+@pytest.mark.parametrize("version", [6, 7])
+def test_typed_mapped_permanent_selection_follows_cid_through_reordered_offer(monkeypatch, version):
+    result, commands, selected = mapped_selection_run(
+        monkeypatch, version=version, fault="reordered_offer",
+    )
+    assert result["error"] == "missing terminal", result
+    assert commands[1] == ["select_cards", *(card["ref"] for card in selected), "finish"]
+    assert result["checks"]["native_selection"] == 1
 
 
 @pytest.mark.parametrize("version", [6, 7])
 def test_retired_permanent_cids_do_not_guard_completed_combat_clone_selection(monkeypatch, version):
     result, commands, _ = mapped_selection_run(monkeypatch, version=version, typed=False, combat=True)
-    assert result["error"] == "missing terminal", result
+    # The older native choice is consumed successfully. Its still-open nested
+    # prompt has no recorded input and cannot complete the initiating event.
+    assert result["error"] == "input order: unfinished source input", result
     assert len(commands) == 1 and result["checks"]["native_selection_before_nested_prompt"] == 1
 
 

@@ -6,7 +6,6 @@ from autospire.replay.evidence.source_cards import (
     opening_card_refs,
     retained_hand,
 )
-from autospire.replay.evidence.source_turns import auto_play_turn_end, source_combat_round
 
 
 class CombatExecution:
@@ -159,30 +158,14 @@ class CombatExecution:
         self.blocked_auto.consume_source(self, self.e)
 
     def apply_automatic_play(self):
-        entries = self.state.get("replay_evidence", {}).get("played_cards")
-        if (
-            self.e.get("auto")
-            and entries is not None
-            and self.played_cursor == len(entries)
-            and self.state["decision"] == "combat_play"
-            and self.inputs.submitted_turn_end is None
-        ):
-            # The recorder writes end_turn after native turn-end effects.
-            # Look only through passive effects, never across another input
-            # or a combat/turn boundary, and still verify every native play.
-            boundary = auto_play_turn_end(self.logs, self.index)
-            if boundary is not None:
-                self.inputs.act(self, ("end_turn",))
-                self.inputs.submitted_turn_end = boundary
-                self.checks["early_turn_end"] += 1
         destination = self.consume_play(self.e)
         if self.e["c"] in self.expected_hand and destination != "hand":
             self.expected_hand.remove(self.e["c"])
 
     def apply_manual_play(self):
         preplay_completion = self.preplay.prepare_completion(self)
-        if preplay_completion is None:
-            self.inputs.submit_manual_play(self, self.e, self.index)
+        self.check(self.combat_inputs.order.lookup(self.index, "manual_play") is not None,
+                   "unorganized manual play input")
         destination = self.consume_play(self.e)
         if destination != "hand":
             self.expected_hand.remove(self.e["c"])
@@ -205,32 +188,6 @@ class CombatExecution:
         self.check_flush_hand()
         if self.turn_end_cards.available:
             entries = self.state["replay_evidence"].get("hand_flushes", [])
-            if self.recorder_version == 7 and len(entries) == self.flush_cursor:
-                # v7 records AfterFlush before the player end_turn
-                # completion. Submit that recorded input first, then
-                # validate this source partition against its receipt.
-                boundary = auto_play_turn_end(self.logs, self.index)
-                completion = next(
-                    (row for row in self.logs[self.index + 1 :] if row.get("s") == boundary), None
-                )
-                self.check(
-                    self.inputs.submitted_turn_end is None
-                    and self.turn_end_cards.pending_input is None
-                    and self.state.get("decision") == "combat_play"
-                    and completion is not None
-                    and source_combat_round(completion, self.recorder_version) is not None
-                    and source_combat_round(completion, self.recorder_version)
-                    == self.state.get("round"),
-                    "unbound v7 flush before end turn",
-                )
-                self.inputs.act(
-                    self,
-                    ("end_turn",),
-                    source_sequence=boundary,
-                    action_origin="v7_flush_before_recorded_end_turn",
-                )
-                self.inputs.submitted_turn_end = boundary
-                entries = self.state["replay_evidence"].get("hand_flushes", [])
             self.check(
                 len(entries) == self.flush_cursor + 1, "missing or ambiguous turn-end native flush"
             )
@@ -250,12 +207,10 @@ class CombatExecution:
         self.checks["flush_boundary"] += 1
 
     def apply_end_turn(self):
-        if self.inputs.submitted_turn_end is not None:
-            self.check(self.inputs.submitted_turn_end == self.seq, "end turn boundary mismatch")
-            self.passive_hp.consume_end_turn(self)
-            self.inputs.submitted_turn_end = None
-        else:
-            self.inputs.act(self, ("end_turn",))
+        self.check(self.combat_inputs.pending_turn is not None
+                   and self.combat_inputs.pending_turn.completion_index == self.index,
+                   "unorganized end turn input")
+        self.passive_hp.consume_end_turn(self)
         if self.recorder_version == 6:
             self.recover_legacy_flush(self.e)
 
@@ -398,13 +353,25 @@ class CombatExecution:
             and self.creature_ledger.combat_ref
             == self.effect_potion.pending["window"].plan.domain[1]
         )
-        defer_effect_hp = defer_effect_hp or (
-            self.passive_turn.pending is not None
-            and self.passive_turn.pending["terminal"]
-            and self.creature_ledger.combat_ref == self.passive_turn.pending["combat_ref"]
-        )
         self.check_v6_history(defer_effect_hp=defer_effect_hp)
         self.check(not self.resources.unresolved_turn_energy, "unresolved terminal energy")
+        if (self.e.get('result') == 'loss' and self.state['decision'] == 'combat_play'
+                and self.index + 1 == len(self.logs) - 1):
+            end = self.logs[-1]
+            if (end.get('t') == 'end' and end.get('terminal_reason') == 'left_run'
+                    and end.get('capture_status') == 'complete'
+                    and end.get('is_game_over') is False
+                    and type(end.get('hp')) is int and end['hp'] > 0
+                    and all(end.get(key) == self.state['player'].get(key)
+                            for key in ('hp', 'max_hp'))
+                    and any(row.get('t') == 'death' and row.get('tgt') == 'player'
+                            and row.get('killed_by') == 'RUN_MANAGER'
+                            and row.get('removal_prevented') is False
+                            for row in self.logs[max(0, self.index - 8):self.index])):
+                # Quit cleanup reports loss while the live simulation remains
+                # in combat. It proves neither death nor a completed combat;
+                # stop without committing that attempt's pending labels.
+                raise ValueError('incomplete combat recording exit')
         self.check(
             self.state["decision"]
             == ("game_over" if self.e["result"] == "loss" else "reward_screen"),

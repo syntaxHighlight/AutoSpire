@@ -11,7 +11,6 @@ import autospire.replay.evidence.effect_cleanup as effect_cleanup_adapter
 import autospire.replay.evidence.effect_potion as effect_potion_adapter
 import autospire.replay.evidence.energy as energy_adapter
 import autospire.replay.evidence.gold as gold_adapter
-import autospire.replay.evidence.opening_rng as opening_rng_adapter
 import autospire.replay.evidence.potion_input as potion_input_adapter
 import autospire.replay.evidence.potion_marker as potion_marker_adapter
 import autospire.replay.evidence.potion_selection as potion_selection_adapter
@@ -20,12 +19,10 @@ import autospire.replay.evidence.power_potion as power_potion_adapter
 import autospire.replay.evidence.preplay as preplay_adapter
 import autospire.replay.evidence.saved_properties as saved_properties_adapter
 import autospire.replay.evidence.shop_relic as shop_relic_adapter
+import autospire.replay.evidence.source_rng as source_rng_adapter
 import autospire.replay.evidence.terminal as terminal_adapter
 import autospire.replay.evidence.turn_end_cards as turn_end_card_adapter
 import autospire.replay.evidence.v6_hp as hp_adapter
-import autospire.replay.recovery.checkpoint as checkpoint_adapter
-import autospire.replay.recovery.checkpoint_execution as checkpoint_execution_adapter
-import autospire.replay.recovery.checkpoint_plan as checkpoint_plan_adapter
 import autospire.replay.recovery.in_process_checkpoint as in_process_checkpoint_adapter
 import autospire.replay.recovery.recovery_session as recovery_session_adapter
 import autospire.replay.recovery.remap_candidates as remap_candidates_adapter
@@ -33,6 +30,7 @@ import autospire.replay.recovery.reward_checkpoint as reward_checkpoint_adapter
 import autospire.replay.recovery.reward_checkpoint_chain as reward_checkpoint_chain_adapter
 import autospire.replay.recovery.reward_checkpoint_execution as reward_checkpoint_execution_adapter
 import autospire.replay.recovery.reward_restart_plan as reward_checkpoint_plan_adapter
+import autospire.replay.recovery.saved_snapshot as saved_snapshot_adapter
 
 
 def module_fingerprint(module):
@@ -71,16 +69,6 @@ def engine_fingerprint(engine):
 
 
 def _conversion_artifacts(args):
-    checkpoint_execution_fingerprint = {
-        name: module_fingerprint(module)
-        for name, module in (
-            ("execution", checkpoint_execution_adapter),
-            ("checkpoint", checkpoint_adapter),
-            ("plan", checkpoint_plan_adapter),
-            ("opening_rng", opening_rng_adapter),
-            ("client", engine_client_adapter),
-        )
-    }
     reward_checkpoint_execution_fingerprint = {
         name: module_fingerprint(module)
         for name, module in (
@@ -95,7 +83,7 @@ def _conversion_artifacts(args):
             ("saved_properties", saved_properties_adapter),
         )
     }
-    in_process_checkpoint_execution_fingerprint = {
+    session_execution_fingerprint = {
         name: module_fingerprint(module)
         for name, module in (
             ("execution", in_process_checkpoint_adapter),
@@ -122,19 +110,25 @@ def _conversion_artifacts(args):
         "turn_end_card_adapter_sha256": module_fingerprint(turn_end_card_adapter),
         "blocked_auto_adapter_sha256": module_fingerprint(blocked_auto_adapter),
         "deck_identity_adapter_sha256": module_fingerprint(deck_identity_adapter),
-        "checkpoint_execution_fingerprint": checkpoint_execution_fingerprint,
-        "checkpoint_recovery": args.checkpoint_recovery,
+        "checkpoint_execution_fingerprint": None,
+        "checkpoint_recovery": False,
         "reward_checkpoint_execution_fingerprint": reward_checkpoint_execution_fingerprint,
-        "reward_checkpoint_recovery": args.reward_checkpoint_recovery,
-        "reward_checkpoint_reload_limit": args.reward_checkpoint_reload_limit,
-        "in_process_checkpoint_recovery": args.in_process_checkpoint_recovery,
-        "in_process_checkpoint_execution_fingerprint": in_process_checkpoint_execution_fingerprint,
-        "external_combat_checkpoint_recovery": args.external_combat_checkpoint_recovery,
-        "recovery_session": args.recovery_session,
-        "checkpoint_reload_limit": args.checkpoint_reload_limit
-        if args.external_combat_checkpoint_recovery
-        else None,
-        "external_combat_checkpoint_execution_fingerprint": in_process_checkpoint_execution_fingerprint,
+        "reward_checkpoint_recovery": args.recovery == "auto",
+        "reward_checkpoint_reload_limit": args.reload_limit if args.recovery == "auto" else 1,
+        "in_process_checkpoint_recovery": False,
+        "in_process_checkpoint_execution_fingerprint": None,
+        "external_combat_checkpoint_recovery": args.recovery == "auto",
+        "recovery_session": args.recovery == "auto",
+        "checkpoint_reload_limit": args.reload_limit if args.recovery == "auto" else None,
+        "external_combat_checkpoint_execution_fingerprint": session_execution_fingerprint,
+        "recovery_execution_fingerprint": {
+            **session_execution_fingerprint,
+            "saved_snapshot": module_fingerprint(saved_snapshot_adapter),
+            "source_rng": module_fingerprint(source_rng_adapter),
+        },
+        "recovery": args.recovery,
+        "reload_limit": args.reload_limit,
+        "search_limit": getattr(args, "search_limit", 32),
         "effect_potion_adapter_sha256": potion_adapter_fingerprint(effect_potion_adapter),
         "allow_unknown_environment": args.allow_unknown_environment,
         "sample_scope": "combat_and_checked_noncombat_v1" if args.include_noncombat else "combat",

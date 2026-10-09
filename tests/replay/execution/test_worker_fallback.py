@@ -94,14 +94,14 @@ def test_cli_sink_enriches_owned_copy_before_native_failure(tmp_path, monkeypatc
         reason=None, environment='known', unknown_environment_headers=(), recorder_versions=(7,), eligibility_version=1))
     result = {'samples': 1, 'completed_combats': 1, 'success': False,
               'recovery_strategy': {'selected': 'reconstruction', 'reason': 'native_not_needed'}}
-    samples = [{'sequence': 3}]
+    samples = [{'sequence': 3, 'observation': {'nested': [1, 2]}}]
     original = deepcopy((result, samples))
     def convert(*args, recovery_baseline_sink, **kwargs):
         recovery_baseline_sink((result, samples))
         raise RuntimeError('native worker died')
     monkeypatch.setattr(converter, 'convert', convert)
     monkeypatch.setattr(sys, 'argv', ['converter', '--dataset', str(tmp_path), '--engine', str(tmp_path),
-                                    '--run-hash', 'source', '--recovery-session'])
+                                    '--run-hash', 'source', '--recovery', 'auto'])
     with pytest.raises(RuntimeError, match='native worker died'):
         execution_command.main()
     actual, saved = execution_bundles.read_conversion_bundle(tmp_path / 'converted', 'source')
@@ -111,7 +111,7 @@ def test_cli_sink_enriches_owned_copy_before_native_failure(tmp_path, monkeypatc
     assert saved[0]['replay_profile'] == profile and saved[0]['source_admission'] == actual['source_admission']
 
 
-@pytest.mark.parametrize('selected', ['reconstruction', 'legacy_in_process'])
+@pytest.mark.parametrize('selected', ['reconstruction'])
 def test_interrupted_native_publication_retains_separate_committed_baseline(tmp_path, selected):
     worker = tmp_path / 'nonce'
     baseline = {'run_hash': 'source', 'samples': 1, 'completed_combats': 1,

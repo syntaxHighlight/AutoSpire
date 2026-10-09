@@ -36,6 +36,7 @@ def test_defaults_and_paths_are_relative_to_project_root(tmp_path: Path) -> None
         "worker_timeout": 180,
         "recovery": "auto",
         "reload_limit": 8,
+        "search_limit": 32,
         "include_noncombat": True,
         "reuse": True,
     }
@@ -49,6 +50,7 @@ def test_overrides_preserve_explicit_false_and_ignore_none(tmp_path: Path) -> No
         "include_noncombat": False,
         "reuse": False,
         "reload_limit": 1,
+        "search_limit": 0,
         "output": Path("override"),
         "recovery": "off",
         "worker_timeout": 0.5,
@@ -57,6 +59,7 @@ def test_overrides_preserve_explicit_false_and_ignore_none(tmp_path: Path) -> No
     assert config["include_noncombat"] is False
     assert config["reuse"] is False
     assert config["reload_limit"] == 1
+    assert config["search_limit"] == 0
     assert config["output"] == str(tmp_path / "override")
     assert config["recovery"] == "off"
     assert config["worker_timeout"] == 0.5
@@ -69,6 +72,9 @@ def test_overrides_preserve_explicit_false_and_ignore_none(tmp_path: Path) -> No
     ("reload_limit", False, "reload_limit"),
     ("reload_limit", 0, "reload_limit"),
     ("reload_limit", -1, "reload_limit"),
+    ("search_limit", -1, "search_limit"),
+    ("search_limit", True, "search_limit"),
+    ("search_limit", 1.5, "search_limit"),
     ("worker_timeout", True, "worker_timeout"),
     ("worker_timeout", 0, "worker_timeout"),
     ("worker_timeout", float("inf"), "worker_timeout"),

@@ -129,13 +129,6 @@ def start_combat(run):
     run.check(run.state["decision"] in {"combat_play", "card_select"}, "expected combat start")
     _reset_combat_tracking(run)
     _bind_opening_enemies(run)
-    if run.checkpoint_execution is not None:
-        run.checkpoint_execution.prove_opening(
-            run.index,
-            run.state,
-            run.raw_logs[run.index],
-            "CHARACTER." + run.h["character"],
-        )
     _bind_roomless_combat(run)
 
 
