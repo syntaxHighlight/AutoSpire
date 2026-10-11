@@ -6,13 +6,14 @@ import gzip
 import hashlib
 import json
 import os
-import shutil
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
 from autospire.monitoring.replay_progress import make_progress, print_report, run_with_progress
+from autospire.replay.snapshot import copy_files
+from autospire.replay.snapshot import file_hash as _sha
 
 
 def _read(path: Path) -> Any:
@@ -23,10 +24,6 @@ def _write(path: Path, value: Any) -> None:
     temporary = path.with_suffix(path.suffix + '.tmp')
     temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
     temporary.replace(path)
-
-
-def _sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _identity(config: dict[str, Any]) -> dict[str, Any]:
@@ -104,20 +101,20 @@ def prepare_run(config: dict[str, Any], root: Path, inputs: dict[str, Any]) -> d
         raise ValueError('输出目录非空且没有有效 run.json，请指定新的 --output')
     with tempfile.TemporaryDirectory(prefix='.prepare-', dir=output) as temporary:
         staging = Path(temporary)
-        files = sorted((root / 'src/autospire').rglob('*.py'))
-        for source in files:
-            destination = staging / 'snapshot' / source.relative_to(root)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, destination)
-        shutil.copytree(config['engine'], staging / 'engine')
+        engine = Path(config['engine'])
+        files = {str(Path('snapshot') / p.relative_to(root)): p
+                 for p in sorted((root / 'src/autospire').rglob('*.py'))}
+        files.update({str(Path('engine') / p.relative_to(engine)): p
+                      for p in engine.rglob('*') if p.is_file()})
+        fingerprints = copy_files(staging, files)
         for name, manifest in inputs['manifests'].items():
             cohort = staging / 'datasets' / name
             cohort.mkdir(parents=True)
             _write(cohort / 'manifest.json', manifest)
+            fingerprints[str((cohort / 'manifest.json').relative_to(staging))] = _sha(cohort / 'manifest.json')
         metadata = dict(format_version=2, identity=_identity(config),
                         input_fingerprints=inputs['input_fingerprints'], source_count=inputs['source_count'],
-                        python=sys.version, frozen_fingerprints={
-                            str(p.relative_to(staging)): _sha(p) for p in staging.rglob('*') if p.is_file()})
+                        python=sys.version, frozen_fingerprints=fingerprints)
         for name in ('snapshot', 'engine', 'datasets'):
             (staging / name).replace(output / name)
         _write(output / 'run.json', metadata)

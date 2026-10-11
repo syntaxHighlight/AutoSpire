@@ -1,0 +1,15 @@
+# Independent v7 IR pipeline. The legacy replay CLI keeps its existing defaults.
+engine: .local/data/replay-ir-foundation-v1/baseline/engine
+dotnet: .local/runtime/dotnet/dotnet
+output: .local/data/replay-ir-runs/v1
+workers: 2
+worker_timeout: 240
+search_limit: 32
+reload_limit: 8
+recovery: auto
+reuse: true
+diagnostics: failures
+sources:
+  - name: v7
+    manifest: .local/data/replay-regression-victories-v1/manifest.json
+    allow_unknown_environment: false

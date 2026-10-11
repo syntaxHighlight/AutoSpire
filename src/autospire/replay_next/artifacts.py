@@ -1,0 +1,202 @@
+"""Content-bound verification and single-file atomic IR publication."""
+
+import importlib.metadata
+import json
+import os
+import platform
+import shutil
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from jsonschema import ValidationError  # type: ignore[import-untyped]
+
+from autospire.replay.snapshot import copy_files, file_hash
+from autospire.replay_next.runtime import digest, replay_program
+from autospire.replay_next.schema import validate_program
+
+PACKAGE_FORMAT = "autospire-verified-ir-v1"
+RECORD_PROTOCOL = "autospire-replay-records-v1"
+_ROOT = Path(__file__).resolve().parents[1]
+CODE = dict(
+    compiler=("replay_next/compiler.py", "replay_next/budget.py", "replay_next/candidates.py",
+              "replay/evidence/source_inputs.py", "replay/evidence/terminal.py",
+              "replay/evidence/source_ending.py", "replay/evidence/source_cards.py",
+              "replay/evidence/source_rewards.py",
+              "replay/execution/profiles.py", "replay/validation/admission.py",
+              "replay/validation/compatibility.py"),
+    executor=("replay_next/runtime.py", "replay_next/artifacts.py", "replay/snapshot.py",
+              "game/actions.py", "game/engine.py", "game/wire.py", "game/observation.py",
+              "game/numbers.py", "replay/recovery/projection.py", "replay/diagnostics.py"),
+    policy=("replay_next/schema.py", "replay_next/runtime.py"),
+    worker=("replay_next/worker.py",),
+)
+
+
+def source_files(paths: tuple[str, ...]) -> dict[str, Path]:
+    files = {_ROOT / p for p in paths}
+    for path in tuple(files):
+        files.update(parent / "__init__.py" for parent in path.parents
+                     if parent.is_relative_to(_ROOT) and (parent / "__init__.py").is_file())
+    return {str(p.relative_to(_ROOT)): p for p in sorted(files)}
+
+
+def atomic_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=".publish-", suffix=".tmp", delete=False) as stream:
+            temporary = stream.name
+            json.dump(value, stream, ensure_ascii=False, sort_keys=True, allow_nan=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            Path(temporary).unlink(missing_ok=True)
+
+
+def identities(engine: Path, *, dotnet: Path | None = None) -> dict[str, str]:
+    dotnet = dotnet or Path(os.environ.get("AUTOSPIRE_DOTNET") or shutil.which("dotnet") or "dotnet")
+    return dict(
+        **{key: digest({p: file_hash(source) for p, source in source_files(paths).items()})
+           for key, paths in CODE.items() if key != "worker"},
+        engine=digest({str(p.relative_to(engine)): file_hash(p)
+                       for p in sorted(engine.rglob("*")) if p.is_file()}),
+        protocol=RECORD_PROTOCOL,
+        environment=digest({"python": platform.python_version(),
+                            "jsonschema": importlib.metadata.version("jsonschema"),
+                            "dotnet": file_hash(dotnet)}),
+    )
+
+
+def prepare_snapshot(output: Path, engine: Path) -> Path:
+    """Freeze the worker's declared dependencies, independent of run configuration."""
+    files = {"snapshot/src/autospire/" + p: source
+             for p, source in source_files(sum(CODE.values(), ())).items()}
+    files.update({"engine/" + str(p.relative_to(engine)): p for p in engine.rglob("*") if p.is_file()})
+    fingerprints = {p: file_hash(source) for p, source in files.items()}
+    snapshot = output / "snapshots" / digest(fingerprints)
+    if snapshot.exists():
+        if (json.loads((snapshot / "snapshot.json").read_text()) != fingerprints
+                or any(file_hash(snapshot / p) != sha for p, sha in fingerprints.items())):
+            raise ValueError("frozen runtime files changed")
+    else:
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".prepare-", dir=snapshot.parent) as temporary:
+            staging = Path(temporary) / "ready"
+            if copy_files(staging, files) != fingerprints:
+                raise ValueError("runtime files changed while freezing")
+            atomic_json(staging / "snapshot.json", fingerprints)
+            staging.replace(snapshot)
+    return snapshot
+
+
+def source_report(source: dict[str, Any], package: dict[str, Any] | None = None,
+                  *, reused: bool = False, **updates: Any) -> dict[str, Any]:
+    report = dict(run_hash=source["run_hash"], source_win_label=source.get("win"),
+                  compile_status="failed", verification_status="not_run", replay_status="not_run",
+                  native_result=None, completed_combats=0, actions=0, search_attempts=0, reused=reused,
+                  failure_at=None,
+                  compile_seconds=0, verification_seconds=0, replay_seconds=0, elapsed_seconds=0)
+    if package is not None:
+        end, verified, compilation = (package["program"]["end"], package["verification"],
+                                      package["compilation"])
+        kind = end["kind"]
+        report.update(compile_status="partial" if kind == "prefix" else "complete",
+                      verification_status="passed", native_result=kind if kind in {"victory", "death"} else None,
+                      end=kind, coverage=end["at"], actions=verified["actions"],
+                      completed_combats=verified["completed_combats"], error=compilation["error"],
+                      search_attempts=compilation["search_attempts"], failure_at=compilation["failure_at"])
+        if not reused:
+            report.update(compile_seconds=compilation["timings"]["compile"],
+                          verification_seconds=compilation["timings"]["verification"])
+    return report | updates
+
+
+def compile_identity(source: dict[str, Any], versions: dict[str, str],
+                     options: dict[str, Any]) -> str:
+    return digest({"source": {k: v for k, v in source.items() if k != "path"},
+                   "compiler": versions["compiler"], "execution": verification_identity(versions),
+                   "options": options})
+
+
+def verification_identity(versions: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in versions.items() if k != "compiler"}
+
+
+def verification_key(program: dict[str, Any], versions: dict[str, str]) -> str:
+    return digest({"ir": digest(program), "verification": verification_identity(versions)})
+
+
+def export_identity(package: dict[str, Any], exporter: str, options: dict[str, Any]) -> str:
+    """Future exporters own their version/options; they do not change the IR cache."""
+    return digest({"verification": package["verification"]["key"],
+                   "records": RECORD_PROTOCOL, "exporter": exporter, "options": options})
+
+
+def make_package(result: dict[str, Any], versions: dict[str, str], key: str) -> dict[str, Any]:
+    if result.get("validation") != dict(structure=True, native_actions=True,
+                                         source_checkpoints=True, independent_replay=True):
+        raise ValueError("only independently verified IR can be packaged")
+    program = result["program"]
+    validate_program(program)
+    return dict(format=PACKAGE_FORMAT, program=program, ir_sha256=digest(program), compile_key=key,
+                compilation={k: result[k] for k in ("status", "error", "failure_at", "search_attempts", "timings")},
+                verification=dict(key=verification_key(program, versions),
+                                  identity=verification_identity(versions),
+                                  digest=result["digest"], guarantees=result["validation"],
+                                  completed_combats=result["completed_combats"],
+                                  actions=result["actions"]))
+
+
+def read_package(path: Path) -> dict[str, Any]:
+    package: dict[str, Any] = json.loads(path.read_text())
+    if package.get("format") != PACKAGE_FORMAT:
+        raise ValueError("unsupported IR package")
+    if digest(package["program"]) != package.get("ir_sha256"):
+        raise ValueError("IR content hash mismatch")
+    try:
+        validate_program(package["program"])
+    except ValidationError as exc:
+        raise ValueError("IR structure invalid: " + exc.message) from exc
+    verification = package["verification"]
+    if verification["key"] != verification_key(package["program"], verification["identity"]):
+        raise ValueError("verification identity mismatch")
+    if verification.get("guarantees") != dict(structure=True, native_actions=True,
+                                               source_checkpoints=True, independent_replay=True):
+        raise ValueError("package is not independently verified")
+    return package
+
+
+def replay_package(path: Path, engine: Path, *, timeout: float = 30) -> dict[str, Any]:
+    package = read_package(path)
+    versions = identities(engine)
+    if package["verification"]["identity"] != verification_identity(versions):
+        raise ValueError("IR verification cache is stale for this engine/executor/policy")
+    started = time.monotonic()
+    result = replay_program(package["program"], engine, timeout=timeout)
+    if result["digest"] != package["verification"]["digest"]:
+        raise ValueError("independent playback digest mismatch")
+    return result | {"replay_status": "passed", "replay_seconds": time.monotonic() - started}
+
+
+def revalidate_package(path: Path, engine: Path, *, output: Path | None = None,
+                       timeout: float = 30) -> dict[str, Any]:
+    """Refresh verification independently of compilation or source availability."""
+    package = read_package(path)
+    versions = identities(engine)
+    started = time.monotonic()
+    result = replay_program(package["program"], engine, timeout=timeout)
+    if result["digest"] != package["verification"]["digest"]:
+        raise ValueError("independent playback digest mismatch")
+    package["verification"].update(identity=verification_identity(versions),
+                                   key=verification_key(package["program"], versions))
+    if output is not None:
+        atomic_json(output, package)
+    return dict(verification_status="passed", verification_key=package["verification"]["key"],
+                verification_seconds=time.monotonic() - started,
+                completed_combats=result["completed_combats"], actions=result["actions"])
