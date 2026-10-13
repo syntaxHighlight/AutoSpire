@@ -105,12 +105,22 @@ class Probe {
    Set(sim,"_pendingBundleTcs",new TaskCompletionSource<IEnumerable<CardModel>>());Refused(sim);Set(sim,"_pendingBundleTcs",null);
    Set(sim,"_pendingRewards",new List<Reward>());Refused(sim);Set(sim,"_pendingRewards",null);
    var sync=typeof(RunSimulator).GetField("_syncCtx",StaticHidden)!.GetValue(null)!;
-   Set(sync,"_executing",true);Refused(sim);Set(sync,"_executing",false);
-   ((SynchronizationContext)sync).Send(_=>Refused(sim),null);
-   var queue=(Queue<(SendOrPostCallback,object?)>)Field(sync,"_queue")!;
-   var continued=0;queue.Enqueue((_=>continued++,null));Refused(sim);
-   Check(queue.Count==1&&continued==0,"release drained a queued continuation");
-   sync.GetType().GetMethod("Pump")!.Invoke(sync,null);Check(continued==1,"normal continuation did not run");
+   var synchronizationContext=(SynchronizationContext)sync;
+   void RefuseWhileCallbackIsBlocked(Action<SendOrPostCallback,object?> dispatch,string description) {
+    using var entered=new ManualResetEventSlim();using var resume=new ManualResetEventSlim();
+    var worker=Task.Run(()=>dispatch(_=>{entered.Set();resume.Wait();},null));
+    Check(entered.Wait(TimeSpan.FromSeconds(5)),description+" callback did not start");
+   var continued=0;
+   try {
+    synchronizationContext.Post(_=>Interlocked.Increment(ref continued),null);
+    Refused(sim);Check(Volatile.Read(ref continued)==0,description+" queued work ran during rejected release");
+   }
+    finally { resume.Set(); }
+    Check(worker.Wait(TimeSpan.FromSeconds(5)),description+" callback did not finish");
+   Check(Volatile.Read(ref continued)==1,description+" queued continuation was lost");
+   }
+   RefuseWhileCallbackIsBlocked(synchronizationContext.Post,"posted continuation");
+   RefuseWhileCallbackIsBlocked(synchronizationContext.Send,"sent continuation");
    // A genuine native energy history with an unfinished setter cannot be released.
    Good(sim.EnterRoom("combat","SHRINKER_BEETLE_WEAK",null));
    var player=((RunState)Field(sim,"_runState")!).Players[0];

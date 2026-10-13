@@ -140,3 +140,13 @@ git submodule update --no-fetch vendor/sts2-cli
 
 旧本地引擎副本中两份未提交源码的差异保存在 `.local/diagnostics/legacy-engine.patch`，
 基于 `084d1aa`。该补丁仅作历史保留，不自动应用到当前引擎。
+
+## 操作调度与运行时优化
+
+操作等待使用版本化唤醒信号；同步上下文串行推进回调，并在回调线程上安装及恢复当前上下文。选牌请求先校验、取卡和解绑，再完成任务，连续选牌不会覆盖下一请求。来源元数据发布失败、原生动作异常及未完成操作均不能发布成功决策或释放生命周期。部分原生 idle/phase 状态没有完成通知，保留最多 25ms 的有界检查；原生吞掉内部取消原因时，外层仍未完成的操作明确超时。
+
+协议响应先完整序列化为 UTF-8 JSON + LF，再与 stdout 日志共用锁写出并刷新；序列化失败不发布半帧。引擎自身使用 `LatestPatch`，与 Python 启动策略一致，只接受 .NET 9 补丁版本。
+
+`System.Runtime.TieredCompilation.CallCountingDelayMs=0` 通过项目的 `RuntimeHostConfigurationOption` 写入构建后的 runtimeconfig，使用[官方运行时配置方式](https://learn.microsoft.com/en-us/dotnet/core/runtime-config/)。固定 .NET 9.0.20 的三轮同路径对照中，590 次完整命令的首局路径均值从 5.634s 降至 4.613s（18.1%），native 内存高水位从约 150.34MB 增至 162.57MB（8.1%）。此结果只覆盖该胜利路径，不证明同进程 JIT 稳态或整轮固定集合收益；UTF-8 写出的耗时差异在波动内。
+
+变更不改变 JSON framing 或 IR 格式，但引擎和运行配置身份会变化。历史包继续使用绑定的冻结版本；候选包需按现有准入、来源证据及独立复播流程重新构建，不能绕过身份校验。健康终局后的进程复用尚未接入，训练仍沿用现有生命周期。本轮记录见 [02 操作调度](../.scratch/engine-optimization/issues/02-event-driven-operations.md) 和 [05 输出与运行时](../.scratch/engine-optimization/issues/05-output-and-runtime.md)。

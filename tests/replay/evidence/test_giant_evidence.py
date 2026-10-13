@@ -18,6 +18,7 @@ def engine():
 
 
 HARNESS = r"""
+using System.Collections;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
@@ -36,8 +37,13 @@ using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.ValueProps;
 class Probe {
  const BindingFlags Hidden=BindingFlags.NonPublic|BindingFlags.Instance;
+ const BindingFlags StaticHidden=BindingFlags.NonPublic|BindingFlags.Static;
  static string mode=""; static bool fired; static Creature? other;
  static readonly TaskCompletionSource pause=new(TaskCreationOptions.RunContinuationsAsynchronously);
+ static readonly MethodInfo SnapshotTimeline=typeof(RunSimulator).GetMethod("SnapshotReplayCreatureTimeline",StaticHidden)!;
+ static readonly MethodInfo SnapshotPending=typeof(RunSimulator).GetMethod("SnapshotPendingGiantTransitions",StaticHidden)!;
+ static readonly MethodInfo ProjectCreatureEvent=typeof(RunSimulator).GetMethod("ObservationReplayCreatureEvent",Hidden)!;
+ static readonly MethodInfo ObservationRef=typeof(RunSimulator).GetMethod("ObservationRef",Hidden)!;
  static void Good(Dictionary<string,object?> s) {if(s.GetValueOrDefault("type")?.ToString()=="error")throw new Exception(JsonSerializer.Serialize(s));}
  static Dictionary<string,int> Counters(RunState run) {
   var result=new Dictionary<string,int>();
@@ -50,6 +56,19 @@ class Probe {
   return result;
  }
  static Dictionary<string,object?> Observe(RunSimulator sim) {var s=sim.SetPlayer(new());Good(s);sim.AddAutoSpireObservation(s);return s;}
+ static Dictionary<string,object?> DiagnosticReplayEvidence(RunSimulator sim, MegaCrit.Sts2.Core.Entities.Players.Player player) {
+  var snapshot=SnapshotTimeline.Invoke(null,new object[]{player})!;
+  var events=(IEnumerable)snapshot.GetType().GetProperty("Events")!.GetValue(snapshot)!;
+  var rows=new List<Dictionary<string,object?>>();var cursor=0;
+  foreach(var entry in events)rows.Add((Dictionary<string,object?>)ProjectCreatureEvent.Invoke(sim,new object[]{entry!,cursor++})!);
+  var pending=(IEnumerable)SnapshotPending.Invoke(null,new object[]{player})!;
+  var pendingRefs=new List<string>();
+  foreach(var transition in pending)pendingRefs.Add((string)ObservationRef.Invoke(sim,new[]{transition})!);
+  return new Dictionary<string,object?> {
+   ["creature_history_version"]=3,["creature_death_transition_version"]=1,
+   ["creature_events"]=rows,["pending_creature_death_transitions"]=pendingRefs,
+  };
+ }
  static void ChangedHp(Creature target,int before,int after) {
   if(fired||after!=999999999)return;fired=true;
   if(mode=="listener_negative")target.SetCurrentHpInternal(0);
@@ -107,6 +126,12 @@ class Probe {
   else if(mode=="pending") {
    var task=power.AfterDeath(new BlockingPlayerChoiceContext(),target,false,0f);middle=Observe(sim);
    pause.SetResult();task.GetAwaiter().GetResult();
+  }
+  if(mode=="listener_throw") {
+   var rejectedObservation=sim.SetPlayer(new());
+   var diagnosticEvidence=DiagnosticReplayEvidence(sim,player);
+   Console.WriteLine(JsonSerializer.Serialize(new{mode,before,result,rejected_observation=rejectedObservation,
+    after=new Dictionary<string,object?> { ["replay_evidence"]=diagnosticEvidence }}));return;
   }
   Console.WriteLine(JsonSerializer.Serialize(new{mode,before,middle,result,after=Observe(sim),rng_before=rngBefore,rng_after=Counters(run)}));
  }
@@ -205,6 +230,9 @@ def test_listener_fault_nested_invocation_and_pending_boundaries_remain_explicit
         writes = [r for r in rows if r["event"] == "death_transition_hp"]
         assert len(writes) == 1 and writes[0]["target_kind"] == "MONSTER.WATERFALL_GIANT"
     elif mode == "listener_throw":
+        for response in (data["result"], data["rejected_observation"]):
+            assert response["type"] == "error"
+            assert "intentional HP listener failure" in response["message"]
         assert any(r["event"] == "death_transition_incomplete" and r["reason"] == "faulted" for r in rows)
         assert not any(r["event"] == "death_transition_complete" for r in rows)
     elif mode == "nested_trigger":

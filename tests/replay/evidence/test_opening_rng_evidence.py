@@ -2,7 +2,6 @@
 
 import json
 import os
-import shutil
 import subprocess
 from copy import deepcopy
 from pathlib import Path
@@ -138,51 +137,60 @@ def test_default_off_and_model_isolation_leave_public_trajectory_unchanged(engin
 @pytest.fixture(scope="module")
 def harness(engine, tmp_path_factory):
     root = tmp_path_factory.mktemp("opening-rng-prefix")
-    native = engine / "src/Sts2Headless/bin/Debug/net9.0"
-    refs = {
-        "Sts2Headless": native / "Sts2Headless.dll",
-        "GodotSharp": native / "GodotSharp.dll",
-        "sts2": engine / "lib/sts2.dll",
-        "0Harmony": engine / "lib/0Harmony.dll",
-    }
-    project = root / "opening-rng-prefix.csproj"
-    project.write_text(
-        '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net9.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings></PropertyGroup><ItemGroup>'
-        + "".join(
-            f'<Reference Include="{n}"><HintPath>{p.resolve()}</HintPath></Reference>'
-            for n, p in refs.items()
+    apps: dict[Path, Path] = {}
+
+    def build_probe(reference_engine: Path) -> Path:
+        reference_engine = reference_engine.resolve()
+        if reference_engine in apps:
+            return apps[reference_engine]
+        build_root = root / ("current" if reference_engine == engine else "baseline")
+        build_root.mkdir()
+        native = reference_engine / "src/Sts2Headless/bin/Debug/net9.0"
+        refs = {
+            "Sts2Headless": native / "Sts2Headless.dll",
+            "GodotSharp": native / "GodotSharp.dll",
+            "sts2": reference_engine / "lib/sts2.dll",
+            "0Harmony": reference_engine / "lib/0Harmony.dll",
+        }
+        project = build_root / "opening-rng-prefix.csproj"
+        project.write_text(
+            '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType>'
+            '<TargetFramework>net9.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings>'
+            '</PropertyGroup><ItemGroup>'
+            + "".join(
+                f'<Reference Include="{name}"><HintPath>{path.resolve()}</HintPath></Reference>'
+                for name, path in refs.items()
+            )
+            + "</ItemGroup></Project>"
         )
-        + "</ItemGroup></Project>"
-    )
-    (root / "Program.cs").write_text(HARNESS)
-    result = subprocess.run(
-        ["dotnet", "build", str(project), "--nologo", "-v:q"],
-        cwd=engine,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+        (build_root / "Program.cs").write_text(HARNESS)
+        result = subprocess.run(
+            ["dotnet", "build", str(project), "--nologo", "-v:q"],
+            cwd=reference_engine,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        app = build_root / "bin/Debug/net9.0/opening-rng-prefix.dll"
+        apps[reference_engine] = app
+        return app
 
     def run(mode, *, baseline=None):
-        app = root / "bin/Debug/net9.0/Sts2Headless.dll"
-        original = app.read_bytes()
-        if baseline is not None:
-            shutil.copyfile(baseline / "src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll", app)
+        reference_engine = Path(baseline or engine).resolve()
+        app = build_probe(reference_engine)
         result = subprocess.run(
             [
                 os.environ.get("AUTOSPIRE_DOTNET", "dotnet"),
-                str(root / "bin/Debug/net9.0/opening-rng-prefix.dll"),
-                str(baseline or engine),
+                str(app),
+                str(reference_engine),
                 mode,
             ],
-            cwd=engine,
+            cwd=reference_engine,
             capture_output=True,
             text=True,
             timeout=30,
         )
-        if baseline is not None:
-            app.write_bytes(original)
         assert result.returncode == 0, result.stdout + result.stderr
         return json.loads(next(line for line in result.stdout.splitlines() if line.startswith("{")))
 
