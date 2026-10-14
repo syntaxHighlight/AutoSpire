@@ -8,6 +8,7 @@ from typing import Any
 import torch
 import yaml  # type: ignore[import-untyped]
 
+from autospire.game.automatic import AUTOMATIC_POLICY_VERSION
 from autospire.training.rl.ppo import PPOConfig
 
 
@@ -27,6 +28,8 @@ class TrainConfig:
     rest_site_guard: bool = False
     crystal_controller: str = "disabled"
     engine_timeout: float = 30.0
+    reuse_engine: bool = False
+    automatic_policy_version: int = AUTOMATIC_POLICY_VERSION
     eval_every: int = 10
     eval_games_per_character: int = 20
     eval_minimum_games: int = 20
@@ -41,6 +44,11 @@ class TrainConfig:
     ppo: PPOConfig = field(default_factory=PPOConfig)
 
     def validate(self) -> None:
+        if type(self.reuse_engine) is not bool:
+            raise ValueError("reuse_engine must be bool")
+        if (type(self.automatic_policy_version) is not int
+                or self.automatic_policy_version != AUTOMATIC_POLICY_VERSION):
+            raise ValueError("unsupported automatic_policy_version")
         if not self.model or not self.output or not self.engine:
             raise ValueError("model, output and engine paths must be nonempty")
         for name in ("threads", "num_envs", "rollout_size", "rounds", "max_episode_actions",
@@ -124,6 +132,8 @@ def signature(config: TrainConfig) -> dict[str, Any]:
         result.pop("rest_site_guard")
     if config.crystal_controller == "disabled":
         result.pop("crystal_controller")
+    if not config.reuse_engine:
+        result.pop("reuse_engine")
     for key in ("rounds", "trackio", "dashboard", "compile", "compile_backend",
                 "diagnostics", "probe_every", "probe_samples"):
         result.pop(key)

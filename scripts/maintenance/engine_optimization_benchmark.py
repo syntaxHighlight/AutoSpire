@@ -46,9 +46,13 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--package", type=Path, action="append", default=[])
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--reuse-completed-run", action="store_true",
+                        help="protocol: explicitly enable versioned healthy-terminal reuse")
     args = parser.parse_args()
     if args.repeats < 2:
         parser.error("at least two repeats are required")
+    if args.reuse_completed_run and args.command != "protocol":
+        parser.error("--reuse-completed-run is only available for protocol")
     from autospire.replay.config import load_config
     from autospire.replay_next.artifacts import atomic_json, read_package
 
@@ -134,39 +138,65 @@ def main() -> int:
         command = {
             k: v
             for k, v in program["start"].items()
-            if k not in {"replay_checkpoints", "replay_reconstruction", "replay_evidence"}
+            if k not in {"replay_checkpoints", "replay_reconstruction", "replay_evidence",
+                         "replay_reward_checkpoints"}
         }
         rows = []
         # Each repeat launches a fresh process, executes the legal IR path to terminal,
         # then measures a second start in that same healthy process. It is not training.
         for iteration in range(args.repeats):
             launch = time.perf_counter()
-            client = EngineClient(Path(config["engine"]))
+            client = (EngineClient(Path(config["engine"]), allow_run_reuse=True)
+                      if args.reuse_completed_run else EngineClient(Path(config["engine"])))
             ready_seconds = time.perf_counter() - launch
             try:
                 begin = time.perf_counter()
                 frame = client.request(command)
                 first_start = time.perf_counter() - begin
                 requests = 0
+                automatic_actions = 0
+                external_actions = 0
                 transport_seconds = 0.0
                 path_started = time.perf_counter()
                 for instruction in program["instructions"]:
-                    if instruction["op"] != "action":
-                        continue
-                    action = {
-                        "cmd": "action",
-                        "action": instruction["action"],
-                        "args": instruction["args"],
-                    }
-                    if (
-                        action_guard(frame, action, program["start"]["ascension"])
-                        != instruction["guard"]
-                    ):
-                        raise ValueError("protocol path guard differs from verified IR")
-                    before = time.perf_counter()
-                    frame = client.request(action)
-                    transport_seconds += time.perf_counter() - before
-                    requests += 1
+                    if instruction["op"] == "action":
+                        action = {
+                            "cmd": "action", "action": instruction["action"],
+                            "args": instruction["args"],
+                        }
+                        if (action_guard(frame, action, program["start"]["ascension"])
+                                != instruction["guard"]):
+                            raise ValueError("protocol path guard differs from verified IR")
+                        before = time.perf_counter()
+                        frame = client.request(action)
+                        transport_seconds += time.perf_counter() - before
+                        requests += 1
+                        external_actions += 1
+                    for receipt in instruction.get("automatic", []):
+                        # Conditional imports preserve the frozen v3 reproduction path.
+                        from autospire.game.automatic import advance
+                        from autospire.replay_next.projection import boundary_projection
+                        from autospire.replay_next.runtime import visible
+
+                        action = dict(cmd="action", action=receipt["action"], args=receipt["args"])
+                        if (action_guard(frame, action, program["start"]["ascension"])
+                                != receipt["guard"]):
+                            raise ValueError("protocol automatic action guard mismatch")
+                        before = time.perf_counter()
+                        automatic_result = advance(client, frame, max_steps=1)
+                        transport_seconds += time.perf_counter() - before
+                        if (len(automatic_result.steps) != 1
+                                or automatic_result.steps[0].command != action
+                                or automatic_result.steps[0].executed != receipt["executed"]
+                                or automatic_result.steps[0].completed != receipt["completed"]
+                                or automatic_result.stop != receipt["stop"]
+                                or boundary_projection(visible(automatic_result.state),
+                                                       ascension=program["start"]["ascension"])
+                                != receipt["boundary"]):
+                            raise ValueError("protocol automatic receipt mismatch")
+                        frame = automatic_result.state
+                        requests += 1
+                        automatic_actions += 1
                 path_seconds = time.perf_counter() - path_started
                 if frame["decision"] != "game_over":
                     raise ValueError("protocol path did not reach healthy terminal")
@@ -175,11 +205,14 @@ def main() -> int:
                 before = time.perf_counter()
                 restart_error = None
                 try:
-                    restarted = client.request(command)
+                    restarted = client.request(command | ({"reuse_completed_run": True}
+                                                          if args.reuse_completed_run else {}))
                 except EngineError as exc:
                     restart_error = str(exc)
                 restart_seconds = time.perf_counter() - before
-                first_action = next(i for i in program["instructions"] if i["op"] == "action")
+                first_action = next(i if i["op"] == "action" else i["automatic"][0]
+                                    for i in program["instructions"]
+                                    if i["op"] in {"action", "advance"})
                 restart_command = {
                     "cmd": "action",
                     "action": first_action["action"],
@@ -208,6 +241,8 @@ def main() -> int:
                         if restart_error is None
                         else None,
                         "action_requests": requests,
+                        "external_actions": external_actions,
+                        "automatic_actions": automatic_actions,
                         "path_wall_seconds": path_seconds,
                         "request_roundtrip_seconds": transport_seconds,
                         "python_guard_and_loop_seconds": path_seconds - transport_seconds,
@@ -219,6 +254,7 @@ def main() -> int:
             rows=rows,
             protocol_errors=sum(r["restart_status"] == "failed" for r in rows),
             package=str(args.package[0]),
+            reuse_completed_run=args.reuse_completed_run,
             segmentation="request roundtrip combines native advance/wait, native snapshot/serialization, pipe and Python parse/validation; not separately identifiable without native instrumentation",
             counters=dict(Counter(i["op"] for i in program["instructions"])),
         )

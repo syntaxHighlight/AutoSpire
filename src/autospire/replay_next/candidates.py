@@ -24,8 +24,8 @@ def resolve_candidates(candidates: list[dict[str, Any]], *, frame: dict[str, Any
                        action: str | None = None) -> dict[str, Any]:
     """Return a bound/equivalent candidate or expose alternatives to the compiler.
 
-    Equivalence is deliberately limited to existing, native-verified predicates.
-    A successful later checkpoint is not an equivalence proof.
+    Known equivalence can avoid a search. Otherwise compilation selects a
+    source-compatible path; it need not prove the alternatives equivalent.
     """
     if not candidates:
         raise CompilationError(f"source_insufficient: {label} has no matching candidate")
@@ -67,6 +67,17 @@ def card_candidates(frame: dict[str, Any], source: dict[str, Any],
                  or c["index"] == source["option_index"])]
 
 
+def selection_bindings(sources: list[dict[str, Any]], selected: list[dict[str, Any]],
+                       bindings: dict[int, str]) -> dict[int, str]:
+    """Match immutable native completion evidence with the usual identity rules."""
+    if (len(sources) != len(selected) or len({c['ref'] for c in selected}) != len(selected)
+            or not all(_matches_card(card, source, bindings)
+                       for source, card in zip(sources, selected, strict=True))):
+        raise CompilationError('native selection conflicts with source count or identity')
+    return {source['c']: card['ref'] for source, card in zip(sources, selected, strict=True)
+            if 'c' in source}
+
+
 def bundle_candidates(frame: dict[str, Any], sources: list[dict[str, Any]],
                       bindings: dict[int, str]) -> list[dict[str, Any]]:
     cards = {c["ref"]: c for c in frame["autospire"]["cards"]}
@@ -75,6 +86,75 @@ def bundle_candidates(frame: dict[str, Any], sources: list[dict[str, Any]],
             and len(set(bundle["cards"])) == len(sources)
             and all(_matches_card(cards[ref], source, bindings)
                     for ref, source in zip(bundle["cards"], sources, strict=True))]
+
+
+def event_candidates(frame: dict[str, Any], event: dict[str, Any],
+                     offer: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Bind the whole offered page before using its recorded option position."""
+    if offer is None or offer.get('decision_type') != 'event':
+        raise CompilationError('event option binding lacks its source offer')
+    choices = frame['autospire'].get('choices', [])
+    options = offer.get('options', [])
+    context = 'EVENT.' + offer.get('event_id', '') + ':'
+    if (frame['decision'] != 'event_choice' or not options or len(options) != len(choices)
+            or any(o.get('option_index') != c['index']
+                   or c['kind'] not in o.get('canonical_option_ids', [o.get('option_id')])
+                   or o.get('selectable') is not c['enabled']
+                   or not c.get('context', '').startswith(context)
+                   for o, c in zip(options, choices, strict=True))):
+        raise CompilationError('event option binding conflicts with the offered native page')
+    if type(event.get('option_index')) is not int:
+        raise CompilationError('event option binding lacks its recorded position')
+    selected = [o for o in options if o['option_index'] == event['option_index']]
+    if (len(selected) != 1 or selected[0].get('option_id') != event.get('option_id')
+            or selected[0].get('selectable') is not True):
+        raise CompilationError('event option binding conflicts with its source offer')
+    return [c for c in choices if c['index'] == event['option_index'] and c['enabled']]
+
+
+def card_reward_candidates(frame: dict[str, Any], offer: dict[str, Any] | None,
+                           acquired: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Match reward identity using its complete card offer, before opening it."""
+    rewards = [r for r in frame['autospire'].get('rewards', [])
+               if r['kind'] == 'card' and r['enabled']]
+    if offer is None:
+        return rewards
+    options = offer.get('options', [])
+    if (offer.get('decision_type') != 'card_reward' or not options
+            or any(o.get('option_kind') != 'card' or o.get('option_index') != i
+                   for i, o in enumerate(options))):
+        raise CompilationError('invalid source card reward offer')
+    if acquired is not None:
+        selected = [o for o in options if o.get('instance_id') == acquired.get('c')
+                    and o.get('option_id') == acquired['id']
+                    and ('up' not in acquired or o.get('up', 0) == acquired['up'])
+                    and ('option_index' not in acquired
+                         or o['option_index'] == acquired['option_index'])
+                    and o.get('selectable') is True]
+        if len(selected) != 1:
+            raise CompilationError('card reward acquisition conflicts with its source offer')
+    signature = [('CARD.' + o['option_id'], o.get('up', 0)) for o in options]
+    refs = {r['ref'] for r in frame.get('replay_evidence', {}).get('reward_offers', [])
+            if [(c['kind'], c['upgrade']) for c in r['cards']] == signature}
+    return [r for r in rewards if r['ref'] in refs]
+
+
+def shop_candidates(frame: dict[str, Any], purchase: dict[str, Any],
+                    offer: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    name = 'buy_' + purchase['kind']
+    price = purchase['cost_current']
+    if offer is not None:
+        quotes = [q for q in offer.get(purchase['kind'] + 's', [])
+                  if q.get('id') == purchase.get('id') and q.get('stocked') is True
+                  and ('slot' not in purchase or q.get('slot') == purchase['slot'])]
+        if len(quotes) != 1:
+            return []
+        price = quotes[0]['cost']
+    return [c for c in frame['autospire'].get('choices', [])
+            if c['action'] == name and c['enabled']
+            and c['kind'].split('.')[-1] == purchase.get('id')
+            and ('slot' not in purchase or c['index'] == purchase['slot'])
+            and c['price'] == price]
 
 
 def potion_candidates(frame: dict[str, Any], source: dict[str, Any], action: str,

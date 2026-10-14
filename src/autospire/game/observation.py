@@ -4,9 +4,8 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from autospire.game.numbers import Availability
+from autospire.game.wire import Availability, decision_response
 from autospire.game.wire import ProtocolError as ProtocolError
-from autospire.game.wire import decision_response
 
 
 @dataclass(frozen=True)

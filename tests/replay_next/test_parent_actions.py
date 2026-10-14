@@ -1,0 +1,135 @@
+"""Source traversal submits parents once, before their nested choices and receipts."""
+
+from copy import deepcopy
+from typing import Any
+
+import pytest
+
+from autospire.replay_next.budget import Budget
+from autospire.replay_next.candidates import CompilationError
+from autospire.replay_next.compilation.session import SourceCompiler
+from autospire.replay_next.preparation import SourcePreparation
+from autospire.replay_next.runtime import Executor
+
+
+class NativeDecisions(Executor):
+    """Return fixed native decisions; source interpretation and submission stay real."""
+
+    def __init__(self, frames: list[dict[str, Any]]) -> None:
+        self.frames = deepcopy(frames)
+        self.frame = self.frames.pop(0)
+
+    def submit_action(self, action: str, args: dict[str, Any], at: dict[str, Any],
+                      *, canonical: bool = True) -> dict[str, Any]:
+        instruction = dict(op='action', action=action, args=args, at=dict(at),
+                           decision=self.frame['decision'], canonical=canonical)
+        self.frame = self.frames.pop(0)
+        return instruction
+
+    def available_automatic_command(self) -> dict[str, Any] | None:
+        return None  # This half-frame double simulates explicit submissions only.
+
+
+def source(*events: dict[str, Any]) -> list[dict[str, Any]]:
+    header = dict(t='header', starting_max_hp=70, starting_relics=[])
+    return [dict(act=1, floor=2, s=index) | event
+            for index, event in enumerate([header, dict(t='act', floor=0), *events])]
+
+
+def frame(decision: str) -> dict[str, Any]:
+    return dict(decision=decision, context=dict(act=1, floor=2),
+                autospire=dict(cards=[], rewards=[], choices=[]))
+
+
+@pytest.mark.parametrize('purchase', [True, False])
+def test_parent_and_nested_selection_compile_once_in_each_attempt(purchase: bool) -> None:
+    card = dict(ref='native-card', kind='CARD.STRIKE', upgrade=0, zone='deck')
+    grant = dict(t='relic', id='KIFUDA')
+    receipt = (dict(t='buy', kind='relic', id='KIFUDA', cost_current=10, gold_on_hand=90)
+               if purchase else dict(t='resolve', reward_kind='RelicReward', id='KIFUDA'))
+    logs = source(grant,
+                  dict(t='decision', decision_id=7, decision_type='deck_select_enchant'),
+                  dict(t='pick', decision_id=7, selector='human', n_picked=1,
+                       cards=[dict(c=12, id='STRIKE', up=0)]), receipt)
+    initial = frame('shop' if purchase else 'reward_screen')
+    if purchase:
+        initial['autospire']['choices'] = [dict(index=2, kind='RELIC.KIFUDA', price=10,
+            enabled=True, action='buy_relic', argument='relic_index')]
+    else:
+        initial['autospire']['rewards'] = [dict(index=2, kind='relic', enabled=True,
+                                               model_id='RELIC.KIFUDA')]
+    pending = frame('card_select')
+    pending['autospire'].update(cards=[card], prompt=dict(kind='card_select', candidates=[
+        dict(ref='native-card', index=0)]))
+    completed = frame('shop' if purchase else 'map_select')
+    completed['autospire']['cards'] = [card]
+    completed['replay_evidence'] = dict(selections=[[card]])
+    original = deepcopy(logs)
+    preparation = SourcePreparation(logs)
+    for _ in range(2):
+        executor = NativeDecisions([initial, pending, completed])
+        compiler = SourceCompiler(logs, executor, Budget(), preparation=preparation)
+        compiler.run()
+        assert [(i['action'], i['args'], i['at']['index']) for i in compiler.instructions] == [
+            ('buy_relic' if purchase else 'take_reward',
+             {'relic_index' if purchase else 'reward_index': 2}, 2),
+            ('select_cards', {'indices': '0'}, 4),
+        ]
+        assert compiler.deck == {12: 'native-card'}
+        with pytest.raises(CompilationError, match='confirmed twice'):
+            compiler.actions.process(logs[-1], len(logs) - 1)
+        compiler.alignment.reset()
+        assert not compiler.alignment.parents
+    assert logs == original
+
+
+def test_special_reward_receipt_does_not_submit_a_second_action() -> None:
+    logs = source(dict(t='acquire', c=12, id='STRIKE', source='reward'),
+                  dict(t='relic_counter', id='EGG', n=1),
+                  dict(t='resolve', reward_kind='SpecialCardReward'))
+    initial = frame('reward_screen')
+    initial['autospire']['rewards'] = [dict(index=3, kind='special_card',
+        model_id='CARD.STRIKE', enabled=True)]
+    executor = NativeDecisions([initial, frame('map_select')])
+    compiler = SourceCompiler(logs, executor, Budget())
+    compiler.run()
+    assert [(i['action'], i['args'], i['at']['index']) for i in compiler.instructions] == [
+        ('take_reward', {'reward_index': 3}, 2)]
+    assert not executor.frames
+
+
+def test_rest_submission_does_not_consume_its_first_card_reward_acquisition() -> None:
+    logs = source(dict(t='decision', decision_id=7, decision_type='rest', options=[
+        dict(option_index=0, option_id='COOK', selectable=True)]),
+        dict(t='acquire', c=12, id='STRIKE', source='reward'),
+        dict(t='rest', decision_id=7, option_index=0, option='COOK'))
+    initial = frame('rest_site')
+    initial['autospire']['choices'] = [dict(index=0, enabled=True, action='choose_option')]
+    rewards = frame('reward_screen')
+    rewards['autospire']['rewards'] = [dict(index=3, kind='card', enabled=True)]
+    selection = frame('card_reward')
+    selection['autospire'].update(cards=[dict(ref='reward-card', kind='CARD.STRIKE', upgrade=0)],
+        prompt=dict(kind='card_reward', candidates=[dict(ref='reward-card', index=0)]))
+    compiler = SourceCompiler(logs, NativeDecisions([
+        initial, rewards, selection, frame('map_select')]), Budget())
+    compiler.run()
+    assert [(i['action'], i['args']) for i in compiler.instructions] == [
+        ('choose_option', {'option_index': 0}), ('take_reward', {'reward_index': 3}),
+        ('select_card_reward', {'card_index': 0}),
+    ]
+
+
+def test_one_relic_grant_takes_only_one_of_two_same_named_rewards() -> None:
+    logs = source(dict(t='relic', id='KIFUDA'),
+                  dict(t='resolve', reward_kind='RelicReward', id='KIFUDA'))
+    initial = frame('reward_screen')
+    initial['autospire']['rewards'] = [dict(index=index, kind='relic', enabled=True,
+        model_id='RELIC.KIFUDA') for index in (0, 1)]
+    remaining = deepcopy(initial)
+    remaining['autospire']['rewards'].pop(0)
+    compiler = SourceCompiler(logs, NativeDecisions([initial, remaining]), Budget(),
+                              plan={'2:relic_reward': 0})
+    compiler.run()
+    assert [(i['action'], i['args']) for i in compiler.instructions] == [
+        ('take_reward', {'reward_index': 0})]
+    assert compiler.executor.frame['autospire']['rewards'] == remaining['autospire']['rewards']

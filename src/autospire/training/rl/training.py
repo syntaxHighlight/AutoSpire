@@ -36,7 +36,9 @@ class TrainingSession:
                                            per_floor=config.reward_per_floor,
                                            max_actions=config.max_episode_actions,
                                            rest_site_guard=config.rest_site_guard,
-                                           crystal_controller=config.crystal_controller)
+                                           crystal_controller=config.crystal_controller,
+                                           reuse_engine=config.reuse_engine,
+                                           automatic_policy_version=config.automatic_policy_version)
         self.collector.next_episode = run.next_episode
         self.progress = TrainingProgress(run.output, ui)
         self.monitor: LocalMonitor | None = None
@@ -91,16 +93,18 @@ class TrainingSession:
         sampling_seconds = time.monotonic() - started
         probe_path = run.output / "diagnostic-samples.json"
         probe_metrics: dict[str, float] = {}
-        if config.diagnostics and config.probe_every and not probe_path.exists():
+        if batch and config.diagnostics and config.probe_every and not probe_path.exists():
             probe_metrics = fixed_diagnostics(run.actor, batch, path=probe_path,
                                               samples=config.probe_samples, seed=config.seed,
                                               anchor_round=run.completed)
         self.phase = "updating"
         progress.stage("PPO 策略更新", round=round_number)
         started = time.monotonic()
-        metrics = update(run.actor, run.optimizer, batch, config.ppo)
+        metrics = (update(run.actor, run.optimizer, batch, config.ppo) if batch else
+                   {"updates": 0.0, "planned_updates": 0.0,
+                    "update_completion_percent": 0.0, "automatic_only": 1.0})
         update_seconds = time.monotonic() - started
-        if config.diagnostics and config.probe_every and (
+        if batch and config.diagnostics and config.probe_every and (
                 round_number % config.probe_every == 0 or round_number == config.rounds):
             anchor_seconds = probe_metrics.get("seconds", 0.0)
             probe_metrics = fixed_diagnostics(run.actor, batch, path=probe_path,
@@ -120,7 +124,18 @@ class TrainingSession:
                        batch_size: int, sampling_seconds: float,
                        update_seconds: float) -> dict[str, Any]:
         run, collector = self.run, self.collector
-        entry = {**metrics, "round": round_number, "actions": run.actions + batch_size,
+        complete_actions = collector.collected_actions
+        entry = {**metrics, "round": round_number, "actions": run.actions + complete_actions,
+                 "complete_actions": complete_actions, "policy_transitions": batch_size,
+                 "automatic_actions": collector.collected_automatic_actions,
+                 "controller_actions": collector.collected_controller_actions,
+                 "crystal_actions": collector.collected_controller_actions,
+                 "external_actions": (complete_actions - collector.collected_automatic_actions
+                                      - collector.collected_controller_actions),
+                 "action_tokens": collector.collected_action_tokens,
+                 "rollout_overshoot": collector.overshoot,
+                 "automatic_policy_version": self.config.automatic_policy_version,
+                 "discount_time": "external_decisions",
                  "updates": run.updates + int(metrics["updates"]),
                  "minibatch_updates": int(metrics["updates"]),
                  "episodes": run.episodes + len(collector.episodes),
@@ -128,7 +143,7 @@ class TrainingSession:
                  **collector.timings, "completed_games": [asdict(row) for row in collector.episodes]}
         if self.config.crystal_controller != "disabled":
             entry["crystal_games"] = sum(row.crystal_sessions > 0 for row in collector.episodes)
-        entry["sampling_actions_per_second"] = batch_size / max(sampling_seconds, 1e-9)
+        entry["sampling_actions_per_second"] = complete_actions / max(sampling_seconds, 1e-9)
         entry.update({key.removeprefix("rl/"): value for key, value in
                       episode_metrics(collector.episodes, "rl/training_games").items()})
         entry.update({f"probe/{key}": value for key, value in probes.items()})
@@ -198,7 +213,8 @@ def run_training(config: TrainConfig, *, resume: bool = False,
         engine_hash = file_hash(dll)
 
         def factory() -> EngineClient:
-            return EngineClient(Path(config.engine), timeout=config.engine_timeout)
+            return EngineClient(Path(config.engine), timeout=config.engine_timeout,
+                                allow_run_reuse=config.reuse_engine)
     else:
         engine_hash = "injected-test-transport"
     run = TrainingRun(config, resume=resume, engine_hash=engine_hash)

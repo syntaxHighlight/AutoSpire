@@ -149,4 +149,17 @@ git submodule update --no-fetch vendor/sts2-cli
 
 `System.Runtime.TieredCompilation.CallCountingDelayMs=0` 通过项目的 `RuntimeHostConfigurationOption` 写入构建后的 runtimeconfig，使用[官方运行时配置方式](https://learn.microsoft.com/en-us/dotnet/core/runtime-config/)。固定 .NET 9.0.20 的三轮同路径对照中，590 次完整命令的首局路径均值从 5.634s 降至 4.613s（18.1%），native 内存高水位从约 150.34MB 增至 162.57MB（8.1%）。此结果只覆盖该胜利路径，不证明同进程 JIT 稳态或整轮固定集合收益；UTF-8 写出的耗时差异在波动内。
 
-变更不改变 JSON framing 或 IR 格式，但引擎和运行配置身份会变化。历史包继续使用绑定的冻结版本；候选包需按现有准入、来源证据及独立复播流程重新构建，不能绕过身份校验。健康终局后的进程复用尚未接入，训练仍沿用现有生命周期。本轮记录见 [02 操作调度](../.scratch/engine-optimization/issues/02-event-driven-operations.md) 和 [05 输出与运行时](../.scratch/engine-optimization/issues/05-output-and-runtime.md)。
+调度与输出变更保留 JSON framing；后续自动推进使用 IR v4，引擎和运行配置身份也会变化。历史包继续使用绑定的冻结版本；候选包需按现有准入、来源证据及独立复播流程重新构建，不能绕过身份校验。本轮记录见 [02 操作调度](../.scratch/engine-optimization/issues/02-event-driven-operations.md) 和 [05 输出与运行时](../.scratch/engine-optimization/issues/05-output-and-runtime.md)。
+
+## 自动推进与健康终局复用
+
+ready 握手公布 `automatic_advance_version=1`。`advance` 请求携带 `version=1`、当前公开 revision
+和 1–32 的 `max_steps`；过期版本、revision 或非法预算在执行前拒绝。政策只包括完整合法集合中
+唯一的事件 PROCEED、地图节点、全部奖励处理后的离开动作；其他候选（含药水）保持外部决策。
+每一步复用原生动作调度，真实发布观察和保存捕获；返回的顶层 automatic 回执区分已执行与父效果完成。
+选择、未完成操作、空合法集合、终局、无进展及预算耗尽均有停止边界。私人回放证据仍不进入模型观察。
+
+ready 同时公布 `run_reuse_version=1`。训练配置 `reuse_engine: true` 可让每条采样轨迹在健康终局后
+发送 `start_run.reuse_completed_run=true`；默认关闭。原生核对真实终局、操作/选择/队列归属并清理旧 run，
+再创建新实例。错误、超时、截断和恢复会话不能复用；失败退役进程，不能同种子重试伪装成功。
+本轮只更新源码和隔离验证引擎，使用 vendor 默认路径前需按本页构建命令重建，不能依赖旧 DLL。

@@ -28,6 +28,8 @@ class PairedAssessment:
         return evaluate(actor, self.factory, self.jobs, num_envs=config.num_envs,
                         rest_site_guard=config.rest_site_guard,
                         crystal_controller=config.crystal_controller,
+                        reuse_engine=config.reuse_engine,
+                        automatic_policy_version=config.automatic_policy_version,
                         max_actions=config.max_episode_actions, per_floor=config.reward_per_floor,
                         destination=self.run.output / filename,
                         progress_callback=self.progress.evaluation)

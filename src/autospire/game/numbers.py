@@ -4,17 +4,12 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from enum import IntEnum
 from typing import cast
 
 import torch
 from torch import Tensor, nn
 
-
-class Availability(IntEnum):
-    KNOWN = 0
-    UNKNOWN = 1
-    NOT_APPLICABLE = 2
+from autospire.game.wire import Availability
 
 
 @dataclass(frozen=True)

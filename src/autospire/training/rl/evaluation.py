@@ -7,6 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from autospire.game.automatic import AUTOMATIC_POLICY_VERSION
 from autospire.training.rl.actor import ActorCritic
 from autospire.training.rl.rollout import (
     CHARACTERS,
@@ -29,17 +30,23 @@ def evaluate(
     num_envs: int, max_actions: int, per_floor: float, destination: Path,
     rest_site_guard: bool = False,
     crystal_controller: str = "disabled",
+    reuse_engine: bool = False,
+    automatic_policy_version: int = AUTOMATIC_POLICY_VERSION,
     progress_callback: ProgressCallback | None = None,
 ) -> list[EpisodeResult]:
     sessions = [GameSession(factory, max_actions=max_actions, per_floor=per_floor,
                             rest_site_guard=rest_site_guard,
-                            crystal_controller=crystal_controller)
+                            crystal_controller=crystal_controller,
+                            reuse_engine=reuse_engine,
+                            automatic_policy_version=automatic_policy_version)
                 for _ in range(min(num_envs, len(jobs)))]
     results: dict[tuple[str, str], EpisodeResult] = {}
     next_job = 0
     report: dict[str, Any] = {"action_selection": "greedy", "max_actions": max_actions,
                               "rest_site_guard": rest_site_guard,
                               "crystal_controller": crystal_controller,
+                              "reuse_engine": reuse_engine,
+                              "automatic_policy_version": automatic_policy_version,
                               "jobs": jobs, "episodes": [],
                               "errors": [], "complete": False}
     pool = ThreadPoolExecutor(max_workers=max(1, len(sessions)))

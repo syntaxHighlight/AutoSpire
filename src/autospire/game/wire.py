@@ -5,7 +5,16 @@ snapshot inside the extension; top-level CLI presentation fields are ignored.
 Both versions feed the same model observation and action encoding.
 """
 
+from enum import IntEnum
 from typing import Any
+
+
+class Availability(IntEnum):
+    """Numeric field state shared by observations and tensor encoding."""
+
+    KNOWN = 0
+    UNKNOWN = 1
+    NOT_APPLICABLE = 2
 
 
 class ProtocolError(ValueError):

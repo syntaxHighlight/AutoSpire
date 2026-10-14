@@ -10,12 +10,21 @@ from collections import deque
 from pathlib import Path
 from typing import Any, TextIO
 
+from autospire.game import diagnostics
 from autospire.game.actions import ActionSpace
+from autospire.game.automatic import AUTOMATIC_POLICY_VERSION, MAX_AUTOMATIC_STEPS
 from autospire.game.wire import ProtocolError, decision_response
 
 
 class EngineError(RuntimeError):
     pass
+
+
+RUN_REUSE_VERSION = 1
+RUN_REUSE_START_FIELDS = frozenset({
+    "cmd", "character", "ascension", "seed", "lang", "first_act", "unlock_profile",
+    "reuse_completed_run",
+})
 
 
 class EngineClient:
@@ -26,17 +35,27 @@ class EngineClient:
         timeout: float = 30,
         allow_debug: bool = False,
         allow_replay_checkpoints: bool = False,
+        allow_replay_reconstruction: bool = False,
+        allow_run_reuse: bool = False,
     ) -> None:
+        if type(allow_run_reuse) is not bool:
+            raise ValueError("allow_run_reuse must be a boolean")
+        if allow_run_reuse and (allow_replay_checkpoints or allow_replay_reconstruction):
+            raise ValueError("run reuse cannot share a replay checkpoint client")
         self.timeout = timeout
         self.allow_debug = allow_debug
         self.allow_replay_checkpoints = allow_replay_checkpoints
+        self.allow_replay_reconstruction = allow_replay_reconstruction
+        self.allow_run_reuse = allow_run_reuse
         self._run_started = False
         self._replay_checkpoints_started = False
+        self._replay_reconstruction_started = False
         self.current: dict[str, Any] | None = None
         self._lock = threading.RLock()
         self._messages: queue.Queue[str | None] = queue.Queue()
         self.stderr: deque[str] = deque(maxlen=100)
         engine = engine.resolve()
+        diagnostics.emit("engine_launch", engine=str(engine), timeout=timeout)
         self._process = subprocess.Popen(
             [
                 os.environ.get("AUTOSPIRE_DOTNET", "dotnet"),
@@ -58,9 +77,17 @@ class EngineClient:
         for thread in self._threads:
             thread.start()
         try:
-            if self._receive().get("type") != "ready":
+            ready = self._receive()
+            if ready.get("type") != "ready":
                 raise EngineError("missing ready handshake")
-        except BaseException:
+            self._automatic_version = ready.get("automatic_advance_version")
+            if allow_run_reuse:
+                version = ready.get("run_reuse_version")
+                if type(version) is not int or version != RUN_REUSE_VERSION:
+                    raise EngineError("engine does not support run reuse version 1")
+            diagnostics.emit("engine_ready")
+        except BaseException as exc:
+            diagnostics.failure(exc, stage="engine_handshake", stderr=list(self.stderr))
             self.close()
             raise
 
@@ -91,9 +118,68 @@ class EngineClient:
             return decision_response(response)
 
     def request(self, command: dict[str, Any]) -> dict[str, Any]:
+        token = diagnostics.request_started(command)
+        try:
+            response = self._request(command)
+        except BaseException as exc:
+            if token is not None:
+                diagnostics.request_finished(token, error=exc,
+                                             stderr=list(getattr(self, "stderr", ())))
+            raise
+        diagnostics.request_finished(token, response=response)
+        return response
+
+    def _request(self, command: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             operation = command.get("cmd")
+            if operation == "advance":
+                if (type(self._automatic_version) is not int
+                        or self._automatic_version != AUTOMATIC_POLICY_VERSION):
+                    raise ProtocolError("engine does not support automatic advance version 1")
+                if (command.keys() != {"cmd", "version", "revision", "max_steps"}
+                        or type(command.get("version")) is not int
+                        or command["version"] != AUTOMATIC_POLICY_VERSION
+                        or type(command.get("max_steps")) is not int
+                        or not 1 <= command["max_steps"] <= MAX_AUTOMATIC_STEPS):
+                    raise ProtocolError("invalid automatic advance request")
+                if self.current is None:
+                    raise ProtocolError("no current decision for automatic advance")
+                if command.get("revision") != ActionSpace.from_response(self.current).revision:
+                    raise ProtocolError("stale automatic advance revision")
             checkpoint_start = False
+            reconstruction_start = False
+            if "reuse_completed_run" in command:
+                if operation != "start_run" or type(command["reuse_completed_run"]) is not bool:
+                    raise ProtocolError("reuse_completed_run must be a boolean startup flag")
+                if command["reuse_completed_run"]:
+                    if not self.allow_run_reuse:
+                        raise ProtocolError("run reuse is not enabled for this client")
+                    if (
+                        not self._run_started
+                        or self.current is None
+                        or self.current.get("decision") != "game_over"
+                        or type(self.current.get("victory")) is not bool
+                    ):
+                        raise ProtocolError("run reuse requires a completed game")
+                    if self._replay_checkpoints_started or any(
+                        key in command for key in (
+                            "replay_checkpoints", "replay_reconstruction", "replay_evidence",
+                            "replay_reward_checkpoints", "replay_initialization_diagnostics",
+                            "diagnostic_locked_epoch_mask", "diagnostic_locked_card_epoch_mask",
+                        )
+                    ):
+                        raise ProtocolError("run reuse cannot include private replay controls")
+                    if command.keys() - RUN_REUSE_START_FIELDS:
+                        raise ProtocolError("unsupported run reuse startup arguments")
+            if "replay_reconstruction" in command:
+                if operation != "start_run" or type(command["replay_reconstruction"]) is not bool:
+                    raise ProtocolError("replay_reconstruction must be a boolean startup flag")
+                reconstruction_start = command["replay_reconstruction"]
+                if reconstruction_start and (
+                    not self.allow_replay_reconstruction
+                    or command.get("replay_checkpoints") is not True
+                ):
+                    raise ProtocolError("reconstruction requires private checkpoint permission")
             if operation == "start_run":
                 if self._replay_checkpoints_started:
                     raise ProtocolError("replay checkpoint session cannot start another run")
@@ -109,9 +195,21 @@ class EngineClient:
                     raise ProtocolError(
                         "replay checkpoints require explicit first-start enablement"
                     )
-            if operation == "restore_replay_checkpoint":
+            if operation == "import_reconstruction_reload":
+                if not self.allow_replay_reconstruction or not self._replay_reconstruction_started:
+                    raise ProtocolError("reconstruction checkpoints are not enabled")
+                if (set(command) != {"cmd", "payload"} or not isinstance(command['payload'], str)
+                        or not command['payload']):
+                    raise ProtocolError("unsupported reconstruction import arguments")
+            if operation in {"restore_replay_checkpoint", "restore_reconstruction_checkpoint",
+                             "reload_reconstruction_checkpoint"}:
                 if not self.allow_replay_checkpoints or not self._replay_checkpoints_started:
                     raise ProtocolError("replay checkpoints are not enabled")
+                if operation in {"restore_reconstruction_checkpoint", "reload_reconstruction_checkpoint"}:
+                    if not self.allow_replay_reconstruction or not self._replay_reconstruction_started:
+                        raise ProtocolError("reconstruction checkpoints are not enabled")
+                elif self._replay_reconstruction_started:
+                    raise ProtocolError("reconstruction cannot use the recovery restore channel")
                 if set(command) != {"cmd", "checkpoint_id", "expected_epoch"}:
                     raise ProtocolError("unsupported replay checkpoint restore arguments")
                 if not isinstance(command["checkpoint_id"], str) or not command["checkpoint_id"]:
@@ -121,7 +219,9 @@ class EngineClient:
                     raise ProtocolError("expected_epoch must be a positive native integer")
             if (
                 operation
-                not in {"start_run", "action", "get_map", "quit", "restore_replay_checkpoint"}
+                not in {"start_run", "action", "advance", "get_map", "quit", "restore_replay_checkpoint",
+                        "restore_reconstruction_checkpoint", "reload_reconstruction_checkpoint",
+                        "import_reconstruction_reload"}
                 and not self.allow_debug
             ):
                 raise ProtocolError("debug command is not a policy operation")
@@ -140,8 +240,10 @@ class EngineClient:
                 if operation == "start_run":
                     self._run_started = True
                     self._replay_checkpoints_started = checkpoint_start
+                    self._replay_reconstruction_started = reconstruction_start
                 self.current = (
-                    previous if command.get("cmd") in {"get_map", "autospire_catalog"} else response
+                    previous if command.get("cmd") in {"get_map", "autospire_catalog"}
+                    or response.get('type') == 'reconstruction_transfer' else response
                 )
                 return response
             except BaseException:
@@ -159,6 +261,29 @@ class EngineClient:
                 "expected_epoch": expected_epoch,
             }
         )
+
+    def restore_reconstruction_checkpoint(
+        self, checkpoint_id: str, *, expected_epoch: int
+    ) -> dict[str, Any]:
+        """Reuse an engine-owned room entry within one ordinary reconstruction."""
+        return self.request(
+            {
+                "cmd": "restore_reconstruction_checkpoint",
+                "checkpoint_id": checkpoint_id,
+                "expected_epoch": expected_epoch,
+            }
+        )
+
+    def reload_reconstruction_checkpoint(
+        self, checkpoint_id: str, *, expected_epoch: int
+    ) -> dict[str, Any]:
+        """Load an idle session, or return its opaque native handoff for a fresh process."""
+        return self.request(dict(cmd='reload_reconstruction_checkpoint',
+                                 checkpoint_id=checkpoint_id, expected_epoch=expected_epoch))
+
+    def import_reconstruction_reload(self, payload: str) -> dict[str, Any]:
+        """Consume a native handoff after private initialization in a fresh process."""
+        return self.request(dict(cmd='import_reconstruction_reload', payload=payload))
 
     def submit(self, prefix: tuple[str, ...], *, revision: str) -> dict[str, Any]:
         with self._lock:
