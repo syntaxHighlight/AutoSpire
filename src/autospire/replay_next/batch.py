@@ -13,7 +13,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from autospire.replay.batch import check_inputs
+from autospire.monitoring.replay_ir_progress import ProgressCallback
+from autospire.replay.inputs import check_inputs
 from autospire.replay_next.artifacts import (
     atomic_json,
     compile_identity,
@@ -58,7 +59,8 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 errors=dict(Counter(r.get("error", "").split(":", 1)[0] for r in rows if r.get("error"))))
 
 
-def run_batch(config: dict[str, Any], root: Path) -> dict[str, Any]:
+def run_batch(config: dict[str, Any], root: Path, *,
+              on_progress: ProgressCallback | None = None) -> dict[str, Any]:
     # Match the existing runner's nonblocking directory-lock contract. Hold it
     # across validation, snapshot preparation and all shared report publication.
     output = Path(config["output"])
@@ -70,16 +72,23 @@ def run_batch(config: dict[str, Any], root: Path) -> dict[str, Any]:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError("输出目录已有运行中的任务") from error
-        return _run_locked(config, root)
+        return _run_locked(config, root, on_progress=on_progress)
 
 
-def _run_locked(config: dict[str, Any], root: Path) -> dict[str, Any]:
+def _run_locked(config: dict[str, Any], root: Path, *,
+                on_progress: ProgressCallback | None = None) -> dict[str, Any]:
+    if on_progress:
+        on_progress(dict(phase='checking'))
     inputs = check_batch(config, root)
+    if on_progress:
+        on_progress(dict(phase='snapshot', total=inputs['source_count']))
     output = Path(config["output"])
     versions = identities(Path(config["engine"]), dotnet=Path(config["dotnet"]))
+    # The worker deadline includes independent replay and publication. Reserve
+    # a quarter for them instead of searching until the parent kills the prefix.
     options = dict(timeout=min(30, config["worker_timeout"]), search_limit=config["search_limit"],
-                   time_budget=config["worker_timeout"], recovery=config["recovery"] == "auto",
-                   reload_limit=config["reload_limit"])
+                   time_budget=config["worker_timeout"] * 0.75, recovery=config["recovery"] == "auto",
+                   reload_limit=config["reload_limit"], backtrack_limit=config["backtrack_limit"])
     snapshot = prepare_snapshot(output, Path(config["engine"]))
     atomic_json(output / "run.json", dict(format=RUN_FORMAT, snapshot=str(snapshot),
                                          identities=versions, options=options,
@@ -88,6 +97,20 @@ def _run_locked(config: dict[str, Any], root: Path) -> dict[str, Any]:
     rows_to_run = [row for manifest in inputs["manifests"].values() for row in manifest["runs"]]
     results: list[dict[str, Any]] = []
     started = time.monotonic()
+
+    def publish_progress(phase: str) -> None:
+        if on_progress:
+            on_progress(dict(phase=phase, total=len(rows_to_run), completed=len(results),
+                             verified=sum(r['verification_status'] == 'passed' for r in results),
+                             victories=sum(r.get('native_result') == 'victory' for r in results),
+                             prefixes=sum(r.get('end') == 'prefix' for r in results),
+                             unpublished=sum('package' not in r for r in results),
+                             reused=sum(bool(r.get('reused')) for r in results),
+                             combats=sum(r.get('completed_combats', 0) for r in results)))
+
+    # A fresh status must be visible even before the first slow worker finishes.
+    atomic_json(output / 'status.json', dict(rows=[], summary=summarize([]), elapsed_seconds=0))
+    publish_progress('running')
 
     def one(source: dict[str, Any]) -> dict[str, Any]:
         key = compile_identity(source, versions, options)
@@ -143,7 +166,9 @@ def _run_locked(config: dict[str, Any], root: Path) -> dict[str, Any]:
                 results.append(source_report(source, error=f"worker_error: {type(exc).__name__}: {exc}"))
             atomic_json(output / "status.json", dict(rows=results, summary=summarize(results),
                                                     elapsed_seconds=time.monotonic() - started))
+            publish_progress('running')
     report = dict(rows=sorted(results, key=lambda r: r["run_hash"]), summary=summarize(results),
                   elapsed_seconds=time.monotonic() - started)
     atomic_json(output / "status.json", report)
+    publish_progress('complete')
     return report

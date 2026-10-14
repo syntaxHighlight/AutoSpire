@@ -18,10 +18,15 @@ from typing import Any
 
 
 def isolated_replay(package_path: Path, engine: Path) -> dict[str, Any]:
+    portable = json.loads(package_path.read_text()).get("format") == "autospire-verified-ir-v2"
     # Install guards before importing playback. The subprocess receives only IR,
     # engine and frozen Python code; source logs and search are forbidden.
     class NoCompiler(importlib.abc.MetaPathFinder):
         def find_spec(self, fullname: str, path: Any = None, target: Any = None) -> Any:
+            if portable and fullname.startswith(("autospire.game.automatic", "autospire.game.observation",
+                                                  "autospire.encoding", "autospire.policy", "autospire.training",
+                                                  "autospire.replay_next.projection")):
+                raise RuntimeError("forbidden playback import: " + fullname)
             if fullname.startswith(("autospire.replay.execution", "autospire.replay_next.compiler", "autospire.replay_next.compilation",
                                     "autospire.replay_next.budget", "autospire.replay_next.alignment",
                                     "autospire.replay_next.candidates", "autospire.replay_next.source_names",
@@ -42,6 +47,13 @@ def isolated_replay(package_path: Path, engine: Path) -> dict[str, Any]:
     options = ({'retain_observations': False}
                if 'retain_observations' in inspect.signature(replay_package).parameters else {})
     result = replay_package(package_path, engine, **options)
+    if portable:
+        return dict(status=result['replay_status'], seconds=result['replay_seconds'],
+                    digest=result['digest'], completed_combats=result['completed_combats'],
+                    actual_actions=result['actions'], external_actions=result['external_actions'],
+                    automatic_actions=result['automatic_actions'], native_result=result['native_result'],
+                    record_protocol='autospire-replay-records-v3',
+                    records=result['records'], actions=[], boundaries=[])
     instructions = package["program"]["instructions"]
 
     def metadata(record: dict[str, Any], key: str) -> Any:

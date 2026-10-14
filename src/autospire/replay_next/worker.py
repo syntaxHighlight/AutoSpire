@@ -28,13 +28,14 @@ def main() -> int:
             report = source_report(source, package)
         else:
             report.update(error=result["error"], search_attempts=result["search_attempts"],
-                          compile_seconds=result["timings"]["compile"], failure_at=result["at"])
+                          compile_seconds=result["timings"]["compile"], failure_at=result["at"],
+                          failure_kind=result["failure_kind"], search_backtracks=result["search_backtracks"])
     except VerificationError as exc:
-        report.update(compile_status="candidate", verification_status="failed", error=str(exc))
+        report.update(compile_status="candidate", verification_status="failed", failure_kind=exc.failure_kind, error=str(exc))
     except CompilationError as exc:
-        report.update(compile_status="rejected", error=str(exc))
+        report.update(compile_status="rejected", failure_kind="source", error=str(exc))
     except Exception as exc:
-        report.update(error=f"{type(exc).__name__}: {exc}")
+        report.update(error=f"{type(exc).__name__}: {exc}", failure_kind="infrastructure")
     report["elapsed_seconds"] = time.monotonic() - started
     atomic_json(job_path.parent / "result.json", report)
     return 0

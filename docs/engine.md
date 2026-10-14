@@ -15,7 +15,7 @@ UV_CACHE_DIR=.local/cache/uv uv run --project . python scripts/maintenance/probe
   --engine vendor/sts2-cli --output .local/diagnostics/probe.jsonl
 ```
 
-原游戏 DLL 的首次验证 SHA256 为 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`；上游 setup 处理后的隔离副本为 `6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711`。最新实际引擎与 DLL 指纹以 [V1 验收](validation/replay-v1-100.md) 为准；首次真实出牌证据保存在 `tests/fixtures/protocol/combat-roundtrip.json`。
+原游戏 DLL 的首次验证 SHA256 为 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`；上游 setup 处理后的隔离副本为 `6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711`。最新实际引擎与 DLL 指纹以 各批次 `run.json` 与冻结引擎快照 为准；首次真实出牌证据保存在 `tests/fixtures/protocol/combat-roundtrip.json`。
 
 ## 源码边界
 
@@ -28,6 +28,7 @@ UV_CACHE_DIR=.local/cache/uv uv run --project . python scripts/maintenance/probe
 | `Runtime` | 模型初始化、同步上下文与原生任务等待 |
 | `Persistence` | 存档读取、保存及 schema 校验 |
 | `Localization` | 文本读取与既有本地化兼容补丁 |
+| `Headless` | 无界面适配统一安装入口；新增游戏/界面耦合适配放在 `Compatibility`，已有实现按需迁移 |
 
 同步上下文、文本读取和存档 schema 校验使用独立类；仍需共享一局游戏状态的实现保留
 `RunSimulator` partial，其公开调用方式不变。`AutoSpire*Evidence.cs` 集中原生证据捕获。
@@ -35,6 +36,16 @@ UV_CACHE_DIR=.local/cache/uv uv run --project . python scripts/maintenance/probe
 `autospire-observation-v2` 的 `autospire.state` 是 Python 观察与动作解析的共同决策快照。v2 缺失快照时明确失败，不回退混用 CLI 顶层字段；v1 历史夹具仍可读取。`AutoSpireOperations.cs` 统一等待决策、挂起操作、选择后续执行及错误传播，奖励、事件、商店通过原生游戏操作执行。
 
 无头兼容层只补齐实际需要的方法签名和表现层调用，不重新实现游戏规则。已修复的 `Node.GetIndex(bool)`、`Callable.From<T>(Func<T>)` 行为由子仓库 `tests/GodotStubs.Smoke` 和主仓库 `tests/game/test_godot_compatibility.py` 约束。特殊卡牌奖励使用原生领取流程；读取私有 `_card` 字段的适配边界需要在升级游戏版本时重新验证。
+
+`Headless/HeadlessAdapters.cs` 统一安装表现、交互与游戏耦合适配。纯显示和显示等待可省略；玩家选择仍经现有 selector 与 `AutoSpireOperations` 挂起/恢复；节点判定或回调中的游戏效果必须单独核实，不能统一返回成功。Godot stubs 不承载商店、事件等游戏规则。
+
+FOUL_POTION 在普通 `MerchantRoom` 中的可用性原先依赖商人界面节点，现由
+`Headless/Compatibility/MerchantPotion.cs` 在无界面模式下补齐该判定。
+原生 `NMerchantRoom.FoulPotionThrown` 仅包含音效、台词和震动，金币仍由原生
+`OnUse` 发放，药水仍由原生动作消耗。`TargetedNoCreature` 传空生物目标，避免
+被 `UsePotionAction` 的目标校验拒绝。假商人事件把游戏效果放在界面节点判断内，
+本适配不放行该分支；仍需后续专门处理。代表原生场景见
+`tests/game/test_headless_merchant_potion.py`。
 
 Neutralize 已删除历史 `OnPlay` 替代补丁，使用原生 `AttackCommand` 执行伤害及 Weak。
 当前表现层 stubs 已能支持该流程，无需额外规则补丁。
@@ -44,6 +55,13 @@ Neutralize 已删除历史 `OnPlay` 替代补丁，使用原生 `AttackCommand` 
 回放职责分工：模拟器执行原生动作、资源变化和存档恢复，提供请求、实际写入与完成状态的证据。
 转换器解释 v6/v7 来源格式、对应来源实例与原生实例、按顺序消费证据，并管理已验证前缀与恢复预算。
 来源缺失输入的识别保留在转换器；它不能用显示数值或事件专用公式代替原生资源变化。
+
+古代事件完成时，原生 `EventRoom.OnEventStateChanged` 会保存 `pre_finished_room`。
+`AutoSpireFinishedEventCheckpoint.cs` 捕获这次真实保存，并在保存和底层写入任务成功后发布
+`pre_finished_event` 书签。恢复加载原生已完成事件，保留已领取的遗物和资源，不重选奖励。
+IR v4 的 `event` 恢复模式与入口、战斗奖励模式分别校验阶段及来源存档资源。
+私人 `replay_evidence.combat_current_side` 用于确认自动结束回合后、轮数尚未增加时的敌方选择；
+它不进入模型观察，也不会产生额外结束回合动作。
 
 玩家治疗增加 `player_heal_history_version=1` / `player_heals`，最大生命变化增加
 `player_max_hp_history_version=1` / `player_max_hp_changes`。独立的
@@ -92,16 +110,9 @@ kind 为 crystal_sphere_small / crystal_sphere_big。index=2*(y*11+x)+tool（Sma
 仅直接用模型选格需要迁移。配置见 [强化学习说明](validation/rl.md#crystalsphere-托管)。
 GodotStubs.Smoke 同时验证 One 属性签名和值；用本地 .NET 9 执行其编译产物。
 
-2026-10-06：重放证据增加 `card_payment_version=1`，并在原生 BeforeCardPlayed
-捕获每次出牌实际支付的能量和星星，供 v6 缺少能量遥测时独立核验。
-这些字段仅位于 `replay_evidence`，不进入模型观察。旧引擎缺少能力时 v6 重放停止；
-更新源码后需要重新构建。适配范围和验收见 [v6 第一轮迭代](validation/replay-iteration-1.md)。
-
-2026-10-06：v6 第二轮增加 `hand_flush_version=1` 与 `card_departure_version=1`。
-原生 AfterFlush 冻结 flushed/retained 身份、元数据及历史游标，弃牌/耗尽另有独立历史，
-用于恢复旧记录器缺失的回合清理记录。接受边界必须消费完整证据，不能携带未核验离手
-提交样本。新增字段仍仅用于 replay_evidence；源码更新后需重新构建。
-验收见 [v6 第二轮迭代](validation/replay-iteration-2.md)。
+历史 v6 逐效果对账已退出当前回放路径。原生观察、动作、选择和存档机制仍服务于
+IR 回放、环境调试及训练运行；不能仅因删除旧 Python 转换器而删除这些共用能力。
+当前回放契约见[回放说明](replay.md)。
 
 ## 本地源码迁移
 
@@ -163,3 +174,15 @@ ready 同时公布 `run_reuse_version=1`。训练配置 `reuse_engine: true` 可
 发送 `start_run.reuse_completed_run=true`；默认关闭。原生核对真实终局、操作/选择/队列归属并清理旧 run，
 再创建新实例。错误、超时、截断和恢复会话不能复用；失败退役进程，不能同种子重试伪装成功。
 本轮只更新源码和隔离验证引擎，使用 vendor 默认路径前需按本页构建命令重建，不能依赖旧 DLL。
+
+## 确定 IR 执行通道
+
+v5 IR 使用 `replay_action`（action、args）执行已选定命令，与普通动作共用 ExecuteAction。
+回放会话的决策响应包含 `replay_operation`：executed、completed、finished_combats。
+completed 来自原生操作、选择器、队列和同步上下文生命周期；finished_combats 统计成功完成的原生
+EndCombatInternal 任务，构建器不能用来源 combat_end 替代它。恢复响应也提供完成状态。
+明确拒绝带 replay_rejection；异常或传输错误不得被当作搜索候选不合法。
+此通道不运行自动策略，既有 advance 和训练复用接口继续保留。
+
+ready 握手中的 replay_execution_version=1 表示支持上述确定命令和完成回执。
+旧引擎不能通过 Python 自动策略补齐此协议；需要按本文重新构建并固定引擎身份。

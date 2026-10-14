@@ -12,12 +12,15 @@ from typing import Any, TextIO
 
 from autospire.game import diagnostics
 from autospire.game.actions import ActionSpace
-from autospire.game.automatic import AUTOMATIC_POLICY_VERSION, MAX_AUTOMATIC_STEPS
 from autospire.game.wire import ProtocolError, decision_response
 
 
 class EngineError(RuntimeError):
     pass
+
+
+class ActionRejected(EngineError):
+    """The native handler explicitly refused a command; transport succeeded."""
 
 
 RUN_REUSE_VERSION = 1
@@ -81,6 +84,7 @@ class EngineClient:
             if ready.get("type") != "ready":
                 raise EngineError("missing ready handshake")
             self._automatic_version = ready.get("automatic_advance_version")
+            self._replay_execution_version = ready.get("replay_execution_version")
             if allow_run_reuse:
                 version = ready.get("run_reuse_version")
                 if type(version) is not int or version != RUN_REUSE_VERSION:
@@ -114,7 +118,8 @@ class EngineClient:
                 continue
             response: dict[str, Any] = json.loads(line)
             if response.get("type") == "error":
-                raise EngineError(str(response.get("message")))
+                error = ActionRejected if response.get("replay_rejection") is True else EngineError
+                raise error(str(response.get("message")))
             return decision_response(response)
 
     def request(self, command: dict[str, Any]) -> dict[str, Any]:
@@ -133,6 +138,8 @@ class EngineClient:
         with self._lock:
             operation = command.get("cmd")
             if operation == "advance":
+                from autospire.game.automatic import AUTOMATIC_POLICY_VERSION, MAX_AUTOMATIC_STEPS
+
                 if (type(self._automatic_version) is not int
                         or self._automatic_version != AUTOMATIC_POLICY_VERSION):
                     raise ProtocolError("engine does not support automatic advance version 1")
@@ -219,12 +226,19 @@ class EngineClient:
                     raise ProtocolError("expected_epoch must be a positive native integer")
             if (
                 operation
-                not in {"start_run", "action", "advance", "get_map", "quit", "restore_replay_checkpoint",
+                not in {"start_run", "action", "replay_action", "advance", "get_map", "quit", "restore_replay_checkpoint",
                         "restore_reconstruction_checkpoint", "reload_reconstruction_checkpoint",
                         "import_reconstruction_reload"}
                 and not self.allow_debug
             ):
                 raise ProtocolError("debug command is not a policy operation")
+            if operation == "replay_action":
+                if self._replay_execution_version != 1:
+                    raise ProtocolError("unsupported native replay execution version")
+                if not self._replay_checkpoints_started:
+                    raise ProtocolError("replay action requires a replay session")
+                if command.keys() != {"cmd", "action", "args"}:
+                    raise ProtocolError("invalid replay action arguments")
             if command.get("cmd") == "action":
                 if self.current is None:
                     raise ProtocolError("no current decision")

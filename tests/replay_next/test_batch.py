@@ -27,7 +27,7 @@ from autospire.replay_next.batch import run_batch
 @pytest.mark.integration
 def test_batch_isolates_rejection_reuses_verified_ir_and_replays_without_sources(tmp_path, monkeypatch):
     root = Path(__file__).resolve().parents[2]
-    manifest = root / ".local/data/replay-regression-victories-v1/manifest.json"
+    manifest = root / ".local/data/replay-regression-victories-v2/manifest.json"
     engine, dotnet = os.environ.get("AUTOSPIRE_ENGINE"), os.environ.get("AUTOSPIRE_DOTNET")
     if not engine or not dotnet or not manifest.exists():
         pytest.skip("requires pinned real sources and engine")
@@ -52,9 +52,22 @@ def test_batch_isolates_rejection_reuses_verified_ir_and_replays_without_sources
     config_path = tmp_path / "run.yaml"
     config_path.write_text(yaml.safe_dump(dict(
         engine=engine, dotnet=dotnet, output=str(tmp_path / "run"), workers=2,
-        worker_timeout=60, sources=[dict(name="fixed", manifest=str(cohort))])))
+        worker_timeout=60, search_limit=64, sources=[dict(name="fixed", manifest=str(cohort))])))
     config = load_config(config_path, {}, root=root)
-    first = run_batch(config, root)
+    progress = []
+    def observe(event):
+        if event['phase'] in {'running', 'complete'}:
+            committed = json.loads((Path(config['output']) / 'status.json').read_text())
+            assert event['completed'] == len(committed['rows'])
+            assert event['combats'] == committed['summary']['completed_combats']
+        progress.append(event)
+    first = run_batch(config, root, on_progress=observe)
+    saved_run = json.loads((Path(config['output']) / 'run.json').read_text())
+    assert saved_run['options']['time_budget'] == config['worker_timeout'] * 0.75
+    assert [e['completed'] for e in progress if e['phase'] == 'running'] == [0, 1, 2, 3]
+    assert progress[-1]['phase'] == 'complete'
+    assert progress[-1]['verified'] == 1
+    assert progress[-1]['unpublished'] == 2
     rows = {row["run_hash"]: row for row in first["rows"]}
     good = rows[source["run_hash"]]
     assert good["verification_status"] == "passed"
@@ -79,7 +92,9 @@ assert all(Path(module.__file__).is_relative_to(sys.argv[1])
 '''
     subprocess.run([sys.executable, "-c", script, str(snapshot)], cwd=tmp_path, check=True,
                    env=dict(os.environ, PYTHONPATH=str(snapshot / "snapshot/src")), timeout=30)
-    second = run_batch(dict(config, diagnostics="off" if config["diagnostics"] != "off" else "failures"), root)
+    second = run_batch(dict(config, diagnostics="off" if config["diagnostics"] != "off" else "failures"),
+                       root, on_progress=observe)
+    assert progress[-1]['reused'] == 1
     cached = next(row for row in second["rows"] if row["run_hash"] == source["run_hash"])
     assert cached["reused"]
     assert cached.keys() == good.keys()

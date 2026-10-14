@@ -15,8 +15,10 @@ _DEFAULTS: dict[str, Any] = {
     "recovery": "auto",
     "reload_limit": 8,
     "search_limit": 32,
+    "backtrack_limit": 256,
     "include_noncombat": True,
     "reuse": True,
+    "diagnostics": "off",
 }
 _REQUIRED = {"engine", "dotnet", "output", "sources"}
 _SOURCE_KEYS = {"name", "manifest", "allow_unknown_environment"}
@@ -57,7 +59,7 @@ def load_config(
         raise ValueError(f"cannot read replay config {config_path}: {error}") from error
     if not isinstance(raw, dict):
         raise ValueError("replay config must be a YAML mapping")
-    allowed = _REQUIRED | set(_DEFAULTS)
+    allowed = _REQUIRED | set(_DEFAULTS) | {"profiles"}
     _keys(raw, allowed, "replay config")
     explicit = {key: value for key, value in overrides.items() if value is not None}
     _keys(explicit, allowed, "replay overrides")
@@ -67,9 +69,13 @@ def load_config(
         raise ValueError(f"replay config missing required keys: {', '.join(sorted(missing))}")
     for key in ("engine", "dotnet", "output"):
         config[key] = _path(config[key], root=root, label=key)
-    for key in ("workers", "reload_limit", "search_limit"):
+    if config.get("profiles") is not None:
+        config["profiles"] = _path(config["profiles"], root=root, label="profiles")
+    if config["diagnostics"] not in ("off", "failures"):
+        raise ValueError("diagnostics must be 'off' or 'failures'")
+    for key in ("workers", "reload_limit", "search_limit", "backtrack_limit"):
         value = config[key]
-        minimum = 0 if key == "search_limit" else 1
+        minimum = 0 if key in {"search_limit", "backtrack_limit"} else 1
         if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
             raise ValueError(f"{key} must be an integer >= {minimum}")
     timeout = config["worker_timeout"]

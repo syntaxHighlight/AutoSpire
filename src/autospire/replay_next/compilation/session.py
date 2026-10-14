@@ -4,25 +4,30 @@ from dataclasses import dataclass
 from typing import Any
 
 from autospire.game.actions import ActionSpace
+from autospire.game.automatic import automatic_command
 from autospire.replay.evidence.source_ending import architect_ending_dialogues
 from autospire.replay.evidence.source_inputs import classify_source
-from autospire.replay.evidence.terminal import recording_exit_hp_cleanup
 from autospire.replay_next.alignment import SourceAlignment
 from autospire.replay_next.budget import Budget, BudgetExceeded
-from autospire.replay_next.candidates import CompilationError
+from autospire.replay_next.candidates import BindingError, ChoiceRequired, CompilationError
 from autospire.replay_next.compilation.actions import SourceActions
 from autospire.replay_next.compilation.combat import CombatInputs
-from autospire.replay_next.compilation.evidence import SourceEvidence, location
+from autospire.replay_next.execution import Executor
 from autospire.replay_next.preparation import SourcePreparation
 from autospire.replay_next.recovery import RecoveryPoint, SourceRecovery
-from autospire.replay_next.runtime import Executor
+from autospire.replay_next.verification import Transcript
+
+
+def location(event: dict[str, Any], index: int, attempt: int = 0) -> dict[str, Any]:
+    return dict(index=index, sequence=event['s'], attempt=attempt)
 
 
 @dataclass(frozen=True)
-class VerifiedPrefix:
+class ExecutablePrefix:
     instruction_count: int
     source_index: int
     digest: str
+    native_result: str | None
 
 
 class SourceCompiler:
@@ -32,7 +37,6 @@ class SourceCompiler:
         executor: Executor,
         budget: Budget,
         plan: dict[str, int] | None = None,
-        proof_after: int | None = None,
         *,
         recovery: bool = True,
         reload_limit: int = 8,
@@ -42,8 +46,10 @@ class SourceCompiler:
         self.logs = logs
         self.executor = executor
         self.budget = budget
-        self.plan = plan or {}
-        self.proof_after = proof_after
+        self.plan = dict(plan or {})
+        self.choices: list[ChoiceRequired] = []
+        self.binding_choices: dict[str, str] = {}
+        self.effect_choices: set[str] = set()
         self.recovery = recovery
         self.reload_limit = reload_limit
         self.end_kind = "prefix"
@@ -52,12 +58,13 @@ class SourceCompiler:
         self.deck: dict[int, str] = {}
         self.alignment = SourceAlignment(logs, preparation)
         self.consumed: set[int] = set()
-        self.source = SourceEvidence(logs[0])
+        self.transcript = Transcript()
+        self.executor.observer = self.transcript.observe
         self.actions = SourceActions(self)
         self.combat_inputs = CombatInputs(self)
         self.settled_combats: set[tuple[Any, ...]] = set()
-        self.prefix: VerifiedPrefix | None = None
-        self.prefixes: list[VerifiedPrefix] = []
+        self.prefix: ExecutablePrefix | None = None
+        self.prefixes: list[ExecutablePrefix] = []
         self.at = location(logs[0], 0)
         self.act_starts = {e["act"]: e["floor"] for e in logs if e["t"] == "act"}
         self.source_recovery = source_recovery or SourceRecovery(logs)
@@ -74,96 +81,71 @@ class SourceCompiler:
         # Recorder floors are cumulative; native public/IR floors are act-local.
         return event["act"], event["floor"] - self.act_starts[event["act"]]
 
-    def commit_prefix(self, *, deck_verified: bool = False) -> None:
-        if not self.source.accept_checkpoint(deck_verified=deck_verified):
+    def commit_prefix(self) -> None:
+        if self.executor.parent is not None or not self.instructions:
             return
-        self.prefix = VerifiedPrefix(
-            len(self.instructions),
-            self.instructions[-1]["at"]["index"],
-            self.executor.summary()["digest"],
-        )
+        frame = self.executor.frame
+        native_result = (('victory' if frame.get('victory') else 'death')
+                         if frame['decision'] == 'game_over' else None)
+        self.prefix = ExecutablePrefix(len(self.instructions), self.at['index'],
+                                       self.transcript.digest, native_result)
         self.prefixes.append(self.prefix)
 
     def action(self, name: str, *, source_index: int | None = None, **args: Any) -> None:
-        at = (
-            self.at
-            if source_index is None
-            else location(self.logs[source_index], source_index, self.attempt)
-        )
-        if (name in {'choose_option', 'select_map_node', 'leave_rewards'}
-                and self.executor.available_automatic_command()
-                == dict(cmd='action', action=name, args=args)):
-            self.automatic(at=at, source='unique_action')
-            return
+        at = (self.at if source_index is None
+              else location(self.logs[source_index], source_index, self.attempt))
+        command = dict(cmd='action', action=name, args=args)
+        # This is a construction decision only. Playback never re-evaluates it.
+        origin = 'automatic' if automatic_command(self.executor.frame) == command else 'source'
         self.alignment.before_action()
         before = self.executor.frame
-        instruction = self.executor.submit_action(
-            name,
-            args,
-            at,
-            canonical=not any(start <= at["index"] < end for start, end in self.abandoned),
-        )
-        self.instructions.append(instruction)
-        self.alignment.record_action(name, before, self.executor.frame, at["index"])
+        self.emit(dict(op='action', action=name, args=args,
+                       metadata=dict(at=at, origin=origin)))
+        self.commit_prefix()
+        self.alignment.record_action(name, before, self.executor.frame, at['index'])
+        self.effect_choices = {c.key for c in self.choices if c.index == at["index"]}
 
     def automatic(self, *, at: dict[str, Any] | None = None,
                   source: str = 'event_proceed') -> None:
-        """Consume one source-bound sole command without policy supervision."""
-        at = self.at if at is None else at
-        self.alignment.before_action()
-        before = self.executor.frame
-        receipt = self.executor.submit_automatic(at, source=source)
-        committed = max((p.instruction_count for p in self.prefixes), default=0)
-        last = self.instructions[-1] if self.instructions else None
-        tail = ((last.get('automatic') or [last])[-1] if last is not None else None)
-        if (len(self.instructions) > committed and last is not None and last['op'] == 'action'
-                and tail is not None and tail['at']['attempt'] == at['attempt']
-                and tail['at']['index'] <= at['index']):
-            last.setdefault('automatic', []).append(receipt)
-        else:
-            self.instructions.append(dict(op='advance', at=at, automatic=[receipt]))
-        self.alignment.record_action(receipt['action'], before, self.executor.frame,
-                                     at['index'])
+        command = automatic_command(self.executor.frame)
+        if command is None or source == 'event_proceed' and command['action'] != 'choose_option':
+            raise CompilationError('source continuation has no eligible automatic command')
+        self.action(command['action'], source_index=(at or self.at)['index'], **command['args'])
 
     def capture(self, point: RecoveryPoint) -> None:
         room = self.source_recovery.room(point)
-        if not self.executor.can_capture(room, point.mode):
+        evidence = self.executor.frame.get('replay_evidence', {})
+        cap = evidence.get('reconstruction_checkpoint')
+        stage = {'room': 'pre_room', 'reward': 'pre_finished_combat', 'event': 'pre_finished_event'}
+        if (not isinstance(cap, dict) or cap.get('stage') != stage[point.mode]
+                or cap.get('epoch') != evidence.get('checkpoint_epoch')
+                or (cap.get('entry_act'), cap.get('entry_act_floor'), cap.get('coord'))
+                != (room['act'], room['floor'], room['coord'])):
             return  # Fail at the actual reload, preserving the verified prefix.
         name = f"{point.mode}:{point.index}:{self.attempt}"
-        self.emit(dict(op="capture", at=self.at, name=name, mode=point.mode, room=room))
+        self.emit(dict(op="capture", name=name, mode=point.mode, metadata=dict(at=self.at)))
         self.bookmarks[point.index] = dict(
             name=name,
             room=room,
             mode=point.mode,
             prefix=self.prefix,
+            choices=list(self.choices),
             index=self.at["index"],
-            source=self.source.snapshot(),
         )
 
     def restore(self, index: int, event: dict[str, Any]) -> None:
         if not self.recovery:
             raise CompilationError("recovery_disabled")
         point = self.source_recovery.intents[index].require_point()
-        if self.attempt >= self.reload_limit:
+        if self.budget.reloads >= self.reload_limit:
             raise BudgetExceeded("budget_exhausted: reload limit")
         bookmark = self.bookmarks.get(point.index)
         if bookmark is None:
             raise CompilationError("unsupported_recovery: no owned native room bookmark")
         self.budget.consume()
+        self.budget.reloads += 1
         at = location(event, index, self.attempt + 1)
-        saved, evidence = self.source_recovery.saved_expectations(index)
-        self.emit(
-            dict(
-                op="restore",
-                at=at,
-                name=bookmark["name"],
-                room=bookmark["room"],
-                saved=saved,
-                saved_evidence={
-                    k: location(self.logs[i], i, self.attempt + 1) for k, i in evidence.items()
-                },
-            )
-        )
+        self.emit(dict(op='restore', name=bookmark['name'], metadata=dict(at=at)))
         # Commit compiler progress only after native load and its receipt passed.
         self.attempt += 1
         self.at = at
@@ -172,16 +154,15 @@ class SourceCompiler:
             for key, value in self.bookmarks.items()
             if value["index"] <= bookmark["index"]
         }
-        self.prefix = bookmark["prefix"]
-        self.prefixes = [
-            p
-            for p in self.prefixes
-            if self.prefix and p.instruction_count <= self.prefix.instruction_count
-        ]
+        self.commit_prefix()
+        # A successful native load discards choices made after this save.
+        # Revisiting them cannot repair the retained continuation.
+        self.choices = list(bookmark["choices"])
+        self.binding_choices.clear()
+        self.effect_choices.clear()
         self.combat_inputs.reset()
         self.deck.clear()
         self.alignment.reset(index)
-        self.source = bookmark["source"].restored(event, index, self.attempt)
         self.settled_combats.clear()
 
     def close_rewards(self) -> dict[str, Any]:
@@ -215,7 +196,7 @@ class SourceCompiler:
     def select_map_node(self, coord: str) -> None:
         self.leave_room()
         if self.executor.frame["decision"] != "map_select":
-            raise CompilationError("room entry has unfinished player choices")
+            raise BindingError("room entry has unfinished player choices")
         col, row = map(int, coord.split(","))
         self.action("select_map_node", col=col, row=row)
 
@@ -242,132 +223,24 @@ class SourceCompiler:
         self.select_map_node(room["coord"])
 
     def checkpoint(self, event: dict[str, Any], index: int) -> None:
-        identity = tuple(event.get(k) for k in ("act", "floor", "combat_id", "attempt_id"))
-        if self.combat_inputs.active is None or identity != self.combat_inputs.active:
-            raise CompilationError("source combat identity mismatch at combat_end")
-        self.source.settle(
-            self.logs, index, parent_returned=self.executor.frame["decision"] == "map_select"
-        )
-        expected = dict(self.source.facts, act=event["act"], floor=self.room_position(event)[1])
-        evidence = dict(self.source.evidence, act=self.at, floor=self.at)
-        if event.get("result") not in {"victory", "death", "defeat", "loss"}:
-            raise CompilationError("unsupported combat outcome")
-        expected["decision"] = ["reward_screen", "map_select", "game_over"]
-        expected["combat_result"] = "victory" if event["result"] == "victory" else "death"
-        evidence["decision"] = self.at
-        evidence["combat_result"] = self.at
-        uncompared = self.source.inventory(expected, evidence)
-        boundary_at = max(evidence.values(), key=lambda at: at["index"])
-        self.emit(
-            dict(
-                op="checkpoint",
-                at=boundary_at,
-                boundary="combat",
-                expected=expected,
-                evidence=evidence,
-                uncompared=uncompared
-                + [k for k in ("hp", "gold", "rounds", "hp_lost_total") if k not in expected],
-            )
-        )
-        self.settled_combats.add(identity)
+        # Source combat end locates scope; it imposes no native state expectation.
+        if self.combat_inputs.active is not None:
+            self.settled_combats.add(self.combat_inputs.active)
         self.combat_inputs.active = None
-        self.commit_prefix(deck_verified="deck" in expected)
 
     def finish(self, event: dict[str, Any]) -> None:
-        frame = self.executor.frame
-        native_over = frame["decision"] == "game_over"
-        reason = event.get("terminal_reason")
-        if reason not in {"left_run", "victory", "death"}:
-            raise CompilationError("unsupported source ending")
-        if (
-            reason == "death"
-            and (not native_over or frame.get("victory"))
-            or reason == "victory"
-            and (not native_over or not frame.get("victory"))
-        ):
-            raise CompilationError("source terminal result mismatch")
-        if not native_over and frame["decision"] not in {"map_select", "reward_screen"}:
-            raise CompilationError("recording exit has unfinished player choices")
-        if not {"hp", "max_hp", "final_deck", "final_relics"} <= event.keys():
-            raise CompilationError("source_insufficient: final snapshot")
-        expected = dict(
-            hp=event["hp"],
-            max_hp=event["max_hp"],
-            relics=sorted("RELIC." + r for r in event["final_relics"]),
-            decision=["game_over"]
-            if reason in {"victory", "death"}
-            else ["map_select", "reward_screen", "game_over"],
-            floor=event["floors"],
-        )
-        # Source end supplies total floors; act comes from the final source room.
-        room = next(e for e in reversed(self.logs[: self.at["index"]]) if e["t"] == "room")
-        expected["act"] = room["act"]
-        expected["floor"] -= self.act_starts[room["act"]]
-        expected["deck"] = sorted(
-            (
-                "CARD." + c["id"],
-                c["up"],
-                "ENCHANTMENT." + c["enchantment"] if c.get("enchantment") else "",
-                c.get("amount", 0),
-            )
-            for c in event["final_deck"]
-        )
-        if reason in {"victory", "death"}:
-            expected["victory"] = reason == "victory"
-        evidence = {key: self.at for key in expected}
-        self.emit(
-            dict(
-                op="checkpoint",
-                at=self.at,
-                boundary="terminal" if native_over else "room",
-                expected=expected,
-                evidence=evidence,
-                uncompared=["gold", "potions", "deck.state", "relic_counters"],
-            )
-        )
-        self.end_kind = (
-            ("victory" if frame["victory"] else "death") if native_over else "recording_exit"
-        )
-        self.commit_prefix(deck_verified="deck" in expected)
-
-    def room_checkpoint(self, event: dict[str, Any]) -> None:
-        frame = self.executor.frame
-        if (
-            frame["context"]["floor"] == 0
-            or frame["decision"] != "map_select"
-            or self.room_position(event) != (frame["context"]["act"], frame["context"]["floor"])
-        ):
-            return  # Navigation already advanced; the next combat must validate.
-        self.source.settle(self.logs, self.at["index"])
-        expected = dict(
-            self.source.facts,
-            act=event["act"],
-            floor=self.room_position(event)[1],
-            decision="map_select",
-        )
-        evidence = dict(self.source.evidence, act=self.at, floor=self.at, decision=self.at)
-        uncompared = self.source.inventory(expected, evidence) + [
-            k for k in ("hp", "gold") if k not in expected
-        ]
-        self.emit(
-            dict(
-                op="checkpoint",
-                at=max(evidence.values(), key=lambda at: at["index"]),
-                boundary="room",
-                expected=expected,
-                evidence=evidence,
-                uncompared=uncompared,
-            )
-        )
-        self.commit_prefix(deck_verified="deck" in expected)
+        if self.executor.parent is None:
+            self.end_kind = 'recording_exit'
+            if self.executor.frame['decision'] == 'game_over':
+                self.end_kind = 'victory' if self.executor.frame.get('victory') else 'death'
 
     def abandoned_resume(self, failure: Exception) -> int | None:
         """An unbound discarded suffix need not execute before loading its save."""
         if (
             not self.recovery
-            or not self.executor.reconstruction
+            or not self.executor.start["replay_reconstruction"]
             or not isinstance(failure, CompilationError)
-            or self.executor.failed_load
+            or self.executor.failed
             or self.executor.client.current is None
         ):
             return None
@@ -416,34 +289,9 @@ class SourceCompiler:
             self.alignment.decision(index)
             self.enter_room(event)
             self.actions.prepare(index)
-            if event["t"] == "hp" and recording_exit_hp_cleanup(  # type: ignore[no-untyped-call]
-                self.logs, index, self.executor.frame, recorder_version=7
-            ):
-                self.consumed.add(index + 1)
-                continue
-            self.source.observe(event, index)
             kind = event["t"]
-            frame = self.executor.frame
-            extension = frame["autospire"]
             if kind == "room" and index in self.source_recovery.captures:
                 self.capture(self.source_recovery.captures[index])
-            if kind == "resume":
-                for field in ("hp", "gold"):
-                    if field in event:
-                        self.source.facts[field], self.source.evidence[field] = (
-                            event[field],
-                            self.at,
-                        )
-            if kind == "deck":
-                native_deck = [c for c in extension["cards"] if c["zone"] == "deck"]
-                source_deck = event["cards"]
-                if len(native_deck) == len(source_deck) and all(
-                    (n["kind"], n["upgrade"]) == ("CARD." + s["id"], s["up"])
-                    for n, s in zip(native_deck, source_deck, strict=True)
-                ):
-                    self.deck = {
-                        s["c"]: n["ref"] for s, n in zip(source_deck, native_deck, strict=True)
-                    }
             if kind == "outcome":
                 self.actions.outcome(event, index)
             elif self.combat_inputs.process(event, index):
@@ -458,7 +306,6 @@ class SourceCompiler:
                 pass
             elif kind == "room_exit":
                 self.at = self.leave_room()
-                self.room_checkpoint(event)
             elif classify_source(event, index).role in {"input", "choice_result"} and kind not in {
                 "play",
                 "resolve",
@@ -467,9 +314,3 @@ class SourceCompiler:
             point = self.source_recovery.captures.get(index)
             if point is not None and point.mode == "event":
                 self.capture(point)
-            if (
-                self.proof_after is not None
-                and self.prefix
-                and self.prefix.source_index > self.proof_after
-            ):
-                return

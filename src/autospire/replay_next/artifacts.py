@@ -13,27 +13,24 @@ from typing import Any
 from jsonschema import ValidationError  # type: ignore[import-untyped]
 
 from autospire.replay.snapshot import copy_files, file_hash
-from autospire.replay_next.runtime import digest, replay_program
-from autospire.replay_next.schema import validate_program
+from autospire.replay_next.ir import validate_program
+from autospire.replay_next.verification import digest, verify_program
 
-PACKAGE_FORMAT = "autospire-verified-ir-v1"
-RECORD_PROTOCOL = "autospire-replay-records-v2"
+PACKAGE_FORMAT = "autospire-verified-ir-v2"
+RECORD_PROTOCOL = "autospire-replay-records-v3"
 _ROOT = Path(__file__).resolve().parents[1]
 CODE = dict(
     compiler=("replay_next/compiler.py", "replay_next/budget.py", "replay_next/candidates.py",
               "replay_next/compilation/session.py", "replay_next/compilation/actions.py",
-              "replay_next/compilation/combat.py", "replay_next/compilation/evidence.py",
+              "replay_next/compilation/combat.py",
               "replay_next/alignment.py", "replay_next/recovery.py", "replay_next/preparation.py",
               "replay_next/source_names.py", "replay_next/title_aliases.json",
-              "replay/evidence/source_inputs.py", "replay/evidence/terminal.py",
-              "replay/evidence/source_ending.py", "replay/evidence/source_cards.py",
-              "replay/evidence/source_rewards.py",
+              "replay/evidence/source_inputs.py", "replay/evidence/source_ending.py",
               "replay/profiles.py", "replay/validation/admission.py",
-              "replay/validation/compatibility.py"),
-    executor=("replay_next/runtime.py", "replay_next/artifacts.py", "replay/snapshot.py",
-              "game/actions.py", "game/automatic.py", "game/engine.py", "game/wire.py", "game/observation.py",
-              "replay_next/projection.py", "game/diagnostics.py"),
-    policy=("replay_next/schema.py", "replay_next/runtime.py", "game/automatic.py"),
+              "replay/validation/compatibility.py", "game/automatic.py"),
+    executor=("replay_next/execution.py", "replay_next/artifacts.py", "replay/snapshot.py",
+              "game/actions.py", "game/engine.py", "game/wire.py", "game/diagnostics.py"),
+    policy=("replay_next/ir.py", "replay_next/verification.py"),
     worker=("replay_next/worker.py",),
 )
 
@@ -105,19 +102,21 @@ def source_report(source: dict[str, Any], package: dict[str, Any] | None = None,
                   compile_status="failed", verification_status="not_run", replay_status="not_run",
                   native_result=None, completed_combats=0, actions=0,
                   external_actions=0, automatic_actions=0, search_attempts=0, reused=reused,
-                  failure_at=None,
+                  failure_at=None, failure_kind=None, search_backtracks=0,
                   compile_seconds=0, verification_seconds=0, replay_seconds=0, elapsed_seconds=0)
     if package is not None:
-        end, verified, compilation = (package["program"]["end"], package["verification"],
+        end, verified, compilation = (package["program"]["metadata"]["end"], package["verification"],
                                       package["compilation"])
         kind = end["kind"]
         report.update(compile_status="partial" if kind == "prefix" else "complete",
-                      verification_status="passed", native_result=kind if kind in {"victory", "death"} else None,
+                      verification_status="passed", native_result=verified["native_result"],
                       end=kind, coverage=end["at"], actions=verified["actions"],
                       external_actions=verified["external_actions"],
                       automatic_actions=verified["automatic_actions"],
                       completed_combats=verified["completed_combats"], error=compilation["error"],
-                      search_attempts=compilation["search_attempts"], failure_at=compilation["failure_at"])
+                      search_attempts=compilation["search_attempts"], failure_at=compilation["failure_at"],
+                      failure_kind=compilation.get("failure_kind"),
+                      search_backtracks=compilation.get("search_backtracks", 0))
         if not reused:
             report.update(compile_seconds=compilation["timings"]["compile"],
                           verification_seconds=compilation["timings"]["verification"])
@@ -147,18 +146,21 @@ def export_identity(package: dict[str, Any], exporter: str, options: dict[str, A
 
 def make_package(result: dict[str, Any], versions: dict[str, str], key: str) -> dict[str, Any]:
     if result.get("validation") != dict(structure=True, native_actions=True,
-                                         source_checkpoints=True, independent_replay=True):
+                                         independent_replay=True):
         raise ValueError("only independently verified IR can be packaged")
+    if result.get("operation_completed") is not True:
+        raise ValueError("cannot package an incomplete native operation")
     program = result["program"]
     validate_program(program)
     return dict(format=PACKAGE_FORMAT, program=program, ir_sha256=digest(program), compile_key=key,
                 compilation={k: result[k] for k in ("status", "error", "failure_at", "search_attempts", "timings",
-                                                    "discarded_attempts", "preparation") if k in result},
+                                                    "discarded_attempts", "preparation", "search_backtracks", "failure_kind",
+                                                    "search_failures", "reload_attempts") if k in result},
                 verification=dict(key=verification_key(program, versions),
                                   identity=verification_identity(versions),
                                   digest=result["digest"], guarantees=result["validation"],
                                   completed_combats=result["completed_combats"],
-                                  actions=result["actions"],
+                                  actions=result["actions"], native_result=result["native_result"],
                                   external_actions=result["external_actions"],
                                   automatic_actions=result["automatic_actions"]))
 
@@ -177,7 +179,7 @@ def read_package(path: Path) -> dict[str, Any]:
     if verification["key"] != verification_key(package["program"], verification["identity"]):
         raise ValueError("verification identity mismatch")
     if verification.get("guarantees") != dict(structure=True, native_actions=True,
-                                               source_checkpoints=True, independent_replay=True):
+                                               independent_replay=True):
         raise ValueError("package is not independently verified")
     return package
 
@@ -189,7 +191,7 @@ def replay_package(path: Path, engine: Path, *, timeout: float = 30,
     if package["verification"]["identity"] != verification_identity(versions):
         raise ValueError("IR verification cache is stale for this engine/executor/policy")
     started = time.monotonic()
-    result = replay_program(package["program"], engine, timeout=timeout,
+    result = verify_program(package["program"], engine, timeout=timeout,
                             retain_observations=retain_observations)
     if result["digest"] != package["verification"]["digest"]:
         raise ValueError("independent playback digest mismatch")
@@ -202,7 +204,7 @@ def revalidate_package(path: Path, engine: Path, *, output: Path | None = None,
     package = read_package(path)
     versions = identities(engine)
     started = time.monotonic()
-    result = replay_program(package["program"], engine, timeout=timeout, retain_observations=False)
+    result = verify_program(package["program"], engine, timeout=timeout, retain_observations=False)
     if result["digest"] != package["verification"]["digest"]:
         raise ValueError("independent playback digest mismatch")
     package["verification"].update(identity=verification_identity(versions),

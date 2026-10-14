@@ -1,19 +1,13 @@
-"""Track combat instance identities and bind the recorded combat inputs."""
+"""Bind only objects consumed by a source action in the current branch."""
 
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from autospire.game.actions import ActionSpace
 from autospire.replay.evidence.source_inputs import classify_source
-from autospire.replay_next.candidates import CompilationError
+from autospire.replay_next.candidates import BindingError, CompilationError
 
 if TYPE_CHECKING:
     from autospire.replay_next.compilation.session import SourceCompiler
-
-
-@dataclass(frozen=True)
-class Generation:
-    cid: int | None
-    kind: str | None
 
 
 class CombatInputs:
@@ -21,97 +15,89 @@ class CombatInputs:
         self.session = session
         self.cards: dict[int, str] = {}
         self.enemies: dict[int, str] = {}
-        self.spawns: dict[int, tuple[int, dict[str, Any]]] = {}
+        self.enemy_kinds: dict[int, str] = {}
+        self.enemy_slots: dict[int, str] = {}
+        self.enemy_hints: dict[int, str] = {}
+        self.hints: dict[int, str] = {}
+        self.generations: list[int] = []
         self.active: tuple[Any, ...] | None = None
-        self.generated_cursor = 0
-        self.generations: list[Generation] = []
         self.card_scope: tuple[str, ...] | str | None = None
 
     def _sync_card_scope(self) -> None:
         evidence = self.session.executor.frame.get('replay_evidence', {})
-        opening = tuple(c['ref'] for c in evidence.get('opening_draw_order', []))
+        opening = tuple(c['ref'] for c in evidence.get('opening_draw_order') or [])
         scope = opening or evidence.get('energy_combat_ref')
         if scope is not None and scope != self.card_scope:
             self.cards.clear()
+            self.hints.clear()
             self.generations.clear()
-            self.generated_cursor = 0
             self.card_scope = scope
 
     def card_bindings(self, sources: list[dict[str, Any]]) -> dict[int, str]:
-        """Prove creation identities on use, then reuse them within this combat."""
         self._sync_card_scope()
-        ids = {source['c'] for source in sources if 'c' in source}
-        for cid in ids:
-            if type(cid) is not int:
-                raise CompilationError('invalid source card identity')
-            self._bind_generated(cid)
-        if ('round' in self.session.executor.frame
-                or any(source.get('t') == 'play' for source in sources)
-                or any(g.cid in ids for g in self.generations)):
+        if any(type(source['c']) is not int for source in sources if 'c' in source):
+            raise CompilationError('invalid source card identity')
+        native = self.session.executor.frame.get('replay_evidence', {}).get('generated_cards', [])
+        self.hints.update({cid: card['ref'] for cid, card in zip(self.generations, native)})
+        if 'round' in self.session.executor.frame:
             return self.cards
         return self.session.deck
 
-    def target_index(self, event: dict[str, Any]) -> int:
-        cid = event["target_cid"]
-        frame = self.session.executor.frame
-        if cid not in self.enemies and cid in self.spawns:
-            ordinal, source = self.spawns[cid]
-            native = frame.get("replay_evidence", {}).get("spawned_enemies", [])
-            if ordinal >= len(native):
-                raise CompilationError("source spawn lacks native combat evidence")
-            enemy = native[ordinal]
-            if ((enemy["kind"], enemy["slot"], enemy["hp"], enemy["max_hp"]) != (
-                "MONSTER." + source["id"], source["slot"], source["hp"], source["max_hp"]
-            ) or enemy["ref"] in self.enemies.values()):
-                raise CompilationError("spawned source enemy identity mismatch")
-            self.enemies[cid] = enemy["ref"]
-        targets = [e for e in frame["autospire"]["enemies"]
-                   if e["ref"] == self.enemies.get(cid)]
-        if len(targets) != 1:
-            raise CompilationError("target identity is missing or ambiguous")
-        return int(targets[0]["index"])
+    def binding_conflicts(self, sources: list[dict[str, Any]],
+                          available_refs: set[str]) -> list[str]:
+        """Find bindings excluding objects otherwise eligible for this input."""
+        bindings = self.card_bindings(sources)
+        extension = self.session.executor.frame['autospire']
+        refs: set[str] = set()
+        occupied = set(bindings.values())
+        for source in sources:
+            available = {card['ref'] for card in extension['cards']
+                         if card['ref'] in available_refs and card['kind'] == 'CARD.' + source['id']
+                         and ('up' not in source or card['upgrade'] == source['up'])}
+            if not available:
+                continue
+            if source.get('c') in bindings:
+                refs.add(bindings[source['c']])
+            refs.update(available & occupied)
+        return list(refs)
+
+    def target_index(self, event: dict[str, Any],
+                     allowed_indices: set[int] | None = None) -> int:
+        cid = event['target_cid']
+        if self.session.executor.frame['decision'] == 'game_over':
+            raise BindingError('source target requested after native game over')
+        kind = self.enemy_kinds.get(cid)
+        slot = self.enemy_slots.get(cid)
+        if slot is not None and (not isinstance(slot, str) or not slot):
+            raise CompilationError('invalid source enemy slot')
+        available = [enemy for enemy in (self.session.executor.frame['autospire'].get('enemies') or [])
+                     if (kind is None or enemy['kind'] == kind)
+                     and (slot is None or enemy.get('slot') == slot)
+                     and (allowed_indices is None or enemy['index'] in allowed_indices)]
+        candidates = [enemy for enemy in available
+                      if (cid not in self.enemies or enemy['ref'] == self.enemies[cid])
+                      and all(other == cid or ref != enemy['ref']
+                              for other, ref in self.enemies.items())]
+        if cid not in self.enemies and kind is None:
+            raise CompilationError('source target lacks an object declaration')
+        candidates.sort(key=lambda e: (e['ref'] != self.enemy_hints.get(cid), e['index']))
+        available_refs = {enemy['ref'] for enemy in available}
+        related = [ref for other, ref in self.enemies.items()
+                   if available_refs and (other == cid or ref in available_refs)]
+        selected = self.session.actions.choose(candidates, f'target:{cid}', related_refs=related)
+        self.enemies[cid] = selected['ref']
+        return int(selected['index'])
 
     def reset(self) -> None:
         self.cards.clear()
         self.enemies.clear()
-        self.spawns.clear()
-        self.active = None
-        self.generated_cursor = 0
+        self.enemy_kinds.clear()
+        self.enemy_slots.clear()
+        self.enemy_hints.clear()
+        self.hints.clear()
         self.generations.clear()
+        self.active = None
         self.card_scope = None
-
-    def _bind_generated(self, cid: int) -> None:
-        positions = [i for i, source in enumerate(self.generations) if source.cid == cid]
-        if not positions:
-            return  # Ordinary opening/deck choices use their existing bindings.
-        if len(positions) != 1:
-            raise CompilationError('duplicate generated source card identity')
-        ordinal = positions[0]
-        if ordinal < self.generated_cursor:
-            return
-        generated = self.session.executor.frame.get("replay_evidence", {}).get("generated_cards", [])
-        declared = {source.cid for source in self.generations}
-        # Opening/reward selections can establish a card without a generate row.
-        # Their proven objects are not positions in the source generation stream.
-        other_refs = {ref for known, ref in self.cards.items() if known not in declared}
-        generated = [card for card in generated if card['ref'] not in other_refs]
-        # At a consuming input, an unmatched creation can shift every following
-        # same-named instance. Never repair that gap by matching the first name.
-        if len(generated) != len(self.generations):
-            raise CompilationError('generated source card sequence is not aligned at use')
-        pending: dict[int, str] = {}
-        for position in range(self.generated_cursor, ordinal + 1):
-            source, native = self.generations[position], generated[position]
-            if (source.cid is None or source.kind is None or native['kind'] != source.kind
-                    or source.cid in pending
-                    or source.cid in self.cards and self.cards[source.cid] != native['ref']
-                    or any(other != source.cid and ref == native['ref']
-                           for other, ref in self.cards.items())
-                    or native['ref'] in pending.values()):
-                raise CompilationError("generated source card identity mismatch")
-            pending[source.cid] = native['ref']
-        self.cards.update(pending)
-        self.generated_cursor = ordinal + 1
 
     def open_turn_end_selection(self, index: int) -> bool:
         if self.session.executor.frame['decision'] != 'combat_play':
@@ -127,67 +113,79 @@ class CombatInputs:
         kind = event["t"]
         frame = self.session.executor.frame
         extension = frame["autospire"]
-        if kind == "combat_start":
-            identity = tuple(event.get(k) for k in ("act", "floor", "combat_id", "attempt_id"))
-            if (self.active is not None or identity in self.session.settled_combats
-                    or not isinstance(identity[2], str) or not identity[2]
-                    or type(identity[3]) is not int or identity[3] < 0):
-                raise CompilationError("source combat identity missing or repeated at combat_start")
-            self.active = identity
+        if kind == 'combat_start':
+            self.active = tuple(event.get(k) for k in ('act', 'floor', 'combat_id', 'attempt_id'))
             self._sync_card_scope()
-            if self.card_scope is None:
-                self.cards.clear()
-                self.generated_cursor = 0
-                self.generations.clear()
-            self.spawns.clear()
-            native = frame.get("replay_evidence", {}).get("opening_enemies")
-            if native is None:
-                raise CompilationError("missing native opening enemy evidence")
-            source = event["enemies"]
-            if len(native) != len(source) or any(
-                (n["kind"], n["hp"], n["max_hp"]) !=
-                ("MONSTER." + s["id"], s["hp"], s["max_hp"])
-                for n, s in zip(native, source, strict=True)
-            ):
-                raise CompilationError("opening enemy identity mismatch")
-            self.enemies = {s["cid"]: n["ref"] for s, n in zip(source, native, strict=True)}
-        elif kind == "spawn" and event.get("side") == "enemy":
-            if self.active is None or (event["act"], event["floor"]) != self.active[:2]:
-                raise CompilationError("source spawn outside active combat")
-            if event["cid"] in self.enemies or event["cid"] in self.spawns:
-                raise CompilationError("spawned source enemy identity mismatch")
-            # Turn-end effects can precede the recorded end_turn input. Bind
-            # from immutable native creation evidence when a target is used.
-            self.spawns[event["cid"]] = (len(self.spawns), event)
-        elif kind == "draw_order":
+            self.enemies.clear()
+            self.enemy_kinds = {e['cid']: 'MONSTER.' + e['id'] for e in event.get('enemies', [])}
+            self.enemy_slots = {e['cid']: e['slot'] for e in event.get('enemies', []) if e.get('slot') is not None}
+            self.enemy_hints = {e['cid']: n['ref'] for e, n in
+                                zip(event.get('enemies', []), extension.get('enemies') or [])}
+        elif kind == 'spawn' and event.get('side') == 'enemy':
+            self.enemy_kinds[event['cid']] = 'MONSTER.' + event['id']
+            if event.get('slot') is not None:
+                self.enemy_slots[event['cid']] = event['slot']
+        elif kind == 'draw_order':
             self._sync_card_scope()
-            native = frame.get("replay_evidence", {}).get("opening_draw_order", [])
-            if len(native) != len(event["order_c"]):
-                raise CompilationError("opening card identity mismatch")
-            opening = dict(zip(event["order_c"], (n["ref"] for n in native), strict=True))
-            if (len(opening) != len(event['order_c']) or any(
-                    cid in self.cards and self.cards[cid] != ref for cid, ref in opening.items())):
-                raise CompilationError('opening card identity mismatch')
-            self.cards.update(opening)
-        elif kind == "generate":
+            native = frame.get('replay_evidence', {}).get('opening_draw_order') or []
+            # Optional correspondence orders candidates at use; it is not a binding
+            # and neither missing nor extra unused declarations gate execution.
+            self.hints.update({cid: n['ref'] for cid, n in zip(event['order_c'], native)})
+        elif kind == 'generate':
             self._sync_card_scope()
-            cid, name = event.get('c'), event.get('id')
-            self.generations.append(Generation(cid if type(cid) is int else None,
-                'CARD.' + name if isinstance(name, str) else None))
-        elif kind == "draw":
-            pass  # Draw telemetry supplies no identity needed by player inputs.
-        elif kind == "play" and classify_source(event, index).kind == "manual_play":
+            if type(event.get('c')) is int:
+                self.generations.append(event['c'])
+        elif kind == 'draw':
+            pass
+        elif kind == 'transform':
+            for cid in (event.get('from_c'), event.get('to_c')):
+                if type(cid) is int:
+                    self.cards.pop(cid, None)
+                    self.session.deck.pop(cid, None)
+                    self.hints.pop(cid, None)
+        elif kind == 'play' and classify_source(event, index).kind == 'manual_play':
             bindings = self.card_bindings([event])
-            matches = [c for c in extension["cards"] if c["zone"] == "hand"
-                       and c["ref"] == bindings.get(event["c"])]
-            if len(matches) != 1 or (matches[0]["kind"], matches[0]["upgrade"]) != (
-                "CARD." + event["id"], event["up"]
-            ):
-                raise CompilationError("played source card identity mismatch")
-            args = {"card_index": matches[0]["index"]}
-            if "target_cid" in event:
-                args["target_index"] = self.target_index(event)
-            self.session.action("play_card", **args)
+            legal = list(ActionSpace.from_response(frame).commands.values())
+            source_cards = [card for card in extension['cards']
+                            if card['zone'] == 'hand' and card['kind'] == 'CARD.' + event['id']
+                            and card['upgrade'] == event['up']]
+            matching_indices = {card['index'] for card in source_cards
+                                if (event['c'] not in bindings or bindings[event['c']] == card['ref'])
+                                and all(cid == event['c'] or ref != card['ref']
+                                        for cid, ref in bindings.items())}
+            commands = [command for command in legal if command['action'] == 'play_card'
+                        and command['args']['card_index'] in matching_indices]
+            if not commands:
+                # A later identity conflict may need to revisit the card binding;
+                # targets must still be legal for some source-compatible card.
+                indices = {card['index'] for card in source_cards}
+                commands = [command for command in legal if command['action'] == 'play_card'
+                            and command['args']['card_index'] in indices]
+            allowed_targets = {command['args']['target_index'] for command in commands
+                               if 'target_index' in command['args']}
+            target = self.target_index(event, allowed_targets) if 'target_cid' in event else None
+            matches = []
+            available_refs = set()
+            for card in source_cards:
+                args = {'card_index': card['index']}
+                if target is not None:
+                    args['target_index'] = target
+                if dict(cmd='action', action='play_card', args=args) not in legal:
+                    continue
+                available_refs.add(card['ref'])
+                if (event['c'] in bindings and bindings[event['c']] != card['ref']
+                        or any(cid != event['c'] and ref == card['ref'] for cid, ref in bindings.items())):
+                    continue
+                matches.append(card)
+            matches.sort(key=lambda c: (c['ref'] != self.hints.get(event['c']), c['index']))
+            chosen = self.session.actions.choose(matches, 'played_card',
+                related_refs=self.binding_conflicts([event], available_refs)
+                if frame['decision'] == 'combat_play' else [])
+            bindings[event['c']] = chosen['ref']
+            args = {'card_index': chosen['index']}
+            if target is not None:
+                args['target_index'] = target
+            self.session.action('play_card', **args)
         elif kind == "end_turn" and event["side"] == "player":
             if not self.session.alignment.confirm_turn_end(event, frame):
                 self.session.action("end_turn")
@@ -200,9 +198,8 @@ class CombatInputs:
                                      for e in tail)
                     and any(e["t"] == "death" and e.get("killed_by") == event["id"] for e in tail)):
                 # Recorder may terminate before it writes end_turn. This is
-                # one source-constrained candidate; only the boundary can
-                # accept it, and the emitted IR contains the chosen action.
-                self.session.budget.consume()
+                # one source-constrained candidate, and the emitted IR
+                # contains the exact command accepted by the native engine.
                 self.session.action("end_turn")
         else:
             return False

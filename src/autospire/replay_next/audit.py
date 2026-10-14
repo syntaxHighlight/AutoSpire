@@ -31,7 +31,12 @@ def compare_legacy(path: Path, baseline: dict[str, Any],
                    actions: list[dict[str, Any]]) -> dict[str, Any]:
     from autospire.game.actions import ActionSpace
     from autospire.replay.snapshot import file_hash
-    from autospire.replay_next.runtime import action_guard
+    from autospire.replay_next.projection import sample_projection
+
+    def action_guard(frame: dict[str, Any], command: dict[str, Any], ascension: int) -> str:
+        space = ActionSpace.from_response(frame)
+        return sample_projection([dict(sequence=0, observation=frame,
+            action=list(space.tokens(command, revision=space.revision)))], ascension=ascension)
 
     if file_hash(path) != baseline["samples_sha256"]:
         raise ValueError("legacy samples changed: " + str(path))
@@ -71,7 +76,7 @@ def compare_legacy(path: Path, baseline: dict[str, Any],
 def audit(args: argparse.Namespace, *,
           on_progress: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     from autospire.replay.snapshot import file_hash
-    from autospire.replay_next.artifacts import atomic_json, read_package
+    from autospire.replay_next.artifacts import atomic_json
 
     run = json.loads((args.run / "run.json").read_text())
     status = json.loads((args.run / "status.json").read_text())
@@ -107,9 +112,10 @@ def audit(args: argparse.Namespace, *,
         package = None
         if row.get("package"):
             package_path = Path(row["package"])
-            package = read_package(package_path)
-            if (package["program"]["source"]["sha256"] != sha
-                    or package["program"]["source"]["id"] != run_hash):
+            package = json.loads(package_path.read_text())
+            metadata = package["program"].get("metadata", package["program"])
+            if (metadata["source"]["sha256"] != sha
+                    or metadata["source"]["id"] != run_hash):
                 raise ValueError("foreign package source")
             replay = run_isolated_replay(package_path, snapshot,
                                          dotnet=run['config']['dotnet'], timeout=args.timeout)
@@ -117,7 +123,11 @@ def audit(args: argparse.Namespace, *,
                     and replay['completed_combats'] != row['completed_combats']):
                 replay.update(status='failed', error='isolated replay coverage differs from reported coverage')
         supervised_actions = replay.pop('actions', [])
-        comparison = (dict(status='not_requested', ir_supervised_actions=len(supervised_actions))
+        portable = package is not None and package.get('format') == 'autospire-verified-ir-v2'
+        replay.pop('records', None)
+        comparison = (dict(status='not_applicable', reason='v5 accepts executable paths, not historical state equality')
+                      if portable and legacy is not None else
+                      dict(status='not_requested', ir_supervised_actions=len(supervised_actions))
                       if legacy is None else
                       dict(status='not_run', reason='isolated replay failed')
                       if replay['status'] == 'failed' else
@@ -149,7 +159,7 @@ def audit(args: argparse.Namespace, *,
                 "completed_combats", "actions", "error", "search_attempts", "compile_seconds",
                 "verification_seconds", "elapsed_seconds")},
             failure_at=at, failure_category=(None if row["compile_status"] == "complete" else
-                                            failure_category(row.get("error", ""))),
+                                            row.get("failure_kind") or failure_category(row.get("error", ""))),
             source_excerpt=excerpt, comparison=comparison, isolated_replay=replay)
 
     rows: list[dict[str, Any]] = []

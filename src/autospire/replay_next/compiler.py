@@ -8,23 +8,26 @@ import time
 from pathlib import Path
 from typing import Any
 
-from autospire.game.automatic import AUTOMATIC_POLICY_VERSION
-from autospire.game.engine import EngineError
+from autospire.game.engine import ActionRejected, EngineError
+from autospire.replay.evidence.source_inputs import classify_source
 from autospire.replay.profiles import replay_profile
 from autospire.replay.validation.admission import admit_replay
 from autospire.replay_next.budget import Budget, BudgetExceeded
-from autospire.replay_next.candidates import ChoiceRequired
+from autospire.replay_next.candidates import BindingError
 from autospire.replay_next.candidates import CompilationError as CompilationError
 from autospire.replay_next.compilation.session import SourceCompiler as SourceCompiler
+from autospire.replay_next.execution import Executor
+from autospire.replay_next.ir import FORMAT
 from autospire.replay_next.preparation import SourcePreparation
 from autospire.replay_next.recovery import SourceRecovery
-from autospire.replay_next.runtime import Executor, ReplayError, replay_program
-from autospire.replay_next.schema import FORMAT
 from autospire.replay_next.source_names import normalize_names
+from autospire.replay_next.verification import ReplayMismatch, verify_program
 
 
 class VerificationError(CompilationError):
-    pass
+    def __init__(self, message: str, failure_kind: str = "nondeterminism") -> None:
+        super().__init__(message)
+        self.failure_kind = failure_kind
 
 
 def has_rune_identifier(value: Any) -> bool:
@@ -39,7 +42,8 @@ def has_rune_identifier(value: Any) -> bool:
 
 def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
                    search_limit: int = 32, time_budget: float = 180,
-                   recovery: bool = True, reload_limit: int = 8) -> dict[str, Any]:
+                   recovery: bool = True, reload_limit: int = 8,
+                   backtrack_limit: int = 256) -> dict[str, Any]:
     started = time.monotonic()
     data = gzip.decompress(Path(source["path"]).read_bytes())
     if hashlib.sha256(data).hexdigest() != source["sha256"]:
@@ -69,16 +73,23 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
                  unlock_profile="all", replay_evidence=True,
                  replay_checkpoints=True, replay_reconstruction=True,
                  replay_reward_checkpoints=reward_mode)
-    program: dict[str, Any] = dict(format=FORMAT, automatic_policy=AUTOMATIC_POLICY_VERSION, source=dict(
+    program: dict[str, Any] = dict(format=FORMAT, metadata=dict(source=dict(
         id=source["run_hash"], sha256=source["sha256"], version=7,
         environment=admission.environment, character=header["character"],
         ascension=header["ascension"], seed=header["seed"],
-        player=source.get("player_token"), win_label=source.get("win")), start=start)
-    budget = Budget(search_limit, time_budget)
+        player=source.get("player_token"), win_label=source.get("win"))), start=start)
+    budget = Budget(search_limit, time_budget, started=started)
+    if backtrack_limit < 0:
+        raise ValueError("backtrack_limit must be nonnegative")
+    ranks: list[int] = []
+    rank = 0
+    for index, event in enumerate(logs):
+        rank += classify_source(event, index).role in {"input", "choice_result"}
+        ranks.append(rank)
 
-    def attempt(plan: dict[str, int], proof_after: int | None = None) -> tuple[SourceCompiler, Exception | None]:
+    def attempt(plan: dict[str, int]) -> tuple[SourceCompiler, Exception | None]:
         executor = Executor(engine, start, timeout=timeout, retain_observations=False)
-        compiler = SourceCompiler(logs, executor, budget, plan, proof_after,
+        compiler = SourceCompiler(logs, executor, budget, plan,
                                   recovery=recovery, reload_limit=reload_limit,
                                   source_recovery=source_recovery, preparation=preparation)
         failure: Exception | None = None
@@ -98,75 +109,87 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
             executor.close()
         return compiler, failure
 
-    def resolve(choice: ChoiceRequired, plan: dict[str, int]) -> dict[str, int]:
-        pending = [plan | {choice.key: option} for option in reversed(choice.options)]
-        while pending:
-            budget.consume()
-            candidate = pending.pop()
-            trial, failure = attempt(candidate, choice.index)
-            if isinstance(failure, BudgetExceeded):
-                raise failure
-            if trial.prefix and trial.prefix.source_index > choice.index:
-                # Any source-compatible, replayable path is useful. Fix the
-                # first successful plan; uniqueness/equivalence of other paths
-                # is not required. Publication still independently replays IR.
-                return candidate
-            elif isinstance(failure, ChoiceRequired):
-                # Explore joint choices under the same budget. An unresolved
-                # nested choice must not silently eliminate its parent branch.
-                pending.extend(candidate | {failure.key: option}
-                               for option in reversed(failure.options))
-        raise CompilationError("no_verified_candidate: " + choice.key +
-                               " (no candidate reaches a source checkpoint)")
-
     plan: dict[str, int] = {}
+    best: SourceCompiler | None = None
+    backtracks = 0
+    search_failures: list[dict[str, Any]] = []
+    failure: Exception | None = None
     while True:
-        compiler, failure = attempt(plan)
-        if not isinstance(failure, ChoiceRequired):
-            break
         try:
-            plan = resolve(failure, plan)
-        except (CompilationError, BudgetExceeded) as exc:
+            compiler, failure = attempt(plan)
+        except EngineError as exc:
+            if best is None:
+                raise
             failure = exc
             break
+        if compiler.prefix is not None and (best is None or best.prefix is None
+                or compiler.prefix.source_index > best.prefix.source_index):
+            best = compiler
+        if failure is None:
+            best = compiler
+            break
+        if not isinstance(failure, (BindingError, ActionRejected)):
+            break  # Infrastructure, protocol and budget errors do not eliminate a candidate.
+        eligible = (failure.choice_keys if isinstance(failure, BindingError) else
+                    {c.key for c in compiler.choices if c.index == compiler.at['index']})
+        search_failures.append(dict(at=dict(compiler.at), reason=str(failure),
+                                    choice_keys=sorted(eligible)))
+        next_plan = None
+        for position in range(len(compiler.choices) - 1, -1, -1):
+            choice = compiler.choices[position]
+            if ranks[compiler.at['index']] - ranks[choice.index] > backtrack_limit:
+                break
+            if choice.key not in eligible:
+                continue
+            selected = compiler.plan[choice.key]
+            alternative = choice.options.index(selected) + 1
+            if alternative < len(choice.options):
+                next_plan = {c.key: compiler.plan[c.key] for c in compiler.choices[:position]}
+                next_plan[choice.key] = choice.options[alternative]
+                break
+        if next_plan is None:
+            break
+        try:
+            budget.consume()
+        except BudgetExceeded as exc:
+            failure = exc
+            break
+        plan = next_plan
+        backtracks += 1
+    failure_at = compiler.at
+    if best is not None:
+        compiler = best
     error = str(failure) if failure else "source_eof"
+    failure_kind = ('budget' if isinstance(failure, BudgetExceeded) else
+                    'native_rejection' if isinstance(failure, ActionRejected) else
+                    'binding' if isinstance(failure, BindingError) else
+                    'source' if isinstance(failure, CompilationError) else
+                    'infrastructure' if failure is not None else None)
     if compiler.prefix is None:
-        return dict(status="failed", completed_combats=0, error=error, at=compiler.at,
-                    search_attempts=budget.used, preparation=preparation.evidence(logs),
+        return dict(status="failed", completed_combats=0, error=error, failure_kind=failure_kind, at=compiler.at,
+                    search_attempts=budget.used, search_backtracks=backtracks,
+                search_failures=search_failures, reload_attempts=budget.reloads, preparation=preparation.evidence(logs),
                     timings=dict(compile=time.monotonic() - started, verification=0))
     program["instructions"] = compiler.instructions[:compiler.prefix.instruction_count]
-    program["end"] = dict(kind=compiler.end_kind, at=program["instructions"][-1]["at"], reason=error)
+    program['metadata']['end'] = dict(kind=compiler.end_kind,
+                                      at=compiler.instructions[compiler.prefix.instruction_count - 1]
+                                      .get('metadata', {}).get('at', compiler.at), reason=error)
     compiled_seconds = time.monotonic() - started
     verification_started = time.monotonic()
-    failure_at = compiler.at
-    while True:
-        try:
-            verified = replay_program(program, engine, timeout=timeout, retain_observations=False)
-            break
-        except ReplayError as exc:
-            earlier = [p for p in compiler.prefixes
-                       if p.instruction_count <= exc.verified_instructions
-                       and p.instruction_count < compiler.prefix.instruction_count]
-            if not earlier:
-                raise VerificationError(f"independent verification failed: {exc}") from exc
-            # Retain only an actual source boundary, then replay that shorter IR
-            # afresh. Runtime never accepts or hides a failed action guard.
-            compiler.prefix = earlier[-1]
-            compiler.end_kind = "prefix"
-            error = f"independent verification stopped: {exc}"
-            failure_at = exc.at
-            program["instructions"] = compiler.instructions[:compiler.prefix.instruction_count]
-            program["end"] = dict(kind="prefix", at=program["instructions"][-1]["at"], reason=error)
-        except Exception as exc:
-            raise VerificationError(f"independent verification failed: {exc}") from exc
-    if verified["digest"] != compiler.prefix.digest:
-        raise VerificationError("fresh replay digest mismatch")
-    return dict(verified, program=program, error=error, failure_at=failure_at,
-                status="verified_prefix" if compiler.end_kind == "prefix" else "verified_complete",
-                search_attempts=budget.used, preparation=preparation.evidence(logs),
-                discarded_attempts=[a for a in compiler.discarded_attempts
-                                    if any(i['op'] == 'restore' and i['at'] == a['reload']
-                                           for i in program['instructions'])],
+    try:
+        verified = verify_program(program, engine, timeout=timeout,
+                                  expected_digest=compiler.prefix.digest)
+    except Exception as exc:
+        kind = 'nondeterminism' if isinstance(exc, (ReplayMismatch, ActionRejected)) else 'infrastructure'
+        raise VerificationError(f'independent verification failed: {exc}', kind) from exc
+    automatic = sum(i['op'] == 'action' and i.get('metadata', {}).get('origin') == 'automatic'
+                    for i in program['instructions'])
+    return dict(verified, program=program, error=error, failure_kind=failure_kind, failure_at=failure_at,
+                native_result=compiler.prefix.native_result,
+                external_actions=verified['actions'] - automatic, automatic_actions=automatic,
+                status='verified_prefix' if compiler.end_kind == 'prefix' else 'verified_complete',
+                search_attempts=budget.used, search_backtracks=backtracks,
+                search_failures=search_failures, reload_attempts=budget.reloads, preparation=preparation.evidence(logs),
+                discarded_attempts=compiler.discarded_attempts,
                 timings=dict(compile=compiled_seconds, verification=time.monotonic() - verification_started),
-                validation=dict(structure=True, native_actions=True, source_checkpoints=True,
-                                independent_replay=True))
+                validation=dict(structure=True, native_actions=True, independent_replay=True))

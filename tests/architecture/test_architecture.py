@@ -10,7 +10,7 @@ ALLOWED = {
     "policy": {"policy", "encoding", "game"},
     "monitoring": {"monitoring", "policy", "encoding", "game"},
     "replay": {"replay", "monitoring", "policy", "encoding", "game"},
-    "replay_next": {"replay_next", "replay", "game"},
+    "replay_next": {"replay_next", "replay", "monitoring", "game"},
     "training": {"training", "monitoring", "policy", "encoding", "game"},
     "cli": set(),
 }

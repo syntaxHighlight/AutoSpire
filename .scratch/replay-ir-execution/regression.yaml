@@ -1,0 +1,15 @@
+engine: .local/data/replay-ir-execution/engine
+dotnet: .local/runtime/dotnet/dotnet
+output: .local/data/replay-ir-execution/accepted
+workers: 4
+worker_timeout: 240
+search_limit: 64
+reload_limit: 40
+backtrack_limit: 256
+recovery: auto
+reuse: true
+diagnostics: failures
+sources:
+  - name: v7
+    manifest: .scratch/engine-optimization/regression-set.json
+    allow_unknown_environment: false

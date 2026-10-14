@@ -3,7 +3,7 @@
 from collections import deque
 from typing import Any
 
-from autospire.replay_next.candidates import CompilationError, selection_bindings
+from autospire.replay_next.candidates import BindingError, CompilationError, selection_bindings
 from autospire.replay_next.preparation import (
     Decision,
     SourcePreparation,
@@ -124,17 +124,13 @@ class SourceAlignment:
         self.last_action = -1
 
     def boundary(self, *, opening: tuple[int, int] | None = None) -> None:
-        if any(not confirmed and self.preparation.receipts[index].kind == 'purchase'
-               for index, confirmed in self.parents.items()):
-            raise CompilationError('source purchase lacks completion before boundary')
-        if self.selections and (opening is None or opening != self.selection_entry):
-            raise CompilationError('native selection lacks source confirmation before boundary')
+        if opening is None or opening != self.selection_entry:
+            self.selections.clear()
         self.removed_potions.clear()
         self.automatic_potions.clear()
 
     def before_action(self) -> None:
-        if self.selections:
-            raise CompilationError('native selection lacks source confirmation before next input')
+        self.selections.clear()
         self.removed_potions.clear()
         self.automatic_potions.clear()
 
@@ -204,12 +200,16 @@ class SourceAlignment:
         return bound
 
     def confirm_potion(self, event: dict[str, Any]) -> bool:
+        if "potion_index" in event and (
+            type(event["potion_index"]) is not int or event["potion_index"] < 0
+        ):
+            raise CompilationError("invalid recorded potion slot")
         if not self.removed_potions:
             return False
         matches = [p for p in self.removed_potions if p['kind'] == 'POTION.' + event['id']
                    and ('potion_index' not in event or (type(event['potion_index']) is int
                         and p['index'] == event['potion_index']))]
         if not matches:
-            raise CompilationError('potion removal conflicts with its native parent effect')
+            raise BindingError('potion removal conflicts with its native parent effect')
         self.removed_potions.remove(matches[0])
         return True

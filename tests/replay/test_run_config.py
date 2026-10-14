@@ -37,8 +37,10 @@ def test_defaults_and_paths_are_relative_to_project_root(tmp_path: Path) -> None
         "recovery": "auto",
         "reload_limit": 8,
         "search_limit": 32,
+        "backtrack_limit": 256,
         "include_noncombat": True,
         "reuse": True,
+        "diagnostics": "off",
     }
     json.dumps(config)
 
@@ -126,6 +128,22 @@ def test_unknown_override_is_rejected(tmp_path: Path) -> None:
         load_config(write_config(tmp_path), {"workres": 4}, root=tmp_path)
 
 
+def test_profiles_path_resolves_and_cli_can_override(tmp_path: Path) -> None:
+    path = write_config(tmp_path, profiles="data/profiles.json")
+    assert load_config(path, {}, root=tmp_path)["profiles"] == str(
+        tmp_path / "data/profiles.json"
+    )
+    assert load_config(path, {"profiles": Path("override.json")}, root=tmp_path)["profiles"] == str(
+        tmp_path / "override.json"
+    )
+
+
+@pytest.mark.parametrize("value", ["", 1, False])
+def test_invalid_profiles_path(tmp_path: Path, value: object) -> None:
+    with pytest.raises(ValueError, match="profiles"):
+        load_config(write_config(tmp_path, profiles=value), {}, root=tmp_path)
+
+
 def test_missing_required_keys(tmp_path: Path) -> None:
     path = tmp_path / "run.yaml"
     path.write_text("workers: 2", encoding="utf-8")
@@ -144,3 +162,17 @@ def test_invalid_yaml_reports_error(tmp_path: Path, content: str) -> None:
 def test_missing_config_reports_path(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="cannot read replay config.*missing.yaml"):
         load_config(Path("missing.yaml"), {}, root=tmp_path)
+
+
+def test_legacy_rerun_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match='unknown keys'):
+        load_config(write_config(tmp_path), dict(rerun_from=Path('old')), root=tmp_path)
+
+
+@pytest.mark.parametrize('overrides', [
+    {'run_hash': ['a']}, {'rerun_from': 'old', 'run_hash': ['../bad']},
+    {'rerun_from': 'old', 'run_hash': 'a'}, {'diagnostics': 'unknown'},
+])
+def test_invalid_debug_selection(tmp_path, overrides):
+    with pytest.raises(ValueError):
+        load_config(write_config(tmp_path), overrides, root=tmp_path)

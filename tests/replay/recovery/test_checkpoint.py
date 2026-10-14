@@ -79,7 +79,7 @@ def public(state):
     draw = iter(sorted([c for c in auto['cards'] if c['zone'] == 'draw'], key=lambda c: json.dumps(c, sort_keys=True)))
     auto['cards'] = [next(draw) if c['zone'] == 'draw' else c for c in auto['cards']]
     auto['legal_commands'] = [a['command'] for a in state['autospire']['legal_actions']]
-    return {k: v for k, v in state.items() if k not in ('autospire', 'replay_evidence')} | {'auto': auto}
+    return {k: v for k, v in state.items() if k not in ('autospire', 'replay_evidence', 'replay_operation')} | {'auto': auto}
 
 
 @pytest.mark.integration

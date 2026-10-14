@@ -10,9 +10,14 @@ from pathlib import Path
 
 import pytest
 
-from autospire.replay_next import artifacts, audit
+from autospire.replay_next import audit
 from autospire.replay_next import audit_playback as playback
-from autospire.replay_next.runtime import ReplayError
+
+
+class ReplayError(ValueError):
+    def __init__(self, cause, verified_instructions, at):
+        super().__init__(str(cause))
+        self.verified_instructions, self.at = verified_instructions, at
 
 
 @pytest.mark.parametrize('historical', [False, True])
@@ -51,8 +56,9 @@ def test_audit_keeps_successes_and_failure_location_and_publishes_incrementally(
             return json.dumps(result), ''
 
     monkeypatch.setattr(subprocess, 'Popen', Process)
-    monkeypatch.setattr(artifacts, 'read_package', lambda path: dict(ir_sha256='ir',
-        program={'source': {'id': path.name, 'sha256': sha}}, compilation={'failure_at': None}))
+    for key in ids[:2]:
+        (tmp_path / key).write_text(json.dumps(dict(ir_sha256='ir',
+            program={'source': {'id': key, 'sha256': sha}}, compilation={'failure_at': None})))
     monkeypatch.setattr(audit, 'compare_legacy', lambda *args: {'legacy_actions': 0})
     output = tmp_path / 'regression.json'
     seen = []
@@ -123,7 +129,7 @@ def test_timeout_kills_worker_group_and_returns_diagnostic(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize('historical', [False, True])
-def test_isolated_audit_uses_record_metadata_after_fused_automatic_steps(historical):
+def test_isolated_audit_uses_record_metadata_after_fused_automatic_steps(historical, tmp_path):
     # The isolated worker installs permanent source/import audit guards; exercise
     # it in a child just as production does, without contaminating pytest.
     script = '''
@@ -151,7 +157,7 @@ def replay_package(path, engine, retain_observations=False):
     return dict(replay_status='passed', replay_seconds=0, digest='digest',
                 completed_combats=0, actions=len(records)-1,
                 external_actions=1, automatic_actions=0 if historical else 1, records=records)
-with patch.object(artifacts, 'read_package', return_value={'program': program}), \
+with patch.object(Path, 'read_text', return_value='{}'), patch.object(artifacts, 'read_package', return_value={'program': program}), \
      patch.object(artifacts, 'replay_package', replay_package):
     print(json.dumps(isolated_replay(Path('package.json'), Path('engine'))))
 '''

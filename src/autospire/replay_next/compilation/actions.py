@@ -4,9 +4,9 @@ from typing import TYPE_CHECKING, Any
 
 from autospire.game.actions import ActionSpace
 from autospire.game.automatic import automatic_command
-from autospire.replay.evidence.source_cards import validate_declined_deck_offer
-from autospire.replay.evidence.source_rewards import check_gold_reward_removal
 from autospire.replay_next.candidates import (
+    BindingError,
+    ChoiceRequired,
     CompilationError,
     bundle_candidates,
     card_candidates,
@@ -72,7 +72,7 @@ class SourceActions:
                 self.session.action('take_reward', reward_index=reward['index'])
             prompt = self.session.executor.frame['autospire'].get('prompt', {})
             if prompt.get('kind') != 'card_reward':
-                raise CompilationError('reward acquisition lacks native card reward prompt')
+                raise BindingError('reward acquisition lacks native card reward prompt')
             options = card_candidates(self.session.executor.frame, event, {})
             chosen = self.choose(options, 'reward_card')
             self.session.action('select_card_reward', card_index=chosen['index'])
@@ -86,7 +86,7 @@ class SourceActions:
         elif kind == 'event_proceed' and self.session.executor.frame['decision'] == 'event_choice':
             commands = list(ActionSpace.from_response(self.session.executor.frame).commands.values())
             if len(commands) != 1:
-                raise CompilationError('event continuation is ambiguous')
+                raise BindingError('event continuation is ambiguous')
             if automatic_command(self.session.executor.frame) is not None:
                 self.session.automatic()
             else:
@@ -109,10 +109,6 @@ class SourceActions:
         if decision is None:
             raise CompilationError("source_insufficient: outcome decision type")
         if decision == "treasure" and event["outcome"] == "select":
-            if not any(
-                r["kind"] == "RELIC." + event["option_id"] for r in extension["relics"]
-            ):
-                raise CompilationError("native treasure grant differs from source choice")
             return
         if self.session.alignment.acknowledged(index):
             return
@@ -122,7 +118,7 @@ class SourceActions:
                     dict(event, cards=[], n_picked=0, selector="human")
                 )
                 return
-            raise CompilationError("source decline lacks native cancellation prompt")
+            raise BindingError("source decline lacks native cancellation prompt")
         if decision in {"card_reward", "relic_reward"} and event["outcome"] == "skip":
             self.skip_rewards(index)
             return
@@ -149,21 +145,36 @@ class SourceActions:
             raise CompilationError(f"unsupported decision: {decision}")
 
     def choose(self, candidates: list[dict[str, Any]], label: str,
-               *, action: str | None = None) -> dict[str, Any]:
-        return resolve_candidates(candidates, frame=self.session.executor.frame, at=self.session.at,
-                                  label=label, plan=self.session.plan, action=action)
+               *, action: str | None = None, related_refs: list[str] | None = None) -> dict[str, Any]:
+        if len(candidates) > 1:
+            key = f"{self.session.at['index']}:{label}"
+            if key not in self.session.plan:
+                # The first path is ordinary execution; only alternative attempts
+                # consume search budget in the compiler. Keep this point for DFS.
+                self.session.plan[key] = candidates[0]['index']
+            self.session.choices.append(ChoiceRequired(
+                key, self.session.at['index'], [c['index'] for c in candidates]))
+        try:
+            selected = resolve_candidates(candidates, frame=self.session.executor.frame, at=self.session.at,
+                                          label=label, plan=self.session.plan, action=action)
+        except BindingError as exc:
+            exc.choice_keys.update(self.session.binding_choices[ref] for ref in related_refs or []
+                                   if ref in self.session.binding_choices)
+            raise
+        if len(candidates) > 1:
+            for ref in selected.get('cards', [selected.get('ref')]):
+                if isinstance(ref, str):
+                    self.session.binding_choices.setdefault(ref, key)
+        return selected
 
     def take_reward(self, kind: str, model: str | None = None, *, amount: int | None = None) -> None:
         frame = self.session.executor.frame
         choices = [r for r in frame["autospire"].get("rewards", [])
                    if r["kind"] == kind and r["enabled"]
                    and (model is None or r["model_id"].split(".")[-1] == model)
-                   and (amount is None or r.get("amount") == amount)]
+                   ]
         chosen = self.choose(choices, kind + "_reward", action="take_reward")
         self.session.action("take_reward", reward_index=chosen["index"])
-        if kind == "gold" and len(choices) > 1:
-            check_gold_reward_removal(  # type: ignore[no-untyped-call]
-                frame["autospire"]["rewards"], self.session.executor.frame["autospire"]["rewards"], chosen)
 
     def card_reward(self, index: int, acquired: dict[str, Any] | None = None) -> dict[str, Any]:
         return self.choose(card_reward_candidates(self.session.executor.frame,
@@ -183,27 +194,6 @@ class SourceActions:
         # Native reward sets expose whole-set skipping only. The recorder emits
         # card and relic OnSkipped receipts for that same operation.
         indices = self.session.alignment.preparation.reward_skip_group(index)
-        relic_indices = [i for i in indices if self.session.logs[i].get('decision_type') == 'relic_reward']
-        card_indices = [i for i in indices if i not in relic_indices]
-        remaining = [r for r in frame['autospire'].get('rewards', []) if r['kind'] == 'card']
-        if not indices or len(remaining) != len(card_indices):
-            raise CompilationError('reward set skip lacks its remaining card receipts')
-        # Validate explicit offers as a multiset. No unique per-receipt identity
-        # is needed: all these native rewards are rejected in the same operation.
-        offers = [self.session.alignment.preparation.reward_offer(i) for i in card_indices]
-        for offer in (o for o in offers if o is not None):
-            candidates = card_reward_candidates(frame, offer)
-            match = next((r for r in remaining if r in candidates), None)
-            if match is None:
-                raise CompilationError('reward set skip conflicts with its card offers')
-            remaining.remove(match)
-        relics = [r for r in frame['autospire'].get('rewards', []) if r['kind'] == 'relic']
-        for receipt in relic_indices:
-            candidates = self.skipped_relics(receipt)
-            match = next((r for r in relics if r in candidates), None)
-            if match is None:
-                raise CompilationError('reward set skip conflicts with its relic offers')
-            relics.remove(match)
         self.session.action('leave_rewards')
         self.session.consumed.update(indices)
 
@@ -219,26 +209,17 @@ class SourceActions:
 
     def buy(self, event: dict[str, Any], source_index: int) -> None:
         candidates = shop_candidates(self.session.executor.frame, event)
-        post_purchase_price = False
-        if not candidates:
-            offer = self.session.alignment.preparation.purchase_offer(source_index)
-            if offer is not None:
-                candidates = shop_candidates(self.session.executor.frame, event, offer)
-                post_purchase_price = bool(candidates)
         chosen = self.choose(candidates, 'shop_choice')
         self.session.action('buy_' + event['kind'], **{chosen['argument']: chosen['index']})
-        if post_purchase_price:
-            receipt = self.session.executor.frame.get('replay_evidence', {}).get('merchant_purchase')
-            if (not receipt or receipt.get('entry_ref') != chosen['ref']
-                    or receipt.get('action') != chosen['action'] or receipt.get('success') is not True
-                    or receipt.get('price_before') != chosen['price']
-                    or receipt.get('price_after') != event['cost_current']
-                    or receipt.get('gold_after') != event.get('gold_on_hand')):
-                raise CompilationError('shop purchase receipt conflicts with source price or payment')
 
     def potion(self, event: dict[str, Any]) -> None:
-        if event['t'] == 'potion_dropped' and self.session.alignment.confirm_potion(event):
-            return
+        if event['t'] == 'potion_dropped':
+            try:
+                if self.session.alignment.confirm_potion(event):
+                    return
+            except BindingError as exc:
+                exc.choice_keys.update(self.session.effect_choices)
+                raise
         if event['t'] == 'potion_start' and self.session.alignment.is_automatic_potion(event):
             return
         name = 'use_potion' if event['t'] == 'potion_start' else 'discard_potion'
@@ -266,16 +247,14 @@ class SourceActions:
             self.bind_selection(bound, bindings)
             return
         if event.get("selector") != "human":
-            raise CompilationError("automatic source selection lacks native completion")
+            raise BindingError("automatic source selection lacks native completion")
         decision = self.session.alignment.decision(index)
         decline = self.session.alignment.decline(index)
         frame = self.session.executor.frame
         if decline is not None and decline.pick is not None and frame["decision"] == "rest_site":
             # This source UI was closed before submitting the rest option.
-            # Native legality and the entire offered deck still need proof.
+            # Native legality alone determines whether this parent can be opened.
             self.rest_parent(decline.offer, submit=False)
-            validate_declined_deck_offer(  # type: ignore[no-untyped-call]
-                self.session.logs[decline.offer], frame["autospire"]["cards"], self.session.deck)
             self.session.alignment.complete(index)
             return
         if decision is not None:
@@ -290,13 +269,15 @@ class SourceActions:
         prompt = extension.get("prompt", {})
         if decline is not None:
             if prompt.get("kind") != "card_select" or not prompt.get("cancelable"):
-                raise CompilationError("source decline lacks native cancellation prompt")
-            validate_declined_deck_offer(  # type: ignore[no-untyped-call]
-                self.session.logs[decline.offer], extension["cards"], self.session.deck)
+                raise BindingError("source decline lacks native cancellation prompt")
         bound = {}
         if prompt.get("kind") == "bundle_select":
             bundles = bundle_candidates(frame, event["cards"], bindings)
-            chosen = self.choose(bundles, "bundle")
+            available_refs = {ref for bundle in bundle_candidates(frame, event['cards'], {})
+                              for ref in bundle['cards']}
+            chosen = self.choose(bundles, "bundle",
+                                 related_refs=self.session.combat_inputs.binding_conflicts(
+                                     event['cards'], available_refs))
             self.session.action("select_bundle", bundle_index=chosen["index"])
             bound = {card["c"]: ref for card, ref in zip(event["cards"], chosen["cards"], strict=True)
                      if "c" in card}
@@ -305,7 +286,11 @@ class SourceActions:
             for position, card in enumerate(event["cards"]):
                 options = [c for c in card_candidates(frame, card, bindings)
                            if c["index"] not in selected]
-                chosen = self.choose(options, f"selected_card:{position}")
+                available_refs = {c['ref'] for c in card_candidates(frame, card, {})
+                                  if c['index'] not in selected}
+                chosen = self.choose(options, f"selected_card:{position}",
+                                     related_refs=self.session.combat_inputs.binding_conflicts(
+                                         [card], available_refs))
                 selected.append(chosen["index"])
                 if "c" in card:
                     bound[card["c"]] = chosen["ref"]
@@ -316,7 +301,7 @@ class SourceActions:
             else:
                 raise CompilationError("unsupported selection count for reward")
         else:
-            raise CompilationError("unsupported selection prompt")
+            raise BindingError("unsupported selection prompt")
         # Explicit selection produces its own receipt before any nested automatic
         # selections. Consume precisely that first receipt, retaining the tail.
         confirmed = self.session.alignment.confirm_selection(event, bindings)
@@ -339,8 +324,12 @@ class SourceActions:
                    if c["kind"] == option and c["enabled"]]
         chosen = self.choose(choices, "rest_selection")
         if submit:
+            source_options = [o for o in self.session.logs[decision.parent]["options"]
+                              if o["option_id"].upper() == option and o["selectable"]]
+            if len(source_options) != 1:
+                raise CompilationError("rest selection lacks a unique source option")
             self.session.action("choose_option", option_index=chosen["index"])
-            self.session.alignment.complete(decision.parent, chosen["index"])
+            self.session.alignment.complete(decision.parent, source_options[0]["option_index"])
 
     def prepare_selection(self, event: dict[str, Any], index: int) -> None:
         """Open only the parent action required by the current native surface."""
@@ -372,10 +361,10 @@ class SourceActions:
             self.session.close_rewards()
         frame = self.session.executor.frame
         if frame["decision"] != "rest_site":
-            raise CompilationError("rest completion lacks native rest options")
+            raise BindingError("rest completion lacks native rest options")
         choices = [c for c in frame["autospire"].get("choices", [])
                    if c["action"] == "choose_option"
-                   and c["index"] == event["option_index"] and c["enabled"]]
+                   and c["kind"] == event["option"].upper() and c["enabled"]]
         chosen = self.choose(choices, "rest")
         self.session.action("choose_option", option_index=chosen["index"])
-        self.session.alignment.complete(index, chosen["index"])
+        self.session.alignment.complete(index, event["option_index"])

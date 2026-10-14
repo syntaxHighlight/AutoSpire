@@ -8,8 +8,8 @@ import pytest
 from autospire.replay_next.budget import Budget
 from autospire.replay_next.candidates import CompilationError
 from autospire.replay_next.compilation.session import SourceCompiler
+from autospire.replay_next.execution import Executor
 from autospire.replay_next.preparation import SourcePreparation
-from autospire.replay_next.runtime import Executor
 
 
 class NativeDecisions(Executor):
@@ -18,16 +18,17 @@ class NativeDecisions(Executor):
     def __init__(self, frames: list[dict[str, Any]]) -> None:
         self.frames = deepcopy(frames)
         self.frame = self.frames.pop(0)
+        for collection in ("rewards", "choices"):
+            for i, item in enumerate(self.frame["autospire"].get(collection, [])):
+                item.setdefault("ref", collection + str(i))
 
-    def submit_action(self, action: str, args: dict[str, Any], at: dict[str, Any],
-                      *, canonical: bool = True) -> dict[str, Any]:
-        instruction = dict(op='action', action=action, args=args, at=dict(at),
-                           decision=self.frame['decision'], canonical=canonical)
+    def execute(self, instruction: dict[str, Any]) -> None:
         self.frame = self.frames.pop(0)
-        return instruction
+        for collection in ("rewards", "choices"):
+            for i, item in enumerate(self.frame["autospire"].get(collection, [])):
+                item.setdefault("ref", collection + str(i))
+        self.parent = None
 
-    def available_automatic_command(self) -> dict[str, Any] | None:
-        return None  # This half-frame double simulates explicit submissions only.
 
 
 def source(*events: dict[str, Any]) -> list[dict[str, Any]]:
@@ -38,7 +39,7 @@ def source(*events: dict[str, Any]) -> list[dict[str, Any]]:
 
 def frame(decision: str) -> dict[str, Any]:
     return dict(decision=decision, context=dict(act=1, floor=2),
-                autospire=dict(cards=[], rewards=[], choices=[]))
+                autospire=dict(schema='autospire-observation-v1', revision='test', legal_actions=[], cards=[], potions=[], enemies=[], rewards=[], choices=[]))
 
 
 @pytest.mark.parametrize('purchase', [True, False])
@@ -70,7 +71,7 @@ def test_parent_and_nested_selection_compile_once_in_each_attempt(purchase: bool
         executor = NativeDecisions([initial, pending, completed])
         compiler = SourceCompiler(logs, executor, Budget(), preparation=preparation)
         compiler.run()
-        assert [(i['action'], i['args'], i['at']['index']) for i in compiler.instructions] == [
+        assert [(i['action'], i['args'], i['metadata']['at']['index']) for i in compiler.instructions] == [
             ('buy_relic' if purchase else 'take_reward',
              {'relic_index' if purchase else 'reward_index': 2}, 2),
             ('select_cards', {'indices': '0'}, 4),
@@ -93,7 +94,7 @@ def test_special_reward_receipt_does_not_submit_a_second_action() -> None:
     executor = NativeDecisions([initial, frame('map_select')])
     compiler = SourceCompiler(logs, executor, Budget())
     compiler.run()
-    assert [(i['action'], i['args'], i['at']['index']) for i in compiler.instructions] == [
+    assert [(i['action'], i['args'], i['metadata']['at']['index']) for i in compiler.instructions] == [
         ('take_reward', {'reward_index': 3}, 2)]
     assert not executor.frames
 
@@ -104,7 +105,8 @@ def test_rest_submission_does_not_consume_its_first_card_reward_acquisition() ->
         dict(t='acquire', c=12, id='STRIKE', source='reward'),
         dict(t='rest', decision_id=7, option_index=0, option='COOK'))
     initial = frame('rest_site')
-    initial['autospire']['choices'] = [dict(index=0, enabled=True, action='choose_option')]
+    initial['autospire']['choices'] = [dict(index=2, kind='COOK', enabled=True, action='choose_option'),
+        dict(index=0, kind='HEAL', enabled=True, action='choose_option')]
     rewards = frame('reward_screen')
     rewards['autospire']['rewards'] = [dict(index=3, kind='card', enabled=True)]
     selection = frame('card_reward')
@@ -114,7 +116,7 @@ def test_rest_submission_does_not_consume_its_first_card_reward_acquisition() ->
         initial, rewards, selection, frame('map_select')]), Budget())
     compiler.run()
     assert [(i['action'], i['args']) for i in compiler.instructions] == [
-        ('choose_option', {'option_index': 0}), ('take_reward', {'reward_index': 3}),
+        ('choose_option', {'option_index': 2}), ('take_reward', {'reward_index': 3}),
         ('select_card_reward', {'card_index': 0}),
     ]
 
@@ -132,4 +134,4 @@ def test_one_relic_grant_takes_only_one_of_two_same_named_rewards() -> None:
     compiler.run()
     assert [(i['action'], i['args']) for i in compiler.instructions] == [
         ('take_reward', {'reward_index': 0})]
-    assert compiler.executor.frame['autospire']['rewards'] == remaining['autospire']['rewards']
+    assert [r['index'] for r in compiler.executor.frame['autospire']['rewards']] == [1]

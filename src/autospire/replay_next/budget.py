@@ -13,6 +13,7 @@ class Budget:
     limit: int = 32
     seconds: float = 180
     used: int = 0
+    reloads: int = 0
     started: float = field(default_factory=time.monotonic)
 
     def check(self) -> None:
