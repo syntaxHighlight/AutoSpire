@@ -9,66 +9,6 @@ from autospire.game.engine import EngineClient
 
 @pytest.mark.integration
 @pytest.mark.skipif(not os.environ.get("AUTOSPIRE_ENGINE"), reason="local engine not configured")
-def test_dense_vegetation_rest_heals_then_offers_the_native_fight(monkeypatch):
-    with EngineClient(Path(os.environ["AUTOSPIRE_ENGINE"]), allow_debug=True) as client:
-        client.request(
-            {"cmd": "start_run", "character": "Ironclad", "seed": "headless-rest", "ascension": 0}
-        )
-        client.request({"cmd": "set_player", "hp": 50, "max_hp": 80})
-        state = client.request({"cmd": "enter_room", "type": "event", "event": "DENSE_VEGETATION"})
-        rest = next(c for c in state["autospire"]["choices"] if c["kind"].endswith(".REST"))
-        from autospire.replay.execution import converter, segment
-
-        class ReplayClient:
-            def __init__(self, engine):
-                pass
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                pass
-
-            def request(self, command):
-                return state
-
-            def submit(self, action, *, revision):
-                return client.submit(action, revision=revision)
-
-        monkeypatch.setattr(segment, "EngineClient", ReplayClient)
-        result, _ = converter.convert(
-            [
-                {"t": "header", "s": 0, "seed": "fixture", "character": "IRONCLAD", "ascension": 0},
-                {
-                    "t": "outcome",
-                    "s": 1,
-                    "outcome": "chosen",
-                    "decision_type": "event",
-                    "option_id": rest["kind"],
-                },
-                {"t": "hp", "s": 2, "dst": "player", "hp": 74},
-                {"t": "rest", "s": 3, "option": "heal", "mimicked": True},
-            ],
-            Path(os.environ["AUTOSPIRE_ENGINE"]),
-        )
-        assert result["error"] == "missing terminal", result
-        assert result["checks"]["native_mimicked_rest"] == 1
-        assert len(result["actions"]) == 1
-        state = client.current
-        assert state["player"]["hp"] == 74
-        fight = next(c for c in state["autospire"]["choices"] if c["kind"].endswith(".FIGHT"))
-        state = client.submit(
-            ("choose_option", fight["ref"]), revision=ActionSpace.from_response(state).revision
-        )
-        assert state["decision"] == "combat_play"
-        state = client.submit(("end_turn",), revision=ActionSpace.from_response(state).revision)
-        assert state["autospire"]["player_turn"] == 2
-        assert sum(c["kind"] == "CARD.INFECTION" for c in state["autospire"]["cards"]) == 2
-        assert not any("Exception" in line for line in client.stderr)
-
-
-@pytest.mark.integration
-@pytest.mark.skipif(not os.environ.get("AUTOSPIRE_ENGINE"), reason="local engine not configured")
 def test_kaiser_crab_starts_combat_without_visibility_stub_failure():
     with EngineClient(Path(os.environ["AUTOSPIRE_ENGINE"]), allow_debug=True) as client:
         client.request(

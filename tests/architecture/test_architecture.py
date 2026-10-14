@@ -18,8 +18,6 @@ REPLAY_ALLOWED = {
     "validation": {"validation"},
     "evidence": {"evidence", "validation"},
     "ingestion": {"ingestion", "validation"},
-    "recovery": {"recovery", "evidence", "validation"},
-    "execution": {"execution", "recovery", "evidence", "validation"},
 }
 
 

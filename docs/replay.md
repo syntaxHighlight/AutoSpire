@@ -1,5 +1,8 @@
 # 回放管线
 
+历史引擎与旧 replay 产物已移出活动目录；旧版本删除范围见[运行时清理记录](validation/replay-runtime-cleanup.md)。
+当前固定 40 集配置为 `configs/replays/ir-regression.yaml`，产物目录 `.local/data/replay/current`。
+
 当前唯一维护入口为 `python -m autospire.cli.replay`，实现位于 `replay_next`。
 `replay` 保留来源采集、准入、语法解释、配置和快照，旧执行器及逐效果恢复链已退役。
 
@@ -62,7 +65,7 @@ v6 原始数据和旧产物保留，当前编译会明确拒绝，后续价值�
 重新下载后，胜利集合固定为 `.local/data/replay-regression-victories-v2/manifest.json` 的 399 条：
 下述为旧状态验证契约的历史结果，不代表 v5 覆盖：2026-10-12 全量发布 318 包，其中 131 条原生胜利、187 条前缀、81 条无产物，共 5,346 场战斗。
 此集合不同于历史 135 条，不能直接拿胜利总数计算代码提升。详细失败分层见
-[当前全量分析](../.scratch/replay-rewrite/victories-v2-full-analysis.md)。
+[历史全量分析](../.scratch/replay-rewrite/victories-v2-full-analysis.md)。
 
 水晶球恢复、开局解锁状态猜测不作为当前追齐目标。事件存档、奖励绑定、结算与未知异常
 继续由 [05](../.scratch/replay-rewrite/issues/05-victory-regression.md) 修复；扩大覆盖不阻塞管线迁移。

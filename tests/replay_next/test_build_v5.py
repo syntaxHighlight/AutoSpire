@@ -12,7 +12,7 @@ from autospire.replay_next.compiler import compile_replay
 
 
 def source_and_engine():
-    manifest = Path('.scratch/engine-optimization/regression-set.json')
+    manifest = Path('data/replay-regression-40.json')
     engine = os.environ.get('AUTOSPIRE_ENGINE')
     if not engine or not manifest.exists():
         pytest.skip('requires pinned replay cohort and native engine')

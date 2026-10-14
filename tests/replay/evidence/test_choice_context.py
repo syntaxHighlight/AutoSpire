@@ -97,6 +97,14 @@ class Probe {
         var resolve=selector.GetType().GetMethod("ResolvePending")!;
         var snapshot=typeof(RunSimulator).GetMethod("SnapshotReplayPendingSelection",BindingFlags.Static|BindingFlags.NonPublic)!;
         bool Cause() => snapshot.Invoke(null,new[]{selector})!=null;
+        void OwnCause(string operation, AbstractModel? expectedSource=null) {
+            var cause=snapshot.Invoke(null,new[]{selector});
+            Check(cause!=null,"owned selection cause missing");
+            object? Field(string name) => cause!.GetType().GetProperty(name)!.GetValue(cause);
+            Check((string)Field("Operation")! == operation,"wrong selection operation");
+            Check(ReferenceEquals(Field("PendingTask"),Pending()),"cause belongs to another task");
+            if(expectedSource!=null) Check(ReferenceEquals(Field("Source"),expectedSource),"wrong selection source");
+        }
         uint ChoiceCount() {
             var ids=(List<uint>)typeof(PlayerChoiceSynchronizer).GetField("_choiceIds",Hidden)!
                 .GetValue(RunManager.Instance.PlayerChoiceSynchronizer)!;
@@ -119,7 +127,8 @@ class Probe {
             var events=evidence.GetProperty("creature_events").EnumerateArray().ToArray();
             Check(events.Count(e=>e.GetProperty("event").GetString()=="power" && e.GetProperty("power_kind").GetString()=="POWER.DOOM_POWER" && e.GetProperty("n").GetInt32()==6)==1,"Countdown missing before pick");
             Check(evidence.GetProperty("selections").GetArrayLength()==0,"selection injected");
-            Check(!Cause(),"Entropy borrowed discard cause");
+            OwnCause("from_hand");
+            Check(evidence.GetProperty("pending_selection_cause").GetProperty("source_kind").GetString()=="POWER.ENTROPY_POWER","wrong Entropy source");
             state=sim.ExecuteAction("select_cards",new(){["indices"]="0"}); sim.AddAutoSpireObservation(state);
             var after=JsonSerializer.SerializeToElement(state);
             Check(after.GetProperty("decision").GetString()=="combat_play","choice did not resume");
@@ -188,7 +197,8 @@ class Probe {
             var wrapper=typeof(RunSimulator).GetMethod("ReplayFromHandForDiscard",BindingFlags.Static|BindingFlags.NonPublic)!;
             var outer=(Task<IEnumerable<CardModel>>)wrapper.Invoke(null,new object?[]{context,player,prefs,null,source})!;
             Check(outer.IsFaulted && nested!=null && ReferenceEquals(nested,Pending())== (mode=="direct_begin"),"nested ownership");
-            Check(!Cause(),"nested borrowed discard cause");
+            if(mode=="nested_begin") OwnCause("from_hand",source);
+            else Check(!Cause(),"direct selector borrowed discard cause");
             Resolve(new[]{first}); nested!.GetAwaiter().GetResult(); Check(!Cause(),"old cleanup polluted choice");
         } else if(mode=="serial") {
             async Task Twice() { await Select(context); await Select(context); }
@@ -213,6 +223,7 @@ class Probe {
             if(mode=="empty" || mode=="auto") Check(task.IsCompletedSuccessfully && Pending()==null,"automatic native branch missing");
             else {
                 Check(Pending()!=null,"manual prompt missing");
+                OwnCause("from_hand",source);
                 Resolve(mode=="cancel"?Array.Empty<CardModel>():new[]{first});
                 if(mode=="gate") { Check(!task.IsCompleted && context.Ended==1,"End did not pause");end.SetResult(); }
             }

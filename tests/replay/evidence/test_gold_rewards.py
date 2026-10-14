@@ -1,82 +1,13 @@
-"""Gold reward equivalence requires native effect identity, not just equal amounts."""
+"""Native gold reward evidence stays private and tracks consumed instances."""
 
-import copy
 import os
 from pathlib import Path
 
 import pytest
 
-import autospire.replay.evidence.source_rewards as source_rewards
 from autospire.game.actions import ActionSpace
 from autospire.game.engine import EngineClient
 from autospire.game.observation import ObservationAdapter
-
-
-def fixture():
-    rewards = [{"ref": str(i), "index": i, "kind": "gold", "enabled": True,
-                "amount": 15, "model_id": "none", "reward_type": "gold", "card": None}
-               for i in range(2)]
-    offers = [{"ref": r["ref"], "amount": 15, "exact_gold_reward": True,
-               "player_ref": "player", "local_player": True, "was_stolen_back": False,
-               "selected": False, "linked_set_ref": None, "native_reward_scope": False}
-              for r in rewards]
-    return {"decision": "reward_screen", "replay_evidence": {
-        "gold_reward_offers_version": 1, "gold_reward_offers": offers}}, rewards
-
-
-def test_exact_ordinary_rewards_are_equivalent():
-    state, rewards = fixture()
-    assert source_rewards.equivalent_gold_rewards(state, rewards)
-    source_rewards.check_gold_reward_removal(rewards, [{**rewards[1], "index": 0}], rewards[0])
-
-
-@pytest.mark.parametrize("field,value", [
-    ("was_stolen_back", True), ("was_stolen_back", None), ("exact_gold_reward", False),
-    ("player_ref", "other"), ("local_player", False), ("selected", True),
-    ("linked_set_ref", "linked"), ("native_reward_scope", True), ("amount", 16),
-    ("amount", 15.0), ("ref", "wrong"),
-])
-def test_hidden_effect_difference_is_not_equivalent(field, value):
-    state, rewards = fixture()
-    state["replay_evidence"]["gold_reward_offers"][1][field] = value
-    assert not source_rewards.equivalent_gold_rewards(state, rewards)
-
-
-@pytest.mark.parametrize("fault", ["missing", "duplicate", "disabled", "same_ref", "same_index", "separated", "extra_field"])
-def test_incomplete_or_ambiguous_offers_are_not_equivalent(fault):
-    state, rewards = fixture()
-    offers = state["replay_evidence"]["gold_reward_offers"]
-    if fault == "missing":
-        offers.pop()
-    elif fault == "duplicate":
-        offers.append(copy.deepcopy(offers[0]))
-    elif fault == "disabled":
-        rewards[1]["enabled"] = False
-    elif fault == "same_ref":
-        rewards[1]["ref"] = rewards[0]["ref"]
-    elif fault == "same_index":
-        rewards[1]["index"] = rewards[0]["index"]
-    elif fault == "separated":
-        rewards[1]["index"] = 2
-    else:
-        rewards[1]["unverified_behavior"] = True
-    assert not source_rewards.equivalent_gold_rewards(state, rewards)
-
-
-@pytest.mark.parametrize("fault", ["unchanged", "removed_both", "amount_changed", "wrong_instance"])
-def test_selection_must_remove_only_chosen_instance(fault):
-    _, rewards = fixture()
-    after = [{**rewards[1], "index": 0}]
-    if fault == "unchanged":
-        after = rewards
-    elif fault == "removed_both":
-        after = []
-    elif fault == "amount_changed":
-        after[0]["amount"] += 1
-    else:
-        after[0]["ref"] = rewards[0]["ref"]
-    with pytest.raises(ValueError, match="changed remaining offers"):
-        source_rewards.check_gold_reward_removal(rewards, after, rewards[0])
 
 
 @pytest.mark.integration

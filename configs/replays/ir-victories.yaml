@@ -1,7 +1,7 @@
 # 当前 IR 全量入口：固定当前 399 条胜利标签来源；运行时使用 --output 区分批次。
 engine: vendor/sts2-cli
 dotnet: .local/runtime/dotnet/dotnet
-output: .local/data/replay-ir-runs/victories
+output: .local/data/replay/victories
 workers: 2
 worker_timeout: 240
 # 来源中有超过 8 次的正常重载；共享预算还包含候选重试。

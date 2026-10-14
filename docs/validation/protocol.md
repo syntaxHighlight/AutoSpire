@@ -1,6 +1,6 @@
 # 协议与代表性覆盖
 
-本页合并初始 01–07 协议验收和后续接口修复。设计规范见 [spec](../../.scratch/tokenizer/spec.md)，环境见 [本地引擎](../engine.md)，当前全量测试与轨迹统计见 [重放 V1 验收](replay-v1-100.md)。各夹具保留自身真实来源；受控注入的场景不视为自然对局，代表性覆盖不等于穷举游戏机制。
+本页合并初始 01–07 协议验收和后续接口修复。设计规范见 [spec](../../.scratch/tokenizer/spec.md)，环境见 [本地引擎](../engine.md)，当前全量测试与轨迹统计见 [现行回放说明](../replay.md)。各夹具保留自身真实来源；受控注入的场景不视为自然对局，代表性覆盖不等于穷举游戏机制。
 
 ## 观察和动作约束
 
@@ -21,11 +21,11 @@
 | 地图 | `protocol/map.json`：可见连接、当前/访问状态与 Boss；Winged Boots 非相邻路线由真实受控集成测试验证 |
 | 提示与奖励 | `protocol/card-selection.json`、`protocol/card-rewards.json`、`protocol/card-bundles.json`、`protocol/reward-screen.json`：多选、重抽、卡包、嵌套奖励、满槽药水与离开奖励 |
 | 非战斗 | `protocol/noncombat.json`：Neow、Smith、商店购买和移除、Morphic Grove、零金币；满槽药水有独立真实测试 |
-| 生成与变形 | `replay/replay-generated-card.json`、`replay/replay-transformed-card.json`、`replay/replay-flush-boundary.json` 及 `replay/generated-card-states.json`、`replay/transformed-card-states.json`：原生实例对应、能量与回合末手牌边界 |
-| 回放提示与奖励恢复 | `replay/replay-prompts.json`、`replay/replay-reward-prefixes.json`：离线提示对应及奖励前缀恢复 |
+| IR执行与观察投影 | `replay/ir-v5-nested.json`、`replay/checkpoint-execution-opening.json`：固定嵌套选择指令、公开状态投影；旧逐效果验证快照已退役 |
+| 奖励恢复 | `replay/replay-reward-prefixes.json`：真实原生奖励前缀恢复 |
 | 终局 | `protocol/terminal.json`：终局可编码，解码为空且拒绝提交动作 |
 
-选牌使用实例身份和完整候选校验，重复同名候选不能任意按索引配对。抽牌、生成、自动出牌及变形记录只供离线对应与核验。回放时检查的是明确的状态检查点，不宣称所有效果、RNG 和内部状态逐位一致。
+选牌使用实例身份和完整候选校验，重复同名候选不能任意按索引配对。来源构建按需绑定动作对象，产出可执行前缀；复播顺序执行IR中的固定命令，不进行来源验证或候选搜索。独立验收记录实际原生执行结果，不要求复现原始来源的全部状态。
 
 ## 复现入口
 
@@ -42,7 +42,10 @@ UV_CACHE_DIR=.local/cache/uv uv run --project . ruff check src scripts tests
 
 当前保留 `scripts/maintenance/capture_catalog.py --engine vendor/sts2-cli --output data/catalog-24724944.json`
 用于更新运行所需的静态目录。六个初始场景采集脚本已退役，源码可从 Git 历史查阅。
-现有夹具保留原始来源，由回归测试持续读取，不因脚本退役而删除或重新采集。
+现有有效夹具保留原始来源，由对应回归测试持续读取，不因采集脚本退役而删除或重新采集。
+专属测试和实现均已退役的状态快照移到 `.local/archive/`；通用目录遍历检查不作为长期保留整份旧快照的理由。
 新增场景应按当前引擎协议构建受控输入；临时探查先输出到 `.local/diagnostics/`，
 只有需要长期回归覆盖的最小样本才放入夹具目录。
-报告的 JSON 证据统一放在 `docs/validation/evidence/`，由对应报告链接说明用途。
+原始运行报告、下载筛选详情和诊断转储放在 `.local/`。`docs/validation/evidence/`
+只保留报告明确引用的精简指标、身份与证据索引；固定回归输入清单放在 `data/`，
+保留来源 ID、路径、内容哈希与选例理由，不嵌入完整日志头或采集状态。

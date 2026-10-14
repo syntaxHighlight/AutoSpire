@@ -6,7 +6,11 @@
 
 任务 01–09 已完成：实体张量、分步合法动作、完整决策阶段代表性样本，以及约 32 万参数的稠密 Transformer 接入。CPU/MPS 前向、反向、保存加载及基准已验证，详见 [模型报告](docs/validation/model.md)。已完成首次 bootstrap（见同一模型报告），尚未验证自主通关能力。
 
-最新[决策样本提取](docs/validation/replay-decisions.md)基于 323 条来源：262 条轨迹提供 1,852 场已校验战斗，保留原有 40,092 个战斗样本，并新增 11,546 个非战斗样本，总计 51,638 个。新增样本中 7,795 个来自未完整重放轨迹的已校验前段。80 条完整重放（79 条死亡、1 条胜利）；本轮未训练模型。原 [100 条 V1 验收](docs/validation/replay-v1-100.md)保留为历史证据，不能代替最新数据统计。协议覆盖见 [协议验证](docs/validation/protocol.md)。
+回放现使用 v7 来源编译为可独立执行的 IR。旧契约历史 399 条胜利标签来源中，318 条产出已验证包，
+包括 131 条完整胜利与 187 条前缀，共 5,346 场战斗。当前固定 40 集为 25 条完整胜利、15 条前缀、855 场战斗；
+额外隔离复播 39/40 通过，1 条原生开场失败待修；未重跑 399 条，见[清理与验收记录](docs/validation/replay-runtime-cleanup.md)。
+训练数据格式尚未确定，现有训练读取与历史数据保留，本次迁移不生成新训练样本或启动训练。
+协议覆盖见[协议验证](docs/validation/protocol.md)。
 
 ## Python 开发环境
 
@@ -23,45 +27,28 @@ CPU 测试不需要安装游戏。测试夹具记录来源及游戏版本；游�
 
 ## 重放数据
 
-统一入口是 `python -m autospire.cli.replay`，默认读取 [configs/replays/local.yaml](configs/replays/local.yaml)。
-配置中的相对路径始终基于项目根目录，命令行同名参数覆盖 YAML。
-默认配置使用本机已准备的 v0.111.0 引擎和 v6/v7 来源清单；在其它机器上需修改 `engine`、`dotnet` 和 `sources`。
+唯一入口是 `python -m autospire.cli.replay`。默认配置为
+[ir-victories.yaml](configs/replays/ir-victories.yaml)，当前固定 399 条 v7 胜利标签来源。
+所有配置相对路径基于项目根；其他来源使用 `--manifest PATH`。
+固定 40 条回归使用 [ir-regression.yaml](configs/replays/ir-regression.yaml)，当前验收目录为 `.local/data/replay/current`。
+先从 `vendor/sts2-cli` 构建引擎；历史运行时已删除，保留证据说明见[清理记录](docs/validation/replay-runtime-cleanup.md)。
 
 ```sh
-# 只检查配置、引擎和全部来源哈希，不启动重放或创建输出
 uv run --project . python -m autospire.cli.replay check
-
-# 每个数据组内并行 4 条来源，单条总超时 240 秒
-uv run --project . python -m autospire.cli.replay run --workers 4 --worker-timeout 240
-
-# 运行中自动显示 Rich 实时进度；可单独重新生成报告
-uv run --project . python -m autospire.cli.replay report
-
-# 只处理 v7；数据组可用重复 --source 指定
-uv run --project . python -m autospire.cli.replay run --source v7
-
-# 新实验目录会固定当前版本的代码与引擎
-uv run --project . python -m autospire.cli.replay run --output .local/data/replay-runs/experiment-2
+uv run --project . python -m autospire.cli.replay run --output .local/data/replay/new-run --workers 6 --no-reuse
+uv run --project . python -m autospire.cli.replay status --output .local/data/replay/new-run
+uv run --project . python -m autospire.cli.replay audit --output .local/data/replay/new-run --workers 6
 ```
 
-`workers` 控制同时转换的路径数，数据组依次运行；`worker_timeout` 是一条来源普通重建与原生恢复的总时间预算。
-`recovery: auto` 统一选择已验证的重建或原生恢复，`off` 使用普通重建；`reload_limit` 是统一恢复会话共享的恢复次数上限。
-`search_limit`（命令行 `--search-limit`）默认 32，限制输入歧义搜索的额外完整重放次数及额外引擎启动次数，0 关闭重试；普通重建和原生恢复共享该预算。修改预算需要新的输出目录。
+`run` 编译、独立验证并发布包；`audit` 使用该批次固定的清单与运行时进行额外隔离复播，
+不要求原始日志或旧成功基线，不限制集合条数。只有显式传入 `--baseline PATH` 才做旧样本对照，
+该模式需要对应的历史来源和样本。`--initial PATH` 可附带同来源的先前批次覆盖数。
+`audit` 每条完成即更新 `regression.json`；失败时返回非零退出码并保留其余结果。
 
-歧义搜索只处理已记录输入的实例歧义：先按来源字段与原生合法动作筛选同名牌、药水、奖励、购买或选项实例，再从相同起点独立重放候选。候选遇到首个来源矛盾即停止，尝试下一个；找到第一条保留既有已验证前缀、并通过校验到原始记录结尾的路径后立即接纳，不再枚举以证明唯一性。`input_search.status=feasible`、`policy=first_validated_path` 表示可行重建，不代表唯一还原。无解、执行异常或预算耗尽保留首次歧义前的已验证前缀；不拼接不同候选，也不重复导出多条候选。搜索不补造缺失输入，不用敌人、伤害或效果差异反推动作，不修改引擎状态迎合日志。每处候选最多 256 个，选牌组合枚举最多访问 4,096 个节点，超限明确停止；审计记录预算类型与首个前缀差异。
-所有重试均检查已验证前缀是否保留，重载验证中的公共历史输入复用同一选择。引擎超时、协议故障等标记为 `execution_error`，不能作为排除候选的证据。
-`include_noncombat` 控制非战斗样本，`reuse` 控制相同指纹结果的缓存复用。命令行也支持 `--no-reuse`、`--no-include-noncombat`。
-v6 的 `allow_unknown_environment` 按数据组配置，候选标记和训练准入保持独立。
-
-首次 `run` 在输出目录保存 `run.json`、固定的 `snapshot/` 与 `engine/`；各组样本及报告在 `datasets/<name>/`。
-同目录续跑使用固定版本，允许调整并发、超时和缓存策略；改变来源、恢复或采样配置必须使用新输出目录。
-`last-invocation.json` 记录最近一次实际配置。诊断命令通过 `python -m autospire.replay.execution.command` 和 `python -m autospire.replay.validation.report` 启动。
-包布局对应运行目录 `format_version=2`；旧布局的运行目录会在启动前拒绝，请指定新的 `--output`。
-运行时直接展示 Rich 进度条，优先显示完整记录局数、胜负结算局数和通关局数，并显示样本数、战斗数和耗时。
-完整记录包含通过末尾状态与效果校验的非战斗退出记录；胜负结算仍要求原生 `game_over`，退出不计作胜利或死亡。
-空记录、未完成战斗、尚未解决的重载边界不计入完整记录。更新代码或引擎后须用新的 `--output` 目录重跑；已有目录继续使用冻结快照。
-子进程明细保存在各数据组的 `conversion.log`、`report.log`，失败时终端显示日志尾部。
-`status` 命令保留为离线 JSON 查询入口。
+每批保留 `run.json`、`status.json`、`snapshots/` 和 `packages/`。
+独立执行已有包使用 `replay --package PATH --engine PATH --dotnet PATH`，可加 `--records PATH`
+保存实际复播记录。IR 不包含训练张量或动作 token；导出与训练结构留待 06 确定。
+版本、恢复和验证约束见[回放说明](docs/replay.md)。
 
 ## 本地真实环境
 
@@ -109,7 +96,8 @@ uv run --project . python scripts/maintenance/probe_environment.py \
 | `game` | 引擎协议、玩家可知观察、合法动作与数值表示 |
 | `encoding` | 观察的词表与张量编码 |
 | `policy` | 策略模型、产物读取与词表迁移 |
-| `replay` | 采集、验收、证据、恢复及回放执行 |
+| `replay` | 来源采集、准入、语法证据、配置与快照 |
+| `replay_next` | 当前唯一 IR 编译、执行、发布与隔离复播实现 |
 | `training` | 训练输入、模仿训练及强化学习 |
 | `monitoring` | 指标、诊断、进度与终端呈现 |
 | `cli` | 参数解析、资源装配和命令分派 |
@@ -123,31 +111,9 @@ uv run --project . python scripts/maintenance/probe_environment.py \
 基础表示、模型、监控、训练输入和 PPO module 可单独通过严格类型检查。
 动态回放和模仿训练实现尚未全部类型化，当前全量 `mypy` 仍会报告这些 module 的错误。
 
-回放的 `ingestion`、`validation`、`evidence`、`recovery`、`execution` 分别集中其规则；
-样本事务独占待定样本与已验证前缀，恢复会话统一来源顺序及恢复预算。
-`execution.command` 装配批处理，`converter` 分派入口，`reconstruction` 独占普通重建，
-`recovery_selection` 比较普通重建与统一原生恢复的完整结果；两种策略内部共用 `recovery.input_search` 的有限输入搜索，恢复执行器不回调整个转换入口。休息点的
-输入触发归入 `rest_navigation`，实际选牌复用 `card_selection`。完整选项索引与卡牌身份匹配
-只负责解析所选实例，共用一次选牌提交、历史消费及后处理。回放层直接提交原生动作 token，
-不再将已知引用转成命令参数后反解；合法动作及 revision 由引擎客户端验证。卡牌历史的两个 tracker
-分别持有自动出牌与回合末移牌的证据生命周期。`evidence.source_*` 解释来源语法，
-`recovery.reward_branch` 持有原始奖励分支的输入及封口证明，恢复会话只消费该证明。
-战斗开局校验与跨场景选牌分别归入 `combat_opening`、`card_selection`；
-事件页基线、奖励窗口与弃药腾位凭据由专属对象持有，导航执行负责推进和提交。
-回放片段通过 `DeckIdentity`、`ResourceLedger`、`InputSubmission` 分别管理永久牌组身份、
-资源账本和输入提交状态；这些对象同时持有对应行为，不再作为片段的继承混入。
-药水、效果药水、被动回合、被动 HP 与提前提交的手动出牌分别持有自己的待完成状态、
-来源校验及完成流程。`execution.boundaries` 统一输入、片段结束、战斗提交、终局及恢复的校验组合，
-持有证据消费与释放顺序；调用方只选择当前场景。外部恢复可丢弃旧战斗历史，仍必须拒绝未完成的输入。
-`recovery.acceptance` 统一候选的前缀保护与完整性判断，搜索负责分支和预算，恢复选择负责比较收益；
-来源 EOF 只代表已遍历当前记录，不冒充胜负结算，也不单独触发待定样本提交。
-片段通过 `execution.segment_start` 的启动类型选择普通执行、恢复会话及会话内的奖励或战斗恢复。构造阶段检查来源、epoch 和客户端归属；启动信息与会话推进中的当前恢复 owner
-分开管理，不再通过多组可空参数拼装执行模式。
-战斗恢复使用 `PreRoomLifecycle` 管理捕获、入场、恢复尝试和 epoch，保留来源及引用隔离证明。连续奖励恢复和混合恢复共用 `RecoveryHandoff`，
-奖励与外部战斗恢复共用不可变的 `SavedSourceSnapshotProof`；
-v6 缺失药水遥测仍表示未知，v7 的完整槽位及遗物校验仍为必需。
-模拟器执行游戏规则、原生奖励和存档恢复，并输出实际操作证据；转换器负责来源格式解释、
-实例身份对应、证据消费和样本接受。旧记录器遗漏输入的识别属于来源适配，不能代替原生执行。
+来源预处理集中解释回执归属；编译阶段负责有界搜索，执行器只消费确定的 IR。
+原生引擎执行游戏规则和存档恢复；来源期望值不由 Python 游戏规则推算。
+战斗身份映射归战斗模块，观察语义投影归独立模块；新管线不依赖已删除的旧转换器。
 训练的 `data`、`imitation`、`rl` 分别持有数据准备和两种训练流程；
 完整训练轮次的持久化先提交检查点，再更新指标镜像。
 `scripts/train.py` 和 `scripts/replay.py` 是便于直接执行的薄入口，维护工具在 `scripts/maintenance`。
@@ -186,7 +152,7 @@ Trackio 数据及三份本地实验配置归档至 `.local/archive/2026-10-06-be
 | 子目录 | 保留工具 |
 | --- | --- |
 | `autospire.replay.ingestion.download` / `archive` | 候选下载与原始回放归档 |
-| `autospire.replay.execution.command` / `autospire.replay.validation.report` | 转换与验收报告 |
+| `autospire.cli.replay` | IR 编译、验证、复播与审计 |
 | `scripts/maintenance/` | 静态目录采集、环境检查、模型基准、导出、词表迁移 |
 
 固定 100 局下载器、V6 探针和六个旧场景采集脚本已退役。现有最小夹具及测试保留；
@@ -194,23 +160,10 @@ Trackio 数据及三份本地实验配置归档至 `.local/archive/2026-10-06-be
 
 ## 当前协议限制
 
-当前保留普通重建与统一恢复会话；会话按来源顺序处理可证明的奖励和外部战斗恢复。旧的 interrupted-command-tail 战斗恢复及奖励后的独立进程内恢复执行器已退役，新转换可能较历史版本保留更短的已验证前缀。已有原始记录、样本和历史报告保留；[V1 验收](docs/validation/replay-v1-100.md)描述的是当时版本，不能代表当前覆盖率。底层转换命令统一使用 `--recovery auto|off` 和 `--reload-limit`，不再接受旧的多个恢复开关。不精确实例映射仅按存档点牌组的顺序及完整属性校验，不搜索排列或候选分支。水晶球操作恢复已停止投入；缺少揭格／工具输入时明确停止，只保留此前通过校验的完整战斗。
-
-旧遗物奖励不再根据后续升级、删牌和加牌效果反推领取输入；未启动且缺少身份的遗物完成记录会明确停止。
-没有 `end_turn` 记录的胜利尾段，也不再根据光球、能力或遗物效果补交结束回合；这可能减少 v6 和 v7 的终局覆盖。
-致命手牌自伤也不再依据卡牌种类及死亡效果补交缺失的结束回合输入；相应的专属终局消费协议已删除，
-原生取消操作的格式解析和普通明确输入后的死亡验证保留。
-有明确输入、但效果回调早于动作记录的顺序适配仍保留。选牌仅对符合来源约束的原生合法实例进行有限搜索；已知来源身份不因后续校验失败而改选。
-
-v6 战斗效果支持双向延迟对账：来源 `hit`、`power`、`move` 或原生记录先到时，保留证据，后续明确输入及来源记录到达后继续匹配。来源先到的待对齐记录不得跨回合；两边未对齐记录都不得用于提交战斗样本，也不得跨房间、恢复或记录结束边界。动作合法性、目标、选牌及专用效果窗口仍即时检查，不根据效果补造动作。一般效果保留顺序；仅同一原生输入内、相同施加者对已绑定的不同目标连续施加同种状态时允许来源换序，伤害、死亡、同目标及跨输入效果不放宽。数值和身份仍须完全匹配。
-
-v6 多页事件保留每页结束时的原生状态与来源效果，到事件退出时统一核对金币／血量快照、药水库存、牌组、遗物及附魔。下一页不能用新状态覆盖前一页的证据；奖励身份、选牌完成和原生历史仍在推进前检查。审计中的 `validated_event_stages` 区分 `observed_at_sequence` 与 `checked_at_sequence`；`creature_evidence` 中的 `deferred_sequences`、`pending_source_sequences`、`deferred_native_cursors`、`reordered_sequences` 分别记录来源暂存、仍待对齐、原生暂存及换序匹配。
-
-含控制台命令或缺少开局的日志整局排除，包括此前已验证片段。转换结果记录 `replay_eligibility_version=1`；训练入口拒绝未经筛选的旧样本。特定解锁配置可在全程校验通过后接受，但必须绑定原始日志哈希，记录为推断配置；同一源轨迹只导出一份样本。配置见 [replay-profiles-v1.json](data/replay-profiles-v1.json)。
-
-下载与转换现接受 `v0.111.0` 的不同构建后缀，原始完整版本仍保留；列表标为该版本的已知 `0.1.0+41cef1ea4657c524aa50e870df009e56337e8c32` 写法也可作为候选。引擎仍固定为 build `24724944`，候选准入不代表跨构建重放已验证。转换器按 header 适配 replay v6/v7；缺少模组环境信息的来源仅能通过 `--allow-unknown-environment` 导出独立 v2 候选，现有训练入口仍拒绝自动加载。适配结果和限制见 [v6 第三轮迭代](docs/validation/replay-iteration-3.md)。下载筛选规则 v2 会在恢复时重新检查旧规则因版本拒绝的 v7 来源。
-
-V1 不承诺所有公开日志都能恢复；环境不兼容、输入缺失和剩余适配差异见最新验收报告。完整胜利路径包含 [Architect 剧情对话归一化](docs/validation/replay-v1-100.md)，仍要求原生胜利结算通过。选牌取消权限和[特殊卡牌奖励](docs/validation/protocol.md)已改变观察／词表，旧模型需要迁移或重训。
+当前回放仅接受明确未修改环境的完整 v7 来源；v6 数据保留，但编译明确拒绝。
+水晶球恢复和开局解锁状态猜测不在当前范围；中断保留已验证前缀。
+原始来源的胜利标签不等于原生回放胜利，隐藏证据不进入玩家观察。
+详细限制和后续问题由 [05](.scratch/replay-rewrite/issues/05-victory-regression.md) 跟踪。
 
 词表由协议固定类别/关系、训练观察与 `data/catalog-24724944.json` 的静态目录合并并冻结，随模型保存。目录包含注册模型、古代事件选项声明、事件页面和可见属性名称等；同一模型或事件选项在实体、候选和提示来源中[共享身份索引及 embedding](docs/validation/vocabulary.md)。未知类别或关系仍明确报错，训练默认不再过滤未覆盖类别。共享身份已更新 tensor schema，旧 checkpoint 需要重训或显式迁移。代表性验证不等于穷举所有机制。模型采用 PyTorch 与 Transformers 层栈，CPU/MPS 均支持；历史极小模型 batch=4 的本机实测 CPU 更快。
 

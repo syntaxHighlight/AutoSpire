@@ -1,5 +1,7 @@
 # 引擎优化固定基线
 
+> 历史验收记录：其中旧运行时已删除，产物仅留作历史证据，旧基准脚本已退役。当前入口及删除范围见[清理记录](replay-runtime-cleanup.md)。以下命令仅记录当时运行条件。
+
 2026-10-13。固定集合为 40 条来源：28 条历史实际原生胜利、12 条失败或中断路径。
 历史结果仅用于选例；本页结果全部来自当前 dirty 工作区的冻结副本，未运行正式训练。
 
@@ -103,7 +105,7 @@
 
 从项目根运行，使用项目现有 uv 环境。基线必须通过冻结 PYTHONPATH 使用旧实现；
 后续候选运行使用对应候选 Python 与构建后的引擎、独立输出目录。
-工具仅调用现有 batch/audit/IR 回放入口：[engine_optimization_benchmark.py](../../scripts/maintenance/engine_optimization_benchmark.py)。
+工具仅调用现有 batch/audit/IR 回放入口：`engine_optimization_benchmark.py`（已退役）。
 
 ```sh
 export PYTHONPATH="$PWD/.local/data/engine-optimization/baseline-input/python/src"

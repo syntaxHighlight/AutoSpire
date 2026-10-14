@@ -226,7 +226,7 @@ revision 和临时实体引用变化不视作游戏进展。卡牌奖励跳过�
 生效时成功执行替代动作的次数，不是模型原本想再次升级的次数。
 
 默认关闭以兼容旧实验。开启会改变实验动作约束，不能在原目录直接 --resume。
-本机保留 [long-d128-guarded.yaml](../../.local/experiments/long-d128-guarded.yaml)，从旧实验冻结的
+历史本机配置为 `.local/experiments/long-d128-guarded.yaml`（不随仓库提供，运行以下示例前需重建），从旧实验冻结的
 模仿初始策略重新开始，开启揭格托管，并在新目录重算基线；每角色 1 局，共 5 局，仅做快速检查：
 
 ```sh
@@ -270,7 +270,7 @@ grid_complete 与 complete 分别表示揭格完成和奖励流程完成。
 
 引擎已接入模型选择格子的原生小游戏流程，静态目录 data/catalog-24724944.json
 新增 2 个选择类别、1 个选择上下文和 15 个可见属性类别。旧词表仍严格校验，不能直接忽略未知值。
-显式扩词使用 [migrate-crystal-sphere.yaml](../../.local/experiments/migrate-crystal-sphere.yaml)：
+显式扩词的历史配置为 `.local/experiments/migrate-crystal-sphere.yaml`（不随仓库提供，运行示例前需按当前模型准备）：
 
 ```sh
 uv run --project . python scripts/maintenance/migrate_policy.py --config .local/experiments/migrate-crystal-sphere.yaml

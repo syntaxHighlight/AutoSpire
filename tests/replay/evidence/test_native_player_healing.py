@@ -8,9 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from autospire.game.actions import ActionSpace
-from autospire.game.engine import EngineClient
-from autospire.replay.evidence.player_healing import prove_player_heal
 from tests.replay.evidence.test_creature_heal_evidence import HARNESS
 
 PLAYER_RUN = r"""
@@ -135,23 +132,3 @@ def test_native_heal_receipts_scope_and_noop(native_engine, player_heal_harness,
         assert Decimal(receipts[0]["requested"]) == expected
         assert receipts[0]["max_hp"] == maximum[0]["after"]
         assert receipts[0]["max_hp_cursor"] == len(old["player_max_hp_changes"]) + 1
-
-
-@pytest.mark.integration
-@pytest.mark.parametrize("hp", [30, 55, 70])
-def test_rest_modified_heal_uses_actual_native_request(native_engine, hp):
-    with EngineClient(native_engine, allow_debug=True) as client:
-        client.request({"cmd": "start_run", "character": "Ironclad", "seed": "rest-heal-request",
-                        "replay_evidence": True})
-        client.request({"cmd": "set_player", "hp": hp, "max_hp": 70, "relics": ["REGAL_PILLOW"]})
-        before = client.request({"cmd": "enter_room", "type": "rest_site"})
-        choices = [c for c in before["autospire"]["choices"] if c["kind"] == "HEAL" and c["enabled"]]
-        assert len(choices) == 1
-        after = client.submit(("choose_option", choices[0]["ref"]), revision=ActionSpace.from_response(before).revision)
-        source = dict(src="heal", d=36, hp=hp+36, act=1,
-                      floor=after["replay_evidence"]["player_heals"][-1]["floor"])
-        proof = prove_player_heal(before, after, source, player_kind="CHARACTER.IRONCLAD", maximum=70, exact=True)
-        assert Decimal(choices[0]["stats"]["heal"]) == 21
-        assert Decimal(proof["requested"]) == 36
-        assert proof["after"] == min(hp + 36, 70)
-        assert proof["write_cursor"] is None if hp == 70 else type(proof["write_cursor"]) is int

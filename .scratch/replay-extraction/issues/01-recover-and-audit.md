@@ -1,10 +1,20 @@
 # 01: 持续恢复与逐条归因
 
-**What to build:** 修复 v6/v7 重放缺口并扩大本地归档抽取，直到剩余限制具有来源证据。
+**What to build:** 原旧转换器抽取路线停止实施；保留历史工作记录，剩余需求按下列去向承接，不将路线终止写成目标完成。
 
-**Blocked by:** None.
+**Blocked by:** None；本票已被新路线替代，不再领取。
 
-**Status:** ready-for-agent
+**Status:** wontfix
+
+## 需求去向
+
+- v7 的懒绑定、搜索、前缀、固定集合验收：由 [IR 执行主线](../../replay-ir-execution/spec.md) 01–06 承接。
+- 主线交付后剩余来源适配和具体失败归因：由 [重写 05：持续修复新契约下的 v7 来源适配缺口](../../replay-rewrite/issues/05-victory-regression.md) 承接。
+- v6：由 [重写 08：根据 v7 结果评估可选 v6 支持](../../replay-rewrite/issues/08-optional-v6-assessment.md) 先评估；不自动承诺实现。
+- 旧全量转换、逐效果校验、逐条证明不可恢复和 80%/95% 覆盖目标停止沿用。旧数据保留；新主线不默认扩大到全归档。
+- 训练导出：由重写 06 与序列任务后续处理，新核心不生产监督结论。
+
+以下验收清单保留为未达成的历史目标，不继续执行，也不补勾。
 
 ## 验收标准
 - [ ] 修复营火旧记录时序并验证全部对应来源。
@@ -26,7 +36,7 @@
 终局增加原生HP与DamageResult逐项校验，拒绝钨合金棒减伤及过杀clamp反例；5条旧未终局记录
 全部恢复为完整死亡，原有样本保持，22条v7对照的样本与动作全部相同。记录器使用累计TotalFloor，
 新增原生证据同步该语义并单列act_floor。阶段证据见
-`docs/validation/evidence/replay-iteration-4-checkpoint-2026-10-06.json`。
+`.local/archive/tracked-artifacts-2026-10-14/docs/validation/evidence/replay-iteration-4-checkpoint-2026-10-06.json`。
 427条v6冻结全量已启动；最终全量和每个剩余限制的来源证明仍未完成，不关闭任务。
 
 2026-10-06 后续核验：427条v6冻结批次已完成，17,481样本、816完整战斗；a7d3147e32e979d6营火治疗出现回归，未作最终验收。报告新增gold adapter版本一致性检查，将伴随restart_error的未终局从来源未终局分类中分离，16项报告测试通过。31条v7 unsupported room来源中含10条胜局标签，已建立有界房间续接盘点并启动3条事件续接诊断；诊断不导出训练数据。
@@ -119,7 +129,7 @@
 
 2026-10-07 回合末被动cac08/4717最终22源专项独立验证+1427样本/+64战斗；22旧模型观察与实际动作保持，61新增origin字段逐条绑定源trace，不笼统删除metadata。新适配完整1760回归通过；全427批次72034仍运行且发现既有lightning路径被抢接的回退，未验收该批、未计入固定覆盖。8a17实际end_turn直接胜利，另3源为旧路径可处理的能量变化；作者按旧路径优先修复并冻结117d单源复跑，VOID扩展暂缓，先验证无需新增规则即可保留旧能力。
 
-2026-10-07 原生checkpoint层3ace通过作者133与独立40测试，保持真实memory SaveManager/profile、RNG/odds/bags、opaque一次性epoch/保存代次及异常退出，默认DLL82ed未改。Python重载消费者尚未实现；202e与00f为候选，记录器run_schema_version硬编码9与原生schema20必须分开验证。回合末Infection手牌转移缺证据及有限目标身份分支仍在设计，不归因数据坏。证据索引见docs/validation/evidence/replay-iteration-4-checkpoint-2026-10-06.json；任务未完成。
+2026-10-07 原生checkpoint层3ace通过作者133与独立40测试，保持真实memory SaveManager/profile、RNG/odds/bags、opaque一次性epoch/保存代次及异常退出，默认DLL82ed未改。Python重载消费者尚未实现；202e与00f为候选，记录器run_schema_version硬编码9与原生schema20必须分开验证。回合末Infection手牌转移缺证据及有限目标身份分支仍在设计，不归因数据坏。证据索引见.local/archive/tracked-artifacts-2026-10-14/docs/validation/evidence/replay-iteration-4-checkpoint-2026-10-06.json；任务未完成。
 
 2026-10-07 回合末优先级117d/4717全427完成并验收：28172样本/1183战斗/14完整死亡，相比marker-floor增加1661样本/72战斗；427旧样本投影及样本关联实际动作逐条保持，21增0减。固定分母13147不变，合并已验收v7后4740/13147=36.0539%，129172样本，156完整路径（150死亡+6胜利）；未累加局部pilot。审计passive-priority-full-root-audit.json及passive-priority-extraction-coverage.json。重载客户端新增独立显式开关与opaque ID/epoch方法，35定向测试（含原生3ace真实恢复、旧revision拒绝）及ruff通过；纯helper/开场RNG/转换器接入仍待完成，不能计入恢复收益。
 
@@ -367,3 +377,5 @@ CLI支持已验证阶段持久保底、独立worker nonce目录、样本SHA绑�
 新增recording_end片段末尾证明与source-bound recording_complete；完整记录含胜负结算和已验证的非战斗退出，仍不将退出记为success或victory。共享source/native obligations idle用于牌组身份和退出边界，必须完成事件奖励skip、药水、选择及效果；末尾HP/牌组/遗物/药水及已记录金币继续校验。RunManager.AbandonInternal->GuaranteeKillAllPlayers的强制清理HP0，仅在精确非战斗末尾、记录器缓存end HP与原生当前HP和delta一致时归一化；V7还要求RUN_MANAGER死亡回执，V6限定其旧格式。checked recording_end可提交非战斗尾部，报告新增scope及源尾验证；recording_complete参与策略收益和防回退。Rich优先显示完整记录/胜负结算/通关，原full_runs语义保持。审查发现deferred event skip漏校验及同样本数完整退出未入选，两项已修复并补正负测试。
 
 最终统一代码/引擎50源定向验证在.local/diagnostics/full-run-recovery-2026-10-07/integrated/final：49完整记录=17胜负结算（8胜9死）+32退出；33退出候选仅13665d079f5fb97b仍有未完成source obligation，保留389样本但不算完整。9条旧完整局全部恢复，旧验收样本投影一致。50源旧样本对比仅c323ab6941984e44序2570的TRIAL EntrantNumber由620变971，decoded action不变；反编译trial-native.cs:843证明Rng.Chaotic.NextInt(101,999)，保留差异审计，不宣称全样本严格相同。证据integrated/final-review.json和observation-differences.json。740相关tests通过、16环境条件skip；ruff及4模块mypy通过。按上一轮加定向增量算203完整记录=171胜负结算+32退出（8通关），此为推算而非1008统一重跑结果；正式验收基线保持，下一轮必须使用新output。
+
+- 2026-10-14：用户要求协调旧未完成任务。本票按替代关系标记 wontfix，表示不再实施旧路线，不表示抽取目标达成；历史证据及原始数据保留。

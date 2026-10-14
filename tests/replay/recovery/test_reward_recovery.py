@@ -1,14 +1,11 @@
 """Real native continuations behind failed reward and bundle replay prefixes."""
 
-import copy
 import json
 import os
 from pathlib import Path
 
 import pytest
 
-import autospire.replay.evidence.source_rewards as source_rewards
-import autospire.replay.execution.converter as converter
 from autospire.game.actions import ActionSpace
 from autospire.game.engine import EngineClient
 from autospire.game.observation import ObservationAdapter
@@ -23,25 +20,6 @@ def engine():
     if not os.environ.get("AUTOSPIRE_ENGINE"):
         pytest.skip("requires pinned local engine")
     return Path(os.environ["AUTOSPIRE_ENGINE"])
-
-
-@pytest.mark.integration
-@pytest.mark.parametrize("name", ["nested_relic", "bundle"])
-def test_reward_prefix_reaches_map_with_native_selection_evidence(engine, name):
-    result, samples = converter.convert(CASES[name]["events"], engine)
-    assert result["error"] == "missing terminal", result
-    assert result["actions"][-1]["next_phase"] == "combat_play"
-    assert result["checks"]["native_selection"] >= 1
-    assert samples == []  # The fixture ends before any verified combat.
-
-
-@pytest.mark.integration
-def test_wrong_bundle_card_is_rejected(engine):
-    events = copy.deepcopy(CASES["bundle"]["events"])
-    next(e for e in events if e["t"] == "pick")["cards"][0]["id"] = "STRIKE_IRONCLAD"
-    result, samples = converter.convert(events, engine)
-    assert result["error"] == "bundle selection mismatch", result
-    assert samples == []
 
 
 def submit(client, state, action, **args):
@@ -148,24 +126,6 @@ def test_native_card_removal_reward_encodes_and_removes_selected_instance(engine
         assert len(deck) == before - 1
         assert all(c["ref"] != selected for c in deck)
         assert all(r["ref"] != reward["ref"] for r in state["autospire"].get("rewards", []))
-
-
-@pytest.mark.parametrize("fault", ["wrong_decision", "wrong_relic", "room_boundary", "missing"])
-def test_reward_completion_cannot_cross_unrelated_input(fault):
-    events = [
-        {"t": "decision", "s": 0},
-        {"t": "resolve", "s": 1, "reward_kind": "RelicReward", "decision_id": 7, "id": "NEW_LEAF"},
-    ]
-    assert source_rewards.reward_completion(events, 0, "RelicReward", 7, "NEW_LEAF") == 1
-    if fault == "wrong_decision":
-        events[1]["decision_id"] = 8
-    elif fault == "wrong_relic":
-        events[1]["id"] = "SCROLL_BOXES"
-    elif fault == "room_boundary":
-        events.insert(1, {"t": "room_exit", "s": 0})
-    else:
-        events.pop()
-    assert source_rewards.reward_completion(events, 0, "RelicReward", 7, "NEW_LEAF") is None
 
 
 @pytest.mark.integration
