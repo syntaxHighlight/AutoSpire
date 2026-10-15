@@ -13,12 +13,14 @@ _DEFAULTS: dict[str, Any] = {
     "workers": 2,
     "initialization": "off",
     "worker_timeout": 180,
+    "initialization_history": "auto",
     "recovery": "auto",
     "reload_limit": 8,
     "search_limit": 32,
     "backtrack_limit": 256,
     "include_noncombat": True,
     "reuse": True,
+    "verify": False,
     "diagnostics": "off",
 }
 _REQUIRED = {"engine", "dotnet", "output", "sources"}
@@ -60,7 +62,7 @@ def load_config(
         raise ValueError(f"cannot read replay config {config_path}: {error}") from error
     if not isinstance(raw, dict):
         raise ValueError("replay config must be a YAML mapping")
-    allowed = _REQUIRED | set(_DEFAULTS) | {"profiles"}
+    allowed = _REQUIRED | set(_DEFAULTS) | {"profiles", "initialization_history"}
     _keys(raw, allowed, "replay config")
     explicit = {key: value for key, value in overrides.items() if value is not None}
     _keys(explicit, allowed, "replay overrides")
@@ -70,6 +72,8 @@ def load_config(
         raise ValueError(f"replay config missing required keys: {', '.join(sorted(missing))}")
     for key in ("engine", "dotnet", "output"):
         config[key] = _path(config[key], root=root, label=key)
+    if config["initialization_history"] not in ("auto", "off"):
+        config["initialization_history"] = _path(config["initialization_history"], root=root, label="initialization_history")
     if config.get("profiles") is not None:
         config["profiles"] = _path(config["profiles"], root=root, label="profiles")
     if config["diagnostics"] not in ("off", "failures"):
@@ -91,7 +95,7 @@ def load_config(
         raise ValueError("initialization must be off or infer")
     if config["recovery"] not in ("auto", "off"):
         raise ValueError("recovery must be 'auto' or 'off'")
-    for key in ("include_noncombat", "reuse"):
+    for key in ("include_noncombat", "reuse", "verify"):
         config[key] = _boolean(config[key], key)
     sources = config["sources"]
     if not isinstance(sources, list) or not sources:

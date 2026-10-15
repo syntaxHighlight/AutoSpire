@@ -39,7 +39,8 @@ def test_fake_merchant_uses_native_inventory_and_purchase():
 def test_treasure_gold_precedes_its_new_gold_modifier_relic():
     with EngineClient(Path(os.environ["AUTOSPIRE_ENGINE"]), allow_debug=True) as client:
         state = client.request(
-            {"cmd": "start_run", "character": "Defect", "seed": "treasure-order-179"}
+            {"cmd": "start_run", "character": "Defect", "seed": "treasure-order-179",
+             "replay_evidence": True}
         )
         assert state["player"]["gold"] == 99
         state = client.request({"cmd": "enter_room", "type": "treasure"})
@@ -47,7 +48,38 @@ def test_treasure_gold_precedes_its_new_gold_modifier_relic():
         # This seed's native DoNormalRewards returns 51. Bowler Hat is awarded
         # after the gold, so it must not increase this receipt to 63.
         assert state["player"]["gold"] == 150
+        receipt = state["replay_evidence"]["treasure_receipt"]
+        assert receipt["offered"] == receipt["awarded"] == ["RELIC.BOWLER_HAT"]
+        assert receipt["phases"] == ["generated", "normal_rewards_completed",
+                                     "extra_rewards_completed", "relics_obtained"]
+        # A second chest must open a fresh picking session and grant only once.
+        before = len(state["autospire"]["relics"])
+        state = client.request({"cmd": "enter_room", "type": "treasure"})
+        assert state["decision"] == "map_select"
+        assert len(state["autospire"]["relics"]) == before + 1
+        receipt = state["replay_evidence"]["treasure_receipt"]
+        assert receipt["offered"] == receipt["awarded"]
         assert not any("Exception" in line for line in client.stderr)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not os.environ.get("AUTOSPIRE_ENGINE"), reason="local engine not configured")
+def test_empty_treasure_completes_without_inventing_a_relic():
+    with EngineClient(Path(os.environ["AUTOSPIRE_ENGINE"]), allow_debug=True) as client:
+        client.request({"cmd": "start_run", "character": "Defect", "seed": "empty-treasure",
+                        "replay_evidence": True})
+        state = client.request({"cmd": "autospire_debug_obtain_relic", "relic": "SILVER_CRUCIBLE"})
+        before = len(state["autospire"]["relics"])
+        state = client.request({"cmd": "enter_room", "type": "treasure"})
+        assert state["decision"] == "map_select"
+        assert len(state["autospire"]["relics"]) == before
+        receipt = state["replay_evidence"]["treasure_receipt"]
+        assert receipt["offered"] == receipt["awarded"] == []
+        assert receipt["phases"] == ["generated", "normal_rewards_completed",
+                                     "extra_rewards_completed"]
+        state = client.request({"cmd": "enter_room", "type": "treasure"})
+        assert state["decision"] == "map_select"
+        assert len(state["autospire"]["relics"]) == before + 1
 
 
 @pytest.mark.integration

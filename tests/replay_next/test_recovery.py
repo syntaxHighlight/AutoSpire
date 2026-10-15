@@ -67,4 +67,4 @@ def test_verification_failure_after_restore_cannot_publish_an_abandoned_boundary
 
     monkeypatch.setattr(compiler, "verify_program", conflicting_replay)
     with pytest.raises(VerificationError, match="independent verification failed"):
-        compile_replay(dict(source, path=str(path), sha256=hashlib.sha256(raw).hexdigest()), Path(engine))
+        compile_replay(dict(source, path=str(path), sha256=hashlib.sha256(raw).hexdigest()), Path(engine), verify=True)

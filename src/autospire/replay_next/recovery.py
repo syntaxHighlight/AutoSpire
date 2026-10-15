@@ -128,6 +128,27 @@ class SourceRecovery:
                             and self.same_room(logs[parent_index], logs[resumed])):
                         owner = parent_index
                     origin = aliases.get(owner, owner)
+                    # Some recordings end immediately after an ancient reward,
+                    # before event_proceed. A subsequent header can explicitly
+                    # identify that granted relic in its saved inventory.
+                    if (origin not in finished_events and event['t'] == 'header'
+                            and prior.get('point_type') == 'ancient' and prior.get('kind') == 'event'):
+                        chosen = next((i for i in range(index - 1, owner, -1)
+                                       if logs[i]['t'] == 'outcome'
+                                       and logs[i].get('decision_type') == 'event'
+                                       and logs[i].get('outcome') == 'chosen'), None)
+                        if chosen is not None:
+                            outcome = logs[chosen]
+                            offer: dict[str, Any] = next((e for e in reversed(logs[owner - 1:chosen])
+                                          if e['t'] == 'decision' and e.get('event_id') == prior.get('id')
+                                          and e.get('decision_id') == outcome.get('decision_id')), {})
+                            selected = [o for o in offer.get('options', [])
+                                        if o.get('option_index') == outcome.get('option_index')
+                                        and o.get('option_id') == outcome.get('option_id')]
+                            if (len(selected) == 1 and selected[0].get('grants_relic')
+                                    in event.get('starting_relics', [])
+                                    and selected[0].get('grants_relic') is not None):
+                                finished_events[origin] = RecoveryPoint(chosen, 'event', origin)
                     point = finished_events.get(origin, RecoveryPoint(origin, 'room', origin))
                     error = None
                     if resumed is None or not self.same_room(logs[owner], logs[resumed]):

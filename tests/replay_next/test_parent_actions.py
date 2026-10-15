@@ -16,6 +16,8 @@ class NativeDecisions(Executor):
     """Return fixed native decisions; source interpretation and submission stay real."""
 
     def __init__(self, frames: list[dict[str, Any]]) -> None:
+        self.records = []
+        self.failed = False
         self.frames = deepcopy(frames)
         self.frame = self.frames.pop(0)
         for collection in ("rewards", "choices"):

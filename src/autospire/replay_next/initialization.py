@@ -6,7 +6,7 @@ from typing import Any
 
 from autospire.game.engine import EngineClient
 from autospire.game.wire import ProtocolError
-from autospire.replay_next.recovery import is_reload
+from autospire.replay_next.recovery import SourceRecovery, is_reload
 
 
 def _groups(character: str, first_act: str) -> dict[tuple[int, ...], list[list[str]]]:
@@ -32,13 +32,37 @@ def _source_evidence(logs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], 
     ancients: dict[int, str] = {}
     seen: set[tuple[Any, ...]] = set()
     room_kind = None
-    # Reloads can consume or restore queues. Only the uninterrupted opening is
-    # usable as a direct projection of initialization, never deduplicate a whole run.
+    treasure_offer: dict[str, Any] | None = None
+    recovery = SourceRecovery(logs)
+    opening: int | None = None
+    opening_only = True
+    opening_bootstrap = False
+    # A save owned by the original Neow visit still has untouched encounter
+    # queues. All other reloads end this projection; never deduplicate a whole run.
     for index, event in enumerate(logs):
         if is_reload(event, index):
-            break
+            intent = recovery.intents[index]
+            if (not opening_only or opening is None or intent.error or intent.point is None
+                    or intent.point.room_index != opening
+                    or intent.point.mode not in {'room', 'event'}):
+                break
+            opening_bootstrap = True
+            continue
+        if event['t'] == 'resume' and opening_bootstrap:
+            continue  # Header reload bootstrap, already owned by SourceRecovery.
         if event['t'] in {'resume', 'replay_resume', 'gap', 'console'}:
             break
+        if event['t'] in {'combat_start', 'room_exit'}:
+            opening_only = False
+        if event['t'] == 'room':
+            treasure_offer = None
+            opening_bootstrap = False
+            if (opening is None and opening_only and event.get('id') == 'NEOW'
+                    and event.get('act') == 1 and event.get('depth') == 1
+                    and event.get('kind') == 'event' and event.get('point_type') == 'ancient'):
+                opening = index
+            if opening is None or not recovery.same_room(logs[opening], event):
+                opening_only = False
         if event['t'] == 'room' and event.get('depth') == 1:
             room_kind = event.get('room_type')
             key = (event.get('act'), event.get('floor'), room_kind, event.get('id'))
@@ -52,6 +76,20 @@ def _source_evidence(logs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], 
         if (event['t'] == 'resolve' and event.get('reward_kind') == 'RelicReward'
                 and room_kind in {'monster', 'elite'} and isinstance(event.get('id'), str)):
             relics.add(event['id'])
+        if (room_kind == 'treasure' and event['t'] == 'decision'
+                and event.get('decision_type') == 'treasure'):
+            treasure_offer = event
+        if (treasure_offer is not None and event['t'] == 'outcome'
+                and event.get('decision_type') == 'treasure' and event.get('outcome') == 'select'
+                and all(event.get(k) == treasure_offer.get(k) for k in ('act', 'floor', 'decision_id'))):
+            selected = event.get('selected_option_indices')
+            options = [o for o in treasure_offer.get('options', []) if o.get('option_kind') == 'relic'
+                       and o.get('option_index') in (selected if isinstance(selected, list) else [])]
+            if (isinstance(selected, list) and len(selected) == 1 and len(options) == 1
+                    and isinstance(options[0].get('option_id'), str)
+                    and event.get('option_id', options[0]['option_id']) == options[0]['option_id']):
+                relics.add(options[0]['option_id'])
+            treasure_offer = None
     return rooms, relics, ancients
 
 
@@ -81,7 +119,7 @@ def infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engi
     """
     header = logs[0]
     evidence: dict[str, Any] = dict(version=1, origin='default', mode='infer',
-        assumptions=['Neow revealed', 'other epochs revealed', 'all encounters seen', 'not first run'],
+        assumptions=['Neow revealed', 'unlisted epochs revealed', 'all encounters seen', 'not first run'],
         ascension=start['ascension'], candidates=[], probe_count=0)
     rooms, relics, ancients = _source_evidence(logs)
     if (header.get('game_mode') != 'standard' or header.get('player_count') != 1
@@ -132,3 +170,35 @@ def infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engi
         return selected, evidence
     finally:
         client.close()
+
+
+def content_candidates(locked: tuple[str, ...], domain: str, character: str,
+                       members: list[list[str]]) -> list[tuple[str, ...]]:
+    """Vary only a generation dependency implicated by a missing consumed object.
+
+    Relics revisit concrete survivors of opening evidence: tied event inputs
+    remain hypotheses and can change shared pool consumption. Card/potion groups
+    do not affect encounter initialization in the pinned native version.
+    """
+    prefix = character.upper()
+    if domain == 'relic':
+        independent = {prefix + str(i) + '_EPOCH' for i in (2, 4, 5, 7)} | {
+            'POTION1_EPOCH', 'POTION2_EPOCH'}
+        candidates = {tuple(sorted(set(member) | (set(locked) & independent)))
+                      for member in members}
+        return sorted(candidates - {locked}, key=lambda ids: (len(ids), ids))
+    if domain == 'encounter':
+        nodes = {f'EVENT{i}_EPOCH' for i in range(1, 4)}
+        subsets = [set(member) & nodes for member in members
+                   if set(member) - nodes == set(locked) - nodes - {
+                       prefix + '2_EPOCH', prefix + '5_EPOCH', prefix + '7_EPOCH',
+                       prefix + '4_EPOCH', 'POTION1_EPOCH', 'POTION2_EPOCH'}]
+    elif domain in {'card', 'potion'}:
+        names = ([prefix + str(i) + '_EPOCH' for i in (2, 5, 7)] if domain == 'card'
+                 else [prefix + '4_EPOCH', 'POTION1_EPOCH', 'POTION2_EPOCH'])
+        nodes = set(names)
+        subsets = [{n for n, bit in zip(names, bits) if bit} for bits in product((0, 1), repeat=3)]
+    else:
+        return []
+    candidates = {tuple(sorted((set(locked) - nodes) | subset)) for subset in subsets}
+    return sorted(candidates - {locked}, key=lambda ids: (len(ids), ids))

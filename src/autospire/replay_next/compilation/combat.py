@@ -10,6 +10,64 @@ if TYPE_CHECKING:
     from autospire.replay_next.compilation.session import SourceCompiler
 
 
+def terminal_turn_end_reason(logs: list[dict[str, Any]], index: int,
+                             frame: dict[str, Any]) -> str | None:
+    """Recognize a missing terminal turn input, never infer from absent rewards."""
+    if (logs[index].get('result') != 'victory' or frame['decision'] != 'combat_play'):
+        return None
+    start = index
+    for i in range(index - 1, -1, -1):
+        event = logs[i]
+        if event['t'] == 'combat_start' or event['t'] == 'turn' and event.get('side') == 'player':
+            if event['t'] == 'turn' and event.get('round') != frame.get('round'):
+                return None
+            start = i + 1
+            break
+        if event['t'] in {'header', 'room', 'room_exit', 'combat_end', 'remap', 'resume',
+                          'replay_resume', 'replay_pause', 'gap', 'end', 'console'}:
+            return None
+        if event['t'] == 'end_turn' and event.get('side') == 'player':
+            return None  # An explicit input has already been executed.
+    if start == index:
+        return None
+    # Only the effects after the final explicit input can justify the omitted one.
+    for i in range(start, index):
+        if classify_source(logs[i], i).role in {'input', 'choice_result'}:
+            start = i + 1
+    tail = logs[start:index]
+    deaths = {e.get('killed_by') for e in tail if e['t'] == 'death'
+              and not e.get('removal_prevented')}
+    if not deaths:
+        return None
+    extension = frame['autospire']
+    powers = {p['kind'].removeprefix('POWER.') for p in (extension.get('effects') or [])
+              if p.get('owner') == 'player' and p.get('amount', 0) > 0}
+    relics = {r['kind'].removeprefix('RELIC.') for r in (extension.get('relics') or [])}
+    for cause in ('THE_BOMB_POWER', 'HAILSTORM_POWER', 'STONE_CALENDAR', 'SCREAMING_FLAGON'):
+        if cause in deaths and cause in powers | relics:
+            return cause
+    orbs = {orb['kind'].removeprefix('ORB.') for orb in (extension.get('orbs') or [])}
+    for event in tail:
+        if event['t'] == 'orb_passive' and event.get('id') in deaths & orbs:
+            return 'orb_passive:' + str(event['id'])
+    if ('JUGGERNAUT_POWER' in deaths and {'JUGGERNAUT_POWER', 'PLATING_POWER'} <= powers
+            and any(e['t'] == 'block' and e.get('src') == 'player'
+                    and e.get('reason') == 'gained' and not e.get('card')
+                    and e.get('n', 0) > 0 for e in tail)):
+        return 'plating_juggernaut'
+    if ('CHARONS_ASHES' in deaths and 'CHARONS_ASHES' in relics
+            and any(e['t'] == 'exhaust' and e.get('ethereal') is True for e in tail)):
+        return 'ethereal_charons_ashes'
+    automatic = {e['id'] for e in tail if e['t'] == 'play' and e.get('auto') is True
+                 and e.get('play_index', 0) == 0}
+    # v7 auto=True does not identify its trigger (Havoc can also autoplay).
+    # Possessing Stampede is not evidence that the turn ended.
+    if ('HOWL_FROM_BEYOND' in automatic and any(c['kind'] == 'CARD.HOWL_FROM_BEYOND'
+            and c.get('zone') == 'exhaust' for c in (extension.get('cards') or []))):
+        return 'HOWL_FROM_BEYOND'
+    return None
+
+
 class CombatInputs:
     def __init__(self, session: "SourceCompiler") -> None:
         self.session = session
@@ -84,7 +142,11 @@ class CombatInputs:
         available_refs = {enemy['ref'] for enemy in available}
         related = [ref for other, ref in self.enemies.items()
                    if available_refs and (other == cid or ref in available_refs)]
-        selected = self.session.actions.choose(candidates, f'target:{cid}', related_refs=related)
+        opening = self.session.executor.frame.get('replay_evidence', {}).get('opening_enemies', [])
+        domains = (frozenset({'encounter'}) if kind is not None and opening
+                   and not any(e['kind'] == kind for e in opening) else frozenset())
+        selected = self.session.actions.choose(candidates, f'target:{cid}', related_refs=related,
+                                              initialization_domains=domains)
         self.enemies[cid] = selected['ref']
         return int(selected['index'])
 
@@ -161,6 +223,11 @@ class CombatInputs:
                 indices = {card['index'] for card in source_cards}
                 commands = [command for command in legal if command['action'] == 'play_card'
                             and command['args']['card_index'] in indices]
+            if not source_cards:
+                transformed = any(e['t'] == 'transform' and e.get('to_c') == event.get('deck_c')
+                                  and e.get('to_id') == event['id'] for e in self.session.logs[:index])
+                self.session.actions.choose([], 'played_card', initialization_domains=
+                                            frozenset({'card'}) if transformed else frozenset())
             allowed_targets = {command['args']['target_index'] for command in commands
                                if 'target_index' in command['args']}
             target = self.target_index(event, allowed_targets) if 'target_cid' in event else None
@@ -189,18 +256,12 @@ class CombatInputs:
         elif kind == "end_turn" and event["side"] == "player":
             if not self.session.alignment.confirm_turn_end(event, frame):
                 self.session.action("end_turn")
-        elif kind == "orb_passive" and frame["decision"] == "combat_play":
-            end = next((i for i in range(index, len(self.session.logs))
-                        if self.session.logs[i]["t"] in {"combat_end", "header", "room"}), None)
-            tail = self.session.logs[index:end] if end is not None else []
-            if (end is not None and self.session.logs[end]["t"] == "combat_end"
-                    and tail and all(e["t"] in {"orb_passive", "hit", "death", "power_lost", "block"}
-                                     for e in tail)
-                    and any(e["t"] == "death" and e.get("killed_by") == event["id"] for e in tail)):
-                # Recorder may terminate before it writes end_turn. This is
-                # one source-constrained candidate, and the emitted IR
-                # contains the exact command accepted by the native engine.
-                self.session.action("end_turn")
+        elif kind == 'combat_end':
+            reason = terminal_turn_end_reason(self.session.logs, index, frame)
+            if reason is not None and self.session.executor.parent is None:
+                self.session.action('end_turn')
+                self.session.instructions[-1]['metadata']['inference'] = reason
+            return False  # Keep the ordinary combat-end bookkeeping/capture.
         else:
             return False
         return True

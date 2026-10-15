@@ -1,0 +1,79 @@
+"""Spend a bounded search on promising local repairs before stale alternatives."""
+from types import SimpleNamespace
+
+import pytest
+
+from autospire.replay_next.budget import Budget
+from autospire.replay_next.initialization import _source_evidence
+from autospire.replay_next.scheduling import Attempt, Complete, Conflict, schedule
+
+
+def test_later_content_conflict_gets_repair_before_older_frontier():
+    seen = []
+    def execute(plan):
+        seen.append(plan.locked)
+        position = 20 if plan.locked in {('a',), ('a', 'card')} else 10
+        compiler = SimpleNamespace(prefix=SimpleNamespace(source_index=position),
+            at={'index': position}, choices=[], plan={})
+        outcome = (Complete() if plan.locked == ('a', 'card') else
+                   Conflict('missing object', 'binding', frozenset(),
+                            frozenset({'card' if position == 20 else 'relic'})))
+        return Attempt(compiler, outcome)
+    def alternatives(locked, domain):
+        return [('a',), ('b',)] if locked == () else [('a', 'card')] if locked == ('a',) else []
+    result = schedule(execute, budget=Budget(limit=2), ranks=list(range(30)),
+                      backtrack_limit=256, locked=(), alternatives=alternatives)
+    assert isinstance(result.outcome, Complete), seen
+    assert seen == [(), ('a',), ('a', 'card')]
+
+
+def test_initial_screen_uses_only_selected_chest_relic_before_reload():
+    logs = [dict(t='header'),
+            dict(t='room', act=1, floor=3, depth=1, kind='treasure', room_type='treasure', coord='0,2'),
+            dict(t='decision', act=1, floor=3, decision_id=2, decision_type='treasure', options=[
+                dict(option_index=0, option_kind='relic', option_id='GREMLIN_HORN'),
+                dict(option_index=1, option_kind='relic', option_id='UNSELECTED')]),
+            dict(t='outcome', act=1, floor=3, decision_id=2, decision_type='treasure', outcome='select',
+                 option_id='GREMLIN_HORN', selected_option_indices=[0]),
+            dict(t='gap'),
+            dict(t='resolve', reward_kind='RelicReward', id='AFTER_GAP')]
+    _, relics, _ = _source_evidence(logs)
+    assert relics == {'GREMLIN_HORN'}
+
+
+def test_promote_existing_candidate_without_duplicate_attempts():
+    seen = []
+    def execute(plan):
+        seen.append(plan.locked)
+        position = 20 if plan.locked == ('a',) else 10
+        compiler = SimpleNamespace(prefix=SimpleNamespace(source_index=position),
+                                   at={'index': position}, choices=[], plan={})
+        return Attempt(compiler, Conflict('missing', 'binding', frozenset(), frozenset({'relic'})))
+    def alternatives(locked, domain):
+        return [('a',), ('b',), ('c',)] if locked == () else [('c',), ('a',)]
+    result = schedule(execute, budget=Budget(limit=3), ranks=list(range(30)),
+                      backtrack_limit=256, locked=(), alternatives=alternatives)
+    assert seen == [(), ('a',), ('c',), ('b',)]
+    assert result.compiler.prefix.source_index == 20
+    assert result.initialization_retries == 3
+
+
+@pytest.mark.parametrize('problem', ['skip', 'wrong_id', 'wrong_floor', 'multiple', 'boundary'])
+def test_unowned_or_unselected_treasure_is_not_a_screening_constraint(problem):
+    logs = [dict(t='header'),
+            dict(t='room', act=1, floor=3, depth=1, kind='treasure', room_type='treasure', coord='0,2'),
+            dict(t='decision', act=1, floor=3, decision_id=2, decision_type='treasure', options=[
+                dict(option_index=0, option_kind='relic', option_id='GREMLIN_HORN')]),
+            dict(t='outcome', act=1, floor=3, decision_id=2, decision_type='treasure', outcome='select',
+                 option_id='GREMLIN_HORN', selected_option_indices=[0])]
+    if problem == 'skip':
+        logs[-1]['outcome'] = 'skip'
+    elif problem == 'wrong_id':
+        logs[-1]['option_id'] = 'OTHER'
+    elif problem == 'wrong_floor':
+        logs[-1]['floor'] = 4
+    elif problem == 'multiple':
+        logs[-1]['selected_option_indices'] = [0, 0]
+    else:
+        logs.insert(-1, dict(t='gap'))
+    assert _source_evidence(logs)[1] == set()

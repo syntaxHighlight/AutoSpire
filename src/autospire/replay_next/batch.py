@@ -2,12 +2,14 @@
 
 import concurrent.futures
 import fcntl
+import hashlib
 import json
 import os
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -24,6 +26,7 @@ from autospire.replay_next.artifacts import (
     source_report,
     verification_identity,
 )
+from autospire.replay_next.heuristics import discover_successes, load_successes, package_success
 
 RUN_FORMAT = "autospire-ir-batch-v1"
 
@@ -51,7 +54,8 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 native_victories=sum(r.get("native_result") == "victory" for r in rows),
                 native_deaths=sum(r.get("native_result") == "death" for r in rows),
                 recording_exits=sum(r.get("end") == "recording_exit" for r in rows),
-                verified_prefixes=sum(r.get("end") == "prefix" for r in rows),
+                executable_prefixes=sum(r.get("end") == "prefix" for r in rows),
+                verified_prefixes=sum(r.get("end") == "prefix" and r["verification_status"] == "passed" for r in rows),
                 completed_combats=sum(r.get("completed_combats", 0) for r in rows),
                 compile_statuses=dict(Counter(r["compile_status"] for r in rows)),
                 verification_statuses=dict(Counter(r["verification_status"] for r in rows)),
@@ -84,12 +88,28 @@ def _run_locked(config: dict[str, Any], root: Path, *,
         on_progress(dict(phase='snapshot', total=inputs['source_count']))
     output = Path(config["output"])
     versions = identities(Path(config["engine"]), dotnet=Path(config["dotnet"]))
-    # The worker deadline includes independent replay and publication. Reserve
-    # a quarter for them instead of searching until the parent kills the prefix.
+    # Keep the existing search budget; reserve a quarter for publication and
+    # optional independent replay instead of searching until the hard deadline.
     options = dict(timeout=min(30, config["worker_timeout"]), search_limit=config["search_limit"],
                    time_budget=config["worker_timeout"] * 0.75, recovery=config["recovery"] == "auto",
                    reload_limit=config["reload_limit"], backtrack_limit=config["backtrack_limit"],
-                   initialization=config.get("initialization", "off"))
+                   initialization=config.get("initialization", "off"), verify=config.get("verify", False))
+    history_mode = config.get('initialization_history', 'auto')
+    history_enabled = options['initialization'] == 'infer' and history_mode != 'off'
+    initial_history = (discover_successes(output.parent, versions['engine']) if history_mode == 'auto'
+                       else load_successes(Path(history_mode), versions['engine'])) if history_enabled else []
+    if history_enabled:
+        options['initialization_history'] = initial_history
+    successes = {record['source_sha256']: record for record in initial_history}
+    history_lock = threading.Lock()
+
+    def learn(package: dict[str, Any]) -> None:
+        if history_enabled and history_mode == 'auto':
+            record = package_success(package, versions['engine'])
+            if record is not None:
+                with history_lock:
+                    successes.setdefault(record['source_sha256'], record)
+
     snapshot = prepare_snapshot(output, Path(config["engine"]))
     atomic_json(output / "run.json", dict(format=RUN_FORMAT, snapshot=str(snapshot),
                                          identities=versions, options=options,
@@ -114,20 +134,29 @@ def _run_locked(config: dict[str, Any], root: Path, *,
     publish_progress('running')
 
     def one(source: dict[str, Any]) -> dict[str, Any]:
-        key = compile_identity(source, versions, options)
+        job_options = dict(options)
+        if history_enabled:
+            with history_lock:
+                history = [successes[key] for key in sorted(successes)
+                           if key != source['sha256']]
+                job_options['initialization_history'] = history
+                history_hash = hashlib.sha256(json.dumps(history, sort_keys=True).encode()).hexdigest()
+                atomic_json(output / 'initialization-history' / (history_hash + '.json'), history)
+        key = compile_identity(source, versions, job_options)
         destination = output / "packages" / source["run_hash"] / (key + ".json")
         if config["reuse"] and destination.exists():
             try:
                 package = read_package(destination)
                 if (package["compile_key"] == key
                         and package["verification"]["identity"] == verification_identity(versions)):
+                    learn(package)
                     return source_report(source, package, reused=True) | {"package": str(destination)}
             except (OSError, ValueError, KeyError, TypeError):
                 pass  # A broken/stale entry is never a successful cache hit.
         with tempfile.TemporaryDirectory(prefix="ir-worker-", dir=output) as directory:
             work = Path(directory)
             atomic_json(work / "job.json", dict(source=source, engine=str(snapshot / "engine"),
-                                                identities=versions, compile_key=key, options=options))
+                                                identities=versions, compile_key=key, options=job_options))
             environment = dict(os.environ, PYTHONPATH=str(snapshot / "snapshot" / "src"),
                                AUTOSPIRE_DOTNET=config["dotnet"])
             failure = None
@@ -153,6 +182,7 @@ def _run_locked(config: dict[str, Any], root: Path, *,
                     raise ValueError("worker published a foreign verification identity")
                 atomic_json(destination, package)
                 row["package"] = str(destination)
+                learn(package)
             if failure:
                 row["worker_error"] = failure
             return dict(row)

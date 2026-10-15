@@ -28,7 +28,7 @@ def test_new_package_replays_without_source_or_training(tmp_path):
     package = make_package(result, identities(Path(engine)), 'test')
     path = tmp_path / 'package.json'
     atomic_json(path, package)
-    assert read_package(path)['format'] == 'autospire-verified-ir-v2'
+    assert read_package(path)['format'] == 'autospire-executed-ir-v3'
     replayed = replay_package(path, Path(engine), retain_observations=False)
     assert replayed['digest'] == result['digest']
     assert replayed['actions'] == result['actions']

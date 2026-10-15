@@ -18,7 +18,7 @@ from typing import Any
 
 
 def isolated_replay(package_path: Path, engine: Path) -> dict[str, Any]:
-    portable = json.loads(package_path.read_text()).get("format") == "autospire-verified-ir-v2"
+    portable = json.loads(package_path.read_text()).get("format") in {"autospire-verified-ir-v2", "autospire-executed-ir-v3"}
     # Install guards before importing playback. The subprocess receives only IR,
     # engine and frozen Python code; source logs and search are forbidden.
     class NoCompiler(importlib.abc.MetaPathFinder):

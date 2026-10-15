@@ -40,8 +40,10 @@ def test_defaults_and_paths_are_relative_to_project_root(tmp_path: Path) -> None
         "backtrack_limit": 256,
         "include_noncombat": True,
         "reuse": True,
+        "verify": False,
         "diagnostics": "off",
         "initialization": "off",
+        "initialization_history": "auto",
     }
     json.dumps(config)
 
@@ -177,3 +179,11 @@ def test_legacy_rerun_is_rejected(tmp_path):
 def test_invalid_debug_selection(tmp_path, overrides):
     with pytest.raises(ValueError):
         load_config(write_config(tmp_path), overrides, root=tmp_path)
+
+
+def test_initialization_history_path_is_optional_and_root_relative(tmp_path: Path) -> None:
+    path = write_config(tmp_path)
+    config = load_config(path, {'initialization': 'infer', 'initialization_history': 'previous-batch'}, root=tmp_path)
+    assert config['initialization_history'] == str(tmp_path / 'previous-batch')
+    assert load_config(path, {}, root=tmp_path)['initialization_history'] == 'auto'
+    assert load_config(path, {'initialization_history': 'off'}, root=tmp_path)['initialization_history'] == 'off'

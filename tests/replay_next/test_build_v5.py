@@ -104,7 +104,7 @@ def test_incomplete_nested_operation_is_excluded_from_published_prefix(tmp_path)
                             search_limit=64, time_budget=90)
     actions = [i for i in result['program']['instructions'] if i['op'] == 'action']
     assert actions[-1]['metadata']['at']['index'] < 263
-    assert result['records'][-1]['completed'] is True
+    assert result['operation_completed'] is True
 
 
 @pytest.mark.integration

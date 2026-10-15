@@ -9,12 +9,17 @@ class CompilationError(ValueError):
     pass
 
 
+class InvariantError(ValueError):
+    """Compiler/native candidate contract violation; never a source conflict."""
+
+
 class BindingError(CompilationError):
     """Current native objects cannot satisfy an otherwise supported input."""
 
     def __init__(self, message: str, choice_keys: set[str] | None = None) -> None:
         super().__init__(message)
         self.choice_keys = choice_keys or set()
+        self.initialization_domains: set[str] = set()
 
 
 class ChoiceRequired(CompilationError):
@@ -34,7 +39,7 @@ def resolve_candidates(candidates: list[dict[str, Any]], *, frame: dict[str, Any
     if not candidates:
         raise BindingError(f"source_insufficient: {label} has no matching candidate")
     if len({c["index"] for c in candidates}) != len(candidates):
-        raise CompilationError(f"invalid candidate indices: {label}")
+        raise InvariantError(f"invalid candidate indices: {label}")
     if len(candidates) == 1:
         return candidates[0]
     key = f"{at['index']}:{label}"
@@ -42,7 +47,7 @@ def resolve_candidates(candidates: list[dict[str, Any]], *, frame: dict[str, Any
         raise ChoiceRequired(key, at["index"], [c["index"] for c in candidates])
     selected = [c for c in candidates if c["index"] == plan[key]]
     if len(selected) != 1:
-        raise CompilationError("candidate identity changed between compilation attempts")
+        raise InvariantError("candidate identity changed between compilation attempts")
     return selected[0]
 
 
@@ -90,7 +95,21 @@ def bundle_candidates(frame: dict[str, Any], sources: list[dict[str, Any]],
 def event_candidates(frame: dict[str, Any], event: dict[str, Any],
                      offer: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Bind only the selected source option within the native event context."""
-    if offer is None or offer.get('decision_type') != 'event':
+    if offer is None:
+        # Reloaded event pages may omit the offer record while retaining the
+        # exact selected option identity. Bind that identity in its native event.
+        identity = event.get('option_id')
+        if (not isinstance(identity, str) or '.pages.' not in identity
+                or '.options.' not in identity or type(event.get('option_index')) is not int):
+            raise CompilationError('event option binding lacks its source offer or exact identity')
+        context = 'EVENT.' + identity.split('.pages.', 1)[0] + ':'
+        if frame['decision'] != 'event_choice':
+            raise BindingError('event option binding requires a native event prompt')
+        return sorted([c for c in frame['autospire'].get('choices', [])
+                       if c['enabled'] and c['kind'] == identity
+                       and c.get('context', '').startswith(context)],
+                      key=lambda c: c['index'] != event['option_index'])
+    if offer.get('decision_type') != 'event':
         raise CompilationError('event option binding lacks its source offer')
     choices = frame['autospire'].get('choices', [])
     options = offer.get('options', [])

@@ -14,21 +14,50 @@ ROOT = Path(__file__).parents[2]
 
 
 @pytest.mark.integration
-def test_source_evidence_selects_concrete_start_and_independent_replay(tmp_path):
+@pytest.mark.parametrize('run_hash', ['114f6253c1d592cf', '9e3473e709042739'])
+def test_source_evidence_selects_concrete_start_and_independent_replay(tmp_path, run_hash):
     engine = os.environ.get('AUTOSPIRE_ENGINE')
-    path = ROOT / '.local/data/replays-v7/raw/114f6253c1d592cf.jsonl.gz'
+    path = ROOT / f'.local/data/replays-v7/raw/{run_hash}.jsonl.gz'
     if not engine or not path.exists():
         pytest.skip('requires pinned v7 source and real engine')
     data = gzip.decompress(path.read_bytes())
-    source = dict(run_hash='114f6253c1d592cf', path=str(path),
+    source = dict(run_hash=run_hash, path=str(path),
                   sha256=hashlib.sha256(data).hexdigest(), build_id='v0.111.0')
     result = compile_replay(source, Path(engine), initialization='infer', time_budget=180)
     start = result['program']['start']
-    assert 'DEFECT6_EPOCH' in start['replay_locked_epochs']
-    assert 'DEFECT3_EPOCH' not in start['replay_locked_epochs']
+    assert start['replay_locked_epochs']
+    if run_hash == '114f6253c1d592cf':
+        assert 'DEFECT6_EPOCH' in start['replay_locked_epochs']
+        assert 'DEFECT3_EPOCH' not in start['replay_locked_epochs']
+    else:
+        assert result['reload_attempts'] >= 2
     assert result['completed_combats'] > 0
     assert result['program']['metadata']['initialization']['origin'] == 'inferred'
     assert verify_program(result['program'], Path(engine))['digest'] == result['digest']
+
+
+@pytest.mark.parametrize('reload_kind', ['remap', 'header'])
+@pytest.mark.parametrize('barrier', [None, 'different_room', 'nested_combat', 'gap', 'room_exit'])
+def test_initialization_crosses_only_owned_neow_reloads(reload_kind, barrier):
+    from autospire.replay_next.initialization import _source_evidence
+
+    neow = dict(t='room', act=1, floor=1, kind='event', room_type='event',
+                depth=1, point_type='ancient', coord='3,0', id='NEOW')
+    combat = dict(t='room', act=1, floor=2, kind='combat', room_type='monster',
+                  depth=1, point_type='monster', coord='0,1', id='TOADPOLES_WEAK')
+    reload = dict(t=reload_kind, act=1, floor=1, in_process=True)
+    logs = [dict(t='header'), neow]
+    if barrier == 'nested_combat':
+        logs += [dict(combat, depth=2, floor=1), dict(t='combat_start')]
+    elif barrier in {'gap', 'room_exit'}:
+        logs += [dict(t=barrier, act=1, floor=1, depth=1)]
+    resumed = dict(neow, id='OTHER') if barrier == 'different_room' else neow
+    # Repeated reloads must retain the original visit's save ownership.
+    for _ in range(2):
+        logs += [reload, dict(t='resume'), resumed]
+    logs += [combat]
+    rooms, _, _ = _source_evidence(logs)
+    assert rooms == ([combat] if barrier is None else [])
 
 
 @pytest.mark.integration
@@ -88,3 +117,18 @@ def test_reload_ends_initialization_queue_evidence(reload_record):
     start = dict(character='Defect', seed=logs[0]['seed'], ascension=0, first_act='OVERGROWTH')
     _, evidence = infer_initialization(interrupted, start, Path(engine), timeout=30)
     assert evidence['observed_combats'] == 1
+
+
+def test_content_candidates_preserve_unrelated_initialization_inputs():
+    from autospire.replay_next.initialization import content_candidates
+
+    locked = ('EVENT3_EPOCH', 'IRONCLAD3_EPOCH', 'IRONCLAD5_EPOCH')
+    members = [['EVENT3_EPOCH', 'IRONCLAD3_EPOCH'], ['EVENT3_EPOCH', 'IRONCLAD6_EPOCH'],
+               ['IRONCLAD6_EPOCH']]
+    assert content_candidates(locked, 'relic', 'Ironclad', members) == [
+        ('IRONCLAD5_EPOCH', 'IRONCLAD6_EPOCH'),
+        ('EVENT3_EPOCH', 'IRONCLAD5_EPOCH', 'IRONCLAD6_EPOCH')]
+    cards = content_candidates(locked, 'card', 'Ironclad', members)
+    assert len(cards) == 7 and len(set(cards)) == 7
+    assert all('EVENT3_EPOCH' in c and 'IRONCLAD3_EPOCH' in c for c in cards)
+    assert content_candidates(locked, 'unknown', 'Ironclad', members) == []

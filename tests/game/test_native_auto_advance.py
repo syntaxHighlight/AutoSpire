@@ -26,6 +26,13 @@ using Sts2Headless;
 class Probe {
  const BindingFlags Hidden=BindingFlags.Instance|BindingFlags.NonPublic;
  static int Calls;
+ static string? TreasureFailure;
+ static bool BeforeTreasurePick(ref Task __result) {
+  if(TreasureFailure==null)return true;
+  if(TreasureFailure=="sync")throw new InvalidOperationException("treasure-original-cause");
+  __result=TreasureFailure=="async"?Task.FromException(new InvalidOperationException("treasure-original-cause")):Task.CompletedTask;
+  return false;
+ }
  static object? Publication;
  static Task? Pending;
  static Dictionary<string,object?> Decision(RunSimulator sim)=>
@@ -34,8 +41,17 @@ class Probe {
   typeof(EventModel).GetMethod("SetEventState",Hidden)!.Invoke(ev,new object?[]{ev.Description,options});
  static void Finish(EventModel ev)=>typeof(EventModel).GetMethod("SetEventFinished",Hidden)!.Invoke(ev,new object?[]{ev.Description});
  static bool Intercept(RunSimulator sim,JsonElement cmd,ref Dictionary<string,object?>? __result) {
-  if(cmd.GetProperty("cmd").GetString()!="action")return true;
+  if(cmd.GetProperty("cmd").GetString() is not ("action" or "replay_action"))return true;
   var action=cmd.GetProperty("action").GetString();
+  if(action=="fixture_treasure_failure") {
+   TreasureFailure=cmd.GetProperty("args").GetProperty("mode").GetString();
+   __result=sim.EnterRoom("treasure",null,null);
+   var sync=RunManager.Instance.TreasureRoomRelicSynchronizer;
+   var callbacks=(Delegate?)sync.GetType().GetField("RelicsAwarded",Hidden)?.GetValue(sync)
+    ?? (Delegate?)sync.GetType().GetField("m_RelicsAwarded",Hidden)?.GetValue(sync);
+   __result["fixture_subscribers"]=callbacks?.GetInvocationList().Length??0;
+   return false;
+  }
   if(action=="fixture_counts") {
    __result=new(){["type"]="ok",["calls"]=Calls,["pending_unchanged"]=Pending!=null&&!Pending.IsCompleted&&ReferenceEquals(Pending,typeof(RunSimulator).GetField("_pendingOperation",Hidden)!.GetValue(sim)),["publishing"]=Publication!=null};return false;
   }
@@ -88,6 +104,9 @@ class Probe {
   Run();
  }
  [MethodImpl(MethodImplOptions.NoInlining)]static void Run() {
+  new Harmony("autospire.tests.treasure-fault").Patch(
+   AccessTools.Method(typeof(MegaCrit.Sts2.Core.GameActions.PickRelicAction),"ExecuteAction"),
+   prefix:new HarmonyMethod(typeof(Probe),nameof(BeforeTreasurePick)));
   var program=typeof(RunSimulator).Assembly.GetType("Sts2Headless.Program")!;
   new Harmony("autospire.tests.automatic-native-choices").Patch(program.GetMethod("HandleCommand",BindingFlags.NonPublic|BindingFlags.Static)!,prefix:new HarmonyMethod(typeof(Probe).GetMethod("Intercept",BindingFlags.NonPublic|BindingFlags.Static)!));
   program.GetMethod("Main",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,new object[]{Array.Empty<string>()});
@@ -414,3 +433,20 @@ def test_native_automatic_failure_retains_original_cause(automatic_process: Nati
     failure = automatic_process.request(advance(before))
     assert failure["type"] == "error" and "automatic-original-cause" in str(failure["message"])
     assert "automatic-original-cause" in str(failure["stack_trace"])
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("mode", ["sync", "async", "missing_receipt"])
+def test_treasure_pick_failure_is_immediate_fault_and_releases_subscription(automatic_process, mode):
+    import time
+    setup(automatic_process, private=True)
+    began = time.monotonic()
+    failure = automatic_process.request({"cmd": "replay_action", "action": "fixture_treasure_failure", "args": {"mode": mode}})
+    assert time.monotonic() - began < 5
+    assert failure["type"] == "error"
+    assert failure["error_kind"] == "fault"
+    assert failure.get("replay_rejection") is not True
+    expected = "without an award receipt" if mode == "missing_receipt" else "treasure-original-cause"
+    assert expected in failure["message"]
+    assert expected in failure["stack_trace"]
+    assert failure["fixture_subscribers"] == 0

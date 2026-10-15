@@ -28,6 +28,7 @@ class ExecutablePrefix:
     source_index: int
     digest: str
     native_result: str | None
+    execution: dict[str, Any]
 
 
 class SourceCompiler:
@@ -88,7 +89,8 @@ class SourceCompiler:
         native_result = (('victory' if frame.get('victory') else 'death')
                          if frame['decision'] == 'game_over' else None)
         self.prefix = ExecutablePrefix(len(self.instructions), self.at['index'],
-                                       self.transcript.digest, native_result)
+                                       self.transcript.digest, native_result,
+                                       {k: v for k, v in self.executor.result().items() if k != "records"})
         self.prefixes.append(self.prefix)
 
     def action(self, name: str, *, source_index: int | None = None, **args: Any) -> None:
@@ -239,7 +241,7 @@ class SourceCompiler:
         if (
             not self.recovery
             or not self.executor.start["replay_reconstruction"]
-            or not isinstance(failure, CompilationError)
+            or not isinstance(failure, BindingError)
             or self.executor.failed
             or self.executor.client.current is None
         ):

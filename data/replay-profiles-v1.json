@@ -7,5 +7,11 @@
       "ironclad6_locked"
     ],
     "note": "Two configurations passed; original account unlock state is not uniquely known."
+  },
+  "5b0c8b38252f7826": {
+    "unlock_profile": "regent6_locked",
+    "origin": "inferred",
+    "source_sha256": "901ad0e9c8acea6369fb36f76ff46e9b8cca55bd90646881ecf4085cbdbb7752",
+    "note": "Validated through nine completed combats and source sequence 1806; regent3_locked fails the independent relic reward offer at sequence 695. Original account state is not uniquely known."
   }
 }

@@ -16,11 +16,13 @@ from autospire.replay.snapshot import copy_files, file_hash
 from autospire.replay_next.ir import validate_program
 from autospire.replay_next.verification import digest, verify_program
 
-PACKAGE_FORMAT = "autospire-verified-ir-v2"
+PACKAGE_FORMAT = "autospire-executed-ir-v3"
+LEGACY_PACKAGE_FORMAT = "autospire-verified-ir-v2"
 RECORD_PROTOCOL = "autospire-replay-records-v3"
 _ROOT = Path(__file__).resolve().parents[1]
 CODE = dict(
-    compiler=("replay_next/compiler.py", "replay_next/initialization.py", "replay_next/budget.py", "replay_next/candidates.py",
+    compiler=("replay_next/compiler.py", "replay_next/scheduling.py", "replay_next/heuristics.py",
+              "replay_next/initialization.py", "replay_next/budget.py", "replay_next/candidates.py",
               "replay_next/compilation/session.py", "replay_next/compilation/actions.py",
               "replay_next/compilation/combat.py",
               "replay_next/alignment.py", "replay_next/recovery.py", "replay_next/preparation.py",
@@ -109,7 +111,8 @@ def source_report(source: dict[str, Any], package: dict[str, Any] | None = None,
                                       package["compilation"])
         kind = end["kind"]
         report.update(compile_status="partial" if kind == "prefix" else "complete",
-                      verification_status="passed", native_result=verified["native_result"],
+                      verification_status="passed" if verified["guarantees"]["independent_replay"] else "not_run",
+                      native_result=verified["native_result"],
                       end=kind, coverage=end["at"], actions=verified["actions"],
                       external_actions=verified["external_actions"],
                       automatic_actions=verified["automatic_actions"],
@@ -145,9 +148,10 @@ def export_identity(package: dict[str, Any], exporter: str, options: dict[str, A
 
 
 def make_package(result: dict[str, Any], versions: dict[str, str], key: str) -> dict[str, Any]:
-    if result.get("validation") != dict(structure=True, native_actions=True,
-                                         independent_replay=True):
-        raise ValueError("only independently verified IR can be packaged")
+    if result.get("validation") not in (
+            dict(structure=True, native_actions=True, independent_replay=True),
+            dict(structure=True, native_actions=True, independent_replay=False)):
+        raise ValueError("only natively executed IR can be packaged")
     if result.get("operation_completed") is not True:
         raise ValueError("cannot package an incomplete native operation")
     program = result["program"]
@@ -167,7 +171,7 @@ def make_package(result: dict[str, Any], versions: dict[str, str], key: str) -> 
 
 def read_package(path: Path) -> dict[str, Any]:
     package: dict[str, Any] = json.loads(path.read_text())
-    if package.get("format") != PACKAGE_FORMAT:
+    if package.get("format") not in (PACKAGE_FORMAT, LEGACY_PACKAGE_FORMAT):
         raise ValueError("unsupported IR package")
     if digest(package["program"]) != package.get("ir_sha256"):
         raise ValueError("IR content hash mismatch")
@@ -178,9 +182,12 @@ def read_package(path: Path) -> dict[str, Any]:
     verification = package["verification"]
     if verification["key"] != verification_key(package["program"], verification["identity"]):
         raise ValueError("verification identity mismatch")
-    if verification.get("guarantees") != dict(structure=True, native_actions=True,
-                                               independent_replay=True):
-        raise ValueError("package is not independently verified")
+    guarantees = verification.get("guarantees")
+    if guarantees not in (dict(structure=True, native_actions=True, independent_replay=True),
+                          dict(structure=True, native_actions=True, independent_replay=False)):
+        raise ValueError("package has no native execution evidence")
+    if package['format'] == LEGACY_PACKAGE_FORMAT and not guarantees['independent_replay']:
+        raise ValueError("legacy package is not independently verified")
     return package
 
 
@@ -209,6 +216,7 @@ def revalidate_package(path: Path, engine: Path, *, output: Path | None = None,
         raise ValueError("independent playback digest mismatch")
     package["verification"].update(identity=verification_identity(versions),
                                    key=verification_key(package["program"], versions))
+    package["verification"]["guarantees"]["independent_replay"] = True
     if output is not None:
         atomic_json(output, package)
     return dict(verification_status="passed", verification_key=package["verification"]["key"],

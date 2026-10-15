@@ -7,7 +7,7 @@ import pytest
 
 from autospire.replay_next.alignment import SourceAlignment
 from autospire.replay_next.budget import Budget, BudgetExceeded
-from autospire.replay_next.candidates import CompilationError
+from autospire.replay_next.candidates import BindingError, CompilationError
 from autospire.replay_next.compiler import SourceCompiler
 from autospire.replay_next.recovery import SourceRecovery
 
@@ -237,12 +237,13 @@ def test_unbound_abandoned_suffix_can_resume_only_at_its_owned_reload():
     executor = SimpleNamespace(start={"replay_reconstruction": True}, failed=False, client=SimpleNamespace(current={}))
     compiler = SourceCompiler(rows, executor, Budget())
     compiler.at = dict(index=3, sequence=3, attempt=0)
-    failure = CompilationError('unbound reward in abandoned attempt')
+    failure = BindingError('unbound reward in abandoned attempt')
     assert compiler.abandoned_resume(failure) is None  # No native save captured yet.
     compiler.bookmarks[2] = dict(name='entrance')
     assert compiler.abandoned_resume(failure) == 4
     assert compiler.discarded_attempts[0]['reason'] == str(failure)
     assert compiler.abandoned_resume(ValueError('illegal native action')) is None
+    assert compiler.abandoned_resume(CompilationError('invalid candidate indices: play')) is None
     assert compiler.abandoned_resume(BudgetExceeded('budget exhausted')) is None
     executor.failed = True
     assert compiler.abandoned_resume(failure) is None
@@ -263,7 +264,8 @@ def test_restore_removes_only_choices_after_its_saved_prefix(reject_restore):
     for index, row in enumerate(rows):
         row['s'] = index
     rows[0].update(starting_max_hp=70, starting_relics=[])
-    executor = SimpleNamespace(parent=None, frame={'decision': 'event_choice'}, execute=lambda _: None)
+    executor = SimpleNamespace(parent=None, frame={'decision': 'event_choice'},
+                               execute=lambda _: None, result=lambda: {})
     compiler = SourceCompiler(rows, executor, Budget())
     point = compiler.source_recovery.intents[4].require_point()
     native_room = compiler.source_recovery.room(point)
@@ -286,3 +288,20 @@ def test_restore_removes_only_choices_after_its_saved_prefix(reject_restore):
     else:
         compiler.restore(4, rows[4])
         assert compiler.choices == [prior]
+
+
+@pytest.mark.parametrize('saved_relics,mode', [(['LOOMING_FRUIT'], 'event'), ([], 'room')])
+def test_ancient_reward_saved_before_missing_proceed(saved_relics, mode):
+    ancient = room(id='NONUPEIPE', point_type='ancient')
+    offer = dict(t='decision', decision_id=1, decision_type='event', event_id='NONUPEIPE',
+                 options=[dict(option_index=2, option_id='fruit', grants_relic='LOOMING_FRUIT')])
+    chosen = dict(t='outcome', decision_id=1, decision_type='event', outcome='chosen',
+                  option_index=2, option_id='fruit')
+    logs = source(offer, ancient, chosen, dict(t='end'),
+                  dict(t='header', act=1, floor=3, starting_relics=saved_relics),
+                  dict(t='resume'), ancient,
+                  dict(t='event_proceed', act=1, floor=3, event_id='NONUPEIPE'))
+    plan = SourceRecovery(logs)
+    point = plan.intents[6].require_point()
+    assert point.mode == mode
+    assert point.index == (4 if mode == 'event' else 3)

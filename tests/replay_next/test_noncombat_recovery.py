@@ -96,14 +96,14 @@ def test_idle_entrance_and_pending_task_reload(monkeypatch, run_hash, kind):
 
     monkeypatch.setattr(SourceCompiler, 'capture', inspect)
     with pytest.raises(AssertionError, match='native entrance checked'):
-        compile_replay(source, engine, search_limit=64, reload_limit=40)
+        compile_replay(source, engine, verify=True, search_limit=64, reload_limit=40)
     assert checked
 
 
 @pytest.mark.integration
 def test_real_merchant_reload_verifies_a_later_combat():
     source, engine = inputs('67c977c44dbb4eac')
-    result = compile_replay(source, engine, search_limit=64, reload_limit=40)
+    result = compile_replay(source, engine, verify=True, search_limit=64, reload_limit=40)
     assert result['actions'] > 0, result.get('error')
     instructions = result['program']['instructions']
     restore = next(i for i in instructions if i['op'] == 'restore' and i['metadata']['at']['sequence'] == 4745)
@@ -123,7 +123,7 @@ def test_real_repeated_event_reload_skips_unbound_discarded_suffix(monkeypatch):
         action(self, name, **args)
 
     monkeypatch.setattr(SourceCompiler, 'action', unbound)
-    result = compile_replay(source, engine, search_limit=64, reload_limit=40)
+    result = compile_replay(source, engine, verify=True, search_limit=64, reload_limit=40)
     assert result['completed_combats'] >= 7, result.get('error')
     restores = [i for i in result['program']['instructions']
                 if i['op'] == 'restore']
@@ -173,5 +173,5 @@ def test_finished_bookmark_reloads_twice_including_pending_reward_handoff(monkey
 
     monkeypatch.setattr(SourceCompiler, 'capture', inspect)
     with pytest.raises(AssertionError, match='finished bookmark checked'):
-        compile_replay(source, engine, search_limit=64, reload_limit=40)
+        compile_replay(source, engine, verify=True, search_limit=64, reload_limit=40)
     assert checked

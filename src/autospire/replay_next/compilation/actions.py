@@ -109,6 +109,7 @@ class SourceActions:
         if decision is None:
             raise CompilationError("source_insufficient: outcome decision type")
         if decision == "treasure" and event["outcome"] == "select":
+            self.treasure(event, index)
             return
         if self.session.alignment.acknowledged(index):
             return
@@ -144,8 +145,39 @@ class SourceActions:
         else:
             raise CompilationError(f"unsupported decision: {decision}")
 
+    def treasure(self, event: dict[str, Any], index: int) -> None:
+        """Bind an explicitly consumed relic to this chest's completed native grant."""
+        association = self.session.alignment.decision(index)
+        offer = self.session.logs[association.offer] if association is not None else {}
+        selected = event.get('selected_option_indices')
+        options = [option for option in offer.get('options', [])
+                   if option.get('option_kind') == 'relic'
+                   and option.get('option_index') in (selected or [])]
+        if (offer.get('decision_type') != 'treasure' or not isinstance(selected, list)
+                or len(selected) != 1 or len(options) != 1
+                or not isinstance(options[0].get('option_id'), str)
+                or event.get('option_id', options[0]['option_id']) != options[0]['option_id']):
+            raise CompilationError('treasure selection lacks an unambiguous source relic')
+        frame = self.session.executor.frame
+        evidence = frame.get('replay_evidence', {})
+        receipt = evidence.get('treasure_receipt')
+        context = frame['context']
+        if (self.session.executor.parent is not None
+                or self.session.room_position(event) != (context['act'], context['floor'])
+                or evidence.get('treasure_receipt_version') != 1 or not isinstance(receipt, dict)
+                or receipt.get('floor') != event['floor']
+                or 'relics_obtained' not in receipt.get('phases', [])
+                or len(receipt.get('awarded', [])) != 1
+                or receipt.get('offered') != receipt.get('awarded')):
+            raise BindingError('treasure selection lacks its completed native receipt')
+        if receipt['awarded'] != ['RELIC.' + options[0]['option_id']]:
+            error = BindingError('treasure consumed relic differs from native grant')
+            error.initialization_domains.add('relic')
+            raise error
+
     def choose(self, candidates: list[dict[str, Any]], label: str,
-               *, action: str | None = None, related_refs: list[str] | None = None) -> dict[str, Any]:
+               *, action: str | None = None, related_refs: list[str] | None = None,
+               initialization_domains: frozenset[str] = frozenset()) -> dict[str, Any]:
         if len(candidates) > 1:
             key = f"{self.session.at['index']}:{label}"
             if key not in self.session.plan:
@@ -158,6 +190,7 @@ class SourceActions:
             selected = resolve_candidates(candidates, frame=self.session.executor.frame, at=self.session.at,
                                           label=label, plan=self.session.plan, action=action)
         except BindingError as exc:
+            exc.initialization_domains.update(initialization_domains)
             exc.choice_keys.update(self.session.binding_choices[ref] for ref in related_refs or []
                                    if ref in self.session.binding_choices)
             raise
@@ -173,12 +206,21 @@ class SourceActions:
                    if r["kind"] == kind and r["enabled"]
                    and (model is None or r["model_id"].split(".")[-1] == model)
                    ]
-        chosen = self.choose(choices, kind + "_reward", action="take_reward")
+        chosen = self.choose(choices, kind + "_reward", action="take_reward",
+            initialization_domains=frozenset({kind}) if model and kind in {"relic", "potion"}
+            and any(r["kind"] == kind for r in frame["autospire"].get("rewards", []))
+            and not any(r["kind"] == kind and r.get("model_id", "").split(".")[-1] == model
+                        for r in frame["autospire"].get("rewards", [])) else frozenset())
         self.session.action("take_reward", reward_index=chosen["index"])
 
     def card_reward(self, index: int, acquired: dict[str, Any] | None = None) -> dict[str, Any]:
-        return self.choose(card_reward_candidates(self.session.executor.frame,
-                           self.session.alignment.preparation.reward_offer(index), acquired), 'card_reward')
+        frame = self.session.executor.frame
+        offers = frame.get('replay_evidence', {}).get('reward_offers', [])
+        missing_model = acquired is not None and bool(offers) and not any(
+            card['kind'] == 'CARD.' + acquired['id'] for offer in offers for card in offer['cards'])
+        return self.choose(card_reward_candidates(frame,
+                           self.session.alignment.preparation.reward_offer(index), acquired), 'card_reward',
+                           initialization_domains=frozenset({'card'}) if missing_model else frozenset())
 
     def skip_rewards(self, index: int) -> None:
         """OnSkipped receipts describe rejection, not closing a card preview."""
@@ -209,7 +251,15 @@ class SourceActions:
 
     def buy(self, event: dict[str, Any], source_index: int) -> None:
         candidates = shop_candidates(self.session.executor.frame, event)
-        chosen = self.choose(candidates, 'shop_choice')
+        try:
+            chosen = self.choose(candidates, 'shop_choice')
+        except BindingError as exc:
+            frame = self.session.executor.frame
+            if (event['kind'] in {'relic', 'card', 'potion'} and frame.get('decision') == 'shop'
+                    and not any(c['kind'].split('.')[-1] == event.get('id')
+                                for c in frame['autospire'].get('choices', []))):
+                exc.initialization_domains.add(event['kind'])
+            raise
         self.session.action('buy_' + event['kind'], **{chosen['argument']: chosen['index']})
 
     def potion(self, event: dict[str, Any]) -> None:

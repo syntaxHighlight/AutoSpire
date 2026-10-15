@@ -1,4 +1,4 @@
-"""Compile v7 sources into verified IR, or play an IR package without its source."""
+"""Compile v7 sources into executable IR, or play an IR package without its source."""
 
 import argparse
 import json
@@ -22,6 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dotnet", type=Path)
     parser.add_argument("--initialization", choices=["off", "infer"],
                         help="在构建阶段按来源证据筛选有界初始化候选（默认 off）")
+    parser.add_argument("--initialization-history", help="候选排序历史：auto（默认，随建随用）、off 或固定历史批次目录")
     parser.add_argument("--workers", type=int)
     parser.add_argument("--worker-timeout", type=float)
     parser.add_argument("--search-limit", type=int)
@@ -29,6 +30,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reload-limit", type=int)
     parser.add_argument("--recovery", choices=["auto", "off"])
     parser.add_argument("--reuse", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--verify", action=argparse.BooleanOptionalAction, default=None,
+                        help="构建后额外独立复播验收（默认关闭）")
     parser.add_argument("--package", type=Path)
     parser.add_argument("--records", type=Path, help="optional execution records JSON")
     parser.add_argument('--progress', action=argparse.BooleanOptionalAction, default=True,
@@ -56,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
         from autospire.replay_next.batch import RUN_FORMAT, check_batch, run_batch
 
         overrides = {key: getattr(args, key) for key in ("output", "engine", "dotnet", "workers",
-                     "worker_timeout", "search_limit", "backtrack_limit", "reload_limit", "recovery", "reuse", "initialization")}
+                     "worker_timeout", "search_limit", "backtrack_limit", "reload_limit", "recovery", "reuse", "initialization", "initialization_history", "verify")}
         if args.manifest:
             overrides["sources"] = [dict(name="v7", manifest=str(args.manifest), allow_unknown_environment=False)]
         config = load_config(args.config, overrides, root=ROOT)

@@ -52,7 +52,7 @@ def test_batch_isolates_rejection_reuses_verified_ir_and_replays_without_sources
     config_path = tmp_path / "run.yaml"
     config_path.write_text(yaml.safe_dump(dict(
         engine=engine, dotnet=dotnet, output=str(tmp_path / "run"), workers=2,
-        worker_timeout=60, search_limit=64, sources=[dict(name="fixed", manifest=str(cohort))])))
+        worker_timeout=60, search_limit=64, verify=True, sources=[dict(name="fixed", manifest=str(cohort))])))
     config = load_config(config_path, {}, root=root)
     progress = []
     def observe(event):
@@ -153,3 +153,81 @@ def test_compiler_verifier_and_exporter_caches_have_distinct_dependencies():
     assert verification_key(dict(program, start={"seed": "changed"}), versions) != verified
     package = {"verification": {"key": verified}}
     assert export_identity(package, "exporter-1", {}) != export_identity(package, "exporter-2", {})
+
+
+def test_frozen_compiler_includes_candidate_scheduler(tmp_path):
+    from autospire.replay_next.artifacts import CODE, prepare_snapshot
+
+    engine = tmp_path / 'engine'
+    engine.mkdir()
+    snapshot = prepare_snapshot(tmp_path / 'output', engine)
+    assert 'replay_next/scheduling.py' in CODE['compiler']
+    script = '''
+from pathlib import Path
+import sys
+from autospire.replay_next.compiler import compile_replay
+from autospire.replay_next import scheduling
+assert Path(scheduling.__file__).is_relative_to(Path(sys.argv[1]))
+'''
+    subprocess.run([sys.executable, '-c', script, str(snapshot)], cwd=tmp_path,
+                   env=dict(os.environ, PYTHONPATH=str(snapshot / 'snapshot/src')),
+                   check=True, timeout=30)
+
+
+@pytest.mark.parametrize('mode', ['auto', 'off', 'fixed'])
+def test_batch_learns_only_for_subsequently_started_jobs(tmp_path, monkeypatch, mode):
+    from autospire.replay_next import batch
+    from autospire.replay_next.artifacts import PACKAGE_FORMAT
+    from autospire.replay_next.verification import digest
+
+    versions = dict(compiler='compiler', engine='engine')
+    sources = [dict(run_hash=name, sha256=name) for name in ('a', 'b', 'c')]
+    monkeypatch.setattr(batch, 'check_batch', lambda *args: dict(
+        source_count=3, manifests={'test': dict(runs=sources)}))
+    monkeypatch.setattr(batch, 'identities', lambda *args, **kwargs: versions)
+    monkeypatch.setattr(batch, 'prepare_snapshot', lambda *args: tmp_path / 'snapshot')
+    fixture = Path(__file__).parents[1] / 'fixtures/replay/ir-v5-nested.json'
+    jobs = []
+
+    class Worker:
+        def __init__(self, command, **kwargs):
+            self.path = Path(command[-1])
+
+        def wait(self, **kwargs):
+            job = json.loads(self.path.read_text())
+            jobs.append(job)
+            program = json.loads(fixture.read_text())
+            program['start']['replay_locked_epochs'] = ['IRONCLAD5_EPOCH']
+            program.setdefault('metadata', {}).update(
+                source=dict(sha256=job['source']['sha256']), initialization=dict(origin='inferred'))
+            identity = dict(engine='engine')
+            package = dict(format=PACKAGE_FORMAT, program=program, ir_sha256=digest(program),
+                           compile_key=job['compile_key'], compilation=dict(status='executed_complete'),
+                           verification=dict(identity=identity,
+                           key=digest(dict(ir=digest(program), verification=identity)),
+                           guarantees=dict(structure=True, native_actions=True, independent_replay=False)))
+            atomic_json(self.path.parent / 'package.json', package)
+            atomic_json(self.path.parent / 'result.json', dict(run_hash=job['source']['run_hash'],
+                        compile_status='complete', verification_status='not_run', replay_status='not_run'))
+            return 0
+
+    monkeypatch.setattr(batch.subprocess, 'Popen', Worker)
+    fixed = tmp_path / 'fixed'
+    fixed.mkdir()
+    atomic_json(fixed / 'status.json', dict(rows=[]))
+    config = dict(output=str(tmp_path / 'output'), engine=str(tmp_path / 'engine'), dotnet='dotnet',
+                  workers=1, worker_timeout=60, search_limit=32, backtrack_limit=256,
+                  recovery='auto', reload_limit=8, initialization='infer', reuse=False)
+    if mode != 'auto':  # Exercise omission, not just the explicit auto spelling.
+        config['initialization_history'] = str(fixed) if mode == 'fixed' else 'off'
+    report = run_batch(config, tmp_path)
+    assert len(report['rows']) == 3
+    histories = [job['options'].get('initialization_history', []) for job in jobs]
+    assert [[r['source_sha256'] for r in history] for history in histories] == (
+        [[], ['a'], ['a', 'b']] if mode == 'auto' else [[], [], []])
+    for job, history in zip(jobs, histories):
+        assert job['compile_key'] == compile_identity(job['source'], versions, job['options'])
+        if mode != 'off':
+            history_hash = hashlib.sha256(json.dumps(history, sort_keys=True).encode()).hexdigest()
+            assert json.loads((Path(config['output']) / 'initialization-history' /
+                               (history_hash + '.json')).read_text()) == history

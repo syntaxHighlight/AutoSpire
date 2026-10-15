@@ -8,18 +8,18 @@ import time
 from pathlib import Path
 from typing import Any
 
-from autospire.game.engine import ActionRejected, EngineError
+from autospire.game.engine import ActionRejected
 from autospire.replay.evidence.source_inputs import classify_source
 from autospire.replay.profiles import replay_profile
 from autospire.replay.validation.admission import admit_replay
-from autospire.replay_next.budget import Budget, BudgetExceeded
-from autospire.replay_next.candidates import BindingError
+from autospire.replay_next.budget import Budget
 from autospire.replay_next.candidates import CompilationError as CompilationError
 from autospire.replay_next.compilation.session import SourceCompiler as SourceCompiler
 from autospire.replay_next.execution import Executor
-from autospire.replay_next.ir import FORMAT
+from autospire.replay_next.ir import FORMAT, validate_program
 from autospire.replay_next.preparation import SourcePreparation
 from autospire.replay_next.recovery import SourceRecovery
+from autospire.replay_next.scheduling import Attempt, BuildPlan, Complete, run_attempt, schedule
 from autospire.replay_next.source_names import normalize_names
 from autospire.replay_next.verification import ReplayMismatch, verify_program
 
@@ -43,7 +43,9 @@ def has_rune_identifier(value: Any) -> bool:
 def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
                    search_limit: int = 32, time_budget: float = 180,
                    recovery: bool = True, reload_limit: int = 8,
-                   backtrack_limit: int = 256, initialization: str = "off") -> dict[str, Any]:
+                   backtrack_limit: int = 256, initialization: str = "off",
+                   initialization_history: list[dict[str, Any]] | None = None,
+                   verify: bool = False) -> dict[str, Any]:
     started = time.monotonic()
     data = gzip.decompress(Path(source["path"]).read_bytes())
     if hashlib.sha256(data).hexdigest() != source["sha256"]:
@@ -84,6 +86,18 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
         from autospire.replay_next.initialization import infer_initialization
 
         locked, evidence = infer_initialization(logs, start, engine, timeout=timeout)
+        if locked is not None and initialization_history:
+            from autospire.replay_next.heuristics import rank_candidates
+
+            ranked = rank_candidates([tuple(c) for c in evidence['candidates']], initialization_history,
+                                     character=start['character'], source_sha256=source['sha256'], domain='initial')
+            locked = list(ranked[0])
+            evidence['selected'] = locked
+            evidence['ranking'] = 'historical_success_count_v1_excluding_self'
+            evidence['ranking_history_sha256'] = hashlib.sha256(
+                json.dumps(initialization_history, sort_keys=True).encode()).hexdigest()
+            evidence['ranking_samples'] = sum(r['character'] == start['character'].upper()
+                and r['source_sha256'] != source['sha256'] for r in initialization_history)
         program['metadata']['initialization'] = dict(evidence, source_sha256=source['sha256'])
         if locked is not None:
             start['replay_locked_epochs'] = locked
@@ -96,84 +110,52 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
         rank += classify_source(event, index).role in {"input", "choice_result"}
         ranks.append(rank)
 
-    def attempt(plan: dict[str, int]) -> tuple[SourceCompiler, Exception | None]:
-        executor = Executor(engine, start, timeout=timeout, retain_observations=False)
-        compiler = SourceCompiler(logs, executor, budget, plan,
-                                  recovery=recovery, reload_limit=reload_limit,
-                                  source_recovery=source_recovery, preparation=preparation)
-        failure: Exception | None = None
-        try:
-            resume_index = 0
-            while True:
-                try:
-                    compiler.run(resume_index)
-                    break
-                except (ValueError, EngineError) as exc:
-                    resume = compiler.abandoned_resume(exc)
-                    if resume is None:
-                        failure = exc
-                        break
-                    resume_index = resume
-        finally:
-            executor.close()
-        return compiler, failure
-
-    plan: dict[str, int] = {}
-    best: SourceCompiler | None = None
-    backtracks = 0
-    search_failures: list[dict[str, Any]] = []
-    failure: Exception | None = None
-    while True:
-        try:
-            compiler, failure = attempt(plan)
-        except EngineError as exc:
-            if best is None:
+    def attempt(plan: BuildPlan) -> Attempt:
+        def create() -> SourceCompiler:
+            attempt_start = dict(start)
+            if plan.locked is not None:
+                attempt_start['replay_locked_epochs'] = list(plan.locked)
+            executor = Executor(engine, attempt_start, timeout=timeout, retain_observations=False)
+            try:
+                return SourceCompiler(logs, executor, budget, plan.bindings,
+                                      recovery=recovery, reload_limit=reload_limit,
+                                      source_recovery=source_recovery, preparation=preparation)
+            except Exception:
+                executor.close()
                 raise
-            failure = exc
-            break
-        if compiler.prefix is not None and (best is None or best.prefix is None
-                or compiler.prefix.source_index > best.prefix.source_index):
-            best = compiler
-        if failure is None:
-            best = compiler
-            break
-        if not isinstance(failure, (BindingError, ActionRejected)):
-            break  # Infrastructure, protocol and budget errors do not eliminate a candidate.
-        eligible = (failure.choice_keys if isinstance(failure, BindingError) else
-                    {c.key for c in compiler.choices if c.index == compiler.at['index']})
-        search_failures.append(dict(at=dict(compiler.at), reason=str(failure),
-                                    choice_keys=sorted(eligible)))
-        next_plan = None
-        for position in range(len(compiler.choices) - 1, -1, -1):
-            choice = compiler.choices[position]
-            if ranks[compiler.at['index']] - ranks[choice.index] > backtrack_limit:
-                break
-            if choice.key not in eligible:
-                continue
-            selected = compiler.plan[choice.key]
-            alternative = choice.options.index(selected) + 1
-            if alternative < len(choice.options):
-                next_plan = {c.key: compiler.plan[c.key] for c in compiler.choices[:position]}
-                next_plan[choice.key] = choice.options[alternative]
-                break
-        if next_plan is None:
-            break
-        try:
-            budget.consume()
-        except BudgetExceeded as exc:
-            failure = exc
-            break
-        plan = next_plan
-        backtracks += 1
-    failure_at = compiler.at
-    if best is not None:
-        compiler = best
-    error = str(failure) if failure else "source_eof"
-    failure_kind = ('budget' if isinstance(failure, BudgetExceeded) else
-                    'native_rejection' if isinstance(failure, ActionRejected) else
-                    'binding' if isinstance(failure, BindingError) else
-                    'source' if isinstance(failure, CompilationError) else
-                    'infrastructure' if failure is not None else None)
+        return run_attempt(create)
+
+    initial_locked = tuple(start['replay_locked_epochs']) if 'replay_locked_epochs' in start else None
+    alternatives = None
+    if initial_locked is not None and initialization == 'infer':
+        from autospire.replay_next.initialization import content_candidates
+
+        def alternatives(locked: tuple[str, ...], domain: str) -> list[tuple[str, ...]]:
+            candidates = content_candidates(locked, domain, start['character'], evidence.get('candidates', []))
+            if initialization_history:
+                from autospire.replay_next.heuristics import rank_candidates
+
+                candidates = rank_candidates(candidates, initialization_history,
+                    character=start['character'], source_sha256=source['sha256'], domain=domain)
+            return candidates
+    scheduled = schedule(attempt, budget=budget, ranks=ranks, backtrack_limit=backtrack_limit,
+                         locked=initial_locked, alternatives=alternatives)
+    compiler = scheduled.compiler
+    program['start'] = compiler.executor.start
+    if initialization == 'infer' and initial_locked is not None:
+        program['metadata']['initialization'].update(
+            selected=program['start']['replay_locked_epochs'],
+            initial_selected=list(initial_locked),
+            content_retries=scheduled.initialization_retries)
+        if scheduled.initialization_retries:
+            program['metadata']['initialization']['reason'] = 'bounded_consumed_object_conflicts'
+            program['metadata']['initialization']['content_conflicts'] = scheduled.conflicts
+    failure_at = scheduled.at
+    backtracks = scheduled.backtracks
+    search_failures = scheduled.conflicts
+    outcome = scheduled.outcome
+    error = 'source_eof' if isinstance(outcome, Complete) else outcome.reason
+    failure_kind = None if isinstance(outcome, Complete) else outcome.kind
     if compiler.prefix is None:
         return dict(status="failed", completed_combats=0, error=error, failure_kind=failure_kind, at=compiler.at,
                     search_attempts=budget.used, search_backtracks=backtracks,
@@ -184,21 +166,26 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
                                       at=compiler.instructions[compiler.prefix.instruction_count - 1]
                                       .get('metadata', {}).get('at', compiler.at), reason=error)
     compiled_seconds = time.monotonic() - started
-    verification_started = time.monotonic()
-    try:
-        verified = verify_program(program, engine, timeout=timeout,
-                                  expected_digest=compiler.prefix.digest)
-    except Exception as exc:
-        kind = 'nondeterminism' if isinstance(exc, (ReplayMismatch, ActionRejected)) else 'infrastructure'
-        raise VerificationError(f'independent verification failed: {exc}', kind) from exc
+    validate_program(program)
+    verified = dict(compiler.prefix.execution, digest=compiler.prefix.digest)
+    verification_seconds = 0.0
+    if verify:
+        verification_started = time.monotonic()
+        try:
+            verified = verify_program(program, engine, timeout=timeout,
+                                      expected_digest=compiler.prefix.digest)
+        except Exception as exc:
+            kind = 'nondeterminism' if isinstance(exc, (ReplayMismatch, ActionRejected)) else 'infrastructure'
+            raise VerificationError(f'independent verification failed: {exc}', kind) from exc
+        verification_seconds = time.monotonic() - verification_started
     automatic = sum(i['op'] == 'action' and i.get('metadata', {}).get('origin') == 'automatic'
                     for i in program['instructions'])
     return dict(verified, program=program, error=error, failure_kind=failure_kind, failure_at=failure_at,
                 native_result=compiler.prefix.native_result,
                 external_actions=verified['actions'] - automatic, automatic_actions=automatic,
-                status='verified_prefix' if compiler.end_kind == 'prefix' else 'verified_complete',
+                status=('verified_' if verify else 'executed_') + ('prefix' if compiler.end_kind == 'prefix' else 'complete'),
                 search_attempts=budget.used, search_backtracks=backtracks,
                 search_failures=search_failures, reload_attempts=budget.reloads, preparation=preparation.evidence(logs),
                 discarded_attempts=compiler.discarded_attempts,
-                timings=dict(compile=compiled_seconds, verification=time.monotonic() - verification_started),
-                validation=dict(structure=True, native_actions=True, independent_replay=True))
+                timings=dict(compile=compiled_seconds, verification=verification_seconds),
+                validation=dict(structure=True, native_actions=True, independent_replay=verify))

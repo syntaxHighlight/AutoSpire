@@ -16,7 +16,7 @@ from autospire.game.wire import ProtocolError, decision_response
 
 
 class EngineError(RuntimeError):
-    pass
+    response: dict[str, Any] | None = None
 
 
 class ActionRejected(EngineError):
@@ -118,8 +118,15 @@ class EngineClient:
                 continue
             response: dict[str, Any] = json.loads(line)
             if response.get("type") == "error":
-                error = ActionRejected if response.get("replay_rejection") is True else EngineError
-                raise error(str(response.get("message")))
+                error = (ActionRejected if response.get("replay_rejection") is True
+                         and response.get("error_kind") != "fault"
+                         and not response.get("stack_trace") else EngineError)
+                message = str(response.get("message"))
+                if response.get("stack_trace"):
+                    message += "\n" + str(response["stack_trace"])
+                failure = error(message)
+                failure.response = response
+                raise failure
             return decision_response(response)
 
     def request(self, command: dict[str, Any]) -> dict[str, Any]:

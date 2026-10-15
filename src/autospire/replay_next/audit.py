@@ -123,7 +123,7 @@ def audit(args: argparse.Namespace, *,
                     and replay['completed_combats'] != row['completed_combats']):
                 replay.update(status='failed', error='isolated replay coverage differs from reported coverage')
         supervised_actions = replay.pop('actions', [])
-        portable = package is not None and package.get('format') == 'autospire-verified-ir-v2'
+        portable = package is not None and package.get('format') in {'autospire-verified-ir-v2', 'autospire-executed-ir-v3'}
         replay.pop('records', None)
         comparison = (dict(status='not_applicable', reason='v5 accepts executable paths, not historical state equality')
                       if portable and legacy is not None else
