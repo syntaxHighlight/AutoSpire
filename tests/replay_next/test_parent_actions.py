@@ -135,3 +135,47 @@ def test_one_relic_grant_takes_only_one_of_two_same_named_rewards() -> None:
     assert [(i['action'], i['args']) for i in compiler.instructions] == [
         ('take_reward', {'reward_index': 0})]
     assert [r['index'] for r in compiler.executor.frame['autospire']['rewards']] == [1]
+
+
+@pytest.mark.parametrize(('order', 'prompt_refs', 'picks', 'expected'), [
+    ([1, 2], ['a', 'b'], [{'c': 1}], '1'),
+    ([1, 2], ['a', 'b'], [{'c': 1}, {'c': 2}], '1,0'),
+    ([], ['a', 'b'], [{'c': 1}], '0'),
+    ([1, 2], ['a'], [{'c': 1}], '0'),
+    ([1, 2], ['a', 'b'], [{'c': 1, 'option_index': 0}], '0'),
+])
+@pytest.mark.parametrize('evidence_kind', ['opening_draw_order', 'generated_cards'])
+def test_selection_source_order_only_ranks_eligible_candidates(
+        order, prompt_refs, picks, expected, evidence_kind):
+    cards = [dict(ref=ref, kind='CARD.STRIKE', upgrade=0, zone='hand') for ref in ['a', 'b']]
+    initial = frame('card_select')
+    initial['round'] = 1
+    initial['replay_evidence'] = {evidence_kind: list(reversed(cards))}
+    initial['autospire'].update(cards=cards, prompt=dict(kind='card_select', candidates=[
+        dict(ref=ref, index=i) for i, ref in enumerate(prompt_refs)]))
+    declarations = ([dict(t='draw_order', order_c=order)]
+                    if evidence_kind == 'opening_draw_order'
+                    else [dict(t='generate', c=cid, id='STRIKE') for cid in order])
+    logs = source(*declarations, dict(t='pick', selector='human',
+        n_picked=len(picks), cards=[dict(id='STRIKE', up=0, **pick) for pick in picks]))
+    completed = deepcopy(initial)
+    compiler = SourceCompiler(logs, NativeDecisions([initial, completed]), Budget())
+    compiler.run()
+    assert [(i['action'], i['args']) for i in compiler.instructions] == [
+        ('select_cards', {'indices': expected})]
+
+
+def test_source_order_hint_does_not_override_an_existing_selection_binding():
+    cards = [dict(ref=ref, kind='CARD.STRIKE', upgrade=0, zone='hand') for ref in ['a', 'b']]
+    pending = frame('card_select')
+    pending['round'] = 1
+    pending['replay_evidence'] = dict(opening_draw_order=list(reversed(cards)))
+    pending['autospire'].update(cards=cards, prompt=dict(kind='card_select', candidates=[
+        dict(ref=ref, index=i) for i, ref in enumerate(['a', 'b'])]))
+    logs = source(dict(t='draw_order', order_c=[1, 2]),
+        dict(t='pick', selector='human', n_picked=1,
+             cards=[dict(c=1, id='STRIKE', up=0, option_index=0)]),
+        dict(t='pick', selector='human', n_picked=1, cards=[dict(c=1, id='STRIKE', up=0)]))
+    compiler = SourceCompiler(logs, NativeDecisions([pending, pending, pending]), Budget())
+    compiler.run()
+    assert [i['args'] for i in compiler.instructions] == [{'indices': '0'}, {'indices': '0'}]

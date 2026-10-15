@@ -11,13 +11,13 @@ import pytest
 from autospire.replay_next.compiler import compile_replay
 
 
-def source_and_engine():
+def source_and_engine(run_hash='6f7d841fbdf0bb23'):
     manifest = Path('data/replay-regression-40.json')
     engine = os.environ.get('AUTOSPIRE_ENGINE')
     if not engine or not manifest.exists():
         pytest.skip('requires pinned replay cohort and native engine')
     source = next(s for s in json.loads(manifest.read_text())['runs']
-                  if s['run_hash'] == '6f7d841fbdf0bb23')
+                  if s['run_hash'] == run_hash)
     return source, Path(engine)
 
 
@@ -26,6 +26,19 @@ def changed_source(tmp_path, source, logs):
     path = tmp_path / 'source.jsonl.gz'
     path.write_bytes(gzip.compress(raw))
     return dict(source, path=str(path), sha256=hashlib.sha256(raw).hexdigest())
+
+
+@pytest.mark.integration
+def test_selection_uses_recorded_order_before_ambiguous_same_named_cards():
+    source, engine = source_and_engine('6c56122fd052325e')
+    result = compile_replay(source, engine, search_limit=64, reload_limit=40,
+                            backtrack_limit=256, time_budget=180)
+    selected = next(i for i in result['program']['instructions']
+                    if i['metadata']['at']['index'] == 3817 and i['op'] == 'action')
+    assert selected['action'] == 'select_cards'
+    assert selected['args'] == {'indices': '6'}
+    assert result['completed_combats'] >= 23, result.get('error')
+    assert result['search_backtracks'] == 0
 
 
 @pytest.mark.integration

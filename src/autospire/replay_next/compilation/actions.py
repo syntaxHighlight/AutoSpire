@@ -286,6 +286,11 @@ class SourceActions:
             for position, card in enumerate(event["cards"]):
                 options = [c for c in card_candidates(frame, card, bindings)
                            if c["index"] not in selected]
+                # Source order is a preference among eligible instances, never
+                # permission to override an existing binding or native prompt.
+                hint = self.session.combat_inputs.hints.get(card.get('c'))
+                options.sort(key=lambda c: (c['index'] != card.get('option_index'),
+                                            c['ref'] != hint, c['index']))
                 available_refs = {c['ref'] for c in card_candidates(frame, card, {})
                                   if c['index'] not in selected}
                 chosen = self.choose(options, f"selected_card:{position}",
