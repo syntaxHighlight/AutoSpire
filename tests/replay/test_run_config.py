@@ -41,6 +41,7 @@ def test_defaults_and_paths_are_relative_to_project_root(tmp_path: Path) -> None
         "include_noncombat": True,
         "reuse": True,
         "diagnostics": "off",
+        "initialization": "off",
     }
     json.dumps(config)
 

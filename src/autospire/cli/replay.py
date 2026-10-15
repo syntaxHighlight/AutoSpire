@@ -20,6 +20,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--engine", type=Path)
     parser.add_argument("--dotnet", type=Path)
+    parser.add_argument("--initialization", choices=["off", "infer"],
+                        help="在构建阶段按来源证据筛选有界初始化候选（默认 off）")
     parser.add_argument("--workers", type=int)
     parser.add_argument("--worker-timeout", type=float)
     parser.add_argument("--search-limit", type=int)
@@ -54,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
         from autospire.replay_next.batch import RUN_FORMAT, check_batch, run_batch
 
         overrides = {key: getattr(args, key) for key in ("output", "engine", "dotnet", "workers",
-                     "worker_timeout", "search_limit", "backtrack_limit", "reload_limit", "recovery", "reuse")}
+                     "worker_timeout", "search_limit", "backtrack_limit", "reload_limit", "recovery", "reuse", "initialization")}
         if args.manifest:
             overrides["sources"] = [dict(name="v7", manifest=str(args.manifest), allow_unknown_environment=False)]
         config = load_config(args.config, overrides, root=ROOT)

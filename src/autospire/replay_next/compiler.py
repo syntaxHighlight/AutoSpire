@@ -43,7 +43,7 @@ def has_rune_identifier(value: Any) -> bool:
 def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
                    search_limit: int = 32, time_budget: float = 180,
                    recovery: bool = True, reload_limit: int = 8,
-                   backtrack_limit: int = 256) -> dict[str, Any]:
+                   backtrack_limit: int = 256, initialization: str = "off") -> dict[str, Any]:
     started = time.monotonic()
     data = gzip.decompress(Path(source["path"]).read_bytes())
     if hashlib.sha256(data).hexdigest() != source["sha256"]:
@@ -64,6 +64,8 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
     profile = replay_profile(source)
     if profile["unlock_profile"] != "all":
         raise CompilationError("unsupported unlock profile")
+    if initialization not in {"off", "infer"}:
+        raise ValueError("unsupported initialization mode")
     preparation = SourcePreparation(logs)
     source_recovery = SourceRecovery(logs)
     reward_mode = source_recovery.needs_rewards
@@ -78,6 +80,13 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
         environment=admission.environment, character=header["character"],
         ascension=header["ascension"], seed=header["seed"],
         player=source.get("player_token"), win_label=source.get("win"))), start=start)
+    if initialization == "infer":
+        from autospire.replay_next.initialization import infer_initialization
+
+        locked, evidence = infer_initialization(logs, start, engine, timeout=timeout)
+        program['metadata']['initialization'] = dict(evidence, source_sha256=source['sha256'])
+        if locked is not None:
+            start['replay_locked_epochs'] = locked
     budget = Budget(search_limit, time_budget, started=started)
     if backtrack_limit < 0:
         raise ValueError("backtrack_limit must be nonnegative")

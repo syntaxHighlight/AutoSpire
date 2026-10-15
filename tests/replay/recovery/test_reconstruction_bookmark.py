@@ -102,7 +102,8 @@ def test_opening_prompt_bookmark_keeps_real_selection_alive_and_restores_fresh(o
 
 @pytest.mark.integration
 @pytest.mark.parametrize("boundary", ["enter", "restore"])
-def test_opening_choice_waits_for_callback_exit(opening_prompt_harness, tmp_path, boundary):
+@pytest.mark.parametrize("mode", [None, "late_callback"])
+def test_opening_choice_waits_for_callback_exit(opening_prompt_harness, tmp_path, boundary, mode):
     """A published choice remains executable when its dispatcher has not returned yet."""
     engine, dll = opening_prompt_harness
     instance = Native(engine, tmp_path / "callback.log", harness=dll)
@@ -114,13 +115,13 @@ def test_opening_choice_waits_for_callback_exit(opening_prompt_harness, tmp_path
                                "args": {"option_index": 1}})
         instance.call({"cmd": "diag_gambling", "relic": "GAMBLING_CHIP"})
         if boundary == "enter":
-            instance.call({"cmd": "callback_gate"})
+            instance.call({"cmd": "callback_gate", "mode": mode})
         state = instance.call(next(a["command"] for a in state["autospire"]["legal_actions"]
                                    if a["tokens"][0] == "select_map_node"))
         if boundary == "restore":
             cap = state["replay_evidence"]["reconstruction_checkpoint"]
             instance.call({"cmd": "action", "action": "select_cards", "args": {"indices": "0"}})
-            instance.call({"cmd": "callback_gate"})
+            instance.call({"cmd": "callback_gate", "mode": mode})
             state = instance.call({"cmd": "restore_reconstruction_checkpoint",
                                    "checkpoint_id": cap["id"], "expected_epoch": 1})
         assert state["decision"] == "card_select"

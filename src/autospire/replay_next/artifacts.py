@@ -20,7 +20,7 @@ PACKAGE_FORMAT = "autospire-verified-ir-v2"
 RECORD_PROTOCOL = "autospire-replay-records-v3"
 _ROOT = Path(__file__).resolve().parents[1]
 CODE = dict(
-    compiler=("replay_next/compiler.py", "replay_next/budget.py", "replay_next/candidates.py",
+    compiler=("replay_next/compiler.py", "replay_next/initialization.py", "replay_next/budget.py", "replay_next/candidates.py",
               "replay_next/compilation/session.py", "replay_next/compilation/actions.py",
               "replay_next/compilation/combat.py",
               "replay_next/alignment.py", "replay_next/recovery.py", "replay_next/preparation.py",

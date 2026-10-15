@@ -8,6 +8,7 @@ internal static class OpeningCallbackGate
     private static readonly ManualResetEventSlim Entered = new();
     private static readonly ManualResetEventSlim Release = new();
     private static bool _armed;
+    private static SynchronizationContext? _lateContext;
     private static string? _mode;
     private static volatile bool _active;
     public static bool Waited { get; private set; }
@@ -17,6 +18,9 @@ internal static class OpeningCallbackGate
         var harmony = new Harmony("test.opening-callback-exit");
         harmony.Patch(AccessTools.Method(typeof(RunSimulator), "AssertReconstructionOpeningSelection"),
             prefix: new HarmonyMethod(typeof(OpeningCallbackGate), nameof(BeforeOpening)));
+        var context = typeof(RunSimulator).Assembly.GetType("Sts2Headless.InlineSynchronizationContext")!;
+        harmony.Patch(AccessTools.PropertyGetter(context, "IsIdle"),
+            postfix: new HarmonyMethod(typeof(OpeningCallbackGate), nameof(AfterIdleRead)));
         var signal = typeof(RunSimulator).Assembly.GetType("Sts2Headless.OperationSignal")!;
         harmony.Patch(AccessTools.Method(signal, "Wait"),
             prefix: new HarmonyMethod(typeof(OpeningCallbackGate), nameof(BeforeWait)));
@@ -28,6 +32,7 @@ internal static class OpeningCallbackGate
         Release.Reset();
         Waited = false;
         _mode = mode;
+        _lateContext = null;
         _armed = true;
     }
 
@@ -43,6 +48,26 @@ internal static class OpeningCallbackGate
         }
         var context = (SynchronizationContext)AccessTools.Field(typeof(RunSimulator), "_syncCtx")
             .GetValue(__instance)!;
+        if (_mode == "late_callback")
+        {
+            _lateContext = context;
+            return;
+        }
+        HoldCallback(context);
+    }
+
+    private static void AfterIdleRead(object __instance, bool __result)
+    {
+        // Admit a real callback after the reader observed idle, before it can
+        // inspect the opening. This is the check/use window, without sleeps.
+        if (!__result || !ReferenceEquals(__instance, _lateContext)) return;
+        var context = _lateContext!;
+        _lateContext = null;
+        HoldCallback(context);
+    }
+
+    private static void HoldCallback(SynchronizationContext context)
+    {
         _ = Task.Run(() => context.Post(_ =>
         {
             _active = true;

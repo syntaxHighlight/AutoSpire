@@ -88,7 +88,8 @@ def _run_locked(config: dict[str, Any], root: Path, *,
     # a quarter for them instead of searching until the parent kills the prefix.
     options = dict(timeout=min(30, config["worker_timeout"]), search_limit=config["search_limit"],
                    time_budget=config["worker_timeout"] * 0.75, recovery=config["recovery"] == "auto",
-                   reload_limit=config["reload_limit"], backtrack_limit=config["backtrack_limit"])
+                   reload_limit=config["reload_limit"], backtrack_limit=config["backtrack_limit"],
+                   initialization=config.get("initialization", "off"))
     snapshot = prepare_snapshot(output, Path(config["engine"]))
     atomic_json(output / "run.json", dict(format=RUN_FORMAT, snapshot=str(snapshot),
                                          identities=versions, options=options,

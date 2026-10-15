@@ -11,6 +11,7 @@ import yaml  # type: ignore[import-untyped]
 
 _DEFAULTS: dict[str, Any] = {
     "workers": 2,
+    "initialization": "off",
     "worker_timeout": 180,
     "recovery": "auto",
     "reload_limit": 8,
@@ -86,6 +87,8 @@ def load_config(
         or timeout <= 0
     ):
         raise ValueError("worker_timeout must be a positive finite number")
+    if config["initialization"] not in ("off", "infer"):
+        raise ValueError("initialization must be off or infer")
     if config["recovery"] not in ("auto", "off"):
         raise ValueError("recovery must be 'auto' or 'off'")
     for key in ("include_noncombat", "reuse"):

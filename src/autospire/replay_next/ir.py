@@ -47,6 +47,11 @@ _START = _object({
     'replay_reconstruction': {'type': 'boolean'},
     'replay_reward_checkpoints': {'type': 'boolean'},
 })
+# Optional explicit construction input; old all-unlocked programs remain valid.
+_START['properties']['replay_locked_epochs'] = {
+    'type': 'array', 'uniqueItems': True, 'maxItems': 12,
+    'items': {'type': 'string', 'pattern': r'^(?:(?:IRONCLAD|SILENT|REGENT|NECROBINDER|DEFECT)[36]|RELIC[1-5]|EVENT[1-3]|DARV|OROBAS)_EPOCH$'},
+}
 _INDEX = {'type': 'integer', 'minimum': 0, 'maximum': 2**31 - 1}
 _ARGS: dict[str, dict[str, Any]] = {
     'choose_option': {'option_index': _INDEX},
