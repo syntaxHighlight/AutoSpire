@@ -165,18 +165,19 @@ class CrystalSearch:
     def __init__(self, board: Board, needs: dict[str, int], *,
                  potion_previews: list[dict[str, Any]] | None = None,
                  required_potions: tuple[str, ...] = (),
-                 preferred_card_order: tuple[str, ...] = ()) -> None:
+                 preferred_card_order: tuple[str, ...] = (), context: Any = None) -> None:
         self.board, self.needs = board, needs
         self.paths: list[tuple[int, ...]] = []
         self.exhausted = False
         self.clicks = board.clicks()
-        self.solver = z3.Solver()
+        self.context = context if context is not None else z3.main_ctx()
+        self.solver = z3.Solver(ctx=self.context)
         self.solver.set(random_seed=0)
         self.level = sum(max(needs.get(kind, 0), sum(n for key, n in needs.items()
                              if key.startswith(kind + ':')))
                          for kind in {key.split(':')[0] for key in needs})
-        chosen = self.chosen = [z3.Bool(f'click_{c.index}') for c in self.clicks]
-        order = self.order = [z3.Int(f'order_{c.index}') for c in self.clicks]
+        chosen = self.chosen = [z3.Bool(f'click_{c.index}', ctx=self.context) for c in self.clicks]
+        order = self.order = [z3.Int(f'order_{c.index}', ctx=self.context) for c in self.clicks]
         k = board.remaining
         self.solver.add(z3.PbEq([(v, 1) for v in chosen], k))
         for i, selected in enumerate(chosen):
@@ -196,11 +197,11 @@ class CrystalSearch:
         for cell in range(121):
             alternatives = [z3.If(chosen[i], 9*order[i]+c.cells.index(cell)+1, sentinel)
                             for i, c in enumerate(self.clicks) if cell in c.cells]
-            value = z3.IntVal(0 if cell not in board.hidden else sentinel)
+            value = z3.IntVal(0 if cell not in board.hidden else sentinel, ctx=self.context)
             if cell in board.hidden:
                 for alternative in alternatives:
                     value = z3.If(alternative < value, alternative, value)
-            variable = z3.Int(f'cell_{cell}')
+            variable = z3.Int(f'cell_{cell}', ctx=self.context)
             self.solver.add(variable == value)
             times.append(variable)
         self.finish = []
@@ -208,7 +209,7 @@ class CrystalSearch:
             value = times[item.cells[0]]
             for cell in item.cells[1:]:
                 value = z3.If(times[cell] > value, times[cell], value)
-            variable = z3.Int(f'item_{i}')
+            variable = z3.Int(f'item_{i}', ctx=self.context)
             self.solver.add(variable == value)
             self.finish.append(variable)
         self.done = [v < sentinel for v in self.finish]
@@ -236,8 +237,8 @@ class CrystalSearch:
                     continue
                 clause = [self.done[i] if i in ids else z3.Not(self.done[i]) for i in potion_ids]
                 clause += [self.finish[a] < self.finish[b] for a, b in zip(ids, ids[1:])]
-                alternatives.append(z3.And(clause))
-            self.solver.add(z3.Or(alternatives))
+                alternatives.append(z3.And(clause, self.context))
+            self.solver.add(z3.Or(alternatives, self.context))
         # Incremental cardinality bounds avoid costly global integer optimization.
         # Raise the bound only after exhausting this level: extras remain reachable.
         self.total = z3.Sum([z3.If(v, 1, 0) for v in self.done])
@@ -276,7 +277,7 @@ class CrystalSearch:
                          for i in range(len(self.done))]
             signature += [self.finish[a] < self.finish[b] for a, b in zip(ids, ids[1:])]
             self.solver.pop()
-            self.solver.add(z3.Not(z3.And(signature)))
+            self.solver.add(z3.Not(z3.And(signature, self.context)))
             self.paths.append(path)
         if rank >= len(self.paths):
             raise BindingError('source_insufficient: crystal sphere candidates exhausted')

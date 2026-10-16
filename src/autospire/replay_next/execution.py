@@ -7,6 +7,7 @@ from typing import Any
 
 from autospire.game.engine import EngineClient
 from autospire.game.wire import ProtocolError
+from autospire.replay_next.host import ReplayEngineHost, ReplaySession
 from autospire.replay_next.ir import validate_program
 
 
@@ -20,15 +21,27 @@ Observer = Callable[[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, A
 
 class Executor:
     def __init__(self, engine: Path, start: dict[str, Any], *, timeout: float = 30,
-                 retain_observations: bool = True, observer: Observer | None = None) -> None:
+                 retain_observations: bool = True, observer: Observer | None = None,
+                 host: ReplayEngineHost | None = None, deadline: float | None = None) -> None:
         self.observer = observer
         self.engine, self.timeout = engine, timeout
+        self.host, self.deadline = host, deadline
         self.start = deepcopy(start)
         self.retain_observations = retain_observations
-        self.client = EngineClient(engine, timeout=timeout, allow_replay_checkpoints=True,
-                                   allow_replay_reconstruction=True)
+        self.client: EngineClient | ReplaySession
+        if host is not None:
+            if host.engine.resolve() != engine.resolve():
+                raise ValueError('replay host engine differs from executor engine')
+            self.client = host.session(start, deadline)
+        else:
+            self.client = EngineClient(engine, timeout=timeout, allow_replay_checkpoints=True,
+                                       allow_replay_reconstruction=True)
         try:
-            self.frame = self.client.request(start)
+            if isinstance(self.client, ReplaySession):
+                assert self.client.current is not None
+                self.frame = self.client.current
+            else:
+                self.frame = self.client.request(start)
         except BaseException:
             self.client.close()
             raise
@@ -40,6 +53,8 @@ class Executor:
         self.combat_cursor = self.frame.get("replay_operation", {}).get("finished_combats", 0)
 
     def close(self) -> None:
+        if isinstance(self.client, ReplaySession) and self.failed:
+            self.client.failed = True
         self.client.close()
 
     def execute(self, instruction: dict[str, Any]) -> None:
@@ -110,16 +125,26 @@ class Executor:
                    if self.start['replay_reconstruction'] else self.client.restore_replay_checkpoint)
         frame = restore(bookmark['id'], expected_epoch=epoch)
         if frame.get('type') == 'reconstruction_transfer':
-            replacement = EngineClient(self.engine, timeout=self.timeout,
-                                       allow_replay_checkpoints=True,
-                                       allow_replay_reconstruction=True)
+            # The handoff is self-contained. Retire before launching its replacement
+            # so a lane never holds two live native processes.
+            if isinstance(self.client, ReplaySession):
+                self.client.failed = True
+                self.client.retire_reason = 'reconstruction_transfer'
+            self.client.close()
+            replacement: EngineClient | ReplaySession
+            if self.host is not None:
+                replacement = self.host.session(self.start, self.deadline, fresh=True)
+            else:
+                replacement = EngineClient(self.engine, timeout=self.timeout,
+                                           allow_replay_checkpoints=True,
+                                           allow_replay_reconstruction=True)
             try:
-                replacement.request(self.start)
+                if not isinstance(replacement, ReplaySession):
+                    replacement.request(self.start)
                 frame = replacement.import_reconstruction_reload(frame['payload'])
             except BaseException:
                 replacement.close()
                 raise
-            self.client.close()
             self.client = replacement
         key = ('restored_reconstruction_checkpoint' if self.start['replay_reconstruction']
                else 'restored_checkpoint')
@@ -161,10 +186,11 @@ class Executor:
 
 def replay_program(program: dict[str, Any], engine: Path, *, timeout: float = 30,
                    retain_observations: bool = True,
-                   observer: Observer | None = None) -> dict[str, Any]:
+                   observer: Observer | None = None,
+                   host: ReplayEngineHost | None = None) -> dict[str, Any]:
     validate_program(program)
     executor = Executor(engine, program['start'], timeout=timeout,
-                        retain_observations=retain_observations, observer=observer)
+                        retain_observations=retain_observations, observer=observer, host=host)
     try:
         for instruction in program['instructions']:
             executor.execute(instruction)

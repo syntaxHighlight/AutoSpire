@@ -8,6 +8,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import z3  # type: ignore[import-untyped]
+
 from autospire.game.engine import ActionRejected
 from autospire.replay.evidence.source_inputs import classify_source
 from autospire.replay.profiles import replay_profile
@@ -16,6 +18,7 @@ from autospire.replay_next.budget import Budget
 from autospire.replay_next.candidates import CompilationError as CompilationError
 from autospire.replay_next.compilation.session import SourceCompiler as SourceCompiler
 from autospire.replay_next.execution import Executor
+from autospire.replay_next.host import ReplayEngineHost
 from autospire.replay_next.ir import FORMAT, validate_program
 from autospire.replay_next.preparation import SourcePreparation
 from autospire.replay_next.recovery import SourceRecovery
@@ -28,6 +31,11 @@ class VerificationError(CompilationError):
     def __init__(self, message: str, failure_kind: str = "nondeterminism") -> None:
         super().__init__(message)
         self.failure_kind = failure_kind
+
+
+def verification_failure(error: Exception) -> VerificationError:
+    kind = "nondeterminism" if isinstance(error, (ReplayMismatch, ActionRejected)) else "infrastructure"
+    return VerificationError(f"independent verification failed: {error}", kind)
 
 
 def has_rune_identifier(value: Any) -> bool:
@@ -45,7 +53,11 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
                    recovery: bool = True, reload_limit: int = 8,
                    backtrack_limit: int = 256, initialization: str = "off",
                    initialization_history: list[dict[str, Any]] | None = None,
-                   verify: bool = False) -> dict[str, Any]:
+                   verify: bool = False, host: ReplayEngineHost | None = None,
+                   cache_adjacent: bool = False, probe_cache: Path | str | None = None,
+                   replay_evidence_profile: str = "full") -> dict[str, Any]:
+    if replay_evidence_profile not in ("full", "core_v1"):
+        raise ValueError("unsupported replay evidence profile")
     started = time.monotonic()
     data = gzip.decompress(Path(source["path"]).read_bytes())
     if hashlib.sha256(data).hexdigest() != source["sha256"]:
@@ -77,6 +89,8 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
                  unlock_profile="all", replay_evidence=True,
                  replay_checkpoints=True, replay_reconstruction=True,
                  replay_reward_checkpoints=reward_mode)
+    if replay_evidence_profile != "full":
+        start["replay_evidence_profile"] = replay_evidence_profile
     program: dict[str, Any] = dict(format=FORMAT, metadata=dict(source=dict(
         id=source["run_hash"], sha256=source["sha256"], version=7,
         environment=admission.environment, character=header["character"],
@@ -85,7 +99,18 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
     if initialization == "infer":
         from autospire.replay_next.initialization import infer_initialization
 
-        locked, evidence = infer_initialization(logs, start, engine, timeout=timeout, preparation=preparation)
+        probe_options: dict[str, Any] = {}
+        if probe_cache is not None:
+            from autospire.replay_next.artifacts import identities
+            from autospire.replay_next.probe_cache import ProbeCache
+
+            effective = identities(engine)
+            probe_options['probe_cache'] = ProbeCache(Path(probe_cache),
+                {key: effective[key] for key in ('engine', 'environment')})
+        if host is not None:
+            probe_options['before_probe'] = host.retire_for_probe
+        locked, evidence = infer_initialization(logs, start, engine, timeout=timeout, preparation=preparation,
+                                                **probe_options)
         if (locked is not None and initialization_history
                 and evidence.get('reason') != 'default_with_content_alternatives'):
             from autospire.replay_next.heuristics import rank_candidates
@@ -103,6 +128,9 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
         if locked is not None:
             start['replay_locked_epochs'] = locked
     budget = Budget(search_limit, time_budget, started=started)
+    # Z3 global AST state changes model ordering across sources in a warm worker.
+    # Preserve source-local search sharing while matching a fresh process context.
+    crystal_context = z3.Context()
     crystal_searches: dict[Any, Any] = {}
     if backtrack_limit < 0:
         raise ValueError("backtrack_limit must be nonnegative")
@@ -112,21 +140,34 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
         rank += classify_source(event, index).role in {"input", "choice_result"}
         ranks.append(rank)
 
+    attempt_costs: list[dict[str, Any]] = []
+
     def attempt(plan: BuildPlan) -> Attempt:
+        launches, hits = (host.launches, host.hits) if host else (0, 0)
+        attempt_started = time.monotonic()
         def create() -> SourceCompiler:
             attempt_start = dict(start)
             if plan.locked is not None:
                 attempt_start['replay_locked_epochs'] = list(plan.locked)
-            executor = Executor(engine, attempt_start, timeout=timeout, retain_observations=False)
+            session_options: dict[str, Any] = (dict(host=host, deadline=budget.started+budget.seconds)
+                                               if host is not None else {})
+            executor = Executor(engine, attempt_start, timeout=timeout, retain_observations=False,
+                                **session_options)
             try:
                 return SourceCompiler(logs, executor, budget, plan.bindings,
                                       recovery=recovery, reload_limit=reload_limit,
                                       source_recovery=source_recovery, preparation=preparation,
-                                      crystal_searches=crystal_searches)
+                                      crystal_searches=crystal_searches, crystal_context=crystal_context,
+                                      cache_adjacent=cache_adjacent)
             except Exception:
                 executor.close()
                 raise
-        return run_attempt(create)
+        result = run_attempt(create)
+        if host is not None:
+            attempt_costs.append(dict(seconds=time.monotonic()-attempt_started,
+                launches=host.launches-launches, hits=host.hits-hits,
+                ending=list(host.events)[-1] if host.events else None))
+        return result
 
     initial_locked = tuple(start['replay_locked_epochs']) if 'replay_locked_epochs' in start else None
     alternatives = None
@@ -150,6 +191,8 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
             return rank_content_candidates(candidates, evidence.get('content_support', {}))
     scheduled = schedule(attempt, budget=budget, ranks=ranks, backtrack_limit=backtrack_limit,
                          locked=initial_locked, alternatives=alternatives)
+    for trace, cost in zip(scheduled.attempts, attempt_costs):
+        trace['process_cost'] = cost
     for trace in scheduled.attempts:
         trace['remaining_reloads'] = reload_limit-trace['reloads_after']
     compiler = scheduled.compiler
@@ -188,10 +231,9 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
         verification_started = time.monotonic()
         try:
             verified = verify_program(program, engine, timeout=timeout,
-                                      expected_digest=compiler.prefix.digest)
+                                      expected_digest=compiler.prefix.digest, cache_adjacent=cache_adjacent)
         except Exception as exc:
-            kind = 'nondeterminism' if isinstance(exc, (ReplayMismatch, ActionRejected)) else 'infrastructure'
-            raise VerificationError(f'independent verification failed: {exc}', kind) from exc
+            raise verification_failure(exc) from exc
         verification_seconds = time.monotonic() - verification_started
     automatic = sum(i['op'] == 'action' and i.get('metadata', {}).get('origin') == 'automatic'
                     for i in program['instructions'])

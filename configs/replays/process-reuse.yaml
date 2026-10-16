@@ -1,0 +1,23 @@
+# 显式启用已验证的进程复用组合；固定历史以保持候选顺序。
+engine: vendor/sts2-cli
+dotnet: .local/runtime/dotnet/dotnet
+output: .local/data/replay/process-reuse
+workers: 3
+worker_timeout: 240
+search_limit: 64
+reload_limit: 40
+backtrack_limit: 256
+recovery: auto
+initialization: infer
+initialization_history: "off"
+session_reuse: true
+cache_adjacent: true
+replay_evidence_profile: core_v1
+probe_cache: .local/data/replay/initialization-probe-cache
+reuse: false
+verify: true
+diagnostics: failures
+sources:
+  - name: v7
+    manifest: data/replay-regression-40.json
+    allow_unknown_environment: false

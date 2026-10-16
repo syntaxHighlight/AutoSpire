@@ -44,6 +44,10 @@ def test_defaults_and_paths_are_relative_to_project_root(tmp_path: Path) -> None
         "diagnostics": "off",
         "initialization": "off",
         "initialization_history": "auto",
+        "session_reuse": False,
+        "cache_adjacent": False,
+        "probe_cache": None,
+        "replay_evidence_profile": "full",
     }
     json.dumps(config)
 
@@ -187,3 +191,12 @@ def test_initialization_history_path_is_optional_and_root_relative(tmp_path: Pat
     assert config['initialization_history'] == str(tmp_path / 'previous-batch')
     assert load_config(path, {}, root=tmp_path)['initialization_history'] == 'auto'
     assert load_config(path, {'initialization_history': 'off'}, root=tmp_path)['initialization_history'] == 'off'
+
+
+def test_session_reuse_requires_fixed_inference_history(tmp_path):
+    path = write_config(tmp_path)
+    with pytest.raises(ValueError, match='fixed history'):
+        load_config(path, {'initialization': 'infer', 'session_reuse': True}, root=tmp_path)
+    result = load_config(path, {'initialization': 'infer', 'session_reuse': True,
+                               'initialization_history': 'off'}, root=tmp_path)
+    assert result['session_reuse'] is True

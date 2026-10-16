@@ -25,6 +25,34 @@ from autospire.replay_next.batch import run_batch
 
 
 @pytest.mark.integration
+def test_persistent_batch_verifies_after_build_lanes_close(tmp_path):
+    root = Path(__file__).resolve().parents[2]
+    manifest = root / '.local/data/replay-regression-victories-v2/manifest.json'
+    engine, dotnet = os.environ.get('AUTOSPIRE_ENGINE'), os.environ.get('AUTOSPIRE_DOTNET')
+    if not engine or not dotnet or not manifest.exists():
+        pytest.skip('requires pinned sources and native engine')
+    sources = [row for row in json.loads(manifest.read_text())['runs']
+               if row['run_hash'] in {'ab86d673b028db0f', '6f7d841fbdf0bb23'}]
+    assert len(sources) == 2
+    cohort = tmp_path/'sources.json'
+    atomic_json(cohort, {'runs': sources})
+    config_path = tmp_path/'run.yaml'
+    config_path.write_text(yaml.safe_dump(dict(engine=engine, dotnet=dotnet, output=str(tmp_path/'output'),
+        workers=1, worker_timeout=90, session_reuse=True, verify=True, reuse=False,
+        sources=[dict(name='fixed', manifest=str(cohort))])))
+    config = load_config(config_path, {}, root=root)
+    report = run_batch(config, root)
+    assert all(row['verification_status'] == 'passed' and 'package' in row for row in report['rows'])
+    assert len({row['worker_pid'] for row in report['rows']}) == 1
+    assert max(row['process_reuse']['hits'] for row in report['rows']) > 0
+    assert all(row['verification_worker_pid'] != row['worker_pid'] for row in report['rows'])
+    assert sum(row['build_native_launches'] for row in report['rows']) >= 1
+    assert all(row['build_native_launches'] >= 0 and row['verification_native_launches'] >= 1
+               and row['native_launches'] == row['build_native_launches']+row['verification_native_launches']
+               for row in report['rows'])
+
+
+@pytest.mark.integration
 def test_batch_isolates_rejection_reuses_verified_ir_and_replays_without_sources(tmp_path, monkeypatch):
     root = Path(__file__).resolve().parents[2]
     manifest = root / ".local/data/replay-regression-victories-v2/manifest.json"
@@ -256,3 +284,53 @@ def test_batch_learns_only_for_subsequently_started_jobs(tmp_path, monkeypatch, 
             history_hash = hashlib.sha256(json.dumps(history, sort_keys=True).encode()).hexdigest()
             assert json.loads((Path(config['output']) / 'initialization-history' /
                                (history_hash + '.json')).read_text()) == history
+
+
+@pytest.mark.parametrize("trigger", ["completion", "submission"])
+def test_batch_interruption_cancels_queued_sources(tmp_path, monkeypatch, trigger):
+    from autospire.replay_next import batch
+    from autospire.replay_next.lane import WorkerLane
+
+    sources = [dict(run_hash=str(i), sha256=str(i)) for i in range(12)]
+    monkeypatch.setattr(batch, 'check_batch', lambda *args: dict(
+        source_count=len(sources), manifests={'test': dict(runs=sources)}))
+    monkeypatch.setattr(batch, 'identities', lambda *args, **kwargs: {'compiler': 'fixed'})
+    monkeypatch.setattr(batch, 'prepare_snapshot', lambda *args: tmp_path/'snapshot')
+    if trigger == 'submission':
+        submit = batch.concurrent.futures.ThreadPoolExecutor.submit
+        submitted = []
+        def interrupted_submit(pool, *args, **kwargs):
+            if submitted:
+                raise KeyboardInterrupt('cancel while submitting')
+            submitted.append(True)
+            return submit(pool, *args, **kwargs)
+        monkeypatch.setattr(batch.concurrent.futures.ThreadPoolExecutor, 'submit', interrupted_submit)
+    marker = tmp_path/'started.jsonl'
+    worker = '''
+import json, pathlib, sys, time
+for line in sys.stdin:
+    task = json.loads(line)
+    path = pathlib.Path(task['job_path'])
+    job = json.loads(path.read_text())
+    with open(sys.argv[1], 'a') as stream: stream.write(job['source']['run_hash']+'\\n')
+    time.sleep(.1)
+    row=dict(job_id=task['job_id'],run_hash=job['source']['run_hash'],compile_status='failed',
+             verification_status='not_run',replay_status='not_run',actions=0,completed_combats=0)
+    (path.parent/'result.json').write_text(json.dumps(row))
+    print(json.dumps(task),flush=True)
+'''
+    monkeypatch.setattr(batch, 'WorkerLane', lambda command, environment, log: WorkerLane(
+        [sys.executable, '-u', '-c', worker, str(marker)], environment, log))
+    config = dict(output=str(tmp_path/'output'), engine=str(tmp_path/'engine'), dotnet='dotnet',
+                  workers=1, worker_timeout=10, search_limit=32, backtrack_limit=256,
+                  recovery='auto', reload_limit=8, initialization='off', reuse=False,
+                  session_reuse=True)
+    def interrupt(event):
+        if event.get('completed') == 1:
+            raise KeyboardInterrupt('cancel after first source')
+    with pytest.raises(KeyboardInterrupt):
+        run_batch(config, tmp_path, on_progress=interrupt)
+    # The next source may already be in flight when completion is delivered;
+    # queued sources cannot launch after cancellation.
+    assert len(marker.read_text().splitlines() if marker.exists() else []) <= 2
+    assert not list((tmp_path/'output').glob('packages/**/*.json'))

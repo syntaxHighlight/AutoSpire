@@ -20,6 +20,9 @@ def client():
     value.allow_debug = False
     value.allow_replay_checkpoints = True
     value.allow_replay_reconstruction = False
+    value.allow_replay_session_reuse = False
+    value._replay_session_id = None
+    value._replay_evidence_profiles = []
     value._run_started = False
     value._replay_checkpoints_started = False
     value._replay_reconstruction_started = False

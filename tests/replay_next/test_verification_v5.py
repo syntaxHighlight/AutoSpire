@@ -50,3 +50,33 @@ def test_saved_hidden_state_and_restore_protocol_are_part_of_acceptance():
     assert accepted(original) == accepted(same)
     assert accepted(original) != accepted(changed)
     assert accepted(original) != accepted(original, epoch=2)
+
+
+def test_adjacent_cache_preserves_nested_capture_restore_transcript_and_input():
+    from autospire.replay_next.verification import Transcript
+
+    first, second, restored = frame(), frame(('c', 'd')), frame(('e', 'f'))
+    saved = dict(stage='pre_room', build_sha256='build', epoch=1,
+                 saved_projection={'rng': {'counter': 7}})
+    second['replay_evidence']['reconstruction_checkpoint'] = saved
+    restored['replay_evidence']['restored_reconstruction_checkpoint'] = dict(saved, old_epoch=1, epoch=2)
+    original = deepcopy([first, second, restored])
+    reference, cached = Transcript(), Transcript(cache_adjacent=True)
+    rows = [
+        (dict(op='action', action='choose', args={}), first, second,
+         dict(kind='action', parent=0, continuity=0, executed=True, completed=False)),
+        (dict(op='capture', name='save', mode='room'), second, second,
+         dict(kind='capture', continuity=0)),
+        (dict(op='restore', name='save'), second, restored,
+         dict(kind='restore', continuity=1, completed=True)),
+        (dict(op='action', action='select', args={}), restored, first,
+         dict(kind='action', parent=None, continuity=1, executed=True, completed=True)),
+    ]
+    for row in rows:
+        reference.observe(*row)
+        cached.observe(*row)
+        assert cached.positions == reference.positions
+    assert [first, second, restored] == original
+    independent = Transcript(cache_adjacent=True)
+    independent.observe(*rows[0])
+    assert independent.digest == reference.positions[0]

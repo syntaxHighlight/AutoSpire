@@ -1,6 +1,6 @@
 """Bounded source initialization inference, separate from action-object fallback."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from itertools import product
 from pathlib import Path
 from typing import Any
@@ -8,6 +8,7 @@ from typing import Any
 from autospire.game.engine import EngineClient
 from autospire.game.wire import ProtocolError
 from autospire.replay_next.preparation import SourcePreparation
+from autospire.replay_next.probe_cache import ProbeCache
 from autospire.replay_next.recovery import SourceRecovery, is_reload
 
 
@@ -190,7 +191,9 @@ def _prefix(row: dict[str, Any], rooms: list[dict[str, Any]]) -> int:
 
 
 def infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engine: Path,
-                         *, timeout: float, preparation: SourcePreparation | None = None) -> tuple[list[str] | None, dict[str, Any]]:
+                         *, timeout: float, preparation: SourcePreparation | None = None,
+                         probe_cache: ProbeCache | None = None,
+                         before_probe: Callable[[], None] | None = None) -> tuple[list[str] | None, dict[str, Any]]:
     """Select one concrete input, retaining ambiguity and assumptions in provenance.
 
     A mismatch ranks construction candidates; it is not a room validation gate.
@@ -210,12 +213,21 @@ def infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engi
     groups = _groups(start['character'], start['first_act'])
     representatives = [members[0] for members in groups.values()]
     context = {key: start[key] for key in ('character', 'seed', 'ascension', 'first_act')}
-    client = EngineClient(engine, timeout=timeout, allow_debug=True)
+    client: EngineClient | None = None
     support: dict[str, Any] = {}
     try:
+        def fetch(command: dict[str, Any]) -> dict[str, Any]:
+            nonlocal client
+            if client is None:
+                if before_probe is not None:
+                    before_probe()
+                client = EngineClient(engine, timeout=timeout, allow_debug=True)
+            return client.request(command)
+
         def probe(candidates: list[list[str]]) -> list[dict[str, Any]]:
-            response = client.request(dict(cmd='replay_initialization_probe', **context, candidates=candidates,
-                                           relic_targets=[t['id'] for t in treasures]))
+            command = dict(cmd='replay_initialization_probe', **context, candidates=candidates,
+                           relic_targets=[t['id'] for t in treasures])
+            response = probe_cache.request(command, fetch) if probe_cache is not None else fetch(command)
             if response.get('type') != 'replay_initialization_candidates' or response.get('version') != 1:
                 raise ProtocolError('unsupported initialization probe response')
             rows = response['rows']
@@ -258,7 +270,8 @@ def infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engi
                                 else 'source_evidence_then_fewest_locked_epochs'), ambiguous=len(survivors) > 1)
         return selected, evidence
     finally:
-        client.close()
+        if client is not None:
+            client.close()
 
 
 def content_candidates(locked: tuple[str, ...], domain: str, character: str,

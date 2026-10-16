@@ -31,6 +31,10 @@ RUN_REUSE_START_FIELDS = frozenset({
 
 
 class EngineClient:
+    # Process-local telemetry only; never used to decide execution or reuse.
+    process_launches = 0
+    _launch_lock = threading.Lock()
+
     def __init__(
         self,
         engine: Path,
@@ -40,6 +44,7 @@ class EngineClient:
         allow_replay_checkpoints: bool = False,
         allow_replay_reconstruction: bool = False,
         allow_run_reuse: bool = False,
+        allow_replay_session_reuse: bool = False,
     ) -> None:
         if type(allow_run_reuse) is not bool:
             raise ValueError("allow_run_reuse must be a boolean")
@@ -50,6 +55,12 @@ class EngineClient:
         self.allow_replay_checkpoints = allow_replay_checkpoints
         self.allow_replay_reconstruction = allow_replay_reconstruction
         self.allow_run_reuse = allow_run_reuse
+        if type(allow_replay_session_reuse) is not bool:
+            raise ValueError("allow_replay_session_reuse must be a boolean")
+        if allow_replay_session_reuse and (not allow_replay_checkpoints or allow_run_reuse):
+            raise ValueError("replay session reuse requires an exclusive checkpoint client")
+        self.allow_replay_session_reuse = allow_replay_session_reuse
+        self._replay_session_id: str | None = None
         self._run_started = False
         self._replay_checkpoints_started = False
         self._replay_reconstruction_started = False
@@ -72,6 +83,8 @@ class EngineClient:
             text=True,
             bufsize=1,
         )
+        with EngineClient._launch_lock:
+            EngineClient.process_launches += 1
         assert self._process.stdout is not None and self._process.stderr is not None
         self._threads = [
             threading.Thread(target=self._drain, args=(self._process.stdout, False), daemon=True),
@@ -83,8 +96,13 @@ class EngineClient:
             ready = self._receive()
             if ready.get("type") != "ready":
                 raise EngineError("missing ready handshake")
+            self._replay_evidence_profiles = ready.get("replay_evidence_profiles", [])
             self._automatic_version = ready.get("automatic_advance_version")
             self._replay_execution_version = ready.get("replay_execution_version")
+            if allow_replay_session_reuse:
+                version = ready.get("replay_session_reuse_version")
+                if type(version) is not int or version != 1:
+                    raise EngineError("engine does not support replay session reuse version 1")
             if allow_run_reuse:
                 version = ready.get("run_reuse_version")
                 if type(version) is not int or version != RUN_REUSE_VERSION:
@@ -144,6 +162,10 @@ class EngineClient:
     def _request(self, command: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             operation = command.get("cmd")
+            if operation == "end_replay_session":
+                if (not self.allow_replay_session_reuse or self._replay_session_id is None
+                        or set(command) != {"cmd"}):
+                    raise ProtocolError("no exclusive replay session to end")
             if operation == "advance":
                 from autospire.game.automatic import AUTOMATIC_POLICY_VERSION, MAX_AUTOMATIC_STEPS
 
@@ -160,6 +182,14 @@ class EngineClient:
                     raise ProtocolError("no current decision for automatic advance")
                 if command.get("revision") != ActionSpace.from_response(self.current).revision:
                     raise ProtocolError("stale automatic advance revision")
+            if "replay_evidence_profile" in command:
+                profile = command["replay_evidence_profile"]
+                if (operation != "start_run" or not isinstance(profile, str)
+                        or profile not in ("full", "core_v1")
+                        or command.get("replay_evidence") is not True
+                        or not isinstance(self._replay_evidence_profiles, list)
+                        or profile not in self._replay_evidence_profiles):
+                    raise ProtocolError("unsupported replay evidence profile")
             checkpoint_start = False
             reconstruction_start = False
             if "reuse_completed_run" in command:
@@ -235,7 +265,7 @@ class EngineClient:
                 operation
                 not in {"start_run", "action", "replay_action", "advance", "get_map", "quit", "restore_replay_checkpoint",
                         "restore_reconstruction_checkpoint", "reload_reconstruction_checkpoint",
-                        "import_reconstruction_reload"}
+                        "import_reconstruction_reload", "end_replay_session"}
                 and not self.allow_debug
             ):
                 raise ProtocolError("debug command is not a policy operation")
@@ -255,9 +285,31 @@ class EngineClient:
             self.current = None
             assert self._process.stdin is not None
             try:
-                self._process.stdin.write(json.dumps(command) + "\n")
+                wire_command = command
+                if self.allow_replay_session_reuse:
+                    if operation == "start_run":
+                        if not checkpoint_start:
+                            raise ProtocolError("replay session reuse requires a checkpoint start")
+                        wire_command = dict(cmd="begin_replay_session", version=1, start=command)
+                    else:
+                        wire_command = dict(cmd="replay_session", session_id=self._replay_session_id,
+                                            command=command)
+                self._process.stdin.write(json.dumps(wire_command) + "\n")
                 self._process.stdin.flush()
                 response = self._receive()
+                if self.allow_replay_session_reuse:
+                    identity = response.get("replay_session_id")
+                    if (not isinstance(identity, str) or not identity
+                            or (operation != "start_run" and identity != self._replay_session_id)):
+                        raise ProtocolError("replay session response identity mismatch")
+                    self._replay_session_id = identity
+                    if operation == "end_replay_session":
+                        if response.get("type") != "replay_session_ended" or response.get("reusable") is not True:
+                            raise ProtocolError("replay session did not end cleanly")
+                        self._replay_session_id = None
+                        self._run_started = False
+                        self._replay_checkpoints_started = False
+                        self._replay_reconstruction_started = False
                 if operation == "start_run":
                     self._run_started = True
                     self._replay_checkpoints_started = checkpoint_start
@@ -270,6 +322,14 @@ class EngineClient:
             except BaseException:
                 self.close()
                 raise
+
+    def end_replay_session(self) -> dict[str, Any]:
+        """End the private session; native ownership checks alone authorize reuse."""
+        return self.request({"cmd": "end_replay_session"})
+
+    @property
+    def pid(self) -> int:
+        return self._process.pid
 
     def restore_replay_checkpoint(
         self, checkpoint_id: str, *, expected_epoch: int

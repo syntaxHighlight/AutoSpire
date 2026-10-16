@@ -21,6 +21,10 @@ _DEFAULTS: dict[str, Any] = {
     "include_noncombat": True,
     "reuse": True,
     "verify": False,
+    "session_reuse": False,
+    "cache_adjacent": False,
+    "replay_evidence_profile": "full",
+    "probe_cache": None,
     "diagnostics": "off",
 }
 _REQUIRED = {"engine", "dotnet", "output", "sources"}
@@ -76,6 +80,8 @@ def load_config(
         config["initialization_history"] = _path(config["initialization_history"], root=root, label="initialization_history")
     if config.get("profiles") is not None:
         config["profiles"] = _path(config["profiles"], root=root, label="profiles")
+    if config['probe_cache'] is not None:
+        config['probe_cache'] = _path(config['probe_cache'], root=root, label='probe_cache')
     if config["diagnostics"] not in ("off", "failures"):
         raise ValueError("diagnostics must be 'off' or 'failures'")
     for key in ("workers", "reload_limit", "search_limit", "backtrack_limit"):
@@ -91,12 +97,19 @@ def load_config(
         or timeout <= 0
     ):
         raise ValueError("worker_timeout must be a positive finite number")
+    if config["replay_evidence_profile"] not in ("full", "core_v1"):
+        raise ValueError("unsupported replay evidence profile")
     if config["initialization"] not in ("off", "infer"):
         raise ValueError("initialization must be off or infer")
     if config["recovery"] not in ("auto", "off"):
         raise ValueError("recovery must be 'auto' or 'off'")
-    for key in ("include_noncombat", "reuse", "verify"):
+    for key in ("include_noncombat", "reuse", "verify", "session_reuse", "cache_adjacent"):
         config[key] = _boolean(config[key], key)
+    if (config['session_reuse'] and config['initialization'] == 'infer'
+            and config['initialization_history'] == 'auto'):
+        raise ValueError('session_reuse requires initialization_history=off or a fixed history path')
+    if config['session_reuse'] and config['workers'] > 3:
+        raise ValueError('replay session reuse supports at most 3 native worker lanes')
     sources = config["sources"]
     if not isinstance(sources, list) or not sources:
         raise ValueError("sources must be a nonempty list")

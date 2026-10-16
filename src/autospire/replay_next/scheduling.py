@@ -48,7 +48,7 @@ def run_attempt(create: Callable[[], SourceCompiler]) -> Attempt:
     """Translate execution errors once; a source reload is not a new candidate."""
     try:
         compiler = create()
-    except EngineError as error:
+    except (EngineError, BudgetExceeded) as error:
         return Attempt(None, fault(error))
     try:
         resume_index = 0

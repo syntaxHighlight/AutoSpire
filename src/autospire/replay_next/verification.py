@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from autospire.replay_next.execution import replay_program, visible
+from autospire.replay_next.host import ReplayEngineHost
 
 
 def digest(value: Any) -> str:
@@ -98,9 +99,23 @@ def save_identity(frame: dict[str, Any], operation: str) -> dict[str, Any]:
 
 
 class Transcript:
-    def __init__(self) -> None:
+    def __init__(self, *, cache_adjacent: bool = False) -> None:
         self.digest = digest([])
         self.positions: list[str] = []
+        self.cache_adjacent = cache_adjacent
+        self._frame: dict[str, Any] | None = None
+        self._state: dict[str, Any] | None = None
+
+    def _canonical(self, frame: dict[str, Any]) -> dict[str, Any]:
+        # Executor replaces wire frames; its consumers treat them as read-only.
+        # A strong reference prevents id reuse, and only the adjacent frame lives here.
+        if self.cache_adjacent and frame is self._frame:
+            assert self._state is not None
+            return self._state
+        state = canonical_state(frame)
+        if self.cache_adjacent:
+            self._frame, self._state = frame, state
+        return state
 
     def observe(self, instruction: dict[str, Any], before: dict[str, Any],
                 after: dict[str, Any], record: dict[str, Any]) -> None:
@@ -109,17 +124,24 @@ class Transcript:
                  if k in record}
         if instruction["op"] in {"capture", "restore"}:
             scope["save"] = save_identity(after, instruction["op"])
-        self.digest = digest([self.digest, command, canonical_state(before),
-                              canonical_state(after), scope])
+        if instruction['op'] == 'restore':
+            self._frame = self._state = None
+        self.digest = digest([self.digest, command, self._canonical(before),
+                              self._canonical(after), scope])
+        if instruction['op'] == 'restore':
+            self._frame = self._state = None
         self.positions.append(self.digest)
 
 
 def verify_program(program: dict[str, Any], engine: Path, *, timeout: float = 30,
                    expected_digest: str | None = None,
-                   retain_observations: bool = False) -> dict[str, Any]:
-    transcript = Transcript()
+                   retain_observations: bool = False,
+                   host: ReplayEngineHost | None = None,
+                   cache_adjacent: bool = False) -> dict[str, Any]:
+    transcript = Transcript(cache_adjacent=cache_adjacent)
     result = replay_program(program, engine, timeout=timeout,
-                            retain_observations=retain_observations, observer=transcript.observe)
+                            retain_observations=retain_observations, observer=transcript.observe,
+                            **(dict(host=host) if host is not None else {}))
     if expected_digest is not None and transcript.digest != expected_digest:
         raise ReplayMismatch('independent replay result mismatch')
     return dict(result, digest=transcript.digest)

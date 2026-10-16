@@ -1,0 +1,2434 @@
+{
+  "start": {
+    "ascension": 1,
+    "character": "Defect",
+    "cmd": "start_run",
+    "first_act": "OVERGROWTH",
+    "replay_checkpoints": true,
+    "replay_evidence": true,
+    "replay_locked_epochs": [
+      "DEFECT7_EPOCH"
+    ],
+    "replay_reconstruction": true,
+    "replay_reward_checkpoints": false,
+    "seed": "AHXFYS8ZSHH2",
+    "unlock_profile": "all"
+  },
+  "instructions": [
+    {
+      "action": "choose_option",
+      "args": {
+        "option_index": 2
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 7,
+          "sequence": 7
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_map_node",
+      "args": {
+        "col": 3,
+        "row": 1
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 13,
+          "sequence": 13
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 27,
+          "sequence": 27
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 3
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 29,
+          "sequence": 29
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 36,
+          "sequence": 36
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 4,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 49,
+          "sequence": 49
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 51,
+          "sequence": 51
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 53,
+          "sequence": 53
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 62,
+          "sequence": 62
+        },
+        "inference": "orb_passive:LIGHTNING_ORB",
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 65,
+          "sequence": 65
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 66,
+          "sequence": 66
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_card_reward",
+      "args": {
+        "card_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 66,
+          "sequence": 66
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "leave_rewards",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 70,
+          "sequence": 70
+        },
+        "origin": "automatic"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_map_node",
+      "args": {
+        "col": 3,
+        "row": 2
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 70,
+          "sequence": 70
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "choose_option",
+      "args": {
+        "option_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 74,
+          "sequence": 74
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 76,
+          "sequence": 76
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_map_node",
+      "args": {
+        "col": 2,
+        "row": 3
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 79,
+          "sequence": 79
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "choose_option",
+      "args": {
+        "option_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 81,
+          "sequence": 81
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_map_node",
+      "args": {
+        "col": 3,
+        "row": 4
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 86,
+          "sequence": 86
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 98,
+          "sequence": 98
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 100,
+          "sequence": 100
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 102,
+          "sequence": 102
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 107,
+          "sequence": 107
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 3
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 121,
+          "sequence": 121
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 3
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 123,
+          "sequence": 123
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 125,
+          "sequence": 125
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 130,
+          "sequence": 130
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 146,
+          "sequence": 146
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 148,
+          "sequence": 148
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 151,
+          "sequence": 151
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 159,
+          "sequence": 159
+        },
+        "inference": "orb_passive:LIGHTNING_ORB",
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 162,
+          "sequence": 162
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 163,
+          "sequence": 163
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_card_reward",
+      "args": {
+        "card_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 163,
+          "sequence": 163
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "leave_rewards",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 167,
+          "sequence": 167
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_map_node",
+      "args": {
+        "col": 2,
+        "row": 5
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 167,
+          "sequence": 167
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 181,
+          "sequence": 181
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 183,
+          "sequence": 183
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 185,
+          "sequence": 185
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 190,
+          "sequence": 190
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 4
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 204,
+          "sequence": 204
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 3,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 206,
+          "sequence": 206
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 208,
+          "sequence": 208
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 215,
+          "sequence": 215
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 4
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 229,
+          "sequence": 229
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 231,
+          "sequence": 231
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 233,
+          "sequence": 233
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 242,
+          "sequence": 242
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 256,
+          "sequence": 256
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 258,
+          "sequence": 258
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 265,
+          "sequence": 265
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 266,
+          "sequence": 266
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_card_reward",
+      "args": {
+        "card_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 266,
+          "sequence": 266
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "leave_rewards",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 270,
+          "sequence": 270
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_map_node",
+      "args": {
+        "col": 2,
+        "row": 6
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 270,
+          "sequence": 270
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "choose_option",
+      "args": {
+        "option_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 274,
+          "sequence": 274
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_map_node",
+      "args": {
+        "col": 2,
+        "row": 7
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 278,
+          "sequence": 278
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 291,
+          "sequence": 291
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 293,
+          "sequence": 293
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 295,
+          "sequence": 295
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 304,
+          "sequence": 304
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 316,
+          "sequence": 316
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 319,
+          "sequence": 319
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 321,
+          "sequence": 321
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 328,
+          "sequence": 328
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 342,
+          "sequence": 342
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 3,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 344,
+          "sequence": 344
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 346,
+          "sequence": 346
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 348,
+          "sequence": 348
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 359,
+          "sequence": 359
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 3
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 373,
+          "sequence": 373
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 3
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 375,
+          "sequence": 375
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 377,
+          "sequence": 377
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 384,
+          "sequence": 384
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 399,
+          "sequence": 399
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 3
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 401,
+          "sequence": 401
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 403,
+          "sequence": 403
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "use_potion",
+      "args": {
+        "potion_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 406,
+          "sequence": 406
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 417,
+          "sequence": 417
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 432,
+          "sequence": 432
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 3,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 437,
+          "sequence": 437
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 439,
+          "sequence": 439
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 451,
+          "sequence": 451
+        },
+        "inference": "orb_passive:LIGHTNING_ORB",
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 457,
+          "sequence": 457
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 459,
+          "sequence": 459
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 461,
+          "sequence": 461
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 463,
+          "sequence": 463
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_card_reward",
+      "args": {
+        "card_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 463,
+          "sequence": 463
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "leave_rewards",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 466,
+          "sequence": 466
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_map_node",
+      "args": {
+        "col": 3,
+        "row": 8
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 467,
+          "sequence": 467
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "choose_option",
+      "args": {
+        "option_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 469,
+          "sequence": 469
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_map_node",
+      "args": {
+        "col": 2,
+        "row": 9
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 472,
+          "sequence": 472
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_map_node",
+      "args": {
+        "col": 1,
+        "row": 10
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 478,
+          "sequence": 478
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 491,
+          "sequence": 491
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 493,
+          "sequence": 493
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 496,
+          "sequence": 496
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 501,
+          "sequence": 501
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 3
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 517,
+          "sequence": 517
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 3,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 519,
+          "sequence": 519
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 521,
+          "sequence": 521
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 525,
+          "sequence": 525
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 531,
+          "sequence": 531
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 554,
+          "sequence": 554
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 556,
+          "sequence": 556
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 559,
+          "sequence": 559
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 566,
+          "sequence": 566
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 590,
+          "sequence": 590
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 592,
+          "sequence": 592
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 599,
+          "sequence": 599
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 601,
+          "sequence": 601
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 602,
+          "sequence": 602
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_card_reward",
+      "args": {
+        "card_index": 1
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 602,
+          "sequence": 602
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "leave_rewards",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 606,
+          "sequence": 606
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_map_node",
+      "args": {
+        "col": 2,
+        "row": 11
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 606,
+          "sequence": 606
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "choose_option",
+      "args": {
+        "option_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 610,
+          "sequence": 610
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_map_node",
+      "args": {
+        "col": 2,
+        "row": 12
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 613,
+          "sequence": 613
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "choose_option",
+      "args": {
+        "option_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 619,
+          "sequence": 619
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_cards",
+      "args": {
+        "indices": "12"
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 622,
+          "sequence": 622
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_map_node",
+      "args": {
+        "col": 2,
+        "row": 13
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 627,
+          "sequence": 627
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 643,
+          "sequence": 643
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 645,
+          "sequence": 645
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 647,
+          "sequence": 647
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 650,
+          "sequence": 650
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 659,
+          "sequence": 659
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 675,
+          "sequence": 675
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_cards",
+      "args": {
+        "indices": "2"
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 680,
+          "sequence": 680
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 4
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 683,
+          "sequence": 683
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 3
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 685,
+          "sequence": 685
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 688,
+          "sequence": 688
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 695,
+          "sequence": 695
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 4,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 715,
+          "sequence": 715
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 717,
+          "sequence": 717
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 3,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 720,
+          "sequence": 720
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 722,
+          "sequence": 722
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 730,
+          "sequence": 730
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 731,
+          "sequence": 731
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_card_reward",
+      "args": {
+        "card_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 731,
+          "sequence": 731
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "leave_rewards",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 735,
+          "sequence": 735
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_map_node",
+      "args": {
+        "col": 3,
+        "row": 14
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 735,
+          "sequence": 735
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 751,
+          "sequence": 751
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 754,
+          "sequence": 754
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 756,
+          "sequence": 756
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 759,
+          "sequence": 759
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 770,
+          "sequence": 770
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 788,
+          "sequence": 788
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "select_cards",
+      "args": {
+        "indices": "2"
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 793,
+          "sequence": 793
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 4
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 796,
+          "sequence": 796
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 798,
+          "sequence": 798
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 801,
+          "sequence": 801
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 803,
+          "sequence": 803
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 805,
+          "sequence": 805
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 820,
+          "sequence": 820
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 840,
+          "sequence": 840
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 2
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 852,
+          "sequence": 852
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 2
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 856,
+          "sequence": 856
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 865,
+          "sequence": 865
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 884,
+          "sequence": 884
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 890,
+          "sequence": 890
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 892,
+          "sequence": 892
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      },
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 894,
+          "sequence": 894
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    },
+    {
+      "action": "end_turn",
+      "args": {},
+      "metadata": {
+        "at": {
+          "attempt": 0,
+          "index": 905,
+          "sequence": 905
+        },
+        "origin": "source"
+      },
+      "op": "action"
+    }
+  ]
+}

@@ -52,6 +52,7 @@ _START['properties']['replay_locked_epochs'] = {
     'type': 'array', 'uniqueItems': True, 'maxItems': 18,
     'items': {'type': 'string', 'pattern': r'^(?:(?:IRONCLAD|SILENT|REGENT|NECROBINDER|DEFECT)[2-7]|RELIC[1-5]|POTION[12]|EVENT[1-3]|DARV|OROBAS)_EPOCH$'},
 }
+_START["properties"]["replay_evidence_profile"] = {"enum": ["full", "core_v1"]}
 _INDEX = {'type': 'integer', 'minimum': 0, 'maximum': 2**31 - 1}
 _ARGS: dict[str, dict[str, Any]] = {
     'choose_option': {'option_index': _INDEX},

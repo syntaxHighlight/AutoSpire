@@ -52,6 +52,8 @@ class SourceCompiler:
         source_recovery: SourceRecovery | None = None,
         preparation: SourcePreparation | None = None,
         crystal_searches: dict[Any, CrystalSearch] | None = None,
+        cache_adjacent: bool = False,
+        crystal_context: Any = None,
     ) -> None:
         self.logs = logs
         self.executor = executor
@@ -68,7 +70,7 @@ class SourceCompiler:
         self.deck: dict[int, str] = {}
         self.alignment = SourceAlignment(logs, preparation)
         self.consumed: set[int] = set()
-        self.transcript = Transcript()
+        self.transcript = Transcript(cache_adjacent=cache_adjacent)
         self.executor.observer = self.transcript.observe
         self.actions = SourceActions(self)
         self.combat_inputs = CombatInputs(self)
@@ -82,6 +84,7 @@ class SourceCompiler:
         self.attempt = 0
         self.abandoned = self.source_recovery.abandoned
         self.discarded_attempts: list[dict[str, Any]] = []
+        self.crystal_context = crystal_context
         self.crystal_searches = crystal_searches if crystal_searches is not None else {}
         self.crystal_choice: tuple[str, int] | None = None
         self.crystal_runs: list[dict[str, Any]] = []
@@ -101,7 +104,7 @@ class SourceCompiler:
         if cache_key not in self.crystal_searches:
             self.crystal_searches[cache_key] = CrystalSearch(board, needs,
                 potion_previews=data.get('potion_previews'), required_potions=potions,
-                preferred_card_order=hint)
+                preferred_card_order=hint, context=self.crystal_context)
         search = self.crystal_searches[cache_key]
         key = f'{index}:crystal_sphere'
         rank = self.plan.setdefault(key, 0)
