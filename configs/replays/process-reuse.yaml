@@ -2,6 +2,8 @@
 engine: vendor/sts2-cli
 dotnet: .local/runtime/dotnet/dotnet
 output: .local/data/replay/process-reuse
+output_mode: runs
+snapshot_store: .local/data/replay/shared
 workers: 3
 worker_timeout: 240
 search_limit: 64
@@ -15,7 +17,6 @@ cache_adjacent: true
 replay_evidence_profile: core_v1
 probe_cache: .local/data/replay/initialization-probe-cache
 reuse: false
-verify: true
 diagnostics: failures
 sources:
   - name: v7

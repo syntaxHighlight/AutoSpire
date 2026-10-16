@@ -1,6 +1,7 @@
 """Content-bound verification and single-file atomic IR publication."""
 
 import importlib.metadata
+import fcntl
 import json
 import os
 import platform
@@ -85,11 +86,21 @@ def identities(engine: Path, *, dotnet: Path | None = None) -> dict[str, str]:
 
 def prepare_snapshot(output: Path, engine: Path) -> Path:
     """Freeze the worker's declared dependencies, independent of run configuration."""
+    if output.resolve().is_relative_to(engine.resolve()):
+        raise ValueError('snapshot store cannot be inside the engine directory')
     files = {"snapshot/src/autospire/" + p: source
              for p, source in source_files(sum(CODE.values(), ())).items()}
     files.update({"engine/" + str(p.relative_to(engine)): p for p in engine.rglob("*") if p.is_file()})
     fingerprints = {p: file_hash(source) for p, source in files.items()}
     snapshot = output / "snapshots" / digest(fingerprints)
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    with (snapshot.parent / (snapshot.name + '.lock')).open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _publish_snapshot(snapshot, files, fingerprints)
+    return snapshot
+
+
+def _publish_snapshot(snapshot: Path, files: dict[str, Path], fingerprints: dict[str, str]) -> None:
     if snapshot.exists():
         if (json.loads((snapshot / "snapshot.json").read_text()) != fingerprints
                 or any(file_hash(snapshot / p) != sha for p, sha in fingerprints.items())):
@@ -102,7 +113,6 @@ def prepare_snapshot(output: Path, engine: Path) -> Path:
                 raise ValueError("runtime files changed while freezing")
             atomic_json(staging / "snapshot.json", fingerprints)
             staging.replace(snapshot)
-    return snapshot
 
 
 def source_report(source: dict[str, Any], package: dict[str, Any] | None = None,

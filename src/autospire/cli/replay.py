@@ -14,8 +14,10 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("command", choices=["check", "run", "status", "report", "audit", "validate", "replay"])
-    parser.add_argument("--config", type=Path, default=ROOT / "configs/replays/ir-victories.yaml")
+    parser.add_argument("command", choices=["check", "run", "resume", "runs", "status", "report", "audit", "replay"])
+    parser.add_argument('--run-id', help='status/report/audit 选择已有运行；省略时选择最近一次')
+    parser.add_argument("--config", type=Path,
+                        help="共享 YAML 配置；批次命令默认 configs/replays/ir-victories.yaml")
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--engine", type=Path)
@@ -30,8 +32,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reload-limit", type=int)
     parser.add_argument("--recovery", choices=["auto", "off"])
     parser.add_argument("--reuse", action=argparse.BooleanOptionalAction, default=None)
-    parser.add_argument("--verify", action=argparse.BooleanOptionalAction, default=None,
-                        help="构建后额外独立复播验收（默认关闭）")
+    parser.add_argument("--session-reuse", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--cache-adjacent", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument("--replay-evidence-profile", choices=["full", "core_v1"])
+    parser.add_argument("--probe-cache", type=Path)
     parser.add_argument("--package", type=Path)
     parser.add_argument("--records", type=Path, help="optional execution records JSON")
     parser.add_argument('--progress', action=argparse.BooleanOptionalAction, default=True,
@@ -40,9 +44,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--baseline', type=Path, help='audit 使用的旧实现基线')
     args = parser.parse_args(argv)
     try:
+        from autospire.replay.config import load_config
+        from autospire.replay_next.runs import list_runs, resolve_run
+
+        if args.run_id is not None and args.command not in {'status', 'report', 'audit', 'resume'}:
+            parser.error('--run-id only applies to status/report/audit/resume')
+
         if args.command in {"validate", "replay"}:
+            if any(getattr(args, key) is not None for key in
+                   ('session_reuse', 'cache_adjacent', 'replay_evidence_profile', 'probe_cache')):
+                parser.error("构建优化覆盖参数仅用于批次；单包复播遵循包内 start 并使用 fresh 进程")
+            if args.config is not None:
+                config = load_config(args.config, dict(engine=args.engine, dotnet=args.dotnet), root=ROOT)
+                args.engine, args.dotnet = Path(config['engine']), Path(config['dotnet'])
             if args.package is None or args.engine is None:
-                parser.error("validate/replay require --package and --engine")
+                parser.error("validate/replay require --package and --engine (or --config)")
             if args.dotnet:
                 os.environ["AUTOSPIRE_DOTNET"] = str(args.dotnet.resolve())
             if args.command == "validate":
@@ -55,21 +71,34 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
 
-        from autospire.replay.config import load_config
         from autospire.replay_next.batch import RUN_FORMAT, check_batch, run_batch
 
         overrides = {key: getattr(args, key) for key in ("output", "engine", "dotnet", "workers",
-                     "worker_timeout", "search_limit", "backtrack_limit", "reload_limit", "recovery", "reuse", "initialization", "initialization_history", "verify")}
+                     "worker_timeout", "search_limit", "backtrack_limit", "reload_limit", "recovery", "reuse", "initialization", "initialization_history",
+                     "session_reuse", "cache_adjacent", "replay_evidence_profile", "probe_cache")}
         if args.manifest:
             overrides["sources"] = [dict(name="v7", manifest=str(args.manifest), allow_unknown_environment=False)]
-        config = load_config(args.config, overrides, root=ROOT)
-        if args.command in {'audit', 'status', 'report'}:
-            output = Path(config['output'])
+        config = load_config(args.config or ROOT / "configs/replays/ir-victories.yaml", overrides, root=ROOT)
+        if args.command == 'runs':
+            print(json.dumps(list_runs(Path(config['output'])), ensure_ascii=False, indent=2))
+            return 0
+        if args.command in {'audit', 'status', 'report', 'resume'}:
+            output = resolve_run(Path(config['output']), args.run_id,
+                                 prefer_latest=config['output_mode'] == 'runs')
+            config['output'] = str(output)
             if not (output / 'run.json').is_file():
                 raise ValueError(
                     f'目录 {output} 中没有运行记录 run.json。check 只做预检查，不生成批次结果。'
                     f'请先运行 python -m autospire.cli.replay run --output {shlex.quote(str(output))}，'
                     '或用 --output 指向已有运行目录；audit 请在 run 完成后执行。')
+        if args.command == 'resume':
+            saved = json.loads((Path(config['output'])/'run.json').read_text())
+            if saved.get('format') != RUN_FORMAT:
+                raise ValueError('not an IR batch output')
+            with ir_progress(enabled=args.progress) as update:
+                report = run_batch(saved['config'], ROOT, on_progress=update, resume=True)
+            print(json.dumps(dict(output=report['output'], **report['summary']), ensure_ascii=False, indent=2))
+            return 0
         if args.command == 'audit':
             from autospire.replay_next.audit import audit
 
@@ -93,7 +122,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             with ir_progress(enabled=args.progress) as update:
                 report = run_batch(config, ROOT, on_progress=update)
-            result = dict(output=config["output"], **report["summary"])
+            result = dict(output=report.get('output', config["output"]), **report["summary"])
+            if report.get('run_id') is not None:
+                result['run_id'] = report['run_id']
         print(json.dumps(result, ensure_ascii=False, indent=2))
         if args.command == 'audit' and report.get('audit_errors', 0):
             return 1

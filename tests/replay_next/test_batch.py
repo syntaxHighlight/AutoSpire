@@ -25,7 +25,7 @@ from autospire.replay_next.batch import run_batch
 
 
 @pytest.mark.integration
-def test_persistent_batch_verifies_after_build_lanes_close(tmp_path):
+def test_persistent_batch_publishes_executed_ir_without_extra_verification(tmp_path):
     root = Path(__file__).resolve().parents[2]
     manifest = root / '.local/data/replay-regression-victories-v2/manifest.json'
     engine, dotnet = os.environ.get('AUTOSPIRE_ENGINE'), os.environ.get('AUTOSPIRE_DOTNET')
@@ -38,18 +38,16 @@ def test_persistent_batch_verifies_after_build_lanes_close(tmp_path):
     atomic_json(cohort, {'runs': sources})
     config_path = tmp_path/'run.yaml'
     config_path.write_text(yaml.safe_dump(dict(engine=engine, dotnet=dotnet, output=str(tmp_path/'output'),
-        workers=1, worker_timeout=90, session_reuse=True, verify=True, reuse=False,
+        workers=1, worker_timeout=90, session_reuse=True, reuse=False,
         sources=[dict(name='fixed', manifest=str(cohort))])))
     config = load_config(config_path, {}, root=root)
     report = run_batch(config, root)
-    assert all(row['verification_status'] == 'passed' and 'package' in row for row in report['rows'])
+    assert all('verification_status' not in row and 'package' in row for row in report['rows'])
     assert len({row['worker_pid'] for row in report['rows']}) == 1
     assert max(row['process_reuse']['hits'] for row in report['rows']) > 0
-    assert all(row['verification_worker_pid'] != row['worker_pid'] for row in report['rows'])
-    assert sum(row['build_native_launches'] for row in report['rows']) >= 1
-    assert all(row['build_native_launches'] >= 0 and row['verification_native_launches'] >= 1
-               and row['native_launches'] == row['build_native_launches']+row['verification_native_launches']
-               for row in report['rows'])
+    assert sum(row['native_launches'] for row in report['rows']) == 1
+    assert not (tmp_path/'output/.candidates').exists()
+
 
 
 @pytest.mark.integration
@@ -80,7 +78,7 @@ def test_batch_isolates_rejection_reuses_verified_ir_and_replays_without_sources
     config_path = tmp_path / "run.yaml"
     config_path.write_text(yaml.safe_dump(dict(
         engine=engine, dotnet=dotnet, output=str(tmp_path / "run"), workers=2,
-        worker_timeout=60, search_limit=64, verify=True, sources=[dict(name="fixed", manifest=str(cohort))])))
+        worker_timeout=60, search_limit=64, sources=[dict(name="fixed", manifest=str(cohort))])))
     config = load_config(config_path, {}, root=root)
     progress = []
     def observe(event):
@@ -94,11 +92,11 @@ def test_batch_isolates_rejection_reuses_verified_ir_and_replays_without_sources
     assert saved_run['options']['time_budget'] == config['worker_timeout'] * 0.75
     assert [e['completed'] for e in progress if e['phase'] == 'running'] == [0, 1, 2, 3]
     assert progress[-1]['phase'] == 'complete'
-    assert progress[-1]['verified'] == 1
+    assert 'verified' not in progress[-1]
     assert progress[-1]['unpublished'] == 2
     rows = {row["run_hash"]: row for row in first["rows"]}
     good = rows[source["run_hash"]]
-    assert good["verification_status"] == "passed"
+    assert "verification_status" not in good
     assert good["source_win_label"] == 1
     assert good["native_result"] == "victory"
     assert rows["unsupported_v6"]["compile_status"] == "rejected"
@@ -147,7 +145,7 @@ assert all(Path(module.__file__).is_relative_to(sys.argv[1])
     with pytest.raises(ValueError, match="content hash"):
         read_package(broken)
     timed_out = run_batch(dict(config, output=str(tmp_path / "timed-out"), worker_timeout=0.01), root)
-    assert all(row["verification_status"] == "not_run" and "package" not in row
+    assert all("verification_status" not in row and "package" not in row
                and row["worker_error"] == "worker_timeout" for row in timed_out["rows"])
     (snapshot / "snapshot/src/autospire/replay_next/compiler.py").write_text("# corrupted frozen code\n")
     with pytest.raises(ValueError, match="frozen runtime files changed"):

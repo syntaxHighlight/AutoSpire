@@ -28,7 +28,7 @@ def test_run_uses_ir_default_and_keeps_stdout_machine_readable(monkeypatch, caps
     assert json.loads(output.out) == dict(output=str(tmp_path), sources=2, completed_combats=18)
     if progress:
         assert '2/2' in output.err
-        assert '战斗 18' in output.err
+        assert '战斗 18' in ' '.join(output.err.split())
     else:
         assert output.err == ''
 
@@ -96,3 +96,93 @@ def test_missing_batch_explains_how_to_start_without_creating_output(command, tm
     assert str(output) in captured.err
     assert captured.out == ''
     assert not output.exists()
+
+
+@pytest.mark.parametrize('command', ['replay'])
+@pytest.mark.parametrize('override', [False, True])
+def test_single_package_uses_config_runtime_without_batch_output(monkeypatch, tmp_path, command, override):
+    import os
+    from autospire.cli import replay
+
+    monkeypatch.setattr(replay, 'ROOT', tmp_path)
+    monkeypatch.setenv('AUTOSPIRE_DOTNET', 'previous-runtime')
+    config = tmp_path / 'run.yaml'
+    config.write_text(json.dumps(dict(engine='engine', dotnet='dotnet', output='batch-output',
+        sources=[dict(name='fixed', manifest='sources.json')],
+        session_reuse=True, replay_evidence_profile='core_v1')))
+    package = tmp_path / 'package.json'
+    package.write_text('original package')
+    expected_engine = tmp_path / ('override-engine' if override else 'engine')
+    expected_dotnet = tmp_path / ('override-dotnet' if override else 'dotnet')
+
+    def execute(path, engine, **kwargs):
+        assert path == package
+        assert engine == expected_engine
+        assert os.environ['AUTOSPIRE_DOTNET'] == str(expected_dotnet)
+        assert kwargs == ({'output': None} if command == 'validate' else {})
+        return {'verification_status': 'passed', 'records': []}
+
+    monkeypatch.setattr(replay, 'revalidate_package' if command == 'validate' else 'replay_package', execute)
+    args = [command, '--config', 'run.yaml', '--package', str(package)]
+    if override:
+        args += ['--engine', 'override-engine', '--dotnet', 'override-dotnet']
+    assert main(args) == 0
+    assert package.read_text() == 'original package'
+    assert not (tmp_path / 'batch-output').exists()
+
+
+def test_batch_optimization_flags_override_shared_config(monkeypatch, tmp_path):
+    def check(config, root):
+        assert not config['session_reuse']
+        assert not config['cache_adjacent']
+        assert config['replay_evidence_profile'] == 'full'
+        assert config['probe_cache'] == str(tmp_path / 'probe')
+        return {'source_count': 40}
+
+    monkeypatch.setattr(batch, 'check_batch', check)
+    assert main(['check', '--config', 'configs/replays/process-reuse.yaml',
+                 '--no-session-reuse', '--no-cache-adjacent', '--replay-evidence-profile', 'full',
+                 '--probe-cache', str(tmp_path / 'probe')]) == 0
+
+
+def test_runs_and_reports_select_latest_or_explicit_run(tmp_path, capsys):
+    config = tmp_path / 'run.yaml'
+    output = tmp_path / 'results'
+    config.write_text(json.dumps(dict(engine='engine', dotnet='dotnet', output=str(output),
+        output_mode='runs', sources=[dict(name='empty', manifest='sources.json')])))
+    for name, count in [('20261016-a', 1), ('20261016-b', 2)]:
+        run = output / 'runs' / name
+        run.mkdir(parents=True)
+        (run / 'run.json').write_text(json.dumps(dict(format=batch.RUN_FORMAT, snapshot='shared')))
+        (run / 'status.json').write_text(json.dumps(dict(summary=dict(sources=count), rows=[])))
+    assert main(['runs', '--config', str(config)]) == 0
+    assert [r['run_id'] for r in json.loads(capsys.readouterr().out)] == ['20261016-b', '20261016-a']
+    assert main(['status', '--config', str(config)]) == 0
+    assert json.loads(capsys.readouterr().out) == {'sources': 2}
+    assert main(['report', '--config', str(config), '--run-id', '20261016-a']) == 0
+    assert json.loads(capsys.readouterr().out)['summary'] == {'sources': 1}
+
+
+def test_resume_uses_saved_configuration_and_same_directory(monkeypatch, tmp_path, capsys):
+    config = tmp_path/'config.yaml'
+    config.write_text(json.dumps(dict(output=str(tmp_path/'root'), output_mode='runs',
+        engine='engine', dotnet='dotnet', sources=[dict(name='new', manifest='new.json')])))
+    run = tmp_path/'root/runs/saved'
+    run.mkdir(parents=True)
+    saved = dict(output=str(run), marker='original 399 source configuration')
+    (run/'run.json').write_text(json.dumps(dict(format=batch.RUN_FORMAT, snapshot='snapshot', config=saved)))
+
+    def resume(config, root, *, on_progress, resume):
+        assert resume and config == saved
+        return dict(output=str(run), summary=dict(sources=399))
+
+    monkeypatch.setattr(batch, 'run_batch', resume)
+    assert main(['resume', '--config', str(config), '--run-id', 'saved', '--no-progress']) == 0
+    assert json.loads(capsys.readouterr().out) == dict(output=str(run), sources=399)
+
+
+@pytest.mark.parametrize('args', [['run', '--verify'], ['run', '--no-verify'], ['validate']])
+def test_removed_batch_verification_options(args):
+    with pytest.raises(SystemExit) as error:
+        main(args)
+    assert error.value.code == 2

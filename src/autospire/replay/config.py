@@ -20,12 +20,13 @@ _DEFAULTS: dict[str, Any] = {
     "backtrack_limit": 256,
     "include_noncombat": True,
     "reuse": True,
-    "verify": False,
     "session_reuse": False,
     "cache_adjacent": False,
     "replay_evidence_profile": "full",
     "probe_cache": None,
     "diagnostics": "off",
+    "output_mode": "single",
+    "snapshot_store": None,
 }
 _REQUIRED = {"engine", "dotnet", "output", "sources"}
 _SOURCE_KEYS = {"name", "manifest", "allow_unknown_environment"}
@@ -76,6 +77,10 @@ def load_config(
         raise ValueError(f"replay config missing required keys: {', '.join(sorted(missing))}")
     for key in ("engine", "dotnet", "output"):
         config[key] = _path(config[key], root=root, label=key)
+    if config['output_mode'] not in ('single', 'runs'):
+        raise ValueError('output_mode must be single or runs')
+    if config['snapshot_store'] is not None:
+        config['snapshot_store'] = _path(config['snapshot_store'], root=root, label='snapshot_store')
     if config["initialization_history"] not in ("auto", "off"):
         config["initialization_history"] = _path(config["initialization_history"], root=root, label="initialization_history")
     if config.get("profiles") is not None:
@@ -103,7 +108,7 @@ def load_config(
         raise ValueError("initialization must be off or infer")
     if config["recovery"] not in ("auto", "off"):
         raise ValueError("recovery must be 'auto' or 'off'")
-    for key in ("include_noncombat", "reuse", "verify", "session_reuse", "cache_adjacent"):
+    for key in ("include_noncombat", "reuse", "session_reuse", "cache_adjacent"):
         config[key] = _boolean(config[key], key)
     if (config['session_reuse'] and config['initialization'] == 'infer'
             and config['initialization_history'] == 'auto'):

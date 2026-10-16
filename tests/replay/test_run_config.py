@@ -40,7 +40,6 @@ def test_defaults_and_paths_are_relative_to_project_root(tmp_path: Path) -> None
         "backtrack_limit": 256,
         "include_noncombat": True,
         "reuse": True,
-        "verify": False,
         "diagnostics": "off",
         "initialization": "off",
         "initialization_history": "auto",
@@ -48,6 +47,8 @@ def test_defaults_and_paths_are_relative_to_project_root(tmp_path: Path) -> None
         "cache_adjacent": False,
         "probe_cache": None,
         "replay_evidence_profile": "full",
+        "output_mode": "single",
+        "snapshot_store": None,
     }
     json.dumps(config)
 
@@ -200,3 +201,9 @@ def test_session_reuse_requires_fixed_inference_history(tmp_path):
     result = load_config(path, {'initialization': 'infer', 'session_reuse': True,
                                'initialization_history': 'off'}, root=tmp_path)
     assert result['session_reuse'] is True
+
+
+@pytest.mark.parametrize('value', [True, False])
+def test_extra_verification_setting_is_no_longer_a_batch_option(tmp_path, value):
+    with pytest.raises(ValueError, match='unknown keys'):
+        load_config(write_config(tmp_path, verify=value), {}, root=tmp_path)

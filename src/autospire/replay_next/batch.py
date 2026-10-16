@@ -29,8 +29,43 @@ from autospire.replay_next.artifacts import (
 )
 from autospire.replay_next.heuristics import discover_successes, load_successes, package_success
 from autospire.replay_next.lane import WorkerLane
+from autospire.replay_next.runs import allocate_run
 
 RUN_FORMAT = "autospire-ir-batch-v1"
+
+
+def build_report(row: dict[str, Any]) -> dict[str, Any]:
+    """Batch output describes executed IR; independent audit records live separately."""
+    return {key: value for key, value in row.items()
+            if not key.startswith(('verification_', 'replay_'))}
+
+
+def restore_pending(output: Path, rows: list[dict[str, Any]], sources: list[dict[str, Any]],
+                    versions: dict[str, str], options: dict[str, Any], timeout: float) -> list[dict[str, Any]]:
+    """Recover only persisted, unverified candidates; completed failures are not retried."""
+    indexed = {source['run_hash']: source for source in sources}
+    pending = []
+    for row in rows:
+        if row.get('compile_status') != 'candidate' or row.get('verification_status') != 'not_run':
+            continue
+        source = indexed[row['run_hash']]
+        job_id = row['job_id']
+        if not isinstance(job_id, str) or len(job_id) != 32 or any(c not in '0123456789abcdef' for c in job_id):
+            raise ValueError('invalid persisted candidate job ID')
+        candidate = output/'.candidates'/(job_id+'.json')
+        package = read_package(candidate)
+        recorded = package['program']['metadata']['source']
+        if (recorded['id'] != source['run_hash'] or recorded['sha256'] != source['sha256']
+                or package['verification']['identity'] != verification_identity(versions)):
+            raise ValueError('persisted candidate does not belong to this source/runtime')
+        key = package['compile_key']
+        if not isinstance(key, str) or len(key) != 64 or any(c not in '0123456789abcdef' for c in key):
+            raise ValueError('invalid persisted compile key')
+        pending.append(dict(source=source, candidate=str(candidate),
+            destination=str(output/'packages'/source['run_hash']/(key+'.json')),
+            compile_key=key, options=dict(options),
+            remaining=row.get('verification_remaining', timeout-row.get('elapsed_seconds', timeout))))
+    return pending
 
 
 def check_batch(config: dict[str, Any], root: Path) -> dict[str, Any]:
@@ -44,6 +79,8 @@ def check_batch(config: dict[str, Any], root: Path) -> dict[str, Any]:
         raise ValueError("IR compilation accepts declared-unmodified v7 only")
     output = Path(config["output"])
     marker = output / "run.json"
+    if config.get('output_mode', 'single') == 'runs':
+        return check_inputs(config, root)
     if marker.exists() and json.loads(marker.read_text()).get("format") != RUN_FORMAT:
         raise ValueError("IR output must be isolated from the legacy replay runner")
     if output.exists() and not marker.exists() and any(p.name != ".run.lock" for p in output.iterdir()):
@@ -57,18 +94,18 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 native_deaths=sum(r.get("native_result") == "death" for r in rows),
                 recording_exits=sum(r.get("end") == "recording_exit" for r in rows),
                 executable_prefixes=sum(r.get("end") == "prefix" for r in rows),
-                verified_prefixes=sum(r.get("end") == "prefix" and r["verification_status"] == "passed" for r in rows),
                 completed_combats=sum(r.get("completed_combats", 0) for r in rows),
                 compile_statuses=dict(Counter(r["compile_status"] for r in rows)),
-                verification_statuses=dict(Counter(r["verification_status"] for r in rows)),
-                replay_statuses=dict(Counter(r["replay_status"] for r in rows)),
                 errors=dict(Counter(r.get("error", "").split(":", 1)[0] for r in rows if r.get("error"))))
 
 
 def run_batch(config: dict[str, Any], root: Path, *,
-              on_progress: ProgressCallback | None = None) -> dict[str, Any]:
+              on_progress: ProgressCallback | None = None, resume: bool = False) -> dict[str, Any]:
     # Match the existing runner's nonblocking directory-lock contract. Hold it
     # across validation, snapshot preparation and all shared report publication.
+    config = config if resume else allocate_run(config)
+    if config.get('verify'):
+        raise ValueError('batch verification was removed; finalize legacy candidates before resuming')
     output = Path(config["output"])
     if output.resolve().is_relative_to(Path(config["engine"]).resolve()):
         raise ValueError("输出目录不能位于引擎目录内")
@@ -78,11 +115,12 @@ def run_batch(config: dict[str, Any], root: Path, *,
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError("输出目录已有运行中的任务") from error
-        return _run_locked(config, root, on_progress=on_progress)
+        report = _run_locked(config, root, on_progress=on_progress, resume=resume)
+        return dict(report, output=str(output), run_id=config.get('run_id'))
 
 
 def _run_locked(config: dict[str, Any], root: Path, *,
-                on_progress: ProgressCallback | None = None) -> dict[str, Any]:
+                on_progress: ProgressCallback | None = None, resume: bool = False) -> dict[str, Any]:
     if on_progress:
         on_progress(dict(phase='checking'))
     inputs = check_batch(config, root)
@@ -90,12 +128,18 @@ def _run_locked(config: dict[str, Any], root: Path, *,
         on_progress(dict(phase='snapshot', total=inputs['source_count']))
     output = Path(config["output"])
     versions = identities(Path(config["engine"]), dotnet=Path(config["dotnet"]))
+    previous_run = json.loads((output/'run.json').read_text()) if resume else None
+    previous_report = json.loads((output/'status.json').read_text()) if resume else None
+    if previous_run is not None and (previous_run['identities'] != versions
+                                    or previous_run['inputs'] != inputs
+                                    or previous_run['config'] != config):
+        raise ValueError('resume requires unchanged runtime, inputs and saved configuration')
     # Keep the existing search budget; reserve a quarter for publication and
     # optional independent replay instead of searching until the hard deadline.
     options = dict(timeout=min(30, config["worker_timeout"]), search_limit=config["search_limit"],
                    time_budget=config["worker_timeout"] * 0.75, recovery=config["recovery"] == "auto",
                    reload_limit=config["reload_limit"], backtrack_limit=config["backtrack_limit"],
-                   initialization=config.get("initialization", "off"), verify=config.get("verify", False))
+                   initialization=config.get("initialization", "off"))
     for key in ('session_reuse', 'cache_adjacent', 'probe_cache', 'replay_evidence_profile'):
         if config.get(key):
             options[key] = config[key]
@@ -118,19 +162,24 @@ def _run_locked(config: dict[str, Any], root: Path, *,
                 with history_lock:
                     successes.setdefault(record['source_sha256'], record)
 
-    snapshot = prepare_snapshot(output, Path(config["engine"]))
-    atomic_json(output / "run.json", dict(format=RUN_FORMAT, snapshot=str(snapshot),
+    snapshot = prepare_snapshot(Path(config.get('snapshot_store') or output), Path(config["engine"]))
+    if previous_run is None:
+        atomic_json(output / "run.json", dict(format=RUN_FORMAT, snapshot=str(snapshot),
                                          identities=versions, options=options,
                                          config=config, inputs=inputs,
                                          source_count=inputs["source_count"]))
     rows_to_run = [row for manifest in inputs["manifests"].values() for row in manifest["runs"]]
-    results: list[dict[str, Any]] = []
-    started = time.monotonic()
+    results: list[dict[str, Any]] = previous_report['rows'] if previous_report else []
+    started = time.monotonic() - (previous_report.get('elapsed_seconds', 0) if previous_report else 0)
     lanes: list[WorkerLane] = []
     lane_local = threading.local()
     lane_lock = threading.RLock()
     stopping = threading.Event()
     pending_verifications: list[dict[str, Any]] = []
+    if resume:
+        pending_verifications = restore_pending(output, results, rows_to_run, versions, options, config['worker_timeout'])
+        completed = {row['run_hash'] for row in results}
+        rows_to_run = [source for source in rows_to_run if source['run_hash'] not in completed]
     environment = dict(os.environ, PYTHONPATH=str(snapshot / 'snapshot' / 'src'),
                        AUTOSPIRE_DOTNET=config['dotnet'], DOTNET_PROCESSOR_COUNT='1')
 
@@ -169,8 +218,7 @@ def _run_locked(config: dict[str, Any], root: Path, *,
 
     def publish_progress(phase: str) -> None:
         if on_progress:
-            on_progress(dict(phase=phase, total=len(rows_to_run), completed=len(results),
-                             verified=sum(r['verification_status'] == 'passed' for r in results),
+            on_progress(dict(phase=phase, total=inputs['source_count'], completed=len(results),
                              victories=sum(r.get('native_result') == 'victory' for r in results),
                              prefixes=sum(r.get('end') == 'prefix' for r in results),
                              unpublished=sum('package' not in r for r in results),
@@ -178,7 +226,8 @@ def _run_locked(config: dict[str, Any], root: Path, *,
                              combats=sum(r.get('completed_combats', 0) for r in results)))
 
     # A fresh status must be visible even before the first slow worker finishes.
-    atomic_json(output / 'status.json', dict(rows=[], summary=summarize([]), elapsed_seconds=0))
+    if not resume:
+        atomic_json(output / 'status.json', dict(rows=[], summary=summarize([]), elapsed_seconds=0))
     publish_progress('running')
 
     def one(source: dict[str, Any]) -> dict[str, Any]:
@@ -199,7 +248,7 @@ def _run_locked(config: dict[str, Any], root: Path, *,
                 if (package["compile_key"] == key
                         and package["verification"]["identity"] == verification_identity(versions)):
                     learn(package)
-                    return source_report(source, package, reused=True) | {"package": str(destination)}
+                    return build_report(source_report(source, package, reused=True)) | {"package": str(destination)}
             except (OSError, ValueError, KeyError, TypeError):
                 pass  # A broken/stale entry is never a successful cache hit.
         with tempfile.TemporaryDirectory(prefix="ir-worker-", dir=output) as directory:
@@ -246,10 +295,11 @@ def _run_locked(config: dict[str, Any], root: Path, *,
                 if persistent and config.get('verify'):
                     candidate = output/'.candidates'/(job['job_id']+'.json')
                     atomic_json(candidate, package)
+                    row['verification_remaining'] = config['worker_timeout']-(time.monotonic()-job_started)
                     with lane_lock:
                         pending_verifications.append(dict(source=source, candidate=str(candidate),
                             destination=str(destination), compile_key=key, options=job_options,
-                            remaining=config['worker_timeout']-(time.monotonic()-job_started)))
+                            remaining=row['verification_remaining']))
                     row['compile_status'] = 'candidate'
                 else:
                     publish_package(destination, package)
@@ -257,7 +307,7 @@ def _run_locked(config: dict[str, Any], root: Path, *,
                     learn(package)
             if failure:
                 row["worker_error"] = failure
-            return dict(row)
+            return build_report(row)
 
     def verify_candidate(task: dict[str, Any]) -> dict[str, Any]:
         check_running()
@@ -296,7 +346,7 @@ def _run_locked(config: dict[str, Any], root: Path, *,
                     try:
                         results.append(future.result())
                     except Exception as exc:
-                        results.append(source_report(source, error=f"worker_error: {type(exc).__name__}: {exc}"))
+                        results.append(build_report(source_report(source, error=f"worker_error: {type(exc).__name__}: {exc}")))
                     atomic_json(output / "status.json", dict(rows=results, summary=summarize(results),
                                                             elapsed_seconds=time.monotonic() - started))
                     publish_progress('running')
