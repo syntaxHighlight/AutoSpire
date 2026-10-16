@@ -56,6 +56,13 @@ def test_promote_existing_candidate_without_duplicate_attempts():
     assert seen == [(), ('a',), ('c',), ('b',)]
     assert result.compiler.prefix.source_index == 20
     assert result.initialization_retries == 3
+    assert [t['recommendation']['reason'] for t in result.attempts] == [
+        'initial', 'deepest_parent', 'deepest_parent', 'deepest_parent']
+    assert [t['prefix_index'] for t in result.attempts] == [10, 20, 10, 10]
+    assert [t['improved'] for t in result.attempts] == [True, True, False, False]
+    assert [t['budget_before'] for t in result.attempts] == [0, 1, 2, 3]
+    assert result.attempts[2]['recommendation']['parent_locked_epochs'] == ['a']
+    assert result.attempts[2]['recommendation']['parent_prefix_index'] == 20
 
 
 @pytest.mark.parametrize('problem', ['skip', 'wrong_id', 'wrong_floor', 'multiple', 'boundary'])

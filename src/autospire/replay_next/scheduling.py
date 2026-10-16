@@ -1,5 +1,6 @@
 """Bounded candidate scheduling; source recovery stays inside each attempt."""
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -21,6 +22,7 @@ class Conflict:
     kind: str
     choice_keys: frozenset[str]
     initialization_domains: frozenset[str] = frozenset()
+    subject: str | None = None
 
 
 @dataclass(frozen=True)
@@ -62,7 +64,9 @@ def run_attempt(create: Callable[[], SourceCompiler]) -> Attempt:
                 if isinstance(error, BindingError):
                     outcome: Complete | Conflict | Fault = Conflict(
                         str(error), 'binding', frozenset(error.choice_keys),
-                        frozenset(error.initialization_domains))
+                        frozenset(error.initialization_domains),
+                        compiler.logs[compiler.at['index']].get('id')
+                        or compiler.logs[compiler.at['index']].get('option_id'))
                 elif isinstance(error, ActionRejected):
                     outcome = Conflict(str(error), 'native_rejection', frozenset(
                         c.key for c in compiler.choices if c.index == compiler.at['index']))
@@ -81,12 +85,26 @@ class Scheduled:
     backtracks: int
     conflicts: list[dict[str, Any]]
     initialization_retries: int
+    attempts: list[dict[str, Any]]
 
 
 @dataclass(frozen=True)
 class BuildPlan:
     bindings: dict[str, int]
     locked: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True)
+class Recommendation:
+    progress: int
+    parent: tuple[str, ...]
+    at: int
+    domain: str
+    subject: str | None
+
+    def evidence(self) -> dict[str, Any]:
+        return dict(parent_locked_epochs=list(self.parent), parent_prefix_index=self.progress,
+                    at=self.at, domain=self.domain, subject=self.subject)
 
 
 def schedule(execute: Callable[[BuildPlan], Attempt], *, budget: Budget,
@@ -102,12 +120,32 @@ def schedule(execute: Callable[[BuildPlan], Attempt], *, budget: Budget,
     best_at: dict[str, Any] | None = None
     backtracks = 0
     conflicts: list[dict[str, Any]] = []
-    pending: dict[tuple[str, ...], int] = {}
+    pending: dict[tuple[str, ...], Recommendation] = {}
     visited = {locked}
     initialization_retries = 0
+    attempts: list[dict[str, Any]] = []
+    recommendation: dict[str, Any] = dict(reason='initial')
     while True:
+        started = time.monotonic()
+        used_before, reloads_before = budget.used, budget.reloads
         result = execute(BuildPlan(dict(plan), locked))
         compiler, outcome = result.compiler, result.outcome
+        progress = compiler.prefix.source_index if compiler is not None and compiler.prefix is not None else -1
+        improved = progress > (best.prefix.source_index if best is not None and best.prefix is not None else -1)
+        attempts.append(dict(
+            locked_epochs=list(locked) if locked is not None else None, bindings=dict(plan),
+            resolved_bindings=dict(compiler.plan) if compiler is not None else {},
+            recommendation=recommendation, prefix_index=progress,
+            improved=improved,
+            at=dict(compiler.at) if compiler is not None else None,
+            outcome=type(outcome).__name__.lower(), reason=None if isinstance(outcome, Complete) else outcome.reason,
+            domains=sorted(outcome.initialization_domains) if isinstance(outcome, Conflict) else [],
+            subject=outcome.subject if isinstance(outcome, Conflict) else None,
+            seconds=time.monotonic()-started, budget_before=used_before, budget_after=budget.used,
+            reloads=budget.reloads-reloads_before, reloads_before=reloads_before, reloads_after=budget.reloads,
+            remaining_attempts=budget.limit-budget.used,
+            remaining_seconds=max(0.0, budget.seconds-time.monotonic()+budget.started),
+            pending=len(pending)))
         if compiler is None:
             if not isinstance(outcome, Fault):
                 raise ValueError('attempt without compiler must be a fault')
@@ -128,6 +166,7 @@ def schedule(execute: Callable[[BuildPlan], Attempt], *, budget: Budget,
         conflicts.append(dict(at=dict(compiler.at), reason=outcome.reason,
                               choice_keys=sorted(outcome.choice_keys),
                               initialization_domains=sorted(outcome.initialization_domains),
+                              subject=outcome.subject,
                               locked_epochs=list(locked) if locked is not None else None))
         if alternatives is not None and locked is not None:
             progress = compiler.prefix.source_index if compiler.prefix is not None else -1
@@ -137,7 +176,9 @@ def schedule(execute: Callable[[BuildPlan], Attempt], *, budget: Budget,
                         # A later consumed-object conflict is a more promising
                         # repair than alternatives queued at an earlier stop.
                         # Dict order retains history/tie order, even on promotion.
-                        pending[candidate] = max(progress, pending.get(candidate, -1))
+                        if candidate not in pending or progress > pending[candidate].progress:
+                            pending[candidate] = Recommendation(progress, locked, compiler.at['index'],
+                                                                domain, outcome.subject)
         next_plan = None
         for position in range(len(compiler.choices) - 1, -1, -1):
             choice = compiler.choices[position]
@@ -160,7 +201,9 @@ def schedule(execute: Callable[[BuildPlan], Attempt], *, budget: Budget,
             outcome = fault(error)
             break
         if initializing:
-            locked = max(pending, key=lambda candidate: pending[candidate])
+            locked = max(pending, key=lambda candidate: pending[candidate].progress)
+            reason = 'deepest_parent'
+            recommendation = dict(reason=reason, **pending[locked].evidence())
             del pending[locked]
             visited.add(locked)
             plan = {}
@@ -168,9 +211,12 @@ def schedule(execute: Callable[[BuildPlan], Attempt], *, budget: Budget,
         else:
             assert next_plan is not None
             plan = next_plan
+            recommendation = dict(reason='binding_backtrack', parent_prefix_index=progress,
+                                  parent_locked_epochs=list(locked) if locked is not None else None,
+                                  at=compiler.at['index'])
             backtracks += 1
     assert latest is not None
     at = dict(latest.at)
     if best_outcome is not None and best_at is not None and not isinstance(outcome, Fault):
         outcome, at = best_outcome, best_at
-    return Scheduled(best or latest, outcome, at, backtracks, conflicts, initialization_retries)
+    return Scheduled(best or latest, outcome, at, backtracks, conflicts, initialization_retries, attempts)

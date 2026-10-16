@@ -140,6 +140,7 @@ class SourceActions:
                 event_candidates(frame, event, offer), "event_option"
             )
             self.session.action("choose_option", option_index=choice["index"])
+            self.session.resolve_crystal(index)
         elif decision == "map_node":
             self.session.select_map_node(event["option_id"])
         else:
@@ -205,6 +206,8 @@ class SourceActions:
         choices = [r for r in frame["autospire"].get("rewards", [])
                    if r["kind"] == kind and r["enabled"]
                    and (model is None or r["model_id"].split(".")[-1] == model)
+                   and (self.session.crystal_choice is None or amount is None
+                        or r.get('amount') == amount)
                    ]
         chosen = self.choose(choices, kind + "_reward", action="take_reward",
             initialization_domains=frozenset({kind}) if model and kind in {"relic", "potion"}
@@ -235,6 +238,8 @@ class SourceActions:
             return
         # Native reward sets expose whole-set skipping only. The recorder emits
         # card and relic OnSkipped receipts for that same operation.
+        if frame['decision'] != 'reward_screen':
+            raise BindingError('source reward skip lacks a native reward screen')
         indices = self.session.alignment.preparation.reward_skip_group(index)
         self.session.action('leave_rewards')
         self.session.consumed.update(indices)

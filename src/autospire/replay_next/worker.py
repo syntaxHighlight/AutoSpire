@@ -29,7 +29,8 @@ def main() -> int:
         else:
             report.update(error=result["error"], search_attempts=result["search_attempts"],
                           compile_seconds=result["timings"]["compile"], failure_at=result["at"],
-                          failure_kind=result["failure_kind"], search_backtracks=result["search_backtracks"])
+                          failure_kind=result["failure_kind"], search_backtracks=result["search_backtracks"],
+                          search_trace=result.get('search_trace', []))
     except VerificationError as exc:
         report.update(compile_status="candidate", verification_status="failed", failure_kind=exc.failure_kind, error=str(exc))
     except CompilationError as exc:

@@ -23,6 +23,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 CODE = dict(
     compiler=("replay_next/compiler.py", "replay_next/scheduling.py", "replay_next/heuristics.py",
               "replay_next/initialization.py", "replay_next/budget.py", "replay_next/candidates.py",
+              "replay_next/crystal.py",
               "replay_next/compilation/session.py", "replay_next/compilation/actions.py",
               "replay_next/compilation/combat.py",
               "replay_next/alignment.py", "replay_next/recovery.py", "replay_next/preparation.py",
@@ -64,9 +65,15 @@ def atomic_json(path: Path, value: Any) -> None:
 
 def identities(engine: Path, *, dotnet: Path | None = None) -> dict[str, str]:
     dotnet = dotnet or Path(os.environ.get("AUTOSPIRE_DOTNET") or shutil.which("dotnet") or "dotnet")
+    code = {key: digest({p: file_hash(source) for p, source in source_files(paths).items()})
+            for key, paths in CODE.items() if key != "worker"}
+    try:
+        solver = importlib.metadata.version('z3-solver')
+    except importlib.metadata.PackageNotFoundError:
+        solver = 'unavailable'  # Playback does not need the compiler's solver installation.
+    code['compiler'] = digest([code['compiler'], solver])
     return dict(
-        **{key: digest({p: file_hash(source) for p, source in source_files(paths).items()})
-           for key, paths in CODE.items() if key != "worker"},
+        **code,
         engine=digest({str(p.relative_to(engine)): file_hash(p)
                        for p in sorted(engine.rglob("*")) if p.is_file()}),
         protocol=RECORD_PROTOCOL,
@@ -159,7 +166,7 @@ def make_package(result: dict[str, Any], versions: dict[str, str], key: str) -> 
     return dict(format=PACKAGE_FORMAT, program=program, ir_sha256=digest(program), compile_key=key,
                 compilation={k: result[k] for k in ("status", "error", "failure_at", "search_attempts", "timings",
                                                     "discarded_attempts", "preparation", "search_backtracks", "failure_kind",
-                                                    "search_failures", "reload_attempts") if k in result},
+                                                    "search_failures", "search_trace", "reload_attempts") if k in result},
                 verification=dict(key=verification_key(program, versions),
                                   identity=verification_identity(versions),
                                   digest=result["digest"], guarantees=result["validation"],

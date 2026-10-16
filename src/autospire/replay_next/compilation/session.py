@@ -1,5 +1,6 @@
 """Coordinate source traversal, navigation and recovery in one compilation attempt."""
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,6 +13,13 @@ from autospire.replay_next.budget import Budget, BudgetExceeded
 from autospire.replay_next.candidates import BindingError, ChoiceRequired, CompilationError
 from autospire.replay_next.compilation.actions import SourceActions
 from autospire.replay_next.compilation.combat import CombatInputs
+from autospire.replay_next.crystal import (
+    Board,
+    CrystalSearch,
+    card_order_hint,
+    requirements,
+    visit_end,
+)
 from autospire.replay_next.execution import Executor
 from autospire.replay_next.preparation import SourcePreparation
 from autospire.replay_next.recovery import RecoveryPoint, SourceRecovery
@@ -43,6 +51,7 @@ class SourceCompiler:
         reload_limit: int = 8,
         source_recovery: SourceRecovery | None = None,
         preparation: SourcePreparation | None = None,
+        crystal_searches: dict[Any, CrystalSearch] | None = None,
     ) -> None:
         self.logs = logs
         self.executor = executor
@@ -73,6 +82,41 @@ class SourceCompiler:
         self.attempt = 0
         self.abandoned = self.source_recovery.abandoned
         self.discarded_attempts: list[dict[str, Any]] = []
+        self.crystal_searches = crystal_searches if crystal_searches is not None else {}
+        self.crystal_choice: tuple[str, int] | None = None
+        self.crystal_runs: list[dict[str, Any]] = []
+
+    def resolve_crystal(self, index: int) -> None:
+        if self.executor.frame.get('minigame') != 'crystal_sphere':
+            return
+        board = Board.read(self.executor.frame)
+        end = visit_end(self.logs, index)
+        data = self.executor.frame['replay_evidence']['crystal_sphere']
+        needs = requirements(self.logs, index, end, data['rarities'], self.alignment.preparation)
+        hint = card_order_hint(self.logs, index, end, data['rarities'], self.alignment.preparation)
+        potions = tuple('POTION.' + e['id'] for e in self.logs[index+1:end]
+                        if e['t'] == 'resolve' and e.get('reward_kind') == 'PotionReward' and 'id' in e)
+        cache_key = (board, tuple(sorted(needs.items())), potions, hint,
+                     json.dumps(data.get('potion_previews'), sort_keys=True))
+        if cache_key not in self.crystal_searches:
+            self.crystal_searches[cache_key] = CrystalSearch(board, needs,
+                potion_previews=data.get('potion_previews'), required_potions=potions,
+                preferred_card_order=hint)
+        search = self.crystal_searches[cache_key]
+        key = f'{index}:crystal_sphere'
+        rank = self.plan.setdefault(key, 0)
+        path = search.candidate(rank, self.budget)
+        # The first candidate is free; the existing scheduler charges every retry.
+        self.choices.append(ChoiceRequired(key, index, list(range(self.budget.limit+1))))
+        self.crystal_choice = (key, end)
+        self.crystal_runs.append(dict(index=index, end=end, candidate=rank,
+                                      required=needs, clicks=list(path)))
+        for option in path:
+            self.budget.check()
+            self.action('choose_option', option_index=option)
+            self.instructions[-1]['metadata']['inference'] = 'crystal_constraints_v1'
+        if self.executor.frame.get('minigame') == 'crystal_sphere':
+            raise CompilationError('native crystal path did not consume its divinations')
 
     def emit(self, instruction: dict[str, Any]) -> None:
         self.executor.execute(instruction)
@@ -162,6 +206,7 @@ class SourceCompiler:
         self.choices = list(bookmark["choices"])
         self.binding_choices.clear()
         self.effect_choices.clear()
+        self.crystal_choice = None
         self.combat_inputs.reset()
         self.deck.clear()
         self.alignment.reset(index)
@@ -267,12 +312,22 @@ class SourceCompiler:
         return intent.index
 
     def run(self, start_index: int = 0) -> None:
+        try:
+            self._run(start_index)
+        except BindingError as error:
+            if self.crystal_choice is not None and self.at['index'] <= self.crystal_choice[1]:
+                error.choice_keys.add(self.crystal_choice[0])
+            raise
+
+    def _run(self, start_index: int) -> None:
         for index in range(start_index, len(self.logs)):
             event = self.logs[index]
             self.budget.check()
             if index in self.consumed:
                 continue
             self.at = location(event, index, self.attempt)
+            if self.crystal_choice is not None and index > self.crystal_choice[1]:
+                self.crystal_choice = None
             if index in self.source_recovery.intents:
                 self.restore(index, event)
                 continue

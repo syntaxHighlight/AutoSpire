@@ -1,11 +1,13 @@
 """Bounded source initialization inference, separate from action-object fallback."""
 
+from collections.abc import Iterator
 from itertools import product
 from pathlib import Path
 from typing import Any
 
 from autospire.game.engine import EngineClient
 from autospire.game.wire import ProtocolError
+from autospire.replay_next.preparation import SourcePreparation
 from autospire.replay_next.recovery import SourceRecovery, is_reload
 
 
@@ -26,13 +28,7 @@ def _groups(character: str, first_act: str) -> dict[tuple[int, ...], list[list[s
     return groups
 
 
-def _source_evidence(logs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], set[str], dict[int, str]]:
-    rooms: list[dict[str, Any]] = []
-    relics: set[str] = set()
-    ancients: dict[int, str] = {}
-    seen: set[tuple[Any, ...]] = set()
-    room_kind = None
-    treasure_offer: dict[str, Any] | None = None
+def _continuous_events(logs: list[dict[str, Any]]) -> Iterator[tuple[int, dict[str, Any]]]:
     recovery = SourceRecovery(logs)
     opening: int | None = None
     opening_only = True
@@ -55,7 +51,6 @@ def _source_evidence(logs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], 
         if event['t'] in {'combat_start', 'room_exit'}:
             opening_only = False
         if event['t'] == 'room':
-            treasure_offer = None
             opening_bootstrap = False
             if (opening is None and opening_only and event.get('id') == 'NEOW'
                     and event.get('act') == 1 and event.get('depth') == 1
@@ -63,8 +58,27 @@ def _source_evidence(logs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], 
                 opening = index
             if opening is None or not recovery.same_room(logs[opening], event):
                 opening_only = False
+        yield index, event
+
+
+def _source_evidence(logs: list[dict[str, Any]], *,
+                     opening_treasures: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], set[str], dict[int, str]]:
+    rooms: list[dict[str, Any]] = []
+    relics: set[str] = set()
+    ancients: dict[int, str] = {}
+    seen: set[tuple[Any, ...]] = set()
+    room_kind = None
+    treasure_offer: dict[str, Any] | None = None
+    simple_opening = True
+    treasure_visits = 0
+    for index, event in _continuous_events(logs):
+        if event['t'] == 'room':
+            treasure_offer = None
         if event['t'] == 'room' and event.get('depth') == 1:
             room_kind = event.get('room_type')
+            treasure_visits += room_kind == 'treasure'
+            if room_kind not in {'monster', 'treasure'} and event.get('id') != 'NEOW':
+                simple_opening = False
             key = (event.get('act'), event.get('floor'), room_kind, event.get('id'))
             if key in seen:
                 continue
@@ -76,6 +90,9 @@ def _source_evidence(logs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], 
         if (event['t'] == 'resolve' and event.get('reward_kind') == 'RelicReward'
                 and room_kind in {'monster', 'elite'} and isinstance(event.get('id'), str)):
             relics.add(event['id'])
+        if (event['t'] == 'decision' and event.get('decision_type') == 'relic_reward'
+                or event['t'] == 'resolve' and event.get('reward_kind') == 'RelicReward'):
+            simple_opening = False
         if (room_kind == 'treasure' and event['t'] == 'decision'
                 and event.get('decision_type') == 'treasure'):
             treasure_offer = event
@@ -89,8 +106,71 @@ def _source_evidence(logs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], 
                     and isinstance(options[0].get('option_id'), str)
                     and event.get('option_id', options[0]['option_id']) == options[0]['option_id']):
                 relics.add(options[0]['option_id'])
+                if opening_treasures is not None and simple_opening and treasure_visits == 1:
+                    opening_treasures.append(dict(index=index, id=options[0]['option_id']))
             treasure_offer = None
     return rooms, relics, ancients
+
+
+def _content_evidence(logs: list[dict[str, Any]], preparation: SourcePreparation) -> list[dict[str, Any]]:
+    """Only owned normal-generation receipts; special hooks remain unproven."""
+    observed: list[dict[str, Any]] = []
+    room: dict[str, Any] = {}
+    for index, event in _continuous_events(logs):
+        if event['t'] == 'room':
+            room = event
+        if (room.get('depth') != 1
+                or any(room.get(k) != event.get(k) for k in ('act', 'floor'))):
+            continue
+        domain = None
+        if (event['t'] == 'buy' and room.get('kind') == 'merchant'
+                and event.get('kind') in {'card', 'potion'}
+                and preparation.purchase_offer(index) is not None):
+            domain = event['kind']
+        elif room.get('room_type') in {'monster', 'elite'}:
+            binding = preparation.acquisitions.get(index)
+            if (event['t'] == 'acquire' and binding is not None and binding.kind == 'reward'
+                    and logs[binding.anchor].get('source') == 'reward'):
+                domain = 'card'
+            elif event['t'] == 'resolve' and event.get('reward_kind') == 'PotionReward':
+                domain = 'potion'
+        if domain and isinstance(event.get('id'), str):
+            observed.append(dict(index=index, domain=domain, id=event['id']))
+    return observed
+
+
+def _support_hints(support: dict[str, Any], observed: list[dict[str, Any]]) -> dict[str, Any]:
+    hints = {}
+    for domain in ('card', 'potion'):
+        rows = support.get(domain, [])
+        if not rows:
+            continue
+        default = next(row for row in rows if not row['locked_epochs'])
+        required = {o['id'] for o in observed if o['domain'] == domain} & set(default['ids'])
+        hints[domain] = [dict(locked_epochs=row['locked_epochs'], missing_ids=sorted(required-set(row['ids'])))
+                         for row in rows]
+    return hints
+
+
+def rank_content_candidates(candidates: list[tuple[str, ...]], support: dict[str, Any]) -> list[tuple[str, ...]]:
+    """Prefer normal-pool support; retain every candidate for special-hook/prefix fallback."""
+    def missing(candidate: tuple[str, ...]) -> int:
+        count = 0
+        for rows in support.values():
+            nodes = {node for row in rows for node in row['locked_epochs']}
+            projection = set(candidate) & nodes
+            count += sum(len(row['missing_ids']) for row in rows if set(row['locked_epochs']) == projection)
+        return count
+    return sorted(candidates, key=missing)
+
+
+def rank_treasure_candidates(candidates: list[tuple[str, ...]], positions: list[dict[str, Any]],
+                             character: str) -> list[tuple[str, ...]]:
+    """Opening shared-bag order is a retry hint, never an actual-grant prediction."""
+    prefix = character.upper()
+    independent = {prefix + str(i) + '_EPOCH' for i in (2, 4, 5, 7)} | {'POTION1_EPOCH', 'POTION2_EPOCH'}
+    ranks = {frozenset(row['locked_epochs']): row['position'] for row in positions if row['position'] >= 0}
+    return sorted(candidates, key=lambda c: ranks.get(frozenset(c)-independent, float('inf')))
 
 
 def _prefix(row: dict[str, Any], rooms: list[dict[str, Any]]) -> int:
@@ -110,18 +190,19 @@ def _prefix(row: dict[str, Any], rooms: list[dict[str, Any]]) -> int:
 
 
 def infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engine: Path,
-                         *, timeout: float) -> tuple[list[str] | None, dict[str, Any]]:
+                         *, timeout: float, preparation: SourcePreparation | None = None) -> tuple[list[str] | None, dict[str, Any]]:
     """Select one concrete input, retaining ambiguity and assumptions in provenance.
 
     A mismatch ranks construction candidates; it is not a room validation gate.
-    No candidate changes RNG state or generated encounters. Failure to improve the
-    default leaves the ordinary all-unlocked compilation available.
+    No candidate changes RNG state or generated encounters. If encounters do not
+    improve, all-unlocked stays first while content alternatives remain available.
     """
     header = logs[0]
     evidence: dict[str, Any] = dict(version=1, origin='default', mode='infer',
         assumptions=['Neow revealed', 'unlisted epochs revealed', 'all encounters seen', 'not first run'],
         ascension=start['ascension'], candidates=[], probe_count=0)
-    rooms, relics, ancients = _source_evidence(logs)
+    treasures: list[dict[str, Any]] = []
+    rooms, relics, ancients = _source_evidence(logs, opening_treasures=treasures)
     if (header.get('game_mode') != 'standard' or header.get('player_count') != 1
             or header.get('modifiers') or ancients.get(1) != 'NEOW' or not rooms):
         evidence['reason'] = 'unsupported_or_incomplete_initialization_context'
@@ -130,15 +211,18 @@ def infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engi
     representatives = [members[0] for members in groups.values()]
     context = {key: start[key] for key in ('character', 'seed', 'ascension', 'first_act')}
     client = EngineClient(engine, timeout=timeout, allow_debug=True)
+    support: dict[str, Any] = {}
     try:
         def probe(candidates: list[list[str]]) -> list[dict[str, Any]]:
-            response = client.request(dict(cmd='replay_initialization_probe', **context, candidates=candidates))
+            response = client.request(dict(cmd='replay_initialization_probe', **context, candidates=candidates,
+                                           relic_targets=[t['id'] for t in treasures]))
             if response.get('type') != 'replay_initialization_candidates' or response.get('version') != 1:
                 raise ProtocolError('unsupported initialization probe response')
             rows = response['rows']
             if len(rows) != len(candidates) or any(row['locked_epochs'] != ids for row, ids in zip(rows, candidates)):
                 raise ProtocolError('initialization probe candidate identity mismatch')
             evidence['probe_count'] += len(rows)
+            support.update(response.get('content_support', {}))
             return rows  # type: ignore[no-any-return]
 
         rows = probe(representatives)
@@ -147,9 +231,6 @@ def infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engi
         best = max(scores)
         evidence.update(equivalence_classes=len(groups), observed_combats=len(rooms),
                         default_prefix=_prefix(default, rooms), matched_prefix=best)
-        if best <= evidence['default_prefix']:
-            evidence['reason'] = 'no_strict_improvement_over_default'
-            return None, evidence
         members = [ids for members, score in zip(groups.values(), scores) if score == best for ids in members]
         expanded = sorted({tuple(sorted(ids + extra)) for ids in members
                            for extra in ([], ['DARV_EPOCH'], ['OROBAS_EPOCH'], ['DARV_EPOCH', 'OROBAS_EPOCH'])},
@@ -161,12 +242,20 @@ def infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engi
             for act, ancient in ancients.items())]
         evidence.update(required_reward_relics=sorted(required), observed_ancients=ancients,
                         candidates=[row['locked_epochs'] for row in survivors])
-        if not survivors:
+        if not survivors and best > evidence['default_prefix']:
             evidence['reason'] = 'no_concrete_candidate_supports_source_evidence'
             return None, evidence
-        selected = survivors[0]['locked_epochs']
+        default_first = best == evidence['default_prefix']
+        selected = [] if default_first else survivors[0]['locked_epochs']
+        evidence['content_observations'] = _content_evidence(logs, preparation or SourcePreparation(logs))
+        evidence['content_support'] = _support_hints(support, evidence['content_observations'])
+        if treasures:
+            evidence['opening_treasure_hint'] = treasures[0]
+            evidence['treasure_positions'] = [dict(locked_epochs=row['locked_epochs'],
+                position=row.get('relic_positions', {}).get(treasures[0]['id'], -1)) for row in survivors]
         evidence.update(origin='inferred', selected=selected,
-                        reason='source_evidence_then_fewest_locked_epochs', ambiguous=len(survivors) > 1)
+                        reason=('default_with_content_alternatives' if default_first
+                                else 'source_evidence_then_fewest_locked_epochs'), ambiguous=len(survivors) > 1)
         return selected, evidence
     finally:
         client.close()

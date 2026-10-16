@@ -11,6 +11,7 @@ dependencies = [
     "torch>=2.8",
     "trackio>=0.40.0",
     "transformers>=4.56",
+    "z3-solver>=4.15,<5",
 ]
 
 [dependency-groups]

@@ -162,6 +162,7 @@ def test_frozen_compiler_includes_candidate_scheduler(tmp_path):
     engine.mkdir()
     snapshot = prepare_snapshot(tmp_path / 'output', engine)
     assert 'replay_next/scheduling.py' in CODE['compiler']
+    assert 'replay_next/crystal.py' in CODE['compiler']
     script = '''
 from pathlib import Path
 import sys
@@ -172,6 +173,30 @@ assert Path(scheduling.__file__).is_relative_to(Path(sys.argv[1]))
     subprocess.run([sys.executable, '-c', script, str(snapshot)], cwd=tmp_path,
                    env=dict(os.environ, PYTHONPATH=str(snapshot / 'snapshot/src')),
                    check=True, timeout=30)
+
+
+def test_solver_version_changes_build_identity_without_changing_playback(tmp_path, monkeypatch):
+    from autospire.replay_next import artifacts
+
+    engine = tmp_path / 'engine'
+    engine.mkdir()
+    dotnet = tmp_path / 'dotnet'
+    dotnet.write_bytes(b'fixed runtime')
+    original = artifacts.identities(engine, dotnet=dotnet)
+    version = artifacts.importlib.metadata.version
+    monkeypatch.setattr(artifacts.importlib.metadata, 'version',
+                        lambda name: 'another-solver' if name == 'z3-solver' else version(name))
+    changed = artifacts.identities(engine, dotnet=dotnet)
+    assert changed['compiler'] != original['compiler']
+    assert artifacts.verification_identity(changed) == artifacts.verification_identity(original)
+
+    def unavailable(name):
+        if name == 'z3-solver':
+            raise artifacts.importlib.metadata.PackageNotFoundError(name)
+        return version(name)
+    monkeypatch.setattr(artifacts.importlib.metadata, 'version', unavailable)
+    absent = artifacts.identities(engine, dotnet=dotnet)
+    assert artifacts.verification_identity(absent) == artifacts.verification_identity(original)
 
 
 @pytest.mark.parametrize('mode', ['auto', 'off', 'fixed'])

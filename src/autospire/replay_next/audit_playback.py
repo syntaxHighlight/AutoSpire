@@ -30,7 +30,8 @@ def isolated_replay(package_path: Path, engine: Path) -> dict[str, Any]:
             if fullname.startswith(("autospire.replay.execution", "autospire.replay_next.compiler", "autospire.replay_next.compilation",
                                     "autospire.replay_next.budget", "autospire.replay_next.alignment",
                                     "autospire.replay_next.candidates", "autospire.replay_next.source_names",
-                                    "autospire.replay_next.recovery", "autospire.replay_next.preparation")):
+                                    "autospire.replay_next.recovery", "autospire.replay_next.preparation",
+                                    "autospire.replay_next.crystal", "z3")):
                 raise RuntimeError("forbidden playback import: " + fullname)
 
     def deny_sources(event: str, args: tuple[Any, ...]) -> None:

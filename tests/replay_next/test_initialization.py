@@ -132,3 +132,108 @@ def test_content_candidates_preserve_unrelated_initialization_inputs():
     assert len(cards) == 7 and len(set(cards)) == 7
     assert all('EVENT3_EPOCH' in c and 'IRONCLAD3_EPOCH' in c for c in cards)
     assert content_candidates(locked, 'unknown', 'Ironclad', members) == []
+
+
+def test_default_encounters_keep_content_alternatives_available(monkeypatch):
+    from autospire.replay_next import initialization
+
+    commands = []
+
+    class Probe:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def request(self, command):
+            commands.append(command)
+            return dict(type='replay_initialization_candidates', version=1, rows=[
+                dict(locked_epochs=ids, relics=['GREMLIN_HORN'], acts=[dict(
+                    normal_encounters=['ENCOUNTER.TEST'], elite_encounters=[], ancient='EVENT.NEOW')])
+                for ids in command['candidates']])
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(initialization, 'EngineClient', Probe)
+    logs = [dict(t='header', game_mode='standard', player_count=1, modifiers=[]),
+            dict(t='room', act=1, floor=1, depth=1, kind='event', room_type='event',
+                 point_type='ancient', coord='0,0', id='NEOW'),
+            dict(t='room', act=1, floor=2, depth=1, kind='combat', room_type='monster',
+                 point_type='monster', coord='0,1', id='TEST')]
+    start = dict(character='Ironclad', seed='default-content', ascension=0, first_act='OVERGROWTH')
+    locked, evidence = initialization.infer_initialization(logs, start, Path('unused'), timeout=1)
+    assert locked == [], 'default encounter matching must not disable content retries'
+    assert evidence['candidates'] and [] in evidence['candidates']
+    assert evidence['matched_prefix'] == evidence['default_prefix'] == 1
+    assert evidence['selected'] == []
+
+
+def test_content_evidence_uses_owned_normal_receipts_before_recovery():
+    from autospire.replay_next.initialization import _content_evidence
+    from autospire.replay_next.preparation import SourcePreparation
+
+    logs = [dict(t='header'),
+            dict(t='room', act=1, floor=2, depth=1, kind='merchant', room_type='shop'),
+            dict(t='shop', act=1, floor=2),
+            dict(t='buy', act=1, floor=2, kind='card', id='PURCHASE'),
+            dict(t='room', act=1, floor=3, depth=1, kind='event', room_type='event'),
+            dict(t='resolve', act=1, floor=3, reward_kind='PotionReward', id='SPECIAL'),
+            dict(t='room', act=1, floor=4, depth=1, kind='combat', room_type='monster'),
+            dict(t='decision', act=1, floor=4, decision_id=2, source='reward',
+                 decision_type='card_reward', options=[dict(instance_id=7, option_id='REWARD', selectable=True)]),
+            dict(t='acquire', act=1, floor=4, c=7, id='REWARD', source='reward'),
+            dict(t='resolve', act=1, floor=4, reward_kind='PotionReward', id='POTION'),
+            dict(t='gap'),
+            dict(t='resolve', act=1, floor=4, reward_kind='PotionReward', id='AFTER_GAP')]
+    assert _content_evidence(logs, SourcePreparation(logs)) == [
+        dict(index=3, domain='card', id='PURCHASE'),
+        dict(index=8, domain='card', id='REWARD'),
+        dict(index=9, domain='potion', id='POTION')]
+
+
+def test_native_pool_support_orders_retries_without_losing_prefix_fallback():
+    from itertools import product
+
+    from autospire.replay_next.initialization import _support_hints, rank_content_candidates
+
+    nodes = ['DEFECT2_EPOCH', 'DEFECT5_EPOCH', 'DEFECT7_EPOCH']
+    rows = [dict(locked_epochs=[n for n, bit in zip(nodes, bits) if bit],
+                 ids=['BASE'] + ([] if bits[0] else ['CONSUMING_SHADOW']))
+            for bits in product((0, 1), repeat=3)]
+    support = _support_hints({'card': rows}, [
+        dict(index=10, domain='card', id='CONSUMING_SHADOW'),
+        dict(index=20, domain='card', id='SPECIAL_CARD_OUTSIDE_NORMAL_POOL')])
+    candidates = [('DEFECT2_EPOCH',), ('DEFECT5_EPOCH',), ('DEFECT2_EPOCH', 'POTION1_EPOCH')]
+    assert rank_content_candidates(candidates, support) == [candidates[1], candidates[0], candidates[2]]
+    assert set(rank_content_candidates(candidates, support)) == set(candidates)
+
+
+def test_treasure_order_hint_preserves_independent_content_and_unknown_candidates():
+    from autospire.replay_next.initialization import rank_treasure_candidates
+
+    a = ('RELIC1_EPOCH',)
+    b = ('RELIC2_EPOCH',)
+    unknown = ('RELIC3_EPOCH',)
+    positions = [dict(locked_epochs=a, position=10), dict(locked_epochs=b, position=0)]
+    with_card = tuple(sorted([*b, 'IRONCLAD2_EPOCH']))
+    candidates = [a, unknown, with_card, b]
+    assert rank_treasure_candidates(candidates, positions, 'Ironclad') == [with_card, b, a, unknown]
+    assert rank_treasure_candidates(candidates, [], 'Ironclad') == candidates
+
+
+@pytest.mark.parametrize('earlier', ['event', 'merchant', 'elite', 'relic_reward', 'treasure'])
+def test_treasure_order_hint_does_not_cross_other_pool_consumers(earlier):
+    from autospire.replay_next.initialization import _source_evidence
+
+    room_kind = 'monster' if earlier == 'relic_reward' else earlier
+    room = dict(t='room', act=1, floor=1, depth=1, room_type=room_kind, kind=room_kind)
+    logs = [dict(t='header'), room]
+    if earlier == 'relic_reward':
+        logs.append(dict(t='decision', decision_id=1, decision_type='relic_reward'))
+    logs += [dict(t='room', act=1, floor=2, depth=1, room_type='treasure', kind='treasure'),
+             dict(t='decision', act=1, floor=2, decision_id=2, decision_type='treasure', options=[
+                 dict(option_index=0, option_kind='relic', option_id='GREMLIN_HORN')]),
+             dict(t='outcome', act=1, floor=2, decision_id=2, decision_type='treasure',
+                  outcome='select', selected_option_indices=[0])]
+    hints = []
+    _source_evidence(logs, opening_treasures=hints)
+    assert hints == []

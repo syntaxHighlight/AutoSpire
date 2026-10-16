@@ -471,6 +471,39 @@ def test_content_conflict_retries_only_inferred_initializations(protocol_source,
     assert result['validation']['independent_replay']
 
 
+def test_default_content_entry_keeps_default_first_and_retries_card_domain(protocol_source, monkeypatch):
+    import autospire.replay_next.initialization as initialization
+    from autospire.replay_next.candidates import BindingError
+    from autospire.replay_next.compiler import SourceCompiler
+
+    monkeypatch.setattr(initialization, 'infer_initialization', lambda *a, **kw: (
+        [], dict(origin='inferred', reason='default_with_content_alternatives', selected=[],
+                 candidates=[[], ['IRONCLAD3_EPOCH']])))
+    original = SourceCompiler.run
+    seen = []
+
+    def run(self, start_index=0):
+        locked = self.executor.start.get('replay_locked_epochs')
+        seen.append(locked)
+        if not locked:
+            failure = BindingError('missing consumed card')
+            failure.initialization_domains.add('card')
+            raise failure
+        return original(self, start_index)
+
+    monkeypatch.setattr(SourceCompiler, 'run', run)
+    source, engine = protocol_source
+    history = [dict(source_sha256='other-source', character='IRONCLAD', locked_epochs=['IRONCLAD3_EPOCH'])]
+    result = compile_replay(source, engine, verify=True, initialization='infer',
+                            initialization_history=history, search_limit=2)
+    assert seen == [[], ['IRONCLAD2_EPOCH'], ['IRONCLAD2_EPOCH']]
+    assert result['error'] == 'source_eof'
+    assert result['program']['metadata']['initialization']['initial_selected'] == []
+    assert result['search_trace'][0]['recommendation']['reason'] == 'initial'
+    assert result['search_trace'][1]['recommendation']['domain'] == 'card'
+    assert result['search_trace'][2]['recommendation']['reason'] == 'binding_backtrack'
+
+
 def test_event_without_offer_requires_exact_identity_and_native_context():
     from autospire.replay_next.candidates import CompilationError, event_candidates
 

@@ -85,8 +85,9 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
     if initialization == "infer":
         from autospire.replay_next.initialization import infer_initialization
 
-        locked, evidence = infer_initialization(logs, start, engine, timeout=timeout)
-        if locked is not None and initialization_history:
+        locked, evidence = infer_initialization(logs, start, engine, timeout=timeout, preparation=preparation)
+        if (locked is not None and initialization_history
+                and evidence.get('reason') != 'default_with_content_alternatives'):
             from autospire.replay_next.heuristics import rank_candidates
 
             ranked = rank_candidates([tuple(c) for c in evidence['candidates']], initialization_history,
@@ -102,6 +103,7 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
         if locked is not None:
             start['replay_locked_epochs'] = locked
     budget = Budget(search_limit, time_budget, started=started)
+    crystal_searches: dict[Any, Any] = {}
     if backtrack_limit < 0:
         raise ValueError("backtrack_limit must be nonnegative")
     ranks: list[int] = []
@@ -119,7 +121,8 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
             try:
                 return SourceCompiler(logs, executor, budget, plan.bindings,
                                       recovery=recovery, reload_limit=reload_limit,
-                                      source_recovery=source_recovery, preparation=preparation)
+                                      source_recovery=source_recovery, preparation=preparation,
+                                      crystal_searches=crystal_searches)
             except Exception:
                 executor.close()
                 raise
@@ -128,7 +131,11 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
     initial_locked = tuple(start['replay_locked_epochs']) if 'replay_locked_epochs' in start else None
     alternatives = None
     if initial_locked is not None and initialization == 'infer':
-        from autospire.replay_next.initialization import content_candidates
+        from autospire.replay_next.initialization import (
+            content_candidates,
+            rank_content_candidates,
+            rank_treasure_candidates,
+        )
 
         def alternatives(locked: tuple[str, ...], domain: str) -> list[tuple[str, ...]]:
             candidates = content_candidates(locked, domain, start['character'], evidence.get('candidates', []))
@@ -137,11 +144,18 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
 
                 candidates = rank_candidates(candidates, initialization_history,
                     character=start['character'], source_sha256=source['sha256'], domain=domain)
-            return candidates
+            if domain == 'relic':
+                candidates = rank_treasure_candidates(candidates, evidence.get('treasure_positions', []),
+                                                      start['character'])
+            return rank_content_candidates(candidates, evidence.get('content_support', {}))
     scheduled = schedule(attempt, budget=budget, ranks=ranks, backtrack_limit=backtrack_limit,
                          locked=initial_locked, alternatives=alternatives)
+    for trace in scheduled.attempts:
+        trace['remaining_reloads'] = reload_limit-trace['reloads_after']
     compiler = scheduled.compiler
     program['start'] = compiler.executor.start
+    if compiler.crystal_runs:
+        program['metadata']['crystal_spheres'] = compiler.crystal_runs
     if initialization == 'infer' and initial_locked is not None:
         program['metadata']['initialization'].update(
             selected=program['start']['replay_locked_epochs'],
@@ -159,7 +173,8 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
     if compiler.prefix is None:
         return dict(status="failed", completed_combats=0, error=error, failure_kind=failure_kind, at=compiler.at,
                     search_attempts=budget.used, search_backtracks=backtracks,
-                search_failures=search_failures, reload_attempts=budget.reloads, preparation=preparation.evidence(logs),
+                search_failures=search_failures, search_trace=scheduled.attempts,
+                reload_attempts=budget.reloads, preparation=preparation.evidence(logs),
                     timings=dict(compile=time.monotonic() - started, verification=0))
     program["instructions"] = compiler.instructions[:compiler.prefix.instruction_count]
     program['metadata']['end'] = dict(kind=compiler.end_kind,
@@ -185,7 +200,8 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
                 external_actions=verified['actions'] - automatic, automatic_actions=automatic,
                 status=('verified_' if verify else 'executed_') + ('prefix' if compiler.end_kind == 'prefix' else 'complete'),
                 search_attempts=budget.used, search_backtracks=backtracks,
-                search_failures=search_failures, reload_attempts=budget.reloads, preparation=preparation.evidence(logs),
+                search_failures=search_failures, search_trace=scheduled.attempts,
+                reload_attempts=budget.reloads, preparation=preparation.evidence(logs),
                 discarded_attempts=compiler.discarded_attempts,
                 timings=dict(compile=compiled_seconds, verification=verification_seconds),
                 validation=dict(structure=True, native_actions=True, independent_replay=verify))
