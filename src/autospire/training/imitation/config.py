@@ -2,18 +2,24 @@
 
 import argparse
 import math
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import yaml
 
+from autospire.encoding.tensors import Vocabulary
 from autospire.policy.model import PolicyConfig
 
-CONFIG_FIELDS = {
+CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
     "model": {key: (key, int) for key in (
-        "dimension", "encoder_layers", "decoder_layers", "heads",
-        "max_entities", "max_action_tokens",
+        "dimension", "scene_layers", "trace_layers", "heads",
+        "max_entities", "max_action_tokens", "summary_tokens", "max_trace_tokens", "scene_loops",
+        "trace_loops",
         "identity_embedding_dim", "category_embedding_dim", "number_embedding_dim",
     )},
+    "trace": {"architecture": ("architecture", str),
+              "accumulation_steps": ("accumulation_steps", int)},
     "optimizer": {
         "name": ("optimizer", str), "adamw_lr": ("lr", float),
         "muon_lr": ("muon_lr", float), "muon_momentum": ("muon_momentum", float),
@@ -80,11 +86,11 @@ ConfigLoader.add_constructor(
 )
 
 
-def load_config(path):
+def load_config(path: Path) -> dict[str, Any]:
     raw = yaml.load(path.read_text(), Loader=ConfigLoader)
     if not isinstance(raw, dict):
         raise ValueError("Configuration must be a mapping")
-    defaults = {}
+    defaults: dict[str, Any] = {}
     for section, values in raw.items():
         if section not in CONFIG_FIELDS or not isinstance(values, dict):
             raise ValueError(f"Unknown section or invalid mapping: {section}")
@@ -101,8 +107,8 @@ def load_config(path):
     return defaults
 
 
-def resolved_config(args):
-    return {
+def resolved_config(args: argparse.Namespace) -> dict[str, dict[str, Any]]:
+    config = {
         section: {
             key: str(value) if isinstance(value, Path) else value
             for key, (destination, _) in fields.items()
@@ -110,10 +116,19 @@ def resolved_config(args):
         }
         for section, fields in CONFIG_FIELDS.items()
     }
+    return config
 
 
-def parse_args(argv=None):
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--architecture", choices=("legacy", "scene-trace"), default="legacy")
+    parser.add_argument("--summary-tokens", type=int, default=4)
+    parser.add_argument("--scene-loops", type=int, default=1,
+                        help="Repeat the shared Scene encoder stack this many times")
+    parser.add_argument("--trace-loops", type=int, default=1,
+                        help="Repeat the shared causal Trace stack this many times")
+    parser.add_argument("--max-trace-tokens", type=int, default=32768)
+    parser.add_argument("--accumulation-steps", type=int, default=1)
     parser.add_argument("--compile", action=argparse.BooleanOptionalAction, default=False,
                         help="Compile encoder/decoder in place; first execution includes compilation")
     parser.add_argument("--compile-backend", choices=("inductor", "aot_eager"), default="inductor")
@@ -139,8 +154,8 @@ def parse_args(argv=None):
     parser.add_argument("--identity-embedding-dim", type=int, default=8)
     parser.add_argument("--category-embedding-dim", type=int, default=8)
     parser.add_argument("--number-embedding-dim", type=int, default=8)
-    parser.add_argument("--encoder-layers", type=int, default=2)
-    parser.add_argument("--decoder-layers", type=int, default=1)
+    parser.add_argument("--scene-layers", type=int, default=2)
+    parser.add_argument("--trace-layers", type=int, default=1)
     parser.add_argument("--heads", type=int, default=4)
     parser.add_argument("--max-entities", type=int, default=4096)
     parser.add_argument("--max-action-tokens", type=int, default=512)
@@ -222,15 +237,29 @@ def parse_args(argv=None):
         parser.error("min-lr-ratio must be in [0, 1]")
     if not 0 <= args.muon_momentum < 1:
         parser.error("muon-momentum must be in [0, 1)")
+    if args.architecture not in ("legacy", "scene-trace"):
+        parser.error("invalid architecture")
+    if args.scene_loops < 1:
+        parser.error("scene-loops must be positive")
+    if args.architecture == "legacy" and args.scene_loops != 1:
+        parser.error("scene-loops other than 1 requires scene-trace")
+    if args.trace_loops < 1:
+        parser.error("trace-loops must be positive")
+    if args.architecture == "legacy" and args.trace_loops != 1:
+        parser.error("trace-loops other than 1 requires scene-trace")
+    if min(args.summary_tokens, args.max_trace_tokens, args.accumulation_steps) < 1:
+        parser.error("trace capacities and accumulation-steps must be positive")
+    if args.architecture == "legacy" and args.accumulation_steps != 1:
+        parser.error("accumulation-steps currently requires scene-trace")
     # Validate model dimensions before loading the dataset.
     model_config(args)
     return args
 
 
-def model_config(args, vocabulary=None):
+def model_config(args: argparse.Namespace, vocabulary: Vocabulary | None = None) -> PolicyConfig:
     return PolicyConfig(
         vocabulary=vocabulary, dimension=args.dimension,
-        encoder_layers=args.encoder_layers, decoder_layers=args.decoder_layers,
+        encoder_layers=args.scene_layers, decoder_layers=args.trace_layers,
         heads=args.heads, max_entities=args.max_entities,
         max_action_tokens=args.max_action_tokens,
         identity_embedding_dim=args.identity_embedding_dim,

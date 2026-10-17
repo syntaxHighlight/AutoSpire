@@ -1,0 +1,58 @@
+{
+  "fixture_fit": {
+    "initial_loss": 2.082428216934204,
+    "final_loss": 0.19085711240768433,
+    "updates": 120,
+    "complete_actions": 33,
+    "exact_actions": 30,
+    "by_scene": {
+      "card_select": {
+        "actions": 4,
+        "exact_actions": 2
+      },
+      "bundle_select": {
+        "actions": 2,
+        "exact_actions": 2
+      },
+      "reward_screen": {
+        "actions": 9,
+        "exact_actions": 8
+      },
+      "card_reward": {
+        "actions": 3,
+        "exact_actions": 3
+      },
+      "event_choice": {
+        "actions": 2,
+        "exact_actions": 2
+      },
+      "rest_site": {
+        "actions": 1,
+        "exact_actions": 1
+      },
+      "shop": {
+        "actions": 6,
+        "exact_actions": 6
+      },
+      "map_select": {
+        "actions": 1,
+        "exact_actions": 1
+      },
+      "combat_play": {
+        "actions": 5,
+        "exact_actions": 5
+      }
+    }
+  },
+  "controlled_history": {
+    "updates": 180,
+    "correct_card_probabilities": [
+      0.4999368190765381,
+      0.5000588893890381
+    ],
+    "zeroed_history_summary_probabilities": [
+      0.4999368190765381,
+      0.5000588893890381
+    ]
+  }
+}

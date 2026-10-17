@@ -3,8 +3,8 @@ model:
   identity_embedding_dim: 32
   category_embedding_dim: 16
   number_embedding_dim: 16
-  encoder_layers: 10
-  decoder_layers: 2
+  scene_layers: 10
+  trace_layers: 2
   heads: 4
   max_entities: 2048
   max_action_tokens: 128

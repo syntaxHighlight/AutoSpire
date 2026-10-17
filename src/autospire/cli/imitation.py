@@ -29,6 +29,13 @@ def run(args, ui):
         raise ValueError("MPS is unavailable")
     if args.device == "cuda" and not torch.cuda.is_available():
         raise ValueError("CUDA is unavailable")
+    if args.architecture == 'scene-trace':
+        from autospire.cli.trace_data import prepare_trace_inputs
+        from autospire.training.imitation.trace_training import train
+
+        inputs = prepare_trace_inputs(args.dataset,
+            split_seed=args.split_seed, validation_fraction=args.validation_fraction)
+        return train(args, inputs, ui)
     resume = checkpoints.load_resume(args)
     output = args.output
     for name in (() if resume else (

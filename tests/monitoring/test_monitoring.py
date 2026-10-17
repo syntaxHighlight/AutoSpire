@@ -103,7 +103,7 @@ def test_trackio_training_and_resume_stay_local(tmp_path, diagnostics):
     output = tmp_path / "experiment"
     command = [sys.executable, "src/autospire/cli/imitation.py", "--dataset", str(dataset),
                "--output", str(output), "--epochs", "1", "--dimension", "32",
-               "--encoder-layers", "1", "--threads", "2", "--trackio", "--no-dashboard", "--no-tensorboard",
+               "--scene-layers", "1", "--threads", "2", "--trackio", "--no-dashboard", "--no-tensorboard",
                "--probe-every", "1", "--probe-samples", "1", "--checkpoint-every-epoch"]
     if diagnostics:
         command.append("--diagnostics")

@@ -1,0 +1,9 @@
+{
+  "status": "aborted",
+  "reason": "MPS waited at backward scalar synchronization for multiple minutes; process terminated after 6m13s total wall time",
+  "scenes": 1618,
+  "dimension": 16,
+  "summary_tokens": 1,
+  "forward_seconds": 126.9668232499971,
+  "forward_loss": 2.582304000854492
+}

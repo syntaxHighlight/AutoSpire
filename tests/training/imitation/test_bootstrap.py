@@ -94,7 +94,7 @@ def test_optimizer_partition_and_real_policy_update(optimizer_name):
     vocabulary = Vocabulary.from_observations([observation])
     args = imitation_config.parse_args([
         "--dataset", "unused", "--optimizer", optimizer_name,
-        "--dimension", "32", "--encoder-layers", "1", "--decoder-layers", "2",
+        "--dimension", "32", "--scene-layers", "1", "--trace-layers", "2",
     ])
     model = PolicyModel(imitation_config.model_config(args, vocabulary))
     assert model.policy_config.dimension == 32
@@ -169,7 +169,7 @@ def test_muon_training_cli_saves_configuration_and_model(tmp_path, monkeypatch, 
         "data": {"dataset": str(dataset)},
         "output": {"directory": str(output)},
         "optimizer": {"name": "muon", "muon_lr": 0.01},
-        "model": {"dimension": 32, "encoder_layers": 1},
+        "model": {"dimension": 32, "scene_layers": 1},
         "training": {"epochs": 3, "seed": 17, "threads": 2},
         "compilation": {"enabled": not tensorboard, "backend": "aot_eager"},
         "logging": {"tensorboard": tensorboard, "log_every": 1},
@@ -399,7 +399,7 @@ def test_mid_epoch_checkpoint_resume_matches_uninterrupted_training(
     (dataset / "conversion-summary.json").write_text(json.dumps(rows))
     common = [
         "bootstrap_policy", "--dataset", str(dataset), "--optimizer", "muon",
-        "--dimension", "16", "--encoder-layers", "1", "--epochs", "2",
+        "--dimension", "16", "--scene-layers", "1", "--epochs", "2",
         "--batch-size", "2", "--shuffle-buffer", "2", "--no-tensorboard",
         "--checkpoint-every-steps", "1", "--checkpoint-keep-last", "2",
         "--shuffle-mode", shuffle_mode, "--identity-embedding-dim", "12",
@@ -747,7 +747,7 @@ def test_continue_training_from_cosine_preserves_history_and_sets_new_lr(tmp_pat
                                          "action": sample["action"]}) + "\n")
     (dataset / "conversion-summary.json").write_text(json.dumps(rows))
     output = tmp_path / "initial"
-    common = ["--dataset", str(dataset), "--dimension", "16", "--encoder-layers", "1",
+    common = ["--dataset", str(dataset), "--dimension", "16", "--scene-layers", "1",
               "--batch-size", "2", "--no-tensorboard", "--optimizer", "muon",
               "--muon-lr", "0.0003", "--muon-adjust-lr-fn", "match_rms_adamw"]
     assert imitation_cli.main(common + ["--output", str(output), "--epochs", "1",

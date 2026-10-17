@@ -279,8 +279,8 @@ uv run --project . python scripts/maintenance/benchmark_policy.py --device mps -
 
 ## 调整训练配置与 Muon
 
-训练入口支持 `--dimension`（默认 64）、`--encoder-layers`（2）、
-`--decoder-layers`（1）、`--heads`（4）。维度必须能被头数整除。
+训练入口支持 `--dimension`（默认 64）、`--scene-layers`（2）、
+`--trace-layers`（1）、`--heads`（4）。维度必须能被头数整除。
 FFN 宽度固定为维度的 4 倍，关系传播保持三轮。
 实体嵌入支持 `--identity-embedding-dim`、`--category-embedding-dim`、
 `--number-embedding-dim`，分别控制共享身份、其他类别、数值特征的输出宽度，
@@ -303,7 +303,7 @@ PyTorch 原生 Muon：隐藏线性层的二维权重使用 Muon，所有嵌入�
 UV_CACHE_DIR=.local/cache/uv uv run --project . python -u -m autospire.cli.imitation \
   --dataset .local/data/replay-decisions-2026-10-04 \
   --output .local/train-muon-d64 \
-  --dimension 64 --encoder-layers 2 --decoder-layers 1 --heads 4 \
+  --dimension 64 --scene-layers 2 --trace-layers 1 --heads 4 \
   --optimizer muon --muon-lr 0.02 --muon-momentum 0.95 \
   --lr 0.0003 --weight-decay 0.01 --epochs 8 --batch-size 16
 ```

@@ -1,0 +1,19 @@
+{
+  "status": "passed",
+  "scenes": 589,
+  "effective_actions": 574,
+  "choices": 1319,
+  "loss": 2.3088443279266357,
+  "seconds": 106.26912641702802,
+  "device": "mps",
+  "dimension": 32,
+  "summary_tokens": 2,
+  "layers": {
+    "scene": 1,
+    "trace": 1
+  },
+  "process_peak_rss_bytes": 2384625664,
+  "sampled_peak_mps_driver_bytes": 1617117184,
+  "source_fingerprint": "f4ba65ef8f8cce972048acd33bcb1a02ad38d3f5439bb02a507d8030c89d9496",
+  "purpose": "resource measurement only; no trained checkpoint retained"
+}

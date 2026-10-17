@@ -1,15 +1,17 @@
 """Atomic imitation checkpoints, continuation compatibility and RNG restoration."""
 
 import random
+from argparse import Namespace
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import torch
 
 from autospire.training.imitation.config import resolved_config
 
 
-def training_signature(args):
+def training_signature(args: Namespace) -> dict[str, dict[str, Any]]:
     config = resolved_config(args)
     # Runtime logging and save cadence may change without changing optimization.
     for section in ("output", "logging", "checkpoint", "cache", "compilation"):
@@ -19,7 +21,7 @@ def training_signature(args):
     return config
 
 
-def continuation_signature(config):
+def continuation_signature(config: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Compare everything except the explicitly restarted learning-rate schedule."""
     config = {key: dict(value) for key, value in config.items()}
     config.pop("schedule", None)
@@ -38,7 +40,7 @@ class Progress:
     count: int = 0
 
 
-def load_resume(args):
+def load_resume(args: Namespace) -> dict[str, Any] | None:
     if not args.resume:
         return None
     path = Path(args.resume)
@@ -49,11 +51,7 @@ def load_resume(args):
         path = existing[-1]
     if existing and path.resolve() != existing[-1].resolve():
         raise ValueError("Use latest checkpoint for this output, or choose a new --output")
-    resume = torch.load(path, map_location="cpu", weights_only=True)
-    # Old checkpoints used fixed 8-wide embeddings and buffered shuffling.
-    for field in ("identity_embedding_dim", "category_embedding_dim", "number_embedding_dim"):
-        resume["signature"]["model"].setdefault(field, 8)
-    resume["signature"]["data"].setdefault("shuffle_mode", "buffered")
+    resume: dict[str, Any] = torch.load(path, map_location="cpu", weights_only=True)
     expected_signature = training_signature(args)
     saved_signature = resume["signature"]
     if args.continue_training:
