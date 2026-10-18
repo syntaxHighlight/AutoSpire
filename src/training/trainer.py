@@ -6,6 +6,7 @@ import random
 import resource
 import time
 from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,7 @@ from training.optimizers import build_optimizers, build_schedulers
 
 
 def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
-           microbatches: list[list[tuple[TraceStep, ...]]]) -> dict[str, float | int]:
+           microbatches: Iterable[list[tuple[TraceStep, ...]]]) -> dict[str, float | int]:
     """Accumulate unnormalised sums, then normalise once by complete actions."""
     for optimizer in optimizers:
         optimizer.zero_grad(set_to_none=True)
@@ -37,6 +38,8 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
                 raise RuntimeError('loss changed during backward; device computation failed')
             total += numerator
             count += result.action_count
+        # Release the completed microbatch before advancing a lazy loader.
+        del result, batch
     if not count:
         return dict(loss=0.0, loss_sum=0.0, effective_actions=0, updated=0, grad_norm=0.0)
     for parameter in model.parameters():
@@ -50,7 +53,7 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
 
 
 @torch.no_grad()
-def evaluate(model: SceneTracePolicy, trajectories: list[tuple[TraceStep, ...]], *,
+def evaluate(model: SceneTracePolicy, trajectories: Iterable[tuple[TraceStep, ...]], *,
              use_cache: bool = True) -> dict[str, Any]:
     model.eval()
     by_scene: dict[str, dict[str, float | int]] = defaultdict(
@@ -60,30 +63,61 @@ def evaluate(model: SceneTracePolicy, trajectories: list[tuple[TraceStep, ...]],
     for trajectory in trajectories:
         memory = model.encode([trajectory])
         result = model.supervise(memory)
-        total += float(result.loss_sum)
         count += result.action_count
-        per_action: dict[int, float] = defaultdict(float)
+        # Encoding already adapted each observation; reuse its scene metadata.
+        # The fallback preserves manually constructed legacy TraceMemory values.
+        kinds = (tuple(memory.scene_types[i] for i in memory.scene_indices[0])
+                 if memory.scene_types is not None else
+                 tuple(SceneInputAdapter().encode(step.observation).scene_type
+                       for step in trajectory))
+        scene_kinds = tuple(dict.fromkeys(kinds[t] for t, step in enumerate(trajectory)
+                                         if not step.space.terminal))
+        scene_indices = {kind: index for index, kind in enumerate(scene_kinds)}
+        rows, groups = [], []
+        effective_actions: set[int] = set()
         for row, (_, t, _) in enumerate(result.choices):
             if len(result.scores.tokens[row]) > 1:
-                kind = SceneInputAdapter().encode(trajectory[t].observation).scene_type
-                metrics = by_scene[kind]
+                metrics = by_scene[kinds[t]]
                 metrics['choices'] += 1
-                metrics['correct_choices'] += int(result.scores.logits[row].argmax() == result.targets[row])
-                per_action[t] += float(-result.scores.logits[row].log_softmax(0)[result.targets[row]])
+                rows.append(row)
+                groups.append(scene_indices[kinds[t]])
+                effective_actions.add(t)
+        # All choice losses/correctness stay on device until grouped statistics
+        # and the total loss can be read together. Forced choices contribute
+        # neither to the choice count nor the effective-action denominator.
+        statistics = result.scores.logits.new_zeros((len(scene_kinds), 2), dtype=torch.float32)
+        if rows:
+            indices = torch.tensor(rows, dtype=torch.long, device=result.targets.device)
+            group_indices = torch.tensor(groups, dtype=torch.long, device=result.targets.device)
+            logits = result.scores.logits.index_select(0, indices)
+            targets = result.targets.index_select(0, indices)
+            losses = torch.nn.functional.cross_entropy(logits, targets, reduction='none')
+            correct = logits.argmax(dim=1).eq(targets)
+            statistics.index_add_(0, group_indices,
+                                  torch.stack((losses, correct), dim=1).to(torch.float32))
+        values = torch.cat((result.loss_sum.reshape(1), statistics.flatten())).cpu().tolist()
+        total += values[0]
+        for index, kind in enumerate(scene_kinds):
+            metrics = by_scene[kind]
+            metrics['loss_sum'] += values[1 + 2 * index]
+            metrics['correct_choices'] += int(values[2 + 2 * index])
         # Decode against demonstrated history. The policy rolls back each
         # predicted suffix before committing the demonstration to its cache.
         decoded_actions = model.act_trajectory(memory, use_cache=use_cache)
         for t, step in enumerate(trajectory):
             if step.space.terminal:
                 continue
-            kind = SceneInputAdapter().encode(step.observation).scene_type
-            metrics = by_scene[kind]
+            metrics = by_scene[kinds[t]]
             metrics['actions'] += 1
-            metrics['loss_sum'] += per_action.get(t, 0)
-            metrics['effective_actions'] += int(t in per_action)
+            metrics['effective_actions'] += int(t in effective_actions)
             decoded = decoded_actions[t]
             step.space.command(decoded, revision=step.space.revision)
             metrics['correct'] += int(decoded == step.action)
+        # Release device memory before asking a streamed source for its next
+        # trajectory. No encoded history or supervision survives this boundary.
+        del memory, result, statistics, trajectory, step
+        if rows:
+            del logits, targets, losses, correct, indices, group_indices
     return dict(loss=total/max(count, 1), effective_actions=count, by_scene=dict(by_scene))
 
 
@@ -177,8 +211,8 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
             while position < len(order):
                 ui.defer_interrupt = True
                 selected = order[position:position+args.batch_size*args.accumulation_steps]
-                batches = [[inputs.trajectories[i] for i in selected[start:start+args.batch_size]]
-                           for start in range(0, len(selected), args.batch_size)]
+                batches = ([inputs.trajectories[i] for i in selected[start:start+args.batch_size]]
+                           for start in range(0, len(selected), args.batch_size))
                 details = update(model, optimizers, batches)
                 total += details['loss_sum']
                 count += int(details['effective_actions'])
@@ -195,7 +229,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                 if ui.stop_requested:
                     return 130
                 ui.defer_interrupt = False
-            validation = evaluate(model, [inputs.trajectories[i] for i in inputs.validation])
+            validation = evaluate(model, (inputs.trajectories[i] for i in inputs.validation))
             report['epochs'].append(dict(epoch=epoch+1, loss=total/max(count, 1),
                 effective_actions=count, optimizer_updates=updates, validation=validation,
                 seconds=time.perf_counter()-started,

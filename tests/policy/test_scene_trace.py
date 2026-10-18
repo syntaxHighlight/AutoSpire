@@ -106,8 +106,8 @@ def test_map_dynamics_affect_current_decision_without_repeating_static_map():
         if e.entity_type == 'map_node' else e for e in observation.entities
     )))
     with torch.no_grad():
-        original = model.score(model.encode([[step]]), [()], [step.space])
-        other = model.score(model.encode([[changed]]), [()], [step.space])
+        original = model.score(model.encode([[step]]), [('select_map_node',)], [step.space])
+        other = model.score(model.encode([[changed]]), [('select_map_node',)], [step.space])
     assert not torch.allclose(original.logits, other.logits, atol=1e-7, rtol=1e-7)
 
 

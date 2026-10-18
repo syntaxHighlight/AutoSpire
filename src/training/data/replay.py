@@ -9,6 +9,7 @@ from typing import Any
 from replay.package import read_package
 from replay.playback.projection import boundary_projection
 from replay.source.admission import admit_replay
+from training.data.cache import code_version
 from training.data.dataset import TraceDataset
 
 
@@ -57,4 +58,7 @@ def prepare_trace_inputs(directory: Path, *, split_seed: int = 42,
 
     return TraceDataset.prepare(directory,
         boundary=lambda raw, ascension: boundary_projection(raw, ascension=ascension),
-        admission=admission, split_seed=split_seed, validation_fraction=validation_fraction)
+        admission=admission, split_seed=split_seed, validation_fraction=validation_fraction,
+        validation_version=code_version((
+            'training/data/replay.py', 'replay/source/admission.py', 'replay/ir.py',
+            'replay/package.py', 'replay/playback/projection.py', 'replay/runtime.py')))

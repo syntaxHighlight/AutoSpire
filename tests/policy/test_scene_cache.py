@@ -182,11 +182,12 @@ def test_future_scene_and_action_cannot_change_earlier_predictions(
         memory = model.encode([(step, step)])
         changed = model.encode([(step, attached), (attached, attached)])
     first = model.act_trajectory(memory)
-    initial_scores = list(records[:len(first[0])])
+    choices = len(step.space.structure.align_demonstration(first[0]).branching_positions)
+    initial_scores = list(records[:choices])
     records.clear()
     second = model.act_trajectory(changed)
     assert first[0] == second[0]
-    _assert_scores(records[:len(second[0])], initial_scores)
+    _assert_scores(records[:choices], initial_scores)
 
 
 def test_incremental_calls_append_new_tokens_without_recomputing_history(
@@ -215,18 +216,18 @@ def test_incremental_calls_append_new_tokens_without_recomputing_history(
     expected = model.act(memory, [step.space, step.space], use_cache=False)
     assert model.act(memory, [step.space, step.space]) == expected
     nodes = len(memory.maps[0])
-    # Prefill only once per trajectory, then exactly one newly selected token.
+    # Prefill once per trajectory, then append all three forced tokens together.
     assert [(length, count) for _, length, count in chunks] == [
-        (0, nodes + 17), (nodes + 17, 1), (nodes + 18, 1), (nodes + 19, 1),
-        (0, nodes + 7), (nodes + 7, 1), (nodes + 8, 1), (nodes + 9, 1),
+        (0, nodes + 17), (nodes + 17, 3),
+        (0, nodes + 7), (nodes + 7, 3),
     ]
-    assert chunks[0][0] is not chunks[4][0]
-    assert sum(count for _, _, count in chunks) < sum(full_chunks)
+    assert chunks[0][0] is not chunks[2][0]
+    assert sum(count for _, _, count in chunks) <= sum(full_chunks)
     chunks.clear()
     full_chunks.clear()
     assert model.act_trajectory(memory, use_cache=False) == [step.action] * 4
     assert model.act_trajectory(memory) == [step.action] * 4
-    assert [count for _, _, count in chunks] == [nodes + 2, 1, 1, 1, 3] + [2, 1, 1, 1, 3] * 3
+    assert [count for _, _, count in chunks] == [nodes + 2, 3, 3] + [2, 3, 3] * 3
     assert [length for _, length, count in chunks if count == 2] == [nodes + 5, nodes + 10,
                                                                   nodes + 15]
     assert chunks[-1][0].length == nodes + 20

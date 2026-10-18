@@ -24,10 +24,9 @@ def test_native_pruned_path_matches_retained_results():
     import os
     from pathlib import Path
 
-    from test_execution_v5 import opening_program
-
     from replay.playback.execution import replay_program
     from replay.playback.verification import ReplayMismatch, Transcript, verify_program
+    from tests.replay.playback.test_execution_v5 import opening_program
 
     engine = os.environ.get('AUTOSPIRE_ENGINE')
     if not engine:

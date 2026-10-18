@@ -21,30 +21,11 @@ from encoding.tensors import (
     RATIO_FIELDS,
     SCALES,
 )
+from game.action_structure import ACTION_SYMBOLS
 from game.numbers import SCALAR_BUCKET_BOUNDARIES
 from policy.trace_backbone import trace_backbone_config
 
-SYMBOLS = (
-    "buy_card",
-    "buy_potion",
-    "buy_relic",
-    "choose_option",
-    "discard_potion",
-    "end_turn",
-    "finish",
-    "leave_room",
-    "leave_rewards",
-    "take_reward",
-    "skip_reward",
-    "play_card",
-    "remove_card",
-    "select_bundle",
-    "select_card_reward",
-    "select_cards",
-    "select_map_node",
-    "select_reward_alternative",
-    "use_potion",
-)
+SYMBOLS = ACTION_SYMBOLS
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,762 @@
+{
+  "date": "2026-10-18",
+  "baseline_commit": "80d74eece343805c715d200db5164e5612ac69de",
+  "baseline_verification": "All 95 frozen src files match Git blob IDs at the baseline commit",
+  "source_manifest": {
+    "format": "autospire-traces-v1",
+    "training_eligible": false,
+    "runs": [
+      {
+        "run_hash": "6f7d841fbdf0bb23",
+        "player_group": "a2585fd102d98fe3",
+        "seed_hash": "89e49b2d20213529df84bc8c6535c3ee6415c2744a0ac7740b8e890a61db08ac",
+        "ascension": 8,
+        "records": "6f7d841fbdf0bb23.json",
+        "sha256": "22e132075ffc75d27bbc5d2e84ec5b326bcb33b6a75d55fd6bc2e57ad9a9c625",
+        "measurement_package": "/Users/unlikely/projects/AutoSpire/.local/data/replay/current/packages/6f7d841fbdf0bb23/88857060473c979c9c2b563fe8144730986426f237e703faa0ce983cf4092f3e.json"
+      },
+      {
+        "run_hash": "eac0a9b9ef5496f5",
+        "player_group": "f1a1de31a87df900",
+        "seed_hash": "894ab11814b97d0aa9e74f8ff4e3eb5fdec8bdfffa12af973a82dcac97a92d5a",
+        "ascension": 10,
+        "records": "eac0a9b9ef5496f5.json",
+        "sha256": "0996e5e3e62e504db947191903c1ac8d91d76c9f4dd86df8fb410bbc284ca0b7",
+        "measurement_package": "/Users/unlikely/projects/AutoSpire/.local/data/replay/current/packages/eac0a9b9ef5496f5/b14ce7b102b33b3b1a1f4051ad4133ca58562605e1c8af9ae83f63469c4bf2f9.json"
+      }
+    ]
+  },
+  "implementation_sha256": {
+    "src/game/action_structure.py": "ef984adcc10ecc493a7724aa73f6247ca41f479f381e795e218a3e6923cd40b8",
+    "src/game/actions.py": "164e84e5f53b777fd0035719a26d6b7a107c7712739ce1442fbceb23b83b70a2",
+    "src/policy/candidate_scoring.py": "237154773a63b0bb317a1ac2c8c7de1c5d1f29419a37bc287f372c24c6700ac3",
+    "src/policy/contracts.py": "10d178bdca776ee7b7d8e10765fd3af96d03d2bd45562e68b9209d57deb7ea34",
+    "src/policy/scene_trace.py": "ee4635c6a36ec87ea4ed53554fcdf4151f701b4a15a9e759c157283b7e4254b8",
+    "src/training/data/cache.py": "2718181bc45f61af2e54aff3ea3bba65435a3f833a137e8369386771d626e16e",
+    "src/training/data/dataset.py": "256d40c3d1b4567eaf24588c0a71059d234d72e6748d49afb70a31898a823d89",
+    "src/training/data/replay.py": "1e87d10c125e7decd0e16b17867ad903e0aec2036998f3275598b46b58a2459f",
+    "src/training/trainer.py": "2425f7c668cbfa530ff6a2d4437d97c8add1178be1171400ee427015de3d8fa5"
+  },
+  "measurements": {
+    "baseline-short": {
+      "torch": "2.14.1",
+      "device": "mps",
+      "threads": 2,
+      "seed": 7,
+      "index": 0,
+      "repetitions": 2,
+      "warmup": 1,
+      "dimension": 16,
+      "heads": 2,
+      "summary_tokens": 1,
+      "scene_layers": 1,
+      "trace_layers": 1,
+      "trace_loops": 1,
+      "synchronization": "MPS before and after timed region",
+      "memory_method": "RSS process high-water; MPS driver sampled every 50 ms; not additive",
+      "rss_before_prepare": 335249408,
+      "prepare_seconds": 27.84122424997622,
+      "rss_after_prepare": 2060353536,
+      "trajectory_read_seconds": 8.749775588512421e-07,
+      "source_fingerprint": "661b2d9e290e8d22c68d39b00ce140d92c8218775651b199be7aded81f5871b7",
+      "scenes": 589,
+      "action_tokens": 1319,
+      "scene_types": [],
+      "training_seconds": [
+        31.16432870796416,
+        31.940479165990837
+      ],
+      "training_median_seconds": 31.5524039369775,
+      "training": {
+        "loss": 2.166283584222561,
+        "loss_sum": 1243.44677734375,
+        "effective_actions": 574,
+        "updated": 1,
+        "grad_norm": 4.67409086227417
+      },
+      "evaluation_seconds": [
+        20.085522665991448,
+        20.234384041978046
+      ],
+      "evaluation": {
+        "loss": 2.166283584222561,
+        "effective_actions": 574,
+        "by_scene": {
+          "event_choice": {
+            "actions": 13,
+            "correct": 1,
+            "choices": 22,
+            "correct_choices": 4,
+            "loss_sum": 20.521197259426117,
+            "effective_actions": 12
+          },
+          "map_select": {
+            "actions": 47,
+            "correct": 0,
+            "choices": 63,
+            "correct_choices": 9,
+            "loss_sum": 64.8394051194191,
+            "effective_actions": 47
+          },
+          "combat_play": {
+            "actions": 380,
+            "correct": 35,
+            "choices": 680,
+            "correct_choices": 149,
+            "loss_sum": 829.7992372810841,
+            "effective_actions": 367
+          },
+          "reward_screen": {
+            "actions": 66,
+            "correct": 20,
+            "choices": 96,
+            "correct_choices": 49,
+            "loss_sum": 91.02732548117638,
+            "effective_actions": 66
+          },
+          "card_reward": {
+            "actions": 16,
+            "correct": 0,
+            "choices": 32,
+            "correct_choices": 5,
+            "loss_sum": 37.725719928741455,
+            "effective_actions": 16
+          },
+          "shop": {
+            "actions": 10,
+            "correct": 4,
+            "choices": 15,
+            "correct_choices": 5,
+            "loss_sum": 24.551173508167267,
+            "effective_actions": 10
+          },
+          "card_select": {
+            "actions": 47,
+            "correct": 9,
+            "choices": 107,
+            "correct_choices": 32,
+            "loss_sum": 159.3136421740055,
+            "effective_actions": 47
+          },
+          "rest_site": {
+            "actions": 9,
+            "correct": 0,
+            "choices": 18,
+            "correct_choices": 2,
+            "loss_sum": 15.66903418302536,
+            "effective_actions": 9
+          }
+        }
+      },
+      "diagnostic_synchronized_seconds": {
+        "scene_encode_and_binding": 20.386361290991772,
+        "trace_full_forward": 0.11736383294919506,
+        "action_head": 0.8409126542392187,
+        "trace_incremental": 2.4784457617788576
+      },
+      "metric_region_available": false,
+      "sampled_mps_driver_peak_bytes": 1855455232,
+      "process_peak_rss_bytes": 5340626944,
+      "limitations": [
+        "Two fixed real regression paths; measurement_only, not training or generalization evidence",
+        "Single-trajectory parsing and full-history model activation are not bounded independently of length",
+        "Diagnostic synchronization/line tracing changes scheduling; compare throughput separately"
+      ]
+    },
+    "optimized-short": {
+      "torch": "2.14.1",
+      "device": "mps",
+      "threads": 2,
+      "seed": 7,
+      "index": 0,
+      "repetitions": 2,
+      "warmup": 1,
+      "dimension": 16,
+      "heads": 2,
+      "summary_tokens": 1,
+      "scene_layers": 1,
+      "trace_layers": 1,
+      "trace_loops": 1,
+      "synchronization": "MPS before and after timed region",
+      "memory_method": "RSS process high-water; MPS driver sampled every 50 ms; not additive",
+      "rss_before_prepare": 332169216,
+      "prepare_seconds": 38.167004249989986,
+      "rss_after_prepare": 1622458368,
+      "trajectory_read_seconds": 1.7936401669867337,
+      "source_fingerprint": "661b2d9e290e8d22c68d39b00ce140d92c8218775651b199be7aded81f5871b7",
+      "scenes": 589,
+      "action_tokens": 1319,
+      "scene_types": [],
+      "iteration_loading": "Each update and evaluation reads through the dataset index",
+      "training_seconds": [
+        37.80990066699451,
+        36.79463025002042
+      ],
+      "training_median_seconds": 37.30226545850746,
+      "training": {
+        "loss": 2.166283584222561,
+        "loss_sum": 1243.44677734375,
+        "effective_actions": 574,
+        "updated": 1,
+        "grad_norm": 4.67409086227417
+      },
+      "evaluation_seconds": [
+        23.936567416996695,
+        24.290456584014464
+      ],
+      "evaluation": {
+        "loss": 2.166283584222561,
+        "effective_actions": 574,
+        "by_scene": {
+          "event_choice": {
+            "actions": 13,
+            "correct": 1,
+            "choices": 22,
+            "correct_choices": 4,
+            "loss_sum": 20.521196365356445,
+            "effective_actions": 12
+          },
+          "map_select": {
+            "actions": 47,
+            "correct": 0,
+            "choices": 63,
+            "correct_choices": 9,
+            "loss_sum": 64.83940124511719,
+            "effective_actions": 47
+          },
+          "combat_play": {
+            "actions": 380,
+            "correct": 35,
+            "choices": 680,
+            "correct_choices": 149,
+            "loss_sum": 829.7994384765625,
+            "effective_actions": 367
+          },
+          "reward_screen": {
+            "actions": 66,
+            "correct": 20,
+            "choices": 96,
+            "correct_choices": 49,
+            "loss_sum": 91.02732849121094,
+            "effective_actions": 66
+          },
+          "card_reward": {
+            "actions": 16,
+            "correct": 0,
+            "choices": 32,
+            "correct_choices": 5,
+            "loss_sum": 37.7257194519043,
+            "effective_actions": 16
+          },
+          "shop": {
+            "actions": 10,
+            "correct": 4,
+            "choices": 15,
+            "correct_choices": 5,
+            "loss_sum": 24.55117416381836,
+            "effective_actions": 10
+          },
+          "card_select": {
+            "actions": 47,
+            "correct": 9,
+            "choices": 107,
+            "correct_choices": 32,
+            "loss_sum": 159.31361389160156,
+            "effective_actions": 47
+          },
+          "rest_site": {
+            "actions": 9,
+            "correct": 0,
+            "choices": 18,
+            "correct_choices": 2,
+            "loss_sum": 15.669035911560059,
+            "effective_actions": 9
+          }
+        }
+      },
+      "decoded_actions_sha256": "5be812bba539e62a7c51c1fb35d96b09bf40f38ca37c668bc235b40c939137fb",
+      "diagnostic_synchronized_seconds": {
+        "scene_encode_and_binding": 21.088389665994328,
+        "trace_full_forward": 0.1939547919901088,
+        "action_head": 1.354700056486763,
+        "metric_device_reduction_and_readback": 0.001769249967765063,
+        "trace_incremental": 3.291001870762557
+      },
+      "metric_region_available": true,
+      "sampled_mps_driver_peak_bytes": 1846706176,
+      "process_peak_rss_bytes": 3373957120,
+      "limitations": [
+        "Two fixed real regression paths; measurement_only, not training or generalization evidence",
+        "Single-trajectory parsing and full-history model activation are not bounded independently of length",
+        "Diagnostic synchronization/line tracing changes scheduling; compare throughput separately"
+      ]
+    },
+    "baseline-long": {
+      "torch": "2.14.1",
+      "device": "mps",
+      "threads": 2,
+      "seed": 7,
+      "index": 1,
+      "repetitions": 2,
+      "warmup": 1,
+      "dimension": 16,
+      "heads": 2,
+      "summary_tokens": 1,
+      "scene_layers": 1,
+      "trace_layers": 1,
+      "trace_loops": 1,
+      "synchronization": "MPS before and after timed region",
+      "memory_method": "RSS process high-water; MPS driver sampled every 50 ms; not additive",
+      "rss_before_prepare": 331038720,
+      "prepare_seconds": 28.81207662500674,
+      "rss_after_prepare": 2056159232,
+      "trajectory_read_seconds": 1.00000761449337e-06,
+      "source_fingerprint": "661b2d9e290e8d22c68d39b00ce140d92c8218775651b199be7aded81f5871b7",
+      "scenes": 1618,
+      "action_tokens": 3724,
+      "scene_types": [],
+      "training_seconds": [
+        113.11473924998427,
+        115.06121529097436
+      ],
+      "training_median_seconds": 114.08797727047931,
+      "training": {
+        "loss": 2.391059230216107,
+        "loss_sum": 3844.8232421875,
+        "effective_actions": 1608,
+        "updated": 1,
+        "grad_norm": 5.342335224151611
+      },
+      "evaluation_seconds": [
+        67.61058112501632,
+        66.02211899997201
+      ],
+      "evaluation": {
+        "loss": 2.391059230216107,
+        "effective_actions": 1608,
+        "by_scene": {
+          "event_choice": {
+            "actions": 11,
+            "correct": 1,
+            "choices": 19,
+            "correct_choices": 6,
+            "loss_sum": 19.053065836429596,
+            "effective_actions": 11
+          },
+          "reward_screen": {
+            "actions": 98,
+            "correct": 24,
+            "choices": 141,
+            "correct_choices": 66,
+            "loss_sum": 146.84129044413567,
+            "effective_actions": 97
+          },
+          "map_select": {
+            "actions": 48,
+            "correct": 0,
+            "choices": 66,
+            "correct_choices": 5,
+            "loss_sum": 68.86907303333282,
+            "effective_actions": 48
+          },
+          "combat_play": {
+            "actions": 1335,
+            "correct": 50,
+            "choices": 2566,
+            "correct_choices": 402,
+            "loss_sum": 3331.613895446062,
+            "effective_actions": 1327
+          },
+          "card_select": {
+            "actions": 92,
+            "correct": 16,
+            "choices": 114,
+            "correct_choices": 24,
+            "loss_sum": 204.3636590242386,
+            "effective_actions": 92
+          },
+          "card_reward": {
+            "actions": 17,
+            "correct": 0,
+            "choices": 34,
+            "correct_choices": 6,
+            "loss_sum": 39.998430609703064,
+            "effective_actions": 17
+          },
+          "shop": {
+            "actions": 9,
+            "correct": 3,
+            "choices": 14,
+            "correct_choices": 6,
+            "loss_sum": 21.07251238822937,
+            "effective_actions": 9
+          },
+          "rest_site": {
+            "actions": 7,
+            "correct": 0,
+            "choices": 14,
+            "correct_choices": 1,
+            "loss_sum": 13.011490523815155,
+            "effective_actions": 7
+          }
+        }
+      },
+      "decoded_actions_sha256": "3526917f42df3d517b2beb8756cda8ee52cbf80af48a3c6cbf5a64d33dda6a7b",
+      "diagnostic_synchronized_seconds": {
+        "scene_encode_and_binding": 67.36366833397187,
+        "trace_full_forward": 0.25388095795642585,
+        "action_head": 2.536082916543819,
+        "metric_device_reduction_and_readback": 14.113828666973859,
+        "trace_incremental": 7.8879597909981385
+      },
+      "metric_region_available": true,
+      "sampled_mps_driver_peak_bytes": 3972153344,
+      "process_peak_rss_bytes": 6342705152,
+      "limitations": [
+        "Two fixed real regression paths; measurement_only, not training or generalization evidence",
+        "Single-trajectory parsing and full-history model activation are not bounded independently of length",
+        "Diagnostic synchronization/line tracing changes scheduling; compare throughput separately"
+      ]
+    },
+    "optimized-long": {
+      "torch": "2.14.1",
+      "device": "mps",
+      "threads": 2,
+      "seed": 7,
+      "index": 1,
+      "repetitions": 2,
+      "warmup": 1,
+      "dimension": 16,
+      "heads": 2,
+      "summary_tokens": 1,
+      "scene_layers": 1,
+      "trace_layers": 1,
+      "trace_loops": 1,
+      "synchronization": "MPS before and after timed region",
+      "memory_method": "RSS process high-water; MPS driver sampled every 50 ms; not additive",
+      "rss_before_prepare": 313573376,
+      "prepare_seconds": 37.99523404199863,
+      "rss_after_prepare": 1785528320,
+      "trajectory_read_seconds": 6.249105750001036,
+      "source_fingerprint": "661b2d9e290e8d22c68d39b00ce140d92c8218775651b199be7aded81f5871b7",
+      "scenes": 1618,
+      "action_tokens": 3724,
+      "scene_types": [],
+      "iteration_loading": "Each update and evaluation reads through the dataset index",
+      "training_seconds": [
+        127.6315261250129,
+        132.8201450839988
+      ],
+      "training_median_seconds": 130.22583560450585,
+      "training": {
+        "loss": 2.391059230216107,
+        "loss_sum": 3844.8232421875,
+        "effective_actions": 1608,
+        "updated": 1,
+        "grad_norm": 5.3423357009887695
+      },
+      "evaluation_seconds": [
+        70.87697320798179,
+        68.63150062499335
+      ],
+      "evaluation": {
+        "loss": 2.391059230216107,
+        "effective_actions": 1608,
+        "by_scene": {
+          "event_choice": {
+            "actions": 11,
+            "correct": 1,
+            "choices": 19,
+            "correct_choices": 6,
+            "loss_sum": 19.05306625366211,
+            "effective_actions": 11
+          },
+          "reward_screen": {
+            "actions": 98,
+            "correct": 24,
+            "choices": 141,
+            "correct_choices": 66,
+            "loss_sum": 146.8413543701172,
+            "effective_actions": 97
+          },
+          "map_select": {
+            "actions": 48,
+            "correct": 0,
+            "choices": 66,
+            "correct_choices": 5,
+            "loss_sum": 68.86907958984375,
+            "effective_actions": 48
+          },
+          "combat_play": {
+            "actions": 1335,
+            "correct": 50,
+            "choices": 2566,
+            "correct_choices": 402,
+            "loss_sum": 3331.614501953125,
+            "effective_actions": 1327
+          },
+          "card_select": {
+            "actions": 92,
+            "correct": 16,
+            "choices": 114,
+            "correct_choices": 24,
+            "loss_sum": 204.36367797851562,
+            "effective_actions": 92
+          },
+          "card_reward": {
+            "actions": 17,
+            "correct": 0,
+            "choices": 34,
+            "correct_choices": 6,
+            "loss_sum": 39.99842834472656,
+            "effective_actions": 17
+          },
+          "shop": {
+            "actions": 9,
+            "correct": 3,
+            "choices": 14,
+            "correct_choices": 6,
+            "loss_sum": 21.072511672973633,
+            "effective_actions": 9
+          },
+          "rest_site": {
+            "actions": 7,
+            "correct": 0,
+            "choices": 14,
+            "correct_choices": 1,
+            "loss_sum": 13.011490821838379,
+            "effective_actions": 7
+          }
+        }
+      },
+      "decoded_actions_sha256": "3526917f42df3d517b2beb8756cda8ee52cbf80af48a3c6cbf5a64d33dda6a7b",
+      "diagnostic_synchronized_seconds": {
+        "scene_encode_and_binding": 72.4837542080204,
+        "trace_full_forward": 0.295444666990079,
+        "action_head": 4.0952095107058994,
+        "metric_device_reduction_and_readback": 0.002278583007864654,
+        "trace_incremental": 10.522695875086356
+      },
+      "metric_region_available": true,
+      "sampled_mps_driver_peak_bytes": 3955097600,
+      "process_peak_rss_bytes": 4473421824,
+      "limitations": [
+        "Two fixed real regression paths; measurement_only, not training or generalization evidence",
+        "Single-trajectory parsing and full-history model activation are not bounded independently of length",
+        "Diagnostic synchronization/line tracing changes scheduling; compare throughput separately"
+      ]
+    },
+    "data-storage": {
+      "stage": "03-storage",
+      "precheck_and_build_seconds": 39.52253199997358,
+      "source_fingerprint": "661b2d9e290e8d22c68d39b00ce140d92c8218775651b199be7aded81f5871b7",
+      "peak_rss_bytes": 1872084992,
+      "index_bytes": 34917,
+      "trajectories": [
+        {
+          "run": "6f7d841fbdf0bb23",
+          "steps": 589,
+          "raw_cache_bytes": 59984722,
+          "compressed_bytes": 4510704,
+          "application_read_seconds": [
+            2.007674957974814,
+            2.75215825001942,
+            2.086300958006177
+          ],
+          "compression": [
+            {
+              "level": 1,
+              "bytes": 6222248,
+              "seconds": 0.12166237499332055
+            },
+            {
+              "level": 6,
+              "bytes": 4510704,
+              "seconds": 0.2932899589650333
+            },
+            {
+              "level": 9,
+              "bytes": 4394019,
+              "seconds": 0.5516629160265438
+            }
+          ],
+          "nodes": 5981,
+          "edges": 5439,
+          "selection_candidates": 328,
+          "max_selection_candidates": 26,
+          "source_bytes": 59596017
+        },
+        {
+          "run": "eac0a9b9ef5496f5",
+          "steps": 1618,
+          "raw_cache_bytes": 199769006,
+          "compressed_bytes": 16313564,
+          "application_read_seconds": [
+            6.457506665959954,
+            7.693391250038985,
+            6.549670583975967
+          ],
+          "compression": [
+            {
+              "level": 1,
+              "bytes": 22167962,
+              "seconds": 0.4344454579986632
+            },
+            {
+              "level": 6,
+              "bytes": 16313564,
+              "seconds": 1.0047679169801995
+            },
+            {
+              "level": 9,
+              "bytes": 15933755,
+              "seconds": 1.8349084590445273
+            }
+          ],
+          "nodes": 20557,
+          "edges": 19031,
+          "selection_candidates": 768,
+          "max_selection_candidates": 24,
+          "source_bytes": 193891000
+        }
+      ],
+      "page_cache_cleared": false,
+      "index_traced_retained_bytes": 108079,
+      "index_traced_peak_bytes": 181089
+    },
+    "data-read-long": {
+      "mode": "read",
+      "purpose": "measurement only; no source admission or model-quality claim",
+      "system_page_cache_cleared": false,
+      "reading_conditions": "first application open / repeated reads; system page cache retained",
+      "index_file_bytes": 34917,
+      "index_traced_retained_bytes": 109007,
+      "index_traced_peak_bytes": 181677,
+      "trajectories": [
+        {
+          "index": 1,
+          "run_hash": "eac0a9b9ef5496f5",
+          "steps": 1618,
+          "compressed_bytes": 16313568,
+          "uncompressed_bytes": 199769006,
+          "application_read_seconds": [
+            6.378804209001828,
+            6.332206292019691
+          ],
+          "released_after_every_read": true
+        }
+      ],
+      "elapsed_seconds": 13.063687209039927,
+      "peak_rss_bytes": 914112512,
+      "limitation": "source preflight still parses one complete JSON-array trajectory at a time"
+    },
+    "data-read-both": {
+      "mode": "read",
+      "purpose": "measurement only; no source admission or model-quality claim",
+      "system_page_cache_cleared": false,
+      "reading_conditions": "first application open / repeated reads; system page cache retained",
+      "index_file_bytes": 34917,
+      "index_traced_retained_bytes": 109007,
+      "index_traced_peak_bytes": 181677,
+      "trajectories": [
+        {
+          "index": 0,
+          "run_hash": "6f7d841fbdf0bb23",
+          "steps": 589,
+          "compressed_bytes": 4510708,
+          "uncompressed_bytes": 59984722,
+          "application_read_seconds": [
+            1.7136000000173226,
+            1.642435582994949
+          ],
+          "released_after_every_read": true
+        },
+        {
+          "index": 1,
+          "run_hash": "eac0a9b9ef5496f5",
+          "steps": 1618,
+          "compressed_bytes": 16313568,
+          "uncompressed_bytes": 199769006,
+          "application_read_seconds": [
+            6.111359416972846,
+            6.196472458017524
+          ],
+          "released_after_every_read": true
+        }
+      ],
+      "elapsed_seconds": 16.156258666014764,
+      "peak_rss_bytes": 940982272,
+      "limitation": "source preflight still parses one complete JSON-array trajectory at a time"
+    },
+    "data-prepare-versioned": {
+      "mode": "prepare",
+      "purpose": "measurement only; no source admission or model-quality claim",
+      "system_page_cache_cleared": false,
+      "reading_conditions": "first application open / repeated reads; system page cache retained",
+      "prepare_seconds": 35.716773958993144,
+      "source_fingerprint": "661b2d9e290e8d22c68d39b00ce140d92c8218775651b199be7aded81f5871b7",
+      "reusable_precheck_version": "486425766bbf35717c25919c704272fce62089404b86b9bf5e24bc0daa1ed82c",
+      "trajectory_count": 2,
+      "index_file_bytes": 34917,
+      "index_traced_retained_bytes": 116807,
+      "index_traced_peak_bytes": 187645,
+      "trajectories": [
+        {
+          "index": 0,
+          "run_hash": "6f7d841fbdf0bb23",
+          "steps": 589,
+          "compressed_bytes": 4510706,
+          "uncompressed_bytes": 59984722,
+          "application_read_seconds": [
+            1.6194702920038253
+          ],
+          "released_after_every_read": true
+        }
+      ],
+      "elapsed_seconds": 37.47432745900005,
+      "peak_rss_bytes": 1883619328,
+      "limitation": "source preflight still parses one complete JSON-array trajectory at a time"
+    },
+    "data-prepare-reused": {
+      "mode": "prepare",
+      "purpose": "measurement only; no source admission or model-quality claim",
+      "system_page_cache_cleared": false,
+      "reading_conditions": "first application open / repeated reads; system page cache retained",
+      "prepare_seconds": 1.464816250023432,
+      "source_fingerprint": "661b2d9e290e8d22c68d39b00ce140d92c8218775651b199be7aded81f5871b7",
+      "reusable_precheck_version": "486425766bbf35717c25919c704272fce62089404b86b9bf5e24bc0daa1ed82c",
+      "trajectory_count": 2,
+      "index_file_bytes": 34917,
+      "index_traced_retained_bytes": 116839,
+      "index_traced_peak_bytes": 187645,
+      "trajectories": [
+        {
+          "index": 0,
+          "run_hash": "6f7d841fbdf0bb23",
+          "steps": 589,
+          "compressed_bytes": 4510706,
+          "uncompressed_bytes": 59984722,
+          "application_read_seconds": [
+            1.5576659999787807
+          ],
+          "released_after_every_read": true
+        }
+      ],
+      "elapsed_seconds": 3.1482290840358473,
+      "peak_rss_bytes": 1540915200,
+      "limitation": "source preflight still parses one complete JSON-array trajectory at a time"
+    }
+  },
+  "verification": {
+    "pytest": {
+      "passed": 1038,
+      "skipped": 608,
+      "seconds": 30.02
+    },
+    "review": {
+      "standards_findings": 0,
+      "spec_findings": 0
+    },
+    "snapshot_fix": "Include game/action_structure.py in replay executor code identity and frozen snapshot"
+  }
+}

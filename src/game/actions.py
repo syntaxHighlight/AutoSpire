@@ -1,9 +1,11 @@
 """Conditional action choices backed by the engine's legal action enumeration."""
 
-from copy import deepcopy
+import json
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any
 
+from game.action_structure import ActionStructure, build_action_structure
 from game.wire import ProtocolError, decision_response
 
 
@@ -25,6 +27,8 @@ class CardSelection:
             raise ProtocolError("malformed selection bounds")
         candidates: dict[str, int] = {}
         for entry in entries:
+            if not isinstance(entry, dict):
+                raise ProtocolError('invalid selection candidate')
             ref, index = entry.get("ref"), entry.get("index")
             if (
                 not isinstance(ref, str)
@@ -42,25 +46,14 @@ class CardSelection:
         return cls(candidates, minimum, min(maximum, len(candidates)), cancelable)
 
     def options(self, prefix: tuple[str, ...]) -> tuple[str, ...]:
-        selected = prefix[1:]
-        finished = bool(selected and selected[-1] == "finish")
-        if finished:
-            selected = selected[:-1]
-        if (
-            len(set(selected)) != len(selected)
-            or any(ref not in self.candidates for ref in selected)
-            or len(selected) > self.maximum
-            or (
-                finished and len(selected) < self.minimum and not (self.cancelable and not selected)
-            )
-        ):
-            raise ProtocolError("illegal selection prefix")
-        if finished:
-            return ()
-        choices = set(self.candidates) - set(selected) if len(selected) < self.maximum else set()
-        if len(selected) >= self.minimum or (self.cancelable and not selected):
-            choices.add("finish")
-        return tuple(sorted(choices))
+        # This compatibility helper historically receives a start-token slot;
+        # ActionSpace itself validates the real start token through the grammar.
+        cursor = self._structure.cursor(('select_cards', *prefix[1:]))
+        return self._structure.choices(cursor)
+
+    @cached_property
+    def _structure(self) -> ActionStructure:
+        return build_action_structure(ActionSpace('selection', {}, self))
 
 
 @dataclass(frozen=True)
@@ -69,6 +62,16 @@ class ActionSpace:
     commands: dict[tuple[str, ...], dict[str, Any]]
     selection: CardSelection | None = None
     terminal: bool = False
+
+    @classmethod
+    def from_structure(cls, structure: ActionStructure) -> 'ActionSpace':
+        selection = None if structure.candidates is None else CardSelection(
+            dict(structure.candidates), structure.minimum, structure.maximum, structure.cancelable)
+        result = cls(structure.revision,
+                     {tokens: json.loads(command) for tokens, command in structure.commands},
+                     selection, structure.terminal)
+        result.__dict__['structure'] = structure
+        return result
 
     @classmethod
     def from_response(cls, raw: dict[str, Any]) -> "ActionSpace":
@@ -216,41 +219,17 @@ class ActionSpace:
             raise ProtocolError("invalid terminal decision")
         return cls(revision, commands, selection, terminal)
 
+    @cached_property
+    def structure(self) -> ActionStructure:
+        return build_action_structure(self)
+
     def options(self, prefix: tuple[str, ...]) -> tuple[str, ...]:
-        if self.terminal and not prefix:
-            return ()
-        if self.selection is not None:
-            if not prefix:
-                return ("select_cards",)
-            if prefix[0] != "select_cards":
-                raise ProtocolError("illegal action prefix")
-            return self.selection.options(prefix)
-        matches = [tokens for tokens in self.commands if tokens[: len(prefix)] == prefix]
-        if not matches:
-            raise ProtocolError("illegal action prefix")
-        return tuple(
-            sorted({tokens[len(prefix)] for tokens in matches if len(tokens) > len(prefix)})
-        )
+        return self.structure.choices(self.structure.cursor(prefix))
 
     def command(self, prefix: tuple[str, ...], *, revision: str) -> dict[str, Any]:
-        if self.terminal:
-            raise ProtocolError("terminal state has no action")
         if revision != self.revision:
             raise ProtocolError("stale action revision")
-        self.options(prefix)
-        if self.selection is not None:
-            if len(prefix) < 2 or prefix[-1] != "finish":
-                raise ProtocolError("incomplete action prefix")
-            return {
-                "cmd": "action",
-                "action": "select_cards",
-                "args": {
-                    "indices": ",".join(str(self.selection.candidates[ref]) for ref in prefix[1:-1])
-                },
-            }
-        if prefix not in self.commands:
-            raise ProtocolError("incomplete action prefix")
-        return deepcopy(self.commands[prefix])
+        return self.structure.complete_command(self.structure.cursor(prefix), revision=revision)
 
     def validate_command(self, command: dict[str, Any]) -> None:
         if self.selection is None:
