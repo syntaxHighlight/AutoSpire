@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import statistics
+import sys
 import time
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, ExitStack
@@ -23,7 +24,6 @@ from baseline_candidate_scoring import IndexedCandidates, candidate_scores
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from encoding import scene_encoder as scene_module
 from encoding.scene_encoder import SceneVectors
 from encoding.scene_input import SceneInput, SceneInputAdapter
 from encoding.tensors import EntityBatch, Vocabulary, collate
@@ -350,14 +350,17 @@ def main() -> None:
     scene = model.scene
 
     def canonical(values: Sequence[SceneInput]) -> SceneVectors:
-        return scene.forward(values)
-
-    def no_repeat_adapter(values: Sequence[SceneInput]) -> SceneVectors:
-        # Identical per-call Observation reconstruction/collation; skip ONLY
-        # the second SceneInputAdapter encode and structural equality comparison.
-        batch = collate([s.to_observation() for s in values], vocabulary,
+        # Keep the former roundtrip baseline explicit as production evolves.
+        observations = [value.to_observation() for value in values]
+        for value, observation in zip(values, observations, strict=True):
+            if SceneInputAdapter().encode(observation) != value:
+                raise ValueError('scene does not match canonical input grouping')
+        batch = collate(observations, vocabulary,
                         max_entities=scene.max_entities)
         return scene._encode(values, batch)
+
+    def no_repeat_adapter(values: Sequence[SceneInput]) -> SceneVectors:
+        return scene.forward(values)
 
     for values in batches:
         with torch.no_grad():
@@ -435,7 +438,7 @@ def main() -> None:
                 (scene,'_attention_bias','relation_bias_and_attention_mask'),
                 (model.pointer_key,'forward','pointer_projection'),
                 (EntityBatch,'to','field_transfer'),
-                (scene_module,'collate','collation_cpu'),
+                (sys.modules[__name__],'collate','collation_cpu'),
                 (SceneInput,'to_observation','observation_reconstruction'),
                 (SceneInputAdapter,'encode','repeat_adapter_and_equality_lower_bound')):
             stack.enter_context(instrument(owner,name,label))

@@ -2,6 +2,8 @@
 
 日期：2026-10-18。架构决定见 [ADR 0006](../adr/0006-unified-scene-transformer.md)，复现入口见 [实验说明](../../experiments/scene-transformer/README.md)，原始轮次及代码身份见 [JSON 证据](evidence/scene-transformer-2026-10-18.json)。
 
+后续代码整理：已按用户决定将 `no_repeat_adapter` 路径用于生产，校验集中在观察适配与缓存反序列化入口。以下数据和当时的取舍保留为历史测量，不表示重新测量后的结果；实验脚本显式保留旧 roundtrip 基线。
+
 ## 行为
 
 所有可见实体、属性、附件、地图、区块状态和 K 个摘要 token 进入同一个双向 Transformer。带类型、区分方向的 attention bias 表达归属和跨对象关系。对象及可寻址附件的输出直接用于动作指针，摘要直接进入 Trace；取消 GRU、消息网络及独立摘要 cross-attention。默认两层，使摘要读取实体关系交互结果。模型与续训格式升级 v4，旧权重不自动迁移。

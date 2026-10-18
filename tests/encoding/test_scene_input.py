@@ -119,8 +119,18 @@ def test_large_collection_is_not_truncated_and_batch_refs_are_qualified():
     batch = collate_scene_inputs([scene, scene])
     assert batch.record_offsets == (0, len(scene.records), 2 * len(scene.records))
     assert (0, "extra-299") in batch.record_refs and (1, "extra-299") in batch.record_refs
-    cache = scene.to_dict()
-    cache["blocks"][0]["status"] = "empty"
+
+
+@pytest.mark.parametrize("change", ["scene_type", "block_status", "ownership"])
+def test_cached_scene_metadata_and_ownership_must_match_canonical_grouping(change: str) -> None:
+    cache = SceneInputAdapter().encode(observation()).to_dict()
+    if change == "scene_type":
+        cache["scene_type"] = "shop"
+    elif change == "block_status":
+        cache["blocks"][0]["status"] = "empty"
+    else:
+        edge = next(edge for edge in cache["relations"] if edge["kind"] == "attribute_of")
+        edge["target"] = "context" if edge["target"] != "context" else "player"
     with pytest.raises(ProtocolError, match="canonical"):
         SceneInput.from_dict(cache)
 

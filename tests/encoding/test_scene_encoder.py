@@ -106,14 +106,6 @@ def test_attachment_cross_links_are_encoded() -> None:
     assert not torch.allclose(original.records, actual.records)
 
 
-def test_manually_modified_scene_metadata_is_rejected() -> None:
-    obs = observations()[0]
-    scene = replace(SceneInputAdapter().encode(obs), scene_type="shop")
-    model = SceneInputEncoder(Vocabulary.from_observations([obs]), dimension=16)
-    with pytest.raises(ProtocolError, match="canonical input grouping"):
-        model([scene])
-
-
 @pytest.mark.parametrize("change", ["direction", "type", "ownership"])
 def test_attention_preserves_relation_direction_type_and_ownership(change: str) -> None:
     torch.manual_seed(17)

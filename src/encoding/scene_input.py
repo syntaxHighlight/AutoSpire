@@ -61,6 +61,13 @@ class SceneBlock:
 
 @dataclass(frozen=True)
 class SceneInput:
+    """Normalized scene produced by SceneInputAdapter.encode or from_dict.
+
+    Those input boundaries validate grouping and ownership. Direct construction
+    and dataclasses.replace are internal operations, not external input parsers;
+    consumers use the resulting canonical layout without rebuilding its trees.
+    """
+
     game_build: str
     protocol: str
     scene_type: str

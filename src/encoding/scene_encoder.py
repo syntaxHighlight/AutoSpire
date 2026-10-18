@@ -11,7 +11,7 @@ from typing import Sequence
 import torch
 from torch import Tensor, nn
 
-from encoding.scene_input import BLOCK_ORDER, BlockStatus, SceneInput, SceneInputAdapter
+from encoding.scene_input import BLOCK_ORDER, BlockStatus, SceneInput
 from encoding.tensors import EntityBatch, EntityEncoder, Vocabulary, collate
 from game.observation import ProtocolError
 
@@ -36,7 +36,8 @@ class SceneInputEncoder(nn.Module):
 
     All original fields and attachment positions survive input projection. Typed
     attention biases encode both directions of each observed relation. No token
-    is truncated; vocabulary and entity limits are checked at the input boundary.
+    is truncated; vocabulary and entity limits are checked when collating fields.
+    Inputs are already normalized by SceneInputAdapter.encode or SceneInput.from_dict.
     """
 
     def __init__(
@@ -79,9 +80,6 @@ class SceneInputEncoder(nn.Module):
         if not scenes:
             raise ProtocolError("empty scene batch")
         observations = [s.to_observation() for s in scenes]
-        for scene, observation in zip(scenes, observations, strict=True):
-            if SceneInputAdapter().encode(observation) != scene:
-                raise ProtocolError("scene does not match canonical input grouping")
         batch = collate(observations, self.vocabulary, max_entities=self.max_entities)
         return self._encode(scenes, batch)
 
