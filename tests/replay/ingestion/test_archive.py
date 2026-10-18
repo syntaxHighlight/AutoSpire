@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from autospire.replay.ingestion import archival, archive
-from autospire.replay.ingestion.dataset import apply_time_window
-from autospire.replay.ingestion.journal import ArchiveJournal, cached_journal
+from replay.ingestion import archival, archive
+from replay.ingestion.dataset import apply_time_window
+from replay.ingestion.journal import ArchiveJournal, cached_journal
 
 
 def journal(version=6, game="v0.111.0", **extra):
@@ -189,7 +189,7 @@ def test_archive_manifest_cannot_be_confused_with_training_manifest(tmp_path, mo
 
 
 def test_rejected_archive_cache_checks_suffix_integrity_and_size(tmp_path, monkeypatch):
-    from autospire.replay.ingestion import journal as scanner
+    from replay.ingestion import journal as scanner
 
     raw = json.dumps(journal(5)).encode() + b'\n{"t":"map"}\n'
     path = tmp_path / "source.gz"

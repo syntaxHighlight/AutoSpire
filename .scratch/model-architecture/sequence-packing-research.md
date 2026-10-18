@@ -10,11 +10,11 @@
 
 ## 当前代码证据
 
-- `src/autospire/game/actions.py:74–217`：动作至少包含战斗、药水、地图、奖励／替代奖励／礼包、商店、事件／休息等；参数数量非统一三元组。`CardSelection.options` 随已选择集合变化，`select_cards` 以 finish 收尾。
+- `src/game/actions.py:74–217`：动作至少包含战斗、药水、地图、奖励／替代奖励／礼包、商店、事件／休息等；参数数量非统一三元组。`CardSelection.options` 随已选择集合变化，`select_cards` 以 finish 收尾。
 - `actions.py:271–277` 明确 action 引用不能跨决策复用；同 model ID 不等于同实例。当前 revision 用于拒绝 stale command，不宜作为预测语义字段。
-- `src/autospire/game/observation.py:18–49`：实体 ref 与关系只验证观察内部唯一／引用存在，不提供跨时间 ID 契约。
+- `src/game/observation.py:18–49`：实体 ref 与关系只验证观察内部唯一／引用存在，不提供跨时间 ID 契约。
 - `observation.py:266–295` 当前重复包含完整 map_node，含 visited/current；新设计地图独立仅首次或确实更新，动态位置仍由场景提供。
-- `src/autospire/policy/model.py:257–266` 当前场景双向 encoder；`291–320` 是当前动作前缀 decoder，只有动作内 position，不是跨整局模型。没有现成整局 packing 可直接复用。
+- `src/policy/model.py:257–266` 当前场景双向 encoder；`291–320` 是当前动作前缀 decoder，只有动作内 position，不是跨整局模型。没有现成整局 packing 可直接复用。
 
 ## 建议的主序列
 

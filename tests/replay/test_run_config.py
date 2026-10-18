@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from autospire.replay.config import load_config
+from replay.config import load_config
 
 
 def write_config(root: Path, **updates: object) -> Path:

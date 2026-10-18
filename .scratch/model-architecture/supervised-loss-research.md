@@ -22,7 +22,7 @@ DT 在目标 return-to-go、历史状态和动作条件下预测行为动作。�
 
 ## 本地观察，非根因诊断
 
-当前 `src/autospire/policy/model.py` 的 loss 将所有动作子 token CE 求和，再除以所有动作子 token 数。只有一个候选的位置 CE 为零，但仍进入分母。因此语法中强制位置比例会影响报告损失和梯度尺度。这是数学性质，不证明它是收敛慢的根因，也不说明 AlphaStar 自动避免了全部类似问题。[本地实现](../../src/autospire/policy/model.py)
+当前 `src/policy/model.py` 的 loss 将所有动作子 token CE 求和，再除以所有动作子 token 数。只有一个候选的位置 CE 为零，但仍进入分母。因此语法中强制位置比例会影响报告损失和梯度尺度。这是数学性质，不证明它是收敛慢的根因，也不说明 AlphaStar 自动避免了全部类似问题。[本地实现](../../src/policy/model.py)
 
 保存的 `.local/training/imitation-baseline-plus3/bootstrap-metrics.json` 在第 9 轮记录 train CE 约 0.422994、validation CE 约 0.447308、整体完整动作准确率约 0.582863；战斗 0.538281、选牌 0.348259、地图 0.835878。不同阶段效果明显不同。这些数值不能等同胜率，也不能把不够理想的动作准确率解释为模型完全没有学习。诊断仍需训练曲线、有效选择项指标、数据一致性、泛化与实际游玩评估。
 

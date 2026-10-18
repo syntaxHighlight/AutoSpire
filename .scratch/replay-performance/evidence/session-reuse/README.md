@@ -6,7 +6,7 @@
 
 新 SaveManager 重建 profile、prefs、progress；不重建 ModelDb 或重复安装 Harmony。完整 Defect 路径发现并修复了遗漏 prefs 初始化引起的回合末卡牌空引用，回归固定到 `tests/fixtures/replay/defect-turn-end-session.json`。
 
-验证：`tests/game/test_replay_session_reuse.py` 六项真实引擎测试通过，覆盖 A→B→A、普通奖励、真实选牌退役、独占所有权、已释放会话拒绝、旧检查点拒绝、capture 隐藏保存内容摘要、跨尝试共享预算及回合末卡牌。五角色完整冻结路径独立摘要全部通过，Regent 的四次恢复保留原 transfer 路径并退役。原生随机代理五角色各 5/5 完成（25 局，0 卡死）；replay_next 非集成基线 299 项通过。
+验证：`tests/game/engine/test_replay_session_reuse.py` 六项真实引擎测试通过，覆盖 A→B→A、普通奖励、真实选牌退役、独占所有权、已释放会话拒绝、旧检查点拒绝、capture 隐藏保存内容摘要、跨尝试共享预算及回合末卡牌。五角色完整冻结路径独立摘要全部通过，Regent 的四次恢复保留原 transfer 路径并退役。原生随机代理五角色各 5/5 完成（25 局，0 卡死）；replay_next 非集成基线 299 项通过。
 
 三轮普通奖励 A→B→A：fresh 4.292/3.852/3.951 秒，reuse 1.622/1.622/1.615 秒；每组命令与摘要相同。这是三条短尝试的局部收益，不代表完整批次。
 连续 30 会话同 PID，29 次命中；working set 163,545,088–173,686,784 字节，不做强制 GC。host 限定每进程最多 64 会话，事件环仅保留 256 条；后续跨来源测量继续检查内存趋势。

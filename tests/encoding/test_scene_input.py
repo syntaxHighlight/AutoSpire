@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from autospire.encoding.scene_input import (
+from encoding.scene_input import (
     BLOCK_ORDER,
     SCENE_TYPES,
     BlockStatus,
@@ -13,7 +13,7 @@ from autospire.encoding.scene_input import (
     SceneInputAdapter,
     collate_scene_inputs,
 )
-from autospire.game.observation import Entity, Number, ObservationAdapter, ProtocolError, Relation
+from game.observation import Entity, Number, ObservationAdapter, ProtocolError, Relation
 
 FIXTURES = Path(__file__).parents[1] / "fixtures/protocol"
 

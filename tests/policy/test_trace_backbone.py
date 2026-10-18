@@ -10,11 +10,11 @@ import torch
 from torch import Tensor, nn
 from transformers.models.llama.modeling_llama import LlamaModel
 
-from autospire.encoding.tensors import Vocabulary
-from autospire.game.actions import ActionSpace
-from autospire.game.observation import ObservationAdapter, ProtocolError
-from autospire.policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
-from autospire.policy.trace_backbone import TraceBackbone, trace_backbone_config
+from encoding.tensors import Vocabulary
+from game.actions import ActionSpace
+from game.observation import ObservationAdapter, ProtocolError
+from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
+from policy.trace_backbone import TraceBackbone, trace_backbone_config
 
 
 def _backbone(loops: int = 1) -> TraceBackbone:

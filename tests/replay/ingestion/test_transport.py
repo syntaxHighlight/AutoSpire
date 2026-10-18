@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from autospire.replay.ingestion import acquisition, journal
+from replay.ingestion import acquisition, journal
 
 
 def payload():

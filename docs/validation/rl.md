@@ -31,7 +31,7 @@ macOS 可在命令前加 `caffeinate -i` 防止空闲休眠。
 准备可用的模仿模型后，从项目根执行：
 
 ```sh
-uv run --project . python -u -m autospire.cli.train --stage ppo \
+uv run --project . python -u -m cli.train --stage ppo \
   --config configs/rl/local.yaml
 ```
 
@@ -51,7 +51,7 @@ uv run --project . python -u -m autospire.cli.train --stage ppo \
 10 轮验收通过后，沿用相同配置和输出目录，再增加 100 轮：
 
 ```sh
-uv run --project . python -u -m autospire.cli.train --stage ppo \
+uv run --project . python -u -m cli.train --stage ppo \
   --config configs/rl/local.yaml --resume --rounds 110
 ```
 
@@ -205,7 +205,7 @@ baseline.json、evaluation-*.json、comparison-*.json。每角色 5 局仍仅用
 无需翻曲线即可读取中文诊断报告：
 
 ```sh
-uv run --project . python -m autospire.cli.train --stage ppo --status --output /path/to/ppo-run
+uv run --project . python -m cli.train --stage ppo --status --output /path/to/ppo-run
 ```
 
 只读 JSON，不启动训练或引擎。报告解释训练进度、最近完整配对效果、较新未完成评估里的
@@ -234,7 +234,7 @@ revision 和临时实体引用变化不视作游戏进展。卡牌奖励跳过�
 模仿初始策略重新开始，开启揭格托管，并在新目录重算基线；每角色 1 局，共 5 局，仅做快速检查：
 
 ```sh
-caffeinate -i uv run --project . python -u -m autospire.cli.rl --config .local/experiments/long-d128-guarded.yaml
+caffeinate -i uv run --project . python -u -m cli.rl --config .local/experiments/long-d128-guarded.yaml
 ```
 
 真实验证：第 40 轮模型原先卡住的四个角色/种子均成功越过升级取消点，屏蔽生效分别

@@ -1,6 +1,6 @@
 # 重放器初筛与有界调度：在线一手资料研究
 
-2026-10-15。本笔记只提出分析与实验建议，不修改实现、不运行重型引擎批次。阅读基线为 `CONTEXT.md`、`docs/replay.md`、`docs/validation/replay-initialization-inference.md`、`src/autospire/replay_next/initialization.py` 和 `scheduling.py`。`docs/adr/` 不存在。
+2026-10-15。本笔记只提出分析与实验建议，不修改实现、不运行重型引擎批次。阅读基线为 `CONTEXT.md`、`docs/replay.md`、`docs/validation/replay-initialization-inference.md`、`src/replay/compilation/initialization.py` 和 `scheduling.py`。`docs/adr/` 不存在。
 
 ## 结论
 

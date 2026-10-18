@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 import torch
 
-from autospire.encoding.tensors import EntityEncoder, Vocabulary, collate
-from autospire.game.observation import CombatAdapter, ProtocolError
+from encoding.tensors import EntityEncoder, Vocabulary, collate
+from game.observation import CombatAdapter, ProtocolError
 
 
 def test_mixed_length_batch_projects_fields_and_backpropagates():
@@ -29,7 +29,7 @@ def test_mixed_length_batch_projects_fields_and_backpropagates():
 
 
 def test_player_ratios_reach_entity_projection_without_changing_observation_fields():
-    from autospire.game.observation import Entity, Number, Observation
+    from game.observation import Entity, Number, Observation
 
     player = Entity("player", "player", {"kind": "CHARACTER.IRONCLAD"}, {
         "hp": Number(40), "max_hp": Number(80), "block": Number(0), "gold": Number(100),
@@ -96,7 +96,7 @@ def test_catalog_covers_legal_values_absent_from_training(entity_type, field, va
     "identity", ["RELIC.PRECISE_SCISSORS", "DARV.pages.INITIAL.options.EMPTY_CAGE"]
 )
 def test_identity_learned_as_choice_transfers_to_prompt(identity):
-    from autospire.game.observation import Entity, Number, Observation
+    from game.observation import Entity, Number, Observation
 
     choice = Observation(
         "24724944",
@@ -143,7 +143,7 @@ def test_identity_learned_as_choice_transfers_to_prompt(identity):
 
 
 def test_role_local_labels_are_not_shared_and_all_unknowns_are_reported():
-    from autospire.game.observation import Entity, Observation
+    from game.observation import Entity, Observation
 
     vocabulary = Vocabulary({"choice:kind": ("unknown",), "prompt:source": ("unknown",)}, ())
     assert (

@@ -2,7 +2,7 @@ from io import StringIO
 
 from rich.console import Console
 
-from autospire.monitoring.replay_ir_progress import ir_progress
+from monitoring.replay_ir_progress import ir_progress
 
 
 def test_daily_build_progress_has_no_extra_verification_state():

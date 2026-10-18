@@ -42,10 +42,10 @@
 复现命令（仓库根目录）：
 
 ```sh
-AUTOSPIRE_ENGINE="$PWD/vendor/sts2-cli" AUTOSPIRE_DOTNET="$PWD/.local/runtime/dotnet/dotnet" OMP_NUM_THREADS=1 .venv/bin/pytest -q tests/replay_next/test_build_v5.py -k selection_uses_recorded_order
-.venv/bin/pytest -q tests/replay_next/test_parent_actions.py tests/replay_next/test_search_v5.py
-.venv/bin/python -m autospire.cli.replay run --config configs/replays/ir-regression.yaml --manifest data/replay-regression-40.json --output .local/data/replay/selection-hints-rerun --workers 8 --no-progress
-.venv/bin/python -m autospire.cli.replay audit --config configs/replays/ir-regression.yaml --output .local/data/replay/selection-hints-rerun --initial .local/data/replay/current --workers 8 --no-progress
+AUTOSPIRE_ENGINE="$PWD/vendor/sts2-cli" AUTOSPIRE_DOTNET="$PWD/.local/runtime/dotnet/dotnet" OMP_NUM_THREADS=1 .venv/bin/pytest -q tests/replay/compilation/test_build_v5.py -k selection_uses_recorded_order
+.venv/bin/pytest -q tests/replay/compilation/test_parent_actions.py tests/replay/compilation/test_search_v5.py
+.venv/bin/python -m cli.replay run --config configs/replays/ir-regression.yaml --manifest data/replay-regression-40.json --output .local/data/replay/selection-hints-rerun --workers 8 --no-progress
+.venv/bin/python -m cli.replay audit --config configs/replays/ir-regression.yaml --output .local/data/replay/selection-hints-rerun --initial .local/data/replay/current --workers 8 --no-progress
 ```
 
 定向行为/严格 fallback 检查 40 项通过，覆盖开局和生成顺序、提示缺失/不可用、显式位置、多选及已有绑定。真实来源先红后绿 1 项通过。修改的生产模块 mypy 与三个代码/测试文件 Ruff 通过。两轴静态审查 Standards 0 项、Spec 0 项，基线为本轮开始的工作区快照，未纳入其他未提交工作。

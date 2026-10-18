@@ -5,7 +5,7 @@ import json
 
 from rich.console import Console
 
-from autospire.replay.ingestion.progress import DownloadProgress
+from replay.ingestion.progress import DownloadProgress
 from tests.replay.ingestion.test_dataset import run, setup, source
 
 

@@ -5,7 +5,7 @@
 ## 当前入口
 
 - 引擎源码：`vendor/sts2-cli`。原生提交 `ece505b` 纳入普通 FromHand、Toolbox/Abundance、ChoicesParadox 选择来源捕获。它们是开场恢复的必要前置，不能仅作为未提交元数据保留。
-- IR 构建、执行、发布及隔离复播：`src/autospire/replay_next`，CLI 为 `python -m autospire.cli.replay`。`src/autospire/replay` 只保留共享来源、配置、采集及快照模块，不是第二套执行器。
+- IR 构建、执行、发布及隔离复播：`src/replay/compilation` 与 `src/replay/playback`，CLI 为 `python -m cli.replay`。来源、批次和冻结运行时也归入 `src/replay`。
 - 固定 40 条配置：`configs/replays/ir-regression.yaml`，当前产物 `.local/data/replay/current`，8 workers。399 条配置仍为 `ir-victories.yaml`，未自动运行全量。
 - 当前原生源码构建命令：`dotnet build vendor/sts2-cli/src/Sts2Headless/Sts2Headless.csproj --no-restore -m:1`。SDK 是系统 dotnet；配置中的 `.local/runtime/dotnet/dotnet` 用于运行游戏。
 

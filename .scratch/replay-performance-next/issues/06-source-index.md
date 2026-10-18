@@ -21,7 +21,7 @@
 
 ## Comments
 
-- 2026-10-17 完成：冻结旧 Python/engine 中仅替换来源准备索引，ab86d673b028db0f 的最终 program 与基线相等；独立新 Python/native 进程复播 858 条逐指令摘要全部相等、25 战斗，最终摘要 edc34de83ca6caded144d0b4a9f254ce9a6e1a396edda1371d1e3b918d678356。可复现脚本 ../evidence/06-build-verify.py；结果 .local/replay-performance-next/issue06/result.json 与 verification.json。首次未保存输出的整包断言失败，保留输出后重跑 program 递归比较无差异；该首次差异未归因，不据此宣称重复稳定性或端到端加速，最终整合继续覆盖。
+- 2026-10-17 完成：冻结旧 Python/engine 中仅替换来源准备索引，ab86d673b028db0f 的最终 program 与基线相等；独立新 Python/native 进程复播 858 条逐指令摘要全部相等、25 战斗，最终摘要 edc34de83ca6caded144d0b4a9f254ce9a6e1a396edda1371d1e3b918d678356。可复现脚本 experiments/replay-performance-next/build_verification.py；结果 .local/replay-performance-next/issue06/result.json 与 verification.json。首次未保存输出的整包断言失败，保留输出后重跑 program 递归比较无差异；该首次差异未归因，不据此宣称重复稳定性或端到端加速，最终整合继续覆盖。
 
 - 2026-10-17 实施中：来源准备建立按边界区间、act、floor、实例分组的只读索引，查询保留逆序验证与多匹配错误。preparation/alignment/search_v5 共 93 项通过；5 个冻结真实来源 35,866 个位置的查询返回值及错误与旧实现逐项一致。包含建索引的合成 1,000/2,000/4,000 查询旧版约 0.014/0.054/0.215 秒，新版约 0.0016/0.0035/0.0066 秒，仅为局部复杂度证据。数据见 ../evidence/06-source-index.json；代表来源构建及 fresh 复播仍待验证，尚未完成。
 

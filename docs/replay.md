@@ -3,7 +3,7 @@
 历史引擎与旧 replay 产物已移出活动目录；旧版本删除范围见[运行时清理记录](validation/replay-runtime-cleanup.md)。
 当前固定 40 集配置为 `configs/replays/ir-regression.yaml`，产物目录 `.local/data/replay/current`。
 
-当前唯一维护入口为 `python -m autospire.cli.replay`，实现位于 `replay_next`。
+当前唯一维护入口为 `python -m cli.replay`，实现位于 `replay`。
 `replay` 保留来源采集、准入、语法解释、配置和快照，旧执行器及逐效果恢复链已退役。
 
 ## 契约与职责
@@ -141,7 +141,7 @@ v6 原始数据和旧产物保留，当前编译会明确拒绝，后续价值�
 IR metadata 的 `crystal_spheres` 记录来源窗口、候选序号、必要结果和具体点击，点击指令带
 `inference=crystal_constraints_v1`。它们是构建的合法候选，不表示历史玩家点击或训练标签。
 
-原生棋盘及药水预测仅存在于显式启用的 `replay_evidence`，不进入 `autospire.state`、玩家实体或训练观察。
+原生棋盘及药水预测仅存在于显式启用的 `replay_evidence`，不进入 `state`、玩家实体或训练观察。
 冻结构建包含求解 module，构建身份包含求解器版本；独立复播只执行已确定的 `choose_option`，隔离审计禁止导入求解器。
 后续其他事件拥有各自的种子派生 RNG；水晶球对共享 RNG、遗物池等状态的实际影响由原生执行自然保留，
 不以最终金币或牌组相同替代后续回放验收。
@@ -175,7 +175,7 @@ IR metadata 的 `crystal_spheres` 记录来源窗口、候选序号、必要结�
 旧逐效果消费者、恢复策略链和旧批处理内部测试随其实现删除；仍有用途的原生适配、
 来源语法、观察投影、采集和训练读取测试保留。没有用永久 skip 代替迁移。
 
-运行 `uv run --project . pytest tests/replay_next tests/replay tests/architecture -m 'not integration'`。
+运行 `uv run --project . pytest tests/replay tests/architecture -m 'not integration'`。
 真实引擎验证须设置 `AUTOSPIRE_ENGINE`、`AUTOSPIRE_DOTNET`；带本地来源的检查还需固定 manifest。
 当来源不可用时，不能用空集合或虚构结果替代验收。
 

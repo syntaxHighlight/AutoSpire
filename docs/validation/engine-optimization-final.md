@@ -142,7 +142,7 @@ Python 窗口为路径墙钟减去往返累计。第二次 start_run 只测重�
 - 旧 v3 代表包仍在其冻结运行时实际独立复播通过，396 个声明文件 SHA 完整；旧包、数据、模型与运行版本未删除。新模型结构无需迁移，旧训练实验因政策签名变化拒绝 resume，需新实验目录，未默认重训。
 - 健康终局训练进程复用默认关闭，通过 `reuse_engine: true` 显式启用；不能用于回放恢复、截断、超时或错误。04 的固定六局同 DLL 对照与约 48% 收益仅属于该实验，不外推正式训练吞吐或长期内存。
 
-复现使用现有 `scripts/maintenance/engine_optimization_benchmark.py`：`run` 和 `audit` 显式指定候选
+当时使用的 `scripts/maintenance/engine_optimization_benchmark.py` 已退役。以下保留历史命令含义：`run` 和 `audit` 显式指定候选
 `--engine` 与新 `--run`，`repeat` 同时指定包和该包绑定的 `--run`。
 旧包重复通过 baseline 的冻结 snapshot 执行；从来源重新编译旧版时使用基线 PYTHONPATH。
 协议 sidecar 已支持 action 附属回执和独立 advance；`--reuse-completed-run` 只对 protocol 生效，显式开启健康重启门禁。

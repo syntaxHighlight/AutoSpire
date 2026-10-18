@@ -5,10 +5,10 @@ from pathlib import Path
 import pytest
 import torch
 
-from autospire.encoding.scene_encoder import SceneInputEncoder
-from autospire.encoding.scene_input import SceneInputAdapter
-from autospire.encoding.tensors import Vocabulary
-from autospire.game.observation import ObservationAdapter, ProtocolError, Relation
+from encoding.scene_encoder import SceneInputEncoder
+from encoding.scene_input import SceneInputAdapter
+from encoding.tensors import Vocabulary
+from game.observation import ObservationAdapter, ProtocolError, Relation
 
 
 def observations():

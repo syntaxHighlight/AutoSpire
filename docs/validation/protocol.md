@@ -40,7 +40,7 @@ UV_CACHE_DIR=.local/cache/uv uv run --project . ruff check src scripts tests
 真实引擎测试依赖 `AUTOSPIRE_ENGINE` 和 `AUTOSPIRE_DOTNET`；MPS 测试需要本机 GPU 可用。
 模型结构与历史性能见 [模型验证](model.md)。
 
-当前保留 `scripts/maintenance/capture_catalog.py --engine vendor/sts2-cli --output data/catalog-24724944.json`
+当前保留 `scripts/data/capture_catalog.py --engine vendor/sts2-cli --output data/catalog-24724944.json`
 用于更新运行所需的静态目录。六个初始场景采集脚本已退役，源码可从 Git 历史查阅。
 现有有效夹具保留原始来源，由对应回归测试持续读取，不因采集脚本退役而删除或重新采集。
 专属测试和实现均已退役的状态快照移到 `.local/archive/`；通用目录遍历检查不作为长期保留整份旧快照的理由。

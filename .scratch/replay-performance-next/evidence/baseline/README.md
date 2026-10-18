@@ -22,7 +22,7 @@
 - 包复用关闭，显式新构建；构建 host session_reuse=true，cache_adjacent=true，core_v1。验收是新 Python 进程及 fresh 原生，不共享构建 host、probe-cache 或搜索状态。
 - 顺序运行、至多一个原生进程、DOTNET_PROCESSOR_COUNT=1。没有 40/24 全量扩张。
 - `requests.json` 与 `sources/` 冻结原始输入；源码与 DLL 从 freeze 指定的 snapshot 读取，启动器从冻结 runtime 读取。Python 使用现有项目 uv 环境，依赖版本由 effective identity 与项目锁文件约束。
-- 可执行入口为 `run-baseline.py`；它调用冻结测量脚本逐个构建，然后独立 verify。重复实验应复制请求到新的输出目录并给独立 probe-cache；不能覆写本次证据或把已有包当构建命中。
-- 日常命令入口：`UV_CACHE_DIR=/private/tmp/autospire-analysis-uv uv run --project . --no-sync python scripts/maintenance/benchmark_replay_next.py <job.json>`；运行前设 `PYTHONPATH=<snapshot>/snapshot/src`、`AUTOSPIRE_DOTNET=<frozen runtime>/dotnet`、`DOTNET_PROCESSOR_COUNT=1`。job 的 engine、identities、source 路径必须保持一致。
+- 可执行入口为 `experiments/replay-performance-next/baseline/run_baseline.py`；它调用冻结测量脚本逐个构建，然后独立 verify。重复实验应复制请求到新的输出目录并给独立 probe-cache；不能覆写本次证据或把已有包当构建命中。
+- 日常命令入口：`UV_CACHE_DIR=/private/tmp/autospire-analysis-uv uv run --project . --no-sync python scripts/benchmarks/replay_build.py <job.json>`；运行前设 `PYTHONPATH=<snapshot>/snapshot/src`、`AUTOSPIRE_DOTNET=<frozen runtime>/dotnet`、`DOTNET_PROCESSOR_COUNT=1`。job 的 engine、identities、source 路径必须保持一致。
 
-额外水晶球 ed293c6cfe485a03 已完成：180 秒构建预算耗尽，507 动作/19 战斗的前缀 fresh 复播通过；作为有时限搜索补充，不作为固定工作量提速对照或最小四条基线完成条件。初轮脚本留为 initial-measurement.py，测量代码摘要见 measurement-identities.json。尚未进行三轮交错对照，不能给出提速比例；留给各切片及任务 11。测量脚本 ruff 和 strict mypy（MYPYPATH=src、follow-imports=silent）通过。
+额外水晶球 ed293c6cfe485a03 已完成：180 秒构建预算耗尽，507 动作/19 战斗的前缀 fresh 复播通过；作为有时限搜索补充，不作为固定工作量提速对照或最小四条基线完成条件。初轮脚本留为 experiments/replay-performance-next/baseline/initial_measurement.py，测量代码摘要见 measurement-identities.json。尚未进行三轮交错对照，不能给出提速比例；留给各切片及任务 11。测量脚本 ruff 和 strict mypy（MYPYPATH=src、follow-imports=silent）通过。

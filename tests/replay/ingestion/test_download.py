@@ -12,8 +12,8 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from autospire.replay.ingestion import acquisition, download, journal
-from autospire.replay.validation.compatibility import LEGACY_BUILD_ALIAS
+from replay.ingestion import acquisition, download, journal
+from replay.source.version import LEGACY_BUILD_ALIAS
 
 
 def header():

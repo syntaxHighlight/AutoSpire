@@ -5,13 +5,13 @@ from pathlib import Path
 
 import pytest
 
-import autospire.replay.profiles as execution_profiles
+import replay.source.profiles as execution_profiles
 
 
 @pytest.mark.integration
 def test_draw_and_generation_evidence_survives_victory():
-    from autospire.game.actions import ActionSpace
-    from autospire.game.engine import EngineClient
+    from game.actions import ActionSpace
+    from game.engine import EngineClient
 
     engine = os.environ.get("AUTOSPIRE_ENGINE")
     if not engine:

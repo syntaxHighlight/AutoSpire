@@ -1,0 +1,55 @@
+"""Scene loop configuration is explicit, validated and checkpoint-compatible."""
+
+from pathlib import Path
+
+import pytest
+import yaml
+
+from training.config import parse_args, resolved_config
+
+
+def test_example_yaml_cli_override_and_resolved_roundtrip(tmp_path: Path) -> None:
+    example = Path(__file__).resolve().parents[2] / "configs/train/scene-trace-loop.yaml"
+    args = parse_args(["--config", str(example), "--dataset", str(tmp_path)])
+    assert args.architecture == "scene-trace"
+    assert args.scene_loops == args.trace_loops == 2
+    assert (args.dimension, args.scene_layers, args.trace_layers) == (32, 1, 1)
+    assert args.summary_tokens == 2
+    override = parse_args([
+        "--config", str(example), "--dataset", str(tmp_path), "--scene-loops", "3",
+    ])
+    assert override.scene_loops == 3
+    resolved = resolved_config(override)
+    assert resolved["model"]["scene_loops"] == 3
+    saved = tmp_path / "resolved.yaml"
+    saved.write_text(yaml.safe_dump(resolved))
+    assert resolved_config(parse_args(["--config", str(saved)])) == resolved
+
+
+@pytest.mark.parametrize("field", ["scene_loops", "trace_loops"])
+@pytest.mark.parametrize("value", ["0", "-1", "true", "1.5"])
+def test_invalid_yaml_loop_count(tmp_path: Path, value: str, field: str) -> None:
+    config = tmp_path / "invalid.yaml"
+    config.write_text(f"trace:\n  architecture: scene-trace\nmodel:\n  {field}: {value}\n")
+    with pytest.raises(SystemExit):
+        parse_args(["--config", str(config), "--dataset", str(tmp_path)])
+
+
+@pytest.mark.parametrize("field", ["scene_loops", "trace_loops"])
+@pytest.mark.parametrize("value", ["0", "-1", "true", "1.5"])
+def test_invalid_cli_loop_count(tmp_path: Path, value: str, field: str) -> None:
+    with pytest.raises(SystemExit):
+        parse_args([
+            "--dataset", str(tmp_path), "--architecture", "scene-trace", "--" + field.replace("_", "-"), value,
+        ])
+
+
+@pytest.mark.parametrize("field", ["scene_layers", "trace_layers"])
+def test_layer_configuration_overrides_yaml(tmp_path: Path, field: str) -> None:
+    config = tmp_path / "layers.yaml"
+    config.write_text(yaml.safe_dump({"model": {field: 3}}))
+    base = ["--dataset", str(tmp_path), "--config", str(config)]
+    assert getattr(parse_args(base), field) == 3
+    flag = "--" + field.replace("_", "-")
+    args = parse_args([*base, flag, "4"])
+    assert resolved_config(args)["model"][field] == 4

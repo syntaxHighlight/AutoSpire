@@ -7,8 +7,8 @@ import torch
 from torch import Tensor, nn
 from transformers.cache_utils import DynamicLayer
 
-from autospire.game.observation import ProtocolError
-from autospire.policy.trace_backbone import TraceBackbone, TraceCache, trace_backbone_config
+from game.observation import ProtocolError
+from policy.trace_backbone import TraceBackbone, TraceCache, trace_backbone_config
 
 
 def _model(loops: int = 1, max_tokens: int = 32) -> TraceBackbone:

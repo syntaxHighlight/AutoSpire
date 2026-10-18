@@ -8,9 +8,9 @@
 
 ## 事实入口与版本
 
-- `src/autospire/game/observation.py:77`：adapter 接受 observation-v1/v2、固定 game build 24724944；`wire.py:24` v2 使用 `autospire.state` 权威快照，顶层 CLI 展示不覆盖它。
-- `src/autospire/game/observation.py:109`：10 个 phase：combat_play、map_select、card_select、card_reward、bundle_select、shop、event_choice、rest_site、game_over、reward_screen。不是只有战斗。
-- `src/autospire/replay_next/ir.py:91`：当前 IR 接口要求 v5；IR 是回放指令协议，不能当作所有可观察字段的 schema。本报告没有验证用户正在发布的路径清理／restore 连续性实现。
+- `src/game/observation.py:77`：adapter 接受 observation-v1/v2、固定 game build 24724944；`wire.py:24` v2 使用 `state` 权威快照，顶层 CLI 展示不覆盖它。
+- `src/game/observation.py:109`：10 个 phase：combat_play、map_select、card_select、card_reward、bundle_select、shop、event_choice、rest_site、game_over、reward_screen。不是只有战斗。
+- `src/replay/ir.py:91`：当前 IR 接口要求 v5；IR 是回放指令协议，不能当作所有可观察字段的 schema。本报告没有验证用户正在发布的路径清理／restore 连续性实现。
 - `vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs:545`：当前原生生成 observation-v2；该文件还同时构造 replay evidence，但 evidence 不是模型输入。
 
 ## 对象字段清单
@@ -53,7 +53,7 @@ instance、preview、visible、keyword 不能混成一个同名字段：instance
 
 ## 引用与跨步身份
 
-- `AutoSpireObservation.cs:20–26` 使用 ConditionalWeakTable<object, ObservationIdentity> 给运行时对象分配随机 GUID。同一个运行时 card 从 hand 移到 discard 可以保持 ref；`tests/game/test_observation.py:13` 有对应 fixture 测试。
+- `AutoSpireObservation.cs:20–26` 使用 ConditionalWeakTable<object, ObservationIdentity> 给运行时对象分配随机 GUID。同一个运行时 card 从 hand 移到 discard 可以保持 ref；`tests/game/protocol/test_observation.py:13` 有对应 fixture 测试。
 - 这不保证 save/reload、重新执行、对象重建后 ref 不变。不能把原生 GUID 当可预测词表 ID，也不能把排序名次当永久实例槽位。
 - 相同 card kind 的不同实例可有不同费用，测试 `test_observation.py:42` 已覆盖；不能按 kind 合并卡牌实例。
 - `observation.py:523` 明确 opaque ref 排序仅 canonicalization，不是学习位置。

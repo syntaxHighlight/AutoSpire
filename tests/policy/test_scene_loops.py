@@ -7,10 +7,10 @@ from pathlib import Path
 import pytest
 import torch
 
-from autospire.encoding.tensors import Vocabulary
-from autospire.game.actions import ActionSpace
-from autospire.game.observation import ObservationAdapter
-from autospire.policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
+from encoding.tensors import Vocabulary
+from game.actions import ActionSpace
+from game.observation import ObservationAdapter
+from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
 
 
 @pytest.fixture
@@ -92,7 +92,7 @@ def test_looped_policy_preserves_causality_and_batch_isolation(step: TraceStep) 
 @pytest.mark.parametrize('field', ['scene_layers', 'trace_layers', 'scene_loops', 'trace_loops',
                                    'architecture', 'v2', 'trace_backbone', 'rope_theta', 'old_layers'])
 def test_old_model_configuration_is_rejected(step: TraceStep, tmp_path: Path, field: str) -> None:
-    from autospire.game.observation import ProtocolError
+    from game.observation import ProtocolError
 
     model = SceneTracePolicy(SceneTraceConfig(
         Vocabulary.from_observations([step.observation]), dimension=16, heads=2,

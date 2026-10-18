@@ -99,6 +99,6 @@
 复核命令（顺序执行，不能同时启动）：
 
 ```sh
-.venv/bin/python -m autospire.cli.replay run --config .scratch/replay-rewrite/prefix-fixes.yaml --workers 3 --no-progress
-.venv/bin/python -m autospire.cli.replay audit --config .scratch/replay-rewrite/prefix-fixes.yaml --workers 3 --no-progress
+.venv/bin/python -m cli.replay run --config .scratch/replay-rewrite/prefix-fixes.yaml --workers 3 --no-progress
+.venv/bin/python -m cli.replay audit --config .scratch/replay-rewrite/prefix-fixes.yaml --workers 3 --no-progress
 ```

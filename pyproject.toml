@@ -20,6 +20,9 @@ dev = ["pytest>=8", "mypy>=1.15", "ruff>=0.12"]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build.targets.wheel]
+packages = ["src/cli", "src/game", "src/encoding", "src/policy", "src/replay", "src/training", "src/monitoring"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["integration: requires a locally built, patched real game engine"]
@@ -27,7 +30,7 @@ markers = ["integration: requires a locally built, patched real game engine"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["src/autospire"]
+files = ["src"]
 
 [tool.ruff]
 target-version = "py312"

@@ -7,7 +7,7 @@
 模仿学习入口只训练 Scene／Trace，默认配置为 `configs/train/scene-trace.yaml`。`--batch-size` 表示完整轨迹数，`--accumulation-steps` 表示每次更新累计的轨迹微批数；轨迹内部不乱序，不做隐藏截断。检查点与当前完整配置签名绑定。
 
 ```sh
-.venv/bin/python -m autospire.cli.imitation \
+.venv/bin/python -m cli.train \
   --dataset /absolute/path/to/trace-dataset \
   --output /absolute/path/to/new-experiment --device mps \
   --batch-size 1 --accumulation-steps 1 --summary-tokens 2 \
@@ -21,7 +21,7 @@
 共享权重循环示例见 [scene-trace-loop.yaml](../../configs/train/scene-trace-loop.yaml)：`model.scene_layers: 1`、`model.scene_loops: 2` 表示同一层计算两次，参数不复制；两层循环三次则为六次层计算、两层参数。Trace 通过 `trace_layers`／`trace_loops` 独立配置，示例同样为一层循环两次。Scene 字段编码与摘要汇聚各一次；当前 Trace 各层使用相同序列位置的 RoPE，在全部循环结束后做最终 RMSNorm，再供动作头读取。eval 解码使用每 loop 独立的临时 KV cache；训练全序列前向不使用缓存，缓存不写入检查点。
 
 ```sh
-uv run --project . python -m autospire.cli.imitation \
+uv run --project . python -m cli.train \
   --config configs/train/scene-trace-loop.yaml \
   --dataset /absolute/path/to/trace-dataset \
   --output /absolute/path/to/new-experiment
@@ -57,7 +57,7 @@ uv run --project . python -m autospire.cli.imitation \
 
 CPU 微基准使用 64 个重复 fixture 场景、dimension=32、2 层与 2 个 Trace loop、2 个 CPU 线程，交替测量三轮：自由解码中位耗时由 1.529 秒降至 0.151 秒，两路径动作一致。此测量排除 Scene 编码、损失、训练和引擎 I/O，仅说明该人工样例上的前缀复用收益，不代表真实整局吞吐或 MPS 性能。缓存生命周期限于单次 `act` 或 `act_trajectory` 调用，尚未提供跨引擎调用的常驻会话。
 
-真实资源测量使用现有回归路径重新原生复播出的完整记录，仅用于容量测量，不保存训练模型或用回归集合报告泛化性能。测量包括一次前向、反向和 AdamW 更新，脚本为 `.scratch/model-architecture/measure.py`。MPS 需要主机设备访问，沙箱内可能报告不可用。RSS 和采样的 MPS driver 内存不能简单相加解释为精确统一内存峰值。
+真实资源测量使用现有回归路径重新原生复播出的完整记录，仅用于容量测量，不保存训练模型或用回归集合报告泛化性能。测量包括一次前向、反向和 AdamW 更新，脚本为 `experiments/model-architecture/measure.py`。MPS 需要主机设备访问，沙箱内可能报告不可用。RSS 和采样的 MPS driver 内存不能简单相加解释为精确统一内存峰值。
 
 ## 验证记录（2026-10-17）
 
@@ -67,12 +67,12 @@ CPU 微基准使用 64 个重复 fixture 场景、dimension=32、2 层与 2 个 
 
 - 完整测试：1061 passed、603 skipped；另外 6 项本机 HTTP 测试受沙箱端口权限阻止，主机重跑 6 passed。没有未解释的测试失败。Scene 批量关系计算调整后，编码、策略及训练入口相关 22 项再次通过。
 - 新增六个核心模块的 mypy 通过；全库 mypy 仍有 229 项错误，涉及 20 个既有模块（含缺少类型注解及 PyYAML stubs），全库类型检查不宣称通过。相关源码 Ruff 通过。
-- 小样本拟合及历史扰动结果见 本地 `.scratch/model-architecture/fit-check.json`（不随仓库提交），脚本 [fit_check.py](../../.scratch/model-architecture/fit_check.py)。这是固定 fixture 和人工控制实验，不能代替验证集泛化成绩或游玩胜率。历史实验未通过时应视为训练方案仍需调试，而不是压缩摘要已经有效的证据。
+- 小样本拟合及历史扰动结果见 本地 `.scratch/model-architecture/fit-check.json`（不随仓库提交），脚本 [fit_check.py](../../experiments/model-architecture/fit_check.py)。这是固定 fixture 和人工控制实验，不能代替验证集泛化成绩或游玩胜率。历史实验未通过时应视为训练方案仍需调试，而不是压缩摘要已经有效的证据。
 - 资源测量原始记录仅保存在本地 `.scratch/model-architecture/` 的 short-resource.json／long-resource.json／long-small-resource.json／long-fixed-resource.json，不随仓库提交；测量使用 32 维、K=2、Scene/Trace 各一层、单完整轨迹、AdamW 一次更新。耗时不含读取与校验数据；RSS 包含该进程加载的两条测量轨迹。首次实测定位逐关系小算子的调度成本，改为按场景批量消息与 GRU 计算；保留相同信息流。
 
 短轨迹（589 场景）前向／反向／更新共 106.27 秒，峰值 RSS 2.22 GiB，MPS driver 采样峰值 1.51 GiB。小样本拟合：120 次更新，完整动作平均损失 2.0824 → 0.1909，33 个示例精确复现 30 个；明细按场景写入 JSON。仅改变历史金币的控制实验在 180 次更新后仍约为 50%／50%，清零历史摘要后不变，未证明模型学会利用这个历史信号。
 
-补充控制实验固定地图、序列位置、动作前缀和当前观察，只将早期卡牌身份统一改为两种不同卡牌。180 次更新后，两条轨迹正确候选概率分别为 0.999980／0.999997；清零早期摘要后为 0.999980／0.000000409，模型退回相同候选。说明摘要路径能学习强历史信号；不能据此宣称所有历史细节可被保留。见 本地 `.scratch/model-architecture/history-diagnostic.json`（不随仓库提交） 与可复跑脚本 [history_diagnostic.py](../../.scratch/model-architecture/history_diagnostic.py)。探索中仅改变早期角色身份也停在约 50%，未作为通过证据。
+补充控制实验固定地图、序列位置、动作前缀和当前观察，只将早期卡牌身份统一改为两种不同卡牌。180 次更新后，两条轨迹正确候选概率分别为 0.999980／0.999997；清零早期摘要后为 0.999980／0.000000409，模型退回相同候选。说明摘要路径能学习强历史信号；不能据此宣称所有历史细节可被保留。见 本地 `.scratch/model-architecture/history-diagnostic.json`（不随仓库提交） 与可复跑脚本 [history_diagnostic.py](../../experiments/model-architecture/history_diagnostic.py)。探索中仅改变早期角色身份也停在约 50%，未作为通过证据。
 
 长轨迹的 32 维、K=2 配置未通过：1618 场景前向得到 loss=2.5420，反向阶段 Metal command buffer 报 Insufficient Memory，Python 未抛异常且 loss 被改成 0。原脚本的 passed 字段已按设备日志纠正为 failed。失败进程峰值 RSS 3.86 GiB、MPS driver 采样峰值 5.80 GiB，不是可用内存预算证据；测量不能只检查退出码。训练更新已增加反向前后损失不可变检查，遇到该故障在优化器更新前失败，不能将其当作有效训练。该检查只覆盖已观察到的损坏形式，不保证检测所有静默设备错误。
 

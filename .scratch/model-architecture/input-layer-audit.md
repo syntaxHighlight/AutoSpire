@@ -4,7 +4,7 @@
 
 ## 版本与可用证据
 
-当前 ObservationAdapter 明确锁定 game build `24724944`（`src/autospire/game/observation.py:69`），接受 observation-v1/v2。v2 权威状态来自 autospire.state，不能把顶层 CLI 展示或 replay evidence 整包作为输入。当前 `vendor/sts2-cli/lib/sts2.dll` 实测 SHA256 为 `6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711`，与既有反编译审计记录一致。
+当前 ObservationAdapter 明确锁定 game build `24724944`（`src/game/observation.py:69`），接受 observation-v1/v2。v2 权威状态来自 state，不能把顶层 CLI 展示或 replay evidence 整包作为输入。当前 `vendor/sts2-cli/lib/sts2.dll` 实测 SHA256 为 `6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711`，与既有反编译审计记录一致。
 
 **已找到真实反编译源码，因此先前“未找到反编译源码”需要更正。** 本轮实际读取 `.local/diagnostics/effective-ir-2026-10-17/Player.cs` 和 `.local/diagnostics/crystal-source-2026-10-16/CrystalSphereMinigame.cs`。还有 unlock-impact/unlock-dag 等定向反编译目录；未发现/未声称完整游戏源码树。既有 ilspy 工具在 `.local/diagnostics/equal-upfront/decompiler/`。没有重新执行反编译或原生游戏。
 

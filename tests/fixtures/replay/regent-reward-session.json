@@ -1,0 +1,173 @@
+{
+  "start": {
+    "cmd": "start_run",
+    "character": "Regent",
+    "ascension": 0,
+    "seed": "LNE3BBXD4Z59",
+    "first_act": "OVERGROWTH",
+    "unlock_profile": "all",
+    "replay_evidence": true,
+    "replay_checkpoints": true,
+    "replay_reconstruction": true,
+    "replay_reward_checkpoints": true,
+    "replay_locked_epochs": [
+      "EVENT1_EPOCH",
+      "EVENT2_EPOCH",
+      "EVENT3_EPOCH",
+      "RELIC1_EPOCH",
+      "RELIC2_EPOCH",
+      "RELIC4_EPOCH",
+      "RELIC5_EPOCH"
+    ]
+  },
+  "instructions": [
+    {
+      "op": "action",
+      "action": "choose_option",
+      "args": {
+        "option_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 2,
+        "row": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 3,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 3
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 3,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    }
+  ]
+}

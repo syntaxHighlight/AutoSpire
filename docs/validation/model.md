@@ -111,7 +111,7 @@ compilation:
 当前 `configs/train/muon.yaml` 默认启用 Trackio、关闭 TensorBoard。安装依赖后运行：
 
 ```sh
-uv run --project . python -u -m autospire.cli.train --stage imitation --config configs/train/muon.yaml
+uv run --project . python -u -m cli.train --stage imitation --config configs/train/muon.yaml
 ```
 
 训练自动启动看板，访问 http://127.0.0.1:7860。项目名为 `autospire`，数据默认保存在 `.local/training/trackio/`。
@@ -232,7 +232,7 @@ MPS 前向／反向及 CPU 一致性测试在本机单独通过；ruff、mypy �
 
 ## 协议与目录
 
-`data/catalog-24724944.json` 通过原生已初始化 ModelDb 导出 1,660 个注册 ID 及 20 类静态类别字段，约 135 KB；仅含静态定义，无隐藏运行状态或 RNG。复现脚本 `scripts/maintenance/capture_catalog.py`。`Vocabulary.with_catalog` 将静态类别与指定观察语料的运行时键合并，随后冻结索引；目录哈希与完整类别映射随模型配置保存。
+`data/catalog-24724944.json` 通过原生已初始化 ModelDb 导出 1,660 个注册 ID 及 20 类静态类别字段，约 135 KB；仅含静态定义，无隐藏运行状态或 RNG。复现脚本 `scripts/data/capture_catalog.py`。`Vocabulary.with_catalog` 将静态类别与指定观察语料的运行时键合并，随后冻结索引；目录哈希与完整类别映射随模型配置保存。
 
 目录不声称枚举了每种动态事件页面/选项键或所有运行时属性组合。未见的运行时类别仍明确报错，须在训练前补充语料并重建版本化词表，不能中途扩表改变已有索引。批处理携带词表指纹；模型拒绝不匹配映射。配置另保存布局、数值方案、尺度与动作符号的 schema 指纹，并拒绝不兼容值。
 
@@ -302,7 +302,7 @@ PyTorch 原生 Muon：隐藏线性层的二维权重使用 Muon，所有嵌入�
 以下命令使用当前模型尺寸和最新数据；学习率是实验起点，尚未在完整数据上调优：
 
 ```sh
-UV_CACHE_DIR=.local/cache/uv uv run --project . python -u -m autospire.cli.imitation \
+UV_CACHE_DIR=.local/cache/uv uv run --project . python -u -m cli.imitation \
   --dataset .local/data/replay-decisions-2026-10-04 \
   --output .local/train-muon-d64 \
   --dimension 64 --scene-layers 2 --trace-layers 1 --heads 4 \
@@ -328,14 +328,14 @@ Muon 使用原生默认的 Nesterov、5 次 Newton–Schulz 迭代及默认学�
 
 ```sh
 uv sync
-UV_CACHE_DIR=.local/cache/uv uv run --project . python -u -m autospire.cli.imitation \
+UV_CACHE_DIR=.local/cache/uv uv run --project . python -u -m cli.imitation \
   --config configs/train/muon.yaml
 ```
 
 命令行参数优先于 YAML，YAML 优先于默认值。比如对照更大模型：
 
 ```sh
-uv run --project . python -u -m autospire.cli.imitation \
+uv run --project . python -u -m cli.imitation \
   --config configs/train/muon.yaml \
   --dimension 384 --output .local/training/muon-d384
 ```

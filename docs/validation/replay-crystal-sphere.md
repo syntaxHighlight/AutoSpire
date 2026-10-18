@@ -5,7 +5,7 @@
 
 ## 实现
 
-`replay_next/crystal.py` 对实际原生棋盘建立选择、顺序、首次揭格时间和完整物品揭出时间的约束。
+`replay/compilation/crystal.py` 对实际原生棋盘建立选择、顺序、首次揭格时间和完整物品揭出时间的约束。
 仅允许初始隐藏中心，选择数量等于剩余占卜次数。某动作会揭开另一动作中心时，后者必须先执行；
 互相揭开中心的动作不可能共存。大工具逐格顺序沿用原生水平、垂直、对角、中心顺序。
 
@@ -24,7 +24,7 @@
 
 ## 私有信息与独立执行
 
-棋盘、占地、静态稀有度与预测只在明确启用的 `replay_evidence` 中导出，不在 autospire.state、玩家实体或训练观察中。
+棋盘、占地、静态稀有度与预测只在明确启用的 `replay_evidence` 中导出，不在 state、玩家实体或训练观察中。
 IR 仍为 v5，只记录确定的 choose_option；metadata 标注 `crystal_constraints_v1` 和来源访问、需求及候选点击。
 这表示推导的合法动作，不代表玩家历史操作或监督标签。
 
@@ -57,11 +57,11 @@ IR 仍为 v5，只记录确定的 choose_option；metadata 标注 `crystal_const
 ```sh
 uv sync
 dotnet build vendor/sts2-cli/src/Sts2Headless/Sts2Headless.csproj
-DOTNET_PROCESSOR_COUNT=1 .venv/bin/python -m autospire.cli.replay run \
+DOTNET_PROCESSOR_COUNT=1 .venv/bin/python -m cli.replay run \
   --config configs/replays/ir-regression.yaml --initialization infer \
   --initialization-history off --workers 4 --verify \
   --output .local/data/replay/crystal-rerun --no-progress
-DOTNET_PROCESSOR_COUNT=1 .venv/bin/python -m autospire.cli.replay audit \
+DOTNET_PROCESSOR_COUNT=1 .venv/bin/python -m cli.replay audit \
   --config configs/replays/ir-regression.yaml --workers 4 \
   --output .local/data/replay/crystal-rerun --no-progress
 ```

@@ -2,7 +2,7 @@
 
 import pytest
 
-from autospire.training.data.splitting import split_runs
+from training.data.splitting import split_runs
 
 
 def test_transitive_shared_player_and_seed_stay_together() -> None:

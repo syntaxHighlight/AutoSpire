@@ -101,7 +101,7 @@ ColorlessPotion 使用原生无色解锁池和 CombatCardGeneration RNG 调用 G
 
 - [399 来源盘点](evidence/replay-unlock-evidence-inventory-2026-10-16.json)
 - [原生对照、32 个牌池、白名单拒绝及闭包计数](evidence/replay-unlock-evidence-audit-2026-10-16.json)
-- 可复用来源扫描与证据断言：`.scratch/replay-rewrite/evidence/unlock-audit/source_inventory.py`、`export_evidence.py`；原生 harness 源码为同目录 `NativeProbe.cs`。
+- 可复用来源扫描与证据断言：`experiments/replay-rewrite/unlock-audit/source_inventory.py`、`export_evidence.py`；原生 harness 源码为同目录 `NativeProbe.cs`。
 - 本地隔离构建及驱动位于 `.local/diagnostics/unlock-evidence-audit/`。四条按顺序运行，每条 A/B/分支/A 检查完整有序选项，断言首尾 A 相同；32 池及两次生产拒绝断言通过。构建 0 错误，离线 NuGet 漏洞源不可达警告不影响本地引用构建。未改生产源码，不需重跑原生五角色游戏回归。
 
 原始逐条诊断 JSON（SHA256 `5cb9ae4c1f03a77ff851925de0fa360ab2f77c5270d7a7bd39e91755b7c86be8`，89324 字节）已归档至 `.local/diagnostics/commit-cleanup/replay-unlock-evidence-audit-2026-10-16.json`；本仓库此处 JSON 保留归档指针，报告正文保留结论。

@@ -29,9 +29,9 @@
 构建和独立复播耗时分别报告；并行累计时间不能当作墙钟时间。
 
 ```sh
-.venv/bin/python -m autospire.cli.replay run --config .scratch/replay-ir-execution/regression.yaml \
+.venv/bin/python -m cli.replay run --config .scratch/replay-ir-execution/regression.yaml \
   --output .local/data/replay-ir-execution/accepted --no-progress
-.venv/bin/python -m autospire.cli.replay audit --config .scratch/replay-ir-execution/regression.yaml \
+.venv/bin/python -m cli.replay audit --config .scratch/replay-ir-execution/regression.yaml \
   --output .local/data/replay-ir-execution/accepted --no-progress
 ```
 

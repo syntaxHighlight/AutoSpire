@@ -67,7 +67,7 @@ map_select 另有“当前可选地图节点引用集合”，由 legal_actions 
 
 ## 证据入口
 
-- src/autospire/game/observation.py:109：10 phases；:121 战斗检测；:128 context/player；:159 reward；:194 terminal；:201 bundle；:223 card_reward；:254 card_select；:277 map；:318 choice；:346 持有物；:410 card zones；:495 enemy。
+- src/game/observation.py:109：10 phases；:121 战斗检测；:128 context/player；:159 reward；:194 terminal；:201 bundle；:223 card_reward；:254 card_select；:277 map；:318 choice；:346 持有物；:410 card zones；:495 enemy。
 - vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs:130：战斗中嵌套选择仍保留战斗观察；:138 deck；:140 pcs 与各牌堆；:150 活敌人；:175 pets；:185 relics；:192 orbs；:199–263 选择候选；:267 map legal candidates；:545–571 权威 v2 输出。
 - vendor/sts2-cli/src/Sts2Headless/AutoSpireNoncombat.cs:96–211：event/rest/shop choice 构造；卡牌 offer 加入和 price/ownership 分离。
 - vendor/sts2-cli/src/Sts2Headless/AutoSpireRewards.cs:147–190：奖励六种类型、special_card 引用和 leave_rewards。

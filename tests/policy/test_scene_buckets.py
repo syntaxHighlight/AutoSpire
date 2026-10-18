@@ -9,12 +9,12 @@ from unittest.mock import patch
 import pytest
 import torch
 
-from autospire.encoding.scene_encoder import SceneVectors
-from autospire.encoding.scene_input import SceneInput, SceneInputAdapter
-from autospire.encoding.tensors import Vocabulary
-from autospire.game.actions import ActionSpace, CardSelection
-from autospire.game.observation import Entity, ObservationAdapter, Relation, integer
-from autospire.policy.scene_trace import (
+from encoding.scene_encoder import SceneVectors
+from encoding.scene_input import SceneInput, SceneInputAdapter
+from encoding.tensors import Vocabulary
+from game.actions import ActionSpace, CardSelection
+from game.observation import Entity, ObservationAdapter, Relation, integer
+from policy.scene_trace import (
     _SCENE_BATCH_ATTENTION_CELLS,
     _SCENE_BATCH_ENTITY_SLOTS,
     _SCENE_BATCH_SIZE,

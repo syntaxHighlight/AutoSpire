@@ -23,7 +23,7 @@ ready 包含进程创建与握手，start_run 单列；fresh 基线没有后续�
 基线回放会话复用命中为零，原因是既有协议禁止第二会话；这些诊断不证明清理或复用已经安全。
 
 复现计量：设置 `PYTHONPATH=src`、`AUTOSPIRE_DOTNET=$PWD/.local/runtime/dotnet/dotnet`、`DOTNET_PROCESSOR_COUNT=1`，运行
-`scripts/maintenance/benchmark_replay_sessions.py <冻结包> --engine vendor/sts2-cli`。
+`scripts/benchmarks/replay_sessions.py <冻结包> --engine vendor/sts2-cli`。
 不同测量必须串行，单路径仅运行一个原生进程。后续变体使用同一入口、同一输入及期望摘要。
 初次 normal-measurements.jsonl 曾与失败捕获有运行重叠，已排除，正式数据仅使用文件名含 serial 的重新测量。
 

@@ -10,16 +10,16 @@
 
 ## 代码证据
 
-- `src/autospire/encoding/tensors.py:59` 的 `LAYOUTS` 已按类型固定类别、数值字段。card 有 10 类别字段和 4 数值字段；player 有 1 类别和 9 数值字段。
-- `src/autospire/encoding/tensors.py:435` 的 EntityEncoder 为语义身份、各字段建立 embedding，类型专属线性投影合成为统一维度；`:477`–`:497` 实际 concat 和投影。当前 `configs/train/muon-plus3.yaml:1` 配置 identity=32、category=16、number=16、dimension=64；因此 card 输入为 32+9×16+4×16=240 维，再投影到 64。这是实现事实，不是新架构宽度建议。
-- `src/autospire/encoding/tensors.py:197` 的 Vocabulary 固定类别编号；`:271` 的 with_catalog 支持静态目录，`:293` 的 from_observations 冻结采样词表。编号应随 schema/catalog version 固定，不应每 minibatch 重新建立；未见类别现实现会拒绝，不能静默改成别的牌。
-- `src/autospire/encoding/tensors.py:348` 已按 batch 最大实体数 padding；超 max_entities 明确报错；`:384` 验证字段集与 layout 一致。这是可变对象数 batching 的现成实现基础。
-- `src/autospire/game/observation.py:297` 把 stats 展开为 attribute；`:462`–`:494` 区分 instance、keyword、preview，并保留 attribute_of owner 关系。不能把同名 instance damage 和 preview damage 覆盖成一个数。
-- `src/autospire/game/observation.py:360`–`:374` power 有 kind、stack_type、power_type、amount，并且其 stats 还会再次生成 attribute；owner 聚合需递归处理，而不是只扫描一层属性。
-- `src/autospire/game/observation.py:468`–`:479` 卡牌 enchantment 与 affliction 是两个可空具名字段，可直接对象内字段化；不能只保存 amount 而丢 effect kind。
-- `src/autospire/game/observation.py:509` 敌人意图是列表，包含 kind、damage、hits；不可把多意图压成一个 total damage 并声称保留语义。
-- `src/autospire/game/observation.py:524` 明确 ref 排序仅用于规范化，不是学习位置。现有 schema 只保证当前观察 ref 唯一和关系不悬空（`:39`），不承诺跨场景恒定槽位或 UUID 生命周期。
-- `src/autospire/game/numbers.py:152` 的 SemanticNumberEmbedding 明确区分 exact packed values 与 learned magnitude representation，保留 under/overflow 的量级特征；`:175` 使用 KNOWN/UNKNOWN/NOT_APPLICABLE 状态。`DISCRETE_NUMBER_LIMITS` (`tensors.py:121`) 是常见桶范围，不是游戏/协议上界，不可拿 position=63 推断至多 64 张牌。
+- `src/encoding/tensors.py:59` 的 `LAYOUTS` 已按类型固定类别、数值字段。card 有 10 类别字段和 4 数值字段；player 有 1 类别和 9 数值字段。
+- `src/encoding/tensors.py:435` 的 EntityEncoder 为语义身份、各字段建立 embedding，类型专属线性投影合成为统一维度；`:477`–`:497` 实际 concat 和投影。当前 `configs/train/muon-plus3.yaml:1` 配置 identity=32、category=16、number=16、dimension=64；因此 card 输入为 32+9×16+4×16=240 维，再投影到 64。这是实现事实，不是新架构宽度建议。
+- `src/encoding/tensors.py:197` 的 Vocabulary 固定类别编号；`:271` 的 with_catalog 支持静态目录，`:293` 的 from_observations 冻结采样词表。编号应随 schema/catalog version 固定，不应每 minibatch 重新建立；未见类别现实现会拒绝，不能静默改成别的牌。
+- `src/encoding/tensors.py:348` 已按 batch 最大实体数 padding；超 max_entities 明确报错；`:384` 验证字段集与 layout 一致。这是可变对象数 batching 的现成实现基础。
+- `src/game/observation.py:297` 把 stats 展开为 attribute；`:462`–`:494` 区分 instance、keyword、preview，并保留 attribute_of owner 关系。不能把同名 instance damage 和 preview damage 覆盖成一个数。
+- `src/game/observation.py:360`–`:374` power 有 kind、stack_type、power_type、amount，并且其 stats 还会再次生成 attribute；owner 聚合需递归处理，而不是只扫描一层属性。
+- `src/game/observation.py:468`–`:479` 卡牌 enchantment 与 affliction 是两个可空具名字段，可直接对象内字段化；不能只保存 amount 而丢 effect kind。
+- `src/game/observation.py:509` 敌人意图是列表，包含 kind、damage、hits；不可把多意图压成一个 total damage 并声称保留语义。
+- `src/game/observation.py:524` 明确 ref 排序仅用于规范化，不是学习位置。现有 schema 只保证当前观察 ref 唯一和关系不悬空（`:39`），不承诺跨场景恒定槽位或 UUID 生命周期。
+- `src/game/numbers.py:152` 的 SemanticNumberEmbedding 明确区分 exact packed values 与 learned magnitude representation，保留 under/overflow 的量级特征；`:175` 使用 KNOWN/UNKNOWN/NOT_APPLICABLE 状态。`DISCRETE_NUMBER_LIMITS` (`tensors.py:121`) 是常见桶范围，不是游戏/协议上界，不可拿 position=63 推断至多 64 张牌。
 
 ## 推荐记录与向量例子
 

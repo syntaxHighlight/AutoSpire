@@ -1,0 +1,250 @@
+{
+  "start": {
+    "cmd": "start_run",
+    "character": "Defect",
+    "ascension": 1,
+    "seed": "A60Z8FL4YT4Q",
+    "first_act": "UNDERDOCKS",
+    "unlock_profile": "all",
+    "replay_evidence": true,
+    "replay_checkpoints": true,
+    "replay_reconstruction": true,
+    "replay_reward_checkpoints": false,
+    "replay_locked_epochs": [
+      "DEFECT3_EPOCH",
+      "EVENT1_EPOCH",
+      "EVENT2_EPOCH",
+      "EVENT3_EPOCH",
+      "RELIC1_EPOCH",
+      "RELIC2_EPOCH",
+      "RELIC5_EPOCH"
+    ]
+  },
+  "instructions": [
+    {
+      "op": "action",
+      "action": "choose_option",
+      "args": {
+        "option_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 3,
+        "row": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_card_reward",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "leave_rewards",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 3,
+        "row": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "buy_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "leave_room",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 2,
+        "row": 3
+      }
+    },
+    {
+      "op": "action",
+      "action": "choose_option",
+      "args": {
+        "option_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 2,
+        "row": 4
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_cards",
+      "args": {
+        "indices": "0"
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 3
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    }
+  ]
+}

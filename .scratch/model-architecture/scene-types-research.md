@@ -23,7 +23,7 @@
 | 奖励列表 | reward_screen | 原生奖励集合 ready/pending | 列表含 gold/potion/relic/card/special_card/card_removal；取卡奖励可进一步进入 card_reward；不等同于普通卡牌选择 |
 | 终局 | game_over | 已记录胜负、玩家死亡，或 RunManager game-over | victory 是字段而非再拆两个类型；它是观察终点，不要求动作输出 |
 
-完整白名单：`src/autospire/game/observation.py:109–125`。主要路由：`vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.Decisions.cs:11–225`。
+完整白名单：`src/game/observation.py:109–125`。主要路由：`vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.Decisions.cs:11–225`。
 
 精确进入条件：bundle :31–63；card_reward :65–99；card_select :101–136；原生奖励/水晶球/等待操作 :138–147；map :158–162；combat :164–188；event 内 shop :191–197；rest :199–203；merchant :205–209。终局优先判断 :22–29 / :150–154。
 
@@ -60,7 +60,7 @@
 
 ## 版本与覆盖缺口
 
-- v2 权威观察在 autospire.state；顶层展示不能覆盖它。依据 `src/autospire/game/wire.py:24–57`、`AutoSpireObservation.cs:545–571`。
+- v2 权威观察在 state；顶层展示不能覆盖它。依据 `src/game/wire.py:24–57`、`AutoSpireObservation.cs:545–571`。
 - 普通事件由当前 options 构造，来源 context=event ID + description key；不同页面不是不同 phase。依据 `AutoSpireNoncombat.cs:120–145`。
 - 商店已售空商品在权威 choices 中被移除；买不起商品保留 disabled。依据 `AutoSpireNoncombat.cs:162–194`。模板不能把顶层展示数组的数量当权威可见候选数。
 - 终局 `victory` 字段由 `Presentation/RunSimulator.PlayerState.cs:23–31` 提供；当前观察故意不附带战斗对象状态（AutoSpireObservation.cs:139–150）。

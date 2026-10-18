@@ -9,18 +9,12 @@ import pytest
 import torch
 from torch import Tensor
 
-from autospire.encoding.tensors import Vocabulary
-from autospire.game.actions import ActionSpace, CardSelection
-from autospire.game.observation import Entity, ObservationAdapter, ProtocolError, Relation, integer
-from autospire.policy.contracts import SYMBOLS, ActionScores
-from autospire.policy.scene_trace import (
-    SceneTraceConfig,
-    SceneTracePolicy,
-    TraceMemory,
-    TraceStep,
-    _Query,
-)
-from autospire.policy.trace_backbone import TraceCache
+from encoding.tensors import Vocabulary
+from game.actions import ActionSpace, CardSelection
+from game.observation import Entity, ObservationAdapter, ProtocolError, Relation, integer
+from policy.contracts import SYMBOLS, ActionScores
+from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceMemory, TraceStep, _Query
+from policy.trace_backbone import TraceCache
 
 
 def _step(name: str = 'card-selection') -> TraceStep:

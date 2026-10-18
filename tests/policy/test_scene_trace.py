@@ -5,10 +5,10 @@ from pathlib import Path
 
 import torch
 
-from autospire.encoding.tensors import Vocabulary
-from autospire.game.actions import ActionSpace
-from autospire.game.observation import Observation, ObservationAdapter
-from autospire.policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
+from encoding.tensors import Vocabulary
+from game.actions import ActionSpace
+from game.observation import Observation, ObservationAdapter
+from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
 
 
 def examples() -> tuple[list[Observation], list[ActionSpace], list[tuple[str, ...]]]:
@@ -100,7 +100,7 @@ def test_map_dynamics_affect_current_decision_without_repeating_static_map():
     observation = ObservationAdapter(game_build='24724944', ascension=0).encode(raw['before'])
     step = TraceStep(observation, ActionSpace.from_response(raw['before']), tuple(raw['action']))
     model = policy(step).eval()
-    from autospire.game.observation import integer
+    from game.observation import integer
     changed = replace(step, observation=replace(observation, entities=tuple(
         replace(e, numbers={**e.numbers, 'visited': integer(1)})
         if e.entity_type == 'map_node' else e for e in observation.entities
@@ -131,7 +131,7 @@ def test_terminal_is_observed_without_action_supervision():
 def test_map_updates_do_not_consume_static_history_capacity():
     from dataclasses import replace
 
-    from autospire.game.observation import integer
+    from game.observation import integer
 
     raw = json.loads((Path(__file__).parents[1] / 'fixtures/protocol/map.json').read_text())
     observation = ObservationAdapter(game_build='24724944', ascension=0).encode(raw['before'])
@@ -149,8 +149,8 @@ def test_map_updates_do_not_consume_static_history_capacity():
 def test_legal_attached_object_remains_addressable():
     from dataclasses import replace
 
-    from autospire.game.actions import CardSelection
-    from autospire.game.observation import Entity, Relation, integer
+    from game.actions import CardSelection
+    from game.observation import Entity, Relation, integer
 
     step = example()
     attachment = Entity('selectable-power', 'power',

@@ -16,7 +16,7 @@
 
 ```sh
 uv sync --python 3.12
-uv run --project . pytest tests/game/test_numbers.py tests/game/test_observation.py tests/encoding/test_tensors.py
+uv run --project . pytest tests/game/protocol/test_numbers.py tests/game/protocol/test_observation.py tests/encoding/test_tensors.py
 uv run --project . mypy
 uv run --project . ruff check src tests scripts
 ```
@@ -25,17 +25,17 @@ CPU 测试不需要安装游戏。测试夹具记录来源及游戏版本；游�
 
 ## 重放数据
 
-唯一入口是 `python -m autospire.cli.replay`。默认配置为
+唯一入口是 `python -m cli.replay`。默认配置为
 [ir-victories.yaml](configs/replays/ir-victories.yaml)，当前固定 399 条 v7 胜利标签来源。
 所有配置相对路径基于项目根；其他来源使用 `--manifest PATH`。
 固定 40 条回归使用 [ir-regression.yaml](configs/replays/ir-regression.yaml)，当前验收目录为 `.local/data/replay/current`。
 先从 `vendor/sts2-cli` 构建引擎；历史运行时已删除，保留证据说明见[清理记录](docs/validation/replay-runtime-cleanup.md)。
 
 ```sh
-uv run --project . python -m autospire.cli.replay check
-uv run --project . python -m autospire.cli.replay run --output .local/data/replay/new-run --workers 6 --no-reuse
-uv run --project . python -m autospire.cli.replay status --output .local/data/replay/new-run
-uv run --project . python -m autospire.cli.replay audit --output .local/data/replay/new-run --workers 6
+uv run --project . python -m cli.replay check
+uv run --project . python -m cli.replay run --output .local/data/replay/new-run --workers 6 --no-reuse
+uv run --project . python -m cli.replay status --output .local/data/replay/new-run
+uv run --project . python -m cli.replay audit --output .local/data/replay/new-run --workers 6
 ```
 
 `run` 构建并发布已执行 IR 包；`audit` 使用该批次固定的清单与运行时进行额外隔离复播，
@@ -55,7 +55,7 @@ uv run --project . python -m autospire.cli.replay audit --output .local/data/rep
 dotnet build vendor/sts2-cli/src/Sts2Headless/Sts2Headless.csproj
 export AUTOSPIRE_DOTNET="$PWD/.local/runtime/dotnet/dotnet"
 export AUTOSPIRE_ENGINE="$PWD/vendor/sts2-cli"
-uv run --project . python scripts/maintenance/probe_environment.py \
+uv run --project . python scripts/diagnostics/probe_engine.py \
   --engine vendor/sts2-cli \
   --output .local/diagnostics/probe.jsonl
 ```
@@ -70,8 +70,9 @@ uv run --project . python scripts/maintenance/probe_environment.py \
 
 | 路径 | 内容 |
 | --- | --- |
-| `src/autospire/` | 协议、模型、回放与训练实现 |
-| `scripts/`、`configs/` | 命令入口与维护中的训练配置 |
+| `src/` | 协议、模型、回放与训练实现 |
+| `scripts/`、`configs/` | 日常工具与维护中的运行配置 |
+| `experiments/` | 按主题整理的实验脚本，不作为日常入口 |
 | `data/` | 运行所需的静态目录和回放配置 |
 | `tests/fixtures/protocol/` | 观察、动作及游戏阶段的协议快照 |
 | `tests/fixtures/replay/` | 回放回归片段及配套状态快照 |
@@ -84,35 +85,37 @@ uv run --project . python scripts/maintenance/probe_environment.py \
 夹具用途及更新入口见 [协议验证](docs/validation/protocol.md)。
 证据文件保留采集当时的路径、哈希和元数据，不随目录整理改写历史记录。
 
-## Module 组织与依赖
+## 模块组织与依赖
 
-`src/autospire` 按职责分包，命令入口不持有业务实现：
+`src` 按职责分包，命令入口不持有业务实现：
 
 | 包 | 职责 |
 | --- | --- |
 | `game` | 引擎协议、玩家可知观察、合法动作与数值表示 |
 | `encoding` | 观察的词表与张量编码 |
 | `policy` | Scene／Trace 策略、动作契约与保存加载 |
-| `replay` | 来源采集、准入、语法证据、配置与快照 |
-| `replay_next` | 当前唯一 IR 编译、执行、发布与隔离复播实现 |
-| `training` | 训练输入、模仿训练及强化学习 |
+| `replay` | 来源采集、IR 编译、原生复播及批次管理 |
+| `training` | 轨迹准备、Scene／Trace 训练与检查点恢复 |
 | `monitoring` | 指标、诊断、进度与终端呈现 |
 | `cli` | 参数解析、资源装配和命令分派 |
 
-依赖朝向为 `cli → replay/training → policy → encoding → game`。
-监控可以读取模型与编码事实；回放和训练可以调用监控，但二者不互相依赖。
+模型依赖方向为 `training → policy → encoding → game`；回放通过 `game` 调用引擎，命令层负责装配。
+监控可以读取模型与编码事实；回放和训练可以调用监控，训练通过回放的来源准入和包读取接口绑定数据。
 策略产物读取不依赖训练入口，包内实现不导入 `scripts`。
 导入方向由架构测试约束。
 
 完整检查包括 `ruff check src tests scripts` 与测试套件；
 基础表示、模型、监控和训练输入可单独通过严格类型检查。
-动态回放和模仿训练实现尚未全部类型化，当前全量 `mypy` 仍会报告这些 module 的错误。
+来源解析、采集和部分协议实现尚未全部类型化，当前全量 `mypy` 仍会报告这些模块的错误。
+
+`replay/source/` 负责来源准入与回执，`compilation/` 生成 IR，`playback/` 执行及验证，`jobs/` 管理批次和 worker。
+`runtime.py` 管理代码身份，`snapshot.py` 管理冻结文件，`package.py` 负责包格式读写。
 
 来源预处理集中解释回执归属；编译阶段负责有界搜索，执行器只消费确定的 IR。
 原生引擎执行游戏规则和存档恢复；来源期望值不由 Python 游戏规则推算。
 战斗身份映射归战斗模块，观察语义投影归独立模块；新管线不依赖已删除的旧转换器。
-训练的 `data`、`imitation` 分别持有轨迹准备和 Scene／Trace 模仿训练流程。
-`scripts/train.py` 和 `scripts/replay.py` 是便于直接执行的薄入口，维护工具在 `scripts/maintenance`。
+训练的 `data/` 负责轨迹准备，`trainer.py` 负责训练循环，`optimizers.py` 负责优化器和调度。
+`scripts/train.py` 和 `scripts/replay.py` 是便于直接执行的薄入口，数据工具、诊断和基准分别位于 `scripts/data/`、`scripts/diagnostics/`、`scripts/benchmarks/`。
 
 ## 本地文件组织
 
@@ -141,14 +144,17 @@ Trackio 数据及三份本地实验配置归档至 `.local/archive/2026-10-06-be
 
 ## 脚本入口
 
-日常训练使用 `python -m autospire.cli.train --stage imitation`。
-单独命令为 `autospire.cli.imitation`。
+日常训练使用 `python -m cli.train`。
+训练与状态查看共用此入口。
 
 | 子目录 | 保留工具 |
 | --- | --- |
-| `autospire.replay.ingestion.download` / `archive` | 候选下载与原始回放归档 |
-| `autospire.cli.replay` | IR 编译、验证、复播与审计 |
-| `scripts/maintenance/` | 静态目录采集、环境检查、回放基准与资源名称生成 |
+| `replay.ingestion.download` / `archive` | 候选下载与原始回放归档 |
+| `cli.replay` | IR 编译、验证、复播与审计 |
+| `scripts/data/` | 静态目录采集、编码审计和资源名称生成 |
+| `scripts/diagnostics/` | 本地引擎检查 |
+| `scripts/benchmarks/` | 当前回放构建与会话基准 |
+| `experiments/` | 固定实验的复现脚本 |
 
 固定 100 局下载器、V6 探针和六个旧场景采集脚本已退役。现有最小夹具及测试保留；
 采集历史可通过 Git 查阅，需要新增场景时按当前协议构建受控回归输入。
@@ -170,7 +176,7 @@ Trackio 数据及三份本地实验配置归档至 `.local/archive/2026-10-06-be
 使用 [Scene／Trace 配置](configs/train/scene-trace.yaml)，提供含 `trace-manifest.json` 的数据目录和独立输出目录：
 
 ```sh
-uv run --project . python -u -m autospire.cli.train --stage imitation \
+uv run --project . python -u -m cli.train \
   --dataset /path/to/trace-dataset --output /path/to/new-experiment
 ```
 
@@ -180,7 +186,7 @@ uv run --project . python -u -m autospire.cli.train --stage imitation \
 命令行可覆盖 YAML；每次实验使用独立输出目录，`--resume latest` 从最近完整检查点继续。
 
 ```sh
-uv run --project . python -m autospire.cli.train --stage imitation --status --output /path/to/experiment
+uv run --project . python -m cli.train --status --output /path/to/experiment
 ```
 
 状态查看不加载模型或启动引擎。旧单步模型、PPO/ActorCritic、旧模型迁移和 Trackio 入口已退役；

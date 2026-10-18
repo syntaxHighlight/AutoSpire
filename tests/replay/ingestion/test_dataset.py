@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from autospire.replay.ingestion import acquisition, archive, download
+from replay.ingestion import acquisition, archive, download
 
 
 def source(version=7, **extra):
