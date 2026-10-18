@@ -12,6 +12,33 @@ from autospire.game.actions import ActionSpace
 from autospire.policy.scene_trace import SceneTracePolicy
 
 
+def test_evaluation_cache_preserves_teacher_history_metrics() -> None:
+    from unittest.mock import patch
+
+    from autospire.encoding.tensors import Vocabulary
+    from autospire.game.observation import ObservationAdapter
+    from autospire.policy.scene_trace import SceneTraceConfig, TraceStep
+    from autospire.training.imitation.trace_training import evaluate
+
+    torch.set_num_threads(2)
+    torch.manual_seed(79)
+    raw = json.loads((Path(__file__).parents[2] / 'fixtures/protocol/card-selection.json').read_text())
+    observation = ObservationAdapter(game_build='24724944', ascension=0).encode(raw['before'])
+    step = TraceStep(observation, ActionSpace.from_response(raw['before']), tuple(raw['action']))
+    model = SceneTracePolicy(SceneTraceConfig(
+        Vocabulary.from_observations([observation]), dimension=16, heads=2,
+        scene_layers=1, trace_layers=2, trace_loops=2, summary_tokens=2,
+    )).eval()
+    trajectories = [(step, step, step), (step,)]
+    with patch.object(model.trace, 'incremental', wraps=model.trace.incremental) as incremental:
+        cached = evaluate(model, trajectories)
+        assert incremental.call_count > 0
+        incremental.reset_mock()
+        reference = evaluate(model, trajectories, use_cache=False)
+        assert incremental.call_count == 0
+    assert cached == reference
+
+
 def bind_package(path, row, records):
     from autospire.replay_next.artifacts import verification_key
     from autospire.replay_next.verification import digest
@@ -82,6 +109,11 @@ def test_imitation_entry_trains_full_histories_saves_and_resumes(
     assert restored.policy_config.trace_loops == loop_count
     assert all(torch.isfinite(p).all() for p in restored.parameters())
     report = json.loads((output / 'bootstrap-metrics.json').read_text())
+    assert report['architecture'] == 'scene-trace-v3'
+    assert report['trace_backbone'] == json.loads(
+        (output / 'model' / 'config.json').read_text())['trace_backbone']
+    assert report['trace_backbone'] == json.loads(
+        (output / 'resolved-config.json').read_text())['trace_backbone']
     assert report['config']['scene_layers'] == report['config']['trace_layers'] == 1
     assert report['epochs'][0]['effective_actions'] == 2
     assert report['epochs'][0]['optimizer_updates'] == 1
@@ -98,10 +130,13 @@ def test_imitation_entry_trains_full_histories_saves_and_resumes(
                                    str(3 - loop_count)])
 
     checkpoint = output / 'checkpoints' / 'trace-latest.pt'
-    for field in ('scene_layers', 'trace_layers', 'scene_loops', 'trace_loops', 'version'):
+    for field in ('scene_layers', 'trace_layers', 'scene_loops', 'trace_loops',
+                  'trace_backbone', 'version', 'v2'):
         state = torch.load(checkpoint, weights_only=True)
         if field == 'version':
             state['version'] = 'scene-trace-training-v1'
+        elif field == 'v2':
+            state['version'] = 'scene-trace-training-v2'
         else:
             state['signature'].pop(field)
         old_checkpoint = tmp_path / f'old-{field}.pt'

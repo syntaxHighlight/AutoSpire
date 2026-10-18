@@ -9,8 +9,8 @@ from typing import Any, cast
 
 import torch
 
-from autospire.game.numbers import Availability
 from autospire.game.observation import Entity, Number, Observation, Relation
+from autospire.game.wire import Availability
 from autospire.monitoring.metrics import fixed_records, probe
 from autospire.training.rl.actor import ActorCritic
 from autospire.training.rl.rollout import Transition, write_json

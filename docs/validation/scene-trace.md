@@ -18,7 +18,7 @@
 
 ## Scene／Trace loop 配置
 
-共享权重循环示例见 [scene-trace-loop.yaml](../../configs/train/scene-trace-loop.yaml)：`model.scene_layers: 1`、`model.scene_loops: 2` 表示同一层计算两次，参数不复制；两层循环三次则为六次层计算、两层参数。Trace 通过 `trace_layers`／`trace_loops` 独立配置，示例同样为一层循环两次。Scene 字段编码、摘要汇聚和 Trace 位置编码各一次，动作头读取 Trace 最后一轮。没有 KV cache。
+共享权重循环示例见 [scene-trace-loop.yaml](../../configs/train/scene-trace-loop.yaml)：`model.scene_layers: 1`、`model.scene_loops: 2` 表示同一层计算两次，参数不复制；两层循环三次则为六次层计算、两层参数。Trace 通过 `trace_layers`／`trace_loops` 独立配置，示例同样为一层循环两次。Scene 字段编码与摘要汇聚各一次；当前 Trace 各层使用相同序列位置的 RoPE，在全部循环结束后做最终 RMSNorm，再供动作头读取。eval 解码使用每 loop 独立的临时 KV cache；训练全序列前向不使用缓存，缓存不写入检查点。
 
 ```sh
 uv run --project . python -m autospire.cli.imitation \
@@ -27,7 +27,7 @@ uv run --project . python -m autospire.cli.imitation \
   --output /absolute/path/to/new-experiment
 ```
 
-示例默认 CPU，可显式使用 `--device mps`。YAML 可配置宽度、注意力头数、Scene／Trace 层数和各自循环次数、摘要数及容量上限。CLI 可覆盖，例如 `--scene-loops 3 --trace-loops 2 --trace-layers 1`。旧层数名称 `encoder_layers`／`decoder_layers` 及其 CLI 选项均拒绝。配置随模型保存，并进入续训签名；更改循环次数后不能继续原优化器状态。SceneTrace 模型和训练检查点采用 v2 格式；旧格式、缺失字段均拒绝，不自动迁移。legacy 架构拒绝非 1 的任何 loop。
+示例默认 CPU，可显式使用 `--device mps`。YAML 可配置宽度、注意力头数、Scene／Trace 层数和各自循环次数、摘要数及容量上限。CLI 可覆盖，例如 `--scene-loops 3 --trace-loops 2 --trace-layers 1`。旧层数名称 `encoder_layers`／`decoder_layers` 及其 CLI 选项均拒绝。配置随模型保存，并进入续训签名；更改循环次数后不能继续原优化器状态。当前 SceneTrace 模型和训练检查点采用 v3 格式，使用 RoPE＋Pre-RMSNorm＋SwiGLU 的 Trace；旧 v1/v2 格式、缺失或不一致的主干规格均拒绝，不自动迁移。legacy 架构拒绝非 1 的任何 loop。
 
 循环功能以策略与训练入口回归验证；此前整局资源数字均对应 `scene_loops=1, trace_loops=1`，不能当作多循环配置的资源或能力结论。
 
@@ -45,11 +45,25 @@ uv run --project . python -m autospire.cli.imitation \
 
 策略接口覆盖完整动作评分、teacher forcing、自身与未来信息隔离、批内轨迹隔离、地图动态与静态去重、附属对象寻址、现有所有动作 fixture、动作容量边界及保存加载。训练入口覆盖完整轨迹更新与续训、梯度累积权重、零有效批次、连续性失败与自动控制。
 
+### v3 Llama 风格 Trace 验证（2026-10-17）
+
+`test_trace_backbone.py`、`test_scene_trace.py`、`test_scene_buckets.py`、`test_scene_loops.py` 及训练目录下的 `test_scene_trace.py` 共 43 项 CPU 测试通过。覆盖同权重 HF LlamaModel 单循环输出逐位一致、RoPE 相对距离敏感性、未来与轨迹隔离、padding、共享循环各轮梯度、最终 RMSNorm 仅执行一次、分桶等价，以及 v3 保存／续训和拒绝旧 v2。变更代码 Ruff 与定向严格类型检查通过。独立审查发现的旧 Transformers 依赖范围问题已通过收紧为 >=5.18,<6 修复，锁文件检查通过，没有升级锁定包。
+
+此阶段验证不包含新主干的真实整局 MPS 资源、学习效果；KV cache 的后续验证见下节。以下历史资源与拟合数字不作为 v3 验收结果。
+
+### KV cache 增量验证（2026-10-17）
+
+主干及缓存测试 27 项、策略／训练／循环／分桶回归 53 项，共 80 项通过。覆盖逐 token logits 与完整前缀一致、各 loop 独立缓存、裁剪和失败回滚、参数改变后的缓存失效、预测错误后恢复示范历史、地图静态去重、嵌套附件、轨迹隔离和完整动作长度边界。核心变更 Ruff 和定向严格类型检查通过，独立审查无阻塞项。训练仍走完整前向，缓存不保存到 v3 检查点。
+
+CPU 微基准使用 64 个重复 fixture 场景、dimension=32、2 层与 2 个 Trace loop、2 个 CPU 线程，交替测量三轮：自由解码中位耗时由 1.529 秒降至 0.151 秒，两路径动作一致。此测量排除 Scene 编码、损失、训练和引擎 I/O，仅说明该人工样例上的前缀复用收益，不代表真实整局吞吐或 MPS 性能。缓存生命周期限于单次 `act` 或 `act_trajectory` 调用，尚未提供跨引擎调用的常驻会话。
+
 真实资源测量使用现有回归路径重新原生复播出的完整记录，仅用于容量测量，不保存训练模型或用回归集合报告泛化性能。测量包括一次前向、反向和 AdamW 更新，脚本为 `.scratch/model-architecture/measure.py`。MPS 需要主机设备访问，沙箱内可能报告不可用。RSS 和采样的 MPS driver 内存不能简单相加解释为精确统一内存峰值。
 
 ## 验证记录（2026-10-17）
 
 环境：macOS 27.0.1 arm64，PyTorch 2.14.1，本机 MPS。
+
+以下拟合、历史扰动及整局资源数字均来自替换为 Llama 风格 Trace 之前的实现，不能作为 v3 主干的效果或资源证明。
 
 - 完整测试：1061 passed、603 skipped；另外 6 项本机 HTTP 测试受沙箱端口权限阻止，主机重跑 6 passed。没有未解释的测试失败。Scene 批量关系计算调整后，编码、策略及训练入口相关 22 项再次通过。
 - 新增六个核心模块的 mypy 通过；全库 mypy 仍有 229 项错误，涉及 20 个既有模块（含缺少类型注解及 PyYAML stubs），全库类型检查不宣称通过。相关源码 Ruff 通过。
@@ -80,6 +94,6 @@ uv run --project . python -m autospire.cli.imitation \
 
 ## 实际限制
 
-完整轨迹稠密注意力与对象编码仍受显式容量上限限制。训练目前一次加载输入轨迹；大型语料需另测主存占用。Scene 的递归附属聚合仍含许多小算子，完整长轨迹的单次更新耗时以分钟计；当前是可验证的训练基线，不是高吞吐训练实现。自由解码重算历史前缀，完整验证可能较慢。MPS driver 采样不是硬件精确峰值，不能将有限样本测量推广到任意整局或默认更大模型。当前不宣称策略已学会高质量游玩。
+完整轨迹稠密注意力与对象编码仍受显式容量上限限制。训练目前一次加载输入轨迹；大型语料需另测主存占用。Scene 的递归附属聚合仍含许多小算子，完整长轨迹的单次更新耗时以分钟计；当前是可验证的训练基线，不是高吞吐训练实现。eval 自由解码默认复用 KV cache，训练态或显式关闭缓存时仍重算前缀；完整验证还包含 Scene 编码和全序列损失计算。MPS driver 采样不是硬件精确峰值，不能将有限样本测量推广到任意整局或默认更大模型。当前不宣称策略已学会高质量游玩。
 
 Trace 循环与配置破坏性更新（2026-10-17）：策略／Trace 训练／架构测试 58 passed、1 skipped，配置／启动测试 93 passed。验证共享参数、梯度、因果隔离、新格式往返及续训、旧字段与旧格式拒绝。核心实现和循环测试 mypy 通过，相关文件 Ruff 通过。此更新取消上文早期记录中的旧检查点兼容行为。多循环整局资源与胜率仍未评测。

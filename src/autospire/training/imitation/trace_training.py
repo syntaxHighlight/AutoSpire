@@ -12,6 +12,7 @@ import torch
 
 from autospire.encoding.scene_input import SceneInputAdapter
 from autospire.policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
+from autospire.policy.trace_backbone import trace_backbone_config
 from autospire.training.data.trace_input import TraceDataset
 from autospire.training.imitation.optimization import build_optimizers, build_schedulers
 
@@ -46,7 +47,8 @@ def update(model: SceneTracePolicy, optimizers: list[Any],
 
 
 @torch.no_grad()
-def evaluate(model: SceneTracePolicy, trajectories: list[tuple[TraceStep, ...]]) -> dict[str, Any]:
+def evaluate(model: SceneTracePolicy, trajectories: list[tuple[TraceStep, ...]], *,
+             use_cache: bool = True) -> dict[str, Any]:
     model.eval()
     by_scene: dict[str, dict[str, float | int]] = defaultdict(
         lambda: dict(actions=0, correct=0, choices=0, correct_choices=0, loss_sum=0.0,
@@ -65,6 +67,9 @@ def evaluate(model: SceneTracePolicy, trajectories: list[tuple[TraceStep, ...]])
                 metrics['choices'] += 1
                 metrics['correct_choices'] += int(result.scores.logits[row].argmax() == result.targets[row])
                 per_action[t] += float(-result.scores.logits[row].log_softmax(0)[result.targets[row]])
+        # Decode against demonstrated history. The policy rolls back each
+        # predicted suffix before committing the demonstration to its cache.
+        decoded_actions = model.act_trajectory(memory, use_cache=use_cache)
         for t, step in enumerate(trajectory):
             if step.space.terminal:
                 continue
@@ -73,9 +78,7 @@ def evaluate(model: SceneTracePolicy, trajectories: list[tuple[TraceStep, ...]])
             metrics['actions'] += 1
             metrics['loss_sum'] += per_action.get(t, 0)
             metrics['effective_actions'] += int(t in per_action)
-            # Reuse independent Scene encodings; prefix slicing exposes no future in Trace.
-            view = memory.prefix(0, t + 1)
-            decoded = model.act(view, [step.space])[0]
+            decoded = decoded_actions[t]
             step.space.command(decoded, revision=step.space.revision)
             metrics['correct'] += int(decoded == step.action)
     return dict(loss=total/max(count, 1), effective_actions=count, by_scene=dict(by_scene))
@@ -108,6 +111,7 @@ def train(args: Any, inputs: TraceDataset, ui: Any) -> int:
         'seed', 'split_seed', 'validation_fraction', 'lr_schedule', 'warmup_ratio', 'min_lr_ratio',
         'device', 'scene_loops', 'trace_loops',
     )}
+    signature['trace_backbone'] = trace_backbone_config()
     if args.lr_schedule != 'constant':
         signature['epochs'] = args.epochs
     output: Path = args.output
@@ -117,7 +121,7 @@ def train(args: Any, inputs: TraceDataset, ui: Any) -> int:
         resume = torch.load(checkpoint if args.resume == 'latest' else Path(args.resume),
                             weights_only=True, map_location='cpu')
         if (resume['signature'] != signature or resume['fingerprint'] != inputs.fingerprint
-                or resume['version'] != 'scene-trace-training-v2'):
+                or resume['version'] != 'scene-trace-training-v3'):
             raise ValueError('incompatible trace training checkpoint or changed data')
         if args.epochs < resume['epoch']:
             raise ValueError('epochs is smaller than completed checkpoint epochs')
@@ -131,8 +135,9 @@ def train(args: Any, inputs: TraceDataset, ui: Any) -> int:
     updates_per_epoch = (len(inputs.train) + args.batch_size*args.accumulation_steps-1) // (
         args.batch_size*args.accumulation_steps)
     schedulers = build_schedulers(optimizers, args, updates_per_epoch*args.epochs)  # type: ignore[no-untyped-call]
-    report: dict[str, Any] = dict(architecture='scene-trace-v2', fingerprint=inputs.fingerprint,
+    report: dict[str, Any] = dict(architecture='scene-trace-v3', fingerprint=inputs.fingerprint,
                                 config=config.to_dict(), epochs=[], train_runs=len(inputs.train),
+                                trace_backbone=trace_backbone_config(),
                                 validation_runs=len(inputs.validation), limitations=[
                                     'Native execution continuity is not source-state equivalence',
                                     'Offline imitation accuracy does not establish win rate'])
@@ -153,7 +158,7 @@ def train(args: Any, inputs: TraceDataset, ui: Any) -> int:
             torch.cuda.set_rng_state_all(resume['device_rng'])
 
     def save() -> None:
-        _atomic_checkpoint(checkpoint, dict(version='scene-trace-training-v2', signature=signature,
+        _atomic_checkpoint(checkpoint, dict(version='scene-trace-training-v3', signature=signature,
             fingerprint=inputs.fingerprint, model=model.state_dict(),
             optimizers=[o.state_dict() for o in optimizers], schedulers=[s.state_dict() for s in schedulers],
             epoch=epoch, position=position, total=total, count=count, updates=updates, report=report,

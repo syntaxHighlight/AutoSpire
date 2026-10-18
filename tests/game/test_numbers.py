@@ -4,12 +4,12 @@ import pytest
 import torch
 
 from autospire.game.numbers import (
-    Availability,
     DecimalCodec,
     NumberCodec,
     SemanticNumberEmbedding,
     ratio_features,
 )
+from autospire.game.wire import Availability
 
 
 def test_decimal_coefficients_are_exact_including_full_dotnet_precision():

@@ -11,7 +11,6 @@ import torch
 from torch import Tensor, nn
 
 from autospire.game.numbers import (
-    Availability,
     DecimalCodec,
     NumberCodec,
     PackedDecimal,
@@ -20,6 +19,7 @@ from autospire.game.numbers import (
     ratio_features,
 )
 from autospire.game.observation import Observation, ProtocolError
+from autospire.game.wire import Availability
 
 
 @dataclass(frozen=True)

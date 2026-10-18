@@ -46,7 +46,7 @@ def test_fixed_samples_survive_new_rollouts_and_report_critic_drift(tmp_path):
 
 
 def test_probe_serialization_preserves_decimal_and_availability():
-    from autospire.game.numbers import Availability
+    from autospire.game.wire import Availability
     obs = Observation('24724944', 'autospire-v1', (Entity('x', 'effect', {}, {
         'amount': Number(Decimal('12.3400')),
         'optional': Number(None, Availability.NOT_APPLICABLE),

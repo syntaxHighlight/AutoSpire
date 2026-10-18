@@ -30,7 +30,9 @@
 
 Scene 的 `scene_layers` 定义一组独立参数层，`scene_loops` 将这一整个 Transformer 堆栈重复执行，循环间共享同一组权重。每轮读取前一轮结果，保留梯度并重新屏蔽 padding；字段／关系编码只在循环前执行，摘要汇聚只在循环结束后执行。有效层计算次数为 `scene_layers × scene_loops`，增加 loop 不增加模型参数，但会增加计算和训练激活成本。没有动态停止、跨场景隐藏状态或循环深度 embedding。新建配置默认 `scene_loops=1`，续训不能改变循环次数。
 
-架构通过既有 YAML `trace.architecture` 与 `model` 节配置，示例为 [scene-trace-loop.yaml](../configs/train/scene-trace-loop.yaml)。Scene／Trace 层数分别为 `scene_layers`／`trace_layers`，不接受旧 `encoder_layers`／`decoder_layers` 字段或 CLI 选项。显式 CLI 覆盖 YAML。SceneTrace 模型 JSON、配置报告和续训签名使用新名称；Python 构造字段也使用新名称。模型和 Trace 训练检查点格式升级为 v2；旧格式、缺失字段均拒绝加载，不自动补齐或迁移。
+Scene 编码按实体数和顶层记录数分桶，各桶独立完成字段／关系编码、场景交互及摘要汇聚，再恢复原场景顺序。每批最多 32 个场景，按长度向上取二次幂估算的实体槽位预算为 8192、场景注意力位置对预算为 262144；单场景超过批预算时独立编码，仍受原有实体上限约束，不截断。摘要保持固定 K 个位置，对象、地图和指针 keys 按场景实际长度保存，不重新合并为全轨迹最大长度的 padded 张量。分桶降低 padding 计算和存储，不改变模型参数或保存格式；训练仍保留各桶计算图直至反向传播，不承诺总激活内存只占一个桶，也不解决数据集全量驻留。
+
+架构通过既有 YAML `trace.architecture` 与 `model` 节配置，示例为 [scene-trace-loop.yaml](../configs/train/scene-trace-loop.yaml)。Scene／Trace 层数分别为 `scene_layers`／`trace_layers`，不接受旧 `encoder_layers`／`decoder_layers` 字段或 CLI 选项。显式 CLI 覆盖 YAML。SceneTrace 模型 JSON、配置报告和续训签名使用新名称；Python 构造字段也使用新名称。模型和 Trace 训练检查点格式为 v3，绑定下述 Llama 风格 Trace 规格；包括 v2 在内的旧格式、缺失或不一致的主干规格均拒绝加载，不自动补齐或迁移。
 
 摘要读取的场景信息必须覆盖适用的对象、上下文和区块状态；不能因当前编码器将区块头单独返回而遗漏它们。当前动作头保留 H_t 及候选 ref 映射，不从 Z_t 重建对象。所有历史对象不逐条加入 Trace；当前对象仍须完整编码，因此历史压缩不消除大场景的局部成本。
 
@@ -40,7 +42,15 @@ Scene 的 `scene_layers` 定义一组独立参数层，`scene_loops` 将这一�
 
 Trace 使用全局因果稠密注意力，输入按真实时间排列的地图块、场景摘要和动作子单元。保留从开局开始的有效历史，长度分桶与批处理不能暗中截短历史。不同轨迹之间必须隔离注意力。
 
-Trace 使用因果 self-attention＋FFN 堆栈，没有逐层 encoder–decoder cross-attention。`trace_layers` 是独立参数层数，`trace_loops` 是整个堆栈共享权重执行次数。位置 embedding 只加入一次，每轮读取前一轮输出、保留梯度并应用相同因果／padding mask，动作头仅读取最后一轮；不增加中间轮损失。新建配置默认 `trace_loops=1`，续训拒绝改变次数。不接 KV cache，不保存跨调用或跨循环的缓存状态，推理继续重算完整前缀。
+Trace 使用 Hugging Face 的 Llama decoder 层，实现因果 self-attention、RoPE、Pre-RMSNorm 和 SwiGLU FFN，没有逐层 encoder–decoder cross-attention，也不创建语言模型词表嵌入或输出头。标准 RoPE 的 theta 为 10000，无位置缩放；每头维度须为偶数。移除原有可学习绝对位置表，保留动作角色等语义嵌入。RMSNorm epsilon 为 1e-6，FFN 中间宽度为 4d，注意力和 FFN 线性层无 bias，dropout 为 0，KV 头数等于查询头数，使用标准 SDPA。固定主干规格随模型、训练报告及续训签名保存。这是实现基线，不宣称其长历史泛化或学习收益已在本项目验证。
+
+实现直接构建库中的 decoder 层、RoPE 和 RMSNorm；线性权重沿用 PyTorch 默认初始化，RMSNorm 权重初始化为 1，不加载预训练权重，也不执行完整 LlamaModel 的初始化流程。依赖限定 Transformers >=5.18,<6，当前锁定 5.18.0。
+
+`trace_layers` 是独立参数层数，`trace_loops` 是整个堆栈共享权重执行次数。各轮读取前一轮输出，保留梯度并应用相同因果／padding mask；各层将同一组绝对序列位置的 RoPE 用于本层的 Q/K，不向隐藏表示反复累加位置向量。所有循环结束后应用一次最终 RMSNorm，动作头仅读取此结果，不增加中间轮损失。新建配置默认 `trace_loops=1`，续训拒绝改变次数。Scene 的对象关系聚合与双向交互不因这次 Trace 主干替换而改变。
+
+推理使用 HF DynamicCache，每个共享 loop 各持有一套逐层 K/V；权重共享不代表缓存共享。首次输入完整前缀，此后仅追加新 token，RoPE 位置从缓存已有长度继续。当前增量接口处理单条无 padding 序列，批内轨迹各自独立解码。缓存要求 eval 且关闭梯度，绑定模型实例、参数版本、设备及精度；不能跨参数更新复用，不进入模型或训练检查点。全序列训练仍禁用缓存，因此 v3 固定规格中的 `use_cache: false` 表示训练主干默认值，不关闭独立的增量推理接口，也无需变更已有 v3 权重格式。
+
+`act` 在 eval 模式默认复用动作内前缀，可传 `use_cache=False` 对照完整前缀路径；train 模式保持完整前缀行为。`act_trajectory` 在单次调用内跨决策复用缓存，用于以示范历史为条件的自由解码验证：每个动作预测结束后回滚到当前场景上下文，再提交示范动作，避免错误预测污染后续历史。缓存按轨迹局部持有并随调用结束释放，不承诺游戏引擎跨调用的会话缓存。完整动作的最后一个 token 也计入 Trace 资源上限，修正旧自由解码只在下一次评分时检查、可能漏检最后一个 token 的行为；达到上限允许，超过时明确失败，不截断。
 
 动作类型、必要的结束选择等固定符号由分类头输出；卡牌、敌人、选项等可变对象由指针头输出。Trace 隐状态经投影生成 query，对当前 Scene 对象 keys 评分；真实观察与已选动作前缀给出合法后继 mask。对象 keys 不依赖动作前缀时可在当前场景内复用。
 

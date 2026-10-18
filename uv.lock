@@ -140,7 +140,7 @@ requires-dist = [
     { name = "tensorboard", specifier = ">=2.20" },
     { name = "torch", specifier = ">=2.8" },
     { name = "trackio", specifier = ">=0.40.0" },
-    { name = "transformers", specifier = ">=4.56" },
+    { name = "transformers", specifier = ">=5.18,<6" },
     { name = "z3-solver", specifier = ">=4.15,<5" },
 ]
 

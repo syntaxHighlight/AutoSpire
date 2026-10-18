@@ -90,7 +90,7 @@ def test_looped_policy_preserves_causality_and_batch_isolation(step: TraceStep) 
 
 
 @pytest.mark.parametrize('field', ['scene_layers', 'trace_layers', 'scene_loops', 'trace_loops',
-                                   'architecture', 'old_layers'])
+                                   'architecture', 'v2', 'trace_backbone', 'rope_theta', 'old_layers'])
 def test_old_model_configuration_is_rejected(step: TraceStep, tmp_path: Path, field: str) -> None:
     from autospire.game.observation import ProtocolError
 
@@ -102,6 +102,10 @@ def test_old_model_configuration_is_rejected(step: TraceStep, tmp_path: Path, fi
     config = json.loads(path.read_text())
     if field == 'architecture':
         config[field] = 'scene-trace-v1'
+    elif field == 'v2':
+        config['architecture'] = 'scene-trace-v2'
+    elif field == 'rope_theta':
+        config['trace_backbone']['rope_theta'] = 20000.0
     elif field == 'old_layers':
         config['encoder_layers'] = config.pop('scene_layers')
         config['decoder_layers'] = config.pop('trace_layers')
