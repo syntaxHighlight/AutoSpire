@@ -53,12 +53,12 @@ uv run --project . python -m autospire.cli.imitation \
 
 - 完整测试：1061 passed、603 skipped；另外 6 项本机 HTTP 测试受沙箱端口权限阻止，主机重跑 6 passed。没有未解释的测试失败。Scene 批量关系计算调整后，编码、策略及训练入口相关 22 项再次通过。
 - 新增六个核心模块的 mypy 通过；全库 mypy 仍有 229 项错误，涉及 20 个既有模块（含缺少类型注解及 PyYAML stubs），全库类型检查不宣称通过。相关源码 Ruff 通过。
-- 小样本拟合及历史扰动结果见 [fit-check.json](../../.scratch/model-architecture/fit-check.json)，脚本 [fit_check.py](../../.scratch/model-architecture/fit_check.py)。这是固定 fixture 和人工控制实验，不能代替验证集泛化成绩或游玩胜率。历史实验未通过时应视为训练方案仍需调试，而不是压缩摘要已经有效的证据。
-- 资源测量记录在同目录 short-resource.json／long-resource.json／long-small-resource.json／long-fixed-resource.json；测量使用 32 维、K=2、Scene/Trace 各一层、单完整轨迹、AdamW 一次更新。耗时不含读取与校验数据；RSS 包含该进程加载的两条测量轨迹。首次实测定位逐关系小算子的调度成本，改为按场景批量消息与 GRU 计算；保留相同信息流。
+- 小样本拟合及历史扰动结果见 本地 `.scratch/model-architecture/fit-check.json`（不随仓库提交），脚本 [fit_check.py](../../.scratch/model-architecture/fit_check.py)。这是固定 fixture 和人工控制实验，不能代替验证集泛化成绩或游玩胜率。历史实验未通过时应视为训练方案仍需调试，而不是压缩摘要已经有效的证据。
+- 资源测量原始记录仅保存在本地 `.scratch/model-architecture/` 的 short-resource.json／long-resource.json／long-small-resource.json／long-fixed-resource.json，不随仓库提交；测量使用 32 维、K=2、Scene/Trace 各一层、单完整轨迹、AdamW 一次更新。耗时不含读取与校验数据；RSS 包含该进程加载的两条测量轨迹。首次实测定位逐关系小算子的调度成本，改为按场景批量消息与 GRU 计算；保留相同信息流。
 
 短轨迹（589 场景）前向／反向／更新共 106.27 秒，峰值 RSS 2.22 GiB，MPS driver 采样峰值 1.51 GiB。小样本拟合：120 次更新，完整动作平均损失 2.0824 → 0.1909，33 个示例精确复现 30 个；明细按场景写入 JSON。仅改变历史金币的控制实验在 180 次更新后仍约为 50%／50%，清零历史摘要后不变，未证明模型学会利用这个历史信号。
 
-补充控制实验固定地图、序列位置、动作前缀和当前观察，只将早期卡牌身份统一改为两种不同卡牌。180 次更新后，两条轨迹正确候选概率分别为 0.999980／0.999997；清零早期摘要后为 0.999980／0.000000409，模型退回相同候选。说明摘要路径能学习强历史信号；不能据此宣称所有历史细节可被保留。见 [history-diagnostic.json](../../.scratch/model-architecture/history-diagnostic.json) 与可复跑脚本 [history_diagnostic.py](../../.scratch/model-architecture/history_diagnostic.py)。探索中仅改变早期角色身份也停在约 50%，未作为通过证据。
+补充控制实验固定地图、序列位置、动作前缀和当前观察，只将早期卡牌身份统一改为两种不同卡牌。180 次更新后，两条轨迹正确候选概率分别为 0.999980／0.999997；清零早期摘要后为 0.999980／0.000000409，模型退回相同候选。说明摘要路径能学习强历史信号；不能据此宣称所有历史细节可被保留。见 本地 `.scratch/model-architecture/history-diagnostic.json`（不随仓库提交） 与可复跑脚本 [history_diagnostic.py](../../.scratch/model-architecture/history_diagnostic.py)。探索中仅改变早期角色身份也停在约 50%，未作为通过证据。
 
 长轨迹的 32 维、K=2 配置未通过：1618 场景前向得到 loss=2.5420，反向阶段 Metal command buffer 报 Insufficient Memory，Python 未抛异常且 loss 被改成 0。原脚本的 passed 字段已按设备日志纠正为 failed。失败进程峰值 RSS 3.86 GiB、MPS driver 采样峰值 5.80 GiB，不是可用内存预算证据；测量不能只检查退出码。训练更新已增加反向前后损失不可变检查，遇到该故障在优化器更新前失败，不能将其当作有效训练。该检查只覆盖已观察到的损坏形式，不保证检测所有静默设备错误。
 

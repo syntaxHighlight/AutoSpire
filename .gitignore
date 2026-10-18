@@ -21,6 +21,12 @@
 /.scratch/**/*.html
 !/.scratch/replay-ir-execution/baseline.json
 
+# Local frozen experiment environments, source snapshots and raw test output.
+/.scratch/**/evidence/baseline/uv.lock
+/.scratch/**/evidence/baseline/pyproject.toml
+/.scratch/**/evidence/baseline/*.patch
+/.scratch/replay-performance-next/evidence/search-checkpoint/native-tests.txt
+
 # Retired detailed validation dump; new raw evidence belongs under .local/.
 /docs/validation/evidence/replay-iteration-4-checkpoint-2026-10-06.json
 
