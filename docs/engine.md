@@ -106,6 +106,11 @@ kind 为 crystal_sphere_small / crystal_sphere_big。index=2*(y*11+x)+tool（Sma
 和格子，避免工具切换空循环。隐藏格绝不读取 Item 或输出奖励类型，已揭格只输出可见奖励
 类别及稀有度，不泄露隐藏布局、物品占地范围。两种付款分支及原生奖励/选牌续接均有真实测试。
 
+2026-10-16：仅显式开启 `replay_evidence` 时增加 `crystal_sphere_version=1` 私有构建证据，
+包含实际棋盘占地、静态稀有度及药水生成预测。预测只在 `Rng.ToSerializable()` 的副本上运行，
+至多枚举三件药水的 15 个非空顺序，另含空序列；不写真实 RNG、不建立奖励或触发效果。
+普通运行和玩家观察保持雾遮蔽。构建只将合法点击写入 IR，游戏效果仍经原生 `CellClicked` 和奖励同步器执行。
+
 新增 18 个目录类别值，不改变张量布局或动作符号。启用托管时网格不会送入模型，旧词表无需扩容；
 仅直接用模型选格需要迁移。配置见 [强化学习说明](validation/rl.md#crystalsphere-托管)。
 GodotStubs.Smoke 同时验证 One 属性签名和值；用本地 .NET 9 执行其编译产物。

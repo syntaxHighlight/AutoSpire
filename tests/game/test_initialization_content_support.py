@@ -28,3 +28,23 @@ def test_native_content_support_matches_unlocks_without_advancing_initialization
         assert client.request(command) == first
     finally:
         client.close()
+
+
+@pytest.mark.integration
+def test_large_capsule_probe_matches_real_opening_and_retains_ambiguity():
+    engine = os.environ.get('AUTOSPIRE_ENGINE')
+    if not engine:
+        pytest.skip('requires pinned native engine')
+    matching = ['DEFECT3_EPOCH', 'DEFECT6_EPOCH', 'EVENT1_EPOCH', 'EVENT2_EPOCH',
+                'EVENT3_EPOCH', 'RELIC3_EPOCH', 'RELIC4_EPOCH', 'RELIC5_EPOCH']
+    command = dict(cmd='replay_initialization_probe', character='Defect', seed='JWU648F0J3G1',
+                   ascension=0, first_act='UNDERDOCKS', relic_targets=[],
+                   candidates=[['DEFECT3_EPOCH', 'RELIC1_EPOCH'], matching,
+                               sorted(matching + ['DARV_EPOCH'])], opening_choice='LARGE_CAPSULE')
+    with EngineClient(Path(engine), timeout=30, allow_debug=True) as client:
+        response = client.request(command)
+        grants = [row['opening_relics'] for row in response['rows']]
+        assert grants == [['LARGE_CAPSULE', 'THE_COURIER', 'BELLOWS'],
+                          ['LARGE_CAPSULE', 'PRAYER_WHEEL', 'ART_OF_WAR'],
+                          ['LARGE_CAPSULE', 'PRAYER_WHEEL', 'ART_OF_WAR']]
+        assert client.request(command) == response, 'probe must release each native lifetime'

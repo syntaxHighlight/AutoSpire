@@ -21,6 +21,7 @@ from autospire.replay_next.execution import Executor
 from autospire.replay_next.host import ReplayEngineHost
 from autospire.replay_next.ir import FORMAT, validate_program
 from autospire.replay_next.preparation import SourcePreparation
+from autospire.replay_next.pruning import retained_positions
 from autospire.replay_next.recovery import SourceRecovery
 from autospire.replay_next.scheduling import Attempt, BuildPlan, Complete, run_attempt, schedule
 from autospire.replay_next.source_names import normalize_names
@@ -223,15 +224,24 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
     program['metadata']['end'] = dict(kind=compiler.end_kind,
                                       at=compiler.instructions[compiler.prefix.instruction_count - 1]
                                       .get('metadata', {}).get('at', compiler.at), reason=error)
+    if retained_positions(program['instructions']) != list(range(len(program['instructions']))):
+        raise CompilationError('effective path still contains discarded instructions')
+    if compiler.discarded_paths:
+        program['metadata']['pruning'] = dict(method='owned_source_intervals',
+                                              discarded_paths=compiler.discarded_paths)
     compiled_seconds = time.monotonic() - started
     validate_program(program)
     verified = dict(compiler.prefix.execution, digest=compiler.prefix.digest)
     verification_seconds = 0.0
-    if verify:
+    independently_verified = verify
+    if independently_verified:
         verification_started = time.monotonic()
+        if host is not None:
+            host.retire_idle('independent_verification')
         try:
             verified = verify_program(program, engine, timeout=timeout,
-                                      expected_digest=compiler.prefix.digest, cache_adjacent=cache_adjacent)
+                                      expected_digest=compiler.prefix.digest,
+                                      cache_adjacent=cache_adjacent)
         except Exception as exc:
             raise verification_failure(exc) from exc
         verification_seconds = time.monotonic() - verification_started
@@ -240,10 +250,10 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
     return dict(verified, program=program, error=error, failure_kind=failure_kind, failure_at=failure_at,
                 native_result=compiler.prefix.native_result,
                 external_actions=verified['actions'] - automatic, automatic_actions=automatic,
-                status=('verified_' if verify else 'executed_') + ('prefix' if compiler.end_kind == 'prefix' else 'complete'),
+                status=('verified_' if independently_verified else 'executed_') + ('prefix' if compiler.end_kind == 'prefix' else 'complete'),
                 search_attempts=budget.used, search_backtracks=backtracks,
                 search_failures=search_failures, search_trace=scheduled.attempts,
                 reload_attempts=budget.reloads, preparation=preparation.evidence(logs),
                 discarded_attempts=compiler.discarded_attempts,
                 timings=dict(compile=compiled_seconds, verification=verification_seconds),
-                validation=dict(structure=True, native_actions=True, independent_replay=verify))
+                validation=dict(structure=True, native_actions=True, independent_replay=independently_verified))

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from autospire.replay_next.compiler import compile_replay
+from autospire.replay_next.preparation import SourcePreparation
 from autospire.replay_next.verification import verify_program
 
 ROOT = Path(__file__).parents[2]
@@ -237,3 +238,94 @@ def test_treasure_order_hint_does_not_cross_other_pool_consumers(earlier):
     hints = []
     _source_evidence(logs, opening_treasures=hints)
     assert hints == []
+
+
+@pytest.mark.parametrize('fault', [None, 'upgrade_effect', 'reload', 'ownership', 'extra_input', 'missing_grant'])
+def test_opening_grants_require_one_owned_uninterrupted_neow_choice(fault):
+    from autospire.replay_next.initialization import _opening_evidence
+
+    logs = [dict(t='header'),
+            dict(t='decision', act=1, floor=1, decision_id=1, decision_type='event',
+                 event_id='NEOW', options=[dict(option_index=2,
+                     option_id='NEOW.pages.INITIAL.options.LARGE_CAPSULE', selectable=True)]),
+            dict(t='room', act=1, floor=1, depth=1, kind='event', id='NEOW'),
+            dict(t='outcome', act=1, floor=1, decision_id=1, decision_type='event',
+                 outcome='chosen', option_index=2, option_id='NEOW.pages.INITIAL.options.LARGE_CAPSULE'),
+            *[dict(t='relic', act=1, floor=1, decision_id=1, id=r)
+              for r in ['LARGE_CAPSULE', 'PRAYER_WHEEL', 'ART_OF_WAR']],
+            dict(t='event_proceed', act=1, floor=1)]
+    if fault == 'upgrade_effect':
+        logs.insert(7, dict(t='upgrade', act=1, floor=1, decision_id=1, id='DEFEND_SILENT'))
+    elif fault == 'reload':
+        logs.insert(4, dict(t='header'))
+    elif fault == 'ownership':
+        logs[5]['decision_id'] = 2
+    elif fault == 'extra_input':
+        logs.insert(5, dict(t='pick', act=1, floor=1, cards=[]))
+    elif fault == 'missing_grant':
+        logs.pop(5)
+    evidence = _opening_evidence(logs, SourcePreparation(logs))
+    assert (evidence is not None) == (fault in {None, 'upgrade_effect'})
+    if evidence:
+        assert evidence['relics'] == ['LARGE_CAPSULE', 'PRAYER_WHEEL', 'ART_OF_WAR']
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize('run_hash,remaining', [('8b0cdd3ef1dfaf87', 4), ('1132b4d6997121f5', 4)])
+def test_actual_opening_grants_screen_initialization_before_combat(run_hash, remaining):
+    from autospire.replay_next.initialization import infer_initialization
+
+    engine = os.environ.get('AUTOSPIRE_ENGINE')
+    source = ROOT / f'.local/data/replays-v7/raw/{run_hash}.jsonl.gz'
+    if not engine or not source.exists():
+        pytest.skip('requires pinned v7 source and native engine')
+    logs = [json.loads(line) for line in gzip.decompress(source.read_bytes()).splitlines()]
+    start = dict(character=logs[0]['character'].title(), seed=logs[0]['seed'],
+                 ascension=logs[0]['ascension'], first_act=next(e['name'] for e in logs if e['t'] == 'act'))
+    locked, evidence = infer_initialization(logs, start, Path(engine), timeout=30)
+    assert evidence['opening_probe_count'] > remaining
+    assert len(evidence['candidates']) == remaining
+    assert evidence['candidates'] == evidence['opening_matches']
+    assert locked in evidence['opening_matches']
+    assert evidence['ambiguous'] is True
+    assert 'opening_probe_fallback' not in evidence
+
+
+@pytest.mark.parametrize('probe_result', ['match', 'no_match', 'pending'])
+def test_opening_screening_retains_alternatives_when_probe_cannot_certify(monkeypatch, probe_result):
+    from autospire.game.engine import EngineError
+    from autospire.replay_next import initialization
+
+    monkeypatch.setattr(initialization, '_groups', lambda *_: {(0,): [[], ['RELIC1_EPOCH']]})
+    monkeypatch.setattr(initialization, '_opening_evidence', lambda *_: dict(
+        index=7, choice='LARGE_CAPSULE', relics=['LARGE_CAPSULE', 'A', 'B']))
+
+    class Probe:
+        def __init__(self, *args, **kwargs):
+            self.closed = False
+
+        def request(self, command):
+            if 'opening_choice' in command and probe_result == 'pending':
+                raise EngineError('pending selection')
+            return dict(type='replay_initialization_candidates', version=1, rows=[dict(
+                locked_epochs=ids, relics=[], acts=[dict(ancient='EVENT.NEOW',
+                    normal_encounters=['ENCOUNTER.TEST'], elite_encounters=[])],
+                opening_relics=['LARGE_CAPSULE', 'A', 'B'] if probe_result == 'match'
+                    and 'RELIC1_EPOCH' in ids else []) for ids in command['candidates']])
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(initialization, 'EngineClient', Probe)
+    logs = [dict(t='header', game_mode='standard', player_count=1, modifiers=[]),
+            dict(t='room', act=1, floor=1, depth=1, kind='event', room_type='event',
+                 point_type='ancient', id='NEOW'),
+            dict(t='room', act=1, floor=2, depth=1, room_type='monster', id='TEST')]
+    selected, evidence = initialization.infer_initialization(logs, dict(character='Defect',
+        seed='test', ascension=0, first_act='OVERGROWTH'), Path('unused'), timeout=1)
+    if probe_result == 'match':
+        assert selected == ['RELIC1_EPOCH']
+        assert len(evidence['candidates']) == 4  # DARV/OROBAS remain ambiguous.
+    else:
+        assert selected == [] and len(evidence['candidates']) == 8
+        assert 'opening_probe_fallback' in evidence

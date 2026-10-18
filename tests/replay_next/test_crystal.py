@@ -154,3 +154,52 @@ def test_skipped_card_reward_is_required_but_unselected_offer_is_not():
     logs = [dict(act=1, floor=2, s=i) | row for i, row in enumerate(rows)]
     assert requirements(logs, 1, len(logs), {'CARD.A': 'Rare', 'CARD.B': 'Common'},
                         SourcePreparation(logs)) == {'CardReward:Rare': 1}
+
+
+def test_hybrid_falls_back_after_heuristic_miss_without_losing_effects(monkeypatch):
+    import autospire.replay_next.crystal_bitmap as bitmap
+    from autospire.replay_next.crystal import HybridCrystalSearch
+    from autospire.replay_next.crystal_bitmap import BitmapResult
+
+    monkeypatch.setattr(bitmap, 'search_bitmap', lambda *a, **kw:
+                        BitmapResult((), 'time_limit', 0, 0, 0, 0.0))
+    board = Board(frozenset({0, 1}), 2, (Item((0,), 'Gold', None, 10), Item((1,), 'Gold', None, 10)))
+    search = HybridCrystalSearch(board, {'Gold': 2})
+    actual = {signature(board, search.candidate(i, Budget())) for i in range(2)}
+    assert actual == {(0, 1), (1, 0)}
+    with pytest.raises(BindingError, match='exhausted'):
+        search.candidate(2, Budget())
+
+
+def test_hybrid_blocks_beam_effects_before_exact_fallback():
+    from autospire.replay_next.crystal import HybridCrystalSearch
+
+    board = Board(frozenset({0, 1}), 2, (Item((0,), 'Gold', None, 10), Item((1,), 'Gold', None, 10)))
+    search = HybridCrystalSearch(board, {'Gold': 2})
+    assert {signature(board, search.candidate(i, Budget())) for i in range(2)} == {(0, 1), (1, 0)}
+    with pytest.raises(BindingError, match='exhausted'):
+        search.candidate(2, Budget())
+    assert search.smt is not None and not search.smt.paths
+
+
+def test_unknown_relaxes_optional_bounds_and_retries_without_claiming_unsat(monkeypatch):
+    import z3
+
+    board = Board(frozenset({0, 1}), 2, (
+        Item((0,), 'CardReward', 'Common', 0), Item((1,), 'CardReward', 'Rare', 0)))
+    search = CrystalSearch(board, {'CardReward': 1}, preferred_card_order=('Common', 'Rare'))
+    original = search.solver.check
+    timeouts = []
+    set_parameters = search.solver.set
+    monkeypatch.setattr(search.solver, 'set', lambda **kw:
+                        (timeouts.append(kw['timeout']), set_parameters(**kw))[-1])
+    calls = 0
+    def check():
+        nonlocal calls
+        calls += 1
+        return z3.unknown if calls <= 2 else original()
+    monkeypatch.setattr(search.solver, 'check', check)
+    assert signature(board, search.candidate(0, Budget(seconds=90))) is not None
+    assert timeouts[:3] == [5000, 15000, 30000]
+    assert [c['result'] for c in search.checks[:3]] == ['unknown', 'unknown', 'sat']
+    assert not search.exhausted

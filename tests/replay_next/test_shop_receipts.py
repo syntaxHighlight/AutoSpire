@@ -56,3 +56,54 @@ def test_purchase_does_not_require_source_resource_receipts(fault):
     actions = SourceActions(session)
     actions.choose = lambda candidates, label: candidates[0]
     actions.buy(logs[-1], 3)
+
+
+def removal_rows():
+    return [dict(t='shop', gold=124, removal_cost=100, removal_stocked=True,
+                 relics=[dict(id='GHOST_SEED', slot=2, stocked=True, cost=182)]),
+            dict(t='room', kind='merchant'),
+            dict(t='decision', decision_id=7, decision_type='deck_select_remove', source='deck_select'),
+            dict(t='pick', decision_id=7, decision_type='deck_select_remove', selector='human',
+                 n_picked=1, cards=[dict(c=15, id='STRIKE_SILENT', option_index=1)]),
+            dict(t='remove', decision_id=7, c=15, id='STRIKE_SILENT', option_index=1),
+            dict(t='buy', kind='relic', id='GHOST_SEED', cost_current=100,
+                 cost_resource='gold', gold_on_hand=24),
+            dict(t='shop', gold=24, removal_cost=100, removal_stocked=False,
+                 relics=[dict(id='GHOST_SEED', slot=2, stocked=True, cost=182)]),
+            dict(t='room_exit'),
+            dict(t='outcome', decision_id=7, decision_type='deck_select_remove',
+                 outcome='select', selected_option_indices=[1], n_selected=1)]
+
+
+@pytest.mark.parametrize('fault', [None, 'stock', 'gold', 'price', 'remove', 'barrier',
+                                  'native', 'uncompleted', 'stale'])
+def test_mislabeled_removal_receipt_requires_source_and_native_ownership(fault):
+    from autospire.replay_next.alignment import SourceAlignment
+
+    logs = [dict(e, act=1, floor=4) for e in removal_rows()]
+    if fault == 'stock':
+        logs[6]['relics'][0]['stocked'] = False
+    elif fault == 'gold':
+        logs[6]['gold'] = 25
+    elif fault == 'price':
+        logs[5]['cost_current'] = 182
+    elif fault == 'remove':
+        logs[4]['c'] = 16
+    elif fault == 'barrier':
+        logs[4] = dict(t='remap', act=1, floor=4, in_process=True)
+    alignment = SourceAlignment(logs)
+    alignment.complete(3)
+    alignment.last_action = 3
+    if fault == 'uncompleted':
+        alignment.completed.clear()
+    if fault == 'stale':
+        alignment.last_action = 4
+    receipt = dict(action='remove_card', success=fault != 'native', price_before=100,
+                   gold_after=24)
+    frame = dict(decision='shop', replay_evidence=dict(merchant_purchase=receipt),
+                 autospire=dict(choices=[]))
+    calls = []
+    actions = SourceActions(SimpleNamespace(alignment=alignment, executor=SimpleNamespace(frame=frame)))
+    actions.buy = lambda event, index: calls.append(index)
+    actions.process(logs[5], 5)
+    assert calls == ([] if fault is None else [5])

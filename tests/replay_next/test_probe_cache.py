@@ -106,3 +106,22 @@ def test_probe_cache_atomic_concurrent_writes_and_abandoned_temporary(tmp_path):
     def offline(_):
         raise AssertionError('valid completed entry must survive concurrent writers')
     assert ProbeCache(tmp_path, {'engine': 'same'}).request(request, offline) == response
+
+
+def test_opening_probe_cache_cannot_reuse_pool_only_results(tmp_path):
+    from autospire.game.wire import ProtocolError
+    from autospire.replay_next.probe_cache import ProbeCache
+
+    command = dict(cmd='replay_initialization_probe', character='Defect', seed='opening',
+                   ascension=0, first_act='UNDERDOCKS', candidates=[[]], relic_targets=[])
+    plain = dict(type='replay_initialization_candidates', version=1, rows=[dict(
+        locked_epochs=[], before_rooms=1, after_rooms=2, relics=[], acts=[])])
+    cache = ProbeCache(tmp_path, dict(engine='native'))
+    cache.request(command, lambda _: plain)
+    opening = dict(command, opening_choice='LARGE_CAPSULE')
+    with pytest.raises(ProtocolError, match='invalid native probe'):
+        cache.request(opening, lambda _: plain)
+    actual = dict(plain, rows=[dict(plain['rows'][0], opening_relics=['LARGE_CAPSULE', 'A', 'B'])])
+    assert cache.request(opening, lambda _: actual) == actual
+    assert cache.request(opening, lambda _: pytest.fail('cache miss')) == actual
+    assert cache.request(command, lambda _: pytest.fail('cache miss')) == plain

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from autospire.replay_next.candidates import CompilationError
+from autospire.replay_next.candidates import BindingError
 from autospire.replay_next.compiler import SourceCompiler, compile_replay
 from autospire.replay_next.verification import canonical_state
 
@@ -119,20 +119,31 @@ def test_real_repeated_event_reload_skips_unbound_discarded_suffix(monkeypatch):
 
     def unbound(self, name, **args):
         if 245 < self.at['sequence'] < 269:
-            raise CompilationError('unbound discarded event action')
+            raise BindingError('unbound discarded event action')
         action(self, name, **args)
 
     monkeypatch.setattr(SourceCompiler, 'action', unbound)
-    result = compile_replay(source, engine, verify=True, search_limit=64, reload_limit=40)
+
+    def unexpected_verification(*args, **kwargs):
+        raise AssertionError('verify=False must not invoke independent acceptance')
+
+    monkeypatch.setattr('autospire.replay_next.compiler.verify_program', unexpected_verification)
+    result = compile_replay(source, engine, verify=False, search_limit=64, reload_limit=40)
     assert result['completed_combats'] >= 7, result.get('error')
     restores = [i for i in result['program']['instructions']
                 if i['op'] == 'restore']
-    assert [i['metadata']['at']['sequence'] for i in restores[:2]] == [245, 269]
-    assert restores[0]['name'] == restores[1]['name']
-    assert result['discarded_attempts'][0]['reload']['sequence'] == 269
-    assert result['discarded_attempts'][0]['reason'] == 'unbound discarded event action'
-    assert result['validation']['independent_replay']
-    assert any(r.get('abandoned') for r in result['records'])
+    assert restores[0]['metadata']['at']['sequence'] == 269
+    assert all(i['metadata']['at']['sequence'] != 245 for i in restores)
+    assert result['discarded_attempts'] == []  # Discarded inputs never execute.
+    assert not result['validation']['independent_replay']
+    assert result['timings']['verification'] == 0
+    assert result['program']['metadata']['pruning']['discarded_paths'][0]['end'] == 269
+    assert result['actions'] == sum(i['op'] == 'action' for i in result['program']['instructions'])
+    from autospire.replay_next.verification import verify_program
+
+    replayed = verify_program(result['program'], engine, expected_digest=result['digest'])
+    assert replayed['completed_combats'] == result['completed_combats']
+    assert not any(r.get('abandoned') for r in replayed['records'] if r['kind'] == 'action')
 
 
 @pytest.mark.integration

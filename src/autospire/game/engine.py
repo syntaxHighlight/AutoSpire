@@ -239,6 +239,11 @@ class EngineClient:
                     raise ProtocolError(
                         "replay checkpoints require explicit first-start enablement"
                     )
+            if operation == "replay_crystal_rewards":
+                if (not (self.allow_replay_checkpoints and self._replay_checkpoints_started
+                         or self.allow_debug and self.current and self.current.get("replay_evidence"))
+                        or set(command) != {"cmd", "orders"}):
+                    raise ProtocolError("crystal preview requires a private replay session")
             if operation == "import_reconstruction_reload":
                 if not self.allow_replay_reconstruction or not self._replay_reconstruction_started:
                     raise ProtocolError("reconstruction checkpoints are not enabled")
@@ -265,7 +270,7 @@ class EngineClient:
                 operation
                 not in {"start_run", "action", "replay_action", "advance", "get_map", "quit", "restore_replay_checkpoint",
                         "restore_reconstruction_checkpoint", "reload_reconstruction_checkpoint",
-                        "import_reconstruction_reload", "end_replay_session"}
+                        "import_reconstruction_reload", "end_replay_session", "replay_crystal_rewards"}
                 and not self.allow_debug
             ):
                 raise ProtocolError("debug command is not a policy operation")
@@ -315,7 +320,7 @@ class EngineClient:
                     self._replay_checkpoints_started = checkpoint_start
                     self._replay_reconstruction_started = reconstruction_start
                 self.current = (
-                    previous if command.get("cmd") in {"get_map", "autospire_catalog"}
+                    previous if command.get("cmd") in {"get_map", "autospire_catalog", "replay_crystal_rewards"}
                     or response.get('type') == 'reconstruction_transfer' else response
                 )
                 return response

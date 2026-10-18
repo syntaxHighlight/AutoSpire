@@ -82,7 +82,8 @@ class ReplayMismatch(ValueError):
     """Independent native results differ from the construction transcript."""
 
 
-def save_identity(frame: dict[str, Any], operation: str) -> dict[str, Any]:
+def save_identity(frame: dict[str, Any], operation: str, *, reload_offset: int = 0,
+                  effective_path: bool = False) -> dict[str, Any]:
     evidence = frame.get('replay_evidence', {})
     keys = (('reconstruction_checkpoint', 'checkpoint') if operation == 'capture'
             else ('restored_reconstruction_checkpoint', 'restored_checkpoint'))
@@ -94,14 +95,26 @@ def save_identity(frame: dict[str, Any], operation: str) -> dict[str, Any]:
     # gameplay content remain included, independently of the public observation.
     for key in ('save_time', 'start_time', 'run_time'):
         saved.pop(key, None)
+    if effective_path:
+        # Pinned native Player discovery lists feed save/history and game-over
+        # discovery UI, not generation. Removed attempts must not survive here.
+        # Actual inventory, UnlockState and discovered_epochs stay compared.
+        for player in saved.get('players', []):
+            for key in ('discovered_cards', 'discovered_relics', 'discovered_potions', 'discovered_enemies'):
+                player.pop(key, None)
+    if 'num_reloads' in saved:
+        saved['num_reloads'] -= reload_offset
     return dict(content=digest(saved), protocol={key: cap[key] for key in
                 ('stage', 'build_sha256', 'epoch', 'old_epoch') if key in cap})
 
 
 class Transcript:
-    def __init__(self, *, cache_adjacent: bool = False) -> None:
+    def __init__(self, *, cache_adjacent: bool = False, collect_steps: bool = False) -> None:
         self.digest = digest([])
         self.positions: list[str] = []
+        self.steps: list[str] = []
+        self.collect_steps = collect_steps
+        self._capture_continuities: dict[str, int] = {}
         self.cache_adjacent = cache_adjacent
         self._frame: dict[str, Any] | None = None
         self._state: dict[str, Any] | None = None
@@ -126,22 +139,44 @@ class Transcript:
             scope["save"] = save_identity(after, instruction["op"])
         if instruction['op'] == 'restore':
             self._frame = self._state = None
-        self.digest = digest([self.digest, command, self._canonical(before),
-                              self._canonical(after), scope])
+        before_state, after_state = self._canonical(before), self._canonical(after)
+        self.digest = digest([self.digest, command, before_state, after_state, scope])
         if instruction['op'] == 'restore':
             self._frame = self._state = None
         self.positions.append(self.digest)
+        if not self.collect_steps:
+            return
+        # Projection comparison tolerates changed ordinals/epochs, not gameplay.
+        # Restore's discarded input state is intentionally outside the kept path.
+        stable_scope: dict[str, Any] = {k: record[k] for k in
+                        ('kind', 'executed', 'completed', 'completed_combats') if k in record}
+        if instruction['op'] in {'capture', 'restore'}:
+            if instruction['op'] == 'capture':
+                self._capture_continuities[instruction['name']] = record['continuity']
+            saved = save_identity(after, instruction['op'],
+                                  reload_offset=self._capture_continuities.get(instruction['name'], 0),
+                                  effective_path=True)
+            stable_scope['save'] = dict(content=saved['content'], protocol={
+                k: v for k, v in saved['protocol'].items() if k not in {'epoch', 'old_epoch'}})
+        self.steps.append(digest([command,
+            None if instruction['op'] == 'restore' else before_state,
+            after_state, stable_scope]))
 
 
 def verify_program(program: dict[str, Any], engine: Path, *, timeout: float = 30,
                    expected_digest: str | None = None,
+                   expected_steps: list[str] | None = None,
                    retain_observations: bool = False,
                    host: ReplayEngineHost | None = None,
                    cache_adjacent: bool = False) -> dict[str, Any]:
-    transcript = Transcript(cache_adjacent=cache_adjacent)
+    transcript = Transcript(cache_adjacent=cache_adjacent, collect_steps=expected_steps is not None)
     result = replay_program(program, engine, timeout=timeout,
                             retain_observations=retain_observations, observer=transcript.observe,
                             **(dict(host=host) if host is not None else {}))
     if expected_digest is not None and transcript.digest != expected_digest:
         raise ReplayMismatch('independent replay result mismatch')
+    if expected_steps is not None and transcript.steps != expected_steps:
+        index = next((i for i, (old, new) in enumerate(zip(expected_steps, transcript.steps))
+                      if old != new), min(len(expected_steps), len(transcript.steps)))
+        raise ReplayMismatch(f'pruned replay retained-step mismatch at instruction {index}')
     return dict(result, digest=transcript.digest)

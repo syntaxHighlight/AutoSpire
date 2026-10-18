@@ -168,6 +168,7 @@ class CrystalSearch:
                  preferred_card_order: tuple[str, ...] = (), context: Any = None) -> None:
         self.board, self.needs = board, needs
         self.paths: list[tuple[int, ...]] = []
+        self.checks: list[dict[str, Any]] = []
         self.exhausted = False
         self.clicks = board.clicks()
         self.context = context if context is not None else z3.main_ctx()
@@ -243,20 +244,41 @@ class CrystalSearch:
         # Raise the bound only after exhausting this level: extras remain reachable.
         self.total = z3.Sum([z3.If(v, 1, 0) for v in self.done])
 
+    def block(self, ids: tuple[int, ...]) -> None:
+        signature = [self.done[i] if i in ids else z3.Not(self.done[i])
+                     for i in range(len(self.done))]
+        signature += [self.finish[a] < self.finish[b] for a, b in zip(ids, ids[1:])]
+        self.solver.add(z3.Not(z3.And(signature, self.context)))
+
     def candidate(self, rank: int, budget: Budget) -> tuple[int, ...]:
+        retries = 0
         while len(self.paths) <= rank and not self.exhausted:
             budget.check()
-            milliseconds = max(1, min(5000, int(1000*(budget.seconds-time.monotonic()+budget.started))))
+            milliseconds = max(1, min((5000, 15000, 30000)[retries], int(1000*(budget.seconds-time.monotonic()+budget.started))))
             self.solver.set(timeout=milliseconds)
             self.solver.push()
             self.solver.add(self.total <= self.level)
             if self.prefer_order:
                 self.solver.add(*self.hints)
+            started = time.monotonic()
             outcome = self.solver.check()
+            self.checks.append(dict(level=self.level, hints=self.prefer_order,
+                timeout_ms=milliseconds, seconds=time.monotonic()-started,
+                result=str(outcome), reason=self.solver.reason_unknown() if outcome == z3.unknown else None))
             budget.check()
             if outcome == z3.unknown:
                 self.solver.pop()
+                if retries < 2:
+                    # UNKNOWN is no proof about the tighter bound. Relaxing an
+                    # upper bound keeps every smaller solution reachable.
+                    if self.prefer_order and self.hints:
+                        self.prefer_order = False
+                    else:
+                        self.level = min(len(self.board.items), max(self.level + 1, 2 * self.level))
+                    retries += 1
+                    continue
                 raise BudgetExceeded('budget_exhausted: crystal constraint solver time limit')
+            retries = 0
             if outcome == z3.unsat:
                 self.solver.pop()
                 if self.prefer_order and self.hints:
@@ -281,4 +303,65 @@ class CrystalSearch:
             self.paths.append(path)
         if rank >= len(self.paths):
             raise BindingError('source_insufficient: crystal sphere candidates exhausted')
+        return self.paths[rank]
+
+
+def completed_items(board: Board, path: tuple[int, ...]) -> tuple[int, ...]:
+    """Exact native cell visitation order; fixed gold is part of the effect."""
+    visible = set(range(121)) - board.hidden
+    done: list[int] = []
+    clicks = {click.index: click for click in board.clicks()}
+    for index in path:
+        click = clicks[index]
+        if click.center in visible:
+            raise CompilationError('invalid crystal candidate center')
+        for cell in click.cells:
+            visible.add(cell)
+            for i, item in enumerate(board.items):
+                if i not in done and set(item.cells) <= visible:
+                    done.append(i)
+    return tuple(done)
+
+
+class HybridCrystalSearch:
+    """Fast bounded beam, followed by lazy exact search; neither trusts model order."""
+
+    def __init__(self, board: Board, needs: dict[str, int], **options: Any) -> None:
+        self.board, self.needs = board, needs
+        self.options = {k: v for k, v in options.items() if k != 'context'}
+        self.paths: list[tuple[int, ...]] = []
+        self.effects: set[tuple[int, ...]] = set()
+        self.smt: CrystalSearch | None = None
+        self.initialized = False
+        self.smt_rank = 0
+        self.diagnostics: dict[str, Any] = {}
+
+    def candidate(self, rank: int, budget: Budget) -> tuple[int, ...]:
+        budget.check()
+        if not self.initialized:
+            from autospire.replay_next.crystal_bitmap import search_bitmap
+
+            result = search_bitmap(self.board, self.needs, budget, **self.options)
+            self.diagnostics['bitmap'] = dict(seconds=result.elapsed_seconds,
+                generated=result.generated, peak_states=result.peak_states,
+                candidates=len(result.candidates), stop_reason=result.stop_reason)
+            for candidate in result.candidates:
+                self.paths.append(candidate.path)
+                self.effects.add(candidate.completed)
+            self.initialized = True
+        while len(self.paths) <= rank:
+            if self.smt is None:
+                started = time.monotonic()
+                self.smt = CrystalSearch(self.board, self.needs, context=z3.Context(), **self.options)
+                self.diagnostics['smt_build_seconds'] = time.monotonic() - started
+                # Exclude all beam effects at once, not one expensive solve per duplicate.
+                for effect in self.effects:
+                    self.smt.block(effect)
+                self.diagnostics['smt_checks'] = self.smt.checks
+            path = self.smt.candidate(self.smt_rank, budget)
+            self.smt_rank += 1
+            effect = completed_items(self.board, path)
+            if effect not in self.effects:
+                self.paths.append(path)
+                self.effects.add(effect)
         return self.paths[rank]

@@ -102,7 +102,7 @@ def test_delayed_previous_room_exit_cannot_validate_current_opening_choices(exit
     alignment.selections.append(receipt)
     session = SourceCompiler.__new__(SourceCompiler)
     session.__dict__.update(
-        logs=[dict(t='room_exit', s=10, act=3, floor=exit_floor)], consumed=set(), attempt=0,
+        logs=[dict(t='room_exit', s=10, act=3, floor=exit_floor)], consumed=set(), attempt=0, skip_until=0,
         crystal_choice=None,
         budget=SimpleNamespace(check=lambda: None), source_recovery=SimpleNamespace(intents={}),
         executor=SimpleNamespace(frame=dict(context=dict(act=3, floor=5))),

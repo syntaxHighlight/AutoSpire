@@ -24,6 +24,8 @@ def _valid(response: Any, candidates: list[list[str]]) -> bool:
         return False
     for row, ids in zip(response['rows'], candidates):
         if (not isinstance(row, dict) or row.get('locked_epochs') != ids
+                or row.get('opening_relics') is not None and not _strings(row['opening_relics'])
+                or row.get('opening_options') is not None and not _strings(row['opening_options'])
                 or not _strings(row.get('relics')) or not isinstance(row.get('acts'), list)
                 or type(row.get('before_rooms')) is not int or type(row.get('after_rooms')) is not int
                 or not isinstance(row.get('relic_positions', {}), dict)
@@ -44,10 +46,12 @@ class ProbeCache:
 
     def request(self, command: dict[str, Any],
                 fetch: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
-        if (set(command) != {'cmd', 'character', 'seed', 'ascension', 'first_act',
+        if (set(command) - {'opening_choice'} != {'cmd', 'character', 'seed', 'ascension', 'first_act',
                              'candidates', 'relic_targets'}
-                or command['cmd'] != 'replay_initialization_probe'):
+                or command['cmd'] != 'replay_initialization_probe'
+                or command.get('opening_choice') not in {None, 'LARGE_CAPSULE', 'INITIAL_OPTIONS'}):
             raise ProtocolError('unsupported cached probe request')
+        opening_field = 'opening_options' if command.get('opening_choice') == 'INITIAL_OPTIONS' else 'opening_relics'
         candidates = command['candidates']
         if (not isinstance(candidates, list) or not 1 <= len(candidates) <= 768
                 or any(not _strings(ids) or len(set(ids)) != len(ids) for ids in candidates)
@@ -64,7 +68,8 @@ class ProbeCache:
                 entry = json.loads((self.directory / (key+'.json')).read_text())
                 response = entry['response']
                 if (entry['key'] == key and entry['sha256'] == digest(response)
-                        and _valid(response, [ids])):
+                        and _valid(response, [ids])
+                        and ('opening_choice' not in command or _strings(response['rows'][0].get(opening_field)))):
                     found[key] = response
             except (OSError, ValueError, KeyError, TypeError):
                 pass
@@ -75,7 +80,9 @@ class ProbeCache:
         missing = {key: ids for key, ids in zip(keys, candidates) if key not in found}
         if missing:
             response = fetch(dict(context, candidates=list(missing.values())))
-            if not _valid(response, list(missing.values())):
+            if (not _valid(response, list(missing.values()))
+                    or 'opening_choice' in command and any(
+                        not _strings(row.get(opening_field)) for row in response['rows'])):
                 raise ProtocolError('invalid native probe response for cache')
             for key, row in zip(missing, response['rows']):
                 single = dict(response, rows=[row])

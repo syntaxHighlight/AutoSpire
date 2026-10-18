@@ -15,10 +15,16 @@ from autospire.replay_next.compilation.actions import SourceActions
 from autospire.replay_next.compilation.combat import CombatInputs
 from autospire.replay_next.crystal import (
     Board,
-    CrystalSearch,
+    HybridCrystalSearch,
     card_order_hint,
+    completed_items,
     requirements,
     visit_end,
+)
+from autospire.replay_next.crystal_rewards import (
+    consumed_offers,
+    preview_conflicts,
+    preview_matches,
 )
 from autospire.replay_next.execution import Executor
 from autospire.replay_next.preparation import SourcePreparation
@@ -51,7 +57,7 @@ class SourceCompiler:
         reload_limit: int = 8,
         source_recovery: SourceRecovery | None = None,
         preparation: SourcePreparation | None = None,
-        crystal_searches: dict[Any, CrystalSearch] | None = None,
+        crystal_searches: dict[Any, HybridCrystalSearch] | None = None,
         cache_adjacent: bool = False,
         crystal_context: Any = None,
     ) -> None:
@@ -84,6 +90,8 @@ class SourceCompiler:
         self.attempt = 0
         self.abandoned = self.source_recovery.abandoned
         self.discarded_attempts: list[dict[str, Any]] = []
+        self.discarded_paths: list[dict[str, Any]] = []
+        self.skip_until = 0
         self.crystal_context = crystal_context
         self.crystal_searches = crystal_searches if crystal_searches is not None else {}
         self.crystal_choice: tuple[str, int] | None = None
@@ -102,18 +110,53 @@ class SourceCompiler:
         cache_key = (board, tuple(sorted(needs.items())), potions, hint,
                      json.dumps(data.get('potion_previews'), sort_keys=True))
         if cache_key not in self.crystal_searches:
-            self.crystal_searches[cache_key] = CrystalSearch(board, needs,
+            self.crystal_searches[cache_key] = HybridCrystalSearch(board, needs,
                 potion_previews=data.get('potion_previews'), required_potions=potions,
                 preferred_card_order=hint, context=self.crystal_context)
         search = self.crystal_searches[cache_key]
         key = f'{index}:crystal_sphere'
         rank = self.plan.setdefault(key, 0)
-        path = search.candidate(rank, self.budget)
+        expected = consumed_offers(self.logs, index, end, self.alignment.preparation)
+        relics = tuple('RELIC.' + e['id'] for e in self.logs[index+1:end]
+                       if e['t'] == 'resolve' and e.get('reward_kind') == 'RelicReward' and 'id' in e)
+        info: dict[str, Any] = dict(index=index, end=end, candidate=rank, required=needs, clicks=[],
+                    preview_supported=None, preview_rejected=0, search=search.diagnostics)
+        self.crystal_runs.append(info)
+        conflicts: set[str] = set()
+        while True:
+            info['candidate'] = rank
+            try:
+                path = search.candidate(rank, self.budget)
+            except BindingError as error:
+                error.initialization_domains.update(conflicts)
+                raise
+            info['clicks'] = list(path)
+            if not (expected or relics) or data.get('reward_preview_version') != 1:
+                break
+            response = self.executor.client.request(dict(cmd='replay_crystal_rewards',
+                orders=[list(completed_items(board, path))]))
+            matched = preview_matches(response, expected, relics)
+            info['preview_supported'] = matched is not None
+            if matched is None:
+                info['preview_reason'] = response.get('reason', response.get('rows'))
+            if matched is not False:
+                break
+            # Reject locally: no actions, checkpoint loads, or full-source rebuild.
+            self.budget.check()
+            conflicts.update(preview_conflicts(response, expected, relics))
+            info['preview_conflicts'] = sorted(conflicts)
+            info['preview_rejected'] += 1
+            rank += 1
+            if info['preview_rejected'] >= 128:
+                if conflicts:
+                    mismatch = BindingError('source_insufficient: bounded crystal reward previews did not match')
+                    mismatch.initialization_domains.update(conflicts)
+                    raise mismatch
+                raise BudgetExceeded('budget_exhausted: crystal reward preview candidate limit')
+        self.plan[key] = rank
         # The first candidate is free; the existing scheduler charges every retry.
-        self.choices.append(ChoiceRequired(key, index, list(range(self.budget.limit+1))))
+        self.choices.append(ChoiceRequired(key, index, list(range(rank + self.budget.limit + 1))))
         self.crystal_choice = (key, end)
-        self.crystal_runs.append(dict(index=index, end=end, candidate=rank,
-                                      required=needs, clicks=list(path)))
         for option in path:
             self.budget.check()
             self.action('choose_option', option_index=option)
@@ -170,7 +213,9 @@ class SourceCompiler:
                 or cap.get('epoch') != evidence.get('checkpoint_epoch')
                 or (cap.get('entry_act'), cap.get('entry_act_floor'), cap.get('coord'))
                 != (room['act'], room['floor'], room['coord'])):
-            return  # Fail at the actual reload, preserving the verified prefix.
+            if self.recovery:
+                raise CompilationError('unsupported_recovery: no owned native room bookmark')
+            return
         name = f"{point.mode}:{point.index}:{self.attempt}"
         self.emit(dict(op="capture", name=name, mode=point.mode, metadata=dict(at=self.at)))
         self.bookmarks[point.index] = dict(
@@ -181,6 +226,14 @@ class SourceCompiler:
             choices=list(self.choices),
             index=self.at["index"],
         )
+        # Only an actually acquired native save permits skipping source history.
+        # Keep the last owned reload; earlier retries have no effective actions.
+        reloads = [i for i, intent in self.source_recovery.intents.items()
+                   if self.recovery and i > point.index and not intent.error and intent.point == point]
+        if reloads:
+            self.skip_until = max(reloads)
+            self.discarded_paths.append(dict(start=point.index + 1, end=self.skip_until,
+                                             capture=name, mode=point.mode))
 
     def restore(self, index: int, event: dict[str, Any]) -> None:
         if not self.recovery:
@@ -326,7 +379,7 @@ class SourceCompiler:
         for index in range(start_index, len(self.logs)):
             event = self.logs[index]
             self.budget.check()
-            if index in self.consumed:
+            if index < self.skip_until or index in self.consumed:
                 continue
             self.at = location(event, index, self.attempt)
             if self.crystal_choice is not None and index > self.crystal_choice[1]:
@@ -352,6 +405,8 @@ class SourceCompiler:
             kind = event["t"]
             if kind == "room" and index in self.source_recovery.captures:
                 self.capture(self.source_recovery.captures[index])
+                if index < self.skip_until:
+                    continue
             if kind == "outcome":
                 self.actions.outcome(event, index)
             elif self.combat_inputs.process(event, index):

@@ -251,14 +251,14 @@ def test_warm_compiler_preserves_fresh_crystal_candidate_order():
     run = json.loads((baseline/'inputs'/name/'run.json').read_text())
     source = next(row for manifest in run['inputs']['manifests'].values() for row in manifest['runs']
                   if row['run_hash']=='4e53b3cc8d60a0b7')
-    package = json.loads((baseline/'packages'/name/'4e53b3cc8d60a0b7.json').read_text())
     options = dict(run['options'], verify=False, cache_adjacent=True, replay_evidence_profile='core_v1')
+    fresh = compile_replay(source, Path(configured), **options)
     with ReplayEngineHost(Path(configured), reuse=True) as host:
         for _ in range(2):
             result = compile_replay(source, Path(configured), host=host, **options)
-            assert result['actions'] == package['verification']['actions']
-            assert result['digest'] == package['verification']['digest']
-            assert result['program']['metadata']['crystal_spheres'] == package['program']['metadata']['crystal_spheres']
+            assert result['actions'] == fresh['actions']
+            assert result['digest'] == fresh['digest']
+            assert result['program']['metadata']['crystal_spheres'] == fresh['program']['metadata']['crystal_spheres']
 
 
 @pytest.mark.integration

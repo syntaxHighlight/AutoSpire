@@ -40,6 +40,17 @@ class SourceAlignment:
             raise CompilationError('source parent submitted twice or without its receipt')
         self.parents[index] = False
 
+    def confirm_removal_purchase(self, index: int, frame: dict[str, Any]) -> bool:
+        decision = self.preparation.removal_receipt(index)
+        if (decision is None or decision.offer not in self.completed
+                or self.last_action != decision.pick or frame.get('decision') != 'shop'):
+            return False
+        receipt = frame.get('replay_evidence', {}).get('merchant_purchase') or {}
+        event = self.logs[index]
+        return (receipt.get('action') == 'remove_card' and receipt.get('success') is True
+                and receipt.get('price_before') == event['cost_current']
+                and receipt.get('gold_after') == event['gold_on_hand'])
+
     def confirm_parent(self, index: int) -> bool:
         parent = self.preparation.receipts.get(index)
         if parent is None:

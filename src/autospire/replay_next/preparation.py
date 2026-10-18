@@ -80,6 +80,61 @@ class SourcePreparation:
                     self.card_rewards.add(index)
                     offered_cards.discard(event.get('c'))
 
+    def removal_receipt(self, index: int) -> Decision | None:
+        """Recognize the recorder's stale relic identity on a removal receipt.
+
+        Require an adjacent submitted removal and unchanged relic stock across
+        the same merchant visit. A delayed selection outcome is not required.
+        """
+        event = self.logs[index]
+        if (index < 2 or event.get('kind') != 'relic'
+                or event.get('cost_resource') != 'gold'):
+            return None
+        removed, pick = self.logs[index - 1], self.logs[index - 2]
+        decision = self.decision(index - 2)
+        if (removed['t'] != 'remove' or pick['t'] != 'pick' or decision is None
+                or self.logs[decision.offer].get('decision_type') != 'deck_select_remove'
+                or pick.get('selector') != 'human' or pick.get('n_picked') != 1
+                or len(pick.get('cards', [])) != 1 or removed.get('removal_prevented')
+                or any(removed.get(k) != pick['cards'][0].get(k) for k in ('c', 'id', 'option_index'))
+                or removed.get('decision_id') != self.logs[decision.offer].get('decision_id')
+                or any(row.get(k) != event.get(k) for row in (removed, pick) for k in ('act', 'floor'))):
+            return None
+        before = None
+        for row in reversed(self.logs[:decision.offer]):
+            if any(row.get(k) != event.get(k) for k in ('act', 'floor')):
+                break
+            if row['t'] == 'shop':
+                before = row
+                break
+            if row['t'] not in {'room', 'decision', 'pick', 'outcome', 'deck'}:
+                break
+            if row['t'] == 'room' and row.get('kind') != 'merchant':
+                break
+        after = None
+        for row in self.logs[index + 1:]:
+            if any(row.get(k) != event.get(k) for k in ('act', 'floor')):
+                break
+            if row['t'] == 'shop':
+                after = row
+                break
+            if row['t'] not in {'deck', 'outcome'}:
+                break
+        if before is None or after is None:
+            return None
+        price, gold = event.get('cost_current'), event.get('gold_on_hand')
+        if (type(price) is not int or type(gold) is not int
+                or before.get('removal_stocked') is not True
+                or after.get('removal_stocked') is not False
+                or before.get('removal_cost') != price or before.get('gold') != gold + price
+                or after.get('gold') != gold):
+            return None
+        old = [r for r in before.get('relics', []) if r.get('id') == event.get('id')]
+        new = [r for r in after.get('relics', []) if r.get('id') == event.get('id')]
+        if len(old) != 1 or old != new or old[0].get('stocked') is not True:
+            return None
+        return decision
+
     def _decisions(self, logs: list[dict[str, Any]]) -> None:
         self.rows: dict[int, Decision] = {}
         self.invalid: set[int] = set()

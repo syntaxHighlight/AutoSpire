@@ -100,6 +100,10 @@ class ReplayEngineHost:
 
     def retire_for_probe(self) -> None:
         """Keep the lane within one native process while a separate probe runs."""
+        self.retire_idle('initialization_probe')
+
+    def retire_idle(self, reason: str) -> None:
+        """Release a reusable process before running a separate native lifetime."""
         if self._active is not None:
             raise ProtocolError('cannot probe while a replay session is active')
         if self._client is not None:
@@ -107,7 +111,7 @@ class ReplayEngineHost:
             self._client.close()
             self._client = None
             self.retirements += 1
-            self.events.append(dict(event='retire', pid=pid, reason='initialization_probe'))
+            self.events.append(dict(event='retire', pid=pid, reason=reason))
 
     def __enter__(self) -> "ReplayEngineHost":
         return self

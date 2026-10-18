@@ -77,6 +77,8 @@ class SourceActions:
             chosen = self.choose(options, 'reward_card')
             self.session.action('select_card_reward', card_index=chosen['index'])
         elif kind == 'buy':
+            if alignment.confirm_removal_purchase(index, self.session.executor.frame):
+                return True
             if event['kind'] != 'removal_service' or not alignment.acknowledged(index):
                 self.buy(event, index)
         elif kind == 'rest':

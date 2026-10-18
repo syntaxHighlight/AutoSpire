@@ -5,7 +5,7 @@ from itertools import product
 from pathlib import Path
 from typing import Any
 
-from autospire.game.engine import EngineClient
+from autospire.game.engine import EngineClient, EngineError
 from autospire.game.wire import ProtocolError
 from autospire.replay_next.preparation import SourcePreparation
 from autospire.replay_next.probe_cache import ProbeCache
@@ -113,6 +113,70 @@ def _source_evidence(logs: list[dict[str, Any]], *,
     return rooms, relics, ancients
 
 
+def _neow_options(logs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """A complete first-visit offer, before any reload or player choice."""
+    for index, event in enumerate(logs):
+        if index and event['t'] in {'header', 'remap', 'resume', 'gap', 'console', 'room_exit', 'outcome'}:
+            return None
+        if event['t'] == 'decision' and event.get('event_id') == 'NEOW':
+            options = event.get('options', [])
+            if (event.get('act') != 1 or event.get('floor') != 1 or len(options) != 3
+                    or [o.get('option_index') for o in options] != [0, 1, 2]
+                    or any(o.get('selectable') is not True or not isinstance(o.get('option_id'), str)
+                           for o in options)):
+                return None
+            return dict(index=index, options=[o['option_id'] for o in options])
+    return None
+
+
+def _availability(character: str) -> list[list[str]]:
+    # Normal reveal history is a chain; current character is a hard lower bound.
+    characters = ['IRONCLAD', 'SILENT', 'REGENT', 'NECROBINDER', 'DEFECT']
+    return [sorted(f'{c}{i}_EPOCH' for c in characters[count:] for i in range(1, 8))
+            for count in range(5, characters.index(character.upper()), -1)]
+
+
+def _opening_evidence(logs: list[dict[str, Any]], preparation: SourcePreparation) -> dict[str, Any] | None:
+    """Only the complete automatic grant of an uninterrupted Large Capsule choice."""
+    room = {}
+    for index, event in enumerate(logs):
+        if index and event['t'] in {'header', 'remap', 'resume', 'gap', 'console', 'room_exit'}:
+            return None
+        if event['t'] == 'room':
+            room = event
+            if room.get('id') != 'NEOW' or room.get('depth') != 1:
+                return None
+        if event['t'] != 'outcome' or event.get('outcome') != 'chosen':
+            continue
+        decision = preparation.decision(index)
+        option = 'NEOW.pages.INITIAL.options.LARGE_CAPSULE'
+        if (room.get('id') != 'NEOW' or decision is None or event.get('option_id') != option
+                or any(event.get(k) != 1 for k in ('act', 'floor'))):
+            return None
+        offer = logs[decision.offer]
+        if (offer.get('event_id') != 'NEOW' or not any(
+                o.get('option_id') == option and o.get('option_index') == event.get('option_index')
+                and o.get('selectable') is True for o in offer.get('options', []))):
+            return None
+        grants = []
+        for row in logs[index + 1:]:
+            if row['t'] == 'event_proceed':
+                break
+            if (row['t'] not in {'relic', 'acquire', 'upgrade', 'deck'}
+                    or any(row.get(k) != event.get(k) for k in ('act', 'floor'))):
+                return None
+            if row['t'] == 'relic':
+                if row.get('decision_id') != event.get('decision_id') or not isinstance(row.get('id'), str):
+                    return None
+                grants.append(row['id'])
+        else:
+            return None
+        if len(grants) == 3 and grants[0] == 'LARGE_CAPSULE':
+            return dict(index=index, choice='LARGE_CAPSULE', relics=grants)
+        return None
+    return None
+
+
 def _content_evidence(logs: list[dict[str, Any]], preparation: SourcePreparation) -> list[dict[str, Any]]:
     """Only owned normal-generation receipts; special hooks remain unproven."""
     observed: list[dict[str, Any]] = []
@@ -197,8 +261,8 @@ def infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engi
     """Select one concrete input, retaining ambiguity and assumptions in provenance.
 
     A mismatch ranks construction candidates; it is not a room validation gate.
-    No candidate changes RNG state or generated encounters. If encounters do not
-    improve, all-unlocked stays first while content alternatives remain available.
+    No candidate changes RNG state or generated encounters. Without informative
+    encounter or actual opening-grant evidence, all-unlocked stays first.
     """
     header = logs[0]
     evidence: dict[str, Any] = dict(version=1, origin='default', mode='infer',
@@ -257,7 +321,68 @@ def infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engi
         if not survivors and best > evidence['default_prefix']:
             evidence['reason'] = 'no_concrete_candidate_supports_source_evidence'
             return None, evidence
-        default_first = best == evidence['default_prefix']
+        neow = _neow_options(logs)
+        if neow and survivors:
+            # Pinned Neow eligibility depends on character availability and the
+            # current character's card pool (Scroll Boxes). The encounter frontier
+            # varies neither card unlocks nor player count, so one native probe
+            # per availability suffix is sufficient; no random-output bisection.
+            availability = _availability(start['character'])
+            command = dict(cmd='replay_initialization_probe', **context,
+                           candidates=availability, relic_targets=[], opening_choice='INITIAL_OPTIONS')
+            response = probe_cache.request(command, fetch) if probe_cache is not None else fetch(command)
+            rows = response.get('rows', [])
+            if (response.get('type') != 'replay_initialization_candidates' or response.get('version') != 1
+                    or len(rows) != len(availability) or any(
+                        row.get('locked_epochs') != ids or not isinstance(row.get('opening_options'), list)
+                        for row, ids in zip(rows, availability))):
+                raise ProtocolError('Neow options probe candidate identity mismatch')
+            matches = [row['locked_epochs'] for row in rows if row['opening_options'] == neow['options']]
+            evidence.update(neow_observation=neow, neow_probe_count=len(rows), neow_matches=matches,
+                            availability_assumption='normal_character_reveal_chain')
+            if matches:
+                survivors = [dict(row, locked_epochs=sorted(set(row['locked_epochs']) | set(extra)))
+                             for row in survivors for extra in matches]
+                survivors.sort(key=lambda row: (len(row['locked_epochs']), row['locked_epochs']))
+                evidence['candidates'] = [row['locked_epochs'] for row in survivors]
+            else:
+                evidence['neow_probe_fallback'] = 'no_matching_native_opening_options'
+        opening = _opening_evidence(logs, preparation or SourcePreparation(logs))
+        if opening and survivors:
+            evidence['opening_observation'] = opening
+            command = dict(cmd='replay_initialization_probe', **context,
+                           candidates=[row['locked_epochs'] for row in survivors],
+                           relic_targets=[], opening_choice=opening['choice'])
+            try:
+                rows = []
+                for offset in range(0, len(survivors), 128):
+                    batch = survivors[offset:offset + 128]
+                    request = dict(command, candidates=[row['locked_epochs'] for row in batch])
+                    response = probe_cache.request(request, fetch) if probe_cache is not None else fetch(request)
+                    received = response['rows']
+                    if (response.get('type') != 'replay_initialization_candidates'
+                            or response.get('version') != 1
+                            or any(not isinstance(row.get('opening_relics'), list) for row in received)
+                            or len(received) != len(batch) or any(
+                            row['locked_epochs'] != old['locked_epochs'] for row, old in zip(received, batch))):
+                        raise ProtocolError('opening probe candidate identity mismatch')
+                    rows.extend(received)
+                matches = [row for row in rows if row.get('opening_relics') == opening['relics']]
+                evidence['opening_probe_count'] = len(rows)
+                evidence['opening_matches'] = [row['locked_epochs'] for row in matches]
+                if matches:
+                    matching_ids = {tuple(row['locked_epochs']) for row in matches}
+                    survivors = [row for row in survivors if tuple(row['locked_epochs']) in matching_ids]
+                    evidence['candidates'] = [row['locked_epochs'] for row in survivors]
+                else:
+                    evidence['opening_probe_fallback'] = 'no_matching_native_opening'
+            except EngineError as exc:
+                # A nested selection/unsupported engine cannot certify a grant.
+                # Discard the entire probe process; retain the encounter frontier.
+                evidence['opening_probe_fallback'] = str(exc).splitlines()[0]
+        default_first = best == evidence['default_prefix'] and (
+            not evidence.get('opening_matches') or [] in evidence['opening_matches']) and (
+            not evidence.get('neow_matches') or [] in evidence['neow_matches'])
         selected = [] if default_first else survivors[0]['locked_epochs']
         evidence['content_observations'] = _content_evidence(logs, preparation or SourcePreparation(logs))
         evidence['content_support'] = _support_hints(support, evidence['content_observations'])
