@@ -22,7 +22,9 @@ _DEFAULTS: dict[str, Any] = {
     "reuse": True,
     "session_reuse": False,
     "cache_adjacent": False,
+    "search_reuse": False,
     "replay_evidence_profile": "full",
+    "replay_wire_profile": "full",
     "probe_cache": None,
     "diagnostics": "off",
     "output_mode": "single",
@@ -104,11 +106,13 @@ def load_config(
         raise ValueError("worker_timeout must be a positive finite number")
     if config["replay_evidence_profile"] not in ("full", "core_v1"):
         raise ValueError("unsupported replay evidence profile")
+    if config['replay_wire_profile'] not in ('full', 'compact_v1'):
+        raise ValueError('unsupported replay wire profile')
     if config["initialization"] not in ("off", "infer"):
         raise ValueError("initialization must be off or infer")
     if config["recovery"] not in ("auto", "off"):
         raise ValueError("recovery must be 'auto' or 'off'")
-    for key in ("include_noncombat", "reuse", "session_reuse", "cache_adjacent"):
+    for key in ("include_noncombat", "reuse", "session_reuse", "cache_adjacent", "search_reuse"):
         config[key] = _boolean(config[key], key)
     if (config['session_reuse'] and config['initialization'] == 'infer'
             and config['initialization_history'] == 'auto'):

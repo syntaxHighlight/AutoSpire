@@ -10,13 +10,9 @@ from autospire.replay_next.batch import run_batch
 from autospire.replay_next.runs import list_runs, resolve_run
 
 
-def test_repeated_batches_keep_results_and_share_frozen_runtime(tmp_path):
-    engine = tmp_path / 'engine'
-    for name in ['lib/sts2.dll', 'src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll',
-                 'src/Sts2Headless/bin/Debug/net9.0/GodotSharp.dll']:
-        path = engine / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('fixture runtime')
+def test_repeated_batches_keep_results_and_share_frozen_runtime(
+    tmp_path: Path, runtime_engine: Path,
+) -> None:
     dotnet = tmp_path / 'dotnet'
     dotnet.write_text('#!/bin/sh\nexit 1\n')
     dotnet.chmod(0o755)
@@ -44,10 +40,11 @@ def test_repeated_batches_keep_results_and_share_frozen_runtime(tmp_path):
     assert resolve_run(tmp_path / 'results', prefer_latest=True) == Path(second['output'])
 
 
-def test_shared_snapshot_concurrent_publish_change_and_corruption(tmp_path):
-    engine = tmp_path / 'engine'
-    engine.mkdir()
-    binary = engine / 'fixture.dll'
+def test_shared_snapshot_concurrent_publish_change_and_corruption(
+    tmp_path: Path, runtime_engine: Path,
+) -> None:
+    engine = runtime_engine
+    binary = engine / 'lib/sts2.dll'
     binary.write_text('version one')
     store = tmp_path / 'shared'
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -57,8 +54,8 @@ def test_shared_snapshot_concurrent_publish_change_and_corruption(tmp_path):
     binary.write_text('version two')
     changed = prepare_snapshot(store, engine)
     assert changed != original
-    assert (original / 'engine/fixture.dll').read_text() == 'version one'
-    (changed / 'engine/fixture.dll').write_text('corrupted')
+    assert (original / 'engine/lib/sts2.dll').read_text() == 'version one'
+    (changed / 'engine/lib/sts2.dll').write_text('corrupted')
     with pytest.raises(ValueError, match='frozen runtime files changed'):
         prepare_snapshot(store, engine)
 

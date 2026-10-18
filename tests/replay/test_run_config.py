@@ -20,6 +20,22 @@ def write_config(root: Path, **updates: object) -> Path:
     return path
 
 
+def test_compact_wire_profile_is_explicit_and_validated(tmp_path: Path) -> None:
+    path = write_config(tmp_path, replay_wire_profile='compact_v1')
+    assert load_config(path, {}, root=tmp_path)['replay_wire_profile'] == 'compact_v1'
+    path = write_config(tmp_path, replay_wire_profile='unknown')
+    with pytest.raises(ValueError, match='unsupported replay wire profile'):
+        load_config(path, {}, root=tmp_path)
+
+
+def test_search_reuse_requires_explicit_boolean_opt_in(tmp_path: Path) -> None:
+    assert load_config(write_config(tmp_path), {}, root=tmp_path)['search_reuse'] is False
+    assert load_config(write_config(tmp_path, search_reuse=True), {}, root=tmp_path)['search_reuse'] is True
+    for value in ('true', 1, None):
+        with pytest.raises(ValueError, match='search_reuse'):
+            load_config(write_config(tmp_path, search_reuse=value), {}, root=tmp_path)
+
+
 def test_defaults_and_paths_are_relative_to_project_root(tmp_path: Path) -> None:
     path = write_config(tmp_path)
     config = load_config(path.relative_to(tmp_path), {}, root=tmp_path)
@@ -44,9 +60,11 @@ def test_defaults_and_paths_are_relative_to_project_root(tmp_path: Path) -> None
         "initialization": "off",
         "initialization_history": "auto",
         "session_reuse": False,
+        "search_reuse": False,
         "cache_adjacent": False,
         "probe_cache": None,
         "replay_evidence_profile": "full",
+        "replay_wire_profile": "full",
         "output_mode": "single",
         "snapshot_store": None,
     }

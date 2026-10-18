@@ -45,15 +45,18 @@ def offers_match(expected: list[list[dict[str, Any]]], actual: list[list[dict[st
 
 
 def preview_matches(response: dict[str, Any], expected: list[list[dict[str, Any]]],
-                    relics: tuple[str, ...] = ()) -> bool | None:
+                    relics: tuple[str, ...] = (), *, row_index: int = 0,
+                    row_count: int = 1) -> bool | None:
     if response.get('type') != 'crystal_reward_preview' or response.get('version') != 1:
         raise CompilationError('invalid native crystal reward preview')
     if response.get('supported') is False:
         return None
     rows = response.get('rows')
-    if not isinstance(rows, list) or len(rows) != 1:
+    if not isinstance(rows, list) or len(rows) != row_count or not 0 <= row_index < row_count:
         raise CompilationError('invalid native crystal reward preview rows')
-    row = rows[0]
+    row = rows[row_index]
+    if not isinstance(row, dict):
+        raise CompilationError('invalid native crystal card preview')
     if row.get('supported') is False:
         return None
     if row.get('supported') is not True or not isinstance(row.get('cards'), list):
@@ -63,12 +66,14 @@ def preview_matches(response: dict[str, Any], expected: list[list[dict[str, Any]
 
 
 def preview_conflicts(response: dict[str, Any], expected: list[list[dict[str, Any]]],
-                      relics: tuple[str, ...] = ()) -> set[str]:
+                      relics: tuple[str, ...] = (), *, row_index: int = 0,
+                      row_count: int = 1) -> set[str]:
     """Keep positive content evidence available to initialization alternatives."""
     rows = response.get('rows', [])
-    if response.get('supported') is not True or len(rows) != 1 or rows[0].get('supported') is not True:
+    if (response.get('supported') is not True or len(rows) != row_count
+            or rows[row_index].get('supported') is not True):
         return set()
-    row = rows[0]
+    row = rows[row_index]
     available = {c['kind'] for offer in row['cards'] for c in offer}
     domains = {'card'} if any(c['kind'] not in available for offer in expected for c in offer) else set()
     if Counter(relics) - Counter(row.get('relics', [])):

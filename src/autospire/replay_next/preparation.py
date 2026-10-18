@@ -5,6 +5,7 @@ checking the room, and RewardTaken uses the latest decision. Those hints cannot
 outweigh a purchase receipt or a unique offered card instance in the same visit.
 """
 
+from bisect import bisect_left
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -65,11 +66,20 @@ class SourcePreparation:
         self.receipts = {parent.receipt: parent
                          for parents in self.parents.values() for parent in parents}
         self.card_rewards: set[int] = set()
+        self._reward_epochs: list[int] = []
+        self._event_reward_offers: dict[tuple[int, int | None, int | None, int | None], list[int]] = {}
         offered_cards: set[int] = set()
+        epoch = 0
         for index, event in enumerate(logs):
+            if event['t'] in {'header', 'gap', 'remap'}:
+                epoch += 1
+            self._reward_epochs.append(epoch)
             if event['t'] == 'header' or event['t'] == 'remap' and event.get('in_process') is True:
                 offered_cards.clear()
             if event['t'] == 'decision' and event.get('decision_type') == 'card_reward':
+                for instance in {option.get('instance_id') for option in event.get('options', [])}:
+                    key = (epoch, event.get('act'), event.get('floor'), instance)
+                    self._event_reward_offers.setdefault(key, []).append(index)
                 offered_cards.update(c['instance_id'] for c in event.get('options', [])
                                      if 'instance_id' in c)
             elif event['t'] == 'acquire':
@@ -541,15 +551,11 @@ class SourcePreparation:
         # Some event acquisitions retain the parent event's decision ID. The
         # explicitly offered card instance may still identify its reward.
         matches = []
-        for prior in range(index - 1, -1, -1):
-            row = self.logs[prior]
-            if row['t'] in {'header', 'gap', 'remap'}:
-                break
-            if (row['t'] == 'decision' and row.get('decision_type') == 'card_reward'
-                    and all(row.get(k) == event.get(k) for k in ('act', 'floor'))
-                    and any(o.get('instance_id') == event['c'] for o in row['options'])):
-                self.decision(prior)
-                matches.append(row)
+        key = (self._reward_epochs[index], event.get('act'), event.get('floor'), event['c'])
+        offers = self._event_reward_offers.get(key, [])
+        for prior in reversed(offers[:bisect_left(offers, index)]):
+            self.decision(prior)
+            matches.append(self.logs[prior])
         if len(matches) > 1:
             raise CompilationError('ambiguous source card reward offer')
         return matches[0] if matches else None

@@ -279,6 +279,7 @@ def infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engi
     context = {key: start[key] for key in ('character', 'seed', 'ascension', 'first_act')}
     client: EngineClient | None = None
     support: dict[str, Any] = {}
+    cache = probe_cache if probe_cache is not None else ProbeCache(None, {})
     try:
         def fetch(command: dict[str, Any]) -> dict[str, Any]:
             nonlocal client
@@ -290,9 +291,9 @@ def infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engi
 
         def probe(candidates: list[list[str]]) -> list[dict[str, Any]]:
             command = dict(cmd='replay_initialization_probe', **context, candidates=candidates,
-                           relic_targets=[t['id'] for t in treasures])
-            response = probe_cache.request(command, fetch) if probe_cache is not None else fetch(command)
-            if response.get('type') != 'replay_initialization_candidates' or response.get('version') != 1:
+                           relic_targets=[t['id'] for t in treasures], projection='base_v1')
+            response = cache.request(command, fetch)
+            if response.get('type') != 'replay_initialization_candidates' or response.get('version') != 2:
                 raise ProtocolError('unsupported initialization probe response')
             rows = response['rows']
             if len(rows) != len(candidates) or any(row['locked_epochs'] != ids for row, ids in zip(rows, candidates)):
@@ -329,10 +330,11 @@ def infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engi
             # per availability suffix is sufficient; no random-output bisection.
             availability = _availability(start['character'])
             command = dict(cmd='replay_initialization_probe', **context,
-                           candidates=availability, relic_targets=[], opening_choice='INITIAL_OPTIONS')
-            response = probe_cache.request(command, fetch) if probe_cache is not None else fetch(command)
+                           candidates=availability, relic_targets=[], opening_choice='INITIAL_OPTIONS',
+                           projection='opening_v1')
+            response = cache.request(command, fetch)
             rows = response.get('rows', [])
-            if (response.get('type') != 'replay_initialization_candidates' or response.get('version') != 1
+            if (response.get('type') != 'replay_initialization_candidates' or response.get('version') != 2
                     or len(rows) != len(availability) or any(
                         row.get('locked_epochs') != ids or not isinstance(row.get('opening_options'), list)
                         for row, ids in zip(rows, availability))):
@@ -352,16 +354,16 @@ def infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engi
             evidence['opening_observation'] = opening
             command = dict(cmd='replay_initialization_probe', **context,
                            candidates=[row['locked_epochs'] for row in survivors],
-                           relic_targets=[], opening_choice=opening['choice'])
+                           relic_targets=[], opening_choice=opening['choice'], projection='opening_v1')
             try:
                 rows = []
                 for offset in range(0, len(survivors), 128):
                     batch = survivors[offset:offset + 128]
                     request = dict(command, candidates=[row['locked_epochs'] for row in batch])
-                    response = probe_cache.request(request, fetch) if probe_cache is not None else fetch(request)
+                    response = cache.request(request, fetch)
                     received = response['rows']
                     if (response.get('type') != 'replay_initialization_candidates'
-                            or response.get('version') != 1
+                            or response.get('version') != 2
                             or any(not isinstance(row.get('opening_relics'), list) for row in received)
                             or len(received) != len(batch) or any(
                             row['locked_epochs'] != old['locked_epochs'] for row, old in zip(received, batch))):

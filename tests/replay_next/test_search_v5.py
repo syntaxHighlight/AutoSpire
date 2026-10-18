@@ -4,6 +4,8 @@ import gzip
 import hashlib
 import json
 import sys
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -41,10 +43,9 @@ for line in sys.stdin:
 
 
 @pytest.fixture
-def protocol_source(tmp_path, monkeypatch):
-    engine = tmp_path / 'engine'
+def protocol_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime_engine: Path) -> tuple[dict[str, Any], Path]:
+    engine = runtime_engine
     entry = engine / 'src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll'
-    entry.parent.mkdir(parents=True)
     entry.write_text(ENGINE)
     monkeypatch.setenv('AUTOSPIRE_DOTNET', sys.executable)
     rows = [
@@ -64,7 +65,7 @@ def protocol_source(tmp_path, monkeypatch):
                 run_hash='search-contract', build_id='v0.111.0'), engine
 
 
-def test_later_binding_failure_retries_the_other_instance(protocol_source):
+def test_later_binding_failure_retries_the_other_instance(protocol_source: tuple[dict[str, Any], Path]) -> None:
     source, engine = protocol_source
     result = compile_replay(source, engine, verify=True, search_limit=4)
     assert result['error'] == 'source_eof'
@@ -74,7 +75,7 @@ def test_later_binding_failure_retries_the_other_instance(protocol_source):
     assert all(not r.get('abandoned') for r in result['records'])
 
 
-def test_exhausted_budget_keeps_the_first_complete_operation(protocol_source):
+def test_exhausted_budget_keeps_the_first_complete_operation(protocol_source: tuple[dict[str, Any], Path]) -> None:
     source, engine = protocol_source
     result = compile_replay(source, engine, verify=True, search_limit=0)
     assert result['actions'] == 1
@@ -82,14 +83,14 @@ def test_exhausted_budget_keeps_the_first_complete_operation(protocol_source):
     assert 'budget_exhausted' in result['error']
 
 
-def test_backtrack_distance_does_not_cross_the_configured_limit(protocol_source):
+def test_backtrack_distance_does_not_cross_the_configured_limit(protocol_source: tuple[dict[str, Any], Path]) -> None:
     source, engine = protocol_source
     result = compile_replay(source, engine, verify=True, search_limit=4, backtrack_limit=0)
     assert result['actions'] == 1
     assert result['search_backtracks'] == 0
 
 
-def test_native_command_rejection_can_try_another_candidate(protocol_source):
+def test_native_command_rejection_can_try_another_candidate(protocol_source: tuple[dict[str, Any], Path]) -> None:
     source, engine = protocol_source
     entry = engine / 'src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll'
     entry.write_text(ENGINE.replace("        step+=1", """        if step==0 and chosen=='a':
@@ -101,7 +102,7 @@ def test_native_command_rejection_can_try_another_candidate(protocol_source):
     assert result['search_backtracks'] == 1
 
 
-def test_engine_crash_does_not_eliminate_a_candidate(protocol_source):
+def test_engine_crash_does_not_eliminate_a_candidate(protocol_source: tuple[dict[str, Any], Path]) -> None:
     source, engine = protocol_source
     entry = engine / 'src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll'
     entry.write_text(ENGINE.replace("    elif command['cmd']=='replay_action':", """    elif command['cmd']=='replay_action':
@@ -112,7 +113,7 @@ def test_engine_crash_does_not_eliminate_a_candidate(protocol_source):
     assert 'closed stdout' in result['error']
 
 
-def test_unsupported_source_input_is_not_a_candidate_failure(protocol_source):
+def test_unsupported_source_input_is_not_a_candidate_failure(protocol_source: tuple[dict[str, Any], Path]) -> None:
     source, engine = protocol_source
     from pathlib import Path
     rows = [json.loads(line) for line in gzip.decompress(Path(source['path']).read_bytes()).splitlines()]
@@ -125,7 +126,7 @@ def test_unsupported_source_input_is_not_a_candidate_failure(protocol_source):
     assert 'unsupported decision' in result['error']
 
 
-def test_nested_choices_rebuild_bindings_without_splicing_branches(protocol_source):
+def test_nested_choices_rebuild_bindings_without_splicing_branches(protocol_source: tuple[dict[str, Any], Path]) -> None:
     from pathlib import Path
     source, engine = protocol_source
     script = ENGINE.replace("refs = ['a', 'b'] if step == 0 else ['b'] if step == 1 else []", "refs = [['a','b','c','d'], ['c','d','b'], ['b','d'], ['d'], []][step]")
@@ -146,7 +147,7 @@ def test_nested_choices_rebuild_bindings_without_splicing_branches(protocol_sour
     assert result['actions'] == 4
 
 
-def test_global_time_budget_does_not_publish_an_unexecuted_prefix(protocol_source):
+def test_global_time_budget_does_not_publish_an_unexecuted_prefix(protocol_source: tuple[dict[str, Any], Path]) -> None:
     source, engine = protocol_source
     result = compile_replay(source, engine, verify=True, time_budget=0)
     assert result['status'] == 'failed'
@@ -154,7 +155,7 @@ def test_global_time_budget_does_not_publish_an_unexecuted_prefix(protocol_sourc
     assert 'compilation time limit' in result['error']
 
 
-def test_transform_invalidates_the_consumed_identity_without_a_deck_scan(protocol_source):
+def test_transform_invalidates_the_consumed_identity_without_a_deck_scan(protocol_source: tuple[dict[str, Any], Path]) -> None:
     from pathlib import Path
     source, engine = protocol_source
     script = ENGINE.replace("refs = ['a', 'b'] if step == 0 else ['b'] if step == 1 else []", "refs = ['b'] if step < 2 else []").replace("kind='CARD.DEFEND_IRONCLAD'", "kind='CARD.DEFEND_IRONCLAD' if step == 0 else 'CARD.STRIKE_IRONCLAD'")
@@ -172,7 +173,7 @@ def test_transform_invalidates_the_consumed_identity_without_a_deck_scan(protoco
     assert result['error'] == 'source_eof'
 
 
-def test_failed_branch_start_keeps_the_earlier_executable_prefix(protocol_source):
+def test_failed_branch_start_keeps_the_earlier_executable_prefix(protocol_source: tuple[dict[str, Any], Path]) -> None:
     source, engine = protocol_source
     entry = engine / 'src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll'
     script = ENGINE.replace('import json, sys', 'import json, sys\nfrom pathlib import Path')
@@ -189,7 +190,7 @@ def test_failed_branch_start_keeps_the_earlier_executable_prefix(protocol_source
     assert result['program']['instructions'][0]['args']['card_index'] == 0
 
 
-def test_first_path_choices_do_not_spend_retry_budget(protocol_source):
+def test_first_path_choices_do_not_spend_retry_budget(protocol_source: tuple[dict[str, Any], Path]) -> None:
     from pathlib import Path
     source, engine = protocol_source
     rows = [json.loads(line) for line in gzip.decompress(Path(source['path']).read_bytes()).splitlines()]
@@ -203,14 +204,14 @@ def test_first_path_choices_do_not_spend_retry_budget(protocol_source):
     assert result['search_backtracks'] == 0
 
 
-def test_one_retry_budget_executes_one_alternative(protocol_source):
+def test_one_retry_budget_executes_one_alternative(protocol_source: tuple[dict[str, Any], Path]) -> None:
     source, engine = protocol_source
     result = compile_replay(source, engine, verify=True, search_limit=1)
     assert result['actions'] == 2
     assert result['search_attempts'] == result['search_backtracks'] == 1
 
 
-def test_event_position_orders_same_kind_without_removing_alternatives():
+def test_event_position_orders_same_kind_without_removing_alternatives() -> None:
     from autospire.replay_next.candidates import event_candidates
     kind = 'POTIONS.pages.INITIAL.options.POTION'
     offer = dict(decision_type='event', event_id='POTIONS', options=[
@@ -222,7 +223,7 @@ def test_event_position_orders_same_kind_without_removing_alternatives():
     assert [c['index'] for c in candidates] == [2, 0, 1]
 
 
-def test_missing_native_enemy_surface_preserves_the_executable_prefix(protocol_source):
+def test_missing_native_enemy_surface_preserves_the_executable_prefix(protocol_source: tuple[dict[str, Any], Path]) -> None:
     from pathlib import Path
     source, engine = protocol_source
     entry = engine / 'src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll'
@@ -239,7 +240,7 @@ def test_missing_native_enemy_surface_preserves_the_executable_prefix(protocol_s
 
 
 @pytest.mark.parametrize('invalid_slot', [None, '0', True, -1])
-def test_potion_receipt_retries_same_kind_event_option(protocol_source, invalid_slot):
+def test_potion_receipt_retries_same_kind_event_option(protocol_source: tuple[dict[str, Any], Path], invalid_slot: int | str | bool | None) -> None:
     from pathlib import Path
     source, engine = protocol_source
     entry = engine / 'src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll'
@@ -293,7 +294,7 @@ for line in sys.stdin:
     assert result['search_failures'][0]['at']['index'] == 4
 
 
-def test_source_inferred_end_turn_does_not_spend_retry_budget(protocol_source):
+def test_source_inferred_end_turn_does_not_spend_retry_budget(protocol_source: tuple[dict[str, Any], Path]) -> None:
     from pathlib import Path
     source, engine = protocol_source
     entry = engine / 'src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll'
@@ -317,7 +318,7 @@ def test_source_inferred_end_turn_does_not_spend_retry_budget(protocol_source):
     assert result['program']['instructions'][0]['metadata']['inference'] == 'orb_passive:LIGHTNING'
 
 
-def test_unrelated_missing_object_does_not_search_earlier_ambiguity(protocol_source):
+def test_unrelated_missing_object_does_not_search_earlier_ambiguity(protocol_source: tuple[dict[str, Any], Path]) -> None:
     from pathlib import Path
     source, engine = protocol_source
     rows = [json.loads(line) for line in gzip.decompress(Path(source['path']).read_bytes()).splitlines()]
@@ -331,7 +332,7 @@ def test_unrelated_missing_object_does_not_search_earlier_ambiguity(protocol_sou
     assert result['failure_kind'] == 'binding'
 
 
-def test_rejection_of_unique_later_action_does_not_search_prior_choices(protocol_source):
+def test_rejection_of_unique_later_action_does_not_search_prior_choices(protocol_source: tuple[dict[str, Any], Path]) -> None:
     from pathlib import Path
     source, engine = protocol_source
     entry = engine / 'src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll'
@@ -351,7 +352,7 @@ def test_rejection_of_unique_later_action_does_not_search_prior_choices(protocol
 
 
 @pytest.mark.parametrize('use_slot', [True, False])
-def test_recorded_spawn_slot_resolves_same_kind_target_without_search(protocol_source, use_slot):
+def test_recorded_spawn_slot_resolves_same_kind_target_without_search(protocol_source: tuple[dict[str, Any], Path], use_slot: bool) -> None:
     from pathlib import Path
     source, engine = protocol_source
     entry = engine / 'src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll'
@@ -377,7 +378,7 @@ def test_recorded_spawn_slot_resolves_same_kind_target_without_search(protocol_s
     assert result['program']['instructions'][0]['args']['target_index'] == 1
 
 
-def test_same_kind_discard_does_not_make_a_missing_hand_card_ambiguous(protocol_source):
+def test_same_kind_discard_does_not_make_a_missing_hand_card_ambiguous(protocol_source: tuple[dict[str, Any], Path]) -> None:
     from pathlib import Path
     source, engine = protocol_source
     entry = engine / 'src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll'
@@ -400,7 +401,7 @@ def test_same_kind_discard_does_not_make_a_missing_hand_card_ambiguous(protocol_
     ('unrelated_binding', 'binding'), ('source', 'source'), ('engine', 'infrastructure'),
 ])
 def test_attempt_failure_without_choice_evidence_never_retries(
-        protocol_source, monkeypatch, failure_type, expected_kind):
+        protocol_source: tuple[dict[str, Any], Path], monkeypatch: pytest.MonkeyPatch, failure_type: str, expected_kind: str) -> None:
     from autospire.game.engine import EngineError
     from autospire.replay_next.candidates import BindingError, CompilationError
     from autospire.replay_next.compiler import SourceCompiler
@@ -408,7 +409,7 @@ def test_attempt_failure_without_choice_evidence_never_retries(
     original = SourceCompiler.run
     calls = []
 
-    def run(self, start_index=0):
+    def run(self: SourceCompiler, start_index: int=0) -> None:
         calls.append(dict(self.plan))
         try:
             return original(self, start_index)
@@ -434,7 +435,7 @@ def test_attempt_failure_without_choice_evidence_never_retries(
 
 
 @pytest.mark.parametrize('limit', [0, 4])
-def test_content_conflict_retries_only_inferred_initializations(protocol_source, monkeypatch, limit):
+def test_content_conflict_retries_only_inferred_initializations(protocol_source: tuple[dict[str, Any], Path], monkeypatch: pytest.MonkeyPatch, limit: int) -> None:
     import autospire.replay_next.initialization as initialization
     from autospire.replay_next.candidates import BindingError
     from autospire.replay_next.compiler import SourceCompiler
@@ -445,7 +446,7 @@ def test_content_conflict_retries_only_inferred_initializations(protocol_source,
     original = SourceCompiler.run
     attempts = []
 
-    def run(self, start_index=0):
+    def run(self: SourceCompiler, start_index: int=0) -> None:
         locked = self.executor.start.get('replay_locked_epochs')
         attempts.append(locked)
         if locked == ['IRONCLAD3_EPOCH']:
@@ -471,7 +472,7 @@ def test_content_conflict_retries_only_inferred_initializations(protocol_source,
     assert result['validation']['independent_replay']
 
 
-def test_default_content_entry_keeps_default_first_and_retries_card_domain(protocol_source, monkeypatch):
+def test_default_content_entry_keeps_default_first_and_retries_card_domain(protocol_source: tuple[dict[str, Any], Path], monkeypatch: pytest.MonkeyPatch) -> None:
     import autospire.replay_next.initialization as initialization
     from autospire.replay_next.candidates import BindingError
     from autospire.replay_next.compiler import SourceCompiler
@@ -482,7 +483,7 @@ def test_default_content_entry_keeps_default_first_and_retries_card_domain(proto
     original = SourceCompiler.run
     seen = []
 
-    def run(self, start_index=0):
+    def run(self: SourceCompiler, start_index: int=0) -> None:
         locked = self.executor.start.get('replay_locked_epochs')
         seen.append(locked)
         if not locked:
@@ -504,12 +505,12 @@ def test_default_content_entry_keeps_default_first_and_retries_card_domain(proto
     assert result['search_trace'][2]['recommendation']['reason'] == 'binding_backtrack'
 
 
-def test_event_without_offer_requires_exact_identity_and_native_context():
+def test_event_without_offer_requires_exact_identity_and_native_context() -> None:
     from autospire.replay_next.candidates import CompilationError, event_candidates
 
     identity = 'THE_LANTERN_KEY.pages.INITIAL.options.RETURN_THE_KEY'
     choice = dict(index=0, kind=identity, enabled=True, context='EVENT.THE_LANTERN_KEY:INITIAL')
-    frame = dict(decision='event_choice', autospire=dict(choices=[choice]))
+    frame: dict[str, Any] = dict(decision='event_choice', autospire=dict(choices=[choice]))
     event = dict(option_index=0, option_id=identity)
     assert event_candidates(frame, event, None) == [choice]
     assert event_candidates(frame, dict(event, option_id=identity+'OTHER'), None) == []
@@ -520,7 +521,7 @@ def test_event_without_offer_requires_exact_identity_and_native_context():
 
 
 
-def test_missing_played_card_is_not_reported_as_a_missing_target(protocol_source):
+def test_missing_played_card_is_not_reported_as_a_missing_target(protocol_source: tuple[dict[str, Any], Path]) -> None:
     from pathlib import Path
 
     source, engine = protocol_source
@@ -536,7 +537,7 @@ def test_missing_played_card_is_not_reported_as_a_missing_target(protocol_source
 
 
 @pytest.mark.parametrize('search_limit', [0, 4])
-def test_default_publishes_executed_prefix_without_second_execution(protocol_source, monkeypatch, tmp_path, search_limit):
+def test_default_publishes_executed_prefix_without_second_execution(protocol_source: tuple[dict[str, Any], Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, search_limit: int) -> None:
     from autospire.replay_next import compiler
     from autospire.replay_next.artifacts import (
         atomic_json,
@@ -549,7 +550,7 @@ def test_default_publishes_executed_prefix_without_second_execution(protocol_sou
 
     source, engine = protocol_source
     expected = compile_replay(source, engine, verify=True, search_limit=search_limit)
-    def forbidden(*args, **kwargs):
+    def forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError('default compilation must not execute independent replay')
     monkeypatch.setattr(compiler, 'verify_program', forbidden)
     result = compile_replay(source, engine, search_limit=search_limit)
@@ -568,3 +569,222 @@ def test_default_publishes_executed_prefix_without_second_execution(protocol_sou
     assert revalidate_package(path, engine, output=checked)['verification_status'] == 'passed'
     assert source_report(source, read_package(checked))['verification_status'] == 'passed'
     assert read_package(path)['verification']['guarantees']['independent_replay'] is False
+
+
+@pytest.fixture
+def search_reuse_source(
+    protocol_source: tuple[dict[str, Any], Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> tuple[dict[str, Any], Path, Path]:
+    from pathlib import Path
+
+    source, engine = protocol_source
+    action_log = tmp_path / 'physical-actions.txt'
+    monkeypatch.setenv('AUTOSPIRE_TEST_ACTION_LOG', str(action_log))
+    script = ENGINE.replace('import json, sys', 'import json, sys, os')
+    script = script.replace("refs = ['a', 'b'] if step == 0 else ['b'] if step == 1 else []",
+                            "refs = ['prefix'] if step == 0 else ['a','b'] if step == 1 else ['b'] if step == 2 else []")
+    script = script.replace("kind='CARD.DEFEND_IRONCLAD'",
+                            "kind='CARD.STRIKE_IRONCLAD' if r == 'prefix' else 'CARD.DEFEND_IRONCLAD'")
+    script = script.replace("replay_operation=dict(executed=True,completed=True))",
+                            "replay_evidence=dict(reconstruction_checkpoint=dict(id='entrance')), "
+                            "replay_operation=dict(executed=True,completed=True,finished_combats=0))")
+    script = script.replace("'replay_execution_version':1", "'replay_execution_version':1, 'replay_search_checkpoint_version':1")
+    script = script.replace("    if command['cmd']=='start_run':step=0", """    if command['cmd']=='capture_search_checkpoint':
+        response=dict(type='search_checkpoint',supported=False,reason='not_entrance')
+        if step==1:response=dict(type='search_checkpoint',supported=True,payload='prefix',checkpoint_id='entrance')
+        print(json.dumps(response),flush=True)
+        continue
+    if command['cmd']=='import_search_checkpoint':
+        step=1
+        response=frame()
+        response['replay_search_restore']=dict(version=1,reference_map={'a':'a','b':'b'},
+            source_sha256=command['source_sha256'],prefix_sha256=command['prefix_sha256'],
+            execution_identity=command['execution_identity'])
+        print(json.dumps(response),flush=True)
+        continue
+    if command['cmd']=='start_run':step=0""")
+    script = script.replace("        if step==0:chosen=['a','b'][command['args']['card_index']]",
+                            """        with open(os.environ['AUTOSPIRE_TEST_ACTION_LOG'],'a') as log:log.write('action\\n')
+        if step==1:chosen=['a','b'][command['args']['card_index']]""")
+    (engine / 'src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll').write_text(script)
+    rows = [json.loads(line) for line in gzip.decompress(Path(source['path']).read_bytes()).splitlines()]
+    rows.insert(3, dict(rows[3], c=9, id='STRIKE_IRONCLAD'))
+    for index, row in enumerate(rows):
+        row['s'] = index
+    raw = b'\n'.join(json.dumps(row).encode() for row in rows)
+    Path(source['path']).write_bytes(gzip.compress(raw))
+    source['sha256'] = hashlib.sha256(raw).hexdigest()
+    return source, engine, action_log
+
+
+def test_search_reuse_skips_prefix_but_preserves_ir_digest_and_budget(
+    search_reuse_source: tuple[dict[str, Any], Path, Path],
+) -> None:
+    from autospire.replay_next.artifacts import identities, make_package, source_report
+
+    source, engine, action_log = search_reuse_source
+    rebuilt = compile_replay(source, engine, verify=True, search_limit=4)
+    physical_rebuild = len(action_log.read_text().splitlines())
+    action_log.write_text('')
+    reused = compile_replay(source, engine, verify=True, search_limit=4, search_reuse=True)
+    assert reused['program'] == rebuilt['program']
+    for key in ('digest', 'actions', 'search_attempts', 'reload_attempts', 'search_backtracks', 'failure_kind', 'error'):
+        assert reused[key] == rebuilt[key]
+    assert reused['search_reuse']['restores'] == 1
+    assert reused['search_reuse']['skipped_actions'] == 1
+    assert len(action_log.read_text().splitlines()) == physical_rebuild - 1
+    package = make_package(reused, identities(engine), 'test')
+    assert source_report(source, package)['search_reuse'] == reused['search_reuse']
+    assert package['program'] == reused['program']
+    assert 'payload' not in json.dumps(package['program'])
+
+
+
+@pytest.mark.parametrize('mode', ['no_capability', 'no_safe_point'])
+def test_search_reuse_falls_back_to_full_rebuild(
+    search_reuse_source: tuple[dict[str, Any], Path, Path], mode: str,
+) -> None:
+    source, engine, action_log = search_reuse_source
+    entry = engine / 'src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll'
+    script = entry.read_text()
+    if mode == 'no_capability':
+        script = script.replace(", 'replay_search_checkpoint_version':1", '')
+    else:
+        script = script.replace("if step==1:response=dict", "if False:response=dict")
+    entry.write_text(script)
+    expected = compile_replay(source, engine, verify=True, search_limit=4)
+    physical = len(action_log.read_text().splitlines())
+    action_log.write_text('')
+    actual = compile_replay(source, engine, verify=True, search_limit=4, search_reuse=True)
+    assert actual['program'] == expected['program']
+    assert actual['digest'] == expected['digest']
+    assert actual['search_attempts'] == expected['search_attempts']
+    assert actual['search_reuse']['restores'] == 0
+    assert actual['search_reuse']['misses']
+    assert len(action_log.read_text().splitlines()) == physical
+
+
+def test_search_import_fault_preserves_previous_best_without_trying_another_candidate(
+    search_reuse_source: tuple[dict[str, Any], Path, Path],
+) -> None:
+    source, engine, _ = search_reuse_source
+    entry = engine / 'src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll'
+    entry.write_text(entry.read_text().replace("source_sha256=command['source_sha256']", "source_sha256='foreign'"))
+    expected = compile_replay(source, engine, verify=True, search_limit=0)
+    actual = compile_replay(source, engine, verify=True, search_limit=4, search_reuse=True)
+    assert actual['program']['instructions'] == expected['program']['instructions']
+    assert actual['digest'] == expected['digest']
+    assert actual['actions'] == expected['actions'] == 2
+    assert actual['failure_kind'] == 'infrastructure'
+    assert actual['search_backtracks'] == 1
+    assert actual['search_reuse']['restores'] == 0
+
+
+def test_deadline_expiring_during_import_does_not_publish_imported_branch(
+    search_reuse_source: tuple[dict[str, Any], Path, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autospire.replay_next.budget import Budget, BudgetExceeded
+
+    source, engine, action_log = search_reuse_source
+    expected = compile_replay(source, engine, verify=True, search_limit=0)
+    entry = engine / 'src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll'
+    entry.write_text(entry.read_text().replace("    if command['cmd']=='import_search_checkpoint':",
+        "    if command['cmd']=='import_search_checkpoint':\n"
+        "        with open(os.environ['AUTOSPIRE_TEST_ACTION_LOG'],'a') as log:log.write('import\\n')"))
+    check = Budget.check
+
+    def expired_after_import(budget: Budget) -> None:
+        check(budget)
+        if 'import' in action_log.read_text().splitlines():
+            raise BudgetExceeded('budget_exhausted: compilation time limit')
+
+    monkeypatch.setattr(Budget, 'check', expired_after_import)
+    actual = compile_replay(source, engine, verify=True, search_limit=4, search_reuse=True)
+    assert actual['failure_kind'] == 'budget'
+    assert actual['program']['instructions'] == expected['program']['instructions']
+    assert actual['digest'] == expected['digest']
+    assert actual['actions'] == 2
+    assert actual['search_reuse']['restores'] == 0
+
+
+@pytest.mark.parametrize('limit', [4, 6])
+def test_reuse_preserves_source_restore_budget_and_partial_prefix_exhaustion(
+    search_reuse_source: tuple[dict[str, Any], Path, Path], limit: int,
+) -> None:
+    source, engine, _ = search_reuse_source
+    entry = engine / 'src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll'
+    script = entry.read_text().replace('step = 0', 'step = 0\nepoch = 1', 1)
+    script = script.replace("reconstruction_checkpoint=dict(id='entrance')",
+        "checkpoint_epoch=epoch,reconstruction_checkpoint=dict(id='entrance' if step==1 else 'before-prefix',stage='pre_room',epoch=epoch,"
+        "entry_act=1,entry_act_floor=0,coord=dict(col=0,row=0),save_sha256='save',build_sha256='build',"
+        "saved_projection=dict(num_reloads=0))")
+    script = script.replace("    if command['cmd']=='capture_search_checkpoint':", """    if command['cmd']=='reload_reconstruction_checkpoint':
+        previous=epoch
+        epoch+=1
+        step=0
+        response=frame()
+        response['replay_evidence']['restored_reconstruction_checkpoint']=dict(
+            response['replay_evidence']['reconstruction_checkpoint'],old_epoch=previous)
+        print(json.dumps(response),flush=True)
+        continue
+    if command['cmd']=='capture_search_checkpoint':""")
+    script = script.replace("        step=1\n        response=frame()", "        step=1\n        epoch=3\n        response=frame()")
+    entry.write_text(script)
+    path = Path(source['path'])
+    rows = [json.loads(line) for line in gzip.decompress(path.read_bytes()).splitlines()]
+    room = dict(t='room', act=1, floor=0, kind='combat', room_type='monster',
+                id='TEST', depth=1, coord='0,0')
+    reload = dict(t='remap', act=1, floor=0, in_process=True)
+    rows = rows[:2] + [room.copy(), reload.copy(), room.copy(), room.copy(), reload.copy(), room.copy()] + rows[2:]
+    for index, row in enumerate(rows):
+        row['s'] = index
+    raw = b'\n'.join(json.dumps(row).encode() for row in rows)
+    path.write_bytes(gzip.compress(raw))
+    source['sha256'] = hashlib.sha256(raw).hexdigest()
+    expected = compile_replay(source, engine, verify=True, search_limit=limit, reload_limit=8)
+    actual = compile_replay(source, engine, verify=True, search_limit=limit, reload_limit=8, search_reuse=True)
+    assert actual['program'] == expected['program']
+    for key in ('digest', 'actions', 'search_attempts', 'reload_attempts', 'failure_kind', 'error', 'failure_at'):
+        assert actual[key] == expected[key]
+    assert expected['reload_attempts'] >= 2
+    if limit == 4:
+        assert actual['failure_kind'] == 'budget'
+        assert actual['search_reuse']['restores'] == 0
+    else:
+        assert actual['search_reuse']['restores'] == 1
+        assert actual['search_reuse']['skipped_actions'] == 1
+
+
+def test_initialization_change_discards_captured_prefix_before_binding_reuse(
+    search_reuse_source: tuple[dict[str, Any], Path, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import autospire.replay_next.initialization as initialization
+    from autospire.replay_next.candidates import BindingError
+    from autospire.replay_next.compilation.session import SourceCompiler
+
+    source, engine, _ = search_reuse_source
+    monkeypatch.setattr(initialization, 'infer_initialization', lambda *a, **kw: (
+        [], dict(origin='inferred', reason='default_with_content_alternatives', selected=[],
+                 candidates=[[], ['IRONCLAD3_EPOCH']])))
+    run = SourceCompiler.run
+
+    def consumed_content_conflict(compiler: SourceCompiler, start_index: int = 0) -> None:
+        try:
+            run(compiler, start_index)
+        except BindingError as error:
+            if not compiler.executor.start.get('replay_locked_epochs'):
+                error.choice_keys.clear()
+                error.initialization_domains.add('card')
+            raise
+
+    monkeypatch.setattr(SourceCompiler, 'run', consumed_content_conflict)
+    expected = compile_replay(source, engine, verify=True, initialization='infer', search_limit=4)
+    actual = compile_replay(source, engine, verify=True, initialization='infer', search_limit=4, search_reuse=True)
+    assert actual['program'] == expected['program']
+    assert actual['digest'] == expected['digest']
+    assert actual['search_attempts'] == expected['search_attempts'] == 2
+    trace = actual['search_trace']
+    assert [row['recommendation']['reason'] for row in trace] == [
+        'initial', 'deepest_parent', 'binding_backtrack']
+    assert [row['process_cost']['search_restores'] for row in trace] == [0, 0, 1]
+    assert actual['search_reuse']['misses']['initialization_changed'] == 1

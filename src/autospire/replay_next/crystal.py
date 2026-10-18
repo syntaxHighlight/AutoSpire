@@ -336,6 +336,12 @@ class HybridCrystalSearch:
         self.smt_rank = 0
         self.diagnostics: dict[str, Any] = {}
 
+    def ready_candidates(self, rank: int, limit: int) -> list[tuple[int, ...]]:
+        """Read an existing candidate page without spending solver work."""
+        if rank < 0 or not 1 <= limit <= 64:
+            raise ValueError('invalid crystal candidate page')
+        return self.paths[rank:rank + limit]
+
     def candidate(self, rank: int, budget: Budget) -> tuple[int, ...]:
         budget.check()
         if not self.initialized:

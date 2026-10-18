@@ -24,7 +24,7 @@ def test_native_fault_cannot_be_reclassified_by_rejection_flag(details):
     assert raised.value.response == response
     if 'stack_trace' in details:
         assert details['stack_trace'] in str(raised.value)
-    compiler = SimpleNamespace(executor=SimpleNamespace(close=lambda: None),
+    compiler = SimpleNamespace(executor=SimpleNamespace(close=lambda: None), resume_index=0,
                                abandoned_resume=lambda error: None)
     def fail(index):
         raise raised.value

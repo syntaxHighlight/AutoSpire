@@ -5,7 +5,10 @@ runtimes which do not contain the current audit/reporting modules.
 """
 
 import argparse
+import ast
+import hashlib
 import importlib.abc
+import importlib.util
 import inspect
 import json
 import os
@@ -14,15 +17,76 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import FrameType, ModuleType
 from typing import Any
 
 
+def _canonical_hash(value: object) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
+                                     allow_nan=False).encode()).hexdigest()
+
+
+def _legacy_inputs(raw: dict[str, Any], engine: Path) -> set[Path] | None:
+    """Authorize compatibility only for a byte-verified, content-addressed snapshot."""
+    identity = raw.get('verification', {}).get('identity', {})
+    if not identity or 'engine_manifest' in identity:
+        return None
+    root = engine.resolve().parent
+    manifest = json.loads((root / 'snapshot.json').read_text())
+    if not isinstance(manifest, dict) or _canonical_hash(manifest) != root.name:
+        raise ValueError('invalid legacy snapshot manifest')
+    for name, digest in manifest.items():
+        relative = Path(name)
+        if relative.is_absolute() or '..' in relative.parts or str(relative) != name:
+            raise ValueError('invalid legacy snapshot path')
+        path = root / relative
+        if not path.resolve().is_relative_to(root):
+            raise ValueError('legacy snapshot path escapes snapshot')
+        if name.startswith('snapshot/src/') and name.endswith('.py'):
+            if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                raise ValueError('legacy frozen source changed')
+    engine_hashes = {name.removeprefix('engine/'): digest for name, digest in manifest.items()
+                     if name.startswith('engine/')}
+    if _canonical_hash(engine_hashes) != identity.get('engine'):
+        raise ValueError('legacy engine manifest does not match package')
+    budget = root / 'snapshot/src/autospire/replay_next/budget.py'
+    if str(budget.relative_to(root)) not in manifest:
+        raise ValueError('legacy budget is not declared')
+    definitions = [node for node in ast.parse(budget.read_text()).body
+                   if isinstance(node, ast.ClassDef) and node.name == 'BudgetExceeded']
+    if len(definitions) != 1:
+        raise ValueError('unsupported legacy budget exception')
+    definition = definitions[0]
+    if (definition.decorator_list or definition.keywords or len(definition.bases) != 1
+            or not isinstance(definition.bases[0], ast.Name) or definition.bases[0].id != 'ValueError'
+            or len(definition.body) != 1 or not isinstance(definition.body[0], ast.Pass)):
+        raise ValueError('unsupported legacy budget exception')
+    return {(root / name).resolve() for name in manifest
+            if name.startswith('engine/') and name.endswith(('.jsonl', '.jsonl.gz'))}
+
+
+class _LegacyExceptionLoader(importlib.abc.Loader):
+    """Do not execute any statement or expose any search counter from old budget."""
+    def create_module(self, spec: Any) -> None:
+        return None
+
+    def exec_module(self, module: ModuleType) -> None:
+        module.__dict__['BudgetExceeded'] = type('BudgetExceeded', (ValueError,), {'__module__': module.__name__})
+
+
 def isolated_replay(package_path: Path, engine: Path) -> dict[str, Any]:
-    portable = json.loads(package_path.read_text()).get("format") in {"autospire-verified-ir-v2", "autospire-executed-ir-v3"}
+    raw = json.loads(package_path.read_text())
+    portable = raw.get("format") in {"autospire-verified-ir-v2", "autospire-executed-ir-v3"}
+    legacy_logs = _legacy_inputs(raw, engine) if portable else None
+    identity_active = False
+    identity_code: Any = None
+    hash_code: Any = None
     # Install guards before importing playback. The subprocess receives only IR,
     # engine and frozen Python code; source logs and search are forbidden.
     class NoCompiler(importlib.abc.MetaPathFinder):
         def find_spec(self, fullname: str, path: Any = None, target: Any = None) -> Any:
+            if fullname == 'autospire.replay_next.budget' and legacy_logs is not None:
+                return importlib.util.spec_from_loader(fullname, _LegacyExceptionLoader())
             if portable and fullname.startswith(("autospire.game.automatic", "autospire.game.observation",
                                                   "autospire.encoding", "autospire.policy", "autospire.training",
                                                   "autospire.replay_next.projection")):
@@ -31,12 +95,26 @@ def isolated_replay(package_path: Path, engine: Path) -> dict[str, Any]:
                                     "autospire.replay_next.budget", "autospire.replay_next.alignment",
                                     "autospire.replay_next.candidates", "autospire.replay_next.source_names",
                                     "autospire.replay_next.recovery", "autospire.replay_next.preparation",
-                                    "autospire.replay_next.crystal", "z3")):
+                                    "autospire.replay_next.crystal", "autospire.replay_next.scheduling",
+                                    "autospire.replay_next.initialization", "autospire.replay_next.probe_cache",
+                                    "autospire.replay_next.heuristics", "autospire.replay_next.search_state",
+                                    "autospire.replay_next.search_cache",
+                                    "autospire.replay_next.search_reuse", "z3")):
                 raise RuntimeError("forbidden playback import: " + fullname)
 
     def deny_sources(event: str, args: tuple[Any, ...]) -> None:
         if event == "open" and isinstance(args[0], (str, bytes, os.PathLike)):
             if os.fsdecode(args[0]).endswith((".jsonl", ".jsonl.gz")):
+                if identity_active and legacy_logs is not None and Path(os.fsdecode(args[0])).resolve() in legacy_logs:
+                    flags = args[2]
+                    if not flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND):
+                        frame: FrameType | None = sys._getframe()
+                        codes = set()
+                        while frame is not None:
+                            codes.add(frame.f_code)
+                            frame = frame.f_back
+                        if identity_code in codes and hash_code in codes:
+                            return
                 raise RuntimeError("source log access during isolated playback")
 
     sys.meta_path.insert(0, NoCompiler())
@@ -47,7 +125,31 @@ def isolated_replay(package_path: Path, engine: Path) -> dict[str, Any]:
     # Old immutable snapshots predate this memory-saving option and remain auditable.
     options = ({'retain_observations': False}
                if 'retain_observations' in inspect.signature(replay_package).parameters else {})
-    result = replay_package(package_path, engine, **options)
+    if legacy_logs is not None:
+        from autospire.replay_next import artifacts
+        original_identities = artifacts.identities
+        identity_code = original_identities.__code__
+        hash_code = getattr(artifacts, 'file_hash').__code__
+        frozen_source = engine.resolve().parent / 'snapshot/src'
+        if not all(Path(code.co_filename).resolve().is_relative_to(frozen_source)
+                   for code in (identity_code, hash_code)):
+            raise ValueError('legacy identity implementation is not frozen')
+
+        def checked_identities(*args: Any, **kwargs: Any) -> Any:
+            nonlocal identity_active
+            identity_active = True
+            try:
+                return original_identities(*args, **kwargs)
+            finally:
+                identity_active = False
+
+        artifacts.identities = checked_identities
+        try:
+            result = replay_package(package_path, engine, **options)
+        finally:
+            artifacts.identities = original_identities
+    else:
+        result = replay_package(package_path, engine, **options)
     if portable:
         return dict(status=result['replay_status'], seconds=result['replay_seconds'],
                     digest=result['digest'], completed_combats=result['completed_combats'],

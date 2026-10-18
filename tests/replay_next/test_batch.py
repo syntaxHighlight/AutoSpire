@@ -181,11 +181,10 @@ def test_compiler_verifier_and_exporter_caches_have_distinct_dependencies():
     assert export_identity(package, "exporter-1", {}) != export_identity(package, "exporter-2", {})
 
 
-def test_frozen_compiler_includes_candidate_scheduler(tmp_path):
+def test_frozen_compiler_includes_candidate_scheduler(tmp_path: Path, runtime_engine: Path) -> None:
     from autospire.replay_next.artifacts import CODE, prepare_snapshot
 
-    engine = tmp_path / 'engine'
-    engine.mkdir()
+    engine = runtime_engine
     snapshot = prepare_snapshot(tmp_path / 'output', engine)
     assert 'replay_next/scheduling.py' in CODE['compiler']
     assert 'replay_next/crystal.py' in CODE['compiler']
@@ -201,11 +200,12 @@ assert Path(scheduling.__file__).is_relative_to(Path(sys.argv[1]))
                    check=True, timeout=30)
 
 
-def test_solver_version_changes_build_identity_without_changing_playback(tmp_path, monkeypatch):
+def test_solver_version_changes_build_identity_without_changing_playback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime_engine: Path,
+) -> None:
     from autospire.replay_next import artifacts
 
-    engine = tmp_path / 'engine'
-    engine.mkdir()
+    engine = runtime_engine
     dotnet = tmp_path / 'dotnet'
     dotnet.write_bytes(b'fixed runtime')
     original = artifacts.identities(engine, dotnet=dotnet)

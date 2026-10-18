@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from autospire.game.engine import ActionRejected, EngineError
+from autospire.game.wire import ProtocolError
 from autospire.replay_next.budget import Budget, BudgetExceeded
 from autospire.replay_next.candidates import BindingError, CompilationError
 from autospire.replay_next.compilation.session import SourceCompiler
@@ -48,10 +49,10 @@ def run_attempt(create: Callable[[], SourceCompiler]) -> Attempt:
     """Translate execution errors once; a source reload is not a new candidate."""
     try:
         compiler = create()
-    except (EngineError, BudgetExceeded) as error:
+    except (EngineError, BudgetExceeded, ProtocolError) as error:
         return Attempt(None, fault(error))
     try:
-        resume_index = 0
+        resume_index = compiler.resume_index
         while True:
             try:
                 compiler.run(resume_index)
@@ -92,6 +93,8 @@ class Scheduled:
 class BuildPlan:
     bindings: dict[str, int]
     locked: tuple[str, ...] | None = None
+    reason: str = "initial"
+    divergence_index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -128,7 +131,8 @@ def schedule(execute: Callable[[BuildPlan], Attempt], *, budget: Budget,
     while True:
         started = time.monotonic()
         used_before, reloads_before = budget.used, budget.reloads
-        result = execute(BuildPlan(dict(plan), locked))
+        result = execute(BuildPlan(dict(plan), locked,
+            reason=recommendation["reason"], divergence_index=recommendation.get("divergence_index")))
         compiler, outcome = result.compiler, result.outcome
         progress = compiler.prefix.source_index if compiler is not None and compiler.prefix is not None else -1
         improved = progress > (best.prefix.source_index if best is not None and best.prefix is not None else -1)
@@ -211,7 +215,7 @@ def schedule(execute: Callable[[BuildPlan], Attempt], *, budget: Budget,
         else:
             assert next_plan is not None
             plan = next_plan
-            recommendation = dict(reason='binding_backtrack', parent_prefix_index=progress,
+            recommendation = dict(reason='binding_backtrack', divergence_index=choice.index, parent_prefix_index=progress,
                                   parent_locked_epochs=list(locked) if locked is not None else None,
                                   at=compiler.at['index'])
             backtracks += 1

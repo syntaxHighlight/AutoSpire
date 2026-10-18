@@ -2,20 +2,23 @@
 
 import time
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from autospire.game.engine import EngineClient, EngineError
-from autospire.game.wire import ProtocolError
-from autospire.replay_next.budget import BudgetExceeded
+from autospire.game.wire import BudgetExceeded, ProtocolError
 
 
 class ReplayEngineHost:
     def __init__(self, engine: Path, *, reuse: bool = False, timeout: float = 30,
-                 max_sessions: int = 64) -> None:
+                 max_sessions: int = 64, replay_wire_profile: str = "full") -> None:
         if type(reuse) is not bool or type(max_sessions) is not int or max_sessions < 1:
             raise ValueError("invalid replay host configuration")
         self.engine, self.reuse, self.timeout = engine, reuse, timeout
+        if replay_wire_profile not in {"full", "compact_v1"}:
+            raise ValueError("invalid replay wire profile")
+        self.replay_wire_profile = replay_wire_profile
         self.max_sessions = max_sessions
         self._client: EngineClient | None = None
         self._active: ReplaySession | None = None
@@ -40,7 +43,8 @@ class ReplayEngineHost:
         if self._client is None:
             self._client = EngineClient(self.engine, timeout=remaining, allow_replay_checkpoints=True,
                                         allow_replay_reconstruction=True,
-                                        allow_replay_session_reuse=self.reuse and not fresh)
+                                        allow_replay_session_reuse=self.reuse and not fresh,
+                                        replay_wire_profile=self.replay_wire_profile)
             self.launches += 1
             self._completed = 0
         client = self._client
@@ -139,6 +143,9 @@ class ReplaySession:
         return self._client.pid
 
     def request(self, command: dict[str, Any]) -> dict[str, Any]:
+        return self._call(lambda client: client.request(command))
+
+    def _call(self, operation: Callable[[EngineClient], dict[str, Any]]) -> dict[str, Any]:
         if self._released or self._host._active is not self:
             raise ProtocolError("replay session has been released")
         if self.failed:
@@ -150,12 +157,28 @@ class ReplaySession:
             if remaining <= 0:
                 raise BudgetExceeded("budget_exhausted: replay session deadline expired")
             self._client.timeout = remaining
-            response = self._client.request(command)
+            response = operation(self._client)
             self._current = self._client.current
             return response
         except BaseException:
             self.failed = True
             raise
+
+    @property
+    def last_search_restore(self) -> dict[str, Any] | None:
+        return self._client.last_search_restore
+
+    def capture_search_checkpoint(self, *, source_sha256: str, prefix_sha256: str,
+                                  execution_identity: str) -> dict[str, Any]:
+        return self._call(lambda client: client.capture_search_checkpoint(
+            source_sha256=source_sha256, prefix_sha256=prefix_sha256,
+            execution_identity=execution_identity))
+
+    def import_search_checkpoint(self, payload: str, *, source_sha256: str,
+                                 prefix_sha256: str, execution_identity: str) -> dict[str, Any]:
+        return self._call(lambda client: client.import_search_checkpoint(
+            payload, source_sha256=source_sha256, prefix_sha256=prefix_sha256,
+            execution_identity=execution_identity))
 
     def restore_replay_checkpoint(self, checkpoint_id: str, *, expected_epoch: int) -> dict[str, Any]:
         return self.request(dict(cmd="restore_replay_checkpoint", checkpoint_id=checkpoint_id,

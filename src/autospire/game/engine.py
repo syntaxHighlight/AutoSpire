@@ -12,6 +12,8 @@ from typing import Any, TextIO
 
 from autospire.game import diagnostics
 from autospire.game.actions import ActionSpace
+from autospire.game.replay_wire import VERSION as REPLAY_WIRE_VERSION
+from autospire.game.replay_wire import ReplayWireDecoder
 from autospire.game.wire import ProtocolError, decision_response
 
 
@@ -45,11 +47,18 @@ class EngineClient:
         allow_replay_reconstruction: bool = False,
         allow_run_reuse: bool = False,
         allow_replay_session_reuse: bool = False,
+        replay_wire_profile: str = "full",
     ) -> None:
         if type(allow_run_reuse) is not bool:
             raise ValueError("allow_run_reuse must be a boolean")
         if allow_run_reuse and (allow_replay_checkpoints or allow_replay_reconstruction):
             raise ValueError("run reuse cannot share a replay checkpoint client")
+        if replay_wire_profile not in {"full", "compact_v1"}:
+            raise ValueError("unsupported replay wire profile")
+        if replay_wire_profile != "full" and not allow_replay_checkpoints:
+            raise ValueError("compact replay wire requires a checkpoint client")
+        self.last_search_restore: dict[str, Any] | None = None
+        self._replay_wire: ReplayWireDecoder | None = None
         self.timeout = timeout
         self.allow_debug = allow_debug
         self.allow_replay_checkpoints = allow_replay_checkpoints
@@ -70,13 +79,16 @@ class EngineClient:
         self.stderr: deque[str] = deque(maxlen=100)
         engine = engine.resolve()
         diagnostics.emit("engine_launch", engine=str(engine), timeout=timeout)
+        environment = dict(os.environ, DOTNET_ROLL_FORWARD="LatestPatch",
+                           STS2_LIB=str(engine / "lib"))
+        environment.pop("STS2_GAME_DIR", None)
         self._process = subprocess.Popen(
             [
                 os.environ.get("AUTOSPIRE_DOTNET", "dotnet"),
                 str(engine / "src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll"),
             ],
             cwd=engine,
-            env=dict(os.environ, DOTNET_ROLL_FORWARD="LatestPatch"),
+            env=environment,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -97,6 +109,7 @@ class EngineClient:
             if ready.get("type") != "ready":
                 raise EngineError("missing ready handshake")
             self._replay_evidence_profiles = ready.get("replay_evidence_profiles", [])
+            self._replay_search_checkpoint_version = ready.get("replay_search_checkpoint_version")
             self._automatic_version = ready.get("automatic_advance_version")
             self._replay_execution_version = ready.get("replay_execution_version")
             if allow_replay_session_reuse:
@@ -107,6 +120,19 @@ class EngineClient:
                 version = ready.get("run_reuse_version")
                 if type(version) is not int or version != RUN_REUSE_VERSION:
                     raise EngineError("engine does not support run reuse version 1")
+            if replay_wire_profile == "compact_v1":
+                if (type(ready.get("replay_wire_version")) is not int
+                        or ready.get("replay_wire_version") != REPLAY_WIRE_VERSION):
+                    raise ProtocolError("engine does not support compact replay wire")
+                assert self._process.stdin is not None
+                self._process.stdin.write(json.dumps(dict(
+                    cmd="configure_replay_wire", version=REPLAY_WIRE_VERSION)) + "\n")
+                self._process.stdin.flush()
+                configured = self._receive()
+                if (type(configured.get("version")) is not int
+                        or configured != dict(type="replay_wire_configured", version=REPLAY_WIRE_VERSION)):
+                    raise ProtocolError("invalid replay wire negotiation response")
+                self._replay_wire = ReplayWireDecoder()
             diagnostics.emit("engine_ready")
         except BaseException as exc:
             diagnostics.failure(exc, stage="engine_handshake", stderr=list(self.stderr))
@@ -135,6 +161,9 @@ class EngineClient:
             if not line.startswith("{"):
                 continue
             response: dict[str, Any] = json.loads(line)
+            decoder = getattr(self, "_replay_wire", None)
+            if decoder is not None:
+                response = decoder.decode(response)
             if response.get("type") == "error":
                 error = (ActionRejected if response.get("replay_rejection") is True
                          and response.get("error_kind") != "fault"
@@ -145,6 +174,11 @@ class EngineClient:
                 failure = error(message)
                 failure.response = response
                 raise failure
+            receipt = response.pop("replay_search_restore", None)
+            if receipt is not None:
+                if not isinstance(receipt, dict):
+                    raise ProtocolError("invalid search restore receipt")
+                self.last_search_restore = receipt
             return decision_response(response)
 
     def request(self, command: dict[str, Any]) -> dict[str, Any]:
@@ -244,6 +278,19 @@ class EngineClient:
                          or self.allow_debug and self.current and self.current.get("replay_evidence"))
                         or set(command) != {"cmd", "orders"}):
                     raise ProtocolError("crystal preview requires a private replay session")
+            if operation in {"capture_search_checkpoint", "import_search_checkpoint"}:
+                required = {"cmd", "source_sha256", "prefix_sha256", "execution_identity"}
+                if operation == "import_search_checkpoint":
+                    required.add("payload")
+                if set(command) != required:
+                    raise ProtocolError("unsupported search checkpoint arguments")
+                self._search_identity(command["source_sha256"], command["prefix_sha256"],
+                                      command["execution_identity"])
+                if self._replay_search_checkpoint_version != 1:
+                    raise ProtocolError("search checkpoint capability unavailable")
+                if operation == "import_search_checkpoint" and (
+                        not isinstance(command["payload"], str) or not command["payload"]):
+                    raise ProtocolError("invalid search checkpoint payload")
             if operation == "import_reconstruction_reload":
                 if not self.allow_replay_reconstruction or not self._replay_reconstruction_started:
                     raise ProtocolError("reconstruction checkpoints are not enabled")
@@ -270,7 +317,8 @@ class EngineClient:
                 operation
                 not in {"start_run", "action", "replay_action", "advance", "get_map", "quit", "restore_replay_checkpoint",
                         "restore_reconstruction_checkpoint", "reload_reconstruction_checkpoint",
-                        "import_reconstruction_reload", "end_replay_session", "replay_crystal_rewards"}
+                        "import_reconstruction_reload", "end_replay_session", "replay_crystal_rewards",
+                        "capture_search_checkpoint", "import_search_checkpoint"}
                 and not self.allow_debug
             ):
                 raise ProtocolError("debug command is not a policy operation")
@@ -288,8 +336,13 @@ class EngineClient:
                 legal.validate_command(command)
             previous = self.current
             self.current = None
+            if operation in {"start_run", "end_replay_session"}:
+                self.last_search_restore = None
             assert self._process.stdin is not None
             try:
+                decoder = getattr(self, "_replay_wire", None)
+                if decoder is not None:
+                    decoder.prepare(command)
                 wire_command = command
                 if self.allow_replay_session_reuse:
                     if operation == "start_run":
@@ -320,7 +373,7 @@ class EngineClient:
                     self._replay_checkpoints_started = checkpoint_start
                     self._replay_reconstruction_started = reconstruction_start
                 self.current = (
-                    previous if command.get("cmd") in {"get_map", "autospire_catalog", "replay_crystal_rewards"}
+                    previous if command.get("cmd") in {"get_map", "autospire_catalog", "replay_crystal_rewards", "capture_search_checkpoint"}
                     or response.get('type') == 'reconstruction_transfer' else response
                 )
                 return response
@@ -335,6 +388,31 @@ class EngineClient:
     @property
     def pid(self) -> int:
         return self._process.pid
+
+    def capture_search_checkpoint(self, *, source_sha256: str, prefix_sha256: str,
+                                  execution_identity: str) -> dict[str, Any]:
+        identity = self._search_identity(source_sha256, prefix_sha256, execution_identity)
+        if getattr(self, "_replay_search_checkpoint_version", None) != 1:
+            return dict(type="search_checkpoint", supported=False, reason="capability_unavailable")
+        return self.request(dict(cmd="capture_search_checkpoint", **identity))
+
+    def import_search_checkpoint(self, payload: str, *, source_sha256: str,
+                                 prefix_sha256: str, execution_identity: str) -> dict[str, Any]:
+        identity = self._search_identity(source_sha256, prefix_sha256, execution_identity)
+        if getattr(self, "_replay_search_checkpoint_version", None) != 1:
+            raise ProtocolError("search checkpoint capability unavailable")
+        if not isinstance(payload, str) or not payload:
+            raise ProtocolError("invalid search checkpoint payload")
+        self.last_search_restore = None
+        return self.request(dict(cmd="import_search_checkpoint", payload=payload, **identity))
+
+    def _search_identity(self, source: str, prefix: str, execution: str) -> dict[str, str]:
+        if not self.allow_replay_reconstruction or not self._replay_reconstruction_started:
+            raise ProtocolError("search checkpoint requires private reconstruction")
+        if any(not isinstance(value, str) or not value.strip() or len(value) > 256
+               for value in (source, prefix, execution)):
+            raise ProtocolError("search identity must be nonempty")
+        return dict(source_sha256=source, prefix_sha256=prefix, execution_identity=execution)
 
     def restore_replay_checkpoint(
         self, checkpoint_id: str, *, expected_epoch: int
@@ -380,6 +458,7 @@ class EngineClient:
 
     def close(self) -> None:
         self.current = None
+        self.last_search_restore = None
         if self._process.stdin and not self._process.stdin.closed:
             self._process.stdin.close()
         try:

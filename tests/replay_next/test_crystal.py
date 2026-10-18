@@ -11,6 +11,20 @@ from autospire.replay_next.crystal import Board, CrystalSearch, Item, requiremen
 from autospire.replay_next.preparation import SourcePreparation
 
 
+def test_ready_candidates_never_fill_a_page_by_solving() -> None:
+    from autospire.replay_next.crystal import HybridCrystalSearch
+
+    board = Board(frozenset({0, 1}), 1, (
+        Item((0,), 'Gold', None, 10), Item((1,), 'Gold', None, 30)))
+    search = HybridCrystalSearch(board, {'Gold': 1})
+    assert search.ready_candidates(0, 64) == []
+    first = search.candidate(0, Budget(seconds=10))
+    ready = search.ready_candidates(0, 64)
+    assert ready[0] == first
+    assert search.ready_candidates(len(ready), 64) == []
+    assert search.ready_candidates(0, 1) == [first]
+
+
 def signature(board, path):
     clicks = {c.index: c for c in board.clicks()}
     visible = set(range(121)) - board.hidden

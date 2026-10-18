@@ -21,6 +21,10 @@ class ProtocolError(ValueError):
     pass
 
 
+class BudgetExceeded(ValueError):
+    """A shared operation deadline or logical work allowance was exhausted."""
+
+
 def decision_response(raw: dict[str, Any]) -> dict[str, Any]:
     extension = raw.get("autospire")
     if not isinstance(extension, dict):

@@ -1,0 +1,11 @@
+# Native search checkpoint vertical slice
+
+`tests/game/test_search_checkpoint.py` passed all 6 tests against `validated-build.json`: capture at an actual ordinary combat entrance; repeat capture; reject capture after a player action; two fresh process imports; recapture with complete normalized native LiveSave equality; execute the same suffix through the complete combat to its reward decision and compare every canonical observation and operation receipt. Five additional imports reject mismatched source, prefix, execution identity, full start, and corrupted payload digest. Native reload and source restore counters remain zero; import itself correctly reports executed=false.
+
+The native saved-map default inversion is documented in `native-map-default.il`: constructor stores true, but JsonIgnore.Condition=2 omits false. Search-only loading explicitly restores omitted false fields before native initialization. The test contains 48 explicit true and 11 omitted false map points and compares the entire native save after restoration. Ordinary source reload and immutable bookmark JSON/digests remain untouched.
+
+`first-entrance.json` points to a bounded 300754-byte exploratory payload and logical frame under `.local/replay-performance-next/search-checkpoint`. It predates the final full-envelope 64 MiB bound, and its embedded headless identity intentionally prevents import into later builds. Capture a fresh payload when testing the final build. The payload is not an external replay artifact and contains 29 position-proven references and 3 immutable bookmarks.
+
+New transport commands are private and capability-gated. Default startup only retains canonical start JSON; headless hashing and the narrowly scoped reload-suppression patch are deferred until capture/import. Source, prefix, execution, actual headless/game/runtime, and full start identities are checked. Snapshot UTF-8 envelope and retained bookmarks are bounded to 64 MiB and 256 bookmarks. Unsupported native object positions yield a capture miss; accepted corrupt payloads or failed restores are faults.
+
+Parent-owned paired Python state integration and search scheduling remain separate acceptance requirements; these native results alone do not complete issue 09 or establish issue 10 performance gains.

@@ -126,3 +126,19 @@ def test_missing_or_invalid_native_potion_previews_fail_explicitly(preview):
     board = Board(frozenset({0}), 1, (Item((0,), 'Potion', 'Common', 0),))
     with pytest.raises(CompilationError, match='potion preview'):
         search_bitmap(board, {}, Budget(), required_potions=('A',), potion_previews=preview)
+
+
+def test_final_geometry_limit_and_top_k_preserve_baseline_representatives() -> None:
+    board = Board(frozenset({0, 1, 11, 12}), 2, (
+        Item((0,), 'Gold', None, 10), Item((1,), 'Gold', None, 10),
+        Item((11, 12), 'Gold', None, 30)))
+    limited = search_bitmap(board, {}, Budget(seconds=10), max_states=10)
+    assert (limited.stop_reason, limited.expanded, limited.generated, limited.peak_states) == (
+        'state_limit', 8, 25, 10)
+    assert [(c.path, c.completed) for c in limited.candidates] == [
+        ((0, 22), (0,)), ((2, 22), (1,)), ((0, 2), (0, 1)), ((2, 0), (1, 0)),
+        ((0, 23), (0, 1, 2)), ((0, 3), (0, 2, 1)),
+        ((2, 23), (1, 0, 2)), ((2, 1), (1, 2, 0)),
+    ]
+    top = search_bitmap(board, {}, Budget(seconds=10), max_candidates=2)
+    assert [(c.path, c.completed) for c in top.candidates] == [((0, 22), (0,)), ((2, 22), (1,))]

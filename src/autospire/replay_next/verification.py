@@ -11,8 +11,22 @@ from autospire.replay_next.host import ReplayEngineHost
 
 
 def digest(value: Any) -> str:
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
-                                    allow_nan=False).encode()).hexdigest()
+    return hashlib.sha256(_json_bytes(value)).hexdigest()
+
+
+def _json_bytes(value: Any) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+
+
+def _array_digest(*parts: bytes) -> str:
+    """Hash the original JSON array, reusing already encoded elements verbatim."""
+    result = hashlib.sha256(b'[')
+    for index, part in enumerate(parts):
+        if index:
+            result.update(b',')
+        result.update(part)
+    result.update(b']')
+    return result.hexdigest()
 
 
 def canonical_state(frame: dict[str, Any]) -> dict[str, Any]:
@@ -117,15 +131,15 @@ class Transcript:
         self._capture_continuities: dict[str, int] = {}
         self.cache_adjacent = cache_adjacent
         self._frame: dict[str, Any] | None = None
-        self._state: dict[str, Any] | None = None
+        self._state: bytes | None = None
 
-    def _canonical(self, frame: dict[str, Any]) -> dict[str, Any]:
+    def _canonical(self, frame: dict[str, Any]) -> bytes:
         # Executor replaces wire frames; its consumers treat them as read-only.
         # A strong reference prevents id reuse, and only the adjacent frame lives here.
         if self.cache_adjacent and frame is self._frame:
             assert self._state is not None
             return self._state
-        state = canonical_state(frame)
+        state = _json_bytes(canonical_state(frame))
         if self.cache_adjacent:
             self._frame, self._state = frame, state
         return state
@@ -140,7 +154,9 @@ class Transcript:
         if instruction['op'] == 'restore':
             self._frame = self._state = None
         before_state, after_state = self._canonical(before), self._canonical(after)
-        self.digest = digest([self.digest, command, before_state, after_state, scope])
+        command_bytes = _json_bytes(command)
+        self.digest = _array_digest(_json_bytes(self.digest), command_bytes,
+                                    before_state, after_state, _json_bytes(scope))
         if instruction['op'] == 'restore':
             self._frame = self._state = None
         self.positions.append(self.digest)
@@ -158,9 +174,9 @@ class Transcript:
                                   effective_path=True)
             stable_scope['save'] = dict(content=saved['content'], protocol={
                 k: v for k, v in saved['protocol'].items() if k not in {'epoch', 'old_epoch'}})
-        self.steps.append(digest([command,
-            None if instruction['op'] == 'restore' else before_state,
-            after_state, stable_scope]))
+        self.steps.append(_array_digest(command_bytes,
+            b'null' if instruction['op'] == 'restore' else before_state,
+            after_state, _json_bytes(stable_scope)))
 
 
 def verify_program(program: dict[str, Any], engine: Path, *, timeout: float = 30,
@@ -168,10 +184,11 @@ def verify_program(program: dict[str, Any], engine: Path, *, timeout: float = 30
                    expected_steps: list[str] | None = None,
                    retain_observations: bool = False,
                    host: ReplayEngineHost | None = None,
-                   cache_adjacent: bool = False) -> dict[str, Any]:
+                   cache_adjacent: bool = False, replay_wire_profile: str = 'full') -> dict[str, Any]:
     transcript = Transcript(cache_adjacent=cache_adjacent, collect_steps=expected_steps is not None)
     result = replay_program(program, engine, timeout=timeout,
                             retain_observations=retain_observations, observer=transcript.observe,
+                            replay_wire_profile=replay_wire_profile,
                             **(dict(host=host) if host is not None else {}))
     if expected_digest is not None and transcript.digest != expected_digest:
         raise ReplayMismatch('independent replay result mismatch')

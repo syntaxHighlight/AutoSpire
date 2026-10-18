@@ -13,6 +13,7 @@ from typing import Any
 
 from jsonschema import ValidationError  # type: ignore[import-untyped]
 
+from autospire.game.runtime import RUNTIME_MANIFEST_VERSION, runtime_files
 from autospire.replay.snapshot import copy_files, file_hash
 from autospire.replay_next.ir import validate_program
 from autospire.replay_next.verification import digest, verify_program
@@ -26,14 +27,16 @@ CODE = dict(
               "replay_next/initialization.py", "replay_next/probe_cache.py", "replay_next/budget.py", "replay_next/candidates.py",
               "replay_next/crystal.py", "replay_next/crystal_bitmap.py", "replay_next/crystal_rewards.py",
               "replay_next/compilation/session.py", "replay_next/compilation/actions.py",
-              "replay_next/compilation/combat.py",
+              "replay_next/compilation/combat.py", "replay_next/search_state.py", "replay_next/search_cache.py",
+              "replay_next/search_reuse.py",
               "replay_next/alignment.py", "replay_next/recovery.py", "replay_next/preparation.py",
               "replay_next/source_names.py", "replay_next/title_aliases.json",
               "replay/evidence/source_inputs.py", "replay/evidence/source_ending.py",
               "replay/profiles.py", "replay/validation/admission.py",
               "replay/validation/compatibility.py", "game/automatic.py"),
     executor=("replay_next/execution.py", "replay_next/host.py", "replay_next/artifacts.py", "replay/snapshot.py",
-              "game/actions.py", "game/engine.py", "game/wire.py", "game/diagnostics.py"),
+              "game/actions.py", "game/engine.py", "game/wire.py", "game/diagnostics.py", "game/runtime.py",
+              "game/replay_wire.py"),
     policy=("replay_next/ir.py", "replay_next/verification.py"),
     worker=("replay_next/worker.py", "replay_next/lane.py"),
 )
@@ -75,8 +78,9 @@ def identities(engine: Path, *, dotnet: Path | None = None) -> dict[str, str]:
     code['compiler'] = digest([code['compiler'], code.pop('worker'), solver])
     return dict(
         **code,
-        engine=digest({str(p.relative_to(engine)): file_hash(p)
-                       for p in sorted(engine.rglob("*")) if p.is_file()}),
+        engine_manifest=RUNTIME_MANIFEST_VERSION,
+        engine=digest(dict(version=RUNTIME_MANIFEST_VERSION,
+                           files={p: file_hash(source) for p, source in runtime_files(engine).items()})),
         protocol=RECORD_PROTOCOL,
         environment=digest({"python": platform.python_version(),
                             "jsonschema": importlib.metadata.version("jsonschema"),
@@ -90,7 +94,7 @@ def prepare_snapshot(output: Path, engine: Path) -> Path:
         raise ValueError('snapshot store cannot be inside the engine directory')
     files = {"snapshot/src/autospire/" + p: source
              for p, source in source_files(sum(CODE.values(), ())).items()}
-    files.update({"engine/" + str(p.relative_to(engine)): p for p in engine.rglob("*") if p.is_file()})
+    files.update({"engine/" + p: source for p, source in runtime_files(engine).items()})
     fingerprints = {p: file_hash(source) for p, source in files.items()}
     snapshot = output / "snapshots" / digest(fingerprints)
     snapshot.parent.mkdir(parents=True, exist_ok=True)
@@ -102,7 +106,9 @@ def prepare_snapshot(output: Path, engine: Path) -> Path:
 
 def _publish_snapshot(snapshot: Path, files: dict[str, Path], fingerprints: dict[str, str]) -> None:
     if snapshot.exists():
-        if (json.loads((snapshot / "snapshot.json").read_text()) != fingerprints
+        if ({"engine/" + p for p in runtime_files(snapshot / "engine")}
+                != {p for p in fingerprints if p.startswith("engine/")}
+                or json.loads((snapshot / "snapshot.json").read_text()) != fingerprints
                 or any(file_hash(snapshot / p) != sha for p, sha in fingerprints.items())):
             raise ValueError("frozen runtime files changed")
     else:
@@ -137,6 +143,8 @@ def source_report(source: dict[str, Any], package: dict[str, Any] | None = None,
                       search_attempts=compilation["search_attempts"], failure_at=compilation["failure_at"],
                       failure_kind=compilation.get("failure_kind"),
                       search_backtracks=compilation.get("search_backtracks", 0))
+        if 'search_reuse' in compilation:
+            report['search_reuse'] = compilation['search_reuse']
         if not reused:
             report.update(compile_seconds=compilation["timings"]["compile"],
                           verification_seconds=compilation["timings"]["verification"])
@@ -176,7 +184,8 @@ def make_package(result: dict[str, Any], versions: dict[str, str], key: str) -> 
     return dict(format=PACKAGE_FORMAT, program=program, ir_sha256=digest(program), compile_key=key,
                 compilation={k: result[k] for k in ("status", "error", "failure_at", "search_attempts", "timings",
                                                     "discarded_attempts", "preparation", "search_backtracks", "failure_kind",
-                                                    "search_failures", "search_trace", "reload_attempts") if k in result},
+                                                    "search_failures", "search_trace", "reload_attempts",
+                                                    "search_reuse") if k in result},
                 verification=dict(key=verification_key(program, versions),
                                   identity=verification_identity(versions),
                                   digest=result["digest"], guarantees=result["validation"],

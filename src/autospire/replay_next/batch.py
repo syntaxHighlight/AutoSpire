@@ -140,7 +140,8 @@ def _run_locked(config: dict[str, Any], root: Path, *,
                    time_budget=config["worker_timeout"] * 0.75, recovery=config["recovery"] == "auto",
                    reload_limit=config["reload_limit"], backtrack_limit=config["backtrack_limit"],
                    initialization=config.get("initialization", "off"))
-    for key in ('session_reuse', 'cache_adjacent', 'probe_cache', 'replay_evidence_profile'):
+    for key in ('session_reuse', 'cache_adjacent', 'probe_cache', 'replay_evidence_profile',
+                'replay_wire_profile', 'search_reuse'):
         if config.get(key):
             options[key] = config[key]
     persistent = bool(config.get('session_reuse'))

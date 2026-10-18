@@ -7,6 +7,7 @@ advance the native RNG. All accepted paths still need native reward validation.
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from heapq import nsmallest
 from typing import TYPE_CHECKING, Any, Literal
 
 from autospire.replay_next.budget import Budget
@@ -119,8 +120,8 @@ def search_bitmap(
 
     def result(reason: Literal['complete', 'time_limit', 'node_limit', 'state_limit']) -> BitmapResult:
         budget.check()
-        ordered = sorted(found.values(), key=lambda s: (
-            len(s.sequence), hint_errors(s), -score(s), s.sequence))[:max_candidates]
+        ordered = nsmallest(max_candidates, found.values(), key=lambda s: (
+            len(s.sequence), hint_errors(s), -score(s), s.sequence))
         return BitmapResult(tuple(BitmapCandidate(s.path, s.sequence) for s in ordered), reason,
                             expanded, generated, peak, time.monotonic() - started)
 
@@ -128,6 +129,8 @@ def search_bitmap(
     for depth in range(board.remaining):
         successors: dict[tuple[int, tuple[int, ...]], _State] = {}
         final = depth + 1 == board.remaining
+        final_geometry: set[tuple[int, tuple[int, ...]]] = set()
+        final_validity: dict[tuple[int, ...], bool] = {}
         for state in frontier:
             budget.check()
             if time.monotonic() >= deadline:
@@ -151,16 +154,26 @@ def search_bitmap(
                 if prefixes is not None and tuple(i for i in sequence if i in potions) not in prefixes:
                     continue
                 key = (revealed, sequence)
-                if key in successors:
+                geometry_count = len(final_geometry) if final else len(successors)
+                if key in (final_geometry if final else successors):
                     continue
-                if len(successors) >= max_states:
+                if geometry_count >= max_states:
                     return result('state_limit')
-                nxt = _State(revealed, state.done | sum(1 << i for i in newly_complete),
-                             sequence, state.path + (index,))
-                successors[key] = nxt
-                peak = max(peak, len(successors))
-                if final and valid(nxt):
-                    found.setdefault(sequence, nxt)
+                peak = max(peak, geometry_count + 1)
+                if final:
+                    # Geometry still owns the limit, even when its effect sequence
+                    # was already checked. Keep only the first accepted path.
+                    final_geometry.add(key)
+                    if sequence in final_validity:
+                        continue
+                    nxt = _State(revealed, state.done | sum(1 << i for i in newly_complete),
+                                 sequence, state.path + (index,))
+                    final_validity[sequence] = valid(nxt)
+                    if final_validity[sequence]:
+                        found.setdefault(sequence, nxt)
+                else:
+                    successors[key] = _State(revealed, state.done | sum(1 << i for i in newly_complete),
+                                             sequence, state.path + (index,))
         if final:
             return result('complete')
         # Round-robin across effect sequences before allocating extra geometry.

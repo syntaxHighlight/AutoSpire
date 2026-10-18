@@ -80,3 +80,26 @@ def test_adjacent_cache_preserves_nested_capture_restore_transcript_and_input():
     independent = Transcript(cache_adjacent=True)
     independent.observe(*rows[0])
     assert independent.digest == reference.positions[0]
+
+
+def test_adjacent_encoding_preserves_frozen_json_digests() -> None:
+    from autospire.replay_next.verification import Transcript
+
+    first, second = frame(), frame(('c', 'd'))
+    first['autospire']['state']['player'].update(
+        label='中文\\"\n😀', amount=-0.0, scale=1e-20, values=[True, None, 3.5])
+    second['autospire']['state']['player'].update(label='é', amount=10.0)
+    trace = Transcript(cache_adjacent=True, collect_steps=True)
+    command = dict(op='action', action='select_cards', args={'indices': '0'})
+    receipt = dict(kind='action', parent=None, continuity=0, executed=True, completed=True)
+    trace.observe(command, first, second, receipt)
+    trace.observe(command, second, first, receipt)
+    # Produced by the frozen pre-optimization Transcript, not the new encoder.
+    assert trace.positions == [
+        'f102d17acb78be65a26d12706ad393d52228291ceec80cab8145d1d84b4e9e87',
+        'f6ffa79773f8e683f5142a83bbdf90cf34f174b924a39e6e35ecac192983a3ac',
+    ]
+    assert trace.steps == [
+        '70b3a1f551b0a487ad405c41ad9324ba7c448998718c5647fb00ca02e41e8975',
+        'c8afade7f2957f717d066cd10a009148fd3c13e23b583afc36ff01e9768edc66',
+    ]

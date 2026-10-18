@@ -28,6 +28,30 @@ def test_late_end_turn_can_own_multiple_selections_without_reordering_source():
     assert logs == original
 
 
+def test_event_reward_lookup_keeps_same_floor_prior_visits_and_excludes_future() -> None:
+    logs = rows(offer(1, 10), dict(t='room'), dict(t='acquire', c=10, id='A', source='event'),
+                offer(2, 10))
+    logs[1]['floor'] = 3
+    prepared = SourcePreparation(logs)
+    assert prepared.reward_offer(2) == logs[0]
+    assert prepared.reward_offer(2) == logs[0]
+
+
+@pytest.mark.parametrize('barrier', ['header', 'gap', 'remap'])
+def test_event_reward_lookup_cannot_cross_source_boundaries(barrier: str) -> None:
+    logs = rows(offer(1, 10), dict(t=barrier),
+                dict(t='acquire', c=10, id='A', source='event'))
+    assert SourcePreparation(logs).reward_offer(2) is None
+
+
+def test_event_reward_lookup_preserves_ambiguity_across_same_floor_visits() -> None:
+    logs = rows(offer(1, 10), dict(t='room'), offer(2, 10), dict(t='room'),
+                dict(t='acquire', c=10, id='A', source='event'))
+    logs[1]['floor'] = logs[3]['floor'] = 3
+    with pytest.raises(ValueError, match='ambiguous source card reward offer'):
+        SourcePreparation(logs).reward_offer(4)
+
+
 @pytest.mark.parametrize('barrier', [dict(t='play', auto=False), dict(t='potion_start'),
                                     dict(t='room'), dict(t='remap'), dict(t='turn'),
                                     dict(t='end_turn', side='enemy')])

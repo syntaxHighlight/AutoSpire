@@ -48,3 +48,28 @@ def test_large_capsule_probe_matches_real_opening_and_retains_ambiguity():
                           ['LARGE_CAPSULE', 'PRAYER_WHEEL', 'ART_OF_WAR'],
                           ['LARGE_CAPSULE', 'PRAYER_WHEEL', 'ART_OF_WAR']]
         assert client.request(command) == response, 'probe must release each native lifetime'
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize('opening', ['INITIAL_OPTIONS', 'LARGE_CAPSULE'])
+def test_projected_opening_matches_full_probe_without_regenerating_base_evidence(opening: str) -> None:
+    engine = os.environ.get('AUTOSPIRE_ENGINE')
+    if not engine:
+        pytest.skip('requires pinned native engine')
+    command = dict(cmd='replay_initialization_probe', character='Defect', seed='JWU648F0J3G1',
+                   ascension=0, first_act='UNDERDOCKS', relic_targets=[],
+                   candidates=[[], ['DEFECT3_EPOCH']], opening_choice=opening)
+    with EngineClient(Path(engine), timeout=30, allow_debug=True) as client:
+        full = client.request(command)
+        projected = client.request(dict(command, projection='opening_v1'))
+        field = 'opening_options' if opening == 'INITIAL_OPTIONS' else 'opening_relics'
+        assert projected == dict(type='replay_initialization_candidates', version=2,
+            projection='opening_v1', rows=[{'locked_epochs': row['locked_epochs'], field: row[field]}
+                                          for row in full['rows']])
+        base_command = {key: value for key, value in command.items() if key != 'opening_choice'}
+        base = client.request(dict(base_command, projection='base_v1'))
+        legacy = client.request(base_command)
+        assert base['version'] == 2 and base['projection'] == 'base_v1'
+        assert base['rows'] == legacy['rows']
+        assert base['content_support'] == legacy['content_support']
+        assert client.request(command) == full, 'projected probes must leave native lifetimes clean'

@@ -1,6 +1,7 @@
 """Coordinate source traversal, navigation and recovery in one compilation attempt."""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -60,7 +61,10 @@ class SourceCompiler:
         crystal_searches: dict[Any, HybridCrystalSearch] | None = None,
         cache_adjacent: bool = False,
         crystal_context: Any = None,
+        search_capture: Callable[["SourceCompiler", int], None] | None = None,
     ) -> None:
+        self.search_capture = search_capture
+        self.resume_index = 0
         self.logs = logs
         self.executor = executor
         self.budget = budget
@@ -82,7 +86,6 @@ class SourceCompiler:
         self.combat_inputs = CombatInputs(self)
         self.settled_combats: set[tuple[Any, ...]] = set()
         self.prefix: ExecutablePrefix | None = None
-        self.prefixes: list[ExecutablePrefix] = []
         self.at = location(logs[0], 0)
         self.act_starts = {e["act"]: e["floor"] for e in logs if e["t"] == "act"}
         self.source_recovery = source_recovery or SourceRecovery(logs)
@@ -123,6 +126,9 @@ class SourceCompiler:
                     preview_supported=None, preview_rejected=0, search=search.diagnostics)
         self.crystal_runs.append(info)
         conflicts: set[str] = set()
+        preview_response: dict[str, Any] | None = None
+        preview_start = rank
+        preview_count = 0
         while True:
             info['candidate'] = rank
             try:
@@ -133,17 +139,31 @@ class SourceCompiler:
             info['clicks'] = list(path)
             if not (expected or relics) or data.get('reward_preview_version') != 1:
                 break
-            response = self.executor.client.request(dict(cmd='replay_crystal_rewards',
-                orders=[list(completed_items(board, path))]))
-            matched = preview_matches(response, expected, relics)
+            if preview_response is None or rank >= preview_start + preview_count:
+                # Only page already generated paths. Filling a page must never
+                # cause speculative SMT work or consume another search attempt.
+                # Native previews clone once per order: avoid speculation on
+                # the common first-hit path, then amortize rejected candidates.
+                page_size = 1 if info['preview_rejected'] == 0 else 8
+                paths = search.ready_candidates(rank, min(page_size, 128 - info['preview_rejected']))
+                preview_start, preview_count = rank, len(paths)
+                preview_response = self.executor.client.request(dict(cmd='replay_crystal_rewards',
+                    orders=[list(completed_items(board, ready)) for ready in paths]))
+            response = preview_response
+            row_index = rank - preview_start
+            matched = preview_matches(response, expected, relics,
+                                      row_index=row_index, row_count=preview_count)
             info['preview_supported'] = matched is not None
             if matched is None:
-                info['preview_reason'] = response.get('reason', response.get('rows'))
+                rows = response.get('rows')
+                info['preview_reason'] = response.get('reason',
+                    [rows[row_index]] if isinstance(rows, list) else rows)
             if matched is not False:
                 break
             # Reject locally: no actions, checkpoint loads, or full-source rebuild.
             self.budget.check()
-            conflicts.update(preview_conflicts(response, expected, relics))
+            conflicts.update(preview_conflicts(response, expected, relics,
+                                              row_index=row_index, row_count=preview_count))
             info['preview_conflicts'] = sorted(conflicts)
             info['preview_rejected'] += 1
             rank += 1
@@ -181,7 +201,6 @@ class SourceCompiler:
         self.prefix = ExecutablePrefix(len(self.instructions), self.at['index'],
                                        self.transcript.digest, native_result,
                                        {k: v for k, v in self.executor.result().items() if k != "records"})
-        self.prefixes.append(self.prefix)
 
     def action(self, name: str, *, source_index: int | None = None, **args: Any) -> None:
         at = (self.at if source_index is None
@@ -379,6 +398,8 @@ class SourceCompiler:
         for index in range(start_index, len(self.logs)):
             event = self.logs[index]
             self.budget.check()
+            if self.search_capture is not None:
+                self.search_capture(self, index)
             if index < self.skip_until or index in self.consumed:
                 continue
             self.at = location(event, index, self.attempt)

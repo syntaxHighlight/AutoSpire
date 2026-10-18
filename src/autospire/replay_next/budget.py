@@ -3,9 +3,7 @@
 import time
 from dataclasses import dataclass, field
 
-
-class BudgetExceeded(ValueError):
-    pass
+from autospire.game.wire import BudgetExceeded as BudgetExceeded
 
 
 @dataclass

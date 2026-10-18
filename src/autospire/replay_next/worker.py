@@ -55,7 +55,8 @@ def execute_job(job_path: Path, host: ReplayEngineHost | None = None) -> int:
             try:
                 verify_program(package['program'], engine, timeout=options.get('timeout', 30),
                                expected_digest=package['verification']['digest'],
-                               cache_adjacent=options.get('cache_adjacent', False))
+                               cache_adjacent=options.get('cache_adjacent', False),
+                               replay_wire_profile=options.get('replay_wire_profile', 'full'))
             except Exception as exc:
                 report["verification_seconds"] = time.monotonic()-verify_started
                 raise verification_failure(exc) from exc
@@ -74,6 +75,8 @@ def execute_job(job_path: Path, host: ReplayEngineHost | None = None) -> int:
                               compile_seconds=result["timings"]["compile"], failure_at=result["at"],
                               failure_kind=result["failure_kind"], search_backtracks=result["search_backtracks"],
                               search_trace=result.get('search_trace', []))
+                if 'search_reuse' in result:
+                    report['search_reuse'] = result['search_reuse']
     except VerificationError as exc:
         report.update(compile_status="candidate", verification_status="failed", failure_kind=exc.failure_kind, error=str(exc))
     except CompilationError as exc:
@@ -106,7 +109,8 @@ def lane_main(*, verification: bool = False) -> int:
             if verification != (job.get('operation') == 'verify'):
                 raise ValueError('worker lane operation mismatch')
             if host is None and not verification:
-                host = ReplayEngineHost(engine, reuse=True, timeout=job['options'].get('timeout', 30))
+                host = ReplayEngineHost(engine, reuse=True, timeout=job['options'].get('timeout', 30),
+                                        replay_wire_profile=job['options'].get('replay_wire_profile', 'full'))
             elif host is not None and engine != host.engine:
                 raise ValueError('worker lane cannot switch engine snapshots')
             execute_job(job_path, host)

@@ -17,6 +17,10 @@ class NativeDecisions(Executor):
 
     def __init__(self, frames: list[dict[str, Any]]) -> None:
         self.records = []
+        self._actions = 0
+        self._automatic_actions = 0
+        self._completed_combats = 0
+        self.parent = None
         self.failed = False
         self.frames = deepcopy(frames)
         self.frame = self.frames.pop(0)
@@ -25,11 +29,14 @@ class NativeDecisions(Executor):
                 item.setdefault("ref", collection + str(i))
 
     def execute(self, instruction: dict[str, Any]) -> None:
+        assert instruction['op'] == 'action'
         self.frame = self.frames.pop(0)
         for collection in ("rewards", "choices"):
             for i, item in enumerate(self.frame["autospire"].get(collection, [])):
                 item.setdefault("ref", collection + str(i))
         self.parent = None
+        self._actions += 1
+        self._automatic_actions += instruction.get('metadata', {}).get('origin') == 'automatic'
 
 
 

@@ -56,7 +56,12 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
                    initialization_history: list[dict[str, Any]] | None = None,
                    verify: bool = False, host: ReplayEngineHost | None = None,
                    cache_adjacent: bool = False, probe_cache: Path | str | None = None,
-                   replay_evidence_profile: str = "full") -> dict[str, Any]:
+                   replay_evidence_profile: str = "full",
+                   replay_wire_profile: str = "full", search_reuse: bool = False) -> dict[str, Any]:
+    if type(search_reuse) is not bool:
+        raise ValueError("search_reuse must be boolean")
+    if replay_wire_profile not in ('full', 'compact_v1'):
+        raise ValueError('unsupported replay wire profile')
     if replay_evidence_profile not in ("full", "core_v1"):
         raise ValueError("unsupported replay evidence profile")
     started = time.monotonic()
@@ -142,32 +147,51 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
         ranks.append(rank)
 
     attempt_costs: list[dict[str, Any]] = []
+    from autospire.replay_next.search_reuse import SearchReuse
+
+    reuse = (SearchReuse(source['sha256'], engine, dict(wire=replay_wire_profile,
+        recovery=recovery, reload_limit=reload_limit)) if search_reuse else None)
+    owned_host = (ReplayEngineHost(engine, timeout=timeout, replay_wire_profile=replay_wire_profile)
+                  if reuse is not None and host is None else None)
+    attempt_host = host or owned_host
 
     def attempt(plan: BuildPlan) -> Attempt:
-        launches, hits = (host.launches, host.hits) if host else (0, 0)
+        launches, hits = (attempt_host.launches, attempt_host.hits) if attempt_host else (0, 0)
         attempt_started = time.monotonic()
+        restores_before = reuse.restores if reuse is not None else 0
         def create() -> SourceCompiler:
             attempt_start = dict(start)
             if plan.locked is not None:
                 attempt_start['replay_locked_epochs'] = list(plan.locked)
-            session_options: dict[str, Any] = (dict(host=host, deadline=budget.started+budget.seconds)
-                                               if host is not None else {})
+            selected = (reuse.begin(reason=plan.reason, start=attempt_start, plan=plan.bindings,
+                divergence_index=plan.divergence_index, budget=budget, reload_limit=reload_limit)
+                if reuse is not None else None)
+            if selected is not None and attempt_host is not None:
+                attempt_host.retire_idle('search_import_fresh')
+            session_options: dict[str, Any] = (dict(host=attempt_host, deadline=budget.started+budget.seconds)
+                                               if attempt_host is not None else {})
             executor = Executor(engine, attempt_start, timeout=timeout, retain_observations=False,
+                                replay_wire_profile=replay_wire_profile,
                                 **session_options)
             try:
-                return SourceCompiler(logs, executor, budget, plan.bindings,
+                current = SourceCompiler(logs, executor, budget, plan.bindings,
                                       recovery=recovery, reload_limit=reload_limit,
                                       source_recovery=source_recovery, preparation=preparation,
                                       crystal_searches=crystal_searches, crystal_context=crystal_context,
-                                      cache_adjacent=cache_adjacent)
-            except Exception:
+                                      cache_adjacent=cache_adjacent,
+                                      search_capture=reuse.capture if reuse is not None else None)
+                if selected is not None and reuse is not None:
+                    current.resume_index = reuse.restore(current, selected)
+                return current
+            except BaseException:
                 executor.close()
                 raise
         result = run_attempt(create)
-        if host is not None:
+        if attempt_host is not None:
             attempt_costs.append(dict(seconds=time.monotonic()-attempt_started,
-                launches=host.launches-launches, hits=host.hits-hits,
-                ending=list(host.events)[-1] if host.events else None))
+                search_restores=(reuse.restores-restores_before if reuse is not None else 0),
+                launches=attempt_host.launches-launches, hits=attempt_host.hits-hits,
+                ending=list(attempt_host.events)[-1] if attempt_host.events else None))
         return result
 
     initial_locked = tuple(start['replay_locked_epochs']) if 'replay_locked_epochs' in start else None
@@ -190,8 +214,16 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
                 candidates = rank_treasure_candidates(candidates, evidence.get('treasure_positions', []),
                                                       start['character'])
             return rank_content_candidates(candidates, evidence.get('content_support', {}))
-    scheduled = schedule(attempt, budget=budget, ranks=ranks, backtrack_limit=backtrack_limit,
-                         locked=initial_locked, alternatives=alternatives)
+    try:
+        scheduled = schedule(attempt, budget=budget, ranks=ranks, backtrack_limit=backtrack_limit,
+                             locked=initial_locked, alternatives=alternatives)
+    finally:
+        if reuse is not None:
+            reuse.close()
+        if owned_host is not None:
+            owned_host.close()
+    reuse_evidence = (reuse.evidence() if reuse is not None
+                      else dict(version='autospire-search-reuse-v1', enabled=False))
     for trace, cost in zip(scheduled.attempts, attempt_costs):
         trace['process_cost'] = cost
     for trace in scheduled.attempts:
@@ -216,7 +248,7 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
     failure_kind = None if isinstance(outcome, Complete) else outcome.kind
     if compiler.prefix is None:
         return dict(status="failed", completed_combats=0, error=error, failure_kind=failure_kind, at=compiler.at,
-                    search_attempts=budget.used, search_backtracks=backtracks,
+                    search_attempts=budget.used, search_backtracks=backtracks, search_reuse=reuse_evidence,
                 search_failures=search_failures, search_trace=scheduled.attempts,
                 reload_attempts=budget.reloads, preparation=preparation.evidence(logs),
                     timings=dict(compile=time.monotonic() - started, verification=0))
@@ -241,6 +273,7 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
         try:
             verified = verify_program(program, engine, timeout=timeout,
                                       expected_digest=compiler.prefix.digest,
+                                      replay_wire_profile=replay_wire_profile,
                                       cache_adjacent=cache_adjacent)
         except Exception as exc:
             raise verification_failure(exc) from exc
@@ -251,7 +284,7 @@ def compile_replay(source: dict[str, Any], engine: Path, *, timeout: float = 30,
                 native_result=compiler.prefix.native_result,
                 external_actions=verified['actions'] - automatic, automatic_actions=automatic,
                 status=('verified_' if independently_verified else 'executed_') + ('prefix' if compiler.end_kind == 'prefix' else 'complete'),
-                search_attempts=budget.used, search_backtracks=backtracks,
+                search_attempts=budget.used, search_backtracks=backtracks, search_reuse=reuse_evidence,
                 search_failures=search_failures, search_trace=scheduled.attempts,
                 reload_attempts=budget.reloads, preparation=preparation.evidence(logs),
                 discarded_attempts=compiler.discarded_attempts,

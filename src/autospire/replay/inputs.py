@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from autospire.game.runtime import runtime_files
 from autospire.replay.profiles import replay_profile
 from autospire.replay.snapshot import file_hash as _sha
 
@@ -23,10 +24,7 @@ def check_inputs(config: dict[str, Any], root: Path) -> dict[str, Any]:
     engine = Path(config['engine'])
     if Path(config['output']).resolve().is_relative_to(engine.resolve()):
         raise ValueError('输出目录不能位于引擎目录内')
-    for relative in ('lib/sts2.dll', 'src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll',
-                     'src/Sts2Headless/bin/Debug/net9.0/GodotSharp.dll'):
-        if not (engine / relative).is_file():
-            raise ValueError(f'引擎缺少文件：{engine / relative}')
+    dependencies = runtime_files(engine)
     manifests, hashes, seen = {}, {}, set()
     assignments = {}
     if config.get('profiles'):
@@ -59,8 +57,7 @@ def check_inputs(config: dict[str, Any], root: Path) -> dict[str, Any]:
             row['path'] = str(raw.resolve())
         manifests[source['name']] = manifest
     hashes[str(dotnet)] = _sha(dotnet)
-    for path in sorted(engine.rglob('*')):
-        if path.is_file():
-            hashes[str(path)] = _sha(path)
+    for path in dependencies.values():
+        hashes[str(path)] = _sha(path)
     inputs = {'manifests': manifests, 'input_fingerprints': hashes, 'source_count': len(seen)}
     return inputs

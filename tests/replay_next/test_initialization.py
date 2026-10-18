@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -135,23 +136,24 @@ def test_content_candidates_preserve_unrelated_initialization_inputs():
     assert content_candidates(locked, 'unknown', 'Ironclad', members) == []
 
 
-def test_default_encounters_keep_content_alternatives_available(monkeypatch):
+def test_default_encounters_keep_content_alternatives_available(monkeypatch: pytest.MonkeyPatch) -> None:
     from autospire.replay_next import initialization
 
-    commands = []
+    commands: list[dict[str, Any]] = []
 
     class Probe:
-        def __init__(self, *args, **kwargs):
+        def __init__(self, *args: object, **kwargs: object) -> None:
             pass
 
-        def request(self, command):
+        def request(self, command: dict[str, Any]) -> dict[str, Any]:
             commands.append(command)
-            return dict(type='replay_initialization_candidates', version=1, rows=[
-                dict(locked_epochs=ids, relics=['GREMLIN_HORN'], acts=[dict(
+            return dict(type='replay_initialization_candidates', version=2,
+                        projection=command['projection'], rows=[
+                dict(locked_epochs=ids, before_rooms=1, after_rooms=2, relics=['GREMLIN_HORN'], acts=[dict(
                     normal_encounters=['ENCOUNTER.TEST'], elite_encounters=[], ancient='EVENT.NEOW')])
                 for ids in command['candidates']])
 
-        def close(self):
+        def close(self) -> None:
             pass
 
     monkeypatch.setattr(initialization, 'EngineClient', Probe)
@@ -166,6 +168,8 @@ def test_default_encounters_keep_content_alternatives_available(monkeypatch):
     assert evidence['candidates'] and [] in evidence['candidates']
     assert evidence['matched_prefix'] == evidence['default_prefix'] == 1
     assert evidence['selected'] == []
+    requested = [tuple(ids) for command in commands for ids in command['candidates']]
+    assert len(requested) == len(set(requested)), 'repeated representatives need no second native probe'
 
 
 def test_content_evidence_uses_owned_normal_receipts_before_recovery():
@@ -292,7 +296,9 @@ def test_actual_opening_grants_screen_initialization_before_combat(run_hash, rem
 
 
 @pytest.mark.parametrize('probe_result', ['match', 'no_match', 'pending'])
-def test_opening_screening_retains_alternatives_when_probe_cannot_certify(monkeypatch, probe_result):
+def test_opening_screening_retains_alternatives_when_probe_cannot_certify(
+    monkeypatch: pytest.MonkeyPatch, probe_result: str,
+) -> None:
     from autospire.game.engine import EngineError
     from autospire.replay_next import initialization
 
@@ -301,19 +307,20 @@ def test_opening_screening_retains_alternatives_when_probe_cannot_certify(monkey
         index=7, choice='LARGE_CAPSULE', relics=['LARGE_CAPSULE', 'A', 'B']))
 
     class Probe:
-        def __init__(self, *args, **kwargs):
+        def __init__(self, *args: object, **kwargs: object) -> None:
             self.closed = False
 
-        def request(self, command):
+        def request(self, command: dict[str, Any]) -> dict[str, Any]:
             if 'opening_choice' in command and probe_result == 'pending':
                 raise EngineError('pending selection')
-            return dict(type='replay_initialization_candidates', version=1, rows=[dict(
-                locked_epochs=ids, relics=[], acts=[dict(ancient='EVENT.NEOW',
+            return dict(type='replay_initialization_candidates', version=2,
+                        projection=command['projection'], rows=[dict(
+                locked_epochs=ids, before_rooms=1, after_rooms=2, relics=[], acts=[dict(ancient='EVENT.NEOW',
                     normal_encounters=['ENCOUNTER.TEST'], elite_encounters=[])],
                 opening_relics=['LARGE_CAPSULE', 'A', 'B'] if probe_result == 'match'
                     and 'RELIC1_EPOCH' in ids else []) for ids in command['candidates']])
 
-        def close(self):
+        def close(self) -> None:
             self.closed = True
 
     monkeypatch.setattr(initialization, 'EngineClient', Probe)
