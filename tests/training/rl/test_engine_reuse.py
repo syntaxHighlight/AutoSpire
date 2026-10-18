@@ -2,7 +2,6 @@
 
 import json
 from copy import deepcopy
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +12,6 @@ from autospire.game.actions import ActionSpace
 from autospire.game.observation import Observation, ObservationAdapter, ProtocolError
 from autospire.policy.model import PolicyConfig, PolicyModel
 from autospire.training.rl.actor import ActorCritic
-from autospire.training.rl.config import TrainConfig, config_from_dict, signature
 from autospire.training.rl.evaluation import evaluate
 from autospire.training.rl.rollout import GameSession, ParallelCollector
 
@@ -298,19 +296,3 @@ def test_evaluation_reuses_per_lane_only(tmp_path: Path) -> None:
     assert len(engines) == 1 and len(engines[0].requests) == 3 and engines[0].closed
     assert all(result.actions == 1 and result.reward == pytest.approx(1.005)
                for result in results)
-
-
-def test_config_reuse_is_explicit_and_preserves_legacy_signature() -> None:
-    default = TrainConfig()
-    assert default.reuse_engine is False and "reuse_engine" not in signature(default)
-    enabled = config_from_dict({"reuse_engine": True})
-    assert enabled.reuse_engine is True and signature(enabled)["reuse_engine"] is True
-    assert {key: value for key, value in signature(enabled).items()
-            if key != "reuse_engine"} == signature(default)
-    assert signature(replace(enabled, reuse_engine=False)) == signature(default)
-
-
-@pytest.mark.parametrize("value", [0, 1, "true", None])
-def test_config_rejects_non_boolean_reuse(value: object) -> None:
-    with pytest.raises(ValueError, match="reuse_engine must be bool"):
-        config_from_dict({"reuse_engine": value})

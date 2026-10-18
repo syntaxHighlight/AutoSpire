@@ -1,5 +1,4 @@
 # Fresh imitation baseline. Run from the repository root; do not use --resume initially.
-# PPO's maintained config consumes this run's exported model after training completes.
 model:
   dimension: 64
   identity_embedding_dim: 32

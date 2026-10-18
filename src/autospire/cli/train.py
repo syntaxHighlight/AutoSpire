@@ -1,14 +1,15 @@
-"""统一训练入口：分别启动模仿训练或 PPO，并查看已有实验状态。"""
+"""启动模仿训练，或只读查看已有实验状态。"""
 
 import argparse
 import sys
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(description=__doc__, add_help=False, allow_abbrev=False)
-    parser.add_argument("--stage", choices=("imitation", "ppo"), help="训练阶段（不会自动衔接）")
+    parser.add_argument("--stage", choices=("imitation",), help="训练阶段")
     parser.add_argument("--config", type=Path, help="阶段对应的 YAML，命令行参数覆盖配置")
     parser.add_argument("--output", type=Path, help="独立实验输出目录")
     parser.add_argument("--resume", nargs="?", const="latest",
@@ -20,7 +21,7 @@ def main(argv=None):
         if args.help:
             parser.print_help()
             return 0
-        parser.error("请指定 --stage imitation 或 --stage ppo")
+        parser.error("请指定 --stage imitation")
     if args.status:
         if remaining or args.resume:
             parser.error("--status 仅接受 --stage、--config 和 --output")
@@ -42,23 +43,20 @@ def main(argv=None):
     if args.help:
         forwarded.append("--help")
     if args.resume is not None:
-        if args.stage == "ppo":
-            if args.resume != "latest":
-                parser.error("PPO 从 --output 中的完整检查点恢复，请使用 --resume，不指定路径")
-            forwarded.append("--resume")
-        else:
-            forwarded += ["--resume", args.resume]
-    if args.stage == "imitation":
-        from autospire.cli.imitation import main as train
+        forwarded += ["--resume", args.resume]
+    from autospire.cli.imitation import main as train
 
-        # Match the maintained YAML unless an explicit data/config choice was supplied.
-        if args.config is None and not any(
-            flag == "--dataset" or flag.startswith("--dataset=") for flag in remaining
-        ):
-            forwarded += ["--config", "configs/train/muon.yaml"]
-    else:
-        from autospire.cli.rl import main as train
-    return train(forwarded)
+    # Match the maintained YAML unless an explicit data/config choice was supplied.
+    if args.config is None and not any(
+        flag == "--dataset" or flag.startswith("--dataset=") for flag in remaining
+    ):
+        forwarded += ["--config", "configs/train/muon.yaml"]
+    # The existing imitation CLI is untyped; validate its result at this seam.
+    invoke: Callable[[list[str]], object] = train
+    result = invoke(forwarded)
+    if not isinstance(result, int):
+        raise TypeError("training entry must return an integer exit code")
+    return result
 
 
 if __name__ == "__main__":

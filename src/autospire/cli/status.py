@@ -6,24 +6,21 @@ from typing import Any
 
 import yaml  # type: ignore[import-untyped]
 
-from autospire.training.rl.report import report as rl_report
-
 
 def resolve_output(stage: str, config: Path | None, output: Path | None) -> Path:
+    if stage != "imitation":
+        raise ValueError("仅支持 imitation 训练阶段")
     if output is not None:
         return output
-    path = config or Path("configs/rl/local.yaml" if stage == "ppo" else "configs/train/muon.yaml")
+    path = config or Path("configs/train/muon.yaml")
     raw = yaml.safe_load(path.read_text())
     if not isinstance(raw, dict):
         raise ValueError("配置必须是 mapping")
-    if stage == "ppo":
-        value = raw.get("output", ".local/rl/first")
-    else:
-        target = raw.get("output", {})
-        data = raw.get("data", {})
-        if not isinstance(target, dict) or not isinstance(data, dict):
-            raise ValueError("output 和 data 配置必须是 mapping")
-        value = target.get("directory") or data.get("dataset")
+    target = raw.get("output", {})
+    data = raw.get("data", {})
+    if not isinstance(target, dict) or not isinstance(data, dict):
+        raise ValueError("output 和 data 配置必须是 mapping")
+    value = target.get("directory") or data.get("dataset")
     if not isinstance(value, str) or not value:
         raise ValueError("配置没有实验输出目录，请指定 --output")
     return Path(value)
@@ -44,15 +41,8 @@ def _metric(value: Any, *, percent: bool = False) -> str:
 
 
 def report(stage: str, output: Path) -> str:
-    if stage == "ppo":
-        progress = _read(output / "progress.json")
-        live = ""
-        if progress:
-            live = (f"最近状态快照（不代表进程仍存活）：{progress.get('updated_at', '未知')}\n"
-                    f"阶段：{progress.get('phase', '未知')}；状态：{progress.get('status', '未知')}；"
-                    f"进度：{progress.get('completed', 0)}/{progress.get('total') or '未知'}\n"
-                    f"最近完整检查点：第 {progress.get('checkpoint_round', '未知')} 轮\n\n")
-        return live + rl_report(output)
+    if stage != "imitation":
+        raise ValueError("仅支持 imitation 训练阶段")
     metrics = _read(output / "bootstrap-metrics.json")
     epochs = metrics.get("epochs", [])
     latest = epochs[-1] if isinstance(epochs, list) and epochs else {}

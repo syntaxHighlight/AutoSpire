@@ -108,20 +108,18 @@ uv run --project . python scripts/maintenance/probe_environment.py \
 导入方向由架构测试约束。
 
 完整检查包括 `ruff check src tests scripts` 与测试套件；
-基础表示、模型、监控、训练输入和 PPO module 可单独通过严格类型检查。
+基础表示、模型、监控和训练输入可单独通过严格类型检查。
 动态回放和模仿训练实现尚未全部类型化，当前全量 `mypy` 仍会报告这些 module 的错误。
 
 来源预处理集中解释回执归属；编译阶段负责有界搜索，执行器只消费确定的 IR。
 原生引擎执行游戏规则和存档恢复；来源期望值不由 Python 游戏规则推算。
 战斗身份映射归战斗模块，观察语义投影归独立模块；新管线不依赖已删除的旧转换器。
-训练的 `data`、`imitation`、`rl` 分别持有数据准备和两种训练流程；
-完整训练轮次的持久化先提交检查点，再更新指标镜像。
+训练的 `data`、`imitation` 分别持有数据准备和模仿训练流程；`rl` 暂保留采样、评估等组件，强化学习算法待重新选择。
 `scripts/train.py` 和 `scripts/replay.py` 是便于直接执行的薄入口，维护工具在 `scripts/maintenance`。
 
 ## 本地文件组织
 
-`configs/train/muon.yaml` 和 `configs/rl/local.yaml` 是维护中的训练入口。
-这两个配置组成新的基线起点：模仿训练输出供 PPO 显式加载，两阶段仍分别启动。
+`configs/train/muon.yaml` 是维护中的模仿训练入口；Scene／Trace 示例见 `configs/train/scene-trace-loop.yaml`。
 后续变体配置放在 `.local/experiments/`，每个变体指定独立输出目录。
 已运行实验的实际参数以各输出目录内的 `resolved-config` 为准。
 
@@ -146,8 +144,8 @@ Trackio 数据及三份本地实验配置归档至 `.local/archive/2026-10-06-be
 
 ## 脚本入口
 
-日常训练统一使用 `python -m autospire.cli.train --stage imitation|ppo`，两个阶段分别启动。
-单独命令为 `autospire.cli.imitation`、`autospire.cli.rl` 和 `autospire.cli.report_rl`。
+日常训练使用 `python -m autospire.cli.train --stage imitation`。
+单独命令为 `autospire.cli.imitation`。
 
 | 子目录 | 保留工具 |
 | --- | --- |
@@ -190,36 +188,18 @@ uv run --project . python -u -m autospire.cli.train --stage imitation --config c
 
 ## 强化学习
 
-已提供全角色 A0 的 PPO + GAE 入口，支持多引擎并发采样、合批策略推理、共享编码器的价值头、
-检查点恢复与独立分角色评估。上面的模仿训练完成后，显式启动 PPO：
+2026-10-18 移除 PPO／GAE 更新、专属训练与报告入口和配置，强化学习算法之后重新选择。
+保留游戏采样、自动推进、并发引擎和独立评估组件；这些组件仍基于旧策略接口，尚未接入 Scene／Trace。
+历史实验和检查点未删除；[历史验证记录](docs/validation/rl.md)中的命令不再是当前入口。
 
-```sh
-uv run --project . python -u -m autospire.cli.train --stage ppo --config configs/rl/local.yaml
-```
-
-默认加载 `.local/training/imitation-baseline/model`，输出 `.local/rl/ppo-baseline/`。
-先执行 10 轮，每轮 1,024 个完整游戏动作，8 个引擎，CPU；PPO minibatch 为 64。
-休息点防循环、可见信息水晶球托管与编译开启。并发数可用 `--num-envs` 调整。
-初始策略及第 10 轮各评估 25 局（每角色 5 局），用于检查流程和观察趋势，不能确认胜率提升。
-需要确认效果时，新建输出目录并使用 `--eval-games-per-character 20`。
-用相同配置及输出目录加 `--resume --rounds 110`，表示在第 10 轮后追加 100 轮。
-目前已验证实现与真实引擎并发动作链路，尚未执行正式学习实验或证明胜率提升。
-完整配置、测量、恢复和验收边界见[强化学习说明](docs/validation/rl.md)。
-
-两个阶段都支持 `--config`、`--output`、`--device`、`--resume`；命令行覆盖阶段配置。
-模仿训练的 `--resume` 默认选择最近检查点，也可指定路径；PPO 从输出目录中的完整检查点恢复。
-用 `--stage imitation --help` 或 `--stage ppo --help` 查看各阶段参数。
-
-终端共享阶段进度、耗时、可估算的剩余时间和学习指标表格。模仿训练显示损失与完整游戏动作
-准确率；PPO 显示当前游戏位置、训练采样的平均推进楼层与胜率，以及独立评估对初始策略的变化。
-没有完成局时显示“暂无结果”。看板另提供分角色楼层、胜率、评估区间、截断局数和 PPO 学习指标。
+模仿训练支持 `--config`、`--output`、`--device`、`--resume`；命令行覆盖配置。
+`--resume` 默认选择最近检查点，也可指定路径；用 `--stage imitation --help` 查看参数。
+终端显示阶段进度、耗时、可估算的剩余时间、损失与完整游戏动作准确率。
 
 只读查看保存的实验状态：
 
 ```sh
 uv run --project . python -m autospire.cli.train --stage imitation --status --output /path/to/imitation-run
-uv run --project . python -m autospire.cli.train --stage ppo --status --output /path/to/ppo-run
 ```
 
-状态查看不加载模型或启动引擎。PPO 的 `progress.json` 保存最近阶段快照与更新时间；
-快照不代表进程仍然存活。训练采样与独立评估分别统计，不能用采样表现代替配对评估结论。
+状态查看不加载模型或启动引擎。

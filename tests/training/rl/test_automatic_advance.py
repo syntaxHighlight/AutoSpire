@@ -11,7 +11,6 @@ import pytest
 from autospire.game.actions import ActionSpace
 from autospire.game.automatic import AUTOMATIC_POLICY_VERSION, automatic_command
 from autospire.game.observation import Observation, ProtocolError
-from autospire.training.rl.config import TrainConfig, config_from_dict, signature
 from autospire.training.rl.evaluation import evaluate
 from autospire.training.rl.rollout import (
     EpisodeActionLimit,
@@ -484,18 +483,3 @@ def test_evaluation_records_automatic_only_game_without_inference(tmp_path: Path
                     max_actions=2, per_floor=0.005, destination=tmp_path / "result.json")
     assert rows[0].automatic_actions == rows[0].actions == 1 and rows[0].external_actions == 0
     assert engine.closed
-
-
-def test_config_signature_versions_automatic_policy() -> None:
-    config = config_from_dict({})
-    assert config.automatic_policy_version == AUTOMATIC_POLICY_VERSION
-    assert signature(config)["automatic_policy_version"] == AUTOMATIC_POLICY_VERSION
-    legacy = {key: value for key, value in signature(config).items()
-              if key != "automatic_policy_version"}
-    assert legacy != signature(TrainConfig())
-
-
-@pytest.mark.parametrize("version", [0, 2, True, "1"])
-def test_config_rejects_unknown_automatic_policy(version: object) -> None:
-    with pytest.raises(ValueError, match="automatic_policy_version"):
-        config_from_dict({"automatic_policy_version": version})

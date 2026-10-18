@@ -15,7 +15,7 @@ class TrainingProgress:
         self.ui = ui
         self.started = time.monotonic()
         self.last_write = float("-inf")
-        self.values: dict[str, Any] = {"stage": "ppo", "status": "running"}
+        self.values: dict[str, Any] = {"stage": "training", "status": "running"}
         self.details: dict[str, object] = {}
 
     def stage(self, label: str, *, total: int | None = None, **values: Any) -> None:
