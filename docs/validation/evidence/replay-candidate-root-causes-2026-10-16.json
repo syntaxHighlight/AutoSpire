@@ -1,0 +1,7 @@
+{
+  "archived_raw_evidence": ".local/diagnostics/commit-cleanup/replay-candidate-root-causes-2026-10-16.json",
+  "sha256": "99ffa29dfb57f6d7c97df85ca9bd1d4085b211917c5721b277187389254ba357",
+  "bytes": 113622,
+  "summary_source": "docs/validation/replay-candidate-audit.md",
+  "note": "Raw per-record/local diagnostic evidence archived to keep the committed evidence compact. The linked report retains the conclusions."
+}

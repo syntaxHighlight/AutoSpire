@@ -1,0 +1,173 @@
+{
+  "date": "2026-10-17",
+  "identities": {
+    "compiler": "189637c635e660282fc02cf9a1aebf7f0f462b00d3b6ca17798ba01b2b0f63c7",
+    "executor": "5b5c6b3f5cee2565a869d47d4fdfc57ffbcdd2bef46c290f577eb7a6fdd77eeb",
+    "policy": "8bf9c6147f0ade875c57ee6a7038a234405963fd939ad85aa3cbd6c560b12e1f",
+    "engine": "2d04615673f0a4d232796779b76ad6c67e78173e46a391b4cb88438812ec91b1",
+    "protocol": "autospire-replay-records-v3",
+    "environment": "3280aaafcfe5f9d2f7fc8bdfde916dc166f818368d4564919c46a2173285307e"
+  },
+  "rows": [
+    {
+      "run_hash": "02cbdd34b0f634b8",
+      "source_sha256": "0c849551ae880a0ce7121078c3791f4ef93ccd49507e6f83355b644948c52536",
+      "status": "verified_prefix",
+      "actions": 84,
+      "completed_combats": 4,
+      "stop": "source_insufficient: shop_choice has no matching candidate",
+      "at": {
+        "index": 449,
+        "sequence": 449,
+        "attempt": 0
+      },
+      "pruning": null,
+      "neow_probe_count": 5,
+      "candidates": 16,
+      "independent_replay": true,
+      "abandoned_actions": 0
+    },
+    {
+      "run_hash": "043e098461a82074",
+      "source_sha256": "27b007736a04e599f9ae8a8a06cbda421b3344d9c54769bf0349f15b1411e8e1",
+      "status": "verified_prefix",
+      "actions": 215,
+      "completed_combats": 7,
+      "stop": "source_insufficient: card_reward has no matching candidate",
+      "at": {
+        "index": 1243,
+        "sequence": 1243,
+        "attempt": 0
+      },
+      "pruning": null,
+      "neow_probe_count": 4,
+      "candidates": 21,
+      "independent_replay": true,
+      "abandoned_actions": 0
+    },
+    {
+      "run_hash": "1132b4d6997121f5",
+      "source_sha256": "0fbb2e8b4d349c4c67eb536408126405766f8e52507db0124f8312a2081e7964",
+      "status": "verified_complete",
+      "actions": 893,
+      "completed_combats": 24,
+      "stop": "source_eof",
+      "at": {
+        "index": 5369,
+        "sequence": 5369,
+        "attempt": 2
+      },
+      "pruning": {
+        "removed_instructions": 20,
+        "original_instructions": 917
+      },
+      "neow_probe_count": 4,
+      "candidates": 4,
+      "independent_replay": true,
+      "abandoned_actions": 0
+    },
+    {
+      "run_hash": "4012026e4734487f",
+      "source_sha256": "49750be429f150ed0bfae8ddb4a2b1b2e87e7c889cb2b943153e73609342e944",
+      "status": "verified_prefix",
+      "actions": 112,
+      "completed_combats": 4,
+      "stop": "source_insufficient: shop_choice has no matching candidate",
+      "at": {
+        "index": 606,
+        "sequence": 606,
+        "attempt": 0
+      },
+      "pruning": null,
+      "neow_probe_count": 4,
+      "candidates": 24,
+      "independent_replay": true,
+      "abandoned_actions": 0
+    },
+    {
+      "run_hash": "5d5bfa59757accb2",
+      "source_sha256": "a4dd6dd8e7a6db68539a453a0868e4baf7ecbd0de3ca35560595f6dd86617ccd",
+      "status": "verified_prefix",
+      "actions": 164,
+      "completed_combats": 5,
+      "stop": "source_insufficient: selected_card:0 has no matching candidate",
+      "at": {
+        "index": 866,
+        "sequence": 866,
+        "attempt": 0
+      },
+      "pruning": null,
+      "neow_probe_count": 4,
+      "candidates": 48,
+      "independent_replay": true,
+      "abandoned_actions": 0
+    },
+    {
+      "run_hash": "8b0cdd3ef1dfaf87",
+      "source_sha256": "55767b1852d26637039c5e913f7ac81b0bfadd22d369717c332daeef747a8ed0",
+      "status": "verified_prefix",
+      "actions": 347,
+      "completed_combats": 12,
+      "stop": "source_insufficient: selected_card:0 has no matching candidate",
+      "at": {
+        "index": 2325,
+        "sequence": 2325,
+        "attempt": 1
+      },
+      "pruning": {
+        "removed_instructions": 2,
+        "original_instructions": 351
+      },
+      "neow_probe_count": 1,
+      "candidates": 4,
+      "independent_replay": true,
+      "abandoned_actions": 0
+    }
+  ],
+  "discovery_history_audit": {
+    "game_dll_sha256": "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711",
+    "excluded_in_pruning_comparison": [
+      "discovered_cards",
+      "discovered_relics",
+      "discovered_potions",
+      "discovered_enemies"
+    ],
+    "method_references": [
+      "MegaCrit.Sts2.Core.Saves.Managers.ProgressSaveManager.MarkPotionAsSeen -> Player.get_DiscoveredPotions",
+      "MegaCrit.Sts2.Core.Saves.Managers.ProgressSaveManager.MarkCardAsSeen -> Player.get_DiscoveredCards",
+      "MegaCrit.Sts2.Core.Saves.Managers.ProgressSaveManager.MarkRelicAsSeen -> Player.get_DiscoveredRelics",
+      "MegaCrit.Sts2.Core.Saves.Managers.ProgressSaveManager.TryObtainEpochMidRun -> Player.get_DiscoveredEpochs",
+      "MegaCrit.Sts2.Core.Saves.Managers.ProgressSaveManager.UpdateAfterCombatWon -> Player.get_DiscoveredEnemies",
+      "MegaCrit.Sts2.Core.Runs.RunManager.OnEnded -> Player.get_DiscoveredEpochs",
+      "MegaCrit.Sts2.Core.Runs.RunManager.OnEnded -> Player.get_DiscoveredEpochs",
+      "MegaCrit.Sts2.Core.Runs.RunManager.CheckUpdateEnemyDiscoveryAfterLoss -> Player.get_DiscoveredEnemies",
+      "MegaCrit.Sts2.Core.Entities.Players.Player.ToSerializable -> Player.get_DiscoveredCards",
+      "MegaCrit.Sts2.Core.Entities.Players.Player.ToSerializable -> Player.get_DiscoveredEnemies",
+      "MegaCrit.Sts2.Core.Entities.Players.Player.ToSerializable -> Player.get_DiscoveredEpochs",
+      "MegaCrit.Sts2.Core.Entities.Players.Player.ToSerializable -> Player.get_DiscoveredPotions",
+      "MegaCrit.Sts2.Core.Entities.Players.Player.ToSerializable -> Player.get_DiscoveredRelics",
+      "MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen.NGameOverScreen.DiscoveredAnyEpochs -> Player.get_DiscoveredEpochs",
+      ".<AnimateScoreBar>d__53.MoveNext -> Player.get_DiscoveredEpochs",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredCards",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredRelics",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredPotions",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredEnemies",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredEpochs",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredCards",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredCards",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredRelics",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredRelics",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredPotions",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredPotions",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredEnemies",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredEnemies",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredEpochs",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredEpochs",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredCards",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredRelics",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredPotions",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredEnemies",
+      ".<AnimateInDiscoveries>d__11.MoveNext -> Player.get_DiscoveredEpochs"
+    ]
+  }
+}

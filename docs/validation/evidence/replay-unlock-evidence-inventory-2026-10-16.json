@@ -1,0 +1,7 @@
+{
+  "archived_raw_evidence": ".local/diagnostics/commit-cleanup/replay-unlock-evidence-inventory-2026-10-16.json",
+  "sha256": "907dcd916ba2dc540342a1544590b55404bdd31aa46b3a7031282d25ffc9f205",
+  "bytes": 357511,
+  "summary_source": "docs/validation/replay-unlock-evidence-audit.md",
+  "note": "Raw per-record/local diagnostic evidence archived to keep the committed evidence compact. The linked report retains the conclusions."
+}

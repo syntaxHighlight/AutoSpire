@@ -1,0 +1,7 @@
+{
+  "archived_raw_evidence": ".local/diagnostics/commit-cleanup/replay-screening-scheduling-implementation-2026-10-16.json",
+  "sha256": "80b038260becad5ac1b72ab9bd663877591ad847ca2139820d36df953ec0bbab",
+  "bytes": 167288,
+  "summary_source": "docs/validation/replay-screening-scheduling-implementation.md",
+  "note": "Raw per-record/local diagnostic evidence archived to keep the committed evidence compact. The linked report retains the conclusions."
+}

@@ -1,0 +1,7 @@
+{
+  "archived_raw_evidence": ".local/diagnostics/commit-cleanup/replay-crystal-search-2026-10-17.json",
+  "sha256": "bb45d5b8aa813f041d7d13a465a88600b13fabeb9f1c686442a63e246df552b7",
+  "bytes": 59448,
+  "summary_source": "docs/validation/replay-crystal-sphere.md",
+  "note": "Raw per-record/local diagnostic evidence archived to keep the committed evidence compact. The linked report retains the conclusions."
+}

@@ -1,0 +1,196 @@
+{
+  "date": "2026-10-17",
+  "rows": [
+    {
+      "run_hash": "1132b4d6997121f5",
+      "status": "executed_complete",
+      "actions": 893,
+      "completed_combats": 24,
+      "timings": {
+        "compile": 17.22577537500183,
+        "verification": 0.0
+      },
+      "validation": {
+        "structure": true,
+        "native_actions": true,
+        "independent_replay": false
+      },
+      "pruning": {
+        "method": "owned_source_intervals",
+        "discarded_paths": [
+          {
+            "start": 779,
+            "end": 780,
+            "capture": "room:778:0",
+            "mode": "room"
+          },
+          {
+            "start": 2873,
+            "end": 2987,
+            "capture": "room:2872:1",
+            "mode": "room"
+          }
+        ]
+      },
+      "additional_test_audit": true
+    },
+    {
+      "run_hash": "8b0cdd3ef1dfaf87",
+      "status": "executed_prefix",
+      "actions": 347,
+      "completed_combats": 12,
+      "timings": {
+        "compile": 49.10443091701018,
+        "verification": 0.0
+      },
+      "validation": {
+        "structure": true,
+        "native_actions": true,
+        "independent_replay": false
+      },
+      "pruning": {
+        "method": "owned_source_intervals",
+        "discarded_paths": [
+          {
+            "start": 240,
+            "end": 247,
+            "capture": "room:239:0",
+            "mode": "room"
+          }
+        ]
+      },
+      "additional_test_audit": true
+    }
+  ],
+  "selection": {
+    "baseline": ".local/data/replay/process-reuse/runs/20261016T112852.961409Z-15b0f26a",
+    "incomplete": 179,
+    "baseline_status": {
+      "failed": 9,
+      "complete": 220,
+      "partial": 170
+    },
+    "controls": [
+      {
+        "run_hash": "07e5723572cc2593",
+        "character": "DEFECT",
+        "restores": 0,
+        "repeated": false
+      },
+      {
+        "run_hash": "d313db1a1c33370a",
+        "character": "DEFECT",
+        "restores": 14,
+        "repeated": true
+      },
+      {
+        "run_hash": "336c67dfc5d7a0ba",
+        "character": "DEFECT",
+        "restores": 13,
+        "repeated": true
+      },
+      {
+        "run_hash": "71ba2b98b6963c1d",
+        "character": "DEFECT",
+        "restores": 13,
+        "repeated": true
+      },
+      {
+        "run_hash": "143c566acbf16ff0",
+        "character": "IRONCLAD",
+        "restores": 0,
+        "repeated": false
+      },
+      {
+        "run_hash": "47dd89c69061c173",
+        "character": "IRONCLAD",
+        "restores": 39,
+        "repeated": true
+      },
+      {
+        "run_hash": "6037d901e59b9b58",
+        "character": "IRONCLAD",
+        "restores": 19,
+        "repeated": true
+      },
+      {
+        "run_hash": "d0ea010cb095acf2",
+        "character": "IRONCLAD",
+        "restores": 18,
+        "repeated": true
+      },
+      {
+        "run_hash": "4231d51a9fc36ead",
+        "character": "NECROBINDER",
+        "restores": 0,
+        "repeated": false
+      },
+      {
+        "run_hash": "3bff2bb368d03067",
+        "character": "NECROBINDER",
+        "restores": 14,
+        "repeated": true
+      },
+      {
+        "run_hash": "48acfa3b93e7a921",
+        "character": "NECROBINDER",
+        "restores": 13,
+        "repeated": true
+      },
+      {
+        "run_hash": "000bf73ab3f5796c",
+        "character": "NECROBINDER",
+        "restores": 12,
+        "repeated": true
+      },
+      {
+        "run_hash": "414733154b599551",
+        "character": "REGENT",
+        "restores": 0,
+        "repeated": false
+      },
+      {
+        "run_hash": "474c17e5bede1fe6",
+        "character": "REGENT",
+        "restores": 24,
+        "repeated": true
+      },
+      {
+        "run_hash": "3891613a483b75cd",
+        "character": "REGENT",
+        "restores": 18,
+        "repeated": true
+      },
+      {
+        "run_hash": "75c7d96425ba7672",
+        "character": "REGENT",
+        "restores": 14,
+        "repeated": true
+      },
+      {
+        "run_hash": "0806b8668192f6de",
+        "character": "SILENT",
+        "restores": 0,
+        "repeated": false
+      },
+      {
+        "run_hash": "94bacdd4281eae92",
+        "character": "SILENT",
+        "restores": 30,
+        "repeated": true
+      },
+      {
+        "run_hash": "39ec63a21398096c",
+        "character": "SILENT",
+        "restores": 15,
+        "repeated": true
+      },
+      {
+        "run_hash": "cd1d7fd06c217758",
+        "character": "SILENT",
+        "restores": 15,
+        "repeated": true
+      }
+    ]
+  }
+}

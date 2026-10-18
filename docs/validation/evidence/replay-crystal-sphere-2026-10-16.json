@@ -1,0 +1,198 @@
+{
+  "date": "2026-10-16",
+  "root_head": "6e453c094b41471ec63cc02aeacfde6060b30fc7",
+  "native_head": "bc6d0e1c6e3777ad64949db4f8f43e083011a2be",
+  "solver_version": "4.16.0.0",
+  "batch": ".local/data/replay/crystal-2026-10-16",
+  "baseline": ".local/data/replay/refactor-2026-10-15-final/status.json",
+  "identities": {
+    "compiler": "ead2056e427e65cc7356e78fbc1de8913c58db6465a7b7dda699107e8270b03f",
+    "engine": "9e96fe29cf98aca2d327aedc773a6662f4103b5348f75205185d975a4c1383ff",
+    "environment": "3280aaafcfe5f9d2f7fc8bdfde916dc166f818368d4564919c46a2173285307e",
+    "executor": "330187837827f4e1b5409d96cfae4bfc94adf940bf5bc257bec17350143479ce",
+    "policy": "6e9a015c19e055880b599e43a0614810910846d386c329ce113ae984079d52c0",
+    "protocol": "autospire-replay-records-v3"
+  },
+  "conditions": {
+    "workers": 4,
+    "worker_timeout": 240,
+    "search_limit": 64,
+    "reload_limit": 40,
+    "backtrack_limit": 256,
+    "initialization": "infer",
+    "initialization_history": "off",
+    "verify": true
+  },
+  "before": {
+    "compile_statuses": {
+      "complete": 30,
+      "partial": 10
+    },
+    "completed_combats": 891,
+    "errors": {
+      "event continuation is ambiguous": 2,
+      "reward acquisition lacks native card reward prompt": 2,
+      "room entry has unfinished player choices": 1,
+      "source_eof": 30,
+      "source_insufficient": 4,
+      "unsupported_recovery": 1
+    },
+    "executable_prefixes": 10,
+    "native_deaths": 0,
+    "native_victories": 30,
+    "recording_exits": 0,
+    "replay_statuses": {
+      "not_run": 40
+    },
+    "source_win_labels": 40,
+    "sources": 40,
+    "verification_statuses": {
+      "not_run": 40
+    },
+    "verified_prefixes": 0
+  },
+  "after": {
+    "compile_statuses": {
+      "complete": 33,
+      "partial": 7
+    },
+    "completed_combats": 906,
+    "errors": {
+      "budget_exhausted": 1,
+      "event continuation is ambiguous": 2,
+      "source_eof": 33,
+      "source_insufficient": 3,
+      "unsupported_recovery": 1
+    },
+    "executable_prefixes": 7,
+    "native_deaths": 0,
+    "native_victories": 33,
+    "recording_exits": 0,
+    "replay_statuses": {
+      "not_run": 40
+    },
+    "source_win_labels": 40,
+    "sources": 40,
+    "verification_statuses": {
+      "passed": 40
+    },
+    "verified_prefixes": 7
+  },
+  "changes": [
+    {
+      "source": "113856ac98d52e2d",
+      "before": {
+        "compile_status": "partial",
+        "completed_combats": 18,
+        "native_result": null,
+        "error": "room entry has unfinished player choices"
+      },
+      "after": {
+        "compile_status": "complete",
+        "completed_combats": 20,
+        "native_result": "victory",
+        "error": "source_eof",
+        "failure_at": {
+          "attempt": 0,
+          "index": 4859,
+          "sequence": 4859
+        },
+        "search_backtracks": 0,
+        "search_attempts": 0
+      }
+    },
+    {
+      "source": "2390aac8b5b567b1",
+      "before": {
+        "compile_status": "partial",
+        "completed_combats": 23,
+        "native_result": null,
+        "error": "source_insufficient: gold_reward has no matching candidate"
+      },
+      "after": {
+        "compile_status": "complete",
+        "completed_combats": 25,
+        "native_result": "victory",
+        "error": "source_eof",
+        "failure_at": {
+          "attempt": 10,
+          "index": 6164,
+          "sequence": 6164
+        },
+        "search_backtracks": 0,
+        "search_attempts": 10
+      }
+    },
+    {
+      "source": "4e53b3cc8d60a0b7",
+      "before": {
+        "compile_status": "partial",
+        "completed_combats": 14,
+        "native_result": null,
+        "error": "reward acquisition lacks native card reward prompt"
+      },
+      "after": {
+        "compile_status": "partial",
+        "completed_combats": 19,
+        "native_result": null,
+        "error": "budget_exhausted: reload limit",
+        "failure_at": {
+          "attempt": 40,
+          "index": 10178,
+          "sequence": 10178
+        },
+        "search_backtracks": 0,
+        "search_attempts": 40
+      }
+    },
+    {
+      "source": "d0ea010cb095acf2",
+      "before": {
+        "compile_status": "partial",
+        "completed_combats": 21,
+        "native_result": null,
+        "error": "reward acquisition lacks native card reward prompt"
+      },
+      "after": {
+        "compile_status": "complete",
+        "completed_combats": 27,
+        "native_result": "victory",
+        "error": "source_eof",
+        "failure_at": {
+          "attempt": 18,
+          "index": 10211,
+          "sequence": 10211
+        },
+        "search_backtracks": 0,
+        "search_attempts": 18
+      }
+    }
+  ],
+  "decreased_sources": [],
+  "lost_victories": [],
+  "search_backtracks": 0,
+  "independent_verification_passed": 40,
+  "isolated_replay_statuses": {
+    "passed": 40
+  },
+  "audit_complete": true,
+  "build_wall_seconds": 276.8788123340055,
+  "compile_cumulative_seconds": 517.9501070010301,
+  "verification_cumulative_seconds": 451.01682187398546,
+  "audit_costs": {
+    "audit_wall_seconds": 156.36545179200766,
+    "compile_seconds": 517.9501070010301,
+    "first_batch_wall_seconds": 276.8788123340055,
+    "first_verification_seconds": 451.01682187398546,
+    "first_worker_seconds": 987.593277497057,
+    "isolated_process_seconds": 607.7725537490332,
+    "isolated_replay_seconds": 581.2889987870731
+  },
+  "fingerprints": {
+    ".local/data/replay/refactor-2026-10-15-final/status.json": "d715297f07580630220a85e114c054375869766c29e780ee624a519b670e06b1",
+    ".local/data/replay/crystal-2026-10-16/run.json": "3a839db65c0ae6f4b712a60fe70156a1ce4cb7169a794d889e3833ac3f407601",
+    ".local/data/replay/crystal-2026-10-16/status.json": "6a685683044560acf8a13d01a6b8ab8702707f227ba51a348a143bb9a62634f2",
+    ".local/data/replay/crystal-2026-10-16/regression.json": "19ead2d820b7345f015bcb13f6d222b1db6a1ba7f3485c65ce925e1bcc291892",
+    "src/autospire/replay_next/audit_playback.py": "353f3b66514cbfda7be39329a29c77e0763218a1104ac7a3c68414e7d758aae3"
+  }
+}

@@ -1,0 +1,420 @@
+{
+  "date": "2026-10-17",
+  "scope": "Bounded recovery diagnosis; no production change or promoted packages",
+  "rolling_inventory": {
+    "sources": 399,
+    "compile_statuses": {
+      "partial": 158,
+      "complete": 237,
+      "failed": 4
+    },
+    "packages": 395,
+    "completed_combats": 7284,
+    "combats_complete": 5565,
+    "combats_partial": 1719,
+    "actions": 265937,
+    "zero_combat_packages": 7,
+    "package_source_hashes_verified": 395
+  },
+  "inventory_caveat": "Latest recorded result per source across frozen versions, not a single-version full regression; actions are executed commands, not training samples. Diagnostic probe results are excluded.",
+  "origins": {
+    ".local/data/replay/retest-crystal-20261017-195019/status.json": 173,
+    ".local/data/replay/retest-20261017-170648/complete-controls-20/status.json": 20,
+    ".local/data/replay/process-reuse/runs/20261016T112852.961409Z-15b0f26a/status.json": 200,
+    ".local/data/replay/retest-20261017-170648/incomplete-179/status.json": 6
+  },
+  "recovery_sources": [
+    {
+      "run_hash": "0bf5a4c69042f630",
+      "error": "unsupported_recovery: no owned native room bookmark",
+      "index": 2774,
+      "completed_combats": 17,
+      "fairy_boundary": false,
+      "event_type": "combat_end",
+      "act": 2,
+      "floor": 33
+    },
+    {
+      "run_hash": "0d09c2123a544ee9",
+      "error": "unsupported_recovery: no owned native room bookmark",
+      "index": 3691,
+      "completed_combats": 16,
+      "fairy_boundary": false,
+      "event_type": "combat_end",
+      "act": 2,
+      "floor": 33
+    },
+    {
+      "run_hash": "1b12d21c3af32e89",
+      "error": "unsupported_recovery: ongoing combat resume lacks an owned save",
+      "index": 7853,
+      "completed_combats": 25,
+      "fairy_boundary": true,
+      "event_type": "header",
+      "act": 3,
+      "floor": 49
+    },
+    {
+      "run_hash": "1e129d434b863bd2",
+      "error": "unsupported_recovery: ongoing combat resume lacks an owned save",
+      "index": 5277,
+      "completed_combats": 21,
+      "fairy_boundary": true,
+      "event_type": "header",
+      "act": 3,
+      "floor": 43
+    },
+    {
+      "run_hash": "20be9c790ad9e3b5",
+      "error": "unsupported_recovery: no owned native room bookmark",
+      "index": 3326,
+      "completed_combats": 14,
+      "fairy_boundary": false,
+      "event_type": "combat_end",
+      "act": 2,
+      "floor": 33
+    },
+    {
+      "run_hash": "37c5eadf645ed0f0",
+      "error": "unsupported_recovery: no owned native room bookmark",
+      "index": 3255,
+      "completed_combats": 14,
+      "fairy_boundary": false,
+      "event_type": "combat_end",
+      "act": 2,
+      "floor": 33
+    },
+    {
+      "run_hash": "3e7057bb955aac60",
+      "error": "unsupported_recovery: no owned native room bookmark",
+      "index": 2831,
+      "completed_combats": 15,
+      "fairy_boundary": false,
+      "event_type": "combat_end",
+      "act": 2,
+      "floor": 33
+    },
+    {
+      "run_hash": "4768538ce64990de",
+      "error": "unsupported_recovery: ongoing combat resume lacks an owned save",
+      "index": 2288,
+      "completed_combats": 10,
+      "fairy_boundary": true,
+      "event_type": "header",
+      "act": 1,
+      "floor": 17
+    },
+    {
+      "run_hash": "603050d01689ad6b",
+      "error": "unsupported_recovery: ongoing combat resume lacks an owned save",
+      "index": 6345,
+      "completed_combats": 22,
+      "fairy_boundary": false,
+      "event_type": "header",
+      "act": 3,
+      "floor": 48
+    },
+    {
+      "run_hash": "6a9694f20cb8b28f",
+      "error": "unsupported_recovery: ongoing combat resume lacks an owned save",
+      "index": 2457,
+      "completed_combats": 14,
+      "fairy_boundary": true,
+      "event_type": "header",
+      "act": 2,
+      "floor": 33
+    },
+    {
+      "run_hash": "6afb11970b8bef4f",
+      "error": "unsupported_recovery: ongoing combat resume lacks an owned save",
+      "index": 2475,
+      "completed_combats": 11,
+      "fairy_boundary": true,
+      "event_type": "header",
+      "act": 2,
+      "floor": 27
+    },
+    {
+      "run_hash": "6c56122fd052325e",
+      "error": "unsupported_recovery: ongoing combat resume lacks an owned save",
+      "index": 5568,
+      "completed_combats": 23,
+      "fairy_boundary": true,
+      "event_type": "header",
+      "act": 3,
+      "floor": 49
+    },
+    {
+      "run_hash": "7fb201999f1f922f",
+      "error": "unsupported_recovery: ongoing combat resume lacks an owned save",
+      "index": 1197,
+      "completed_combats": 6,
+      "fairy_boundary": true,
+      "event_type": "header",
+      "act": 1,
+      "floor": 12
+    },
+    {
+      "run_hash": "9f53f0baa2673d60",
+      "error": "unsupported_recovery: no owned native room bookmark",
+      "index": 1814,
+      "completed_combats": 11,
+      "fairy_boundary": false,
+      "event_type": "combat_end",
+      "act": 1,
+      "floor": 17
+    },
+    {
+      "run_hash": "ab53b8168996833b",
+      "error": "unsupported_recovery: ongoing combat resume lacks an owned save",
+      "index": 4624,
+      "completed_combats": 23,
+      "fairy_boundary": true,
+      "event_type": "header",
+      "act": 3,
+      "floor": 49
+    },
+    {
+      "run_hash": "b5fdd29baab94557",
+      "error": "unsupported_recovery: ongoing combat resume lacks an owned save",
+      "index": 1763,
+      "completed_combats": 6,
+      "fairy_boundary": false,
+      "event_type": "remap",
+      "act": 1,
+      "floor": 14
+    },
+    {
+      "run_hash": "b7cc9defdadfe0ce",
+      "error": "unsupported_recovery: no owned native room bookmark",
+      "index": 4742,
+      "completed_combats": 18,
+      "fairy_boundary": false,
+      "event_type": "combat_end",
+      "act": 2,
+      "floor": 33
+    },
+    {
+      "run_hash": "b858156345d8815b",
+      "error": "unsupported_recovery: ongoing combat resume lacks an owned save",
+      "index": 841,
+      "completed_combats": 6,
+      "fairy_boundary": true,
+      "event_type": "header",
+      "act": 1,
+      "floor": 11
+    },
+    {
+      "run_hash": "cf149488c71aba72",
+      "error": "unsupported_recovery: no owned native room bookmark",
+      "index": 1198,
+      "completed_combats": 8,
+      "fairy_boundary": false,
+      "event_type": "combat_end",
+      "act": 1,
+      "floor": 17
+    },
+    {
+      "run_hash": "cfe077f50feda376",
+      "error": "unsupported_recovery: ongoing combat resume lacks an owned save",
+      "index": 3684,
+      "completed_combats": 13,
+      "fairy_boundary": false,
+      "event_type": "remap",
+      "act": 2,
+      "floor": 28
+    },
+    {
+      "run_hash": "d2608aed00b94305",
+      "error": "unsupported_recovery: ongoing combat resume lacks an owned save",
+      "index": 2850,
+      "completed_combats": 17,
+      "fairy_boundary": true,
+      "event_type": "header",
+      "act": 2,
+      "floor": 33
+    },
+    {
+      "run_hash": "d46d309775cf205b",
+      "error": "unsupported_recovery: no owned native room bookmark",
+      "index": 1174,
+      "completed_combats": 8,
+      "fairy_boundary": false,
+      "event_type": "combat_end",
+      "act": 1,
+      "floor": 17
+    },
+    {
+      "run_hash": "e1385038d77880e3",
+      "error": "unsupported_recovery: ongoing combat resume lacks an owned save",
+      "index": 3464,
+      "completed_combats": 16,
+      "fairy_boundary": true,
+      "event_type": "header",
+      "act": 2,
+      "floor": 33
+    }
+  ],
+  "native_bookmark_probes": [
+    {
+      "point": {
+        "index": 2774,
+        "mode": "reward",
+        "room_index": 2568
+      },
+      "room": {
+        "act": 2,
+        "floor": 16,
+        "kind": "ENCOUNTER.KNOWLEDGE_DEMON_BOSS",
+        "depth": 1,
+        "coord": {
+          "col": 3,
+          "row": 15
+        }
+      },
+      "decision": "reward_screen",
+      "context": {
+        "act": 2,
+        "act_name": "Hive",
+        "floor": 16,
+        "room_type": "Boss",
+        "boss": {
+          "id": "KNOWLEDGE_DEMON_BOSS",
+          "name": "Knowledge Demon"
+        }
+      },
+      "checkpoint": {
+        "id": "718b008aa4c342139d2515daec1af2a6",
+        "epoch": 5,
+        "capture_action_ordinal": 49,
+        "save_generation": 51,
+        "stage": "pre_room",
+        "build_sha256": "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711",
+        "save_sha256": "345c0fd24d29897492c98a58ce0328edd13cc756d43b93c3f521b97573350088",
+        "schema_version": 20,
+        "act": 2,
+        "floor": 32,
+        "act_floor": 16,
+        "coord": {
+          "row": 15,
+          "col": 3
+        },
+        "point_type": "Boss",
+        "entry_room_kind": "ENCOUNTER.KNOWLEDGE_DEMON_BOSS",
+        "entry_room_depth": 1,
+        "entry_act": 2,
+        "entry_floor": 33,
+        "entry_act_floor": 16
+      },
+      "epoch": 5,
+      "run_hash": "0bf5a4c69042f630"
+    },
+    {
+      "point": {
+        "index": 1198,
+        "mode": "reward",
+        "room_index": 935
+      },
+      "room": {
+        "act": 1,
+        "floor": 17,
+        "kind": "ENCOUNTER.LAGAVULIN_MATRIARCH_BOSS",
+        "depth": 1,
+        "coord": {
+          "col": 3,
+          "row": 16
+        }
+      },
+      "decision": "reward_screen",
+      "context": {
+        "act": 1,
+        "act_name": "Underdocks",
+        "floor": 17,
+        "room_type": "Boss",
+        "boss": {
+          "id": "LAGAVULIN_MATRIARCH_BOSS",
+          "name": "Lagavulin Matriarch"
+        }
+      },
+      "checkpoint": {
+        "id": "fa09b329120d4db4996ea8cd0dd284e2",
+        "epoch": 2,
+        "capture_action_ordinal": 24,
+        "save_generation": 25,
+        "stage": "pre_room",
+        "build_sha256": "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711",
+        "save_sha256": "653bd063a67605592f9a3cd84a34b0d949a8fced6e545008515db75b37579db7",
+        "schema_version": 20,
+        "act": 1,
+        "floor": 16,
+        "act_floor": 17,
+        "coord": {
+          "row": 16,
+          "col": 3
+        },
+        "point_type": "Boss",
+        "entry_room_kind": "ENCOUNTER.LAGAVULIN_MATRIARCH_BOSS",
+        "entry_room_depth": 1,
+        "entry_act": 1,
+        "entry_floor": 17,
+        "entry_act_floor": 17
+      },
+      "epoch": 2,
+      "run_hash": "cf149488c71aba72"
+    }
+  ],
+  "recorder_continuation_probes": [
+    {
+      "run_hash": "b858156345d8815b",
+      "diagnostic_only": true,
+      "old_combats": 6,
+      "new_combats": 6,
+      "old_failure_at": {
+        "attempt": 0,
+        "index": 841,
+        "sequence": 841
+      },
+      "new_failure_at": {
+        "index": 858,
+        "sequence": 858,
+        "attempt": 0
+      },
+      "error": "source_insufficient: selected_card:0 has no matching candidate",
+      "validation": {
+        "structure": true,
+        "native_actions": true,
+        "independent_replay": true
+      },
+      "timings": {
+        "compile": 4.745268957980443,
+        "verification": 2.036201374983648
+      }
+    },
+    {
+      "run_hash": "1e129d434b863bd2",
+      "diagnostic_only": true,
+      "old_combats": 21,
+      "new_combats": 21,
+      "old_failure_at": {
+        "attempt": 0,
+        "index": 5277,
+        "sequence": 5277
+      },
+      "new_failure_at": {
+        "index": 5307,
+        "sequence": 5307,
+        "attempt": 0
+      },
+      "error": "source_insufficient: played_card has no matching candidate",
+      "validation": {
+        "structure": true,
+        "native_actions": true,
+        "independent_replay": true
+      },
+      "timings": {
+        "compile": 5.837464959011413,
+        "verification": 4.756497374997707
+      }
+    }
+  ]
+}

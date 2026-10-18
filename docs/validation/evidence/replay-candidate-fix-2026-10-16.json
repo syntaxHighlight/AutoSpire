@@ -1,0 +1,321 @@
+{
+  "date": "2026-10-16",
+  "baseline_run": "20261016T112852.961409Z-15b0f26a",
+  "budget": {
+    "search": 64,
+    "reload": 40,
+    "backtrack": 256,
+    "time_seconds": 180
+  },
+  "scope": "five targeted sources, not a new 399-source batch",
+  "files": {
+    "src/autospire/replay_next/initialization.py": "ac3d57e785ccb1604dec30d6a51dca9bcadc75bbeb129b18951372d861fcd458",
+    "src/autospire/replay_next/alignment.py": "7c95bd397a334399a1c2f0a47386352c57cf1c1ae6af4aa452b4e4a574b7c155",
+    "src/autospire/replay_next/preparation.py": "f31f1eff18a178b543422f6f1746f84a66db642c19fdbeedd5f1521b315a8cf7",
+    "src/autospire/replay_next/probe_cache.py": "564df89c3a1d0d08ff86d7d1a25c1d5770d3dbb4741949fb472cd4430cec9c07",
+    "src/autospire/replay_next/compilation/actions.py": "ac59d4132f32df473083c614eb5ab07b4e9248ea44ed3fd28f4046a9efcbedcc",
+    "vendor/sts2-cli/src/Sts2Headless/AutoSpireInitializationCandidates.cs": "d1c9ce62948859a52e0a50e8ed96b76bdf566f83df837ef63cfafea94410e4f4",
+    "vendor/sts2-cli/src/Sts2Headless/bin/Debug/net9.0/Sts2Headless.dll": "5980c1af8a981775b2b353c075decff4cfbd4164f815a9620501ca6aa4a06bd0"
+  },
+  "rows": [
+    {
+      "run_hash": "983f1f2dde53e1d4",
+      "source_sha256": "ca1d7f179fba24cb1a53085cebd4b526caa9aebc9f91b8af40cc54c0caa99ee1",
+      "baseline": {
+        "completed_combats": 2,
+        "actions": 46,
+        "failure_at": {
+          "attempt": 1,
+          "index": 238,
+          "sequence": 238
+        },
+        "error": "source_insufficient: shop_choice has no matching candidate"
+      },
+      "result": {
+        "run": "983f1f2dde53e1d4",
+        "seconds": 24.37156995800615,
+        "status": "verified_complete",
+        "error": "source_eof",
+        "failure_at": {
+          "index": 6767,
+          "sequence": 6767,
+          "attempt": 4
+        },
+        "completed_combats": 20,
+        "search_attempts": 4,
+        "reload_attempts": 4,
+        "actions": 1038,
+        "validation": {
+          "structure": true,
+          "native_actions": true,
+          "independent_replay": true
+        }
+      },
+      "digest": "895f9e34aacda9bc1d1025c9053ffe99701be4cfcbbf3c6f4bf11acbd51e0ed3",
+      "opening": {}
+    },
+    {
+      "run_hash": "20be9c790ad9e3b5",
+      "source_sha256": "4fff2ec6bde4946faf23e4b4dd5188f56b1de942881d19f84a952ccfb5f9e30d",
+      "baseline": {
+        "completed_combats": 5,
+        "actions": 129,
+        "failure_at": {
+          "attempt": 1,
+          "index": 738,
+          "sequence": 738
+        },
+        "error": "source_insufficient: shop_choice has no matching candidate"
+      },
+      "result": {
+        "run": "20be9c790ad9e3b5",
+        "seconds": 9.19987625000067,
+        "status": "verified_prefix",
+        "error": "unsupported_recovery: no owned native room bookmark",
+        "failure_at": {
+          "index": 3338,
+          "sequence": 3338,
+          "attempt": 2
+        },
+        "completed_combats": 14,
+        "search_attempts": 2,
+        "reload_attempts": 2,
+        "actions": 516,
+        "validation": {
+          "structure": true,
+          "native_actions": true,
+          "independent_replay": true
+        }
+      },
+      "digest": "dd65f142a2acf1308c0f348357dad0fec24100ba6d3295cfdf406b213116377e",
+      "opening": {}
+    },
+    {
+      "run_hash": "8107b2f5c6291f33",
+      "source_sha256": "205a6748ed5cbed6b41b859113f6d1042652c52ea9879b1911d93927038a3a98",
+      "baseline": {
+        "completed_combats": 18,
+        "actions": 827,
+        "failure_at": {
+          "attempt": 3,
+          "index": 4686,
+          "sequence": 4686
+        },
+        "error": "source_insufficient: shop_choice has no matching candidate"
+      },
+      "result": {
+        "run": "8107b2f5c6291f33",
+        "seconds": 19.0620328750083,
+        "status": "verified_complete",
+        "error": "source_eof",
+        "failure_at": {
+          "index": 7357,
+          "sequence": 7357,
+          "attempt": 4
+        },
+        "completed_combats": 24,
+        "search_attempts": 4,
+        "reload_attempts": 4,
+        "actions": 1277,
+        "validation": {
+          "structure": true,
+          "native_actions": true,
+          "independent_replay": true
+        }
+      },
+      "digest": "fa51335ebd5200b8f093fdd98c61d9d2b95fdca80cd3e632606db92e9cfaeba3",
+      "opening": {}
+    },
+    {
+      "run_hash": "8b0cdd3ef1dfaf87",
+      "source_sha256": "55767b1852d26637039c5e913f7ac81b0bfadd22d369717c332daeef747a8ed0",
+      "baseline": {
+        "completed_combats": 0,
+        "actions": 2,
+        "failure_at": {
+          "attempt": 0,
+          "index": 28,
+          "sequence": 28
+        },
+        "error": "source_insufficient: played_card has no matching candidate"
+      },
+      "result": {
+        "run": "8b0cdd3ef1dfaf87",
+        "seconds": 51.225723750001634,
+        "status": "verified_prefix",
+        "error": "source_insufficient: selected_card:0 has no matching candidate",
+        "failure_at": {
+          "index": 2325,
+          "sequence": 2325,
+          "attempt": 1
+        },
+        "completed_combats": 12,
+        "search_attempts": 51,
+        "reload_attempts": 8,
+        "actions": 349,
+        "validation": {
+          "structure": true,
+          "native_actions": true,
+          "independent_replay": true
+        }
+      },
+      "digest": "e38d9e8d0d879db9e5f38dcc06fb3db4f215f3e55bfcb7547371b5ce91a9c0fc",
+      "opening": {
+        "opening_observation": {
+          "index": 7,
+          "choice": "LARGE_CAPSULE",
+          "relics": [
+            "LARGE_CAPSULE",
+            "PRAYER_WHEEL",
+            "ART_OF_WAR"
+          ]
+        },
+        "opening_probe_count": 192,
+        "opening_matches": [
+          [
+            "DEFECT3_EPOCH",
+            "DEFECT6_EPOCH",
+            "EVENT1_EPOCH",
+            "EVENT2_EPOCH",
+            "EVENT3_EPOCH",
+            "RELIC3_EPOCH",
+            "RELIC4_EPOCH",
+            "RELIC5_EPOCH"
+          ],
+          [
+            "DARV_EPOCH",
+            "DEFECT3_EPOCH",
+            "DEFECT6_EPOCH",
+            "EVENT1_EPOCH",
+            "EVENT2_EPOCH",
+            "EVENT3_EPOCH",
+            "RELIC3_EPOCH",
+            "RELIC4_EPOCH",
+            "RELIC5_EPOCH"
+          ],
+          [
+            "DEFECT3_EPOCH",
+            "DEFECT6_EPOCH",
+            "EVENT1_EPOCH",
+            "EVENT2_EPOCH",
+            "EVENT3_EPOCH",
+            "OROBAS_EPOCH",
+            "RELIC3_EPOCH",
+            "RELIC4_EPOCH",
+            "RELIC5_EPOCH"
+          ],
+          [
+            "DARV_EPOCH",
+            "DEFECT3_EPOCH",
+            "DEFECT6_EPOCH",
+            "EVENT1_EPOCH",
+            "EVENT2_EPOCH",
+            "EVENT3_EPOCH",
+            "OROBAS_EPOCH",
+            "RELIC3_EPOCH",
+            "RELIC4_EPOCH",
+            "RELIC5_EPOCH"
+          ]
+        ]
+      }
+    },
+    {
+      "run_hash": "1132b4d6997121f5",
+      "source_sha256": "0fbb2e8b4d349c4c67eb536408126405766f8e52507db0124f8312a2081e7964",
+      "baseline": {
+        "completed_combats": 0,
+        "actions": 18,
+        "failure_at": {
+          "attempt": 0,
+          "index": 118,
+          "sequence": 118
+        },
+        "error": "source_insufficient: gold_reward has no matching candidate"
+      },
+      "result": {
+        "run": "1132b4d6997121f5",
+        "seconds": 14.000923416009755,
+        "status": "verified_complete",
+        "error": "source_eof",
+        "failure_at": {
+          "index": 5369,
+          "sequence": 5369,
+          "attempt": 2
+        },
+        "completed_combats": 24,
+        "search_attempts": 8,
+        "reload_attempts": 2,
+        "actions": 913,
+        "validation": {
+          "structure": true,
+          "native_actions": true,
+          "independent_replay": true
+        }
+      },
+      "digest": "cb14d01debbb73bd90b9b523af26ed52377b4917cc80b97af9bf6f2d50ca3352",
+      "opening": {
+        "opening_observation": {
+          "index": 7,
+          "choice": "LARGE_CAPSULE",
+          "relics": [
+            "LARGE_CAPSULE",
+            "BRONZE_SCALES",
+            "TOXIC_EGG"
+          ]
+        },
+        "opening_probe_count": 104,
+        "opening_matches": [
+          [
+            "EVENT1_EPOCH",
+            "EVENT2_EPOCH",
+            "EVENT3_EPOCH",
+            "RELIC4_EPOCH",
+            "RELIC5_EPOCH",
+            "SILENT6_EPOCH"
+          ],
+          [
+            "DARV_EPOCH",
+            "EVENT1_EPOCH",
+            "EVENT2_EPOCH",
+            "EVENT3_EPOCH",
+            "RELIC4_EPOCH",
+            "RELIC5_EPOCH",
+            "SILENT6_EPOCH"
+          ],
+          [
+            "EVENT1_EPOCH",
+            "EVENT2_EPOCH",
+            "EVENT3_EPOCH",
+            "OROBAS_EPOCH",
+            "RELIC4_EPOCH",
+            "RELIC5_EPOCH",
+            "SILENT6_EPOCH"
+          ],
+          [
+            "DARV_EPOCH",
+            "EVENT1_EPOCH",
+            "EVENT2_EPOCH",
+            "EVENT3_EPOCH",
+            "OROBAS_EPOCH",
+            "RELIC4_EPOCH",
+            "RELIC5_EPOCH",
+            "SILENT6_EPOCH"
+          ]
+        ]
+      }
+    }
+  ],
+  "checks": {
+    "unit_tests": 355,
+    "initialization_cache_tests_including_native": 55,
+    "ruff": "passed",
+    "mypy": "5 modules passed",
+    "native_full_runs": {
+      "Ironclad": "5/5 completed",
+      "Silent": "5/5 completed",
+      "Defect": "5/5 completed",
+      "Regent": "5/5 completed",
+      "Necrobinder": "5/5 completed"
+    }
+  }
+}
