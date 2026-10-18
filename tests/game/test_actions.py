@@ -128,7 +128,7 @@ def test_command_to_tokens_roundtrip_including_ordered_selection():
 
 
 def test_all_protocol_fixture_legal_commands_roundtrip_even_without_demonstrations():
-    from autospire.policy.model import SYMBOLS
+    from autospire.policy.contracts import SYMBOLS
 
     checked = 0
 

@@ -1,13 +1,14 @@
 """Parameter ownership and schedules for imitation optimizer updates."""
 
+import argparse
 import math
 
 import torch
 
-from autospire.encoding.tensors import collate
+from autospire.policy.scene_trace import SceneTracePolicy
 
 
-def build_optimizers(model, args):
+def build_optimizers(model: SceneTracePolicy, args: argparse.Namespace) -> list[torch.optim.Optimizer]:
     """Muon handles hidden linear weights; AdamW handles embeddings and output heads."""
     parameters = [p for p in model.parameters() if p.requires_grad]
     if args.optimizer == "adamw":
@@ -32,12 +33,13 @@ def build_optimizers(model, args):
     ]
 
 
-def build_schedulers(optimizers, args, total_steps):
+def build_schedulers(optimizers: list[torch.optim.Optimizer], args: argparse.Namespace,
+                     total_steps: int) -> list[torch.optim.lr_scheduler.LRScheduler]:
     """Native PyTorch schedules, advanced once per completed optimizer update."""
     if args.lr_schedule == "constant":
         return []
     warmup_steps = min(math.ceil(total_steps * args.warmup_ratio), total_steps - 1)
-    schedulers = []
+    schedulers: list[torch.optim.lr_scheduler.LRScheduler] = []
     for optimizer in optimizers:
         peak_lr = optimizer.param_groups[0]["lr"]
         cosine = torch.optim.lr_scheduler.CosineAnnealingLR(
@@ -49,38 +51,10 @@ def build_schedulers(optimizers, args, total_steps):
                 optimizer, start_factor=1 / (warmup_steps + 1),
                 end_factor=1.0, total_iters=warmup_steps,
             )
-            scheduler = torch.optim.lr_scheduler.SequentialLR(
+            scheduler: torch.optim.lr_scheduler.LRScheduler = torch.optim.lr_scheduler.SequentialLR(
                 optimizer, schedulers=[warmup, cosine], milestones=[warmup_steps],
             )
         else:
             scheduler = cosine
         schedulers.append(scheduler)
     return schedulers
-
-
-def update(model, optimizers, observations, spaces, actions, device, *, diagnostics=False):
-    """Complete one update; capture diagnostics against the same pre-clip gradients."""
-    batch = collate(observations, model.vocabulary).to(device)
-    for optimizer in optimizers:
-        optimizer.zero_grad(set_to_none=True)
-    loss = model.loss(model.encode(batch), spaces, actions)
-    loss.backward()
-    module_grads = {}
-    watched = {}
-    if diagnostics:
-        for name, module in model.named_children():
-            norms = [p.grad.detach().norm().square() for p in module.parameters()
-                     if p.grad is not None]
-            if norms:
-                module_grads["gradient/" + name] = torch.stack(norms).sum().sqrt().item()
-            parameter = next((p for p in module.parameters() if p.grad is not None), None)
-            if parameter is not None:
-                watched[name] = (parameter, parameter.detach().clone())
-    grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-    for optimizer in optimizers:
-        optimizer.step()
-    for name, (parameter, before) in watched.items():
-        module_grads["update_ratio_sample/" + name] = (
-            (parameter.detach() - before).norm() / before.norm().clamp_min(1e-12)
-        ).item()
-    return loss.item(), float(grad_norm), module_grads

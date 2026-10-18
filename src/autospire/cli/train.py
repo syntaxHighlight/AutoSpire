@@ -50,8 +50,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.config is None and not any(
         flag == "--dataset" or flag.startswith("--dataset=") for flag in remaining
     ):
-        forwarded += ["--config", "configs/train/muon.yaml"]
-    # The existing imitation CLI is untyped; validate its result at this seam.
+        forwarded += ["--config", "configs/train/scene-trace.yaml"]
+    # Keep the dispatch boundary explicit for callers and status-only processes.
     invoke: Callable[[list[str]], object] = train
     result = invoke(forwarded)
     if not isinstance(result, int):

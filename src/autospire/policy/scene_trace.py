@@ -16,7 +16,7 @@ from autospire.encoding.scene_input import SceneInput, SceneInputAdapter
 from autospire.encoding.tensors import Vocabulary
 from autospire.game.actions import ActionSpace
 from autospire.game.observation import Observation, ProtocolError
-from autospire.policy.model import SYMBOLS, ActionScores, schema_fingerprint
+from autospire.policy.contracts import SYMBOLS, ActionScores, schema_fingerprint
 from autospire.policy.trace_backbone import TraceBackbone, TraceCache, trace_backbone_config
 
 # These are batching budgets, not limits on an individual legal scene. A scene

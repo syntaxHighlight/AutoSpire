@@ -4,17 +4,17 @@
 
 ## 训练入口
 
-沿用模仿学习入口，选择 `--architecture scene-trace`。`--batch-size` 表示完整轨迹数，`--accumulation-steps` 表示每次更新累计的轨迹微批数；轨迹内部不乱序，不做隐藏截断。旧单步模型仍为默认 legacy，检查点必须匹配当前完整配置签名；两种架构的权重不互相冒充。
+模仿学习入口只训练 Scene／Trace，默认配置为 `configs/train/scene-trace.yaml`。`--batch-size` 表示完整轨迹数，`--accumulation-steps` 表示每次更新累计的轨迹微批数；轨迹内部不乱序，不做隐藏截断。检查点与当前完整配置签名绑定。
 
 ```sh
 .venv/bin/python -m autospire.cli.imitation \
-  --architecture scene-trace --dataset /absolute/path/to/trace-dataset \
+  --dataset /absolute/path/to/trace-dataset \
   --output /absolute/path/to/new-experiment --device mps \
   --batch-size 1 --accumulation-steps 1 --summary-tokens 2 \
   --dimension 32 --heads 4 --scene-layers 1 --trace-layers 1
 ```
 
-以上是资源探测配置，不是已证明的最优训练配置。当前 Scene 字段宽度为 8/8/8；不支持的新架构选项（compile、continue-training、Trackio、内部样本排除）显式拒绝。支持 AdamW/Muon、现有学习率调度、TensorBoard、完整更新后检查点与 `--resume latest`。新架构检查点为 `checkpoints/trace-latest.pt`。
+以上是资源探测配置，不是已证明的最优训练配置。当前 Scene 字段宽度为 8/8/8；配置仅包含当前训练实现支持的选项。支持 AdamW/Muon、现有学习率调度、TensorBoard、完整更新后检查点与 `--resume latest`。新架构检查点为 `checkpoints/trace-latest.pt`。
 
 ## Scene／Trace loop 配置
 
@@ -27,7 +27,7 @@ uv run --project . python -m autospire.cli.imitation \
   --output /absolute/path/to/new-experiment
 ```
 
-示例默认 CPU，可显式使用 `--device mps`。YAML 可配置宽度、注意力头数、Scene／Trace 层数和各自循环次数、摘要数及容量上限。CLI 可覆盖，例如 `--scene-loops 3 --trace-loops 2 --trace-layers 1`。旧层数名称 `encoder_layers`／`decoder_layers` 及其 CLI 选项均拒绝。配置随模型保存，并进入续训签名；更改循环次数后不能继续原优化器状态。当前 SceneTrace 模型和训练检查点采用 v3 格式，使用 RoPE＋Pre-RMSNorm＋SwiGLU 的 Trace；旧 v1/v2 格式、缺失或不一致的主干规格均拒绝，不自动迁移。legacy 架构拒绝非 1 的任何 loop。
+示例默认 CPU，可显式使用 `--device mps`。YAML 可配置宽度、注意力头数、Scene／Trace 层数和各自循环次数、摘要数及容量上限。CLI 可覆盖，例如 `--scene-loops 3 --trace-loops 2 --trace-layers 1`。旧层数名称 `encoder_layers`／`decoder_layers` 及其 CLI 选项均拒绝。配置随模型保存，并进入续训签名；更改循环次数后不能继续原优化器状态。当前 SceneTrace 模型和训练检查点采用 v3 格式，使用 RoPE＋Pre-RMSNorm＋SwiGLU 的 Trace；模型和续训仅使用当前结构与配置，不提供旧架构兼容。
 
 循环功能以策略与训练入口回归验证；此前整局资源数字均对应 `scene_loops=1, trace_loops=1`，不能当作多循环配置的资源或能力结论。
 

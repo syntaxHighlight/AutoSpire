@@ -28,8 +28,6 @@ class Layout:
     numbers: tuple[str, ...]
 
 
-RELATION_ROUNDS = 3
-
 # Semantic identities share parameters; role-local labels (e.g. "unknown") do not.
 IDENTITY_FIELDS = {
     "card:kind": ("CARD.",),
@@ -433,6 +431,8 @@ def collate(
 
 
 class EntityEncoder(nn.Module):
+    """Project entity fields; SceneInputEncoder owns all relation aggregation."""
+
     def __init__(
         self, vocabulary: Vocabulary, dimension: int = 64, *,
         identity_embedding_dim: int = 8, category_embedding_dim: int = 8,
@@ -469,10 +469,6 @@ class EntityEncoder(nn.Module):
                 + 2 * len(RATIO_FIELDS.get(kind, ())), dimension
             )
         self.relation_embedding = nn.Embedding(max(1, len(vocabulary.relations)), dimension)
-        self.relation_projection = nn.Sequential(
-            nn.Linear(2 * dimension, dimension), nn.GELU(), nn.Linear(dimension, dimension)
-        )
-        self.relation_update = nn.GRUCell(dimension, dimension)
 
     def forward(self, batch: EntityBatch) -> Tensor:
         device = self.relation_embedding.weight.device
@@ -497,21 +493,4 @@ class EntityEncoder(nn.Module):
             vectors = self.projections[kind](torch.cat(components, dim=-1))
             locations = group.locations.to(device)
             output[locations[:, 0], locations[:, 1]] = vectors
-        if batch.relations.numel():
-            edges = batch.relations.to(device)
-            b, source, kind_ids, target = edges.unbind(1)
-            target_flat = b * batch.mask.shape[1] + target
-            incoming = torch.zeros(output.shape[0] * output.shape[1], device=device)
-            incoming = incoming.index_add(0, target_flat, torch.ones_like(target_flat, dtype=output.dtype))
-            # Three hops preserve attribute→card→bundle→prompt ownership. Nonlinear
-            # messages bind category/value pairs; sums retain repeated entity counts.
-            for _ in range(RELATION_ROUNDS):
-                messages = self.relation_projection(
-                    torch.cat((output[b, source], self.relation_embedding(kind_ids)), -1)
-                )
-                flat = output.reshape(-1, self.dimension)
-                aggregate = torch.zeros_like(flat).index_add(0, target_flat, messages)
-                updated = self.relation_update(aggregate, flat)
-                # Nodes with no incoming edges keep their own observable features.
-                output = torch.where(incoming[:, None] > 0, updated, flat).reshape_as(output)
         return output * batch.mask.to(device).unsqueeze(-1)

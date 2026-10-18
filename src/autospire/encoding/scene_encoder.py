@@ -4,7 +4,7 @@ Ownership is folded bottom-up before scene interaction. Map records are returned
 separately; callers decide when an observed map version enters temporal history.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Sequence, cast
 
 import torch
@@ -85,10 +85,8 @@ The vocabulary must be built/frozen before constructing this module.
         batch = collate(observations, self.vocabulary, max_entities=self.max_entities).to(
             self.block_types.weight.device
         )
-        # Field encoding only: owner aggregation below follows the complete tree,
-        # rather than depending on the old encoder's fixed number of graph rounds.
-        bare = replace(batch, relations=batch.relations.new_empty((0, 4)))
-        fields = self.fields(bare)
+        # Field projection precedes the complete ownership tree aggregation below.
+        fields = self.fields(batch)
         # Shared unbind nodes join object gradients once per scene and batch,
         # instead of scattering a full batch gradient for each object lookup.
         field_rows = [row.unbind(0) for row in fields.unbind(0)]

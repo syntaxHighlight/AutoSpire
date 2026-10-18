@@ -1,0 +1,30 @@
+# Complete native history exports, prepared by the current replay runner.
+data:
+  dataset: .local/data/replay-traces
+  validation_fraction: 0.2
+  split_seed: 42
+output:
+  directory: .local/training/scene-trace
+model:
+  dimension: 64
+  heads: 4
+  scene_layers: 2
+  trace_layers: 1
+  summary_tokens: 4
+  max_entities: 4096
+  max_action_tokens: 512
+  max_trace_tokens: 32768
+training:
+  batch_size: 1
+  epochs: 8
+  seed: 42
+  device: cpu
+  threads: 4
+optimizer:
+  name: adamw
+  adamw_lr: 0.0003
+logging:
+  tensorboard: true
+checkpoint:
+  every_steps: 100
+  every_epoch: true

@@ -10,25 +10,10 @@ def opening():
     return json.loads(path.read_text())["original"]
 
 
-def test_shared_prefix_matching_keeps_source_order_and_repeated_occurrences():
-    from autospire.replay_next.projection import preserves_sample_prefix
-
-    sample = dict(sequence=27, observation=opening(), action=['end_turn'])
-    later = {**sample, 'sequence': 28}
-    assert preserves_sample_prefix([sample, later], [sample, later], ascension=10)
-    assert not preserves_sample_prefix([sample, later], [later, sample], ascension=10)
-    alternate = deepcopy(sample)
-    alternate['action'] = next(action['tokens'] for action in
-        alternate['observation']['autospire']['legal_actions']
-        if action['tokens'][0] == 'play_card')
-    assert preserves_sample_prefix([sample, alternate], [sample, alternate], ascension=10)
-    assert not preserves_sample_prefix([sample, alternate], [alternate, sample], ascension=10)
-
-
 def test_model_projection_uses_physical_identity_not_guid_sorting():
     import re
 
-    from autospire.replay_next.projection import sample_projection
+    from autospire.replay_next.projection import boundary_projection
 
     before = opening()
     sample = dict(
@@ -54,26 +39,19 @@ def test_model_projection_uses_physical_identity_not_guid_sorting():
     other["observation"]["autospire"]["cards"] = [
         next(draw) if c["zone"] == "draw" else c for c in cards
     ]
-    expected = sample_projection([sample], ascension=10)
-    assert sample_projection([other], ascension=10) == expected
+    expected = boundary_projection(sample["observation"], ascension=10)
+    assert boundary_projection(other["observation"], ascension=10) == expected
     changed = deepcopy(other)
     changed["observation"]["autospire"]["state"]["player"]["gold"] += 1
-    assert sample_projection([changed], ascension=10) != expected
-    changed = deepcopy(other)
-    changed["action"] = next(
-        a["tokens"]
-        for a in changed["observation"]["autospire"]["legal_actions"]
-        if a["tokens"][0] == "play_card"
-    )
-    assert sample_projection([changed], ascension=10) != expected
+    assert boundary_projection(changed["observation"], ascension=10) != expected
     changed = deepcopy(other)
     card = next(c for c in changed["observation"]["autospire"]["cards"] if c["zone"] == "draw")
     card["upgrade"] += 1
-    assert sample_projection([changed], ascension=10) != expected
+    assert boundary_projection(changed["observation"], ascension=10) != expected
 
 
 def test_complete_action_mask_and_pet_identity_are_audited():
-    from autospire.replay_next.projection import sample_projection
+    from autospire.replay_next.projection import boundary_projection
 
     before = opening()
     observation = {k: v for k, v in before.items() if k != "replay_evidence"}
@@ -81,20 +59,20 @@ def test_complete_action_mask_and_pet_identity_are_audited():
         dict(ref="pet-original", kind="MONSTER.OSTY", hp=1, max_hp=1, block=0)
     ]
     sample = dict(sequence=27, observation=observation, action=["end_turn"])
-    expected = sample_projection([sample], ascension=10)
+    expected = boundary_projection(sample["observation"], ascension=10)
     changed = deepcopy(sample)
     changed["observation"]["autospire"]["pets"][0]["ref"] = "pet-fresh"
-    assert sample_projection([changed], ascension=10) == expected
+    assert boundary_projection(changed["observation"], ascension=10) == expected
     changed["observation"]["autospire"]["pets"][0]["hp"] = 2
-    assert sample_projection([changed], ascension=10) != expected
+    assert boundary_projection(changed["observation"], ascension=10) != expected
     changed = deepcopy(sample)
     actions = changed["observation"]["autospire"]["legal_actions"]
     actions.remove(next(action for action in actions if action["tokens"][0] == "play_card"))
-    assert sample_projection([changed], ascension=10) != expected
+    assert boundary_projection(changed["observation"], ascension=10) != expected
 
 
 def test_draw_duplicate_projection_preserves_selector_identity_without_guid_order():
-    from autospire.replay_next.projection import sample_projection
+    from autospire.replay_next.projection import boundary_projection
 
     before = opening()
     raw = deepcopy({k: v for k, v in before.items() if k != "replay_evidence"})
@@ -112,13 +90,10 @@ def test_draw_duplicate_projection_preserves_selector_identity_without_guid_orde
         candidates=[dict(ref=c["ref"], index=i) for i, c in enumerate(duplicates)],
     )
     sample = dict(sequence=27, observation=raw, action=["select_cards", "draw-copy-b", "finish"])
-    expected = sample_projection([sample], ascension=10)
+    expected = boundary_projection(sample["observation"], ascension=10)
     permuted = deepcopy(sample)
     permuted["observation"]["autospire"]["cards"][-2:] = list(reversed(duplicates))
-    assert sample_projection([permuted], ascension=10) == expected
-    changed = deepcopy(permuted)
-    changed["action"][1] = "draw-copy-a"
-    assert sample_projection([changed], ascension=10) != expected
+    assert boundary_projection(permuted["observation"], ascension=10) == expected
     changed = deepcopy(permuted)
     changed["observation"]["autospire"]["prompt"]["candidates"][1]["index"] = 2
-    assert sample_projection([changed], ascension=10) != expected
+    assert boundary_projection(changed["observation"], ascension=10) != expected

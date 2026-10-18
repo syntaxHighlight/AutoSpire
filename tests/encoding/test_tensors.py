@@ -9,7 +9,7 @@ from autospire.encoding.tensors import EntityEncoder, Vocabulary, collate
 from autospire.game.observation import CombatAdapter, ProtocolError
 
 
-def test_mixed_length_batch_encodes_entities_with_relations_and_backpropagates():
+def test_mixed_length_batch_projects_fields_and_backpropagates():
     fixture = json.loads((Path(__file__).parents[1] / "fixtures/protocol/combat-extended.json").read_text())
     adapter = CombatAdapter(game_build="24724944", ascension=0)
     observations = [adapter.encode(fixture[k]) for k in ("before", "after")]
@@ -68,60 +68,6 @@ def test_entity_reordering_is_equivariant_and_unknown_categories_fail_closed():
     )
     with pytest.raises(ProtocolError, match="unknown category"):
         collate([unsupported], vocabulary)
-
-
-def test_nested_relation_vectors_preserve_attribute_binding_and_multiplicity():
-    from autospire.game.observation import Entity, Number, Observation, Relation
-
-    torch.manual_seed(29)
-    # Equal candidate shapes; only nested observable attributes differ.
-    entities = (
-        Entity("left", "bundle", {}, {"size": Number(1)}),
-        Entity("right", "bundle", {}, {"size": Number(1)}),
-        Entity("a", "bundle", {}, {"size": Number(1)}),
-        Entity("b", "bundle", {}, {"size": Number(1)}),
-        Entity(
-            "a_damage", "attribute", {"kind": "damage", "source": "instance"}, {"amount": Number(5)}
-        ),
-        Entity(
-            "a_block", "attribute", {"kind": "block", "source": "instance"}, {"amount": Number(50)}
-        ),
-        Entity(
-            "b_damage",
-            "attribute",
-            {"kind": "damage", "source": "instance"},
-            {"amount": Number(50)},
-        ),
-        Entity(
-            "b_block", "attribute", {"kind": "block", "source": "instance"}, {"amount": Number(5)}
-        ),
-    )
-    edges = (
-        Relation("a", "member_of", "left"),
-        Relation("b", "member_of", "right"),
-        Relation("a_damage", "attribute_of", "a"),
-        Relation("a_block", "attribute_of", "a"),
-        Relation("b_damage", "attribute_of", "b"),
-        Relation("b_block", "attribute_of", "b"),
-    )
-    original = Observation("24724944", "autospire-v1", entities, edges)
-    swapped = replace(
-        original,
-        relations=tuple(
-            replace(r, target={"a": "b", "b": "a"}.get(r.target, r.target)) for r in edges
-        ),
-    )
-    duplicated = replace(original, relations=(*edges, edges[2]))
-    vocabulary = Vocabulary.from_observations([original])
-    encoder = EntityEncoder(vocabulary, dimension=32).eval()
-    vectors = encoder(collate([original, swapped, duplicated], vocabulary))
-    assert not torch.allclose(vectors[0, 0], vectors[0, 1], atol=1e-7, rtol=1e-7)
-    torch.testing.assert_close(vectors[0, 0], vectors[1, 1])
-    torch.testing.assert_close(vectors[0, 1], vectors[1, 0])
-    assert not torch.allclose(vectors[0, 0], vectors[2, 0])
-    isolated = encoder(collate([replace(original, relations=())], vocabulary))
-    # Attributes have no incoming edges, so propagation must leave them unchanged.
-    torch.testing.assert_close(vectors[0, 4:], isolated[0, 4:])
 
 
 @pytest.mark.parametrize(

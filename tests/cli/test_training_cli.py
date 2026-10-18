@@ -35,6 +35,21 @@ def test_imitation_explicit_dataset_does_not_inject_default_config(monkeypatch):
     assert calls == [['--dataset=data', '--resume', 'point.pt']]
 
 
+def test_default_training_uses_the_current_trace_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setitem(sys.modules, 'autospire.cli.imitation',
+                        SimpleNamespace(main=lambda args: calls.append(args) or 0))
+    assert entry.main(['--stage', 'imitation']) == 0
+    assert calls == [['--config', 'configs/train/scene-trace.yaml']]
+    from autospire.training.imitation.config import parse_args
+
+    args = parse_args(calls[0])
+    assert args.architecture == 'scene-trace'
+    assert args.dataset == Path('.local/data/replay-traces')
+
+
 def test_removed_ppo_stage_is_rejected_before_starting_training():
     with pytest.raises(SystemExit) as error:
         entry.main(['--stage', 'ppo', '--resume', 'point.pt'])
@@ -57,8 +72,8 @@ def test_status_resolves_existing_yaml_layout_and_output_override(tmp_path):
 
 def test_imitation_status_reads_saved_learning_effect_without_modifying_run(tmp_path, capsys):
     metrics = tmp_path / 'bootstrap-metrics.json'
-    metrics.write_text(json.dumps({'epochs': [{'epoch': 2, 'train_token_ce': 0.5,
-                        'validation': {'token_ce': 0.6, 'exact_action_accuracy': 0.75}}]}))
+    metrics.write_text(json.dumps({'epochs': [{'epoch': 2, 'loss': 0.5,
+                        'validation': {'loss': 0.6, 'by_scene': {'combat': {'actions': 4, 'correct': 3}}}}]}))
     before = {p: p.read_bytes() for p in tmp_path.iterdir()}
     assert entry.main(['--stage', 'imitation', '--status', '--output', str(tmp_path)]) == 0
     output = capsys.readouterr().out

@@ -106,8 +106,7 @@ pending、失败状态、flush／药水标记的捕获时点、来源实例映�
 2026-10-06：补齐 Godot.Vector2I.One 的静态属性 ABI（值为 (1,1)），并完整接入
 CrystalSphere 小游戏。仅补该属性仍会在 NCrystalSphereScreen.ShowScreen 空引用；
 现在只替换显示层，工具及格子通过协议选择，原生 CellClicked、PlayMinigame、奖励同步器
-继续负责揭格、诅咒、金币、药水、选牌和事件完成。强化学习可用可见信息控制器托管揭格；
-付款分支和奖励领取仍由模型决定。
+继续负责揭格、诅咒、金币、药水、选牌和事件完成。当前回放构建器生成原生合法点击路径。
 
 协议复用 event_choice / choose_option，choice context 为 EVENT.CRYSTAL_SPHERE:minigame，
 kind 为 crystal_sphere_small / crystal_sphere_big。index=2*(y*11+x)+tool（Small=0，Big=1）。
@@ -120,8 +119,7 @@ kind 为 crystal_sphere_small / crystal_sphere_big。index=2*(y*11+x)+tool（Sma
 至多枚举三件药水的 15 个非空顺序，另含空序列；不写真实 RNG、不建立奖励或触发效果。
 普通运行和玩家观察保持雾遮蔽。构建只将合法点击写入 IR，游戏效果仍经原生 `CellClicked` 和奖励同步器执行。
 
-新增 18 个目录类别值，不改变张量布局或动作符号。启用托管时网格不会送入模型，旧词表无需扩容；
-仅直接用模型选格需要迁移。托管行为见 [历史强化学习说明](validation/rl.md#crystalsphere-托管)；其中 PPO 训练配置已退役，游戏托管组件仍保留。
+新增 18 个目录类别值，不改变张量布局或动作符号。旧强化学习揭格托管器已退役；当前原生协议和回放求解不依赖该控制器。
 GodotStubs.Smoke 同时验证 One 属性签名和值；用本地 .NET 9 执行其编译产物。
 
 历史 v6 逐效果对账已退出当前回放路径。原生观察、动作、选择和存档机制仍服务于

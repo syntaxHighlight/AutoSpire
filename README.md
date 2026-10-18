@@ -4,13 +4,11 @@
 
 ## 当前进度
 
-任务 01–09 已完成：实体张量、分步合法动作、完整决策阶段代表性样本，以及约 32 万参数的稠密 Transformer 接入。CPU/MPS 前向、反向、保存加载及基准已验证，详见 [模型报告](docs/validation/model.md)。已完成首次 bootstrap（见同一模型报告），尚未验证自主通关能力。
-
-回放现使用 v7 来源编译为可独立执行的 IR。旧契约历史 399 条胜利标签来源中，318 条产出已验证包，
-包括 131 条完整胜利与 187 条前缀，共 5,346 场战斗。当前固定 40 集为 25 条完整胜利、15 条前缀、855 场战斗；
-额外隔离复播 39/40 通过，1 条原生开场失败待修；未重跑 399 条，见[清理与验收记录](docs/validation/replay-runtime-cleanup.md)。
-训练数据格式尚未确定，现有训练读取与历史数据保留，本次迁移不生成新训练样本或启动训练。
-协议覆盖见[协议验证](docs/validation/protocol.md)。
+当前只维护 Scene／Trace 动作监督模型与 v7 来源 → IR v5 → 原生独立复播流水线。
+模型支持 Scene 分桶、共享权重循环、Trace 增量缓存和完整轨迹训练；规格及验证见
+[模型架构](docs/model-architecture.md)与[Scene／Trace 验收](docs/validation/scene-trace.md)。
+训练读取 `autospire-traces-v1` 清单，不再读取旧单步训练数据；尚未验证自主通关能力。
+回放覆盖与已知限制见[回放说明](docs/replay.md)。
 
 ## Python 开发环境
 
@@ -40,14 +38,13 @@ uv run --project . python -m autospire.cli.replay status --output .local/data/re
 uv run --project . python -m autospire.cli.replay audit --output .local/data/replay/new-run --workers 6
 ```
 
-`run` 编译、独立验证并发布包；`audit` 使用该批次固定的清单与运行时进行额外隔离复播，
-不要求原始日志或旧成功基线，不限制集合条数。只有显式传入 `--baseline PATH` 才做旧样本对照，
-该模式需要对应的历史来源和样本。`--initial PATH` 可附带同来源的先前批次覆盖数。
+`run` 构建并发布已执行 IR 包；`audit` 使用该批次固定的清单与运行时进行额外隔离复播，
+不要求原始日志或旧成功基线，不限制集合条数。`--initial PATH` 可附带同来源的先前批次覆盖数。
 `audit` 每条完成即更新 `regression.json`；失败时返回非零退出码并保留其余结果。
 
 每批保留 `run.json`、`status.json`、`snapshots/` 和 `packages/`。
 独立执行已有包使用 `replay --package PATH --engine PATH --dotnet PATH`，可加 `--records PATH`
-保存实际复播记录。IR 不包含训练张量或动作 token；导出与训练结构留待 06 确定。
+保存实际复播记录。IR 不包含训练张量或动作 token；训练读取绑定来源、包和复播记录的轨迹清单。
 版本、恢复和验证约束见[回放说明](docs/replay.md)。
 
 ## 本地真实环境
@@ -95,7 +92,7 @@ uv run --project . python scripts/maintenance/probe_environment.py \
 | --- | --- |
 | `game` | 引擎协议、玩家可知观察、合法动作与数值表示 |
 | `encoding` | 观察的词表与张量编码 |
-| `policy` | 策略模型、产物读取与词表迁移 |
+| `policy` | Scene／Trace 策略、动作契约与保存加载 |
 | `replay` | 来源采集、准入、语法证据、配置与快照 |
 | `replay_next` | 当前唯一 IR 编译、执行、发布与隔离复播实现 |
 | `training` | 训练输入、模仿训练及强化学习 |
@@ -114,12 +111,12 @@ uv run --project . python scripts/maintenance/probe_environment.py \
 来源预处理集中解释回执归属；编译阶段负责有界搜索，执行器只消费确定的 IR。
 原生引擎执行游戏规则和存档恢复；来源期望值不由 Python 游戏规则推算。
 战斗身份映射归战斗模块，观察语义投影归独立模块；新管线不依赖已删除的旧转换器。
-训练的 `data`、`imitation` 分别持有数据准备和模仿训练流程；`rl` 暂保留采样、评估等组件，强化学习算法待重新选择。
+训练的 `data`、`imitation` 分别持有轨迹准备和 Scene／Trace 模仿训练流程。
 `scripts/train.py` 和 `scripts/replay.py` 是便于直接执行的薄入口，维护工具在 `scripts/maintenance`。
 
 ## 本地文件组织
 
-`configs/train/muon.yaml` 是维护中的模仿训练入口；Scene／Trace 示例见 `configs/train/scene-trace-loop.yaml`。
+`configs/train/scene-trace.yaml` 是维护中的模仿训练入口；Scene／Trace 示例见 `configs/train/scene-trace-loop.yaml`。
 后续变体配置放在 `.local/experiments/`，每个变体指定独立输出目录。
 已运行实验的实际参数以各输出目录内的 `resolved-config` 为准。
 
@@ -128,8 +125,8 @@ uv run --project . python scripts/maintenance/probe_environment.py \
 | `runtime/` | .NET 9 运行时及 CLI 工作目录 |
 | `cache/` | uv、NuGet 可再生成缓存 |
 | `data/` | 原始回放与当前训练数据；manifest 已指向新位置 |
-| `training/` | 新模仿基线 `imitation-baseline/`；`trackio/` 为新看板数据 |
-| `rl/` | 强化学习实验与检查点 |
+| `training/` | 当前轨迹训练输出及保留的历史实验 |
+| `rl/` | 本地保留的历史强化学习实验与检查点 |
 | `experiments/` | 本机实验及一次性迁移配置 |
 | `archive/` | 已退出当前实验起点的旧配置、模型与看板记录 |
 | `diagnostics/` | 必要验证结果与旧引擎差异补丁 |
@@ -151,7 +148,7 @@ Trackio 数据及三份本地实验配置归档至 `.local/archive/2026-10-06-be
 | --- | --- |
 | `autospire.replay.ingestion.download` / `archive` | 候选下载与原始回放归档 |
 | `autospire.cli.replay` | IR 编译、验证、复播与审计 |
-| `scripts/maintenance/` | 静态目录采集、环境检查、模型基准、导出、词表迁移 |
+| `scripts/maintenance/` | 静态目录采集、环境检查、回放基准与资源名称生成 |
 
 固定 100 局下载器、V6 探针和六个旧场景采集脚本已退役。现有最小夹具及测试保留；
 采集历史可通过 Git 查阅，需要新增场景时按当前协议构建受控回归输入。
@@ -165,43 +162,26 @@ Trackio 数据及三份本地实验配置归档至 `.local/archive/2026-10-06-be
 原始来源的胜利标签不等于原生回放胜利，隐藏证据不进入玩家观察。
 详细限制和后续问题由 [05](.scratch/replay-rewrite/issues/05-victory-regression.md) 跟踪。
 
-词表由协议固定类别/关系、训练观察与 `data/catalog-24724944.json` 的静态目录合并并冻结，随模型保存。目录包含注册模型、古代事件选项声明、事件页面和可见属性名称等；同一模型或事件选项在实体、候选和提示来源中[共享身份索引及 embedding](docs/validation/vocabulary.md)。未知类别或关系仍明确报错，训练默认不再过滤未覆盖类别。共享身份已更新 tensor schema，旧 checkpoint 需要重训或显式迁移。代表性验证不等于穷举所有机制。模型采用 PyTorch 与 Transformers 层栈，CPU/MPS 均支持；历史极小模型 batch=4 的本机实测 CPU 更快。
+词表由协议固定类别/关系、训练观察与 `data/catalog-24724944.json` 的静态目录合并并冻结，随模型保存。目录包含注册模型、古代事件选项声明、事件页面和可见属性名称等；同一模型或事件选项在实体、候选和提示来源中[共享身份索引及 embedding](docs/validation/vocabulary.md)。未知类别或关系仍明确报错，训练默认不再过滤未覆盖类别。共享身份已更新 tensor schema，模型按当前架构保存和加载，不提供旧模型迁移。代表性验证不等于穷举所有机制。模型采用 PyTorch 与 Transformers 层栈，CPU/MPS 均支持；历史极小模型 batch=4 的本机实测 CPU 更快。
 
 
 ## 训练实验
 
-模型尺寸、Muon/AdamW、训练设备与日志由 [YAML 配置](configs/train/muon.yaml)管理：
-
-起点为 d64、10 层编码器/2 层解码器，Muon、MPS、batch 64、6 epochs、seed 42。
-默认启用编译；可用 `--no-compile` 关闭，或用 `--device cpu` 改为 CPU。
-验证集按玩家/种子连通组划分 10%，当前数据对应训练 41,782 条、验证 9,856 条
-（预检查前计数，连通组大小不同，因此样本比例不等于 10%）。输出目录是
-`.local/training/imitation-baseline/`，首次启动不加 `--resume`。
+使用 [Scene／Trace 配置](configs/train/scene-trace.yaml)，提供含 `trace-manifest.json` 的数据目录和独立输出目录：
 
 ```sh
-uv run --project . python -u -m autospire.cli.train --stage imitation --config configs/train/muon.yaml
+uv run --project . python -u -m autospire.cli.train --stage imitation \
+  --dataset /path/to/trace-dataset --output /path/to/new-experiment
 ```
 
-训练自动启动本地 Trackio 看板，浏览器打开 http://127.0.0.1:7860。
-数据保存在 `.local/training/trackio/`；当前 YAML 关闭固定样本诊断，保留分项验证。
-训练结束后可用 `TRACKIO_DIR="$PWD/.local/training/trackio" uv run --project . trackio show --project autospire --host 127.0.0.1` 独立查看历史结果。
-命令行可覆盖 YAML；每次实验需使用独立输出目录。完整说明见
-[训练配置与可视化](docs/validation/model.md#yaml-实验配置与训练可视化)。
-
-## 强化学习
-
-2026-10-18 移除 PPO／GAE 更新、专属训练与报告入口和配置，强化学习算法之后重新选择。
-保留游戏采样、自动推进、并发引擎和独立评估组件；这些组件仍基于旧策略接口，尚未接入 Scene／Trace。
-历史实验和检查点未删除；[历史验证记录](docs/validation/rl.md)中的命令不再是当前入口。
-
-模仿训练支持 `--config`、`--output`、`--device`、`--resume`；命令行覆盖配置。
-`--resume` 默认选择最近检查点，也可指定路径；用 `--stage imitation --help` 查看参数。
-终端显示阶段进度、耗时、可估算的剩余时间、损失与完整游戏动作准确率。
-
-只读查看保存的实验状态：
+`--batch-size` 为完整轨迹数，`--accumulation-steps` 控制每次更新累计的轨迹微批数。
+支持 AdamW/Muon、学习率调度、TensorBoard 和完整更新后的检查点续训。
+具体输入契约、资源边界及配置见[Scene／Trace 说明](docs/validation/scene-trace.md)。
+命令行可覆盖 YAML；每次实验使用独立输出目录，`--resume latest` 从最近完整检查点继续。
 
 ```sh
-uv run --project . python -m autospire.cli.train --stage imitation --status --output /path/to/imitation-run
+uv run --project . python -m autospire.cli.train --stage imitation --status --output /path/to/experiment
 ```
 
-状态查看不加载模型或启动引擎。
+状态查看不加载模型或启动引擎。旧单步模型、PPO/ActorCritic、旧模型迁移和 Trackio 入口已退役；
+本地历史实验文件不受影响。当前没有强化学习训练入口。

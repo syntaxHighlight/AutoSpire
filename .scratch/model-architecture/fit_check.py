@@ -13,8 +13,7 @@ from autospire.encoding.tensors import Vocabulary
 from autospire.game.actions import ActionSpace
 from autospire.game.observation import integer
 from autospire.policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
-from tests.policy.test_policy import examples
-from tests.policy.test_scene_trace import example
+from tests.policy.test_scene_trace import example, examples
 
 torch.set_num_threads(2)
 torch.manual_seed(11)

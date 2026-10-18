@@ -7,7 +7,7 @@ import shlex
 from pathlib import Path
 
 from autospire.monitoring.replay_ir_progress import ir_progress
-from autospire.replay_next.artifacts import atomic_json, replay_package, revalidate_package
+from autospire.replay_next.artifacts import atomic_json, replay_package
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -41,7 +41,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--progress', action=argparse.BooleanOptionalAction, default=True,
                         help='运行或隔离复播时显示 Rich 进度（stderr）')
     parser.add_argument('--initial', type=Path, help='audit 对照的先前批次目录')
-    parser.add_argument('--baseline', type=Path, help='audit 使用的旧实现基线')
     args = parser.parse_args(argv)
     try:
         from autospire.replay.config import load_config
@@ -50,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.run_id is not None and args.command not in {'status', 'report', 'audit', 'resume'}:
             parser.error('--run-id only applies to status/report/audit/resume')
 
-        if args.command in {"validate", "replay"}:
+        if args.command == "replay":
             if any(getattr(args, key) is not None for key in
                    ('session_reuse', 'cache_adjacent', 'replay_evidence_profile', 'probe_cache')):
                 parser.error("构建优化覆盖参数仅用于批次；单包复播遵循包内 start 并使用 fresh 进程")
@@ -58,16 +57,13 @@ def main(argv: list[str] | None = None) -> int:
                 config = load_config(args.config, dict(engine=args.engine, dotnet=args.dotnet), root=ROOT)
                 args.engine, args.dotnet = Path(config['engine']), Path(config['dotnet'])
             if args.package is None or args.engine is None:
-                parser.error("validate/replay require --package and --engine (or --config)")
+                parser.error("replay requires --package and --engine (or --config)")
             if args.dotnet:
                 os.environ["AUTOSPIRE_DOTNET"] = str(args.dotnet.resolve())
-            if args.command == "validate":
-                result = revalidate_package(args.package, args.engine, output=args.output)
-            else:
-                result = replay_package(args.package, args.engine)
-                if args.records:
-                    atomic_json(args.records, result["records"])
-                result.pop("records", None)
+            result = replay_package(args.package, args.engine)
+            if args.records:
+                atomic_json(args.records, result["records"])
+            result.pop("records", None)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
 
@@ -104,7 +100,6 @@ def main(argv: list[str] | None = None) -> int:
 
             request = argparse.Namespace(run=Path(config['output']), initial=args.initial,
                 manifest=args.manifest,
-                baseline=args.baseline,
                 output=Path(config['output']) / 'regression.json', workers=config['workers'],
                 timeout=config['worker_timeout'])
             with ir_progress(enabled=args.progress) as update:

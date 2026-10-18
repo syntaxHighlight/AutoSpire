@@ -7,8 +7,31 @@ import torch
 
 from autospire.encoding.tensors import Vocabulary
 from autospire.game.actions import ActionSpace
-from autospire.game.observation import ObservationAdapter
+from autospire.game.observation import Observation, ObservationAdapter
 from autospire.policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
+
+
+def examples() -> tuple[list[Observation], list[ActionSpace], list[tuple[str, ...]]]:
+    root = Path(__file__).parents[1] / "fixtures"
+    samples = [
+        json.loads((root / name).read_text())
+        for name in ("protocol/card-selection.json", "protocol/card-bundles.json")
+    ]
+    samples += json.loads((root / "protocol/card-rewards.json").read_text())["steps"]
+    samples += json.loads((root / "protocol/noncombat.json").read_text())["steps"]
+    samples += json.loads((root / "protocol/reward-screen.json").read_text())["steps"]
+    samples.append(json.loads((root / "protocol/map.json").read_text()))
+    adapter = ObservationAdapter(game_build="24724944", ascension=0)
+    observations = [adapter.encode(s["before"]) for s in samples]
+    spaces = [ActionSpace.from_response(s["before"]) for s in samples]
+    actions = [tuple(s["action"]) for s in samples]
+    character_samples = json.loads((root / "protocol/characters.json").read_text())["characters"]
+    adapter = ObservationAdapter(game_build="24724944", ascension=10)
+    for sample in character_samples.values():
+        observations.append(adapter.encode(sample["before"]))
+        spaces.append(ActionSpace.from_response(sample["before"]))
+        actions.append(tuple(sample["action"]))
+    return observations, spaces, actions
 
 
 def example():
@@ -145,8 +168,6 @@ def test_legal_attached_object_remains_addressable():
 
 
 def test_all_existing_action_modes_train_and_decode_through_history_policy():
-    from tests.policy.test_policy import examples
-
     observations, spaces, actions = examples()
     steps = [TraceStep(o, s, a) for o, s, a in zip(observations, spaces, actions, strict=True)]
     model = SceneTracePolicy(SceneTraceConfig(

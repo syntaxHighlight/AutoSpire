@@ -543,8 +543,9 @@ def test_default_publishes_executed_prefix_without_second_execution(protocol_sou
         atomic_json,
         identities,
         make_package,
+        prepare_snapshot,
         read_package,
-        revalidate_package,
+        replay_package,
         source_report,
     )
 
@@ -565,10 +566,20 @@ def test_default_publishes_executed_prefix_without_second_execution(protocol_sou
     atomic_json(path, package)
     assert read_package(path) == package
     assert source_report(source, package)['verification_status'] == 'not_run'
-    checked = tmp_path / 'verified.json'
-    assert revalidate_package(path, engine, output=checked)['verification_status'] == 'passed'
-    assert source_report(source, read_package(checked))['verification_status'] == 'passed'
+    before = path.read_bytes()
+    assert replay_package(path, engine)['replay_status'] == 'passed'
+    assert path.read_bytes() == before
     assert read_package(path)['verification']['guarantees']['independent_replay'] is False
+    if search_limit:
+        from autospire.replay_next.audit_playback import run_isolated_replay
+
+        snapshot = prepare_snapshot(tmp_path / 'snapshot-store', engine)
+        Path(source['path']).unlink()
+        isolated = run_isolated_replay(path, snapshot, dotnet=sys.executable, timeout=15)
+        assert isolated['status'] == 'passed', isolated
+        assert isolated['digest'] == result['digest']
+        assert isolated['record_protocol'] == 'autospire-replay-records-v3'
+        assert path.read_bytes() == before
 
 
 @pytest.fixture

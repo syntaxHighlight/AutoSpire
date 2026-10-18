@@ -43,7 +43,6 @@ def test_audit_uses_same_output_and_progress_interface(monkeypatch, capsys, tmp_
         assert args.workers == 4
         assert args.timeout == 120
         assert args.initial == tmp_path / 'before'
-        assert args.baseline is None
         assert args.manifest is None
         on_progress(dict(phase='complete', total=135, completed=135, verified=111))
         return dict(summary={'sources': 135}, audit_errors=errors, rows=[], conditions={})
@@ -98,10 +97,10 @@ def test_missing_batch_explains_how_to_start_without_creating_output(command, tm
     assert not output.exists()
 
 
-@pytest.mark.parametrize('command', ['replay'])
 @pytest.mark.parametrize('override', [False, True])
-def test_single_package_uses_config_runtime_without_batch_output(monkeypatch, tmp_path, command, override):
+def test_single_package_uses_config_runtime_without_batch_output(monkeypatch, tmp_path, override):
     import os
+
     from autospire.cli import replay
 
     monkeypatch.setattr(replay, 'ROOT', tmp_path)
@@ -119,11 +118,11 @@ def test_single_package_uses_config_runtime_without_batch_output(monkeypatch, tm
         assert path == package
         assert engine == expected_engine
         assert os.environ['AUTOSPIRE_DOTNET'] == str(expected_dotnet)
-        assert kwargs == ({'output': None} if command == 'validate' else {})
+        assert kwargs == {}
         return {'verification_status': 'passed', 'records': []}
 
-    monkeypatch.setattr(replay, 'revalidate_package' if command == 'validate' else 'replay_package', execute)
-    args = [command, '--config', 'run.yaml', '--package', str(package)]
+    monkeypatch.setattr(replay, 'replay_package', execute)
+    args = ['replay', '--config', 'run.yaml', '--package', str(package)]
     if override:
         args += ['--engine', 'override-engine', '--dotnet', 'override-dotnet']
     assert main(args) == 0

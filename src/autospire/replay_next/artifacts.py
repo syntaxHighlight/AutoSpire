@@ -19,7 +19,6 @@ from autospire.replay_next.ir import validate_program
 from autospire.replay_next.verification import digest, verify_program
 
 PACKAGE_FORMAT = "autospire-executed-ir-v3"
-LEGACY_PACKAGE_FORMAT = "autospire-verified-ir-v2"
 RECORD_PROTOCOL = "autospire-replay-records-v3"
 _ROOT = Path(__file__).resolve().parents[1]
 CODE = dict(
@@ -197,7 +196,7 @@ def make_package(result: dict[str, Any], versions: dict[str, str], key: str) -> 
 
 def read_package(path: Path) -> dict[str, Any]:
     package: dict[str, Any] = json.loads(path.read_text())
-    if package.get("format") not in (PACKAGE_FORMAT, LEGACY_PACKAGE_FORMAT):
+    if package.get("format") != PACKAGE_FORMAT:
         raise ValueError("unsupported IR package")
     if digest(package["program"]) != package.get("ir_sha256"):
         raise ValueError("IR content hash mismatch")
@@ -212,8 +211,6 @@ def read_package(path: Path) -> dict[str, Any]:
     if guarantees not in (dict(structure=True, native_actions=True, independent_replay=True),
                           dict(structure=True, native_actions=True, independent_replay=False)):
         raise ValueError("package has no native execution evidence")
-    if package['format'] == LEGACY_PACKAGE_FORMAT and not guarantees['independent_replay']:
-        raise ValueError("legacy package is not independently verified")
     return package
 
 
@@ -229,24 +226,3 @@ def replay_package(path: Path, engine: Path, *, timeout: float = 30,
     if result["digest"] != package["verification"]["digest"]:
         raise ValueError("independent playback digest mismatch")
     return result | {"replay_status": "passed", "replay_seconds": time.monotonic() - started}
-
-
-def revalidate_package(path: Path, engine: Path, *, output: Path | None = None,
-                       timeout: float = 30) -> dict[str, Any]:
-    """Refresh verification independently of compilation or source availability."""
-    package = read_package(path)
-    versions = identities(engine)
-    started = time.monotonic()
-    result = verify_program(package["program"], engine, timeout=timeout, retain_observations=False)
-    if result["digest"] != package["verification"]["digest"]:
-        raise ValueError("independent playback digest mismatch")
-    package["verification"].update(identity=verification_identity(versions),
-                                   key=verification_key(package["program"], versions))
-    package["verification"]["guarantees"]["independent_replay"] = True
-    if output is not None:
-        atomic_json(output, package)
-    return dict(verification_status="passed", verification_key=package["verification"]["key"],
-                verification_seconds=time.monotonic() - started,
-                completed_combats=result["completed_combats"], actions=result["actions"],
-                external_actions=result["external_actions"],
-                automatic_actions=result["automatic_actions"])

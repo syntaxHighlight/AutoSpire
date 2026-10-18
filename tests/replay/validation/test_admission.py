@@ -3,7 +3,6 @@
 import pytest
 
 from autospire.replay.validation.admission import admit_replay
-from autospire.training.data.input import eligible_rows
 
 
 def header(version=7, **extra):
@@ -32,8 +31,6 @@ def test_v6_environment_requires_explicit_candidate_opt_in():
     assert admission.reason is None
     assert admission.eligibility_version == 2
     assert admission.unknown_environment_headers == (0,)
-    with pytest.raises(ValueError, match="Reconvert dataset"):
-        eligible_rows([{"samples": 10, "replay_eligibility_version": admission.eligibility_version}])
 
 
 def test_mixed_version_headers_preserve_unknown_prefix():

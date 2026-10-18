@@ -1,5 +1,6 @@
 """Full-trajectory imitation updates, evaluation and resumable checkpoints."""
 
+import argparse
 import json
 import random
 import resource
@@ -11,13 +12,15 @@ from typing import Any
 import torch
 
 from autospire.encoding.scene_input import SceneInputAdapter
+from autospire.monitoring.terminal import TrainingUI
+from autospire.policy.contracts import schema_fingerprint
 from autospire.policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
 from autospire.policy.trace_backbone import trace_backbone_config
 from autospire.training.data.trace_input import TraceDataset
 from autospire.training.imitation.optimization import build_optimizers, build_schedulers
 
 
-def update(model: SceneTracePolicy, optimizers: list[Any],
+def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
            microbatches: list[list[tuple[TraceStep, ...]]]) -> dict[str, float | int]:
     """Accumulate unnormalised sums, then normalise once by complete actions."""
     for optimizer in optimizers:
@@ -27,7 +30,7 @@ def update(model: SceneTracePolicy, optimizers: list[Any],
         result = model.supervise(model.encode(batch))
         if result.action_count:
             numerator = float(result.loss_sum.detach())
-            result.loss_sum.backward()  # type: ignore[no-untyped-call]
+            torch.autograd.backward(result.loss_sum)
             # Some MPS command-buffer failures only log an error and corrupt
             # outputs. A backward pass must never modify its input loss.
             if float(result.loss_sum.detach()) != numerator:
@@ -90,13 +93,7 @@ def _atomic_checkpoint(path: Path, state: dict[str, Any]) -> None:
     temporary.replace(path)
 
 
-def train(args: Any, inputs: TraceDataset, ui: Any) -> int:
-    if args.compile or args.continue_training or args.trackio:
-        raise ValueError('Scene/Trace currently requires no compile, no continue-training and no trackio')
-    if (args.identity_embedding_dim, args.category_embedding_dim, args.number_embedding_dim) != (8, 8, 8):
-        raise ValueError('Scene/Trace field widths currently require 8/8/8')
-    if args.allow_vocabulary_exclusions:
-        raise ValueError('history training cannot exclude interior observations')
+def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int:
     torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
     random.seed(args.seed)
@@ -112,6 +109,7 @@ def train(args: Any, inputs: TraceDataset, ui: Any) -> int:
         'device', 'scene_loops', 'trace_loops',
     )}
     signature['trace_backbone'] = trace_backbone_config()
+    signature['schema'] = schema_fingerprint()
     if args.lr_schedule != 'constant':
         signature['epochs'] = args.epochs
     output: Path = args.output
@@ -131,10 +129,10 @@ def train(args: Any, inputs: TraceDataset, ui: Any) -> int:
     checkpoint.parent.mkdir(exist_ok=True)
     (output / 'resolved-config.json').write_text(json.dumps(signature, indent=2) + '\n')
     model = SceneTracePolicy(config).to(args.device)
-    optimizers = build_optimizers(model, args)  # type: ignore[no-untyped-call]
+    optimizers = build_optimizers(model, args)
     updates_per_epoch = (len(inputs.train) + args.batch_size*args.accumulation_steps-1) // (
         args.batch_size*args.accumulation_steps)
-    schedulers = build_schedulers(optimizers, args, updates_per_epoch*args.epochs)  # type: ignore[no-untyped-call]
+    schedulers = build_schedulers(optimizers, args, updates_per_epoch*args.epochs)
     report: dict[str, Any] = dict(architecture='scene-trace-v3', fingerprint=inputs.fingerprint,
                                 config=config.to_dict(), epochs=[], train_runs=len(inputs.train),
                                 trace_backbone=trace_backbone_config(),

@@ -12,7 +12,7 @@ from torch import Tensor
 from autospire.encoding.tensors import Vocabulary
 from autospire.game.actions import ActionSpace, CardSelection
 from autospire.game.observation import Entity, ObservationAdapter, ProtocolError, Relation, integer
-from autospire.policy.model import SYMBOLS, ActionScores
+from autospire.policy.contracts import SYMBOLS, ActionScores
 from autospire.policy.scene_trace import (
     SceneTraceConfig,
     SceneTracePolicy,

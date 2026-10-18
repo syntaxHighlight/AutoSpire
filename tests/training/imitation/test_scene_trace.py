@@ -102,7 +102,8 @@ def test_imitation_entry_trains_full_histories_saves_and_resumes(
         'training:\n  epochs: 1\n  batch_size: 1\n'
     )
     args = ['--config', str(config), '--dataset', str(source), '--output', str(output),
-            '--threads', '2', '--no-tensorboard', '--cache-workers', '0']
+            '--threads', '2', '--no-tensorboard',
+            '--optimizer', 'adamw' if loop_count == 1 else 'muon']
     assert imitation.main(args) == 0
     restored = SceneTracePolicy.from_pretrained(output / 'model')
     assert restored.policy_config.scene_loops == loop_count
@@ -131,14 +132,9 @@ def test_imitation_entry_trains_full_histories_saves_and_resumes(
 
     checkpoint = output / 'checkpoints' / 'trace-latest.pt'
     for field in ('scene_layers', 'trace_layers', 'scene_loops', 'trace_loops',
-                  'trace_backbone', 'version', 'v2'):
+                  'trace_backbone', 'schema'):
         state = torch.load(checkpoint, weights_only=True)
-        if field == 'version':
-            state['version'] = 'scene-trace-training-v1'
-        elif field == 'v2':
-            state['version'] = 'scene-trace-training-v2'
-        else:
-            state['signature'].pop(field)
+        state['signature'].pop(field)
         old_checkpoint = tmp_path / f'old-{field}.pt'
         torch.save(state, old_checkpoint)
         with pytest.raises(ValueError, match='incompatible trace training checkpoint'):
@@ -216,21 +212,6 @@ def test_automatic_controls_preserve_history_without_becoming_labels(tmp_path):
     (source / 'trace-manifest.json').write_text(json.dumps(dict(format='autospire-traces-v1', runs=rows)))
     prepared = prepare_trace_inputs(source)
     assert [len(t) for t in prepared.trajectories] == [2, 2]
-
-
-def test_checkpoint_without_trace_options_is_rejected(tmp_path: Path) -> None:
-    from autospire.training.imitation.checkpoints import load_resume, training_signature
-    from autospire.training.imitation.config import parse_args
-
-    path = tmp_path / 'legacy.pt'
-    args = parse_args(['--dataset', str(tmp_path), '--resume', str(path)])
-    signature = training_signature(args)
-    signature.pop('trace')
-    signature['model'].pop('summary_tokens')
-    signature['model'].pop('max_trace_tokens')
-    torch.save(dict(version=1, signature=signature, epoch=0), path)
-    with pytest.raises(ValueError, match='configuration'):
-        load_resume(args)
 
 
 def test_training_rejects_unscreened_or_midrun_histories(tmp_path):

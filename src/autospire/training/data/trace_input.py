@@ -12,7 +12,7 @@ from autospire.encoding.tensors import Vocabulary
 from autospire.game.actions import ActionSpace
 from autospire.game.observation import ObservationAdapter
 from autospire.policy.scene_trace import TraceStep
-from autospire.training.data.input import split_runs
+from autospire.training.data.splitting import split_runs
 
 
 @dataclass(frozen=True)

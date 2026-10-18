@@ -1,5 +1,7 @@
 # 模型结构与验证
 
+> 历史验证记录：下述旧模型、配置和命令已退役。当前入口见 [Scene／Trace](scene-trace.md)。
+
 ## 当前结构：分离头、SwiGLU、关系偏置与 GRU
 
 `configs/train/muon.yaml` 使用 d64、10 层 encoder、2 层 decoder、4 个注意力头，
