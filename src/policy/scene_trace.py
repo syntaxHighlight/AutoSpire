@@ -1,7 +1,6 @@
 """Action-supervised scene summaries and causal full-history policy."""
 
 import json
-import math
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, fields, replace
 from functools import cached_property
@@ -13,7 +12,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from encoding.scene_encoder import SceneInputEncoder
-from encoding.scene_input import SceneInput, SceneInputAdapter, SceneRecord
+from encoding.scene_input import BLOCK_ORDER, SceneInput, SceneInputAdapter, SceneRecord
 from encoding.tensors import Vocabulary
 from game.action_structure import ActionStructure, DemonstrationPath
 from game.actions import ActionSpace
@@ -47,17 +46,18 @@ def scene_reference_table(scene: SceneInput) -> tuple[str, ...]:
     return result
 
 
-def _scene_batches(scenes: Sequence[SceneInput]) -> tuple[tuple[int, ...], ...]:
-    """Group similar field/attention sizes without changing scene identity."""
+def _scene_batches(scenes: Sequence[SceneInput], *, summary_tokens: int = 1,
+                   heads: int = 1) -> tuple[tuple[int, ...], ...]:
+    """Bound fields and full entity/header/summary attention, preserving identity."""
     groups: dict[tuple[int, int], list[int]] = {}
     for i, scene in enumerate(scenes):
         entities = 1 << (len(scene.all_entities) - 1).bit_length()
-        records = 1 << (len(scene.records) - 1).bit_length()
-        groups.setdefault((entities, records), []).append(i)
+        tokens = 1 << (len(scene.all_entities) + len(BLOCK_ORDER) + summary_tokens).bit_length()
+        groups.setdefault((entities, tokens), []).append(i)
     batches: list[tuple[int, ...]] = []
-    for (entities, records), indices in sorted(groups.items()):
+    for (entities, tokens), indices in sorted(groups.items()):
         size = max(1, min(_SCENE_BATCH_SIZE, _SCENE_BATCH_ENTITY_SLOTS // entities,
-                          _SCENE_BATCH_ATTENTION_CELLS // (records * records)))
+                          _SCENE_BATCH_ATTENTION_CELLS // (heads * tokens * tokens)))
         batches.extend(tuple(indices[start:start + size])
                        for start in range(0, len(indices), size))
     return tuple(batches)
@@ -77,7 +77,7 @@ class SceneTraceConfig:
     vocabulary: Vocabulary
     dimension: int = 64
     heads: int = 4
-    scene_layers: int = 1
+    scene_layers: int = 2
     trace_layers: int = 2
     summary_tokens: int = 4
     max_entities: int = 4096
@@ -165,9 +165,7 @@ class SceneTracePolicy(nn.Module):
         d = config.dimension
         self.scene = SceneInputEncoder(self.vocabulary, dimension=d, heads=config.heads,
                                        layers=config.scene_layers, max_entities=config.max_entities,
-                                       loops=config.scene_loops)
-        self.summary_queries = nn.Parameter(torch.randn(config.summary_tokens, d) / math.sqrt(d))
-        self.summarize = nn.MultiheadAttention(d, config.heads, dropout=0, batch_first=True)
+                                       loops=config.scene_loops, summary_tokens=config.summary_tokens)
         self.trace = TraceBackbone(dimension=d, heads=config.heads, layers=config.trace_layers,
                                    loops=config.trace_loops, max_tokens=config.max_trace_tokens)
         self.symbols = nn.Embedding(len(SYMBOLS), d)
@@ -178,7 +176,7 @@ class SceneTracePolicy(nn.Module):
 
     @property
     def device(self) -> torch.device:
-        return self.summary_queries.device
+        return self.symbols.weight.device
 
     def encode(self, trajectories: Sequence[Sequence[TraceStep]]) -> TraceMemory:
         if not trajectories or any(not steps for steps in trajectories):
@@ -219,7 +217,8 @@ class SceneTracePolicy(nn.Module):
             prepared.append(replace(step, structure=structure, demonstration=demonstration,
                                     reference_table=refs))
         encoded: dict[int, _EncodedScene] = {}
-        for batch in _scene_batches(inputs):
+        for batch in _scene_batches(inputs, summary_tokens=self.policy_config.summary_tokens,
+                                    heads=self.policy_config.heads):
             values = self._encode_scene_batch([inputs[i] for i in batch])
             encoded.update(zip(batch, values, strict=True))
         ordered = [encoded[i] for i in range(len(flat))]
@@ -235,16 +234,11 @@ class SceneTracePolicy(nn.Module):
 
     def _encode_scene_batch(self, inputs: Sequence[SceneInput]) -> tuple[_EncodedScene, ...]:
         scenes = self.scene(inputs)
-        keys = torch.cat((scenes.records, scenes.block_headers, scenes.maps), dim=1)
-        valid = torch.cat((scenes.mask, torch.ones(scenes.block_headers.shape[:2],
-                           dtype=torch.bool, device=self.device), scenes.map_mask), dim=1)
-        summaries, _ = self.summarize(self.summary_queries[None].expand(len(inputs), -1, -1),
-                                      keys, keys, key_padding_mask=~valid, need_weights=False)
         result = []
         # Unbind once per bucket so scene lookups do not each scatter a gradient
         # over a whole padded batch. Only unpadded maps/objects escape this method.
         for i, (summary, records, maps, attachments) in enumerate(zip(
-            summaries.unbind(0), scenes.records.unbind(0), scenes.maps.unbind(0),
+            scenes.summaries.unbind(0), scenes.records.unbind(0), scenes.maps.unbind(0),
             scenes.attachments.unbind(0), strict=True,
         )):
             refs = scenes.references[i]
@@ -527,7 +521,7 @@ class SceneTracePolicy(nn.Module):
         path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)
         config = self.policy_config.to_dict()
-        config.update(architecture='scene-trace-v3', tensor_schema=schema_fingerprint(),
+        config.update(architecture='scene-trace-v4', tensor_schema=schema_fingerprint(),
                       trace_backbone=trace_backbone_config())
         (path / 'config.json').write_text(json.dumps(config, indent=2) + '\n')
         torch.save(self.state_dict(), path / 'model.pt')
@@ -536,7 +530,7 @@ class SceneTracePolicy(nn.Module):
     def from_pretrained(cls, directory: str | Path) -> 'SceneTracePolicy':
         path = Path(directory)
         raw: dict[str, Any] = json.loads((path / 'config.json').read_text())
-        if raw.pop('architecture', None) != 'scene-trace-v3' or (
+        if raw.pop('architecture', None) != 'scene-trace-v4' or (
             raw.pop('tensor_schema', None) != schema_fingerprint()
         ) or (
             raw.pop('trace_backbone', None) != trace_backbone_config()

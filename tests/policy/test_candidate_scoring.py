@@ -194,6 +194,32 @@ def test_candidate_gather_preserves_zero_gradients_and_adamw_updates(pointer_onl
                                    msg=lambda message: f'{name}: {message}')
 
 
+def test_single_mixed_query_preserves_candidate_order_scores_and_gradients() -> None:
+    step = scoring_examples()[0][2]
+    trajectories = [(step,)]
+    torch.manual_seed(37)
+    model = scoring_policy(trajectories)
+    reference = scoring_policy(trajectories, reference=True)
+    reference.load_state_dict(model.state_dict())
+    actual = model.score(model.encode(trajectories), [('select_cards',)], [step.space])
+    expected = reference.score(reference.encode(trajectories), [('select_cards',)], [step.space])
+    assert actual.tokens == expected.tokens
+    assert actual.tokens[0][0] == 'finish'
+    assert set(actual.tokens[0][1:]) == {'nested-attribute', 'selectable-power'}
+    torch.testing.assert_close(actual.logits, expected.logits, atol=2e-6, rtol=2e-5)
+    target = torch.tensor([actual.tokens[0].index('nested-attribute')])
+    torch.autograd.backward(torch.nn.functional.cross_entropy(actual.logits, target))
+    torch.autograd.backward(torch.nn.functional.cross_entropy(expected.logits, target))
+    for (name, parameter), (other_name, other) in zip(
+        model.named_parameters(), reference.named_parameters(), strict=True,
+    ):
+        assert name == other_name
+        assert (parameter.grad is None) == (other.grad is None), name
+        if parameter.grad is not None and other.grad is not None:
+            torch.testing.assert_close(parameter.grad, other.grad, atol=3e-6, rtol=2e-4,
+                                       msg=lambda message: f'{name}: {message}')
+
+
 @pytest.mark.parametrize(('actions', 'candidates'), [(150, 4), (9, 1000)])
 def test_candidate_batches_preserve_query_order_when_work_spans_multiple_groups(
     actions: int, candidates: int,

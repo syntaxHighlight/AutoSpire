@@ -1,6 +1,6 @@
 # Scene／Trace 动作监督训练规格
 
-状态：已实现训练基线，支持独立配置 Scene／Trace loop。日期：2026-10-17。
+状态：已实现统一 Scene Transformer，支持独立配置 Scene／Trace loop。日期：2026-10-18。
 
 本文是当前模型架构与首阶段训练的规范入口，取代 `.scratch/model-architecture/spec.md` 的历史草稿。架构决策见 [ADR 0005](adr/0005-action-supervised-scene-trace.md)。发布规格不表示模型已接入或训练验收完成。
 
@@ -24,15 +24,17 @@
 
 ## Scene：当前对象与历史摘要
 
-每个场景独立编码，不读取其他时刻的观察。对象内部编码后进行场景内双向交互，得到当前对象表示 H_t，长度随实际对象数变化。
+每个场景独立编码，不读取其他时刻的观察。字段 embedding／投影后，所有可见实体（包括对象、属性、附件和地图）、区块状态头与 K 个摘要 token 进入同一个双向 Transformer 堆栈，得到当前对象表示 H_t 和摘要 Z_t。取消递归消息网络、GRU 与独立摘要注意力，见 [ADR 0006](adr/0006-unified-scene-transformer.md)。
 
-首版实现采用 K 个可训练 query，通过 cross-attention 汇聚当前场景为摘要 Z_t，形状 K×d；K≥1。该方式是实现默认选择，历史压缩是已确认架构要求，K、d 及层数通过资源测量确定。摘要位置不预设字段职责，不保证表示可逆。
+K 个摘要 token 使用独立的可训练初始向量，经过同一个堆栈后直接输出 K×d 摘要，K≥1。区块类型和状态各有 embedding，实体继承其顶层记录所在区块的类型编码；对象、地图及可寻址附件按原引用顺序提取输出。ref 只用于定位，不作为可学习类别或任意位置编码。带语义的卡牌／敌人／orb 位置等继续作为原字段编码。
 
-Scene 的 `scene_layers` 定义一组独立参数层，`scene_loops` 将这一整个 Transformer 堆栈重复执行，循环间共享同一组权重。每轮读取前一轮结果，保留梯度并重新屏蔽 padding；字段／关系编码只在循环前执行，摘要汇聚只在循环结束后执行。有效层计算次数为 `scene_layers × scene_loops`，增加 loop 不增加模型参数，但会增加计算和训练激活成本。没有动态停止、跨场景隐藏状态或循环深度 embedding。新建配置默认 `scene_loops=1`，续训不能改变循环次数。
+每条原生关系对 attention logits 添加带类型的偏置，两个方向使用独立 head 偏置；同一位置的多条关系累加。归属关系与跨对象关系一并保留，不依赖相邻摆放表达所有权。标准 PyTorch TransformerEncoder 使用 Post-LayerNorm、ReLU、4d FFN、dropout=0、bias=False；这个配置保持浮点关系 mask 在训练和推理中的语义一致。默认两层，摘要在第二次层计算后才能读取实体关系交互的结果。允许显式单层单循环作浅层配置，但其摘要不能感知实体关系交互结果；需要 `scene_layers × scene_loops ≥ 2` 才具备这条信息路径。摘要不预设字段职责，不保证表示可逆。
 
-Scene 编码按实体数和顶层记录数分桶，各桶独立完成字段／关系编码、场景交互及摘要汇聚，再恢复原场景顺序。每批最多 32 个场景，按长度向上取二次幂估算的实体槽位预算为 8192、场景注意力位置对预算为 262144；单场景超过批预算时独立编码，仍受原有实体上限约束，不截断。摘要保持固定 K 个位置，对象、地图和指针 keys 按场景实际长度保存，不重新合并为全轨迹最大长度的 padded 张量。分桶降低 padding 计算和存储，不改变模型参数或保存格式；训练仍保留各桶计算图直至反向传播，不承诺总激活内存只占一个桶，也不解决数据集全量驻留。
+Scene 的 `scene_layers` 定义一组独立参数层，`scene_loops` 将这一整个 Transformer 堆栈重复执行，循环间共享同一组权重。每轮读取前一轮全部 token（包括摘要）的结果，保留梯度并重新屏蔽 padding；字段投影和关系 bias 只在循环前构建。有效层计算次数为 `scene_layers × scene_loops`，增加 loop 不增加模型参数，但会增加计算和训练激活成本。没有动态停止、跨场景隐藏状态或循环深度 embedding。新建配置默认 `scene_loops=1`，续训不能改变循环次数。
 
-架构通过既有 YAML `trace.architecture` 与 `model` 节配置，示例为 [scene-trace-loop.yaml](../configs/train/scene-trace-loop.yaml)。Scene／Trace 层数分别为 `scene_layers`／`trace_layers`，不接受旧 `encoder_layers`／`decoder_layers` 字段或 CLI 选项。显式 CLI 覆盖 YAML。SceneTrace 模型 JSON、配置报告和续训签名使用新名称；Python 构造字段也使用新名称。模型和 Trace 训练检查点格式为 v3，绑定下述 Llama 风格 Trace 规格；包括 v2 在内的旧格式、缺失或不一致的主干规格均拒绝加载，不自动补齐或迁移。
+Scene 编码按实体数和完整注意力序列长度分桶，各桶独立编码后恢复原场景顺序。每批最多 32 个场景，按长度向上取二次幂估算的实体槽位预算为 8192、注意力预算为 `batch × heads × tokens² ≤ 262144`；tokens 包括全部实体、区块头和 K 个摘要。单场景超过批预算时独立编码，仍受原有实体上限约束，不截断。对象、地图和指针 keys 按场景实际长度保存，不重新合并为全轨迹最大长度的 padded 张量。训练仍保留各桶计算图直至反向传播，完整轨迹激活不受单桶预算约束。
+
+架构通过既有 YAML `trace.architecture` 与 `model` 节配置，示例为 [scene-trace-loop.yaml](../configs/train/scene-trace-loop.yaml)。Scene／Trace 层数分别为 `scene_layers`／`trace_layers`，不接受旧 `encoder_layers`／`decoder_layers` 字段或 CLI 选项。显式 CLI 覆盖 YAML。模型格式为 `scene-trace-v4`，训练检查点为 `scene-trace-training-v4`，同时绑定 Scene 结构指纹及下述 Llama 风格 Trace 规格。包括 GRU Scene 的 v3 在内的旧权重拒绝加载，不自动迁移；原始数据和确定性动作预处理缓存没有因此改变格式。
 
 摘要读取的场景信息必须覆盖适用的对象、上下文和区块状态；不能因当前编码器将区块头单独返回而遗漏它们。当前动作头保留 H_t 及候选 ref 映射，不从 Z_t 重建对象。所有历史对象不逐条加入 Trace；当前对象仍须完整编码，因此历史压缩不消除大场景的局部成本。
 
@@ -48,11 +50,13 @@ Trace 使用 Hugging Face 的 Llama decoder 层，实现因果 self-attention、
 
 `trace_layers` 是独立参数层数，`trace_loops` 是整个堆栈共享权重执行次数。各轮读取前一轮输出，保留梯度并应用相同因果／padding mask；各层将同一组绝对序列位置的 RoPE 用于本层的 Q/K，不向隐藏表示反复累加位置向量。所有循环结束后应用一次最终 RMSNorm，动作头仅读取此结果，不增加中间轮损失。新建配置默认 `trace_loops=1`，续训拒绝改变次数。Scene 的对象关系聚合与双向交互不因这次 Trace 主干替换而改变。
 
-推理使用 HF DynamicCache，每个共享 loop 各持有一套逐层 K/V；权重共享不代表缓存共享。首次输入完整前缀，此后仅追加新 token，RoPE 位置从缓存已有长度继续。当前增量接口处理单条无 padding 序列，批内轨迹各自独立解码。缓存要求 eval 且关闭梯度，绑定模型实例、参数版本、设备及精度；不能跨参数更新复用，不进入模型或训练检查点。全序列训练仍禁用缓存，因此 v3 固定规格中的 `use_cache: false` 表示训练主干默认值，不关闭独立的增量推理接口，也无需变更已有 v3 权重格式。
+推理使用 HF DynamicCache，每个共享 loop 各持有一套逐层 K/V；权重共享不代表缓存共享。首次输入完整前缀，此后仅追加新 token，RoPE 位置从缓存已有长度继续。当前增量接口处理单条无 padding 序列，批内轨迹各自独立解码。缓存要求 eval 且关闭梯度，绑定模型实例、参数版本、设备及精度；不能跨参数更新复用，不进入模型或训练检查点。全序列训练仍禁用缓存，因此 Trace 固定规格中的 `use_cache: false` 表示训练主干默认值，不关闭独立的增量推理接口。
 
 `act` 在 eval 模式默认复用动作内前缀，可传 `use_cache=False` 对照完整前缀路径；train 模式保持完整前缀行为。`act_trajectory` 在单次调用内跨决策复用缓存，用于以示范历史为条件的自由解码验证：每个动作预测结束后回滚到当前场景上下文，再提交示范动作，避免错误预测污染后续历史。缓存按轨迹局部持有并随调用结束释放，不承诺游戏引擎跨调用的会话缓存。完整动作的最后一个 token 也计入 Trace 资源上限，修正旧自由解码只在下一次评分时检查、可能漏检最后一个 token 的行为；达到上限允许，超过时明确失败，不截断。
 
 动作类型、必要的结束选择等固定符号由分类头输出；卡牌、敌人、选项等可变对象由指针头输出。Trace 隐状态经投影生成 query，对当前 Scene 对象 keys 评分；真实观察与已选动作前缀给出合法后继 mask。对象 keys 不依赖动作前缀时可在当前场景内复用。
+
+多 query 评分继续按合法候选有界分组。单 query 且候选数为 2–8192 时，直接 gather 合法符号权重和对象 keys 后做矩阵向量乘法；混合候选恢复原顺序，超出预算沿用分组路径。单候选零分及未使用头的零值梯度连接保持不变。性能对照见 [统一 Scene 消融](validation/scene-transformer.md)。
 
 选定的动作类型或对象表示加入 Trace，供下一子选择使用。对象动作输入包含角色信息及选中对象的 Scene 表示，不仅是无内容的编号，也不依赖同次 Trace 前向尚未得到的隐状态。按现有动作语法决定参数顺序；不枚举完整动作的笛卡尔积。
 

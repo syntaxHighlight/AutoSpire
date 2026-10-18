@@ -153,7 +153,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
         resume = torch.load(checkpoint if args.resume == 'latest' else Path(args.resume),
                             weights_only=True, map_location='cpu')
         if (resume['signature'] != signature or resume['fingerprint'] != inputs.fingerprint
-                or resume['version'] != 'scene-trace-training-v3'):
+                or resume['version'] != 'scene-trace-training-v4'):
             raise ValueError('incompatible trace training checkpoint or changed data')
         if args.epochs < resume['epoch']:
             raise ValueError('epochs is smaller than completed checkpoint epochs')
@@ -167,7 +167,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     updates_per_epoch = (len(inputs.train) + args.batch_size*args.accumulation_steps-1) // (
         args.batch_size*args.accumulation_steps)
     schedulers = build_schedulers(optimizers, args, updates_per_epoch*args.epochs)
-    report: dict[str, Any] = dict(architecture='scene-trace-v3', fingerprint=inputs.fingerprint,
+    report: dict[str, Any] = dict(architecture='scene-trace-v4', fingerprint=inputs.fingerprint,
                                 config=config.to_dict(), epochs=[], train_runs=len(inputs.train),
                                 trace_backbone=trace_backbone_config(),
                                 validation_runs=len(inputs.validation), limitations=[
@@ -190,7 +190,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
             torch.cuda.set_rng_state_all(resume['device_rng'])
 
     def save() -> None:
-        _atomic_checkpoint(checkpoint, dict(version='scene-trace-training-v3', signature=signature,
+        _atomic_checkpoint(checkpoint, dict(version='scene-trace-training-v4', signature=signature,
             fingerprint=inputs.fingerprint, model=model.state_dict(),
             optimizers=[o.state_dict() for o in optimizers], schedulers=[s.state_dict() for s in schedulers],
             epoch=epoch, position=position, total=total, count=count, updates=updates, report=report,

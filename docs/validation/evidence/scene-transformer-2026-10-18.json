@@ -1,0 +1,738 @@
+{
+  "format": "autospire-unified-scene-transformer-validation-v1",
+  "date": "2026-10-18",
+  "architecture": "scene-trace-v4",
+  "measurement_only": true,
+  "ablations": {
+    "16": {
+      "source": {
+        "path": ".local/action-preprocessing/real-traces/6f7d841fbdf0bb23.json",
+        "sha256": "f8942a888abf4c428c292db8b64b0f19461adc9a26ba44e2ccb979ac37d234bd",
+        "ascension": 8,
+        "native_records": 590,
+        "decision_steps": 589,
+        "abandoned": 0,
+        "validation": "full _validated_steps order/executed/abandoned/boundary continuity validation",
+        "measurement_only": true,
+        "selected_step_indices": [
+          0,
+          1,
+          5,
+          20,
+          21,
+          25,
+          48,
+          53,
+          525,
+          526,
+          556,
+          528
+        ],
+        "selected_types": [
+          "event_choice",
+          "map_select",
+          "combat_play",
+          "reward_screen",
+          "card_reward",
+          "shop",
+          "card_select",
+          "rest_site",
+          "event_choice",
+          "map_select",
+          "combat_play",
+          "reward_screen"
+        ],
+        "selected_entities": [
+          93,
+          94,
+          126,
+          96,
+          107,
+          134,
+          106,
+          113,
+          180,
+          179,
+          300,
+          181
+        ]
+      },
+      "torch": "2.14.1",
+      "device": "mps",
+      "threads": 2,
+      "seed": 7,
+      "dimension": 16,
+      "heads": 2,
+      "scene_layers": 2,
+      "trace_layers": 1,
+      "summary_tokens": 1,
+      "scene_loops": 1,
+      "trace_loops": 1,
+      "rounds": 5,
+      "inner": 3,
+      "warmup": 1,
+      "loading": "read+parse+continuity+selection+vocabulary excluded from every timed region",
+      "timing": "interleaved rotated variant order; MPS sync only at throughput region boundaries",
+      "action_queries": 25,
+      "action_branching_queries": 15,
+      "legal_candidates": 62,
+      "max_scene_objects": 300,
+      "action_equivalence": {
+        "ragged": {
+          "max_logit_error": 0.0,
+          "loss": 1.042537808418274,
+          "max_gradient_error": 7.450580596923828e-09
+        },
+        "dense_reference": {
+          "max_logit_error": 1.1920928955078125e-07,
+          "loss": 1.042537808418274,
+          "max_gradient_error": 1.1175870895385742e-08
+        },
+        "single_fast": {
+          "max_logit_error": 1.1920928955078125e-07,
+          "loss": 1.042537808418274,
+          "max_gradient_error": 1.1175870895385742e-08
+        },
+        "symbol_dense": {
+          "max_logit_error": 1.1920928955078125e-07,
+          "loss": 1.042537808418274,
+          "max_gradient_error": 1.4901161193847656e-08
+        }
+      },
+      "action_training_forward_backward": {
+        "ragged": {
+          "seconds": [
+            0.003649694670457393,
+            0.003446055323972056,
+            0.0039167780002268655,
+            0.003633916649656991,
+            0.003474222011088083
+          ],
+          "median_seconds": 0.003633916649656991
+        },
+        "dense_reference": {
+          "seconds": [
+            0.007445611001458019,
+            0.007528055672689031,
+            0.006737222332352151,
+            0.007724708314829816,
+            0.007225166676410784
+          ],
+          "median_seconds": 0.007445611001458019
+        },
+        "single_fast": {
+          "seconds": [
+            0.0062038886826485395,
+            0.006315125016650806,
+            0.005685361005210628,
+            0.005348346991619716,
+            0.0058954030003709095
+          ],
+          "median_seconds": 0.0058954030003709095
+        },
+        "symbol_dense": {
+          "seconds": [
+            0.003935569334619989,
+            0.003688388989151766,
+            0.003662055319485565,
+            0.003856139005317042,
+            0.003623180673457682
+          ],
+          "median_seconds": 0.003688388989151766
+        }
+      },
+      "action_decode_single_query": {
+        "ragged": {
+          "seconds": [
+            0.010430041661796471,
+            0.010100430673143515,
+            0.010119944325803468,
+            0.010715361005471399,
+            0.010878611006774008
+          ],
+          "median_seconds": 0.010430041661796471
+        },
+        "dense_reference": {
+          "seconds": [
+            0.0038131249990935125,
+            0.004017638993294288,
+            0.0042040969904822605,
+            0.004428527667187154,
+            0.004332708350072305
+          ],
+          "median_seconds": 0.0042040969904822605
+        },
+        "single_fast": {
+          "seconds": [
+            0.0030061109961631396,
+            0.0032587499978641668,
+            0.003353763992587725,
+            0.003188694342194746,
+            0.0033065000122102597
+          ],
+          "median_seconds": 0.0032587499978641668
+        },
+        "symbol_dense": {
+          "seconds": [
+            0.010724486007044712,
+            0.010315819332997004,
+            0.010727055661845952,
+            0.011852333322167397,
+            0.010707736345163235
+          ],
+          "median_seconds": 0.010724486007044712
+        }
+      },
+      "decode_queries_per_iteration": 15,
+      "scene_batch_indices": [
+        [
+          0,
+          1,
+          3,
+          4,
+          6
+        ],
+        [
+          2,
+          7
+        ],
+        [
+          5,
+          8
+        ],
+        [
+          9,
+          11
+        ],
+        [
+          10
+        ]
+      ],
+      "scene_batching": "production _scene_batches(summary_tokens=1,heads=2)",
+      "scene_equivalence": "bitwise equal summaries/records/maps/attachments/headers",
+      "scene_gradient_equivalence": {
+        "max_error": 7.62939453125e-06,
+        "rtol": 0.0002,
+        "atol": 2e-05
+      },
+      "scene_forward": {
+        "canonical": {
+          "seconds": [
+            0.17273175000445917,
+            0.17309311100204164,
+            0.16711181966820732,
+            0.16976356933203837,
+            0.16756097233155742
+          ],
+          "median_seconds": 0.16976356933203837
+        },
+        "no_repeat_adapter": {
+          "seconds": [
+            0.16745052800979465,
+            0.16794198600109667,
+            0.16356233334712064,
+            0.16370545832129815,
+            0.16542319433453181
+          ],
+          "median_seconds": 0.16542319433453181
+        }
+      },
+      "scene_forward_backward": {
+        "canonical": {
+          "seconds": [
+            0.22042811134209236,
+            0.21847534699675938,
+            0.21743606933159754,
+            0.21944066666765139,
+            0.21821168067011362
+          ],
+          "median_seconds": 0.21847534699675938
+        },
+        "no_repeat_adapter": {
+          "seconds": [
+            0.21956754165391126,
+            0.21536759733377644,
+            0.21137033333070576,
+            0.21329827767719203,
+            0.21408733333616206
+          ],
+          "median_seconds": 0.21408733333616206
+        }
+      },
+      "scene_diagnostic_synchronized_seconds": {
+        "observation_reconstruction": 0.00044833298306912184,
+        "repeat_adapter_and_equality_lower_bound": 0.0038838330074213445,
+        "collation_cpu": 0.0114534180611372,
+        "field_transfer": 0.09955474798334762,
+        "fields": 0.03465991606935859,
+        "relation_bias_and_attention_mask": 0.0016872918931767344,
+        "transformer": 0.004408459004480392,
+        "pointer_projection": 0.0012964559718966484,
+        "full_forward": 0.17502387496642768
+      },
+      "scene_cpu_prepare_seconds": {
+        "observations_and_validation": 0.004244791984092444,
+        "observations_and_collation": 0.011198957974556834
+      },
+      "limitations": [
+        "Bounded sample of one measurement-only native path; no generalization or gameplay-quality claim",
+        "Head input keys and Trace hidden states detached from the SAME unified-Scene model",
+        "Single-query throughput sums serial score calls, excluding autoregressive Trace execution",
+        "Dense reference is one query by its own at-most-512-object scene, never Q x all scene objects",
+        "Scene objective exercises summaries, records and pointer keys; not end-to-end policy training loss",
+        "Synchronized nested diagnostic timings must not be added or equated with throughput"
+      ]
+    },
+    "64": {
+      "source": {
+        "path": ".local/action-preprocessing/real-traces/6f7d841fbdf0bb23.json",
+        "sha256": "f8942a888abf4c428c292db8b64b0f19461adc9a26ba44e2ccb979ac37d234bd",
+        "ascension": 8,
+        "native_records": 590,
+        "decision_steps": 589,
+        "abandoned": 0,
+        "validation": "full _validated_steps order/executed/abandoned/boundary continuity validation",
+        "measurement_only": true,
+        "selected_step_indices": [
+          0,
+          1,
+          5,
+          20,
+          21,
+          25,
+          48,
+          53,
+          525,
+          526,
+          556,
+          528
+        ],
+        "selected_types": [
+          "event_choice",
+          "map_select",
+          "combat_play",
+          "reward_screen",
+          "card_reward",
+          "shop",
+          "card_select",
+          "rest_site",
+          "event_choice",
+          "map_select",
+          "combat_play",
+          "reward_screen"
+        ],
+        "selected_entities": [
+          93,
+          94,
+          126,
+          96,
+          107,
+          134,
+          106,
+          113,
+          180,
+          179,
+          300,
+          181
+        ]
+      },
+      "torch": "2.14.1",
+      "device": "mps",
+      "threads": 2,
+      "seed": 7,
+      "dimension": 64,
+      "heads": 2,
+      "scene_layers": 2,
+      "trace_layers": 1,
+      "summary_tokens": 1,
+      "scene_loops": 1,
+      "trace_loops": 1,
+      "rounds": 5,
+      "inner": 3,
+      "warmup": 1,
+      "loading": "read+parse+continuity+selection+vocabulary excluded from every timed region",
+      "timing": "interleaved rotated variant order; MPS sync only at throughput region boundaries",
+      "action_queries": 25,
+      "action_branching_queries": 15,
+      "legal_candidates": 62,
+      "max_scene_objects": 300,
+      "action_equivalence": {
+        "ragged": {
+          "max_logit_error": 0.0,
+          "loss": 1.3232038021087646,
+          "max_gradient_error": 5.960464477539063e-08
+        },
+        "dense_reference": {
+          "max_logit_error": 1.1920928955078125e-07,
+          "loss": 1.3232038021087646,
+          "max_gradient_error": 5.960464477539063e-08
+        },
+        "single_fast": {
+          "max_logit_error": 1.1920928955078125e-07,
+          "loss": 1.3232038021087646,
+          "max_gradient_error": 5.960464477539063e-08
+        },
+        "symbol_dense": {
+          "max_logit_error": 2.980232238769531e-07,
+          "loss": 1.3232038021087646,
+          "max_gradient_error": 5.960464477539063e-08
+        }
+      },
+      "action_training_forward_backward": {
+        "ragged": {
+          "seconds": [
+            0.00346736132632941,
+            0.003983597329352051,
+            0.00368462501016135,
+            0.004174513664717476,
+            0.004084791658290972
+          ],
+          "median_seconds": 0.003983597329352051
+        },
+        "dense_reference": {
+          "seconds": [
+            0.006723124999552965,
+            0.007377902996571113,
+            0.007813847332727164,
+            0.0071116806551193195,
+            0.00741180566061909
+          ],
+          "median_seconds": 0.007377902996571113
+        },
+        "single_fast": {
+          "seconds": [
+            0.005772333320540686,
+            0.005885125002047668,
+            0.005180625012144446,
+            0.007445874992602815,
+            0.006520750001072884
+          ],
+          "median_seconds": 0.005885125002047668
+        },
+        "symbol_dense": {
+          "seconds": [
+            0.0038894306829509637,
+            0.003919180346808086,
+            0.003960555652156472,
+            0.004775791661813855,
+            0.004123777655574183
+          ],
+          "median_seconds": 0.003960555652156472
+        }
+      },
+      "action_decode_single_query": {
+        "ragged": {
+          "seconds": [
+            0.011451694318869462,
+            0.010841652673358718,
+            0.010783916669121632,
+            0.011055694330328455,
+            0.01066473632818088
+          ],
+          "median_seconds": 0.010841652673358718
+        },
+        "dense_reference": {
+          "seconds": [
+            0.004502861003857106,
+            0.003742541652172804,
+            0.004106097000961502,
+            0.0041925696811328335,
+            0.004154597331459324
+          ],
+          "median_seconds": 0.004154597331459324
+        },
+        "single_fast": {
+          "seconds": [
+            0.0035201526673821113,
+            0.0032155693237048886,
+            0.0038446666634020707,
+            0.0032035140126633146,
+            0.003250263999992361
+          ],
+          "median_seconds": 0.003250263999992361
+        },
+        "symbol_dense": {
+          "seconds": [
+            0.010821653006132692,
+            0.01127741668218126,
+            0.01110530567045013,
+            0.010375541673662761,
+            0.011180416661469886
+          ],
+          "median_seconds": 0.01110530567045013
+        }
+      },
+      "decode_queries_per_iteration": 15,
+      "scene_batch_indices": [
+        [
+          0,
+          1,
+          3,
+          4,
+          6
+        ],
+        [
+          2,
+          7
+        ],
+        [
+          5,
+          8
+        ],
+        [
+          9,
+          11
+        ],
+        [
+          10
+        ]
+      ],
+      "scene_batching": "production _scene_batches(summary_tokens=1,heads=2)",
+      "scene_equivalence": "bitwise equal summaries/records/maps/attachments/headers",
+      "scene_gradient_equivalence": {
+        "max_error": 1.52587890625e-05,
+        "rtol": 0.0002,
+        "atol": 2e-05
+      },
+      "scene_forward": {
+        "canonical": {
+          "seconds": [
+            0.17143230532140782,
+            0.16997409734176472,
+            0.17107166666149473,
+            0.17129915265832096,
+            0.1702478333415153
+          ],
+          "median_seconds": 0.17107166666149473
+        },
+        "no_repeat_adapter": {
+          "seconds": [
+            0.16881951400622106,
+            0.17041625001002103,
+            0.1693611666560173,
+            0.16629926400491968,
+            0.16564677799275765
+          ],
+          "median_seconds": 0.16881951400622106
+        }
+      },
+      "scene_forward_backward": {
+        "canonical": {
+          "seconds": [
+            0.22345401399070397,
+            0.2228762639958101,
+            0.22259238899763054,
+            0.2230853613388414,
+            0.2278834999888204
+          ],
+          "median_seconds": 0.2230853613388414
+        },
+        "no_repeat_adapter": {
+          "seconds": [
+            0.22031702799722552,
+            0.21709613899777955,
+            0.22229283332126215,
+            0.2199151666718535,
+            0.2219659443362616
+          ],
+          "median_seconds": 0.22031702799722552
+        }
+      },
+      "scene_diagnostic_synchronized_seconds": {
+        "observation_reconstruction": 0.0005216238787397742,
+        "repeat_adapter_and_equality_lower_bound": 0.004106167005375028,
+        "collation_cpu": 0.010954916011542082,
+        "field_transfer": 0.1024720830610022,
+        "fields": 0.036596874822862446,
+        "relation_bias_and_attention_mask": 0.0017208328936249018,
+        "transformer": 0.004335499077569693,
+        "pointer_projection": 0.001708376919850707,
+        "full_forward": 0.18135162501130253
+      },
+      "scene_cpu_prepare_seconds": {
+        "observations_and_validation": 0.004507375007960945,
+        "observations_and_collation": 0.012025957985315472
+      },
+      "limitations": [
+        "Bounded sample of one measurement-only native path; no generalization or gameplay-quality claim",
+        "Head input keys and Trace hidden states detached from the SAME unified-Scene model",
+        "Single-query throughput sums serial score calls, excluding autoregressive Trace execution",
+        "Dense reference is one query by its own at-most-512-object scene, never Q x all scene objects",
+        "Scene objective exercises summaries, records and pointer keys; not end-to-end policy training loss",
+        "Synchronized nested diagnostic timings must not be added or equated with throughput"
+      ]
+    }
+  },
+  "integration": {
+    "architecture": "scene-trace-v4",
+    "device": "mps",
+    "torch": "2.14.1",
+    "seed": 7,
+    "threads": 2,
+    "dimension": 16,
+    "heads": 2,
+    "scene_layers": 2,
+    "trace_layers": 1,
+    "summary_tokens": 1,
+    "scene_loops": 1,
+    "trace_loops": 1,
+    "fingerprint": "dddfa766fdfe7e499b07b0f45df4e26e3478353c717b879da074f3d3ee42556f",
+    "manifest": {
+      "format": "autospire-traces-v1",
+      "training_eligible": false,
+      "runs": [
+        {
+          "run_hash": "6f7d841fbdf0bb23",
+          "player_group": "a2585fd102d98fe3",
+          "seed_hash": "89e49b2d20213529df84bc8c6535c3ee6415c2744a0ac7740b8e890a61db08ac",
+          "ascension": 8,
+          "records": "6f7d841fbdf0bb23.json",
+          "sha256": "f8942a888abf4c428c292db8b64b0f19461adc9a26ba44e2ccb979ac37d234bd",
+          "measurement_package": "/Users/unlikely/projects/AutoSpire/.local/data/replay/current/packages/6f7d841fbdf0bb23/88857060473c979c9c2b563fe8144730986426f237e703faa0ce983cf4092f3e.json"
+        }
+      ]
+    },
+    "source_files_sha256": {
+      "src/encoding/scene_encoder.py": "168f56ca4dac8f8c358c8625969182f846bc0a63406f4fb8d40653b85dba39d6",
+      "src/policy/scene_trace.py": "db14c89c38eb4714f0f37915c9829406355663f4c1fa5559e84c1021b7ca420b",
+      "src/policy/candidate_scoring.py": "0a40f9f2be05e333b0c3b68f3f5a9a5e1fa82b95e1f3082c6a35b0e9823855e2",
+      "src/training/trainer.py": "7fc044963594070b3f32660c0bdb33c8145260b4cd83e7448aa4655f55054d45",
+      "experiments/scene-transformer/verify.py": "8d41909a6545ce159b14ee4b5a5dac9a776ad26dcab37869c3202fec5ed3e9b5"
+    },
+    "scenes": 589,
+    "action_tokens": 1319,
+    "prepare_seconds": 9.170053291018121,
+    "read_seconds": 2.023071291972883,
+    "warmup_scenes": 8,
+    "training_seconds": 43.80718850000994,
+    "training": {
+      "loss": 2.3207595240363674,
+      "loss_sum": 1332.115966796875,
+      "effective_actions": 574,
+      "updated": 1,
+      "grad_norm": 3.385477304458618
+    },
+    "evaluation_seconds": 35.90991112496704,
+    "evaluation": {
+      "loss": 2.2745680327199476,
+      "effective_actions": 574,
+      "by_scene": {
+        "event_choice": {
+          "actions": 13,
+          "correct": 8,
+          "choices": 22,
+          "correct_choices": 17,
+          "loss_sum": 14.660257339477539,
+          "effective_actions": 12
+        },
+        "map_select": {
+          "actions": 47,
+          "correct": 0,
+          "choices": 63,
+          "correct_choices": 3,
+          "loss_sum": 79.71379852294922,
+          "effective_actions": 47
+        },
+        "combat_play": {
+          "actions": 380,
+          "correct": 28,
+          "choices": 680,
+          "correct_choices": 127,
+          "loss_sum": 864.7708129882812,
+          "effective_actions": 367
+        },
+        "reward_screen": {
+          "actions": 66,
+          "correct": 19,
+          "choices": 96,
+          "correct_choices": 43,
+          "loss_sum": 103.6156997680664,
+          "effective_actions": 66
+        },
+        "card_reward": {
+          "actions": 16,
+          "correct": 1,
+          "choices": 32,
+          "correct_choices": 6,
+          "loss_sum": 29.633792877197266,
+          "effective_actions": 16
+        },
+        "shop": {
+          "actions": 10,
+          "correct": 2,
+          "choices": 15,
+          "correct_choices": 3,
+          "loss_sum": 26.746057510375977,
+          "effective_actions": 10
+        },
+        "card_select": {
+          "actions": 47,
+          "correct": 2,
+          "choices": 107,
+          "correct_choices": 16,
+          "loss_sum": 176.2302703857422,
+          "effective_actions": 47
+        },
+        "rest_site": {
+          "actions": 9,
+          "correct": 7,
+          "choices": 18,
+          "correct_choices": 16,
+          "loss_sum": 10.231247901916504,
+          "effective_actions": 9
+        }
+      }
+    },
+    "finite_gradients": true,
+    "parameters_with_gradients": 335,
+    "finite_parameters": true,
+    "roundtrip": {
+      "architecture": "scene-trace-v4",
+      "weights_bitwise_equal": true,
+      "prefix_scenes": 8,
+      "prefix_logits_max_error": 0.0,
+      "prefix_complete_actions_equal": true
+    },
+    "limitations": [
+      "One fixed measurement-only path; no generalization or gameplay-quality evidence",
+      "One measured full update/evaluation after small-prefix warmup; not a repeated performance comparison",
+      "Loading excluded from update/evaluation; existing loader and metric reduction unchanged",
+      "RSS high-water and sampled MPS driver memory overlap and must not be added"
+    ],
+    "sampled_mps_driver_peak_bytes": 2618916864,
+    "process_peak_rss_bytes": 3387441152,
+    "verification_script_post_execution_changes": {
+      "executed_sha256": "8d41909a6545ce159b14ee4b5a5dac9a776ad26dcab37869c3202fec5ed3e9b5",
+      "current_sha256": "24d10cb83f4f02847ecaffe393ebb8e94d7b1c87c0df089e25a3cf1dfa048d36",
+      "changes": "Removed unrelated ablation-report lookup/batch metadata and its limitation; added stage messages and output-parent creation. No model/input/update/evaluate/checkpoint computation changed; no full rerun solely for report cleanup."
+    },
+    "evaluation_totals": {
+      "actions": 588,
+      "correct": 67,
+      "choices": 1033,
+      "correct_choices": 231
+    },
+    "terminal_scenes": 1
+  },
+  "checks": {
+    "pytest": {
+      "passed": 1047,
+      "skipped": 608
+    },
+    "strict_mypy_changed_files": 9,
+    "ruff_changed_files": 10,
+    "experiment_ruff": "passed",
+    "experiment_strict_mypy": "passed",
+    "existing_type_diagnostics": "tests/training/test_scene_trace.py has 15 pre-existing untyped helper diagnostics; unchanged",
+    "production_reviews": {
+      "standards": "no findings",
+      "spec": "no findings"
+    }
+  },
+  "experiment_files_sha256": {
+    "experiments/scene-transformer/ablate.py": "1b4474ff23f21a54619ddd7fe167581176b3867146729b2f784bb875d929507e",
+    "experiments/scene-transformer/baseline_candidate_scoring.py": "25d27d236c0051f3ca5de68f23c415b8830297c34c093f8b2f53bf1a0e678275",
+    "experiments/scene-transformer/verify.py": "24d10cb83f4f02847ecaffe393ebb8e94d7b1c87c0df089e25a3cf1dfa048d36"
+  },
+  "artifact_cleanup": "Kept source manifest/symlink and compact result JSON; removed task-owned integration cache, temporary checkpoint and superseded fixed4/CPU-smoke reports. Original native JSON retained."
+}

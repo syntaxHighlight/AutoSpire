@@ -1,4 +1,4 @@
-"""Bound Scene padding while preserving the former single-batch policy result."""
+"""Bound full Scene attention while preserving single-batch policy results."""
 
 import json
 from collections.abc import Sequence
@@ -10,7 +10,7 @@ import pytest
 import torch
 
 from encoding.scene_encoder import SceneVectors
-from encoding.scene_input import SceneInput, SceneInputAdapter
+from encoding.scene_input import BLOCK_ORDER, SceneInput, SceneInputAdapter
 from encoding.tensors import Vocabulary
 from game.actions import ActionSpace, CardSelection
 from game.observation import Entity, ObservationAdapter, Relation, integer
@@ -83,11 +83,6 @@ def _single_batch(model: SceneTracePolicy,
     """Original padded encode, kept independent of the bucket implementation."""
     flat = [step for trajectory in trajectories for step in trajectory]
     scenes = model.scene([SceneInputAdapter().encode(s.observation) for s in flat])
-    keys = torch.cat((scenes.records, scenes.block_headers, scenes.maps), dim=1)
-    valid = torch.cat((scenes.mask, torch.ones(scenes.block_headers.shape[:2],
-                       dtype=torch.bool, device=model.device), scenes.map_mask), dim=1)
-    summaries, _ = model.summarize(model.summary_queries[None].expand(len(flat), -1, -1),
-                                  keys, keys, key_padding_mask=~valid, need_weights=False)
     references = tuple(scenes.references[i] + scenes.map_references[i]
                        + scenes.attachment_references[i] for i in range(len(flat)))
     objects = tuple(torch.cat((scenes.records[i, :len(scenes.references[i])],
@@ -100,7 +95,7 @@ def _single_batch(model: SceneTracePolicy,
         indices.append(tuple(range(start, start + len(trajectory))))
         start += len(trajectory)
     maps = tuple(scenes.maps[i, :len(scenes.map_references[i])] for i in range(len(flat)))
-    return TraceMemory(tuple(tuple(t) for t in trajectories), maps, summaries, tuple(indices),
+    return TraceMemory(tuple(tuple(t) for t in trajectories), maps, scenes.summaries, tuple(indices),
                        objects, tuple(model.pointer_key(o) for o in objects), references)
 
 
@@ -159,7 +154,8 @@ def test_scene_batches_bound_padding_and_retain_every_scene_in_original_order() 
 
     def capture(inputs: Sequence[SceneInput]) -> SceneVectors:
         batches.append((len(inputs), max(len(s.all_entities) for s in inputs),
-                        max(len(s.records) for s in inputs)))
+                        max(len(s.all_entities) for s in inputs) + len(BLOCK_ORDER) + 1
+                        + model.policy_config.summary_tokens))
         return original_forward(inputs)
 
     with patch.object(model.scene, 'forward', side_effect=capture), torch.no_grad():
@@ -168,8 +164,8 @@ def test_scene_batches_bound_padding_and_retain_every_scene_in_original_order() 
     assert sum(size for size, _, _ in batches) == 71
     assert all(size <= _SCENE_BATCH_SIZE for size, _, _ in batches)
     assert all(size * entities <= _SCENE_BATCH_ENTITY_SLOTS for size, entities, _ in batches)
-    assert all(size * records**2 <= _SCENE_BATCH_ATTENTION_CELLS
-               for size, _, records in batches)
+    assert all(size * model.policy_config.heads * tokens**2 <= _SCENE_BATCH_ATTENTION_CELLS
+               for size, _, tokens in batches)
     flat = [s for trajectory in trajectories for s in trajectory]
     scenes = [SceneInputAdapter().encode(s.observation) for s in flat]
     assert memory.references == tuple(
@@ -177,9 +173,11 @@ def test_scene_batches_bound_padding_and_retain_every_scene_in_original_order() 
         + tuple(e.ref for r in s.records for e in r.entities[1:]) for s in scenes)
     assert [len(o) for o in memory.objects] == [len(s.observation.entities) for s in flat]
     padded_slots = sum(size * entities for size, entities, _ in batches)
-    padded_attention = sum(size * records**2 for size, _, records in batches)
+    padded_attention = sum(size * model.policy_config.heads * tokens**2
+                           for size, _, tokens in batches)
     assert padded_slots < len(flat) * len(large.observation.entities)
-    assert padded_attention < len(flat) * len(large.observation.entities)**2
+    max_tokens = len(large.observation.entities) + len(BLOCK_ORDER) + 1 + model.policy_config.summary_tokens
+    assert padded_attention < len(flat) * model.policy_config.heads * max_tokens**2
     assert all(m.ndim == 2 and len(m) == len(s.map_block.records)
                for m, s in zip(memory.maps, scenes, strict=True))
 
@@ -216,7 +214,8 @@ def test_attachment_heavy_scene_batches_also_obey_field_budget() -> None:
     assert all(tuple(sorted(batch)) == batch for batch in batches)
     assert all(len(batch) * max(len(inputs[i].all_entities) for i in batch)
                <= _SCENE_BATCH_ENTITY_SLOTS for batch in batches)
-    # Field padding must split a group even though its Scene attention fits.
+    # Attachments now occupy attention positions as well as field slots.
     heavy_batches = [batch for batch in batches if batch[0] % 2]
     assert len(heavy_batches) > 1
     assert max(len(batch) for batch in heavy_batches) < _SCENE_BATCH_SIZE
+    assert all(len(batch) == 1 for batch in heavy_batches)

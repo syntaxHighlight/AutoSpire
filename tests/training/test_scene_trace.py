@@ -110,7 +110,7 @@ def test_training_entry_trains_full_histories_saves_and_resumes(
     assert restored.policy_config.trace_loops == loop_count
     assert all(torch.isfinite(p).all() for p in restored.parameters())
     report = json.loads((output / 'bootstrap-metrics.json').read_text())
-    assert report['architecture'] == 'scene-trace-v3'
+    assert report['architecture'] == 'scene-trace-v4'
     assert report['trace_backbone'] == json.loads(
         (output / 'model' / 'config.json').read_text())['trace_backbone']
     assert report['trace_backbone'] == json.loads(
@@ -131,6 +131,12 @@ def test_training_entry_trains_full_histories_saves_and_resumes(
                                    str(3 - loop_count)])
 
     checkpoint = output / 'checkpoints' / 'trace-latest.pt'
+    state = torch.load(checkpoint, weights_only=True)
+    state['version'] = 'scene-trace-training-v3'
+    old_checkpoint = tmp_path / 'old-scene-architecture.pt'
+    torch.save(state, old_checkpoint)
+    with pytest.raises(ValueError, match='incompatible trace training checkpoint'):
+        train.main(args + ['--epochs', '3', '--resume', str(old_checkpoint)])
     for field in ('scene_layers', 'trace_layers', 'scene_loops', 'trace_loops',
                   'trace_backbone', 'schema'):
         state = torch.load(checkpoint, weights_only=True)

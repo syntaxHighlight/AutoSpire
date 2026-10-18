@@ -1,5 +1,7 @@
 实现进展（2026-10-17）：Scene／Trace 与训练入口已接入，见 [验收记录](../../docs/validation/scene-trace.md)。以下保留输入设计及讨论背景。
 
+2026-10-18 更新：本文记录的递归 GRU 学习聚合已由 [统一 Scene Transformer](../../docs/adr/0006-unified-scene-transformer.md) 取代。结构化观察、对象归属和原始字段契约继续适用；当前神经实现以 [模型规格](../../docs/model-architecture.md) 为准。
+
 # 场景输入层契约与构建范围
 
 ## 已发布的后续决定：2026-10-17
