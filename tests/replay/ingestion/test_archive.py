@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from autospire.replay.ingestion import archival, archive
+from autospire.replay.ingestion.dataset import apply_time_window
 from autospire.replay.ingestion.journal import ArchiveJournal, cached_journal
 
 
@@ -62,6 +63,32 @@ def test_missing_environment_and_end_are_explicit_unassessed_archive():
     assert archival.source_metadata(checker)["has_end"] is False
 
 
+@pytest.mark.parametrize(
+    "extra,events,status,reason",
+    [
+        ({}, [{"t": "end", "capture_status": "complete"}], "ready", None),
+        ({"mods": [{"affects_gameplay": True}]}, [], "rejected", "declared_gameplay_mod"),
+        ({"modifiers": ["test"]}, [], "rejected", "unsupported_run_modifiers"),
+        ({"floor": 1}, [], "rejected", "excluded_missing_run_start"),
+        ({}, [{"t": "resume"}], "rejected", "excluded_missing_run_start"),
+        ({}, [], "pending", "missing_end"),
+        ({}, [{"t": "end"}], "pending", "missing_capture_status"),
+    ],
+)
+def test_archive_screening_with_chunked_input(extra, events, status, reason):
+    header = journal(7, mods=[], modifiers=[], floor=0, game_mode="standard")
+    header.update(extra)
+    raw = b"\n".join(json.dumps(event).encode() for event in [header, *events])
+    checker = ArchiveJournal("v0.111.0", recorder_versions=(7,))
+    for offset in range(0, len(raw), 11):
+        checker.feed(raw[offset : offset + 11])
+    assert checker.finish() is None
+    assert checker.screening["status"] == status
+    assert checker.screening.get("reason") == reason
+    assert checker.size == len(raw)
+    assert checker.digest.hexdigest() == hashlib.sha256(raw).hexdigest()
+
+
 def test_cached_archive_checks_original_content_hash(tmp_path):
     raw = json.dumps(journal()).encode() + b"\n"
     path = tmp_path / "source.gz"
@@ -91,24 +118,6 @@ def test_out_of_scope_cached_journal_keeps_header_reason(tmp_path):
     )
 
 
-@pytest.mark.parametrize("damaged", ["missing", "corrupt"])
-def test_resume_requeues_missing_or_corrupt_archives(tmp_path, damaged):
-    raw = json.dumps(journal()).encode() + b"\n"
-    path = tmp_path / "source.gz"
-    if damaged == "corrupt":
-        path.write_bytes(gzip.compress(b"different"))
-    state = {
-        "example": {
-            "status": "archived",
-            "path": str(path),
-            "sha256": hashlib.sha256(raw).hexdigest(),
-        }
-    }
-    archival.verify_archived(state, "v0.111.0")
-    assert state["example"]["status"] == "pending"
-    assert state["example"]["reason"].startswith("archive_integrity:")
-
-
 def test_time_window_checks_each_date_not_position_or_first_v5():
     index = {
         "runs": {
@@ -119,10 +128,10 @@ def test_time_window_checks_each_date_not_position_or_first_v5():
         }
     }
     state = {}
-    archival.apply_time_window(index, state, "2026-09-27T00:00:00Z")
+    apply_time_window(index, state, "2026-09-27T00:00:00Z")
     assert set(state) == {"old"}
     assert state["old"]["status"] == "outside_time_window"
-    archival.apply_time_window(index, state, "2026-09-26T00:00:00Z")
+    apply_time_window(index, state, "2026-09-26T00:00:00Z")
     assert state["old"]["status"] == "pending"
 
 

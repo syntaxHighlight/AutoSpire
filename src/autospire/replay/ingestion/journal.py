@@ -69,8 +69,11 @@ class JournalScanner:
             raise ValueError("uncompressed_size_limit")
         self.digest.update(data)
         self.buffer += data
-        while b"\n" in self.buffer:
-            line, self.buffer = self.buffer.split(b"\n", 1)
+        # Split once: repeatedly copying the remaining chunk is quadratic for
+        # journals containing many small event lines.
+        lines = self.buffer.split(b"\n")
+        self.buffer = lines.pop()
+        for line in lines:
             self.line(line)
             if self.reason:
                 return
@@ -87,6 +90,9 @@ class TrainingJournal(JournalScanner):
         if not line.strip():
             return
         event = json.loads(line)
+        self.accept(event)
+
+    def accept(self, event):
         if not isinstance(event, dict) or "t" not in event:
             raise ValueError("invalid_event")
         if self.header is None:
@@ -103,6 +109,9 @@ class TrainingJournal(JournalScanner):
 
     def finish(self):
         self.line(self.buffer)
+        return self.finish_events()
+
+    def finish_events(self):
         if self.reason:
             return self.reason
         if self.header is None or self.last.get("t") != "end":
@@ -115,10 +124,29 @@ class TrainingJournal(JournalScanner):
 
 
 class ArchiveJournal(JournalScanner):
-    def __init__(self, listed_build=None):
+    def __init__(self, listed_build=None, *, recorder_versions=(6, 7)):
         super().__init__(listed_build)
         self.console_events = 0
         self.events = 0
+        self.recorder_versions = recorder_versions
+        self.candidate = TrainingJournal(listed_build)
+        self.screening = {"status": "not_assessed", "screening_version": 2}
+
+    def screen(self, event=None):
+        if self.screening["status"] != "not_assessed":
+            return
+        try:
+            if event is not None:
+                self.candidate.accept(event)
+                reason = self.candidate.reason
+            else:
+                reason = self.candidate.finish_events()
+            if reason:
+                self.screening.update(status="rejected", reason=reason)
+            elif event is None:
+                self.screening.update(status="ready")
+        except ValueError as error:
+            self.screening.update(status="pending", reason=str(error))
 
     def line(self, line):
         if not line.strip():
@@ -140,9 +168,9 @@ class ArchiveJournal(JournalScanner):
                 matches = game_version_matches(event, self.listed_build)
             if not matches:
                 self.reason = "outside_game_version"
-            elif type(event.get("replay_version")) is not int or event["replay_version"] not in (
-                6,
-                7,
+            elif (
+                type(event.get("replay_version")) is not int
+                or event["replay_version"] not in self.recorder_versions
             ):
                 self.reason = "outside_recorder_versions"
             elif event.get("player_count") != 1:
@@ -150,11 +178,15 @@ class ArchiveJournal(JournalScanner):
         self.console_events += event["t"] == "console"
         self.events += 1
         self.last = event
+        if not self.reason:
+            self.screen(event)
 
     def finish(self):
         self.line(self.buffer)
         if self.header is None:
             raise ValueError("missing_header")
+        if not self.reason:
+            self.screen()
         return self.reason
 
 

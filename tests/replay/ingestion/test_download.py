@@ -114,10 +114,10 @@ def test_endpoint_rate_and_header_injection(tmp_path):
     with pytest.raises(ValueError, match="invalid_api_key_format"):
         acquisition.Client(tmp_path, api_key="sk-codex-test\nOther: value")
     client = acquisition.Client(tmp_path, api_key="sk-codex-test")
-    assert client.rate == 120
-    assert client.interval == 0.5
+    assert client.rate == 60
+    assert client.interval == 1
     assert client.next_request <= time.monotonic()
-    assert acquisition.Client(tmp_path).rate == 120
+    assert acquisition.Client(tmp_path).rate == 15
 
 
 def test_live_header_tracks_actual_rate_in_both_directions(tmp_path):
@@ -132,7 +132,7 @@ def test_live_header_tracks_actual_rate_in_both_directions(tmp_path):
 
 def test_explicit_requested_rate_caps_advertised_rate(tmp_path):
     client = acquisition.Client(tmp_path, requests_per_minute=240)
-    assert client.rate == 120
+    assert client.rate == 15
     client.observe_limit({"x-ratelimit-limit": "300"})
     assert client.rate == 240
     client.observe_limit({"x-ratelimit-limit": "60"})
@@ -307,7 +307,15 @@ def test_refresh_index_reuses_screening_and_records_source_metadata(
     index = new_index()
     index.update({"runs": {rows[0]["run_hash"]: rows[0]}, "pass": 2, "complete": True})
     acquisition.save(tmp_path / "index.json", index)
-    retained = dict(status="ready", path="/existing/source.gz", sha256="existing", bytes=12)
+    previous_raw = json.dumps(header()).encode() + b'\n{"t":"end","capture_status":"complete"}\n'
+    previous_source = tmp_path / "existing.gz"
+    previous_source.write_bytes(gzip.compress(previous_raw))
+    retained = dict(
+        status="ready",
+        path=str(previous_source),
+        sha256=hashlib.sha256(previous_raw).hexdigest(),
+        bytes=len(previous_raw),
+    )
     acquisition.save(tmp_path / "screening.json", {rows[0]["run_hash"]: retained})
     cache_manifest = tmp_path / "cache.json"
     acquisition.save(cache_manifest, {"runs": []})

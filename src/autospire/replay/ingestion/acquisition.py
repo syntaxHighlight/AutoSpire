@@ -62,14 +62,15 @@ class Client:
         self.output = output
         if api_key is not None and not re.fullmatch(r"sk-codex-[A-Za-z0-9_-]+", api_key):
             raise ValueError("invalid_api_key_format")
-        # Use the upstream default until response headers advertise the actual
-        # configured limit. An explicit requested rate is an optional upper bound.
+        # Start conservatively for the documented anonymous/registered tiers.
+        # Response headers can advertise the actual tier; caller rate is a ceiling.
         if requests_per_minute is not None and (
             not math.isfinite(requests_per_minute) or requests_per_minute <= 0
         ):
             raise ValueError("invalid_requested_rate")
         self.requested_rate = requests_per_minute
-        rate = min(120, requests_per_minute) if requests_per_minute is not None else 120
+        initial_rate = 60 if api_key else 15
+        rate = min(initial_rate, requests_per_minute) if requests_per_minute else initial_rate
         self.api_key = api_key
         self.journal_factory = journal_factory
         self.interval = 60 / rate
@@ -79,6 +80,17 @@ class Client:
         self.next_request = now
         self.blocked_until = now
         self.rate_lock = threading.Lock()
+        self.body_bytes = 0
+        self.active_requests = 0
+
+    def snapshot(self):
+        with self.rate_lock:
+            return dict(
+                rate=self.rate,
+                body_bytes=self.body_bytes,
+                active=self.active_requests,
+                wait_seconds=max(0, self.next_request - time.monotonic()),
+            )
 
     def wait_for_slot(self):
         while True:
@@ -119,6 +131,22 @@ class Client:
             self.defer(delay if delay is not None else retry_fallback)
 
     def request(self, route, journal=False, listed_build=None):
+        consumed = [0]
+        with self.rate_lock:
+            self.active_requests += 1
+        try:
+            result = self._request(route, journal, listed_build, consumed)
+        except (ValueError, OSError, zlib.error, EOFError) as error:
+            error.body_bytes = consumed[0]
+            raise
+        finally:
+            with self.rate_lock:
+                self.active_requests -= 1
+        if result[1] is not None:
+            result[1].response_body_bytes_read = consumed[0]
+        return result
+
+    def _request(self, route, journal, listed_build, consumed):
         if journal and self.journal_factory is None:
             raise ValueError("missing_journal_policy")
         for attempt in range(3):
@@ -154,8 +182,11 @@ class Client:
                             process.stdin.write(f"X-API-Key: {self.api_key}\n".encode())
                             process.stdin.close()
                         while chunk := process.stdout.read(8192):
-                            status, headers = response_headers(headers_path)
+                            consumed[0] += len(chunk)
+                            with self.rate_lock:
+                                self.body_bytes += len(chunk)
                             if not response_observed:
+                                status, headers = response_headers(headers_path)
                                 self.observe_limit(
                                     headers,
                                     status,
@@ -163,6 +194,9 @@ class Client:
                                 )
                                 response_observed = True
                             if status != 200:
+                                # Do not wait on a producer blocked by a full stdout
+                                # pipe after deciding not to consume its error body.
+                                process.terminate()
                                 break
                             body.extend(chunk)
                             if len(body) > LIMIT:
@@ -186,7 +220,9 @@ class Client:
                             )
                         if status == 429 or 500 <= status < 600:
                             continue
-                        if status != 200 or process.returncode:
+                        if status != 200:
+                            raise ValueError(f"http_{status}_curl_0")
+                        if process.returncode:
                             raise ValueError(f"http_{status}_curl_{process.returncode}")
                         if checker:
                             if decoder and (not decoder.eof or decoder.unused_data):
@@ -201,6 +237,13 @@ class Client:
         raise ValueError("retry_budget_exhausted")
 
 
+def validate_source(key, row):
+    if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{16,64}", key):
+        raise ValueError("invalid_run_hash")
+    if row.get("run_hash") != key:
+        raise ValueError("source_identity_mismatch")
+
+
 def enumerate_index(client, index, max_candidates, checkpoint):
     while not index["complete"]:
         route = "/api/replays?" + urlencode(dict(index["filters"], limit=100, page=index["page"]))
@@ -213,8 +256,7 @@ def enumerate_index(client, index, max_candidates, checkpoint):
             raise ValueError("candidate_budget_exceeded")
         for row in page["runs"]:
             key = row["run_hash"]
-            if not re.fullmatch(r"[a-f0-9]{16,64}", key):
-                raise ValueError("invalid_run_hash")
+            validate_source(key, row)
             index["runs"][key] = {k: row.get(k) for k in FIELDS}
         if len(index["runs"]) > max_candidates:
             raise ValueError("candidate_budget_exceeded")
@@ -223,11 +265,6 @@ def enumerate_index(client, index, max_candidates, checkpoint):
         # terminate enumeration. The upstream query still returns full pages.
         pass_finished = (
             len(page["runs"]) < page["per_page"] if lower_bound else index["page"] >= last_page
-        )
-        print(
-            f"Index pass {index['pass'] + 1} page {index['page']}/"
-            f"{'unknown' if lower_bound else last_page}: {len(index['runs'])} unique",
-            flush=True,
         )
         if pass_finished:
             index["pass"] += 1
