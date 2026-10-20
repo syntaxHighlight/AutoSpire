@@ -11,9 +11,36 @@ import pytest
 
 from cli import train
 from monitoring.terminal import TrainingUI
-from training.config import parse_args
+from training.config import load_config, parse_args, resolved_config
 
 ROOT = Path(__file__).parents[2]
+
+
+@pytest.mark.parametrize('options', [
+    ['--inspect', '--analyze'], ['--inspect', '--resume'], ['--inspect', '--status'],
+    ['--export-only'], ['--inspect', '--checkpoint', 'model.pt'],
+    ['--inspect', '--inspect-port', '0'], ['--inspect', '--inspect-port', '65536'],
+    ['--inspect', '--inspect-view', 'unknown'],
+])
+def test_inspection_rejects_conflicting_modes(options: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(options)
+
+
+def test_export_only_does_not_launch_netron(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def export(args: argparse.Namespace, ui: TrainingUI) -> Path:
+        assert args.inspect and args.export_only
+        return tmp_path / 'model.pt2'
+
+    monkeypatch.setattr(train, 'run', export)
+    assert train.main(['--inspect', '--export-only']) == 0
+
+
+def test_inspection_defaults_to_modules_and_can_select_operators() -> None:
+    assert parse_args(['--inspect']).inspect_view == 'modules'
+    assert parse_args(['--inspect', '--inspect-view', 'operators']).inspect_view == 'operators'
 
 
 def test_training_entry_applies_overrides_without_mutating_process_argv(
@@ -44,14 +71,53 @@ def test_explicit_dataset_uses_parser_defaults(tmp_path: Path) -> None:
     assert args.config is None
     assert args.dataset == args.output == tmp_path
     assert args.resume == 'point.pt'
+    assert args.bucket_size == args.batch_tokens == args.accumulation_tokens == 0
+    assert args.eval_enabled
+    assert set(resolved_config(args)['data']) == {'dataset', 'catalog'}
+    assert not hasattr(args, 'validation_fraction')
+    assert not hasattr(args, 'split_seed')
+    assert not parse_args(['--dataset', str(tmp_path), '--no-eval-enabled']).eval_enabled
+
+
+@pytest.mark.parametrize('key,value', [('validation_fraction', '0.2'), ('split_seed', '42')])
+def test_removed_split_options_are_rejected_in_cli_and_yaml(
+    tmp_path: Path, key: str, value: str,
+) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(['--dataset', str(tmp_path), '--' + key.replace('_', '-'), value])
+    config = tmp_path / 'obsolete.yaml'
+    config.write_text(f'data:\n  dataset: data/source\n  {key}: {value}\n')
+    with pytest.raises(ValueError, match=f'Unknown configuration field: data.{key}'):
+        load_config(config)
+    with pytest.raises(SystemExit):
+        parse_args(['--config', str(config)])
+
+
+def test_trace_batching_yaml_and_cli_overrides(tmp_path: Path) -> None:
+    config = tmp_path / 'batching.yaml'
+    config.write_text('data:\n  dataset: data/source\ntrace:\n  bucket_size: 128\n'
+                      '  batch_tokens: 4096\n  accumulation_tokens: 16384\n'
+                      'training:\n  batch_size: 8\n')
+    args = parse_args(['--config', str(config), '--batch-tokens', '2048',
+                       '--accumulation-tokens', '0', '--accumulation-steps', '3'])
+    assert (args.bucket_size, args.batch_tokens, args.batch_size) == (128, 2048, 8)
+    assert (args.accumulation_tokens, args.accumulation_steps) == (0, 3)
+
+
+@pytest.mark.parametrize('option', ['--bucket-size', '--batch-tokens', '--accumulation-tokens'])
+def test_negative_batching_settings_are_rejected(option: str, tmp_path: Path) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(['--dataset', str(tmp_path), option, '-1'])
 
 
 def test_default_training_uses_the_current_trace_configuration() -> None:
     args = parse_args([])
     assert args.config == Path('configs/train/scene-trace.yaml')
     assert args.architecture == 'scene-trace'
-    assert args.dataset == Path('.local/data/replay-traces')
-    assert args.output == Path('.local/training/scene-trace')
+    assert args.dataset == Path(load_config(args.config)['dataset'])
+    assert args.output == Path('.local/training/complete-action-policy')
+    assert (args.bucket_size, args.batch_tokens, args.batch_size) == (128, 4096, 8)
+    assert args.accumulation_tokens == 16384
 
 
 def test_help_works_from_real_entry() -> None:
@@ -61,6 +127,8 @@ def test_help_works_from_real_entry() -> None:
     assert result.returncode == 0, result.stderr
     assert '--resume' in result.stdout and '--config' in result.stdout
     assert '--dataset' in result.stdout and '--status' in result.stdout
+    assert '--evaluate' in result.stdout and '--eval-enabled' in result.stdout
+    assert '--validation-fraction' not in result.stdout and '--split-seed' not in result.stdout
 
 
 def test_status_resolves_yaml_output_and_cli_override(tmp_path: Path) -> None:
@@ -76,13 +144,38 @@ def test_status_reads_saved_results_without_modifying_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
     metrics = tmp_path / 'bootstrap-metrics.json'
-    metrics.write_text(json.dumps({'epochs': [{'epoch': 2, 'loss': 0.5,
-                        'validation': {'loss': 0.6, 'by_scene': {'combat': {'actions': 4, 'correct': 3}}}}]}))
+    metrics.write_text(json.dumps({'epochs': [
+        {'epoch': 2, 'loss': 0.5, 'autonomous_evaluation': {
+            'complete': True, 'metrics': {'games': 10, 'macro_win_rate': 0.3,
+                                        'victory': 3, 'death': 5, 'timeout': 1, 'engine_error': 1,
+                                        'ironclad/win_rate': 0.5}}},
+        {'epoch': 3, 'loss': 0.4, 'autonomous_evaluation': None},
+    ]}))
     before = {p: p.read_bytes() for p in tmp_path.iterdir()}
     assert train.main(['--status', '--output', str(tmp_path)]) == 0
     output = capsys.readouterr().out
-    assert '75.0%' in output and '0.6000' in output
+    assert '已完成 epoch：3' in output and '训练损失：0.4000' in output
+    assert '真实游戏评估 epoch：2' in output and '评估完成：是' in output
+    assert '评估局数：10' in output and '角色等权胜率：30.0%' in output
+    assert 'IRONCLAD 胜率：50.0%' in output
+    assert '胜 / 负 / 超时 / 引擎错误：3 / 5 / 1 / 1' in output
+    assert '验证损失' not in output and '准确率' not in output
     assert {p: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+@pytest.mark.parametrize('saved', [
+    {}, {'epochs': []}, {'epochs': None}, {'epochs': [None]},
+    {'epochs': [{'epoch': 1, 'loss': 0.5, 'validation': {'loss': 0.6}}]},
+    {'epochs': [{'epoch': 1, 'autonomous_evaluation': {'metrics': None}}]},
+])
+def test_status_without_games_omits_offline_validation(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], saved: dict[str, object],
+) -> None:
+    (tmp_path / 'bootstrap-metrics.json').write_text(json.dumps(saved))
+    assert train.main(['--status', '--output', str(tmp_path)]) == 0
+    output = capsys.readouterr().out
+    assert '真实游戏评估：暂无结果' in output
+    assert '验证损失' not in output and '准确率' not in output
 
 
 def test_status_outside_project_does_not_import_torch_or_start_an_engine(tmp_path: Path) -> None:

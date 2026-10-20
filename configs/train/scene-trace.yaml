@@ -1,30 +1,70 @@
-# Complete native history exports, prepared by the current replay runner.
+# First learning baseline. Relative paths are resolved from the project directory.
 data:
-  dataset: .local/data/replay-traces
-  validation_fraction: 0.2
-  split_seed: 42
+  dataset: .local/data/replay-traces-all
+  catalog: data/catalog-24724944.json
 output:
-  directory: .local/training/scene-trace
+  directory: .local/training/complete-action-policy
+trace:
+  architecture: scene-trace
+  bucket_size: 128 # Shuffle, then sort windows of this many trajectories by Trace length.
+  batch_tokens: 4096 # Padded tokens per microbatch; an oversized trajectory runs alone.
+  accumulation_tokens: 16384 # Real tokens per update; 0 uses accumulation_steps instead.
+  accumulation_steps: 4
 model:
-  dimension: 64
+  dimension: 128
   heads: 4
+  summary_tokens: 2 # Trace width = dimension * summary_tokens = 256
+  trace_heads: 8
   scene_layers: 2
-  trace_layers: 1
-  summary_tokens: 4
+  trace_layers: 4
+  scene_loops: 2
+  trace_loops: 2
+  # 0: ceil((8/3 * width) / 8) * 8; effective defaults are 344 and 688.
+  scene_ffn_dimension: 0
+  trace_ffn_dimension: 0
   max_entities: 4096
   max_action_tokens: 512
   max_trace_tokens: 32768
 training:
-  batch_size: 1
-  epochs: 8
+  compile_query_head: false # Optional Inductor experiment; measure complete updates before enabling.
+  precision: bf16 # Autocast forward operations; retain FP32 master parameters.
+  activation_checkpointing: true # Recompute activations; retain full history and depth.
+  batch_size: 8 # Maximum trajectories per microbatch, also capped by batch_tokens.
+  epochs: 1
+  value_loss_weight: 1.0
   seed: 42
-  device: cpu
+  device: mps
   threads: 4
 optimizer:
-  name: adamw
+  name: muon
+  muon_lr: 0.02
+  muon_momentum: 0.95
+  muon_adjust_lr_fn: original
   adamw_lr: 0.0003
+  weight_decay: 0.01
+schedule:
+  name: constant
+  warmup_ratio: 0.05
+  min_lr_ratio: 0.1
 logging:
-  tensorboard: true
+  tensorboard: false
+  trackio: true
+  trackio_project: autospire
+  trackio_directory: .local/training/trackio
+  dashboard_port: 7860
 checkpoint:
-  every_steps: 100
+  every_steps: 1
   every_epoch: true
+  resume: ""
+evaluation:
+  enabled: true
+  every_epochs: 1
+  workers: 4
+  games_per_character: 10
+  ascension: 0
+  seed: 20261018
+  engine: vendor/sts2-cli
+  dotnet: .local/runtime/dotnet/dotnet
+  max_actions: 10000
+  timeout_seconds: 1800.0
+  request_timeout_seconds: 30.0

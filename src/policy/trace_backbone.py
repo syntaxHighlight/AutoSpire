@@ -1,9 +1,12 @@
 """Full-history Trace layers using Hugging Face's Llama implementation."""
 
 from dataclasses import dataclass
+from functools import partial
 
 import torch
 from torch import Tensor, nn
+from torch.nn.attention.flex_attention import BlockMask
+from torch.utils.checkpoint import checkpoint
 from transformers import LlamaConfig
 from transformers.cache_utils import DynamicCache, DynamicLayer
 from transformers.masking_utils import create_causal_mask
@@ -13,6 +16,7 @@ from transformers.models.llama.modeling_llama import (
     LlamaRotaryEmbedding,
 )
 
+from encoding.scene_encoder import swiglu_dimension
 from game.observation import ProtocolError
 
 
@@ -43,12 +47,12 @@ class TraceCache:
 
 
 def trace_backbone_config() -> dict[str, str | int | float | bool]:
-    """Fixed v3 semantics, shared by model and training checkpoint metadata."""
+    """Fixed v5 semantics, shared by model and training checkpoint metadata."""
     return {
-        'name': 'hf-llama-rope-pre-rmsnorm-swiglu-v1',
+        'name': 'hf-llama-rope-pre-rmsnorm-swiglu-v2',
         'attention_implementation': 'sdpa',
         'key_value_heads': 'same-as-attention-heads',
-        'intermediate_multiplier': 4,
+        'intermediate_dimension': 'config-or-ceil-eight-of-8d-over-3',
         'hidden_act': 'silu',
         'rope_type': 'default',
         'rope_theta': 10000.0,
@@ -70,16 +74,19 @@ class TraceBackbone(nn.Module):
     """
 
     def __init__(self, *, dimension: int, heads: int, layers: int, loops: int,
-                 max_tokens: int) -> None:
+                 max_tokens: int, ffn_dimension: int = 0) -> None:
         super().__init__()
         if any(type(value) is not int or value < 1
                for value in (dimension, heads, layers, loops, max_tokens)):
             raise ValueError('positive integer Trace dimensions required')
         if dimension % heads or (dimension // heads) % 2:
             raise ValueError('Trace dimension must divide into even-sized attention heads')
+        if type(ffn_dimension) is not int or ffn_dimension < 0:
+            raise ValueError('Trace FFN dimension must be a nonnegative integer')
         self.loops = loops
+        self.activation_checkpointing = False
         self.config = LlamaConfig(
-            hidden_size=dimension, intermediate_size=4 * dimension,
+            hidden_size=dimension, intermediate_size=ffn_dimension or swiglu_dimension(dimension),
             num_hidden_layers=layers, num_attention_heads=heads, num_key_value_heads=heads,
             head_dim=dimension // heads, max_position_embeddings=max_tokens,
             hidden_act='silu', rms_norm_eps=1e-6, attention_dropout=0.0,
@@ -130,8 +137,10 @@ class TraceBackbone(nn.Module):
         ):
             raise ProtocolError('Trace cache requires nonempty unpadded [1, tokens, dimension] input')
         parameter = next(self.parameters())
-        if inputs.device != parameter.device or inputs.dtype != parameter.dtype:
-            raise ProtocolError('Trace cache input device and dtype must match model weights')
+        dtype = (torch.get_autocast_dtype(parameter.device.type)
+                 if torch.is_autocast_enabled(parameter.device.type) else parameter.dtype)
+        if inputs.device != parameter.device or inputs.dtype != dtype:
+            raise ProtocolError('Trace cache input must match the execution device and dtype')
         start = cache.length
         stop = start + inputs.shape[1]
         if stop > self.config.max_position_embeddings:
@@ -162,6 +171,14 @@ class TraceBackbone(nn.Module):
             raise
         return normalized
 
+    def _forward_layer(self, hidden: Tensor, *, layer: nn.Module,
+                       causal: Tensor | BlockMask | None, positions: Tensor,
+                       rotations: tuple[Tensor, Tensor]) -> Tensor:
+        output: Tensor = layer(hidden, attention_mask=causal, position_ids=positions,
+                               position_embeddings=rotations, past_key_values=None,
+                               use_cache=False)
+        return output
+
     def forward(self, inputs: Tensor, padding: Tensor) -> Tensor:
         positions = torch.arange(inputs.shape[1], device=inputs.device)[None]
         causal = create_causal_mask(self.config, inputs, ~padding,
@@ -172,9 +189,14 @@ class TraceBackbone(nn.Module):
         hidden = inputs
         for _ in range(self.loops):
             for layer in self.layers:
-                hidden = layer(hidden, attention_mask=causal, position_ids=positions,
-                               position_embeddings=rotations, past_key_values=None,
-                               use_cache=False)
+                # Bind each module and its position tensors now: recomputation
+                # must not read the last layer from a loop-variable closure.
+                forward = partial(self._forward_layer, layer=layer, causal=causal,
+                                  positions=positions, rotations=rotations)
+                if self.activation_checkpointing and self.training and torch.is_grad_enabled():
+                    hidden = checkpoint(forward, hidden, use_reentrant=False)
+                else:
+                    hidden = forward(hidden)
             hidden = hidden.masked_fill(padding[..., None], 0)
         normalized = self.norm(hidden)
         # nn.Module.__call__ is untyped; keep HF's result at this typed seam.

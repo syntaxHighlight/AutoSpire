@@ -10,10 +10,36 @@ from typing import Sequence
 
 import torch
 from torch import Tensor, nn
+from torch.nn import functional as F
+from torch.utils.checkpoint import checkpoint
 
+from encoding.arrays import ArraySceneInput, batch_arrays
+from encoding.prepared import PreparedSceneInput, batch_prepared
 from encoding.scene_input import BLOCK_ORDER, BlockStatus, SceneInput
 from encoding.tensors import EntityBatch, EntityEncoder, Vocabulary, collate
 from game.observation import ProtocolError
+
+
+def swiglu_dimension(dimension: int) -> int:
+    """Round the parameter-matched 8d/3 gated FFN width up to eight."""
+    return ((8 * dimension + 23) // 24) * 8
+
+
+class SceneTransformerLayer(nn.TransformerEncoderLayer):
+    """Post-LayerNorm encoder with a gated, bias-free feed-forward block."""
+
+    def __init__(self, dimension: int, heads: int, ffn_dimension: int) -> None:
+        super().__init__(dimension, heads, dim_feedforward=ffn_dimension,
+                         activation=F.silu, dropout=0.0, batch_first=True, bias=False)
+        self.value = nn.Linear(dimension, ffn_dimension, bias=False)
+
+    def _ff_block(self, x: Tensor) -> Tensor:
+        # SiLU activation and bias=False both disable the fused encoder path,
+        # preserving floating relation bias in evaluation as well as training.
+        result = self.dropout2(self.linear2(self.dropout(F.silu(self.linear1(x)) * self.value(x))))
+        if not isinstance(result, Tensor):
+            raise TypeError('Scene feed-forward block must return a tensor')
+        return result
 
 
 @dataclass(frozen=True)
@@ -43,7 +69,7 @@ class SceneInputEncoder(nn.Module):
     def __init__(
         self, vocabulary: Vocabulary, *, dimension: int = 64,
         heads: int = 4, layers: int = 2, max_entities: int = 4096, loops: int = 1,
-        summary_tokens: int = 1,
+        summary_tokens: int = 1, ffn_dimension: int = 0,
     ) -> None:
         super().__init__()
         if dimension < 1 or heads < 1 or dimension % heads or layers < 1:
@@ -54,11 +80,15 @@ class SceneInputEncoder(nn.Module):
             raise ValueError("Scene loops must be a positive integer")
         if type(summary_tokens) is not int or summary_tokens < 1:
             raise ValueError("summary_tokens must be a positive integer")
+        if type(ffn_dimension) is not int or ffn_dimension < 0:
+            raise ValueError("Scene FFN dimension must be a nonnegative integer")
+        self.ffn_dimension = ffn_dimension or swiglu_dimension(dimension)
         self.vocabulary = vocabulary
         self.max_entities = max_entities
         self.dimension = dimension
         self.heads = heads
         self.loops = loops
+        self.activation_checkpointing = False
         self.fields = EntityEncoder(vocabulary, dimension=dimension)
         self.block_types = nn.Embedding(len(BLOCK_ORDER) + 1, dimension)
         self.block_states = nn.Embedding(len(BlockStatus), dimension)
@@ -67,13 +97,8 @@ class SceneInputEncoder(nn.Module):
         # attending source. Project the existing typed relation embeddings once.
         self.relation_bias = nn.Linear(dimension, 2 * heads, bias=False)
         self.interaction = nn.TransformerEncoder(
-            nn.TransformerEncoderLayer(
-                dimension, heads, dim_feedforward=4 * dimension,
-                # The fused inference layer converts additive float masks into
-                # boolean exclusions. This supported configuration keeps the
-                # standard attention path and preserves learned relation bias.
-                dropout=0.0, batch_first=True, bias=False,
-            ), layers, enable_nested_tensor=False,
+            SceneTransformerLayer(dimension, heads, self.ffn_dimension),
+            layers, enable_nested_tensor=False,
         )
 
     def forward(self, scenes: Sequence[SceneInput]) -> SceneVectors:
@@ -83,14 +108,42 @@ class SceneInputEncoder(nn.Module):
         batch = collate(observations, self.vocabulary, max_entities=self.max_entities)
         return self._encode(scenes, batch)
 
+    def forward_prepared(self, scenes: Sequence[SceneInput],
+                         prepared: Sequence[PreparedSceneInput]) -> SceneVectors:
+        """Run learned fields and the shared stack on vocabulary-bound CPU inputs."""
+        if len(scenes) != len(prepared):
+            raise ProtocolError('prepared scene count mismatch')
+        batch = batch_prepared(prepared, self.vocabulary, max_entities=self.max_entities)
+        for scene, item in zip(scenes, prepared, strict=True):
+            item.validate_scene(scene)
+        return self._encode(scenes, batch)
+
+    def forward_arrays(self, inputs: Sequence[ArraySceneInput]) -> SceneVectors:
+        """Encode standalone CPU arrays without rebuilding scenes or observations."""
+        batch = batch_arrays(inputs, self.vocabulary, max_entities=self.max_entities)
+        return self._encode_layout(
+            batch, state_ids=torch.stack([item.block_states for item in inputs]),
+            block_ids=nn.utils.rnn.pad_sequence(
+                [item.block_ids for item in inputs], batch_first=True),
+            record_indices=[item.record_indices for item in inputs],
+            map_indices=[item.map_indices for item in inputs],
+            attachment_indices=[item.attachment_indices for item in inputs],
+            references=tuple(tuple(item.references[i] for i in item.record_indices.tolist())
+                             for item in inputs),
+            map_references=tuple(tuple(item.references[i] for i in item.map_indices.tolist())
+                                 for item in inputs),
+            attachment_references=tuple(
+                tuple(item.references[i] for i in item.attachment_indices.tolist()) for item in inputs),
+        )
+
     def _attention_bias(self, batch: EntityBatch, valid: Tensor, offset: int) -> Tensor:
         """Allocate one additive mask, including padding and summed typed edges."""
         count, length = valid.shape
-        bias = self.summary_queries.new_zeros((count, self.heads, length, length))
         edges = batch.relations
         # A relation contributes in both directions, with independent learned
         # biases. index_put accumulation also preserves overlapping edge types.
-        relation_values = self.relation_bias(self.fields.relation_embedding.weight)
+        relation_values: Tensor = self.relation_bias(self.fields.relation_embedding.weight)
+        bias = relation_values.new_zeros((count, self.heads, length, length))
         values = relation_values[edges[:, 2]].reshape(-1, 2, self.heads)
         head_ids = torch.arange(self.heads, device=bias.device)[None, :]
         rows = edges[:, 0, None]
@@ -101,58 +154,100 @@ class SceneInputEncoder(nn.Module):
         bias = bias.masked_fill(~valid[:, None, None, :], float("-inf"))
         return bias.reshape(count * self.heads, length, length)
 
+    def _interaction_stack(self, tokens: Tensor, batch: EntityBatch, valid: Tensor,
+                           offset: int) -> Tensor:
+        # Construct the dense, differentiable relation mask inside the region:
+        # retaining it as a checkpoint input would keep a quadratic allocation
+        # for every Scene bucket until backward.
+        bias = self._attention_bias(batch, valid, offset)
+        for _ in range(self.loops):
+            tokens = self.interaction(tokens, mask=bias)
+            tokens = tokens.masked_fill(~valid[..., None], 0)
+        return tokens
+
     def _encode(self, scenes: Sequence[SceneInput], batch: EntityBatch) -> SceneVectors:
         """Encode canonically grouped inputs with their already collated fields."""
-        batch = batch.to(self.block_types.weight.device)
-        fields = self.fields(batch)
         kinds = (*BLOCK_ORDER, "map_node")
         statuses = list(BlockStatus)
         state_ids = torch.tensor([
             [statuses.index(s.block(kind).status) for kind in kinds] for s in scenes
-        ], device=fields.device)
+        ])
+        block_ids = torch.tensor([
+            [i for i, kind in enumerate(kinds)
+             for root in scene.block(kind).records for _ in root.entities]
+            + [0] * (batch.mask.shape[1] - len(scene.all_entities))
+            for scene in scenes
+        ])
+        record_indices = []
+        map_indices = []
+        attachment_indices = []
+        for scene in scenes:
+            positions = {entity.ref: i for i, entity in enumerate(scene.all_entities)}
+            record_indices.append(torch.tensor([positions[r.entity.ref] for r in scene.records],
+                                               dtype=torch.int64))
+            map_indices.append(torch.tensor([positions[r.entity.ref] for r in scene.map_block.records],
+                                            dtype=torch.int64))
+            attachment_indices.append(torch.tensor(
+                [positions[e.ref] for r in scene.records for e in r.entities[1:]], dtype=torch.int64))
+        return self._encode_layout(batch, state_ids=state_ids, block_ids=block_ids,
+                                   record_indices=record_indices, map_indices=map_indices,
+                                   attachment_indices=attachment_indices,
+                                   references=tuple(tuple(r.entity.ref for r in scene.records)
+                                                    for scene in scenes),
+                                   map_references=tuple(
+                                       tuple(r.entity.ref for r in scene.map_block.records)
+                                       for scene in scenes),
+                                   attachment_references=tuple(
+                                       tuple(e.ref for r in scene.records for e in r.entities[1:])
+                                       for scene in scenes))
+
+    def _encode_layout(self, batch: EntityBatch, *, state_ids: Tensor, block_ids: Tensor,
+                       record_indices: Sequence[Tensor], map_indices: Sequence[Tensor],
+                       attachment_indices: Sequence[Tensor],
+                       references: tuple[tuple[str, ...], ...],
+                       map_references: tuple[tuple[str, ...], ...],
+                       attachment_references: tuple[tuple[str, ...], ...]) -> SceneVectors:
+        """Shared learned core with tensor routing and static reference metadata.
+
+        Callers resolve reference names before this boundary. Extracting Python
+        indices from tensors here introduces data-dependent symbols in export.
+        """
+        batch = batch.to(self.block_types.weight.device)
+        fields = self.fields(batch)
+        kinds = (*BLOCK_ORDER, "map_node")
+        state_ids = state_ids.to(fields.device)
+        block_ids = block_ids.to(fields.device)
         headers = self.block_types(torch.arange(len(kinds), device=fields.device))[None] + (
             self.block_states(state_ids)
         )
         # Root block identity also tags its entire ownership subtree. Explicit
         # typed edges below preserve the individual immediate parent links.
-        block_ids = torch.tensor([
-            [i for i, kind in enumerate(kinds)
-             for root in scene.block(kind).records for _ in root.entities]
-            + [0] * (fields.shape[1] - len(scene.all_entities))
-            for scene in scenes
-        ], device=fields.device)
-        summaries = self.summary_queries[None].expand(len(scenes), -1, -1)
+        count = len(batch.references)
+        summaries = self.summary_queries[None].expand(count, -1, -1)
         offset = summaries.shape[1] + len(kinds)
-        tokens = torch.cat((summaries, headers, fields + self.block_types(block_ids)), dim=1)
-        valid = torch.cat((batch.mask.new_ones((len(scenes), offset)), batch.mask), dim=1)
-        bias = self._attention_bias(batch, valid, offset)
-        for _ in range(self.loops):
-            tokens = self.interaction(tokens, mask=bias)
-            tokens = tokens.masked_fill(~valid[..., None], 0)
+        tokens = torch.cat((summaries, headers, fields + self.block_types(block_ids)), dim=1).to(
+            fields.dtype)
+        valid = torch.cat((batch.mask.new_ones((count, offset)), batch.mask), dim=1)
+        if self.activation_checkpointing and self.training and torch.is_grad_enabled():
+            tokens = checkpoint(self._interaction_stack, tokens, batch, valid, offset,
+                                use_reentrant=False)
+        else:
+            tokens = self._interaction_stack(tokens, batch, valid, offset)
         entity_rows = tokens[:, offset:].unbind(0)
-        references = tuple(tuple(r.entity.ref for r in s.records) for s in scenes)
-        map_refs = tuple(tuple(r.entity.ref for r in s.map_block.records) for s in scenes)
-        attachment_refs = tuple(
-            tuple(e.ref for r in s.records for e in r.entities[1:]) for s in scenes
-        )
 
-        def select(refs: tuple[tuple[str, ...], ...]) -> tuple[Tensor, Tensor]:
-            rows = []
-            for scene, values, selected in zip(scenes, entity_rows, refs, strict=True):
-                positions = {entity.ref: i for i, entity in enumerate(scene.all_entities)}
-                indices = torch.tensor([positions[ref] for ref in selected],
-                                       device=fields.device, dtype=torch.int64)
-                rows.append(values.index_select(0, indices))
+        def select(indices: Sequence[Tensor]) -> tuple[Tensor, Tensor]:
+            rows = [values.index_select(0, selected.to(fields.device))
+                    for values, selected in zip(entity_rows, indices, strict=True)]
             vectors = nn.utils.rnn.pad_sequence(rows, batch_first=True)
-            lengths = torch.tensor([len(row) for row in refs], device=fields.device)
+            lengths = torch.tensor([len(row) for row in indices], device=fields.device)
             mask = torch.arange(vectors.shape[1], device=fields.device)[None, :] < lengths[:, None]
             return vectors, mask
 
-        records, mask = select(references)
-        maps, map_mask = select(map_refs)
-        attachments, _ = select(attachment_refs)
+        records, mask = select(record_indices)
+        maps, map_mask = select(map_indices)
+        attachments, _ = select(attachment_indices)
         return SceneVectors(
-            records, mask, references, maps, map_mask, map_refs,
-            tokens[:, summaries.shape[1]:offset], kinds, attachments, attachment_refs,
+            records, mask, references, maps, map_mask, map_references,
+            tokens[:, summaries.shape[1]:offset], kinds, attachments, attachment_references,
             tokens[:, :summaries.shape[1]],
         )

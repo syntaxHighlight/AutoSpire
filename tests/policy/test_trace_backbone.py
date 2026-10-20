@@ -10,6 +10,7 @@ import torch
 from torch import Tensor, nn
 from transformers.models.llama.modeling_llama import LlamaModel
 
+from encoding.scene_encoder import swiglu_dimension
 from encoding.tensors import Vocabulary
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter, ProtocolError
@@ -46,7 +47,7 @@ def test_single_loop_matches_hf_llama_with_identical_layer_weights(padded: bool)
     assert not any(isinstance(module, nn.Embedding) for module in backbone.modules())
     spec = trace_backbone_config()
     assert config.num_key_value_heads == config.num_attention_heads == 2
-    assert config.intermediate_size == spec['intermediate_multiplier'] * config.hidden_size
+    assert config.intermediate_size == swiglu_dimension(config.hidden_size)
     assert config.rope_parameters is not None
     assert config.rope_parameters['rope_theta'] == spec['rope_theta']
     assert config.rms_norm_eps == spec['rms_norm_eps']
@@ -119,9 +120,9 @@ def _step() -> TraceStep:
 def test_policy_uses_rope_stack_and_rejects_odd_head_dimensions() -> None:
     step = _step()
     config = SceneTraceConfig(Vocabulary.from_observations([step.observation]), dimension=16,
-                              heads=2, trace_layers=2, trace_loops=3, summary_tokens=2)
+                              heads=2, trace_heads=2, trace_layers=2, trace_loops=3, summary_tokens=2)
     with pytest.raises(ProtocolError, match='head dimension must be even'):
-        replace(config, dimension=6)
+        replace(config, dimension=6, summary_tokens=1)
     policy = SceneTracePolicy(config)
     assert isinstance(policy.trace, TraceBackbone)
     assert not any(name.startswith('positions.') for name, _ in policy.named_parameters())

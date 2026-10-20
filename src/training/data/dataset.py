@@ -11,10 +11,11 @@ from encoding.scene_input import SceneInputAdapter
 from encoding.tensors import Vocabulary
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter
-from policy.scene_trace import TraceStep, scene_reference_table
+from policy.scene_trace import PolicyStep, TraceStep, scene_reference_table
 from training.data.cache import (
     CachedTrajectories,
     CacheEntry,
+    _certify_step,
     identity,
     merged_vocabulary,
     preprocessing_version,
@@ -23,20 +24,24 @@ from training.data.cache import (
     write_index,
     write_trajectory,
 )
-from training.data.splitting import split_runs
+from training.data.splitting import partition_runs
+
+
+class NoDecisionTrajectory(ValueError):
+    """A valid retained trajectory contains no policy decision actions."""
 
 
 @dataclass(frozen=True)
 class TraceDataset:
-    trajectories: Sequence[tuple[TraceStep, ...]]
+    trajectories: Sequence[tuple[PolicyStep, ...]]
     train: tuple[int, ...]
     validation: tuple[int, ...]
     vocabulary: Vocabulary
     fingerprint: str
+    trace_lengths: tuple[int, ...] | None = None
 
     @classmethod
     def prepare(cls, directory: Path, *, boundary: Callable[[dict[str, Any], int], str],
-                split_seed: int = 42, validation_fraction: float = 0.2,
                 admission: Callable[[dict[str, Any], list[dict[str, Any]]], bytes] | None = None,
                 measurement_only: bool = False, cache_directory: Path | None = None,
                 validation_version: str | None = None) -> 'TraceDataset':
@@ -52,9 +57,11 @@ class TraceDataset:
         if len({r['run_hash'] for r in rows}) != len(rows):
             raise ValueError('duplicate trace source')
         if any(not isinstance(r.get(key), str) or not r[key]
-               for r in rows for key in ('run_hash', 'player_group', 'seed_hash')):
-            raise ValueError('trace source/player/seed grouping is required')
-        validation, _ = split_runs(rows, split_seed, validation_fraction)
+               for r in rows for key in ('run_hash', 'seed_hash')):
+            raise ValueError('trace source/seed identity is required')
+        if any(r.get('player_group') is not None and
+               (not isinstance(r['player_group'], str) or not r['player_group']) for r in rows):
+            raise ValueError('invalid trace player identity')
         digest = hashlib.sha256(manifest_bytes)
         cache_directory = cache_directory if cache_directory is not None else directory / '.trace-cache'
         cache_directory.mkdir(parents=True, exist_ok=True)
@@ -92,58 +99,83 @@ class TraceDataset:
             entries.append(prepare_entry(row))
         write_index(cache_directory, entries)
         vocabulary = merged_vocabulary(entries)
+        train, validation = partition_runs(rows)
         return cls(CachedTrajectories(cache_directory, tuple(entries)),
-                   tuple(i for i, r in enumerate(rows) if r['run_hash'] not in validation),
-                   tuple(i for i, r in enumerate(rows) if r['run_hash'] in validation),
+                   train, validation,
                    vocabulary, digest.hexdigest())
 
 
 def _validated_steps(row: dict[str, Any], records: list[dict[str, Any]],
                      boundary: Callable[[dict[str, Any], int], str]) -> tuple[list[TraceStep], list[int]]:
-    adapter = ObservationAdapter(game_build='24724944', ascension=row['ascension'])
-    steps = []
-    orders = []
-    previous = None
+    builder = _TraceStepBuilder(row, boundary)
     for order, record in enumerate(records):
+        builder.feed(record, order)
+    return builder.finish(len(records))
+
+
+class _TraceStepBuilder:
+    """Validate and encode retained records, holding only the preceding raw boundary."""
+
+    def __init__(self, row: dict[str, Any],
+                 boundary: Callable[[dict[str, Any], int], str] | None) -> None:
+        self.row = row
+        self.boundary = boundary
+        self.adapter = ObservationAdapter(game_build='24724944', ascension=row['ascension'])
+        self.steps: list[TraceStep] = []
+        self.orders: list[int] = []
+        self.previous: dict[str, Any] | None = None
+
+    def feed(self, record: dict[str, Any], order: int) -> None:
         try:
             if record.get('order') != order:
                 raise ValueError('native record order is incomplete')
             if record['kind'] in ('capture', 'restore'):
-                continue  # Automatic controls do not clear model history.
+                return  # Automatic controls do not clear model history.
             if record['kind'] != 'action' or record.get('executed') is not True:
                 raise ValueError('unexecuted native record')
             if record.get('abandoned'):
                 raise ValueError('export the effective retained path before history training')
             before, after = record['observation'], record['after']
-            if previous is not None and boundary(previous, row['ascension']) != boundary(
-                before, row['ascension']
+            if self.boundary is not None and self.previous is not None and self.boundary(
+                self.previous, self.row['ascension']
+            ) != self.boundary(
+                before, self.row['ascension']
             ):
                 raise ValueError('non-continuous retained trajectory')
-            observation = adapter.encode(before)
+            observation = self.adapter.encode(before)
             scene = SceneInputAdapter().encode(observation)
             space = ActionSpace.from_response(before)
             command = {**record['command'], 'cmd': 'action'}
             action = space.tokens(command, revision=space.revision)
             # Execution controls and automatic advances are not policy labels.
-            # Their observations still participate in continuity validation.
+            # Their observations still participate in requested continuity validation.
             if record.get('metadata', {}).get('origin') != 'automatic':
                 structure = space.structure
                 references = scene_reference_table(scene)
-                if any(ref not in references for ref in structure.references):
+                available = set(references)
+                if any(ref not in available for ref in structure.references):
                     raise ValueError('action reference is missing from observation')
-                steps.append(TraceStep(observation, space, action, structure,
-                                       structure.align_demonstration(action), references))
-                orders.append(order)
-            previous = after
+                self.steps.append(_certify_step(TraceStep(
+                    observation, space, action, structure,
+                    structure.align_demonstration(action), references, scene)))
+                self.orders.append(order)
+            self.previous = after
         except (KeyError, TypeError, ValueError) as error:
-            raise ValueError(f'trajectory {row["run_hash"]}, record {order}: {error}') from error
-    if not steps:
-        raise ValueError(f'trajectory {row["run_hash"]}: trace contains no decision actions')
-    if previous is not None and previous.get('decision') == 'game_over':
-        observation = adapter.encode(previous)
-        space = ActionSpace.from_response(previous)
-        scene = SceneInputAdapter().encode(observation)
-        steps.append(TraceStep(observation, space, structure=space.structure,
-                               reference_table=scene_reference_table(scene)))
-        orders.append(len(records))
-    return steps, orders
+            raise ValueError(
+                f'trajectory {self.row["run_hash"]}, record {order}: {error}') from error
+
+    def finish(self, terminal_order: int) -> tuple[list[TraceStep], list[int]]:
+        if not self.steps:
+            raise NoDecisionTrajectory(
+                f'trajectory {self.row["run_hash"]}: trace contains no decision actions')
+        if self.previous is not None and self.previous.get('decision') == 'game_over':
+            observation = self.adapter.encode(self.previous)
+            space = ActionSpace.from_response(self.previous)
+            scene = SceneInputAdapter().encode(observation)
+            self.steps.append(_certify_step(TraceStep(
+                observation, space, structure=space.structure,
+                reference_table=scene_reference_table(scene), scene=scene,
+                terminal_outcome=float(self.previous['victory']))))
+            self.orders.append(terminal_order)
+        self.previous = None
+        return self.steps, self.orders

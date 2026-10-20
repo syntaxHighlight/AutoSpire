@@ -16,12 +16,16 @@ def build_optimizers(model: SceneTracePolicy, args: argparse.Namespace) -> list[
     if not hasattr(torch.optim, "Muon"):
         raise RuntimeError("Muon requires a PyTorch version with torch.optim.Muon; use uv sync")
     # Select by module role, not ndim alone: embeddings are also matrices.
-    output_heads = {id(model.pointer_query), id(model.pointer_key), id(model.symbol_head)}
+    output_heads = {id(model.action_head.score_query), id(model.action_head.score_key),
+                    id(model.value_head.output)}
     hidden_ids = {
         id(module.weight)
         for module in model.modules()
         if isinstance(module, torch.nn.Linear) and id(module) not in output_heads
     }
+    hidden_ids.update(id(module.in_proj_weight) for module in model.modules()
+                      if isinstance(module, torch.nn.MultiheadAttention)
+                      and module.in_proj_weight is not None)
     hidden = [p for p in parameters if id(p) in hidden_ids]
     other = [p for p in parameters if id(p) not in hidden_ids]
     return [

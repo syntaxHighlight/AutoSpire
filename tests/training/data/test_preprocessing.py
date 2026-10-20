@@ -43,6 +43,23 @@ def boundary(raw: dict[str, Any], ascension: int) -> str:
     return json.dumps(raw, sort_keys=True)
 
 
+@pytest.mark.parametrize('count', [1, 2])
+@pytest.mark.parametrize('player_group', [None, 'same-player'])
+def test_all_trajectories_train_even_in_one_group(
+    tmp_path: Path, count: int, player_group: str | None,
+) -> None:
+    source = tmp_path / 'source'
+    corpus(source, count=count)
+    path = source / 'trace-manifest.json'
+    manifest = json.loads(path.read_bytes())
+    for row in manifest['runs']:
+        row.update(player_group=player_group, seed_hash='same-seed')
+    path.write_text(json.dumps(manifest))
+    dataset = TraceDataset.prepare(source, boundary=boundary, measurement_only=True)
+    assert dataset.train == tuple(range(count)) and dataset.validation == ()
+    assert [len(dataset.trajectories[index]) for index in dataset.train] == [2] * count
+
+
 def test_persisted_trajectories_preserve_actions_observations_and_identity(tmp_path: Path) -> None:
     source = tmp_path / 'source'
     corpus(source)
@@ -335,10 +352,9 @@ def test_training_entry_streams_accumulation_and_resumes_identically(
 
     source = tmp_path / 'source'
     corpus(source, count=7)
-    prepared = TraceDataset.prepare(source, boundary=boundary, measurement_only=True,
-                                    validation_fraction=2 / 7)
-    assert len(prepared.train) == 5
-    assert len(prepared.validation) == 2
+    prepared = TraceDataset.prepare(source, boundary=boundary, measurement_only=True)
+    assert prepared.train == (0, 2, 3, 4, 5, 6)
+    assert prepared.validation == (1,)
 
     class CheckedTrajectories(Sequence[tuple[TraceStep, ...]]):
         def __init__(self) -> None:
@@ -376,7 +392,8 @@ def test_training_entry_streams_accumulation_and_resumes_identically(
         options = ['--dataset', str(source), '--output', str(output), '--dimension', '16',
                    '--heads', '2', '--scene-layers', '1', '--trace-layers', '1',
                    '--summary-tokens', '1', '--batch-size', str(batch_size), '--accumulation-steps', '2',
-                   '--epochs', str(epochs), '--threads', '2', '--no-tensorboard']
+                   '--epochs', str(epochs), '--threads', '2', '--no-eval-enabled',
+                   '--no-tensorboard', '--no-trackio']
         if resume:
             options += ['--resume', 'latest']
         ui = StopAfterUpdate(manage_signals=False) if stop else TrainingUI(manage_signals=False)
@@ -409,5 +426,5 @@ def test_training_entry_streams_accumulation_and_resumes_identically(
     for continuous_epoch, resumed_epoch in zip(
         continuous_report['epochs'], resumed_report['epochs'], strict=True,
     ):
-        for key in ('epoch', 'loss', 'effective_actions', 'optimizer_updates', 'validation'):
+        for key in ('epoch', 'loss', 'effective_actions', 'optimizer_updates'):
             assert continuous_epoch[key] == resumed_epoch[key]

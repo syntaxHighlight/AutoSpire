@@ -9,8 +9,9 @@ from unittest.mock import patch
 import pytest
 import torch
 
+from encoding.arrays import ArraySceneInput
 from encoding.scene_encoder import SceneVectors
-from encoding.scene_input import BLOCK_ORDER, SceneInput, SceneInputAdapter
+from encoding.scene_input import BLOCK_ORDER, SceneInputAdapter
 from encoding.tensors import Vocabulary
 from game.actions import ActionSpace, CardSelection
 from game.observation import Entity, ObservationAdapter, Relation, integer
@@ -80,23 +81,10 @@ def _policy(trajectories: Sequence[Sequence[TraceStep]], loops: int = 1) -> Scen
 
 def _single_batch(model: SceneTracePolicy,
                   trajectories: Sequence[Sequence[TraceStep]]) -> TraceMemory:
-    """Original padded encode, kept independent of the bucket implementation."""
-    flat = [step for trajectory in trajectories for step in trajectory]
-    scenes = model.scene([SceneInputAdapter().encode(s.observation) for s in flat])
-    references = tuple(scenes.references[i] + scenes.map_references[i]
-                       + scenes.attachment_references[i] for i in range(len(flat)))
-    objects = tuple(torch.cat((scenes.records[i, :len(scenes.references[i])],
-                               scenes.maps[i, :len(scenes.map_references[i])],
-                               scenes.attachments[i, :len(scenes.attachment_references[i])]))
-                    for i in range(len(flat)))
-    indices = []
-    start = 0
-    for trajectory in trajectories:
-        indices.append(tuple(range(start, start + len(trajectory))))
-        start += len(trajectory)
-    maps = tuple(scenes.maps[i, :len(scenes.map_references[i])] for i in range(len(flat)))
-    return TraceMemory(tuple(tuple(t) for t in trajectories), maps, scenes.summaries, tuple(indices),
-                       objects, tuple(model.pointer_key(o) for o in objects), references)
+    """Force one padded Scene batch while keeping the public input semantics."""
+    count = sum(not step.space.terminal for row in trajectories for step in row)
+    with patch('policy.scene_trace._scene_batches', return_value=(tuple(range(count)),)):
+        return model.encode(trajectories)
 
 
 @pytest.mark.parametrize('loops', [1, 3])
@@ -150,15 +138,15 @@ def test_scene_batches_bound_padding_and_retain_every_scene_in_original_order() 
     trajectories = ((small, large) * 34, (large, small, large))
     model = _policy(trajectories)
     batches: list[tuple[int, int, int]] = []
-    original_forward = model.scene.forward
+    original_forward = model.scene.forward_arrays
 
-    def capture(inputs: Sequence[SceneInput]) -> SceneVectors:
-        batches.append((len(inputs), max(len(s.all_entities) for s in inputs),
-                        max(len(s.all_entities) for s in inputs) + len(BLOCK_ORDER) + 1
+    def capture(inputs: Sequence[ArraySceneInput]) -> SceneVectors:
+        entities = max(len(item.references) for item in inputs)
+        batches.append((len(inputs), entities, entities + len(BLOCK_ORDER) + 1
                         + model.policy_config.summary_tokens))
         return original_forward(inputs)
 
-    with patch.object(model.scene, 'forward', side_effect=capture), torch.no_grad():
+    with patch.object(model.scene, 'forward_arrays', side_effect=capture), torch.no_grad():
         memory = model.encode(trajectories)
     assert len(batches) > 2
     assert sum(size for size, _, _ in batches) == 71
@@ -167,19 +155,19 @@ def test_scene_batches_bound_padding_and_retain_every_scene_in_original_order() 
     assert all(size * model.policy_config.heads * tokens**2 <= _SCENE_BATCH_ATTENTION_CELLS
                for size, _, tokens in batches)
     flat = [s for trajectory in trajectories for s in trajectory]
-    scenes = [SceneInputAdapter().encode(s.observation) for s in flat]
-    assert memory.references == tuple(
-        tuple(r.entity.ref for r in (*s.records, *s.map_block.records))
-        + tuple(e.ref for r in s.records for e in r.entities[1:]) for s in scenes)
-    assert [len(o) for o in memory.objects] == [len(s.observation.entities) for s in flat]
+    for refs, step in zip(memory.references, flat, strict=True):
+        assert set(refs) <= {entity.ref for entity in step.observation.entities}
+        assert {entity.ref for entity in step.observation.entities
+                if entity.entity_type != 'map_node'} <= set(refs)
+        assert set(step.space.structure.references) <= set(refs)
+    assert [len(objects) for objects in memory.objects] == [len(refs) for refs in memory.references]
     padded_slots = sum(size * entities for size, entities, _ in batches)
     padded_attention = sum(size * model.policy_config.heads * tokens**2
                            for size, _, tokens in batches)
     assert padded_slots < len(flat) * len(large.observation.entities)
     max_tokens = len(large.observation.entities) + len(BLOCK_ORDER) + 1 + model.policy_config.summary_tokens
     assert padded_attention < len(flat) * model.policy_config.heads * max_tokens**2
-    assert all(m.ndim == 2 and len(m) == len(s.map_block.records)
-               for m, s in zip(memory.maps, scenes, strict=True))
+    assert all(m.ndim == 2 and len(m) == 0 for m in memory.maps)
 
 
 def test_single_scene_exceeding_batch_budget_is_not_truncated() -> None:

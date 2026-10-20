@@ -13,8 +13,12 @@ CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
     "model": {key: (key, int) for key in (
         "dimension", "scene_layers", "trace_layers", "heads", "max_entities",
         "max_action_tokens", "summary_tokens", "max_trace_tokens", "scene_loops", "trace_loops",
+        "trace_heads", "scene_ffn_dimension", "trace_ffn_dimension",
     )},
     "trace": {"architecture": ("architecture", str),
+              "bucket_size": ("bucket_size", int),
+              "batch_tokens": ("batch_tokens", int),
+              "accumulation_tokens": ("accumulation_tokens", int),
               "accumulation_steps": ("accumulation_steps", int)},
     "optimizer": {
         "name": ("optimizer", str), "adamw_lr": ("lr", float),
@@ -28,13 +32,28 @@ CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
     "training": {
         "epochs": ("epochs", int), "batch_size": ("batch_size", int),
         "seed": ("seed", int), "device": ("device", str), "threads": ("threads", int),
+        "value_loss_weight": ("value_loss_weight", float),
+        "activation_checkpointing": ("activation_checkpointing", bool),
+        "precision": ("precision", str),
+        "compile_query_head": ("compile_query_head", bool),
     },
-    "data": {"dataset": ("dataset", str), "validation_fraction": ("validation_fraction", float),
-             "split_seed": ("split_seed", int)},
+    "data": {"dataset": ("dataset", str), "catalog": ("catalog", str)},
     "checkpoint": {"every_steps": ("checkpoint_every_steps", int),
                    "every_epoch": ("checkpoint_every_epoch", bool), "resume": ("resume", str)},
     "output": {"directory": ("output", str)},
-    "logging": {"tensorboard": ("tensorboard", bool)},
+    "logging": {"tensorboard": ("tensorboard", bool), "trackio": ("trackio", bool),
+                "trackio_project": ("trackio_project", str),
+                "trackio_directory": ("trackio_directory", str),
+                "dashboard_port": ("dashboard_port", int)},
+    "evaluation": {
+        "enabled": ("eval_enabled", bool), "every_epochs": ("eval_every_epochs", int),
+        "workers": ("eval_workers", int), "games_per_character": ("eval_games", int),
+        "ascension": ("eval_ascension", int), "seed": ("eval_seed", int),
+        "engine": ("eval_engine", str), "dotnet": ("eval_dotnet", str),
+        "max_actions": ("eval_max_actions", int),
+        "timeout_seconds": ("eval_timeout", float),
+        "request_timeout_seconds": ("eval_request_timeout", float),
+    },
 }
 
 
@@ -92,32 +111,74 @@ def resolved_config(args: argparse.Namespace) -> dict[str, dict[str, Any]]:
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--config", type=Path)
-    parser.add_argument("--dataset", type=Path, help="Directory containing trace-manifest.json")
+    parser.add_argument("--dataset", type=Path,
+                        help="Directory containing preprocessing.sqlite3 or legacy trace-manifest.json")
     parser.add_argument("--output", type=Path, help="Output directory; defaults to dataset")
     parser.add_argument("--status", action="store_true", help="Read saved results without training")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--analyze", action="store_true", help="Report exact model and optimizer sizes")
+    modes.add_argument("--measure", action="store_true", help="Measure one full trajectory update")
+    modes.add_argument("--evaluate", action="store_true", help="Evaluate a saved checkpoint in sts2cli")
+    modes.add_argument("--dashboard", action="store_true", help="Open the local Trackio dashboard")
+    modes.add_argument("--inspect", action="store_true", help="Export the model graph and open Netron")
+    parser.add_argument("--inspect-view", choices=("modules", "operators"), default="modules",
+                        help="Netron view: module overview (default) or detailed operator graph")
+    parser.add_argument("--export-only", action="store_true",
+                        help="With --inspect, save the graph without starting Netron")
+    parser.add_argument("--inspect-port", type=int, default=8081,
+                        help="Local Netron port (default: 8081)")
+    parser.add_argument("--checkpoint", type=Path, help="Checkpoint for independent evaluation")
     parser.add_argument("--architecture", choices=("scene-trace",), default="scene-trace")
+    parser.add_argument("--bucket-size", type=int, default=0,
+                        help="Trajectories per length-sorting window; 0 disables bucketing")
+    parser.add_argument("--batch-tokens", type=int, default=0,
+                        help="Padded Trace tokens per microbatch; 0 disables the budget")
+    parser.add_argument("--accumulation-tokens", type=int, default=0,
+                        help="Real Trace tokens per update; overrides accumulation-steps when >0")
     for name, default in (
-        ("dimension", 64), ("heads", 4), ("scene-layers", 2), ("trace-layers", 1),
-        ("summary-tokens", 4), ("max-entities", 4096), ("max-action-tokens", 512),
-        ("max-trace-tokens", 32768), ("scene-loops", 1), ("trace-loops", 1),
-        ("accumulation-steps", 1), ("epochs", 8), ("batch-size", 1), ("threads", 4),
+        ("dimension", 128), ("heads", 4), ("scene-layers", 2), ("trace-layers", 4),
+        ("summary-tokens", 2), ("max-entities", 4096), ("max-action-tokens", 512),
+        ("max-trace-tokens", 32768), ("scene-loops", 2), ("trace-loops", 2),
+        ("accumulation-steps", 1), ("epochs", 1), ("batch-size", 1), ("threads", 4),
+        ("trace-heads", 8), ("scene-ffn-dimension", 0), ("trace-ffn-dimension", 0),
     ):
         parser.add_argument("--" + name, type=int, default=default)
+    parser.add_argument("--activation-checkpointing", action=argparse.BooleanOptionalAction,
+                        default=True, help="Recompute training activations to reduce memory")
+    parser.add_argument("--compile-query-head", action=argparse.BooleanOptionalAction,
+                        default=False, help="Experimentally compile the batched training query head")
     parser.add_argument("--optimizer", choices=("adamw", "muon"), default="adamw")
     parser.add_argument("--lr", type=float, default=3e-4, help="AdamW learning rate")
     parser.add_argument("--muon-lr", type=float, default=0.02)
     parser.add_argument("--muon-momentum", type=float, default=0.95)
     parser.add_argument("--muon-adjust-lr-fn", choices=("original", "match_rms_adamw"),
                         default="original")
+    parser.add_argument("--value-loss-weight", type=float, default=1.0)
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--lr-schedule", choices=("constant", "cosine"), default="constant")
     parser.add_argument("--warmup-ratio", type=float, default=0.05)
     parser.add_argument("--min-lr-ratio", type=float, default=0.1)
-    parser.add_argument("--validation-fraction", type=float, default=0.2)
-    parser.add_argument("--split-seed", type=int, default=42)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", choices=("cpu", "mps", "cuda"), default="cpu")
+    parser.add_argument("--precision", choices=("fp32", "bf16"), default="fp32",
+                        help="Forward precision; parameters and optimizer state remain FP32")
     parser.add_argument("--tensorboard", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--trackio", action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument("--trackio-project", default="autospire")
+    parser.add_argument("--trackio-directory", default=".local/training/trackio")
+    parser.add_argument("--dashboard-port", type=int, default=7860)
+    parser.add_argument("--catalog", default="data/catalog-24724944.json")
+    parser.add_argument("--eval-enabled", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--eval-every-epochs", type=int, default=1)
+    parser.add_argument("--eval-workers", type=int, default=4)
+    parser.add_argument("--eval-games", type=int, default=10)
+    parser.add_argument("--eval-ascension", type=int, default=0)
+    parser.add_argument("--eval-seed", type=int, default=20261018)
+    parser.add_argument("--eval-engine", default="vendor/sts2-cli")
+    parser.add_argument("--eval-dotnet", default=".local/runtime/dotnet/dotnet")
+    parser.add_argument("--eval-max-actions", type=int, default=10000)
+    parser.add_argument("--eval-timeout", type=float, default=1800.)
+    parser.add_argument("--eval-request-timeout", type=float, default=30.)
     parser.add_argument("--checkpoint-every-steps", type=int, default=100)
     parser.add_argument("--checkpoint-every-epoch", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--resume", nargs="?", const="latest", default="",
@@ -133,6 +194,20 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         except (OSError, ValueError, yaml.YAMLError) as error:
             parser.error(str(error))
     args = parser.parse_args(argv)
+    if args.status and any((args.analyze, args.measure, args.evaluate, args.dashboard, args.inspect)):
+        parser.error("--status cannot be combined with another operation")
+    if args.checkpoint is not None and not args.evaluate:
+        parser.error("--checkpoint is only supported with --evaluate")
+    if args.resume and any((args.analyze, args.measure, args.evaluate, args.dashboard, args.inspect)):
+        parser.error("--resume is only supported when training")
+    if args.export_only and not args.inspect:
+        parser.error("--export-only is only supported with --inspect")
+    if not 1 <= args.inspect_port <= 65535:
+        parser.error("inspect-port must be in [1, 65535]")
+    if not 1 <= args.dashboard_port <= 65535 or not args.trackio_project.strip():
+        parser.error("valid dashboard port and nonempty Trackio project are required")
+    if args.dashboard:
+        return args
     if args.status:
         if args.resume:
             parser.error("--status cannot resume training")
@@ -148,22 +223,42 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     args.output = Path(args.output) if args.output is not None else args.dataset
     for section in ("model", "training", "trace"):
         for destination, kind in CONFIG_FIELDS[section].values():
+            if destination in ("bucket_size", "batch_tokens", "accumulation_tokens"):
+                if getattr(args, destination) < 0:
+                    parser.error(f"{destination.replace('_', '-')} must be nonnegative")
+                continue
+            if destination in ("scene_ffn_dimension", "trace_ffn_dimension"):
+                if getattr(args, destination) < 0:
+                    parser.error(f"{destination} must be nonnegative (0 selects automatic width)")
+                continue
             if kind is int and destination != "seed" and getattr(args, destination) < 1:
                 parser.error(f"{destination.replace('_', '-')} must be positive")
-    if args.dimension % args.heads or (args.dimension // args.heads) % 2:
-        parser.error("dimension must be divisible by heads with an even head dimension for RoPE")
+    trace_dimension = args.dimension * args.summary_tokens
+    if args.dimension % args.heads:
+        parser.error("Scene dimension must be divisible by heads")
+    if trace_dimension % args.trace_heads or (trace_dimension // args.trace_heads) % 2:
+        parser.error("Trace dimension must be divisible by trace-heads with an even head dimension")
+    for key in ("eval_workers", "eval_games", "eval_every_epochs", "eval_max_actions"):
+        if getattr(args, key) < 1:
+            parser.error(f"{key} must be positive")
+    if not 0 <= args.eval_ascension <= 10 or not 0 <= args.eval_seed < 2**32:
+        parser.error("evaluation ascension must be in [0, 10] and seed in [0, 2**32)")
+    if any(not math.isfinite(v) or v <= 0 for v in (args.eval_timeout, args.eval_request_timeout)):
+        parser.error("evaluation timeouts must be finite and positive")
     if args.architecture != "scene-trace":
         parser.error("only scene-trace architecture is supported")
+    if args.precision not in ("fp32", "bf16"):
+        parser.error("precision must be fp32 or bf16")
     if args.optimizer not in ("adamw", "muon") or args.device not in ("cpu", "mps", "cuda"):
         parser.error("invalid optimizer or device")
-    if not 0 <= args.seed < 2**32 or not 0 <= args.split_seed < 2**32:
-        parser.error("seed and split-seed must be in [0, 2**32)")
-    if not 0 < args.validation_fraction < 1:
-        parser.error("validation-fraction must be between 0 and 1")
+    if not 0 <= args.seed < 2**32:
+        parser.error("seed must be in [0, 2**32)")
     if args.checkpoint_every_steps < 0:
         parser.error("checkpoint-every-steps must be nonnegative")
     if any(not math.isfinite(v) or v <= 0 for v in (args.lr, args.muon_lr)):
         parser.error("learning rates must be finite and positive")
+    if not math.isfinite(args.value_loss_weight) or args.value_loss_weight < 0:
+        parser.error("value-loss-weight must be finite and nonnegative")
     if not math.isfinite(args.weight_decay) or args.weight_decay < 0:
         parser.error("weight-decay must be finite and nonnegative")
     if args.muon_adjust_lr_fn not in ("original", "match_rms_adamw"):

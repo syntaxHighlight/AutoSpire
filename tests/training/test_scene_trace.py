@@ -102,7 +102,7 @@ def test_training_entry_trains_full_histories_saves_and_resumes(
         'training:\n  epochs: 1\n  batch_size: 1\n'
     )
     args = ['--config', str(config), '--dataset', str(source), '--output', str(output),
-            '--threads', '2', '--no-tensorboard',
+            '--threads', '2', '--no-tensorboard', '--no-eval-enabled',
             '--optimizer', 'adamw' if loop_count == 1 else 'muon']
     assert train.main(args) == 0
     restored = SceneTracePolicy.from_pretrained(output / 'model')
@@ -110,15 +110,18 @@ def test_training_entry_trains_full_histories_saves_and_resumes(
     assert restored.policy_config.trace_loops == loop_count
     assert all(torch.isfinite(p).all() for p in restored.parameters())
     report = json.loads((output / 'bootstrap-metrics.json').read_text())
-    assert report['architecture'] == 'scene-trace-v4'
+    assert report['architecture'] == 'scene-trace-v6'
     assert report['trace_backbone'] == json.loads(
         (output / 'model' / 'config.json').read_text())['trace_backbone']
     assert report['trace_backbone'] == json.loads(
         (output / 'resolved-config.json').read_text())['trace_backbone']
     assert report['config']['scene_layers'] == report['config']['trace_layers'] == 1
+    assert report['train_runs'] == 1
+    assert report['validation_runs'] == 1
     assert report['epochs'][0]['effective_actions'] == 2
     assert report['epochs'][0]['optimizer_updates'] == 1
-    assert report['epochs'][0]['validation']['by_scene']['card_select']['actions'] == 2
+    assert report['epochs'][0]['validation']['effective_actions'] == 2
+    assert report['epochs'][0]['autonomous_evaluation'] is None
     assert train.main(args + ['--epochs', '2', '--resume', 'latest']) == 0
     report = json.loads((output / 'bootstrap-metrics.json').read_text())
     assert len(report['epochs']) == 2

@@ -40,3 +40,10 @@ def test_configurable_split_preserves_groups_and_nonempty_partitions() -> None:
     assert split_runs(rows, seed=10, validation_fraction=0.3)[0] != validation
     assert len(split_runs(rows, validation_fraction=0.99)[0]) == 9
     assert len(split_runs(rows, validation_fraction=0.01)[0]) == 1
+
+
+def test_absent_player_id_does_not_join_independent_seeds() -> None:
+    rows = [{'run_hash': str(i), 'player_group': None, 'seed_hash': str(i)} for i in range(10)]
+    held_out, groups = split_runs(rows)
+    assert groups == 10
+    assert len(held_out) == 2

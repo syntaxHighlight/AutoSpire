@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+import pytest
 import torch
 
 from encoding.tensors import Vocabulary
@@ -46,7 +47,7 @@ def policy(step):
     return SceneTracePolicy(SceneTraceConfig(
         vocabulary=Vocabulary.from_observations([step.observation]),
         dimension=16, heads=2, scene_layers=1, trace_layers=1,
-        summary_tokens=2, max_trace_tokens=512,
+        summary_tokens=2, max_trace_tokens=512, scene_loops=1, trace_loops=1, trace_heads=2,
     ))
 
 
@@ -189,3 +190,44 @@ def test_complete_action_at_resource_boundary_is_accepted():
     step = replace(step, space=space, action=('end_turn',))
     model = SceneTracePolicy(replace(policy(step).policy_config, max_action_tokens=1))
     assert model.act(model.encode([[step]]), [space]) == [('end_turn',)]
+
+
+def test_summary_concatenation_and_width_adapters_preserve_scene_pointer_space() -> None:
+    from dataclasses import replace
+
+    step = example()
+    config = replace(policy(step).policy_config, trace_heads=4, scene_ffn_dimension=56,
+                     trace_ffn_dimension=96)
+    model = SceneTracePolicy(config)
+    memory = model.encode([[step]])
+    assert config.trace_dimension == 32
+    assert memory.summaries.shape == (1, 1, 32)
+    with torch.no_grad():
+        from encoding.scene_input import SceneInputAdapter
+
+        scene = model.scene([SceneInputAdapter().encode(step.observation)])
+    torch.testing.assert_close(memory.summaries[0, 0], scene.summaries[0].flatten())
+    assert memory.objects[0].shape[-1] == 16
+    assert memory.keys[0].shape[-1] == 32
+    assert memory.maps[0].shape[-1] == model.action_head.roles.embedding_dim == 32
+    assert model.action_head.score_query.in_features == 32
+    assert model.action_head.score_query.out_features == 32
+    assert model.trace.config.intermediate_size == 96
+    assert model.scene.ffn_dimension == 56
+    assert model.trace.config.num_attention_heads == 4
+    torch.autograd.backward(model.loss(memory))
+    assert model.scene.summary_queries.grad is not None
+    assert torch.count_nonzero(model.scene.summary_queries.grad, dim=1).tolist() == [16, 16]
+    assert model.action_head.objects.weight.grad is not None
+    assert model.action_head.objects.weight.grad.abs().sum() > 0
+
+
+@pytest.mark.parametrize('invalid', [-1, True, 1.5])
+def test_invalid_explicit_ffn_dimensions_fail_at_config_boundary(invalid: object) -> None:
+    from dataclasses import replace
+
+    from game.observation import ProtocolError
+
+    config = policy(example()).policy_config
+    with pytest.raises(ProtocolError, match='FFN dimensions'):
+        replace(config, scene_ffn_dimension=invalid)

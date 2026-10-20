@@ -173,7 +173,7 @@ PROTOCOL_CATEGORIES = {
         "leave_room",
     ),
     "choice:context": ("shop", "rest_site", "event_choice"),
-    "attribute:source": ("instance", "visible", "keyword"),
+    "attribute:source": ("instance", "visible", "keyword", "preview"),
     "card_effect:effect_type": ("enchantment", "affliction"),
     "reward:kind": ("gold", "potion", "relic", "card", "special_card", "card_removal"),
     "reward:model_id": ("none",),
@@ -469,10 +469,16 @@ class EntityEncoder(nn.Module):
                 + 2 * len(RATIO_FIELDS.get(kind, ())), dimension
             )
         self.relation_embedding = nn.Embedding(max(1, len(vocabulary.relations)), dimension)
+        # Static map roots, current roots and legal destinations use the same
+        # map_node row/col fields. Act comes from the current public context;
+        # share its numeric embedding rather than invent a ref-based identity.
+        self.map_act_projection = nn.Linear(number_embedding_dim, dimension, bias=False)
 
     def forward(self, batch: EntityBatch) -> Tensor:
         device = self.relation_embedding.weight.device
-        output = torch.zeros((*batch.mask.shape, self.dimension), device=device)
+        dtype = (torch.get_autocast_dtype(device.type) if torch.is_autocast_enabled(device.type)
+                 else self.relation_embedding.weight.dtype)
+        output = torch.zeros((*batch.mask.shape, self.dimension), device=device, dtype=dtype)
         for kind, group in batch.groups.items():
             layout = LAYOUTS[kind]
             categories = group.categories.to(device)
@@ -492,5 +498,13 @@ class EntityEncoder(nn.Module):
                 components.append(ratio_features(num.to(device), denom.to(device)))
             vectors = self.projections[kind](torch.cat(components, dim=-1))
             locations = group.locations.to(device)
+            if kind == 'map_node':
+                context = batch.groups.get('context')
+                if context is None:
+                    raise ProtocolError('map coordinates require current Act context')
+                act_vectors = self.number_embeddings['context:act'](context.numbers['act'])
+                by_scene = vectors.new_zeros((batch.mask.shape[0], act_vectors.shape[-1]))
+                by_scene[context.locations[:, 0].to(device)] = act_vectors.to(by_scene.dtype)
+                vectors = vectors + self.map_act_projection(by_scene[locations[:, 0]])
             output[locations[:, 0], locations[:, 1]] = vectors
         return output * batch.mask.to(device).unsqueeze(-1)

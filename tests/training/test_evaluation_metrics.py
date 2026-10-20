@@ -98,7 +98,7 @@ def test_evaluation_matches_scalar_definition_with_forced_and_terminal_actions(
     expected = scalar_evaluation(model, trajectories, use_cache=use_cache)
     actual = evaluate(model, iter(trajectories), use_cache=use_cache)
     assert actual['effective_actions'] == expected['effective_actions'] == 3 * length
-    assert actual['loss'] == pytest.approx(expected['loss'], rel=1e-6, abs=1e-6)
+    assert actual['action_loss'] == pytest.approx(expected['loss'], rel=1e-6, abs=1e-6)
     assert actual['by_scene'].keys() == expected['by_scene'].keys()
     for kind, metrics in expected['by_scene'].items():
         assert actual['by_scene'][kind] == pytest.approx(metrics, rel=1e-6, abs=1e-6)

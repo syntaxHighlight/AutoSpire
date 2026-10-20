@@ -23,12 +23,12 @@ def test_forced_action_keeps_history_without_scoring_or_active_loss() -> None:
     assert supervised.choices == ((0, 0, 0), (0, 1, 0))
     assert torch.equal(supervised.scores.logits, torch.zeros(2, 1))
     supervised.loss.backward()
-    assert model.symbol_head.weight.grad is None
-    assert model.pointer_query.weight.grad is None
+    assert model.action_head.score_key.weight.grad is None
+    assert model.action_head.score_query.weight.grad is None
     model.eval()
     assert model.act(memory, [space]) == [('end_turn',)]
     assert model.act(memory, [space], use_cache=False) == [('end_turn',)]
-    limited = SceneTracePolicy(replace(model.policy_config, max_trace_tokens=5)).eval()
+    limited = SceneTracePolicy(replace(model.policy_config, max_trace_tokens=3)).eval()
     with pytest.raises(ProtocolError, match='resource limit'):
         limited.act(limited.encode([[step, step]]), [space])
 
@@ -74,7 +74,7 @@ def test_preprocessed_history_matches_public_per_token_reference_loss_gradients_
     model = SceneTracePolicy(SceneTraceConfig(
         Vocabulary.from_observations([s.observation for s in trajectory]), dimension=16,
         heads=2, scene_layers=1, trace_layers=1, summary_tokens=2, trace_loops=loops,
-        max_trace_tokens=512,
+        max_trace_tokens=312,
     ))
     reference = copy.deepcopy(model)
     actual_memory = model.encode([prepared])

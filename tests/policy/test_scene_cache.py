@@ -12,8 +12,7 @@ from torch import Tensor
 from encoding.tensors import Vocabulary
 from game.actions import ActionSpace, CardSelection
 from game.observation import Entity, ObservationAdapter, ProtocolError, Relation, integer
-from policy.contracts import SYMBOLS, ActionScores
-from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceMemory, TraceStep, _Query
+from policy.scene_trace import PolicySession, SceneTraceConfig, SceneTracePolicy, TraceStep
 from policy.trace_backbone import TraceCache
 
 
@@ -59,27 +58,6 @@ def _policy(trajectories: Sequence[Sequence[TraceStep]], *, loops: int = 1,
     )).eval()
 
 
-def _record_scores(monkeypatch: pytest.MonkeyPatch, model: SceneTracePolicy
-                   ) -> list[ActionScores]:
-    records: list[ActionScores] = []
-    original = model._scores
-
-    def record(memory: TraceMemory, hidden: Tensor, requests: list[_Query]) -> ActionScores:
-        scores = original(memory, hidden, requests)
-        records.append(ActionScores(scores.logits.detach().clone(), scores.tokens))
-        return scores
-
-    monkeypatch.setattr(model, '_scores', record)
-    return records
-
-
-def _assert_scores(actual: Sequence[ActionScores], expected: Sequence[ActionScores]) -> None:
-    assert len(actual) == len(expected)
-    for a, b in zip(actual, expected, strict=True):
-        assert a.tokens == b.tokens
-        torch.testing.assert_close(a.logits, b.logits, atol=2e-5, rtol=2e-5)
-
-
 @pytest.mark.parametrize('loops', [1, 3])
 def test_act_matches_every_prefix_logit_for_isolated_trajectories(
     monkeypatch: pytest.MonkeyPatch, loops: int,
@@ -89,14 +67,16 @@ def test_act_matches_every_prefix_logit_for_isolated_trajectories(
     model = _policy(trajectories, loops=loops)
     with torch.no_grad():
         memory = model.encode(trajectories)
-    records = _record_scores(monkeypatch, model)
     spaces = [t[-1].space for t in trajectories]
     expected = model.act(memory, spaces, use_cache=False)
-    expected_scores = list(records)
-    records.clear()
     actual = model.act(memory, spaces)
     assert actual == expected
-    _assert_scores(records, expected_scores)
+    torch.manual_seed(117)
+    expected_sample, expected_probability = model.sample(memory, spaces, use_cache=False)
+    torch.manual_seed(117)
+    actual_sample, actual_probability = model.sample(memory, spaces)
+    assert actual_sample == expected_sample
+    torch.testing.assert_close(actual_probability, expected_probability, atol=2e-5, rtol=2e-5)
     for action, space in zip(actual, spaces, strict=True):
         space.command(action, revision=space.revision)
 
@@ -109,20 +89,15 @@ def test_trajectory_reuses_teacher_history_after_wrong_prediction(
     trajectories = ((step, _attached(step), step, _step('terminal')), (step, step))
     model = _policy(trajectories, loops=loops)
     with torch.no_grad():
-        # Predict an immediate finish although the demonstration selects a card.
-        model.symbol_head.bias[SYMBOLS.index('finish')] = 100
+        # Equal scores choose a different legal sequence than the demonstration.
+        model.action_head.score_query.weight.zero_()
         memory = model.encode(trajectories)
-    records = _record_scores(monkeypatch, model)
     for trajectory in range(len(trajectories)):
         expected = model.act_trajectory(memory, trajectory, use_cache=False)
         assert expected[0] != trajectories[trajectory][0].action
-        expected_scores = list(records)
-        records.clear()
         actual = model.act_trajectory(memory, trajectory)
         assert actual == expected
         assert len(actual) == len(trajectories[trajectory])
-        _assert_scores(records, expected_scores)
-        records.clear()
     assert model.act_trajectory(memory)[-1] == ()
 
 
@@ -151,24 +126,17 @@ def test_maps_append_only_on_static_changes_and_match_full_history(
     model = _policy([trajectory], loops=3)
     with torch.no_grad():
         memory = model.encode([trajectory])
-    records = _record_scores(monkeypatch, model)
     expected = model.act_trajectory(memory, use_cache=False)
-    expected_scores = list(records)
-    records.clear()
-    chunks: list[int] = []
-    original = model._scene_inputs
-
-    def record(memory: TraceMemory, scene: int, step: TraceStep,
-               version: str | None) -> tuple[Tensor, str | None]:
-        inputs, updated = original(memory, scene, step, version)
-        chunks.append(len(inputs))
-        return inputs, updated
-
-    monkeypatch.setattr(model, '_scene_inputs', record)
     assert model.act_trajectory(memory) == expected
-    _assert_scores(records, expected_scores)
-    nodes = len(memory.maps[0])
-    assert chunks == [nodes + 2, 2, 2, 2, nodes + 2]
+    session = PolicySession(model)
+    history: list[TraceStep] = []
+    for index, step in enumerate(trajectory):
+        with torch.no_grad():
+            current = model.encode([[*history, step]])
+            generated = model.act(current, [step.space], use_cache=False)[0]
+        assert session.act(step.observation, step.space) == generated
+        history.append(replace(step, action=generated))
+        assert session.history_length == 2 * (index + 1)
 
 
 def test_future_scene_and_action_cannot_change_earlier_predictions(
@@ -177,17 +145,17 @@ def test_future_scene_and_action_cannot_change_earlier_predictions(
     step = _step()
     attached = _attached(step)
     model = _policy([(step, step), (attached, attached)])
-    records = _record_scores(monkeypatch, model)
     with torch.no_grad():
         memory = model.encode([(step, step)])
         changed = model.encode([(step, attached), (attached, attached)])
     first = model.act_trajectory(memory)
-    choices = len(step.space.structure.align_demonstration(first[0]).branching_positions)
-    initial_scores = list(records[:choices])
-    records.clear()
     second = model.act_trajectory(changed)
     assert first[0] == second[0]
-    _assert_scores(records[:choices], initial_scores)
+    baseline = model.supervise(memory)
+    future = model.supervise(changed)
+    rows = [i for i, (batch, step, _) in enumerate(baseline.choices) if batch == step == 0]
+    for row in rows:
+        torch.testing.assert_close(baseline.scores.logits[row], future.scores.logits[row])
 
 
 def test_incremental_calls_append_new_tokens_without_recomputing_history(
@@ -215,23 +183,20 @@ def test_incremental_calls_append_new_tokens_without_recomputing_history(
     monkeypatch.setattr(model.trace, 'forward', record_forward)
     expected = model.act(memory, [step.space, step.space], use_cache=False)
     assert model.act(memory, [step.space, step.space]) == expected
-    nodes = len(memory.maps[0])
-    # Prefill once per trajectory, then append all three forced tokens together.
+    # Prefill once per trajectory, then commit one complete Action.
     assert [(length, count) for _, length, count in chunks] == [
-        (0, nodes + 17), (nodes + 17, 3),
-        (0, nodes + 7), (nodes + 7, 3),
+        (0, 7), (7, 1), (0, 3), (3, 1),
     ]
     assert chunks[0][0] is not chunks[2][0]
-    assert sum(count for _, _, count in chunks) <= sum(full_chunks)
+    assert sum(count for _, length, count in chunks if length == 0) == sum(full_chunks)
     chunks.clear()
     full_chunks.clear()
     assert model.act_trajectory(memory, use_cache=False) == [step.action] * 4
     assert model.act_trajectory(memory) == [step.action] * 4
-    assert [count for _, _, count in chunks] == [nodes + 2, 3, 3] + [2, 3, 3] * 3
-    assert [length for _, length, count in chunks if count == 2] == [nodes + 5, nodes + 10,
-                                                                  nodes + 15]
-    assert chunks[-1][0].length == nodes + 20
-    assert sum(count for _, _, count in chunks) == nodes + 32
+    assert [count for _, _, count in chunks] == [1, 1, 1] * 4
+    assert [length for _, length, _ in chunks] == [0, 1, 1, 2, 3, 3, 4, 5, 5, 6, 7, 7]
+    assert chunks[-1][0].length == 8
+    assert sum(count for _, _, count in chunks) == 12
     assert sum(count for _, _, count in chunks) < sum(full_chunks)
 
 
@@ -239,13 +204,12 @@ def test_incremental_calls_append_new_tokens_without_recomputing_history(
 def test_complete_action_checks_final_token_trace_and_action_limits(use_cache: bool) -> None:
     step = _forced(_step())
     trajectory = [(step,)]
-    nodes = sum(e.entity_type == 'map_node' for e in step.observation.entities)
-    exact = _policy(trajectory, max_trace_tokens=nodes + 5, max_action_tokens=3)
+    exact = _policy(trajectory, max_trace_tokens=2, max_action_tokens=3)
     with torch.no_grad():
         memory = exact.encode(trajectory)
     assert exact.act(memory, [step.space], use_cache=use_cache) == [step.action]
     assert exact.act_trajectory(memory, use_cache=use_cache) == [step.action]
-    limited = _policy(trajectory, max_trace_tokens=nodes + 4, max_action_tokens=3)
+    limited = _policy(trajectory, max_trace_tokens=1, max_action_tokens=3)
     with torch.no_grad():
         memory = limited.encode(trajectory)
     with pytest.raises(ProtocolError, match='trace resource limit'):
@@ -255,8 +219,8 @@ def test_complete_action_checks_final_token_trace_and_action_limits(use_cache: b
     short_action = _policy(trajectory, max_action_tokens=2)
     with torch.no_grad():
         memory = short_action.encode(trajectory)
-    with pytest.raises(ProtocolError, match='action decoding resource limit'):
-        short_action.act(memory, [step.space], use_cache=use_cache)
+    # No finite role/position table imposes a selected-object cap.
+    assert short_action.act(memory, [step.space], use_cache=use_cache) == [step.action]
 
 
 @pytest.mark.parametrize('use_cache', [False, True])
@@ -264,14 +228,13 @@ def test_trajectory_checks_final_teacher_action_even_when_prediction_is_shorter(
     use_cache: bool,
 ) -> None:
     step = _step()
-    nodes = sum(e.entity_type == 'map_node' for e in step.observation.entities)
-    model = _policy([(step,)], max_trace_tokens=nodes + 4)
+    model = _policy([(step,)], max_trace_tokens=2)
     with torch.no_grad():
-        model.symbol_head.bias[SYMBOLS.index('finish')] = 100
+        model.action_head.score_query.weight.zero_()
         memory = model.encode([(step,)])
-    assert model.act(memory, [step.space], use_cache=use_cache) == [('select_cards', 'finish')]
-    with pytest.raises(ProtocolError, match='trace resource limit'):
-        model.act_trajectory(memory, use_cache=use_cache)
+    action = model.act(memory, [step.space], use_cache=use_cache)[0]
+    step.space.command(action, revision=step.space.revision)
+    assert model.act_trajectory(memory, use_cache=use_cache) == [action]
 
 
 @pytest.mark.parametrize('use_cache', [False, True])

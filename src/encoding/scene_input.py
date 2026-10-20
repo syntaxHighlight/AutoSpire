@@ -40,6 +40,7 @@ class BlockStatus(StrEnum):
     EMPTY = "empty"
     NOT_APPLICABLE = "not_applicable"
     UNKNOWN = "unknown"
+    NO_UPDATE = "no_update"
 
 
 @dataclass(frozen=True)

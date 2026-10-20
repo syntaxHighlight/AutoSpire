@@ -9,11 +9,11 @@ from training.config import parse_args, resolved_config
 
 
 def test_example_yaml_cli_override_and_resolved_roundtrip(tmp_path: Path) -> None:
-    example = Path(__file__).resolve().parents[2] / "configs/train/scene-trace-loop.yaml"
+    example = Path(__file__).resolve().parents[2] / "configs/train/scene-trace.yaml"
     args = parse_args(["--config", str(example), "--dataset", str(tmp_path)])
     assert args.architecture == "scene-trace"
     assert args.scene_loops == args.trace_loops == 2
-    assert (args.dimension, args.scene_layers, args.trace_layers) == (32, 1, 1)
+    assert (args.dimension, args.scene_layers, args.trace_layers) == (128, 2, 4)
     assert args.summary_tokens == 2
     override = parse_args([
         "--config", str(example), "--dataset", str(tmp_path), "--scene-loops", "3",

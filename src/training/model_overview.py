@@ -1,0 +1,437 @@
+"""Netron architecture schematic; never an executable ONNX or torch graph."""
+
+from __future__ import annotations
+
+import base64
+import json
+from pathlib import Path
+from typing import TYPE_CHECKING, TypedDict
+
+from torch import nn
+
+if TYPE_CHECKING:
+    from policy.scene_trace import SceneTracePolicy
+
+_DOMAIN = 'autospire.diagram'
+_OPS = 'autospire.diagram.steps'
+_IMPORTS = [{'domain': _DOMAIN, 'version': 1}, {'domain': _OPS, 'version': 1}]
+_NOTICE = (
+    'Architecture schematic, not executable ONNX. Not a torch computation graph. '
+    'Fixed layout / true dynamic logic abstraction: symbolic rows illustrate supplied '
+    'observations, demonstration actions and history routing; no generated-result feedback. '
+    'Weights are described, not serialized. Parameter counts are inclusive per scope; '
+    'nested scopes and shared passes must not be summed. '
+    'Parameter-source nodes describe embedding tables: [E:T] trainable, [E:F] frozen, '
+    '[E:M] mixed. [fixed] denotes non-learned position encoding. '
+    '[index] nodes are supplied runtime routing metadata, hidden from the overview '
+    'and shown locally in module definitions; they are not weights or computed constants.'
+)
+type _Record = dict[str, object]
+type _Shape = list[int | str]
+
+
+class _EmbeddingFacts(TypedDict):
+    embeddings: str
+    embedding_tables: int
+    trainable_embeddings: int
+    embedding_inventory: str
+
+
+def _count(*modules: nn.Module) -> int:
+    parameters = {id(p): p for module in modules for p in module.parameters()}
+    return sum(p.numel() for p in parameters.values())
+
+
+def _embeddings(*modules: tuple[str, nn.Module],
+                learned: nn.Parameter | None = None) -> _EmbeddingFacts:
+    """Describe actual lookup tables, excluding numeric MLPs and fixed features."""
+    tables = {id(child.weight): (f'{prefix}.{name}.weight' if name else f'{prefix}.weight',
+                                child.weight)
+              for prefix, module in modules for name, child in module.named_modules()
+              if isinstance(child, nn.Embedding)}
+    if learned is not None:
+        tables[id(learned)] = ('scene.summary_queries (learned tokens)', learned)
+    total = sum(weight.numel() for _, weight in tables.values())
+    trainable = sum(weight.numel() for _, weight in tables.values() if weight.requires_grad)
+    state = 'trainable' if trainable == total else 'frozen' if trainable == 0 else 'mixed'
+    inventory = '\n'.join(
+        f'{name or "weight"}: {list(weight.shape)}; '
+        f'{"trainable" if weight.requires_grad else "frozen"}; {weight.numel()} parameters'
+        for name, weight in tables.values())
+    return {'embeddings': state, 'embedding_tables': len(tables),
+            'trainable_embeddings': trainable, 'embedding_inventory': inventory}
+
+
+def _label(op: str, state: str | int | float | None = None, *, fixed: bool = False) -> str:
+    # Netron hides attributes by default and truncates titles after 21 characters.
+    if state in ('trainable', 'frozen', 'mixed'):
+        short = {'HeaderSummaryAssembly': 'Header+Summary',
+                 'DirectionalRelationBias': 'RelationBias',
+                 'ActionPositionEmbedding': 'ActionPosEmbed'}.get(op, op)
+        badge = {'trainable': 'T', 'frozen': 'F', 'mixed': 'M'}[str(state)]
+        return f'[E:{badge}] {short}'
+    if fixed:
+        return '[fixed] ' + ('SeqPositions' if op == 'AbsolutePositions' else op)
+    return op
+
+
+def _node(op: str, inputs: list[str], outputs: list[str], *,
+          name: str | None = None, call: bool = False, note: str = '',
+          **attributes: str | int | float) -> _Record:
+    attrs: list[_Record] = []
+    # Netron's Show Attributes renders these compact facts on each node. Keep
+    # verbose implementation details in its sidebar metadata instead.
+    details: list[dict[str, str]] = [{'key': 'operation', 'value': op}]
+    sidebar_keys = {'module_path', 'weights', 'rope_parameters', 'embedding_inventory',
+                    'effective_layer_evaluations', 'entity_offset', 'epsilon', 'bias'}
+    for key, value in attributes.items():
+        if key in sidebar_keys:
+            details.append({'key': key, 'value': str(value)})
+            continue
+        if isinstance(value, str):
+            attrs.append({'name': key, 'type': 'STRING',
+                          's': base64.b64encode(value.encode()).decode('ascii')})
+        elif isinstance(value, int):
+            attrs.append({'name': key, 'type': 'INT', 'i': value})
+        else:
+            attrs.append({'name': key, 'type': 'FLOAT', 'f': value})
+    label = _label(op, attributes.get('embeddings'), fixed=attributes.get('encoding') == 'fixed')
+    return {'name': name or label, 'domain': _DOMAIN if call else _OPS,
+            'op_type': label, 'input': inputs, 'output': outputs,
+            'attribute': attrs, 'metadata_props': details, 'doc_string': note}
+
+
+def _value(name: str, shape: _Shape, elem_type: int = 1, note: str = '') -> _Record:
+    return {'name': name, 'doc_string': note, 'type': {'tensor_type': {
+        'elem_type': elem_type, 'shape': {'dim': [
+            {'dim_value': dim} if isinstance(dim, int) else {'dim_param': dim}
+            for dim in shape]}}}}
+
+
+def _function(name: str, inputs: list[str], outputs: list[str], nodes: list[_Record],
+              *, parameters: int = 0, note: str = '') -> _Record:
+    return {'name': name, 'domain': _DOMAIN, 'input': inputs, 'output': outputs,
+            'node': nodes, 'attribute': [], 'opset_import': _IMPORTS,
+            'doc_string': f'{_NOTICE}\nUnique parameters in this scope: {parameters}. {note}'}
+
+
+def _linear(op: str, module: nn.Module, inputs: list[str], outputs: list[str],
+            path: str) -> _Record:
+    weight = module.get_parameter('weight')
+    return _node(op, inputs, outputs, module_path=path,
+                 input_dimension=weight.shape[1], output_dimension=weight.shape[0],
+                 unique_parameters=_count(module), bias=int('bias' in dict(module.named_parameters())))
+
+
+def _shared_stack(module: nn.Module, inputs: list[str], outputs: list[str], *,
+                  path: str, loops: int, heads: int, gate: str, note: str) -> _Record:
+    layers = list(module.children())
+    # Inspect the real stack, rather than re-deriving its FFN widths from defaults.
+    widths = [layer.get_submodule(gate).get_parameter('weight').shape[0] for layer in layers]
+    return _node('SharedStack', inputs, outputs, module_path=path,
+                 unique_layers=len(layers), loops=loops,
+                 effective_layer_evaluations=len(layers) * loops, heads=heads,
+                 ffn_dimensions=json.dumps(widths), unique_parameters=_count(module),
+                 weights='One independent weight set per layer; reused across all passes',
+                 note=note)
+
+
+def _routing(name: str, outputs: list[str], note: str) -> _Record:
+    return _node(f'[index] {name}', [], outputs, note=(
+        'Supplied runtime metadata, not a parameter or a computation. '
+        'Its external dependency is elided at overview level. ' + note))
+
+
+def export_model_overview(model: SceneTracePolicy, destination: Path) -> Path:
+    """Write a hierarchical Netron ONNX JSON diagram without running or changing model.
+
+    A directory receives ``scene-trace-overview.onnx.json``. Explicit files must
+    end in ``.onnx.json``. No observations, tensor execution, weights, dependency
+    installation, mode/device changes or caller configuration changes are needed.
+    """
+    if destination.is_dir() or not destination.suffix:
+        path = destination / 'scene-trace-overview.onnx.json'
+    elif destination.name.endswith('.onnx.json'):
+        path = destination
+    else:
+        raise ValueError('model overview destination must be a directory or an .onnx.json file')
+
+    scene, trace = model.scene, model.trace
+    d = scene.dimension
+    k = scene.summary_queries.shape[0]
+    width = model.policy_config.trace_dimension
+    head, encoder = model.action_head, model.action_encoder
+    headers = scene.block_types.num_embeddings
+    shapes: list[tuple[str, _Shape, int]] = [
+        ('summaries', ['S', k, d], 1), ('objects', ['S', 'O', d], 1),
+        ('summary_tokens', ['S', 1, width], 1),
+        ('action_tokens', ['A', width], 1),
+        ('trace_inputs', ['B', 'T', width], 1), ('padding', ['B', 'T'], 9),
+        ('hidden', ['Q', width], 1),
+        ('value_hidden', ['V', width], 1),
+        ('summary_queries', [k, d], 1),
+        ('operation_table', list(head.operations.weight.shape), 1),
+        ('action_role_table', list(encoder.roles.weight.shape), 1),
+        ('query_role_table', list(head.roles.weight.shape), 1),
+        ('relation_table', list(scene.fields.relation_embedding.weight.shape), 1),
+    ]
+    scene_inputs = ['category_ids', 'numeric_fields', 'block_status', 'entity_valid', 'relations',
+                    'field_tables', 'block_tables', 'summary_queries', 'relation_table']
+    functions = [
+        _function('Scene', scene_inputs, ['summaries', 'objects'], [
+            _routing('SceneRouting', ['entity_layout', 'object_layout', 'map_layout'],
+                     'Entity kind/root block and object/map reference-table rows; integer indices.'),
+            _node('FieldEncoder', ['category_ids', 'numeric_fields', 'entity_layout', 'entity_valid',
+                                   'field_tables'],
+                  ['fields'], module_path='scene.fields', dimension=d,
+                  unique_parameters=_count(scene.fields.category_embeddings,
+                                           scene.fields.number_embeddings, scene.fields.projections,
+                                           scene.fields.map_act_projection),
+                  note='Category/shared identity and semantic number embeddings, ratio features; '
+                       'per-kind concatenation/projection and scatter. References are not features. '
+                       'Map roots share Act/row/col numeric fields; '
+                       'static maps appear only on updates, current/legal nodes on every step.'),
+            _node('HeaderSummaryAssembly', ['fields', 'block_status', 'entity_layout', 'entity_valid',
+                                            'block_tables', 'summary_queries'],
+                  ['scene_tokens', 'scene_valid'], summary_tokens=k, dimension=d,
+                  header_tokens=headers,
+                  unique_parameters=_count(scene.block_types, scene.block_states)
+                  + scene.summary_queries.numel(),
+                  note='Learned summary queries; block type + state headers; '
+                       'fields inherit root block type. Order: summaries, headers, entities.'),
+            _node('DirectionalRelationBias', ['relations', 'scene_valid', 'relation_table'],
+                  ['attention_bias'],
+                  heads=scene.heads, entity_offset=k + headers,
+                  unique_parameters=_count(scene.fields.relation_embedding, scene.relation_bias),
+                  note='Relation embedding -> Linear(d,2*heads); accumulate both directions '
+                       'independently; invalid keys receive -infinity.'),
+            _shared_stack(scene.interaction.layers,
+                          ['scene_tokens', 'attention_bias', 'scene_valid'], ['encoded_scene'],
+                          path='scene.interaction.layers', loops=scene.loops, heads=scene.heads,
+                          gate='linear1', note='Bidirectional multihead self-attention; residual + '
+                          'Post-LayerNorm; SwiGLU (linear1 gate, value, linear2); residual + '
+                          'Post-LayerNorm. Repeat entire stack with shared weights, '
+                          'clearing invalid rows after each pass.'),
+            _node('GatherSceneRows', ['encoded_scene', 'object_layout', 'map_layout'],
+                  ['summaries', 'objects'], summary_tokens=k,
+                  note='First K summaries. Objects in reference-table order: records, maps, '
+                       'attachments. Maps retain map reference order; no duplicate learned stack.'),
+        ], parameters=_count(scene)),
+        _function('SummaryConcat', ['summaries'], ['summary_tokens'], [
+            _node('ConcatenateSummaryRows', ['summaries'], ['summary_tokens'],
+                  summary_count=k, scene_dimension=d, trace_dimension=width,
+                  note='Fixed summary-index order: [S,K,d] -> [S,1,K*d]. No projection.')]),
+        _function('CompleteAction', ['objects', 'action_layout', 'operation_table',
+                                     'action_role_table'], ['action_tokens'], [
+            _node('GatherActionComponents', ['objects', 'action_layout', 'operation_table'],
+                  ['components'], module_path='action_head.objects',
+                  unique_parameters=_count(head.objects),
+                  note='Read operation and ordered source/target/selected object content from '
+                       'the preceding Scene. Finish is grammar, not an object or a history token.'),
+            _linear('InputProjection', encoder.input, ['components'], ['action_fields'],
+                    'action_encoder.input'),
+            _node('RoleOrderCount', ['action_fields', 'action_layout', 'action_role_table'],
+                  ['ordered_fields'], module_path='action_encoder.roles',
+                  note='Role embedding plus fixed sinusoidal position and count encoding. '
+                       'No learned position table or fixed choice-count ceiling.'),
+            _node('BidirectionalAction', ['ordered_fields'], ['pooled'],
+                  module_path='action_encoder.layers', dimension=128, heads=4,
+                  unique_layers=len(encoder.layers), unique_parameters=_count(encoder.layers,
+                                                                            encoder.norm),
+                  note='Two self-attention/SwiGLU layers; pad by length bucket, normalize, '
+                       'then average valid components. Preserve submission order and count.'),
+            _linear('OutputProjection', encoder.output, ['pooled'], ['action_tokens'],
+                    'action_encoder.output'),
+        ], parameters=_count(head.objects, encoder)),
+        _function('HistoryAssembly', ['summary_tokens', 'action_tokens'],
+                  ['trace_inputs', 'padding'], [
+            _routing('HistoryRouting', ['history_layout'],
+                     'Supplied Scene/complete Action positions; -1 marks padding.'),
+            _node('AssembleSuppliedHistory', ['summary_tokens', 'action_tokens', 'history_layout'],
+                  ['trace_inputs', 'padding'],
+                  note='Strict Scene-Action alternation. One position per real decision Scene '
+                       'and one per complete action; no map, parameter, stop or terminal positions. '
+                       'Waiting online history may end at Scene; future observations remain causal.')]),
+        _function('Trace', ['trace_inputs', 'padding'], ['hidden'], [
+            _routing('QueryIndex', ['query_layout'],
+                     'Trajectory, preceding prediction position and owning scene. '
+                     'Also supplies every valid nonterminal Scene/Action value position. '
+                     'Action query records match ConditionalAction; not learned summary queries.'),
+            _node('AbsolutePositions', ['trace_inputs'], ['positions'],
+                  encoding='fixed',
+                  note='Sequence arange; no learned absolute-position embedding.'),
+            _node('CausalPaddingMask', ['trace_inputs', 'padding', 'positions'], ['causal_mask'],
+                  note='Lower triangular including diagonal; trajectories isolated.'),
+            _node('RoPE', ['trace_inputs', 'positions'], ['rotations'],
+                  encoding='fixed',
+                  module_path='trace.rotary_emb',
+                  head_dimension=trace.config.hidden_size // trace.config.num_attention_heads,
+                  rope_parameters=json.dumps(trace.config.rope_parameters, sort_keys=True),
+                  note='Compute cos/sin once; rotate freshly projected Q/K in every layer/pass.'),
+            _shared_stack(trace.layers,
+                          ['trace_inputs', 'causal_mask', 'positions', 'rotations', 'padding'],
+                          ['decoded'], path='trace.layers', loops=trace.loops,
+                          heads=trace.config.num_attention_heads, gate='mlp.gate_proj',
+                          note='HF Llama decoder: Pre-RMSNorm -> Q/K/V projections -> '
+                          'RoPE Q/K -> causal SDPA -> output projection -> residual; '
+                          'Pre-RMSNorm -> SwiGLU -> residual. Shared entire-stack passes; '
+                          'clear padding after each pass. No cross-attention. Incremental '
+                          'per-pass KV caches are runtime state, abstracted here.'),
+            _node('FinalRMSNorm', ['decoded', 'padding'], ['normalized'],
+                  module_path='trace.norm', unique_parameters=_count(trace.norm),
+                  epsilon=trace.norm.variance_epsilon,
+                  note='Once after all shared passes; clear padded output rows.'),
+            _node('GatherPredictionPositions', ['normalized', 'query_layout'], ['hidden'],
+                  note='Each query selects its preceding input position: never the target '
+                       'action token itself. Layout also identifies its current scene.'),
+        ], parameters=_count(trace), note=f'Trace width={width}; full-prefix view.'),
+        _function('ConditionalAction', ['hidden', 'objects', 'prefix_layout', 'operation_table',
+                                        'query_role_table'], ['operation_logits', 'object_logits'], [
+            _routing('QueryIndex', ['query_layout'],
+                     'Query-owning current Scene and supplied complete-action prefix roles.'),
+            _linear('ObjectProjection', head.objects, ['objects'], ['object_values'],
+                    'action_head.objects'),
+            _node('CurrentSceneRead', ['hidden', 'object_values', 'prefix_layout', 'query_layout',
+                                       'operation_table', 'query_role_table'], ['queries'],
+                  module_path='action_head', heads=head.read.num_heads,
+                  unique_parameters=_count(head.read, head.read_norm, head.ffn_norm, head.ffn,
+                                           head.condition),
+                  note='Shared role query: multihead cross-attention over all valid current '
+                       'Scene objects plus residual SwiGLU. After each ordinary prefix choice, '
+                       'concatenate query and selected operation/object for shared SwiGLU update. '
+                       'No Scene/Trace rerun. Multi-select computes object/stop scores once, '
+                       'then grammar masks selected objects and enforces min/max/cancel.'),
+            _node('CandidateMatch', ['queries', 'object_values', 'operation_table'],
+                  ['operation_logits', 'object_logits'],
+                  module_path='action_head.score_query,action_head.score_key',
+                  scale=width ** -0.5,
+                  unique_parameters=_count(head.score_query, head.score_key),
+                  note='Shared matching for operation embeddings and current Scene objects. '
+                       'Independent projections from attention K/V; native grammar defines '
+                       'legal candidates and forced probabilities, before action log-prob sum.'),
+        ], parameters=_count(head)),
+    ]
+    graph: _Record = {
+        'name': 'Overview', 'doc_string': _NOTICE,
+        'input': [
+            _value('category_ids', ['S', 'E', 'C'], 7, 'Categorical field IDs; grouped by kind.'),
+            _value('numeric_fields', ['S', 'E', 'N', 'F'], note='Packed semantic numeric fields.'),
+            _value('block_status', ['S', headers], 7),
+            _value('entity_valid', ['S', 'E'], 9),
+            _value('relations', ['R', 4], 7, 'Scene, source entity, relation type, target entity.'),
+            _value('action_layout', ['A', 4], 7, 'Supplied demonstration: kind (symbol/object), '
+                   'owning scene, operation/object index, role and submission order.'),
+            _value('prefix_layout', ['Q', 'P'], 7, 'Ordinary prefix or fixed multi-select query.'),
+        ],
+        'node': [
+            _node('FieldTables', [], ['field_tables'],
+                  **_embeddings(('scene.fields.category_embeddings', scene.fields.category_embeddings),
+                                ('scene.fields.number_embeddings', scene.fields.number_embeddings)),
+                  note='Parameter bundle: shared identity, category, numeric bucket/status tables. '
+                       'Each distinct table is counted once; projections are not embeddings. '
+                       'This schematic source references weights, not an executed operation.'),
+            _node('BlockTables', [], ['block_tables'],
+                  **_embeddings(('scene.block_types', scene.block_types),
+                                ('scene.block_states', scene.block_states)),
+                  note='Parameter bundle: block type and block availability-state tables.'),
+            _node('SummaryQueries', [], ['summary_queries'],
+                  **_embeddings(learned=scene.summary_queries),
+                  shape=f'{k} x {d}',
+                  note='Actual scene.summary_queries Parameter, broadcast across scenes before '
+                       'Scene attention. Learned initial summary tokens, not routing indices.'),
+            _node('RelationTable', [], ['relation_table'],
+                  **_embeddings(('scene.fields.relation_embedding', scene.fields.relation_embedding)),
+                  note='Relation-type lookup table; consumed before directional bias projection.'),
+            _node('OperationTable', [], ['operation_table'],
+                  **_embeddings(('action_head.operations', head.operations)),
+                  shape=f'{head.operations.num_embeddings} x {width}',
+                  note='Shared operation candidate and complete-action input embeddings.'),
+            _node('ActionRoles', [], ['action_role_table'],
+                  **_embeddings(('action_encoder.roles', encoder.roles)),
+                  shape=f'{encoder.roles.num_embeddings} x {encoder.roles.embedding_dim}',
+                  note='Semantic component roles within the complete-action encoder.'),
+            _node('QueryRoles', [], ['query_role_table'],
+                  **_embeddings(('action_head.roles', head.roles)),
+                  shape=f'{head.roles.num_embeddings} x {width}',
+                  note='Shared ordinary query role embeddings; not within-action positions.'),
+            _node('Scene', scene_inputs, ['summaries', 'objects'], call=True,
+                  dimension=d, heads=scene.heads, layers=len(scene.interaction.layers),
+                  loops=scene.loops, unique_parameters=_count(scene)),
+            _node('SummaryConcat', ['summaries'], ['summary_tokens'], call=True,
+                  summary_tokens=k, dimension=width, unique_parameters=0),
+            _node('CompleteAction', ['objects', 'action_layout', 'operation_table',
+                                     'action_role_table'], ['action_tokens'], call=True,
+                  dimension=128, layers=len(encoder.layers), heads=4,
+                  unique_parameters=_count(head.objects, encoder)),
+            _node('HistoryAssembly', ['summary_tokens', 'action_tokens'],
+                  ['trace_inputs', 'padding'], call=True),
+            _node('Trace', ['trace_inputs', 'padding'], ['hidden'], call=True,
+                  dimension=width, heads=trace.config.num_attention_heads,
+                  layers=len(trace.layers), loops=trace.loops, unique_parameters=_count(trace)),
+            _node('ConditionalAction', ['hidden', 'objects', 'prefix_layout', 'operation_table',
+                                        'query_role_table'], ['operation_logits', 'object_logits'],
+                  call=True, dimension=width, unique_parameters=_count(head)),
+        ],
+        'value_info': [_value(name, shape, dtype) for name, shape, dtype in shapes],
+        'output': [_value('operation_logits', ['Q', head.operations.num_embeddings]),
+                   _value('object_logits', ['Q', 'O'], note='Only query-scene valid rows count.')],
+    }
+    value_head = model.value_head
+    trace_function = next(function for function in functions if function['name'] == 'Trace')
+    trace_function['output'] = ['hidden', 'value_hidden']
+    trace_nodes = trace_function['node']
+    assert isinstance(trace_nodes, list)
+    trace_nodes[-1]['output'] = ['hidden', 'value_hidden']
+    trace_nodes[-1]['doc_string'] = (
+        'Read current Scene contexts for action queries and every valid nonterminal '
+        'Scene/complete Action position for shared value supervision. Terminal evidence '
+        'provides labels only; it has no model position.')
+    value_outputs = ['value_logits', 'value_probability_mean', 'value_probability_variance']
+    functions.append(_function('SharedValue', ['value_hidden'], value_outputs, [
+        _node('SwiGLUFourOutputs', ['value_hidden'], ['value_logits'], module_path='value_head',
+              outputs_per_position=value_head.output.out_features,
+              unique_parameters=_count(value_head),
+              note='Shared SwiGLU hidden block, Linear(D,4) logits for each Scene/Action. '
+                   'Every output receives the same real victory/defeat BCE target. '
+                   'Average over heads and positions, then labelled trajectories.'),
+        _node('Sigmoid', ['value_logits'], ['value_probabilities'],
+              note='Convert all four logits to probabilities before descriptive aggregation.'),
+        _node('ProbabilityMean', ['value_probabilities'], ['value_probability_mean'], axis=-1,
+              note='Arithmetic mean of the four probabilities; used for accuracy and Brier.'),
+        _node('PopulationVariance', ['value_probabilities'], ['value_probability_variance'],
+              axis=-1, correction=0,
+              note='Population variance across four sigmoid probabilities at each position. '
+                   'Shared backbone and labels make outputs correlated; this spread has no '
+                   'established calibrated-uncertainty interpretation.')],
+        parameters=_count(value_head)))
+    graph_nodes = graph['node']
+    assert isinstance(graph_nodes, list)
+    next(node for node in graph_nodes if node['op_type'] == 'Trace')['output'] = [
+        'hidden', 'value_hidden']
+    graph_nodes.append(_node('SharedValue', ['value_hidden'], value_outputs, call=True,
+                             unique_parameters=_count(value_head)))
+    graph_outputs = graph['output']
+    assert isinstance(graph_outputs, list)
+    graph_outputs.extend([
+        _value('value_logits', ['V', 4], note='Four logits per nonterminal Scene/Action position.'),
+        _value('value_probability_mean', ['V'], note='Mean of four sigmoid probabilities.'),
+        _value('value_probability_variance', ['V'],
+               note='Population variance of four sigmoid probabilities, correction=0.'),
+    ])
+    document = {
+        'ir_version': 10, 'producer_name': 'AutoSpire architecture schematic',
+        'producer_version': '1', 'domain': _DOMAIN, 'doc_string': _NOTICE,
+        'opset_import': _IMPORTS, 'graph': graph, 'functions': functions,
+        'metadata_props': [
+            {'key': 'purpose', 'value': 'Architecture schematic, not executable ONNX'},
+            {'key': 'layout', 'value': 'Fixed layout / true dynamic logic abstraction'},
+            {'key': 'unique_parameters', 'value': str(_count(model))},
+            {'key': 'trainable_parameters', 'value': str(sum(
+                p.numel() for p in model.parameters() if p.requires_grad))},
+            {'key': 'dimensions', 'value': f'Scene d={d}; summaries K={k}; Trace D={width}'},
+            {'key': 'symbols', 'value': str(head.operations.num_embeddings)},
+        ],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document, indent=2) + '\n', encoding='utf-8')
+    return path
