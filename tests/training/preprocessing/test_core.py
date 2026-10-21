@@ -1054,17 +1054,48 @@ def test_legacy_arrays_reuse_admitted_evidence_and_convert_trace_lengths(cohort:
     assert len(cohort.calls) == calls
 
 
-@pytest.mark.parametrize('field', ['source_validation', 'scene', 'semantics'])
-def test_array_reuse_rejects_changed_source_validation_or_input_semantics(
+@pytest.mark.parametrize('field', [
+    'format', 'actions', 'scene', 'prepared', 'semantics',
+])
+def test_array_reuse_rejects_changed_input_semantics(
     cohort: Cohort, field: str,
 ) -> None:
     batch.run(cohort.config)
     with store.connect(cohort.config.output, readonly=False) as connection:
         versions = store.metadata(connection)['versions']
-        if field == 'source_validation':
-            versions[field] = '0' * 64
-        else:
-            versions['preprocessing'][field] = 'changed'
+        versions['preprocessing'][field] = 'changed'
+        store.set_metadata(connection, dict(versions=versions))
+    with pytest.raises(ValueError, match='versions changed'):
+        load_dataset(cohort.config.output)
+
+
+@pytest.mark.parametrize('field', ['implementation', 'reference_layout'])
+def test_array_reuse_preserves_source_fingerprint_metadata(
+    cohort: Cohort, field: str,
+) -> None:
+    batch.run(cohort.config)
+    expected = load_dataset(cohort.config.output)
+    with store.connect(cohort.config.output, readonly=False) as connection:
+        versions = store.metadata(connection)['versions']
+        versions['preprocessing'][field] = '0' * 64
+        store.set_metadata(connection, dict(versions=versions))
+    database = cohort.config.output / store.DATABASE_NAME
+    provenance = database.read_bytes()
+    actual = load_dataset(cohort.config.output)
+    assert actual.fingerprint == expected.fingerprint
+    assert actual.trace_lengths == expected.trace_lengths
+    assert database.read_bytes() == provenance
+
+
+@pytest.mark.parametrize('field', ['validation', 'source_validation'])
+@pytest.mark.parametrize('value', ['', 'z' * 64, None])
+def test_array_reuse_rejects_malformed_source_provenance(
+    cohort: Cohort, field: str, value: object,
+) -> None:
+    batch.run(cohort.config)
+    with store.connect(cohort.config.output, readonly=False) as connection:
+        versions = store.metadata(connection)['versions']
+        versions[field] = value
         store.set_metadata(connection, dict(versions=versions))
     with pytest.raises(ValueError, match='versions changed'):
         load_dataset(cohort.config.output)
@@ -1077,10 +1108,19 @@ def test_array_reuse_rejects_changed_source_validation_or_input_semantics(
     'training/preprocessing/worker.py', 'training/preprocessing/batch.py',
     'training/preprocessing/runtime.py',
 ])
-def test_array_reuse_rejects_future_retained_record_validator_changes(
-    cohort: Cohort, monkeypatch: pytest.MonkeyPatch, module: str,
+@pytest.mark.parametrize('legacy', [False, True])
+def test_array_reuse_preserves_fingerprints_after_validator_source_changes(
+    cohort: Cohort, monkeypatch: pytest.MonkeyPatch, module: str, legacy: bool,
 ) -> None:
     batch.run(cohort.config)
+    if legacy:
+        with store.connect(cohort.config.output, readonly=False) as connection:
+            versions = store.metadata(connection)['versions']
+            versions.pop('source_validation')
+            store.set_metadata(connection, dict(versions=versions))
+    expected = load_dataset(cohort.config.output)
+    before = (cohort.config.output / store.DATABASE_NAME).read_bytes()
+    original_version = store.source_validation_version()
     changed_path = Path(__file__).resolve().parents[3] / 'src' / module
     read_bytes = Path.read_bytes
 
@@ -1091,11 +1131,15 @@ def test_array_reuse_rejects_future_retained_record_validator_changes(
     # Exercise versioning against a filesystem-content change while preserving
     # declared schemas and avoiding edits to the shared source tree.
     monkeypatch.setattr(Path, 'read_bytes', changed_source)
-    with pytest.raises(ValueError, match='versions changed'):
-        load_dataset(cohort.config.output)
+    assert store.source_validation_version() != original_version
+    actual = load_dataset(cohort.config.output)
+    assert actual.fingerprint == expected.fingerprint
+    assert actual.trace_lengths == expected.trace_lengths
+    assert len(read_manifest(cohort.config.output)['runs']) == 2
+    assert (cohort.config.output / store.DATABASE_NAME).read_bytes() == before
 
 
-def test_legacy_conversion_reuses_lengths_and_pins_future_validators(
+def test_legacy_conversion_reuses_lengths_and_preserves_validator_provenance(
     cohort: Cohort, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from training.preprocessing.loading import index_fingerprint, read_manifest
@@ -1117,7 +1161,9 @@ def test_legacy_conversion_reuses_lengths_and_pins_future_validators(
     first = load_dataset(cohort.config.output)
     assert database.read_bytes() == before
     assert first.trace_lengths == (2, 2)
-    assert (cohort.config.output / 'scene-action-index.json').is_file()
+    sidecar = cohort.config.output / 'scene-action-index.json'
+    provenance = sidecar.read_bytes()
+    original_version = store.source_validation_version()
 
     def forbidden(*args: object, **kwargs: object) -> None:
         pytest.fail('converted length reuse must not read or decompress trajectory blobs')
@@ -1135,9 +1181,13 @@ def test_legacy_conversion_reuses_lengths_and_pins_future_validators(
         return content + b'\n# continuity validator changed\n' if path == changed_path else content
 
     monkeypatch.setattr(Path, 'read_bytes', changed_source)
-    for reader in (load_dataset, read_manifest):
-        with pytest.raises(ValueError, match='source validation changed'):
-            reader(cohort.config.output)
+    assert store.source_validation_version() != original_version
+    loaded = load_dataset(cohort.config.output)
+    assert loaded.fingerprint == first.fingerprint
+    assert loaded.trace_lengths == first.trace_lengths
+    assert len(read_manifest(cohort.config.output)['runs']) == 2
+    assert sidecar.read_bytes() == provenance
+    assert database.read_bytes() == before
 
 
 def test_legacy_conversion_rejects_a_changed_source_binding(cohort: Cohort) -> None:
@@ -1158,3 +1208,38 @@ def test_legacy_conversion_rejects_a_changed_source_binding(cohort: Cohort) -> N
             index_fingerprint=index_fingerprint(store.records(connection))))
     with pytest.raises(ValueError, match='source binding changed'):
         load_dataset(cohort.config.output)
+
+
+@pytest.mark.parametrize('damage', [
+    'format', 'trace_layout', 'checksum', 'source_index', 'vocabulary',
+    'length_count', 'length_value', 'length_type', 'source_validation',
+])
+def test_legacy_conversion_rejects_corrupt_sidecar(cohort: Cohort, damage: str) -> None:
+    batch.run(cohort.config)
+    with store.connect(cohort.config.output, readonly=False) as connection:
+        versions = store.metadata(connection)['versions']
+        versions.pop('source_validation')
+        store.set_metadata(connection, dict(versions=versions))
+    load_dataset(cohort.config.output)
+    path = cohort.config.output / 'scene-action-index.json'
+    payload = json.loads(path.read_bytes())
+    payload.pop('sha256')
+    if damage in ('format', 'trace_layout'):
+        payload[damage] = 'unknown-future-schema'
+    elif damage in ('source_index', 'vocabulary'):
+        payload[damage] = '0' * 64
+    elif damage == 'length_count':
+        payload['lengths'].pop()
+    elif damage == 'length_value':
+        payload['lengths'][0] = 0
+    elif damage == 'length_type':
+        payload['lengths'][0] = True
+    elif damage == 'source_validation':
+        payload[damage] = 'not-a-source-fingerprint'
+    checksum = hashlib.sha256(cache._json(payload)).hexdigest()
+    path.write_bytes(cache._json(dict(payload, sha256='0' * 64 if damage == 'checksum' else checksum)))
+    damaged = path.read_bytes()
+    for reader in (load_dataset, read_manifest):
+        with pytest.raises(ValueError, match='invalid scene/action conversion index'):
+            reader(cohort.config.output)
+    assert path.read_bytes() == damaged

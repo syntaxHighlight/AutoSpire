@@ -22,13 +22,17 @@ def index_fingerprint(items: list[dict[str, Any]]) -> str:
                                        ).encode()).hexdigest()
 
 
-def _compatible_versions(saved: object, current: dict[str, Any]) -> bool:
-    """Reuse admitted evidence while converting consumers of exact cached inputs.
+def _is_sha256(value: object) -> bool:
+    return (isinstance(value, str) and len(value) == 64 and
+            all(character in '0123456789abcdef' for character in value))
 
-    Historical validation hashes mixed replay validators and model consumers, so
-    their equivalence cannot be reconstructed. Preserve that provenance and
-    require finalized, content-bound indices plus the unchanged input semantics.
-    New snapshots additionally pin the replay validators separately.
+
+def _compatible_versions(saved: object, current: dict[str, Any]) -> bool:
+    """Require declared input semantics; keep source fingerprints as provenance.
+
+    Finalized snapshots retain their original validation evidence. A source edit
+    does not change that evidence or the cached inputs; incompatible data changes
+    must be declared in the preprocessing format or semantic versions.
     """
     if not isinstance(saved, dict):
         return False
@@ -39,15 +43,15 @@ def _compatible_versions(saved: object, current: dict[str, Any]) -> bool:
     old, new = saved.get('preprocessing'), current['preprocessing']
     if not isinstance(old, dict) or not isinstance(new, dict):
         return False
-    if {key: value for key, value in old.items() if key != 'implementation'} != {
-        key: value for key, value in new.items() if key != 'implementation'
+    provenance = {'implementation', 'reference_layout'}
+    if {key: value for key, value in old.items() if key not in provenance} != {
+        key: value for key, value in new.items() if key not in provenance
     }:
         return False
-    validation = saved.get('validation')
-    if not isinstance(validation, str) or len(validation) != 64:
+    if not _is_sha256(saved.get('validation')):
         return False
     return ('source_validation' not in saved or
-            saved['source_validation'] == current['source_validation'])
+            _is_sha256(saved['source_validation']))
 
 
 _CONVERSION_INDEX = 'scene-action-index.json'
@@ -55,7 +59,7 @@ _CONVERSION_SCHEMA = 'autospire-scene-action-index-v1'
 _TRACE_LAYOUT = 'scene-action-v1'
 
 
-def _converted_lengths(directory: Path, meta: dict[str, Any], source_validation: str,
+def _converted_lengths(directory: Path, meta: dict[str, Any],
                        count: int) -> tuple[int, ...] | None:
     path = directory / _CONVERSION_INDEX
     if not path.exists():
@@ -74,8 +78,8 @@ def _converted_lengths(directory: Path, meta: dict[str, Any], source_validation:
             if 'source_validation' not in meta['versions']:
                 raise ValueError('legacy source binding changed after input conversion')
             return None  # A freshly validated preprocessing snapshot supersedes the sidecar.
-        if payload['source_validation'] != source_validation:
-            raise ValueError('source validation changed after input conversion')
+        if not _is_sha256(payload['source_validation']):
+            raise ValueError('invalid conversion source fingerprint')
         values = payload['lengths']
         if (not isinstance(values, list) or len(values) != count or
                 any(type(value) is not int or value < 1 for value in values)):
@@ -87,8 +91,7 @@ def _converted_lengths(directory: Path, meta: dict[str, Any], source_validation:
 
 def _current_lengths(directory: Path, entries: tuple[CacheEntry, ...], meta: dict[str, Any]
                      ) -> tuple[int, ...]:
-    source_validation = store.source_validation_version()
-    converted = _converted_lengths(directory, meta, source_validation, len(entries))
+    converted = _converted_lengths(directory, meta, len(entries))
     if converted is not None:
         return converted
     lengths = []
@@ -103,10 +106,11 @@ def _current_lengths(directory: Path, entries: tuple[CacheEntry, ...], meta: dic
             lengths.append(trajectory_length(read_trajectory(directory, entry)))
     if ('source_validation' not in meta['versions'] or
             any(entry.trace_layout != _TRACE_LAYOUT for entry in entries)):
-        # Pin the validators accepted for the one-time legacy conversion. Reuse
-        # both this provenance and the lengths on subsequent source-free loads.
+        # Record the implementation used for the one-time legacy conversion.
+        # Preserve this provenance and the lengths on subsequent source-free loads.
         payload = dict(format=_CONVERSION_SCHEMA, source_index=meta['index_fingerprint'],
-                       vocabulary=meta['vocabulary_fingerprint'], source_validation=source_validation,
+                       vocabulary=meta['vocabulary_fingerprint'],
+                       source_validation=store.source_validation_version(),
                        trace_layout=_TRACE_LAYOUT, lengths=lengths)
         checksum = hashlib.sha256(_json(payload)).hexdigest()
         _publish(directory / _CONVERSION_INDEX, _json(dict(payload, sha256=checksum)))
@@ -128,8 +132,7 @@ def _read(directory: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         raise ValueError('prepared SQL index content changed; rebuild the dataset')
     if any(item['state'] not in ('succeeded', 'failed', 'excluded', 'unpublished') for item in items):
         raise ValueError('preprocessing index contains unfinished trajectories')
-    _converted_lengths(directory, meta, current_versions['source_validation'],
-                       sum(item['state'] == 'succeeded' for item in items))
+    _converted_lengths(directory, meta, sum(item['state'] == 'succeeded' for item in items))
     return meta, items
 
 
