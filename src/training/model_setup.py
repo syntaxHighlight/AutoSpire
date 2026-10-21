@@ -24,6 +24,17 @@ def model_config(args: argparse.Namespace, vocabulary: Vocabulary) -> SceneTrace
     )
 
 
+def configure_model_runtime(model: SceneTracePolicy, args: argparse.Namespace) -> None:
+    """Apply execution options that do not belong to the saved model weights."""
+    model.set_activation_checkpointing(args.activation_checkpointing)
+    model.set_query_compilation(args.compile_query_head)
+    model.set_scene_batching(
+        max_scenes=args.scene_batch_size,
+        entity_slots=args.scene_entity_slots,
+        attention_cells=args.scene_attention_cells,
+    )
+
+
 def parameter_report(model: SceneTracePolicy,
                      optimizers: list[torch.optim.Optimizer]) -> dict[str, Any]:
     """Count unique trainable parameters; byte figures exclude all activations."""

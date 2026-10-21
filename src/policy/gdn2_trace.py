@@ -15,11 +15,14 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
+from transformers.activations import SiLUActivation
 from transformers.models.llama.modeling_llama import LlamaMLP, LlamaRMSNorm
 
 from encoding.scene_encoder import swiglu_dimension
 from game.observation import ProtocolError
 from policy.gdn2 import gdn2
+from policy.gdn2_norm import gdn2_output_norm_gate
+from policy.gdn2_swiglu import gdn2_swiglu
 from policy.trace_backbone import TraceState
 
 
@@ -83,12 +86,29 @@ class _GDN2Mixer(nn.Module):
         write = self.w_proj(inputs).float().sigmoid().reshape(b, t, h, dv)
         output, state = gdn2(q, k, v, log_decay, erase, write, initial, padding,
                              chunk_size=self.config.chunk_size)
-        normalized = self.o_norm(output)
-        if not isinstance(normalized, Tensor):
-            raise TypeError('GDN-2 RMSNorm must return a tensor')
-        gated = normalized * F.silu(self.g_proj(inputs).reshape(b, t, h, dv))
+        gate = self.g_proj(inputs).reshape(b, t, h, dv)
+        gated = gdn2_output_norm_gate(output, gate, self.o_norm, self.o_norm.variance_epsilon)
         projected: Tensor = self.o_proj(gated.flatten(-2))
         return projected, state
+
+
+class _GDN2MLP(LlamaMLP):
+    def forward(self, inputs: Tensor) -> Tensor:
+        if inputs.device.type != 'mps':
+            native_forward: Callable[[Tensor], Tensor] = super().forward
+            return native_forward(inputs)
+        gate, up = self.gate_proj(inputs), self.up_proj(inputs)
+        activation = self.act_fn
+        supported = (
+            gate.dtype == up.dtype and gate.dtype in (torch.float32, torch.bfloat16)
+            and gate.numel() > 0 and type(activation) in (SiLUActivation, nn.SiLU)
+            and not (activation._forward_hooks or activation._forward_pre_hooks
+                     or activation._backward_hooks or activation._backward_pre_hooks)
+            and not (isinstance(activation, nn.SiLU) and activation.inplace)
+        )
+        hidden = gdn2_swiglu(gate, up) if supported else activation(gate) * up
+        result: Tensor = self.down_proj(hidden)
+        return result
 
 
 class _GDN2Layer(nn.Module):
@@ -100,7 +120,7 @@ class _GDN2Layer(nn.Module):
                                                    eps=config.rms_norm_eps)
         # HF leaves LlamaMLP's constructor unannotated; constrain that boundary
         # to the config fields its standard SwiGLU implementation consumes.
-        mlp_constructor: Callable[[GDN2TraceConfig], nn.Module] = LlamaMLP
+        mlp_constructor: Callable[[GDN2TraceConfig], nn.Module] = _GDN2MLP
         self.mlp = mlp_constructor(config)
 
     def forward(self, hidden: Tensor, padding: Tensor,

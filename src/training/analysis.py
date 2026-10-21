@@ -1,38 +1,112 @@
 """Exact parameter accounting and an opt-in full-trajectory resource probe."""
 
 import argparse
-import time
+import statistics
+from collections import Counter
+from pathlib import Path
 from typing import Any
 
 import torch
 
+from encoding.scene_input import BLOCK_ORDER
 from monitoring.terminal import TrainingUI
 from monitoring.tracking import atomic_json
-from policy.scene_trace import SceneTracePolicy
+from policy.scene_trace import (
+    ArrayTraceStep,
+    PolicyStep,
+    SceneTracePolicy,
+    _scene_batches,
+    array_trace_step,
+    prepare_array_trajectory,
+)
 from training.batching import trajectory_length
 from training.data.cache import CachedTrajectories
 from training.data.dataset import TraceDataset
-from training.model_setup import model_config, parameter_report
+from training.model_setup import configure_model_runtime, model_config, parameter_report
 from training.optimizers import build_optimizers
-from training.trainer import _resources, update
+from training.resource_measurement import measure_memory, time_updates
+from training.trainer import update
 
 
-def _synchronize(device: str) -> None:
-    if device == 'mps':
-        torch.mps.synchronize()
-    elif device == 'cuda':
-        torch.cuda.synchronize()
+def _longest_trajectory(inputs: TraceDataset) -> tuple[int, tuple[PolicyStep, ...], str]:
+    """Retain only scalar lengths while scanning an unindexed corpus."""
+    if not inputs.train:
+        raise ValueError('resource measurement requires a training trajectory')
+    lengths = inputs.trace_lengths
+    if lengths is not None:
+        if len(lengths) != len(inputs.trajectories):
+            raise ValueError('Trace length index does not match corpus size')
+        index = max(inputs.train, key=lambda i: lengths[i])
+        source = 'current_trace_length_index'
+    else:
+        index = max(inputs.train, key=lambda i: trajectory_length(inputs.trajectories[i]))
+        source = 'bounded_streaming_trace_length_scan'
+    trajectory = inputs.trajectories[index]
+    actual = trajectory_length(trajectory)
+    if actual < 1:
+        raise ValueError('resource measurement needs a nonempty training Trace')
+    if inputs.trace_lengths is not None and actual != inputs.trace_lengths[index]:
+        raise ValueError('selected trajectory does not match current Trace length index')
+    return index, trajectory, source
+
+
+def _scene_batch_report(model: SceneTracePolicy,
+                        trajectory: tuple[PolicyStep, ...]) -> dict[str, Any]:
+    """Use the same map-prepared layouts and budgets as the learned encode path."""
+    prepared = prepare_array_trajectory(
+        [step if isinstance(step, ArrayTraceStep) else array_trace_step(step, model.vocabulary)
+         for step in trajectory], model.vocabulary)
+    arrays = [step.prepared_map.scene if step.prepared_map is not None else step.array_scene
+              for step in prepared if not step.space.terminal]
+    batches = _scene_batches(arrays, summary_tokens=model.policy_config.summary_tokens,
+                            heads=model.policy_config.heads, max_scenes=model.scene_batch_size,
+                            entity_slots=model.scene_entity_slots,
+                            attention_cells=model.scene_attention_cells)
+    sizes = [len(batch) for batch in batches]
+    entities = [len(item.references) for item in arrays]
+    padded_entities = [len(batch) * max(entities[i] for i in batch) for batch in batches]
+    offset = len(BLOCK_ORDER) + 1 + model.policy_config.summary_tokens
+    attention = [len(batch) * model.policy_config.heads
+                 * (max(entities[i] for i in batch) + offset) ** 2 for batch in batches]
+    return dict(scene_count=len(arrays), group_count=len(batches),
+                group_size_distribution=dict(sorted(Counter(sizes).items())),
+                group_size_min=min(sizes), group_size_median=statistics.median(sizes),
+                group_size_max=max(sizes), entity_count_max=max(entities),
+                padded_entity_slots_max=max(padded_entities), attention_cells_max=max(attention),
+                budgets=dict(max_scenes=model.scene_batch_size, entity_slots=model.scene_entity_slots,
+                             attention_cells=model.scene_attention_cells),
+                scope='Selected trajectory after deterministic map preparation; same Scene batching '
+                      'function and runtime budgets used by policy.encode. Oversized scenes remain '
+                      'intact singletons, so configured budgets are not strict per-scene ceilings.')
 
 
 def analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
             measure: bool = False) -> int:
+    destination = args.output / ('resource-measurement.json' if measure else 'parameters.json')
+    report: dict[str, Any] = {}
+    if measure:
+        report.update(status='running', phase='initializing')
+        atomic_json(destination, report)
+    try:
+        return _analyze(args, inputs, ui, measure=measure, report=report, destination=destination)
+    except BaseException as error:
+        if measure:
+            report.update(status='failed', error=f'{type(error).__name__}: {error}')
+            try:
+                atomic_json(destination, report)
+            except (OSError, TypeError, ValueError) as report_error:
+                error.add_note(f'Could not write failed measurement status: {report_error}')
+        raise
+
+
+def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
+             measure: bool, report: dict[str, Any], destination: Path) -> int:
     torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
     model = SceneTracePolicy(model_config(args, inputs.vocabulary)).to(args.device if measure else 'cpu')
-    model.set_activation_checkpointing(args.activation_checkpointing)
-    model.set_query_compilation(args.compile_query_head)
+    configure_model_runtime(model, args)
     optimizers = build_optimizers(model, args)
-    report: dict[str, Any] = parameter_report(model, optimizers)
+    report.update(parameter_report(model, optimizers))
     report.update(config=model.policy_config.to_dict(), fingerprint=inputs.fingerprint,
                   precision=args.precision, compile_query_head=args.compile_query_head,
                   vocabulary_scope='corpus_and_catalog' if inputs.train else 'protocol_and_catalog_only')
@@ -44,32 +118,97 @@ def analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
         ui.summary({f'优化器/{group["name"]}':
                     f'{group["parameters"]:,} 参数；lr={group["learning_rates"]}'})
     if measure:
-        # Index metadata avoids materializing the full corpus merely to choose a probe.
-        if isinstance(inputs.trajectories, CachedTrajectories):
-            entries = inputs.trajectories.entries
-            index = max(inputs.train, key=lambda i: entries[i].steps)
-        else:
-            index = max(inputs.train, key=lambda i: len(inputs.trajectories[i]))
-        trajectory = inputs.trajectories[index]
-        ui.stage(f'完整轨迹资源测量 · {len(trajectory)} 场景')
-        _synchronize(args.device)
-        started = time.perf_counter()
-        details = update(model, optimizers, [[trajectory]],
-                         value_loss_weight=args.value_loss_weight, precision=args.precision)
-        _synchronize(args.device)
-        elapsed = time.perf_counter() - started
-        decisions = sum(not step.space.terminal for step in trajectory)
+        report['phase'] = 'selection'
+        index, trajectory, selection = _longest_trajectory(inputs)
         trace_tokens = trajectory_length(trajectory)
+        if trace_tokens > args.max_trace_tokens:
+            raise ValueError(f'selected Trace has {trace_tokens} tokens, exceeding '
+                             f'max_trace_tokens={args.max_trace_tokens}')
+        report['phase'] = 'scene_layout'
+        grouping = _scene_batch_report(model, trajectory)
+        ui.stage(f'完整轨迹资源测量 · {len(trajectory)} 场景')
+        decisions = sum(not step.space.terminal for step in trajectory)
+        ui.summary({'测量/Trace tokens': trace_tokens,
+                    '测量/Scene 组': f'{grouping["group_count"]}；组大小分布 '
+                                  f'{grouping["group_size_distribution"]}'})
+
+        def run() -> dict[str, float | int]:
+            details = update(model, optimizers, [[trajectory]],
+                             value_loss_weight=args.value_loss_weight, precision=args.precision)
+            if details['updated'] != 1:
+                raise ValueError('selected trajectory produced no optimizer update')
+            return details
+
+        report['phase'] = 'timing'
+        timing, details = time_updates(run, device=args.device, warmup=args.measure_warmup,
+                                       steps=args.measure_steps)
+        ui.stage('独立内存诊断 · 一次完整更新')
+        report['phase'] = 'memory'
+        memory = measure_memory(run, device=args.device, interval_ms=args.measure_memory_interval_ms)
+        elapsed = timing['seconds_median']
         report['measurement'] = dict(index=index, scenes=len(trajectory),
                                      seconds=elapsed, decisions=decisions,
                                      trace_tokens=trace_tokens,
                                      decisions_per_second=decisions / elapsed,
                                      trace_tokens_per_second=trace_tokens / elapsed,
-                                     **details, **_resources(args.device))
+                                     selection=selection, timing=timing, memory=memory,
+                                     scene_batches=grouping, **details)
+        report['measurement']['runtime'] = dict(
+            device=args.device, precision=args.precision, threads=args.threads, seed=args.seed,
+            activation_checkpointing=args.activation_checkpointing,
+            compile_query_head=args.compile_query_head, scene_batch_size=model.scene_batch_size,
+            scene_entity_slots=model.scene_entity_slots,
+            scene_attention_cells=model.scene_attention_cells,
+            max_trace_tokens=args.max_trace_tokens)
+        if isinstance(inputs.trajectories, CachedTrajectories):
+            entry = inputs.trajectories.entries[index]
+            report['measurement']['cached_trajectory'] = dict(run_hash=entry.run_hash,
+                                                             identity=entry.identity)
+        report['measurement']['resources/process_peak_rss_bytes'] = (
+            memory['process_rss']['lifetime_peak_after_bytes'])
+        final = memory['device'].get('final')
+        if final is not None:
+            kind = torch.device(args.device).type
+            report['measurement'][f'resources/{kind}_allocated_bytes'] = final['allocated_bytes']
+            if kind == 'mps':
+                report['measurement']['resources/mps_driver_bytes'] = final['driver_bytes']
         report['measurement_scope'] = (
-            'One complete training trajectory selected by scene count; one optimizer update. '
-            'Not a bound on all trajectories, accumulated batches, or learning quality.')
-    destination = args.output / ('resource-measurement.json' if measure else 'parameters.json')
+            'One complete training trajectory selected by current Trace token length. Cold, warmup '
+            'and timed updates use a temporary model; one additional update diagnoses memory. '
+            'No weights are saved. This is not a bound on all trajectories, accumulated batches, '
+            'or learning quality. A process RSS high-water mark is not an isolated memory peak.')
+        steady = timing['steady_seconds_median']
+        report['measurement']['steady_trace_tokens_per_second'] = (
+            trace_tokens / steady if steady is not None else None)
+        ui.summary({'测量/冷启动': f'{timing["cold_seconds"]:.3f} 秒',
+                    '测量/正式样本中位数': f'{elapsed:.3f} 秒 '
+                                     f'[{timing["seconds_min"]:.3f}, {timing["seconds_max"]:.3f}]',
+                    '测量/稳态中位数': f'{steady:.3f} 秒' if steady is not None else '无独立稳态样本',
+                    '测量/吞吐': f'{trace_tokens / elapsed:.1f} Trace tokens/秒',
+                    '测量/内存方法': memory['device']['method'],
+                    '测量/进程 RSS 历史峰值':
+                    f'{memory["process_rss"]["lifetime_peak_after_bytes"] / 2**30:.3f} GiB；'
+                    '包含前序阶段，并非独立更新峰值'})
+        device_memory = memory['device']
+        if 'sampled_max_bytes' in device_memory:
+            maximum = device_memory['sampled_max_bytes']
+            maximum_text = (
+                f'allocated={maximum["allocated_bytes"] / 2**30:.3f} GiB；'
+                f'driver={maximum["driver_bytes"] / 2**30:.3f} GiB' if maximum else '无有效采样')
+            ui.summary({'测量/MPS 采样峰值下界':
+                        maximum_text,
+                        '测量/MPS 采样': f'{device_memory["sample_count"]} 个成功样本；'
+                        f'最大间隔={device_memory["actual_gap_seconds"]["maximum"]} 秒'})
+        elif 'peak_allocated_bytes' in device_memory:
+            ui.summary({'测量/CUDA 分配器峰值':
+                        f'allocated={device_memory["peak_allocated_bytes"] / 2**30:.3f} GiB；'
+                        f'reserved={device_memory["peak_reserved_bytes"] / 2**30:.3f} GiB'})
+        if timing['cold_in_measured_samples']:
+            ui.log('measure-warmup=0：冷启动计入正式第一个样本；稳态统计仅含后续样本。')
+        if memory['device'].get('sampling_errors'):
+            ui.log(f'MPS 内存采样出现错误：{memory["device"]["sampling_errors"]}')
+        report.update(status='complete' if memory['status'] == 'complete' else 'partial',
+                      phase='complete')
     atomic_json(destination, report)
     ui.log(f'报告：{destination}')
     ui.stage('测量完成' if measure else '参数分析完成')

@@ -32,6 +32,17 @@ Pre-RMSNorm、SwiGLU、残差、最终 RMSNorm，以及 Scene／完整 Action �
 历史顺序由因果递归表达。这是一项架构取舍，不能据此声称质量等同官方默认模型。
 输出按 head 做 RMSNorm，再乘 SiLU 输出门，经线性投影恢复 Trace 外部宽度。
 
+MPS 输出端融合 RMSNorm 与 SiLU 门控，参考 FLA 固定提交
+[`df12e6c`](https://github.com/fla-org/flash-linear-attention/blob/df12e6ca5c5941ddc6af96dd31f11ddebeb070cd/fla/modules/norm/fused_norm_gate.py)，
+保留 [FLA MIT 许可](../licenses/FLA-LICENSE)。GDN-2 FFN 的 SiLU 与逐元素乘法
+融合参考 Liger 固定提交
+[`1ab779f`](https://github.com/linkedin/Liger-Kernel/blob/1ab779ff0990d205e6003fa34c7618f0e8c50337/src/liger_kernel/ops/swiglu.py)，
+保留 [Liger BSD-2-Clause 许可](../licenses/Liger-Kernel-LICENSE)。两个局部算子使用
+PyTorch `torch.mps.compile_shader` 执行 Metal 前后向，不增加 FLA、Liger 或 Triton
+运行时依赖。保留原 PyTorch 路径的 BF16 中间舍入、FP32 主参数、投影模块和权重键；
+不直接采用参考实现中不同的低精度反向舍入。CPU 与不满足融合条件的输入使用原生
+PyTorch 路径。该优化不改变默认 SDPA 后端，也不合并线性投影参数。
+
 与官方模型的其他差异：外壳保留本项目的归一化、FFN 和共享循环；key/value 维度
 独立配置，不使用 grouped-value heads；不启用允许负特征值的双倍擦除门。
 本项目沿用既有优化器参数分组，官方 A_log/dt_bias 不做 weight decay 的策略

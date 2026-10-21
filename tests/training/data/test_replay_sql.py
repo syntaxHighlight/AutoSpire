@@ -101,7 +101,7 @@ def test_training_reads_sql_sources_and_hashes_sql_packages_without_physical_fil
     assert not package.exists()
     first = prepare_trace_inputs(tmp_path)
     assert [len(trajectory) for trajectory in first.trajectories] == [1, 1]
-    assert first.train == (0,) and first.validation == (1,)
+    assert first.train == (0, 1) and first.validation == ()
     # Altering package content outside IR is still part of admission/cache evidence.
     old_hash = content_hash(package)
     payload = read_json(package)

@@ -27,6 +27,15 @@ from policy.scene_trace import (
 )
 
 
+def _array_scene_with_entities(count: int) -> ArraySceneInput:
+    empty = torch.empty(0, dtype=torch.int64)
+    return ArraySceneInput(
+        'vocabulary', tuple(f'ref-{index}' for index in range(count)), {},
+        torch.empty((0, 3), dtype=torch.int64), empty, torch.zeros(count, dtype=torch.int64),
+        empty, empty, empty, 'test',
+    )
+
+
 def _step(name: str) -> TraceStep:
     raw = json.loads((Path(__file__).parents[1] / f'fixtures/protocol/{name}.json').read_text())
     observation = ObservationAdapter(game_build='24724944', ascension=0).encode(raw['before'])
@@ -152,8 +161,8 @@ def test_scene_batches_bound_padding_and_retain_every_scene_in_original_order() 
     assert sum(size for size, _, _ in batches) == 71
     assert all(size <= _SCENE_BATCH_SIZE for size, _, _ in batches)
     assert all(size * entities <= _SCENE_BATCH_ENTITY_SLOTS for size, entities, _ in batches)
-    assert all(size * model.policy_config.heads * tokens**2 <= _SCENE_BATCH_ATTENTION_CELLS
-               for size, _, tokens in batches)
+    assert all(size == 1 or size * model.policy_config.heads * tokens**2
+               <= _SCENE_BATCH_ATTENTION_CELLS for size, _, tokens in batches)
     flat = [s for trajectory in trajectories for s in trajectory]
     for refs, step in zip(memory.references, flat, strict=True):
         assert set(refs) <= {entity.ref for entity in step.observation.entities}
@@ -202,13 +211,60 @@ def test_attachment_heavy_scene_batches_also_obey_field_budget() -> None:
     assert len(small.records) == len(heavy.records)
     inputs = (small, heavy) * 33
     batches = _scene_batches(inputs)
-    assert sorted(i for batch in batches for i in batch) == list(range(len(inputs)))
-    assert all(tuple(sorted(batch)) == batch for batch in batches)
+    flat = [index for batch in batches for index in batch]
+    assert flat == sorted(range(len(inputs)), key=lambda index: len(inputs[index].all_entities))
     assert all(len(batch) * max(len(inputs[i].all_entities) for i in batch)
                <= _SCENE_BATCH_ENTITY_SLOTS for batch in batches)
     # Attachments now occupy attention positions as well as field slots.
-    heavy_batches = [batch for batch in batches if batch[0] % 2]
+    heavy_batches = [batch for batch in batches if any(index % 2 for index in batch)]
     assert len(heavy_batches) > 1
     assert max(len(batch) for batch in heavy_batches) < _SCENE_BATCH_SIZE
-    assert all(len(batch) * (1 << (len(heavy.all_entities) + len(BLOCK_ORDER) + 1).bit_length())**2
-               <= _SCENE_BATCH_ATTENTION_CELLS for batch in heavy_batches)
+    assert all(len(batch) == 1 or len(batch) * (
+        max(len(inputs[index].all_entities) for index in batch) + len(BLOCK_ORDER) + 1 + 1
+    )**2 <= _SCENE_BATCH_ATTENTION_CELLS for batch in heavy_batches)
+
+
+def test_scene_batches_use_exact_attention_boundary_and_map_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    count, summaries, heads = 4, 3, 2
+    tokens = count + len(BLOCK_ORDER) + 1 + summaries
+    exact_cells = 2 * heads * tokens**2
+    monkeypatch.setattr('policy.scene_trace._SCENE_BATCH_ENTITY_SLOTS', count * 2)
+    monkeypatch.setattr('policy.scene_trace._SCENE_BATCH_ATTENTION_CELLS', exact_cells)
+    scenes = [_array_scene_with_entities(count), _array_scene_with_entities(count)]
+    assert _scene_batches(scenes, summary_tokens=summaries, heads=heads) == ((0, 1),)
+
+    # Omitting the map header, summaries, or head multiplier must reject two rows.
+    for undercounted_cells in (2 * heads * (tokens - 1)**2,
+                                2 * heads * (tokens - summaries)**2,
+                                2 * tokens**2):
+        monkeypatch.setattr('policy.scene_trace._SCENE_BATCH_ATTENTION_CELLS', undercounted_cells)
+        assert _scene_batches(scenes, summary_tokens=summaries, heads=heads) == ((0,), (1,))
+    assert _scene_batches([], summary_tokens=summaries, heads=heads) == ()
+
+
+def test_scene_batches_keep_over_budget_singletons_intact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr('policy.scene_trace._SCENE_BATCH_ENTITY_SLOTS', 1)
+    monkeypatch.setattr('policy.scene_trace._SCENE_BATCH_ATTENTION_CELLS', 1)
+    scenes = [_array_scene_with_entities(40), _array_scene_with_entities(3)]
+    assert _scene_batches(scenes, summary_tokens=2, heads=4) == ((1,), (0,))
+
+
+def test_scene_batches_cross_previous_power_of_two_boundary_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr('policy.scene_trace._SCENE_BATCH_ENTITY_SLOTS', 8192)
+    monkeypatch.setattr('policy.scene_trace._SCENE_BATCH_ATTENTION_CELLS', 4_194_304)
+    scenes = [_array_scene_with_entities(128), _array_scene_with_entities(129)]
+    assert _scene_batches(scenes, summary_tokens=2, heads=2) == ((0, 1),)
+
+
+def test_scene_batches_stably_sort_and_cover_all_indices() -> None:
+    counts = (8, 2, 4, 2, 8, 4)
+    scenes = [_array_scene_with_entities(count) for count in counts]
+    batches = _scene_batches(scenes)
+    flattened = [index for batch in batches for index in batch]
+    assert flattened == sorted(range(len(counts)), key=counts.__getitem__)

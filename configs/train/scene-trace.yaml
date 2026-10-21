@@ -27,6 +27,11 @@ model:
   max_trace_tokens: 32768
 training:
   compile_query_head: false # Optional Inductor experiment; measure complete updates before enabling.
+  scene_batch_size: 32 # Maximum Scenes in one Scene encoder group.
+  scene_entity_slots: 8192 # Maximum padded Scene entities per group.
+  scene_attention_cells: 4194304 # Maximum padded Scene attention cells per group.
+  data_workers: 0 # Keep trajectory loading synchronous unless explicitly enabled.
+  prefetch_factor: 1 # Bounded microbatches prefetched per worker.
   precision: bf16 # Autocast forward operations; retain FP32 master parameters.
   activation_checkpointing: true # Recompute activations; retain full history and depth.
   batch_size: 8 # Maximum trajectories per microbatch, also capped by batch_tokens.
@@ -54,7 +59,8 @@ logging:
   trackio_directory: .local/training/trackio
   dashboard_port: 7860
 checkpoint:
-  every_steps: 1
+  every_steps: 100
+  keep_last: 3
   every_epoch: true
   resume: ""
 evaluation:

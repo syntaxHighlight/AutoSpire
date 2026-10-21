@@ -32,6 +32,11 @@ CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
     },
     "training": {
         "epochs": ("epochs", int), "batch_size": ("batch_size", int),
+        "data_workers": ("data_workers", int),
+        "prefetch_factor": ("prefetch_factor", int),
+        "scene_batch_size": ("scene_batch_size", int),
+        "scene_entity_slots": ("scene_entity_slots", int),
+        "scene_attention_cells": ("scene_attention_cells", int),
         "seed": ("seed", int), "device": ("device", str), "threads": ("threads", int),
         "value_loss_weight": ("value_loss_weight", float),
         "activation_checkpointing": ("activation_checkpointing", bool),
@@ -40,6 +45,7 @@ CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
     },
     "data": {"dataset": ("dataset", str), "catalog": ("catalog", str)},
     "checkpoint": {"every_steps": ("checkpoint_every_steps", int),
+                   "keep_last": ("checkpoint_keep_last", int),
                    "every_epoch": ("checkpoint_every_epoch", bool), "resume": ("resume", str)},
     "output": {"directory": ("output", str)},
     "logging": {"tensorboard": ("tensorboard", bool), "trackio": ("trackio", bool),
@@ -136,6 +142,22 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         help="Trajectories per length-sorting window; 0 disables bucketing")
     parser.add_argument("--batch-tokens", type=int, default=0,
                         help="Padded Trace tokens per microbatch; 0 disables the budget")
+    parser.add_argument("--scene-batch-size", type=int, default=32,
+                        help="Maximum Scenes grouped in one Scene encoder call")
+    parser.add_argument("--scene-entity-slots", type=int, default=8192,
+                        help="Maximum padded Scene entities per Scene encoder call")
+    parser.add_argument("--scene-attention-cells", type=int, default=4194304,
+                        help="Maximum padded Scene attention cells per encoder call")
+    parser.add_argument("--data-workers", type=int, default=0,
+                        help="CPU trajectory loader workers; 0 reads synchronously")
+    parser.add_argument("--prefetch-factor", type=int, default=1,
+                        help="Microbatches prefetched per trajectory loader worker")
+    parser.add_argument("--measure-warmup", type=int, default=1,
+                        help="Warmup updates before --measure timing")
+    parser.add_argument("--measure-steps", type=int, default=3,
+                        help="Timed full-trajectory updates for --measure")
+    parser.add_argument("--measure-memory-interval-ms", type=float, default=10.0,
+                        help="Memory sampling interval in milliseconds for --measure")
     parser.add_argument("--accumulation-tokens", type=int, default=0,
                         help="Real Trace tokens per update; overrides accumulation-steps when >0")
     for name, default in (
@@ -187,6 +209,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--eval-timeout", type=float, default=1800.)
     parser.add_argument("--eval-request-timeout", type=float, default=30.)
     parser.add_argument("--checkpoint-every-steps", type=int, default=100)
+    parser.add_argument("--checkpoint-keep-last", type=int, default=3,
+                        help="Number of epoch checkpoint snapshots to retain")
     parser.add_argument("--checkpoint-every-epoch", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--resume", nargs="?", const="latest", default="",
                         help="Resume a checkpoint path, or the latest complete checkpoint")
@@ -201,6 +225,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         except (OSError, ValueError, yaml.YAMLError) as error:
             parser.error(str(error))
     args = parser.parse_args(argv)
+    if args.measure_warmup < 0:
+        parser.error("measure-warmup must be nonnegative")
+    if args.measure_steps < 1:
+        parser.error("measure-steps must be positive")
+    if not math.isfinite(args.measure_memory_interval_ms) or args.measure_memory_interval_ms <= 0:
+        parser.error("measure-memory-interval-ms must be finite and positive")
+    if (not args.measure and (args.measure_warmup != 1 or args.measure_steps != 3
+                              or args.measure_memory_interval_ms != 10.0)):
+        parser.error("measure options are only supported with --measure")
     if args.status and any((args.analyze, args.measure, args.evaluate, args.dashboard, args.inspect)):
         parser.error("--status cannot be combined with another operation")
     if args.checkpoint is not None and not args.evaluate:
@@ -234,6 +267,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                 if getattr(args, destination) < 0:
                     parser.error(f"{destination.replace('_', '-')} must be nonnegative")
                 continue
+            if destination == "data_workers":
+                if args.data_workers < 0:
+                    parser.error("data-workers must be nonnegative")
+                continue
             if destination in ("scene_ffn_dimension", "trace_ffn_dimension"):
                 if getattr(args, destination) < 0:
                     parser.error(f"{destination} must be nonnegative (0 selects automatic width)")
@@ -266,6 +303,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("seed must be in [0, 2**32)")
     if args.checkpoint_every_steps < 0:
         parser.error("checkpoint-every-steps must be nonnegative")
+    if args.checkpoint_keep_last < 1:
+        parser.error("checkpoint-keep-last must be positive")
     if any(not math.isfinite(v) or v <= 0 for v in (args.lr, args.muon_lr)):
         parser.error("learning rates must be finite and positive")
     if not math.isfinite(args.value_loss_weight) or args.value_loss_weight < 0:

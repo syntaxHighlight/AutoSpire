@@ -353,8 +353,8 @@ def test_training_entry_streams_accumulation_and_resumes_identically(
     source = tmp_path / 'source'
     corpus(source, count=7)
     prepared = TraceDataset.prepare(source, boundary=boundary, measurement_only=True)
-    assert prepared.train == (0, 2, 3, 4, 5, 6)
-    assert prepared.validation == (1,)
+    assert prepared.train == tuple(range(7))
+    assert prepared.validation == ()
     accumulation_steps = 2
 
     class CheckedTrajectories(Sequence[tuple[TraceStep, ...]]):
@@ -415,7 +415,7 @@ def test_training_entry_streams_accumulation_and_resumes_identically(
     for epoch in range(2):
         order = list(prepared.train)
         random.Random(42 + epoch).shuffle(order)
-        expected.extend([*order, *prepared.validation])
+        expected.extend(order)
     assert checked.seen == expected
     checked.seen.clear()
     run(resumed, 1, stop=stop_after_update)

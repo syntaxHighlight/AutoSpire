@@ -120,6 +120,113 @@ def test_default_training_uses_the_current_trace_configuration() -> None:
     assert args.output == Path('.local/training/complete-action-policy')
     assert (args.bucket_size, args.batch_tokens, args.batch_size) == (128, 4096, 8)
     assert args.accumulation_tokens == 16384
+    assert (args.scene_batch_size, args.scene_entity_slots, args.scene_attention_cells) == (
+        32, 8192, 4194304)
+    assert resolved_config(args)['training']['scene_attention_cells'] == 4194304
+    assert args.checkpoint_every_steps == 100
+    assert args.checkpoint_keep_last == 3
+
+
+def test_scene_batching_config_and_cli_overrides(tmp_path: Path) -> None:
+    config = tmp_path / 'scene-batching.yaml'
+    config.write_text('data:\n  dataset: data/source\ntraining:\n'
+                      '  scene_batch_size: 7\n  scene_entity_slots: 1234\n'
+                      '  scene_attention_cells: 56789\n')
+    args = parse_args(['--config', str(config), '--scene-batch-size', '5'])
+    assert (args.scene_batch_size, args.scene_entity_slots, args.scene_attention_cells) == (
+        5, 1234, 56789)
+    assert load_config(config)['scene_attention_cells'] == 56789
+
+
+def test_data_loader_config_defaults_and_cli_overrides(tmp_path: Path) -> None:
+    defaults = parse_args(['--dataset', str(tmp_path)])
+    assert defaults.data_workers == 0
+    assert defaults.prefetch_factor == 1
+    config = tmp_path / 'loader.yaml'
+    config.write_text('data:\n  dataset: data/source\ntraining:\n'
+                      '  data_workers: 2\n  prefetch_factor: 3\n')
+    args = parse_args(['--config', str(config), '--data-workers', '1', '--prefetch-factor', '4'])
+    assert (args.data_workers, args.prefetch_factor) == (1, 4)
+    assert resolved_config(args)['training']['data_workers'] == 1
+
+
+@pytest.mark.parametrize('options', [
+    ['--data-workers', '-1'], ['--prefetch-factor', '0'],
+])
+def test_invalid_data_loader_settings_are_rejected(
+    options: list[str], tmp_path: Path,
+) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(['--dataset', str(tmp_path), *options])
+
+
+@pytest.mark.parametrize('option', [
+    '--scene-batch-size', '--scene-entity-slots', '--scene-attention-cells',
+])
+def test_scene_batching_budgets_must_be_positive(option: str, tmp_path: Path) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(['--dataset', str(tmp_path), option, '0'])
+
+
+@pytest.mark.parametrize('field', [
+    'scene_batch_size', 'scene_entity_slots', 'scene_attention_cells',
+])
+def test_nonpositive_scene_batching_yaml_is_rejected(field: str, tmp_path: Path) -> None:
+    config = tmp_path / 'invalid-scene-batching.yaml'
+    config.write_text(f'data:\n  dataset: data/source\ntraining:\n  {field}: -1\n')
+    with pytest.raises(SystemExit):
+        parse_args(['--config', str(config)])
+
+
+def test_checkpoint_frequency_and_retention_config_override(tmp_path: Path) -> None:
+    config = tmp_path / 'checkpoint-config.yaml'
+    config.write_text('data:\n  dataset: data/source\ncheckpoint:\n'
+                      '  every_steps: 0\n  keep_last: 5\n')
+    args = parse_args(['--config', str(config), '--checkpoint-every-steps', '17',
+                       '--checkpoint-keep-last', '2'])
+    assert (args.checkpoint_every_steps, args.checkpoint_keep_last) == (17, 2)
+    assert resolved_config(args)['checkpoint']['keep_last'] == 2
+
+
+@pytest.mark.parametrize('option,value', [
+    ('--checkpoint-every-steps', '-1'), ('--checkpoint-keep-last', '0'),
+])
+def test_invalid_checkpoint_settings_are_rejected(
+    option: str, value: str, tmp_path: Path,
+) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(['--dataset', str(tmp_path), option, value])
+
+
+def test_nonpositive_checkpoint_retention_yaml_is_rejected(tmp_path: Path) -> None:
+    config = tmp_path / 'invalid-checkpoint-config.yaml'
+    config.write_text('data:\n  dataset: data/source\ncheckpoint:\n  keep_last: 0\n')
+    with pytest.raises(SystemExit):
+        parse_args(['--config', str(config)])
+
+
+def test_measure_options_are_independent_and_validated(tmp_path: Path) -> None:
+    defaults = parse_args(['--dataset', str(tmp_path), '--measure'])
+    assert (defaults.measure_warmup, defaults.measure_steps,
+            defaults.measure_memory_interval_ms) == (1, 3, 10.0)
+    measured = parse_args(['--dataset', str(tmp_path), '--measure', '--measure-warmup', '0',
+                           '--measure-steps', '2', '--measure-memory-interval-ms', '2.5'])
+    assert (measured.measure_warmup, measured.measure_steps,
+            measured.measure_memory_interval_ms) == (0, 2, 2.5)
+    with pytest.raises(SystemExit):
+        parse_args(['--dataset', str(tmp_path), '--measure-warmup', '0'])
+
+
+@pytest.mark.parametrize('option,value', [
+    ('--measure-warmup', '-1'), ('--measure-steps', '0'),
+    ('--measure-memory-interval-ms', '0'), ('--measure-memory-interval-ms', 'nan'),
+    ('--measure-memory-interval-ms', 'inf'),
+])
+def test_invalid_measure_settings_are_rejected(
+    option: str, value: str, tmp_path: Path,
+) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(['--dataset', str(tmp_path), '--measure', option, value])
 
 
 def test_live_dashboard_configuration_and_override(tmp_path: Path) -> None:

@@ -194,14 +194,21 @@ def test_joint_update_trains_each_of_the_four_value_output_rows() -> None:
 
 
 @pytest.mark.parametrize('precision', ['fp32', 'bf16'])
-def test_joint_training_checkpoint_resumes_both_tasks(tmp_path: Path, precision: str) -> None:
+def test_joint_training_checkpoint_resumes_both_tasks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, precision: str,
+) -> None:
     from monitoring.terminal import TrainingUI
     from training.config import parse_args
     from training.data.dataset import TraceDataset
     from training.trainer import train
 
     model, traces = _case()
-    inputs = TraceDataset(traces, (0, 2), (1,), model.vocabulary, 'joint-training-v1')
+    inputs = TraceDataset(traces, (0, 1, 2), (), model.vocabulary, 'joint-training-v1')
+
+    def forbidden_validation(*args: object, **kwargs: object) -> dict[str, object]:
+        raise AssertionError('training must not run offline trajectory validation')
+
+    monkeypatch.setattr('training.trainer.evaluate', forbidden_validation)
     options = ['--dataset', str(tmp_path / 'data'), '--catalog', '', '--device', 'cpu',
                '--dimension', '8', '--heads', '2', '--trace-heads', '2', '--scene-layers', '1',
                '--trace-layers', '1', '--summary-tokens', '2', '--threads', '1',
@@ -230,16 +237,15 @@ def test_joint_training_checkpoint_resumes_both_tasks(tmp_path: Path, precision:
         train(changed, inputs, TrainingUI(manage_signals=False))
     for directory in ('whole', 'resumed'):
         report = json.loads((tmp_path / directory / 'bootstrap-metrics.json').read_text())
-        assert report['validation_runs'] == 1
+        assert 'validation_runs' not in report
         assert report['precision'] == precision
         assert report['compile_query_head'] is False
         for epoch in report['epochs']:
-            assert epoch['effective_actions'] == 3
-            assert epoch['value_count'] == 1
-            assert epoch['value_position_count'] == 2
+            assert epoch['effective_actions'] == 6
+            assert epoch['value_count'] == 2
+            assert epoch['value_position_count'] == 8
             assert epoch['action_loss'] > 0 and epoch['value_loss'] > 0
-            assert epoch['validation']['value_count'] == 1
-            assert epoch['validation']['value_position_count'] == 6
+            assert 'validation' not in epoch
     restored = SceneTracePolicy.from_pretrained(tmp_path / 'resumed/model')
     assert all(parameter.dtype == torch.float32 for parameter in restored.parameters())
     config = json.loads((tmp_path / 'resumed/model/config.json').read_text())
@@ -247,47 +253,3 @@ def test_joint_training_checkpoint_resumes_both_tasks(tmp_path: Path, precision:
     expected = SceneTracePolicy.from_pretrained(tmp_path / 'whole/model')
     for name, value in restored.state_dict().items():
         torch.testing.assert_close(value, expected.state_dict()[name], rtol=0, atol=0)
-
-
-
-
-@pytest.mark.parametrize('has_label', [False, True])
-def test_epoch_validation_summary_reports_four_output_disagreement_only_with_labels(
-    tmp_path: Path, has_label: bool,
-) -> None:
-    from collections.abc import Mapping
-
-    from monitoring.terminal import TrainingUI
-    from training.config import parse_args
-    from training.data.dataset import TraceDataset
-    from training.trainer import train
-
-    model, traces = _case()
-    validation_index = 1 if has_label else 2
-    inputs = TraceDataset(traces, (0,), (validation_index,), model.vocabulary, 'value-summary-v1')
-    args = parse_args(['--dataset', str(tmp_path / 'data'), '--output', str(tmp_path / 'run'),
-                       '--catalog', '', '--device', 'cpu', '--dimension', '8', '--heads', '2',
-                       '--trace-heads', '2', '--scene-layers', '1', '--trace-layers', '1',
-                       '--summary-tokens', '2', '--threads', '1', '--epochs', '1',
-                       '--optimizer', 'adamw', '--no-eval-enabled', '--no-tensorboard', '--no-trackio'])
-
-    class RecordingUI(TrainingUI):
-        def __init__(self) -> None:
-            super().__init__(manage_signals=False)
-            self.summaries: list[dict[str, object]] = []
-
-        def summary(self, values: Mapping[str, object]) -> None:
-            self.summaries.append(dict(values))
-            super().summary(values)
-
-    ui = RecordingUI()
-    assert train(args, inputs, ui) == 0
-    summary = next(row for row in ui.summaries if '验证动作 CE' in row)
-    if has_label:
-        assert '验证价值 BCE' in summary
-        assert 'Scene 胜率均值' in summary and 'Action 胜率均值' in summary
-        assert 'Scene 四输出分歧（方差）' in summary and 'Action 四输出分歧（方差）' in summary
-    else:
-        assert summary['验证价值'] == '无价值标签'
-        assert '验证价值 BCE' not in summary
-        assert 'Scene 胜率均值' not in summary and 'Action 胜率均值' not in summary

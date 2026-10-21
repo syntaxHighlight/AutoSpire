@@ -17,13 +17,18 @@ uv run --project . python -m cli.train --config configs/train/scene-trace.yaml -
 uv run --project . python -m cli.train --config configs/train/scene-trace.yaml
 # 断点续训
 uv run --project . python -m cli.train --config configs/train/scene-trace.yaml --resume latest
+# 用最长完整轨迹测量更新速度和内存，不保存训练权重
+uv run --project . python -m cli.train --config configs/train/scene-trace.yaml --measure
 ```
 
 默认 Scene 宽度64、Trace 宽度128，约68.4万参数；使用 Muon＋AdamW。
 训练按 Trace 长度分桶，每微批最多8条完整轨迹、4096个补齐后 token，
 累计至少16384个真实 token 后更新（epoch 末尾不足目标也更新）。超过微批预算的单条轨迹单独运行。
 分桶窗口、微批预算和累积目标均可配置，详见[训练配置](../reference/training.md#trace-长度分桶与梯度累积)。
-检查点为 v5，不兼容旧权重。
+Scene 内部组批另外由 `training.scene_batch_size`、`scene_entity_slots` 和
+`scene_attention_cells` 控制；调大前可用 `--measure` 对比速度和内存，
+详见[资源测量](../reference/training.md#测量资源用量)。
+检查点为 v6，不兼容旧权重。
 
 ## 训练前查看模型结构
 

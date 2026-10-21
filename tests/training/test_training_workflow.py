@@ -74,6 +74,25 @@ def workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     return source, output, args
 
 
+def test_low_budget_prefetch_preserves_training_weights(
+    workflow: tuple[Path, Path, list[str]],
+) -> None:
+    _, output, args = workflow
+    reduced = args + ['--epochs', '1', '--batch-size', '1', '--no-eval-enabled',
+                      '--scene-batch-size', '2', '--scene-entity-slots', '256',
+                      '--scene-attention-cells', '32768', '--threads', '1']
+    assert train.main(reduced + ['--data-workers', '0']) == 0
+    baseline = torch.load(output / 'checkpoints/trace-latest.pt', weights_only=True)
+    prefetched_output = output.with_name('prefetched')
+    assert train.main(reduced + ['--output', str(prefetched_output), '--data-workers', '1',
+                                 '--prefetch-factor', '1']) == 0
+    prefetched = torch.load(prefetched_output / 'checkpoints/trace-latest.pt', weights_only=True)
+    assert baseline['global_updates'] == prefetched['global_updates'] == 2
+    assert baseline['position'] == prefetched['position']
+    for name, parameter in baseline['model'].items():
+        torch.testing.assert_close(parameter, prefetched['model'][name], rtol=0, atol=0)
+
+
 class NativeGames:
     """Finished native observations, while retaining the actual resume journal."""
 
@@ -152,6 +171,7 @@ def test_interrupted_games_resume_before_training_and_preserve_global_update_ste
     checkpoint = output / 'checkpoints' / 'trace-latest.pt'
     interrupted = torch.load(checkpoint, weights_only=True)
     assert interrupted['phase'] == 'games'
+    assert interrupted['signature']['workflow'] == 'all-trajectories-policy-value-v1'
     assert interrupted['epoch'] == 0
     assert interrupted['position'] == 2
     assert interrupted['global_updates'] == interrupted['updates'] == 1
@@ -250,7 +270,8 @@ def test_resume_accepts_original_v6_sdpa_checkpoint_and_keeps_optimizer_progress
         del state['report']['config'][name]
     torch.save(state, checkpoint)
 
-    assert train.main(args + ['--epochs', '2', '--resume', 'latest']) == 0
+    assert train.main(args + ['--epochs', '2', '--resume', 'latest',
+                             '--data-workers', '1', '--prefetch-factor', '1']) == 0
     resumed = torch.load(checkpoint, weights_only=True)
     assert resumed['epoch'] == resumed['global_updates'] == 2
     assert resumed['report']['epochs'][0] == state['report']['epochs'][0]
@@ -369,6 +390,7 @@ def test_finalize_resume_does_not_repeat_updates_or_completed_games(
 @pytest.mark.parametrize('field,value,error', [
     ('workflow', None, 'incompatible training workflow checkpoint'),
     ('workflow', 'offline-validation-v1', 'incompatible training workflow checkpoint'),
+    ('workflow', 'source-holdout-policy-value-v1', 'incompatible training workflow checkpoint'),
     ('phase', 'validation', 'invalid training checkpoint phase'),
     ('phase', 'unknown', 'invalid training checkpoint phase'),
 ])

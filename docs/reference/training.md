@@ -8,7 +8,7 @@
 Scene 和 Trace 各有两层、四个注意力头，loop=1，SwiGLU 中间宽度分别为176和344。
 `scene_ffn_dimension`、`trace_ffn_dimension` 为0时，程序按各自模型宽度的8/3计算中间宽度，
 再向上取8的倍数；也可以填正整数直接指定。层数、头数、loop、摘要数及资源上限都在 YAML 中。
-模型和训练检查点使用 v5 格式，旧权重及优化器状态不会自动迁移。
+模型和训练检查点使用 v6 格式，旧权重及优化器状态不会自动迁移。
 
 Muon 默认学习率为0.02，momentum=0.95，adjust_lr_fn=original，负责更新隐藏矩阵；
 embedding、归一化及输出头等其余参数由 AdamW 更新，默认学习率为0.0003。
@@ -48,6 +48,34 @@ Trackio／TensorBoard 的 `train/microbatches`、`train/trajectories` 记录每�
 动态模式还记录 `train/trace_tokens`、`train/padded_trace_tokens` 和 `train/padding_fraction`，
 可结合更新耗时与设备内存调整预算。
 
+### Scene 组批预算
+
+Scene 编码在一个训练微批内部按真实实体数排序、贪心组批，与完整轨迹的
+`training.batch_size` 分开控制。`training` 下可配置：
+
+| 参数 | 默认值 | 含义 |
+| --- | ---: | --- |
+| `scene_batch_size` | 32 | 一次 Scene 编码的场景数上限 |
+| `scene_entity_slots` | 8192 | 场景数 × 批内最大实体数的上限，包含实体 padding |
+| `scene_attention_cells` | 4194304 | 场景数 × Scene heads × 批内最大完整长度平方的上限 |
+
+完整长度包含实体、所有区块头（含地图头）与摘要 token。对应 CLI 参数是
+`--scene-batch-size`、`--scene-entity-slots`、`--scene-attention-cells`，均须为正整数。
+单个超预算场景保持完整、独立运行，仍受 `model.max_entities` 限制。
+这些预算只约束 Scene 编码，不约束 Trace、动作查询或整个更新的峰值内存。
+它们作为运行设置记录在 `run-config.json`，不改变权重格式，可以在续训时调整；
+不同组批方式可能改变浮点归约顺序。
+
+### 训练数据预取
+
+`Dataset` 提供按索引读取，预取由 PyTorch `DataLoader` 执行。
+`training.data_workers` 默认0，保持同步加载；设为1可启用单个 CPU worker。
+`training.prefetch_factor` 默认1，控制每个 worker 最多预取多少个微批，
+对应CLI参数为 `--data-workers` 和 `--prefetch-factor`。预取不改变已确定的
+微批顺序、梯度累积边界和断点位置，也不把学习向量放入 worker。
+worker 使用 spawn，退出、异常或中断时会清理。预取会增加 CPU／共享内存占用，
+建议先使用1个 worker、预取1个微批；它不是额外预载整个梯度累积更新。
+
 `data.catalog` 指定静态类别表文件。程序将静态词表与轨迹词表合并、冻结，续训时检查词表是否一致。
 遇到未知类别时程序会报错，不会截断或替换成默认类别。静态目录也可能缺少未来新增机制的类别。
 
@@ -58,7 +86,7 @@ Trackio／TensorBoard 的 `train/microbatches`、`train/trajectories` 记录每�
 也不要求至少两个独立玩家/种子分组。缺少玩家标识的有效轨迹仍可训练。
 每轮训练后的模型表现由自主游戏评估衡量，不计算留出集损失和动作准确率；
 来源和引擎身份、动作合法性及词表契约仍保留；训练启动不扫描轨迹正文核对哈希。
-含离线验证阶段的旧训练状态不能直接续训；模型权重格式仍为 v5。
+含来源留出划分或离线验证阶段的旧训练状态不能直接续训；模型权重格式仍为 v6。
 
 ## 保存检查点和处理中断
 
@@ -69,8 +97,12 @@ Trackio／TensorBoard 的 `train/microbatches`、`train/trajectories` 记录每�
 每个 epoch 的训练更新完成后，程序先保存检查点，再执行自主游戏评估。
 如果评估中断，续训会先完成该检查点剩余的评估，再进入下一个 epoch。
 完成局以原子写入保存；未完成局会用相同角色和种子从开局重跑，中断本身不计为死亡。
-`checkpoint.every_steps` 控制常规保存间隔，Ctrl+C和阶段切换都会强制保存。
-`every_epoch` 控制是否额外保留独立的 epoch 文件；切换阶段时，latest 仍会保存可恢复的检查点。
+`checkpoint.every_steps` 控制常规保存间隔，默认每100次参数更新保存一次；
+设为0可关闭按步保存。Ctrl+C和阶段切换仍会强制保存。
+`every_epoch` 控制是否额外保留独立的 epoch 文件；`keep_last` 默认3，只保留最近3份
+epoch快照，latest始终另外保留。新快照原子保存成功后才清理旧快照。
+对应CLI参数为 `--checkpoint-every-steps`、`--checkpoint-every-epoch`／
+`--no-checkpoint-every-epoch` 和 `--checkpoint-keep-last`。
 
 ## 查看训练状态
 
@@ -92,6 +124,8 @@ uv run --project . python -m cli.train --status --output /path/to/experiment
 | `bootstrap-metrics.json` | 每个 epoch 的训练统计与自主游戏评估结果 |
 
 Trackio 将日志保存在配置指定的本地目录，不上传至 Hub；看板绑定127.0.0.1。
+`train/update_seconds` 包含本次累计更新的数据读取、前向、反向和优化器更新，
+不含之后的日志、检查点保存和每轮自主游戏评估；不是整轮训练耗时。
 续训沿用相同的 run_id，并按指标和全局更新步去重。Trackio 故障会显示在 Rich 中，
 已完成的训练更新仍然有效。
 
@@ -142,9 +176,29 @@ Scene结构与摘要1,856、Trace主干395,904、动作头及输入适配99,091�
 uv run --project . python -m cli.train --config configs/train/scene-trace.yaml --measure
 ```
 
-程序按场景数选择训练集中最长的轨迹，对临时模型更新一次，不保存训练权重。
-测量只覆盖这次更新，不能保证所有轨迹长度和梯度累积组合都能运行。
+程序按真实 Trace token 数选择训练集中最长的一条完整轨迹，使用当前模型、精度、
+优化器和 Scene 预算测试完整前向、反向及参数更新，不保存训练权重。
+长度索引可用时不读取其他轨迹正文；无索引时逐条统计，不常驻全语料。
+
+默认先预热一次，再计时三次，另做一次独立的内存诊断更新。可用
+`--measure-warmup`（默认1）、`--measure-steps`（默认3）和
+`--measure-memory-interval-ms`（默认10）调整。首次更新耗时单独记录；
+预热次数为0时，首次更新也计入正式样本。内存采样不混入速度测量。
+报告保存在输出目录的 `resource-measurement.json`，包含所选轨迹、Scene 拆组规模、
+各次耗时、吞吐和内存诊断。MPS 报告采样峰值下界及实际采样间隔，
+CUDA 报告 allocator 峰值；进程 RSS 是生命周期高水位。
 MPS 当前分配、driver 内存与进程 RSS 有重叠，不能相加作为硬件峰值。
+
+例如，临时将 Scene 三项预算翻倍后测量，不改默认 YAML：
+
+```sh
+uv run --project . python -m cli.train --config configs/train/scene-trace.yaml --measure \
+  --scene-batch-size 64 --scene-entity-slots 16384 --scene-attention-cells 8388608 \
+  --output /tmp/autospire-resource-probe
+```
+
+最长 Trace 不一定包含最大的单个 Scene。测量只覆盖单轨迹微批，
+不能保证所有场景布局、多轨迹微批和梯度累积组合都能运行。
 训练入口不要求先通过小样本拟合，学习效果由训练曲线和评估结果判断。
 
 无参数启动会读取默认 YAML；单独使用 `--dataset` 时采用解析器基础默认值，

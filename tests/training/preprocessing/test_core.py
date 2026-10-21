@@ -131,7 +131,7 @@ def test_full_preparation_repeat_resume_and_source_free_loading(cohort: Cohort) 
     assert len(cohort.calls) == 2
     assert all({'phase', 'completed', 'total', 'succeeded', 'failed'} <= event.keys() for event in events)
     dataset = prepare_trace_inputs(cohort.config.output)
-    assert dataset.train == (0,) and dataset.validation == (1,)
+    assert dataset.train == (0, 1) and dataset.validation == ()
     assert [len(trajectory) for trajectory in dataset.trajectories] == [1, 1]
     assert all(isinstance(step, ArrayTraceStep) for steps in dataset.trajectories for step in steps)
     assert dataset.trace_lengths is not None
@@ -243,7 +243,7 @@ def test_missing_player_is_prepared_and_loaded_for_training(cohort: Cohort, play
     assert row['player_group'] is None
     assert row['seed_hash'] == hashlib.sha256(b'a').hexdigest()
     dataset = prepare_trace_inputs(cohort.config.output)
-    assert dataset.train == (0,) and dataset.validation == (1,)
+    assert dataset.train == (0, 1) and dataset.validation == ()
     assert len(dataset.trajectories[dataset.train[0]]) == 1
 
 
@@ -397,7 +397,7 @@ def test_prepare_load_and_resume_do_not_read_trajectory_bodies(
         metadata_only.setattr(sql_cache, '_load_sql_entry', forbidden)
         assert batch.run(cohort.config)['summary']['succeeded'] == 2
         dataset = load_dataset(cohort.config.output)
-        assert dataset.train == (0,) and dataset.validation == (1,)
+        assert dataset.train == (0, 1) and dataset.validation == ()
         assert batch.check(cohort.config)['summary']['eligible'] == 2
         assert batch.run(cohort.config)['summary']['reused'] == 2
         assert batch.run(cohort.config, resume=True)['summary']['reused'] == 2
@@ -747,7 +747,7 @@ def test_corrupted_sql_blobs_fail_on_read_without_implicit_scans_or_repair(
                                (b'corrupt', entry.identity))
     damaged = sql_blobs(cohort.config.output)
     dataset = load_dataset(cohort.config.output)
-    assert dataset.train == (0,) and dataset.validation == (1,)
+    assert dataset.train == (0, 1) and dataset.validation == ()
     with pytest.raises(ValueError):
         dataset.trajectories[0]
     reused = batch.run(cohort.config, resume=resume)
@@ -1050,8 +1050,7 @@ def test_legacy_arrays_reuse_admitted_evidence_and_convert_trace_lengths(cohort:
             index_fingerprint=index_fingerprint(store.records(connection))))
     dataset = load_dataset(cohort.config.output)
     assert dataset.trace_lengths == (2, 2)
-    assert set(dataset.train) | set(dataset.validation) == {0, 1}
-    assert len(dataset.train) == len(dataset.validation) == 1
+    assert dataset.train == (0, 1) and dataset.validation == ()
     assert len(cohort.calls) == calls
 
 

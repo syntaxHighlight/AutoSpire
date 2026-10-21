@@ -11,6 +11,7 @@ from torch.nn import functional as F
 
 from game.action_structure import ACTION_SYMBOLS, ActionStructure
 from game.observation import ProtocolError
+from policy.tensor_batching import _pad_rows
 
 ActionRole = Literal['operation', 'source', 'target', 'selected', 'stop']
 ROLES: tuple[ActionRole, ...] = ('operation', 'source', 'target', 'selected', 'stop')
@@ -238,7 +239,7 @@ class CompleteActionEncoder(nn.Module):
             for start in range(0, len(indices), batch_size):
                 group = indices[start:start + batch_size]
                 rows = [values[i] for i in group]
-                raw = nn.utils.rnn.pad_sequence(rows, batch_first=True)
+                raw = _pad_rows(rows)
                 lengths = torch.tensor([len(row) for row in rows], device=raw.device)
                 role_ids = torch.tensor([
                     [ROLES.index(role) for role in roles[i]]

@@ -18,7 +18,9 @@ from policy.contracts import schema_fingerprint
 from policy.scene_trace import ArrayTraceStep, PolicyStep, SceneTracePolicy
 from policy.value import terminal_result
 from training.batching import plan_epoch, trajectory_length
+from training.checkpoints import atomic_save_checkpoint, save_epoch_snapshot
 from training.data.dataset import TraceDataset
+from training.data.loading import load_microbatches
 from training.optimizers import build_optimizers, build_schedulers
 
 
@@ -282,9 +284,7 @@ def evaluate(model: SceneTracePolicy, trajectories: Iterable[tuple[PolicyStep, .
 
 
 def _atomic_checkpoint(path: Path, state: dict[str, Any]) -> None:
-    temporary = path.with_suffix('.tmp')
-    torch.save(state, temporary)
-    temporary.replace(path)
+    atomic_save_checkpoint(path, state)
 
 
 def _resources(device: str) -> dict[str, float]:
@@ -304,8 +304,10 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     from monitoring.tracking import TrackingRun, atomic_json
     from training.config import resolved_config
     from training.game_evaluation import prepare_engine, run_games
-    from training.model_setup import model_config, parameter_report
+    from training.model_setup import configure_model_runtime, model_config, parameter_report
 
+    if inputs.validation:
+        raise ValueError('training no longer accepts a holdout partition; reload the full dataset')
     torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
     random.seed(args.seed)
@@ -326,8 +328,8 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
             'trace_backend', 'gdn2_heads', 'gdn2_key_dimension', 'gdn2_value_dimension',
             'gdn2_chunk_size',
         )})
-    # Source partitions and both independent loss denominators are checkpoint semantics.
-    signature['workflow'] = 'source-holdout-policy-value-v1'
+    # The full training set and independent loss denominators are checkpoint semantics.
+    signature['workflow'] = 'all-trajectories-policy-value-v1'
     dynamic_batches = bool(args.bucket_size or args.batch_tokens or args.accumulation_tokens)
     if dynamic_batches:
         signature['batching'] = dict(version=1, bucket_size=args.bucket_size,
@@ -344,9 +346,9 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     if args.resume:
         resume = torch.load(checkpoint if args.resume == 'latest' else Path(args.resume),
                             weights_only=True, map_location='cpu')
-        if resume['signature'].get('workflow') != 'source-holdout-policy-value-v1':
+        if resume['signature'].get('workflow') != 'all-trajectories-policy-value-v1':
             raise ValueError('incompatible training workflow checkpoint; '
-                             'start a new run with independent source validation and game evaluation')
+                             'start a new run using all admitted trajectories and game evaluation')
         if resume.get('phase') not in ('training', 'games', 'finalize'):
             raise ValueError('invalid training checkpoint phase')
     engine_identity = prepare_engine(args) if args.eval_enabled else ''
@@ -384,8 +386,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     atomic_json(output / 'resolved-config.json', signature)
     atomic_json(output / 'run-config.json', resolved_config(args))
     model = SceneTracePolicy(config).to(args.device)
-    model.set_activation_checkpointing(args.activation_checkpointing)
-    model.set_query_compilation(args.compile_query_head)
+    configure_model_runtime(model, args)
     optimizers = build_optimizers(model, args)
     parameters = parameter_report(model, optimizers)
     atomic_json(output / 'parameters.json', parameters)
@@ -408,9 +409,6 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                                     'not future autonomous-policy values'])
     epoch, position, total, count, updates, global_updates = 0, 0, 0.0, 0, 0, 0
     value_total, value_count, value_positions = 0.0, 0, 0
-    validation: dict[str, Any] | None = None
-    if inputs.validation:
-        report['validation_runs'] = len(inputs.validation)
     skipped_updates, epoch_seconds = 0, 0.0
     phase = 'training'
     games: dict[str, Any] | None = None
@@ -424,7 +422,6 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
         total, count, updates = resume['total'], resume['count'], resume['updates']
         value_total, value_count = resume['value_total'], resume['value_count']
         value_positions = resume['value_positions']
-        validation = resume.get('validation')
         global_updates = resume['global_updates']
         skipped_updates = resume['skipped_updates']
         epoch_seconds = resume['epoch_seconds']
@@ -443,7 +440,6 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
             optimizers=[o.state_dict() for o in optimizers], schedulers=[s.state_dict() for s in schedulers],
             epoch=epoch, position=position, total=total, count=count, updates=updates,
             value_total=value_total, value_count=value_count, value_positions=value_positions,
-            **({'validation': validation} if inputs.validation else {}),
             global_updates=global_updates, skipped_updates=skipped_updates, phase=phase,
             epoch_seconds=epoch_seconds, games=games, report=report,
             rng=torch.get_rng_state(), python_rng=random.getstate(),
@@ -473,103 +469,84 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                 if position not in boundaries:
                     raise ValueError('checkpoint position is not an optimizer-update boundary')
                 ui.stage(f'训练 · epoch {epoch + 1}/{args.epochs}', len(inputs.train), position)
-                for selected in plan[boundaries.index(position):]:
-                    ui.defer_interrupt = True
-                    started = time.perf_counter()
-                    # Only this bounded optimizer update is held in CPU memory;
-                    # encoding and GPU graph lifetime remain per microbatch.
-                    batches = tuple([inputs.trajectories[i] for i in batch] for batch in selected)
-                    details = (update(model, optimizers, batches)
-                               if args.value_loss_weight == 1 and args.precision == 'fp32' else
-                               update(model, optimizers, batches,
-                                      value_loss_weight=args.value_loss_weight,
-                                      precision=args.precision))
-                    del batches
-                    elapsed = time.perf_counter()-started
-                    epoch_seconds += elapsed
-                    total += details['loss_sum']
-                    count += int(details['effective_actions'])
-                    value_total += details['value_loss_sum']
-                    value_count += int(details['value_count'])
-                    value_positions += int(details['value_position_count'])
-                    updates += int(details['updated'])
-                    global_updates += int(details['updated'])
-                    skipped_updates += int(not details['updated'])
-                    position += sum(len(batch) for batch in selected)
-                    if details['updated']:
-                        for scheduler in schedulers:
-                            scheduler.step()
-                    metrics = {'train/loss': float(details['loss']),
-                               'train/action_loss': float(details['action_loss']),
-                               'train/value_loss': float(details['value_loss']),
-                               'train/effective_actions': float(details['effective_actions']),
-                               'train/value_trajectories': float(details['value_count']),
-                               'train/value_positions': float(details['value_position_count']),
-                               'train/grad_norm': float(details['grad_norm']),
-                               'train/effective_actions_per_second': details['effective_actions']/max(elapsed, 1e-9),
-                               'train/update_seconds': elapsed, 'train/epoch': float(epoch+1),
-                               'train/skipped_updates': float(skipped_updates), **_resources(args.device)}
-                    metrics['train/microbatches'] = float(len(selected))
-                    metrics['train/trajectories'] = float(sum(len(batch) for batch in selected))
-                    if dynamic_batches:
-                        tokens = sum(lengths[i] for batch in selected for i in batch)
-                        padded = sum(len(batch) * max(lengths[i] for i in batch)
-                                     for batch in selected)
-                        metrics.update({'train/trace_tokens': float(tokens),
-                                        'train/padded_trace_tokens': float(padded),
-                                        'train/padding_fraction': 1 - tokens / padded})
-                    for optimizer in optimizers:
-                        metrics[f'optimizer/{type(optimizer).__name__}/lr'] = optimizer.param_groups[0]['lr']
-                    if details['updated']:
-                        tracking.log(metrics, step=global_updates)
-                        if writer is not None:
-                            for key, value in metrics.items():
-                                writer.add_scalar(key, value, global_updates)
-                    ui.summary({'更新步': global_updates, '训练损失': f'{details["loss"]:.5f}',
-                                '动作 CE': f'{details["action_loss"]:.5f}',
-                                '价值 BCE': f'{details["value_loss"]:.5f}',
-                                '有效动作/秒': f'{metrics["train/effective_actions_per_second"]:.2f}',
-                                '更新耗时/秒': f'{elapsed:.2f}',
-                                '进程峰值 GiB': f'{metrics["resources/process_peak_rss_bytes"]/2**30:.2f}',
-                                **({'MPS 当前分配 GiB': f'{metrics["resources/mps_allocated_bytes"]/2**30:.2f}'}
-                                   if args.device == 'mps' else {})})
-                    ui.update(completed=position)
-                    if ui.stop_requested or (args.checkpoint_every_steps and
-                                              global_updates % args.checkpoint_every_steps == 0):
-                        save()
-                    if ui.stop_requested:
-                        outcome = 'interrupted'
-                        ui.stage('已保存并停止')
-                        return 130
-                    ui.defer_interrupt = False
+                remaining = plan[boundaries.index(position):]
+                microbatches = tuple(batch for group in remaining for batch in group)
+                with load_microbatches(
+                    inputs.trajectories, microbatches, workers=args.data_workers,
+                    prefetch_factor=args.prefetch_factor, seed=args.seed + epoch,
+                ) as microbatch_stream:
+                    for selected in remaining:
+                        ui.defer_interrupt = True
+                        started = time.perf_counter()
+                        # Hold this update and only the configured microbatch prefetch;
+                        # encoding and GPU graph lifetime remain per microbatch.
+                        batches = tuple(next(microbatch_stream) for _ in selected)
+                        details = (update(model, optimizers, batches)
+                                   if args.value_loss_weight == 1 and args.precision == 'fp32' else
+                                   update(model, optimizers, batches,
+                                          value_loss_weight=args.value_loss_weight,
+                                          precision=args.precision))
+                        del batches
+                        elapsed = time.perf_counter()-started
+                        epoch_seconds += elapsed
+                        total += details['loss_sum']
+                        count += int(details['effective_actions'])
+                        value_total += details['value_loss_sum']
+                        value_count += int(details['value_count'])
+                        value_positions += int(details['value_position_count'])
+                        updates += int(details['updated'])
+                        global_updates += int(details['updated'])
+                        skipped_updates += int(not details['updated'])
+                        position += sum(len(batch) for batch in selected)
+                        if details['updated']:
+                            for scheduler in schedulers:
+                                scheduler.step()
+                        metrics = {'train/loss': float(details['loss']),
+                                   'train/action_loss': float(details['action_loss']),
+                                   'train/value_loss': float(details['value_loss']),
+                                   'train/effective_actions': float(details['effective_actions']),
+                                   'train/value_trajectories': float(details['value_count']),
+                                   'train/value_positions': float(details['value_position_count']),
+                                   'train/grad_norm': float(details['grad_norm']),
+                                   'train/effective_actions_per_second': details['effective_actions']/max(elapsed, 1e-9),
+                                   'train/update_seconds': elapsed, 'train/epoch': float(epoch+1),
+                                   'train/skipped_updates': float(skipped_updates), **_resources(args.device)}
+                        metrics['train/microbatches'] = float(len(selected))
+                        metrics['train/trajectories'] = float(sum(len(batch) for batch in selected))
+                        if dynamic_batches:
+                            tokens = sum(lengths[i] for batch in selected for i in batch)
+                            padded = sum(len(batch) * max(lengths[i] for i in batch)
+                                         for batch in selected)
+                            metrics.update({'train/trace_tokens': float(tokens),
+                                            'train/padded_trace_tokens': float(padded),
+                                            'train/padding_fraction': 1 - tokens / padded})
+                        for optimizer in optimizers:
+                            metrics[f'optimizer/{type(optimizer).__name__}/lr'] = optimizer.param_groups[0]['lr']
+                        if details['updated']:
+                            tracking.log(metrics, step=global_updates)
+                            if writer is not None:
+                                for key, value in metrics.items():
+                                    writer.add_scalar(key, value, global_updates)
+                        ui.summary({'更新步': global_updates, '训练损失': f'{details["loss"]:.5f}',
+                                    '动作 CE': f'{details["action_loss"]:.5f}',
+                                    '价值 BCE': f'{details["value_loss"]:.5f}',
+                                    '有效动作/秒': f'{metrics["train/effective_actions_per_second"]:.2f}',
+                                    '更新耗时/秒': f'{elapsed:.2f}',
+                                    '进程峰值 GiB': f'{metrics["resources/process_peak_rss_bytes"]/2**30:.2f}',
+                                    **({'MPS 当前分配 GiB': f'{metrics["resources/mps_allocated_bytes"]/2**30:.2f}'}
+                                       if args.device == 'mps' else {})})
+                        ui.update(completed=position)
+                        if ui.stop_requested or (args.checkpoint_every_steps and
+                                                  global_updates % args.checkpoint_every_steps == 0):
+                            save()
+                        if ui.stop_requested:
+                            outcome = 'interrupted'
+                            ui.stage('已保存并停止')
+                            return 130
+                        ui.defer_interrupt = False
                 phase = 'games'
                 save()  # Game evaluation always begins from an intact training checkpoint.
             if phase == 'games':
-                if inputs.validation:
-                    ui.stage(f'独立来源验证 · epoch {epoch + 1}', len(inputs.validation))
-                    validation = evaluate(model, (inputs.trajectories[i] for i in inputs.validation),
-                                          value_loss_weight=args.value_loss_weight,
-                                          precision=args.precision)
-                    validation_summary: dict[str, object] = {
-                        '验证动作 CE': f'{validation["action_loss"]:.5f}'}
-                    if validation['value_count']:
-                        value_metrics = validation['value_metrics']
-                        validation_summary.update({
-                            '验证价值 BCE': f'{validation["value_loss"]:.5f}',
-                            'Scene 胜率均值': f'{value_metrics["scene_probability_mean"]:.5f}',
-                            'Action 胜率均值': f'{value_metrics["action_probability_mean"]:.5f}',
-                            'Scene 四输出分歧（方差）':
-                                f'{value_metrics["scene_probability_variance"]:.6f}',
-                            'Action 四输出分歧（方差）':
-                                f'{value_metrics["action_probability_variance"]:.6f}',
-                        })
-                    else:
-                        validation_summary['验证价值'] = '无价值标签'
-                    ui.summary(validation_summary)
-                    tracking.log({**{f'validation/{key}': value for key, value in validation.items()
-                                     if isinstance(value, (int, float))},
-                                  **{f'validation/value/{key}': value for key, value in
-                                     validation['value_metrics'].items()}}, step=global_updates)
                 if args.eval_enabled and (epoch+1) % args.eval_every_epochs == 0:
                     started = time.perf_counter()
                     games = run_games(args, model, ui, epoch=epoch+1, engine_identity=engine_identity)
@@ -585,18 +562,16 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                 loss=total/max(count, 1) + args.value_loss_weight*value_total/max(value_count, 1),
                 action_loss=total/max(count, 1), value_loss=value_total/max(value_count, 1),
                 value_count=value_count, value_position_count=value_positions,
-                **({'validation': validation} if inputs.validation else {}),
                 effective_actions=count, optimizer_updates=updates, global_updates=global_updates,
                 autonomous_evaluation=games, seconds=epoch_seconds,
                 **_resources(args.device)))
             epoch += 1
             position, total, count, updates, epoch_seconds = 0, 0.0, 0, 0, 0.0
-            value_total, value_count, value_positions, validation = 0.0, 0, 0, None
+            value_total, value_count, value_positions = 0.0, 0, 0
             phase, games = 'training', None
             save()
             if args.checkpoint_every_epoch:
-                _atomic_checkpoint(output / 'checkpoints' / f'trace-epoch-{epoch:04d}.pt',
-                                   torch.load(checkpoint, weights_only=True, map_location='cpu'))
+                save_epoch_snapshot(checkpoint, epoch, keep_last=args.checkpoint_keep_last)
             atomic_json(output / 'bootstrap-metrics.json', report)
         # A crash may have saved the completed epoch before its JSON report.
         # Reconcile it even when a completed resume has no further epochs to run.
@@ -623,7 +598,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
 def evaluate_checkpoint(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int:
     from monitoring.tracking import TrackingRun
     from training.game_evaluation import prepare_engine, run_games
-    from training.model_setup import model_config
+    from training.model_setup import configure_model_runtime, model_config
 
     checkpoint = args.checkpoint or args.output / 'checkpoints' / 'trace-latest.pt'
     state = torch.load(checkpoint, weights_only=True, map_location='cpu')
@@ -643,8 +618,7 @@ def evaluate_checkpoint(args: argparse.Namespace, inputs: TraceDataset, ui: Trai
         raise ValueError('evaluation model configuration differs from checkpoint')
     torch.set_num_threads(args.threads)
     model = SceneTracePolicy(config).to(args.device)
-    model.set_activation_checkpointing(args.activation_checkpointing)
-    model.set_query_compilation(args.compile_query_head)
+    configure_model_runtime(model, args)
     model.load_state_dict(state['model'])
     ui.configure(output=args.output, experiment=args.output.name, device=args.device,
                  scene_width=config.dimension, trace_width=config.trace_dimension)

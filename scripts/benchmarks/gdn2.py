@@ -39,7 +39,7 @@ from policy.gdn2_reference import gdn2_chunked_reference, gdn2_recurrent_referen
 from policy.scene_trace import PolicyStep, SceneTraceConfig, SceneTracePolicy
 from training.batching import trajectory_length
 from training.data.cache import read_trajectory
-from training.data.splitting import partition_runs
+from training.data.splitting import split_runs
 from training.model_setup import parameter_report
 from training.optimizers import build_optimizers
 from training.preprocessing import store
@@ -181,7 +181,9 @@ def load_inputs(args: argparse.Namespace) -> Inputs:
     directory: Path = args.data
     manifest = read_manifest(directory)  # Public admission/version/content validation.
     rows = manifest['runs']
-    train_indices, validation_indices = partition_runs(rows)
+    held_out, _ = split_runs(rows, seed=42, validation_fraction=0.2)
+    train_indices = tuple(i for i, row in enumerate(rows) if row['run_hash'] not in held_out)
+    validation_indices = tuple(i for i, row in enumerate(rows) if row['run_hash'] in held_out)
     if len(train_indices) < args.train_trajectories:
         raise ValueError('not enough training trajectories for the requested bounded selection')
     if len(validation_indices) < args.validation_trajectories:
@@ -239,7 +241,7 @@ def load_inputs(args: argparse.Namespace) -> Inputs:
     return Inputs(vocabulary, tuple(selected[i] for i in partitions['train']),
                   tuple(selected[i] for i in partitions['validation']),
                   dict(**binding, sha256=hashlib.sha256(store.encode(binding).encode()).hexdigest(),
-                       partition='partition_runs: fixed seed 42; shared player/seed disjoint',
+                       partition='explicit benchmark holdout: fixed seed 42; shared player/seed disjoint',
                        skipped_candidates=skipped,
                        selection='seeded candidate permutation; bounded terminal-evidence filter; '
                                  'whole trajectories, no length filtering'))

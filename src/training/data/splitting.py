@@ -33,12 +33,5 @@ def split_runs(rows: list[dict[str, Any]], seed: int = 42,
 
 
 def partition_runs(rows: list[dict[str, Any]]) -> tuple[tuple[int, ...], tuple[int, ...]]:
-    """Use a fixed source holdout when independent groups are available."""
-    try:
-        held_out, _ = split_runs(rows, seed=42, validation_fraction=0.2)
-    except ValueError as error:
-        if str(error) != 'Need at least two independent player/seed groups':
-            raise
-        return tuple(range(len(rows))), ()
-    return (tuple(index for index, row in enumerate(rows) if row['run_hash'] not in held_out),
-            tuple(index for index, row in enumerate(rows) if row['run_hash'] in held_out))
+    """Train on every admitted trajectory; retain the legacy pair-shaped interface."""
+    return tuple(range(len(rows))), ()

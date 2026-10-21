@@ -32,6 +32,7 @@ from policy.complete_action import (
 )
 from policy.contracts import SYMBOLS, ActionScores, schema_fingerprint
 from policy.gdn2_trace import GDN2TraceBackbone
+from policy.tensor_batching import _pad_rows
 from policy.trace_backbone import TraceBackbone, TraceState, trace_backbone_config
 from policy.value import ValueHead, ValuePrediction, terminal_result
 
@@ -67,20 +68,44 @@ def scene_reference_table(scene: SceneInput) -> tuple[str, ...]:
 
 
 def _scene_batches(scenes: Sequence[SceneInput | ArraySceneInput], *, summary_tokens: int = 1,
-                   heads: int = 1) -> tuple[tuple[int, ...], ...]:
-    """Bound fields and full entity/header/summary attention, preserving identity."""
-    groups: dict[tuple[int, int], list[int]] = {}
-    for i, scene in enumerate(scenes):
-        count = len(scene.references) if isinstance(scene, ArraySceneInput) else len(scene.all_entities)
-        entities = 1 << (count - 1).bit_length()
-        tokens = 1 << (count + len(BLOCK_ORDER) + summary_tokens).bit_length()
-        groups.setdefault((entities, tokens), []).append(i)
+                   heads: int = 1, max_scenes: int | None = None,
+                   entity_slots: int | None = None,
+                   attention_cells: int | None = None
+                   ) -> tuple[tuple[int, ...], ...]:
+    """Greedily bound actual field slots and full Scene attention cells."""
+    if not scenes:
+        return ()
+    max_scenes = _SCENE_BATCH_SIZE if max_scenes is None else max_scenes
+    entity_slots = (_SCENE_BATCH_ENTITY_SLOTS if entity_slots is None else entity_slots)
+    attention_cells = (_SCENE_BATCH_ATTENTION_CELLS if attention_cells is None
+                       else attention_cells)
+    counts = [len(scene.references) if isinstance(scene, ArraySceneInput)
+              else len(scene.all_entities) for scene in scenes]
+    order = sorted(range(len(scenes)), key=counts.__getitem__)
     batches: list[tuple[int, ...]] = []
-    for (entities, tokens), indices in sorted(groups.items()):
-        size = max(1, min(_SCENE_BATCH_SIZE, _SCENE_BATCH_ENTITY_SLOTS // entities,
-                          _SCENE_BATCH_ATTENTION_CELLS // (heads * tokens * tokens)))
-        batches.extend(tuple(indices[start:start + size])
-                       for start in range(0, len(indices), size))
+    batch: list[int] = []
+    largest = 0
+
+    def fits(size: int, maximum: int) -> bool:
+        tokens = maximum + len(BLOCK_ORDER) + 1 + summary_tokens
+        return (size <= max_scenes and size * maximum <= entity_slots
+                and size * heads * tokens * tokens <= attention_cells)
+
+    for index in order:
+        candidate_max = max(largest, counts[index])
+        if batch and not fits(len(batch) + 1, candidate_max):
+            batches.append(tuple(batch))
+            batch = []
+            largest = 0
+            candidate_max = counts[index]
+        if not batch and not fits(1, candidate_max):
+            # An oversized scene remains intact and runs by itself.
+            batches.append((index,))
+            continue
+        batch.append(index)
+        largest = candidate_max
+    if batch:
+        batches.append(tuple(batch))
     return tuple(batches)
 
 
@@ -89,7 +114,6 @@ class _EncodedScene:
     summary: Tensor
     maps: Tensor
     objects: Tensor
-    keys: Tensor
     references: tuple[str, ...]
 
 
@@ -255,10 +279,18 @@ class TraceMemory:
     summaries: Tensor
     scene_indices: tuple[tuple[int, ...], ...]
     objects: tuple[Tensor, ...]
-    keys: tuple[Tensor, ...]
     references: tuple[tuple[str, ...], ...]
     scene_types: tuple[str, ...] | None = None
     map_versions: tuple[MapVersion | None, ...] = ()
+
+    @cached_property
+    def _summary_rows(self) -> tuple[Tensor, ...]:
+        # A shared unbind joins all row gradients once, rather than scattering
+        # every Scene lookup into a separate full-summary gradient tensor.
+        # A first read under no_grad/inference_mode must not cache disconnected
+        # views of an otherwise differentiable memory for a later training read.
+        with torch.inference_mode(False), torch.set_grad_enabled(self.summaries.requires_grad):
+            return self.summaries.unbind(0)
 
     @cached_property
     def token_indices(self) -> tuple[dict[str, int], ...]:
@@ -270,6 +302,7 @@ class TraceMemory:
         result = replace(self, trajectories=(self.trajectories[trajectory][:steps],),
                          scene_indices=(self.scene_indices[trajectory][:steps],))
         result.__dict__['token_indices'] = self.token_indices
+        result.__dict__['_summary_rows'] = self._summary_rows
         return result
 
 
@@ -337,6 +370,19 @@ class SceneTracePolicy(nn.Module):
         self.value_head = ValueHead(trace_d)
         self.activation_checkpointing = False
         self._compiled_query_logits: _QueryLogits | None = None
+        self.scene_batch_size = _SCENE_BATCH_SIZE
+        self.scene_entity_slots = _SCENE_BATCH_ENTITY_SLOTS
+        self.scene_attention_cells = _SCENE_BATCH_ATTENTION_CELLS
+
+    def set_scene_batching(self, max_scenes: int, entity_slots: int,
+                           attention_cells: int) -> None:
+        """Set runtime-only Scene grouping budgets without changing model state."""
+        if any(type(value) is not int or value < 1
+               for value in (max_scenes, entity_slots, attention_cells)):
+            raise ValueError('Scene batching budgets must be positive integers')
+        self.scene_batch_size = max_scenes
+        self.scene_entity_slots = entity_slots
+        self.scene_attention_cells = attention_cells
 
     def set_activation_checkpointing(self, enabled: bool) -> None:
         """Trade recomputation for training activations without changing semantics."""
@@ -430,7 +476,10 @@ class SceneTracePolicy(nn.Module):
             final_versions.append(version)
         encoded: dict[int, _EncodedScene] = {}
         for batch in _scene_batches(arrays, summary_tokens=self.policy_config.summary_tokens,
-                                    heads=self.policy_config.heads):
+                                    heads=self.policy_config.heads,
+                                    max_scenes=self.scene_batch_size,
+                                    entity_slots=self.scene_entity_slots,
+                                    attention_cells=self.scene_attention_cells):
             values = self._encoded_scenes(self.scene.forward_arrays([arrays[i] for i in batch]))
             encoded.update(zip(batch, values, strict=True))
         ordered = [encoded[i] for i in range(len(arrays))]
@@ -438,7 +487,6 @@ class SceneTracePolicy(nn.Module):
             self.action_head.operations.weight.new_empty((0, 1, self.policy_config.trace_dimension)))
         return TraceMemory(tuple(prepared), tuple(item.maps for item in ordered), summaries,
                            tuple(indices), tuple(item.objects for item in ordered),
-                           tuple(item.keys for item in ordered),
                            tuple(item.references for item in ordered),
                            tuple(item.scene_type for item in arrays), tuple(final_versions))
 
@@ -467,9 +515,9 @@ class SceneTracePolicy(nn.Module):
             attached_refs = scenes.attachment_references[i]
             maps = maps[:len(map_refs)]
             objects = torch.cat((records[:len(refs)], maps, attachments[:len(attached_refs)]))
-            result.append(_EncodedScene(summary.reshape(1, -1), maps.new_empty((0, self.policy_config.trace_dimension)), objects,
-                                        self.action_head.score_key(self.action_head.objects(objects)),
-                                        refs + map_refs + attached_refs))
+            result.append(_EncodedScene(summary.reshape(1, -1),
+                                        maps.new_empty((0, self.policy_config.trace_dimension)),
+                                        objects, refs + map_refs + attached_refs))
         return tuple(result)
 
     def _action_input(self, memory: TraceMemory, scene: int, token: str, role: int) -> Tensor:
@@ -482,17 +530,64 @@ class SceneTracePolicy(nn.Module):
     def _scene_inputs(self, memory: TraceMemory, scene: int, step: PolicyStep,
                       map_version: str | None) -> tuple[Tensor, str | None]:
         version = step.map_version if isinstance(step, ArrayTraceStep) else _map_version(step.observation)
-        return memory.summaries[scene], version if version is not None else map_version
+        return memory._summary_rows[scene], version if version is not None else map_version
 
     def _action_components(self, memory: TraceMemory, scene: int, step: PolicyStep,
                            action: tuple[str, ...]) -> tuple[Tensor, tuple[ActionRole, ...]]:
-        structure = step.structure or step.space.structure
-        complete = CompleteAction.from_tokens(action, structure)
-        roles: tuple[ActionRole, ...] = ('operation', *(item.role for item in complete.references))
-        # A stop is grammar, not an extra object or temporal position.
-        tokens = (complete.operation, *(item.reference for item in complete.references))
-        return torch.stack([self._action_input(memory, scene, token, i)
-                            for i, token in enumerate(tokens)]), roles
+        components, roles = self._action_components_many(
+            memory, ((scene, step, action),))
+        return components[0], roles[0]
+
+    def _action_components_many(
+        self, memory: TraceMemory,
+        actions: Sequence[tuple[int, PolicyStep, tuple[str, ...]]],
+    ) -> tuple[list[Tensor], list[tuple[ActionRole, ...]]]:
+        """Resolve action tokens together and project all referenced objects once."""
+        roles_by_action: list[tuple[ActionRole, ...]] = []
+        resolved: list[list[Tensor | None]] = []
+        operation_ids: list[int] = []
+        operation_slots: list[tuple[int, int]] = []
+        object_rows: list[Tensor] = []
+        object_slots: list[tuple[int, int]] = []
+        for action_index, (scene, step, action) in enumerate(actions):
+            structure = step.structure or step.space.structure
+            complete = CompleteAction.from_tokens(action, structure)
+            tokens = (complete.operation, *(item.reference for item in complete.references))
+            roles_list: list[ActionRole] = ['operation']
+            roles_list.extend(item.role for item in complete.references)
+            roles = tuple(roles_list)
+            roles_by_action.append(roles)
+            values: list[Tensor | None] = []
+            indices = memory.token_indices[scene]
+            for token_index, token in enumerate(tokens):
+                index = indices.get(token)
+                if index is None:
+                    raise ProtocolError('unknown action reference')
+                if index < len(SYMBOLS):
+                    values.append(None)
+                    operation_ids.append(index)
+                    operation_slots.append((action_index, token_index))
+                else:
+                    values.append(None)
+                    object_rows.append(memory.objects[scene][index - len(SYMBOLS)])
+                    object_slots.append((action_index, token_index))
+            resolved.append(values)
+        if operation_ids:
+            operations = self.action_head.operations(torch.tensor(operation_ids, device=self.device))
+            for (action_index, token_index), value in zip(
+                operation_slots, operations.unbind(0), strict=True,
+            ):
+                resolved[action_index][token_index] = value
+        for start in range(0, len(object_rows), _SCENE_BATCH_ENTITY_SLOTS):
+            projected = self.action_head.objects(torch.stack(
+                object_rows[start:start + _SCENE_BATCH_ENTITY_SLOTS]))
+            for (action_index, token_index), value in zip(
+                object_slots[start:start + _SCENE_BATCH_ENTITY_SLOTS], projected.unbind(0), strict=True,
+            ):
+                resolved[action_index][token_index] = value
+        components = [torch.stack([value for value in row if value is not None])
+                      for row in resolved]
+        return components, roles_by_action
 
     def _action_inputs(self, memory: TraceMemory, scene: int, step: PolicyStep,
                        action: tuple[str, ...], *, complete: bool) -> Tensor:
@@ -506,30 +601,32 @@ class SceneTracePolicy(nn.Module):
         if length > self.policy_config.max_trace_tokens:
             raise ProtocolError('trace resource limit exceeded; history was not truncated')
 
-    def _sequence_row(self, memory: TraceMemory, batch: int, prefix: tuple[str, ...] | None
+    def _sequence_row(self, memory: TraceMemory, batch: int, prefix: tuple[str, ...] | None,
+                      completed_actions: dict[int, Tensor] | None = None,
                       ) -> tuple[Tensor, list[_Query]]:
         pieces: list[Tensor] = []
         queries: list[_Query] = []
         steps = memory.trajectories[batch]
         # Teacher actions are encoded before Trace; neither the current label nor
         # a future Scene can feed the Scene position that predicts this action.
-        completed: dict[int, Tensor] = {}
-        components = []
-        component_roles = []
-        action_steps = []
-        for t, step in enumerate(steps):
-            if step.space.terminal or (prefix is not None and t == len(steps) - 1):
-                continue
-            if step.action is None:
-                raise ProtocolError('supervision requires an action')
-            values, roles = self._action_components(memory, memory.scene_indices[batch][t],
-                                                    step, step.action)
-            components.append(values)
-            component_roles.append(roles)
-            action_steps.append(t)
-        if components:
-            encoded = self.action_encoder(components, component_roles)
-            completed = dict(zip(action_steps, encoded.unbind(0), strict=True))
+        completed = {} if completed_actions is None else completed_actions
+        if completed_actions is None:
+            components = []
+            component_roles = []
+            action_steps = []
+            for t, step in enumerate(steps):
+                if step.space.terminal or (prefix is not None and t == len(steps) - 1):
+                    continue
+                if step.action is None:
+                    raise ProtocolError('supervision requires an action')
+                values, roles = self._action_components(memory, memory.scene_indices[batch][t],
+                                                        step, step.action)
+                components.append(values)
+                component_roles.append(roles)
+                action_steps.append(t)
+            if components:
+                encoded = self.action_encoder(components, component_roles)
+                completed = dict(zip(action_steps, encoded.unbind(0), strict=True))
         length = 0
         map_version = None
         for t, step in enumerate(steps):
@@ -569,13 +666,34 @@ class SceneTracePolicy(nn.Module):
 
     def _sequence(self, memory: TraceMemory, prefixes: Sequence[tuple[str, ...] | None] | None
                   ) -> tuple[Tensor, list[_Query]]:
+        action_locations: list[tuple[int, int]] = []
+        action_requests: list[tuple[int, PolicyStep, tuple[str, ...]]] = []
+        for batch, steps in enumerate(memory.trajectories):
+            prefix = None if prefixes is None else prefixes[batch]
+            for t, step in enumerate(steps):
+                if step.space.terminal or (prefix is not None and t == len(steps) - 1):
+                    continue
+                if step.action is None:
+                    raise ProtocolError('supervision requires an action')
+                scene = memory.scene_indices[batch][t]
+                action_locations.append((batch, t))
+                action_requests.append((scene, step, step.action))
+        completed_by_row: list[dict[int, Tensor]] = [dict() for _ in memory.trajectories]
+        if action_requests:
+            components, roles = self._action_components_many(memory, action_requests)
+            encoded = self.action_encoder(components, roles)
+            for (batch_index, timestep), value in zip(
+                action_locations, encoded.unbind(0), strict=True,
+            ):
+                completed_by_row[batch_index][timestep] = value
         rows = []
         queries = []
         for b in range(len(memory.trajectories)):
-            row, requests = self._sequence_row(memory, b, None if prefixes is None else prefixes[b])
+            row, requests = self._sequence_row(
+                memory, b, None if prefixes is None else prefixes[b], completed_by_row[b])
             rows.append(row)
             queries.extend(requests)
-        inputs = nn.utils.rnn.pad_sequence(rows, batch_first=True)
+        inputs = _pad_rows(rows)
         length = inputs.shape[1]
         padding = torch.arange(length, device=self.device)[None] >= torch.tensor(
             [len(row) for row in rows], device=self.device)[:, None]
@@ -652,8 +770,7 @@ class SceneTracePolicy(nn.Module):
                 batch_groups = context_groups[start:start + size]
                 group = [i for indices in batch_groups for i in indices]
                 requests = [queries[indices[0]] for indices in batch_groups]
-                raw = nn.utils.rnn.pad_sequence(
-                    [memory.objects[request.scene] for request in requests], batch_first=True)
+                raw = _pad_rows([memory.objects[request.scene] for request in requests])
                 lengths = torch.tensor([len(memory.objects[request.scene]) for request in requests],
                                        device=hidden.device)
                 valid = torch.arange(raw.shape[1], device=hidden.device)[None] < lengths[:, None]
@@ -736,8 +853,8 @@ class SceneTracePolicy(nn.Module):
             values = scores[job]
             rows[i] = values if selected is None else values.index_select(
                 0, torch.tensor(selected, device=hidden.device))
-        logits = nn.utils.rnn.pad_sequence([rows[i] for i in range(len(queries))], batch_first=True,
-                                           padding_value=-float('inf')) if queries else (
+        logits = _pad_rows([rows[i] for i in range(len(queries))],
+                           padding_value=-float('inf')) if queries else (
             hidden.new_empty((0, 0)))
         return ActionScores(logits, tuple(request.options for request in queries))
 

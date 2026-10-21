@@ -66,6 +66,24 @@ def _gather_scene_rows(values: Tensor, indices: Sequence[Tensor]) -> tuple[Tenso
     return vectors.masked_fill(~mask[..., None], 0), mask
 
 
+def _gather_scene_row_groups(
+    values: Tensor, groups: Sequence[Sequence[Tensor]],
+) -> tuple[tuple[Tensor, Tensor], ...]:
+    """Gather independently padded output groups in one bounded Scene batch."""
+    selections = [nn.utils.rnn.pad_sequence(list(indices), batch_first=True) for indices in groups]
+    widths = [selected.shape[1] for selected in selections]
+    selected = torch.cat(selections, dim=1).to(values.device)
+    # Routing metadata is CPU-owned. Build the masks before transferring them,
+    # avoiding per-output device dispatch while preserving independent padding.
+    masks = [torch.arange(width)[None, :] < torch.tensor([len(row) for row in indices])[:, None]
+             for width, indices in zip(widths, groups, strict=True)]
+    mask = torch.cat(masks, dim=1).to(values.device)
+    vectors = values.gather(1, selected[..., None].expand(-1, -1, values.shape[-1]))
+    vectors = vectors.masked_fill(~mask[..., None], 0)
+    return tuple(zip(torch.split(vectors, widths, dim=1), torch.split(mask, widths, dim=1),
+                     strict=True))
+
+
 class SceneInputEncoder(nn.Module):
     """One shared bidirectional stack for entities, block states and summaries.
 
@@ -243,9 +261,8 @@ class SceneInputEncoder(nn.Module):
         else:
             tokens = self._interaction_stack(tokens, batch, valid, offset)
         entity_rows = tokens[:, offset:]
-        records, mask = _gather_scene_rows(entity_rows, record_indices)
-        maps, map_mask = _gather_scene_rows(entity_rows, map_indices)
-        attachments, _ = _gather_scene_rows(entity_rows, attachment_indices)
+        (records, mask), (maps, map_mask), (attachments, _) = _gather_scene_row_groups(
+            entity_rows, (record_indices, map_indices, attachment_indices))
         return SceneVectors(
             records, mask, references, maps, map_mask, map_references,
             tokens[:, summaries.shape[1]:offset], kinds, attachments, attachment_references,

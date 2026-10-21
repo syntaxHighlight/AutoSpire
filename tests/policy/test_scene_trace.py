@@ -208,7 +208,6 @@ def test_summary_concatenation_and_width_adapters_preserve_scene_pointer_space()
         scene = model.scene([SceneInputAdapter().encode(step.observation)])
     torch.testing.assert_close(memory.summaries[0, 0], scene.summaries[0].flatten())
     assert memory.objects[0].shape[-1] == 16
-    assert memory.keys[0].shape[-1] == 32
     assert memory.maps[0].shape[-1] == model.action_head.roles.embedding_dim == 32
     assert model.action_head.score_query.in_features == 32
     assert model.action_head.score_query.out_features == 32

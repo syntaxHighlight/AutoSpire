@@ -52,36 +52,36 @@ def test_cli_trains_and_resumes_direct_sql_without_sources(
     checkpoint = output / 'checkpoints' / 'trace-latest.pt'
     first = torch.load(checkpoint, weights_only=True, map_location='cpu')
     assert first['version'] == 'scene-trace-training-v6'
-    assert first['epoch'] == 1 and first['global_updates'] == 1
+    assert first['epoch'] == 1 and first['global_updates'] == 2
     assert first['phase'] == 'training' and first['position'] == 0
     assert len(first['optimizers']) == 2
     assert all(optimizer['state'] for optimizer in first['optimizers'])
-    assert {int(state['step']) for state in first['optimizers'][1]['state'].values()} == {1}
+    assert {int(state['step']) for state in first['optimizers'][1]['state'].values()} == {2}
     report = json.loads((output / 'bootstrap-metrics.json').read_text())
-    assert report['train_runs'] == 1
-    assert report['validation_runs'] == 1
-    assert report['epochs'][0]['optimizer_updates'] == 1
+    assert report['train_runs'] == 2
+    assert 'validation_runs' not in report
+    assert report['epochs'][0]['optimizer_updates'] == 2
     assert report['epochs'][0]['effective_actions'] > 0
     assert math.isfinite(report['epochs'][0]['loss'])
-    assert report['epochs'][0]['validation']['effective_actions'] > 0
+    assert 'validation' not in report['epochs'][0]
 
     assert main(args + ['--epochs', '2', '--resume', 'latest']) == 0
     resumed = torch.load(checkpoint, weights_only=True, map_location='cpu')
-    assert resumed['epoch'] == 2 and resumed['global_updates'] == 2
+    assert resumed['epoch'] == 2 and resumed['global_updates'] == 4
     assert resumed['phase'] == 'training' and resumed['position'] == 0
     assert resumed['fingerprint'] == first['fingerprint']
     assert resumed['signature'] == first['signature']
     assert len(resumed['optimizers']) == 2
-    assert {int(state['step']) for state in resumed['optimizers'][1]['state'].values()} == {2}
+    assert {int(state['step']) for state in resumed['optimizers'][1]['state'].values()} == {4}
     assert any(not torch.equal(value, resumed['model'][name])
                for name, value in first['model'].items())
     assert all(torch.isfinite(value).all() for value in resumed['model'].values())
     report = json.loads((output / 'bootstrap-metrics.json').read_text())
     assert [row['epoch'] for row in report['epochs']] == [1, 2]
-    assert [row['global_updates'] for row in report['epochs']] == [1, 2]
-    assert all(row['optimizer_updates'] == 1 and row['effective_actions'] > 0
+    assert [row['global_updates'] for row in report['epochs']] == [2, 4]
+    assert all(row['optimizer_updates'] == 2 and row['effective_actions'] > 0
                and math.isfinite(row['loss']) for row in report['epochs'])
-    assert all(row['validation']['effective_actions'] > 0 for row in report['epochs'])
+    assert all('validation' not in row for row in report['epochs'])
     assert all(row['autonomous_evaluation'] is None for row in report['epochs'])
     saved = torch.load(output / 'checkpoints' / 'trace-epoch-0002.pt',
                        weights_only=True, map_location='cpu')

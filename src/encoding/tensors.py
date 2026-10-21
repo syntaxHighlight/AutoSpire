@@ -10,6 +10,7 @@ from typing import Any, cast
 import torch
 from torch import Tensor, nn
 
+from encoding.number_batching import forward_many
 from game.numbers import (
     DecimalCodec,
     NumberCodec,
@@ -517,25 +518,54 @@ class EntityEncoder(nn.Module):
         # map_node row/col fields. Act comes from the current public context;
         # share its numeric embedding rather than invent a ref-based identity.
         self.map_act_projection = nn.Linear(number_embedding_dim, dimension, bias=False)
+        # Layout-only metadata is safe to reuse across forwards. Learned values
+        # and batch tensors remain local so weight updates and edited inputs
+        # never leave a stale embedding cache behind.
+        self._category_keys = {
+            kind: tuple("identity" if f"{kind}:{field}" in IDENTITY_FIELDS else f"{kind}:{field}"
+                        for field in layout.categories)
+            for kind, layout in LAYOUTS.items()
+        }
 
     def forward(self, batch: EntityBatch) -> Tensor:
         device = self.relation_embedding.weight.device
         dtype = (torch.get_autocast_dtype(device.type) if torch.is_autocast_enabled(device.type)
                  else self.relation_embedding.weight.dtype)
         output = torch.zeros((*batch.mask.shape, self.dimension), device=device, dtype=dtype)
+        categories = {kind: group.categories.to(device) for kind, group in batch.groups.items()}
+        identity_fields = [(kind, index) for kind in batch.groups
+                           for index, key in enumerate(self._category_keys[kind])
+                           if key == "identity"]
+        identities: dict[tuple[str, int], Tensor] = {}
+        if identity_fields:
+            ids = [categories[kind][:, index] for kind, index in identity_fields]
+            encoded = self.category_embeddings["identity"](torch.cat(ids))
+            identities = dict(zip(identity_fields, encoded.split([len(part) for part in ids]),
+                                  strict=True))
+        if 'map_node' in batch.groups:
+            if 'context' not in batch.groups:
+                raise ProtocolError('map coordinates require current Act context')
+        number_keys: list[str] = []
+        number_requests: list[tuple[SemanticNumberEmbedding, PackedNumber | PackedDecimal]] = []
+        for kind, group in batch.groups.items():
+            for field in LAYOUTS[kind].numbers:
+                key = f'{kind}:{field}'
+                module = self.number_embeddings[key]
+                assert isinstance(module, SemanticNumberEmbedding)
+                number_keys.append(key)
+                number_requests.append((module, group.numbers[field]))
+        numbers = dict(zip(number_keys, forward_many(number_requests),
+                           strict=True))
+        act_vectors = numbers.get('context:act')
         for kind, group in batch.groups.items():
             layout = LAYOUTS[kind]
-            categories = group.categories.to(device)
             components = [
-                self.category_embeddings[
-                    "identity" if f"{kind}:{field}" in IDENTITY_FIELDS else f"{kind}:{field}"
-                ](categories[:, i])
-                for i, field in enumerate(layout.categories)
+                identities[kind, i] if key == "identity"
+                else self.category_embeddings[key](categories[kind][:, i])
+                for i, key in enumerate(self._category_keys[kind])
             ]
             for field in layout.numbers:
-                packed = group.numbers[field]
-                module = self.number_embeddings[f"{kind}:{field}"]
-                components.append(module(packed))
+                components.append(numbers[f'{kind}:{field}'])
             for numerator, denominator in RATIO_FIELDS.get(kind, ()):
                 num, denom = group.numbers[numerator], group.numbers[denominator]
                 assert isinstance(num, PackedNumber) and isinstance(denom, PackedNumber)
@@ -544,9 +574,7 @@ class EntityEncoder(nn.Module):
             locations = group.locations.to(device)
             if kind == 'map_node':
                 context = batch.groups.get('context')
-                if context is None:
-                    raise ProtocolError('map coordinates require current Act context')
-                act_vectors = self.number_embeddings['context:act'](context.numbers['act'])
+                assert context is not None and act_vectors is not None
                 by_scene = vectors.new_zeros((batch.mask.shape[0], act_vectors.shape[-1]))
                 by_scene[context.locations[:, 0].to(device)] = act_vectors.to(by_scene.dtype)
                 vectors = vectors + self.map_act_projection(by_scene[locations[:, 0]])

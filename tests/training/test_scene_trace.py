@@ -116,11 +116,11 @@ def test_training_entry_trains_full_histories_saves_and_resumes(
     assert report['trace_backbone'] == json.loads(
         (output / 'resolved-config.json').read_text())['trace_backbone']
     assert report['config']['scene_layers'] == report['config']['trace_layers'] == 1
-    assert report['train_runs'] == 1
-    assert report['validation_runs'] == 1
-    assert report['epochs'][0]['effective_actions'] == 2
-    assert report['epochs'][0]['optimizer_updates'] == 1
-    assert report['epochs'][0]['validation']['effective_actions'] == 2
+    assert report['train_runs'] == 2
+    assert 'validation_runs' not in report
+    assert report['epochs'][0]['effective_actions'] == 4
+    assert report['epochs'][0]['optimizer_updates'] == 2
+    assert 'validation' not in report['epochs'][0]
     assert report['epochs'][0]['autonomous_evaluation'] is None
     assert train.main(args + ['--epochs', '2', '--resume', 'latest']) == 0
     report = json.loads((output / 'bootstrap-metrics.json').read_text())
