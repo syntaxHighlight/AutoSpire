@@ -48,6 +48,20 @@ Trackio／TensorBoard 的 `train/microbatches`、`train/trajectories` 记录每�
 动态模式还记录 `train/trace_tokens`、`train/padded_trace_tokens` 和 `train/padding_fraction`，
 可结合更新耗时与设备内存调整预算。
 
+### GDN2 内核形状桶
+
+MPS 上的 GDN2 按 `1、2、3、4、6、8、12…` 个 chunk 向上选择时间桶。
+同一 batch 大小、模型维度、dtype 和时间桶复用 TileLang 内核，避免每个精确序列长度
+都生成新版本。首次遇到新桶仍会编译；这与 `training.compile_query_head` 无关。
+
+分桶只作用于 GDN2 内部存储和计算，真实长度、损失计数和梯度累积目标不变。
+新增位置按 padding 处理，输出和输入梯度裁回真实长度。batch 大小仍按实际值处理，
+因此内核数量也取决于 batch 上限和使用的模型配置。
+
+时间桶会增加计算和工作区内存，`trace.batch_tokens` 不包含这部分额外补齐。
+它与组批时的长度排序窗口是两种不同设置：前者减少内核形状，后者减少微批 padding。
+更新代码后需重新启动训练进程才能使用新的分桶实现。
+
 ### Scene 组批预算
 
 Scene 编码在一个训练微批内部按真实实体数排序、贪心组批，与完整轨迹的

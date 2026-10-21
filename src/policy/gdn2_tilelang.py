@@ -28,15 +28,20 @@ def _pack(x: Tensor, chunk: int, dimension: int, padding: Tensor | None = None) 
         raise ValueError('TileLang GDN-2 packing requires FP32 or BF16')
     if padding is None:
         padding = torch.zeros((b, t), dtype=torch.bool, device=x.device)
+    physical_time = n * chunk
+    if t != physical_time:
+        x = F.pad(x, (0, 0, 0, 0, 0, physical_time - t))
+    if padding.shape[1] != physical_time:
+        padding = F.pad(padding, (0, physical_time - padding.shape[1]), value=True)
     result = x.new_empty((b * h, n, c, dimension), dtype=torch.float32)
-    _pack_kernel(b, t, h, d, chunk, dimension, dtype)(
+    _pack_kernel(b, physical_time, h, d, chunk, dimension, dtype)(
         x.contiguous(), padding.contiguous(), result)
     return result
 
 
 def _unpack(x: Tensor, shape: torch.Size, chunk: int) -> Tensor:
     b, t, h, d = shape
-    n = (t + chunk - 1) // chunk
+    n = x.shape[1]
     return x[:, :, :chunk, :d].reshape(b, h, n, chunk, d).permute(
         0, 2, 3, 1, 4).reshape(b, n * chunk, h, d)[:, :t].contiguous()
 
@@ -482,6 +487,10 @@ def forward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
     dv = v.shape[-1]
     n, c, kp, vp = tile_dimensions(t, dk, dv, chunk)
     bh, bn = b * h, b * h * n
+    if t != n * chunk:
+        # Reuse the bucket mask for all six packs; padded rows are identity
+        # transitions (zero log decay, keys, values and gates).
+        padding = F.pad(padding, (0, n * chunk - t), value=True)
     pq, pk, pv, pd, pe, pw = (
         _pack(x, chunk, dim, padding) for x, dim in
         ((q, kp), (k, kp), (v, vp), (decay, kp), (erase, kp), (write, vp)))
@@ -522,8 +531,10 @@ def backward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
     dv = v.shape[-1]
     bh, n, c, kp = g.shape
     vp, bn = r.shape[-1], bh * n
+    packed_padding = (F.pad(padding, (0, n * chunk - t), value=True)
+                      if t != n * chunk else padding)
     pq, pk, pv, pe, pw, po = (
-        _pack(x, chunk, dim, padding) for x, dim in
+        _pack(x, chunk, dim, packed_padding) for x, dim in
         ((q, kp), (k, kp), (v, vp), (erase, kp), (write, vp), (dy, vp)))
     po = po * scale
     qg, u, z = _derived_keys(pq, pk, pe, g)

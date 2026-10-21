@@ -63,6 +63,26 @@ def test_large_key_dimension_uses_tiled_state_storage() -> None:
     _compare_metal_and_recurrent(inputs)
 
 
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS required")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize(("time", "chunk_size"), [(129, 32), (193, 32), (13, 3)])
+def test_bucket_padding_keeps_final_state_and_all_input_gradients(
+    dtype: torch.dtype, time: int, chunk_size: int,
+) -> None:
+    inputs = _metal_inputs(
+        batch=2, time=time, heads=1, key_dimension=5,
+        value_dimension=3, normalize_qk=True, dtype=dtype, device=torch.device("mps"),
+    )
+    padding = torch.zeros((2, time), device="mps", dtype=torch.bool)
+    padding[0, 2::7] = True
+    padding[1] = True
+    _compare_metal_and_recurrent(
+        inputs, padding=padding, chunk_size=chunk_size,
+        rtol=2e-2 if dtype == torch.bfloat16 else 1e-4,
+        atol=2e-2 if dtype == torch.bfloat16 else 1e-5,
+    )
+
+
 def _compare_metal_and_recurrent(
     inputs: tuple[torch.Tensor, ...],
     *,

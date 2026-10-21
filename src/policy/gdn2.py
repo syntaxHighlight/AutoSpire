@@ -21,9 +21,9 @@ class _Context(Protocol):
     def mark_non_differentiable(self, *tensors: Tensor) -> None: ...
 
 
-# The WY saved-state ABI differs from the original affine implementation.
-# Distinct operator names prevent persisted AOT graphs reusing its old schema.
-@torch.library.custom_op('autospire::gdn2_wy_forward', mutates_args=())
+# Bucketed WY workspaces have different shapes from the original exact-length
+# ABI. Distinct names prevent persisted AOT graphs reusing the old metadata.
+@torch.library.custom_op('autospire::gdn2_wy_bucket_forward', mutates_args=())
 def _metal_forward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
                    write: Tensor, initial: Tensor, padding: Tensor, scale: float,
                    chunk: int) -> ForwardResult:
@@ -51,7 +51,7 @@ def _forward_fake(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
             prefix, inverse, scores, residual, boundaries)
 
 
-@torch.library.custom_op('autospire::gdn2_wy_backward', mutates_args=())
+@torch.library.custom_op('autospire::gdn2_wy_bucket_backward', mutates_args=())
 def _metal_backward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
                     write: Tensor, padding: Tensor, prefix: Tensor, inverse: Tensor,
                     scores: Tensor, residual: Tensor, boundaries: Tensor,

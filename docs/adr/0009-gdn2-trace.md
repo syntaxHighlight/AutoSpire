@@ -63,6 +63,9 @@ TileLang 使用其官方
 调用 `torch.mps.compile_shader`，不增加独立的跨运行时张量复制。
 选择共享存储的 simdgroup FP32 GEMM，以实际 M4 Pro 验证为依据，不将官方 M5 FP16
 完整矩阵块的性能快照外推到本项目。形状以物理 tile 补齐，逻辑块长及实际 Dk 缩放不变。
+时间维按 `1、2、3、4、6、8、12…` 个 chunk 分桶，packing 和前后向工作区共用桶尺寸，
+使同桶的不同真实长度复用 TileLang 内核。新增 padding 保持状态不变，输出及输入梯度
+裁回真实长度。工作区形状变化通过新的 custom op 名称隔离旧 AOT 缓存，不改变模型权重格式。
 验收见 [TileLang 重构记录](../validation/gdn2-tilelang.md)。
 
 在线状态按模型权重版本、游戏、独立层及共享循环隔离。裁剪必须重放保留输入，
