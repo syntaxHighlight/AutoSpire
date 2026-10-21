@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from game.engine import EngineClient
+from replay.package import read_package
 from replay.playback import verification
 
 
@@ -75,7 +76,7 @@ def main():
     parser.add_argument("--cache-adjacent", action="store_true")
     parser.add_argument("--profile", choices=["full", "core_v1"], default="full")
     args = parser.parse_args()
-    package = json.loads(args.package.read_text())
+    package = read_package(args.package)
     if args.profile != "full":
         package["program"]["start"]["replay_evidence_profile"] = args.profile
     for iteration in range(args.rounds):

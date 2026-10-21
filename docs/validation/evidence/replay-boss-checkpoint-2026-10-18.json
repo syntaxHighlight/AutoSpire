@@ -1,0 +1,289 @@
+{
+  "date": "2026-10-18",
+  "scope": "Only add Boss to the existing native EndCombatInternal save capture whitelist. No additional native save calls, RNG or budget changes.",
+  "limits": {
+    "workers": 1,
+    "search_limit": 64,
+    "reload_limit": 40,
+    "backtrack_limit": 256,
+    "time_budget": 120
+  },
+  "before_identity": {
+    "compiler": "db4390f38b75721083c20a3ce41fdd58d99f2bbea415aef900d37139b0fead88",
+    "executor": "62e3408cd4137e120b7ea679622ec3985ac4b3ffa57919371bb53f2e3fe9f140",
+    "policy": "c757c30b580f541b0623ea5260d2d9665069238eb67624d2694dda8c70c9a8b3",
+    "engine_manifest": "autospire-native-runtime-v1",
+    "engine": "85845a138a640f6107436948cafd9722c793ca049ed10c88f68e2f10b6f7cfdc",
+    "protocol": "autospire-replay-records-v3",
+    "environment": "3280aaafcfe5f9d2f7fc8bdfde916dc166f818368d4564919c46a2173285307e"
+  },
+  "after_identity": {
+    "compiler": "db4390f38b75721083c20a3ce41fdd58d99f2bbea415aef900d37139b0fead88",
+    "executor": "62e3408cd4137e120b7ea679622ec3985ac4b3ffa57919371bb53f2e3fe9f140",
+    "policy": "c757c30b580f541b0623ea5260d2d9665069238eb67624d2694dda8c70c9a8b3",
+    "engine_manifest": "autospire-native-runtime-v1",
+    "engine": "05c97c8dfd1c45416d04ae1ea6f62b01685f9987f77e9ec96bbfe37e9a754ed8",
+    "protocol": "autospire-replay-records-v3",
+    "environment": "3280aaafcfe5f9d2f7fc8bdfde916dc166f818368d4564919c46a2173285307e"
+  },
+  "sources": [
+    {
+      "run_hash": "0bf5a4c69042f630",
+      "source": {
+        "id": "0bf5a4c69042f630",
+        "sha256": "6fa14ca40e60b797b394ab8311ddffaa1609789acfe008818e5c993c561886aa",
+        "version": 7,
+        "environment": "declared_unmodified",
+        "character": "IRONCLAD",
+        "ascension": 1,
+        "seed": "YUJWSN1CR0XE",
+        "player": "31b8abaab2aa4025",
+        "win_label": 1
+      },
+      "before": {
+        "status": "verified_prefix",
+        "error": "unsupported_recovery: no owned native room bookmark",
+        "failure_at": {
+          "index": 2774,
+          "sequence": 2774,
+          "attempt": 4
+        },
+        "completed_combats": 17,
+        "actions": 404,
+        "reload_attempts": 4,
+        "search_attempts": 4,
+        "native_result": null,
+        "timings": {
+          "compile": 5.124343709030654,
+          "verification": 3.0270296249655075
+        },
+        "validation": {
+          "structure": true,
+          "native_actions": true,
+          "independent_replay": true
+        },
+        "digest": "ff81b1e4b017905bbf36b111a3b3af2f618e31987249197751f0dbcb41e10f56"
+      },
+      "after": {
+        "status": "verified_complete",
+        "error": "source_eof",
+        "failure_at": {
+          "index": 4114,
+          "sequence": 4114,
+          "attempt": 8
+        },
+        "completed_combats": 23,
+        "actions": 576,
+        "reload_attempts": 8,
+        "search_attempts": 8,
+        "native_result": "victory",
+        "timings": {
+          "compile": 7.236323166987859,
+          "verification": 5.646010500029661
+        },
+        "validation": {
+          "structure": true,
+          "native_actions": true,
+          "independent_replay": true
+        },
+        "digest": "331a3b2f599c1911d31d6d20fcca1e4c2ea0ed6c2afa15147fb191eaf35c455f"
+      },
+      "isolated_replay": {
+        "status": "passed",
+        "seconds": 7.312380833027419,
+        "digest": "331a3b2f599c1911d31d6d20fcca1e4c2ea0ed6c2afa15147fb191eaf35c455f",
+        "completed_combats": 23,
+        "actual_actions": 576,
+        "external_actions": 576,
+        "automatic_actions": 0,
+        "native_result": "victory",
+        "record_protocol": "autospire-replay-records-v3",
+        "terminal": {
+          "decision": "game_over",
+          "context": {
+            "act": 3,
+            "act_name": "Glory",
+            "floor": 15,
+            "room_type": "Event",
+            "boss": {
+              "id": "TEST_SUBJECT_BOSS",
+              "name": "Test Subject #C{Count}"
+            }
+          },
+          "reward_ready": null,
+          "checkpoint": {
+            "stage": "pre_finished_combat",
+            "entry_room_kind": "ENCOUNTER.TEST_SUBJECT_BOSS",
+            "act": 3,
+            "floor": 48
+          },
+          "reconstruction_checkpoint": {
+            "stage": "pre_finished_combat",
+            "entry_room_kind": "ENCOUNTER.TEST_SUBJECT_BOSS",
+            "act": 3,
+            "floor": 48
+          }
+        }
+      },
+      "reward_restores": [
+        {
+          "op": "capture",
+          "name": "reward:2774:4",
+          "mode": "reward",
+          "metadata": {
+            "at": {
+              "index": 2774,
+              "sequence": 2774,
+              "attempt": 4
+            }
+          }
+        },
+        {
+          "op": "restore",
+          "name": "reward:2774:4",
+          "metadata": {
+            "at": {
+              "index": 2794,
+              "sequence": 2794,
+              "attempt": 5
+            }
+          }
+        }
+      ]
+    },
+    {
+      "run_hash": "cf149488c71aba72",
+      "source": {
+        "id": "cf149488c71aba72",
+        "sha256": "ecdde87e1879e537a0f6dc9cc5cccbc35332a8148025e448ff46c2f682329f1e",
+        "version": 7,
+        "environment": "declared_unmodified",
+        "character": "REGENT",
+        "ascension": 2,
+        "seed": "T58WFMEB2WKF",
+        "player": "923f68e361a4ba6a",
+        "win_label": 1
+      },
+      "before": {
+        "status": "verified_prefix",
+        "error": "unsupported_recovery: no owned native room bookmark",
+        "failure_at": {
+          "index": 1198,
+          "sequence": 1198,
+          "attempt": 1
+        },
+        "completed_combats": 8,
+        "actions": 214,
+        "reload_attempts": 1,
+        "search_attempts": 1,
+        "native_result": null,
+        "timings": {
+          "compile": 3.857274874986615,
+          "verification": 2.2265474580344744
+        },
+        "validation": {
+          "structure": true,
+          "native_actions": true,
+          "independent_replay": true
+        },
+        "digest": "9d0837a1239272832231e827e44b5653a507387f098072dad3d1203d30814771"
+      },
+      "after": {
+        "status": "verified_complete",
+        "error": "source_eof",
+        "failure_at": {
+          "index": 4312,
+          "sequence": 4312,
+          "attempt": 2
+        },
+        "completed_combats": 20,
+        "actions": 674,
+        "reload_attempts": 2,
+        "search_attempts": 2,
+        "native_result": "victory",
+        "timings": {
+          "compile": 8.025790541956667,
+          "verification": 6.704874333983753
+        },
+        "validation": {
+          "structure": true,
+          "native_actions": true,
+          "independent_replay": true
+        },
+        "digest": "8464dd514f7f5ed8d9e491dab26892eab08336b31cdca297d4852aee2b84e768"
+      },
+      "isolated_replay": {
+        "status": "passed",
+        "seconds": 8.63579262496205,
+        "digest": "8464dd514f7f5ed8d9e491dab26892eab08336b31cdca297d4852aee2b84e768",
+        "completed_combats": 20,
+        "actual_actions": 674,
+        "external_actions": 666,
+        "automatic_actions": 8,
+        "native_result": "victory",
+        "record_protocol": "autospire-replay-records-v3",
+        "terminal": {
+          "decision": "game_over",
+          "context": {
+            "act": 3,
+            "act_name": "Glory",
+            "floor": 15,
+            "room_type": "Event",
+            "boss": {
+              "id": "QUEEN_BOSS",
+              "name": "Queen"
+            }
+          },
+          "reward_ready": null,
+          "checkpoint": {
+            "stage": "pre_finished_combat",
+            "entry_room_kind": "ENCOUNTER.QUEEN_BOSS",
+            "act": 3,
+            "floor": 48
+          },
+          "reconstruction_checkpoint": {
+            "stage": "pre_finished_combat",
+            "entry_room_kind": "ENCOUNTER.QUEEN_BOSS",
+            "act": 3,
+            "floor": 48
+          }
+        }
+      },
+      "reward_restores": [
+        {
+          "op": "capture",
+          "name": "reward:1198:1",
+          "mode": "reward",
+          "metadata": {
+            "at": {
+              "index": 1198,
+              "sequence": 1198,
+              "attempt": 1
+            }
+          }
+        },
+        {
+          "op": "restore",
+          "name": "reward:1198:1",
+          "metadata": {
+            "at": {
+              "index": 1211,
+              "sequence": 1211,
+              "attempt": 2
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "validation": {
+    "boss_tests": "2 passed; enabled baseline test fails at expected pre_room vs pre_finished_combat",
+    "existing_reward_boundary_subset": "5 passed, 14 skipped (external inputs absent), 7 deselected",
+    "existing_pre_room_restore_test": "test_reward_flag_cannot_be_changed_on_running_state exits before JSON on both baseline and candidate; existing failure, not repaired",
+    "build": "0 errors, 10 existing warnings",
+    "ruff": "new test passed",
+    "diff_check": "main repository and native repository passed",
+    "mypy": "MYPYPATH=src; strict, follow-imports=silent; new test passed"
+  },
+  "timing_caveat": "Single sequential samples execute different length prefixes; not a performance benchmark or proof of stable overhead."
+}

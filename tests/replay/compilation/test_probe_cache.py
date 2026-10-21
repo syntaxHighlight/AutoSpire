@@ -1,4 +1,4 @@
-"""Probe caching preserves native candidates and never caches source conclusions."""
+"""Raw native candidates are reused only within one cache object's memory."""
 
 from copy import deepcopy
 from pathlib import Path
@@ -26,7 +26,7 @@ def test_probe_cache_reuses_overlapping_candidates_without_native_call(tmp_path)
 
     overlap = dict(request, candidates=[['DEFECT3_EPOCH']])
     expected = dict(response, rows=[response['rows'][1]])
-    assert ProbeCache(tmp_path, cache.identity).request(overlap, offline) == expected
+    assert cache.request(overlap, offline) == expected
 
 
 @pytest.mark.parametrize('change', ['seed', 'character', 'ascension', 'first_act',
@@ -46,15 +46,16 @@ def test_probe_cache_recomputes_changed_dependencies_or_corruption(tmp_path, cha
             for ids in command['candidates']])
 
     identity = dict(engine='v1', environment='runtime-v1')
-    ProbeCache(tmp_path, identity).request(request, native)
+    cache = ProbeCache(tmp_path, identity)
+    cache.request(request, native)
     if change == 'corrupt':
-        next((tmp_path / 'v2/rows').glob('*.json')).write_text('{')
+        cache._memory.clear()
     elif change in identity:
-        identity[change] += '-changed'
+        cache.identity[change] += '-changed'
     else:
         request[change] = dict(seed='other', character='Silent', ascension=2, first_act='UNDERDOCKS',
                                relic_targets=['ANCHOR'], candidates=[['DEFECT3_EPOCH']])[change]
-    ProbeCache(tmp_path, identity).request(request, native)
+    cache.request(request, native)
     assert len(calls) == 2
 
 
@@ -89,7 +90,7 @@ def test_cached_inference_does_not_launch_a_probe_process(tmp_path, monkeypatch)
     assert infer_initialization(logs, start, engine, timeout=30, probe_cache=cache) == expected
 
 
-def test_probe_cache_atomic_concurrent_writes_and_abandoned_temporary(tmp_path):
+def test_independent_probe_caches_never_persist_native_rows(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
 
     from replay.compilation.probe_cache import ProbeCache
@@ -99,14 +100,11 @@ def test_probe_cache_atomic_concurrent_writes_and_abandoned_temporary(tmp_path):
     response = dict(type='replay_initialization_candidates', version=1, content_support={}, rows=[
         dict(locked_epochs=[], before_rooms=1, after_rooms=2, relics=[], relic_positions={},
              acts=[dict(ancient='EVENT.NEOW', normal_encounters=[], elite_encounters=[])])])
-    (tmp_path/'.publish-abandoned.tmp').write_text('{')
     def write(_):
         return ProbeCache(tmp_path, {'engine': 'same'}).request(request, lambda _: deepcopy(response))
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert list(pool.map(write, range(8))) == [response]*8
-    def offline(_):
-        raise AssertionError('valid completed entry must survive concurrent writers')
-    assert ProbeCache(tmp_path, {'engine': 'same'}).request(request, offline) == response
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_opening_probe_cache_cannot_reuse_pool_only_results(tmp_path):
@@ -129,8 +127,6 @@ def test_opening_probe_cache_cannot_reuse_pool_only_results(tmp_path):
 
 
 def test_shared_support_is_stored_once_and_corruption_recomputes(tmp_path: Path) -> None:
-    import json
-
     from replay.compilation.probe_cache import ProbeCache
 
     command = dict(cmd='replay_initialization_probe', character='Defect', seed='shared',
@@ -145,14 +141,14 @@ def test_shared_support_is_stored_once_and_corruption_recomputes(tmp_path: Path)
                     rows=[dict(locked_epochs=ids, before_rooms=1, after_rooms=2,
                                relics=[], acts=[]) for ids in request['candidates']])
 
-    expected = ProbeCache(tmp_path, {'engine': 'same'}).request(command, native)
-    blocks = list((tmp_path / 'v2/support').glob('*.json'))
+    cache = ProbeCache(tmp_path, {'engine': 'same'})
+    expected = cache.request(command, native)
+    blocks = [key for key in cache._memory if key[0] == 'support']
     assert len(blocks) == 1
-    assert sum(path.read_text().count('CARD_99') for path in tmp_path.rglob('*.json')) == 1
-    assert ProbeCache(tmp_path, {'engine': 'same'}).request(command, native) == expected
+    assert cache.request(command, native) == expected
     assert len(calls) == 1
-    blocks[0].write_text(json.dumps({'card': []}))
-    assert ProbeCache(tmp_path, {'engine': 'same'}).request(command, native) == expected
+    cache._memory[blocks[0]] = {'card': []}
+    assert cache.request(command, native) == expected
     assert len(calls) == 2
 
 
@@ -173,7 +169,7 @@ def test_opening_projection_has_separate_identity_and_accepts_only_opening_evide
     result = dict(type='replay_initialization_candidates', version=2, projection='opening_v1', rows=[
         dict(locked_epochs=[], opening_options=['OPTION.A', 'OPTION.B'])])
     assert cache.request(opening, lambda _: result) == result
-    assert ProbeCache(tmp_path, cache.identity).request(opening, lambda _: pytest.fail('warm miss')) == result
+    assert cache.request(opening, lambda _: pytest.fail('warm miss')) == result
 
 
 @pytest.mark.parametrize('disk', [False, True])
@@ -201,7 +197,7 @@ def test_probe_rows_preserve_order_duplicates_and_caller_ownership(tmp_path: Pat
     assert len(calls) == 1
 
 
-def test_warm_request_decodes_shared_support_only_once(
+def test_warm_request_uses_memory_without_json_decoding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from replay.compilation import probe_cache
@@ -212,16 +208,12 @@ def test_warm_request_decodes_shared_support_only_once(
         content_support={'card': ['unique_shared_content_marker']}, rows=[dict(
             locked_epochs=ids, before_rooms=1, after_rooms=2, relics=[], acts=[])
             for ids in command['candidates']])
-    probe_cache.ProbeCache(tmp_path, {}).request(command, lambda _: response)
-    loads = probe_cache.json.loads
-    support_decodes: list[str] = []
-    def counted(text: str) -> Any:
-        if 'unique_shared_content_marker' in text:
-            support_decodes.append(text)
-        return loads(text)
-    monkeypatch.setattr(probe_cache.json, 'loads', counted)
-    assert probe_cache.ProbeCache(tmp_path, {}).request(command, lambda _: pytest.fail('warm miss')) == response
-    assert len(support_decodes) == 1
+    cache = probe_cache.ProbeCache(tmp_path, {})
+    cache.request(command, lambda _: response)
+    def forbidden(text: str) -> Any:
+        pytest.fail('raw rows must never be JSON-decoded from disk')
+    monkeypatch.setattr(probe_cache.json, 'loads', forbidden)
+    assert cache.request(command, lambda _: pytest.fail('warm miss')) == response
 
 
 def test_inconsistent_cached_support_never_combines_candidate_evidence(tmp_path: Path) -> None:

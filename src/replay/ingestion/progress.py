@@ -7,7 +7,7 @@ from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
 from rich.text import Text
 
 PHASES = {
-    "verifying": "校验已有文件",
+    "verifying": "读取已有归档状态",
     "indexing": "发现来源",
     "downloading": "下载日志",
     "finished": "采集完成",
@@ -74,10 +74,15 @@ class DownloadProgress:
         saved = counts.get("archived", 0) + counts.get("ready", 0)
         rejected = counts.get("out_of_scope", 0) + counts.get("rejected", 0)
         metrics = Text(
-            f"已保存 {saved} · 缓存命中 {state.get('cache_hits', 0)} · "
+            f"已入库 {saved} · "
             f"范围外/拒绝 {rejected} · 不可用 {counts.get('unavailable', 0)} · "
             f"待重试 {counts.get('pending', 0)} · 时间跳过 {skipped}"
         )
+        if phase == "indexing" and "index_page" in state:
+            metrics.append(
+                f"\n扫描轮次 {state.get('index_pass', 0) + 1} · "
+                f"下一页 {state['index_page']}"
+            )
         screening = state.get("source_screening", {})
         if screening:
             metrics.append(

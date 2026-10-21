@@ -1,17 +1,19 @@
 """The single replay entry point keeps live progress separate from JSON results."""
 
 import json
+from pathlib import Path
 
 import pytest
 
 from cli.replay import main
+from replay.artifacts import write_json
 from replay.jobs import audit, batch
 
 
 @pytest.mark.parametrize('progress', [True, False])
 def test_run_uses_ir_default_and_keeps_stdout_machine_readable(monkeypatch, capsys, tmp_path, progress):
     def run(config, root, *, on_progress):
-        assert config['sources'][0]['manifest'].endswith('replay-regression-victories-v2/manifest.json')
+        assert config['sources'][0]['manifest'].endswith('replays-v7/acquisition.sqlite3')
         assert config['output'] == str(tmp_path)
         assert config['workers'] == 3
         assert not config['reuse']
@@ -35,8 +37,8 @@ def test_run_uses_ir_default_and_keeps_stdout_machine_readable(monkeypatch, caps
 
 @pytest.mark.parametrize('errors', [0, 1])
 def test_audit_uses_same_output_and_progress_interface(monkeypatch, capsys, tmp_path, errors):
-    (tmp_path / 'run.json').write_text('{}')
-    (tmp_path / 'status.json').write_text('{}')
+    write_json(tmp_path / 'run.json', {})
+    write_json(tmp_path / 'status.json', {})
     def inspect(args, *, on_progress):
         assert args.run == tmp_path
         assert args.output == tmp_path / 'regression.json'
@@ -56,8 +58,8 @@ def test_audit_uses_same_output_and_progress_interface(monkeypatch, capsys, tmp_
 
 
 def test_status_reads_existing_ir_output_without_running_workers(tmp_path, capsys):
-    (tmp_path / 'run.json').write_text(json.dumps({'format': batch.RUN_FORMAT}))
-    (tmp_path / 'status.json').write_text(json.dumps({'summary': {'sources': 2}, 'rows': []}))
+    write_json(tmp_path / 'run.json', {'format': batch.RUN_FORMAT})
+    write_json(tmp_path / 'status.json', {'summary': {'sources': 2}, 'rows': []})
     assert main(['status', '--output', str(tmp_path)]) == 0
     assert json.loads(capsys.readouterr().out) == {'sources': 2}
 
@@ -98,7 +100,8 @@ def test_missing_batch_explains_how_to_start_without_creating_output(command, tm
 
 
 @pytest.mark.parametrize('override', [False, True])
-def test_single_package_uses_config_runtime_without_batch_output(monkeypatch, tmp_path, override):
+@pytest.mark.parametrize('records', [False, True])
+def test_single_package_uses_config_runtime_without_batch_output(monkeypatch, tmp_path, override, records):
     import os
 
     from cli import replay
@@ -118,15 +121,18 @@ def test_single_package_uses_config_runtime_without_batch_output(monkeypatch, tm
         assert path == package
         assert engine == expected_engine
         assert os.environ['AUTOSPIRE_DOTNET'] == str(expected_dotnet)
-        assert kwargs == {}
+        assert kwargs == {'retain_observations': records}
         return {'verification_status': 'passed', 'records': []}
 
     monkeypatch.setattr(replay, 'replay_package', execute)
     args = ['replay', '--config', 'run.yaml', '--package', str(package)]
+    if records:
+        args += ['--records', str(tmp_path / 'records.json')]
     if override:
         args += ['--engine', 'override-engine', '--dotnet', 'override-dotnet']
     assert main(args) == 0
     assert package.read_text() == 'original package'
+    assert (tmp_path / 'records.json').exists() is records
     assert not (tmp_path / 'batch-output').exists()
 
 
@@ -139,7 +145,7 @@ def test_batch_optimization_flags_override_shared_config(monkeypatch, tmp_path):
         return {'source_count': 40}
 
     monkeypatch.setattr(batch, 'check_batch', check)
-    assert main(['check', '--config', 'configs/replays/process-reuse.yaml',
+    assert main(['check', '--config', 'configs/replays/ir-sql.yaml',
                  '--no-session-reuse', '--no-cache-adjacent', '--replay-evidence-profile', 'full',
                  '--probe-cache', str(tmp_path / 'probe')]) == 0
 
@@ -152,8 +158,8 @@ def test_runs_and_reports_select_latest_or_explicit_run(tmp_path, capsys):
     for name, count in [('20261016-a', 1), ('20261016-b', 2)]:
         run = output / 'runs' / name
         run.mkdir(parents=True)
-        (run / 'run.json').write_text(json.dumps(dict(format=batch.RUN_FORMAT, snapshot='shared')))
-        (run / 'status.json').write_text(json.dumps(dict(summary=dict(sources=count), rows=[])))
+        write_json(run / 'run.json', dict(format=batch.RUN_FORMAT, snapshot='shared'))
+        write_json(run / 'status.json', dict(summary=dict(sources=count), rows=[]))
     assert main(['runs', '--config', str(config)]) == 0
     assert [r['run_id'] for r in json.loads(capsys.readouterr().out)] == ['20261016-b', '20261016-a']
     assert main(['status', '--config', str(config)]) == 0
@@ -169,7 +175,7 @@ def test_resume_uses_saved_configuration_and_same_directory(monkeypatch, tmp_pat
     run = tmp_path/'root/runs/saved'
     run.mkdir(parents=True)
     saved = dict(output=str(run), marker='original 399 source configuration')
-    (run/'run.json').write_text(json.dumps(dict(format=batch.RUN_FORMAT, snapshot='snapshot', config=saved)))
+    write_json(run / 'run.json', dict(format=batch.RUN_FORMAT, snapshot='snapshot', config=saved))
 
     def resume(config, root, *, on_progress, resume):
         assert resume and config == saved
@@ -185,3 +191,18 @@ def test_removed_batch_verification_options(args):
     with pytest.raises(SystemExit) as error:
         main(args)
     assert error.value.code == 2
+
+
+def test_sql_resume_uses_database_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    saved = dict(output=str(tmp_path), marker='SQL configuration')
+    write_json(tmp_path / 'run.json', dict(format=batch.RUN_FORMAT, config=saved))
+
+    def resume(config: dict[str, object], root: Path, **kwargs: object) -> dict[str, object]:
+        assert config == saved and kwargs['resume'] is True
+        return dict(output=str(tmp_path), summary=dict(sources=1))
+
+    monkeypatch.setattr(batch, 'run_batch', resume)
+    assert main(['resume', '--output', str(tmp_path), '--no-progress']) == 0
+    assert json.loads(capsys.readouterr().out)['sources'] == 1

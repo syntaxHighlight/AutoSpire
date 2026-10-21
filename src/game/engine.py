@@ -273,6 +273,11 @@ class EngineClient:
                     raise ProtocolError(
                         "replay checkpoints require explicit first-start enablement"
                     )
+            if operation == "replay_colorless_options":
+                if (not self.allow_replay_checkpoints or not self._replay_checkpoints_started
+                        or set(command) != {"cmd", "potion_index"}
+                        or type(command["potion_index"]) is not int or command["potion_index"] < 0):
+                    raise ProtocolError("colorless preview requires a private replay session")
             if operation == "replay_crystal_rewards":
                 if (not (self.allow_replay_checkpoints and self._replay_checkpoints_started
                          or self.allow_debug and self.current and self.current.get("replay_evidence"))
@@ -317,7 +322,7 @@ class EngineClient:
                 operation
                 not in {"start_run", "action", "replay_action", "advance", "get_map", "quit", "restore_replay_checkpoint",
                         "restore_reconstruction_checkpoint", "reload_reconstruction_checkpoint",
-                        "import_reconstruction_reload", "end_replay_session", "replay_crystal_rewards",
+                        "import_reconstruction_reload", "end_replay_session", "replay_crystal_rewards", "replay_colorless_options",
                         "capture_search_checkpoint", "import_search_checkpoint"}
                 and not self.allow_debug
             ):
@@ -373,7 +378,7 @@ class EngineClient:
                     self._replay_checkpoints_started = checkpoint_start
                     self._replay_reconstruction_started = reconstruction_start
                 self.current = (
-                    previous if command.get("cmd") in {"get_map", "autospire_catalog", "replay_crystal_rewards", "capture_search_checkpoint"}
+                    previous if command.get("cmd") in {"get_map", "autospire_catalog", "replay_crystal_rewards", "replay_colorless_options", "capture_search_checkpoint"}
                     or response.get('type') == 'reconstruction_transfer' else response
                 )
                 return response

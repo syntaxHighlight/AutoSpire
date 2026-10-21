@@ -19,16 +19,24 @@ REPLAY_ALLOWED = {
     "source": {"source", "snapshot"},
     "ingestion": {"ingestion", "source"},
     "playback": {"playback", "ir", "package", "runtime", "snapshot"},
-    "compilation": {"compilation", "source", "playback", "ir", "package", "runtime", "snapshot"},
-    "jobs": {"jobs", "compilation", "source", "playback", "ir", "package", "runtime", "snapshot"},
-    "package": {"package", "ir", "playback", "runtime"},
+    "compilation": {"compilation", "source", "playback", "ir", "package", "runtime", "snapshot", "artifacts"},
+    "jobs": {"jobs", "compilation", "source", "playback", "ir", "package", "runtime", "snapshot", "artifacts"},
+    "package": {"package", "ir", "playback", "runtime", "artifacts"},
+    "artifacts": {"artifacts", "snapshot"},
     "runtime": {"runtime", "playback", "snapshot"},
     "snapshot": {"snapshot"},
     "config": {"config"},
     "ir": {"ir"},
 }
 # The dataset adapter reads admitted sources, packages and observation projections.
-TRAINING_REPLAY_READS = {"replay.source.admission", "replay.package", "replay.playback.projection"}
+TRAINING_REPLAY_READS = {"replay.source.admission", "replay.source.storage", "replay.package",
+                         "replay.artifacts.content_hash", "replay.playback.projection"}
+# The offline exporter reads pinned publications and invokes frozen playback;
+# it must never depend on the compiler or mutate acquisition state.
+PREPROCESSING_REPLAY_READS = {"replay.artifacts", "replay.package", "replay.snapshot",
+                              "replay.runtime", "replay.source.storage",
+                              "replay.playback.package", "replay.playback.verification",
+                              "replay.playback.execution"}
 
 
 def imports(path: Path) -> Iterator[tuple[str, int]]:
@@ -66,6 +74,10 @@ def test_package_dependencies_follow_the_declared_direction() -> None:
             if (relative.as_posix() == "training/data/replay.py"
                     and any(name == module or name.startswith(module + ".")
                             for module in TRAINING_REPLAY_READS)):
+                continue
+            if (relative.parts[:2] == ('training', 'preprocessing')
+                    and any(name == module or name.startswith(module + '.')
+                            for module in PREPROCESSING_REPLAY_READS)):
                 continue
             violations.append(f"{location}: {owner} -> {name}")
     assert not violations, "\n".join(violations)

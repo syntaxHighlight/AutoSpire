@@ -1,15 +1,15 @@
 """Archive v6/v7 journals independently of replay or training eligibility.
 
-The archive manifest is deliberately not a conversion manifest. Gameplay mods,
+The archive database does not imply conversion eligibility. Gameplay mods,
 missing environment evidence, console commands and partial captures are retained
 as evidence, never silently promoted to training candidates.
-Source screening shares the archive parse pass. candidates-manifest.json lists
-only sources passing preliminary screening; engine validation is still required.
-Resuming also refreshes screening of existing archives during checksum verification.
+Source screening shares the archive parse pass and is stored with the source;
+engine validation is still required.
+Resuming reuses committed archives without rereading their contents.
 
 For local v0.111.0-v7 acquisition, use --game-version v0.111.0
---recorder-version 7 --refresh-index. Repeating the command verifies and reuses
-completed files. --submitted-since optionally excludes earlier upload dates.
+--recorder-version 7 --refresh-index. Repeating the command reuses
+committed journals. --submitted-since optionally excludes earlier upload dates.
 """
 
 import argparse
@@ -18,14 +18,14 @@ from pathlib import Path
 from replay.ingestion.archival import collect_archive
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--game-version", choices=("v0.110.0", "v0.111.0"), required=True)
-    parser.add_argument("--cache-manifest", type=Path, action="append", default=[])
-    parser.add_argument("--source-index", type=Path)
     parser.add_argument(
-        "--refresh-index", action="store_true", help="Discover newly listed sources"
+        "--refresh-index",
+        action="store_true",
+        help="Discover newest sources through the timestamp group of previously indexed sources",
     )
     parser.add_argument("--api-key-file", type=Path, help="Private local key file; never logged")
     parser.add_argument(

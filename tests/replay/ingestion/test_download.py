@@ -7,12 +7,15 @@ import json
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 
 from replay.ingestion import acquisition, download, journal
+from replay.ingestion.store import DATABASE_NAME, Store
 from replay.source.version import LEGACY_BUILD_ALIAS
 
 
@@ -81,20 +84,16 @@ def test_missing_end_is_pending_not_ready():
         checker.finish()
 
 
-def test_cache_integrity_checked_even_for_rejected_header(tmp_path):
+def test_stored_journal_rescreens_rejected_header_and_rejects_invalid_gzip():
     h = header()
     h["player_count"] = 2
     raw = json.dumps(h).encode() + b"\n" + b'{"t":"end"}\n'
-    path = tmp_path / "source.gz"
-    path.write_bytes(gzip.compress(raw))
     assert (
-        journal.cached_journal(
-            path, hashlib.sha256(raw).hexdigest(), journal_factory=journal.TrainingJournal
-        ).reason
+        journal.stored_journal(gzip.compress(raw), journal_factory=journal.TrainingJournal).reason
         == "multiplayer"
     )
-    with pytest.raises(ValueError, match="checksum_mismatch"):
-        journal.cached_journal(path, "incorrect", journal_factory=journal.TrainingJournal)
+    with pytest.raises(gzip.BadGzipFile):
+        journal.stored_journal(b"bad gzip", journal_factory=journal.TrainingJournal)
 
 
 def test_proxy_header_block_and_retry_after(tmp_path):
@@ -242,7 +241,13 @@ def test_concurrent_workers_share_request_spacing_and_backoff(tmp_path):
 
 def replay_rows(count):
     return [
-        dict(run_hash=f"{i:016x}", build_id="v0.111.0", floors_reached=i, was_abandoned=False)
+        dict(
+            run_hash=f"{i:016x}",
+            build_id="v0.111.0",
+            floors_reached=i,
+            was_abandoned=False,
+            submitted_at=(datetime(2026, 10, 19, tzinfo=UTC) - timedelta(seconds=i)).isoformat(),
+        )
         for i in range(1, count + 1)
     ]
 
@@ -306,19 +311,20 @@ def test_refresh_index_reuses_screening_and_records_source_metadata(
     rows = replay_rows(2)
     index = new_index()
     index.update({"runs": {rows[0]["run_hash"]: rows[0]}, "pass": 2, "complete": True})
-    acquisition.save(tmp_path / "index.json", index)
     previous_raw = json.dumps(header()).encode() + b'\n{"t":"end","capture_status":"complete"}\n'
-    previous_source = tmp_path / "existing.gz"
-    previous_source.write_bytes(gzip.compress(previous_raw))
+    previous_compressed = gzip.compress(previous_raw, mtime=0)
     retained = dict(
         status="ready",
-        path=str(previous_source),
         sha256=hashlib.sha256(previous_raw).hexdigest(),
         bytes=len(previous_raw),
     )
-    acquisition.save(tmp_path / "screening.json", {rows[0]["run_hash"]: retained})
-    cache_manifest = tmp_path / "cache.json"
-    acquisition.save(cache_manifest, {"runs": []})
+    with closing(Store(tmp_path / DATABASE_NAME)) as store:
+        store.initialize(
+            index,
+            {rows[0]["run_hash"]: retained},
+            "screening.json",
+            journals=[(rows[0]["run_hash"], previous_compressed)],
+        )
     source_header = header()
     source_header.update(build_id="v0.111.0", mods=[{"affects_gameplay": gameplay_mod}])
 
@@ -351,15 +357,15 @@ def test_refresh_index_reuses_screening_and_records_source_metadata(
             "download",
             "--output",
             str(tmp_path),
-            "--cache-manifest",
-            str(cache_manifest),
             "--refresh-index",
         ],
     )
     download.main()
-    assert client.pages == [1, 1]
+    assert client.pages == [1]
     assert client.sources == ["/api/runs/0000000000000002/replay"]
-    state = json.loads((tmp_path / "screening.json").read_text())
+    with closing(Store(tmp_path / DATABASE_NAME)) as store:
+        refreshed, state = store.load("screening.json")
+        assert store.read_journal(rows[0]["run_hash"]) == previous_compressed
     assert state[rows[0]["run_hash"]] == retained
     screened = state[rows[1]["run_hash"]]
     assert screened["build_id"] == "v0.111.0"
@@ -370,9 +376,10 @@ def test_refresh_index_reuses_screening_and_records_source_metadata(
         assert "capture_status" not in screened
     else:
         assert screened["capture_status"] == "complete"
-    refreshed = json.loads((tmp_path / "index.json").read_text())
     assert refreshed["refreshed_at"]
     assert refreshed["runs"][rows[0]["run_hash"]]["floors_reached"] == 1
+    assert not (tmp_path / "raw").exists()
+    assert not list(tmp_path.glob("*.json"))
 
 
 @pytest.mark.parametrize("policy", [journal.TrainingJournal, journal.ArchiveJournal])

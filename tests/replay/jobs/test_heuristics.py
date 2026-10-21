@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+from replay.artifacts import write_json
 from replay.compilation.heuristics import discover_successes, load_successes, rank_candidates
 from replay.package import PACKAGE_FORMAT
 from replay.playback.verification import digest
@@ -39,17 +40,17 @@ def test_history_requires_executed_complete_same_engine_and_unique_sources(tmp_p
         path = tmp_path / f'{index}.json'
         path.write_text(json.dumps(package))
         rows.append(dict(compile_status='complete', verification_status='passed' if status.startswith('verified_') else 'not_run', package=str(path)))
-    (tmp_path / 'status.json').write_text(json.dumps(dict(rows=rows)))
+    write_json(tmp_path / 'status.json', dict(rows=rows))
     successes = load_successes(tmp_path, 'current')
     assert len(successes) == 1
     assert successes[0]['source_sha256'] == 'a'
 
     sibling = tmp_path / 'sibling'
     sibling.mkdir()
-    (sibling / 'status.json').write_text(json.dumps(dict(rows=rows)))
+    write_json(sibling / 'status.json', dict(rows=rows))
     duplicate = tmp_path / 'duplicate'
     duplicate.mkdir()
-    (duplicate / 'status.json').write_text(json.dumps(dict(rows=rows)))
+    write_json(duplicate / 'status.json', dict(rows=rows))
     stale = tmp_path / 'stale'
     stale.mkdir()
     (stale / 'status.json').write_text('broken json')

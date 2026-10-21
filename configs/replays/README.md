@@ -2,6 +2,8 @@
 
 后续批次回归共用一份 YAML，通过 `scripts/replay.py` 执行。相对配置路径和 YAML 内路径以仓库根目录为基准；显式命令行参数覆盖 YAML，未指定的参数保留配置值。
 
+默认配置 `ir-sql.yaml` 直接读取下载数据库，通过初筛的 v7 来源均会进入批次；成果只写 SQL。
+
 已验证的进程复用组合见 `process-reuse.yaml`。修改 `sources` 选择来源集合，修改 `output` 隔离实验结果；并发、预算、初始化和优化开关也放在同一文件中。
 
 ```sh
@@ -29,7 +31,7 @@
   --output .local/data/replay/full-fresh-comparison
 ```
 
-该命令保留 YAML 中的 probe_cache。若要测完全无缓存基线，另存一份 YAML 并设置 `probe_cache: null`、`reuse: false`，避免把探测缓存或包缓存混入对照。`reuse` 表示包复用，`session_reuse` 表示进程内会话复用。
+该命令保留 YAML 中的 probe_cache（最终初始化推断结果缓存，中间候选不落盘）。若要测完全无持久缓存基线，另存一份 YAML 并设置 `probe_cache: null`、`reuse: false`，避免把初始化结果缓存或包缓存混入对照。`reuse` 表示包复用，`session_reuse` 表示进程内会话复用。
 
 这些入口用于真实回放回归；pytest 单元测试继续使用各自隔离的测试数据，不受运行配置影响。
 
@@ -43,7 +45,7 @@ output_mode: runs
 snapshot_store: .local/data/replay/shared
 ```
 
-每次 `run` 自动创建 `output/runs/<运行ID>/`，分别保存 `run.json`、`status.json`、包和诊断结果；命令的 JSON 输出包含实际目录和运行 ID。运行 ID 使用 UTC 时间加随机后缀，无须手动改路径。旧的结果目录不会迁移或覆盖。
+每次 `run` 自动创建 `output/runs/<运行ID>/`，通过 `replay.sqlite3` 保存运行元数据、状态、IR 包和审计结果；命令的 JSON 输出包含实际目录和运行 ID。运行 ID 使用 UTC 时间加随机后缀，无须手动改路径。旧的结果目录不会迁移或覆盖。
 
 冻结的源码和引擎位于 `snapshot_store/snapshots/<内容摘要>/`。相同内容跨运行、跨配置共享，内容变化生成新快照；并发发布加锁，复用前校验内容，损坏报错。不同配置填写相同 `snapshot_store` 即可共享。未指定时，多次运行模式使用 output 根目录作为存储位置。
 
@@ -51,7 +53,7 @@ snapshot_store: .local/data/replay/shared
 # 列出该配置的历次运行，最近启动的在前
 .venv/bin/python scripts/replay.py runs --config configs/replays/process-reuse.yaml
 
-# 默认查询最近启动且已写入 run.json 的运行（它可能仍在进行）
+# 默认查询最近启动且已在 SQL 写入运行元数据的运行（它可能仍在进行）
 .venv/bin/python scripts/replay.py report --config configs/replays/process-reuse.yaml
 
 # 精确查询或审计某一次；运行 ID 从 runs 输出取得
@@ -70,6 +72,6 @@ snapshot_store: .local/data/replay/shared
 .venv/bin/python scripts/replay.py resume --config configs/replays/process-reuse.yaml --run-id <运行ID>
 ```
 
-`resume` 使用该次 `run.json` 中保存的配置和来源集合，当前 YAML 只用于定位运行根目录；省略运行 ID 时选择最近一次。它保留已记录结果，未处理来源继续构建，旧版候选须先完成直接发布迁移，已记录的失败不自动重试。运行目录仍被占用时拒绝续跑。运行时身份、来源输入或保存配置不一致时明确拒绝，不能把不同版本混入同一批次。
+`resume` 使用该次数据库中保存的配置和来源集合，当前 YAML 只用于定位运行根目录；省略运行 ID 时选择最近一次。它保留已记录结果，未处理来源继续构建，已记录的失败不自动重试。运行目录仍被占用时拒绝续跑。运行时身份、来源输入或保存配置不一致时明确拒绝，不能把不同版本混入同一批次。
 
 构建过程中已在原生引擎执行并确认的 IR 直接发布。日常配置不再接受 `verify`，命令行不再提供 `--verify`、`--no-verify` 或 `validate`。批次报告不记录额外验收状态或耗时；`audit` 和 `replay` 保留为显式开发审计/复播入口，底层独立复播实现暂留。

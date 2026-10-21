@@ -2,9 +2,10 @@
 
 import collections
 import signal
+import time
 from collections.abc import Iterable, Iterator, Mapping
+from pathlib import Path
 from types import FrameType, TracebackType
-from typing import Any
 
 from rich.console import Console, Group
 from rich.live import Live
@@ -21,6 +22,8 @@ from rich.progress import (
 )
 from rich.table import Table
 from rich.text import Text
+
+from monitoring.tracking import RunStatus
 
 
 class TrainingCountColumn(ProgressColumn):
@@ -46,10 +49,41 @@ class TrainingUI:
         self.task = self.progress.add_task("准备", total=None)
         self.messages: collections.deque[str] = collections.deque(maxlen=6)
         self.metrics: dict[str, str] = {}
+        self.metadata: dict[str, object] = {}
+        self.status: RunStatus | None = None
+        self.started = time.monotonic()
+        self.last_status_error: str | None = None
         self.live = Live(self.render(), console=self.console, refresh_per_second=4)
         self.stop_requested = False
         self.defer_interrupt = False
-        self.previous_handler: Any = None
+        self.previous_handler = signal.getsignal(signal.SIGINT)
+
+    def configure(self, *, output: Path | None = None, **metadata: object) -> None:
+        """Set experiment/device/parameters/scene_width/trace_width/dashboard metadata.
+
+        Providing output enables atomic saved status. Existing callers may keep
+        using stage/summary/update without configuring a persistent run.
+        """
+        self.metadata.update(metadata)
+        if output is not None:
+            self.status = RunStatus(output)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        if self.status is not None:
+            task = self.progress.tasks[self.task]
+            try:
+                self.status.update(stage=task.description, completed=task.completed,
+                                   total=task.total, elapsed_seconds=time.monotonic()-self.started,
+                                   metadata=self.metadata, metrics=self.metrics,
+                                   messages=list(self.messages), stop_requested=self.stop_requested)
+            except (OSError, TypeError, ValueError) as exc:
+                message = f"训练状态保存失败：{exc}"
+                if message != self.last_status_error:
+                    self.messages.append(message)
+                    self.console.print(message, style="yellow")
+                    self.last_status_error = message
+        self.live.update(self.render())
 
     def render(self) -> Group:
         panels = [Panel(Text("\n".join(self.messages)), title="训练日志")]
@@ -60,30 +94,42 @@ class TrainingUI:
             for key, value in self.metrics.items():
                 table.add_row(Text(key), Text(value))
             panels.insert(0, Panel(table, title="训练状态与学习效果"))
-        return Group(self.progress, *panels)
+        header = Table.grid(padding=(0, 2), expand=True)
+        header.add_column(style="cyan", no_wrap=True)
+        header.add_column(ratio=1, overflow="fold")
+        for key, label in (("experiment", "实验"), ("device", "设备"),
+                           ("parameters", "参数量"), ("scene_width", "Scene 宽度"),
+                           ("trace_width", "Trace 宽度")):
+            if key in self.metadata:
+                header.add_row(label, Text(str(self.metadata[key])))
+        dashboard = self.metadata.get("dashboard")
+        if isinstance(dashboard, str):
+            header.add_row("Trackio", Text(dashboard, style=f"link {dashboard}"))
+        return Group(Panel(header, title="训练实验"), self.progress, *panels)
 
     def log(self, message: str) -> None:
         self.messages.append(message)
-        self.live.update(self.render())
+        self._refresh()
 
     def summary(self, values: Mapping[str, object]) -> None:
         """Update persistent named metrics; pre-format percentages at the caller."""
         self.metrics.update({key: str(value) for key, value in values.items()})
-        self.live.update(self.render())
+        self._refresh()
 
     def stage(self, label: str, total: float | None = None, completed: float = 0) -> None:
         self.progress.reset(self.task, description=label, total=total, completed=int(completed))
-        self.live.update(self.render())
+        self._refresh()
 
     def update(self, completed: float | None = None, *, advance: float | None = None) -> None:
         self.progress.update(self.task, completed=completed, advance=advance)
-        self.live.update(self.render())
+        self._refresh()
 
     def track[T](self, source: Iterable[T], label: str,
                  total: float | None = None) -> Iterator[T]:
         self.stage(label, total)
         for item in source:
             yield item
+            del item
             self.update(advance=1)
 
     def interrupt(self, signum: int, frame: FrameType | None) -> None:

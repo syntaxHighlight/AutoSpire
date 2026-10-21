@@ -1,14 +1,14 @@
 """Frozen, source-deduplicated success hints; never change candidate eligibility."""
 
-import json
 from pathlib import Path
 from typing import Any
 
+from replay.artifacts import DATABASE_NAME, read_json
 from replay.package import read_package
 
 
 def load_successes(batch: Path, engine_identity: str) -> list[dict[str, Any]]:
-    rows = json.loads((batch / 'status.json').read_text())['rows']
+    rows = read_json(batch / 'status.json')['rows']
     successes: dict[str, dict[str, Any]] = {}
     for row in sorted(rows, key=lambda r: str(r.get('package', ''))):
         if row.get('compile_status') != 'complete':
@@ -36,9 +36,10 @@ def package_success(package: dict[str, Any], engine_identity: str) -> dict[str, 
 def discover_successes(parent: Path, engine_identity: str) -> list[dict[str, Any]]:
     """Best-effort warm start from sibling batches, deduplicated across batches."""
     successes: dict[str, dict[str, Any]] = {}
-    for status in sorted(parent.glob('*/status.json')):
+    batches = {path.parent for path in parent.glob(f'*/{DATABASE_NAME}')}
+    for batch in sorted(batches):
         try:
-            records = load_successes(status.parent, engine_identity)
+            records = load_successes(batch, engine_identity)
         except (OSError, ValueError, KeyError, TypeError):
             continue  # Automatically discovered stale batches are optional hints.
         for record in records:
@@ -51,6 +52,8 @@ def rank_candidates(candidates: list[tuple[str, ...]], history: list[dict[str, A
     prefix = character.upper()
     if domain == 'card':
         nodes = {prefix + str(i) + '_EPOCH' for i in (2, 5, 7)}
+    elif domain == 'colorless':
+        nodes = {f'COLORLESS{i}_EPOCH' for i in range(1, 6)}
     elif domain == 'potion':
         nodes = {prefix + '4_EPOCH', 'POTION1_EPOCH', 'POTION2_EPOCH'}
     elif domain == 'encounter':

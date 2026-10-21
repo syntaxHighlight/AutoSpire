@@ -33,9 +33,11 @@ def isolated_replay(package_path: Path, engine: Path) -> dict[str, Any]:
 
     sys.meta_path.insert(0, NoCompiler())
     sys.addaudithook(deny_sources)
-    from replay.playback.package import replay_package
+    from replay.playback import package as playback
 
-    result = replay_package(package_path, engine, retain_observations=False)
+    # Older frozen runtimes exposed their audit as replay_package.
+    audit_package = getattr(playback, 'audit_package', playback.replay_package)
+    result = audit_package(package_path, engine, retain_observations=False)
     return dict(status=result['replay_status'], seconds=result['replay_seconds'],
                 digest=result['digest'], completed_combats=result['completed_combats'],
                 actual_actions=result['actions'], external_actions=result['external_actions'],

@@ -1,11 +1,12 @@
 """Separate batch results while retaining a shared content-addressed runtime store."""
 
-import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+
+from replay.artifacts import exists, read_json
 
 
 def allocate_run(config: dict[str, Any]) -> dict[str, Any]:
@@ -24,9 +25,12 @@ def allocate_run(config: dict[str, Any]) -> dict[str, Any]:
 
 def list_runs(output: Path) -> list[dict[str, str]]:
     records = []
-    for path in sorted((output / 'runs').glob('*/run.json'), reverse=True):
+    for directory in sorted((output / 'runs').glob('*'), reverse=True):
+        path = directory / 'run.json'
+        if not directory.is_dir() or not exists(path):
+            continue
         # Only published run metadata counts; an allocated/preflight-failed directory does not.
-        run = json.loads(path.read_text())
+        run = read_json(path)
         if run.get('format') == 'autospire-ir-batch-v1':
             records.append(dict(run_id=path.parent.name, output=str(path.parent),
                                 snapshot=run['snapshot']))
@@ -38,10 +42,10 @@ def resolve_run(output: Path, run_id: str | None = None, *, prefer_latest: bool 
         if not re.fullmatch(r'[a-zA-Z0-9_.-]+', run_id) or run_id in {'.', '..'}:
             raise ValueError('invalid run ID')
         selected = output / 'runs' / run_id
-        if not (selected / 'run.json').is_file():
+        if not exists(selected / 'run.json'):
             raise ValueError(f'没有运行记录：{selected}')
         return selected
-    if not prefer_latest and (output / 'run.json').is_file():
+    if not prefer_latest and exists(output / 'run.json'):
         return output
     records = list_runs(output)
     return Path(records[0]['output']) if records else output

@@ -4,12 +4,46 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import cache
 from typing import cast
 
 import torch
 from torch import Tensor, nn
 
 from game.wire import Availability
+
+
+@cache
+def _digit_powers(width: int, device: torch.device) -> Tensor:
+    return 10 ** torch.arange(width, dtype=torch.int64, device=device)
+
+
+def decimal_components(value: int | Decimal) -> tuple[int, int, int]:
+    """Validate an exact .NET decimal; return coefficient, sign index and scale.
+
+    This also lets shallow prepared inputs validate without allocating tensors.
+    Zero keeps its source scale, while its sign index is always the neutral 1.
+    """
+    if type(value) not in (int, Decimal):
+        raise ValueError("decimal input must be exact")
+    decimal = Decimal(value)
+    if not decimal.is_finite():
+        raise ValueError("nonfinite decimal")
+    sign, coefficient_digits, exponent = decimal.as_tuple()
+    assert isinstance(exponent, int)
+    coefficient = int("".join(map(str, coefficient_digits)))
+    # Avoid Decimal.normalize(), which may round a 29-digit .NET coefficient.
+    while exponent < 0 and coefficient and coefficient % 10 == 0:
+        coefficient //= 10
+        exponent += 1
+    if exponent > 0:
+        if exponent > 28:
+            raise ValueError("decimal outside source range")
+        coefficient *= 10**exponent
+        exponent = 0
+    if not 0 <= -exponent <= 28 or coefficient >= 2**96:
+        raise ValueError("decimal outside source range")
+    return coefficient, 1 if coefficient == 0 else 0 if sign else 2, -exponent
 
 
 @dataclass(frozen=True)
@@ -59,9 +93,11 @@ class DecimalCodec:
     ) -> PackedDecimal:
         if len(values) != len(statuses):
             raise ValueError("value/status length mismatch")
-        digits = []
-        signs = []
-        scales = []
+        if not values:
+            empty = torch.empty(0, dtype=torch.int64)
+            return PackedDecimal(empty, empty.reshape(0, 29), empty, empty,
+                                 torch.empty((0, 2), dtype=torch.float32))
+        components = []
         magnitudes = []
         for value, status in zip(values, statuses, strict=True):
             if not isinstance(status, Availability):
@@ -73,33 +109,21 @@ class DecimalCodec:
             if type(value) not in (int, Decimal):
                 raise ValueError("decimal input must be exact")
             assert isinstance(value, (int, Decimal))
-            decimal = Decimal(value)
-            if not decimal.is_finite():
-                raise ValueError("nonfinite decimal")
-            sign, coefficient_digits, exponent = decimal.as_tuple()
-            assert isinstance(exponent, int)
-            coefficient = int("".join(map(str, coefficient_digits)))
-            # Avoid Decimal.normalize(), which may round a 29-digit .NET coefficient.
-            while exponent < 0 and coefficient and coefficient % 10 == 0:
-                coefficient //= 10
-                exponent += 1
-            if exponent > 0:
-                if exponent > 28:
-                    raise ValueError("decimal outside source range")
-                coefficient *= 10**exponent
-                exponent = 0
-            if not 0 <= -exponent <= 28 or coefficient >= 2**96:
-                raise ValueError("decimal outside source range")
-            digits.append([(coefficient // 10**i) % 10 for i in range(29)])
-            signs.append(1 if coefficient == 0 else 0 if sign else 2)
-            scales.append(-exponent)
-            magnitudes.append(float(decimal) / self.scale)
+            coefficient, sign, scale = decimal_components(value)
+            # Two base-10**15 limbs fit int64 even for a full 96-bit coefficient.
+            # Keep the low limb first to extract all little-endian digits at once.
+            high, low = divmod(coefficient, 10**15)
+            components.append((status, sign, scale, low, high))
+            magnitudes.append(float(value) / self.scale)
+        metadata = torch.tensor(components, dtype=torch.int64).reshape(-1, 5)
+        digits = metadata[:, 3:, None] // _digit_powers(15, metadata.device)
+        digits.remainder_(10)
         magnitude = torch.tensor(magnitudes, dtype=torch.float32)
         return PackedDecimal(
-            torch.tensor(list(statuses), dtype=torch.int64),
-            torch.tensor(digits, dtype=torch.int64).reshape(-1, 29),
-            torch.tensor(signs, dtype=torch.int64),
-            torch.tensor(scales, dtype=torch.int64),
+            metadata[:, 0],
+            digits.reshape(-1, 30)[:, :29],
+            metadata[:, 1],
+            metadata[:, 2],
             torch.stack((magnitude, magnitude.sign() * magnitude.abs().log1p()), -1),
         )
 
@@ -118,6 +142,7 @@ class NumberCodec:
         if len(values) != len(statuses):
             raise ValueError("value/status length mismatch")
         raw: list[int] = []
+        limit = 2 ** (self.bits - 1)
         for value, status in zip(values, statuses, strict=True):
             if not isinstance(status, Availability):
                 raise ValueError("invalid availability")
@@ -125,7 +150,7 @@ class NumberCodec:
                 if type(value) is not int:
                     raise ValueError("known value must be an exact integer")
                 assert value is not None
-                if not -(2 ** (self.bits - 1)) <= value < 2 ** (self.bits - 1):
+                if not -limit <= value < limit:
                     raise ValueError("integer outside field range")
                 raw.append(value)
             else:
@@ -135,8 +160,8 @@ class NumberCodec:
         integers = torch.tensor(raw, dtype=torch.int64)
         status_tensor = torch.tensor(list(statuses), dtype=torch.int64)
         # Integer arithmetic occurs on CPU before transfer to MPS.
-        powers = 10 ** torch.arange(self.width, dtype=torch.int64)
-        digits = (integers.abs().unsqueeze(-1) // powers) % 10
+        digits = integers.abs().unsqueeze(-1) // _digit_powers(self.width, integers.device)
+        digits.remainder_(10)
         magnitude = integers.to(torch.float32) / self.scale
         quantity = torch.stack((magnitude, magnitude.sign() * magnitude.abs().log1p()), -1)
         return PackedNumber(integers, status_tensor, digits, integers.sign() + 1, quantity)

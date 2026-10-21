@@ -233,7 +233,8 @@ def rank_treasure_candidates(candidates: list[tuple[str, ...]], positions: list[
                              character: str) -> list[tuple[str, ...]]:
     """Opening shared-bag order is a retry hint, never an actual-grant prediction."""
     prefix = character.upper()
-    independent = {prefix + str(i) + '_EPOCH' for i in (2, 4, 5, 7)} | {'POTION1_EPOCH', 'POTION2_EPOCH'}
+    independent = ({prefix + str(i) + '_EPOCH' for i in (2, 4, 5, 7)} | {'POTION1_EPOCH', 'POTION2_EPOCH'}
+                   | {f'COLORLESS{i}_EPOCH' for i in range(1, 6)})
     ranks = {frozenset(row['locked_epochs']): row['position'] for row in positions if row['position'] >= 0}
     return sorted(candidates, key=lambda c: ranks.get(frozenset(c)-independent, float('inf')))
 
@@ -258,6 +259,36 @@ def infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engi
                          *, timeout: float, preparation: SourcePreparation | None = None,
                          probe_cache: ProbeCache | None = None,
                          before_probe: Callable[[], None] | None = None) -> tuple[list[str] | None, dict[str, Any]]:
+    """Reuse a complete inference, never persist speculative native candidate rows."""
+    from replay.playback.verification import digest
+    from replay.runtime import CODE, source_files
+    from replay.snapshot import file_hash
+
+    binding = None
+    if probe_cache is not None and probe_cache.directory is not None:
+        binding = dict(source=digest(logs), start=start,
+                       implementation=digest({name: file_hash(path) for name, path in
+                                              source_files(CODE['compiler']).items()}))
+        found = probe_cache.load_result(binding)
+        if found is not None:
+            return found
+    # Native rows are scoped to this inference even when a caller reuses its cache object.
+    rows = ProbeCache(None, {} if probe_cache is None else probe_cache.identity)
+    locked, evidence = _infer_initialization(
+        logs, start, engine, timeout=timeout, preparation=preparation,
+        probe_cache=rows, before_probe=before_probe)
+    if (binding is not None and probe_cache is not None and locked is not None
+            and evidence.get('origin') == 'inferred'
+            and not any(key.endswith('_fallback') for key in evidence)):
+        probe_cache.save_result(binding, locked, evidence)
+    return locked, evidence
+
+
+def _infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engine: Path,
+                          *, timeout: float, preparation: SourcePreparation | None = None,
+                          probe_cache: ProbeCache | None = None,
+                          before_probe: Callable[[], None] | None = None
+                          ) -> tuple[list[str] | None, dict[str, Any]]:
     """Select one concrete input, retaining ambiguity and assumptions in provenance.
 
     A mismatch ranks construction candidates; it is not a room validation gate.
@@ -412,7 +443,7 @@ def content_candidates(locked: tuple[str, ...], domain: str, character: str,
     prefix = character.upper()
     if domain == 'relic':
         independent = {prefix + str(i) + '_EPOCH' for i in (2, 4, 5, 7)} | {
-            'POTION1_EPOCH', 'POTION2_EPOCH'}
+            'POTION1_EPOCH', 'POTION2_EPOCH'} | {f'COLORLESS{i}_EPOCH' for i in range(1, 6)}
         candidates = {tuple(sorted(set(member) | (set(locked) & independent)))
                       for member in members}
         return sorted(candidates - {locked}, key=lambda ids: (len(ids), ids))
@@ -421,7 +452,12 @@ def content_candidates(locked: tuple[str, ...], domain: str, character: str,
         subsets = [set(member) & nodes for member in members
                    if set(member) - nodes == set(locked) - nodes - {
                        prefix + '2_EPOCH', prefix + '5_EPOCH', prefix + '7_EPOCH',
-                       prefix + '4_EPOCH', 'POTION1_EPOCH', 'POTION2_EPOCH'}]
+                       prefix + '4_EPOCH', 'POTION1_EPOCH', 'POTION2_EPOCH'} - {
+                           f'COLORLESS{i}_EPOCH' for i in range(1, 6)}]
+    elif domain == 'colorless':
+        names = [f'COLORLESS{i}_EPOCH' for i in range(1, 6)]
+        nodes = set(names)
+        subsets = [{n for n, bit in zip(names, bits) if bit} for bits in product((0, 1), repeat=5)]
     elif domain in {'card', 'potion'}:
         names = ([prefix + str(i) + '_EPOCH' for i in (2, 5, 7)] if domain == 'card'
                  else [prefix + '4_EPOCH', 'POTION1_EPOCH', 'POTION2_EPOCH'])

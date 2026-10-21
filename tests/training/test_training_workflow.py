@@ -1,0 +1,387 @@
+"""Checkpoint phases connect real optimizer updates and resumable native evaluation."""
+
+import argparse
+import hashlib
+import json
+from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
+from typing import Any
+
+import pytest
+import torch
+
+from cli import train
+from encoding.tensors import Vocabulary
+from game.actions import ActionSpace
+from game.observation import ObservationAdapter
+from monitoring.terminal import TrainingUI
+from monitoring.tracking import TrackingRun
+from policy.scene_trace import SceneTracePolicy, TraceStep
+from training import evaluation, game_evaluation, trainer
+from training.config import parse_args
+from training.data import replay
+from training.data.dataset import TraceDataset
+from training.evaluation import (
+    EvaluationConfig,
+    EvaluationEngine,
+    EvaluationPolicy,
+    EvaluationReport,
+)
+from training.model_setup import model_config
+
+
+@pytest.fixture(params=('manifest', 'prepared_sql'))
+def workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+             request: pytest.FixtureRequest) -> tuple[Path, Path, list[str]]:
+    raw = json.loads((Path(__file__).parents[1] / 'fixtures/protocol/card-selection.json').read_text())
+    observation = ObservationAdapter(game_build='24724944', ascension=0).encode(raw['before'])
+    step = TraceStep(observation, ActionSpace.from_response(raw['before']), tuple(raw['action']))
+    inputs = TraceDataset(((step, step), (step,)), (0, 1), (),
+                          Vocabulary.from_observations([observation]), 'workflow-fixture-v1')
+    source, output = tmp_path / 'data', tmp_path / 'run'
+    source.mkdir()
+    manifest = {'runs': [dict(
+        seed_hash=hashlib.sha256(b'train-seed').hexdigest(),
+        player_group=hashlib.sha256(b'train-player').hexdigest(),
+    )]}
+    if request.param == 'prepared_sql':
+        (source / 'preprocessing.sqlite3').touch()
+        monkeypatch.setattr('training.preprocessing.loading.read_manifest', lambda directory: manifest)
+    else:
+        (source / 'trace-manifest.json').write_text(json.dumps(manifest))
+
+    def prepared(directory: Path) -> TraceDataset:
+        assert directory == source
+        return inputs
+
+    def native_identity(args: argparse.Namespace) -> str:
+        return 'workflow-native-runtime'
+
+    # Source admission/continuity are tested separately. Here an in-memory
+    # fixture keeps real encoding, gradient updates and optimizer/checkpoint I/O.
+    monkeypatch.setattr('training.data.replay.prepare_trace_inputs', prepared)
+    monkeypatch.setattr(game_evaluation, 'prepare_engine', native_identity)
+
+    def forbidden_evaluate(*args: object, **kwargs: object) -> dict[str, Any]:
+        raise AssertionError('training invoked offline validation')
+
+    monkeypatch.setattr(trainer, 'evaluate', forbidden_evaluate)
+    args = ['--dataset', str(source), '--output', str(output), '--catalog', '',
+            '--dimension', '8', '--heads', '2', '--trace-heads', '2',
+            '--scene-layers', '1', '--trace-layers', '1', '--summary-tokens', '2',
+            '--threads', '2', '--optimizer', 'muon', '--epochs', '2', '--batch-size', '2',
+            '--eval-games', '1', '--eval-workers', '2', '--no-tensorboard', '--no-trackio']
+    return source, output, args
+
+
+class NativeGames:
+    """Finished native observations, while retaining the actual resume journal."""
+
+    def __init__(self, events: list[str], interrupt_once: bool = False) -> None:
+        self.events = events
+        self.interrupt_once = interrupt_once
+        self.active_epoch = ''
+        self.starts: list[tuple[str, str, str]] = []
+        self.closed = 0
+        self.expected_seed_hashes = frozenset({hashlib.sha256(b'train-seed').hexdigest()})
+        self.expected_player_groups = frozenset({hashlib.sha256(b'train-player').hexdigest()})
+
+    def factory(self, engine: Path, timeout: float) -> EvaluationEngine:
+        owner = self
+
+        class Native:
+            def request(self, command: dict[str, Any]) -> dict[str, Any]:
+                assert command['cmd'] == 'start_run'
+                owner.starts.append((owner.active_epoch, command['character'], command['seed']))
+                return dict(decision='game_over', victory=command['character'] == 'IRONCLAD',
+                            context=dict(act=1, floor=1, room_type='Ancient'))
+
+            def close(self) -> None:
+                owner.closed += 1
+
+        return Native()
+
+    def evaluate(self, model: EvaluationPolicy, config: EvaluationConfig, *, engine: Path,
+                 output_dir: Path, checkpoint_identity: str,
+                 training_seed_hashes: frozenset[str], training_player_groups: frozenset[str],
+                 engine_identity: str | None = None,
+                 on_progress: Callable[[EvaluationReport], None] | None = None) -> EvaluationReport:
+        self.active_epoch = output_dir.name.split('-')[1]
+        self.events.append('games:' + self.active_epoch)
+        assert training_seed_hashes == self.expected_seed_hashes
+        assert training_player_groups == self.expected_player_groups
+
+        def progress(report: EvaluationReport) -> None:
+            if on_progress is not None:
+                on_progress(report)
+            if self.interrupt_once and report.results:
+                self.interrupt_once = False
+                raise KeyboardInterrupt
+
+        return evaluation.evaluate_games(
+            model, config, engine=engine, output_dir=output_dir,
+            checkpoint_identity=checkpoint_identity, training_seed_hashes=training_seed_hashes,
+            training_player_groups=training_player_groups, engine_identity=engine_identity,
+            on_progress=progress, engine_factory=self.factory)
+
+
+def test_interrupted_games_resume_before_training_and_preserve_global_update_steps(
+    workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, output, args = workflow
+    events: list[str] = []
+    games = NativeGames(events, interrupt_once=True)
+    monkeypatch.setattr(game_evaluation, 'evaluate_games', games.evaluate)
+    original_update = trainer.update
+    original_log = TrackingRun.log
+    logged: set[str] = set()
+
+    def log(tracking: TrackingRun, metrics: Mapping[str, object], step: int) -> bool:
+        logged.update(metrics)
+        return original_log(tracking, metrics, step)
+
+    monkeypatch.setattr(TrackingRun, 'log', log)
+
+    def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
+               batches: Iterable[list[tuple[TraceStep, ...]]]) -> dict[str, float | int]:
+        events.append('train')
+        return original_update(model, optimizers, batches)
+
+    monkeypatch.setattr(trainer, 'update', update)
+    assert train.main(args) == 130
+    checkpoint = output / 'checkpoints' / 'trace-latest.pt'
+    interrupted = torch.load(checkpoint, weights_only=True)
+    assert interrupted['phase'] == 'games'
+    assert interrupted['epoch'] == 0
+    assert interrupted['position'] == 2
+    assert interrupted['global_updates'] == interrupted['updates'] == 1
+    assert 'validation' not in interrupted
+    journals = list((output / 'evaluations').glob('*/evaluation.json'))
+    assert len(journals) == 1
+    partial = json.loads(journals[0].read_text())
+    assert len(partial['results']) == 1
+    completed = partial['results'][0]
+    assert not partial['complete']
+    assert events == ['train', 'games:0001']
+    before_resume = len(games.starts)
+    events.clear()
+
+    assert train.main(args + ['--resume', 'latest']) == 0
+    assert events == ['games:0001', 'train', 'games:0002']
+    epoch_one_restarts = [(character, seed) for epoch, character, seed in games.starts[before_resume:]
+                          if epoch == '0001']
+    assert len(epoch_one_restarts) == 4
+    assert (completed['character'], completed['seed']) not in epoch_one_restarts
+    assert games.closed == len(games.starts)
+    report = json.loads((output / 'bootstrap-metrics.json').read_text())
+    assert [row['epoch'] for row in report['epochs']] == [1, 2]
+    assert [row['global_updates'] for row in report['epochs']] == [1, 2]
+    assert [row['optimizer_updates'] for row in report['epochs']] == [1, 1]
+    assert report['train_runs'] == 2
+    assert 'validation_runs' not in report
+    assert all('validation' not in row and row['effective_actions'] == 3 for row in report['epochs'])
+    assert all(row['autonomous_evaluation']['complete'] for row in report['epochs'])
+    assert all(row['autonomous_evaluation']['metrics']['games'] == 5 for row in report['epochs'])
+    assert all(row['autonomous_evaluation']['metrics']['macro_win_rate'] == 0.2
+               for row in report['epochs'])
+    assert any(key.startswith('evaluation/') for key in logged)
+    assert not any(key.startswith('validation/') for key in logged)
+    for epoch in (1, 2):
+        state = torch.load(output / 'checkpoints' / f'trace-epoch-{epoch:04d}.pt', weights_only=True)
+        assert state['epoch'] == state['global_updates'] == epoch
+        assert state['phase'] == 'training'
+        assert state['position'] == 0
+        assert 'validation' not in state
+        assert state['report']['epochs'] == report['epochs'][:epoch]
+        assert len(state['optimizers']) == 2
+        adamw = state['optimizers'][1]
+        assert {int(value['step']) for value in adamw['state'].values()} == {epoch}
+    completed_journal = json.loads(journals[0].read_text())
+    assert completed_journal['complete']
+    assert len(completed_journal['results']) == 5
+    latest = torch.load(checkpoint, weights_only=True)
+    epoch_two = torch.load(output / 'checkpoints' / 'trace-epoch-0002.pt', weights_only=True)
+    for name, value in latest['model'].items():
+        torch.testing.assert_close(value, epoch_two['model'][name], rtol=0, atol=0)
+
+
+def test_independent_evaluate_uses_requested_epoch_checkpoint_without_training(
+    workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, output, args = workflow
+    assert train.main(args + ['--no-eval-enabled']) == 0
+    checkpoint = output / 'checkpoints' / 'trace-epoch-0001.pt'
+    latest = output / 'checkpoints' / 'trace-latest.pt'
+    original_files = {path: path.read_bytes() for path in (
+        checkpoint, latest, output / 'bootstrap-metrics.json')}
+    events: list[str] = []
+    games = NativeGames(events)
+    monkeypatch.setattr(game_evaluation, 'evaluate_games', games.evaluate)
+
+    def forbidden_train(args: argparse.Namespace, inputs: TraceDataset, ui: object) -> int:
+        raise AssertionError('independent evaluation started training')
+
+    monkeypatch.setattr(trainer, 'train', forbidden_train)
+    assert train.main(args + ['--evaluate', '--checkpoint', str(checkpoint)]) == 0
+    assert events == ['games:0001']
+    assert len(games.starts) == games.closed == 5
+    assert {character for _, character, _ in games.starts} == set(evaluation.CHARACTERS)
+    assert all(path.read_bytes() == contents for path, contents in original_files.items())
+    journal, = (output / 'evaluations').glob('*/evaluation.json')
+    saved = json.loads(journal.read_text())
+    assert saved['complete']
+    assert saved['metrics']['macro_win_rate'] == 0.2
+    # A second independent invocation reads persisted games without launching any engine.
+    assert train.main(args + ['--evaluate', '--checkpoint', str(checkpoint)]) == 0
+    assert len(games.starts) == 5
+
+
+@pytest.mark.parametrize('saved_phase', ['finalize', 'training'])
+def test_finalize_resume_does_not_repeat_updates_or_completed_games(
+    workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch, saved_phase: str,
+) -> None:
+    _, output, args = workflow
+    args += ['--epochs', '1']
+    games = NativeGames([])
+    monkeypatch.setattr(game_evaluation, 'evaluate_games', games.evaluate)
+    original_save = trainer._atomic_checkpoint
+
+    def interrupt_finalize(path: Path, state: dict[str, Any]) -> None:
+        original_save(path, state)
+        if state['phase'] == saved_phase and (saved_phase == 'finalize' or state['epoch'] == 1):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(trainer, '_atomic_checkpoint', interrupt_finalize)
+    assert train.main(args) == 130
+    checkpoint = output / 'checkpoints' / 'trace-latest.pt'
+    state = torch.load(checkpoint, weights_only=True)
+    assert state['phase'] == saved_phase
+    if saved_phase == 'finalize':
+        assert state['epoch'] == 0 and state['report']['epochs'] == []
+        saved_games = state['games']
+    else:
+        assert state['epoch'] == 1 and len(state['report']['epochs']) == 1
+        saved_games = state['report']['epochs'][0]['autonomous_evaluation']
+    assert saved_games['complete']
+    assert not (output / 'bootstrap-metrics.json').exists()
+    assert len(games.starts) == 5
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError('finalize resume repeated training or game evaluation')
+
+    monkeypatch.setattr(trainer, '_atomic_checkpoint', original_save)
+    monkeypatch.setattr(trainer, 'update', forbidden)
+    monkeypatch.setattr(game_evaluation, 'run_games', forbidden)
+    assert train.main(args + ['--resume', 'latest']) == 0
+    completed = torch.load(checkpoint, weights_only=True)
+    report = json.loads((output / 'bootstrap-metrics.json').read_text())
+    assert json.loads(json.dumps(completed['report'])) == report
+    assert completed['epoch'] == completed['global_updates'] == 1
+    assert len(report['epochs']) == 1
+    assert report['epochs'][0]['autonomous_evaluation'] == saved_games
+    assert len(games.starts) == 5
+
+
+@pytest.mark.parametrize('field,value,error', [
+    ('workflow', None, 'incompatible training workflow checkpoint'),
+    ('workflow', 'offline-validation-v1', 'incompatible training workflow checkpoint'),
+    ('phase', 'validation', 'invalid training checkpoint phase'),
+    ('phase', 'unknown', 'invalid training checkpoint phase'),
+])
+def test_incompatible_workflow_or_phase_is_rejected_without_writes_or_engine_launch(
+    workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
+    field: str, value: str | None, error: str,
+) -> None:
+    _, output, args = workflow
+    args += ['--no-eval-enabled', '--epochs', '1']
+    assert train.main(args) == 0
+    checkpoint = output / 'checkpoints' / 'trace-latest.pt'
+    state = torch.load(checkpoint, weights_only=True)
+    if field == 'workflow':
+        if value is None:
+            del state['signature']['workflow']
+        else:
+            state['signature']['workflow'] = value
+    else:
+        state['phase'] = value
+    torch.save(state, checkpoint)
+    original = {path: path.read_bytes() for path in (
+        checkpoint, output / 'bootstrap-metrics.json', output / 'run-config.json')}
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError('legacy resume launched an engine or optimizer update')
+
+    monkeypatch.setattr(game_evaluation, 'prepare_engine', forbidden)
+    monkeypatch.setattr(trainer, 'update', forbidden)
+    with pytest.raises(ValueError, match=error):
+        train.main(args + ['--eval-enabled', '--resume', 'latest'])
+    assert all(path.read_bytes() == contents for path, contents in original.items())
+
+
+def _game_inputs(workflow: tuple[Path, Path, list[str]], manifest: dict[str, object],
+                 monkeypatch: pytest.MonkeyPatch) -> tuple[argparse.Namespace, SceneTracePolicy]:
+    source, _, argv = workflow
+    (source / 'trace-manifest.json').write_text(json.dumps(manifest))
+    monkeypatch.setattr('training.preprocessing.loading.read_manifest', lambda directory: manifest)
+    args = parse_args(argv)
+    model = SceneTracePolicy(model_config(args, replay.prepare_trace_inputs(source).vocabulary))
+    return args, model
+
+
+def test_game_evaluation_ignores_missing_players_and_retains_all_known_identities(
+    workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seed = hashlib.sha256(b'train-seed').hexdigest()
+    other_seed = hashlib.sha256(b'other-seed').hexdigest()
+    player = hashlib.sha256(b'train-player').hexdigest()
+    args, model = _game_inputs(workflow, {'runs': [
+        {'seed_hash': seed, 'player_group': None}, {'seed_hash': seed},
+        {'seed_hash': other_seed, 'player_group': player},
+    ]}, monkeypatch)
+    games = NativeGames([])
+    games.expected_seed_hashes = frozenset({seed, other_seed})
+    monkeypatch.setattr(game_evaluation, 'evaluate_games', games.evaluate)
+    result = game_evaluation.run_games(args, model, TrainingUI(manage_signals=False),
+                                       epoch=1, engine_identity='workflow-native-runtime')
+    assert result['complete'] and result['metrics']['games'] == 5
+
+
+@pytest.mark.parametrize('key,value', [
+    ('player_group', ''), ('player_group', 1), ('player_group', 'g' * 64),
+    ('player_group', 'a' * 63), ('seed_hash', None), ('seed_hash', ''), ('seed_hash', 1),
+    ('seed_hash', 'g' * 64), ('seed_hash', 'a' * 63),
+])
+def test_game_evaluation_rejects_invalid_known_source_identities(
+    workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
+    key: str, value: object,
+) -> None:
+    row: dict[str, object] = {'seed_hash': hashlib.sha256(b'train-seed').hexdigest()}
+    row[key] = value
+    args, model = _game_inputs(workflow, {'runs': [row]}, monkeypatch)
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError('invalid source identities reached game evaluation')
+
+    monkeypatch.setattr(game_evaluation, 'evaluate_games', forbidden)
+    with pytest.raises(ValueError, match=f'invalid training source {key}'):
+        game_evaluation.run_games(args, model, TrainingUI(manage_signals=False),
+                                  epoch=1, engine_identity='workflow-native-runtime')
+
+
+@pytest.mark.parametrize('overlap', ['seed', 'lowercase_seed', 'player'])
+def test_game_evaluation_rejects_training_overlap_even_with_unknown_players(
+    workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch, overlap: str,
+) -> None:
+    _, _, argv = workflow
+    seed = evaluation.evaluation_games(game_evaluation.evaluation_config(parse_args(argv)))[0].seed
+    if overlap == 'lowercase_seed':
+        seed = seed.lower()
+    row: dict[str, object] = {'seed_hash': hashlib.sha256(seed.encode()).hexdigest(),
+                              'player_group': None}
+    if overlap == 'player':
+        row['seed_hash'] = hashlib.sha256(b'train-seed').hexdigest()
+        row['player_group'] = hashlib.sha256(b'autospire-autonomous-evaluation').hexdigest()
+    args, model = _game_inputs(workflow, {'runs': [row]}, monkeypatch)
+    with pytest.raises(ValueError, match='evaluation seed/player overlaps training sources'):
+        game_evaluation.run_games(args, model, TrainingUI(manage_signals=False),
+                                  epoch=1, engine_identity='workflow-native-runtime')

@@ -19,6 +19,7 @@ _COMPILER = (
     'choices', 'binding_choices', 'effect_choices', 'end_kind', 'instructions',
     'deck', 'consumed', 'settled_combats', 'prefix', 'at', 'bookmarks', 'attempt',
     'discarded_attempts', 'discarded_paths', 'skip_until', 'crystal_choice', 'crystal_runs',
+    'initialization_hints', 'initialization_probes',
 )
 _ALIGNMENT = (
     'active_reload', 'parents', 'completed', 'selections', 'selection_entry',

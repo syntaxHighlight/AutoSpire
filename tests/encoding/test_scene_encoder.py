@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from encoding.scene_encoder import SceneInputEncoder
+from encoding.scene_encoder import SceneInputEncoder, SceneTransformerLayer, swiglu_dimension
 from encoding.scene_input import SceneInputAdapter
 from encoding.tensors import Vocabulary, collate
 from game.observation import Observation, ObservationAdapter, ProtocolError, Relation
@@ -216,3 +216,18 @@ def test_relation_attention_eval_fastpath_matches_training() -> None:
         inference = model(scenes)
     for name in ("records", "maps", "attachments", "block_headers", "summaries"):
         torch.testing.assert_close(getattr(training, name), getattr(inference, name))
+
+
+def test_scene_gated_ffn_matches_explicit_swiglu_and_parameter_budget() -> None:
+    assert swiglu_dimension(64) == 176
+    assert swiglu_dimension(128) == 344
+    layer = SceneTransformerLayer(16, 2, 48)
+    inputs = torch.randn(2, 3, 16, requires_grad=True)
+    actual = layer._ff_block(inputs)
+    expected = layer.linear2(torch.nn.functional.silu(layer.linear1(inputs)) * layer.value(inputs))
+    torch.testing.assert_close(actual, expected)
+    assert not layer.norm_first
+    assert layer.linear1.bias is layer.linear2.bias is layer.value.bias is None
+    assert sum(p.numel() for p in layer.parameters()) == 4 * 16 * 16 + 3 * 16 * 48 + 2 * 16
+    torch.autograd.backward(actual.square().sum())
+    assert all(p.grad is not None for p in (layer.linear1.weight, layer.value.weight, layer.linear2.weight))

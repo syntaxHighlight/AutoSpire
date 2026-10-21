@@ -1,0 +1,23 @@
+# 下载数据库中已通过初筛的 v7 来源；成果写入输出目录的 replay.sqlite3。
+engine: vendor/sts2-cli
+dotnet: .local/runtime/dotnet/dotnet
+output: .local/data/replay/sql-infer
+workers: 5
+worker_timeout: 120
+search_limit: 64
+reload_limit: 32
+recovery: auto
+initialization: infer
+# 常驻会话不支持动态历史排序；关闭排序不减少初始化候选。
+initialization_history: "off"
+reuse: true
+session_reuse: true
+search_reuse: false
+cache_adjacent: true
+# 仅缓存最终初始化推断及证据；中间候选不落盘，压缩内容上限 16 MiB。
+probe_cache: .local/data/replay/probe-cache
+diagnostics: failures
+sources:
+  - name: v7
+    manifest: .local/data/replays-v7/acquisition.sqlite3
+    allow_unknown_environment: false

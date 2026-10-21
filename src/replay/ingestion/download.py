@@ -10,10 +10,9 @@ from pathlib import Path
 from replay.ingestion.candidates import collect_candidates
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--cache-manifest", type=Path, help="Optional existing source cache")
     parser.add_argument("--max-candidates", type=int, default=6000)
     parser.add_argument("--max-downloads", type=int, default=6000)
     parser.add_argument(
@@ -32,7 +31,8 @@ def main():
     parser.add_argument(
         "--refresh-index",
         action="store_true",
-        help="Re-enumerate public candidates while retaining source screening and cached journals",
+        help="Discover newest candidates through the timestamp group of previously indexed "
+        "sources; retain screening and stored journals",
     )
     args = parser.parse_args()
     collect_candidates(args)

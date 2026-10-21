@@ -1,8 +1,9 @@
 """Action-supervised scene summaries and causal full-history policy."""
 
 import json
+from collections import Counter
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from functools import cached_property
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from encoding.arrays import ArraySceneInput
-from encoding.map_input import scene_map_input
+from encoding.map_input import MapVersion, PreparedMapInput, prepare_map_input, scene_map_input
 from encoding.prepared import PreparedSceneInput
 from encoding.scene_encoder import SceneInputEncoder, SceneVectors
 from encoding.scene_input import BLOCK_ORDER, SceneInput, SceneInputAdapter, SceneRecord
@@ -42,7 +43,8 @@ _SCENE_BATCH_ENTITY_SLOTS = 8192
 # covers 16 MiB of FP32 relation bias, while the field-slot bound still applies.
 _SCENE_BATCH_ATTENTION_CELLS = 4194304
 
-type _QueryLogits = Callable[[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor], Tensor]
+type _QueryLogits = Callable[[Tensor, Tensor, Tensor, tuple[tuple[Tensor, bool], ...],
+                             Tensor, Tensor], Tensor]
 
 
 def scene_reference_table(scene: SceneInput) -> tuple[str, ...]:
@@ -163,9 +165,30 @@ class ArrayTraceStep:
     array_scene: ArraySceneInput
     map_version: str | None
     terminal_outcome: float | None = None
+    prepared_map: PreparedMapInput | None = field(default=None, compare=False, repr=False)
 
 
 PolicyStep = TraceStep | ArrayTraceStep
+
+
+def prepare_array_trajectory(steps: Sequence[ArrayTraceStep], vocabulary: Vocabulary
+                             ) -> tuple[ArrayTraceStep, ...]:
+    """Prepare deterministic map layouts at the input boundary, before autograd.
+
+    Keep original arrays so sliced/reordered trajectories and online prefixes can
+    safely choose a different preceding map. No learned tensor is cached here.
+    """
+    previous: MapVersion | None = None
+    result = []
+    for step in steps:
+        if step.space.terminal:
+            result.append(step)
+            continue
+        prepared = prepare_map_input(step.array_scene, vocabulary, previous,
+                                     required_refs=step.structure.references)
+        result.append(replace(step, prepared_map=prepared))
+        previous = prepared.version
+    return tuple(result)
 
 
 def _prepare_trace_step(step: TraceStep, scene: SceneInput) -> TraceStep:
@@ -221,7 +244,7 @@ class TraceMemory:
     keys: tuple[Tensor, ...]
     references: tuple[tuple[str, ...], ...]
     scene_types: tuple[str, ...] | None = None
-    map_versions: tuple[str | None, ...] = ()
+    map_versions: tuple[MapVersion | None, ...] = ()
 
     @cached_property
     def token_indices(self) -> tuple[dict[str, int], ...]:
@@ -307,15 +330,19 @@ class SceneTracePolicy(nn.Module):
         failures and recompile limits; offline/online inference stays eager.
         """
         self._compiled_query_logits = (torch.compile(
-            self.action_head.conditioned_batch_logits, backend='inductor',
-            fullgraph=True, dynamic=True) if enabled else None)
+            self.action_head.prefix_tree_logits, backend='inductor',
+            fullgraph=True, dynamic=True,
+            # MPS can return contiguous GEMM outputs where Inductor's saved
+            # backward inputs expect padded strides (e.g. 1376 versus 1408).
+            options={'comprehensive_padding': False} if self.device.type == 'mps' else None,
+        ) if enabled else None)
 
     @property
     def device(self) -> torch.device:
         return self.action_head.operations.weight.device
 
     def encode(self, trajectories: Sequence[Sequence[PolicyStep]], *,
-               map_versions: Sequence[str | None] | None = None) -> TraceMemory:
+               map_versions: Sequence[MapVersion | None] | None = None) -> TraceMemory:
         if not trajectories or any(not steps for steps in trajectories):
             raise ProtocolError('empty trajectory batch')
         if map_versions is not None and len(map_versions) != len(trajectories):
@@ -323,7 +350,7 @@ class SceneTracePolicy(nn.Module):
         indices: list[tuple[int, ...]] = []
         prepared: list[tuple[PolicyStep, ...]] = []
         arrays: list[ArraySceneInput] = []
-        final_versions: list[str | None] = []
+        final_versions: list[MapVersion | None] = []
         for b, steps in enumerate(trajectories):
             if any(step.space.terminal for step in steps[:-1]):
                 raise ProtocolError('terminal observation must end a trajectory')
@@ -364,8 +391,15 @@ class SceneTracePolicy(nn.Module):
                         item = ArraySceneInput.from_scene(
                             current.scene, self.vocabulary,
                             max_entities=self.policy_config.max_entities)
-                item, version = scene_map_input(item, self.vocabulary, version,
-                                               required_refs=current.space.structure.references)
+                required_refs = tuple(current.space.structure.references)
+                prepared_map = current.prepared_map if isinstance(current, ArrayTraceStep) else None
+                if (prepared_map is not None and prepared_map.source is item
+                        and prepared_map.previous == version
+                        and prepared_map.required_refs == required_refs):
+                    item, version = prepared_map.scene, prepared_map.version
+                else:
+                    item, version = scene_map_input(item, self.vocabulary, version,
+                                                   required_refs=required_refs)
                 row.append(len(arrays))
                 arrays.append(item)
                 bound.append(current)
@@ -563,25 +597,39 @@ class SceneTracePolicy(nn.Module):
 
     def _batch_candidate_logits(self, memory: TraceMemory, hidden: Tensor,
                                 queries: list[_Query]) -> list[Tensor]:
-        score_queries: _QueryLogits = self.action_head.conditioned_batch_logits
+        score_queries: _QueryLogits = self.action_head.prefix_tree_logits
         if self.training and torch.is_grad_enabled() and self._compiled_query_logits is not None:
             score_queries = self._compiled_query_logits
-        groups: dict[tuple[int, int, int], list[int]] = {}
+        contexts: dict[tuple[int, int, int], list[int]] = {}
         for i, query in enumerate(queries):
-            objects = 1 << (max(1, len(memory.objects[query.scene])) - 1).bit_length()
-            candidates = 1 << (len(query.options) - 1).bit_length()
-            groups.setdefault((len(query.prefix), objects, candidates), []).append(i)
+            contexts.setdefault((query.batch, query.position, query.scene), []).append(i)
+        groups: dict[tuple[int, int], list[list[int]]] = {}
+        for indices in contexts.values():
+            scene = queries[indices[0]].scene
+            objects = 1 << (max(1, len(memory.objects[scene])) - 1).bit_length()
+            candidates = 1 << (max(len(queries[i].options) for i in indices) - 1).bit_length()
+            groups.setdefault((objects, candidates), []).append(indices)
         outputs: dict[int, Tensor] = {}
-        for (_, objects, candidates), indices in sorted(groups.items()):
+        for (objects, candidates), context_groups in sorted(groups.items()):
+            # Linear action paths then share contiguous prefixes at every depth.
+            context_groups.sort(key=lambda indices: max(len(queries[i].prefix) for i in indices),
+                                reverse=True)
+            prefix_groups = [tuple(dict.fromkeys(
+                queries[i].prefix[:depth] for i in indices
+                for depth in range(len(queries[i].prefix) + 1))) for indices in context_groups]
+            frontier = max(max(Counter(map(len, prefixes)).values()) for prefixes in prefix_groups)
+            request_count = max(map(len, context_groups))
             # These bound temporary read/candidate tables, not legal actions.
-            # A single oversized row runs alone without truncation.
-            size = max(1, min(128, _SCENE_BATCH_ENTITY_SLOTS // objects,
-                              _SCENE_BATCH_ENTITY_SLOTS // candidates,
+            # The 128-row dispatch target applies to the widest read frontier.
+            # A single oversized context runs alone without truncation.
+            size = max(1, min(128 // frontier, _SCENE_BATCH_ENTITY_SLOTS // (objects * frontier),
+                              _SCENE_BATCH_ENTITY_SLOTS // (candidates * request_count),
                               _SCENE_BATCH_ATTENTION_CELLS // (self.policy_config.effective_trace_heads
-                                                              * objects)))
-            for start in range(0, len(indices), size):
-                group = indices[start:start + size]
-                requests = [queries[i] for i in group]
+                                                              * objects * frontier)))
+            for start in range(0, len(context_groups), size):
+                batch_groups = context_groups[start:start + size]
+                group = [i for indices in batch_groups for i in indices]
+                requests = [queries[indices[0]] for indices in batch_groups]
                 raw = nn.utils.rnn.pad_sequence(
                     [memory.objects[request.scene] for request in requests], batch_first=True)
                 lengths = torch.tensor([len(memory.objects[request.scene]) for request in requests],
@@ -590,25 +638,47 @@ class SceneTracePolicy(nn.Module):
                 locations = torch.tensor([[request.batch, request.position] for request in requests],
                                          device=hidden.device)
                 context = hidden[locations[:, 0], locations[:, 1]]
-                roles = torch.tensor([[ROLES.index(action_role(request.prefix[:depth]))
-                                       for depth in range(len(request.prefix) + 1)]
-                                      for request in requests], device=hidden.device)
                 try:
-                    prefix_ids = torch.tensor([
-                        [memory.token_indices[request.scene][token] for token in request.prefix]
-                        for request in requests], dtype=torch.long, device=hidden.device)
-                    width = max(len(request.options) for request in requests)
+                    prefixes = prefix_groups[start:start + size]
+                    node_ids: dict[tuple[int, tuple[str, ...]], int] = {}
+                    previous: dict[tuple[int, tuple[str, ...]], int] = {}
+                    levels = []
+                    offset = 0
+                    for depth in range(max(len(prefix) for row in prefixes for prefix in row) + 1):
+                        level: list[tuple[int, int, int, int]] = []
+                        current = {}
+                        for row, row_prefixes in enumerate(prefixes):
+                            for prefix in row_prefixes:
+                                if len(prefix) != depth:
+                                    continue
+                                current[row, prefix] = len(level)
+                                node_ids[row, prefix] = offset + len(level)
+                                level.append((row, previous[row, prefix[:-1]] if depth else 0,
+                                              memory.token_indices[requests[row].scene][prefix[-1]]
+                                              if depth else 0, ROLES.index(action_role(prefix))))
+                        aligned = all(scene == index and (depth == 0 or parent == index)
+                                      for index, (scene, parent, _, _) in enumerate(level))
+                        levels.append((torch.tensor(level, dtype=torch.long, device=hidden.device),
+                                       aligned))
+                        previous = current
+                        offset += len(level)
+                    bindings = torch.tensor([
+                        (row, node_ids[row, queries[i].prefix])
+                        for row, indices in enumerate(batch_groups) for i in indices
+                    ], dtype=torch.long, device=hidden.device)
+                    width = max(len(queries[i].options) for i in group)
                     candidate_ids = torch.tensor([
-                        [memory.token_indices[request.scene][token] for token in request.options]
-                        + [0] * (width - len(request.options)) for request in requests],
+                        [memory.token_indices[queries[i].scene][token] for token in queries[i].options]
+                        + [0] * (width - len(queries[i].options)) for i in group],
                         dtype=torch.long, device=hidden.device)
                 except KeyError as error:
                     raise ProtocolError('legal option lacks an encoded entity') from error
                 if self.activation_checkpointing and self.training and torch.is_grad_enabled():
                     scores = checkpoint(score_queries, context, raw,
-                                        valid, roles, prefix_ids, candidate_ids, use_reentrant=False)
+                                        valid, tuple(levels), candidate_ids, bindings,
+                                        use_reentrant=False)
                 else:
-                    scores = score_queries(context, raw, valid, roles, prefix_ids, candidate_ids)
+                    scores = score_queries(context, raw, valid, tuple(levels), candidate_ids, bindings)
                 for i, values in zip(group, scores.unbind(0), strict=True):
                     outputs[i] = values[:len(queries[i].options)]
         return [outputs[i] for i in range(len(queries))]
@@ -914,7 +984,7 @@ class PolicySession:
     def __init__(self, model: SceneTracePolicy) -> None:
         self.model = model
         self._cache: TraceCache | None = None
-        self._map_version: str | None = None
+        self._map_version: MapVersion | None = None
         self._terminal = False
 
     @property

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from replay.artifacts import read_json, write_json
 from replay.jobs import audit
 from replay.playback import isolated as playback
 
@@ -37,7 +38,7 @@ def test_audit_keeps_successes_and_failure_location_and_publishes_incrementally(
         'status.json': dict(rows=rows, summary={'sources': 3}, elapsed_seconds=2),
         'manifest.json': dict(runs=[dict(run_hash=key, path=str(source), sha256=sha) for key in ids]),
     }.items():
-        (tmp_path / name).write_text(json.dumps(payload))
+        write_json(tmp_path / name, payload)
 
     class Process:
         def __init__(self, command, **kwargs):
@@ -61,14 +62,14 @@ def test_audit_keeps_successes_and_failure_location_and_publishes_incrementally(
 
     def progress(event):
         if event.get('completed', 0):
-            saved = json.loads(output.read_text())
+            saved = read_json(output)
             assert len(saved['rows']) == event['completed']
             seen.append(event['completed'])
 
     # Standalone audit uses pinned metadata and does not need source logs.
-    run = json.loads((tmp_path / 'run.json').read_text())
+    run = read_json(tmp_path / 'run.json')
     run['inputs'] = {'manifests': {'v7': json.loads((tmp_path / 'manifest.json').read_text())}}
-    (tmp_path / 'run.json').write_text(json.dumps(run))
+    write_json(tmp_path / 'run.json', run)
     source.unlink()
     (tmp_path / 'manifest.json').unlink()
     report = audit.audit(argparse.Namespace(run=tmp_path, initial=None, workers=2, timeout=1,
@@ -139,7 +140,7 @@ def replay_package(path, engine, *, retain_observations):
     return dict(replay_status='passed', replay_seconds=0, digest='digest',
                 completed_combats=0, actions=2, external_actions=1, automatic_actions=1,
                 native_result=None, records=records)
-with patch.object(artifacts, 'replay_package', replay_package):
+with patch.object(artifacts, 'audit_package', replay_package):
     try:
         print(json.dumps(isolated_replay(Path('package.json'), Path('engine'))))
     except RuntimeError as exc:

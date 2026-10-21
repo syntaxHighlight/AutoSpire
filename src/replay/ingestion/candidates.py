@@ -8,17 +8,11 @@ class CandidatePolicy:
     game_version = "v0.111.0"
     lock_name = "download.lock"
     state_name = "screening.json"
-    manifest_name = "manifest.json"
     success = "ready"
     rejected = "rejected"
     default_reason = "eligible"
     terminal = {"ready", "rejected", "unavailable"}
     journal_factory = journal.TrainingJournal
-    manifest = {
-        "build_id": game_version,
-        "sampling": "All discovered single-player candidates; "
-        "source screening only, engine validation required",
-    }
 
     @staticmethod
     def recheck(value):
@@ -38,10 +32,6 @@ class CandidatePolicy:
         if checker.last and checker.last.get("t") == "end":
             value["capture_status"] = checker.last.get("capture_status")
         return value
-
-    @staticmethod
-    def manifest_row(row, value):
-        return dict(row, **{k: value[k] for k in ("path", "sha256", "bytes")})
 
 
 def collect_candidates(args):

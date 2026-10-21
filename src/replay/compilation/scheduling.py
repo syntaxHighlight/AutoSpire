@@ -104,10 +104,11 @@ class Recommendation:
     at: int
     domain: str
     subject: str | None
+    preferred: bool = False
 
     def evidence(self) -> dict[str, Any]:
         return dict(parent_locked_epochs=list(self.parent), parent_prefix_index=self.progress,
-                    at=self.at, domain=self.domain, subject=self.subject)
+                    at=self.at, domain=self.domain, subject=self.subject, generation_hint=self.preferred)
 
 
 def schedule(execute: Callable[[BuildPlan], Attempt], *, budget: Budget,
@@ -143,6 +144,7 @@ def schedule(execute: Callable[[BuildPlan], Attempt], *, budget: Budget,
             improved=improved,
             at=dict(compiler.at) if compiler is not None else None,
             outcome=type(outcome).__name__.lower(), reason=None if isinstance(outcome, Complete) else outcome.reason,
+            initialization_probes=list(compiler.initialization_probes) if compiler is not None else [],
             domains=sorted(outcome.initialization_domains) if isinstance(outcome, Conflict) else [],
             subject=outcome.subject if isinstance(outcome, Conflict) else None,
             seconds=time.monotonic()-started, budget_before=used_before, budget_after=budget.used,
@@ -175,14 +177,18 @@ def schedule(execute: Callable[[BuildPlan], Attempt], *, budget: Budget,
         if alternatives is not None and locked is not None:
             progress = compiler.prefix.source_index if compiler.prefix is not None else -1
             for domain in sorted(outcome.initialization_domains):
-                for candidate in alternatives(locked, domain):
+                candidates = alternatives(locked, domain)
+                hints = compiler.initialization_hints.get(domain, [])
+                candidates.sort(key=lambda candidate: candidate not in hints)
+                for candidate in candidates:
                     if candidate not in visited:
                         # A later consumed-object conflict is a more promising
                         # repair than alternatives queued at an earlier stop.
                         # Dict order retains history/tie order, even on promotion.
-                        if candidate not in pending or progress > pending[candidate].progress:
+                        if candidate not in pending or (progress, candidate in hints) > (
+                                pending[candidate].progress, pending[candidate].preferred):
                             pending[candidate] = Recommendation(progress, locked, compiler.at['index'],
-                                                                domain, outcome.subject)
+                                                                domain, outcome.subject, candidate in hints)
         next_plan = None
         for position in range(len(compiler.choices) - 1, -1, -1):
             choice = compiler.choices[position]
@@ -205,7 +211,7 @@ def schedule(execute: Callable[[BuildPlan], Attempt], *, budget: Budget,
             outcome = fault(error)
             break
         if initializing:
-            locked = max(pending, key=lambda candidate: pending[candidate].progress)
+            locked = max(pending, key=lambda candidate: (pending[candidate].progress, pending[candidate].preferred))
             reason = 'deepest_parent'
             recommendation = dict(reason=reason, **pending[locked].evidence())
             del pending[locked]

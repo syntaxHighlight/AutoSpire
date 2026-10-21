@@ -57,6 +57,15 @@ class SceneVectors:
     summaries: Tensor
 
 
+def _gather_scene_rows(values: Tensor, indices: Sequence[Tensor]) -> tuple[Tensor, Tensor]:
+    """Route CPU entity indices with a fixed number of device operations per batch."""
+    selected = nn.utils.rnn.pad_sequence(list(indices), batch_first=True).to(values.device)
+    lengths = torch.tensor([len(row) for row in indices], device=values.device)
+    mask = torch.arange(selected.shape[1], device=values.device)[None, :] < lengths[:, None]
+    vectors = values.gather(1, selected[..., None].expand(-1, -1, values.shape[-1]))
+    return vectors.masked_fill(~mask[..., None], 0), mask
+
+
 class SceneInputEncoder(nn.Module):
     """One shared bidirectional stack for entities, block states and summaries.
 
@@ -233,19 +242,10 @@ class SceneInputEncoder(nn.Module):
                                 use_reentrant=False)
         else:
             tokens = self._interaction_stack(tokens, batch, valid, offset)
-        entity_rows = tokens[:, offset:].unbind(0)
-
-        def select(indices: Sequence[Tensor]) -> tuple[Tensor, Tensor]:
-            rows = [values.index_select(0, selected.to(fields.device))
-                    for values, selected in zip(entity_rows, indices, strict=True)]
-            vectors = nn.utils.rnn.pad_sequence(rows, batch_first=True)
-            lengths = torch.tensor([len(row) for row in indices], device=fields.device)
-            mask = torch.arange(vectors.shape[1], device=fields.device)[None, :] < lengths[:, None]
-            return vectors, mask
-
-        records, mask = select(record_indices)
-        maps, map_mask = select(map_indices)
-        attachments, _ = select(attachment_indices)
+        entity_rows = tokens[:, offset:]
+        records, mask = _gather_scene_rows(entity_rows, record_indices)
+        maps, map_mask = _gather_scene_rows(entity_rows, map_indices)
+        attachments, _ = _gather_scene_rows(entity_rows, attachment_indices)
         return SceneVectors(
             records, mask, references, maps, map_mask, map_references,
             tokens[:, summaries.shape[1]:offset], kinds, attachments, attachment_references,

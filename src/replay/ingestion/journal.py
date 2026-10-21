@@ -3,6 +3,9 @@
 import gzip
 import hashlib
 import json
+from collections.abc import Callable
+from io import BytesIO
+from typing import Protocol
 
 from replay.source.version import game_version_matches
 
@@ -60,7 +63,7 @@ class JournalScanner:
         self.header = None
         self.first_event = None
         self.last = None
-        self.reason = None
+        self.reason: str | None = None
         self.digest = hashlib.sha256()
 
     def feed(self, data):
@@ -190,21 +193,30 @@ class ArchiveJournal(JournalScanner):
         return self.reason
 
 
-def cached_journal(path, expected_hash, listed_build=None, *, journal_factory):
+class _StoredScanner(Protocol):
+    reason: str | None
+
+    def feed(self, data: bytes) -> None: ...
+
+    def finish(self) -> str | None: ...
+
+
+def stored_journal[Scanner: _StoredScanner](
+    compressed: bytes,
+    listed_build: str | None = None,
+    *,
+    journal_factory: Callable[[str | None], Scanner],
+) -> Scanner:
+    """Parse a stored gzip body when scope or screening metadata needs updating."""
     checker = journal_factory(listed_build)
-    digest = hashlib.sha256()
-    # Validate the complete cached source hash even when screening rejects its header.
-    with gzip.open(path, "rb") as source:
+    with gzip.GzipFile(fileobj=BytesIO(compressed), mode="rb") as source:
         size = 0
         while chunk := source.read(8192):
             size += len(chunk)
             if size > LIMIT:
-                raise ValueError("cached_size_limit")
-            digest.update(chunk)
+                raise ValueError("stored_size_limit")
             if not checker.reason:
                 checker.feed(chunk)
-    if digest.hexdigest() != expected_hash:
-        raise ValueError("cached_checksum_mismatch")
     if not checker.reason:
         checker.reason = checker.finish()
     return checker

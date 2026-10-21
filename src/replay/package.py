@@ -1,11 +1,11 @@
 """Create and validate packages containing natively executed IR."""
 
-import json
 from pathlib import Path
 from typing import Any
 
 from jsonschema import ValidationError  # type: ignore[import-untyped]
 
+from replay.artifacts import read_json
 from replay.ir import validate_program
 from replay.playback.verification import digest
 from replay.runtime import verification_identity, verification_key
@@ -37,7 +37,7 @@ def make_package(result: dict[str, Any], versions: dict[str, str], key: str) -> 
 
 
 def read_package(path: Path) -> dict[str, Any]:
-    package: dict[str, Any] = json.loads(path.read_text())
+    package: dict[str, Any] = read_json(path)
     if package.get("format") != PACKAGE_FORMAT:
         raise ValueError("unsupported IR package")
     if digest(package["program"]) != package.get("ir_sha256"):

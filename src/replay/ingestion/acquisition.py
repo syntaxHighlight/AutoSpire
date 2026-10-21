@@ -8,8 +8,11 @@ import tempfile
 import threading
 import time
 import zlib
+from collections.abc import Callable
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlencode
 
 from replay.ingestion.journal import LIMIT
@@ -27,17 +30,42 @@ FIELDS = (
     "floors_reached",
     "was_abandoned",
 )
+_CURL_RETRYABLE = frozenset({5, 6, 7, 18, 28, 35, 52, 55, 56})
+_CURL_REASONS = {
+    5: "could_not_resolve_proxy",
+    6: "could_not_resolve_host",
+    7: "could_not_connect",
+    18: "partial_file",
+    23: "local_write_error",
+    28: "operation_timed_out",
+    35: "tls_connect_error",
+    47: "too_many_redirects",
+    52: "empty_reply",
+    55: "send_error",
+    56: "receive_error",
+    60: "peer_certificate_verification_failed",
+    63: "maximum_file_size_exceeded",
+    97: "proxy_handshake_failed",
+}
 
 
-def save(path, value):
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2) + "\n")
-    temporary.replace(path)
-
-
-def response_headers(path):
-    text = path.read_text(errors="replace")
-    blocks = [b for b in text.split("\n\n") if b.startswith("HTTP/")]
+def response_headers(path: Path) -> tuple[int, dict[str, str]]:
+    try:
+        text = path.read_text(errors="replace")
+    except FileNotFoundError:
+        raise ValueError("missing_http_headers") from None
+    blocks = []
+    for block in text.split("\n\n"):
+        if not block.startswith("HTTP/"):
+            continue
+        status = block.splitlines()[0].split(maxsplit=2)
+        # curl can record a proxy tunnel acknowledgement before the origin
+        # responds. It cannot establish the origin's HTTP status.
+        if len(status) == 3 and status[2].lower() == "connection established":
+            continue
+        if 100 <= int(status[1]) < 200:
+            continue
+        blocks.append(block)
     if not blocks:
         raise ValueError("missing_http_headers")
     lines = blocks[-1].splitlines()
@@ -159,6 +187,7 @@ class Client:
                         [
                             "curl",
                             "--http1.1",
+                            "--suppress-connect-headers",
                             "-sS",
                             "--max-time",
                             "90",
@@ -213,17 +242,36 @@ class Client:
                                 if checker.reason:
                                     return bytes(body), checker, headers, True
                         process.wait(timeout=95)
-                        status, headers = response_headers(headers_path)
-                        if not response_observed:
-                            self.observe_limit(
-                                headers, status, retry_fallback=60 if status == 429 else 2**attempt
-                            )
-                        if status == 429 or 500 <= status < 600:
-                            continue
-                        if status != 200:
-                            raise ValueError(f"http_{status}_curl_0")
+                        try:
+                            status, headers = response_headers(headers_path)
+                        except ValueError as error:
+                            if str(error) != "missing_http_headers" or not process.returncode:
+                                raise
+                        else:
+                            if not response_observed:
+                                self.observe_limit(
+                                    headers, status, retry_fallback=60 if status == 429 else 2**attempt
+                                )
+                            response_observed = True
+                            # A valid origin response takes precedence over curl's
+                            # transport failure, including its advertised retry delay.
+                            if status == 429 or 500 <= status < 600:
+                                continue
+                            if status != 200:
+                                raise ValueError(f"http_{status}_curl_0")
                         if process.returncode:
-                            raise ValueError(f"http_{status}_curl_{process.returncode}")
+                            # Never expose stderr: proxy URLs can contain credentials.
+                            # Exit codes provide a stable, safe transport diagnostic.
+                            code = process.returncode
+                            reason = _CURL_REASONS.get(code, "transport_error")
+                            prefix = f"http_{status}_" if response_observed else ""
+                            failure = f"{prefix}curl_{code}_{reason}"
+                            if code in _CURL_RETRYABLE:
+                                if attempt < 2:
+                                    self.defer(2**attempt)
+                                    continue
+                                failure += "_retry_budget_exhausted"
+                            raise ValueError(failure)
                         if checker:
                             if decoder and (not decoder.eof or decoder.unused_data):
                                 raise ValueError("incomplete_or_multistream_gzip")
@@ -244,8 +292,30 @@ def validate_source(key, row):
         raise ValueError("source_identity_mismatch")
 
 
-def enumerate_index(client, index, max_candidates, checkpoint):
+def _submitted_at(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+def enumerate_index(
+    client: Client,
+    index: dict[str, Any],
+    max_candidates: int,
+    checkpoint: Callable[[], None],
+) -> None:
+    # Only a completed census is a safe boundary. Keep this baseline fixed
+    # across new pages and interrupted refreshes; newly seen duplicates are not one.
+    refresh_known = set(index["refresh_known"]) if "refresh_known" in index else None
+    boundary = _submitted_at(index.get("refresh_boundary"))
+    full_scan = bool(index.get("refresh_full_scan", False))
     while not index["complete"]:
+        updated_keys: list[str] = []
+        index["_updated_keys"] = updated_keys
         route = "/api/replays?" + urlencode(dict(index["filters"], limit=100, page=index["page"]))
         body, _, _, _ = client.request(route)
         page = json.loads(body)
@@ -254,10 +324,22 @@ def enumerate_index(client, index, max_candidates, checkpoint):
         index["total_is_lower_bound"] = lower_bound
         if page["total"] > max_candidates:
             raise ValueError("candidate_budget_exceeded")
+        crossed_boundary = False
         for row in page["runs"]:
             key = row["run_hash"]
             validate_source(key, row)
             index["runs"][key] = {k: row.get(k) for k in FIELDS}
+            updated_keys.append(key)
+            if refresh_known is not None:
+                submitted = _submitted_at(row.get("submitted_at"))
+                if submitted is None:
+                    full_scan = True
+                    index["refresh_full_scan"] = True
+                elif boundary is None and key in refresh_known:
+                    boundary = submitted
+                    index["refresh_boundary"] = submitted.isoformat()
+                elif boundary is not None and submitted < boundary:
+                    crossed_boundary = True
         if len(index["runs"]) > max_candidates:
             raise ValueError("candidate_budget_exceeded")
         last_page = math.ceil(page["total"] / page["per_page"])
@@ -266,7 +348,18 @@ def enumerate_index(client, index, max_candidates, checkpoint):
         pass_finished = (
             len(page["runs"]) < page["per_page"] if lower_bound else index["page"] >= last_page
         )
-        if pass_finished:
+        if refresh_known is not None and (
+            (crossed_boundary and not full_scan) or pass_finished
+        ):
+            # Consume the entire tied timestamp group, even across pages.
+            # Missing timestamps disable the shortcut for this refresh.
+            index["pass"] += 1
+            index["complete"] = True
+            index["page"] = 1
+            index.pop("refresh_known")
+            index.pop("refresh_boundary", None)
+            index.pop("refresh_full_scan", None)
+        elif pass_finished:
             index["pass"] += 1
             # A second enumeration reconciles insertions during offset pagination.
             # The API supplies no snapshot cursor, so this remains an observed census.

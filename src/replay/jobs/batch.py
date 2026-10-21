@@ -17,6 +17,7 @@ from typing import Any
 from uuid import uuid4
 
 from monitoring.replay_ir_progress import ProgressCallback
+from replay.artifacts import exists, read_json, write_json
 from replay.compilation.heuristics import discover_successes, load_successes, package_success
 from replay.jobs.lane import WorkerLane
 from replay.jobs.report import source_report
@@ -76,9 +77,9 @@ def check_batch(config: dict[str, Any], root: Path) -> dict[str, Any]:
     marker = output / "run.json"
     if config.get('output_mode', 'single') == 'runs':
         return check_inputs(config, root)
-    if marker.exists() and json.loads(marker.read_text()).get("format") != RUN_FORMAT:
+    if exists(marker) and read_json(marker).get("format") != RUN_FORMAT:
         raise ValueError("IR output must be isolated from the legacy replay runner")
-    if output.exists() and not marker.exists() and any(p.name != ".run.lock" for p in output.iterdir()):
+    if output.exists() and not exists(marker) and any(p.name != ".run.lock" for p in output.iterdir()):
         raise ValueError("nonempty output has no IR batch identity")
     return check_inputs(config, root)
 
@@ -123,8 +124,8 @@ def _run_locked(config: dict[str, Any], root: Path, *,
         on_progress(dict(phase='snapshot', total=inputs['source_count']))
     output = Path(config["output"])
     versions = identities(Path(config["engine"]), dotnet=Path(config["dotnet"]))
-    previous_run = json.loads((output/'run.json').read_text()) if resume else None
-    previous_report = json.loads((output/'status.json').read_text()) if resume else None
+    previous_run = read_json(output/'run.json') if resume else None
+    previous_report = read_json(output/'status.json') if resume else None
     if previous_run is not None and (previous_run['identities'] != versions
                                     or previous_run['inputs'] != inputs
                                     or previous_run['config'] != config):
@@ -140,8 +141,6 @@ def _run_locked(config: dict[str, Any], root: Path, *,
         if config.get(key):
             options[key] = config[key]
     persistent = bool(config.get('session_reuse'))
-    if persistent and config['workers'] > 3:
-        raise ValueError('at most 3 native worker lanes are supported')
     history_mode = config.get('initialization_history', 'auto')
     history_enabled = options['initialization'] == 'infer' and history_mode != 'off'
     initial_history = (discover_successes(output.parent, versions['engine']) if history_mode == 'auto'
@@ -160,7 +159,7 @@ def _run_locked(config: dict[str, Any], root: Path, *,
 
     snapshot = prepare_snapshot(Path(config.get('snapshot_store') or output), Path(config["engine"]))
     if previous_run is None:
-        atomic_json(output / "run.json", dict(format=RUN_FORMAT, snapshot=str(snapshot),
+        write_json(output / "run.json", dict(format=RUN_FORMAT, snapshot=str(snapshot),
                                          identities=versions, options=options,
                                          config=config, inputs=inputs,
                                          source_count=inputs["source_count"]))
@@ -210,7 +209,7 @@ def _run_locked(config: dict[str, Any], root: Path, *,
     def publish_package(destination: Path, package: dict[str, Any]) -> None:
         with lane_lock:
             check_running()
-            atomic_json(destination, package)
+            write_json(destination, package)
 
     def publish_progress(phase: str) -> None:
         if on_progress:
@@ -223,7 +222,7 @@ def _run_locked(config: dict[str, Any], root: Path, *,
 
     # A fresh status must be visible even before the first slow worker finishes.
     if not resume:
-        atomic_json(output / 'status.json', dict(rows=[], summary=summarize([]), elapsed_seconds=0))
+        write_json(output / 'status.json', dict(rows=[], summary=summarize([]), elapsed_seconds=0))
     publish_progress('running')
 
     def one(source: dict[str, Any]) -> dict[str, Any]:
@@ -235,10 +234,10 @@ def _run_locked(config: dict[str, Any], root: Path, *,
                            if key != source['sha256']]
                 job_options['initialization_history'] = history
                 history_hash = hashlib.sha256(json.dumps(history, sort_keys=True).encode()).hexdigest()
-                atomic_json(output / 'initialization-history' / (history_hash + '.json'), history)
+                write_json(output / 'initialization-history' / (history_hash + '.json'), history)
         key = compile_identity(source, versions, job_options)
         destination = output / "packages" / source["run_hash"] / (key + ".json")
-        if config["reuse"] and destination.exists():
+        if config["reuse"] and exists(destination):
             try:
                 package = read_package(destination)
                 if (package["compile_key"] == key
@@ -290,7 +289,7 @@ def _run_locked(config: dict[str, Any], root: Path, *,
                     raise ValueError("worker published a foreign verification identity")
                 if persistent and config.get('verify'):
                     candidate = output/'.candidates'/(job['job_id']+'.json')
-                    atomic_json(candidate, package)
+                    write_json(candidate, package)
                     row['verification_remaining'] = config['worker_timeout']-(time.monotonic()-job_started)
                     with lane_lock:
                         pending_verifications.append(dict(source=source, candidate=str(candidate),
@@ -343,7 +342,7 @@ def _run_locked(config: dict[str, Any], root: Path, *,
                         results.append(future.result())
                     except Exception as exc:
                         results.append(build_report(source_report(source, error=f"worker_error: {type(exc).__name__}: {exc}")))
-                    atomic_json(output / "status.json", dict(rows=results, summary=summarize(results),
+                    write_json(output / "status.json", dict(rows=results, summary=summarize(results),
                                                             elapsed_seconds=time.monotonic() - started))
                     publish_progress('running')
             except BaseException:
@@ -390,7 +389,7 @@ def _run_locked(config: dict[str, Any], root: Path, *,
                     verified['worker_pid'] = previous.get('worker_pid')
                     verified['process_reuse'] = previous.get('process_reuse')
                     results[results.index(previous)] = verified
-                    atomic_json(output/'status.json', dict(rows=results, summary=summarize(results),
+                    write_json(output/'status.json', dict(rows=results, summary=summarize(results),
                                                            elapsed_seconds=time.monotonic()-started))
                     publish_progress('verifying')
             except BaseException:
@@ -403,6 +402,6 @@ def _run_locked(config: dict[str, Any], root: Path, *,
         close_lanes()
     report = dict(rows=sorted(results, key=lambda r: r["run_hash"]), summary=summarize(results),
                   elapsed_seconds=time.monotonic() - started)
-    atomic_json(output / "status.json", report)
+    write_json(output / "status.json", report)
     publish_progress('complete')
     return report

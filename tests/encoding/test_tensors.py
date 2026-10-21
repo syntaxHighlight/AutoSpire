@@ -188,3 +188,32 @@ def test_static_catalog_covers_event_declarations_without_demonstrations():
     }
     for field, values in expected.items():
         assert set(values) <= set(vocabulary.categories[field])
+
+
+def test_hand_preview_attributes_encode_without_preview_demonstrations() -> None:
+    fixture = json.loads((Path(__file__).parents[1] / 'fixtures/protocol/combat-extended.json').read_text())
+    raw = fixture['before']
+    adapter = CombatAdapter(game_build='24724944', ascension=0)
+    for card in raw['hand']:
+        card['stats'] = {}
+    training = adapter.encode(raw)
+    assert not any(e.categories.get('source') == 'preview' for e in training.entities)
+    vocabulary = Vocabulary.from_observations([training])
+    frozen_identity = vocabulary.fingerprint()
+    # The native hand view can later expose a contextual damage preview while
+    # instance stats remain unchanged. Its protocol source is not a new corpus ID.
+    raw['hand'][0]['stats'] = {'damage': 8}
+    current = adapter.encode(raw)
+    preview = next(e for e in current.entities if e.categories.get('source') == 'preview')
+    assert preview.categories['kind'] == 'damage'
+    assert preview.numbers['amount'].value == 8
+    assert any(r.source == preview.ref and r.kind == 'attribute_of' for r in current.relations)
+    encoder = EntityEncoder(vocabulary, dimension=16)
+    vectors = encoder(collate([current], vocabulary))
+    row = next(i for i, entity in enumerate(current.entities) if entity.ref == preview.ref)
+    assert torch.isfinite(vectors[0, row]).all()
+    vectors[0, row].square().sum().backward()
+    gradient = encoder.category_embeddings['attribute:source'].weight.grad
+    assert gradient is not None
+    assert torch.count_nonzero(gradient[vocabulary.category_indices['attribute:source']['preview']]) > 0
+    assert vocabulary.fingerprint() == frozen_identity

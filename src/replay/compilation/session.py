@@ -59,6 +59,8 @@ class SourceCompiler:
         crystal_context: Any = None,
         search_capture: Callable[["SourceCompiler", int], None] | None = None,
     ) -> None:
+        self.initialization_hints: dict[str, list[tuple[str, ...]]] = {}
+        self.initialization_probes: list[dict[str, Any]] = []
         self.search_capture = search_capture
         self.resume_index = 0
         self.logs = logs
@@ -277,6 +279,7 @@ class SourceCompiler:
         self.choices = list(bookmark["choices"])
         self.binding_choices.clear()
         self.effect_choices.clear()
+        self.initialization_hints.clear()
         self.crystal_choice = None
         self.combat_inputs.reset()
         self.deck.clear()

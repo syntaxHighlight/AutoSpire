@@ -1,14 +1,67 @@
-"""Content-checked raw native probe rows, independent of source interpretation."""
+"""Transient native probe rows and bounded, content-bound inference results."""
 
+import gzip
+import hashlib
 import json
+import sqlite3
+import zlib
 from collections.abc import Callable
+from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 from game.wire import ProtocolError
 from replay.playback.verification import digest
-from replay.snapshot import atomic_json
+
+RESULT_DATABASE = 'initialization-results-v1.sqlite3'
+MAX_RESULT_ENTRIES = 8192
+MAX_RESULT_BYTES = 16 * 1024 * 1024
+MAX_RESULT_JSON_BYTES = 256 * 1024
+
+
+def _pack(value: object) -> object:
+    """Preserve integer evidence keys (notably observed_ancients) through JSON."""
+    if isinstance(value, dict):
+        pairs = []
+        for key, item in value.items():
+            if type(key) not in (str, int):
+                raise ValueError('unsupported result mapping key')
+            pairs.append([key, _pack(item)])
+        return {'object': pairs}
+    if isinstance(value, tuple):
+        return {'tuple': [_pack(item) for item in value]}
+    if isinstance(value, list):
+        return [_pack(item) for item in value]
+    if value is None or type(value) in (str, int, float, bool):
+        return value
+    raise ValueError('unsupported result value')
+
+
+def _unpack(value: object) -> object:
+    if isinstance(value, dict):
+        if set(value) == {'tuple'} and isinstance(value['tuple'], list):
+            return tuple(_unpack(item) for item in value['tuple'])
+        if set(value) != {'object'} or not isinstance(value['object'], list):
+            raise ValueError('invalid result mapping')
+        result: dict[str | int, object] = {}
+        for pair in value['object']:
+            if (not isinstance(pair, list) or len(pair) != 2 or
+                    type(pair[0]) not in (str, int) or pair[0] in result):
+                raise ValueError('invalid result mapping entry')
+            result[pair[0]] = _unpack(pair[1])
+        return result
+    if isinstance(value, list):
+        return [_unpack(item) for item in value]
+    return value
+
+
+def _successful(locked: object, evidence: object) -> bool:
+    return (isinstance(locked, list) and all(isinstance(key, str) for key in locked)
+            and len(set(locked)) == len(locked) and isinstance(evidence, dict)
+            and all(isinstance(key, str) for key in evidence)
+            and evidence.get('origin') == 'inferred' and not evidence.get('error')
+            and not any(key.endswith('_fallback') for key in evidence))
 
 
 def _strings(value: Any) -> bool:
@@ -46,23 +99,94 @@ def _valid(response: Any, candidates: list[list[str]], projection: str | None) -
 
 class ProbeCache:
     def __init__(self, directory: Path | None, identity: dict[str, str]) -> None:
-        self.directory = directory / 'v2' if directory is not None else None
+        self.directory = directory
         self.identity = dict(identity)
-        # An inference without a disk cache still reuses raw candidate rows.
+        # Raw rows are inference-local only. Never read/write/migrate legacy v2.
         self._memory: dict[tuple[str, str], dict[str, Any]] = {}
 
     def _read(self, group: str, key: str) -> dict[str, Any]:
-        value = (self._memory[(group, key)] if self.directory is None
-                 else json.loads((self.directory / group / (key + '.json')).read_text()))
+        value = self._memory[(group, key)]
         if not isinstance(value, dict):
             raise ValueError('invalid probe cache object')
         return value
 
     def _write(self, group: str, key: str, value: dict[str, Any]) -> None:
+        self._memory[(group, key)] = deepcopy(value)
+
+    def load_result(self, binding: dict[str, Any]
+                    ) -> tuple[list[str] | None, dict[str, Any]] | None:
+        """A missing, incompatible or damaged optional cache is always a miss."""
         if self.directory is None:
-            self._memory[(group, key)] = deepcopy(value)
-        else:
-            atomic_json(self.directory / group / (key + '.json'), value)
+            return None
+        path = self.directory / RESULT_DATABASE
+        try:
+            key = digest(dict(identity=self.identity, binding=binding))
+            if not path.is_file():
+                return None
+            with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro',
+                                         uri=True, timeout=30)) as connection:
+                if connection.execute('PRAGMA user_version').fetchone()[0] != 1:
+                    return None
+                row = connection.execute(
+                    'SELECT sha256,payload FROM results WHERE key=? AND length(payload)<=?',
+                    (key, MAX_RESULT_BYTES)).fetchone()
+            if row is None or not isinstance(row[1], bytes):
+                return None
+            stream = zlib.decompressobj(wbits=31)
+            raw = stream.decompress(row[1], MAX_RESULT_JSON_BYTES + 1)
+            if (len(raw) > MAX_RESULT_JSON_BYTES or not stream.eof or stream.unused_data
+                    or hashlib.sha256(raw).hexdigest() != row[0]):
+                return None
+            data = json.loads(raw)
+            if not isinstance(data, dict) or data.get('key') != key:
+                return None
+            locked, evidence = data['locked'], _unpack(data['evidence'])
+            if not _successful(locked, evidence):
+                return None
+            if not isinstance(locked, list) or not isinstance(evidence, dict):
+                return None
+            return locked, evidence
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, zlib.error,
+                RecursionError):
+            return None
+
+    def save_result(self, binding: dict[str, Any], locked: list[str] | None,
+                    evidence: dict[str, Any]) -> bool:
+        """Atomically publish a successful result and evict oldest writes."""
+        if self.directory is None or not _successful(locked, evidence):
+            return False
+        try:
+            key = digest(dict(identity=self.identity, binding=binding))
+            raw = json.dumps(dict(key=key, locked=locked, evidence=_pack(evidence)),
+                             separators=(',', ':'), allow_nan=False).encode()
+            if len(raw) > MAX_RESULT_JSON_BYTES:
+                return False
+            payload = gzip.compress(raw, mtime=0)
+            if MAX_RESULT_ENTRIES < 1 or len(payload) > MAX_RESULT_BYTES:
+                return False
+            self.directory.mkdir(parents=True, exist_ok=True)
+            with closing(sqlite3.connect(self.directory / RESULT_DATABASE,
+                                         timeout=30)) as connection, connection:
+                connection.execute('BEGIN IMMEDIATE')
+                version = connection.execute('PRAGMA user_version').fetchone()[0]
+                if version not in (0, 1):
+                    return False
+                connection.execute('CREATE TABLE IF NOT EXISTS results ('
+                    'written INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, '
+                    'sha256 TEXT NOT NULL, payload BLOB NOT NULL)')
+                connection.execute('PRAGMA user_version=1')
+                connection.execute('INSERT OR REPLACE INTO results(key,sha256,payload) '
+                    'VALUES (?,?,?)', (key, hashlib.sha256(raw).hexdigest(), payload))
+                size = 0
+                for count, (written, length) in enumerate(connection.execute(
+                        'SELECT written,length(payload) FROM results ORDER BY written DESC')):
+                    if count >= MAX_RESULT_ENTRIES or size + length > MAX_RESULT_BYTES:
+                        connection.execute('DELETE FROM results WHERE written<=?', (written,))
+                        break
+                    size += length
+            return True
+        except (OSError, sqlite3.Error, ValueError, TypeError, RecursionError):
+            return False
 
     def request(self, command: dict[str, Any],
                 fetch: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:

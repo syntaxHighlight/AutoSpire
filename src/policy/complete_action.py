@@ -133,33 +133,57 @@ class ConditionalActionHead(nn.Module):
         return output
 
 
-    def conditioned_batch_logits(self, query: Tensor, raw_objects: Tensor, valid: Tensor,
-                                 roles: Tensor, prefixes: Tensor, candidates: Tensor) -> Tensor:
-        """Condition equal-depth queries in a bounded padded Scene batch.
+    def prefix_tree_logits(self, context: Tensor, raw_objects: Tensor, valid: Tensor,
+                           levels: tuple[tuple[Tensor, bool], ...], candidates: Tensor,
+                           requests: Tensor) -> Tensor:
+        """Read each shared prefix once, reusing this call's object projections.
 
-        Token indices address operations followed by this row's own objects.
-        Objects are projected once for all prefix stages; read and score keys
-        remain independent. Padding affects reads only, never the legal set.
+        A level row contains context, previous-level parent, incoming token and
+        role indices. Its flag identifies aligned context/parent prefixes that
+        can use views. Requests address nodes in concatenated levels.
+        All tensors remain local to this call, including checkpoint recomputation.
         """
         objects = self.objects(raw_objects)
-        operations = self.operations.weight.to(query.dtype)[None].expand(query.shape[0], -1, -1)
-        table = torch.cat((operations, objects.to(query.dtype)), dim=1)
-        for depth in range(prefixes.shape[1] + 1):
-            query = query + self.roles(roles[:, depth]).to(query.dtype)
+        operations = self.operations.weight.to(context.dtype)[None].expand(context.shape[0], -1, -1)
+        table = torch.cat((operations, objects.to(context.dtype)), dim=1)
+        dimension = context.shape[-1]
+        heads = self.read.num_heads
+        head_dimension = dimension // heads
+        weight = self.read.in_proj_weight
+        bias = self.read.in_proj_bias
+        assert weight is not None and bias is not None
+        if objects.shape[1]:
+            # Match MultiheadAttention's packed K/V projection with shared input.
+            key, value = F.linear(objects, weight[dimension:], bias[dimension:]).chunk(2, dim=-1)
+            key = key.reshape(len(context), -1, heads, head_dimension).transpose(1, 2)
+            value = value.reshape(len(context), -1, heads, head_dimension).transpose(1, 2)
+            # MHA canonicalizes key padding to the pre-autocast query dtype.
+            read_mask = context.new_zeros(valid.shape).masked_fill(~valid, -float('inf'))
+            read_mask = read_mask[:, None, None]
+        states: list[Tensor] = []
+        for level, aligned in levels:
+            scenes, parents, tokens, roles = level.unbind(1)
+            if not states:
+                query = context[:len(level)] if aligned else context.index_select(0, scenes)
+            else:
+                parent = states[-1][:len(level)] if aligned else states[-1].index_select(0, parents)
+                query = self.advance(parent, table[scenes, tokens])
+            query = query + self.roles(roles).to(query.dtype)
             if objects.shape[1]:
-                update, _ = self.read(self.read_norm(query)[:, None], objects, objects,
-                                      key_padding_mask=~valid, need_weights=False)
-                query = query + update[:, 0]
-            query = query + self.ffn(self.ffn_norm(query))
-            if depth < prefixes.shape[1]:
-                selected = table.gather(1, prefixes[:, depth, None, None].expand(
-                    -1, 1, table.shape[-1]))[:, 0]
-                query = self.advance(query, selected)
-        selected_candidates = table.gather(1, candidates[..., None].expand(
-            -1, -1, table.shape[-1]))
-        keys = self.score_key(selected_candidates)
-        values: Tensor = torch.bmm(keys, self.score_query(query)[..., None]).squeeze(-1)
-        return values / math.sqrt(query.shape[-1])
+                projected = F.linear(self.read_norm(query), weight[:dimension], bias[:dimension])
+                projected = projected.reshape(-1, heads, 1, head_dimension)
+                update = F.scaled_dot_product_attention(
+                    projected, key[:len(level)] if aligned else key.index_select(0, scenes),
+                    value[:len(level)] if aligned else value.index_select(0, scenes),
+                    attn_mask=read_mask[:len(level)] if aligned else read_mask.index_select(0, scenes))
+                update = update.reshape(-1, dimension)
+                query = query + F.linear(update, self.read.out_proj.weight, self.read.out_proj.bias)
+            states.append(query + self.ffn(self.ffn_norm(query)))
+        query = torch.cat(states).index_select(0, requests[:, 1])
+        selected = table[requests[:, 0, None], candidates]
+        keys = self.score_key(selected)
+        scores: Tensor = torch.bmm(keys, self.score_query(query)[..., None]).squeeze(-1)
+        return scores / math.sqrt(dimension)
 
 
 class _ActionLayer(nn.Module):
@@ -213,16 +237,20 @@ class CompleteActionEncoder(nn.Module):
             batch_size = max(1, min(32, 8192 // length, 262144 // (4 * length * length)))
             for start in range(0, len(indices), batch_size):
                 group = indices[start:start + batch_size]
-                rows = []
-                for i in group:
-                    row = self.input(values[i])
-                    role_ids = torch.tensor([ROLES.index(role) for role in roles[i]],
-                                            device=row.device)
-                    # Count contributes independently of position and order.
-                    count = _positions(len(row) + 1, 128, row)[-1]
-                    rows.append(row + self.roles(role_ids).to(row.dtype) + _positions(len(row), 128, row) + count)
-                padded = nn.utils.rnn.pad_sequence(rows, batch_first=True)
-                lengths = torch.tensor([len(row) for row in rows], device=padded.device)
+                rows = [values[i] for i in group]
+                raw = nn.utils.rnn.pad_sequence(rows, batch_first=True)
+                lengths = torch.tensor([len(row) for row in rows], device=raw.device)
+                role_ids = torch.tensor([
+                    [ROLES.index(role) for role in roles[i]]
+                    + [0] * (raw.shape[1] - len(roles[i])) for i in group
+                ], device=raw.device)
+                projected = self.input(raw)
+                # Autocast may change the projection dtype relative to raw inputs.
+                positions = _positions(raw.shape[1] + 1, 128, projected)
+                # Count contributes independently of position and order.
+                counts = positions.index_select(0, lengths)[:, None]
+                padded = (projected + self.roles(role_ids).to(projected.dtype)
+                          + positions[None, :-1] + counts)
                 padding = torch.arange(padded.shape[1], device=padded.device)[None] >= lengths[:, None]
                 for layer in self.layers:
                     padded = layer(padded, padding)

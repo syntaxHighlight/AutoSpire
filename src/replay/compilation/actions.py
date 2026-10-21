@@ -286,6 +286,10 @@ class SourceActions:
         args = {'potion_index': chosen['index']}
         if target is not None:
             args['target_index'] = target
+        if name == 'use_potion' and event.get('id') == 'COLORLESS_POTION':
+            from replay.compilation.colorless import preview_colorless
+
+            preview_colorless(self.session, chosen['index'])
         self.session.action(name, **args)
 
     def select_cards(self, event: dict[str, Any]) -> None:
@@ -350,7 +354,13 @@ class SourceActions:
                                             c['ref'] != hint, c['index']))
                 available_refs = {c['ref'] for c in card_candidates(frame, card, {})
                                   if c['index'] not in selected}
+                from replay.compilation.colorless import owned_colorless_pick
+
+                domains = (frozenset({"colorless"}) if prompt.get("source") == "POTION.COLORLESS_POTION"
+                           and owned_colorless_pick(self.session.logs, index)
+                           and not card_candidates(frame, card, {}) else frozenset())
                 chosen = self.choose(options, f"selected_card:{position}",
+                                     initialization_domains=domains,
                                      related_refs=self.session.combat_inputs.binding_conflicts(
                                          [card], available_refs))
                 selected.append(chosen["index"])

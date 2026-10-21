@@ -5,7 +5,7 @@ import pytest
 
 from replay.compilation.budget import Budget
 from replay.compilation.initialization import _source_evidence
-from replay.compilation.scheduling import Attempt, Complete, Conflict, schedule
+from replay.compilation.scheduling import Attempt, BuildPlan, Complete, Conflict, schedule
 
 
 def test_later_content_conflict_gets_repair_before_older_frontier():
@@ -14,7 +14,8 @@ def test_later_content_conflict_gets_repair_before_older_frontier():
         seen.append(plan.locked)
         position = 20 if plan.locked in {('a',), ('a', 'card')} else 10
         compiler = SimpleNamespace(prefix=SimpleNamespace(source_index=position),
-            at={'index': position}, choices=[], plan={})
+            at={'index': position}, choices=[], plan={},
+                                   initialization_hints={}, initialization_probes=[])
         outcome = (Complete() if plan.locked == ('a', 'card') else
                    Conflict('missing object', 'binding', frozenset(),
                             frozenset({'card' if position == 20 else 'relic'})))
@@ -47,7 +48,8 @@ def test_promote_existing_candidate_without_duplicate_attempts():
         seen.append(plan.locked)
         position = 20 if plan.locked == ('a',) else 10
         compiler = SimpleNamespace(prefix=SimpleNamespace(source_index=position),
-                                   at={'index': position}, choices=[], plan={})
+                                   at={'index': position}, choices=[], plan={},
+                                   initialization_hints={}, initialization_probes=[])
         return Attempt(compiler, Conflict('missing', 'binding', frozenset(), frozenset({'relic'})))
     def alternatives(locked, domain):
         return [('a',), ('b',), ('c',)] if locked == () else [('c',), ('a',)]
@@ -84,3 +86,24 @@ def test_unowned_or_unselected_treasure_is_not_a_screening_constraint(problem):
     else:
         logs.insert(-1, dict(t='gap'))
     assert _source_evidence(logs)[1] == set()
+
+
+@pytest.mark.parametrize('hint_progress', [10, 20])
+def test_later_generation_hint_reorders_already_queued_candidates_without_losing_frontier(hint_progress: int) -> None:
+    seen: list[tuple[str, ...] | None] = []
+
+    def execute(plan: BuildPlan) -> Attempt:
+        seen.append(plan.locked)
+        position = hint_progress if plan.locked == ('a',) else 10
+        hints = [('c',)] if plan.locked == ('a',) else [('a',)]
+        compiler = SimpleNamespace(prefix=SimpleNamespace(source_index=position),
+                                   at={'index': position}, choices=[], plan={},
+                                   initialization_hints={'colorless': hints}, initialization_probes=[])
+        return Attempt(compiler, Conflict('missing', 'binding', frozenset(), frozenset({'colorless'})))
+
+    result = schedule(execute, budget=Budget(limit=3), ranks=list(range(30)),
+                      backtrack_limit=256, locked=(),
+                      alternatives=lambda locked, domain: [('a',), ('b',), ('c',)])
+    assert seen == [(), ('a',), ('c',), ('b',)]
+    assert result.attempts[2]['recommendation']['parent_prefix_index'] == hint_progress
+    assert result.attempts[2]['recommendation']['generation_hint']

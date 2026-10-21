@@ -117,8 +117,6 @@ def load_config(
     if (config['session_reuse'] and config['initialization'] == 'infer'
             and config['initialization_history'] == 'auto'):
         raise ValueError('session_reuse requires initialization_history=off or a fixed history path')
-    if config['session_reuse'] and config['workers'] > 3:
-        raise ValueError('replay session reuse supports at most 3 native worker lanes')
     sources = config["sources"]
     if not isinstance(sources, list) or not sources:
         raise ValueError("sources must be a nonempty list")

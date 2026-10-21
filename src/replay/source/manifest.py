@@ -1,7 +1,5 @@
 """Validate pinned source manifests before starting an IR batch."""
 
-import gzip
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,6 +8,7 @@ from typing import Any
 from game.runtime import runtime_files
 from replay.snapshot import file_hash as _sha
 from replay.source.profiles import replay_profile
+from replay.source.storage import is_database, manifest_fingerprint, read_manifest, read_source
 
 
 def _read(path: Path) -> Any:
@@ -35,11 +34,11 @@ def check_inputs(config: dict[str, Any], root: Path) -> dict[str, Any]:
         hashes[str(profile_path)] = _sha(profile_path)
     for source in config['sources']:
         path = Path(source['manifest'])
-        manifest = _read(path)
-        if not isinstance(manifest, dict) or not isinstance(manifest.get('runs'), list):
-            raise ValueError(f'来源清单缺少 runs：{path}')
-        hashes[str(path)] = _sha(path)
+        manifest = read_manifest(path)
+        hashes[str(path)] = manifest_fingerprint(manifest) if is_database(path) else _sha(path)
         for row in manifest['runs']:
+            if not isinstance(row, dict):
+                raise ValueError(f'来源清单条目必须是映射：{path}')
             key = row.get('run_hash')
             if (not isinstance(key, str) or not key or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for c in key)
                     or key in seen):
@@ -52,9 +51,15 @@ def check_inputs(config: dict[str, Any], root: Path) -> dict[str, Any]:
             replay_profile(row)
             raw = Path(row['path'])
             raw = raw if raw.is_absolute() else root / raw
-            if hashlib.sha256(gzip.decompress(raw.read_bytes())).hexdigest() != row['sha256']:
-                raise ValueError(f'来源内容哈希变化：{key}')
             row['path'] = str(raw.resolve())
+            try:
+                if row.get('storage') == 'sqlite' or is_database(raw):
+                    row['storage'] = 'sqlite'
+                # Preflight pins integrity; semantic admission belongs to each
+                # compiler job, so one later bad header cannot abort the cohort.
+                read_source(row)
+            except ValueError as error:
+                raise ValueError(f'来源内容校验失败：{key}: {error}') from error
         manifests[source['name']] = manifest
     hashes[str(dotnet)] = _sha(dotnet)
     for path in dependencies.values():

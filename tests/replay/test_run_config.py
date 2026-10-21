@@ -221,6 +221,14 @@ def test_session_reuse_requires_fixed_inference_history(tmp_path):
     assert result['session_reuse'] is True
 
 
+def test_session_reuse_accepts_five_workers(tmp_path: Path) -> None:
+    config = load_config(write_config(tmp_path), {
+        'workers': 5, 'session_reuse': True, 'initialization': 'infer',
+        'initialization_history': 'off',
+    }, root=tmp_path)
+    assert config['workers'] == 5
+
+
 @pytest.mark.parametrize('value', [True, False])
 def test_extra_verification_setting_is_no_longer_a_batch_option(tmp_path, value):
     with pytest.raises(ValueError, match='unknown keys'):

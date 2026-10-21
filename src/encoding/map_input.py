@@ -4,10 +4,8 @@ The returned version is a proposed state: online callers commit it only after a
 successful decision. No learned vectors or transport references enter the version.
 """
 
-import hashlib
-import json
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import torch
 from torch import Tensor
@@ -18,13 +16,34 @@ from encoding.tensors import Vocabulary
 from game.observation import ProtocolError
 from game.wire import Availability
 
+type MapNode = tuple[str, tuple[int, ...], tuple[tuple[str, tuple[int, ...]], ...]]
 
-def map_version(item: ArraySceneInput, vocabulary: Vocabulary) -> str | None:
-    """Identify the visible static map, including availability and current Act.
 
-    Coordinates are semantic fields, with availability separate from the numeric
-    storage placeholder. Ref renaming and dynamic visit/current flags cannot
-    create a map update. The input must still contain the complete visible map.
+@dataclass(frozen=True)
+class MapVersion:
+    """Visible static structure, compared directly without serialization or hashing."""
+
+    act: tuple[int, int]
+    nodes: tuple[MapNode, ...]
+    edges: tuple[tuple[MapNode, str, MapNode], ...]
+
+
+@dataclass(frozen=True)
+class PreparedMapInput:
+    """A CPU layout bound to its original scene, legal refs and preceding map."""
+
+    source: ArraySceneInput
+    previous: MapVersion | None
+    required_refs: tuple[str, ...]
+    scene: ArraySceneInput
+    version: MapVersion | None
+
+
+def map_version(item: ArraySceneInput, vocabulary: Vocabulary) -> MapVersion | None:
+    """Compare visible static content, including availability and attachments.
+
+    References and dynamic visit flags are excluded. Decode columns once on CPU;
+    per-node tensor indexing and JSON/SHA are unnecessary for structural equality.
     """
     if item.vocabulary_fingerprint != vocabulary.fingerprint():
         raise ProtocolError('array vocabulary fingerprint mismatch')
@@ -33,27 +52,39 @@ def map_version(item: ArraySceneInput, vocabulary: Vocabulary) -> str | None:
     context = item.groups['context'].numbers['act']
     assert isinstance(context, ArrayNumber)
     act = (int(context.status[0]), int(context.values[0]))
-    names: dict[int, str] = {}
+    block_ids = item.block_ids.tolist()
+    names: dict[int, MapNode] = {}
     for kind, group in item.groups.items():
-        for row, location in enumerate(group.locations.tolist()):
-            if int(item.block_ids[location]) != len(BLOCK_ORDER):
+        locations = group.locations.tolist()
+        map_rows = [(row, location) for row, location in enumerate(locations)
+                    if block_ids[location] == len(BLOCK_ORDER)]
+        if not map_rows:
+            continue
+        categories = group.categories.tolist()
+        columns: list[tuple[str, list[list[int]]]] = []
+        for field, number in sorted(group.numbers.items()):
+            if kind == 'map_node' and field in {'visited', 'current'}:
                 continue
-            fields: list[tuple[object, ...]] = []
-            for field, number in sorted(group.numbers.items()):
-                if kind == 'map_node' and field in {'visited', 'current'}:
-                    continue
-                if isinstance(number, ArrayNumber):
-                    fields.append((field, int(number.status[row]), int(number.values[row])))
-                else:
-                    coefficient = (int(number.coefficient[row, 0]), int(number.coefficient[row, 1]))
-                    fields.append((field, int(number.status[row]), coefficient,
-                                   int(number.sign[row]), int(number.scale[row])))
-            names[location] = json.dumps((kind, group.categories[row].tolist(), fields))
-    edges = sorted((names[source], vocabulary.relations[kind], names[target])
-                   for source, kind, target in item.relations.tolist()
-                   if source in names and target in names)
-    payload = json.dumps((act, sorted(names.values()), edges), sort_keys=True)
-    return hashlib.sha256(payload.encode()).hexdigest()
+            if isinstance(number, ArrayNumber):
+                values = [number.status.tolist(), number.values.tolist()]
+            else:
+                values = [number.status.tolist(), *number.coefficient.T.tolist(),
+                          number.sign.tolist(), number.scale.tolist()]
+            columns.append((field, values))
+        for row, location in map_rows:
+            names[location] = (kind, tuple(categories[row]), tuple(
+                (field, tuple(column[row] for column in values)) for field, values in columns))
+    edges = tuple(sorted((names[source], vocabulary.relations[kind], names[target])
+                         for source, kind, target in item.relations.tolist()
+                         if source in names and target in names))
+    return MapVersion(act, tuple(sorted(names.values())), edges)
+
+
+def prepare_map_input(item: ArraySceneInput, vocabulary: Vocabulary,
+                      previous: MapVersion | None, *, required_refs: Sequence[str] = ()
+                      ) -> PreparedMapInput:
+    scene, version = scene_map_input(item, vocabulary, previous, required_refs=required_refs)
+    return PreparedMapInput(item, previous, tuple(required_refs), scene, version)
 
 
 def _select_number(number: ArrayNumber | ArrayDecimal, rows: Tensor
@@ -65,8 +96,8 @@ def _select_number(number: ArrayNumber | ArrayDecimal, rows: Tensor
 
 
 def scene_map_input(item: ArraySceneInput, vocabulary: Vocabulary,
-                    previous_version: str | None, *, required_refs: Sequence[str] = ()
-                    ) -> tuple[ArraySceneInput, str | None]:
+                    previous_version: MapVersion | None, *, required_refs: Sequence[str] = ()
+                    ) -> tuple[ArraySceneInput, MapVersion | None]:
     """Keep a static map on updates, otherwise retain current and legal map roots.
 
     This converts deterministic CPU arrays directly. It preserves exact field
@@ -77,6 +108,8 @@ def scene_map_input(item: ArraySceneInput, vocabulary: Vocabulary,
     version = map_version(item, vocabulary)
     if version is None or version != previous_version:
         return item, previous_version if version is None else version
+    # Reuse the preceding structural value rather than retaining duplicate maps.
+    version = previous_version
     group = item.groups['map_node']
     current = group.numbers['current']
     assert isinstance(current, ArrayNumber)

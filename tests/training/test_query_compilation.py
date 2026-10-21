@@ -54,11 +54,13 @@ def test_task_masks_and_microbatch_reduction_with_optional_compilation(
     # aot_eager here is a numerical CI backend, never a performance claim.
     compile_tensor = torch.compile
     type QueryFunction = Callable[[torch.Tensor, torch.Tensor, torch.Tensor,
-                                   torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor]
+                                   tuple[tuple[torch.Tensor, bool], ...],
+                                   torch.Tensor, torch.Tensor], torch.Tensor]
 
     def ci_compile(function: QueryFunction, *, backend: str, fullgraph: bool,
-                   dynamic: bool) -> QueryFunction:
+                   dynamic: bool, options: dict[str, bool] | None = None) -> QueryFunction:
         assert backend == 'inductor' and fullgraph and dynamic
+        assert options is None  # These numerical tests run on CPU.
         return compile_tensor(function, backend='aot_eager', fullgraph=fullgraph, dynamic=dynamic)
 
     monkeypatch.setattr(torch, 'compile', ci_compile)

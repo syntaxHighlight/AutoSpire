@@ -7,6 +7,7 @@ import shlex
 from pathlib import Path
 
 from monitoring.replay_ir_progress import ir_progress
+from replay.artifacts import exists, read_json
 from replay.playback.package import replay_package
 from replay.snapshot import atomic_json
 
@@ -18,7 +19,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=["check", "run", "resume", "runs", "status", "report", "audit", "replay"])
     parser.add_argument('--run-id', help='status/report/audit 选择已有运行；省略时选择最近一次')
     parser.add_argument("--config", type=Path,
-                        help="共享 YAML 配置；批次命令默认 configs/replays/ir-victories.yaml")
+                        help="共享 YAML 配置；批次命令默认 configs/replays/ir-sql.yaml")
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--engine", type=Path)
@@ -61,7 +62,8 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("replay requires --package and --engine (or --config)")
             if args.dotnet:
                 os.environ["AUTOSPIRE_DOTNET"] = str(args.dotnet.resolve())
-            result = replay_package(args.package, args.engine)
+            result = replay_package(args.package, args.engine,
+                                    retain_observations=args.records is not None)
             if args.records:
                 atomic_json(args.records, result["records"])
             result.pop("records", None)
@@ -75,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
                      "session_reuse", "cache_adjacent", "replay_evidence_profile", "probe_cache")}
         if args.manifest:
             overrides["sources"] = [dict(name="v7", manifest=str(args.manifest), allow_unknown_environment=False)]
-        config = load_config(args.config or ROOT / "configs/replays/ir-victories.yaml", overrides, root=ROOT)
+        config = load_config(args.config or ROOT / "configs/replays/ir-sql.yaml", overrides, root=ROOT)
         if args.command == 'runs':
             print(json.dumps(list_runs(Path(config['output'])), ensure_ascii=False, indent=2))
             return 0
@@ -83,13 +85,13 @@ def main(argv: list[str] | None = None) -> int:
             output = resolve_run(Path(config['output']), args.run_id,
                                  prefer_latest=config['output_mode'] == 'runs')
             config['output'] = str(output)
-            if not (output / 'run.json').is_file():
+            if not exists(output / 'run.json'):
                 raise ValueError(
-                    f'目录 {output} 中没有运行记录 run.json。check 只做预检查，不生成批次结果。'
+                    f'目录 {output} 中没有运行记录。check 只做预检查，不生成批次结果。'
                     f'请先运行 python -m cli.replay run --output {shlex.quote(str(output))}，'
                     '或用 --output 指向已有运行目录；audit 请在 run 完成后执行。')
         if args.command == 'resume':
-            saved = json.loads((Path(config['output'])/'run.json').read_text())
+            saved = read_json(Path(config['output']) / 'run.json')
             if saved.get('format') != RUN_FORMAT:
                 raise ValueError('not an IR batch output')
             with ir_progress(enabled=args.progress) as update:
@@ -111,9 +113,9 @@ def main(argv: list[str] | None = None) -> int:
             result = dict(status="preflight_ok", source_count=inputs["source_count"], output=config["output"])
         elif args.command in {"status", "report"}:
             output = Path(config["output"])
-            if json.loads((output / "run.json").read_text()).get("format") != RUN_FORMAT:
+            if read_json(output / "run.json").get("format") != RUN_FORMAT:
                 raise ValueError("not an IR batch output")
-            report = json.loads((output / "status.json").read_text())
+            report = read_json(output / "status.json")
             result = report if args.command == "report" else report["summary"]
         else:
             with ir_progress(enabled=args.progress) as update:

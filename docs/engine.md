@@ -4,6 +4,10 @@
 
 ## 构建与执行
 
+可以用微软 dotnet-install 脚本将运行时安装到项目内，参数为
+`--runtime dotnet --version 9.0.20 --install-dir "$PWD/.local/runtime/dotnet" --no-path`。
+若 PATH 已有 .NET 9，无需设置 `AUTOSPIRE_DOTNET`。
+
 回放私有能力 `replay_search_checkpoint_version=1` 提供 `capture_search_checkpoint` 与
 `import_search_checkpoint`，目前只支持已完成且未执行入口后动作的普通战斗入口。
 导入必须使用新进程中的相同完整初始化配置，并校验来源、前缀、执行身份及有效原生运行时。
@@ -124,7 +128,7 @@ GodotStubs.Smoke 同时验证 One 属性签名和值；用本地 .NET 9 执行�
 
 历史 v6 逐效果对账已退出当前回放路径。原生观察、动作、选择和存档机制仍服务于
 IR 回放、环境调试及训练运行；不能仅因删除旧 Python 转换器而删除这些共用能力。
-当前回放契约见[回放说明](replay.md)。
+当前回放契约见[回放参考](reference/replay.md)。
 
 ## 本地源码迁移
 

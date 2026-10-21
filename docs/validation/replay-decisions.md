@@ -7,4 +7,4 @@
 最小历史指标与划分见 [replay-decisions.json](evidence/replay-decisions.json)。
 
 旧转换命令已退役。现有训练读取器与数据保留；IR 导出结构等待后续架构决定，
-不会把已验证 IR 自动当作这批训练样本。当前使用方式见[回放说明](../replay.md)。
+不会把已验证 IR 自动当作这批训练样本。当前使用方式见[回放说明](../reference/replay.md)。

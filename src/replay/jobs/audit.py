@@ -2,14 +2,15 @@
 
 import argparse
 import concurrent.futures
-import json
 import time
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from replay.artifacts import content_hash, read_json, write_json
 from replay.playback.isolated import run_isolated_replay
+from replay.source.storage import is_database, manifest_fingerprint, read_manifest
 
 
 def failure_category(error: str) -> str:
@@ -27,11 +28,11 @@ def failure_category(error: str) -> str:
 
 def audit(args: argparse.Namespace, *,
           on_progress: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
-    from replay.snapshot import atomic_json, file_hash
+    from replay.snapshot import file_hash
 
-    run = json.loads((args.run / "run.json").read_text())
-    status = json.loads((args.run / "status.json").read_text())
-    manifest = (json.loads(args.manifest.read_text()) if args.manifest else
+    run = read_json(args.run / "run.json")
+    status = read_json(args.run / "status.json")
+    manifest = (read_manifest(args.manifest) if args.manifest else
                 dict(runs=[row for source in run['inputs']['manifests'].values()
                            for row in source['runs']]))
     sources = {r["run_hash"]: r for r in manifest["runs"]}
@@ -51,7 +52,7 @@ def audit(args: argparse.Namespace, *,
         package = None
         if row.get("package"):
             package_path = Path(row["package"])
-            package = json.loads(package_path.read_text())
+            package = read_json(package_path)
             metadata = package["program"]["metadata"]
             if (metadata["source"]["sha256"] != sha
                     or metadata["source"]["id"] != run_hash):
@@ -91,7 +92,7 @@ def audit(args: argparse.Namespace, *,
                 combats=sum(r["current"]["completed_combats"] for r in rows
                             if r["isolated_replay"]["status"] == "passed")))
 
-    initial = json.loads((args.initial / 'status.json').read_text()) if args.initial else None
+    initial = read_json(args.initial / 'status.json') if args.initial else None
     before = {r['run_hash']: r for r in initial['rows']} if initial else {}
     order = {run_hash: index for index, run_hash in enumerate(ids)}
 
@@ -99,8 +100,9 @@ def audit(args: argparse.Namespace, *,
         format="autospire-ir-audit-v1", conditions=dict(
             run=str(args.run),
             manifest=str(args.manifest) if args.manifest else None,
-            manifest_sha256=file_hash(args.manifest) if args.manifest else None,
-            status_sha256=file_hash(args.run / "status.json"), run_sha256=file_hash(args.run / "run.json"),
+            manifest_sha256=(manifest_fingerprint(manifest) if is_database(args.manifest)
+                             else file_hash(args.manifest)) if args.manifest else None,
+            status_sha256=content_hash(args.run / "status.json"), run_sha256=content_hash(args.run / "run.json"),
             config=run["config"], identities=run["identities"], snapshot=str(snapshot),
             audit_sha256=file_hash(Path(__file__)), audit_workers=args.workers,
             audit_timeout=args.timeout),
@@ -127,7 +129,7 @@ def audit(args: argparse.Namespace, *,
             isolated_replay_seconds=sum(r['isolated_replay']['seconds'] for r in rows),
             isolated_process_seconds=sum(r['isolated_replay']['process_seconds'] for r in rows),
             audit_wall_seconds=time.monotonic() - started)
-        atomic_json(args.output, report)
+        write_json(args.output, report)
 
     save()
     publish_progress('auditing')

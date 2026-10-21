@@ -217,6 +217,9 @@ class Vocabulary:
             {key: tuple(sorted(values)) for key, values in sorted(categories.items())},
         )
 
+        # Bind once at the construction boundary, never inside a model forward.
+        _ = self._fingerprint
+
     @cached_property
     def identities(self) -> tuple[str, ...]:
         return tuple(
@@ -254,6 +257,11 @@ class Vocabulary:
         )
 
     def fingerprint(self) -> str:
+        """Return the identity bound when this frozen vocabulary was constructed."""
+        return self._fingerprint
+
+    @cached_property
+    def _fingerprint(self) -> str:
         payload = {
             "categories": self.categories,
             "relations": self.relations,

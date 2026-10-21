@@ -1,70 +1,26 @@
 # AutoSpire
 
-《杀戮尖塔 2》玩家可知观察的实体编码与分步动作协议。设计见 [.scratch/tokenizer/spec.md](.scratch/tokenizer/spec.md)，实现任务见 [.scratch/tokenizer/issues](.scratch/tokenizer/issues)。
+AutoSpire 从《杀戮尖塔 2》的玩家观察和示范动作训练游戏策略。观察使用实体编码，完整动作由多个动作 token 组成。设计见 [.scratch/tokenizer/spec.md](.scratch/tokenizer/spec.md)，实现任务见 [.scratch/tokenizer/issues](.scratch/tokenizer/issues)。
 
 ## 当前进度
 
 当前只维护 Scene／Trace 动作监督模型与 v7 来源 → IR v5 → 原生独立复播流水线。
 模型支持 Scene 分桶、共享权重循环、Trace 增量缓存和完整轨迹训练；规格及验证见
-[模型架构](docs/model-architecture.md)与[Scene／Trace 验收](docs/validation/scene-trace.md)。
-训练读取 `autospire-traces-v1` 清单，不再读取旧单步训练数据；尚未验证自主通关能力。
-回放覆盖与已知限制见[回放说明](docs/replay.md)。
+[模型架构](docs/model-architecture.md)与[训练指南](docs/guides/training.md)。
+训练读取预处理 SQL 索引与模型输入分片，也支持显式的 `autospire-traces-v1` 清单；尚未验证自主通关能力。
+回放覆盖与已知限制见[回放说明](docs/guides/replay.md)。
 
-## Python 开发环境
+## 使用指南
 
-使用项目 uv.lock 固定依赖，Python 3.12：
+首次使用先[准备本地环境](docs/guides/setup.md)，再按需要处理数据或开始训练：
 
-```sh
-uv sync --python 3.12
-uv run --project . pytest tests/game/protocol/test_numbers.py tests/game/protocol/test_observation.py tests/encoding/test_tensors.py
-uv run --project . mypy
-uv run --project . ruff check src tests scripts
-```
+| 要做的事 | 文档 |
+| --- | --- |
+| 构建回放、查看结果、独立复播和审计 | [回放数据处理](docs/guides/replay.md) |
+| 将 SQL IR 成果预处理成可直接训练的模型输入 | [训练数据预处理](docs/guides/preprocessing.md) |
+| 配置模型、启动训练、恢复检查点、查看曲线和评估胜率 | [训练与评估](docs/guides/training.md) |
 
-CPU 测试不需要安装游戏。测试夹具记录来源及游戏版本；游戏 DLL 不随项目提供。
-
-## 重放数据
-
-唯一入口是 `python -m cli.replay`。默认配置为
-[ir-victories.yaml](configs/replays/ir-victories.yaml)，当前固定 399 条 v7 胜利标签来源。
-所有配置相对路径基于项目根；其他来源使用 `--manifest PATH`。
-固定 40 条回归使用 [ir-regression.yaml](configs/replays/ir-regression.yaml)，当前验收目录为 `.local/data/replay/current`。
-先从 `vendor/sts2-cli` 构建引擎；历史运行时已删除，保留证据说明见[清理记录](docs/validation/replay-runtime-cleanup.md)。
-
-```sh
-uv run --project . python -m cli.replay check
-uv run --project . python -m cli.replay run --output .local/data/replay/new-run --workers 6 --no-reuse
-uv run --project . python -m cli.replay status --output .local/data/replay/new-run
-uv run --project . python -m cli.replay audit --output .local/data/replay/new-run --workers 6
-```
-
-`run` 构建并发布已执行 IR 包；`audit` 使用该批次固定的清单与运行时进行额外隔离复播，
-不要求原始日志或旧成功基线，不限制集合条数。`--initial PATH` 可附带同来源的先前批次覆盖数。
-`audit` 每条完成即更新 `regression.json`；失败时返回非零退出码并保留其余结果。
-
-每批保留 `run.json`、`status.json`、`snapshots/` 和 `packages/`。
-独立执行已有包使用 `replay --package PATH --engine PATH --dotnet PATH`，可加 `--records PATH`
-保存实际复播记录。IR 不包含训练张量或动作 token；训练读取绑定来源、包和复播记录的轨迹清单。
-版本、恢复和验证约束见[回放说明](docs/replay.md)。
-
-## 本地真实环境
-
-引擎源码由 `vendor/sts2-cli` submodule 管理，直接修改该仓库中的 C# 源码并创建子仓库提交；不再运行字符串替换安装器。先阅读 [本地引擎说明](docs/engine.md)，准备固定版本的游戏副本。新环境在子仓库内按其 `setup.sh` 准备本地游戏依赖，再从项目根构建：
-
-```sh
-dotnet build vendor/sts2-cli/src/Sts2Headless/Sts2Headless.csproj
-export AUTOSPIRE_DOTNET="$PWD/.local/runtime/dotnet/dotnet"
-export AUTOSPIRE_ENGINE="$PWD/vendor/sts2-cli"
-uv run --project . python scripts/diagnostics/probe_engine.py \
-  --engine vendor/sts2-cli \
-  --output .local/diagnostics/probe.jsonl
-```
-
-运行必须使用 .NET 9（本机验证版本 9.0.20）。可以通过微软 dotnet-install 脚本，将 `--runtime dotnet --version 9.0.20 --install-dir "$PWD/.local/runtime/dotnet" --no-path` 安装到项目内；已在 PATH 安装 .NET 9 时无需设置 `AUTOSPIRE_DOTNET`。禁止向 .NET 10 跨主版本滚动：上游 Harmony 在该环境补丁失败，卡包会自动选择。项目扩展会检查此条件并明确终止。
-
-`.gitmodules` 指向私有定制仓库；取得访问权限后可用 `git submodule update --init` 获取固定提交。未提交的本机修改仍需单独保存。迁移与本地 bundle 恢复方法见 [本地引擎说明](docs/engine.md)。
-
-`.local/` 是未提交的运行支持与临时证据目录；子仓库的 `lib/`、构建输出也被忽略，游戏 DLL 不纳入任何 Git 提交。长期最小夹具在 tests/fixtures，结论在 docs/validation。文档只保留当前说明、最新验收及必要的模型基准证据；被新验收替代的阶段报告不继续堆积。
+默认用 `python -m cli.data run` 连续完成 replay 和训练输入预处理，两阶段使用同一份冻结引擎。中断后用 `python -m cli.data resume` 续跑，`python -m cli.data status` 查看状态。回放包、预处理存储与训练配置见上述指南。
 
 ## 项目与辅助资源
 
@@ -76,6 +32,7 @@ uv run --project . python scripts/diagnostics/probe_engine.py \
 | `data/` | 运行所需的静态目录和回放配置 |
 | `tests/fixtures/protocol/` | 观察、动作及游戏阶段的协议快照 |
 | `tests/fixtures/replay/` | 回放回归片段及配套状态快照 |
+| `docs/guides/` | 环境准备、数据处理和训练操作指南 |
 | `docs/validation/` | 验证结论与复现说明 |
 | `docs/validation/evidence/` | 报告引用的 JSON 指标、划分及指纹 |
 | `.scratch/<feature>/` | 设计规范与本地 Markdown 任务 |
@@ -119,7 +76,7 @@ uv run --project . python scripts/diagnostics/probe_engine.py \
 
 ## 本地文件组织
 
-`configs/train/scene-trace.yaml` 是维护中的模仿训练入口；Scene／Trace 示例见 `configs/train/scene-trace-loop.yaml`。
+`configs/train/scene-trace.yaml` 是维护中的模仿训练入口；配置说明见[训练指南](docs/guides/training.md)。
 后续变体配置放在 `.local/experiments/`，每个变体指定独立输出目录。
 已运行实验的实际参数以各输出目录内的 `resolved-config` 为准。
 
@@ -150,6 +107,7 @@ Trackio 数据及三份本地实验配置归档至 `.local/archive/2026-10-06-be
 | 子目录 | 保留工具 |
 | --- | --- |
 | `replay.ingestion.download` / `archive` | 候选下载与原始回放归档 |
+| `cli.data` | 同一冻结引擎下连续构建 replay 和预处理训练输入 |
 | `cli.replay` | IR 编译、验证、复播与审计 |
 | `scripts/data/` | 静态目录采集、编码审计和资源名称生成 |
 | `scripts/diagnostics/` | 本地引擎检查 |
@@ -171,23 +129,12 @@ Trackio 数据及三份本地实验配置归档至 `.local/archive/2026-10-06-be
 词表由协议固定类别/关系、训练观察与 `data/catalog-24724944.json` 的静态目录合并并冻结，随模型保存。目录包含注册模型、古代事件选项声明、事件页面和可见属性名称等；同一模型或事件选项在实体、候选和提示来源中[共享身份索引及 embedding](docs/validation/vocabulary.md)。未知类别或关系仍明确报错，训练默认不再过滤未覆盖类别。共享身份已更新 tensor schema，模型按当前架构保存和加载，不提供旧模型迁移。代表性验证不等于穷举所有机制。模型采用 PyTorch 与 Transformers 层栈，CPU/MPS 均支持；历史极小模型 batch=4 的本机实测 CPU 更快。
 
 
-## 训练实验
+## 开始训练
 
-使用 [Scene／Trace 配置](configs/train/scene-trace.yaml)，提供含 `trace-manifest.json` 的数据目录和独立输出目录：
-
-```sh
-uv run --project . python -u -m cli.train \
-  --dataset /path/to/trace-dataset --output /path/to/new-experiment
-```
-
-`--batch-size` 为完整轨迹数，`--accumulation-steps` 控制每次更新累计的轨迹微批数。
-支持 AdamW/Muon、学习率调度、TensorBoard 和完整更新后的检查点续训。
-具体输入契约、资源边界及配置见[Scene／Trace 说明](docs/validation/scene-trace.md)。
-命令行可覆盖 YAML；每次实验使用独立输出目录，`--resume latest` 从最近完整检查点继续。
+按[训练指南](docs/guides/training.md)准备数据并设置输出目录后，运行：
 
 ```sh
-uv run --project . python -m cli.train --status --output /path/to/experiment
+uv run --project . python -m cli.train --config configs/train/scene-trace.yaml
 ```
 
-状态查看不加载模型或启动引擎。旧单步模型、PPO/ActorCritic、旧模型迁移和 Trackio 入口已退役；
-本地历史实验文件不受影响。当前没有强化学习训练入口。
+同一入口支持参数分析、断点续训、状态查看、本地 Trackio 看板和自主评估。参数集中在 YAML 中，命令行参数可覆盖配置。

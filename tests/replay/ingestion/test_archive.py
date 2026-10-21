@@ -4,13 +4,14 @@ import gzip
 import hashlib
 import json
 import sys
-from pathlib import Path
+from contextlib import closing
 
 import pytest
 
 from replay.ingestion import archival, archive
 from replay.ingestion.dataset import apply_time_window
-from replay.ingestion.journal import ArchiveJournal, cached_journal
+from replay.ingestion.journal import ArchiveJournal, stored_journal
+from replay.ingestion.store import DATABASE_NAME, Store
 
 
 def journal(version=6, game="v0.111.0", **extra):
@@ -89,31 +90,20 @@ def test_archive_screening_with_chunked_input(extra, events, status, reason):
     assert checker.digest.hexdigest() == hashlib.sha256(raw).hexdigest()
 
 
-def test_cached_archive_checks_original_content_hash(tmp_path):
+def test_stored_archive_rescreens_original_compressed_content() -> None:
     raw = json.dumps(journal()).encode() + b"\n"
-    path = tmp_path / "source.gz"
-    path.write_bytes(gzip.compress(raw))
-    row = {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest()}
     assert (
-        cached_journal(
-            Path(row["path"]), row["sha256"], "v0.111.0", journal_factory=ArchiveJournal
-        ).header["replay_version"]
+        stored_journal(gzip.compress(raw), "v0.111.0", journal_factory=ArchiveJournal).header[
+            "replay_version"
+        ]
         == 6
     )
-    row["sha256"] = "wrong"
-    with pytest.raises(ValueError, match="checksum_mismatch"):
-        cached_journal(Path(row["path"]), row["sha256"], "v0.111.0", journal_factory=ArchiveJournal)
 
 
-def test_out_of_scope_cached_journal_keeps_header_reason(tmp_path):
+def test_out_of_scope_stored_journal_keeps_header_reason() -> None:
     raw = json.dumps(journal(5)).encode() + b'\n{"t":"map"}\n{"t":"end"}\n'
-    path = tmp_path / "source.gz"
-    path.write_bytes(gzip.compress(raw))
-    row = {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest()}
     assert (
-        cached_journal(
-            Path(row["path"]), row["sha256"], "v0.111.0", journal_factory=ArchiveJournal
-        ).reason
+        stored_journal(gzip.compress(raw), "v0.111.0", journal_factory=ArchiveJournal).reason
         == "outside_recorder_versions"
     )
 
@@ -135,68 +125,62 @@ def test_time_window_checks_each_date_not_position_or_first_v5():
     assert state["old"]["status"] == "pending"
 
 
-def test_archive_manifest_cannot_be_confused_with_training_manifest(tmp_path, monkeypatch):
+def test_archive_database_does_not_promote_sources_to_training(tmp_path, monkeypatch):
     raw = json.dumps(journal()).encode() + b'\n{"t":"end"}\n'
-    source = tmp_path / "source.gz"
-    source.write_bytes(gzip.compress(raw))
     key = "1234567890abcdef"
-    index = tmp_path / "source-index.json"
-    index.write_text(
-        json.dumps(
+    with closing(Store(tmp_path / DATABASE_NAME)) as store:
+        store.initialize(
             {
                 "filters": {"build_id": "v0.111.0", "players": 1},
                 "complete": True,
+                "page": 1,
+                "pass": 2,
                 "runs": {key: {"run_hash": key, "build_id": "v0.111.0"}},
-            }
-        )
-    )
-    cache = tmp_path / "cache.json"
-    cache.write_text(
-        json.dumps(
+            },
             {
-                "runs": [
-                    {
-                        "run_hash": key,
-                        "path": str(source),
-                        "sha256": hashlib.sha256(raw).hexdigest(),
-                    }
-                ]
-            }
+                key: dict(
+                    status="archived",
+                    bytes=len(raw),
+                    header=journal(),
+                    training_eligible=False,
+                    eligibility_assessed=False,
+                    screening={"status": "rejected", "screening_version": 2},
+                )
+            },
+            "archive-state.json",
+            journals=[(key, gzip.compress(raw))],
         )
-    )
-    output = tmp_path / "archive"
     monkeypatch.setattr(
         sys,
         "argv",
         [
             "archive",
             "--output",
-            str(output),
+            str(tmp_path),
             "--game-version",
             "v0.111.0",
-            "--source-index",
-            str(index),
-            "--cache-manifest",
-            str(cache),
         ],
     )
     archive.main()
-    result = json.loads((output / "archive-manifest.json").read_text())
-    assert result["purpose"] == "raw_archive_only"
-    assert result["runs"][0]["cache_hit"] is True
-    assert result["runs"][0]["training_eligible"] is False
-    assert not (output / "manifest.json").exists()
+    with closing(Store(tmp_path / DATABASE_NAME)) as store:
+        _, state = store.load("archive-state.json")
+        assert state[key]["status"] == "archived"
+        assert state[key]["training_eligible"] is False
+        assert state[key]["eligibility_assessed"] is False
+        assert gzip.decompress(store.read_journal(key)) == raw
+    assert not list(tmp_path.glob("*.json"))
+    assert not (tmp_path / "raw").exists()
 
 
-def test_rejected_archive_cache_checks_suffix_integrity_and_size(tmp_path, monkeypatch):
+def test_rejected_stored_archive_still_checks_gzip_suffix_and_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from replay.ingestion import journal as scanner
 
     raw = json.dumps(journal(5)).encode() + b'\n{"t":"map"}\n'
-    path = tmp_path / "source.gz"
-    path.write_bytes(gzip.compress(raw))
-    digest = hashlib.sha256(raw).hexdigest()
-    with pytest.raises(ValueError, match="cached_checksum_mismatch"):
-        cached_journal(path, "wrong", "v0.111.0", journal_factory=ArchiveJournal)
+    compressed = gzip.compress(raw)
+    with pytest.raises(gzip.BadGzipFile):
+        stored_journal(compressed[:-8] + bytes(8), "v0.111.0", journal_factory=ArchiveJournal)
     monkeypatch.setattr(scanner, "LIMIT", len(raw) - 1)
-    with pytest.raises(ValueError, match="cached_size_limit"):
-        cached_journal(path, digest, "v0.111.0", journal_factory=ArchiveJournal)
+    with pytest.raises(ValueError, match="stored_size_limit"):
+        stored_journal(compressed, "v0.111.0", journal_factory=ArchiveJournal)

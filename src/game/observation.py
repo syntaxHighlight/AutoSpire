@@ -37,8 +37,8 @@ class Observation:
     relations: tuple[Relation, ...]
 
     def validate(self) -> None:
-        refs = [e.ref for e in self.entities]
-        if len(refs) != len(set(refs)):
+        refs = {e.ref for e in self.entities}
+        if len(refs) != len(self.entities):
             raise ProtocolError("duplicate entity reference")
         for edge in self.relations:
             if edge.source not in refs or edge.target not in refs:

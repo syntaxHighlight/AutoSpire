@@ -1,0 +1,11 @@
+# 固定读取本轮推断回放成果，独立复播后预存训练输入。
+batches:
+  - .local/data/replay/sql-infer
+# 新版本独立目录，保留旧批次用于诊断；不混用旧校验结果。
+output: .local/data/replay-traces-all
+# 沿用 replay 批次冻结的运行时；禁止在预处理阶段切换引擎。
+catalog: data/catalog-24724944.json
+workers: 5
+timeout: 120
+include_prefixes: true
+reuse: true

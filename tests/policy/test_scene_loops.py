@@ -90,7 +90,9 @@ def test_looped_policy_preserves_causality_and_batch_isolation(step: TraceStep) 
 
 
 @pytest.mark.parametrize('field', ['scene_layers', 'trace_layers', 'scene_loops', 'trace_loops',
-                                   'architecture', 'v2', 'v3', 'trace_backbone', 'rope_theta', 'old_layers'])
+                                   'architecture', 'v2', 'v3', 'v4', 'trace_heads',
+                                   'scene_ffn_dimension', 'trace_ffn_dimension',
+                                   'trace_backbone', 'rope_theta', 'old_layers'])
 def test_old_model_configuration_is_rejected(step: TraceStep, tmp_path: Path, field: str) -> None:
     from game.observation import ProtocolError
 
@@ -106,6 +108,8 @@ def test_old_model_configuration_is_rejected(step: TraceStep, tmp_path: Path, fi
         config['architecture'] = 'scene-trace-v2'
     elif field == 'v3':
         config['architecture'] = 'scene-trace-v3'
+    elif field == 'v4':
+        config['architecture'] = 'scene-trace-v4'
     elif field == 'rope_theta':
         config['trace_backbone']['rope_theta'] = 20000.0
     elif field == 'old_layers':

@@ -49,8 +49,8 @@ _START = _object({
 })
 # Optional explicit construction input; old all-unlocked programs remain valid.
 _START['properties']['replay_locked_epochs'] = {
-    'type': 'array', 'uniqueItems': True, 'maxItems': 46,
-    'items': {'type': 'string', 'pattern': r'^(?:(?:IRONCLAD[2-7]|(?:SILENT|REGENT|NECROBINDER|DEFECT)[1-7])|RELIC[1-5]|POTION[12]|EVENT[1-3]|DARV|OROBAS)_EPOCH$'},
+    'type': 'array', 'uniqueItems': True, 'maxItems': 51,
+    'items': {'type': 'string', 'pattern': r'^(?:(?:IRONCLAD[2-7]|(?:SILENT|REGENT|NECROBINDER|DEFECT)[1-7])|RELIC[1-5]|COLORLESS[1-5]|POTION[12]|EVENT[1-3]|DARV|OROBAS)_EPOCH$'},
 }
 _START["properties"]["replay_evidence_profile"] = {"enum": ["full", "core_v1"]}
 _INDEX = {'type': 'integer', 'minimum': 0, 'maximum': 2**31 - 1}
@@ -84,13 +84,42 @@ _SCHEMA = _object({
     ]}},
 }, metadata=True)
 _VALIDATOR = Draft202012Validator(_SCHEMA)
+# Every oneOf branch has a distinct (op, action) discriminator. Keep the
+# original schemas/validator intact and cache validators for those exact branches.
+_INSTRUCTION_SCHEMA = _SCHEMA['properties']['instructions']['items']
+_INSTRUCTION_VALIDATOR = _VALIDATOR.evolve(schema=_INSTRUCTION_SCHEMA)
+_BRANCH_VALIDATORS = {
+    (branch['properties']['op']['const'],
+     branch['properties'].get('action', {}).get('const')): _VALIDATOR.evolve(schema=branch)
+    for branch in _INSTRUCTION_SCHEMA['oneOf']
+}
+_ENVELOPE_VALIDATOR = _VALIDATOR.evolve(schema={
+    **_SCHEMA, 'properties': {
+        **_SCHEMA['properties'], 'instructions': {
+            **_SCHEMA['properties']['instructions'], 'items': {},
+        },
+    },
+})
+
+
+def _validate_structure(program: dict[str, Any]) -> None:
+    _ENVELOPE_VALIDATOR.validate(program)
+    for instruction in program['instructions']:
+        validator = _INSTRUCTION_VALIDATOR
+        if isinstance(instruction, dict):
+            op = instruction.get('op')
+            action = instruction.get('action') if op == 'action' else None
+            if isinstance(op, str) and (action is None or isinstance(action, str)):
+                validator = _BRANCH_VALIDATORS.get((op, action), validator)
+        # Unknown/malformed discriminators still go through the original oneOf.
+        validator.validate(instruction)
 
 
 def validate_program(program: dict[str, Any]) -> None:
     if program.get('format') != FORMAT:
         raise ValueError('unsupported replay IR version; v5 required')
     try:
-        _VALIDATOR.validate(program)
+        _validate_structure(program)
     except ValidationError as exc:
         raise ValueError('IR structure invalid: ' + exc.message) from exc
     defined: set[str] = set()

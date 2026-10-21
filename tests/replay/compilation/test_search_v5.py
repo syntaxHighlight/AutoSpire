@@ -537,13 +537,14 @@ def test_missing_played_card_is_not_reported_as_a_missing_target(protocol_source
 
 
 @pytest.mark.parametrize('search_limit', [0, 4])
-def test_default_publishes_executed_prefix_without_second_execution(protocol_source: tuple[dict[str, Any], Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, search_limit: int) -> None:
+@pytest.mark.parametrize('sql', [False, True])
+def test_default_publishes_executed_prefix_without_second_execution(protocol_source: tuple[dict[str, Any], Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, search_limit: int, sql: bool) -> None:
+    from replay.artifacts import read_bytes, write_json
     from replay.compilation import compiler
     from replay.jobs.report import source_report
     from replay.package import make_package, read_package
     from replay.playback.package import replay_package
     from replay.runtime import identities, prepare_snapshot
-    from replay.snapshot import atomic_json
 
     source, engine = protocol_source
     expected = compile_replay(source, engine, verify=True, search_limit=search_limit)
@@ -558,13 +559,13 @@ def test_default_publishes_executed_prefix_without_second_execution(protocol_sou
     assert result['validation']['independent_replay'] is False
     assert result['timings']['verification'] == 0
     package = make_package(result, identities(engine), 'test')
-    path = tmp_path / 'unverified.json'
-    atomic_json(path, package)
+    path = tmp_path / 'packages/source/unverified.json' if sql else tmp_path / 'unverified.json'
+    write_json(path, package)
     assert read_package(path) == package
     assert source_report(source, package)['verification_status'] == 'not_run'
-    before = path.read_bytes()
-    assert replay_package(path, engine)['replay_status'] == 'passed'
-    assert path.read_bytes() == before
+    before = read_bytes(path)
+    assert replay_package(path, engine)['replay_status'] == 'completed'
+    assert read_bytes(path) == before
     assert read_package(path)['verification']['guarantees']['independent_replay'] is False
     if search_limit:
         from replay.playback.isolated import run_isolated_replay
@@ -575,7 +576,7 @@ def test_default_publishes_executed_prefix_without_second_execution(protocol_sou
         assert isolated['status'] == 'passed', isolated
         assert isolated['digest'] == result['digest']
         assert isolated['record_protocol'] == 'autospire-replay-records-v3'
-        assert path.read_bytes() == before
+        assert read_bytes(path) == before
 
 
 @pytest.fixture

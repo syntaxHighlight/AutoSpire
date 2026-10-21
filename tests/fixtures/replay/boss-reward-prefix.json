@@ -1,0 +1,1526 @@
+{
+  "source_run_hash": "cf149488c71aba72",
+  "source_sha256": "ecdde87e1879e537a0f6dc9cc5cccbc35332a8148025e448ff46c2f682329f1e",
+  "start": {
+    "cmd": "start_run",
+    "character": "Regent",
+    "ascension": 2,
+    "seed": "T58WFMEB2WKF",
+    "first_act": "UNDERDOCKS",
+    "unlock_profile": "all",
+    "replay_evidence": true,
+    "replay_checkpoints": true,
+    "replay_reconstruction": true,
+    "replay_reward_checkpoints": true,
+    "replay_evidence_profile": "core_v1",
+    "replay_locked_epochs": []
+  },
+  "instructions": [
+    {
+      "op": "action",
+      "action": "choose_option",
+      "args": {
+        "option_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_bundle",
+      "args": {
+        "bundle_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 5,
+        "row": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 4,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_card_reward",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "leave_rewards",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 4,
+        "row": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "choose_option",
+      "args": {
+        "option_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 4,
+        "row": 3
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 3,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 4,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_card_reward",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "leave_rewards",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 4,
+        "row": 4
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 3,
+        "target_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_card_reward",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "leave_rewards",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 3,
+        "row": 5
+      }
+    },
+    {
+      "op": "action",
+      "action": "buy_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "buy_card",
+      "args": {
+        "card_index": 5
+      }
+    },
+    {
+      "op": "action",
+      "action": "leave_room",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 4,
+        "row": 6
+      }
+    },
+    {
+      "op": "action",
+      "action": "choose_option",
+      "args": {
+        "option_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 3,
+        "row": 7
+      }
+    },
+    {
+      "op": "action",
+      "action": "use_potion",
+      "args": {
+        "potion_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_card_reward",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "leave_rewards",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 4,
+        "row": 8
+      }
+    },
+    {
+      "op": "capture",
+      "name": "room:388:0",
+      "mode": "room"
+    },
+    {
+      "op": "restore",
+      "name": "room:388:0"
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 3
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_cards",
+      "args": {
+        "indices": "0"
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 3
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 4
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 4,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_card_reward",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "leave_rewards",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 4,
+        "row": 9
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 3,
+        "row": 10
+      }
+    },
+    {
+      "op": "action",
+      "action": "choose_option",
+      "args": {
+        "option_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 2,
+        "row": 11
+      }
+    },
+    {
+      "op": "action",
+      "action": "use_potion",
+      "args": {
+        "potion_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 3,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 3
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_cards",
+      "args": {
+        "indices": "1"
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 5
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 4
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 3,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_cards",
+      "args": {
+        "indices": "1"
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 3
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 9
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 4,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 5,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_card_reward",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "leave_rewards",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 2,
+        "row": 12
+      }
+    },
+    {
+      "op": "action",
+      "action": "choose_option",
+      "args": {
+        "option_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 2,
+        "row": 13
+      }
+    },
+    {
+      "op": "action",
+      "action": "use_potion",
+      "args": {
+        "potion_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_cards",
+      "args": {
+        "indices": "4"
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 3
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_cards",
+      "args": {
+        "indices": "1"
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "take_reward",
+      "args": {
+        "reward_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_card_reward",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "leave_rewards",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 1,
+        "row": 14
+      }
+    },
+    {
+      "op": "action",
+      "action": "buy_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "buy_card",
+      "args": {
+        "card_index": 5
+      }
+    },
+    {
+      "op": "action",
+      "action": "leave_room",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 1,
+        "row": 15
+      }
+    },
+    {
+      "op": "action",
+      "action": "choose_option",
+      "args": {
+        "option_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_cards",
+      "args": {
+        "indices": "17"
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_map_node",
+      "args": {
+        "col": 3,
+        "row": 16
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 4
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 4
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 5
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 4
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 3,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 5
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_cards",
+      "args": {
+        "indices": "1"
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 4
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 4
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "select_cards",
+      "args": {
+        "indices": "1"
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 3
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 5
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 3,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "end_turn",
+      "args": {}
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 3
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 2,
+        "target_index": 0
+      }
+    },
+    {
+      "op": "action",
+      "action": "play_card",
+      "args": {
+        "card_index": 1,
+        "target_index": 0
+      }
+    }
+  ]
+}

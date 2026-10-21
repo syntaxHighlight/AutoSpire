@@ -23,7 +23,6 @@ def test_display_includes_counts_transfer_rate_and_backoff():
             phase="downloading",
             indexed=10,
             resolved=4,
-            cache_hits=1,
             counts={"archived": 2, "pending": 1, "out_of_scope": 1},
         )
     )
@@ -32,7 +31,7 @@ def test_display_includes_counts_transfer_rate_and_backoff():
     for expected in (
         "下载日志",
         "4/10",
-        "缓存命中 1",
+        "已入库 2",
         "待重试 1",
         "1.00 MiB",
         "60 请求/分钟",
@@ -46,6 +45,16 @@ def test_disabled_progress_does_not_render():
     with DownloadProgress(Network(), enabled=False, console=Console(file=output)) as display:
         display.update(dict(phase="finished"))
     assert output.getvalue() == ""
+
+
+def test_index_progress_shows_page_when_known_count_does_not_change() -> None:
+    output = io.StringIO()
+    console = Console(file=output, width=140, color_system=None)
+    display = DownloadProgress(Network(), console=console)
+    display.update(dict(phase="indexing", indexed=9000, index_page=4, index_pass=0))
+    console.print(display.render())
+    assert "下一页 4" in output.getvalue()
+    assert "扫描轮次 1" in output.getvalue()
 
 
 def test_time_exclusions_are_separate_from_download_completion():
@@ -67,7 +76,7 @@ def test_time_exclusions_are_separate_from_download_completion():
 
 
 def test_command_stdout_remains_json_and_progress_is_on_stderr(tmp_path, monkeypatch, capsys):
-    setup(tmp_path, monkeypatch, [source()])
+    setup(tmp_path, monkeypatch, [source()], mode="archive")
     run(monkeypatch, tmp_path, "archive", "--recorder-version", "7")
     captured = capsys.readouterr()
     assert json.loads(captured.out)["phase"] == "finished"

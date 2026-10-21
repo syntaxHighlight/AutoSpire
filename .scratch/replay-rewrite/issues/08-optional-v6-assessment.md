@@ -4,7 +4,9 @@
 
 **Blocked by:** [IR 执行 06：完成固定集合回归与新契约切换](../../replay-ir-execution/issues/06-regression-and-cutover.md)；旧 07 已完成。
 
-**Status:** ready-for-agent
+**Status:** wontfix
+
+关闭日期：2026-10-18。用户决定暂不推进可选 v6 评估。以下范围、依赖和未勾选验收项保留为历史，不表示评估已完成。
 
 规格：[懒绑定的 IR 构建与独立引擎复播](../../replay-ir-execution/spec.md)。
 
@@ -33,3 +35,5 @@
 - 完成时记录结论、验证依据和日期。08 不反向阻塞 v7 主线交付。
 
 - 2026-10-14：评估前置改为新 IR 06，吸收旧 replay-extraction 01 中 v6 后续价值评估；不恢复旧 converter。旧 Comments 中等待 07 的条件由此替代。本票只评估，实际 v6 实现和全量运行仍不在范围，不阻塞新主线。
+
+- 2026-10-18：按用户要求关闭，不继续开展 v6 评估或实现；既有来源与历史结果保留。

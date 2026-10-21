@@ -1,5 +1,8 @@
 # Scene／Trace 接入与验收
 
+当前入口及配置已升级 v5，见 [v5 训练、监控与自主评估](../guides/training.md)。
+本页保留早期实现的验收背景；其中 v3 格式、旧摘要排列、旧 FFN 和资源数字不代表当前模型。
+
 实现任务：[01 — Scene／Trace 压缩历史动作监督训练](../../.scratch/model-architecture/issues/01-scene-trace-policy.md)。规格：[发布 spec](../../.scratch/model-architecture/spec.md)。
 
 ## 训练入口

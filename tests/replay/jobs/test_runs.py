@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from replay.artifacts import content_hash, read_bytes, read_json, write_json
 from replay.config import load_config
 from replay.jobs.batch import run_batch
 from replay.jobs.runs import list_runs, resolve_run
@@ -24,19 +25,19 @@ def test_repeated_batches_keep_results_and_share_frozen_runtime(
     first = run_batch(config, tmp_path)
     metadata = Path(first['output']) / 'run.json'
     status = Path(first['output']) / 'status.json'
-    original = (metadata.read_bytes(), status.read_bytes())
+    original = (content_hash(metadata), content_hash(status))
     second = run_batch(config, tmp_path)
     assert first['output'] != second['output']
-    assert (metadata.read_bytes(), status.read_bytes()) == original
-    assert json.loads(metadata.read_text())['snapshot'] == json.loads(
-        (Path(second['output']) / 'run.json').read_text())['snapshot']
+    assert (content_hash(metadata), content_hash(status)) == original
+    assert read_json(metadata)['snapshot'] == read_json(
+        Path(second['output']) / 'run.json')['snapshot']
     assert len(list((tmp_path / 'shared/snapshots').glob('*/snapshot.json'))) == 1
     assert config['output'] == str(tmp_path / 'results')
     assert resolve_run(tmp_path / 'results') == Path(second['output'])
     assert resolve_run(tmp_path / 'results', first['run_id']) == Path(first['output'])
     assert len(list_runs(tmp_path / 'results')) == 2
     # A previous single-output run does not hide new runs when the config opts in.
-    (tmp_path / 'results/run.json').write_text('{}')
+    write_json(tmp_path / 'results/run.json', {})
     assert resolve_run(tmp_path / 'results', prefer_latest=True) == Path(second['output'])
 
 
@@ -77,18 +78,18 @@ def test_resume_preserves_finished_rows_and_original_metadata(tmp_path, monkeypa
     inputs = dict(source_count=1, manifests={'fixed': {'runs': [{'run_hash': 'finished'}]}})
     versions = dict(engine='fixed')
     metadata = dict(format=batch.RUN_FORMAT, config=config, inputs=inputs, identities=versions)
-    (output/'run.json').write_text(json.dumps(metadata))
+    write_json(output / 'run.json', metadata)
     row = dict(run_hash='finished', compile_status='failed', verification_status='not_run',
                replay_status='not_run', error='source_insufficient')
-    (output/'status.json').write_text(json.dumps(dict(rows=[row], elapsed_seconds=20)))
-    original = (output/'run.json').read_bytes()
+    write_json(output / 'status.json', dict(rows=[row], elapsed_seconds=20))
+    original = read_bytes(output / 'run.json')
     monkeypatch.setattr(batch, 'check_batch', lambda *args: inputs)
     monkeypatch.setattr(batch, 'identities', lambda *args, **kwargs: versions)
     monkeypatch.setattr(batch, 'prepare_snapshot', lambda *args: tmp_path/'snapshot')
     report = batch.run_batch(config, tmp_path, resume=True)
     assert report['rows'] == [row]
     assert report['elapsed_seconds'] >= 20
-    assert (output/'run.json').read_bytes() == original
+    assert read_bytes(output / 'run.json') == original
     assert not (output/'runs').exists()
 
 

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from replay.package import make_package, read_package
-from replay.playback.package import replay_package
+from replay.playback.package import audit_package, replay_package
 from replay.playback.verification import verify_program
 from replay.runtime import identities
 from replay.snapshot import atomic_json
@@ -27,7 +27,9 @@ def test_new_package_replays_without_source_or_training(tmp_path):
     atomic_json(path, package)
     assert read_package(path)['format'] == 'autospire-executed-ir-v3'
     replayed = replay_package(path, Path(engine), retain_observations=False)
-    assert replayed['digest'] == result['digest']
+    assert 'digest' not in replayed
+    assert replayed['verification_status'] == 'not_run'
+    assert audit_package(path, Path(engine))['digest'] == result['digest']
     assert replayed['actions'] == result['actions']
     assert not any('supervised' in r for r in replayed['records'])
     package['format'] = 'autospire-verified-ir-v1'

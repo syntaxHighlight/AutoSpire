@@ -1,41 +1,66 @@
 """Read-only training summaries, without loading Torch, models, or game engines."""
 
-import json
 from pathlib import Path
-from typing import Any
+
+from monitoring.tracking import read_json
 
 
-def _read(path: Path) -> dict[str, Any]:
-    try:
-        raw = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return {}
-    return raw if isinstance(raw, dict) else {}
-
-
-def _metric(value: Any, *, percent: bool = False) -> str:
+def _metric(value: object, *, percent: bool = False) -> str:
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return "暂无结果"
     return f"{value:.1%}" if percent else f"{value:.4f}"
 
 
 def report(output: Path) -> str:
-    metrics = _read(output / "bootstrap-metrics.json")
+    metrics = read_json(output / "bootstrap-metrics.json")
+    status = read_json(output / "training-status.json")
     epochs = metrics.get("epochs", [])
     latest = epochs[-1] if isinstance(epochs, list) and epochs else {}
     if not isinstance(latest, dict):
         latest = {}
-    validation = latest.get("validation", {})
-    scenes = validation.get("by_scene", {})
-    actions = sum(row.get("actions", 0) for row in scenes.values())
-    correct = sum(row.get("correct", 0) for row in scenes.values())
-    accuracy = correct / actions if actions else None
     checkpoint_path = output / "checkpoints" / "trace-latest.pt"
     checkpoint = str(checkpoint_path) if checkpoint_path.is_file() else "未记录"
-    return (f"训练目录：{output}\n"
+    lines = [f"训练目录：{output}"]
+    if status:
+        lines.extend([f"最后记录阶段：{status.get('stage', '未记录')}",
+                      f"状态更新时间：{status.get('updated_at', '未记录')}",
+                      f"阶段进度：{status.get('completed', '?')}/{status.get('total', '?')}"])
+        metadata = status.get("metadata")
+        if isinstance(metadata, dict):
+            for key, label in (("experiment", "实验"), ("device", "设备"),
+                               ("parameters", "参数量"), ("dashboard", "Trackio")):
+                if key in metadata:
+                    lines.append(f"{label}：{metadata[key]}")
+        latest_metrics = status.get("metrics")
+        if isinstance(latest_metrics, dict):
+            lines.extend(f"{key}：{value}" for key, value in latest_metrics.items())
+    lines.append(
             f"已完成 epoch：{latest.get('epoch', '暂无结果')}\n"
-            f"训练损失：{_metric(latest.get('loss'))}\n"
-            f"验证损失：{_metric(validation.get('loss'))}\n"
-            f"完整游戏动作准确率：{_metric(accuracy, percent=True)}\n"
-            f"最近完整检查点：{checkpoint}\n"
-            "这里只读取已保存结果，不据此判断进程是否仍在运行。")
+            f"训练损失：{_metric(latest.get('loss'))}")
+    # An evaluation cadence may leave the latest completed epoch without games.
+    for row in reversed(epochs if isinstance(epochs, list) else []):
+        if not isinstance(row, dict):
+            continue
+        evaluation = row.get("autonomous_evaluation")
+        if not isinstance(evaluation, dict) or not isinstance(evaluation.get("metrics"), dict):
+            continue
+        games = evaluation["metrics"]
+        lines.extend([
+            f"真实游戏评估 epoch：{row.get('epoch', '未记录')}",
+            f"评估完成：{'是' if evaluation.get('complete') is True else '否'}",
+            f"评估局数：{games.get('games', '暂无结果')}",
+            f"角色等权胜率：{_metric(games.get('macro_win_rate'), percent=True)}",
+            "胜 / 负 / 超时 / 引擎错误：" + " / ".join(
+                str(games.get(key, '暂无结果'))
+                for key in ('victory', 'death', 'timeout', 'engine_error')),
+        ])
+        for key, value in games.items():
+            if isinstance(key, str) and key.endswith('/win_rate'):
+                lines.append(f"{key.removesuffix('/win_rate').upper()} 胜率："
+                             f"{_metric(value, percent=True)}")
+        break
+    else:
+        lines.append("真实游戏评估：暂无结果")
+    lines.extend([f"最近完整检查点：{checkpoint}",
+                  "这里只读取已保存结果，不据此判断进程是否仍在运行。"])
+    return "\n".join(lines)

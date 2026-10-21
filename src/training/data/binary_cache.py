@@ -24,7 +24,7 @@ from encoding.scene_input import BLOCK_ORDER
 from encoding.tensors import LAYOUTS, Vocabulary
 from game.action_structure import ActionStructure
 from game.actions import ActionSpace
-from policy.scene_trace import ArrayTraceStep
+from policy.scene_trace import ArrayTraceStep, prepare_array_trajectory
 
 if TYPE_CHECKING:
     from training.data.cache import CacheEntry
@@ -292,7 +292,7 @@ def _decode(raw: bytes, target_vocabulary: Vocabulary | None
             steps.append(ArrayTraceStep(ActionSpace.from_structure(structure), action, structure,
                                          demonstration, references, scene, version,
                                          terminal_outcome=None if outcome is None else float(outcome)))
-        return tuple(steps), tuple(orders.tolist())
+        return prepare_array_trajectory(steps, target), tuple(orders.tolist())
     except (BadZipFile, OSError, EOFError, KeyError, TypeError, ValueError, RuntimeError) as error:
         raise ValueError(f'invalid binary trajectory: {error}') from error
 
