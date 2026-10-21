@@ -11,6 +11,7 @@ trace:
   accumulation_tokens: 16384 # Real tokens per update; 0 uses accumulation_steps instead.
   accumulation_steps: 4
 model:
+  trace_backend: gdn2
   dimension: 128
   heads: 4
   summary_tokens: 2 # Trace width = dimension * summary_tokens = 256
