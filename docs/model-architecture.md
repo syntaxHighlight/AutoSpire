@@ -57,3 +57,7 @@ PolicySession 每局持有独立 Trace cache、地图版本与终局状态，多
 目标资源为 M4 Pro／24 GB。报告各模块实际可训练参数、循环展开逻辑计数、吞吐、耗时和内存；历史约 617 万／973 万仅为估算。分桶与预算不截断历史，资源不足按正常运行错误报告，不能凭历史变短推断一定更省资源。训练默认启用 `training.activation_checkpointing`：Scene、Trace 与条件查询通过 PyTorch non-reentrant checkpoint 在反向时重算激活，保持相同结构、概率与梯度；可用 `--no-activation-checkpointing` 关闭作数值与资源对照。该运行选项不改变权重格式，续训签名记录它。MPS 起步配置使用 `training.precision: bf16`（CLI `--precision bf16`）的 autocast，保留 FP32 主权重与优化器状态，CE／BCE 使用 FP32，反向位于 autocast 上下文之外；`--precision fp32` 提供对照。缓存绑定执行精度，不能跨 autocast 设置复用。
 
 主要验收边界是公开策略编码／监督／评分／完整动作解码、逐局在线会话及训练／评估／保存加载工作流。覆盖原生命令往返、源对象改变目标偏好、多选分布与概率重算、因果性、历史学习、会话隔离、失败回滚、地图更新、终局标签、两项损失分母及缓存复用。实际实验结果和未验证项分别记录，不将小拟合或一个 epoch 宣称为策略质量提升。
+
+训练按一个优化器更新预取有界 CPU 微批次，先统计动作与价值各自的监督分母，每个微批次联合反传一次；GPU 计算图仍逐批释放。通用单遍输入保留流式归约。字段按原始 dtype 合并传输，Scene 批次同时受 8192 实体槽位与 4194304 注意力单元预算约束，单个超预算 Scene 保持完整。autocast 下缓存输入允许主权重精度和当前 autocast 精度，不能将合法 FP32 残差强制视作错误。
+
+主训练入口在启用 Trackio 时默认非阻塞启动本地看板 `http://127.0.0.1:7860`，不打开浏览器，训练退出时仅关闭自己启动的服务；`--no-live-dashboard` 或 `logging.live_dashboard: false` 关闭自动启动。已有服务的端口不会被占用或关闭，独立查看仍用 `--dashboard`。

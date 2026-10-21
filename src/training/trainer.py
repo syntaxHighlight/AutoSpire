@@ -6,7 +6,7 @@ import random
 import resource
 import time
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -17,28 +17,60 @@ from monitoring.terminal import TrainingUI
 from policy.contracts import schema_fingerprint
 from policy.scene_trace import ArrayTraceStep, PolicyStep, SceneTracePolicy
 from policy.trace_backbone import trace_backbone_config
+from policy.value import terminal_result
 from training.batching import plan_epoch, trajectory_length
 from training.data.dataset import TraceDataset
 from training.optimizers import build_optimizers, build_schedulers
 
 
+def _supervision_counts(model: SceneTracePolicy,
+                        microbatches: Sequence[list[tuple[PolicyStep, ...]]]) -> tuple[int, int]:
+    """Read bounded CPU labels without encoding or retaining learned tensors."""
+    actions, values = 0, 0
+    for batch in microbatches:
+        for trajectory in batch:
+            positions = 0
+            for step in trajectory:
+                if step.space.terminal:
+                    continue
+                positions += 1
+                if step.action is not None:
+                    structure = step.structure or step.space.structure
+                    demonstration = step.demonstration
+                    if (demonstration is None or demonstration.structure is not structure or
+                            demonstration.tokens != step.action):
+                        demonstration = structure.align_demonstration(step.action)
+                    actions += bool(demonstration.branching_positions)
+            if trajectory and positions and trajectory[-1].space.terminal:
+                terminal = trajectory[-1]
+                evidence = terminal_result(terminal.array_scene if isinstance(
+                    terminal, ArrayTraceStep) else terminal.observation, model.vocabulary)
+                values += evidence is not None
+    return actions, values
+
+
 def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
            microbatches: Iterable[list[tuple[PolicyStep, ...]]], *,
            value_loss_weight: float = 1.0, precision: str = 'fp32') -> dict[str, float | int]:
-    """Stream batches while independently normalising action and value tasks.
+    """Independently normalise action and value tasks without keeping graphs.
 
-    Keep a separate value-gradient sum so neither denominator depends on how
-    trajectories were divided into microbatches. No encoded graph survives a
-    microbatch, and the input iterable is consumed only once.
+    Bounded sequences expose CPU labels up front, allowing one combined backward
+    per microbatch. General one-pass iterables keep separate value gradients
+    until both task denominators are known. Neither path retains encoded graphs
+    across microbatches.
     """
     if not math.isfinite(value_loss_weight) or value_loss_weight < 0:
         raise ValueError('value loss weight must be finite and nonnegative')
     if precision not in ('fp32', 'bf16'):
         raise ValueError('precision must be fp32 or bf16')
+    denominators = (_supervision_counts(model, microbatches)
+                    if isinstance(microbatches, Sequence) else None)
     for optimizer in optimizers:
         optimizer.zero_grad(set_to_none=True)
     parameters = tuple(parameter for parameter in model.parameters() if parameter.requires_grad)
-    value_gradients: list[torch.Tensor | None] = [None] * len(parameters)
+    value_gradients: list[torch.Tensor | None] = (
+        [None] * len(parameters) if denominators is None else [])
+    numerators = torch.zeros(2, device=model.device)
     total, count, value_total, value_count, value_positions = 0.0, 0, 0.0, 0, 0
     for batch in microbatches:
         with torch.autocast(device_type=model.device.type, dtype=torch.bfloat16,
@@ -46,6 +78,30 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
             result = model.supervise(model.encode(batch))
         has_value = result.value_count > 0 and result.value_loss_sum is not None
         train_value = has_value and value_loss_weight > 0
+        if denominators is not None:
+            count += result.action_count
+            value_count += result.value_count
+            value_positions += result.value_position_count
+            combined = None
+            if result.action_count:
+                numerators[0].add_(result.loss_sum.detach())
+                combined = result.loss_sum / max(denominators[0], 1)
+            if has_value and result.value_loss_sum is not None:
+                numerators[1].add_(result.value_loss_sum.detach())
+                if train_value:
+                    value_term = result.value_loss_sum * (value_loss_weight / max(denominators[1], 1))
+                    combined = value_term if combined is None else combined + value_term
+                    del value_term
+            if combined is not None:
+                expected = combined.detach().clone()
+                torch.autograd.backward(combined)
+                # Keep the MPS corruption guard with one post-backward device
+                # read instead of synchronising each task before and after it.
+                if not bool(combined.detach().eq(expected)):
+                    raise RuntimeError('loss changed during backward; device computation failed')
+                del combined, expected
+            del result, batch
+            continue
         if has_value and result.value_loss_sum is not None:
             value_numerator = float(result.value_loss_sum.detach())
             value_total += value_numerator
@@ -77,6 +133,10 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
             total += numerator
             count += result.action_count
         del result, batch
+    if denominators is not None:
+        if (count, value_count) != denominators:
+            raise RuntimeError('CPU supervision counts disagree with encoded training labels')
+        total, value_total = numerators.cpu().tolist()
     action_loss = total / max(count, 1)
     value_loss = value_total / max(value_count, 1)
     details: dict[str, float | int] = dict(
@@ -86,15 +146,16 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
         updated=0, grad_norm=0.0)
     if not count and not (value_count and value_loss_weight > 0):
         return details
-    for parameter, value_gradient in zip(parameters, value_gradients, strict=True):
-        if parameter.grad is not None:
-            parameter.grad.div_(max(count, 1))
-        if value_gradient is not None:
-            value_gradient.mul_(value_loss_weight / value_count)
-            if parameter.grad is None:
-                parameter.grad = value_gradient
-            else:
-                parameter.grad.add_(value_gradient)
+    if denominators is None:
+        for parameter, value_gradient in zip(parameters, value_gradients, strict=True):
+            if parameter.grad is not None:
+                parameter.grad.div_(max(count, 1))
+            if value_gradient is not None:
+                value_gradient.mul_(value_loss_weight / value_count)
+                if parameter.grad is None:
+                    parameter.grad = value_gradient
+                else:
+                    parameter.grad.add_(value_gradient)
     norm = torch.nn.utils.clip_grad_norm_(parameters, 1.0, error_if_nonfinite=True)
     for optimizer in optimizers:
         optimizer.step()
@@ -326,7 +387,8 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     ui.configure(output=output, experiment=output.name, device=args.device,
                  parameters=parameters['total_parameters'], scene_width=config.dimension,
                  trace_width=config.trace_dimension,
-                 dashboard=f'http://127.0.0.1:{args.dashboard_port}' if args.trackio else '')
+                 dashboard=(f'http://127.0.0.1:{args.dashboard_port}'
+                            if args.trackio and args.live_dashboard else ''))
     total_steps = (sum(len(epoch_plan(number)) for number in range(args.epochs))
                    if args.lr_schedule != 'constant' else 0)
     schedulers = build_schedulers(optimizers, args, total_steps)
@@ -409,12 +471,15 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                 for selected in plan[boundaries.index(position):]:
                     ui.defer_interrupt = True
                     started = time.perf_counter()
-                    batches = ([inputs.trajectories[i] for i in batch] for batch in selected)
+                    # Only this bounded optimizer update is held in CPU memory;
+                    # encoding and GPU graph lifetime remain per microbatch.
+                    batches = tuple([inputs.trajectories[i] for i in batch] for batch in selected)
                     details = (update(model, optimizers, batches)
                                if args.value_loss_weight == 1 and args.precision == 'fp32' else
                                update(model, optimizers, batches,
                                       value_loss_weight=args.value_loss_weight,
                                       precision=args.precision))
+                    del batches
                     elapsed = time.perf_counter()-started
                     epoch_seconds += elapsed
                     total += details['loss_sum']

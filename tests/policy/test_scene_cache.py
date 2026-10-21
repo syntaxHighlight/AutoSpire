@@ -14,6 +14,7 @@ from game.actions import ActionSpace, CardSelection
 from game.observation import Entity, ObservationAdapter, ProtocolError, Relation, integer
 from policy.scene_trace import PolicySession, SceneTraceConfig, SceneTracePolicy, TraceStep
 from policy.trace_backbone import TraceCache
+from training.trainer import evaluate
 
 
 def _step(name: str = 'card-selection') -> TraceStep:
@@ -286,3 +287,20 @@ def test_inference_rejects_mismatched_spaces_and_trajectory_indices() -> None:
     for index in (-1, 1):
         with pytest.raises(ProtocolError, match='trajectory index'):
             model.act_trajectory(memory, index)
+
+
+@pytest.mark.parametrize('device', ['cpu', 'mps'])
+@pytest.mark.parametrize('precision', ['fp32', 'bf16'])
+def test_validation_and_trajectory_cache_match_under_autocast(device: str, precision: str) -> None:
+    if device == 'mps' and not torch.backends.mps.is_available():
+        pytest.skip('MPS is unavailable')
+    trajectory = (_step('map'), _step(), _attached(_step()), _step('terminal'))
+    model = _policy([trajectory], loops=2).to(device)
+    with torch.no_grad(), torch.autocast(device, dtype=torch.bfloat16,
+                                        enabled=precision == 'bf16'):
+        memory = model.encode([trajectory])
+        expected = model.act_trajectory(memory, use_cache=False)
+        assert model.act_trajectory(memory) == expected
+    actual = evaluate(model, [trajectory], precision=precision)
+    reference = evaluate(model, [trajectory], precision=precision, use_cache=False)
+    assert actual == reference

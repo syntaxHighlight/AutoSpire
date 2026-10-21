@@ -355,6 +355,7 @@ def test_training_entry_streams_accumulation_and_resumes_identically(
     prepared = TraceDataset.prepare(source, boundary=boundary, measurement_only=True)
     assert prepared.train == (0, 2, 3, 4, 5, 6)
     assert prepared.validation == (1,)
+    accumulation_steps = 2
 
     class CheckedTrajectories(Sequence[tuple[TraceStep, ...]]):
         def __init__(self) -> None:
@@ -374,7 +375,8 @@ def test_training_entry_streams_accumulation_and_resumes_identically(
             if isinstance(index, slice):
                 return tuple(self[i] for i in range(len(self))[index])
             self.loaded = [reference for reference in self.loaded if reference() is not None]
-            assert len(self.loaded) < batch_size, 'training prefetched another microbatch'
+            assert len(self.loaded) < batch_size * accumulation_steps, (
+                'training retained CPU inputs beyond the current optimizer update')
             trajectory = prepared.trajectories[index]
             self.loaded.append(weakref.ref(trajectory[-1]))
             self.seen.append(index)
@@ -383,7 +385,13 @@ def test_training_entry_streams_accumulation_and_resumes_identically(
     checked = CheckedTrajectories()
     inputs = replace(prepared, trajectories=checked)
 
-    class StopAfterUpdate(TrainingUI):
+    class CheckUpdateLifetime(TrainingUI):
+        def update(self, completed: float | None = None, *, advance: float | None = None) -> None:
+            super().update(completed=completed, advance=advance)
+            assert all(reference() is None for reference in checked.loaded), (
+                'completed optimizer update retained CPU inputs')
+
+    class StopAfterUpdate(CheckUpdateLifetime):
         def update(self, completed: float | None = None, *, advance: float | None = None) -> None:
             super().update(completed=completed, advance=advance)
             self.stop_requested = True
@@ -391,12 +399,13 @@ def test_training_entry_streams_accumulation_and_resumes_identically(
     def run(output: Path, epochs: int, *, resume: bool = False, stop: bool = False) -> None:
         options = ['--dataset', str(source), '--output', str(output), '--dimension', '16',
                    '--heads', '2', '--scene-layers', '1', '--trace-layers', '1',
-                   '--summary-tokens', '1', '--batch-size', str(batch_size), '--accumulation-steps', '2',
+                   '--summary-tokens', '1', '--batch-size', str(batch_size),
+                   '--accumulation-steps', str(accumulation_steps),
                    '--epochs', str(epochs), '--threads', '2', '--no-eval-enabled',
                    '--no-tensorboard', '--no-trackio']
         if resume:
             options += ['--resume', 'latest']
-        ui = StopAfterUpdate(manage_signals=False) if stop else TrainingUI(manage_signals=False)
+        ui = StopAfterUpdate(manage_signals=False) if stop else CheckUpdateLifetime(manage_signals=False)
         assert train(parse_args(options), inputs, ui) == (130 if stop else 0)
         assert all(reference() is None for reference in checked.loaded)
 

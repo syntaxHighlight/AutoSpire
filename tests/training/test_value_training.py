@@ -8,9 +8,10 @@ import pytest
 import torch
 
 from encoding.tensors import Vocabulary
+from game.action_structure import ActionStructure, DemonstrationPath
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter
-from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
+from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep, array_trace_step
 from training.trainer import evaluate, update
 
 
@@ -55,6 +56,55 @@ def test_joint_update_is_invariant_to_microbatch_partition() -> None:
         torch.testing.assert_close(divided.state_dict()[name], value, rtol=2e-4, atol=2e-6)
 
 
+@pytest.mark.parametrize('precision', ['fp32', 'bf16'])
+@pytest.mark.parametrize('value_weight', [0.0, 1.0, 2.5])
+def test_sequence_uses_one_combined_backward_and_matches_streamed_gradients(
+    monkeypatch: pytest.MonkeyPatch, precision: str, value_weight: float,
+) -> None:
+    model, traces = _case()
+    streamed = SceneTracePolicy(model.policy_config)
+    streamed.load_state_dict(model.state_dict())
+    step, terminal = traces[0]
+    assert step.action is not None
+    forced = replace(step, space=ActionSpace('forced', {step.action: step.space.command(
+        step.action, revision=step.space.revision)}))
+    batches = ([(forced, terminal)], [traces[2]], [traces[1]], [(forced,)])
+    reference = update(streamed, [torch.optim.SGD(streamed.parameters(), lr=0.01)],
+                       iter(batches), precision=precision, value_loss_weight=value_weight)
+    backward = torch.autograd.backward
+    backward_calls = 0
+
+    def record_backward(tensors: torch.Tensor) -> None:
+        nonlocal backward_calls
+        backward_calls += 1
+        backward(tensors)
+
+    def forbidden_grad(*args: object, **kwargs: object) -> None:
+        raise AssertionError('bounded updates must not traverse the same graph twice')
+
+    monkeypatch.setattr(torch.autograd, 'backward', record_backward)
+    monkeypatch.setattr(torch.autograd, 'grad', forbidden_grad)
+    actual = update(model, [torch.optim.SGD(model.parameters(), lr=0.01)], batches,
+                    precision=precision, value_loss_weight=value_weight)
+    assert backward_calls == (2 if value_weight == 0 else 3)
+    for key in ('loss', 'action_loss', 'value_loss', 'grad_norm'):
+        assert actual[key] == pytest.approx(reference[key], rel=0.02 if precision == 'bf16' else 2e-5,
+                                            abs=1e-6)
+    assert actual['effective_actions'] == 5 and actual['value_count'] == 2
+    assert actual['value_position_count'] == 8
+    gradients = []
+    errors = []
+    for parameter, expected in zip(model.parameters(), streamed.parameters(), strict=True):
+        assert (parameter.grad is None) == (expected.grad is None)
+        if parameter.grad is not None and expected.grad is not None:
+            gradients.append(expected.grad.flatten())
+            errors.append((parameter.grad - expected.grad).flatten())
+        torch.testing.assert_close(parameter, expected, rtol=0.02 if precision == 'bf16' else 2e-5,
+                                   atol=2e-5 if precision == 'bf16' else 2e-7)
+    relative_error = torch.cat(errors).norm() / torch.cat(gradients).norm()
+    assert relative_error < (0.02 if precision == 'bf16' else 2e-5)
+
+
 def test_forced_actions_can_train_value_and_unlabelled_actions_can_train_policy() -> None:
     model, traces = _case()
     step, terminal = traces[0]
@@ -77,6 +127,23 @@ def test_forced_actions_can_train_value_and_unlabelled_actions_can_train_policy(
     assert skipped['loss'] == 0
     for name, value in model.state_dict().items():
         torch.testing.assert_close(value, before[name], rtol=0, atol=0)
+
+
+def test_bounded_array_updates_reuse_bound_paths_and_recover_terminal_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model, traces = _case()
+    batches = tuple([tuple(array_trace_step(replace(step, terminal_outcome=None), model.vocabulary)
+                           for step in trace)] for trace in traces)
+
+    def forbidden_alignment(self: ActionStructure, action: tuple[str, ...]) -> DemonstrationPath:
+        raise AssertionError('validated array demonstrations must not be realigned')
+
+    monkeypatch.setattr(ActionStructure, 'align_demonstration', forbidden_alignment)
+    result = update(model, [torch.optim.SGD(model.parameters(), lr=0.01)], batches)
+    assert result['effective_actions'] == 6
+    assert result['value_count'] == 2 and result['value_position_count'] == 8
+    assert result['updated'] == 1
 
 
 def test_value_evaluation_matches_trajectory_means_and_model_reload(tmp_path: Path) -> None:

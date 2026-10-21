@@ -327,6 +327,9 @@ class EntityBatch:
     vocabulary_fingerprint: str
 
     def to(self, device: str | torch.device) -> "EntityBatch":
+        destination = torch.device(device)
+        if destination.type != 'cpu' and self.mask.device.type == 'cpu':
+            return self._pooled_to(destination)
         return EntityBatch(
             {
                 kind: EntityGroup(
@@ -339,6 +342,39 @@ class EntityBatch:
             self.mask.to(device),
             self.relations.to(device),
             self.references,
+            self.vocabulary_fingerprint,
+        )
+
+    def _pooled_to(self, device: torch.device) -> "EntityBatch":
+        """Copy CPU fields together, avoiding hundreds of small device copies."""
+        def number_tensors(value: PackedNumber | PackedDecimal) -> tuple[Tensor, ...]:
+            if isinstance(value, PackedNumber):
+                return value.values, value.status, value.digits, value.sign, value.quantity
+            return value.status, value.digits, value.sign, value.scale, value.quantity
+
+        tensors = [self.mask, self.relations]
+        for group in self.groups.values():
+            tensors.extend((group.locations, group.categories))
+            for number in group.numbers.values():
+                tensors.extend(number_tensors(number))
+        # Preserve each field's exact dtype, including int64 identities/digits.
+        # The resulting views own the transferred pool through their storage.
+        by_dtype: dict[tuple[torch.device, torch.dtype], list[Tensor]] = {}
+        for tensor in tensors:
+            by_dtype.setdefault((tensor.device, tensor.dtype), []).append(tensor)
+        moved: dict[int, Tensor] = {}
+        for values in by_dtype.values():
+            pool = torch.cat([value.reshape(-1) for value in values]).to(device)
+            for original, part in zip(values, torch.split(pool, [value.numel() for value in values]),
+                                      strict=True):
+                moved[id(original)] = part.reshape(original.shape)
+        return EntityBatch(
+            {kind: EntityGroup(
+                moved[id(group.locations)], moved[id(group.categories)],
+                {field: type(number)(*(moved[id(tensor)] for tensor in number_tensors(number)))
+                 for field, number in group.numbers.items()},
+            ) for kind, group in self.groups.items()},
+            moved[id(self.mask)], moved[id(self.relations)], self.references,
             self.vocabulary_fingerprint,
         )
 

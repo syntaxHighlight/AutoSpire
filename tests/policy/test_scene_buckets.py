@@ -170,12 +170,16 @@ def test_scene_batches_bound_padding_and_retain_every_scene_in_original_order() 
     assert all(m.ndim == 2 and len(m) == 0 for m in memory.maps)
 
 
-def test_single_scene_exceeding_batch_budget_is_not_truncated() -> None:
+def test_single_scene_exceeding_batch_budget_is_not_truncated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    budget = 262144
+    monkeypatch.setattr('policy.scene_trace._SCENE_BATCH_ATTENTION_CELLS', budget)
     step = _larger(_step('card-selection'), 520)
     trajectories = ((step,),)
     model = _policy(trajectories)
     scene = SceneInputAdapter().encode(step.observation)
-    assert len(scene.records)**2 > _SCENE_BATCH_ATTENTION_CELLS
+    assert len(scene.records)**2 > budget
     assert _scene_batches([scene, scene]) == ((0,), (1,))
     with torch.no_grad():
         memory = model.encode(trajectories)
@@ -206,4 +210,5 @@ def test_attachment_heavy_scene_batches_also_obey_field_budget() -> None:
     heavy_batches = [batch for batch in batches if batch[0] % 2]
     assert len(heavy_batches) > 1
     assert max(len(batch) for batch in heavy_batches) < _SCENE_BATCH_SIZE
-    assert all(len(batch) == 1 for batch in heavy_batches)
+    assert all(len(batch) * (1 << (len(heavy.all_entities) + len(BLOCK_ORDER) + 1).bit_length())**2
+               <= _SCENE_BATCH_ATTENTION_CELLS for batch in heavy_batches)

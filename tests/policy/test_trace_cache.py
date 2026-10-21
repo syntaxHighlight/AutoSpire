@@ -204,3 +204,27 @@ def test_cache_is_not_registered_or_serialized_and_full_forward_stays_stateless(
     for name, value in before.items():
         torch.testing.assert_close(value, after[name], rtol=0, atol=0)
     assert trace_backbone_config()['use_cache'] is False
+
+
+@pytest.mark.parametrize('device', ['cpu', 'mps'])
+def test_autocast_cache_accepts_master_and_compute_dtype_residuals(device: str) -> None:
+    if device == 'mps' and not torch.backends.mps.is_available():
+        pytest.skip('MPS is unavailable')
+    torch.manual_seed(59)
+    model = _model(loops=2).to(device)
+    # Autocast does not cast residual inputs to the compute dtype. Scene and
+    # Action encoders may therefore legitimately supply either FP32 or BF16.
+    scene = torch.randn(1, 2, 16, device=device)
+    action = torch.randn(1, 1, 16, device=device, dtype=torch.bfloat16)
+    with torch.no_grad(), torch.autocast(device, dtype=torch.bfloat16):
+        cache = model.new_cache()
+        actual_scene = model.incremental(scene, cache)
+        torch.testing.assert_close(actual_scene, _full(model, scene), atol=0.02, rtol=0.02)
+        actual_action = model.incremental(action, cache)
+        expected = _full(model, torch.cat((scene, action), dim=1))[:, -1:]
+        torch.testing.assert_close(actual_action, expected, atol=0.02, rtol=0.02)
+        with pytest.raises(ProtocolError, match='device and dtype'):
+            model.incremental(scene.to(dtype=torch.float16), cache)
+        assert cache.length == 3
+    with torch.no_grad(), pytest.raises(ProtocolError, match='stale Trace cache'):
+        model.incremental(scene, cache)

@@ -5,6 +5,8 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -118,6 +120,66 @@ def test_default_training_uses_the_current_trace_configuration() -> None:
     assert args.output == Path('.local/training/complete-action-policy')
     assert (args.bucket_size, args.batch_tokens, args.batch_size) == (128, 4096, 8)
     assert args.accumulation_tokens == 16384
+
+
+def test_live_dashboard_configuration_and_override(tmp_path: Path) -> None:
+    assert parse_args(['--dataset', str(tmp_path)]).live_dashboard
+    config = tmp_path / 'dashboard.yaml'
+    config.write_text(f'data:\n  dataset: {tmp_path}\nlogging:\n  live_dashboard: false\n')
+    args = parse_args(['--config', str(config)])
+    assert not args.live_dashboard
+    assert resolved_config(args)['logging']['live_dashboard'] is False
+    assert parse_args(['--config', str(config), '--live-dashboard']).live_dashboard
+    assert not parse_args(['--dataset', str(tmp_path), '--no-live-dashboard']).live_dashboard
+
+
+@pytest.mark.parametrize('options,expected', [
+    (['--trackio'], True), (['--trackio', '--no-live-dashboard'], False),
+    (['--no-trackio'], False), (['--trackio', '--analyze'], False),
+    (['--trackio', '--measure'], False), (['--trackio', '--evaluate'], False),
+])
+def test_training_entry_integrates_dashboard_without_changing_other_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: list[str], expected: bool,
+) -> None:
+    from monitoring import tracking
+
+    events: list[str] = []
+
+    @contextmanager
+    def dashboard(**kwargs: object) -> Iterator[None]:
+        assert kwargs['enabled'] is expected
+        events.append('enter')
+        try:
+            yield
+        finally:
+            events.append('exit')
+
+    def run(args: argparse.Namespace, ui: TrainingUI) -> int:
+        events.append('run')
+        return 0
+
+    monkeypatch.setattr(tracking, 'training_dashboard', dashboard)
+    monkeypatch.setattr(train, 'run', run)
+    assert train.main(['--dataset', str(tmp_path), *options]) == 0
+    assert events == ['enter', 'run', 'exit']
+
+
+def test_independent_dashboard_does_not_start_training(monkeypatch: pytest.MonkeyPatch) -> None:
+    from monitoring import tracking
+
+    launches: list[dict[str, object]] = []
+
+    def launch(**kwargs: object) -> None:
+        launches.append(kwargs)
+
+    def run(args: argparse.Namespace, ui: TrainingUI) -> int:
+        pytest.fail('dashboard-only mode must not train')
+
+    monkeypatch.setattr(tracking, 'launch_dashboard', launch)
+    monkeypatch.setattr(train, 'run', run)
+    assert train.main(['--dashboard']) == 0
+    assert len(launches) == 1
+    assert launches[0]['port'] == 7860
 
 
 def test_help_works_from_real_entry() -> None:

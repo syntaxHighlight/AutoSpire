@@ -42,6 +42,7 @@ CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
                    "every_epoch": ("checkpoint_every_epoch", bool), "resume": ("resume", str)},
     "output": {"directory": ("output", str)},
     "logging": {"tensorboard": ("tensorboard", bool), "trackio": ("trackio", bool),
+                "live_dashboard": ("live_dashboard", bool),
                 "trackio_project": ("trackio_project", str),
                 "trackio_directory": ("trackio_directory", str),
                 "dashboard_port": ("dashboard_port", int)},
@@ -166,6 +167,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--trackio", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--trackio-project", default="autospire")
     parser.add_argument("--trackio-directory", default=".local/training/trackio")
+    parser.add_argument("--live-dashboard", action=argparse.BooleanOptionalAction, default=True,
+                        help="Start a local dashboard during tracked training; close it on exit")
     parser.add_argument("--dashboard-port", type=int, default=7860)
     parser.add_argument("--catalog", default="data/catalog-24724944.json")
     parser.add_argument("--eval-enabled", action=argparse.BooleanOptionalAction, default=True)

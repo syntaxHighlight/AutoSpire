@@ -49,6 +49,7 @@ schedule:
 logging:
   tensorboard: false
   trackio: true
+  live_dashboard: true # Start a local dashboard with training; close it on exit.
   trackio_project: autospire
   trackio_directory: .local/training/trackio
   dashboard_port: 7860

@@ -20,3 +20,25 @@ uv run --project . python -m cli.train --config configs/train/scene-trace.yaml -
 ```
 
 默认输出 `.local/training/complete-action-policy`；可追加 `--compile-query-head` 开启已测的查询头优化。相同配置的训练输出目录存在完整检查点后，追加 `--resume` 恢复。代理留下的第 0 步检查点在 `epoch-1` 子目录，恢复时显式传入 `--output .local/training/complete-action-policy/epoch-1 --no-eval-enabled --resume`，以匹配该运行设置。
+
+
+## 2026-10-21：MPS 验证修复与吞吐优化
+
+用户首轮训练完成83次更新后在独立验证崩溃，耗时约12小时。真实 MPS 红测确认：autocast 允许 Scene 残差摘要保持 FP32，原 Trace cache 校验错误地强制 BF16；现同时接受主权重精度及当前 autocast 精度，缓存签名与非法精度拒绝保持有效。真实 CPU/MPS FP32/BF16 的 cached/eager 动作和 evaluate 报告一致。
+
+吞吐改动：Scene 注意力批预算从262144提高到4194304单元（仍受8192实体槽位限制）；字段按源设备/dtype池化传输；主训练预读一个优化器更新的CPU输入和独立监督分母，每微批次只联合反传一次，结束后释放输入和GPU图。通用Iterable保留流式归约。BF16/FP32、强制动作、缺标签、价值权重0/1/2.5、AOT编译及中断恢复均有回归覆盖。
+
+同权重、相同两条完整真实轨迹（242位置）交替测量：热态旧实现2.714/2.720秒，新实现0.944/0.875秒，均值约2.99倍；BF16全参数梯度相对误差0.00497，损失差约4e-5。默认YAML首个真实Muon更新（32轨迹、7微批次、19662位置）实测140.66秒，进程峰值RSS7.07GB；用户旧运行相同首个计划更新日志为613.57秒，约4.36倍，但属于跨运行观测，不当作严格消融。最长训练轨迹2966位置一次AdamW联合更新33.62秒，峰值RSS5.40GB。未截断历史，未重跑完整epoch，未测得GPU持续满载或所有批次的内存上界。
+
+主训练默认随Trackio启动本地非阻塞看板127.0.0.1:7860，退出仅关闭自己启动的服务；`--no-live-dashboard`关闭自动启动。真实本地服务起停验证通过，不打开浏览器、不上传远程。
+
+用户允许丢弃旧结果后，已清理失败训练的检查点、旧第0步实验和运行状态，保留预处理数据、共享Trackio历史库及必要性能证据。直接重新运行默认命令，无需`--resume`：
+
+```sh
+PYTORCH_MPS_HIGH_WATERMARK_RATIO=1.0 PYTORCH_MPS_LOW_WATERMARK_RATIO=0.9 \
+uv run --project . python -m cli.train --config configs/train/scene-trace.yaml
+```
+
+必要JSON测量与复现脚本保存在`.local/training/complete-action-policy/performance-fix-2026-10-21/`。本轮静态检查：相关Ruff通过，mypy41源文件通过；独立复核未发现P0–P2。
+
+最终全量回归：2525 passed、617 skipped；仅1项已有失败，仍为用户原先删除`configs/replays/process-reuse.yaml`引起的replay CLI测试。MPS验证错误、字段传输和联合训练相关回归均通过。

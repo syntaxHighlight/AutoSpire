@@ -37,7 +37,10 @@ from policy.value import ValueHead, ValuePrediction, terminal_result
 # that exceeds either budget is encoded alone under the existing entity limit.
 _SCENE_BATCH_SIZE = 32
 _SCENE_BATCH_ENTITY_SLOTS = 8192
-_SCENE_BATCH_ATTENTION_CELLS = 262144
+# Keep typical 128–256-token Scenes together: the former 256K-cell budget
+# reduced 256-token, four-head Scenes to singleton GPU launches. The bound
+# covers 16 MiB of FP32 relation bias, while the field-slot bound still applies.
+_SCENE_BATCH_ATTENTION_CELLS = 4194304
 
 type _QueryLogits = Callable[[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor], Tensor]
 

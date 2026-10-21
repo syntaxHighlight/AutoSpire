@@ -137,9 +137,14 @@ class TraceBackbone(nn.Module):
         ):
             raise ProtocolError('Trace cache requires nonempty unpadded [1, tokens, dimension] input')
         parameter = next(self.parameters())
-        dtype = (torch.get_autocast_dtype(parameter.device.type)
-                 if torch.is_autocast_enabled(parameter.device.type) else parameter.dtype)
-        if inputs.device != parameter.device or inputs.dtype != dtype:
+        # Autocast changes eligible operations, not every residual tensor.
+        # In particular MPS Scene summaries can remain FP32 while projected
+        # Action inputs are BF16. Let the layers perform the same casts as full
+        # forward instead of rejecting or downcasting valid master-dtype inputs.
+        dtypes = {parameter.dtype}
+        if torch.is_autocast_enabled(parameter.device.type):
+            dtypes.add(torch.get_autocast_dtype(parameter.device.type))
+        if inputs.device != parameter.device or inputs.dtype not in dtypes:
             raise ProtocolError('Trace cache input must match the execution device and dtype')
         start = cache.length
         stop = start + inputs.shape[1]
