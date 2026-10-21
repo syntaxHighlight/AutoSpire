@@ -31,7 +31,7 @@ class _NumberFeatures(SemanticNumberEmbedding):
     module. The empty Sequential has the same identity behavior as nn.Identity.
     """
 
-    def __init__(self, source: SemanticNumberEmbedding) -> None:
+    def __init__(self, source: SemanticNumberEmbedding, indices: Tensor | None) -> None:
         nn.Module.__init__(self)
         self.discrete_max = source.discrete_max
         self.buckets = source.buckets
@@ -39,7 +39,13 @@ class _NumberFeatures(SemanticNumberEmbedding):
         boundaries = source.boundaries
         assert isinstance(boundaries, Tensor)
         self.register_buffer('boundaries', boundaries)
+        self.register_buffer('_continuous_indices', indices)
         self.projection = nn.Sequential()
+
+    def _continuous_bucket_indices(self, quantity: Tensor) -> Tensor:
+        indices = self._continuous_indices
+        assert isinstance(indices, Tensor)
+        return indices
 
 
 def _project_number_fields(fields: Sequence[NumberRequest]) -> tuple[Tensor, ...]:
@@ -47,7 +53,6 @@ def _project_number_fields(fields: Sequence[NumberRequest]) -> tuple[Tensor, ...
     if len(fields) == 1:
         module, packed = fields[0]
         return (module(packed),)
-    template = _NumberFeatures(fields[0][0])
     parameter_columns: dict[str, list[Tensor]] = {}
     buffer_columns: dict[str, list[Tensor]] = {}
     for module, _ in fields:
@@ -60,6 +65,21 @@ def _project_number_fields(fields: Sequence[NumberRequest]) -> tuple[Tensor, ...
     buffers = {name: torch.stack(values) for name, values in buffer_columns.items()}
     inputs = tuple(torch.stack(values) for values in zip(
         *(_columns(packed) for _, packed in fields), strict=True))
+    indices = None
+    if fields[0][0].discrete_max is None:
+        # The original forward accepts CPU packed values for a device module.
+        # Reuse this transfer in its later feature computation as well.
+        inputs = (*inputs[:-1], inputs[-1].to(buffers['boundaries'].device))
+        # Materialize the scalar column before vmap hides the field dimension.
+        # For a one-row field, vmap sees an already-contiguous [1] view even
+        # though the physical [fields, 1] column has stride 2. searchsorted
+        # would then silently copy it. Its native batched form needs one
+        # explicit contiguous column for all fields and supports their own
+        # boundaries. Unavailable rows' indices are masked by the original
+        # forward, so their unmasked quantity cannot affect outputs or gradients.
+        indices = torch.searchsorted(buffers['boundaries'], inputs[-1][..., 0].contiguous())
+        buffers['_continuous_indices'] = indices
+    template = _NumberFeatures(fields[0][0], indices)
     packed_type = type(fields[0][1])
 
     def apply(parameters: dict[str, Tensor], buffers: dict[str, Tensor],

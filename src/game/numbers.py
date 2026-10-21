@@ -195,6 +195,9 @@ class SemanticNumberEmbedding(nn.Module):
             nn.Linear(14, output_dim), nn.SiLU(), nn.Linear(output_dim, output_dim),
         )
 
+    def _continuous_bucket_indices(self, quantity: Tensor) -> Tensor:
+        return torch.bucketize(quantity[:, 0].contiguous(), cast(Tensor, self.boundaries))
+
     def forward(self, packed: PackedNumber | PackedDecimal) -> Tensor:
         device = self.buckets.weight.device
         status = packed.status.to(device)
@@ -205,7 +208,7 @@ class SemanticNumberEmbedding(nn.Module):
             assert isinstance(packed, PackedNumber)
             indices = packed.values.to(device).clamp(-1, self.discrete_max + 1) + 1
         else:
-            indices = torch.bucketize(quantity[:, 0].contiguous(), cast(Tensor, self.boundaries))
+            indices = self._continuous_bucket_indices(quantity)
         features = torch.stack((quantity[:, 0].clamp(-4., 4.), quantity[:, 1] / 4.), -1)
         buckets = self.buckets(indices) * known[:, None]
         return cast(Tensor, self.projection(torch.cat((self.status(status), buckets, features), -1)))

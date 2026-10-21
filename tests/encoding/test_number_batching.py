@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from copy import deepcopy
 from decimal import Decimal
 from unittest.mock import patch
+from warnings import catch_warnings, simplefilter
 
 import pytest
 import torch
@@ -201,3 +202,53 @@ def test_number_batching_empty_requests_and_invalid_budgets() -> None:
     for slots in (0, -1):
         with pytest.raises(ValueError, match='positive integer'):
             forward_many([], max_field_slots=slots)
+
+
+@pytest.mark.parametrize('precision', ['fp32', 'bf16'])
+@pytest.mark.parametrize('rows', [1, 4])
+def test_continuous_bucketization_materializes_the_physical_column_before_vmap(
+    precision: str, rows: int,
+) -> None:
+    torch.manual_seed(884)
+    modules = [SemanticNumberEmbedding(8) for _ in range(3)]
+    # Each field retains its own boundaries rather than sharing the first field's.
+    for index, module in enumerate(modules):
+        boundaries = module.boundaries
+        assert isinstance(boundaries, Tensor)
+        boundaries.add_(index * .03)
+    reference = deepcopy(modules)
+    packed = [NumberCodec(10.).pack(
+        [index + 1] * rows if index != 2 else [None] * rows,
+        [Availability.KNOWN if index != 2 else Availability.UNKNOWN] * rows,
+    ) for index in range(3)]
+    for number in packed:
+        number.quantity.requires_grad_()
+    reference_inputs = deepcopy(packed)
+    with torch.autocast('cpu', dtype=torch.bfloat16, enabled=precision == 'bf16'):
+        expected = tuple(module(value) for module, value in zip(
+            reference, reference_inputs, strict=True))
+        with catch_warnings(record=True) as caught:
+            simplefilter('always')
+            with patch('encoding.number_batching.torch.searchsorted',
+                       wraps=torch.searchsorted) as searchsorted:
+                actual = forward_many(list(zip(modules, packed, strict=True)))
+        assert searchsorted.call_count == 1
+        # Unlike a logical tensor inside vmap, this exposes all physical strides.
+        values = searchsorted.call_args.args[1]
+        assert values.shape == (3, rows)
+        assert values.is_contiguous()
+        assert not any('non-contiguous' in str(item.message) for item in caught)
+    rtol, atol = (3e-2, 3e-3) if precision == 'bf16' else (3e-6, 3e-7)
+    gradients = [torch.randn_like(value) for value in expected]
+    for value, other in zip(actual, expected, strict=True):
+        torch.testing.assert_close(value, other, rtol=rtol, atol=atol)
+    torch.autograd.backward(actual, gradients)
+    torch.autograd.backward(expected, gradients)
+    for module, other in zip(modules, reference, strict=True):
+        for parameter, expected_parameter in zip(module.parameters(), other.parameters(),
+                                                 strict=True):
+            torch.testing.assert_close(parameter.grad, expected_parameter.grad,
+                                       rtol=rtol, atol=atol)
+    for number, other_number in zip(packed, reference_inputs, strict=True):
+        torch.testing.assert_close(number.quantity.grad, other_number.quantity.grad,
+                                   rtol=rtol, atol=atol)
