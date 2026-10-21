@@ -44,6 +44,25 @@ def _cpu_leaf(tensor: torch.Tensor) -> torch.Tensor:
     return tensor.detach().to("cpu").requires_grad_()
 
 
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS required")
+@pytest.mark.parametrize("chunk_size", [64, 128])
+def test_large_chunks_fit_metal_shared_memory(chunk_size: int) -> None:
+    inputs = _metal_inputs(
+        batch=1, time=chunk_size + 1, heads=2, key_dimension=128,
+        value_dimension=96, normalize_qk=True, device=torch.device("mps"),
+    )
+    _compare_metal_and_recurrent(inputs, chunk_size=chunk_size)
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS required")
+def test_large_key_dimension_uses_tiled_state_storage() -> None:
+    inputs = _metal_inputs(
+        batch=1, time=33, heads=1, key_dimension=257,
+        value_dimension=3, normalize_qk=True, device=torch.device("mps"),
+    )
+    _compare_metal_and_recurrent(inputs)
+
+
 def _compare_metal_and_recurrent(
     inputs: tuple[torch.Tensor, ...],
     *,
@@ -55,10 +74,12 @@ def _compare_metal_and_recurrent(
     | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, tuple[torch.Tensor, ...]]:
     cpu_inputs = tuple(_cpu_leaf(tensor) for tensor in inputs)
+    q, k, v, decay, erase, write, initial = inputs
+    cq, ck, cv, cd, ce, cw, ci = cpu_inputs
     cpu_padding = None if padding is None else padding.detach().cpu()
-    expected = gdn2_recurrent_reference(*cpu_inputs, padding=cpu_padding)
+    expected = gdn2_recurrent_reference(cq, ck, cv, cd, ce, cw, ci, padding=cpu_padding)
     actual = (
-        gdn2(*inputs, padding=padding, chunk_size=chunk_size)
+        gdn2(q, k, v, decay, erase, write, initial, padding=padding, chunk_size=chunk_size)
         if operation is None
         else operation(inputs)
     )
@@ -164,7 +185,8 @@ def test_metal_empty_and_noncontiguous_inputs_keep_state_and_gradients() -> None
         value_dimension=5,
         device=device,
     )
-    output, final = gdn2(*empty)
+    q, k, v, decay, erase, write, initial = empty
+    output, final = gdn2(q, k, v, decay, erase, write, initial)
     gradients = torch.autograd.grad(output.sum() + final.sum(), empty)
     assert output.shape == (1, 0, 1, 5)
     torch.testing.assert_close(final, empty[-1])
@@ -223,6 +245,38 @@ def test_metal_unnormalized_long_sequence_strict_tolerance_diagnostic() -> None:
 
 
 @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS required")
+def test_unnormalized_pressure_has_no_large_norm_drift() -> None:
+    # Separate regression guard, not a replacement for the strict diagnostic above.
+    # The fixed CPU FP32 chunk-order comparison peaks at 1.764e-6 relative L2;
+    # 1e-5 allows modest backend rounding but rejects the former ~5e-3 drift.
+    inputs = _metal_inputs(
+        batch=1, time=1024, heads=1, key_dimension=3, value_dimension=5,
+        device=torch.device("mps"),
+    )
+    reference_inputs = tuple(_cpu_leaf(tensor) for tensor in inputs)
+    q, k, v, decay, erase, write, initial = inputs
+    cq, ck, cv, cd, ce, cw, ci = reference_inputs
+    actual = gdn2(q, k, v, decay, erase, write, initial)
+    reference = gdn2_recurrent_reference(cq, ck, cv, cd, ce, cw, ci)
+    weights = (
+        torch.linspace(-0.7, 0.9, actual[0].numel()).reshape(actual[0].shape),
+        torch.linspace(0.8, -0.6, actual[1].numel()).reshape(actual[1].shape),
+    )
+    actual_loss = ((actual[0] * weights[0].to("mps")).sum()
+                   + (actual[1] * weights[1].to("mps")).sum())
+    reference_loss = ((reference[0] * weights[0]).sum()
+                      + (reference[1] * weights[1]).sum())
+    actual_gradients = torch.autograd.grad(actual_loss, inputs)
+    reference_gradients = torch.autograd.grad(reference_loss, reference_inputs)
+    for got, want in zip((*actual, *actual_gradients),
+                         (*reference, *reference_gradients), strict=True):
+        got64, want64 = got.detach().cpu().double(), want.detach().double()
+        assert torch.isfinite(got64).all()
+        relative_error = (got64 - want64).norm() / want64.norm().clamp_min(1e-30)
+        assert relative_error <= 1e-5, float(relative_error)
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS required")
 def test_metal_long_sequence_matches_recurrent() -> None:
     inputs = _metal_inputs(
         batch=1,
@@ -234,6 +288,67 @@ def test_metal_long_sequence_matches_recurrent() -> None:
         device=torch.device("mps"),
     )
     _compare_metal_and_recurrent(inputs, chunk_size=32)
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS required")
+def test_metal_training_length_eight_head_full_gradients_match_recurrent() -> None:
+    inputs = _metal_inputs(
+        batch=1,
+        time=1024,
+        heads=8,
+        key_dimension=32,
+        value_dimension=32,
+        normalize_qk=True,
+        device=torch.device("mps"),
+    )
+    _compare_metal_and_recurrent(inputs, chunk_size=32)
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS required")
+def test_metal_strong_decay_binary_gates_and_padding_match_recurrent() -> None:
+    inputs = list(
+        _metal_inputs(
+            batch=1,
+            time=19,
+            heads=1,
+            key_dimension=7,
+            value_dimension=11,
+            normalize_qk=True,
+            device=torch.device("mps"),
+        )
+    )
+    inputs[3] = torch.full_like(inputs[3], -80.0, requires_grad=True)
+    erase = torch.empty_like(inputs[4])
+    erase[..., ::2] = 0.0
+    erase[..., 1::2] = 1.0
+    inputs[4] = erase.requires_grad_()
+    write = torch.empty_like(inputs[5])
+    write[..., ::2] = 1.0
+    write[..., 1::2] = 0.0
+    inputs[5] = write.requires_grad_()
+    padding = torch.zeros((1, 19), device=torch.device("mps"), dtype=torch.bool)
+    padding[:, (3, 11)] = True
+
+    _compare_metal_and_recurrent(
+        tuple(inputs),
+        padding=padding,
+        chunk_size=7,
+    )
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS required")
+def test_metal_repeated_full_gradient_comparison_is_stable() -> None:
+    inputs = _metal_inputs(
+        batch=2,
+        time=33,
+        heads=4,
+        key_dimension=32,
+        value_dimension=32,
+        normalize_qk=True,
+        device=torch.device("mps"),
+    )
+    for _ in range(5):
+        _compare_metal_and_recurrent(inputs, chunk_size=32)
 
 
 @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS required")
@@ -271,7 +386,8 @@ def test_metal_representative_aligned_dimensions(
 
 
 @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS required")
-def test_metal_fullgraph_compile_runs_forward_and_backward() -> None:
+@pytest.mark.parametrize("noncontiguous", [False, True])
+def test_metal_fullgraph_compile_runs_forward_and_backward(noncontiguous: bool) -> None:
     inputs = _metal_inputs(
         batch=1,
         time=5,
@@ -280,6 +396,12 @@ def test_metal_fullgraph_compile_runs_forward_and_backward() -> None:
         value_dimension=2,
         device=torch.device("mps"),
     )
+    if noncontiguous:
+        inputs = tuple(
+            tensor.detach().transpose(-1, -2).contiguous().transpose(-1, -2).requires_grad_()
+            for tensor in inputs
+        )
+        assert not inputs[-1].is_contiguous()
 
     def run(
         q: torch.Tensor,

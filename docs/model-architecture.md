@@ -71,7 +71,7 @@ Scene、完整动作编码、条件查询、候选集合与联合损失均保持
 默认分别为 8、32、32；不要求内部宽度等于外部 Trace 宽度，也不要求 key/value 相等。
 `trace_heads` 仍控制原有条件查询头（SDPA 后端也以它控制 Trace 注意力头），
 因此改变 GDN-2 内部头数不会连带改变动作查询结构。
-`gdn2_chunk_size` 默认 32，控制 Metal 块边界和重算成本。
+`gdn2_chunk_size` 默认 32，控制 WY 分块边界及块中间量的容量。
 
 GDN-2 q/k 在层中以 FP32 `F.normalize(..., eps=1e-6)` 归一化后转回计算精度，
 缩放使用实际 Dk。与上游 FLA 内部归一化的 epsilon 处理不宣称逐位等价。
@@ -79,8 +79,11 @@ GDN-2 q/k 在层中以 FP32 `F.normalize(..., eps=1e-6)` 归一化后转回计�
 无 RoPE、无短卷积；输出有每头 RMSNorm／SiLU 门控，再投影回外部宽度。
 Pre-RMSNorm、SwiGLU、残差、层数、共享循环和最终归一化保持不变。
 
-CPU 使用可微分块数学参考；MPS 使用注册了 autograd 和 fake 实现的自定义 Metal 算子，
-不静默回退 CPU。支持 FP32、BF16，输出／最终状态均能参与反向。
+CPU 使用可微分块数学参考；MPS 使用 TileLang 0.1.15 编译的 WY 分块算子，
+通过官方 torch Metal adapter 接入 PyTorch MPS 张量和流，注册 autograd 和 fake 实现，
+不静默回退 CPU。MPS GDN-2 环境使用 `uv sync --extra gdn2` 安装，运行时同样加
+`uv run --extra gdn2`；CPU 参考与 SDPA 无需 TileLang。支持 FP32、BF16 输入，
+核心计算与状态使用 FP32，输出／最终状态均能参与反向。
 在线每局、每层、每次共享循环各自持有矩阵状态；只在成功追加后提交。整次决策和临时预测分支保存一份状态引用快照，
 失败或丢弃分支时直接恢复，持续执行错误也不需要再次运行模型。
 任意前缀裁剪从保留的原始 Trace 输入重放，因此输入历史仍占用线性空间，
@@ -89,4 +92,5 @@ CPU 使用可微分块数学参考；MPS 使用注册了 autograd 和 fake 实�
 权重与续训元数据记录后端和完整内部形状／层语义，不能把 SDPA 参数解释为 GDN-2。
 原有 SDPA 模型配置缺少新选项时使用 SDPA 默认值；不自动转换权重或优化器状态。
 预处理 schema 与数据保持不变。性能、数值边界和有界质量证据见
-[GDN-2 验收](validation/gdn2-trace.md)，未经该文档验证的性能不能作为默认切换依据。
+[原始 GDN-2 验收](validation/gdn2-trace.md)与
+[TileLang 重构验收](validation/gdn2-tilelang.md)，旧实现的实测数字不能用于新内核。

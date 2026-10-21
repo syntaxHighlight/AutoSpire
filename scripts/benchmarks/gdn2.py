@@ -1,6 +1,6 @@
 """Reproducible GDN-2 operator, complete-update and bounded-quality comparisons.
 
-Run from the project root with ``PYTHONPATH=src uv run --project . python
+Run from the project root with ``PYTHONPATH=src uv run --project . --extra gdn2 python
 scripts/benchmarks/gdn2.py --mode operator --device mps --output /tmp/gdn2.json``.
 Model/quality modes read a bounded selection of whole admitted trajectories. They
 never replay games, truncate histories or materialize the complete dataset.
@@ -24,6 +24,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from functools import partial
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Literal
 
@@ -33,6 +34,7 @@ from torch.nn import functional as F
 
 from encoding.tensors import Vocabulary
 from policy.gdn2 import gdn2, gdn2_execution_path
+from policy.gdn2_layout import workspace_shapes
 from policy.gdn2_reference import gdn2_chunked_reference, gdn2_recurrent_reference
 from policy.scene_trace import PolicyStep, SceneTraceConfig, SceneTracePolicy
 from training.batching import trajectory_length
@@ -279,17 +281,17 @@ def workspace(args: argparse.Namespace) -> Report:
     b, t, h, k, v, c = (args.batch_size, args.length, args.gdn2_heads,
                         args.key_dimension, args.value_dimension, args.chunk_size)
     n = math.ceil(t / c)
-    affine = b * h * n * k * (k + v) * 4
-    boundaries = b * h * (n + 1) * k * v * 4
-    local = b * h * n * k * v * 4
-    return dict(chunk_size=c, chunks=n, affine_bytes=affine,
-                saved_boundary_bytes=boundaries, forward_saved_workspace_bytes=affine + boundaries,
-                backward_extra_boundary_and_local_bytes=boundaries + local,
+    sizes = dict(zip(('prefix', 'inverse', 'scores', 'residual', 'boundaries'),
+                     (math.prod(shape) * 4 for shape in workspace_shapes(b, t, h, k, v, c)),
+                     strict=True))
+    return dict(chunk_size=c, chunks=n, saved_workspace_bytes=sizes,
+                forward_saved_workspace_bytes=sum(sizes.values()),
                 matrix_state_bytes=b * h * k * v * 4,
                 per_token_state_baseline_bytes=b * h * t * k * v * 4,
-                note='Analytic FP32 Metal buffers, excludes inputs, outputs, input gradients, '
-                     'casts, allocator overhead, and per-thread shader storage. Reference '
-                     'autograd workspace differs; this is not measured peak memory.')
+                note='Analytic saved FP32 TileLang WY buffers including physical tile padding; '
+                     'excludes original inputs, outputs, input gradients, packing/derived '
+                     'temporaries, backward temporaries, allocator overhead, and shader storage. '
+                     'Reference autograd workspace differs; this is not measured peak memory.')
 
 
 def operator_sample(function: Operator, tensors: tuple[Tensor, ...], device: torch.device,
@@ -594,12 +596,17 @@ def main() -> None:
     args = arguments()
     device = torch.device(args.device)
     started = time.perf_counter()
+    try:
+        tilelang_version = version('tilelang')
+    except PackageNotFoundError:
+        tilelang_version = None
     report: Report = dict(
         schema='autospire-gdn2-comparison-v1', mode=args.mode,
         timing_qualifying=not args.smoke and args.mode != 'quality',
         config={key: str(value) if isinstance(value, Path) else value
                 for key, value in vars(args).items()},
         environment=dict(python=platform.python_version(), torch=torch.__version__,
+                         tilelang=tilelang_version,
                          platform=platform.platform(), processor=platform.processor(),
                          device=str(device), mps_available=torch.backends.mps.is_available(),
                          mps_fallback=os.environ.get('PYTORCH_ENABLE_MPS_FALLBACK'),

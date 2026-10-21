@@ -15,7 +15,9 @@ Pre-RMSNorm、SwiGLU、残差、最终 RMSNorm，以及 Scene／完整 Action �
 核对其 `lit_gpt/gdn2.py` 和 `lit_gpt/gdn2_ops/chunk_gdn2.py`。
 保留完整 [NVIDIA Source Code License-NC](../licenses/GatedDeltaNet-2-LICENSE)，
 本项目按已明确的非商业研究和评估用途使用来源。Metal 和 PyTorch 参考按数学契约实现，
-没有引入 Triton/FLA 运行时依赖。
+没有引入 Triton/FLA 运行时依赖。训练内核在后续重构中使用固定版本
+[TileLang 0.1.15](https://github.com/tile-ai/tilelang/releases/tag/v0.1.15)；它作为
+`gdn2` 可选依赖引入，不改变模型层语义或权重结构。
 
 官方层将 q/k L2 归一化放在算子 wrapper 内，输出默认乘实际 Dk 的平方根倒数。
 本项目将归一化显式放在层内，只做一次；算子接收已处理的 q/k，缩放相同。
@@ -37,10 +39,20 @@ Pre-RMSNorm、SwiGLU、残差、最终 RMSNorm，以及 Scene／完整 Action �
 
 ## 内核与状态
 
-数学参考包含直接递归和独立分块三角求解。Metal 按块并行生成仿射状态变换，
-扫描块边界后并行输出；反向扫描块边界伴随状态，并在块内重算，不保存逐 token
-矩阵状态。它是优先保证正确性和有界状态工作区的分块实现，实际吞吐需测量，
-不能只因使用 Metal 就宣称更快。
+数学参考包含直接递归和独立分块三角求解。初版手写 Metal 使用仿射块边界扫描，
+反向逐位置重算块前缀；其内存取舍带来额外计算，完整更新未达到性能目标。
+后续采用官方 GDN-2 的 WY／三角分块形式，用 TileLang 的矩阵运算表达块内计算。
+保留前缀衰减、三角逆、因果分数、写残差与块边界状态，反向使用解析 VJP；
+不再逐位置重放前缀，也不保存逐 token 的完整矩阵状态。
+衰减使用因果前缀之差，避免显式逆衰减指数；这不保证所有未归一化输入都有相同的
+FP32 误差界。旧压力用例与 FP32 计算次序诊断继续公开记录。
+
+TileLang 使用其官方
+[torch Metal adapter](https://github.com/tile-ai/tilelang/blob/v0.1.15/tilelang/jit/adapter/torch/metal.py)
+调用 `torch.mps.compile_shader`，不增加独立的跨运行时张量复制。
+选择共享存储的 simdgroup FP32 GEMM，以实际 M4 Pro 验证为依据，不将官方 M5 FP16
+完整矩阵块的性能快照外推到本项目。形状以物理 tile 补齐，逻辑块长及实际 Dk 缩放不变。
+验收见 [TileLang 重构记录](../validation/gdn2-tilelang.md)。
 
 在线状态按模型权重版本、游戏、独立层及共享循环隔离。裁剪必须重放保留输入，
 不能从矩阵状态逆推，也不能仅更改长度。提交必须在整次调用成功后发生。PolicySession 的整次决策和 teacher-forcing

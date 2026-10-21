@@ -20,6 +20,9 @@ dependencies = [
 inspect = [
     "netron>=9.3.2,<10",
 ]
+gdn2 = [
+    "tilelang==0.1.15",
+]
 
 [dependency-groups]
 dev = ["pytest>=8", "mypy>=1.15", "ruff>=0.12"]

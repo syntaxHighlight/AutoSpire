@@ -1,5 +1,8 @@
 # GDN-2 Trace 验收
 
+本记录对应 `c4bddcc` 的初版手写 Metal，实现已由后续
+[TileLang WY 重构](gdn2-tilelang.md)替换；以下数字保留为历史基线，不代表当前内核。
+
 日期：2026-10-21。对应[规格](../../.scratch/gdn2-trace/spec.md)及
 [架构决定](../adr/0009-gdn2-trace.md)。GDN-2 为可选后端，默认 SDPA 不变。
 

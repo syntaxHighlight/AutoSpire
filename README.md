@@ -138,3 +138,7 @@ uv run --project . python -m cli.train --config configs/train/scene-trace.yaml
 ```
 
 同一入口支持参数分析、断点续训、状态查看、本地 Trackio 看板和自主评估。参数集中在 YAML 中，命令行参数可覆盖配置。
+
+在 MPS 上选择 GDN-2 时，使用 `uv sync --extra gdn2` 安装 TileLang，并在运行命令中
+保留 `--extra gdn2`。完整开发回归使用 `uv run --project . --extra gdn2 pytest`，
+包含真实 Metal 算子测试；安装与数值限制见 [TileLang 验收](docs/validation/gdn2-tilelang.md)。
