@@ -51,14 +51,16 @@ def _attributes(node: dict[str, object]) -> dict[str, object]:
 
 
 @pytest.mark.parametrize('dimension,summaries,loops,ffn', [(8, 2, 1, 0), (12, 3, 3, 48)])
+@pytest.mark.parametrize('backend', ['sdpa', 'gdn2'])
 def test_hierarchy_references_shapes_and_real_shared_stack(
-    tmp_path: Path, dimension: int, summaries: int, loops: int, ffn: int,
+    tmp_path: Path, dimension: int, summaries: int, loops: int, ffn: int, backend: str,
 ) -> None:
     model = SceneTracePolicy(SceneTraceConfig(
         Vocabulary.from_observations(()), dimension=dimension, heads=2, trace_heads=2,
         scene_layers=2, trace_layers=3, summary_tokens=summaries,
         scene_loops=loops, trace_loops=loops + 1,
         scene_ffn_dimension=ffn, trace_ffn_dimension=ffn * 2,
+        trace_backend=backend,
     ))
     document = _load(export_model_overview(model, tmp_path))
     graph = _record(document['graph'])
@@ -208,9 +210,43 @@ def test_hierarchy_references_shapes_and_real_shared_stack(
     assert output_shapes['value_probability_variance'] == ['V']
 
 
-def test_export_preserves_caller_and_needs_no_scene_vocabulary(tmp_path: Path) -> None:
+def test_gdn2_overview_describes_recurrent_gates_and_independent_state(tmp_path: Path) -> None:
+    model = SceneTracePolicy(SceneTraceConfig(
+        Vocabulary.from_observations(()), dimension=8, heads=2, summary_tokens=2,
+        trace_backend='gdn2', trace_layers=2, trace_loops=3,
+        gdn2_heads=3, gdn2_key_dimension=5, gdn2_value_dimension=7,
+    ))
+    document = _load(export_model_overview(model, tmp_path))
+    graph = _record(document['graph'])
+    trace_call = next(node for node in _records(graph['node']) if _operation(node) == 'Trace')
+    assert _attributes(trace_call)['heads'] == 3
+    trace = next(function for function in _records(document['functions'])
+                 if function['name'] == 'Trace')
+    nodes = {_operation(node): node for node in _records(trace['node'])}
+    assert not {'RoPE', 'AbsolutePositions', 'CausalPaddingMask'} & nodes.keys()
+    stack = nodes['SharedStack']
+    assert stack['input'] == ['trace_inputs', 'padding']
+    attributes = _attributes(stack)
+    assert attributes['token_mixer'] == 'GDN-2'
+    assert attributes['heads'] == 3
+    assert attributes['key_dimension'] == 5
+    assert attributes['value_dimension'] == 7
+    assert attributes['state_shape'] == '[B, 3, 5, 7] per loop/layer'
+    assert attributes['unique_layers'] == 2
+    assert attributes['loops'] == 3
+    note = str(stack['doc_string'])
+    for fact in ('causal recurrence', 'erase', 'write', 'decay', 'L2', 'SiLU', 'SwiGLU'):
+        assert fact in note
+    assert 'replay' in note and 'padding' in note
+    assert nodes['FinalRMSNorm']['input'] == ['decoded', 'padding']
+    assert trace['output'] == ['hidden', 'value_hidden']
+
+
+@pytest.mark.parametrize('backend', ['sdpa', 'gdn2'])
+def test_export_preserves_caller_and_needs_no_scene_vocabulary(tmp_path: Path, backend: str) -> None:
     model = SceneTracePolicy(SceneTraceConfig(Vocabulary.from_observations(()),
-                                            dimension=8, heads=2, summary_tokens=2))
+                                            dimension=8, heads=2, summary_tokens=2,
+                                            trace_backend=backend))
     model.train()
     model.trace.eval()
     first = next(model.parameters())

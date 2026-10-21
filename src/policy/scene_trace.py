@@ -31,7 +31,8 @@ from policy.complete_action import (
     action_role,
 )
 from policy.contracts import SYMBOLS, ActionScores, schema_fingerprint
-from policy.trace_backbone import TraceBackbone, TraceCache, trace_backbone_config
+from policy.gdn2_trace import GDN2TraceBackbone
+from policy.trace_backbone import TraceBackbone, TraceState, trace_backbone_config
 from policy.value import ValueHead, ValuePrediction, terminal_result
 
 # These are batching budgets, not limits on an individual legal scene. A scene
@@ -108,11 +109,17 @@ class SceneTraceConfig:
     trace_heads: int | None = 8
     scene_ffn_dimension: int = 0
     trace_ffn_dimension: int = 0
+    trace_backend: str = 'sdpa'
+    gdn2_heads: int = 8
+    gdn2_key_dimension: int = 32
+    gdn2_value_dimension: int = 32
+    gdn2_chunk_size: int = 32
 
     def __post_init__(self) -> None:
         positive = ('dimension', 'heads', 'scene_layers', 'trace_layers', 'summary_tokens',
                     'max_entities', 'max_action_tokens', 'max_trace_tokens', 'scene_loops',
-                    'trace_loops')
+                    'trace_loops', 'gdn2_heads', 'gdn2_key_dimension',
+                    'gdn2_value_dimension', 'gdn2_chunk_size')
         if any(type(getattr(self, k)) is not int or getattr(self, k) < 1 for k in positive):
             raise ProtocolError('positive integer Scene/Trace configuration required')
         if self.trace_heads is not None and (type(self.trace_heads) is not int or self.trace_heads < 1):
@@ -125,7 +132,9 @@ class SceneTraceConfig:
             raise ProtocolError('dimension must be divisible by heads')
         if self.trace_dimension % self.effective_trace_heads:
             raise ProtocolError('Trace dimension must be divisible by Trace heads')
-        if (self.trace_dimension // self.effective_trace_heads) % 2:
+        if self.trace_backend not in ('sdpa', 'gdn2'):
+            raise ProtocolError('Trace backend must be sdpa or gdn2')
+        if self.trace_backend == 'sdpa' and (self.trace_dimension // self.effective_trace_heads) % 2:
             raise ProtocolError('Trace attention head dimension must be even for RoPE')
 
     @property
@@ -135,6 +144,11 @@ class SceneTraceConfig:
     @property
     def effective_trace_heads(self) -> int:
         return self.heads if self.trace_heads is None else self.trace_heads
+
+    def trace_metadata(self) -> dict[str, str | int | float | bool]:
+        return trace_backbone_config(
+            self.trace_backend, heads=self.gdn2_heads, key_dimension=self.gdn2_key_dimension,
+            value_dimension=self.gdn2_value_dimension, chunk_size=self.gdn2_chunk_size)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -306,10 +320,18 @@ class SceneTracePolicy(nn.Module):
                                        layers=config.scene_layers, max_entities=config.max_entities,
                                        loops=config.scene_loops, summary_tokens=config.summary_tokens,
                                        ffn_dimension=config.scene_ffn_dimension)
-        self.trace = TraceBackbone(dimension=trace_d, heads=config.effective_trace_heads,
-                                   layers=config.trace_layers, loops=config.trace_loops,
-                                   max_tokens=config.max_trace_tokens,
-                                   ffn_dimension=config.trace_ffn_dimension)
+        self.trace: TraceBackbone | GDN2TraceBackbone
+        if config.trace_backend == 'gdn2':
+            self.trace = GDN2TraceBackbone(
+                dimension=trace_d, heads=config.gdn2_heads, layers=config.trace_layers,
+                loops=config.trace_loops, max_tokens=config.max_trace_tokens,
+                key_dimension=config.gdn2_key_dimension, value_dimension=config.gdn2_value_dimension,
+                ffn_dimension=config.trace_ffn_dimension, chunk_size=config.gdn2_chunk_size)
+        else:
+            self.trace = TraceBackbone(dimension=trace_d, heads=config.effective_trace_heads,
+                                       layers=config.trace_layers, loops=config.trace_loops,
+                                       max_tokens=config.max_trace_tokens,
+                                       ffn_dimension=config.trace_ffn_dimension)
         self.action_head = ConditionalActionHead(trace_d, d, config.effective_trace_heads)
         self.action_encoder = CompleteActionEncoder(trace_d)
         self.value_head = ValueHead(trace_d)
@@ -844,7 +866,7 @@ class SceneTracePolicy(nn.Module):
         return result, probabilities
 
     def _decode_action(self, memory: TraceMemory, context_length: int,
-                       cache: TraceCache | None, hidden: Tensor | None) -> tuple[str, ...]:
+                       cache: TraceState | None, hidden: Tensor | None) -> tuple[str, ...]:
         if hidden is None:
             inputs, _ = self._sequence_row(memory, 0, ())
             hidden = self.trace(inputs[None], torch.zeros((1, len(inputs)), dtype=torch.bool,
@@ -852,7 +874,7 @@ class SceneTracePolicy(nn.Module):
         return self._decode_complete_action(memory, context_length, cache, hidden, sample=False)[0]
 
     def _decode_complete_action(self, memory: TraceMemory, context_length: int,
-                                cache: TraceCache | None, hidden: Tensor, *,
+                                cache: TraceState | None, hidden: Tensor, *,
                                 sample: bool) -> tuple[tuple[str, ...], Tensor]:
         step = memory.trajectories[0][-1]
         scene = memory.scene_indices[0][-1]
@@ -932,9 +954,9 @@ class SceneTracePolicy(nn.Module):
             self._check_trace_length(cache.length + len(inputs))
             hidden = self.trace.incremental(inputs[None], cache)
             context_length = cache.length
-            result.append(self._decode_action(memory.prefix(trajectory, t + 1), context_length,
-                                              cache, hidden))
-            cache.crop(context_length)
+            with cache.transaction(commit=False):
+                result.append(self._decode_action(memory.prefix(trajectory, t + 1), context_length,
+                                                  cache, hidden))
             if step.action is not None:
                 teacher = self._action_inputs(memory, scene, step, step.action, complete=True)
                 self._check_trace_length(cache.length + len(teacher))
@@ -947,7 +969,7 @@ class SceneTracePolicy(nn.Module):
         path.mkdir(parents=True, exist_ok=True)
         config = self.policy_config.to_dict()
         config.update(architecture='scene-trace-v6', tensor_schema=schema_fingerprint(),
-                      trace_backbone=trace_backbone_config())
+                      trace_backbone=self.policy_config.trace_metadata())
         (path / 'config.json').write_text(json.dumps(config, indent=2) + '\n')
         torch.save(self.state_dict(), path / 'model.pt')
 
@@ -955,12 +977,21 @@ class SceneTracePolicy(nn.Module):
     def from_pretrained(cls, directory: str | Path) -> 'SceneTracePolicy':
         path = Path(directory)
         raw: dict[str, Any] = json.loads((path / 'config.json').read_text())
+        expected_trace = trace_backbone_config(
+            raw.get('trace_backend', 'sdpa'), heads=raw.get('gdn2_heads', 8),
+            key_dimension=raw.get('gdn2_key_dimension', 32),
+            value_dimension=raw.get('gdn2_value_dimension', 32),
+            chunk_size=raw.get('gdn2_chunk_size', 32))
         if raw.pop('architecture', None) != 'scene-trace-v6' or (
             raw.pop('tensor_schema', None) != schema_fingerprint()
         ) or (
-            raw.pop('trace_backbone', None) != trace_backbone_config()
+            raw.pop('trace_backbone', None) != expected_trace
         ):
             raise ProtocolError('incompatible Scene/Trace checkpoint')
+        for name, default in (('trace_backend', 'sdpa'), ('gdn2_heads', 8),
+                              ('gdn2_key_dimension', 32), ('gdn2_value_dimension', 32),
+                              ('gdn2_chunk_size', 32)):
+            raw.setdefault(name, default)
         if set(raw) != {field.name for field in fields(SceneTraceConfig)}:
             raise ProtocolError('incompatible Scene/Trace configuration fields')
         vocab = raw.pop('vocabulary')
@@ -976,14 +1007,15 @@ class PolicySession:
     """One autonomous game's history over shared, frozen eval-mode model weights.
 
     Each observation is encoded once. Generated complete actions remain in this
-    session's KV cache; other sessions never share its temporal state. Calls
+    session's Trace cache; other sessions never share its temporal state. Calls
     should be serialized on the shared model, while game engines may run in
     parallel. Failed decisions roll back to the last completed decision.
     """
 
     def __init__(self, model: SceneTracePolicy) -> None:
         self.model = model
-        self._cache: TraceCache | None = None
+        self._cache: TraceState | None = None
+        self._weight_signature: tuple[object, ...] | None = None
         self._map_version: MapVersion | None = None
         self._terminal = False
 
@@ -991,12 +1023,24 @@ class PolicySession:
     def history_length(self) -> int:
         return 0 if self._cache is None else self._cache.length
 
+    def _model_signature(self) -> tuple[object, ...]:
+        # Scene and complete-action inputs are learned too: a Trace-only
+        # signature cannot detect changes to the weights that created history.
+        device = self.model.device.type
+        return (self.model.scene.loops, torch.is_autocast_enabled(device),
+                torch.get_autocast_dtype(device),
+                tuple((id(value), value._version, value.device, value.dtype)
+                      for value in (*self.model.parameters(), *self.model.buffers())))
+
     @torch.no_grad()
     def act(self, observation: Observation, space: ActionSpace) -> tuple[str, ...]:
         if self._terminal:
             raise ProtocolError('terminal policy session cannot accept another observation')
         if any(module.training for module in self.model.modules()):
             raise ProtocolError('policy session requires eval mode')
+        signature = self._model_signature()
+        if self._cache is not None and signature != self._weight_signature:
+            raise ProtocolError('stale Trace cache; policy model weights or execution settings changed')
         if space.terminal:
             if terminal_result(observation, self.model.vocabulary) is None:
                 raise ProtocolError('terminal observation lacks retained outcome')
@@ -1004,6 +1048,7 @@ class PolicySession:
             return ()
         if self._cache is None:
             self._cache = self.model.trace.new_cache()
+            self._weight_signature = signature
         cache = self._cache
         committed_length = cache.length
         step = TraceStep(observation, space)
@@ -1011,13 +1056,10 @@ class PolicySession:
         inputs = memory.summaries[0]
         version = memory.map_versions[0]
         self.model._check_trace_length(committed_length + len(inputs))
-        try:
+        with cache.transaction():
             hidden = self.model.trace.incremental(inputs[None], cache)
             action = () if space.terminal else self.model._decode_action(
                 memory, cache.length, cache, hidden)
-        except Exception:
-            cache.crop(committed_length)
-            raise
         self._map_version = version
         self._terminal = space.terminal
         return action

@@ -14,7 +14,8 @@ CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
         "dimension", "scene_layers", "trace_layers", "heads", "max_entities",
         "max_action_tokens", "summary_tokens", "max_trace_tokens", "scene_loops", "trace_loops",
         "trace_heads", "scene_ffn_dimension", "trace_ffn_dimension",
-    )},
+        "gdn2_heads", "gdn2_key_dimension", "gdn2_value_dimension", "gdn2_chunk_size",
+    )} | {"trace_backend": ("trace_backend", str)},
     "trace": {"architecture": ("architecture", str),
               "bucket_size": ("bucket_size", int),
               "batch_tokens": ("batch_tokens", int),
@@ -129,6 +130,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--inspect-port", type=int, default=8081,
                         help="Local Netron port (default: 8081)")
     parser.add_argument("--checkpoint", type=Path, help="Checkpoint for independent evaluation")
+    parser.add_argument("--trace-backend", choices=("sdpa", "gdn2"), default="sdpa")
     parser.add_argument("--architecture", choices=("scene-trace",), default="scene-trace")
     parser.add_argument("--bucket-size", type=int, default=0,
                         help="Trajectories per length-sorting window; 0 disables bucketing")
@@ -141,6 +143,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ("summary-tokens", 2), ("max-entities", 4096), ("max-action-tokens", 512),
         ("max-trace-tokens", 32768), ("scene-loops", 2), ("trace-loops", 2),
         ("accumulation-steps", 1), ("epochs", 1), ("batch-size", 1), ("threads", 4),
+        ("gdn2-heads", 8), ("gdn2-key-dimension", 32), ("gdn2-value-dimension", 32),
+        ("gdn2-chunk-size", 32),
         ("trace-heads", 8), ("scene-ffn-dimension", 0), ("trace-ffn-dimension", 0),
     ):
         parser.add_argument("--" + name, type=int, default=default)
@@ -239,7 +243,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     trace_dimension = args.dimension * args.summary_tokens
     if args.dimension % args.heads:
         parser.error("Scene dimension must be divisible by heads")
-    if trace_dimension % args.trace_heads or (trace_dimension // args.trace_heads) % 2:
+    if args.trace_backend not in ("sdpa", "gdn2"):
+        parser.error("Trace backend must be sdpa or gdn2")
+    if trace_dimension % args.trace_heads or (
+        args.trace_backend == "sdpa" and (trace_dimension // args.trace_heads) % 2
+    ):
         parser.error("Trace dimension must be divisible by trace-heads with an even head dimension")
     for key in ("eval_workers", "eval_games", "eval_every_epochs", "eval_max_actions"):
         if getattr(args, key) < 1:

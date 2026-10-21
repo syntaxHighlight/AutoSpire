@@ -18,7 +18,9 @@ def model_config(args: argparse.Namespace, vocabulary: Vocabulary) -> SceneTrace
         max_action_tokens=args.max_action_tokens, max_trace_tokens=args.max_trace_tokens,
         scene_loops=args.scene_loops, trace_loops=args.trace_loops,
         trace_heads=args.trace_heads, scene_ffn_dimension=args.scene_ffn_dimension,
-        trace_ffn_dimension=args.trace_ffn_dimension,
+        trace_ffn_dimension=args.trace_ffn_dimension, trace_backend=args.trace_backend,
+        gdn2_heads=args.gdn2_heads, gdn2_key_dimension=args.gdn2_key_dimension,
+        gdn2_value_dimension=args.gdn2_value_dimension, gdn2_chunk_size=args.gdn2_chunk_size,
     )
 
 

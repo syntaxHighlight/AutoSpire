@@ -61,3 +61,32 @@ PolicySession 每局持有独立 Trace cache、地图版本与终局状态，多
 训练按一个优化器更新预取有界 CPU 微批次，先统计动作与价值各自的监督分母，每个微批次联合反传一次；GPU 计算图仍逐批释放。通用单遍输入保留流式归约。字段按原始 dtype 合并传输，Scene 批次同时受 8192 实体槽位与 4194304 注意力单元预算约束，单个超预算 Scene 保持完整。autocast 下缓存输入允许主权重精度和当前 autocast 精度，不能将合法 FP32 残差强制视作错误。
 
 主训练入口在启用 Trackio 时默认非阻塞启动本地看板 `http://127.0.0.1:7860`，不打开浏览器，训练退出时仅关闭自己启动的服务；`--no-live-dashboard` 或 `logging.live_dashboard: false` 关闭自动启动。已有服务的端口不会被占用或关闭，独立查看仍用 `--dashboard`。
+
+## 可选 GDN-2 Trace
+
+`model.trace_backend: gdn2`（CLI `--trace-backend gdn2`）选择
+[ADR 0009](adr/0009-gdn2-trace.md) 的递归后端；默认仍是 `sdpa`。
+Scene、完整动作编码、条件查询、候选集合与联合损失均保持上述定义。
+`gdn2_heads`、`gdn2_key_dimension`、`gdn2_value_dimension` 独立指定内部状态形状，
+默认分别为 8、32、32；不要求内部宽度等于外部 Trace 宽度，也不要求 key/value 相等。
+`trace_heads` 仍控制原有条件查询头（SDPA 后端也以它控制 Trace 注意力头），
+因此改变 GDN-2 内部头数不会连带改变动作查询结构。
+`gdn2_chunk_size` 默认 32，控制 Metal 块边界和重算成本。
+
+GDN-2 q/k 在层中以 FP32 `F.normalize(..., eps=1e-6)` 归一化后转回计算精度，
+缩放使用实际 Dk。与上游 FLA 内部归一化的 epsilon 处理不宣称逐位等价。
+逐 key 通道衰减、逐 key 擦除门和逐 value 写入门相互独立，状态为 FP32。
+无 RoPE、无短卷积；输出有每头 RMSNorm／SiLU 门控，再投影回外部宽度。
+Pre-RMSNorm、SwiGLU、残差、层数、共享循环和最终归一化保持不变。
+
+CPU 使用可微分块数学参考；MPS 使用注册了 autograd 和 fake 实现的自定义 Metal 算子，
+不静默回退 CPU。支持 FP32、BF16，输出／最终状态均能参与反向。
+在线每局、每层、每次共享循环各自持有矩阵状态；只在成功追加后提交。整次决策和临时预测分支保存一份状态引用快照，
+失败或丢弃分支时直接恢复，持续执行错误也不需要再次运行模型。
+任意前缀裁剪从保留的原始 Trace 输入重放，因此输入历史仍占用线性空间，
+不能将矩阵状态容量当作会话总内存。新权重、设备或执行配置使旧状态失效。
+
+权重与续训元数据记录后端和完整内部形状／层语义，不能把 SDPA 参数解释为 GDN-2。
+原有 SDPA 模型配置缺少新选项时使用 SDPA 默认值；不自动转换权重或优化器状态。
+预处理 schema 与数据保持不变。性能、数值边界和有界质量证据见
+[GDN-2 验收](validation/gdn2-trace.md)，未经该文档验证的性能不能作为默认切换依据。

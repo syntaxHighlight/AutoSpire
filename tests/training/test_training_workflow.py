@@ -16,7 +16,7 @@ from game.actions import ActionSpace
 from game.observation import ObservationAdapter
 from monitoring.terminal import TrainingUI
 from monitoring.tracking import TrackingRun
-from policy.scene_trace import SceneTracePolicy, TraceStep
+from policy.scene_trace import PolicyStep, SceneTracePolicy, TraceStep
 from training import evaluation, game_evaluation, trainer
 from training.config import parse_args
 from training.data import replay
@@ -143,7 +143,7 @@ def test_interrupted_games_resume_before_training_and_preserve_global_update_ste
     monkeypatch.setattr(TrackingRun, 'log', log)
 
     def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
-               batches: Iterable[list[tuple[TraceStep, ...]]]) -> dict[str, float | int]:
+               batches: Iterable[list[tuple[PolicyStep, ...]]]) -> dict[str, float | int]:
         events.append('train')
         return original_update(model, optimizers, batches)
 
@@ -234,6 +234,90 @@ def test_independent_evaluate_uses_requested_epoch_checkpoint_without_training(
     # A second independent invocation reads persisted games without launching any engine.
     assert train.main(args + ['--evaluate', '--checkpoint', str(checkpoint)]) == 0
     assert len(games.starts) == 5
+
+
+def test_resume_accepts_original_v6_sdpa_checkpoint_and_keeps_optimizer_progress(
+    workflow: tuple[Path, Path, list[str]],
+) -> None:
+    _, output, args = workflow
+    args += ['--no-eval-enabled']
+    assert train.main(args + ['--epochs', '1']) == 0
+    checkpoint = output / 'checkpoints' / 'trace-latest.pt'
+    state = torch.load(checkpoint, weights_only=True)
+    for name in ('trace_backend', 'gdn2_heads', 'gdn2_key_dimension',
+                 'gdn2_value_dimension', 'gdn2_chunk_size'):
+        state['signature'].pop(name, None)
+        del state['report']['config'][name]
+    torch.save(state, checkpoint)
+
+    assert train.main(args + ['--epochs', '2', '--resume', 'latest']) == 0
+    resumed = torch.load(checkpoint, weights_only=True)
+    assert resumed['epoch'] == resumed['global_updates'] == 2
+    assert resumed['report']['epochs'][0] == state['report']['epochs'][0]
+    adamw = resumed['optimizers'][1]
+    assert {int(value['step']) for value in adamw['state'].values()} == {2}
+
+
+def test_evaluate_accepts_original_v6_sdpa_checkpoint_without_changing_training_state(
+    workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, output, args = workflow
+    assert train.main(args + ['--no-eval-enabled', '--epochs', '1']) == 0
+    checkpoint = output / 'checkpoints' / 'trace-latest.pt'
+    state = torch.load(checkpoint, weights_only=True)
+    for name in ('trace_backend', 'gdn2_heads', 'gdn2_key_dimension',
+                 'gdn2_value_dimension', 'gdn2_chunk_size'):
+        state['signature'].pop(name, None)
+        del state['report']['config'][name]
+    torch.save(state, checkpoint)
+    original = {path: path.read_bytes() for path in (
+        checkpoint, output / 'bootstrap-metrics.json', output / 'run-config.json')}
+    games = NativeGames([])
+    monkeypatch.setattr(game_evaluation, 'evaluate_games', games.evaluate)
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError('independent evaluation started a training update')
+
+    monkeypatch.setattr(trainer, 'update', forbidden)
+    assert train.main(args + ['--evaluate']) == 0
+    assert len(games.starts) == games.closed == 5
+    assert all(path.read_bytes() == contents for path, contents in original.items())
+
+
+@pytest.mark.parametrize('backend', ['sdpa', 'gdn2'])
+@pytest.mark.parametrize('operation', ['resume', 'evaluate'])
+def test_training_checkpoints_reject_other_trace_backend_without_writes_or_engine_launch(
+    workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
+    backend: str, operation: str,
+) -> None:
+    _, output, args = workflow
+    args += ['--no-eval-enabled', '--epochs', '1', '--trace-backend', backend,
+             '--gdn2-heads', '2', '--gdn2-key-dimension', '3', '--gdn2-value-dimension', '4',
+             '--gdn2-chunk-size', '2']
+    assert train.main(args) == 0
+    checkpoint = output / 'checkpoints' / 'trace-latest.pt'
+    state = torch.load(checkpoint, weights_only=True)
+    if backend == 'gdn2':
+        assert {name: state['signature'][name] for name in (
+            'trace_backend', 'gdn2_heads', 'gdn2_key_dimension', 'gdn2_value_dimension',
+            'gdn2_chunk_size',
+        )} == dict(trace_backend='gdn2', gdn2_heads=2, gdn2_key_dimension=3,
+                  gdn2_value_dimension=4, gdn2_chunk_size=2)
+    original = {path: path.read_bytes() for path in (
+        checkpoint, output / 'bootstrap-metrics.json', output / 'run-config.json')}
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError('backend mismatch started a training update or engine')
+
+    monkeypatch.setattr(trainer, 'update', forbidden)
+    monkeypatch.setattr(game_evaluation, 'prepare_engine', forbidden)
+    other = 'gdn2' if backend == 'sdpa' else 'sdpa'
+    selection = ['--resume', 'latest'] if operation == 'resume' else ['--evaluate']
+    error = ('incompatible trace training checkpoint' if operation == 'resume' else
+             'evaluation model configuration differs from checkpoint')
+    with pytest.raises(ValueError, match=error):
+        train.main(args + ['--trace-backend', other, *selection])
+    assert all(path.read_bytes() == contents for path, contents in original.items())
 
 
 @pytest.mark.parametrize('saved_phase', ['finalize', 'training'])

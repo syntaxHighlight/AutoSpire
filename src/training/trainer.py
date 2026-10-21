@@ -16,7 +16,6 @@ from encoding.scene_input import SceneInputAdapter
 from monitoring.terminal import TrainingUI
 from policy.contracts import schema_fingerprint
 from policy.scene_trace import ArrayTraceStep, PolicyStep, SceneTracePolicy
-from policy.trace_backbone import trace_backbone_config
 from policy.value import terminal_result
 from training.batching import plan_epoch, trajectory_length
 from training.data.dataset import TraceDataset
@@ -321,6 +320,12 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
         'eval_games', 'eval_ascension', 'eval_seed', 'eval_max_actions', 'eval_timeout',
         'eval_request_timeout', 'value_loss_weight', 'activation_checkpointing', 'precision', 'compile_query_head',
     )}
+    # Preserve v6 SDPA signatures; unused GDN-2 options do not change that model.
+    if config.trace_backend == 'gdn2':
+        signature.update({name: getattr(config, name) for name in (
+            'trace_backend', 'gdn2_heads', 'gdn2_key_dimension', 'gdn2_value_dimension',
+            'gdn2_chunk_size',
+        )})
     # Source partitions and both independent loss denominators are checkpoint semantics.
     signature['workflow'] = 'source-holdout-policy-value-v1'
     dynamic_batches = bool(args.bucket_size or args.batch_tokens or args.accumulation_tokens)
@@ -328,7 +333,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
         signature['batching'] = dict(version=1, bucket_size=args.bucket_size,
                                     batch_tokens=args.batch_tokens,
                                     accumulation_tokens=args.accumulation_tokens)
-    signature['trace_backbone'] = trace_backbone_config()
+    signature['trace_backbone'] = config.trace_metadata()
     signature['schema'] = schema_fingerprint()
     signature['vocabulary'] = inputs.vocabulary.fingerprint()
     if args.lr_schedule != 'constant':
@@ -395,7 +400,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     report: dict[str, Any] = dict(architecture='scene-trace-v6', fingerprint=inputs.fingerprint,
                                 config=config.to_dict(), precision=args.precision,
                                 compile_query_head=args.compile_query_head, epochs=[], train_runs=len(inputs.train),
-                                trace_backbone=trace_backbone_config(), parameters=parameters,
+                                trace_backbone=config.trace_metadata(), parameters=parameters,
                                 limitations=[
                                     'Native execution continuity is not source-state equivalence',
                                     'Training imitation loss does not establish win rate',
@@ -625,7 +630,16 @@ def evaluate_checkpoint(args: argparse.Namespace, inputs: TraceDataset, ui: Trai
     if state.get('version') != 'scene-trace-training-v6' or state['fingerprint'] != inputs.fingerprint:
         raise ValueError('incompatible checkpoint or changed evaluation source binding')
     config = model_config(args, inputs.vocabulary)
-    if config.to_dict() != state['report']['config'] or state['signature']['schema'] != schema_fingerprint():
+    saved_config = dict(state['report']['config'])
+    if saved_config.get('trace_backend', 'sdpa') == 'sdpa':
+        # Original v6 SDPA configurations predate the optional recurrent backend.
+        for name, default in (('trace_backend', 'sdpa'), ('gdn2_heads', 8),
+                              ('gdn2_key_dimension', 32), ('gdn2_value_dimension', 32),
+                              ('gdn2_chunk_size', 32)):
+            saved_config.setdefault(name, default)
+    if (config.to_dict() != saved_config
+            or state['signature']['schema'] != schema_fingerprint()
+            or state['signature']['trace_backbone'] != config.trace_metadata()):
         raise ValueError('evaluation model configuration differs from checkpoint')
     torch.set_num_threads(args.threads)
     model = SceneTracePolicy(config).to(args.device)

@@ -1,0 +1,1009 @@
+{
+  "comparison": {
+    "compile": "cold includes first operator call/backward and lazy shader compilation",
+    "dimensions": {
+      "batch": 1,
+      "heads": 8,
+      "key": 32,
+      "tokens": 1024,
+      "value": 32
+    },
+    "groups": [
+      {
+        "backend": "gdn2",
+        "cold_seconds": {
+          "backward": 0.010982959007378668,
+          "forward": 0.00504795799497515,
+          "total": 0.016030917002353817
+        },
+        "group": 0,
+        "memory_boundaries": [
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59473920,
+            "process_lifetime_peak_rss_bytes": 470712320
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59473920,
+            "process_lifetime_peak_rss_bytes": 470712320
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59473920,
+            "process_lifetime_peak_rss_bytes": 470712320
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59473920,
+            "process_lifetime_peak_rss_bytes": 470712320
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59473920,
+            "process_lifetime_peak_rss_bytes": 470712320
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59473920,
+            "process_lifetime_peak_rss_bytes": 470712320
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59473920,
+            "process_lifetime_peak_rss_bytes": 470712320
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59473920,
+            "process_lifetime_peak_rss_bytes": 470712320
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59473920,
+            "process_lifetime_peak_rss_bytes": 470712320
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59473920,
+            "process_lifetime_peak_rss_bytes": 470712320
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59473920,
+            "process_lifetime_peak_rss_bytes": 470712320
+          }
+        ],
+        "memory_diagnostic": {
+          "background_sample_count": 31,
+          "diagnostic_wall_seconds": 0.004393458002596162,
+          "final": {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59473920,
+            "process_lifetime_peak_rss_bytes": 470745088
+          },
+          "initial": {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59473920,
+            "process_lifetime_peak_rss_bytes": 470712320
+          },
+          "note": "Separate extra operation after timed samples; diagnostic wall time is not a throughput result. MPS sampled maxima remain peak lower bounds: short-lived allocations between samples may be missed and thread scheduling may exceed the requested interval. RSS is the process-lifetime high-water mark, not a resettable per-backend peak. Sampler queries do not synchronize devices.",
+          "observed_sample_gap_ms": {
+            "maximum": 0.23966599837876856,
+            "median": 0.13327100896276534,
+            "minimum": 0.1312500098720193,
+            "p10": 0.13167030410841107,
+            "p90": 0.13902470091124997,
+            "samples": 32
+          },
+          "process_lifetime_peak_rss_growth_bytes": 32768,
+          "requested_interval_ms": 0.1,
+          "sample_count": 33,
+          "sampled_maxima": {
+            "mps_allocated_bytes": 10618368,
+            "mps_driver_bytes": 59473920,
+            "process_lifetime_peak_rss_bytes": 470745088
+          },
+          "sampling_errors": [],
+          "status": "complete"
+        },
+        "samples_seconds": [
+          {
+            "backward": 0.003437374994973652,
+            "forward": 0.0007386249926639721,
+            "total": 0.004175999987637624
+          },
+          {
+            "backward": 0.0034650829911697656,
+            "forward": 0.0007507920090574771,
+            "total": 0.004215875000227243
+          },
+          {
+            "backward": 0.0034013340045930818,
+            "forward": 0.0007254999945871532,
+            "total": 0.004126833999180235
+          },
+          {
+            "backward": 0.0038854170124977827,
+            "forward": 0.000828874995931983,
+            "total": 0.004714292008429766
+          },
+          {
+            "backward": 0.0036585000052582473,
+            "forward": 0.0008706249936949462,
+            "total": 0.004529124998953193
+          },
+          {
+            "backward": 0.0034707919985521585,
+            "forward": 0.0007636250084033236,
+            "total": 0.004234417006955482
+          },
+          {
+            "backward": 0.004256000000168569,
+            "forward": 0.0007634170033270493,
+            "total": 0.005019417003495619
+          },
+          {
+            "backward": 0.003435667007579468,
+            "forward": 0.000820874993223697,
+            "total": 0.004256542000803165
+          },
+          {
+            "backward": 0.00347616701037623,
+            "forward": 0.0007426249940181151,
+            "total": 0.004218792004394345
+          },
+          {
+            "backward": 0.0035402500070631504,
+            "forward": 0.0007292919908650219,
+            "total": 0.004269541997928172
+          }
+        ]
+      },
+      {
+        "backend": "reference",
+        "cold_seconds": {
+          "backward": 0.049282709005638026,
+          "forward": 0.03907983298995532,
+          "total": 0.08836254199559335
+        },
+        "group": 0,
+        "memory_boundaries": [
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 480690176
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 480690176
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 480690176
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 480690176
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 480706560
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 480722944
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 480722944
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 480722944
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 480722944
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 480722944
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 480739328
+          }
+        ],
+        "memory_diagnostic": {
+          "background_sample_count": 558,
+          "diagnostic_wall_seconds": 0.07472666700778063,
+          "final": {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 480919552
+          },
+          "initial": {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 480739328
+          },
+          "note": "Separate extra operation after timed samples; diagnostic wall time is not a throughput result. MPS sampled maxima remain peak lower bounds: short-lived allocations between samples may be missed and thread scheduling may exceed the requested interval. RSS is the process-lifetime high-water mark, not a resettable per-backend peak. Sampler queries do not synchronize devices.",
+          "observed_sample_gap_ms": {
+            "maximum": 0.2170000079786405,
+            "median": 0.13258300896268338,
+            "minimum": 0.04366699431557208,
+            "p10": 0.13108299754094332,
+            "p90": 0.13763339957222342,
+            "samples": 559
+          },
+          "process_lifetime_peak_rss_growth_bytes": 180224,
+          "requested_interval_ms": 0.1,
+          "sample_count": 560,
+          "sampled_maxima": {
+            "mps_allocated_bytes": 158499328,
+            "mps_driver_bytes": 168771584,
+            "process_lifetime_peak_rss_bytes": 480919552
+          },
+          "sampling_errors": [],
+          "status": "complete"
+        },
+        "samples_seconds": [
+          {
+            "backward": 0.04388837500300724,
+            "forward": 0.02994162500544917,
+            "total": 0.07383000000845641
+          },
+          {
+            "backward": 0.04370704099710565,
+            "forward": 0.029119792001438327,
+            "total": 0.07282683299854398
+          },
+          {
+            "backward": 0.0428955829993356,
+            "forward": 0.02995929199096281,
+            "total": 0.07285487499029841
+          },
+          {
+            "backward": 0.04331691699917428,
+            "forward": 0.029624457994941622,
+            "total": 0.0729413749941159
+          },
+          {
+            "backward": 0.043536415993003175,
+            "forward": 0.02972629200667143,
+            "total": 0.0732627079996746
+          },
+          {
+            "backward": 0.04329616700124461,
+            "forward": 0.029279458001838066,
+            "total": 0.07257562500308268
+          },
+          {
+            "backward": 0.04307333299948368,
+            "forward": 0.030069208005443215,
+            "total": 0.0731425410049269
+          },
+          {
+            "backward": 0.04287833299895283,
+            "forward": 0.029806499995174818,
+            "total": 0.07268483299412765
+          },
+          {
+            "backward": 0.043757374995038845,
+            "forward": 0.02959879099216778,
+            "total": 0.07335616598720662
+          },
+          {
+            "backward": 0.04299487500975374,
+            "forward": 0.029322165995836258,
+            "total": 0.07231704100559
+          }
+        ]
+      },
+      {
+        "backend": "reference",
+        "cold_seconds": {
+          "backward": 0.046338542000739835,
+          "forward": 0.03671629200107418,
+          "total": 0.08305483400181402
+        },
+        "group": 1,
+        "memory_boundaries": [
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 481067008
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 481067008
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 481067008
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 481067008
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 481083392
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 481083392
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 481099776
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 481099776
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 481099776
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 481099776
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 481165312
+          }
+        ],
+        "memory_diagnostic": null,
+        "samples_seconds": [
+          {
+            "backward": 0.044114582997281104,
+            "forward": 0.029240332994959317,
+            "total": 0.07335491599224042
+          },
+          {
+            "backward": 0.04406733300129417,
+            "forward": 0.030148250007187016,
+            "total": 0.07421558300848119
+          },
+          {
+            "backward": 0.04470650000439491,
+            "forward": 0.030102374992566183,
+            "total": 0.0748088749969611
+          },
+          {
+            "backward": 0.041636708003352396,
+            "forward": 0.028769750002538785,
+            "total": 0.07040645800589118
+          },
+          {
+            "backward": 0.04345987499982584,
+            "forward": 0.027730999994673766,
+            "total": 0.07119087499449961
+          },
+          {
+            "backward": 0.043474374993820675,
+            "forward": 0.029354375001275912,
+            "total": 0.07282874999509659
+          },
+          {
+            "backward": 0.04228804100421257,
+            "forward": 0.030171249993145466,
+            "total": 0.07245929099735804
+          },
+          {
+            "backward": 0.04228154099837411,
+            "forward": 0.029837291993317194,
+            "total": 0.0721188329916913
+          },
+          {
+            "backward": 0.04490812499716412,
+            "forward": 0.029886207994422875,
+            "total": 0.074794332991587
+          },
+          {
+            "backward": 0.04752133299189154,
+            "forward": 0.0286270000069635,
+            "total": 0.07614833299885504
+          }
+        ]
+      },
+      {
+        "backend": "gdn2",
+        "cold_seconds": {
+          "backward": 0.005019832999096252,
+          "forward": 0.0015179170004557818,
+          "total": 0.006537749999552034
+        },
+        "group": 1,
+        "memory_boundaries": [
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          }
+        ],
+        "memory_diagnostic": null,
+        "samples_seconds": [
+          {
+            "backward": 0.0034921670012408867,
+            "forward": 0.0011087500024586916,
+            "total": 0.004600917003699578
+          },
+          {
+            "backward": 0.003694791012094356,
+            "forward": 0.000764124997658655,
+            "total": 0.004458916009753011
+          },
+          {
+            "backward": 0.0043839999998454005,
+            "forward": 0.0008277500019175932,
+            "total": 0.005211750001762994
+          },
+          {
+            "backward": 0.003792332994635217,
+            "forward": 0.0009888330096146092,
+            "total": 0.004781166004249826
+          },
+          {
+            "backward": 0.0035618330002762377,
+            "forward": 0.0009497080027358606,
+            "total": 0.004511541003012098
+          },
+          {
+            "backward": 0.003631250001490116,
+            "forward": 0.0011511670018080622,
+            "total": 0.004782417003298178
+          },
+          {
+            "backward": 0.004039500010549091,
+            "forward": 0.0009623329970054328,
+            "total": 0.005001833007554524
+          },
+          {
+            "backward": 0.0040425000042887405,
+            "forward": 0.0008997499971883371,
+            "total": 0.004942250001477078
+          },
+          {
+            "backward": 0.0038795000000391155,
+            "forward": 0.0008072909986367449,
+            "total": 0.0046867909986758605
+          },
+          {
+            "backward": 0.003652833998785354,
+            "forward": 0.0008234580018324777,
+            "total": 0.004476292000617832
+          }
+        ]
+      },
+      {
+        "backend": "gdn2",
+        "cold_seconds": {
+          "backward": 0.00393633299972862,
+          "forward": 0.002191374995163642,
+          "total": 0.006127707994892262
+        },
+        "group": 2,
+        "memory_boundaries": [
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59457536,
+            "process_lifetime_peak_rss_bytes": 483278848
+          }
+        ],
+        "memory_diagnostic": null,
+        "samples_seconds": [
+          {
+            "backward": 0.003543792001437396,
+            "forward": 0.0008277909946627915,
+            "total": 0.004371582996100187
+          },
+          {
+            "backward": 0.0033858749957289547,
+            "forward": 0.0007358750008279458,
+            "total": 0.0041217499965569004
+          },
+          {
+            "backward": 0.004061875006300397,
+            "forward": 0.0007225830049719661,
+            "total": 0.004784458011272363
+          },
+          {
+            "backward": 0.0039297920011449605,
+            "forward": 0.0007889999978942797,
+            "total": 0.00471879199903924
+          },
+          {
+            "backward": 0.0036191250110277906,
+            "forward": 0.0007970000006025657,
+            "total": 0.004416125011630356
+          },
+          {
+            "backward": 0.0035324160126037896,
+            "forward": 0.0007683339936193079,
+            "total": 0.0043007500062230974
+          },
+          {
+            "backward": 0.003387124990695156,
+            "forward": 0.0008645000052638352,
+            "total": 0.004251624995958991
+          },
+          {
+            "backward": 0.0034366659965598956,
+            "forward": 0.0009111250110436231,
+            "total": 0.004347791007603519
+          },
+          {
+            "backward": 0.0037914160056971014,
+            "forward": 0.000757250003516674,
+            "total": 0.004548666009213775
+          },
+          {
+            "backward": 0.0036554999969666824,
+            "forward": 0.0008111249917419627,
+            "total": 0.004466624988708645
+          }
+        ]
+      },
+      {
+        "backend": "reference",
+        "cold_seconds": {
+          "backward": 0.04498083400540054,
+          "forward": 0.035802040991256945,
+          "total": 0.08078287499665748
+        },
+        "group": 2,
+        "memory_boundaries": [
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 483573760
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 483590144
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 483590144
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 483590144
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 483590144
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 483606528
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 483606528
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 483606528
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 483606528
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 483606528
+          },
+          {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 483606528
+          }
+        ],
+        "memory_diagnostic": null,
+        "samples_seconds": [
+          {
+            "backward": 0.0458217080013128,
+            "forward": 0.029146166998543777,
+            "total": 0.07496787499985658
+          },
+          {
+            "backward": 0.04368708400579635,
+            "forward": 0.030522832996211946,
+            "total": 0.0742099170020083
+          },
+          {
+            "backward": 0.044623334004427306,
+            "forward": 0.029936249993625097,
+            "total": 0.0745595839980524
+          },
+          {
+            "backward": 0.044376042002113536,
+            "forward": 0.03007666699704714,
+            "total": 0.07445270899916068
+          },
+          {
+            "backward": 0.04533645900664851,
+            "forward": 0.029686333000427112,
+            "total": 0.07502279200707562
+          },
+          {
+            "backward": 0.04342145899136085,
+            "forward": 0.029802916003973223,
+            "total": 0.07322437499533407
+          },
+          {
+            "backward": 0.04661241700523533,
+            "forward": 0.029279791997396387,
+            "total": 0.07589220900263172
+          },
+          {
+            "backward": 0.04374458400707226,
+            "forward": 0.028694915992673486,
+            "total": 0.07243949999974575
+          },
+          {
+            "backward": 0.04402604200004134,
+            "forward": 0.030573541997000575,
+            "total": 0.07459958399704192
+          },
+          {
+            "backward": 0.04439354198984802,
+            "forward": 0.029686125009902753,
+            "total": 0.07407966699975077
+          }
+        ]
+      }
+    ],
+    "input_sha256": "743fc2ff5ec8e0e2691950e3c7e1e16212a9425f74d3c7cf151049f5df6ed5b0",
+    "objective": "mean(output**2) + mean(final_state**2); all seven input gradients",
+    "paths": {
+      "gdn2": "metal-chunk-affine-recompute",
+      "reference": "torch-chunked-triangular-reference-on-mps"
+    },
+    "summary": {
+      "gdn2": {
+        "boundary_memory_maxima": {
+          "mps_allocated_bytes": 9502720,
+          "mps_driver_bytes": 59473920,
+          "process_lifetime_peak_rss_bytes": 483278848
+        },
+        "group_total_medians_seconds": [
+          0.004245479503879324,
+          0.004733978501462843,
+          0.004393854003865272
+        ],
+        "memory_diagnostic": {
+          "background_sample_count": 31,
+          "diagnostic_wall_seconds": 0.004393458002596162,
+          "final": {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59473920,
+            "process_lifetime_peak_rss_bytes": 470745088
+          },
+          "initial": {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 59473920,
+            "process_lifetime_peak_rss_bytes": 470712320
+          },
+          "note": "Separate extra operation after timed samples; diagnostic wall time is not a throughput result. MPS sampled maxima remain peak lower bounds: short-lived allocations between samples may be missed and thread scheduling may exceed the requested interval. RSS is the process-lifetime high-water mark, not a resettable per-backend peak. Sampler queries do not synchronize devices.",
+          "observed_sample_gap_ms": {
+            "maximum": 0.23966599837876856,
+            "median": 0.13327100896276534,
+            "minimum": 0.1312500098720193,
+            "p10": 0.13167030410841107,
+            "p90": 0.13902470091124997,
+            "samples": 32
+          },
+          "process_lifetime_peak_rss_growth_bytes": 32768,
+          "requested_interval_ms": 0.1,
+          "sample_count": 33,
+          "sampled_maxima": {
+            "mps_allocated_bytes": 10618368,
+            "mps_driver_bytes": 59473920,
+            "process_lifetime_peak_rss_bytes": 470745088
+          },
+          "sampling_errors": [],
+          "status": "complete"
+        },
+        "relative_group_median_range": 0.11117779451793056,
+        "seconds": {
+          "backward": {
+            "maximum": 0.0043839999998454005,
+            "median": 0.0036251875062589534,
+            "minimum": 0.0033858749957289547,
+            "p10": 0.0034322337072808296,
+            "p90": 0.004044437504489906,
+            "samples": 30
+          },
+          "forward": {
+            "maximum": 0.0011511670018080622,
+            "median": 0.0008092079951893538,
+            "minimum": 0.0007225830049719661,
+            "p10": 0.0007352166998316534,
+            "p90": 0.0009649829982663505,
+            "samples": 30
+          },
+          "total": {
+            "maximum": 0.005211750001762994,
+            "median": 0.0044714584946632385,
+            "minimum": 0.0041217499965569004,
+            "p10": 0.004211887498968281,
+            "p90": 0.004948208302084822,
+            "samples": 30
+          }
+        }
+      },
+      "reference": {
+        "boundary_memory_maxima": {
+          "mps_allocated_bytes": 9502720,
+          "mps_driver_bytes": 168509440,
+          "process_lifetime_peak_rss_bytes": 483606528
+        },
+        "group_total_medians_seconds": [
+          0.07289812499220716,
+          0.0730918329936685,
+          0.07450614649860654
+        ],
+        "memory_diagnostic": {
+          "background_sample_count": 558,
+          "diagnostic_wall_seconds": 0.07472666700778063,
+          "final": {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 480919552
+          },
+          "initial": {
+            "mps_allocated_bytes": 9502720,
+            "mps_driver_bytes": 168509440,
+            "process_lifetime_peak_rss_bytes": 480739328
+          },
+          "note": "Separate extra operation after timed samples; diagnostic wall time is not a throughput result. MPS sampled maxima remain peak lower bounds: short-lived allocations between samples may be missed and thread scheduling may exceed the requested interval. RSS is the process-lifetime high-water mark, not a resettable per-backend peak. Sampler queries do not synchronize devices.",
+          "observed_sample_gap_ms": {
+            "maximum": 0.2170000079786405,
+            "median": 0.13258300896268338,
+            "minimum": 0.04366699431557208,
+            "p10": 0.13108299754094332,
+            "p90": 0.13763339957222342,
+            "samples": 559
+          },
+          "process_lifetime_peak_rss_growth_bytes": 180224,
+          "requested_interval_ms": 0.1,
+          "sample_count": 560,
+          "sampled_maxima": {
+            "mps_allocated_bytes": 158499328,
+            "mps_driver_bytes": 168771584,
+            "process_lifetime_peak_rss_bytes": 480919552
+          },
+          "sampling_errors": [],
+          "status": "complete"
+        },
+        "relative_group_median_range": 0.022000016151444375,
+        "seconds": {
+          "backward": {
+            "maximum": 0.04752133299189154,
+            "median": 0.04372581250208896,
+            "minimum": 0.041636708003352396,
+            "p10": 0.042819303799478806,
+            "p90": 0.04538498390611494,
+            "samples": 30
+          },
+          "forward": {
+            "maximum": 0.030573541997000575,
+            "median": 0.02970631250354927,
+            "minimum": 0.027730999994673766,
+            "p10": 0.028762266601552254,
+            "p90": 0.030150550005782862,
+            "samples": 30
+          },
+          "total": {
+            "maximum": 0.07614833299885504,
+            "median": 0.07330881199595751,
+            "minimum": 0.07040645800589118,
+            "p10": 0.07229722020420012,
+            "p90": 0.07497336670057848,
+            "samples": 30
+          }
+        }
+      }
+    },
+    "workspace": {
+      "affine_bytes": 2097152,
+      "backward_extra_boundary_and_local_bytes": 2129920,
+      "chunk_size": 32,
+      "chunks": 32,
+      "forward_saved_workspace_bytes": 3178496,
+      "matrix_state_bytes": 32768,
+      "note": "Analytic FP32 Metal buffers, excludes inputs, outputs, input gradients, casts, allocator overhead, and per-thread shader storage. Reference autograd workspace differs; this is not measured peak memory.",
+      "per_token_state_baseline_bytes": 33554432,
+      "saved_boundary_bytes": 1081344
+    }
+  },
+  "config": {
+    "batch_size": 1,
+    "checkpoint": true,
+    "chunk_size": 32,
+    "data": ".local/data/replay-traces-all",
+    "device": "mps",
+    "gdn2_heads": 8,
+    "groups": 3,
+    "iterations": 10,
+    "key_dimension": 32,
+    "length": 1024,
+    "load_note": "No concurrent task tests or GPU workloads; unrelated system load not measured.",
+    "lr": 0.0003,
+    "max_candidates": 32,
+    "memory_sampling": true,
+    "memory_sampling_interval_ms": 0.1,
+    "mode": "operator",
+    "muon_adjust_lr_fn": "match_rms_adamw",
+    "muon_lr": 0.02,
+    "muon_momentum": 0.95,
+    "optimizer": "adamw",
+    "output": ".scratch/gdn2-trace/operator-bf16-c32.json",
+    "precision": "bf16",
+    "quality_steps": 3,
+    "seed": 1729,
+    "smoke": false,
+    "train_trajectories": 1,
+    "validation_trajectories": 2,
+    "value_dimension": 32,
+    "warmup": 10,
+    "weight_decay": 0.01
+  },
+  "environment": {
+    "device": "mps",
+    "mps_available": true,
+    "mps_fallback": null,
+    "platform": "macOS-27.0.1-arm64-arm-64bit",
+    "processor": "arm",
+    "python": "3.12.9",
+    "system_load_note": "No concurrent task tests or GPU workloads; unrelated system load not measured.",
+    "torch": "2.14.1"
+  },
+  "measurement_notes": [
+    "Timing synchronizes only at explicit benchmark boundaries. No profiler/trace capture.",
+    "MPS allocation/driver memory is sampled after updates, outside timed intervals; maximum samples are peak lower bounds, not allocator peak measurements.",
+    "RSS is process-lifetime high-water mark and cannot isolate a backend or group.",
+    "Optional memory diagnostics run one separate extra operation per backend after the first timing group; their sampler never runs during timing samples. Sampled MPS peaks can miss allocations shorter than the actual sampling gap.",
+    "Each group starts from the same seed and receives the same input/update budget. Candidate order alternates; models are deleted between runs to avoid double residency."
+  ],
+  "mode": "operator",
+  "schema": "autospire-gdn2-comparison-v1",
+  "status": "complete",
+  "timing_qualifying": true,
+  "wall_seconds": 5.525328167001135
+}

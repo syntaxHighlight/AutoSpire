@@ -9,6 +9,9 @@ from typing import TYPE_CHECKING, TypedDict
 
 from torch import nn
 
+from policy.gdn2_trace import GDN2TraceBackbone
+from policy.trace_backbone import TraceBackbone
+
 if TYPE_CHECKING:
     from policy.scene_trace import SceneTracePolicy
 
@@ -124,22 +127,65 @@ def _linear(op: str, module: nn.Module, inputs: list[str], outputs: list[str],
 
 
 def _shared_stack(module: nn.Module, inputs: list[str], outputs: list[str], *,
-                  path: str, loops: int, heads: int, gate: str, note: str) -> _Record:
+                  path: str, loops: int, heads: int, gate: str, note: str,
+                  **attributes: str | int | float) -> _Record:
     layers = list(module.children())
     # Inspect the real stack, rather than re-deriving its FFN widths from defaults.
     widths = [layer.get_submodule(gate).get_parameter('weight').shape[0] for layer in layers]
-    return _node('SharedStack', inputs, outputs, module_path=path,
+    return _node('SharedStack', inputs, outputs, name=None, call=False, module_path=path,
                  unique_layers=len(layers), loops=loops,
                  effective_layer_evaluations=len(layers) * loops, heads=heads,
                  ffn_dimensions=json.dumps(widths), unique_parameters=_count(module),
                  weights='One independent weight set per layer; reused across all passes',
-                 note=note)
+                 note=note, **attributes)
 
 
 def _routing(name: str, outputs: list[str], note: str) -> _Record:
     return _node(f'[index] {name}', [], outputs, note=(
         'Supplied runtime metadata, not a parameter or a computation. '
         'Its external dependency is elided at overview level. ' + note))
+
+
+def _trace_mixing_nodes(trace: TraceBackbone | GDN2TraceBackbone) -> list[_Record]:
+    if isinstance(trace, GDN2TraceBackbone):
+        config = trace.config
+        return [_shared_stack(
+            trace.layers, ['trace_inputs', 'padding'], ['decoded'],
+            path='trace.layers', loops=trace.loops, heads=config.num_attention_heads,
+            gate='mlp.gate_proj', token_mixer='GDN-2', key_dimension=config.key_dimension,
+            value_dimension=config.value_dimension, chunk_size=config.chunk_size,
+            state_shape=(f'[B, {config.num_attention_heads}, {config.key_dimension}, '
+                         f'{config.value_dimension}] per loop/layer'),
+            note='Pre-RMSNorm -> Q/K/V projections + SiLU; Q/K L2 normalization; '
+                 'key-channel decay and erase gates, value-channel write gate -> '
+                 'GDN-2 causal recurrence -> per-head RMSNorm + SiLU output gate -> '
+                 'output projection -> residual; Pre-RMSNorm -> SwiGLU -> residual. '
+                 'Shared entire-stack passes; padding freezes recurrent states and clears '
+                 'output rows. Independent runtime matrix states per trajectory, layer '
+                 'and pass; crop requires retained-prefix replay. No RoPE, position '
+                 'embedding, short convolution or KV cache.')]
+    return [
+        _node('AbsolutePositions', ['trace_inputs'], ['positions'],
+              encoding='fixed',
+              note='Sequence arange; no learned absolute-position embedding.'),
+        _node('CausalPaddingMask', ['trace_inputs', 'padding', 'positions'], ['causal_mask'],
+              note='Lower triangular including diagonal; trajectories isolated.'),
+        _node('RoPE', ['trace_inputs', 'positions'], ['rotations'],
+              encoding='fixed',
+              module_path='trace.rotary_emb',
+              head_dimension=trace.config.hidden_size // trace.config.num_attention_heads,
+              rope_parameters=json.dumps(trace.config.rope_parameters, sort_keys=True),
+              note='Compute cos/sin once; rotate freshly projected Q/K in every layer/pass.'),
+        _shared_stack(trace.layers,
+                      ['trace_inputs', 'causal_mask', 'positions', 'rotations', 'padding'],
+                      ['decoded'], path='trace.layers', loops=trace.loops,
+                      heads=trace.config.num_attention_heads, gate='mlp.gate_proj',
+                      note='HF Llama decoder: Pre-RMSNorm -> Q/K/V projections -> '
+                      'RoPE Q/K -> causal SDPA -> output projection -> residual; '
+                      'Pre-RMSNorm -> SwiGLU -> residual. Shared entire-stack passes; '
+                      'clear padding after each pass. No cross-attention. Incremental '
+                      'per-pass KV caches are runtime state, abstracted here.'),
+    ]
 
 
 def export_model_overview(model: SceneTracePolicy, destination: Path) -> Path:
@@ -257,26 +303,7 @@ def export_model_overview(model: SceneTracePolicy, destination: Path) -> Path:
                      'Trajectory, preceding prediction position and owning scene. '
                      'Also supplies every valid nonterminal Scene/Action value position. '
                      'Action query records match ConditionalAction; not learned summary queries.'),
-            _node('AbsolutePositions', ['trace_inputs'], ['positions'],
-                  encoding='fixed',
-                  note='Sequence arange; no learned absolute-position embedding.'),
-            _node('CausalPaddingMask', ['trace_inputs', 'padding', 'positions'], ['causal_mask'],
-                  note='Lower triangular including diagonal; trajectories isolated.'),
-            _node('RoPE', ['trace_inputs', 'positions'], ['rotations'],
-                  encoding='fixed',
-                  module_path='trace.rotary_emb',
-                  head_dimension=trace.config.hidden_size // trace.config.num_attention_heads,
-                  rope_parameters=json.dumps(trace.config.rope_parameters, sort_keys=True),
-                  note='Compute cos/sin once; rotate freshly projected Q/K in every layer/pass.'),
-            _shared_stack(trace.layers,
-                          ['trace_inputs', 'causal_mask', 'positions', 'rotations', 'padding'],
-                          ['decoded'], path='trace.layers', loops=trace.loops,
-                          heads=trace.config.num_attention_heads, gate='mlp.gate_proj',
-                          note='HF Llama decoder: Pre-RMSNorm -> Q/K/V projections -> '
-                          'RoPE Q/K -> causal SDPA -> output projection -> residual; '
-                          'Pre-RMSNorm -> SwiGLU -> residual. Shared entire-stack passes; '
-                          'clear padding after each pass. No cross-attention. Incremental '
-                          'per-pass KV caches are runtime state, abstracted here.'),
+            *_trace_mixing_nodes(trace),
             _node('FinalRMSNorm', ['decoded', 'padding'], ['normalized'],
                   module_path='trace.norm', unique_parameters=_count(trace.norm),
                   epsilon=trace.norm.variance_epsilon,

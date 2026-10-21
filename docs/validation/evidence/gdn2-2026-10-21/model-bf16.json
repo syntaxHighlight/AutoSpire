@@ -1,0 +1,3731 @@
+{
+  "comparison": {
+    "data": {
+      "dataset_identity": "110a51476803aee77b27467380a3ebbaad3df332fa17b42ea191b8e1ecebd7cf",
+      "partition": "partition_runs: fixed seed 42; shared player/seed disjoint",
+      "selected": [
+        {
+          "complete_actions": 1089,
+          "effective_actions": 1073,
+          "entry": {
+            "categories": {
+              "attribute:kind": [
+                "Eternal",
+                "Ethereal",
+                "Exhaust",
+                "Innate",
+                "Retain",
+                "Sly",
+                "Unplayable",
+                "accuracypower",
+                "bargainbincost",
+                "block",
+                "boneteacost",
+                "boneteadescription",
+                "calculatedblock",
+                "calculateddamage",
+                "calculatedhits",
+                "calculationbase",
+                "calculationextra",
+                "cards",
+                "combats",
+                "count",
+                "damage",
+                "damagedecrease",
+                "damageincrease",
+                "dexteritypower",
+                "disintegrationpower",
+                "displayamount",
+                "emberteacost",
+                "emberteadescription",
+                "enchantment",
+                "energy",
+                "extradamage",
+                "featureditemcost",
+                "gold",
+                "heal",
+                "incrementamount",
+                "maxhp",
+                "mindrotpower",
+                "mysteryboxcombatcount",
+                "mysteryboxcost",
+                "mysteryboxreliccount",
+                "phantombladespower",
+                "poisonperturn",
+                "poisonpower",
+                "power",
+                "randomrelic",
+                "regenpower",
+                "repeat",
+                "rollingboulderpower",
+                "shivs",
+                "skills",
+                "slothpower",
+                "slowamount",
+                "speedsterpower",
+                "strengthloss",
+                "strengthpower",
+                "teaofdiscourtesydescription",
+                "turns",
+                "vulnerablepower",
+                "weakpower"
+              ],
+              "card:card_type": [
+                "Attack",
+                "Curse",
+                "Power",
+                "Skill",
+                "Status"
+              ],
+              "card:kind": [
+                "CARD.ACCURACY",
+                "CARD.ACROBATICS",
+                "CARD.ADRENALINE",
+                "CARD.ANTICIPATE",
+                "CARD.ASCENDERS_BANE",
+                "CARD.BACKFLIP",
+                "CARD.BLADE_OF_INK",
+                "CARD.BOUNCING_FLASK",
+                "CARD.BUBBLE_BUBBLE",
+                "CARD.BULLET_TIME",
+                "CARD.BURN",
+                "CARD.BURST",
+                "CARD.CALCULATED_GAMBLE",
+                "CARD.CLOAK_AND_DAGGER",
+                "CARD.DAGGER_SPRAY",
+                "CARD.DAZED",
+                "CARD.DEADLY_POISON",
+                "CARD.DEFEND_SILENT",
+                "CARD.DISINTEGRATION",
+                "CARD.DODGE_AND_ROLL",
+                "CARD.ENTROPY",
+                "CARD.ESCAPE_PLAN",
+                "CARD.FINISHER",
+                "CARD.FLASH_OF_STEEL",
+                "CARD.FLICK_FLACK",
+                "CARD.FOOTWORK",
+                "CARD.HAND_TRICK",
+                "CARD.HAZE",
+                "CARD.HIDDEN_DAGGERS",
+                "CARD.INFECTION",
+                "CARD.INFINITE_BLADES",
+                "CARD.LEADING_STRIKE",
+                "CARD.LEG_SWEEP",
+                "CARD.MASTER_PLANNER",
+                "CARD.MIND_ROT",
+                "CARD.MIRAGE",
+                "CARD.NEUTRALIZE",
+                "CARD.NOXIOUS_FUMES",
+                "CARD.PHANTOM_BLADES",
+                "CARD.PIERCING_WAIL",
+                "CARD.PINPOINT",
+                "CARD.POISONED_STAB",
+                "CARD.PRECISE_CUT",
+                "CARD.PREDATOR",
+                "CARD.PREPARED",
+                "CARD.PURITY",
+                "CARD.RICOCHET",
+                "CARD.ROLLING_BOULDER",
+                "CARD.SECRET_TECHNIQUE",
+                "CARD.SHADOWMELD",
+                "CARD.SHIV",
+                "CARD.SIDESTEP",
+                "CARD.SKEWER",
+                "CARD.SLICE",
+                "CARD.SLIMED",
+                "CARD.SLOTH",
+                "CARD.SNAKEBITE",
+                "CARD.SPEEDSTER",
+                "CARD.STRIKE_SILENT",
+                "CARD.SUCKER_PUNCH",
+                "CARD.SURVIVOR",
+                "CARD.THINKING_AHEAD",
+                "CARD.THRUMMING_HATCHET",
+                "CARD.ULTIMATE_DEFEND",
+                "CARD.UNTOUCHABLE",
+                "CARD.WOUND"
+              ],
+              "card:rarity": [
+                "Basic",
+                "Common",
+                "Curse",
+                "Rare",
+                "Status",
+                "Token",
+                "Uncommon"
+              ],
+              "card:target_type": [
+                "AllEnemies",
+                "AnyEnemy",
+                "None",
+                "RandomEnemy",
+                "Self"
+              ],
+              "card_effect:kind": [
+                "AFFLICTION.BOUND",
+                "ENCHANTMENT.INKY"
+              ],
+              "choice:context": [
+                "EVENT.INFESTED_AUTOMATON:INFESTED_AUTOMATON.pages.INITIAL.description",
+                "EVENT.NEOW:NEOW.pages.INITIAL.description",
+                "EVENT.REFLECTIONS:REFLECTIONS.pages.INITIAL.description",
+                "EVENT.TANX:TANX.pages.INITIAL.description",
+                "EVENT.TEA_MASTER:TEA_MASTER.pages.INITIAL.description",
+                "EVENT.TEZCATARA:TEZCATARA.pages.INITIAL.description",
+                "EVENT.WELCOME_TO_WONGOS:WELCOME_TO_WONGOS.pages.INITIAL.description"
+              ],
+              "choice:kind": [
+                "CARD.ACCURACY",
+                "CARD.ACROBATICS",
+                "CARD.ADRENALINE",
+                "CARD.ANTICIPATE",
+                "CARD.ASCENDERS_BANE",
+                "CARD.BACKFLIP",
+                "CARD.BLADE_OF_INK",
+                "CARD.BOUNCING_FLASK",
+                "CARD.BUBBLE_BUBBLE",
+                "CARD.BULLET_TIME",
+                "CARD.BURN",
+                "CARD.BURST",
+                "CARD.CALCULATED_GAMBLE",
+                "CARD.CLOAK_AND_DAGGER",
+                "CARD.DAGGER_SPRAY",
+                "CARD.DAZED",
+                "CARD.DEADLY_POISON",
+                "CARD.DEFEND_SILENT",
+                "CARD.DISINTEGRATION",
+                "CARD.DODGE_AND_ROLL",
+                "CARD.ENTROPY",
+                "CARD.ESCAPE_PLAN",
+                "CARD.FINISHER",
+                "CARD.FLASH_OF_STEEL",
+                "CARD.FLICK_FLACK",
+                "CARD.FOOTWORK",
+                "CARD.HAND_TRICK",
+                "CARD.HAZE",
+                "CARD.HIDDEN_DAGGERS",
+                "CARD.INFECTION",
+                "CARD.INFINITE_BLADES",
+                "CARD.LEADING_STRIKE",
+                "CARD.LEG_SWEEP",
+                "CARD.MASTER_PLANNER",
+                "CARD.MIND_ROT",
+                "CARD.MIRAGE",
+                "CARD.NEUTRALIZE",
+                "CARD.NOXIOUS_FUMES",
+                "CARD.PHANTOM_BLADES",
+                "CARD.PIERCING_WAIL",
+                "CARD.PINPOINT",
+                "CARD.POISONED_STAB",
+                "CARD.PRECISE_CUT",
+                "CARD.PREDATOR",
+                "CARD.PREPARED",
+                "CARD.PURITY",
+                "CARD.RICOCHET",
+                "CARD.ROLLING_BOULDER",
+                "CARD.SECRET_TECHNIQUE",
+                "CARD.SHADOWMELD",
+                "CARD.SHIV",
+                "CARD.SIDESTEP",
+                "CARD.SKEWER",
+                "CARD.SLICE",
+                "CARD.SLIMED",
+                "CARD.SLOTH",
+                "CARD.SNAKEBITE",
+                "CARD.SPEEDSTER",
+                "CARD.STRIKE_SILENT",
+                "CARD.SUCKER_PUNCH",
+                "CARD.SURVIVOR",
+                "CARD.THINKING_AHEAD",
+                "CARD.THRUMMING_HATCHET",
+                "CARD.ULTIMATE_DEFEND",
+                "CARD.UNTOUCHABLE",
+                "CARD.WOUND",
+                "COOK",
+                "HEAL",
+                "INFESTED_AUTOMATON.pages.INITIAL.options.STUDY",
+                "INFESTED_AUTOMATON.pages.INITIAL.options.TOUCH_CORE",
+                "NEOW.pages.INITIAL.options.DOWSING_ROD",
+                "NEOW.pages.INITIAL.options.LEAD_PAPERWEIGHT",
+                "NEOW.pages.INITIAL.options.NUTRITIOUS_OYSTER",
+                "POTION.ATTACK_POTION",
+                "POTION.BLOCK_POTION",
+                "POTION.DUPLICATOR",
+                "POTION.FLEX_POTION",
+                "POTION.FORTIFIER",
+                "POTION.POTION_SHAPED_ROCK",
+                "POTION.POWDERED_DEMISE",
+                "POTION.POWER_POTION",
+                "POTION.REGEN_POTION",
+                "POTION.STABLE_SERUM",
+                "POTION.SWIFT_POTION",
+                "POTION.VULNERABLE_POTION",
+                "REFLECTIONS.pages.INITIAL.options.SHATTER",
+                "REFLECTIONS.pages.INITIAL.options.TOUCH_A_MIRROR",
+                "RELIC.AMETHYST_AUBERGINE",
+                "RELIC.ANCHOR",
+                "RELIC.BAG_OF_MARBLES",
+                "RELIC.BONE_TEA",
+                "RELIC.FAKE_HAPPY_FLOWER",
+                "RELIC.FAKE_LEES_WAFFLE",
+                "RELIC.FAKE_MANGO",
+                "RELIC.FAKE_ORICHALCUM",
+                "RELIC.FAKE_STRIKE_DUMMY",
+                "RELIC.FAKE_VENERABLE_TEA_SET",
+                "RELIC.GOLDEN_COMPASS",
+                "RELIC.HORN_CLEAT",
+                "RELIC.KUNAI",
+                "RELIC.LANTERN",
+                "RELIC.LEAD_PAPERWEIGHT",
+                "RELIC.LUCKY_FYSH",
+                "RELIC.MEAL_TICKET",
+                "RELIC.MEAT_CLEAVER",
+                "RELIC.ODDLY_SMOOTH_STONE",
+                "RELIC.ORICHALCUM",
+                "RELIC.ORRERY",
+                "RELIC.PENDULUM",
+                "RELIC.PEN_NIB",
+                "RELIC.PERMAFROST",
+                "RELIC.PETRIFIED_TOAD",
+                "RELIC.RAZOR_TOOTH",
+                "RELIC.RING_OF_THE_SNAKE",
+                "RELIC.ROYAL_STAMP",
+                "RELIC.SLING_OF_COURAGE",
+                "RELIC.TINGSHA",
+                "RELIC.TINY_MAILBOX",
+                "RELIC.VAJRA",
+                "RELIC.VENERABLE_TEA_SET",
+                "SMITH",
+                "TANX.pages.INITIAL.options.MEAT_CLEAVER",
+                "TANX.pages.INITIAL.options.SPIKED_GAUNTLETS",
+                "TANX.pages.INITIAL.options.THROWING_AXE",
+                "TEA_MASTER.pages.INITIAL.options.BONE_TEA",
+                "TEA_MASTER.pages.INITIAL.options.EMBER_TEA",
+                "TEA_MASTER.pages.INITIAL.options.TEA_OF_DISCOURTESY",
+                "TEZCATARA.pages.INITIAL.options.BIIIG_HUG",
+                "TEZCATARA.pages.INITIAL.options.GOLDEN_COMPASS",
+                "TEZCATARA.pages.INITIAL.options.VERY_HOT_COCOA",
+                "WELCOME_TO_WONGOS.pages.INITIAL.options.BARGAIN_BIN",
+                "WELCOME_TO_WONGOS.pages.INITIAL.options.FEATURED_ITEM",
+                "WELCOME_TO_WONGOS.pages.INITIAL.options.LEAVE",
+                "WELCOME_TO_WONGOS.pages.INITIAL.options.MYSTERY_BOX",
+                "leave_room",
+                "remove_card"
+              ],
+              "context:boss": [
+                "KNOWLEDGE_DEMON_BOSS",
+                "QUEEN_BOSS",
+                "VANTOM_BOSS"
+              ],
+              "context:room_type": [
+                "Boss",
+                "Elite",
+                "Event",
+                "Map",
+                "Monster",
+                "RestSite",
+                "Shop"
+              ],
+              "enemy:kind": [
+                "MONSTER.BOWLBUG_EGG",
+                "MONSTER.BOWLBUG_ROCK",
+                "MONSTER.BYGONE_EFFIGY",
+                "MONSTER.BYRDONIS",
+                "MONSTER.CUBEX_CONSTRUCT",
+                "MONSTER.DECIMILLIPEDE_SEGMENT_BACK",
+                "MONSTER.DECIMILLIPEDE_SEGMENT_FRONT",
+                "MONSTER.DECIMILLIPEDE_SEGMENT_MIDDLE",
+                "MONSTER.ENTOMANCER",
+                "MONSTER.FABRICATOR",
+                "MONSTER.FUZZY_WURM_CRAWLER",
+                "MONSTER.GUARDBOT",
+                "MONSTER.KNOWLEDGE_DEMON",
+                "MONSTER.LEAF_SLIME_S",
+                "MONSTER.LIVING_SHIELD",
+                "MONSTER.MECHA_KNIGHT",
+                "MONSTER.NIBBIT",
+                "MONSTER.OVICOPTER",
+                "MONSTER.PHROG_PARASITE",
+                "MONSTER.QUEEN",
+                "MONSTER.SCROLL_OF_BITING",
+                "MONSTER.SLITHERING_STRANGLER",
+                "MONSTER.SOUL_NEXUS",
+                "MONSTER.STABBOT",
+                "MONSTER.TEST_SUBJECT",
+                "MONSTER.THE_FORGOTTEN",
+                "MONSTER.THE_LOST",
+                "MONSTER.TORCH_HEAD_AMALGAM",
+                "MONSTER.TOUGH_EGG",
+                "MONSTER.TUNNELER",
+                "MONSTER.TURRET_OPERATOR",
+                "MONSTER.TWIG_SLIME_M",
+                "MONSTER.TWIG_SLIME_S",
+                "MONSTER.VANTOM",
+                "MONSTER.WRIGGLER",
+                "MONSTER.ZAPBOT"
+              ],
+              "intent:kind": [
+                "Attack",
+                "Buff",
+                "CardDebuff",
+                "Debuff",
+                "DebuffStrong",
+                "Defend",
+                "Heal",
+                "Sleep",
+                "StatusCard",
+                "Stun",
+                "Summon"
+              ],
+              "map_node:kind": [
+                "Ancient",
+                "Boss",
+                "Elite",
+                "Monster",
+                "RestSite",
+                "Shop",
+                "Treasure",
+                "Unknown"
+              ],
+              "pet:kind": [
+                "MONSTER.BOWLBUG_EGG",
+                "MONSTER.BOWLBUG_ROCK",
+                "MONSTER.BYGONE_EFFIGY",
+                "MONSTER.BYRDONIS",
+                "MONSTER.CUBEX_CONSTRUCT",
+                "MONSTER.DECIMILLIPEDE_SEGMENT_BACK",
+                "MONSTER.DECIMILLIPEDE_SEGMENT_FRONT",
+                "MONSTER.DECIMILLIPEDE_SEGMENT_MIDDLE",
+                "MONSTER.ENTOMANCER",
+                "MONSTER.FABRICATOR",
+                "MONSTER.FUZZY_WURM_CRAWLER",
+                "MONSTER.GUARDBOT",
+                "MONSTER.KNOWLEDGE_DEMON",
+                "MONSTER.LEAF_SLIME_S",
+                "MONSTER.LIVING_SHIELD",
+                "MONSTER.MECHA_KNIGHT",
+                "MONSTER.NIBBIT",
+                "MONSTER.OVICOPTER",
+                "MONSTER.PHROG_PARASITE",
+                "MONSTER.QUEEN",
+                "MONSTER.SCROLL_OF_BITING",
+                "MONSTER.SLITHERING_STRANGLER",
+                "MONSTER.SOUL_NEXUS",
+                "MONSTER.STABBOT",
+                "MONSTER.TEST_SUBJECT",
+                "MONSTER.THE_FORGOTTEN",
+                "MONSTER.THE_LOST",
+                "MONSTER.TORCH_HEAD_AMALGAM",
+                "MONSTER.TOUGH_EGG",
+                "MONSTER.TUNNELER",
+                "MONSTER.TURRET_OPERATOR",
+                "MONSTER.TWIG_SLIME_M",
+                "MONSTER.TWIG_SLIME_S",
+                "MONSTER.VANTOM",
+                "MONSTER.WRIGGLER",
+                "MONSTER.ZAPBOT"
+              ],
+              "player:kind": [
+                "CHARACTER.SILENT"
+              ],
+              "potion:kind": [
+                "POTION.ATTACK_POTION",
+                "POTION.BLOCK_POTION",
+                "POTION.DUPLICATOR",
+                "POTION.FLEX_POTION",
+                "POTION.FORTIFIER",
+                "POTION.POTION_SHAPED_ROCK",
+                "POTION.POWDERED_DEMISE",
+                "POTION.POWER_POTION",
+                "POTION.REGEN_POTION",
+                "POTION.STABLE_SERUM",
+                "POTION.SWIFT_POTION",
+                "POTION.VULNERABLE_POTION"
+              ],
+              "potion:target_type": [
+                "AnyEnemy",
+                "AnyPlayer"
+              ],
+              "potion:usage": [
+                "CombatOnly"
+              ],
+              "power:kind": [
+                "POWER.ACCURACY_POWER",
+                "POWER.ADAPTABLE_POWER",
+                "POWER.ARTIFACT_POWER",
+                "POWER.BLOCK_NEXT_TURN_POWER",
+                "POWER.BURROWED_POWER",
+                "POWER.CHAINS_OF_BINDING_POWER",
+                "POWER.CONSTRICT_POWER",
+                "POWER.DEMISE_POWER",
+                "POWER.DEXTERITY_POWER",
+                "POWER.DISINTEGRATION_POWER",
+                "POWER.ENRAGE_POWER",
+                "POWER.FLEX_POTION_POWER",
+                "POWER.FRAIL_POWER",
+                "POWER.HATCH_POWER",
+                "POWER.HIGH_VOLTAGE_POWER",
+                "POWER.IMBALANCED_POWER",
+                "POWER.INFESTED_POWER",
+                "POWER.INFINITE_BLADES_POWER",
+                "POWER.INTANGIBLE_POWER",
+                "POWER.MINION_POWER",
+                "POWER.NEMESIS_POWER",
+                "POWER.NO_DRAW_POWER",
+                "POWER.PAINFUL_STABS_POWER",
+                "POWER.PAPER_CUTS_POWER",
+                "POWER.PERSONAL_HIVE_POWER",
+                "POWER.PIERCING_WAIL_POWER",
+                "POWER.POSSESS_SPEED_POWER",
+                "POWER.POSSESS_STRENGTH_POWER",
+                "POWER.RAMPART_POWER",
+                "POWER.REATTACH_POWER",
+                "POWER.SLIPPERY_POWER",
+                "POWER.SLOW_POWER",
+                "POWER.STRENGTH_POWER",
+                "POWER.TERRITORIAL_POWER",
+                "POWER.VULNERABLE_POWER",
+                "POWER.WEAK_POWER"
+              ],
+              "power:power_type": [
+                "Buff",
+                "Debuff"
+              ],
+              "power:stack_type": [
+                "Counter",
+                "Single"
+              ],
+              "prompt:source": [
+                "CARD.ACCURACY",
+                "CARD.ACROBATICS",
+                "CARD.ADRENALINE",
+                "CARD.ANTICIPATE",
+                "CARD.ASCENDERS_BANE",
+                "CARD.BACKFLIP",
+                "CARD.BLADE_OF_INK",
+                "CARD.BOUNCING_FLASK",
+                "CARD.BUBBLE_BUBBLE",
+                "CARD.BULLET_TIME",
+                "CARD.BURN",
+                "CARD.BURST",
+                "CARD.CALCULATED_GAMBLE",
+                "CARD.CLOAK_AND_DAGGER",
+                "CARD.DAGGER_SPRAY",
+                "CARD.DAZED",
+                "CARD.DEADLY_POISON",
+                "CARD.DEFEND_SILENT",
+                "CARD.DISINTEGRATION",
+                "CARD.DODGE_AND_ROLL",
+                "CARD.ENTROPY",
+                "CARD.ESCAPE_PLAN",
+                "CARD.FINISHER",
+                "CARD.FLASH_OF_STEEL",
+                "CARD.FLICK_FLACK",
+                "CARD.FOOTWORK",
+                "CARD.HAND_TRICK",
+                "CARD.HAZE",
+                "CARD.HIDDEN_DAGGERS",
+                "CARD.INFECTION",
+                "CARD.INFINITE_BLADES",
+                "CARD.LEADING_STRIKE",
+                "CARD.LEG_SWEEP",
+                "CARD.MASTER_PLANNER",
+                "CARD.MIND_ROT",
+                "CARD.MIRAGE",
+                "CARD.NEUTRALIZE",
+                "CARD.NOXIOUS_FUMES",
+                "CARD.PHANTOM_BLADES",
+                "CARD.PIERCING_WAIL",
+                "CARD.PINPOINT",
+                "CARD.POISONED_STAB",
+                "CARD.PRECISE_CUT",
+                "CARD.PREDATOR",
+                "CARD.PREPARED",
+                "CARD.PURITY",
+                "CARD.RICOCHET",
+                "CARD.ROLLING_BOULDER",
+                "CARD.SECRET_TECHNIQUE",
+                "CARD.SHADOWMELD",
+                "CARD.SHIV",
+                "CARD.SIDESTEP",
+                "CARD.SKEWER",
+                "CARD.SLICE",
+                "CARD.SLIMED",
+                "CARD.SLOTH",
+                "CARD.SNAKEBITE",
+                "CARD.SPEEDSTER",
+                "CARD.STRIKE_SILENT",
+                "CARD.SUCKER_PUNCH",
+                "CARD.SURVIVOR",
+                "CARD.THINKING_AHEAD",
+                "CARD.THRUMMING_HATCHET",
+                "CARD.ULTIMATE_DEFEND",
+                "CARD.UNTOUCHABLE",
+                "CARD.WOUND",
+                "INFESTED_AUTOMATON.pages.INITIAL.options.STUDY",
+                "INFESTED_AUTOMATON.pages.INITIAL.options.TOUCH_CORE",
+                "NEOW.pages.INITIAL.options.DOWSING_ROD",
+                "NEOW.pages.INITIAL.options.LEAD_PAPERWEIGHT",
+                "NEOW.pages.INITIAL.options.NUTRITIOUS_OYSTER",
+                "POTION.ATTACK_POTION",
+                "POTION.BLOCK_POTION",
+                "POTION.DUPLICATOR",
+                "POTION.FLEX_POTION",
+                "POTION.FORTIFIER",
+                "POTION.POTION_SHAPED_ROCK",
+                "POTION.POWDERED_DEMISE",
+                "POTION.POWER_POTION",
+                "POTION.REGEN_POTION",
+                "POTION.STABLE_SERUM",
+                "POTION.SWIFT_POTION",
+                "POTION.VULNERABLE_POTION",
+                "REFLECTIONS.pages.INITIAL.options.SHATTER",
+                "REFLECTIONS.pages.INITIAL.options.TOUCH_A_MIRROR",
+                "RELIC.AMETHYST_AUBERGINE",
+                "RELIC.ANCHOR",
+                "RELIC.BAG_OF_MARBLES",
+                "RELIC.BONE_TEA",
+                "RELIC.FAKE_HAPPY_FLOWER",
+                "RELIC.FAKE_LEES_WAFFLE",
+                "RELIC.FAKE_MANGO",
+                "RELIC.FAKE_ORICHALCUM",
+                "RELIC.FAKE_STRIKE_DUMMY",
+                "RELIC.FAKE_VENERABLE_TEA_SET",
+                "RELIC.GOLDEN_COMPASS",
+                "RELIC.HORN_CLEAT",
+                "RELIC.KUNAI",
+                "RELIC.LANTERN",
+                "RELIC.LEAD_PAPERWEIGHT",
+                "RELIC.LUCKY_FYSH",
+                "RELIC.MEAL_TICKET",
+                "RELIC.MEAT_CLEAVER",
+                "RELIC.ODDLY_SMOOTH_STONE",
+                "RELIC.ORICHALCUM",
+                "RELIC.ORRERY",
+                "RELIC.PENDULUM",
+                "RELIC.PEN_NIB",
+                "RELIC.PERMAFROST",
+                "RELIC.PETRIFIED_TOAD",
+                "RELIC.RAZOR_TOOTH",
+                "RELIC.RING_OF_THE_SNAKE",
+                "RELIC.ROYAL_STAMP",
+                "RELIC.SLING_OF_COURAGE",
+                "RELIC.TINGSHA",
+                "RELIC.TINY_MAILBOX",
+                "RELIC.VAJRA",
+                "RELIC.VENERABLE_TEA_SET",
+                "TANX.pages.INITIAL.options.MEAT_CLEAVER",
+                "TANX.pages.INITIAL.options.SPIKED_GAUNTLETS",
+                "TANX.pages.INITIAL.options.THROWING_AXE",
+                "TEA_MASTER.pages.INITIAL.options.BONE_TEA",
+                "TEA_MASTER.pages.INITIAL.options.EMBER_TEA",
+                "TEA_MASTER.pages.INITIAL.options.TEA_OF_DISCOURTESY",
+                "TEZCATARA.pages.INITIAL.options.BIIIG_HUG",
+                "TEZCATARA.pages.INITIAL.options.GOLDEN_COMPASS",
+                "TEZCATARA.pages.INITIAL.options.VERY_HOT_COCOA",
+                "WELCOME_TO_WONGOS.pages.INITIAL.options.BARGAIN_BIN",
+                "WELCOME_TO_WONGOS.pages.INITIAL.options.FEATURED_ITEM",
+                "WELCOME_TO_WONGOS.pages.INITIAL.options.LEAVE",
+                "WELCOME_TO_WONGOS.pages.INITIAL.options.MYSTERY_BOX"
+              ],
+              "relic:kind": [
+                "RELIC.AMETHYST_AUBERGINE",
+                "RELIC.ANCHOR",
+                "RELIC.BAG_OF_MARBLES",
+                "RELIC.BONE_TEA",
+                "RELIC.FAKE_HAPPY_FLOWER",
+                "RELIC.FAKE_LEES_WAFFLE",
+                "RELIC.FAKE_MANGO",
+                "RELIC.FAKE_ORICHALCUM",
+                "RELIC.FAKE_STRIKE_DUMMY",
+                "RELIC.FAKE_VENERABLE_TEA_SET",
+                "RELIC.GOLDEN_COMPASS",
+                "RELIC.HORN_CLEAT",
+                "RELIC.KUNAI",
+                "RELIC.LANTERN",
+                "RELIC.LEAD_PAPERWEIGHT",
+                "RELIC.LUCKY_FYSH",
+                "RELIC.MEAL_TICKET",
+                "RELIC.MEAT_CLEAVER",
+                "RELIC.ODDLY_SMOOTH_STONE",
+                "RELIC.ORICHALCUM",
+                "RELIC.ORRERY",
+                "RELIC.PENDULUM",
+                "RELIC.PEN_NIB",
+                "RELIC.PERMAFROST",
+                "RELIC.PETRIFIED_TOAD",
+                "RELIC.RAZOR_TOOTH",
+                "RELIC.RING_OF_THE_SNAKE",
+                "RELIC.ROYAL_STAMP",
+                "RELIC.SLING_OF_COURAGE",
+                "RELIC.TINGSHA",
+                "RELIC.TINY_MAILBOX",
+                "RELIC.VAJRA",
+                "RELIC.VENERABLE_TEA_SET"
+              ],
+              "relic:status": [
+                "Active",
+                "Disabled",
+                "Normal"
+              ],
+              "reward:model_id": [
+                "CARD.ACCURACY",
+                "CARD.ACROBATICS",
+                "CARD.ADRENALINE",
+                "CARD.ANTICIPATE",
+                "CARD.ASCENDERS_BANE",
+                "CARD.BACKFLIP",
+                "CARD.BLADE_OF_INK",
+                "CARD.BOUNCING_FLASK",
+                "CARD.BUBBLE_BUBBLE",
+                "CARD.BULLET_TIME",
+                "CARD.BURN",
+                "CARD.BURST",
+                "CARD.CALCULATED_GAMBLE",
+                "CARD.CLOAK_AND_DAGGER",
+                "CARD.DAGGER_SPRAY",
+                "CARD.DAZED",
+                "CARD.DEADLY_POISON",
+                "CARD.DEFEND_SILENT",
+                "CARD.DISINTEGRATION",
+                "CARD.DODGE_AND_ROLL",
+                "CARD.ENTROPY",
+                "CARD.ESCAPE_PLAN",
+                "CARD.FINISHER",
+                "CARD.FLASH_OF_STEEL",
+                "CARD.FLICK_FLACK",
+                "CARD.FOOTWORK",
+                "CARD.HAND_TRICK",
+                "CARD.HAZE",
+                "CARD.HIDDEN_DAGGERS",
+                "CARD.INFECTION",
+                "CARD.INFINITE_BLADES",
+                "CARD.LEADING_STRIKE",
+                "CARD.LEG_SWEEP",
+                "CARD.MASTER_PLANNER",
+                "CARD.MIND_ROT",
+                "CARD.MIRAGE",
+                "CARD.NEUTRALIZE",
+                "CARD.NOXIOUS_FUMES",
+                "CARD.PHANTOM_BLADES",
+                "CARD.PIERCING_WAIL",
+                "CARD.PINPOINT",
+                "CARD.POISONED_STAB",
+                "CARD.PRECISE_CUT",
+                "CARD.PREDATOR",
+                "CARD.PREPARED",
+                "CARD.PURITY",
+                "CARD.RICOCHET",
+                "CARD.ROLLING_BOULDER",
+                "CARD.SECRET_TECHNIQUE",
+                "CARD.SHADOWMELD",
+                "CARD.SHIV",
+                "CARD.SIDESTEP",
+                "CARD.SKEWER",
+                "CARD.SLICE",
+                "CARD.SLIMED",
+                "CARD.SLOTH",
+                "CARD.SNAKEBITE",
+                "CARD.SPEEDSTER",
+                "CARD.STRIKE_SILENT",
+                "CARD.SUCKER_PUNCH",
+                "CARD.SURVIVOR",
+                "CARD.THINKING_AHEAD",
+                "CARD.THRUMMING_HATCHET",
+                "CARD.ULTIMATE_DEFEND",
+                "CARD.UNTOUCHABLE",
+                "CARD.WOUND",
+                "POTION.ATTACK_POTION",
+                "POTION.BLOCK_POTION",
+                "POTION.DUPLICATOR",
+                "POTION.FLEX_POTION",
+                "POTION.FORTIFIER",
+                "POTION.POTION_SHAPED_ROCK",
+                "POTION.POWDERED_DEMISE",
+                "POTION.POWER_POTION",
+                "POTION.REGEN_POTION",
+                "POTION.STABLE_SERUM",
+                "POTION.SWIFT_POTION",
+                "POTION.VULNERABLE_POTION",
+                "RELIC.AMETHYST_AUBERGINE",
+                "RELIC.ANCHOR",
+                "RELIC.BAG_OF_MARBLES",
+                "RELIC.BONE_TEA",
+                "RELIC.FAKE_HAPPY_FLOWER",
+                "RELIC.FAKE_LEES_WAFFLE",
+                "RELIC.FAKE_MANGO",
+                "RELIC.FAKE_ORICHALCUM",
+                "RELIC.FAKE_STRIKE_DUMMY",
+                "RELIC.FAKE_VENERABLE_TEA_SET",
+                "RELIC.GOLDEN_COMPASS",
+                "RELIC.HORN_CLEAT",
+                "RELIC.KUNAI",
+                "RELIC.LANTERN",
+                "RELIC.LEAD_PAPERWEIGHT",
+                "RELIC.LUCKY_FYSH",
+                "RELIC.MEAL_TICKET",
+                "RELIC.MEAT_CLEAVER",
+                "RELIC.ODDLY_SMOOTH_STONE",
+                "RELIC.ORICHALCUM",
+                "RELIC.ORRERY",
+                "RELIC.PENDULUM",
+                "RELIC.PEN_NIB",
+                "RELIC.PERMAFROST",
+                "RELIC.PETRIFIED_TOAD",
+                "RELIC.RAZOR_TOOTH",
+                "RELIC.RING_OF_THE_SNAKE",
+                "RELIC.ROYAL_STAMP",
+                "RELIC.SLING_OF_COURAGE",
+                "RELIC.TINGSHA",
+                "RELIC.TINY_MAILBOX",
+                "RELIC.VAJRA",
+                "RELIC.VENERABLE_TEA_SET"
+              ],
+              "reward_alternative:after_selected": [
+                "EndSelectionAndDoNotCompleteReward"
+              ],
+              "reward_alternative:kind": [
+                "Skip"
+              ]
+            },
+            "compressed_bytes": 5133685,
+            "identity": "8e0d4595a754a257188c9d9a7637220735f5915b6ae48cb6aedd66cc3ca8b82a",
+            "payload_format": "arrays-v1",
+            "relations": [],
+            "run_hash": "5a7bc20daef6641d",
+            "sha256": "22480dfb0f6020d5ddfff8c487d86eea4e4a83a8ea6d5b18f30b5c8ba29b134a",
+            "steps": 1090,
+            "storage": "sqlite",
+            "trace_layout": null,
+            "trace_tokens": 3834,
+            "uncompressed_bytes": 41784190,
+            "vocabulary_fingerprint": "ef7375b2c83ce5d0657f05507ed0face7ddca2b77878db5f9b8ecae662ecbce7"
+          },
+          "partition": "train",
+          "row": {
+            "ascension": 10,
+            "build_id": "v0.111.0",
+            "character": "SILENT",
+            "package": "/Users/unlikely/projects/AutoSpire/.local/data/replay/sql-infer/packages/5a7bc20daef6641d/90ee4b408847913f169a05fa79afa4db8a0bcb34cbe9cacc6491ac1a8ad05d26.json",
+            "player_group": "5f3714675b4bb795760a205226070f6c50d2c93d206db0040991c00d7d237f49",
+            "run_hash": "5a7bc20daef6641d",
+            "seed": "TRW7J5CW4WS2",
+            "seed_hash": "2c9aac798851c3edb28a3cd188ee2c77d951263a9bc46725581456259bd29d46",
+            "source": {
+              "ascension": 10,
+              "build_id": "v0.111.0",
+              "build_id_full": "v0.111.0+41cef1ea",
+              "character": "SILENT",
+              "floors_reached": 51,
+              "game_mode": "standard",
+              "modifiers": [],
+              "mods": [
+                {
+                  "affects_gameplay": false,
+                  "id": "BaseLib",
+                  "source": "steamworkshop",
+                  "version": "v3.4.7"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "STS2-RitsuLib",
+                  "source": "steamworkshop",
+                  "version": "0.6.7"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "SpireCodex",
+                  "source": "steamworkshop",
+                  "version": "v1.2.1"
+                }
+              ],
+              "path": "/Users/unlikely/projects/AutoSpire/.local/data/replays-v7/acquisition.sqlite3",
+              "player_token": "d943eb3e1c62b74d",
+              "replay_version": 7,
+              "run_hash": "5a7bc20daef6641d",
+              "sha256": "d2f5ea57ce080bf3fb4d8df4da7ffc7d534cc20cf294ac05fddf4f8901481b0f",
+              "storage": "sqlite",
+              "submitted_at": "2026-10-08T09:35:10.926000",
+              "was_abandoned": 0,
+              "win": 0
+            }
+          },
+          "trace_tokens": 2178
+        },
+        {
+          "complete_actions": 274,
+          "effective_actions": 256,
+          "entry": {
+            "categories": {
+              "attribute:kind": [
+                "Eternal",
+                "Ethereal",
+                "Exhaust",
+                "Retain",
+                "Unplayable",
+                "block",
+                "calculatedcards",
+                "calculatedfocus",
+                "calculatedhits",
+                "calculationbase",
+                "calculationextra",
+                "cards",
+                "count",
+                "damage",
+                "damagedecrease",
+                "damageincrease",
+                "dexteritypower",
+                "energy",
+                "feralpower",
+                "focuspower",
+                "frostorbs",
+                "gold",
+                "hailstormpower",
+                "heal",
+                "hploss",
+                "increase",
+                "incrementamount",
+                "largechestgold",
+                "lightning",
+                "lightningrodpower",
+                "maxhp",
+                "power",
+                "repeat",
+                "rollingboulderpower",
+                "smallchestgold",
+                "smokestackpower",
+                "strengthpower",
+                "swiftamount",
+                "vulnerablepower",
+                "weakpower"
+              ],
+              "card:card_type": [
+                "Attack",
+                "Curse",
+                "Power",
+                "Skill",
+                "Status"
+              ],
+              "card:kind": [
+                "CARD.ASCENDERS_BANE",
+                "CARD.BARRAGE",
+                "CARD.BEAM_CELL",
+                "CARD.BECKON",
+                "CARD.BOOST_AWAY",
+                "CARD.CHAOS",
+                "CARD.CHARGE_BATTERY",
+                "CARD.CHILL",
+                "CARD.CLAW",
+                "CARD.COMPILE_DRIVER",
+                "CARD.COOLHEADED",
+                "CARD.DAZED",
+                "CARD.DEFEND_DEFECT",
+                "CARD.DOUBLE_ENERGY",
+                "CARD.DUALCAST",
+                "CARD.FERAL",
+                "CARD.FOCUSED_STRIKE",
+                "CARD.GLACIER",
+                "CARD.GO_FOR_THE_EYES",
+                "CARD.GREED",
+                "CARD.GUNK_UP",
+                "CARD.HAILSTORM",
+                "CARD.HOLOGRAM",
+                "CARD.HOTFIX",
+                "CARD.JACKPOT",
+                "CARD.LIGHTNING_ROD",
+                "CARD.NOSTALGIA",
+                "CARD.PURITY",
+                "CARD.ROCKET_PUNCH",
+                "CARD.ROLLING_BOULDER",
+                "CARD.SCAVENGE",
+                "CARD.SCRAPE",
+                "CARD.SHOCKWAVE",
+                "CARD.SMOKESTACK",
+                "CARD.STRIKE_DEFECT",
+                "CARD.SUBROUTINE",
+                "CARD.SYNCHRONIZE",
+                "CARD.TESLA_COIL",
+                "CARD.UPROAR",
+                "CARD.ZAP"
+              ],
+              "card:rarity": [
+                "Basic",
+                "Common",
+                "Curse",
+                "Rare",
+                "Status",
+                "Uncommon"
+              ],
+              "card:target_type": [
+                "AllEnemies",
+                "AnyEnemy",
+                "None",
+                "Self"
+              ],
+              "card_effect:kind": [
+                "AFFLICTION.SMOG"
+              ],
+              "choice:context": [
+                "EVENT.NEOW:NEOW.pages.INITIAL.description",
+                "EVENT.SUNKEN_TREASURY:SUNKEN_TREASURY.pages.INITIAL.description",
+                "EVENT.THE_FUTURE_OF_POTIONS:THE_FUTURE_OF_POTIONS.pages.INITIAL.description"
+              ],
+              "choice:kind": [
+                "CARD.ASCENDERS_BANE",
+                "CARD.BARRAGE",
+                "CARD.BEAM_CELL",
+                "CARD.BECKON",
+                "CARD.BOOST_AWAY",
+                "CARD.CHAOS",
+                "CARD.CHARGE_BATTERY",
+                "CARD.CHILL",
+                "CARD.CLAW",
+                "CARD.COMPILE_DRIVER",
+                "CARD.COOLHEADED",
+                "CARD.DAZED",
+                "CARD.DEFEND_DEFECT",
+                "CARD.DOUBLE_ENERGY",
+                "CARD.DUALCAST",
+                "CARD.FERAL",
+                "CARD.FOCUSED_STRIKE",
+                "CARD.GLACIER",
+                "CARD.GO_FOR_THE_EYES",
+                "CARD.GREED",
+                "CARD.GUNK_UP",
+                "CARD.HAILSTORM",
+                "CARD.HOLOGRAM",
+                "CARD.HOTFIX",
+                "CARD.JACKPOT",
+                "CARD.LIGHTNING_ROD",
+                "CARD.NOSTALGIA",
+                "CARD.PURITY",
+                "CARD.ROCKET_PUNCH",
+                "CARD.ROLLING_BOULDER",
+                "CARD.SCAVENGE",
+                "CARD.SCRAPE",
+                "CARD.SHOCKWAVE",
+                "CARD.SMOKESTACK",
+                "CARD.STRIKE_DEFECT",
+                "CARD.SUBROUTINE",
+                "CARD.SYNCHRONIZE",
+                "CARD.TESLA_COIL",
+                "CARD.UPROAR",
+                "CARD.ZAP",
+                "HEAL",
+                "NEOW.pages.INITIAL.options.GOLDEN_PEARL",
+                "NEOW.pages.INITIAL.options.NEOWS_SACRIFICE",
+                "NEOW.pages.INITIAL.options.SCROLL_BOXES",
+                "POTION.COLORLESS_POTION",
+                "POTION.CURE_ALL",
+                "POTION.EXPLOSIVE_AMPOULE",
+                "POTION.FOCUS_POTION",
+                "POTION.GAMBLERS_BREW",
+                "POTION.VULNERABLE_POTION",
+                "POTION.WEAK_POTION",
+                "RELIC.AMETHYST_AUBERGINE",
+                "RELIC.CRACKED_CORE",
+                "RELIC.FROZEN_EGG",
+                "RELIC.GOLDEN_PEARL",
+                "RELIC.PEAR",
+                "RELIC.SPARKLING_ROUGE",
+                "RELIC.WAR_PAINT",
+                "RELIC.WING_CHARM",
+                "SMITH",
+                "SUNKEN_TREASURY.pages.INITIAL.options.FIRST_CHEST",
+                "SUNKEN_TREASURY.pages.INITIAL.options.SECOND_CHEST",
+                "THE_FUTURE_OF_POTIONS.pages.INITIAL.options.POTION",
+                "leave_room",
+                "remove_card"
+              ],
+              "context:boss": [
+                "SOUL_FYSH_BOSS"
+              ],
+              "context:room_type": [
+                "Boss",
+                "Elite",
+                "Event",
+                "Map",
+                "Monster",
+                "RestSite",
+                "Shop"
+              ],
+              "enemy:kind": [
+                "MONSTER.CALCIFIED_CULTIST",
+                "MONSTER.CORPSE_SLUG",
+                "MONSTER.FAT_GREMLIN",
+                "MONSTER.GAS_BOMB",
+                "MONSTER.GREMLIN_MERC",
+                "MONSTER.HAUNTED_SHIP",
+                "MONSTER.LIVING_FOG",
+                "MONSTER.SEAPUNK",
+                "MONSTER.SKULKING_COLONY",
+                "MONSTER.SLUDGE_SPINNER",
+                "MONSTER.SNEAKY_GREMLIN",
+                "MONSTER.SOUL_FYSH",
+                "MONSTER.TERROR_EEL"
+              ],
+              "intent:kind": [
+                "Attack",
+                "Buff",
+                "CardDebuff",
+                "DeathBlow",
+                "Debuff",
+                "Defend",
+                "Escape",
+                "StatusCard",
+                "Stun",
+                "Summon"
+              ],
+              "map_node:kind": [
+                "Ancient",
+                "Boss",
+                "Elite",
+                "Monster",
+                "RestSite",
+                "Shop",
+                "Treasure",
+                "Unknown"
+              ],
+              "orb:kind": [
+                "ORB.FROST_ORB",
+                "ORB.LIGHTNING_ORB"
+              ],
+              "pet:kind": [
+                "MONSTER.CALCIFIED_CULTIST",
+                "MONSTER.CORPSE_SLUG",
+                "MONSTER.FAT_GREMLIN",
+                "MONSTER.GAS_BOMB",
+                "MONSTER.GREMLIN_MERC",
+                "MONSTER.HAUNTED_SHIP",
+                "MONSTER.LIVING_FOG",
+                "MONSTER.SEAPUNK",
+                "MONSTER.SKULKING_COLONY",
+                "MONSTER.SLUDGE_SPINNER",
+                "MONSTER.SNEAKY_GREMLIN",
+                "MONSTER.SOUL_FYSH",
+                "MONSTER.TERROR_EEL"
+              ],
+              "player:kind": [
+                "CHARACTER.DEFECT"
+              ],
+              "potion:kind": [
+                "POTION.COLORLESS_POTION",
+                "POTION.CURE_ALL",
+                "POTION.EXPLOSIVE_AMPOULE",
+                "POTION.FOCUS_POTION",
+                "POTION.GAMBLERS_BREW",
+                "POTION.VULNERABLE_POTION",
+                "POTION.WEAK_POTION"
+              ],
+              "potion:target_type": [
+                "AllEnemies",
+                "AnyPlayer"
+              ],
+              "potion:usage": [
+                "CombatOnly"
+              ],
+              "power:kind": [
+                "POWER.DEXTERITY_POWER",
+                "POWER.FERAL_POWER",
+                "POWER.FOCUS_POWER",
+                "POWER.FRAIL_POWER",
+                "POWER.HAILSTORM_POWER",
+                "POWER.HARDENED_SHELL_POWER",
+                "POWER.HEIST_POWER",
+                "POWER.HOTFIX_POWER",
+                "POWER.INTANGIBLE_POWER",
+                "POWER.LIGHTNING_ROD_POWER",
+                "POWER.MINION_POWER",
+                "POWER.RAVENOUS_POWER",
+                "POWER.RITUAL_POWER",
+                "POWER.ROLLING_BOULDER_POWER",
+                "POWER.SHRIEK_POWER",
+                "POWER.SMOGGY_POWER",
+                "POWER.SMOKESTACK_POWER",
+                "POWER.STRENGTH_POWER",
+                "POWER.SURPRISE_POWER",
+                "POWER.THIEVERY_POWER",
+                "POWER.VIGOR_POWER",
+                "POWER.VULNERABLE_POWER",
+                "POWER.WEAK_POWER"
+              ],
+              "power:power_type": [
+                "Buff",
+                "Debuff"
+              ],
+              "power:stack_type": [
+                "Counter",
+                "Single"
+              ],
+              "prompt:source": [
+                "CARD.ASCENDERS_BANE",
+                "CARD.BARRAGE",
+                "CARD.BEAM_CELL",
+                "CARD.BECKON",
+                "CARD.BOOST_AWAY",
+                "CARD.CHAOS",
+                "CARD.CHARGE_BATTERY",
+                "CARD.CHILL",
+                "CARD.CLAW",
+                "CARD.COMPILE_DRIVER",
+                "CARD.COOLHEADED",
+                "CARD.DAZED",
+                "CARD.DEFEND_DEFECT",
+                "CARD.DOUBLE_ENERGY",
+                "CARD.DUALCAST",
+                "CARD.FERAL",
+                "CARD.FOCUSED_STRIKE",
+                "CARD.GLACIER",
+                "CARD.GO_FOR_THE_EYES",
+                "CARD.GREED",
+                "CARD.GUNK_UP",
+                "CARD.HAILSTORM",
+                "CARD.HOLOGRAM",
+                "CARD.HOTFIX",
+                "CARD.JACKPOT",
+                "CARD.LIGHTNING_ROD",
+                "CARD.NOSTALGIA",
+                "CARD.PURITY",
+                "CARD.ROCKET_PUNCH",
+                "CARD.ROLLING_BOULDER",
+                "CARD.SCAVENGE",
+                "CARD.SCRAPE",
+                "CARD.SHOCKWAVE",
+                "CARD.SMOKESTACK",
+                "CARD.STRIKE_DEFECT",
+                "CARD.SUBROUTINE",
+                "CARD.SYNCHRONIZE",
+                "CARD.TESLA_COIL",
+                "CARD.UPROAR",
+                "CARD.ZAP",
+                "NEOW.pages.INITIAL.options.GOLDEN_PEARL",
+                "NEOW.pages.INITIAL.options.NEOWS_SACRIFICE",
+                "NEOW.pages.INITIAL.options.SCROLL_BOXES",
+                "POTION.COLORLESS_POTION",
+                "POTION.CURE_ALL",
+                "POTION.EXPLOSIVE_AMPOULE",
+                "POTION.FOCUS_POTION",
+                "POTION.GAMBLERS_BREW",
+                "POTION.VULNERABLE_POTION",
+                "POTION.WEAK_POTION",
+                "RELIC.AMETHYST_AUBERGINE",
+                "RELIC.CRACKED_CORE",
+                "RELIC.FROZEN_EGG",
+                "RELIC.GOLDEN_PEARL",
+                "RELIC.PEAR",
+                "RELIC.SPARKLING_ROUGE",
+                "RELIC.WAR_PAINT",
+                "RELIC.WING_CHARM",
+                "SUNKEN_TREASURY.pages.INITIAL.options.FIRST_CHEST",
+                "SUNKEN_TREASURY.pages.INITIAL.options.SECOND_CHEST",
+                "THE_FUTURE_OF_POTIONS.pages.INITIAL.options.POTION"
+              ],
+              "relic:kind": [
+                "RELIC.AMETHYST_AUBERGINE",
+                "RELIC.CRACKED_CORE",
+                "RELIC.FROZEN_EGG",
+                "RELIC.GOLDEN_PEARL",
+                "RELIC.PEAR",
+                "RELIC.SPARKLING_ROUGE",
+                "RELIC.WAR_PAINT",
+                "RELIC.WING_CHARM"
+              ],
+              "relic:status": [
+                "Normal"
+              ],
+              "reward:model_id": [
+                "CARD.ASCENDERS_BANE",
+                "CARD.BARRAGE",
+                "CARD.BEAM_CELL",
+                "CARD.BECKON",
+                "CARD.BOOST_AWAY",
+                "CARD.CHAOS",
+                "CARD.CHARGE_BATTERY",
+                "CARD.CHILL",
+                "CARD.CLAW",
+                "CARD.COMPILE_DRIVER",
+                "CARD.COOLHEADED",
+                "CARD.DAZED",
+                "CARD.DEFEND_DEFECT",
+                "CARD.DOUBLE_ENERGY",
+                "CARD.DUALCAST",
+                "CARD.FERAL",
+                "CARD.FOCUSED_STRIKE",
+                "CARD.GLACIER",
+                "CARD.GO_FOR_THE_EYES",
+                "CARD.GREED",
+                "CARD.GUNK_UP",
+                "CARD.HAILSTORM",
+                "CARD.HOLOGRAM",
+                "CARD.HOTFIX",
+                "CARD.JACKPOT",
+                "CARD.LIGHTNING_ROD",
+                "CARD.NOSTALGIA",
+                "CARD.PURITY",
+                "CARD.ROCKET_PUNCH",
+                "CARD.ROLLING_BOULDER",
+                "CARD.SCAVENGE",
+                "CARD.SCRAPE",
+                "CARD.SHOCKWAVE",
+                "CARD.SMOKESTACK",
+                "CARD.STRIKE_DEFECT",
+                "CARD.SUBROUTINE",
+                "CARD.SYNCHRONIZE",
+                "CARD.TESLA_COIL",
+                "CARD.UPROAR",
+                "CARD.ZAP",
+                "POTION.COLORLESS_POTION",
+                "POTION.CURE_ALL",
+                "POTION.EXPLOSIVE_AMPOULE",
+                "POTION.FOCUS_POTION",
+                "POTION.GAMBLERS_BREW",
+                "POTION.VULNERABLE_POTION",
+                "POTION.WEAK_POTION",
+                "RELIC.AMETHYST_AUBERGINE",
+                "RELIC.CRACKED_CORE",
+                "RELIC.FROZEN_EGG",
+                "RELIC.GOLDEN_PEARL",
+                "RELIC.PEAR",
+                "RELIC.SPARKLING_ROUGE",
+                "RELIC.WAR_PAINT",
+                "RELIC.WING_CHARM"
+              ],
+              "reward_alternative:after_selected": [
+                "EndSelectionAndDoNotCompleteReward"
+              ],
+              "reward_alternative:kind": [
+                "Skip"
+              ]
+            },
+            "compressed_bytes": 1162703,
+            "identity": "1a678c103c1805d84af70559d7f97060e4043f230dcf4365e4f54edf1c8696c4",
+            "payload_format": "arrays-v1",
+            "relations": [],
+            "run_hash": "0e52786523d74643",
+            "sha256": "e234c611c07b4ad467809d872e1159105eb95db8f7f7270dc99890d9d52ed24c",
+            "steps": 275,
+            "storage": "sqlite",
+            "trace_layout": null,
+            "trace_tokens": 887,
+            "uncompressed_bytes": 9492515,
+            "vocabulary_fingerprint": "ef7375b2c83ce5d0657f05507ed0face7ddca2b77878db5f9b8ecae662ecbce7"
+          },
+          "partition": "validation",
+          "row": {
+            "ascension": 10,
+            "build_id": "v0.111.0",
+            "character": "DEFECT",
+            "package": "/Users/unlikely/projects/AutoSpire/.local/data/replay/sql-infer/packages/0e52786523d74643/acd5a3fb49465376a346eb4927cb65b54860d927d59321c03d935628c971a70c.json",
+            "player_group": "a9e1b23c5fe658ab10c85199a8e7c631b0d3d638e9b5aeff0895757853f0edbc",
+            "run_hash": "0e52786523d74643",
+            "seed": "JQ66P7P20MYH",
+            "seed_hash": "688b5580d74260dbe104a0dd4f5682aadc929212234770b71ce35cd748c581c6",
+            "source": {
+              "ascension": 10,
+              "build_id": "v0.111.0",
+              "build_id_full": "0.1.0+41cef1ea4657c524aa50e870df009e56337e8c32",
+              "character": "DEFECT",
+              "floors_reached": 17,
+              "game_mode": "standard",
+              "modifiers": [],
+              "mods": [
+                {
+                  "affects_gameplay": false,
+                  "id": "BaseLib",
+                  "source": "steamworkshop",
+                  "version": "v3.4.7"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "STS2-RitsuLib",
+                  "source": "steamworkshop",
+                  "version": "0.6.7"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "TanxAnime",
+                  "source": "steamworkshop",
+                  "version": "0.1.2"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "OstyAnime",
+                  "source": "steamworkshop",
+                  "version": "1.0.1"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "PerfectedStrikeAnime",
+                  "source": "steamworkshop",
+                  "version": "0.3.2"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "CrashLandingAnime",
+                  "source": "steamworkshop",
+                  "version": "0.1.2"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "BulletTimeAnime",
+                  "source": "steamworkshop",
+                  "version": "0.3.3"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "VoltaicAnime",
+                  "source": "steamworkshop",
+                  "version": "0.1.2"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "SaveMerger",
+                  "source": "steamworkshop",
+                  "version": "0.3.0"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "BetterAnimation2",
+                  "source": "steamworkshop",
+                  "version": "0.6.1"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "SpireCodex",
+                  "source": "steamworkshop",
+                  "version": "v1.2.1"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "RegentFX",
+                  "source": "steamworkshop",
+                  "version": "0.5.1"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "MoreDefectAnimations",
+                  "source": "steamworkshop",
+                  "version": "v0.15.8"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "ShieldOnly",
+                  "source": "steamworkshop",
+                  "version": "v1.9.57-offering.1"
+                }
+              ],
+              "path": "/Users/unlikely/projects/AutoSpire/.local/data/replays-v7/acquisition.sqlite3",
+              "player_token": "dd16c29c7e75a819",
+              "replay_version": 7,
+              "run_hash": "0e52786523d74643",
+              "sha256": "62d26aa33049c4378bcd50baf0e04a738d5cb1b93b5f8383fda6cf70ff2c10ae",
+              "storage": "sqlite",
+              "submitted_at": "2026-10-09T07:33:24.526000",
+              "was_abandoned": 0,
+              "win": 0
+            }
+          },
+          "trace_tokens": 548
+        },
+        {
+          "complete_actions": 1067,
+          "effective_actions": 1049,
+          "entry": {
+            "categories": {
+              "attribute:kind": [
+                "Eternal",
+                "Ethereal",
+                "Exhaust",
+                "Innate",
+                "Retain",
+                "Sly",
+                "Unplayable",
+                "accelerant",
+                "accuracypower",
+                "afflictiontitle",
+                "appliername",
+                "block",
+                "bombdamage",
+                "calculatedblock",
+                "calculateddamage",
+                "calculatedhits",
+                "calculationbase",
+                "calculationextra",
+                "cards",
+                "cardsleft",
+                "combats",
+                "corrosivewave",
+                "count",
+                "damage",
+                "damagedecrease",
+                "damageincrease",
+                "dexteritypower",
+                "displayamount",
+                "elites",
+                "energy",
+                "envenompower",
+                "extradamage",
+                "gainenergy",
+                "gold",
+                "heal",
+                "hploss",
+                "hpthreshold",
+                "loseenergy",
+                "maxhp",
+                "panachedamage",
+                "phantombladespower",
+                "platingpower",
+                "poisonperturn",
+                "poisonpower",
+                "potionslots",
+                "power",
+                "relic",
+                "repeat",
+                "replay",
+                "ritualpower",
+                "shivs",
+                "slowamount",
+                "speedsterpower",
+                "stranglepower",
+                "strengthloss",
+                "strengthpower",
+                "thornspower",
+                "turns",
+                "weakpower"
+              ],
+              "card:card_type": [
+                "Attack",
+                "Curse",
+                "Power",
+                "Skill",
+                "Status"
+              ],
+              "card:kind": [
+                "CARD.ACCELERANT",
+                "CARD.ACCURACY",
+                "CARD.ACROBATICS",
+                "CARD.ANTICIPATE",
+                "CARD.ASCENDERS_BANE",
+                "CARD.BACKFLIP",
+                "CARD.BLADE_DANCE",
+                "CARD.BLADE_OF_INK",
+                "CARD.BOLAS",
+                "CARD.BOUNCING_FLASK",
+                "CARD.BUBBLE_BUBBLE",
+                "CARD.BURN",
+                "CARD.CALCULATED_GAMBLE",
+                "CARD.CLOAK_AND_DAGGER",
+                "CARD.CORROSIVE_WAVE",
+                "CARD.DAGGER_SPRAY",
+                "CARD.DAGGER_THROW",
+                "CARD.DAZED",
+                "CARD.DEADLY_POISON",
+                "CARD.DEFEND_SILENT",
+                "CARD.DEFLECT",
+                "CARD.DODGE_AND_ROLL",
+                "CARD.ECHOING_SLASH",
+                "CARD.ENTHRALLED",
+                "CARD.ENVENOM",
+                "CARD.ETERNAL_ARMOR",
+                "CARD.EXPERTISE",
+                "CARD.EXPOSE",
+                "CARD.FINISHER",
+                "CARD.FISTICUFFS",
+                "CARD.FLICK_FLACK",
+                "CARD.FOOTWORK",
+                "CARD.FRANTIC_ESCAPE",
+                "CARD.HAZE",
+                "CARD.HIDDEN_DAGGERS",
+                "CARD.HIDDEN_GEM",
+                "CARD.INFINITE_BLADES",
+                "CARD.LEADING_STRIKE",
+                "CARD.LEG_SWEEP",
+                "CARD.MEMENTO_MORI",
+                "CARD.MIRAGE",
+                "CARD.NEUTRALIZE",
+                "CARD.NOXIOUS_FUMES",
+                "CARD.OUTBREAK",
+                "CARD.PANACHE",
+                "CARD.PHANTOM_BLADES",
+                "CARD.PIERCING_WAIL",
+                "CARD.PINPOINT",
+                "CARD.PRECISE_CUT",
+                "CARD.PREPARED",
+                "CARD.PRODUCTION",
+                "CARD.PURITY",
+                "CARD.REFLEX",
+                "CARD.REND",
+                "CARD.RICOCHET",
+                "CARD.SHADOWMELD",
+                "CARD.SHADOW_STEP",
+                "CARD.SHIV",
+                "CARD.SHOCKWAVE",
+                "CARD.SIDESTEP",
+                "CARD.SKEWER",
+                "CARD.SLICE",
+                "CARD.SNAKEBITE",
+                "CARD.SPEEDSTER",
+                "CARD.SPORE_MIND",
+                "CARD.STRANGLE",
+                "CARD.STRIKE_SILENT",
+                "CARD.SURVIVOR",
+                "CARD.TACTICIAN",
+                "CARD.THE_BOMB",
+                "CARD.THE_HUNT",
+                "CARD.TOOLS_OF_THE_TRADE",
+                "CARD.WITHER"
+              ],
+              "card:rarity": [
+                "Basic",
+                "Common",
+                "Curse",
+                "Rare",
+                "Status",
+                "Token",
+                "Uncommon"
+              ],
+              "card:target_type": [
+                "AllEnemies",
+                "AnyEnemy",
+                "None",
+                "RandomEnemy",
+                "Self"
+              ],
+              "card_effect:kind": [
+                "AFFLICTION.BOUND",
+                "AFFLICTION.HEXED",
+                "AFFLICTION.TAINTED",
+                "ENCHANTMENT.INKY"
+              ],
+              "choice:context": [
+                "EVENT.LUMINOUS_CHOIR:LUMINOUS_CHOIR.pages.INITIAL.description",
+                "EVENT.NEOW:NEOW.pages.INITIAL.description",
+                "EVENT.PAEL:PAEL.pages.INITIAL.description",
+                "EVENT.SUNKEN_STATUE:SUNKEN_STATUE.pages.INITIAL.description",
+                "EVENT.THE_ARCHITECT:PROCEED.description",
+                "EVENT.VAKUU:VAKUU.pages.INITIAL.description"
+              ],
+              "choice:kind": [
+                "CARD.ACCELERANT",
+                "CARD.ACCURACY",
+                "CARD.ACROBATICS",
+                "CARD.ANTICIPATE",
+                "CARD.ASCENDERS_BANE",
+                "CARD.BACKFLIP",
+                "CARD.BLADE_DANCE",
+                "CARD.BLADE_OF_INK",
+                "CARD.BOLAS",
+                "CARD.BOUNCING_FLASK",
+                "CARD.BUBBLE_BUBBLE",
+                "CARD.BURN",
+                "CARD.CALCULATED_GAMBLE",
+                "CARD.CLOAK_AND_DAGGER",
+                "CARD.CORROSIVE_WAVE",
+                "CARD.DAGGER_SPRAY",
+                "CARD.DAGGER_THROW",
+                "CARD.DAZED",
+                "CARD.DEADLY_POISON",
+                "CARD.DEFEND_SILENT",
+                "CARD.DEFLECT",
+                "CARD.DODGE_AND_ROLL",
+                "CARD.ECHOING_SLASH",
+                "CARD.ENTHRALLED",
+                "CARD.ENVENOM",
+                "CARD.ETERNAL_ARMOR",
+                "CARD.EXPERTISE",
+                "CARD.EXPOSE",
+                "CARD.FINISHER",
+                "CARD.FISTICUFFS",
+                "CARD.FLICK_FLACK",
+                "CARD.FOOTWORK",
+                "CARD.FRANTIC_ESCAPE",
+                "CARD.HAZE",
+                "CARD.HIDDEN_DAGGERS",
+                "CARD.HIDDEN_GEM",
+                "CARD.INFINITE_BLADES",
+                "CARD.LEADING_STRIKE",
+                "CARD.LEG_SWEEP",
+                "CARD.MEMENTO_MORI",
+                "CARD.MIRAGE",
+                "CARD.NEUTRALIZE",
+                "CARD.NOXIOUS_FUMES",
+                "CARD.OUTBREAK",
+                "CARD.PANACHE",
+                "CARD.PHANTOM_BLADES",
+                "CARD.PIERCING_WAIL",
+                "CARD.PINPOINT",
+                "CARD.PRECISE_CUT",
+                "CARD.PREPARED",
+                "CARD.PRODUCTION",
+                "CARD.PURITY",
+                "CARD.REFLEX",
+                "CARD.REND",
+                "CARD.RICOCHET",
+                "CARD.SHADOWMELD",
+                "CARD.SHADOW_STEP",
+                "CARD.SHIV",
+                "CARD.SHOCKWAVE",
+                "CARD.SIDESTEP",
+                "CARD.SKEWER",
+                "CARD.SLICE",
+                "CARD.SNAKEBITE",
+                "CARD.SPEEDSTER",
+                "CARD.SPORE_MIND",
+                "CARD.STRANGLE",
+                "CARD.STRIKE_SILENT",
+                "CARD.SURVIVOR",
+                "CARD.TACTICIAN",
+                "CARD.THE_BOMB",
+                "CARD.THE_HUNT",
+                "CARD.TOOLS_OF_THE_TRADE",
+                "CARD.WITHER",
+                "HEAL",
+                "LUMINOUS_CHOIR.pages.INITIAL.options.OFFER_TRIBUTE",
+                "LUMINOUS_CHOIR.pages.INITIAL.options.REACH_INTO_THE_FLESH",
+                "NEOW.pages.INITIAL.options.FISHING_ROD",
+                "NEOW.pages.INITIAL.options.LEAD_PAPERWEIGHT",
+                "NEOW.pages.INITIAL.options.PRECARIOUS_SHEARS",
+                "PAEL.pages.INITIAL.options.PAELS_BLOOD",
+                "PAEL.pages.INITIAL.options.PAELS_FLESH",
+                "PAEL.pages.INITIAL.options.PAELS_WING",
+                "POTION.BLESSING_OF_THE_FORGE",
+                "POTION.BLOCK_POTION",
+                "POTION.COLORLESS_POTION",
+                "POTION.CURE_ALL",
+                "POTION.DUPLICATOR",
+                "POTION.ENERGY_POTION",
+                "POTION.EXPLOSIVE_AMPOULE",
+                "POTION.FLEX_POTION",
+                "POTION.FORTIFIER",
+                "POTION.LIQUID_BRONZE",
+                "POTION.MAZALETHS_GIFT",
+                "POTION.POISON_POTION",
+                "POTION.RADIANT_TINCTURE",
+                "POTION.SKILL_POTION",
+                "POTION.SPEED_POTION",
+                "POTION.VULNERABLE_POTION",
+                "POTION.WEAK_POTION",
+                "PROCEED",
+                "RELIC.ANCHOR",
+                "RELIC.BAG_OF_PREPARATION",
+                "RELIC.BLOOD_SOAKED_ROSE",
+                "RELIC.BLOOD_VIAL",
+                "RELIC.BREAD",
+                "RELIC.CENTENNIAL_PUZZLE",
+                "RELIC.DRAGON_FRUIT",
+                "RELIC.FISHING_ROD",
+                "RELIC.FROZEN_EGG",
+                "RELIC.JUZU_BRACELET",
+                "RELIC.KUSARIGAMA",
+                "RELIC.MEAT_ON_THE_BONE",
+                "RELIC.MYSTIC_LIGHTER",
+                "RELIC.NINJA_SCROLL",
+                "RELIC.PAELS_BLOOD",
+                "RELIC.PENDULUM",
+                "RELIC.POTION_BELT",
+                "RELIC.RED_MASK",
+                "RELIC.RING_OF_THE_SNAKE",
+                "RELIC.SNECKO_SKULL",
+                "RELIC.STRIKE_DUMMY",
+                "RELIC.SWORD_OF_JADE",
+                "RELIC.SWORD_OF_STONE",
+                "RELIC.TOXIC_EGG",
+                "RELIC.UNSETTLING_LAMP",
+                "RELIC.VAJRA",
+                "RELIC.VENERABLE_TEA_SET",
+                "RELIC.WHITE_STAR",
+                "SMITH",
+                "SUNKEN_STATUE.pages.INITIAL.options.DIVE_INTO_WATER",
+                "SUNKEN_STATUE.pages.INITIAL.options.GRAB_SWORD",
+                "VAKUU.pages.INITIAL.options.BLOOD_SOAKED_ROSE",
+                "VAKUU.pages.INITIAL.options.MUSIC_BOX",
+                "VAKUU.pages.INITIAL.options.SERE_TALON",
+                "leave_room",
+                "remove_card"
+              ],
+              "context:boss": [
+                "QUEEN_BOSS",
+                "THE_INSATIABLE_BOSS",
+                "THE_KIN_BOSS"
+              ],
+              "context:room_type": [
+                "Boss",
+                "Elite",
+                "Event",
+                "Map",
+                "Monster",
+                "RestSite",
+                "Shop"
+              ],
+              "enemy:kind": [
+                "MONSTER.AEONGLASS",
+                "MONSTER.BOWLBUG_EGG",
+                "MONSTER.BOWLBUG_ROCK",
+                "MONSTER.BOWLBUG_SILK",
+                "MONSTER.BYGONE_EFFIGY",
+                "MONSTER.CHOMPER",
+                "MONSTER.CUBEX_CONSTRUCT",
+                "MONSTER.DECIMILLIPEDE_SEGMENT_BACK",
+                "MONSTER.DECIMILLIPEDE_SEGMENT_FRONT",
+                "MONSTER.DECIMILLIPEDE_SEGMENT_MIDDLE",
+                "MONSTER.DEVOTED_SCULPTOR",
+                "MONSTER.ENTOMANCER",
+                "MONSTER.EXOSKELETON",
+                "MONSTER.EYE_WITH_TEETH",
+                "MONSTER.FABRICATOR",
+                "MONSTER.FLAIL_KNIGHT",
+                "MONSTER.FLYCONID",
+                "MONSTER.FOGMOG",
+                "MONSTER.FUZZY_WURM_CRAWLER",
+                "MONSTER.INFESTED_PRISM",
+                "MONSTER.INKLET",
+                "MONSTER.KIN_FOLLOWER",
+                "MONSTER.KIN_PRIEST",
+                "MONSTER.LEAF_SLIME_S",
+                "MONSTER.MAGI_KNIGHT",
+                "MONSTER.MECHA_KNIGHT",
+                "MONSTER.NIBBIT",
+                "MONSTER.NOISEBOT",
+                "MONSTER.PARAFRIGHT",
+                "MONSTER.PUNCH_CONSTRUCT",
+                "MONSTER.QUEEN",
+                "MONSTER.SCROLL_OF_BITING",
+                "MONSTER.SHRINKER_BEETLE",
+                "MONSTER.SLITHERING_STRANGLER",
+                "MONSTER.SNAPPING_JAXFRUIT",
+                "MONSTER.SOUL_NEXUS",
+                "MONSTER.SPECTRAL_KNIGHT",
+                "MONSTER.SPINY_TOAD",
+                "MONSTER.STABBOT",
+                "MONSTER.THE_FORGOTTEN",
+                "MONSTER.THE_INSATIABLE",
+                "MONSTER.THE_LOST",
+                "MONSTER.THE_OBSCURA",
+                "MONSTER.TORCH_HEAD_AMALGAM",
+                "MONSTER.TUNNELER",
+                "MONSTER.TWIG_SLIME_S",
+                "MONSTER.ZAPBOT"
+              ],
+              "intent:kind": [
+                "Attack",
+                "Buff",
+                "CardDebuff",
+                "Debuff",
+                "DebuffStrong",
+                "Defend",
+                "Sleep",
+                "StatusCard",
+                "Stun",
+                "Summon"
+              ],
+              "map_node:kind": [
+                "Ancient",
+                "Boss",
+                "Elite",
+                "Monster",
+                "RestSite",
+                "Shop",
+                "Treasure",
+                "Unknown"
+              ],
+              "pet:kind": [
+                "MONSTER.AEONGLASS",
+                "MONSTER.BOWLBUG_EGG",
+                "MONSTER.BOWLBUG_ROCK",
+                "MONSTER.BOWLBUG_SILK",
+                "MONSTER.BYGONE_EFFIGY",
+                "MONSTER.CHOMPER",
+                "MONSTER.CUBEX_CONSTRUCT",
+                "MONSTER.DECIMILLIPEDE_SEGMENT_BACK",
+                "MONSTER.DECIMILLIPEDE_SEGMENT_FRONT",
+                "MONSTER.DECIMILLIPEDE_SEGMENT_MIDDLE",
+                "MONSTER.DEVOTED_SCULPTOR",
+                "MONSTER.ENTOMANCER",
+                "MONSTER.EXOSKELETON",
+                "MONSTER.EYE_WITH_TEETH",
+                "MONSTER.FABRICATOR",
+                "MONSTER.FLAIL_KNIGHT",
+                "MONSTER.FLYCONID",
+                "MONSTER.FOGMOG",
+                "MONSTER.FUZZY_WURM_CRAWLER",
+                "MONSTER.INFESTED_PRISM",
+                "MONSTER.INKLET",
+                "MONSTER.KIN_FOLLOWER",
+                "MONSTER.KIN_PRIEST",
+                "MONSTER.LEAF_SLIME_S",
+                "MONSTER.MAGI_KNIGHT",
+                "MONSTER.MECHA_KNIGHT",
+                "MONSTER.NIBBIT",
+                "MONSTER.NOISEBOT",
+                "MONSTER.PARAFRIGHT",
+                "MONSTER.PUNCH_CONSTRUCT",
+                "MONSTER.QUEEN",
+                "MONSTER.SCROLL_OF_BITING",
+                "MONSTER.SHRINKER_BEETLE",
+                "MONSTER.SLITHERING_STRANGLER",
+                "MONSTER.SNAPPING_JAXFRUIT",
+                "MONSTER.SOUL_NEXUS",
+                "MONSTER.SPECTRAL_KNIGHT",
+                "MONSTER.SPINY_TOAD",
+                "MONSTER.STABBOT",
+                "MONSTER.THE_FORGOTTEN",
+                "MONSTER.THE_INSATIABLE",
+                "MONSTER.THE_LOST",
+                "MONSTER.THE_OBSCURA",
+                "MONSTER.TORCH_HEAD_AMALGAM",
+                "MONSTER.TUNNELER",
+                "MONSTER.TWIG_SLIME_S",
+                "MONSTER.ZAPBOT"
+              ],
+              "player:kind": [
+                "CHARACTER.SILENT"
+              ],
+              "potion:kind": [
+                "POTION.BLESSING_OF_THE_FORGE",
+                "POTION.BLOCK_POTION",
+                "POTION.COLORLESS_POTION",
+                "POTION.CURE_ALL",
+                "POTION.DUPLICATOR",
+                "POTION.ENERGY_POTION",
+                "POTION.EXPLOSIVE_AMPOULE",
+                "POTION.FLEX_POTION",
+                "POTION.FORTIFIER",
+                "POTION.LIQUID_BRONZE",
+                "POTION.MAZALETHS_GIFT",
+                "POTION.POISON_POTION",
+                "POTION.RADIANT_TINCTURE",
+                "POTION.SKILL_POTION",
+                "POTION.SPEED_POTION",
+                "POTION.VULNERABLE_POTION",
+                "POTION.WEAK_POTION"
+              ],
+              "potion:target_type": [
+                "AllEnemies",
+                "AnyEnemy",
+                "AnyPlayer"
+              ],
+              "potion:usage": [
+                "CombatOnly"
+              ],
+              "power:kind": [
+                "POWER.ACCURACY_POWER",
+                "POWER.ARTIFACT_POWER",
+                "POWER.BURROWED_POWER",
+                "POWER.CHAINS_OF_BINDING_POWER",
+                "POWER.CONSTRICT_POWER",
+                "POWER.DAMPEN_POWER",
+                "POWER.DEXTERITY_POWER",
+                "POWER.DOUBLE_DAMAGE_POWER",
+                "POWER.DUPLICATION_POWER",
+                "POWER.FLEX_POTION_POWER",
+                "POWER.FRAIL_POWER",
+                "POWER.HARD_TO_KILL_POWER",
+                "POWER.HEX_POWER",
+                "POWER.HIGH_VOLTAGE_POWER",
+                "POWER.ILLUSION_POWER",
+                "POWER.IMBALANCED_POWER",
+                "POWER.INFINITE_BLADES_POWER",
+                "POWER.MINION_POWER",
+                "POWER.PAPER_CUTS_POWER",
+                "POWER.PERSONAL_HIVE_POWER",
+                "POWER.PHANTOM_BLADES_POWER",
+                "POWER.POSSESS_SPEED_POWER",
+                "POWER.POSSESS_STRENGTH_POWER",
+                "POWER.RADIANCE_POWER",
+                "POWER.REATTACH_POWER",
+                "POWER.RITUAL_POWER",
+                "POWER.SANDPIT_POWER",
+                "POWER.SHADOWMELD_POWER",
+                "POWER.SHADOW_STEP_POWER",
+                "POWER.SHRINK_POWER",
+                "POWER.SLIPPERY_POWER",
+                "POWER.SLOW_POWER",
+                "POWER.STRANGLE_POWER",
+                "POWER.STRENGTH_POWER",
+                "POWER.TAINTED_POWER",
+                "POWER.THORNS_POWER",
+                "POWER.TOOLS_OF_THE_TRADE_POWER",
+                "POWER.VITAL_SPARK_POWER",
+                "POWER.VULNERABLE_POWER",
+                "POWER.WEAK_POWER",
+                "POWER.WITHERING_PRESENCE_POWER"
+              ],
+              "power:power_type": [
+                "Buff",
+                "Debuff"
+              ],
+              "power:stack_type": [
+                "Counter",
+                "None",
+                "Single"
+              ],
+              "prompt:source": [
+                "CARD.ACCELERANT",
+                "CARD.ACCURACY",
+                "CARD.ACROBATICS",
+                "CARD.ANTICIPATE",
+                "CARD.ASCENDERS_BANE",
+                "CARD.BACKFLIP",
+                "CARD.BLADE_DANCE",
+                "CARD.BLADE_OF_INK",
+                "CARD.BOLAS",
+                "CARD.BOUNCING_FLASK",
+                "CARD.BUBBLE_BUBBLE",
+                "CARD.BURN",
+                "CARD.CALCULATED_GAMBLE",
+                "CARD.CLOAK_AND_DAGGER",
+                "CARD.CORROSIVE_WAVE",
+                "CARD.DAGGER_SPRAY",
+                "CARD.DAGGER_THROW",
+                "CARD.DAZED",
+                "CARD.DEADLY_POISON",
+                "CARD.DEFEND_SILENT",
+                "CARD.DEFLECT",
+                "CARD.DODGE_AND_ROLL",
+                "CARD.ECHOING_SLASH",
+                "CARD.ENTHRALLED",
+                "CARD.ENVENOM",
+                "CARD.ETERNAL_ARMOR",
+                "CARD.EXPERTISE",
+                "CARD.EXPOSE",
+                "CARD.FINISHER",
+                "CARD.FISTICUFFS",
+                "CARD.FLICK_FLACK",
+                "CARD.FOOTWORK",
+                "CARD.FRANTIC_ESCAPE",
+                "CARD.HAZE",
+                "CARD.HIDDEN_DAGGERS",
+                "CARD.HIDDEN_GEM",
+                "CARD.INFINITE_BLADES",
+                "CARD.LEADING_STRIKE",
+                "CARD.LEG_SWEEP",
+                "CARD.MEMENTO_MORI",
+                "CARD.MIRAGE",
+                "CARD.NEUTRALIZE",
+                "CARD.NOXIOUS_FUMES",
+                "CARD.OUTBREAK",
+                "CARD.PANACHE",
+                "CARD.PHANTOM_BLADES",
+                "CARD.PIERCING_WAIL",
+                "CARD.PINPOINT",
+                "CARD.PRECISE_CUT",
+                "CARD.PREPARED",
+                "CARD.PRODUCTION",
+                "CARD.PURITY",
+                "CARD.REFLEX",
+                "CARD.REND",
+                "CARD.RICOCHET",
+                "CARD.SHADOWMELD",
+                "CARD.SHADOW_STEP",
+                "CARD.SHIV",
+                "CARD.SHOCKWAVE",
+                "CARD.SIDESTEP",
+                "CARD.SKEWER",
+                "CARD.SLICE",
+                "CARD.SNAKEBITE",
+                "CARD.SPEEDSTER",
+                "CARD.SPORE_MIND",
+                "CARD.STRANGLE",
+                "CARD.STRIKE_SILENT",
+                "CARD.SURVIVOR",
+                "CARD.TACTICIAN",
+                "CARD.THE_BOMB",
+                "CARD.THE_HUNT",
+                "CARD.TOOLS_OF_THE_TRADE",
+                "CARD.WITHER",
+                "LUMINOUS_CHOIR.pages.INITIAL.options.OFFER_TRIBUTE",
+                "LUMINOUS_CHOIR.pages.INITIAL.options.REACH_INTO_THE_FLESH",
+                "NEOW.pages.INITIAL.options.FISHING_ROD",
+                "NEOW.pages.INITIAL.options.LEAD_PAPERWEIGHT",
+                "NEOW.pages.INITIAL.options.PRECARIOUS_SHEARS",
+                "PAEL.pages.INITIAL.options.PAELS_BLOOD",
+                "PAEL.pages.INITIAL.options.PAELS_FLESH",
+                "PAEL.pages.INITIAL.options.PAELS_WING",
+                "POTION.BLESSING_OF_THE_FORGE",
+                "POTION.BLOCK_POTION",
+                "POTION.COLORLESS_POTION",
+                "POTION.CURE_ALL",
+                "POTION.DUPLICATOR",
+                "POTION.ENERGY_POTION",
+                "POTION.EXPLOSIVE_AMPOULE",
+                "POTION.FLEX_POTION",
+                "POTION.FORTIFIER",
+                "POTION.LIQUID_BRONZE",
+                "POTION.MAZALETHS_GIFT",
+                "POTION.POISON_POTION",
+                "POTION.RADIANT_TINCTURE",
+                "POTION.SKILL_POTION",
+                "POTION.SPEED_POTION",
+                "POTION.VULNERABLE_POTION",
+                "POTION.WEAK_POTION",
+                "RELIC.ANCHOR",
+                "RELIC.BAG_OF_PREPARATION",
+                "RELIC.BLOOD_SOAKED_ROSE",
+                "RELIC.BLOOD_VIAL",
+                "RELIC.BREAD",
+                "RELIC.CENTENNIAL_PUZZLE",
+                "RELIC.DRAGON_FRUIT",
+                "RELIC.FISHING_ROD",
+                "RELIC.FROZEN_EGG",
+                "RELIC.JUZU_BRACELET",
+                "RELIC.KUSARIGAMA",
+                "RELIC.MEAT_ON_THE_BONE",
+                "RELIC.MYSTIC_LIGHTER",
+                "RELIC.NINJA_SCROLL",
+                "RELIC.PAELS_BLOOD",
+                "RELIC.PENDULUM",
+                "RELIC.POTION_BELT",
+                "RELIC.RED_MASK",
+                "RELIC.RING_OF_THE_SNAKE",
+                "RELIC.SNECKO_SKULL",
+                "RELIC.STRIKE_DUMMY",
+                "RELIC.SWORD_OF_JADE",
+                "RELIC.SWORD_OF_STONE",
+                "RELIC.TOXIC_EGG",
+                "RELIC.UNSETTLING_LAMP",
+                "RELIC.VAJRA",
+                "RELIC.VENERABLE_TEA_SET",
+                "RELIC.WHITE_STAR",
+                "SUNKEN_STATUE.pages.INITIAL.options.DIVE_INTO_WATER",
+                "SUNKEN_STATUE.pages.INITIAL.options.GRAB_SWORD",
+                "VAKUU.pages.INITIAL.options.BLOOD_SOAKED_ROSE",
+                "VAKUU.pages.INITIAL.options.MUSIC_BOX",
+                "VAKUU.pages.INITIAL.options.SERE_TALON"
+              ],
+              "relic:kind": [
+                "RELIC.ANCHOR",
+                "RELIC.BAG_OF_PREPARATION",
+                "RELIC.BLOOD_SOAKED_ROSE",
+                "RELIC.BLOOD_VIAL",
+                "RELIC.BREAD",
+                "RELIC.CENTENNIAL_PUZZLE",
+                "RELIC.DRAGON_FRUIT",
+                "RELIC.FISHING_ROD",
+                "RELIC.FROZEN_EGG",
+                "RELIC.JUZU_BRACELET",
+                "RELIC.KUSARIGAMA",
+                "RELIC.MEAT_ON_THE_BONE",
+                "RELIC.MYSTIC_LIGHTER",
+                "RELIC.NINJA_SCROLL",
+                "RELIC.PAELS_BLOOD",
+                "RELIC.PENDULUM",
+                "RELIC.POTION_BELT",
+                "RELIC.RED_MASK",
+                "RELIC.RING_OF_THE_SNAKE",
+                "RELIC.SNECKO_SKULL",
+                "RELIC.STRIKE_DUMMY",
+                "RELIC.SWORD_OF_JADE",
+                "RELIC.SWORD_OF_STONE",
+                "RELIC.TOXIC_EGG",
+                "RELIC.UNSETTLING_LAMP",
+                "RELIC.VAJRA",
+                "RELIC.VENERABLE_TEA_SET",
+                "RELIC.WHITE_STAR"
+              ],
+              "relic:status": [
+                "Active",
+                "Normal"
+              ],
+              "reward:model_id": [
+                "CARD.ACCELERANT",
+                "CARD.ACCURACY",
+                "CARD.ACROBATICS",
+                "CARD.ANTICIPATE",
+                "CARD.ASCENDERS_BANE",
+                "CARD.BACKFLIP",
+                "CARD.BLADE_DANCE",
+                "CARD.BLADE_OF_INK",
+                "CARD.BOLAS",
+                "CARD.BOUNCING_FLASK",
+                "CARD.BUBBLE_BUBBLE",
+                "CARD.BURN",
+                "CARD.CALCULATED_GAMBLE",
+                "CARD.CLOAK_AND_DAGGER",
+                "CARD.CORROSIVE_WAVE",
+                "CARD.DAGGER_SPRAY",
+                "CARD.DAGGER_THROW",
+                "CARD.DAZED",
+                "CARD.DEADLY_POISON",
+                "CARD.DEFEND_SILENT",
+                "CARD.DEFLECT",
+                "CARD.DODGE_AND_ROLL",
+                "CARD.ECHOING_SLASH",
+                "CARD.ENTHRALLED",
+                "CARD.ENVENOM",
+                "CARD.ETERNAL_ARMOR",
+                "CARD.EXPERTISE",
+                "CARD.EXPOSE",
+                "CARD.FINISHER",
+                "CARD.FISTICUFFS",
+                "CARD.FLICK_FLACK",
+                "CARD.FOOTWORK",
+                "CARD.FRANTIC_ESCAPE",
+                "CARD.HAZE",
+                "CARD.HIDDEN_DAGGERS",
+                "CARD.HIDDEN_GEM",
+                "CARD.INFINITE_BLADES",
+                "CARD.LEADING_STRIKE",
+                "CARD.LEG_SWEEP",
+                "CARD.MEMENTO_MORI",
+                "CARD.MIRAGE",
+                "CARD.NEUTRALIZE",
+                "CARD.NOXIOUS_FUMES",
+                "CARD.OUTBREAK",
+                "CARD.PANACHE",
+                "CARD.PHANTOM_BLADES",
+                "CARD.PIERCING_WAIL",
+                "CARD.PINPOINT",
+                "CARD.PRECISE_CUT",
+                "CARD.PREPARED",
+                "CARD.PRODUCTION",
+                "CARD.PURITY",
+                "CARD.REFLEX",
+                "CARD.REND",
+                "CARD.RICOCHET",
+                "CARD.SHADOWMELD",
+                "CARD.SHADOW_STEP",
+                "CARD.SHIV",
+                "CARD.SHOCKWAVE",
+                "CARD.SIDESTEP",
+                "CARD.SKEWER",
+                "CARD.SLICE",
+                "CARD.SNAKEBITE",
+                "CARD.SPEEDSTER",
+                "CARD.SPORE_MIND",
+                "CARD.STRANGLE",
+                "CARD.STRIKE_SILENT",
+                "CARD.SURVIVOR",
+                "CARD.TACTICIAN",
+                "CARD.THE_BOMB",
+                "CARD.THE_HUNT",
+                "CARD.TOOLS_OF_THE_TRADE",
+                "CARD.WITHER",
+                "POTION.BLESSING_OF_THE_FORGE",
+                "POTION.BLOCK_POTION",
+                "POTION.COLORLESS_POTION",
+                "POTION.CURE_ALL",
+                "POTION.DUPLICATOR",
+                "POTION.ENERGY_POTION",
+                "POTION.EXPLOSIVE_AMPOULE",
+                "POTION.FLEX_POTION",
+                "POTION.FORTIFIER",
+                "POTION.LIQUID_BRONZE",
+                "POTION.MAZALETHS_GIFT",
+                "POTION.POISON_POTION",
+                "POTION.RADIANT_TINCTURE",
+                "POTION.SKILL_POTION",
+                "POTION.SPEED_POTION",
+                "POTION.VULNERABLE_POTION",
+                "POTION.WEAK_POTION",
+                "RELIC.ANCHOR",
+                "RELIC.BAG_OF_PREPARATION",
+                "RELIC.BLOOD_SOAKED_ROSE",
+                "RELIC.BLOOD_VIAL",
+                "RELIC.BREAD",
+                "RELIC.CENTENNIAL_PUZZLE",
+                "RELIC.DRAGON_FRUIT",
+                "RELIC.FISHING_ROD",
+                "RELIC.FROZEN_EGG",
+                "RELIC.JUZU_BRACELET",
+                "RELIC.KUSARIGAMA",
+                "RELIC.MEAT_ON_THE_BONE",
+                "RELIC.MYSTIC_LIGHTER",
+                "RELIC.NINJA_SCROLL",
+                "RELIC.PAELS_BLOOD",
+                "RELIC.PENDULUM",
+                "RELIC.POTION_BELT",
+                "RELIC.RED_MASK",
+                "RELIC.RING_OF_THE_SNAKE",
+                "RELIC.SNECKO_SKULL",
+                "RELIC.STRIKE_DUMMY",
+                "RELIC.SWORD_OF_JADE",
+                "RELIC.SWORD_OF_STONE",
+                "RELIC.TOXIC_EGG",
+                "RELIC.UNSETTLING_LAMP",
+                "RELIC.VAJRA",
+                "RELIC.VENERABLE_TEA_SET",
+                "RELIC.WHITE_STAR"
+              ],
+              "reward_alternative:after_selected": [
+                "EndSelectionAndDoNotCompleteReward"
+              ],
+              "reward_alternative:kind": [
+                "Skip"
+              ]
+            },
+            "compressed_bytes": 5251928,
+            "identity": "dad68c08d634e6020ead972195fb8f5ba851d16a6e72c0ffa716e23a53364bce",
+            "payload_format": "arrays-v1",
+            "relations": [],
+            "run_hash": "150ac552b9b195e3",
+            "sha256": "f21ac2ba8c9555a4f09c218b4c185386dd442f417c21ac07ea88b7e5a25b7fb4",
+            "steps": 1068,
+            "storage": "sqlite",
+            "trace_layout": null,
+            "trace_tokens": 3686,
+            "uncompressed_bytes": 42134289,
+            "vocabulary_fingerprint": "ef7375b2c83ce5d0657f05507ed0face7ddca2b77878db5f9b8ecae662ecbce7"
+          },
+          "partition": "validation",
+          "row": {
+            "ascension": 10,
+            "build_id": "v0.111.0",
+            "character": "SILENT",
+            "package": "/Users/unlikely/projects/AutoSpire/.local/data/replay/sql-infer/packages/150ac552b9b195e3/abdc77ef5eb2233559e78c1dccd6012844010eb4f81e9b51b7725503d6075b9b.json",
+            "player_group": "b87d0de93c9f09d0baa807e2fa40ae2684e2a4e0fcd38902c8fe34cca82c6df2",
+            "run_hash": "150ac552b9b195e3",
+            "seed": "W2FW12S5NWT6",
+            "seed_hash": "4e31788c6b1d75f75a283aa470f0bffc6c224a8763fca6ad53e7cacdc7ec6195",
+            "source": {
+              "ascension": 10,
+              "build_id": "v0.111.0",
+              "build_id_full": "v0.111.0+41cef1ea",
+              "character": "SILENT",
+              "floors_reached": 49,
+              "game_mode": "standard",
+              "modifiers": [],
+              "mods": [
+                {
+                  "affects_gameplay": false,
+                  "id": "Gurio.SkinChanger",
+                  "source": "steamworkshop",
+                  "version": "1.0.19"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "BaseLib",
+                  "source": "steamworkshop",
+                  "version": "v3.4.7"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "STS2-RitsuLib",
+                  "source": "steamworkshop",
+                  "version": "0.6.7"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "ImportVanillaSaves",
+                  "source": "steamworkshop",
+                  "version": "v0.2.1"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "spirebird_stats",
+                  "source": "modsdirectory",
+                  "version": "1.0.0"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "STS2-RitsuMetrics",
+                  "source": "steamworkshop",
+                  "version": "0.1.42"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "ClymandSaru_jasmine_q",
+                  "source": "steamworkshop",
+                  "version": "0.2.6"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "CaptureTheSpire",
+                  "source": "steamworkshop",
+                  "version": "v0.0.0"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "Mechaneko_Defect",
+                  "source": "steamworkshop",
+                  "version": "1.1.2"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "WinrateTracker",
+                  "source": "steamworkshop",
+                  "version": "v1.6.0"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "KaguyaRegentMSGKSkin",
+                  "source": "steamworkshop",
+                  "version": "v0.2.5"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "Merchant2CuteII",
+                  "source": "steamworkshop",
+                  "version": "v1.5.3"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "\u6572\u9523\u66ff\u6362\u50ac\u4fc3",
+                  "source": "steamworkshop",
+                  "version": "0.0.1"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "SpireCodex",
+                  "source": "steamworkshop",
+                  "version": "v1.2.1"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "ironcladSkinFixed",
+                  "source": "steamworkshop",
+                  "version": "1.0.0"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "SIlentIcons",
+                  "source": "steamworkshop",
+                  "version": "v0.0.0"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "KaguyaSilentRavenSkin",
+                  "source": "steamworkshop",
+                  "version": "v0.1.7"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "RelayTheSpireUploader",
+                  "source": "steamworkshop",
+                  "version": "0.15.0"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "necrobinderSkin",
+                  "source": "steamworkshop",
+                  "version": "0.9.1"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "regentSkin",
+                  "source": "steamworkshop",
+                  "version": "0.8.0"
+                },
+                {
+                  "affects_gameplay": false,
+                  "id": "silentSkin",
+                  "source": "steamworkshop",
+                  "version": "0.7.1"
+                }
+              ],
+              "path": "/Users/unlikely/projects/AutoSpire/.local/data/replays-v7/acquisition.sqlite3",
+              "player_token": "f1a1de31a87df900",
+              "replay_version": 7,
+              "run_hash": "150ac552b9b195e3",
+              "sha256": "3c6c7edcba446e6da0cfba9d8f94b9dee8fdb496222c37e3ac8b386464063c5a",
+              "storage": "sqlite",
+              "submitted_at": "2026-10-13T22:39:20.376000",
+              "was_abandoned": 0,
+              "win": 1
+            }
+          },
+          "trace_tokens": 2134
+        }
+      ],
+      "selection": "seeded candidate permutation; bounded terminal-evidence filter; whole trajectories, no length filtering",
+      "sha256": "cb7cc617df56f3ae23df26e00ebfcf42b5feea0cba0e6882c503ab86d5805235",
+      "skipped_candidates": [
+        {
+          "partition": "train",
+          "reason": "no nonempty whole trajectory with terminal evidence",
+          "run_hash": "542c1737ac368351"
+        }
+      ],
+      "vocabulary": "ef7375b2c83ce5d0657f05507ed0face7ddca2b77878db5f9b8ecae662ecbce7"
+    },
+    "default_replacement_approved": false,
+    "groups": [
+      {
+        "architecture": {
+          "dimension": 128,
+          "gdn2_chunk_size": 32,
+          "gdn2_heads": 8,
+          "gdn2_key_dimension": 32,
+          "gdn2_value_dimension": 32,
+          "heads": 4,
+          "max_action_tokens": 512,
+          "max_entities": 4096,
+          "max_trace_tokens": 32768,
+          "scene_ffn_dimension": 0,
+          "scene_layers": 2,
+          "scene_loops": 2,
+          "summary_tokens": 2,
+          "trace_backend": "sdpa",
+          "trace_ffn_dimension": 0,
+          "trace_heads": 8,
+          "trace_layers": 4,
+          "trace_loops": 2
+        },
+        "backend": "sdpa",
+        "capacities": {
+          "gdn2_replay_input_capacity_bytes_fp32": null,
+          "gdn2_transaction_snapshot_capacity_bytes": null,
+          "note": "Analytic online capacity at selected maximum Trace length; GDN2 keeps one raw input history shared across layers/loops. Excludes shared encoded Scene memory, condition-query cache, Python objects, temporary rollback replay and allocator overhead. FP32 formula is stated separately from model autocast dtype.",
+          "online_gdn2_matrix_state_bytes": null,
+          "online_sdpa_kv_bytes_fp32": 35684352,
+          "optimizer_state_tensor_bytes": 52174632,
+          "parameter_report": {
+            "gradient_bytes_if_dense": 26143232,
+            "modules": {
+              "complete_action_encoder": 463744,
+              "conditional_action_head": 1843200,
+              "scene_fields": 135420,
+              "scene_structure_and_summaries": 3840,
+              "scene_transformer": 395776,
+              "trace_transformer": 3164416,
+              "value_head": 529412
+            },
+            "notes": [
+              "Parameter and gradient bytes exclude optimizer state, activations, attention masks, KV caches, input data and allocator overhead.",
+              "Unfolded logical parameters replace each shared Scene/Trace pass with independent stack parameters; this is not a performance estimate."
+            ],
+            "optimizers": [
+              {
+                "learning_rates": [
+                  0.0003
+                ],
+                "name": "AdamW",
+                "parameters": 6535808
+              }
+            ],
+            "parameter_bytes": 26143232,
+            "scene_dimension": 128,
+            "scene_effective_layers": 4,
+            "scene_ffn_dimension": 344,
+            "total_parameters": 6535808,
+            "trace_dimension": 256,
+            "trace_effective_layers": 8,
+            "trace_ffn_dimension": 688,
+            "trainable_parameters": 6535808,
+            "unfolded_logical_parameters": 10095744
+          }
+        },
+        "cold_seconds": {
+          "total": 16.882828084009816
+        },
+        "construction_seconds": 0.09571924999181647,
+        "group": 0,
+        "last_update": {
+          "action_loss": 1.06173481367952,
+          "effective_actions": 1073,
+          "grad_norm": 0.48668229579925537,
+          "loss": 1.0617532840035138,
+          "loss_sum": 1139.241455078125,
+          "updated": 1,
+          "value_count": 1,
+          "value_loss": 1.8470323993824422e-05,
+          "value_loss_sum": 1.8470323993824422e-05,
+          "value_position_count": 2178
+        },
+        "memory_boundaries": [
+          {
+            "mps_allocated_bytes": 105487616,
+            "mps_driver_bytes": 4595154944,
+            "process_lifetime_peak_rss_bytes": 3228811264
+          },
+          {
+            "mps_allocated_bytes": 105487616,
+            "mps_driver_bytes": 4595138560,
+            "process_lifetime_peak_rss_bytes": 3228811264
+          },
+          {
+            "mps_allocated_bytes": 105487616,
+            "mps_driver_bytes": 4595138560,
+            "process_lifetime_peak_rss_bytes": 3228811264
+          },
+          {
+            "mps_allocated_bytes": 105487616,
+            "mps_driver_bytes": 4603527168,
+            "process_lifetime_peak_rss_bytes": 3228811264
+          },
+          {
+            "mps_allocated_bytes": 105487616,
+            "mps_driver_bytes": 4603527168,
+            "process_lifetime_peak_rss_bytes": 3228811264
+          },
+          {
+            "mps_allocated_bytes": 105487616,
+            "mps_driver_bytes": 4603527168,
+            "process_lifetime_peak_rss_bytes": 3228811264
+          },
+          {
+            "mps_allocated_bytes": 105487616,
+            "mps_driver_bytes": 4611915776,
+            "process_lifetime_peak_rss_bytes": 3228811264
+          },
+          {
+            "mps_allocated_bytes": 105487616,
+            "mps_driver_bytes": 4611915776,
+            "process_lifetime_peak_rss_bytes": 3228811264
+          },
+          {
+            "mps_allocated_bytes": 105487616,
+            "mps_driver_bytes": 4611932160,
+            "process_lifetime_peak_rss_bytes": 3228811264
+          },
+          {
+            "mps_allocated_bytes": 105487616,
+            "mps_driver_bytes": 4611915776,
+            "process_lifetime_peak_rss_bytes": 3228811264
+          },
+          {
+            "mps_allocated_bytes": 105487616,
+            "mps_driver_bytes": 4611915776,
+            "process_lifetime_peak_rss_bytes": 3228811264
+          }
+        ],
+        "memory_diagnostic": {
+          "background_sample_count": 607,
+          "diagnostic_wall_seconds": 7.516797958000097,
+          "final": {
+            "mps_allocated_bytes": 105487616,
+            "mps_driver_bytes": 4611915776,
+            "process_lifetime_peak_rss_bytes": 3228811264
+          },
+          "initial": {
+            "mps_allocated_bytes": 105487616,
+            "mps_driver_bytes": 4611915776,
+            "process_lifetime_peak_rss_bytes": 3228811264
+          },
+          "note": "Separate extra operation after timed samples; diagnostic wall time is not a throughput result. MPS sampled maxima remain peak lower bounds: short-lived allocations between samples may be missed and thread scheduling may exceed the requested interval. RSS is the process-lifetime high-water mark, not a resettable per-backend peak. Sampler queries do not synchronize devices.",
+          "observed_sample_gap_ms": {
+            "maximum": 283.87691600073595,
+            "median": 12.52614549594,
+            "minimum": 4.890791999059729,
+            "p10": 10.398528493533377,
+            "p90": 12.565471306152176,
+            "samples": 608
+          },
+          "process_lifetime_peak_rss_growth_bytes": 0,
+          "requested_interval_ms": 10.0,
+          "sample_count": 609,
+          "sampled_maxima": {
+            "mps_allocated_bytes": 910530816,
+            "mps_driver_bytes": 4611964928,
+            "process_lifetime_peak_rss_bytes": 3228811264
+          },
+          "sampling_errors": [],
+          "status": "complete"
+        },
+        "samples_seconds": [
+          {
+            "total": 7.045279750003829
+          },
+          {
+            "total": 6.849926084003528
+          },
+          {
+            "total": 7.245617666005273
+          },
+          {
+            "total": 7.113994375002221
+          },
+          {
+            "total": 7.791025083002751
+          },
+          {
+            "total": 8.221467875002418
+          },
+          {
+            "total": 7.117804124995018
+          },
+          {
+            "total": 7.461112874996616
+          },
+          {
+            "total": 7.473689457998262
+          },
+          {
+            "total": 7.311873124999693
+          }
+        ]
+      },
+      {
+        "architecture": {
+          "dimension": 128,
+          "gdn2_chunk_size": 32,
+          "gdn2_heads": 8,
+          "gdn2_key_dimension": 32,
+          "gdn2_value_dimension": 32,
+          "heads": 4,
+          "max_action_tokens": 512,
+          "max_entities": 4096,
+          "max_trace_tokens": 32768,
+          "scene_ffn_dimension": 0,
+          "scene_layers": 2,
+          "scene_loops": 2,
+          "summary_tokens": 2,
+          "trace_backend": "gdn2",
+          "trace_ffn_dimension": 0,
+          "trace_heads": 8,
+          "trace_layers": 4,
+          "trace_loops": 2
+        },
+        "backend": "gdn2",
+        "capacities": {
+          "gdn2_replay_input_capacity_bytes_fp32": 2230272,
+          "gdn2_transaction_snapshot_capacity_bytes": 262144,
+          "note": "Analytic online capacity at selected maximum Trace length; GDN2 keeps one raw input history shared across layers/loops. Excludes shared encoded Scene memory, condition-query cache, Python objects, temporary rollback replay and allocator overhead. FP32 formula is stated separately from model autocast dtype.",
+          "online_gdn2_matrix_state_bytes": 262144,
+          "online_sdpa_kv_bytes_fp32": null,
+          "optimizer_state_tensor_bytes": 57435336,
+          "parameter_report": {
+            "gradient_bytes_if_dense": 28773504,
+            "modules": {
+              "complete_action_encoder": 463744,
+              "conditional_action_head": 1843200,
+              "scene_fields": 135420,
+              "scene_structure_and_summaries": 3840,
+              "scene_transformer": 395776,
+              "trace_transformer": 3821984,
+              "value_head": 529412
+            },
+            "notes": [
+              "Parameter and gradient bytes exclude optimizer state, activations, attention masks, KV caches, input data and allocator overhead.",
+              "Unfolded logical parameters replace each shared Scene/Trace pass with independent stack parameters; this is not a performance estimate."
+            ],
+            "optimizers": [
+              {
+                "learning_rates": [
+                  0.0003
+                ],
+                "name": "AdamW",
+                "parameters": 7193376
+              }
+            ],
+            "parameter_bytes": 28773504,
+            "scene_dimension": 128,
+            "scene_effective_layers": 4,
+            "scene_ffn_dimension": 344,
+            "total_parameters": 7193376,
+            "trace_dimension": 256,
+            "trace_effective_layers": 8,
+            "trace_ffn_dimension": 688,
+            "trainable_parameters": 7193376,
+            "unfolded_logical_parameters": 11410880
+          }
+        },
+        "cold_seconds": {
+          "total": 17.580618708001566
+        },
+        "construction_seconds": 0.10385533400403801,
+        "group": 0,
+        "last_update": {
+          "action_loss": 1.0698267215895854,
+          "effective_actions": 1073,
+          "grad_norm": 0.4105512201786041,
+          "loss": 1.0698418885906236,
+          "loss_sum": 1147.924072265625,
+          "updated": 1,
+          "value_count": 1,
+          "value_loss": 1.5167001038207673e-05,
+          "value_loss_sum": 1.5167001038207673e-05,
+          "value_position_count": 2178
+        },
+        "memory_boundaries": [
+          {
+            "mps_allocated_bytes": 116177664,
+            "mps_driver_bytes": 4662165504,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116177664,
+            "mps_driver_bytes": 4662165504,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116177664,
+            "mps_driver_bytes": 4662165504,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116177664,
+            "mps_driver_bytes": 4670554112,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116177664,
+            "mps_driver_bytes": 4670554112,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116177664,
+            "mps_driver_bytes": 4678942720,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116177664,
+            "mps_driver_bytes": 4678942720,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116177664,
+            "mps_driver_bytes": 4678942720,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116177664,
+            "mps_driver_bytes": 4678942720,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116177664,
+            "mps_driver_bytes": 4678942720,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116177664,
+            "mps_driver_bytes": 4678942720,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          }
+        ],
+        "memory_diagnostic": {
+          "background_sample_count": 603,
+          "diagnostic_wall_seconds": 7.2511032079928555,
+          "final": {
+            "mps_allocated_bytes": 116177664,
+            "mps_driver_bytes": 4687331328,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          "initial": {
+            "mps_allocated_bytes": 116177664,
+            "mps_driver_bytes": 4678942720,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          "note": "Separate extra operation after timed samples; diagnostic wall time is not a throughput result. MPS sampled maxima remain peak lower bounds: short-lived allocations between samples may be missed and thread scheduling may exceed the requested interval. RSS is the process-lifetime high-water mark, not a resettable per-backend peak. Sampler queries do not synchronize devices.",
+          "observed_sample_gap_ms": {
+            "maximum": 18.178125013946556,
+            "median": 12.529062005341984,
+            "minimum": 7.122916998923756,
+            "p10": 10.691512594348751,
+            "p90": 12.561321297835093,
+            "samples": 604
+          },
+          "process_lifetime_peak_rss_growth_bytes": 0,
+          "requested_interval_ms": 10.0,
+          "sample_count": 605,
+          "sampled_maxima": {
+            "mps_allocated_bytes": 907785984,
+            "mps_driver_bytes": 4687347712,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          "sampling_errors": [],
+          "status": "complete"
+        },
+        "samples_seconds": [
+          {
+            "total": 6.990490374999354
+          },
+          {
+            "total": 6.8531614579987945
+          },
+          {
+            "total": 7.0775940000021365
+          },
+          {
+            "total": 6.645285416991101
+          },
+          {
+            "total": 7.088127291994169
+          },
+          {
+            "total": 6.7902094579912955
+          },
+          {
+            "total": 7.015568334012642
+          },
+          {
+            "total": 7.0907586670073215
+          },
+          {
+            "total": 7.184052624987089
+          },
+          {
+            "total": 8.185801250001532
+          }
+        ]
+      },
+      {
+        "architecture": {
+          "dimension": 128,
+          "gdn2_chunk_size": 32,
+          "gdn2_heads": 8,
+          "gdn2_key_dimension": 32,
+          "gdn2_value_dimension": 32,
+          "heads": 4,
+          "max_action_tokens": 512,
+          "max_entities": 4096,
+          "max_trace_tokens": 32768,
+          "scene_ffn_dimension": 0,
+          "scene_layers": 2,
+          "scene_loops": 2,
+          "summary_tokens": 2,
+          "trace_backend": "gdn2",
+          "trace_ffn_dimension": 0,
+          "trace_heads": 8,
+          "trace_layers": 4,
+          "trace_loops": 2
+        },
+        "backend": "gdn2",
+        "capacities": {
+          "gdn2_replay_input_capacity_bytes_fp32": 2230272,
+          "gdn2_transaction_snapshot_capacity_bytes": 262144,
+          "note": "Analytic online capacity at selected maximum Trace length; GDN2 keeps one raw input history shared across layers/loops. Excludes shared encoded Scene memory, condition-query cache, Python objects, temporary rollback replay and allocator overhead. FP32 formula is stated separately from model autocast dtype.",
+          "online_gdn2_matrix_state_bytes": 262144,
+          "online_sdpa_kv_bytes_fp32": null,
+          "optimizer_state_tensor_bytes": 57435336,
+          "parameter_report": {
+            "gradient_bytes_if_dense": 28773504,
+            "modules": {
+              "complete_action_encoder": 463744,
+              "conditional_action_head": 1843200,
+              "scene_fields": 135420,
+              "scene_structure_and_summaries": 3840,
+              "scene_transformer": 395776,
+              "trace_transformer": 3821984,
+              "value_head": 529412
+            },
+            "notes": [
+              "Parameter and gradient bytes exclude optimizer state, activations, attention masks, KV caches, input data and allocator overhead.",
+              "Unfolded logical parameters replace each shared Scene/Trace pass with independent stack parameters; this is not a performance estimate."
+            ],
+            "optimizers": [
+              {
+                "learning_rates": [
+                  0.0003
+                ],
+                "name": "AdamW",
+                "parameters": 7193376
+              }
+            ],
+            "parameter_bytes": 28773504,
+            "scene_dimension": 128,
+            "scene_effective_layers": 4,
+            "scene_ffn_dimension": 344,
+            "total_parameters": 7193376,
+            "trace_dimension": 256,
+            "trace_effective_layers": 8,
+            "trace_ffn_dimension": 688,
+            "trainable_parameters": 7193376,
+            "unfolded_logical_parameters": 11410880
+          }
+        },
+        "cold_seconds": {
+          "total": 17.73631199999363
+        },
+        "construction_seconds": 0.1116167080035666,
+        "group": 1,
+        "last_update": {
+          "action_loss": 1.0696301349167054,
+          "effective_actions": 1073,
+          "grad_norm": 0.42033934593200684,
+          "loss": 1.0696453150535756,
+          "loss_sum": 1147.713134765625,
+          "updated": 1,
+          "value_count": 1,
+          "value_loss": 1.5180136870185379e-05,
+          "value_loss_sum": 1.5180136870185379e-05,
+          "value_position_count": 2178
+        },
+        "memory_boundaries": [
+          {
+            "mps_allocated_bytes": 116112128,
+            "mps_driver_bytes": 4636999680,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116112128,
+            "mps_driver_bytes": 4636999680,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116112128,
+            "mps_driver_bytes": 4645388288,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116112128,
+            "mps_driver_bytes": 4645388288,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116112128,
+            "mps_driver_bytes": 4645388288,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116112128,
+            "mps_driver_bytes": 4645388288,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116112128,
+            "mps_driver_bytes": 4645388288,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116112128,
+            "mps_driver_bytes": 4645388288,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116112128,
+            "mps_driver_bytes": 4645404672,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116112128,
+            "mps_driver_bytes": 4653776896,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116112128,
+            "mps_driver_bytes": 4653776896,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          }
+        ],
+        "memory_diagnostic": null,
+        "samples_seconds": [
+          {
+            "total": 8.083156459004385
+          },
+          {
+            "total": 7.3910106669936795
+          },
+          {
+            "total": 7.468377291996148
+          },
+          {
+            "total": 7.900064499990549
+          },
+          {
+            "total": 7.34823362500174
+          },
+          {
+            "total": 7.750727124992409
+          },
+          {
+            "total": 7.7482881670002826
+          },
+          {
+            "total": 7.584359874992515
+          },
+          {
+            "total": 7.6141979999956675
+          },
+          {
+            "total": 8.21292562499002
+          }
+        ]
+      },
+      {
+        "architecture": {
+          "dimension": 128,
+          "gdn2_chunk_size": 32,
+          "gdn2_heads": 8,
+          "gdn2_key_dimension": 32,
+          "gdn2_value_dimension": 32,
+          "heads": 4,
+          "max_action_tokens": 512,
+          "max_entities": 4096,
+          "max_trace_tokens": 32768,
+          "scene_ffn_dimension": 0,
+          "scene_layers": 2,
+          "scene_loops": 2,
+          "summary_tokens": 2,
+          "trace_backend": "sdpa",
+          "trace_ffn_dimension": 0,
+          "trace_heads": 8,
+          "trace_layers": 4,
+          "trace_loops": 2
+        },
+        "backend": "sdpa",
+        "capacities": {
+          "gdn2_replay_input_capacity_bytes_fp32": null,
+          "gdn2_transaction_snapshot_capacity_bytes": null,
+          "note": "Analytic online capacity at selected maximum Trace length; GDN2 keeps one raw input history shared across layers/loops. Excludes shared encoded Scene memory, condition-query cache, Python objects, temporary rollback replay and allocator overhead. FP32 formula is stated separately from model autocast dtype.",
+          "online_gdn2_matrix_state_bytes": null,
+          "online_sdpa_kv_bytes_fp32": 35684352,
+          "optimizer_state_tensor_bytes": 52174632,
+          "parameter_report": {
+            "gradient_bytes_if_dense": 26143232,
+            "modules": {
+              "complete_action_encoder": 463744,
+              "conditional_action_head": 1843200,
+              "scene_fields": 135420,
+              "scene_structure_and_summaries": 3840,
+              "scene_transformer": 395776,
+              "trace_transformer": 3164416,
+              "value_head": 529412
+            },
+            "notes": [
+              "Parameter and gradient bytes exclude optimizer state, activations, attention masks, KV caches, input data and allocator overhead.",
+              "Unfolded logical parameters replace each shared Scene/Trace pass with independent stack parameters; this is not a performance estimate."
+            ],
+            "optimizers": [
+              {
+                "learning_rates": [
+                  0.0003
+                ],
+                "name": "AdamW",
+                "parameters": 6535808
+              }
+            ],
+            "parameter_bytes": 26143232,
+            "scene_dimension": 128,
+            "scene_effective_layers": 4,
+            "scene_ffn_dimension": 344,
+            "total_parameters": 6535808,
+            "trace_dimension": 256,
+            "trace_effective_layers": 8,
+            "trace_ffn_dimension": 688,
+            "trainable_parameters": 6535808,
+            "unfolded_logical_parameters": 10095744
+          }
+        },
+        "cold_seconds": {
+          "total": 18.622600540998974
+        },
+        "construction_seconds": 0.10386912499961909,
+        "group": 1,
+        "last_update": {
+          "action_loss": 1.0621076230122903,
+          "effective_actions": 1073,
+          "grad_norm": 0.48727574944496155,
+          "loss": 1.062126084250432,
+          "loss_sum": 1139.6414794921875,
+          "updated": 1,
+          "value_count": 1,
+          "value_loss": 1.846123814175371e-05,
+          "value_loss_sum": 1.846123814175371e-05,
+          "value_position_count": 2178
+        },
+        "memory_boundaries": [
+          {
+            "mps_allocated_bytes": 105880832,
+            "mps_driver_bytes": 4595138560,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105880832,
+            "mps_driver_bytes": 4595138560,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105880832,
+            "mps_driver_bytes": 4603527168,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105880832,
+            "mps_driver_bytes": 4603527168,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105880832,
+            "mps_driver_bytes": 4603527168,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105880832,
+            "mps_driver_bytes": 4603527168,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105880832,
+            "mps_driver_bytes": 4603527168,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105880832,
+            "mps_driver_bytes": 4611915776,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105880832,
+            "mps_driver_bytes": 4611915776,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105880832,
+            "mps_driver_bytes": 4611915776,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105880832,
+            "mps_driver_bytes": 4620320768,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          }
+        ],
+        "memory_diagnostic": null,
+        "samples_seconds": [
+          {
+            "total": 7.310147541007609
+          },
+          {
+            "total": 7.058097000000998
+          },
+          {
+            "total": 7.29594100000395
+          },
+          {
+            "total": 7.129980500001693
+          },
+          {
+            "total": 7.207110082992585
+          },
+          {
+            "total": 7.11353999999119
+          },
+          {
+            "total": 7.764827624996542
+          },
+          {
+            "total": 8.099368083989248
+          },
+          {
+            "total": 8.5505979580048
+          },
+          {
+            "total": 7.926798250002321
+          }
+        ]
+      },
+      {
+        "architecture": {
+          "dimension": 128,
+          "gdn2_chunk_size": 32,
+          "gdn2_heads": 8,
+          "gdn2_key_dimension": 32,
+          "gdn2_value_dimension": 32,
+          "heads": 4,
+          "max_action_tokens": 512,
+          "max_entities": 4096,
+          "max_trace_tokens": 32768,
+          "scene_ffn_dimension": 0,
+          "scene_layers": 2,
+          "scene_loops": 2,
+          "summary_tokens": 2,
+          "trace_backend": "sdpa",
+          "trace_ffn_dimension": 0,
+          "trace_heads": 8,
+          "trace_layers": 4,
+          "trace_loops": 2
+        },
+        "backend": "sdpa",
+        "capacities": {
+          "gdn2_replay_input_capacity_bytes_fp32": null,
+          "gdn2_transaction_snapshot_capacity_bytes": null,
+          "note": "Analytic online capacity at selected maximum Trace length; GDN2 keeps one raw input history shared across layers/loops. Excludes shared encoded Scene memory, condition-query cache, Python objects, temporary rollback replay and allocator overhead. FP32 formula is stated separately from model autocast dtype.",
+          "online_gdn2_matrix_state_bytes": null,
+          "online_sdpa_kv_bytes_fp32": 35684352,
+          "optimizer_state_tensor_bytes": 52174632,
+          "parameter_report": {
+            "gradient_bytes_if_dense": 26143232,
+            "modules": {
+              "complete_action_encoder": 463744,
+              "conditional_action_head": 1843200,
+              "scene_fields": 135420,
+              "scene_structure_and_summaries": 3840,
+              "scene_transformer": 395776,
+              "trace_transformer": 3164416,
+              "value_head": 529412
+            },
+            "notes": [
+              "Parameter and gradient bytes exclude optimizer state, activations, attention masks, KV caches, input data and allocator overhead.",
+              "Unfolded logical parameters replace each shared Scene/Trace pass with independent stack parameters; this is not a performance estimate."
+            ],
+            "optimizers": [
+              {
+                "learning_rates": [
+                  0.0003
+                ],
+                "name": "AdamW",
+                "parameters": 6535808
+              }
+            ],
+            "parameter_bytes": 26143232,
+            "scene_dimension": 128,
+            "scene_effective_layers": 4,
+            "scene_ffn_dimension": 344,
+            "total_parameters": 6535808,
+            "trace_dimension": 256,
+            "trace_effective_layers": 8,
+            "trace_ffn_dimension": 688,
+            "trainable_parameters": 6535808,
+            "unfolded_logical_parameters": 10095744
+          }
+        },
+        "cold_seconds": {
+          "total": 18.408849250001367
+        },
+        "construction_seconds": 0.10713641600159463,
+        "group": 2,
+        "last_update": {
+          "action_loss": 1.0618171798549627,
+          "effective_actions": 1073,
+          "grad_norm": 0.4846419394016266,
+          "loss": 1.0618356373714521,
+          "loss_sum": 1139.329833984375,
+          "updated": 1,
+          "value_count": 1,
+          "value_loss": 1.8457516489434056e-05,
+          "value_loss_sum": 1.8457516489434056e-05,
+          "value_position_count": 2178
+        },
+        "memory_boundaries": [
+          {
+            "mps_allocated_bytes": 105815296,
+            "mps_driver_bytes": 4553195520,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105815296,
+            "mps_driver_bytes": 4561584128,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105815296,
+            "mps_driver_bytes": 4561584128,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105815296,
+            "mps_driver_bytes": 4561584128,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105815296,
+            "mps_driver_bytes": 4561584128,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105815296,
+            "mps_driver_bytes": 4561584128,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105815296,
+            "mps_driver_bytes": 4569972736,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105815296,
+            "mps_driver_bytes": 4569972736,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105815296,
+            "mps_driver_bytes": 4569972736,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105815296,
+            "mps_driver_bytes": 4569972736,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 105815296,
+            "mps_driver_bytes": 4569972736,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          }
+        ],
+        "memory_diagnostic": null,
+        "samples_seconds": [
+          {
+            "total": 7.997584832992288
+          },
+          {
+            "total": 7.116805666999426
+          },
+          {
+            "total": 7.606509709003149
+          },
+          {
+            "total": 7.59341441700235
+          },
+          {
+            "total": 7.529221125005279
+          },
+          {
+            "total": 7.091236583000864
+          },
+          {
+            "total": 7.005182499997318
+          },
+          {
+            "total": 7.360376666998491
+          },
+          {
+            "total": 7.016161416002433
+          },
+          {
+            "total": 7.770301624987042
+          }
+        ]
+      },
+      {
+        "architecture": {
+          "dimension": 128,
+          "gdn2_chunk_size": 32,
+          "gdn2_heads": 8,
+          "gdn2_key_dimension": 32,
+          "gdn2_value_dimension": 32,
+          "heads": 4,
+          "max_action_tokens": 512,
+          "max_entities": 4096,
+          "max_trace_tokens": 32768,
+          "scene_ffn_dimension": 0,
+          "scene_layers": 2,
+          "scene_loops": 2,
+          "summary_tokens": 2,
+          "trace_backend": "gdn2",
+          "trace_ffn_dimension": 0,
+          "trace_heads": 8,
+          "trace_layers": 4,
+          "trace_loops": 2
+        },
+        "backend": "gdn2",
+        "capacities": {
+          "gdn2_replay_input_capacity_bytes_fp32": 2230272,
+          "gdn2_transaction_snapshot_capacity_bytes": 262144,
+          "note": "Analytic online capacity at selected maximum Trace length; GDN2 keeps one raw input history shared across layers/loops. Excludes shared encoded Scene memory, condition-query cache, Python objects, temporary rollback replay and allocator overhead. FP32 formula is stated separately from model autocast dtype.",
+          "online_gdn2_matrix_state_bytes": 262144,
+          "online_sdpa_kv_bytes_fp32": null,
+          "optimizer_state_tensor_bytes": 57435336,
+          "parameter_report": {
+            "gradient_bytes_if_dense": 28773504,
+            "modules": {
+              "complete_action_encoder": 463744,
+              "conditional_action_head": 1843200,
+              "scene_fields": 135420,
+              "scene_structure_and_summaries": 3840,
+              "scene_transformer": 395776,
+              "trace_transformer": 3821984,
+              "value_head": 529412
+            },
+            "notes": [
+              "Parameter and gradient bytes exclude optimizer state, activations, attention masks, KV caches, input data and allocator overhead.",
+              "Unfolded logical parameters replace each shared Scene/Trace pass with independent stack parameters; this is not a performance estimate."
+            ],
+            "optimizers": [
+              {
+                "learning_rates": [
+                  0.0003
+                ],
+                "name": "AdamW",
+                "parameters": 7193376
+              }
+            ],
+            "parameter_bytes": 28773504,
+            "scene_dimension": 128,
+            "scene_effective_layers": 4,
+            "scene_ffn_dimension": 344,
+            "total_parameters": 7193376,
+            "trace_dimension": 256,
+            "trace_effective_layers": 8,
+            "trace_ffn_dimension": 688,
+            "trainable_parameters": 7193376,
+            "unfolded_logical_parameters": 11410880
+          }
+        },
+        "cold_seconds": {
+          "total": 18.138170875012293
+        },
+        "construction_seconds": 0.1164914169930853,
+        "group": 2,
+        "last_update": {
+          "action_loss": 1.0699230809136184,
+          "effective_actions": 1073,
+          "grad_norm": 0.4143906533718109,
+          "loss": 1.0699382630213636,
+          "loss_sum": 1148.0274658203125,
+          "updated": 1,
+          "value_count": 1,
+          "value_loss": 1.5182107745204121e-05,
+          "value_loss_sum": 1.5182107745204121e-05,
+          "value_position_count": 2178
+        },
+        "memory_boundaries": [
+          {
+            "mps_allocated_bytes": 116767488,
+            "mps_driver_bytes": 4636999680,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116767488,
+            "mps_driver_bytes": 4636999680,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116767488,
+            "mps_driver_bytes": 4636999680,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116767488,
+            "mps_driver_bytes": 4636999680,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116767488,
+            "mps_driver_bytes": 4636999680,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116767488,
+            "mps_driver_bytes": 4645388288,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116767488,
+            "mps_driver_bytes": 4645388288,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116767488,
+            "mps_driver_bytes": 4645388288,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116767488,
+            "mps_driver_bytes": 4645388288,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116767488,
+            "mps_driver_bytes": 4645388288,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          {
+            "mps_allocated_bytes": 116767488,
+            "mps_driver_bytes": 4653776896,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          }
+        ],
+        "memory_diagnostic": null,
+        "samples_seconds": [
+          {
+            "total": 7.424675041998853
+          },
+          {
+            "total": 7.034977875009645
+          },
+          {
+            "total": 7.415591750002932
+          },
+          {
+            "total": 7.008279166999273
+          },
+          {
+            "total": 7.092219166006544
+          },
+          {
+            "total": 6.937221333006164
+          },
+          {
+            "total": 7.499527291001868
+          },
+          {
+            "total": 8.028190833007102
+          },
+          {
+            "total": 7.783169625006849
+          },
+          {
+            "total": 8.647313916007988
+          }
+        ]
+      }
+    ],
+    "median_update_reduction_fraction": -0.012623546034127742,
+    "observed_group_noise_fraction": 0.08553241331653678,
+    "optimizer_note": "Existing project parameter grouping and weight decay; not the upstream no-weight-decay A_log/dt_bias policy.",
+    "paths": {
+      "gdn2": "metal-chunk-affine-recompute",
+      "sdpa": "torch-scaled-dot-product-attention"
+    },
+    "scope": "default external dimensions/layers/loops; encoding + action/value loss + backward + clipping + optimizer, including production update guards; prepared trajectory file I/O excluded",
+    "summary": {
+      "gdn2": {
+        "boundary_memory_maxima": {
+          "mps_allocated_bytes": 116767488,
+          "mps_driver_bytes": 4678942720,
+          "process_lifetime_peak_rss_bytes": 4371742720
+        },
+        "effective_actions_per_second": 144.93534300188884,
+        "effective_actions_per_update": 1073,
+        "group_total_medians_seconds": [
+          7.046581167007389,
+          7.681243083497975,
+          7.420133396000892
+        ],
+        "memory_diagnostic": {
+          "background_sample_count": 603,
+          "diagnostic_wall_seconds": 7.2511032079928555,
+          "final": {
+            "mps_allocated_bytes": 116177664,
+            "mps_driver_bytes": 4687331328,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          "initial": {
+            "mps_allocated_bytes": 116177664,
+            "mps_driver_bytes": 4678942720,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          "note": "Separate extra operation after timed samples; diagnostic wall time is not a throughput result. MPS sampled maxima remain peak lower bounds: short-lived allocations between samples may be missed and thread scheduling may exceed the requested interval. RSS is the process-lifetime high-water mark, not a resettable per-backend peak. Sampler queries do not synchronize devices.",
+          "observed_sample_gap_ms": {
+            "maximum": 18.178125013946556,
+            "median": 12.529062005341984,
+            "minimum": 7.122916998923756,
+            "p10": 10.691512594348751,
+            "p90": 12.561321297835093,
+            "samples": 604
+          },
+          "process_lifetime_peak_rss_growth_bytes": 0,
+          "requested_interval_ms": 10.0,
+          "sample_count": 605,
+          "sampled_maxima": {
+            "mps_allocated_bytes": 907785984,
+            "mps_driver_bytes": 4687347712,
+            "process_lifetime_peak_rss_bytes": 4371742720
+          },
+          "sampling_errors": [],
+          "status": "complete"
+        },
+        "relative_group_median_range": 0.08553241331653678,
+        "seconds": {
+          "total": {
+            "maximum": 8.647313916007988,
+            "median": 7.403301208498306,
+            "minimum": 6.645285416991101,
+            "p10": 6.928815345505427,
+            "p90": 8.0934209381041,
+            "samples": 30
+          }
+        },
+        "trace_tokens_per_second": 294.1930820672077,
+        "trace_tokens_per_update": 2178
+      },
+      "sdpa": {
+        "boundary_memory_maxima": {
+          "mps_allocated_bytes": 105880832,
+          "mps_driver_bytes": 4620320768,
+          "process_lifetime_peak_rss_bytes": 4371742720
+        },
+        "effective_actions_per_second": 146.76494097624527,
+        "effective_actions_per_update": 1073,
+        "group_total_medians_seconds": [
+          7.278745395502483,
+          7.303044270505779,
+          7.444798896001885
+        ],
+        "memory_diagnostic": {
+          "background_sample_count": 607,
+          "diagnostic_wall_seconds": 7.516797958000097,
+          "final": {
+            "mps_allocated_bytes": 105487616,
+            "mps_driver_bytes": 4611915776,
+            "process_lifetime_peak_rss_bytes": 3228811264
+          },
+          "initial": {
+            "mps_allocated_bytes": 105487616,
+            "mps_driver_bytes": 4611915776,
+            "process_lifetime_peak_rss_bytes": 3228811264
+          },
+          "note": "Separate extra operation after timed samples; diagnostic wall time is not a throughput result. MPS sampled maxima remain peak lower bounds: short-lived allocations between samples may be missed and thread scheduling may exceed the requested interval. RSS is the process-lifetime high-water mark, not a resettable per-backend peak. Sampler queries do not synchronize devices.",
+          "observed_sample_gap_ms": {
+            "maximum": 283.87691600073595,
+            "median": 12.52614549594,
+            "minimum": 4.890791999059729,
+            "p10": 10.398528493533377,
+            "p90": 12.565471306152176,
+            "samples": 608
+          },
+          "process_lifetime_peak_rss_growth_bytes": 0,
+          "requested_interval_ms": 10.0,
+          "sample_count": 609,
+          "sampled_maxima": {
+            "mps_allocated_bytes": 910530816,
+            "mps_driver_bytes": 4611964928,
+            "process_lifetime_peak_rss_bytes": 3228811264
+          },
+          "sampling_errors": [],
+          "status": "complete"
+        },
+        "relative_group_median_range": 0.02273757276400866,
+        "seconds": {
+          "total": {
+            "maximum": 8.5505979580048,
+            "median": 7.311010333003651,
+            "minimum": 6.849926084003528,
+            "p10": 7.042367916603689,
+            "p90": 8.007763158091985,
+            "samples": 30
+          }
+        },
+        "trace_tokens_per_second": 297.906841981605,
+        "trace_tokens_per_update": 2178
+      }
+    },
+    "timing_performance_gate_passed": false
+  },
+  "config": {
+    "batch_size": 1,
+    "checkpoint": true,
+    "chunk_size": 32,
+    "data": ".local/data/replay-traces-all",
+    "device": "mps",
+    "gdn2_heads": 8,
+    "groups": 3,
+    "iterations": 10,
+    "key_dimension": 32,
+    "length": 1024,
+    "load_note": "No concurrent task tests or GPU workloads; only lightweight documentation and review; unrelated system load not measured.",
+    "lr": 0.0003,
+    "max_candidates": 32,
+    "memory_sampling": true,
+    "memory_sampling_interval_ms": 10.0,
+    "mode": "model",
+    "muon_adjust_lr_fn": "match_rms_adamw",
+    "muon_lr": 0.02,
+    "muon_momentum": 0.95,
+    "optimizer": "adamw",
+    "output": ".scratch/gdn2-trace/model-bf16.json",
+    "precision": "bf16",
+    "quality_steps": 3,
+    "seed": 1729,
+    "smoke": false,
+    "train_trajectories": 1,
+    "validation_trajectories": 2,
+    "value_dimension": 32,
+    "warmup": 10,
+    "weight_decay": 0.01
+  },
+  "environment": {
+    "device": "mps",
+    "mps_available": true,
+    "mps_fallback": null,
+    "platform": "macOS-27.0.1-arm64-arm-64bit",
+    "processor": "arm",
+    "python": "3.12.9",
+    "system_load_note": "No concurrent task tests or GPU workloads; only lightweight documentation and review; unrelated system load not measured.",
+    "torch": "2.14.1"
+  },
+  "measurement_notes": [
+    "Timing synchronizes only at explicit benchmark boundaries. No profiler/trace capture.",
+    "MPS allocation/driver memory is sampled after updates, outside timed intervals; maximum samples are peak lower bounds, not allocator peak measurements.",
+    "RSS is process-lifetime high-water mark and cannot isolate a backend or group.",
+    "Optional memory diagnostics run one separate extra operation per backend after the first timing group; their sampler never runs during timing samples. Sampled MPS peaks can miss allocations shorter than the actual sampling gap.",
+    "Each group starts from the same seed and receives the same input/update budget. Candidate order alternates; models are deleted between runs to avoid double residency."
+  ],
+  "mode": "model",
+  "schema": "autospire-gdn2-comparison-v1",
+  "status": "complete",
+  "timing_qualifying": true,
+  "wall_seconds": 1033.1127954169933
+}

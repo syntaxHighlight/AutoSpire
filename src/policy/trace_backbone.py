@@ -1,7 +1,10 @@
 """Full-history Trace layers using Hugging Face's Llama implementation."""
 
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from functools import partial
+from typing import Protocol
 
 import torch
 from torch import Tensor, nn
@@ -18,6 +21,17 @@ from transformers.models.llama.modeling_llama import (
 
 from encoding.scene_encoder import swiglu_dimension
 from game.observation import ProtocolError
+
+
+class TraceState(Protocol):
+    """Owned inference history supporting transactional prefix retention."""
+
+    @property
+    def length(self) -> int: ...
+
+    def crop(self, length: int) -> None: ...
+
+    def transaction(self, *, commit: bool = True) -> AbstractContextManager[None]: ...
 
 
 @dataclass(frozen=True)
@@ -45,9 +59,43 @@ class TraceCache:
             # deprecated positive absolute-length interpretation.
             cache.crop(-(current - length))
 
+    @contextmanager
+    def transaction(self, *, commit: bool = True) -> Iterator[None]:
+        """Retain the starting prefix if a speculative append fails or is discarded."""
+        length = self.length
+        succeeded = False
+        try:
+            yield
+            succeeded = True
+        finally:
+            if not succeeded or not commit:
+                self.crop(length)
 
-def trace_backbone_config() -> dict[str, str | int | float | bool]:
-    """Fixed v5 semantics, shared by model and training checkpoint metadata."""
+
+def trace_backbone_config(backend: str = 'sdpa', *, heads: int = 8,
+                          key_dimension: int = 32, value_dimension: int = 32,
+                          chunk_size: int = 32) -> dict[str, str | int | float | bool]:
+    """Architecture semantics shared by model and training checkpoint metadata."""
+    if backend == 'gdn2':
+        return {
+            'name': 'gdn2-pre-rmsnorm-swiglu-v1',
+            'upstream_commit': 'e3580edec6b12d788572cbda3a7b326451df5ed1',
+            'heads': heads, 'key_dimension': key_dimension, 'value_dimension': value_dimension,
+            'chunk_size': chunk_size, 'qk_normalization': 'layer-l2-once-fp32-norm',
+            'qk_norm_eps': 1e-6,
+            'scale': 'actual-key-dimension-inverse-sqrt',
+            'decay': 'negative-exp-head-rate-times-softplus-channel-step',
+            'erase_write': 'independent-key-value-sigmoid',
+            'position': 'causal-recurrence-no-rope', 'local_mixing': 'silu-no-short-convolution',
+            'output': 'per-head-rmsnorm-silu-gate-linear',
+            'linear_initialization': 'mixer-xavier-gain-2**-2.5-ffn-torch-default',
+            'optimizer_grouping': 'existing-project-groups-including-decay-parameters',
+            'state_dtype': 'float32', 'cache_crop': 'retained-input-replay',
+            'metal_algorithm': 'chunk-affine-boundary-scan-recompute',
+            'rms_norm_eps': 1e-6, 'output_rms_norm_eps': 1e-5,
+        }
+    if backend != 'sdpa':
+        raise ValueError('Trace backend must be sdpa or gdn2')
     return {
         'name': 'hf-llama-rope-pre-rmsnorm-swiglu-v2',
         'attention_implementation': 'sdpa',
@@ -125,10 +173,10 @@ class TraceBackbone(nn.Module):
         return TraceCache(self._cache_owner, self._cache_signature(),
                           tuple(DynamicCache(config=self.config) for _ in range(self.loops)))
 
-    def incremental(self, inputs: Tensor, cache: TraceCache) -> Tensor:
+    def incremental(self, inputs: Tensor, cache: TraceState) -> Tensor:
         """Append unpadded [1, new_tokens, dimension] inputs to an owned prefix."""
         self._require_incremental_mode()
-        if cache._owner is not self._cache_owner:
+        if not isinstance(cache, TraceCache) or cache._owner is not self._cache_owner:
             raise ProtocolError('Trace cache belongs to another backbone')
         if cache._signature != self._cache_signature():
             raise ProtocolError('stale Trace cache; model weights or execution settings changed')
