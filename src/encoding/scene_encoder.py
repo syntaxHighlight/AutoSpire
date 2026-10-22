@@ -196,7 +196,9 @@ class SceneInputEncoder(nn.Module):
         targets = edges[:, 3, None] + offset
         bias.index_put_((rows, head_ids, sources, targets), values[:, 0], accumulate=True)
         bias.index_put_((rows, head_ids, targets, sources), values[:, 1], accumulate=True)
-        bias = bias.masked_fill(~valid[:, None, None, :], float("-inf"))
+        # This mask is newly owned here; index_put backward needs its indices,
+        # not the unmasked buffer. Avoid a second dense attention allocation.
+        bias.masked_fill_(~valid[:, None, None, :], float("-inf"))
         return bias.reshape(count * self.heads, length, length)
 
     def _interaction_stack(self, tokens: Tensor, batch: EntityBatch, valid: Tensor,

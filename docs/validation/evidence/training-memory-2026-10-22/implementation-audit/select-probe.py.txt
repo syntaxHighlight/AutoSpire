@@ -1,0 +1,63 @@
+"""One bounded CPU autograd comparison; no GPU operations or timing claims."""
+
+import json
+from pathlib import Path
+
+import torch
+
+
+def metrics(profile: torch.profiler.profile) -> dict[str, int]:
+    events = profile.events()
+    return {
+        "positive_self_cpu_allocation_bytes": sum(
+            max(event.self_cpu_memory_usage, 0) for event in events
+        ),
+        "aten_select_backward_count": sum(
+            event.name == "aten::select_backward" for event in events
+        ),
+        "aten_index_select_backward_count": sum(
+            event.name == "aten::index_select_backward" for event in events
+        ),
+    }
+
+
+torch.set_num_threads(1)
+indices = [0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 127, 0, 55, 127]
+index = torch.tensor(indices, dtype=torch.long, device="cpu")
+source = torch.arange(128 * 128, dtype=torch.float32, device="cpu").reshape(128, 128) / 128
+cotangent = (torch.arange(16 * 128, dtype=torch.float32, device="cpu") % 7 - 3).reshape(16, 128)
+results = {}
+outputs = []
+gradients = []
+for name in ("scalar_select_then_stack", "index_select"):
+    value = source.clone().requires_grad_()
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True
+    ) as forward:
+        output = (torch.stack([value[i] for i in indices])
+                  if name == "scalar_select_then_stack" else value.index_select(0, index))
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True
+    ) as backward:
+        output.backward(cotangent)
+    results[name] = {"forward": metrics(forward), "backward": metrics(backward)}
+    outputs.append(output.detach())
+    gradients.append(value.grad)
+
+assert torch.equal(outputs[0], outputs[1])
+assert gradients[0] is not None and gradients[1] is not None
+assert torch.equal(gradients[0], gradients[1])
+report = {
+    "torch": torch.__version__,
+    "device": "cpu",
+    "threads": 1,
+    "shape": [128, 128],
+    "indices": indices,
+    "exact_output_equal": True,
+    "exact_input_gradient_equal": True,
+    "allocation_metric": "Sum of positive self_cpu_memory_usage over individual profiler events; allocation traffic, not peak or retained bytes. Source/index/cotangent creation excluded. No throughput timing.",
+    "results": results,
+}
+serialized = json.dumps(report, indent=2)
+Path(__file__).with_name("report.json").write_text(serialized + "\n")
+print(serialized)

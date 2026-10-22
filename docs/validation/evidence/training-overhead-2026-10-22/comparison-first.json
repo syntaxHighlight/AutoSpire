@@ -1,0 +1,32 @@
+{
+  "same_data_config_environment": true,
+  "steps": [
+    {
+      "number": 0,
+      "plan_index": 0,
+      "before_seconds": 76.86517166700014,
+      "after_seconds": 71.90111154100032,
+      "before_footprint_gib": 6.63702879846096,
+      "after_footprint_gib": 5.3722575306892395,
+      "loss_abs_error": 0.0,
+      "value_loss_abs_error": 0.0
+    }
+  ],
+  "final_state": {
+    "parameters": {
+      "tensors": 455,
+      "changed_tensors": 57,
+      "relative_l2": 2.0113064757315072e-05,
+      "max_absolute_error": 0.00042101601138710976
+    },
+    "gradients": {
+      "tensors": 444,
+      "changed_tensors": 444,
+      "relative_l2": 7.869818920915392e-05,
+      "max_absolute_error": 2.872943878173828e-05
+    }
+  },
+  "before_seconds": 76.86517166700014,
+  "after_seconds": 71.90111154100032,
+  "note": "End-of-update footprint, not peak. Bounded optimizer updates, not long-term quality evidence."
+}

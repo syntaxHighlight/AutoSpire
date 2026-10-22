@@ -26,7 +26,7 @@ from encoding.tensors import (
     EntityEncoder,
     Vocabulary,
 )
-from game.numbers import PackedNumber, ratio_features
+from game.numbers import NumberFeatures, ratio_features
 from game.observation import Observation, ObservationAdapter, ProtocolError
 
 
@@ -52,7 +52,7 @@ def _legacy_fields(model: EntityEncoder, batch: EntityBatch) -> Tensor:
             components.append(model.number_embeddings[f'{kind}:{field}'](group.numbers[field]))
         for numerator, denominator in RATIO_FIELDS.get(kind, ()):
             num, denom = group.numbers[numerator], group.numbers[denominator]
-            assert isinstance(num, PackedNumber) and isinstance(denom, PackedNumber)
+            assert isinstance(num, NumberFeatures) and isinstance(denom, NumberFeatures)
             components.append(ratio_features(num.to(device), denom.to(device)))
         vectors = model.projections[kind](torch.cat(components, dim=-1))
         locations = group.locations.to(device)

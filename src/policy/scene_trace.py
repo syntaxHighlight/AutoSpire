@@ -564,7 +564,7 @@ class SceneTracePolicy(nn.Module):
         resolved: list[list[Tensor | None]] = []
         operation_ids: list[int] = []
         operation_slots: list[tuple[int, int]] = []
-        object_rows: list[Tensor] = []
+        object_rows: list[tuple[int, int]] = []
         object_slots: list[tuple[int, int]] = []
         for action_index, (scene, step, action) in enumerate(actions):
             structure = step.structure or step.space.structure
@@ -586,7 +586,7 @@ class SceneTracePolicy(nn.Module):
                     operation_slots.append((action_index, token_index))
                 else:
                     values.append(None)
-                    object_rows.append(memory.objects[scene][index - len(SYMBOLS)])
+                    object_rows.append((scene, index - len(SYMBOLS)))
                     object_slots.append((action_index, token_index))
             resolved.append(values)
         if operation_ids:
@@ -596,10 +596,20 @@ class SceneTracePolicy(nn.Module):
             ):
                 resolved[action_index][token_index] = value
         for start in range(0, len(object_rows), _SCENE_BATCH_ENTITY_SLOTS):
-            projected = self.action_head.objects(torch.stack(
-                object_rows[start:start + _SCENE_BATCH_ENTITY_SLOTS]))
+            by_scene: dict[int, list[tuple[int, tuple[int, int]]]] = {}
+            for (scene, index), slot in zip(
+                object_rows[start:start + _SCENE_BATCH_ENTITY_SLOTS],
+                object_slots[start:start + _SCENE_BATCH_ENTITY_SLOTS], strict=True,
+            ):
+                by_scene.setdefault(scene, []).append((index, slot))
+            gathered = [memory.objects[scene].index_select(
+                0, torch.tensor([index for index, _ in references], device=self.device))
+                for scene, references in by_scene.items()]
+            projected = self.action_head.objects(
+                torch.cat(gathered) if len(gathered) > 1 else gathered[0])
+            slots = [slot for references in by_scene.values() for _, slot in references]
             for (action_index, token_index), value in zip(
-                object_slots[start:start + _SCENE_BATCH_ENTITY_SLOTS], projected.unbind(0), strict=True,
+                slots, projected.unbind(0), strict=True,
             ):
                 resolved[action_index][token_index] = value
         components = [torch.stack([value for value in row if value is not None])
@@ -787,11 +797,11 @@ class SceneTracePolicy(nn.Module):
                 batch_groups = context_groups[start:start + size]
                 group = [i for indices in batch_groups for i in indices]
                 requests = [queries[indices[0]] for indices in batch_groups]
-                raw = _pad_rows([memory.objects[request.scene] for request in requests])
                 # Keep object-free calls on the existing no-attention branch;
                 # adding an empty key would otherwise create all-masked rows.
-                if raw.shape[1] and raw.shape[1] != objects:
-                    raw = F.pad(raw, (0, 0, 0, objects - raw.shape[1]))
+                raw = _pad_rows([memory.objects[request.scene] for request in requests],
+                                length=objects if any(len(memory.objects[request.scene])
+                                                      for request in requests) else 0)
                 lengths = torch.tensor([len(memory.objects[request.scene]) for request in requests],
                                        device=hidden.device)
                 valid = torch.arange(raw.shape[1], device=hidden.device)[None] < lengths[:, None]
@@ -908,14 +918,19 @@ class SceneTracePolicy(nn.Module):
         value_logits: list[Tensor] = []
         value_targets: list[float] = []
         value_losses: list[Tensor] = []
+        value_rows: list[Tensor] = []
         for b, steps in enumerate(memory.trajectories):
             outcome = steps[-1].terminal_outcome if steps[-1].space.terminal else None
             positions = 2 * sum(not step.space.terminal for step in steps)
             if outcome is None or not positions:
                 continue
-            logits = self.value_head(hidden[b, :positions]).float()
-            value_logits.append(logits)
+            value_rows.append(hidden[b, :positions])
             value_targets.append(outcome)
+        if value_rows:
+            combined = torch.cat(value_rows) if len(value_rows) > 1 else value_rows[0]
+            value_logits.extend(self.value_head(combined).float().split(
+                [len(row) for row in value_rows]))
+        for logits, outcome in zip(value_logits, value_targets, strict=True):
             value_losses.append(F.binary_cross_entropy_with_logits(
                 logits, torch.full_like(logits, outcome)))
         value_total = torch.stack(value_losses).sum() if value_losses else total * 0

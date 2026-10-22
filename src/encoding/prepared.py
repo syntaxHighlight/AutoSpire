@@ -15,7 +15,13 @@ import torch
 
 from encoding.scene_input import SceneInput
 from encoding.tensors import LAYOUTS, SCALES, EntityBatch, EntityGroup, Vocabulary
-from game.numbers import DecimalCodec, NumberCodec, PackedDecimal, PackedNumber, decimal_components
+from game.numbers import (
+    DecimalCodec,
+    DecimalFeatures,
+    NumberCodec,
+    NumberFeatures,
+    decimal_components,
+)
 from game.observation import Number, ProtocolError
 from game.wire import Availability
 
@@ -306,36 +312,34 @@ def batch_prepared(inputs: Sequence[PreparedSceneInput], vocabulary: Vocabulary,
         for field in LAYOUTS[kind].numbers:
             numeric_rows.setdefault(field, []).extend(
                 (kind, group.numbers[field]) for _, group in values)
-    numbers_by_kind: dict[str, dict[str, PackedNumber | PackedDecimal]] = {
+    numbers_by_kind: dict[str, dict[str, NumberFeatures | DecimalFeatures]] = {
         kind: {} for kind in rows
     }
     for field, entries in numeric_rows.items():
         statuses = [status for _, number in entries for status in number.status]
         raw = [value for _, number in entries for value in number.values]
-        packed: PackedNumber | PackedDecimal
+        packed: NumberFeatures | DecimalFeatures
         if field == 'amount':
-            packed = DecimalCodec(SCALES.get(field, 10.0)).pack(raw, statuses)
+            packed = DecimalCodec(SCALES.get(field, 10.0)).features(raw, statuses)
         else:
             integers: list[int | None] = []
             for value in raw:
                 if value is not None and type(value) is not int:
                     raise ProtocolError('non-integer in prepared integer field')
                 integers.append(value)
-            packed = NumberCodec(SCALES.get(field, 10.0)).pack(integers, statuses)
+            packed = NumberCodec(SCALES.get(field, 10.0)).features(integers, statuses)
         offset = 0
         counts: dict[str, int] = {}
         for kind, number in entries:
             counts[kind] = counts.get(kind, 0) + len(number.status)
         for kind, count in counts.items():
             part = slice(offset, offset + count)
-            if isinstance(packed, PackedNumber):
-                numbers_by_kind[kind][field] = PackedNumber(
-                    packed.values[part], packed.status[part], packed.digits[part],
-                    packed.sign[part], packed.quantity[part])
+            if isinstance(packed, NumberFeatures):
+                numbers_by_kind[kind][field] = NumberFeatures(
+                    packed.values[part], packed.status[part], packed.quantity[part])
             else:
-                numbers_by_kind[kind][field] = PackedDecimal(
-                    packed.status[part], packed.digits[part], packed.sign[part],
-                    packed.scale[part], packed.quantity[part])
+                numbers_by_kind[kind][field] = DecimalFeatures(
+                    packed.status[part], packed.quantity[part])
             offset += count
     groups = {
         kind: EntityGroup(

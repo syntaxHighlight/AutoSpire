@@ -239,11 +239,7 @@ class CompleteActionEncoder(nn.Module):
             for start in range(0, len(indices), batch_size):
                 group = indices[start:start + batch_size]
                 rows = [values[i] for i in group]
-                raw = _pad_rows(rows)
-                # Apply the bucket to the actual projection/attention inputs,
-                # rather than only using it as a grouping key.
-                if raw.shape[1] != length:
-                    raw = F.pad(raw, (0, 0, 0, length - raw.shape[1]))
+                raw = _pad_rows(rows, length=length)
                 lengths = torch.tensor([len(row) for row in rows], device=raw.device)
                 role_ids = torch.tensor([
                     [ROLES.index(role) for role in roles[i]]

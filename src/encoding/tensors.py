@@ -13,9 +13,9 @@ from torch import Tensor, nn
 from encoding.number_batching import forward_many
 from game.numbers import (
     DecimalCodec,
+    DecimalFeatures,
     NumberCodec,
-    PackedDecimal,
-    PackedNumber,
+    NumberFeatures,
     SemanticNumberEmbedding,
     ratio_features,
 )
@@ -324,7 +324,7 @@ class Vocabulary:
 class EntityGroup:
     locations: Tensor
     categories: Tensor
-    numbers: dict[str, PackedNumber | PackedDecimal]
+    numbers: dict[str, NumberFeatures | DecimalFeatures]
 
 
 @dataclass(frozen=True)
@@ -356,17 +356,17 @@ class EntityBatch:
 
     def _pooled_to(self, device: torch.device) -> "EntityBatch":
         """Copy CPU fields together, avoiding hundreds of small device copies."""
-        def number_tensors(value: PackedNumber | PackedDecimal) -> tuple[Tensor, ...]:
-            if isinstance(value, PackedNumber):
-                return value.values, value.status, value.digits, value.sign, value.quantity
-            return value.status, value.digits, value.sign, value.scale, value.quantity
+        def number_tensors(value: NumberFeatures | DecimalFeatures) -> tuple[Tensor, ...]:
+            if isinstance(value, NumberFeatures):
+                return value.values, value.status, value.quantity
+            return value.status, value.quantity
 
         tensors = [self.mask, self.relations]
         for group in self.groups.values():
             tensors.extend((group.locations, group.categories))
             for number in group.numbers.values():
                 tensors.extend(number_tensors(number))
-        # Preserve each field's exact dtype, including int64 identities/digits.
+        # Preserve each field's exact dtype, including exact int64 identities and integer values.
         # The resulting views own the transferred pool through their storage.
         by_dtype: dict[tuple[torch.device, torch.dtype], list[Tensor]] = {}
         for tensor in tensors:
@@ -442,7 +442,7 @@ def collate(
                     )
                 ids.append(values[entity.categories[field]])
             category_rows.append(ids)
-        numeric: dict[str, PackedNumber | PackedDecimal] = {}
+        numeric: dict[str, NumberFeatures | DecimalFeatures] = {}
         for field in layout.numbers:
             number_values = [e.numbers[field] for e in entities]
             if field == "ascension" and any(
@@ -451,13 +451,13 @@ def collate(
             ):
                 raise ProtocolError("ascension outside exact embedding range")
             if field == "amount":
-                numeric[field] = DecimalCodec(SCALES.get(field, 10.0)).pack(
+                numeric[field] = DecimalCodec(SCALES.get(field, 10.0)).features(
                     [v.value for v in number_values], [v.status for v in number_values]
                 )
             else:
                 if any(v.value is not None and type(v.value) is not int for v in number_values):
                     raise ProtocolError("non-integer in integer field")
-                numeric[field] = NumberCodec(SCALES.get(field, 10.0)).pack(
+                numeric[field] = NumberCodec(SCALES.get(field, 10.0)).features(
                     [cast(int | None, v.value) for v in number_values],
                     [v.status for v in number_values],
                 )
@@ -546,7 +546,7 @@ class EntityEncoder(nn.Module):
             if 'context' not in batch.groups:
                 raise ProtocolError('map coordinates require current Act context')
         number_keys: list[str] = []
-        number_requests: list[tuple[SemanticNumberEmbedding, PackedNumber | PackedDecimal]] = []
+        number_requests: list[tuple[SemanticNumberEmbedding, NumberFeatures | DecimalFeatures]] = []
         for kind, group in batch.groups.items():
             for field in LAYOUTS[kind].numbers:
                 key = f'{kind}:{field}'
@@ -568,7 +568,7 @@ class EntityEncoder(nn.Module):
                 components.append(numbers[f'{kind}:{field}'])
             for numerator, denominator in RATIO_FIELDS.get(kind, ()):
                 num, denom = group.numbers[numerator], group.numbers[denominator]
-                assert isinstance(num, PackedNumber) and isinstance(denom, PackedNumber)
+                assert isinstance(num, NumberFeatures) and isinstance(denom, NumberFeatures)
                 components.append(ratio_features(num.to(device), denom.to(device)))
             vectors = self.projections[kind](torch.cat(components, dim=-1))
             locations = group.locations.to(device)

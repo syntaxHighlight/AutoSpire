@@ -1,0 +1,36 @@
+import torch
+
+for disable in (False, True):
+    name = 'audit_no_materialize' if disable else 'audit_default'
+    observations = []
+
+    def forward(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        return x * 2, x * 3, *(x.new_empty((2, 3)) for _ in range(5))
+
+    op = torch.library.custom_op(f'audit::{name}', mutates_args=())(forward)
+
+    def setup(ctx, inputs, output):
+        ctx.save_for_backward(inputs[0], *output[2:])
+        ctx.mark_non_differentiable(*output[2:])
+        if disable:
+            ctx.set_materialize_grads(False)
+
+    def backward(ctx, dy, dfinal, *workspace_grads):
+        observations.append({
+            'dy_none': dy is None,
+            'dfinal_none': dfinal is None,
+            'workspace': [None if g is None else {
+                'shape': list(g.shape), 'zeros': bool((g == 0).all()),
+                'bytes': g.numel() * g.element_size(), 'device': str(g.device)
+            } for g in workspace_grads]
+        })
+        x = ctx.saved_tensors[0]
+        return (torch.zeros_like(x) if dy is None else 2 * dy) + (torch.zeros_like(x) if dfinal is None else 3 * dfinal)
+
+    op.register_autograd(backward, setup_context=setup)
+    for target in (0, 1):
+        x = torch.ones(1, device='cpu', requires_grad=True)
+        results = op(x)
+        results[target].sum().backward()
+        print({'mode': name, 'target': target, 'num_outputs': len(results), 'x_grad': x.grad.tolist(), **observations[-1]})
+print({'torch': torch.__version__, 'used_devices': ['cpu']})

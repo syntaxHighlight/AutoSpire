@@ -1,0 +1,15 @@
+{
+  "torch": "2.14.1",
+  "bridge_source": "../cache-split/bridge.mm.txt",
+  "bridge_sha256": "ba1f6d076585b4f9e049800e5049149235d6e0cafaac2e54ece93a09a3f967e0",
+  "commands": [
+    "UV_CACHE_DIR=/tmp/autospire-uv-cache uv run --project . --no-sync python /tmp/autospire-audit-probes/pad_probe.py pad",
+    "UV_CACHE_DIR=/tmp/autospire-uv-cache uv run --project . --no-sync python /tmp/autospire-audit-probes/pad_probe.py cat",
+    "uv run --project . --no-sync python /tmp/autospire-select-audit.knC8LL/probe.py"
+  ],
+  "limitations": [
+    "Padding primitive replay includes real signatures and exact FP32 output/gradient checks; no full-update speed claim.",
+    "Select experiment is CPU only; positive self_cpu_memory_usage summed over events measures allocation traffic, not peak.",
+    "No production implementation was changed."
+  ]
+}

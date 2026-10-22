@@ -1,0 +1,77 @@
+Process:         python3.12 [2234]
+Path:            /Users/USER/*/python3.12
+Load Address:    0x10460c000
+Identifier:      python3.12
+Version:         ???
+Code Type:       ARM64
+Platform:        macOS
+Parent Process:  uv [2232]
+Target Type:     corpse (Roots Present)
+
+Date/Time:       2026-10-22 19:12:06.419 +0800
+Launch Time:     2026-10-22 19:10:44.441 +0800
+OS Version:      macOS 27.0.1 (26A434)
+Report Version:  7
+Analysis Tool:   /usr/bin/vmmap
+
+Physical footprint:         6.6G
+Physical footprint (peak):  6.6G
+Idle exit:                  untracked
+----
+
+ReadOnly portion of Libraries: Total=2.5G resident=541.7M(21%) swapped_out_or_unallocated=2.0G(79%)
+Writable regions: Total=4.5G written=453.5M(10%) resident=3.7G(83%) swapped_out=514.0M(11%) unallocated=289.8M(6%)
+
+                                VIRTUAL RESIDENT    DIRTY  SWAPPED VOLATILE   NONVOL    EMPTY   REGION
+REGION TYPE                        SIZE     SIZE     SIZE     SIZE     SIZE     SIZE     SIZE    COUNT (non-coalesced)
+===========                     ======= ========    =====  ======= ========   ======    =====  =======
+Activity Tracing                   256K      48K      48K       0K       0K      48K       0K        1
+Deferred Reclaim                  64.0M     160K     160K       0K       0K       0K       0K        1
+Dispatch Continuations           112.0M     384K     384K       0K       0K       0K       0K        1
+Dyld Private Memory                 32K      16K      16K      16K       0K       0K       0K        1
+Guard                            385.0G       0K       0K       0K       0K       0K       0K        1
+IOAccelerator                     2272K    2272K    2272K       0K       0K       0K       0K       48
+IOAccelerator (graphics)           2.6G     2.5G     2.5G    4992K       0K     2.5G    10.0M     3449
+IOKit                              336K      64K      64K       0K       0K      16K       0K       21
+IOSurface                          272K       0K       0K       0K       0K       0K       0K       17
+Malloc Guard Page                   32K       0K       0K       0K       0K       0K       0K        2         see MALLOC ZONE table below
+Malloc Large                     128.2M    92.2M    92.2M    33.9M       0K       0K       0K       16         see MALLOC ZONE table below
+Malloc Large (empty)             165.3M   162.5M   162.5M       0K       0K       0K       0K       20         see MALLOC ZONE table below
+Malloc Metadata                    336K     256K     256K       0K       0K       0K       0K        3         see MALLOC ZONE table below
+Malloc Metadata metadata          15.2M    14.2M    14.2M     144K       0K       0K       0K       30         see MALLOC ZONE table below
+Malloc Small                       3.3G     2.8G     2.8G   451.7M       0K       0K       0K      853         see MALLOC ZONE table below
+Malloc Small (empty)              8192K      16K      16K       0K       0K       0K       0K        2         see MALLOC ZONE table below
+Malloc Tiny                       4096K     240K     240K       0K       0K       0K       0K        1         see MALLOC ZONE table below
+OS Alloc Once                       48K      32K      32K       0K       0K       0K       0K        2
+Stack                             35.2M     336K     336K      16K       0K       0K       0K       10
+Stack (reserved)                   544K       0K       0K       0K       0K       0K       0K        1         reserved VM address space (unallocated)
+Stack Guard                       56.2M       0K       0K       0K       0K       0K       0K       11
+Untagged                         583.1M   554.8M   554.8M    28.2M       0K       0K       0K      587
+__AUTH                            2067K    1431K     107K     2304       0K       0K       0K      230
+__AUTH_CONST                      35.8M    18.2M       0K       0K       0K       0K       0K      416
+__CTF                               824      824       0K       0K       0K       0K       0K        1
+__DATA                            13.6M    7729K    3340K    1038K       0K       0K       0K      466
+__DATA_CONST                      30.0M    16.4M    2064K    3952K       0K       0K       0K      455
+__DATA_DIRTY                      2185K    1744K     475K     155K       0K       0K       0K      363
+__FONT_DATA                        2352     2352       0K       0K       0K       0K       0K        1
+__LINKEDIT                         1.7G    89.5M       0K       0K       0K       0K       0K       46
+__OBJC_RO                        118.0M    77.1M       0K       0K       0K       0K       0K        1
+__OBJC_RW                         2735K    2399K      47K       0K       0K       0K       0K        1
+__TEXT                           905.0M   452.2M       0K       0K       0K       0K       0K      536
+__TPRO_CONST                       132K     116K     112K       0K       0K       0K       0K        4
+mapped file                      314.4M    65.5M       0K       0K       0K       0K       0K        9
+owned unmapped (graphics)         94.0M    90.0M    90.0M       0K       0K       0K       0K       24
+page table in kernel              3541K    3541K    3541K       0K       0K       0K       0K        1
+shared memory                      656K     128K     128K      16K       0K       0K       0K        8
+unused but dirty shlib __DATA      341K     208K     208K     133K       0K       0K       0K      167
+===========                     ======= ========    =====  ======= ========   ======    =====  =======
+TOTAL                            395.2G     6.9G     6.2G   524.1M       0K     2.5G    10.0M     7807
+TOTAL, minus reserved VM space   395.2G     6.9G     6.2G   524.1M       0K     2.5G    10.0M     7807
+
+                                 VIRTUAL   RESIDENT      DIRTY    SWAPPED ALLOCATION      BYTES DIRTY+SWAP          REGION
+MALLOC ZONE                         SIZE       SIZE       SIZE       SIZE      COUNT  ALLOCATED  FRAG SIZE  % FRAG   COUNT
+===========                      =======  =========  =========  =========  =========  =========  =========  ======  ======
+DefaultMallocZone_0x104c00000       3.5G       2.9G       2.9G     485.8M   24416898       3.2G     225.9M      7%     900
+objc-class_rw_t_0x104cbc000          32K        32K        32K         0K        912        21K        11K     34%       2
+===========                      =======  =========  =========  =========  =========  =========  =========  ======  ======
+TOTAL                               3.5G       2.9G       2.9G     485.8M   24417810       3.2G     225.9M      7%     902

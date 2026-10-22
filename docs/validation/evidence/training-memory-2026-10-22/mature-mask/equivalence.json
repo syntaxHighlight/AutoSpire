@@ -1,0 +1,30 @@
+[
+  {
+    "dtype": "torch.float32",
+    "noncontiguous": false,
+    "broadcast": true,
+    "vmap": true,
+    "output_and_gradients": "exact"
+  },
+  {
+    "dtype": "torch.float32",
+    "noncontiguous": true,
+    "broadcast": true,
+    "vmap": true,
+    "output_and_gradients": "exact"
+  },
+  {
+    "dtype": "torch.bfloat16",
+    "noncontiguous": false,
+    "broadcast": true,
+    "vmap": true,
+    "output_and_gradients": "exact"
+  },
+  {
+    "dtype": "torch.bfloat16",
+    "noncontiguous": true,
+    "broadcast": true,
+    "vmap": true,
+    "output_and_gradients": "exact"
+  }
+]

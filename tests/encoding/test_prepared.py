@@ -20,7 +20,7 @@ from encoding.scene_encoder import SceneInputEncoder
 from encoding.scene_input import SceneInput, SceneInputAdapter
 from encoding.tensors import LAYOUTS, Vocabulary, collate
 from game.actions import ActionSpace
-from game.numbers import DecimalCodec, NumberCodec, PackedDecimal, PackedNumber
+from game.numbers import DecimalCodec, DecimalFeatures, NumberCodec, NumberFeatures
 from game.observation import Number, ObservationAdapter, ProtocolError, Relation, integer
 from game.wire import Availability
 from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
@@ -202,8 +202,8 @@ def test_batch_packs_each_field_once_across_scenes_and_entity_kinds() -> None:
     expected = collate([s.to_observation() for s in scenes], vocabulary)
     with (
         patch('encoding.tensors.collate', side_effect=AssertionError('collate during batching')),
-        patch.object(NumberCodec, 'pack', autospec=True, side_effect=NumberCodec.pack) as int_pack,
-        patch.object(DecimalCodec, 'pack', autospec=True, side_effect=DecimalCodec.pack) as dec_pack,
+        patch.object(NumberCodec, 'features', autospec=True, side_effect=NumberCodec.features) as int_pack,
+        patch.object(DecimalCodec, 'features', autospec=True, side_effect=DecimalCodec.features) as dec_pack,
     ):
         actual = batch_prepared(packed, vocabulary)
     numeric_fields = {field for kind in expected.groups for field in LAYOUTS[kind].numbers}
@@ -228,8 +228,8 @@ def test_batch_packs_each_field_once_across_scenes_and_entity_kinds() -> None:
         for name, number in group.numbers.items():
             reference = other.numbers[name]
             assert type(number) is type(reference)
-            decimal_seen |= isinstance(number, PackedDecimal)
-            assert isinstance(number, (PackedNumber, PackedDecimal))
+            decimal_seen |= isinstance(number, DecimalFeatures)
+            assert isinstance(number, (NumberFeatures, DecimalFeatures))
             for field in fields(number):
                 torch.testing.assert_close(getattr(number, field.name), getattr(reference, field.name),
                                            rtol=0, atol=0)

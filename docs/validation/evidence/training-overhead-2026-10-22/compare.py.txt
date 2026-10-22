@@ -1,0 +1,51 @@
+"""Compare the bounded before/after training windows and final states."""
+import argparse
+import json
+import math
+from pathlib import Path
+import torch
+
+parser=argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--first-update',action='store_true')
+args=parser.parse_args()
+suffix='-repeat' if args.first_update else ''
+state_suffix='-first' if args.first_update else ''
+root=Path('docs/validation/evidence/training-overhead-2026-10-22')
+before=json.loads((root/f'baseline{suffix}.json').read_text())
+after=json.loads((root/f'candidate{suffix}.json').read_text())
+assert before['status']==after['status']=='complete'
+for field in ('dataset_fingerprint','vocabulary','selected','sequence','config','environment'):
+    assert before[field]==after[field], field
+steps=[]
+for left,right in zip(before['samples'],after['samples'],strict=True):
+    for key in ('effective_actions','value_count','value_position_count','updated'):
+        assert left['details'][key]==right['details'][key],key
+    steps.append(dict(number=left['number'],plan_index=left['plan_index'],
+        before_seconds=left['end_to_end_seconds'],after_seconds=right['end_to_end_seconds'],
+        before_footprint_gib=left['memory']['physical_footprint_bytes']/2**30,
+        after_footprint_gib=right['memory']['physical_footprint_bytes']/2**30,
+        loss_abs_error=abs(left['details']['loss']-right['details']['loss']),
+        value_loss_abs_error=abs(left['details']['value_loss']-right['details']['value_loss'])))
+a=torch.load(f'/tmp/autospire-overhead-baseline{state_suffix}-state.pt',weights_only=True,map_location='cpu')
+b=torch.load(f'/tmp/autospire-overhead-candidate{state_suffix}-state.pt',weights_only=True,map_location='cpu')
+metrics={}
+for group in ('parameters','gradients'):
+    assert a[group].keys()==b[group].keys()
+    numerator=denominator=maximum=0.
+    changed=0
+    for name in a[group]:
+        x,y=a[group][name].double(),b[group][name].double()
+        assert torch.isfinite(x).all() and torch.isfinite(y).all(),name
+        d=x-y
+        numerator+=d.square().sum().item()
+        denominator+=x.square().sum().item()
+        maximum=max(maximum,d.abs().max().item() if d.numel() else 0.)
+        changed+=int(not torch.equal(x,y))
+    metrics[group]=dict(tensors=len(a[group]),changed_tensors=changed,
+        relative_l2=math.sqrt(numerator/max(denominator,1e-30)),max_absolute_error=maximum)
+result=dict(same_data_config_environment=True,steps=steps,final_state=metrics,
+    before_seconds=sum(s['before_seconds'] for s in steps),
+    after_seconds=sum(s['after_seconds'] for s in steps),
+    note='End-of-update footprint, not peak. Bounded optimizer updates, not long-term quality evidence.')
+(root/f'comparison{state_suffix}.json').write_text(json.dumps(result,indent=2)+'\n')
+print(json.dumps(result,indent=2))

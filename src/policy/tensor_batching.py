@@ -14,14 +14,23 @@ class _PadRowsContext(FunctionCtx):
 
 class _PadRows(torch.autograd.Function):
     @staticmethod
-    def forward(padding_value: float, *rows: Tensor) -> Tensor:
-        result: Tensor = nn.utils.rnn.pad_sequence(list(rows), batch_first=True,
-                                                  padding_value=padding_value)
+    def forward(padding_value: float, length: int | None, *rows: Tensor) -> Tensor:
+        if length is not None:
+            if not rows:
+                raise ValueError('row batching requires at least one row')
+            if length < max(row.shape[0] for row in rows):
+                raise ValueError('row bucket cannot truncate input rows')
+            result = rows[0].new_full((len(rows), length, *rows[0].shape[1:]), padding_value)
+            for target, row in zip(result.unbind(0), rows, strict=True):
+                target[:len(row)].copy_(row)
+            return result
+        result = nn.utils.rnn.pad_sequence(list(rows), batch_first=True,
+                                          padding_value=padding_value)
         return result
 
     @staticmethod
     def setup_context(ctx: _PadRowsContext, inputs: tuple[object, ...], output: Tensor) -> None:
-        rows = tuple(value for value in inputs[1:] if isinstance(value, Tensor))
+        rows = tuple(value for value in inputs[2:] if isinstance(value, Tensor))
         ctx.lengths = tuple(row.shape[0] for row in rows)
         ctx.dtypes = tuple(row.dtype for row in rows)
 
@@ -32,16 +41,18 @@ class _PadRows(torch.autograd.Function):
         # input dtype when native forward converted it to the first row's dtype.
         gradients = tuple(row[:length] if row.dtype == dtype else row[:length].to(dtype=dtype)
                           for row, length, dtype in zip(rows, ctx.lengths, ctx.dtypes, strict=True))
-        return (None, *gradients)
+        return (None, None, *gradients)
 
 
-def _pad_rows(rows: Sequence[Tensor], padding_value: float = 0.0) -> Tensor:
+def _pad_rows(rows: Sequence[Tensor], padding_value: float = 0.0, *,
+              length: int | None = None) -> Tensor:
     """Stack a nonempty batch, padding only each row's leading dimension.
 
-    Keep native ``pad_sequence`` forward, including its first-row dtype and
-    zero-length semantics. Its native backward copies a full padded batch for
+    Without a bucket length, keep native ``pad_sequence`` forward, including
+    its first-row dtype and zero-length semantics. An explicit bucket allocates
+    the final size directly. Native backward copies a full padded batch for
     each input row; this linear operation only needs to unbind and crop each
     row's gradient. No input tensors need to be saved for backward.
     """
-    result: Tensor = _PadRows.apply(padding_value, *rows)
+    result: Tensor = _PadRows.apply(padding_value, length, *rows)
     return result

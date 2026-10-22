@@ -1,0 +1,1748 @@
+{
+  "status": "complete",
+  "pid": 2234,
+  "records": [
+    {
+      "label": "python_before_torch",
+      "memory": {
+        "current_rss_bytes": 28311552,
+        "physical_footprint_bytes": 15974880
+      },
+      "vmmap": {
+        "file": "python_before_torch.vmmap.txt",
+        "returncode": 0
+      }
+    },
+    {
+      "label": "imports_and_mps_init",
+      "memory": {
+        "current_rss_bytes": 333758464,
+        "physical_footprint_bytes": 276792328,
+        "mps_allocated_bytes": 0,
+        "mps_driver_bytes": 475136
+      },
+      "vmmap": {
+        "file": "imports_and_mps_init.vmmap.txt",
+        "returncode": 0
+      }
+    },
+    {
+      "label": "dataset_metadata",
+      "memory": {
+        "current_rss_bytes": 491094016,
+        "physical_footprint_bytes": 411272416,
+        "mps_allocated_bytes": 0,
+        "mps_driver_bytes": 475136
+      },
+      "vmmap": {
+        "file": "dataset_metadata.vmmap.txt",
+        "returncode": 0
+      }
+    },
+    {
+      "label": "model_before_update",
+      "memory": {
+        "current_rss_bytes": 521453568,
+        "physical_footprint_bytes": 573408600,
+        "mps_allocated_bytes": 21185792,
+        "mps_driver_bytes": 50823168
+      },
+      "tensor_inventory": {
+        "tensors": 455,
+        "unique_storages": 455,
+        "storage_bytes": {
+          "mps:0": 21130048
+        }
+      },
+      "vmmap": {
+        "file": "model_before_update.vmmap.txt",
+        "returncode": 0
+      }
+    },
+    {
+      "label": "update_0_inputs",
+      "memory": {
+        "current_rss_bytes": 2330525696,
+        "physical_footprint_bytes": 2297219688,
+        "mps_allocated_bytes": 21185792,
+        "mps_driver_bytes": 50806784
+      },
+      "tensor_inventory": {
+        "tensors": 978916,
+        "unique_storages": 240333,
+        "storage_bytes": {
+          "cpu": 269361946
+        }
+      },
+      "vmmap": {
+        "file": "update_0_inputs.vmmap.txt",
+        "returncode": 0
+      }
+    },
+    {
+      "label": "update_0_forward_1",
+      "memory": {
+        "current_rss_bytes": 2445033472,
+        "physical_footprint_bytes": 2384186056,
+        "mps_allocated_bytes": 21186048,
+        "mps_driver_bytes": 50806784
+      }
+    },
+    {
+      "label": "update_0_backward_1",
+      "memory": {
+        "current_rss_bytes": 2994864128,
+        "physical_footprint_bytes": 3084914120,
+        "mps_allocated_bytes": 113336832,
+        "mps_driver_bytes": 272728064
+      }
+    },
+    {
+      "label": "update_0_forward_2",
+      "memory": {
+        "current_rss_bytes": 2676785152,
+        "physical_footprint_bytes": 3215904032,
+        "mps_allocated_bytes": 42740736,
+        "mps_driver_bytes": 790495232
+      }
+    },
+    {
+      "label": "update_0_backward_2",
+      "memory": {
+        "current_rss_bytes": 3295035392,
+        "physical_footprint_bytes": 3948842800,
+        "mps_allocated_bytes": 612521216,
+        "mps_driver_bytes": 912556032
+      }
+    },
+    {
+      "label": "update_0_forward_3",
+      "memory": {
+        "current_rss_bytes": 2283520000,
+        "physical_footprint_bytes": 5558145008,
+        "mps_allocated_bytes": 42740736,
+        "mps_driver_bytes": 2539929600
+      }
+    },
+    {
+      "label": "update_0_backward_3",
+      "memory": {
+        "current_rss_bytes": 2732916736,
+        "physical_footprint_bytes": 5844734272,
+        "mps_allocated_bytes": 507160320,
+        "mps_driver_bytes": 2540519424
+      }
+    },
+    {
+      "label": "update_0_forward_4",
+      "memory": {
+        "current_rss_bytes": 2809217024,
+        "physical_footprint_bytes": 6040998280,
+        "mps_allocated_bytes": 42740736,
+        "mps_driver_bytes": 2569846784
+      }
+    },
+    {
+      "label": "update_0_backward_4",
+      "memory": {
+        "current_rss_bytes": 3037691904,
+        "physical_footprint_bytes": 6102176232,
+        "mps_allocated_bytes": 346844928,
+        "mps_driver_bytes": 2570305536
+      }
+    },
+    {
+      "label": "update_0_forward_5",
+      "memory": {
+        "current_rss_bytes": 3107389440,
+        "physical_footprint_bytes": 6234264088,
+        "mps_allocated_bytes": 42740736,
+        "mps_driver_bytes": 2575810560
+      }
+    },
+    {
+      "label": "update_0_backward_5",
+      "memory": {
+        "current_rss_bytes": 3396714496,
+        "physical_footprint_bytes": 6331142800,
+        "mps_allocated_bytes": 512628736,
+        "mps_driver_bytes": 2576416768
+      }
+    },
+    {
+      "label": "update_0_forward_6",
+      "memory": {
+        "current_rss_bytes": 3509551104,
+        "physical_footprint_bytes": 6547493616,
+        "mps_allocated_bytes": 42740736,
+        "mps_driver_bytes": 2592669696
+      }
+    },
+    {
+      "label": "update_0_backward_6",
+      "memory": {
+        "current_rss_bytes": 3711270912,
+        "physical_footprint_bytes": 6616453920,
+        "mps_allocated_bytes": 567196416,
+        "mps_driver_bytes": 2593046528
+      }
+    },
+    {
+      "label": "update_0_forward_7",
+      "memory": {
+        "current_rss_bytes": 3676618752,
+        "physical_footprint_bytes": 6529012512,
+        "mps_allocated_bytes": 42740736,
+        "mps_driver_bytes": 2603008000
+      }
+    },
+    {
+      "label": "update_0_backward_7",
+      "memory": {
+        "current_rss_bytes": 3944873984,
+        "physical_footprint_bytes": 6571299712,
+        "mps_allocated_bytes": 545034752,
+        "mps_driver_bytes": 2603483136
+      }
+    },
+    {
+      "label": "update_0_forward_8",
+      "memory": {
+        "current_rss_bytes": 4001988608,
+        "physical_footprint_bytes": 6735041456,
+        "mps_allocated_bytes": 42740736,
+        "mps_driver_bytes": 2643705856
+      }
+    },
+    {
+      "label": "update_0_backward_8",
+      "memory": {
+        "current_rss_bytes": 4231692288,
+        "physical_footprint_bytes": 6976640088,
+        "mps_allocated_bytes": 267679488,
+        "mps_driver_bytes": 2643902464
+      }
+    },
+    {
+      "label": "update_0_reduction_1",
+      "memory": {
+        "current_rss_bytes": 4268802048,
+        "physical_footprint_bytes": 7067112584,
+        "mps_allocated_bytes": 42740736,
+        "mps_driver_bytes": 2653798400
+      }
+    },
+    {
+      "label": "update_0_optimizer_1",
+      "memory": {
+        "current_rss_bytes": 4269670400,
+        "physical_footprint_bytes": 7067489416,
+        "mps_allocated_bytes": 42740992,
+        "mps_driver_bytes": 2653798400
+      }
+    },
+    {
+      "label": "update_0_complete_1",
+      "memory": {
+        "current_rss_bytes": 4310892544,
+        "physical_footprint_bytes": 7107466400,
+        "mps_allocated_bytes": 64872192,
+        "mps_driver_bytes": 2653798400
+      }
+    },
+    {
+      "label": "update_0_finished",
+      "memory": {
+        "current_rss_bytes": 4310892544,
+        "physical_footprint_bytes": 7107466400,
+        "mps_allocated_bytes": 64871680,
+        "mps_driver_bytes": 2653798400
+      },
+      "tensor_inventory": {
+        "parameters": {
+          "tensors": 455,
+          "unique_storages": 455,
+          "storage_bytes": {
+            "mps:0": 21130048
+          }
+        },
+        "gradients": {
+          "tensors": 444,
+          "unique_storages": 444,
+          "storage_bytes": {
+            "mps:0": 21118832
+          }
+        },
+        "optimizer_state": {
+          "tensors": 1000,
+          "unique_storages": 1000,
+          "storage_bytes": {
+            "mps:0": 21852256,
+            "cpu": 1112
+          }
+        }
+      },
+      "vmmap": {
+        "file": "update_0_finished.vmmap.txt",
+        "returncode": 0
+      }
+    },
+    {
+      "label": "update_0_inputs_deleted",
+      "memory": {
+        "current_rss_bytes": 4141776896,
+        "physical_footprint_bytes": 6449419304,
+        "mps_allocated_bytes": 64871680,
+        "mps_driver_bytes": 2653798400
+      }
+    },
+    {
+      "label": "update_1_inputs",
+      "memory": {
+        "current_rss_bytes": 4758781952,
+        "physical_footprint_bytes": 7005656392,
+        "mps_allocated_bytes": 64871680,
+        "mps_driver_bytes": 2647506944
+      },
+      "tensor_inventory": {
+        "tensors": 978916,
+        "unique_storages": 240333,
+        "storage_bytes": {
+          "cpu": 269361946
+        }
+      }
+    },
+    {
+      "label": "update_1_forward_1",
+      "memory": {
+        "current_rss_bytes": 4758913024,
+        "physical_footprint_bytes": 7089919304,
+        "mps_allocated_bytes": 43317248,
+        "mps_driver_bytes": 2647506944
+      }
+    },
+    {
+      "label": "update_1_backward_1",
+      "memory": {
+        "current_rss_bytes": 4772528128,
+        "physical_footprint_bytes": 7106237768,
+        "mps_allocated_bytes": 130028544,
+        "mps_driver_bytes": 2649604096
+      }
+    },
+    {
+      "label": "update_1_forward_2",
+      "memory": {
+        "current_rss_bytes": 4780982272,
+        "physical_footprint_bytes": 7126996296,
+        "mps_allocated_bytes": 64871936,
+        "mps_driver_bytes": 2649604096
+      }
+    },
+    {
+      "label": "update_1_backward_2",
+      "memory": {
+        "current_rss_bytes": 4854071296,
+        "physical_footprint_bytes": 7146804552,
+        "mps_allocated_bytes": 624068352,
+        "mps_driver_bytes": 2649604096
+      }
+    },
+    {
+      "label": "update_1_forward_3",
+      "memory": {
+        "current_rss_bytes": 4970184704,
+        "physical_footprint_bytes": 7340938664,
+        "mps_allocated_bytes": 64871936,
+        "mps_driver_bytes": 2662187008
+      }
+    },
+    {
+      "label": "update_1_backward_3",
+      "memory": {
+        "current_rss_bytes": 4970725376,
+        "physical_footprint_bytes": 7246861736,
+        "mps_allocated_bytes": 524343552,
+        "mps_driver_bytes": 2662187008
+      }
+    },
+    {
+      "label": "update_1_forward_4",
+      "memory": {
+        "current_rss_bytes": 4971282432,
+        "physical_footprint_bytes": 7311840680,
+        "mps_allocated_bytes": 64871936,
+        "mps_driver_bytes": 2662187008
+      }
+    },
+    {
+      "label": "update_1_backward_4",
+      "memory": {
+        "current_rss_bytes": 4937908224,
+        "physical_footprint_bytes": 7211734440,
+        "mps_allocated_bytes": 368451840,
+        "mps_driver_bytes": 2662187008
+      }
+    },
+    {
+      "label": "update_1_forward_5",
+      "memory": {
+        "current_rss_bytes": 4938186752,
+        "physical_footprint_bytes": 7268701608,
+        "mps_allocated_bytes": 64871936,
+        "mps_driver_bytes": 2662187008
+      }
+    },
+    {
+      "label": "update_1_backward_5",
+      "memory": {
+        "current_rss_bytes": 4938366976,
+        "physical_footprint_bytes": 7219123624,
+        "mps_allocated_bytes": 531548672,
+        "mps_driver_bytes": 2662187008
+      }
+    },
+    {
+      "label": "update_1_forward_6",
+      "memory": {
+        "current_rss_bytes": 4938711040,
+        "physical_footprint_bytes": 7280072104,
+        "mps_allocated_bytes": 64871936,
+        "mps_driver_bytes": 2662187008
+      }
+    },
+    {
+      "label": "update_1_backward_6",
+      "memory": {
+        "current_rss_bytes": 4938874880,
+        "physical_footprint_bytes": 7214044584,
+        "mps_allocated_bytes": 582544640,
+        "mps_driver_bytes": 2662187008
+      }
+    },
+    {
+      "label": "update_1_forward_7",
+      "memory": {
+        "current_rss_bytes": 4941119488,
+        "physical_footprint_bytes": 7207949736,
+        "mps_allocated_bytes": 64871936,
+        "mps_driver_bytes": 2662187008
+      }
+    },
+    {
+      "label": "update_1_backward_7",
+      "memory": {
+        "current_rss_bytes": 4941414400,
+        "physical_footprint_bytes": 7218861480,
+        "mps_allocated_bytes": 563266560,
+        "mps_driver_bytes": 2662187008
+      }
+    },
+    {
+      "label": "update_1_forward_8",
+      "memory": {
+        "current_rss_bytes": 4941529088,
+        "physical_footprint_bytes": 7313069480,
+        "mps_allocated_bytes": 64871936,
+        "mps_driver_bytes": 2687352832
+      }
+    },
+    {
+      "label": "update_1_backward_8",
+      "memory": {
+        "current_rss_bytes": 4941594624,
+        "physical_footprint_bytes": 7313331624,
+        "mps_allocated_bytes": 289941760,
+        "mps_driver_bytes": 2687352832
+      }
+    },
+    {
+      "label": "update_1_reduction_1",
+      "memory": {
+        "current_rss_bytes": 4941660160,
+        "physical_footprint_bytes": 7282726312,
+        "mps_allocated_bytes": 64871936,
+        "mps_driver_bytes": 2687352832
+      }
+    },
+    {
+      "label": "update_1_optimizer_1",
+      "memory": {
+        "current_rss_bytes": 4941660160,
+        "physical_footprint_bytes": 7282726312,
+        "mps_allocated_bytes": 64872192,
+        "mps_driver_bytes": 2687352832
+      }
+    },
+    {
+      "label": "update_1_complete_1",
+      "memory": {
+        "current_rss_bytes": 4941660160,
+        "physical_footprint_bytes": 7282726312,
+        "mps_allocated_bytes": 64872192,
+        "mps_driver_bytes": 2687352832
+      }
+    },
+    {
+      "label": "update_1_finished",
+      "memory": {
+        "current_rss_bytes": 4941627392,
+        "physical_footprint_bytes": 7282693544,
+        "mps_allocated_bytes": 64871680,
+        "mps_driver_bytes": 2687352832
+      },
+      "tensor_inventory": {
+        "parameters": {
+          "tensors": 455,
+          "unique_storages": 455,
+          "storage_bytes": {
+            "mps:0": 21130048
+          }
+        },
+        "gradients": {
+          "tensors": 444,
+          "unique_storages": 444,
+          "storage_bytes": {
+            "mps:0": 21118832
+          }
+        },
+        "optimizer_state": {
+          "tensors": 1000,
+          "unique_storages": 1000,
+          "storage_bytes": {
+            "mps:0": 21852256,
+            "cpu": 1112
+          }
+        }
+      }
+    },
+    {
+      "label": "update_1_inputs_deleted",
+      "memory": {
+        "current_rss_bytes": 4404936704,
+        "physical_footprint_bytes": 6211196040,
+        "mps_allocated_bytes": 64871680,
+        "mps_driver_bytes": 2687352832
+      }
+    },
+    {
+      "label": "update_2_inputs",
+      "memory": {
+        "current_rss_bytes": 4982390784,
+        "physical_footprint_bytes": 6644127168,
+        "mps_allocated_bytes": 64871680,
+        "mps_driver_bytes": 2681061376
+      },
+      "tensor_inventory": {
+        "tensors": 978916,
+        "unique_storages": 240333,
+        "storage_bytes": {
+          "cpu": 269361946
+        }
+      }
+    },
+    {
+      "label": "update_2_forward_1",
+      "memory": {
+        "current_rss_bytes": 4982521856,
+        "physical_footprint_bytes": 6728390080,
+        "mps_allocated_bytes": 43317248,
+        "mps_driver_bytes": 2681061376
+      }
+    },
+    {
+      "label": "update_2_backward_1",
+      "memory": {
+        "current_rss_bytes": 4984602624,
+        "physical_footprint_bytes": 6744970688,
+        "mps_allocated_bytes": 130028544,
+        "mps_driver_bytes": 2683158528
+      }
+    },
+    {
+      "label": "update_2_forward_2",
+      "memory": {
+        "current_rss_bytes": 4984602624,
+        "physical_footprint_bytes": 6763730368,
+        "mps_allocated_bytes": 64871936,
+        "mps_driver_bytes": 2683158528
+      }
+    },
+    {
+      "label": "update_2_backward_2",
+      "memory": {
+        "current_rss_bytes": 4993597440,
+        "physical_footprint_bytes": 6771496384,
+        "mps_allocated_bytes": 623675136,
+        "mps_driver_bytes": 2683158528
+      }
+    },
+    {
+      "label": "update_2_forward_3",
+      "memory": {
+        "current_rss_bytes": 4994121728,
+        "physical_footprint_bytes": 6862607808,
+        "mps_allocated_bytes": 64871936,
+        "mps_driver_bytes": 2687352832
+      }
+    },
+    {
+      "label": "update_2_backward_3",
+      "memory": {
+        "current_rss_bytes": 4994351104,
+        "physical_footprint_bytes": 6773495232,
+        "mps_allocated_bytes": 524245248,
+        "mps_driver_bytes": 2687352832
+      }
+    },
+    {
+      "label": "update_2_forward_4",
+      "memory": {
+        "current_rss_bytes": 4994383872,
+        "physical_footprint_bytes": 6839768512,
+        "mps_allocated_bytes": 64871936,
+        "mps_driver_bytes": 2687352832
+      }
+    },
+    {
+      "label": "update_2_backward_4",
+      "memory": {
+        "current_rss_bytes": 4994514944,
+        "physical_footprint_bytes": 6773102016,
+        "mps_allocated_bytes": 368582912,
+        "mps_driver_bytes": 2687352832
+      }
+    },
+    {
+      "label": "update_2_forward_5",
+      "memory": {
+        "current_rss_bytes": 4994646016,
+        "physical_footprint_bytes": 6830904768,
+        "mps_allocated_bytes": 64871936,
+        "mps_driver_bytes": 2687352832
+      }
+    },
+    {
+      "label": "update_2_backward_5",
+      "memory": {
+        "current_rss_bytes": 4978016256,
+        "physical_footprint_bytes": 6764205504,
+        "mps_allocated_bytes": 530958848,
+        "mps_driver_bytes": 2687352832
+      }
+    },
+    {
+      "label": "update_2_forward_6",
+      "memory": {
+        "current_rss_bytes": 4978065408,
+        "physical_footprint_bytes": 6826005952,
+        "mps_allocated_bytes": 64871936,
+        "mps_driver_bytes": 2687352832
+      }
+    },
+    {
+      "label": "update_2_backward_6",
+      "memory": {
+        "current_rss_bytes": 4978212864,
+        "physical_footprint_bytes": 6759388608,
+        "mps_allocated_bytes": 582872320,
+        "mps_driver_bytes": 2687352832
+      }
+    },
+    {
+      "label": "update_2_forward_7",
+      "memory": {
+        "current_rss_bytes": 4978819072,
+        "physical_footprint_bytes": 6845437376,
+        "mps_allocated_bytes": 64871936,
+        "mps_driver_bytes": 2687352832
+      }
+    },
+    {
+      "label": "update_2_backward_7",
+      "memory": {
+        "current_rss_bytes": 4978966528,
+        "physical_footprint_bytes": 6762894784,
+        "mps_allocated_bytes": 563823616,
+        "mps_driver_bytes": 2687352832
+      }
+    },
+    {
+      "label": "update_2_forward_8",
+      "memory": {
+        "current_rss_bytes": 4978982912,
+        "physical_footprint_bytes": 6848665024,
+        "mps_allocated_bytes": 64871936,
+        "mps_driver_bytes": 2704130048
+      }
+    },
+    {
+      "label": "update_2_backward_8",
+      "memory": {
+        "current_rss_bytes": 4979048448,
+        "physical_footprint_bytes": 6848976320,
+        "mps_allocated_bytes": 289941760,
+        "mps_driver_bytes": 2704130048
+      }
+    },
+    {
+      "label": "update_2_reduction_1",
+      "memory": {
+        "current_rss_bytes": 4979064832,
+        "physical_footprint_bytes": 6818223552,
+        "mps_allocated_bytes": 64871936,
+        "mps_driver_bytes": 2704130048
+      }
+    },
+    {
+      "label": "update_2_optimizer_1",
+      "memory": {
+        "current_rss_bytes": 4979064832,
+        "physical_footprint_bytes": 6818223552,
+        "mps_allocated_bytes": 64872192,
+        "mps_driver_bytes": 2704130048
+      }
+    },
+    {
+      "label": "update_2_complete_1",
+      "memory": {
+        "current_rss_bytes": 4979064832,
+        "physical_footprint_bytes": 6818223552,
+        "mps_allocated_bytes": 64872192,
+        "mps_driver_bytes": 2704130048
+      }
+    },
+    {
+      "label": "update_2_finished",
+      "memory": {
+        "current_rss_bytes": 4979032064,
+        "physical_footprint_bytes": 6818190784,
+        "mps_allocated_bytes": 64871680,
+        "mps_driver_bytes": 2704130048
+      },
+      "tensor_inventory": {
+        "parameters": {
+          "tensors": 455,
+          "unique_storages": 455,
+          "storage_bytes": {
+            "mps:0": 21130048
+          }
+        },
+        "gradients": {
+          "tensors": 444,
+          "unique_storages": 444,
+          "storage_bytes": {
+            "mps:0": 21118832
+          }
+        },
+        "optimizer_state": {
+          "tensors": 1000,
+          "unique_storages": 1000,
+          "storage_bytes": {
+            "mps:0": 21852256,
+            "cpu": 1112
+          }
+        }
+      }
+    },
+    {
+      "label": "update_2_inputs_deleted",
+      "memory": {
+        "current_rss_bytes": 4933206016,
+        "physical_footprint_bytes": 6772364736,
+        "mps_allocated_bytes": 64871680,
+        "mps_driver_bytes": 2704130048
+      }
+    },
+    {
+      "label": "update_3_inputs",
+      "memory": {
+        "current_rss_bytes": 5202608128,
+        "physical_footprint_bytes": 6897374824,
+        "mps_allocated_bytes": 64871680,
+        "mps_driver_bytes": 2697838592
+      },
+      "tensor_inventory": {
+        "tensors": 1013054,
+        "unique_storages": 249066,
+        "storage_bytes": {
+          "cpu": 306238667
+        }
+      }
+    },
+    {
+      "label": "update_3_forward_1",
+      "memory": {
+        "current_rss_bytes": 5202788352,
+        "physical_footprint_bytes": 6981703296,
+        "mps_allocated_bytes": 43317248,
+        "mps_driver_bytes": 2697838592
+      }
+    },
+    {
+      "label": "update_3_backward_1",
+      "memory": {
+        "current_rss_bytes": 5338808320,
+        "physical_footprint_bytes": 7145428704,
+        "mps_allocated_bytes": 662330880,
+        "mps_driver_bytes": 2700689408
+      }
+    },
+    {
+      "label": "update_3_forward_2",
+      "memory": {
+        "current_rss_bytes": 5456642048,
+        "physical_footprint_bytes": 7388157760,
+        "mps_allocated_bytes": 65403648,
+        "mps_driver_bytes": 2740666368
+      }
+    },
+    {
+      "label": "update_3_backward_2",
+      "memory": {
+        "current_rss_bytes": 5735530496,
+        "physical_footprint_bytes": 7570921520,
+        "mps_allocated_bytes": 653280256,
+        "mps_driver_bytes": 2741075968
+      }
+    },
+    {
+      "label": "update_3_forward_3",
+      "memory": {
+        "current_rss_bytes": 4679172096,
+        "physical_footprint_bytes": 10808318216,
+        "mps_allocated_bytes": 65428992,
+        "mps_driver_bytes": 5062115328
+      }
+    },
+    {
+      "label": "update_3_backward_3",
+      "memory": {
+        "current_rss_bytes": 4855988224,
+        "physical_footprint_bytes": 10817870160,
+        "mps_allocated_bytes": 775278336,
+        "mps_driver_bytes": 5062623232
+      }
+    },
+    {
+      "label": "update_3_forward_4",
+      "memory": {
+        "current_rss_bytes": 5093687296,
+        "physical_footprint_bytes": 11163589088,
+        "mps_allocated_bytes": 65428992,
+        "mps_driver_bytes": 5078401024
+      }
+    },
+    {
+      "label": "update_3_backward_4",
+      "memory": {
+        "current_rss_bytes": 5215191040,
+        "physical_footprint_bytes": 11061647912,
+        "mps_allocated_bytes": 573014528,
+        "mps_driver_bytes": 5078859776
+      }
+    },
+    {
+      "label": "update_3_forward_5",
+      "memory": {
+        "current_rss_bytes": 5263818752,
+        "physical_footprint_bytes": 11244640832,
+        "mps_allocated_bytes": 65436416,
+        "mps_driver_bytes": 5095768064
+      }
+    },
+    {
+      "label": "update_3_backward_5",
+      "memory": {
+        "current_rss_bytes": 5653364736,
+        "physical_footprint_bytes": 11170749040,
+        "mps_allocated_bytes": 588855552,
+        "mps_driver_bytes": 5096046592
+      }
+    },
+    {
+      "label": "update_3_forward_6",
+      "memory": {
+        "current_rss_bytes": 5663752192,
+        "physical_footprint_bytes": 11358984864,
+        "mps_allocated_bytes": 65436416,
+        "mps_driver_bytes": 5102993408
+      }
+    },
+    {
+      "label": "update_3_backward_6",
+      "memory": {
+        "current_rss_bytes": 5753094144,
+        "physical_footprint_bytes": 11298871992,
+        "mps_allocated_bytes": 672254976,
+        "mps_driver_bytes": 5103271936
+      }
+    },
+    {
+      "label": "update_3_reduction_1",
+      "memory": {
+        "current_rss_bytes": 5542526976,
+        "physical_footprint_bytes": 11516648168,
+        "mps_allocated_bytes": 65436416,
+        "mps_driver_bytes": 5105057792
+      }
+    },
+    {
+      "label": "update_3_optimizer_1",
+      "memory": {
+        "current_rss_bytes": 5542658048,
+        "physical_footprint_bytes": 11516648168,
+        "mps_allocated_bytes": 65436672,
+        "mps_driver_bytes": 5105057792
+      }
+    },
+    {
+      "label": "update_3_complete_1",
+      "memory": {
+        "current_rss_bytes": 5543690240,
+        "physical_footprint_bytes": 11516664552,
+        "mps_allocated_bytes": 65446656,
+        "mps_driver_bytes": 5105057792
+      }
+    },
+    {
+      "label": "update_3_finished",
+      "memory": {
+        "current_rss_bytes": 5543673856,
+        "physical_footprint_bytes": 11516648168,
+        "mps_allocated_bytes": 65446144,
+        "mps_driver_bytes": 5105057792
+      },
+      "tensor_inventory": {
+        "parameters": {
+          "tensors": 455,
+          "unique_storages": 455,
+          "storage_bytes": {
+            "mps:0": 21130048
+          }
+        },
+        "gradients": {
+          "tensors": 452,
+          "unique_storages": 452,
+          "storage_bytes": {
+            "mps:0": 21125376
+          }
+        },
+        "optimizer_state": {
+          "tensors": 1018,
+          "unique_storages": 1018,
+          "storage_bytes": {
+            "mps:0": 21860544,
+            "cpu": 1132
+          }
+        }
+      }
+    },
+    {
+      "label": "update_3_inputs_deleted",
+      "memory": {
+        "current_rss_bytes": 5510381568,
+        "physical_footprint_bytes": 11433220816,
+        "mps_allocated_bytes": 65446144,
+        "mps_driver_bytes": 5105057792
+      }
+    },
+    {
+      "label": "update_4_inputs",
+      "memory": {
+        "current_rss_bytes": 5828804608,
+        "physical_footprint_bytes": 11369110368,
+        "mps_allocated_bytes": 65446144,
+        "mps_driver_bytes": 5100863488
+      },
+      "tensor_inventory": {
+        "tensors": 1033854,
+        "unique_storages": 253297,
+        "storage_bytes": {
+          "cpu": 293580469
+        }
+      }
+    },
+    {
+      "label": "update_4_forward_1",
+      "memory": {
+        "current_rss_bytes": 5828476928,
+        "physical_footprint_bytes": 11453455224,
+        "mps_allocated_bytes": 43327232,
+        "mps_driver_bytes": 5100863488
+      }
+    },
+    {
+      "label": "update_4_backward_1",
+      "memory": {
+        "current_rss_bytes": 5851447296,
+        "physical_footprint_bytes": 11574582184,
+        "mps_allocated_bytes": 743879424,
+        "mps_driver_bytes": 5103566848
+      }
+    },
+    {
+      "label": "update_4_forward_2",
+      "memory": {
+        "current_rss_bytes": 5917933568,
+        "physical_footprint_bytes": 11830287320,
+        "mps_allocated_bytes": 65880320,
+        "mps_driver_bytes": 5111939072
+      }
+    },
+    {
+      "label": "update_4_backward_2",
+      "memory": {
+        "current_rss_bytes": 5825576960,
+        "physical_footprint_bytes": 11706096648,
+        "mps_allocated_bytes": 608739328,
+        "mps_driver_bytes": 5112250368
+      }
+    },
+    {
+      "label": "update_4_forward_3",
+      "memory": {
+        "current_rss_bytes": 5836193792,
+        "physical_footprint_bytes": 11867626528,
+        "mps_allocated_bytes": 65905152,
+        "mps_driver_bytes": 5114314752
+      }
+    },
+    {
+      "label": "update_4_backward_3",
+      "memory": {
+        "current_rss_bytes": 5591007232,
+        "physical_footprint_bytes": 11871132752,
+        "mps_allocated_bytes": 664961280,
+        "mps_driver_bytes": 5114724352
+      }
+    },
+    {
+      "label": "update_4_forward_4",
+      "memory": {
+        "current_rss_bytes": 5409341440,
+        "physical_footprint_bytes": 13434690784,
+        "mps_allocated_bytes": 65930496,
+        "mps_driver_bytes": 6261424128
+      }
+    },
+    {
+      "label": "update_4_backward_4",
+      "memory": {
+        "current_rss_bytes": 5430034432,
+        "physical_footprint_bytes": 13377903888,
+        "mps_allocated_bytes": 622403840,
+        "mps_driver_bytes": 6261866496
+      }
+    },
+    {
+      "label": "update_4_forward_5",
+      "memory": {
+        "current_rss_bytes": 5454888960,
+        "physical_footprint_bytes": 13594107200,
+        "mps_allocated_bytes": 65930496,
+        "mps_driver_bytes": 6274252800
+      }
+    },
+    {
+      "label": "update_4_backward_5",
+      "memory": {
+        "current_rss_bytes": 5481283584,
+        "physical_footprint_bytes": 13509434688,
+        "mps_allocated_bytes": 606381056,
+        "mps_driver_bytes": 6274465792
+      }
+    },
+    {
+      "label": "update_4_forward_6",
+      "memory": {
+        "current_rss_bytes": 5492604928,
+        "physical_footprint_bytes": 13671275912,
+        "mps_allocated_bytes": 65937920,
+        "mps_driver_bytes": 6276726784
+      }
+    },
+    {
+      "label": "update_4_backward_6",
+      "memory": {
+        "current_rss_bytes": 5526077440,
+        "physical_footprint_bytes": 13597367712,
+        "mps_allocated_bytes": 487748608,
+        "mps_driver_bytes": 6276939776
+      }
+    },
+    {
+      "label": "update_4_reduction_1",
+      "memory": {
+        "current_rss_bytes": 5654593536,
+        "physical_footprint_bytes": 13705993656,
+        "mps_allocated_bytes": 65937920,
+        "mps_driver_bytes": 6277398528
+      }
+    },
+    {
+      "label": "update_4_optimizer_1",
+      "memory": {
+        "current_rss_bytes": 5654708224,
+        "physical_footprint_bytes": 13706010040,
+        "mps_allocated_bytes": 65938176,
+        "mps_driver_bytes": 6277398528
+      }
+    },
+    {
+      "label": "update_4_complete_1",
+      "memory": {
+        "current_rss_bytes": 5657001984,
+        "physical_footprint_bytes": 13706010040,
+        "mps_allocated_bytes": 65938176,
+        "mps_driver_bytes": 6277398528
+      }
+    },
+    {
+      "label": "update_4_finished",
+      "memory": {
+        "current_rss_bytes": 5656969216,
+        "physical_footprint_bytes": 13705977272,
+        "mps_allocated_bytes": 65937664,
+        "mps_driver_bytes": 6277398528
+      },
+      "tensor_inventory": {
+        "parameters": {
+          "tensors": 455,
+          "unique_storages": 455,
+          "storage_bytes": {
+            "mps:0": 21130048
+          }
+        },
+        "gradients": {
+          "tensors": 452,
+          "unique_storages": 452,
+          "storage_bytes": {
+            "mps:0": 21125376
+          }
+        },
+        "optimizer_state": {
+          "tensors": 1018,
+          "unique_storages": 1018,
+          "storage_bytes": {
+            "mps:0": 21860544,
+            "cpu": 1132
+          }
+        }
+      },
+      "vmmap": {
+        "file": "update_4_finished.vmmap.txt",
+        "returncode": 0
+      }
+    },
+    {
+      "label": "update_4_inputs_deleted",
+      "memory": {
+        "current_rss_bytes": 5372526592,
+        "physical_footprint_bytes": 13146234200,
+        "mps_allocated_bytes": 65937664,
+        "mps_driver_bytes": 6277398528
+      }
+    },
+    {
+      "label": "after_cpu_gc",
+      "memory": {
+        "current_rss_bytes": 5371543552,
+        "physical_footprint_bytes": 13145185624,
+        "mps_allocated_bytes": 65937664,
+        "mps_driver_bytes": 6277398528
+      },
+      "vmmap": {
+        "file": "after_cpu_gc.vmmap.txt",
+        "returncode": 0
+      }
+    },
+    {
+      "label": "after_empty_cache",
+      "memory": {
+        "current_rss_bytes": 6363693056,
+        "physical_footprint_bytes": 4000570088,
+        "mps_allocated_bytes": 65937664,
+        "mps_driver_bytes": 1633632256
+      },
+      "vmmap": {
+        "file": "after_empty_cache.vmmap.txt",
+        "returncode": 0
+      }
+    },
+    {
+      "label": "after_model_deleted",
+      "memory": {
+        "current_rss_bytes": 6362578944,
+        "physical_footprint_bytes": 2371082984,
+        "mps_allocated_bytes": 0,
+        "mps_driver_bytes": 6242304
+      },
+      "vmmap": {
+        "file": "after_model_deleted.vmmap.txt",
+        "returncode": 0
+      }
+    },
+    {
+      "label": "after_dataset_deleted",
+      "memory": {
+        "current_rss_bytes": 6320652288,
+        "physical_footprint_bytes": 2289294056,
+        "mps_allocated_bytes": 0,
+        "mps_driver_bytes": 6242304
+      },
+      "vmmap": {
+        "file": "after_dataset_deleted.vmmap.txt",
+        "returncode": 0
+      }
+    },
+    {
+      "label": "after_kernel_lru_clear",
+      "memory": {
+        "current_rss_bytes": 6284836864,
+        "physical_footprint_bytes": 2245253864,
+        "mps_allocated_bytes": 0,
+        "mps_driver_bytes": 6242304
+      },
+      "vmmap": {
+        "file": "after_kernel_lru_clear.vmmap.txt",
+        "returncode": 0
+      }
+    },
+    {
+      "label": "after_malloc_pressure_relief",
+      "memory": {
+        "current_rss_bytes": 6284836864,
+        "physical_footprint_bytes": 2245253864,
+        "mps_allocated_bytes": 0,
+        "mps_driver_bytes": 6242304
+      },
+      "vmmap": {
+        "file": "after_malloc_pressure_relief.vmmap.txt",
+        "returncode": 0
+      }
+    }
+  ],
+  "updates": [
+    {
+      "index": 0,
+      "details": {
+        "loss": 2.7672164548837115,
+        "loss_sum": 17740.703125,
+        "action_loss": 2.069127959528808,
+        "effective_actions": 8574,
+        "value_loss": 0.6980884953549034,
+        "value_loss_sum": 13.263681411743164,
+        "value_count": 19,
+        "value_position_count": 12892,
+        "updated": 1,
+        "grad_norm": 10.621869087219238
+      },
+      "sampled_memory": {
+        "interval_ms": 100.0,
+        "samples": 553,
+        "sampled_maxima": {
+          "current_rss_bytes": 4310843392,
+          "physical_footprint_bytes": 7107417248,
+          "process_lifetime_peak_rss_bytes": 4310843392,
+          "mps_allocated_bytes": 876088064,
+          "mps_driver_bytes": 2653814784
+        },
+        "errors": [],
+        "note": "Separate diagnostic run; sampled maxima are lower bounds. Short-lived peaks may fall between samples; no device synchronization."
+      }
+    },
+    {
+      "index": 0,
+      "details": {
+        "loss": 2.634795470042965,
+        "loss_sum": 16645.927734375,
+        "action_loss": 1.9414424696028691,
+        "effective_actions": 8574,
+        "value_loss": 0.6933530004400956,
+        "value_loss_sum": 13.173707008361816,
+        "value_count": 19,
+        "value_position_count": 12892,
+        "updated": 1,
+        "grad_norm": 9.380244255065918
+      },
+      "sampled_memory": {
+        "interval_ms": 100.0,
+        "samples": 352,
+        "sampled_maxima": {
+          "current_rss_bytes": 4971331584,
+          "physical_footprint_bytes": 7341462952,
+          "process_lifetime_peak_rss_bytes": 4971331584,
+          "mps_allocated_bytes": 698205440,
+          "mps_driver_bytes": 2687385600
+        },
+        "errors": [],
+        "note": "Separate diagnostic run; sampled maxima are lower bounds. Short-lived peaks may fall between samples; no device synchronization."
+      }
+    },
+    {
+      "index": 0,
+      "details": {
+        "loss": 2.4164462530765007,
+        "loss_sum": 14853.90625,
+        "action_loss": 1.7324359983671564,
+        "effective_actions": 8574,
+        "value_loss": 0.6840102547093442,
+        "value_loss_sum": 12.996194839477539,
+        "value_count": 19,
+        "value_position_count": 12892,
+        "updated": 1,
+        "grad_norm": 6.784582138061523
+      },
+      "sampled_memory": {
+        "interval_ms": 100.0,
+        "samples": 358,
+        "sampled_maxima": {
+          "current_rss_bytes": 4994678784,
+          "physical_footprint_bytes": 6867817920,
+          "process_lifetime_peak_rss_bytes": 4994678784,
+          "mps_allocated_bytes": 712364800,
+          "mps_driver_bytes": 2704179200
+        },
+        "errors": [],
+        "note": "Separate diagnostic run; sampled maxima are lower bounds. Short-lived peaks may fall between samples; no device synchronization."
+      }
+    },
+    {
+      "index": 1,
+      "details": {
+        "loss": 2.2330146543881546,
+        "loss_sum": 13921.71484375,
+        "action_loss": 1.5565423573065742,
+        "effective_actions": 8944,
+        "value_loss": 0.6764722970815805,
+        "value_loss_sum": 8.794139862060547,
+        "value_count": 13,
+        "value_position_count": 14618,
+        "updated": 1,
+        "grad_norm": 3.7087597846984863
+      },
+      "sampled_memory": {
+        "interval_ms": 100.0,
+        "samples": 485,
+        "sampled_maxima": {
+          "current_rss_bytes": 5840945152,
+          "physical_footprint_bytes": 11517598440,
+          "process_lifetime_peak_rss_bytes": 5840945152,
+          "mps_allocated_bytes": 935323392,
+          "mps_driver_bytes": 5105074176
+        },
+        "errors": [],
+        "note": "Separate diagnostic run; sampled maxima are lower bounds. Short-lived peaks may fall between samples; no device synchronization."
+      }
+    },
+    {
+      "index": 2,
+      "details": {
+        "loss": 2.1264816704774403,
+        "loss_sum": 13360.9375,
+        "action_loss": 1.4704971934844817,
+        "effective_actions": 9086,
+        "value_loss": 0.6559844769929585,
+        "value_loss_sum": 12.463705062866211,
+        "value_count": 19,
+        "value_position_count": 13838,
+        "updated": 1,
+        "grad_norm": 1.8872275352478027
+      },
+      "sampled_memory": {
+        "interval_ms": 100.0,
+        "samples": 443,
+        "sampled_maxima": {
+          "current_rss_bytes": 5967806464,
+          "physical_footprint_bytes": 13706010040,
+          "process_lifetime_peak_rss_bytes": 5971607552,
+          "mps_allocated_bytes": 848883456,
+          "mps_driver_bytes": 6277414912
+        },
+        "errors": [],
+        "note": "Separate diagnostic run; sampled maxima are lower bounds. Short-lived peaks may fall between samples; no device synchronization."
+      }
+    }
+  ],
+  "limitation": "Diagnostic synchronization, storage traversal and vmmap overhead; not throughput evidence. Memory counters overlap. No full epoch.",
+  "config": {
+    "mps": {
+      "prefer_metal": true,
+      "fast_math": false,
+      "fallback": false,
+      "high_watermark_ratio": null,
+      "low_watermark_ratio": null
+    },
+    "model": {
+      "dimension": 128,
+      "scene_layers": 2,
+      "trace_layers": 2,
+      "heads": 4,
+      "max_entities": 4096,
+      "max_action_tokens": 512,
+      "summary_tokens": 2,
+      "max_trace_tokens": 32768,
+      "scene_loops": 2,
+      "trace_loops": 4,
+      "trace_heads": 8,
+      "scene_ffn_dimension": 0,
+      "trace_ffn_dimension": 0,
+      "gdn2_heads": 8,
+      "gdn2_key_dimension": 32,
+      "gdn2_value_dimension": 32,
+      "gdn2_chunk_size": 32,
+      "trace_backend": "gdn2"
+    },
+    "trace": {
+      "architecture": "scene-trace",
+      "bucket_size": 128,
+      "batch_tokens": 4096,
+      "accumulation_tokens": 16384,
+      "accumulation_steps": 4
+    },
+    "optimizer": {
+      "name": "muon",
+      "adamw_lr": 0.0003,
+      "muon_lr": 0.01,
+      "muon_momentum": 0.95,
+      "muon_adjust_lr_fn": "original",
+      "weight_decay": 0.01
+    },
+    "schedule": {
+      "name": "cosine",
+      "warmup_ratio": 0.05,
+      "min_lr_ratio": 0.1
+    },
+    "training": {
+      "epochs": 1,
+      "batch_size": 8,
+      "data_workers": 0,
+      "prefetch_factor": 2,
+      "scene_batch_size": 32,
+      "scene_entity_slots": 8192,
+      "scene_attention_cells": 4194304,
+      "seed": 42,
+      "device": "mps",
+      "threads": 4,
+      "value_loss_weight": 1.0,
+      "activation_checkpointing": true,
+      "precision": "bf16",
+      "compile_query_head": false
+    },
+    "data": {
+      "dataset": ".local/data/replay-traces-all",
+      "catalog": "data/catalog-24724944.json"
+    },
+    "checkpoint": {
+      "every_steps": 100,
+      "keep_last": 3,
+      "every_epoch": true,
+      "resume": ""
+    },
+    "output": {
+      "directory": ".local/training/complete-action-policy"
+    },
+    "logging": {
+      "tensorboard": false,
+      "trackio": true,
+      "live_dashboard": true,
+      "trackio_project": "autospire",
+      "trackio_directory": ".local/training/trackio",
+      "dashboard_port": 7860
+    },
+    "evaluation": {
+      "enabled": true,
+      "every_epochs": 1,
+      "workers": 4,
+      "games_per_character": 10,
+      "ascension": 0,
+      "seed": 20261018,
+      "engine": "vendor/sts2-cli",
+      "dotnet": ".local/runtime/dotnet/dotnet",
+      "max_actions": 10000,
+      "timeout_seconds": 1800.0,
+      "request_timeout_seconds": 30.0
+    }
+  },
+  "environment": {
+    "PYTORCH_MPS_PREFER_METAL": "1",
+    "PYTORCH_MPS_FAST_MATH": null,
+    "PYTORCH_ENABLE_MPS_FALLBACK": null,
+    "PYTORCH_MPS_HIGH_WATERMARK_RATIO": null,
+    "PYTORCH_MPS_LOW_WATERMARK_RATIO": null
+  },
+  "script_sha256": "2fcabef9441851df55bd43a26b7a885869bd27a12c8b1e3c0aeb91bda496fed3",
+  "sequence": [
+    0,
+    0,
+    0,
+    1,
+    2
+  ],
+  "source_root": "/Users/unlikely/projects/AutoSpire/src",
+  "source_sha256": "e753372750567bb416eee56bda60093a94643c5bd4b5f30a87b4bf7cea7d5b31",
+  "invocation_git_head": "634a95d70379faa267d635033fcfb9266f4f86ba",
+  "torch_version": "2.14.1",
+  "dataset_fingerprint": "7f532e2f564546ce8119f533313f4de2ec729e010ab06ec30bc15f9a899bfcda",
+  "selected": [
+    [
+      [
+        2678,
+        2297,
+        1927,
+        2660,
+        1751,
+        2620,
+        2667,
+        1760
+      ],
+      [
+        2148,
+        1510,
+        468,
+        2346,
+        2406,
+        998,
+        354
+      ],
+      [
+        160
+      ],
+      [
+        1397,
+        2562,
+        1537,
+        2389,
+        1980,
+        2610,
+        907,
+        2309
+      ],
+      [
+        387
+      ],
+      [
+        2845,
+        1665,
+        2320,
+        121
+      ],
+      [
+        591
+      ],
+      [
+        217,
+        1195,
+        569,
+        750,
+        69,
+        11,
+        439,
+        2230
+      ]
+    ],
+    [
+      [
+        2678,
+        2297,
+        1927,
+        2660,
+        1751,
+        2620,
+        2667,
+        1760
+      ],
+      [
+        2148,
+        1510,
+        468,
+        2346,
+        2406,
+        998,
+        354
+      ],
+      [
+        160
+      ],
+      [
+        1397,
+        2562,
+        1537,
+        2389,
+        1980,
+        2610,
+        907,
+        2309
+      ],
+      [
+        387
+      ],
+      [
+        2845,
+        1665,
+        2320,
+        121
+      ],
+      [
+        591
+      ],
+      [
+        217,
+        1195,
+        569,
+        750,
+        69,
+        11,
+        439,
+        2230
+      ]
+    ],
+    [
+      [
+        2678,
+        2297,
+        1927,
+        2660,
+        1751,
+        2620,
+        2667,
+        1760
+      ],
+      [
+        2148,
+        1510,
+        468,
+        2346,
+        2406,
+        998,
+        354
+      ],
+      [
+        160
+      ],
+      [
+        1397,
+        2562,
+        1537,
+        2389,
+        1980,
+        2610,
+        907,
+        2309
+      ],
+      [
+        387
+      ],
+      [
+        2845,
+        1665,
+        2320,
+        121
+      ],
+      [
+        591
+      ],
+      [
+        217,
+        1195,
+        569,
+        750,
+        69,
+        11,
+        439,
+        2230
+      ]
+    ],
+    [
+      [
+        232,
+        2371,
+        208,
+        1215
+      ],
+      [
+        1836,
+        1231,
+        1962
+      ],
+      [
+        445,
+        531
+      ],
+      [
+        1363
+      ],
+      [
+        699,
+        2674,
+        1739,
+        1767
+      ],
+      [
+        2295,
+        2328,
+        2579,
+        71
+      ]
+    ],
+    [
+      [
+        2630
+      ],
+      [
+        94,
+        901,
+        1661,
+        790,
+        2404,
+        31,
+        2746,
+        613
+      ],
+      [
+        1710,
+        109
+      ],
+      [
+        166,
+        1463
+      ],
+      [
+        2015,
+        1136,
+        1414,
+        831,
+        1782,
+        27,
+        1880,
+        729
+      ],
+      [
+        1431,
+        1509,
+        602,
+        673,
+        2142,
+        2891,
+        196,
+        2470
+      ]
+    ]
+  ],
+  "kernel_caches_before_clear": {
+    "policy.gdn2_tilelang._layout_library": "CacheInfo(hits=7486, misses=2, maxsize=2, currsize=2)",
+    "policy.gdn2_tilelang._prefix": "CacheInfo(hits=852, misses=12, maxsize=64, currsize=12)",
+    "policy.gdn2_tilelang._scores": "CacheInfo(hits=570, misses=6, maxsize=64, currsize=6)",
+    "policy.gdn2_tilelang._inverse": "CacheInfo(hits=570, misses=6, maxsize=64, currsize=6)",
+    "policy.gdn2_tilelang._matmul": "CacheInfo(hits=5742, misses=18, maxsize=128, currsize=18)",
+    "policy.gdn2_tilelang._transforms": "CacheInfo(hits=570, misses=6, maxsize=64, currsize=6)",
+    "policy.gdn2_tilelang._key_transforms": "CacheInfo(hits=282, misses=6, maxsize=64, currsize=6)",
+    "policy.gdn2_tilelang._state_scan": "CacheInfo(hits=566, misses=10, maxsize=64, currsize=10)",
+    "policy.gdn2_tilelang._reverse_scan": "CacheInfo(hits=278, misses=10, maxsize=64, currsize=10)",
+    "policy.gdn2_tilelang._gradient": "CacheInfo(hits=282, misses=6, maxsize=64, currsize=6)",
+    "policy.gdn2_norm._library": "CacheInfo(hits=863, misses=1, maxsize=32, currsize=1)",
+    "policy.gdn2_swiglu._library": "CacheInfo(hits=863, misses=1, maxsize=2, currsize=1)"
+  },
+  "malloc_pressure_relief_returned_bytes": 0
+}

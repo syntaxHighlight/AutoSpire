@@ -29,7 +29,7 @@ from policy import gdn2_tilelang
 from policy.gdn2 import ForwardResult, Gradients
 
 
-class _Operator(Protocol):
+class _Baseline(Protocol):
     def forward(self, q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
                 write: Tensor, initial: Tensor, padding: Tensor, scale: float,
                 chunk: int) -> ForwardResult: ...
@@ -40,7 +40,6 @@ class _Operator(Protocol):
                  chunk: int) -> Gradients: ...
 
 
-class _Baseline(_Operator, Protocol):
     def _pack(self, x: Tensor, chunk: int, dimension: int, padding: Tensor) -> Tensor: ...
 
     def _unpack(self, x: Tensor, shape: torch.Size, chunk: int) -> Tensor: ...
@@ -92,18 +91,23 @@ def _case(before: _Baseline, time_length: int, heads: int,
         torch.testing.assert_close(got, want, rtol=0, atol=0)
     dy, dfinal = torch.randn_like(actual[0]), torch.randn_like(initial)
 
-    def run(native: _Operator) -> Gradients:
-        output = native.forward(*args, scale, 32)
-        return native.backward(q, k, v, decay, erase, write, padding,
+    def run_before() -> Gradients:
+        output = before.forward(*args, scale, 32)
+        return before.backward(q, k, v, decay, erase, write, padding,
                                *output[2:], dy, dfinal, scale, 32)
 
-    expected_gradients = run(before)
-    actual_gradients = run(gdn2_tilelang)
+    def run_after() -> Gradients:
+        output = gdn2_tilelang.forward(*args, scale, 32)
+        return gdn2_tilelang.backward(q, k, v, erase, write, padding,
+                                      *output[2:], dy, dfinal, scale, 32)
+
+    expected_gradients = run_before()
+    actual_gradients = run_after()
     for got, want in zip(actual_gradients, expected_gradients, strict=True):
         torch.testing.assert_close(got, want, rtol=0, atol=0)
     native = {
-        'before': _measure(lambda: run(before), repeats, loops),
-        'after': _measure(lambda: run(gdn2_tilelang), repeats, loops),
+        'before': _measure(run_before, repeats, loops),
+        'after': _measure(run_after, repeats, loops),
     }
     expected_pack = before._pack(q, 32, 32, padding)
     actual_pack = gdn2_tilelang._pack(q, 32, 32, padding)

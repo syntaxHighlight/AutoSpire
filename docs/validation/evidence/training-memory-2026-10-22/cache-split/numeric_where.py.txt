@@ -1,0 +1,44 @@
+"""Controlled fresh-process replay of numeric masking shapes, not training."""
+import argparse
+import ctypes
+import json
+import re
+import time
+from pathlib import Path
+
+import torch
+from training.process_memory import current_process_memory
+
+p=argparse.ArgumentParser();p.add_argument('--bucket',type=int,default=0);a=p.parse_args()
+root=Path('/tmp/autospire-mps-cache-probe')
+b=ctypes.CDLL(str(root/'bridge.dylib'))
+for name in ('cache_count','allocator_reserved'):getattr(b,name).restype=ctypes.c_size_t
+for name in ('allocator_clear','graph_clear'):getattr(b,name).restype=None
+rows=[]
+for key in (root/'result/graph-keys.txt').read_text().splitlines():
+    match=re.fullmatch(r'where_self_out_mps::b8\[(\d+),1\]:f32\[\1,2\]:f32\[Scalar\]',key)
+    if match:rows.append(int(match.group(1)))
+assert len(rows)==810
+records=[]
+def record(label: str) -> None:
+    torch.mps.synchronize()
+    records.append(dict(label=label,**current_process_memory(),count=b.cache_count(),
+                        reserved=b.allocator_reserved(),driver=torch.mps.driver_allocated_memory(),
+                        active=torch.mps.current_allocated_memory()))
+record('baseline')
+t0=time.perf_counter()
+for n in rows:
+    if a.bucket:n=((n+a.bucket-1)//a.bucket)*a.bucket
+    condition=torch.ones((n,1),device='mps',dtype=torch.bool)
+    data=torch.ones((n,2),device='mps')
+    output=torch.where(condition,data,0.)
+    del condition,data,output
+record('all_shapes')
+elapsed=time.perf_counter()-t0
+b.allocator_clear();record('allocator_only')
+b.graph_clear();record('graphs_cleared')
+b.allocator_clear();record('allocator_again')
+result=dict(bucket=a.bucket,calls=len(rows),rows_min=min(rows),rows_max=max(rows),
+            distinct_rows=len(set(rows)),elapsed_diagnostic_seconds=elapsed,records=records)
+(root/f'numeric-where-{a.bucket}.json').write_text(json.dumps(result,indent=2)+'\n')
+print(json.dumps(result),flush=True)

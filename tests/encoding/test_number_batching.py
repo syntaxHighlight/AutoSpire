@@ -14,38 +14,35 @@ from encoding import number_batching
 from encoding.number_batching import NumberRequest, forward_many
 from game.numbers import (
     DecimalCodec,
+    DecimalFeatures,
     NumberCodec,
-    PackedDecimal,
-    PackedNumber,
+    NumberFeatures,
     SemanticNumberEmbedding,
 )
 from game.wire import Availability
 
 
-def _inputs() -> list[PackedNumber | PackedDecimal]:
-    integers = NumberCodec(10.).pack(
+def _inputs() -> list[NumberFeatures | DecimalFeatures]:
+    integers = NumberCodec(10.).features(
         [-20, 0, 7, None, None, 2**31 - 1],
         [Availability.KNOWN] * 3 + [Availability.UNKNOWN, Availability.NOT_APPLICABLE,
                                   Availability.KNOWN])
-    decimals = DecimalCodec(100.).pack(
+    decimals = DecimalCodec(100.).features(
         [Decimal('-79228162514264337593543950335'), Decimal('0.0000000000000000000000000001'),
          Decimal('12.25'), None, None, Decimal('79228162514264337593543950335')],
         [Availability.KNOWN] * 3 + [Availability.UNKNOWN, Availability.NOT_APPLICABLE,
                                   Availability.KNOWN])
-    return [integers, decimals, DecimalCodec().pack([Decimal('-0.25'), Decimal('1.25')],
+    return [integers, decimals, DecimalCodec().features([Decimal('-0.25'), Decimal('1.25')],
                                                    [Availability.KNOWN] * 2),
-            NumberCodec(10.).pack([], []), integers, decimals]
+            NumberCodec(10.).features([], []), integers, decimals]
 
 
-def _slice_number(packed: PackedNumber | PackedDecimal, start: int,
-                  end: int) -> PackedNumber | PackedDecimal:
-    if isinstance(packed, PackedNumber):
-        return PackedNumber(packed.values[start:end], packed.status[start:end],
-                            packed.digits[start:end], packed.sign[start:end],
-                            packed.quantity[start:end])
-    return PackedDecimal(packed.status[start:end], packed.digits[start:end],
-                         packed.sign[start:end], packed.scale[start:end],
-                         packed.quantity[start:end])
+def _slice_number(packed: NumberFeatures | DecimalFeatures, start: int,
+                  end: int) -> NumberFeatures | DecimalFeatures:
+    if isinstance(packed, NumberFeatures):
+        return NumberFeatures(packed.values[start:end], packed.status[start:end],
+                              packed.quantity[start:end])
+    return DecimalFeatures(packed.status[start:end], packed.quantity[start:end])
 
 
 @pytest.mark.parametrize('precision', ['fp32', 'bf16'])
@@ -170,7 +167,7 @@ def test_numeric_projection_batches_same_row_count_and_bounds_all_temporary_fiel
     torch.set_num_threads(2)
     modules = [SemanticNumberEmbedding(8) for _ in range(9)]
     rows = [4, 4, 4, 2, 2, 9, 0, 0, 0]
-    requests = [(module, NumberCodec(10.).pack(list(range(count)), [Availability.KNOWN] * count))
+    requests = [(module, NumberCodec(10.).features(list(range(count)), [Availability.KNOWN] * count))
                 for module, count in zip(modules, rows, strict=True)]
     original = number_batching._project_number_fields
     shapes: list[tuple[int, int]] = []
@@ -217,7 +214,7 @@ def test_continuous_bucketization_materializes_the_physical_column_before_vmap(
         assert isinstance(boundaries, Tensor)
         boundaries.add_(index * .03)
     reference = deepcopy(modules)
-    packed = [NumberCodec(10.).pack(
+    packed = [NumberCodec(10.).features(
         [index + 1] * rows if index != 2 else [None] * rows,
         [Availability.KNOWN if index != 2 else Availability.UNKNOWN] * rows,
     ) for index in range(3)]

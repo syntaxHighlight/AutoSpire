@@ -1,0 +1,94 @@
+Process:         python3.12 [2234]
+Path:            /Users/USER/*/python3.12
+Load Address:    0x10460c000
+Identifier:      python3.12
+Version:         ???
+Code Type:       ARM64
+Platform:        macOS
+Parent Process:  uv [2232]
+Target Type:     live task (Roots Present)
+
+Date/Time:       2026-10-22 19:12:48.186 +0800
+Launch Time:     2026-10-22 19:10:44.441 +0800
+OS Version:      macOS 27.0.1 (26A434)
+Report Version:  7
+Analysis Tool:   /usr/bin/heap
+
+Physical footprint:         6.8G
+Physical footprint (peak):  6.8G
+Idle exit:                  untracked
+----
+
+Process 2234: 2 zones
+
+All zones: 25944606 nodes malloced - Sizes: 19760KB[3] 8896KB[1] 8128KB[1] 7840KB[1] 5056KB[1] 5024KB[2] 4608KB[2] 4416KB[3] 4112KB[1] 2560KB[1] 1888KB[1] 1872KB[1] 1840KB[1] 1728KB[1] 1712KB[1] 1696KB[2] 1648KB[1] 1568KB[2] 1552KB[1] 1392KB[1] 1280KB[1] 1248KB[2] 1216KB[1] 1200KB[1] 1184KB[1] 1136KB[1] 1024KB[2] 832KB[1] 784KB[1] 768KB[1] 752KB[1] 688KB[1] 640KB[2] 624KB[2] 608KB[1] 592KB[6] 512KB[1] 480KB[1] 448KB[1] 432KB[1] 416KB[1] 400KB[3] 368KB[1] 320KB[1] 304KB[1] 288KB[5] 256KB[6] 240KB[3] 224KB[6] 208KB[7] 192KB[2] 176KB[4] 160KB[17] 144KB[34] 128KB[75] 112KB[265] 96KB[6] 80KB[47] 64KB[40] 48KB[47] 32KB[2570] 28KB[117] 24KB[14] 20KB[66] 16KB[2606] 14KB[5313] 12KB[49] 10KB[9706] 8KB[21148] 7KB[1115] 6KB[8196] 5KB[8551] 4KB[91433] 3.5KB[12544] 3KB[6864] 2.5KB[12715] 2KB[22111] 1.75KB[8632] 1.5KB[26276] 1.25KB[25277] 1KB[266456] 896[19731] 768[66099] 640[63619] 512[56037] 448[40531] 384[1019096] 320[37911] 256[330960] 224[183689] 192[1020379] 160[489402] 128[165439] 112[2983457] 96[424458] 80[190353] 64[968571] 48[5091724] 32[4311171] 16[7949592]
+
+Found:  391 ObjC classes  70 Swift classes  14810 C++ classes  76 CFTypes
+Type names for non-objects could be derived from allocation backtraces if the process used MallocStackLogging
+
+-----------------------------------------------------------------------
+All zones: 25944606 nodes (3648751680 bytes)
+
+   COUNT      BYTES       AVG   CLASS_NAME                                        TYPE    BINARY
+   =====      =====       ===   ==========                                        ====    ======
+20486296  2661054416     129.9   non-object
+  738697  283659648     384.0   torch::autograd::DifferentiableViewMeta           C++     libtorch_cpu.dylib
+  980988  188349696     192.0   c10::TensorImpl                                   C++     libc10.dylib
+  356440   57030400     160.0   std::__shared_ptr_emplace<mlir::ThreadLocalCache<llvm::DenseSet<(anonymous namespace)::ParametricStorageUniquer::HashedStorage, (anonymous namespace)::ParametricStorageUniquer::StorageKeyInfo>>::PerInstanceState>  C++     MetalPerformanceShadersGraph
+  242291   23259936      96.0   c10::StorageImpl                                  C++     libc10.dylib
+   27190   20881920     768.0   MPSNDArrayIdentity                                ObjC    MPSNDArray
+   28430   12736640     448.0   AGXG16XFamilyBuffer                               ObjC    AGXMetalG16X
+    8265    8478720    1025.9   AGXG16XFamilyResidencySet._hashTable (struct)     C       AGXMetalG16X
+    4132    8462336    2048.0   MPSGraphExecutable._withDeviceCache (struct)      C       MetalPerformanceShadersGraph
+  242292    7753344      32.0   c10::VariableVersion::VersionCounter              C++     libc10.dylib
+    4132    7404544    1792.0   MPSGraphExecutable._shapeFunctionRegistry (unique_ptr<mpsgraph::ShapeFunctionRegistry>)  C++     MetalPerformanceShadersGraph
+    8264    6346752     768.0   std::__shared_ptr_emplace<GPU::MemrefBufferizer>  C++     MetalPerformanceShadersGraph
+    8867    5674880     640.0   MPSNDArray                                        ObjC    MPSCore
+    4132    5288960    1280.0   GPU::GPURegionCallOpHandler                       C++     MetalPerformanceShadersGraph
+    4132    5288960    1280.0   MPSGraphExecutable                                ObjC    MetalPerformanceShadersGraph
+    7899    5055360     640.0   torch::autograd::generated::SliceBackward0        C++     libtorch_cpu.dylib
+     968    4956160    5120.0   AGX::HAL200::ComputeProgramVariant                C++     AGXMetalG16X
+   92271    4429008      48.0   NSMutableArray                                    ObjC    CoreFoundation
+    4132    4231168    1024.0   GPURegionRuntime                                  C++     MetalPerformanceShadersGraph
+    4132    4231168    1024.0   MPSGraphExecutable._runtimeCache (struct)         C       MetalPerformanceShadersGraph
+    4132    4231168    1024.0   MPSRuntime                                        C++     MetalPerformanceShadersGraph
+    7520    3850240     512.0   torch::autograd::generated::ToCopyBackward0       C++     libtorch_cpu.dylib
+    5177    3313280     640.0   torch::autograd::generated::LinearBackward0       C++     libtorch_cpu.dylib
+   50136    3172400      63.3   CFString                                          ObjC    CoreFoundation
+    6005    3074560     512.0   torch::autograd::generated::ViewBackward0         C++     libtorch_cpu.dylib
+    4470    2860800     640.0   torch::autograd::generated::EmbeddingBackward0    C++     libtorch_cpu.dylib
+    8264    2644480     320.0   GPURegionRuntime::TIAndFoldHelper                 C++     MetalPerformanceShadersGraph
+    8264    2644480     320.0   MPSGraphShapeRecordState                          ObjC    MetalPerformanceShadersGraph
+    3875    2480000     640.0   torch::autograd::generated::CatBackward0          C++     libtorch_cpu.dylib
+   18126    2266960     125.1   MPSGraphTensor._value (struct)                    C       MetalPerformanceShadersGraph
+    8265    2115840     256.0   AGXG16XFamilyResidencySet                         ObjC    AGXMetalG16X
+   18457    2067184     112.0   std::__function::__func<c10::Dispatcher::registerImpl(c10::OperatorName, std::optional<c10::DispatchKey>, c10::KernelFunction, std::optional<c10::impl::CppSignature>, std::unique_ptr<c10::FunctionSchema>, std::basic_string<char>)::$_0, void ()>  C++     libtorch_cpu.dylib
+    3872    1982464     512.0   torch::autograd::generated::StackBackward0        C++     libtorch_cpu.dylib
+   38693    1857264      48.0   std::__shared_ptr_emplace<std::pair<llvm::DenseSet<(anonymous namespace)::ParametricStorageUniquer::HashedStorage, (anonymous namespace)::ParametricStorageUniquer::StorageKeyInfo>*, std::atomic<bool>>>  C++     MetalPerformanceShadersGraph
+    3593    1839616     512.0   _MTLFunctionInternal                              ObjC    Metal
+    8867    1702464     192.0   MPSGraphTensorData                                ObjC    MetalPerformanceShadersGraph
+    3139    1607168     512.0   torch::autograd::generated::TransposeBackward0    C++     libtorch_cpu.dylib
+    8264    1586688     192.0   MPSGraphShapeRecordState._tracker (unique_ptr<GPU::AsyncShapeShiftingPatternTracker>)  C++     MetalPerformanceShadersGraph
+    2016    1548288     768.0   MPSNDArrayStitchedReductionSoftmax                ObjC    MPSNDArray
+    2004    1539072     768.0   torch::autograd::generated::MulBackward0          C++     libtorch_cpu.dylib
+    8802    1535520     174.5   NSMutableDictionary (Storage)                     C       CoreFoundation
+    1979    1519872     768.0   MPSNDArrayStitchedReductionRMSNorm                ObjC    MPSNDArray
+    2878    1473536     512.0   torch::autograd::generated::UnsqueezeBackward0    C++     libtorch_cpu.dylib
+   18126    1450080      80.0   MPSGraphTensor                                    ObjC    MetalPerformanceShadersGraph
+    2824    1445888     512.0   torch::autograd::generated::SelectBackward0       C++     libtorch_cpu.dylib
+   59594    1421056      23.8   NSMutableArray (Storage)                          C       CoreFoundation
+    1535    1375360     896.0   AGXG16XFamilyCommandBuffer                        ObjC    AGXMetalG16X
+    8264    1322240     160.0   InMemoryModuleRef                                 C++     MetalPerformanceShadersGraph
+     961    1230080    1280.0   AGXG16XFamilyComputeProgram                       ObjC    AGXMetalG16X
+    7638    1222080     160.0   std::__shared_ptr_emplace<mlir::ThreadLocalCache<mlir::StorageUniquer::StorageAllocator*>::PerInstanceState>  C++     MetalPerformanceShadersGraph
+    1879    1202560     640.0   torch::autograd::generated::SiluBackward0         C++     libtorch_cpu.dylib
+    3094    1188096     384.0   IOGPUMetalPooledResource                          ObjC    IOGPU
+   24752    1170432      47.3   NSArray                                           ObjC    CoreFoundation
+    1660    1062400     640.0   torch::autograd::generated::AddBackward0          C++     libtorch_cpu.dylib
+    4134    1058304     256.0   MPSGraphCompilationDescriptor                     ObjC    MetalPerformanceShadersGraph
+   12730    1018400      80.0   mlir::DialectRegistry::addExtension<mlir::mps::MPSDialect>(void (*)(mlir::MLIRContext*, mlir::mps::MPSDialect*))::Extension  C++     MetalPerformanceShadersGraph
+    7776     995328     128.0   dispatch_queue_t (serial)                         ObjC    libdispatch.dylib
+    1535     982400     640.0   AGXG16XFamilyCommandBuffer._impl (malloc)         C       AGXMetalG16X
+    2125     952000     448.0   IOSurface._impl (malloc)                          C       IOSurface
+    5596     895360     160.0   MPSKernelDAGObject                                ObjC    MPSCore
+[Remaining small allocation categories omitted.]

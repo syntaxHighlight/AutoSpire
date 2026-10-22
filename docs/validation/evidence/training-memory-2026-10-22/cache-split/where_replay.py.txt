@@ -1,0 +1,45 @@
+"""Replay recorded where signatures only, without model or dataset."""
+import ctypes
+import gc
+import json
+import re
+from pathlib import Path
+
+import torch
+from training.process_memory import current_process_memory
+
+root = Path('/tmp/autospire-mps-cache-probe')
+b = ctypes.CDLL(str(root/'bridge.dylib'))
+for name in ('cache_count','allocator_reserved'):
+    getattr(b,name).restype=ctypes.c_size_t
+for name in ('allocator_clear','graph_clear'):
+    getattr(b,name).restype=None
+b.cache_keys.argtypes=[ctypes.c_char_p]; b.cache_keys.restype=ctypes.c_int
+records=[]
+def record(label: str) -> None:
+    torch.mps.synchronize()
+    r=dict(label=label, **current_process_memory(), graph_count=b.cache_count(),
+           allocator_reserved=b.allocator_reserved(), active=torch.mps.current_allocated_memory(),
+           driver=torch.mps.driver_allocated_memory())
+    records.append(r)
+    (root/'where-replay.json').write_text(json.dumps(records,indent=2)+'\n')
+    print(r,flush=True)
+
+keys=[k for k in (root/'result/graph-keys.txt').read_text().splitlines() if k.startswith('where_self_out_mps:')]
+record('baseline')
+for i,key in enumerate(keys):
+    specs=re.findall(r':(\w+)\[([^]]*)\]',key)
+    args=[]
+    for dtype,dims in specs:
+        shape=() if dims=='Scalar' else tuple(map(int,dims.split(',')))
+        args.append(torch.zeros(shape,device='mps',dtype=torch.bool if dtype=='b8' else torch.float32))
+    y=torch.where(*args)
+    del y,args
+    if (i+1) in (100,500,1000,len(keys)):record(f'where_{i+1}')
+gc.collect();record('before_allocator_clear')
+assert b.cache_keys(str(root/'where-replay-keys.txt').encode())==0
+actual=set((root/'where-replay-keys.txt').read_text().splitlines())
+assert actual==set(keys),(len(actual),len(keys),len(actual-set(keys)))
+b.allocator_clear();record('allocator_only')
+b.graph_clear();record('graphs_cleared')
+b.allocator_clear();record('allocator_again')

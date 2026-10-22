@@ -7,21 +7,21 @@ from torch import Tensor, nn
 from torch.func import functional_call, vmap
 from torch.nn import functional as F
 
-from game.numbers import PackedDecimal, PackedNumber, SemanticNumberEmbedding
+from game.numbers import DecimalFeatures, NumberFeatures, SemanticNumberEmbedding
 
 # Bound stacked field rows, including empty fields' parameter stacks. A field
 # larger than this limit is sliced; no padding or learned values are cached.
 NUMBER_EMBEDDING_FIELD_SLOTS = 8192
 
-type NumberRequest = tuple[SemanticNumberEmbedding, PackedNumber | PackedDecimal]
+type NumberRequest = tuple[SemanticNumberEmbedding, NumberFeatures | DecimalFeatures]
 type NumberGroup = tuple[int, torch.device, torch.dtype, int | None, int,
-                         type[PackedNumber] | type[PackedDecimal], tuple[tuple[int, ...], ...]]
+                         type[NumberFeatures] | type[DecimalFeatures], tuple[tuple[int, ...], ...]]
 
 
-def _columns(packed: PackedNumber | PackedDecimal) -> tuple[Tensor, ...]:
-    if isinstance(packed, PackedNumber):
-        return packed.values, packed.status, packed.digits, packed.sign, packed.quantity
-    return packed.status, packed.digits, packed.sign, packed.scale, packed.quantity
+def _columns(packed: NumberFeatures | DecimalFeatures) -> tuple[Tensor, ...]:
+    if isinstance(packed, NumberFeatures):
+        return packed.values, packed.status, packed.quantity
+    return packed.status, packed.quantity
 
 
 class _NumberFeatures(SemanticNumberEmbedding):

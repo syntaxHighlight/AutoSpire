@@ -19,6 +19,7 @@ class _Context(Protocol):
 
     def save_for_backward(self, *tensors: Tensor) -> None: ...
     def mark_non_differentiable(self, *tensors: Tensor) -> None: ...
+    def set_materialize_grads(self, value: bool) -> None: ...
 
 
 # Bucketed WY workspaces have different shapes from the original exact-length
@@ -51,23 +52,25 @@ def _forward_fake(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
             prefix, inverse, scores, residual, boundaries)
 
 
-@torch.library.custom_op('autospire::gdn2_wy_bucket_backward', mutates_args=())
-def _metal_backward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
+# The VJP no longer takes the original decay tensor. Version the custom-op ABI
+# so persisted AOT graphs cannot reuse the previous argument metadata.
+@torch.library.custom_op('autospire::gdn2_wy_bucket_backward_v2', mutates_args=())
+def _metal_backward(q: Tensor, k: Tensor, v: Tensor, erase: Tensor,
                     write: Tensor, padding: Tensor, prefix: Tensor, inverse: Tensor,
                     scores: Tensor, residual: Tensor, boundaries: Tensor,
                     dy: Tensor, dfinal: Tensor, scale: float, chunk: int) -> Gradients:
     from policy.gdn2_tilelang import backward
-    return backward(q, k, v, decay, erase, write, padding, prefix, inverse, scores,
+    return backward(q, k, v, erase, write, padding, prefix, inverse, scores,
                     residual, boundaries, dy, dfinal, scale, chunk)
 
 
 @_metal_backward.register_fake
-def _backward_fake(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
+def _backward_fake(q: Tensor, k: Tensor, v: Tensor, erase: Tensor,
                    write: Tensor, padding: Tensor, prefix: Tensor, inverse: Tensor,
                    scores: Tensor, residual: Tensor, boundaries: Tensor,
                    dy: Tensor, dfinal: Tensor, scale: float, chunk: int) -> Gradients:
     dq, dk, dv, dd, de, dw, di = (x.new_empty(x.shape, dtype=torch.float32)
-                                 for x in (q, k, v, decay, erase, write, dfinal))
+                                 for x in (q, k, v, q, erase, write, dfinal))
     return dq, dk, dv, dd, de, dw, di
 
 
@@ -75,20 +78,32 @@ def _setup_context(ctx: _Context,
                    inputs: tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor,
                                  Tensor, float, int],
                    output: ForwardResult) -> None:
-    q, k, v, decay, erase, write, initial, padding, scale, chunk = inputs
-    ctx.save_for_backward(q, k, v, decay, erase, write, padding, *output[2:])
+    q, k, v, _, erase, write, _, padding, scale, chunk = inputs
+    # The prefix workspace already contains decay's contribution. Its original
+    # values are not read by the analytic VJP; q supplies the identical shape.
+    ctx.save_for_backward(q, k, v, erase, write, padding, *output[2:])
     ctx.scale = scale
     ctx.chunk = chunk
     ctx.mark_non_differentiable(*output[2:])
+    ctx.set_materialize_grads(False)
 
 
-def _backward(ctx: _Context, dy: Tensor, dfinal: Tensor,
-              dprefix: Tensor, dinverse: Tensor, dscores: Tensor,
-              dresidual: Tensor, dboundaries: Tensor) -> tuple[Tensor | None, ...]:
-    q, k, v, decay, erase, write, padding, prefix, inverse, scores, residual, boundaries = (
+def _backward(ctx: _Context, dy: Tensor | None, dfinal: Tensor | None,
+              dprefix: Tensor | None, dinverse: Tensor | None, dscores: Tensor | None,
+              dresidual: Tensor | None, dboundaries: Tensor | None) -> tuple[Tensor | None, ...]:
+    q, k, v, erase, write, padding, prefix, inverse, scores, residual, boundaries = (
         ctx.saved_tensors
     )
-    gradients = _metal_backward(q, k, v, decay, erase, write, padding,
+    if dy is None and dfinal is None:
+        return (None,) * 10
+    # Only the two differentiable outputs need zero adjoints when unused. Never
+    # materialize gradients for the five potentially large WY workspaces.
+    if dy is None:
+        dy = v.new_zeros(v.shape, dtype=torch.float32)
+    if dfinal is None:
+        dfinal = q.new_zeros((q.shape[0], q.shape[2], q.shape[3], v.shape[-1]),
+                             dtype=torch.float32)
+    gradients = _metal_backward(q, k, v, erase, write, padding,
                                 prefix, inverse, scores, residual, boundaries,
                                 dy, dfinal, ctx.scale, ctx.chunk)
     return (*gradients, None, None, None)

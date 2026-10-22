@@ -14,7 +14,7 @@ from torch import Tensor
 from encoding.prepared import PreparedNumber, PreparedSceneInput
 from encoding.scene_input import BLOCK_ORDER, BlockStatus, SceneInput
 from encoding.tensors import LAYOUTS, SCALES, EntityBatch, EntityGroup, Vocabulary
-from game.numbers import PackedDecimal, PackedNumber, decimal_components
+from game.numbers import DecimalFeatures, NumberFeatures, decimal_components
 from game.observation import ProtocolError
 
 DECIMAL_BASE = 10**15
@@ -190,7 +190,7 @@ class ArraySceneInput:
 
 
 def _pack_numbers(numbers: Sequence[ArrayNumber | ArrayDecimal], *,
-                  field: str) -> PackedNumber | PackedDecimal:
+                  field: str) -> NumberFeatures | DecimalFeatures:
     """Generate field features in bulk; no Number/Decimal objects in this path."""
     status = torch.cat([number.status for number in numbers]).to(torch.int64)
     scale = SCALES.get(field, 10.0)
@@ -199,10 +199,8 @@ def _pack_numbers(numbers: Sequence[ArrayNumber | ArrayDecimal], *,
         if len(decimals) != len(numbers):
             raise ProtocolError('array decimal field requires decimal columns')
         coefficient = torch.cat([number.coefficient for number in decimals])
-        sign = torch.cat([number.sign for number in decimals]).to(torch.int64)
-        scales = torch.cat([number.scale for number in decimals]).to(torch.int64)
-        digits = coefficient[:, :, None] // (10 ** torch.arange(15, dtype=torch.int64))
-        digits.remainder_(10)
+        sign = torch.cat([number.sign for number in decimals])
+        scales = torch.cat([number.scale for number in decimals])
         # Parsing scientific notation rounds the exact rational to binary64 just
         # as float(Decimal) does. Converting limbs separately through float64 can
         # double-round, changing float32 features at rounding boundaries.
@@ -213,17 +211,15 @@ def _pack_numbers(numbers: Sequence[ArrayNumber | ArrayDecimal], *,
                 coefficient.tolist(), sign.tolist(), scales.tolist(), strict=True)
         ]
         magnitude = torch.tensor(magnitudes, dtype=torch.float32)
-        return PackedDecimal(status, digits.reshape(-1, 30)[:, :29], sign, scales,
-                             torch.stack((magnitude, magnitude.sign() * magnitude.abs().log1p()), -1))
+        return DecimalFeatures(status,
+                               torch.stack((magnitude, magnitude.sign() * magnitude.abs().log1p()), -1))
     integers = [number for number in numbers if isinstance(number, ArrayNumber)]
     if len(integers) != len(numbers):
         raise ProtocolError('array integer field requires integer columns')
     values = torch.cat([number.values for number in integers]).to(torch.int64)
-    digits = values.abs()[:, None] // (10 ** torch.arange(10, dtype=torch.int64))
-    digits.remainder_(10)
     magnitude = values.to(torch.float32) / scale
-    return PackedNumber(values, status, digits, values.sign() + 1,
-                        torch.stack((magnitude, magnitude.sign() * magnitude.abs().log1p()), -1))
+    return NumberFeatures(values, status,
+                          torch.stack((magnitude, magnitude.sign() * magnitude.abs().log1p()), -1))
 
 
 def batch_arrays(inputs: Sequence[ArraySceneInput], vocabulary: Vocabulary, *,
@@ -257,7 +253,7 @@ def batch_arrays(inputs: Sequence[ArraySceneInput], vocabulary: Vocabulary, *,
         for field in LAYOUTS[kind].numbers:
             numeric_rows.setdefault(field, []).extend(
                 (kind, group.numbers[field]) for _, group in entries)
-    by_kind: dict[str, dict[str, PackedNumber | PackedDecimal]] = {kind: {} for kind in rows}
+    by_kind: dict[str, dict[str, NumberFeatures | DecimalFeatures]] = {kind: {} for kind in rows}
     for field, numeric_entries in numeric_rows.items():
         packed = _pack_numbers([number for _, number in numeric_entries], field=field)
         counts: dict[str, int] = {}
@@ -266,14 +262,12 @@ def batch_arrays(inputs: Sequence[ArraySceneInput], vocabulary: Vocabulary, *,
         offset = 0
         for kind, count in counts.items():
             part = slice(offset, offset + count)
-            if isinstance(packed, PackedNumber):
-                by_kind[kind][field] = PackedNumber(
-                    packed.values[part], packed.status[part], packed.digits[part],
-                    packed.sign[part], packed.quantity[part])
+            if isinstance(packed, NumberFeatures):
+                by_kind[kind][field] = NumberFeatures(
+                    packed.values[part], packed.status[part], packed.quantity[part])
             else:
-                by_kind[kind][field] = PackedDecimal(
-                    packed.status[part], packed.digits[part], packed.sign[part],
-                    packed.scale[part], packed.quantity[part])
+                by_kind[kind][field] = DecimalFeatures(
+                    packed.status[part], packed.quantity[part])
             offset += count
     groups = {
         kind: EntityGroup(

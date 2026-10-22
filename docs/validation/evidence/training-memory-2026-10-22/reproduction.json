@@ -1,0 +1,6 @@
+{
+  "command": "UV_CACHE_DIR=/tmp/autospire-uv-cache uv run --project . --no-sync python scripts/benchmarks/training_memory.py --output /tmp/autospire-memory-attribution-20261022",
+  "torch_git_version": "5c4886908584029761b579af026dcfb627c84070",
+  "heap_capture": "heap -s --noContent PID; first during second update, second triggered after empty_cache record. Heap captures are external and not atomic with adjacent records. No concurrent training/tests.",
+  "probe_note": "Exact executed script preserved as probe-used.py.txt. Subsequent harness-only fix handles empty scheduler lists. Storage inventory traversal itself allocates temporary bookkeeping; this is attribution evidence, not throughput or precise uninstrumented CPU overhead."
+}

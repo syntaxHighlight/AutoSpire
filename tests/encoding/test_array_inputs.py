@@ -289,3 +289,31 @@ def test_array_input_vocabulary_and_resource_boundaries() -> None:
         batch_arrays([replace(item, vocabulary_fingerprint='0' * 64)], vocabulary)
     with pytest.raises(ProtocolError, match='version mismatch'):
         ArraySceneInput.from_scene(replace(scene, protocol='different'), vocabulary)
+
+
+def test_learning_batches_transfer_only_consumed_numeric_columns() -> None:
+    obs = decimal_observation()
+    vocabulary = Vocabulary.from_observations([obs])
+    scene = SceneInputAdapter().encode(obs)
+    arrays = ArraySceneInput.from_scene(scene, vocabulary)
+    prepared = PreparedSceneInput.from_scene(scene, vocabulary)
+    for batch in (collate([obs], vocabulary), batch_prepared([prepared], vocabulary),
+                  batch_arrays([arrays], vocabulary)):
+        moved = batch.to('meta')
+        for group in moved.groups.values():
+            for name, number in group.numbers.items():
+                expected = {'status', 'quantity'}
+                if name != 'amount':
+                    expected.add('values')
+                assert {field.name for field in fields(number)} == expected
+        # Every byte in the transferred dtype pools belongs to an exposed,
+        # consumed column; hidden legacy digits must not retain pooled storage.
+        tensors = [moved.mask, moved.relations]
+        for group in moved.groups.values():
+            tensors.extend((group.locations, group.categories))
+            tensors.extend(getattr(number, field.name)
+                           for number in group.numbers.values() for field in fields(number))
+        for dtype in {tensor.dtype for tensor in tensors}:
+            columns = [tensor for tensor in tensors if tensor.dtype == dtype]
+            expected_bytes = sum(tensor.numel() * tensor.element_size() for tensor in columns)
+            assert all(tensor.untyped_storage().nbytes() == expected_bytes for tensor in columns)

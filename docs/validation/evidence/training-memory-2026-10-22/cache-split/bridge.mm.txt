@@ -1,0 +1,57 @@
+// Diagnostic only: built against the installed PyTorch headers and binary.
+#include <ATen/mps/MPSAllocatorInterface.h>
+#include <ATen/native/mps/OperationUtils.h>
+#include <fstream>
+#include <vector>
+using Cache = at::native::mps::MPSGraphCache;
+// Explicit-instantiation accessors inspect existing members without changing ABI.
+// Not a supported PyTorch API; this bridge must never be used in production.
+template<class Tag, typename Tag::type Member> struct Access {
+  friend typename Tag::type member(Tag) { return Member; }
+};
+struct Entries {
+  using type = std::unordered_map<at::native::mps::MPSCacheKey, Cache::CacheEntry> Cache::*;
+  friend type member(Entries);
+};
+struct Queue {
+  using type = dispatch_queue_t Cache::*;
+  friend type member(Queue);
+};
+template struct Access<Entries, &Cache::cache_>;
+template struct Access<Queue, &Cache::serialQueue_>;
+extern "C" size_t cache_count() {
+  auto cache = Cache::getInstance();
+  __block size_t count = 0;
+  dispatch_sync(cache->*member(Queue{}), ^{ count = (cache->*member(Entries{})).size(); });
+  return count;
+}
+extern "C" int cache_keys(const char* path) {
+  auto cache = Cache::getInstance();
+  __block std::vector<std::string> keys;
+  dispatch_sync(cache->*member(Queue{}), ^{
+    for (const auto& item : cache->*member(Entries{})) keys.push_back(item.second.key_);
+  });
+  std::sort(keys.begin(), keys.end());
+  std::ofstream out(path);
+  for (const auto& key : keys) out << key << '\n';
+  return out.good() ? 0 : 1;
+}
+extern "C" size_t allocator_reserved() { return at::mps::getIMPSAllocator()->getTotalAllocatedMemory(); }
+extern "C" void allocator_clear() { at::mps::getIMPSAllocator()->emptyCache(); }
+extern "C" void graph_clear() { Cache::getInstance()->clear(); }
+extern "C" size_t graph_clear_prefix(const char* text) {
+  const std::string prefix(text);
+  auto cache = Cache::getInstance();
+  __block size_t count = 0;
+  dispatch_sync(cache->*member(Queue{}), ^{
+    auto& entries = cache->*member(Entries{});
+    for (auto it = entries.begin(); it != entries.end();) {
+      if (it->second.key_.starts_with(prefix)) {
+        delete it->second.cachedGraph_;
+        it = entries.erase(it);
+        ++count;
+      } else ++it;
+    }
+  });
+  return count;
+}

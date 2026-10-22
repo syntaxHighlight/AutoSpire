@@ -1,5 +1,6 @@
 """Bounded conditional batches match the previous public policy distribution."""
 
+from collections.abc import Sequence
 from contextlib import nullcontext
 from dataclasses import replace
 
@@ -9,8 +10,16 @@ from torch import Tensor, nn
 
 from encoding.tensors import Vocabulary
 from game.actions import ActionSpace
+from policy.complete_action import ActionRole, CompleteAction
 from policy.contracts import ActionScores
-from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceMemory, TraceStep, _Query
+from policy.scene_trace import (
+    PolicyStep,
+    SceneTraceConfig,
+    SceneTracePolicy,
+    TraceMemory,
+    TraceStep,
+    _Query,
+)
 from tests.policy.test_complete_actions import ordinary_target_step
 from tests.policy.test_policy_session import _step
 from tests.policy.test_scene_trace import example
@@ -18,6 +27,21 @@ from tests.policy.test_scene_trace import example
 
 class ScalarReferencePolicy(SceneTracePolicy):
     """Pre-batching scoring retained in tests only, through public policy APIs."""
+
+    def _action_components_many(
+        self, memory: TraceMemory,
+        actions: Sequence[tuple[int, PolicyStep, tuple[str, ...]]],
+    ) -> tuple[list[Tensor], list[tuple[ActionRole, ...]]]:
+        components: list[Tensor] = []
+        roles: list[tuple[ActionRole, ...]] = []
+        for scene, step, action in actions:
+            complete = CompleteAction.from_tokens(action, step.structure or step.space.structure)
+            tokens = (complete.operation, *(item.reference for item in complete.references))
+            components.append(torch.stack([
+                self._action_input(memory, scene, token, index)
+                for index, token in enumerate(tokens)]))
+            roles.append(('operation', *(item.role for item in complete.references)))
+        return components, roles
 
     def _scores(self, memory: TraceMemory, hidden: Tensor, queries: list[_Query]) -> ActionScores:
         rows = []
@@ -129,6 +153,29 @@ def test_bounded_conditionals_reduce_small_linear_dispatches() -> None:
     baseline = sum(event.count for event in scalar.key_averages() if event.key == 'aten::linear')
     calls = sum(event.count for event in batched.key_averages() if event.key == 'aten::linear')
     assert calls < baseline * 0.65
+
+
+def test_repeated_object_roles_keep_history_and_accumulate_all_gradients() -> None:
+    ordinary, source, _, destination, _ = ordinary_target_step()
+    space = ActionSpace('repeated-object-roles', {
+        ('play_card', source, target): {'cmd': 'action', 'action': 'play_card',
+                                      'args': {'card': source, 'target': target}}
+        for target in (source, destination)
+    })
+    repeated = replace(ordinary, space=space, action=('play_card', source, source))
+    rows = [[repeated, ordinary], [ordinary, repeated]]
+    actual, reference = _models(rows)
+    result = actual.supervise(actual.encode(rows))
+    expected = reference.supervise(reference.encode(rows))
+    torch.testing.assert_close(result.scores.logits, expected.scores.logits,
+                               atol=3e-6, rtol=3e-5)
+    torch.testing.assert_close(result.loss, expected.loss, atol=3e-6, rtol=3e-5)
+    gradients = torch.autograd.grad(result.loss, tuple(actual.parameters()), allow_unused=True)
+    originals = torch.autograd.grad(expected.loss, tuple(reference.parameters()), allow_unused=True)
+    for gradient, original in zip(gradients, originals, strict=True):
+        assert (gradient is None) == (original is None)
+        if gradient is not None and original is not None:
+            torch.testing.assert_close(gradient, original, atol=3e-6, rtol=3e-5)
 
 
 def test_complete_action_rows_keep_order_across_multiple_bounded_head_batches() -> None:

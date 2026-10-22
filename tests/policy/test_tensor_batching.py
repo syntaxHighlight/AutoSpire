@@ -18,13 +18,15 @@ from tests.policy.test_batched_complete_actions import _examples, _models
 @pytest.mark.parametrize('lengths', [(3, 3), (3, 1, 0, 2), (0, 0)])
 @pytest.mark.parametrize('trailing', [(), (4,), (2, 3)])
 @pytest.mark.parametrize('padding_value', [0.0, -float('inf')])
+@pytest.mark.parametrize('bucket_length', [None, 4])
 def test_row_batching_keeps_values_and_input_gradients(
     lengths: tuple[int, ...], trailing: tuple[int, ...], padding_value: float,
+    bucket_length: int | None,
 ) -> None:
     rows = [torch.randn(length, *trailing, requires_grad=True) for length in lengths]
     original = [row.detach().clone().requires_grad_() for row in rows]
-    result = _pad_rows(rows, padding_value)
-    expected = nn.utils.rnn.pad_sequence(original, batch_first=True, padding_value=padding_value)
+    result = _pad_rows(rows, padding_value, length=bucket_length)
+    expected = _legacy_pad_rows(original, padding_value, length=bucket_length)
     torch.testing.assert_close(result, expected, rtol=0, atol=0)
     # Padded -inf logits must never enter the objective, just as in masked CE.
     weights = torch.randn_like(result)
@@ -36,21 +38,28 @@ def test_row_batching_keeps_values_and_input_gradients(
         torch.testing.assert_close(left, right, rtol=0, atol=0)
 
 
-def _legacy_pad_rows(rows: Sequence[Tensor], padding_value: float = 0.0) -> Tensor:
+def _legacy_pad_rows(rows: Sequence[Tensor], padding_value: float = 0.0, *,
+                     length: int | None = None) -> Tensor:
     result: Tensor = nn.utils.rnn.pad_sequence(list(rows), batch_first=True,
                                              padding_value=padding_value)
-    return result
+    if length is None or length == result.shape[1]:
+        return result
+    padding = [0] * (2 * (result.ndim - 1))
+    padding[-1] = length - result.shape[1]
+    return torch.nn.functional.pad(result, padding, value=padding_value)
 
 
 @pytest.mark.parametrize('first_dtype', [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize('bucket_length', [None, 4])
 def test_row_batching_preserves_first_row_dtype_and_conversion_gradients(
-    first_dtype: torch.dtype,
+    first_dtype: torch.dtype, bucket_length: int | None,
 ) -> None:
     second_dtype = torch.bfloat16 if first_dtype == torch.float32 else torch.float32
     rows = [torch.randn(2, dtype=first_dtype, requires_grad=True),
             torch.randn(3, dtype=second_dtype, requires_grad=True)]
     original = [row.detach().clone().requires_grad_() for row in rows]
-    result, expected = _pad_rows(rows), _legacy_pad_rows(original)
+    result = _pad_rows(rows, length=bucket_length)
+    expected = _legacy_pad_rows(original, length=bucket_length)
     assert result.dtype == expected.dtype == first_dtype
     torch.testing.assert_close(result, expected, rtol=0, atol=0)
     weights = torch.randn_like(result)
@@ -62,17 +71,23 @@ def test_row_batching_preserves_first_row_dtype_and_conversion_gradients(
 
 
 @pytest.mark.parametrize('lengths', [(3, 3), (0, 3, 1), (1, 2)])
+@pytest.mark.parametrize('bucket_length', [None, 4])
 def test_row_batching_passes_numerical_first_and_second_derivative_checks(
-    lengths: tuple[int, ...],
+    lengths: tuple[int, ...], bucket_length: int | None,
 ) -> None:
     rows = tuple(torch.randn(length, 2, dtype=torch.float64, requires_grad=True)
                  for length in lengths)
 
     def function(*values: Tensor) -> Tensor:
-        return _pad_rows(values)
+        return _pad_rows(values, length=bucket_length)
 
     assert torch.autograd.gradcheck(function, rows)
     assert torch.autograd.gradgradcheck(function, rows)
+
+
+def test_row_bucket_rejects_truncation() -> None:
+    with pytest.raises(ValueError, match='cannot truncate'):
+        _pad_rows([torch.randn(3, 2)], length=2)
 
 
 def test_row_batching_backward_avoids_full_batch_copies() -> None:

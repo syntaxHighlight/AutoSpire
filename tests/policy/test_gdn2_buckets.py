@@ -57,7 +57,7 @@ def test_same_bucket_reuses_every_wy_forward_and_backward_kernel(dtype: torch.dt
                 initial = torch.zeros((1, 1, 16, 16))
                 result = native.forward(q, q, q, q, q, q, initial, padding, 0.25, 32)
                 assert result[0].shape == q.shape
-                native.backward(q, q, q, q, q, q, padding, *result[2:],
+                native.backward(q, q, q, q, q, padding, *result[2:],
                                 torch.zeros_like(q), initial, 0.25, 32)
                 counts.append(compile_kernel.call_count)
             assert counts[0] > 0

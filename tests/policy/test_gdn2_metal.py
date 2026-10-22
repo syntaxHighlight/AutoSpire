@@ -44,6 +44,47 @@ def _cpu_leaf(tensor: torch.Tensor) -> torch.Tensor:
     return tensor.detach().to("cpu").requires_grad_()
 
 
+@pytest.mark.parametrize("device", ["cpu", "mps"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("checkpointed", [False, True])
+@pytest.mark.parametrize("loss_on", ["output", "state", "both"])
+def test_partial_losses_preserve_all_input_gradients(
+    device: str, dtype: torch.dtype, checkpointed: bool, loss_on: str,
+) -> None:
+    if device == "mps" and not torch.backends.mps.is_available():
+        pytest.skip("MPS required")
+    inputs = _metal_inputs(
+        batch=2, time=9, heads=1, key_dimension=3, value_dimension=5,
+        dtype=dtype, normalize_qk=True, device=torch.device(device),
+    )
+    reference_inputs = tuple(_cpu_leaf(tensor) for tensor in inputs)
+    padding = torch.zeros((2, 9), dtype=torch.bool, device=device)
+    padding[0, 2::3] = True
+    padding[1] = True
+
+    def run(*values: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        q, k, v, decay, erase, write, initial = values
+        return gdn2(q, k, v, decay, erase, write, initial, padding=padding, chunk_size=4)
+
+    actual = checkpoint(run, *inputs, use_reentrant=False) if checkpointed else run(*inputs)
+    cq, ck, cv, cd, ce, cw, ci = reference_inputs
+    expected = gdn2_recurrent_reference(cq, ck, cv, cd, ce, cw, ci, padding=padding.cpu())
+
+    def loss(values: tuple[torch.Tensor, torch.Tensor]) -> torch.Tensor:
+        if loss_on == "output":
+            return values[0].float().square().sum()
+        if loss_on == "state":
+            return values[1].square().sum()
+        return values[0].float().square().sum() + values[1].square().sum()
+
+    actual_gradients = torch.autograd.grad(loss(actual), inputs)
+    expected_gradients = torch.autograd.grad(loss(expected), reference_inputs)
+    tolerance = (2e-2, 3e-3) if dtype == torch.bfloat16 else (1e-4, 1e-5)
+    for got, want in zip((*actual, *actual_gradients),
+                         (*expected, *expected_gradients), strict=True):
+        torch.testing.assert_close(got.cpu(), want, rtol=tolerance[0], atol=tolerance[1])
+
+
 @pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS required")
 @pytest.mark.parametrize("chunk_size", [64, 128])
 def test_large_chunks_fit_metal_shared_memory(chunk_size: int) -> None:

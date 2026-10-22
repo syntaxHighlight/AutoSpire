@@ -1,0 +1,94 @@
+Process:         python3.12 [2234]
+Path:            /Users/USER/*/python3.12
+Load Address:    0x10460c000
+Identifier:      python3.12
+Version:         ???
+Code Type:       ARM64
+Platform:        macOS
+Parent Process:  uv [2232]
+Target Type:     live task (Roots Present)
+
+Date/Time:       2026-10-22 19:16:13.203 +0800
+Launch Time:     2026-10-22 19:10:44.441 +0800
+OS Version:      macOS 27.0.1 (26A434)
+Report Version:  7
+Analysis Tool:   /usr/bin/heap
+
+Physical footprint:         3.7G
+Physical footprint (peak):  12.8G
+Idle exit:                  untracked
+----
+
+Process 2234: 2 zones
+
+All zones: 1180905 nodes malloced - Sizes: 8128KB[1] 2560KB[1] 1552KB[1] 1280KB[1] 1248KB[1] 640KB[2] 608KB[1] 592KB[2] 512KB[1] 368KB[1] 288KB[1] 256KB[3] 208KB[6] 192KB[1] 160KB[19] 144KB[3] 128KB[12] 112KB[6] 96KB[2] 80KB[44] 64KB[30] 48KB[22] 32KB[8] 28KB[113] 24KB[13] 20KB[47] 16KB[37] 14KB[71] 12KB[28] 10KB[428] 8KB[167] 7KB[289] 6KB[3819] 5KB[1850] 4KB[433] 3.5KB[802] 3KB[691] 2.5KB[1413] 2KB[1795] 1.75KB[1706] 1.5KB[3642] 1.25KB[7760] 1KB[13269] 896[13559] 768[19352] 640[18222] 512[2470] 448[32740] 384[5757] 320[7194] 256[2561] 224[9473] 192[9514] 160[132251] 128[42671] 112[90359] 96[43694] 80[42646] 64[161296] 48[349390] 32[97682] 16[61532]
+
+Found:  391 ObjC classes  70 Swift classes  13907 C++ classes  76 CFTypes
+Type names for non-objects could be derived from allocation backtraces if the process used MallocStackLogging
+
+-----------------------------------------------------------------------
+All zones: 1180905 nodes (267411216 bytes)
+
+   COUNT      BYTES       AVG   CLASS_NAME                                        TYPE    BINARY
+   =====      =====       ===   ==========                                        ====    ======
+  865211  211024240     243.9   non-object
+   24191   10837568     448.0   AGXG16XFamilyBuffer                               ObjC    AGXMetalG16X
+   65730   10516800     160.0   std::__shared_ptr_emplace<mlir::ThreadLocalCache<llvm::DenseSet<(anonymous namespace)::ParametricStorageUniquer::HashedStorage, (anonymous namespace)::ParametricStorageUniquer::StorageKeyInfo>>::PerInstanceState>  C++     MetalPerformanceShadersGraph
+    1282    6563840    5120.0   AGX::HAL200::ComputeProgramVariant                C++     AGXMetalG16X
+    4401    3943296     896.0   AGXG16XFamilyCommandBuffer                        ObjC    AGXMetalG16X
+   67194    3225312      48.0   std::__shared_ptr_emplace<std::pair<llvm::DenseSet<(anonymous namespace)::ParametricStorageUniquer::HashedStorage, (anonymous namespace)::ParametricStorageUniquer::StorageKeyInfo>*, std::atomic<bool>>>  C++     MetalPerformanceShadersGraph
+    4401    2816640     640.0   AGXG16XFamilyCommandBuffer._impl (malloc)         C       AGXMetalG16X
+   18457    2067184     112.0   std::__function::__func<c10::Dispatcher::registerImpl(c10::OperatorName, std::optional<c10::DispatchKey>, c10::KernelFunction, std::optional<c10::impl::CppSignature>, std::unique_ptr<c10::FunctionSchema>, std::basic_string<char>)::$_0, void ()>  C++     libtorch_cpu.dylib
+    5066    1945344     384.0   IOGPUMetalPooledResource                          ObjC    IOGPU
+    1275    1632000    1280.0   AGXG16XFamilyComputeProgram                       ObjC    AGXMetalG16X
+    9678    1548480     160.0   std::__shared_ptr_emplace<mlir::ThreadLocalCache<mlir::StorageUniquer::StorageAllocator*>::PerInstanceState>  C++     MetalPerformanceShadersGraph
+    3311    1483328     448.0   IOSurface._impl (malloc)                          C       IOSurface
+   17978    1381776      76.9   CFString                                          ObjC    CoreFoundation
+    1275    1142400     896.0   AGXG16XFamilyComputePipeline                      ObjC    AGXMetalG16X
+    4403     845376     192.0   std::__shared_ptr_emplace<torch::jit::Operator>   C++     libtorch_cpu.dylib
+    4401     704160     160.0   AGXG16XFamilyComputeContext                       ObjC    AGXMetalG16X
+    7441     504864      67.8   NSArray                                           ObjC    CoreFoundation
+    9898     475104      48.0   std::__shared_ptr_emplace<std::pair<mlir::StorageUniquer::StorageAllocator**, std::atomic<bool>>>  C++     MetalPerformanceShadersGraph
+    1972     378624     192.0   c10::TensorImpl                                   C++     libc10.dylib
+    4401     352080      80.0   MPSCommandBuffer                                  ObjC    MPSCore
+    3644     349824      96.0   std::__function::__func<c10::Dispatcher::registerDef(c10::FunctionSchema, std::basic_string<char>, std::vector<torch::headeronly::Tag>)::$_0, void ()>  C++     libtorch_cpu.dylib
+    1823     252896     138.7   NSMutableDictionary (Storage)                     C       CoreFoundation
+    4893     234864      48.0   c10::ListType                                     C++     libtorch_cpu.dylib
+     452     231424     512.0   torch::autograd::AccumulateGrad                   C++     libtorch_cpu.dylib
+     405     207360     512.0   _MTLFunctionInternal                              ObjC    Metal
+      49     200704    4096.0   @autoreleasepool content                          C       libobjc.A.dylib
+       4     196608   49152.0   MTLResourceList                                   ObjC    Metal
+    1972     189312      96.0   c10::StorageImpl                                  C++     libc10.dylib
+     738     165312     224.0   torch::autograd::AutogradMeta                     C++     libtorch_cpu.dylib
+    4892     156544      32.0   std::__shared_ptr_pointer<c10::ListType*, std::shared_ptr<c10::ListType>::__shared_ptr_default_delete<c10::ListType, c10::ListType>>  C++     libtorch_cpu.dylib
+    1283     102640      80.0   dispatch_group_t                                  ObjC    libdispatch.dylib
+    1283     102640      80.0   std::__shared_ptr_emplace<AGX::FunctionTableSet<AGXG16XFamilyUserIntersectionFunctionTable>>  C++     AGXMetalG16X
+    1283     102640      80.0   std::__shared_ptr_emplace<AGX::FunctionTableSet<AGXG16XFamilyVisibleFunctionTable>>  C++     AGXMetalG16X
+    1954      93792      48.0   std::__shared_ptr_emplace<c10::SafePyObject>      C++     libtorch_python.dylib
+    1954      93792      48.0   torch::impl::dispatch::PythonKernelHolder         C++     libtorch_python.dylib
+    1329      85312      64.2   dispatch_data_t                                   ObjC    libdispatch.dylib
+    1973      63136      32.0   c10::VariableVersion::VersionCounter              C++     libc10.dylib
+     361      58656     162.5   Class.methodCache._buckets (bucket_t)             C       libobjc.A.dylib
+    1830      58560      32.0   NSMutableDictionary                               ObjC    CoreFoundation
+     456      58368     128.0   dispatch_queue_t (serial)                         ObjC    libdispatch.dylib
+    3311      52976      16.0   IOSurface                                         ObjC    IOSurface
+     203      51904     255.7   CFData                                            ObjC    CoreFoundation
+     306      42288     138.2   xpc_dictionary_t (Storage)                        C       libxpc.dylib
+    1275      40800      32.0   AGXG16XFamilyComputeOrFragmentOrTileProgram       ObjC    AGXMetalG16X
+     403      38688      96.0   c10::OptionalType                                 C++     libtorch_cpu.dylib
+      35      22400     640.0   LibraryWithData                                   C++     Metal
+      66      21120     320.0   IOGPUMetalResource                                ObjC    IOGPU
+       1      20480   20480.0   AGXG16SDevice._impl (malloc)                      C       AGXMetalG16X
+      60      19200     320.0   torch::jit::BuiltinOpFunction                     C++     libtorch_cpu.dylib
+     171      19056     111.4   c10::impl::detail::WrapFunctionIntoFunctor_<c10::CompileTimeFunctionPointer<void (at::Tensor const&, at::Tensor&, at::Tensor&, long long), &at::(anonymous namespace)::(anonymous namespace)::wrapper_CPU___cummin_helper(at::Tensor const&, at::Tensor&, at::Tensor&, long long)>, void, c10::guts::typelist::typelist<at::Tensor const&, at::Tensor&, at::Tensor&, long long>>  C++     libtorch_cpu.dylib
+     290      18560      64.0   c10::VarType                                      C++     libtorch_cpu.dylib
+      84      16128     192.0   MTLCompileOptionsInternal                         ObjC    Metal
+     320      15360      48.0   tvm::DictAttrsNode                                C++     libtvm_compiler.dylib
+     456      14592      32.0   Metaclass.data (metaclass_rw_v2_t)                C       libobjc.A.dylib
+     167      13360      80.0   std::__function::__func<c10::Dispatcher::registerPythonModule(c10::OperatorName const&, char const*, char const*)::$_0, void ()>  C++     libtorch_cpu.dylib
+     273      13104      48.0   NSMutableArray                                    ObjC    CoreFoundation
+     403      12896      32.0   std::__shared_ptr_pointer<c10::OptionalType*, std::shared_ptr<c10::OptionalType>::__shared_ptr_default_delete<c10::OptionalType, c10::OptionalType>>  C++     libtorch_cpu.dylib
+     261      12528      48.0   c10::ivalue::ConstantString                       C++     libtorch_cpu.dylib
+     195      12480      64.0   c10::detail::ListImpl                             C++     libtorch_cpu.dylib
+      58      11136     192.0   AGXG16XFamilyHeap                                 ObjC    AGXMetalG16X
+[Remaining small allocation categories omitted.]

@@ -1,0 +1,56 @@
+{
+  "torch": "2.14.1",
+  "device": "cpu",
+  "threads": 1,
+  "shape": [
+    128,
+    128
+  ],
+  "indices": [
+    0,
+    1,
+    1,
+    2,
+    3,
+    5,
+    8,
+    13,
+    21,
+    34,
+    55,
+    89,
+    127,
+    0,
+    55,
+    127
+  ],
+  "exact_output_equal": true,
+  "exact_input_gradient_equal": true,
+  "allocation_metric": "Sum of positive self_cpu_memory_usage over individual profiler events; allocation traffic, not peak or retained bytes. Source/index/cotangent creation excluded. No throughput timing.",
+  "results": {
+    "scalar_select_then_stack": {
+      "forward": {
+        "positive_self_cpu_allocation_bytes": 8192,
+        "aten_select_backward_count": 0,
+        "aten_index_select_backward_count": 0
+      },
+      "backward": {
+        "positive_self_cpu_allocation_bytes": 1048576,
+        "aten_select_backward_count": 16,
+        "aten_index_select_backward_count": 0
+      }
+    },
+    "index_select": {
+      "forward": {
+        "positive_self_cpu_allocation_bytes": 8192,
+        "aten_select_backward_count": 0,
+        "aten_index_select_backward_count": 0
+      },
+      "backward": {
+        "positive_self_cpu_allocation_bytes": 65536,
+        "aten_select_backward_count": 0,
+        "aten_index_select_backward_count": 1
+      }
+    }
+  }
+}

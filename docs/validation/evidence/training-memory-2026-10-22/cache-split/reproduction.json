@@ -1,0 +1,25 @@
+{
+  "torch_git": "5c4886908584029761b579af026dcfb627c84070",
+  "build": "clang++ -std=c++20 -dynamiclib -fblocks -O1 -I .venv/lib/python3.12/site-packages/torch/include /tmp/autospire-mps-cache-probe/bridge.mm -L .venv/lib/python3.12/site-packages/torch/lib -ltorch_cpu -lc10 -framework Foundation -framework Metal -framework MetalPerformanceShaders -framework MetalPerformanceShadersGraph -o /tmp/autospire-mps-cache-probe/bridge.dylib",
+  "commands": [
+    "UV_CACHE_DIR=/tmp/autospire-uv-cache uv run --project . --no-sync python /tmp/autospire-mps-cache-probe/probe.py --sequence 0 --output /tmp/autospire-mps-cache-probe/result",
+    "UV_CACHE_DIR=/tmp/autospire-uv-cache uv run --project . --no-sync python /tmp/autospire-mps-cache-probe/where_replay.py",
+    "UV_CACHE_DIR=/tmp/autospire-uv-cache uv run --project . --no-sync python /tmp/autospire-mps-cache-probe/numeric_where.py --bucket 0",
+    "UV_CACHE_DIR=/tmp/autospire-uv-cache uv run --project . --no-sync python /tmp/autospire-mps-cache-probe/numeric_where.py --bucket 32"
+  ],
+  "sha256": {
+    "bridge.mm": "4aef9eaddf17ef525faef466f368776c018cfdbb5d478ca32c8ff9f9e695551f",
+    "bridge.dylib": "8b1deea7b0b336a6abe5cad3ff85b3a138a5da2bd7810c6cfe10c1db16b33cd1",
+    "probe.py": "1429d58d5acacdcd479935c85bf422b91a0cfc528ce6527525c2e34028fcf0cd",
+    "where_replay.py": "b2e6899b3233be9917a04941b7f7edefd38d13e7242a6a42191f0b4ce283f40c",
+    "numeric_where.py": "d4c568368ec0d841dfaf60e833fe5671d8b6633ab1f92f2b35f5cd8baf5f62d2"
+  },
+  "limitations": [
+    "Private member pointer access matches installed headers and runs on native serial queue; no ABI layout changes. Diagnostic only, not production API.",
+    "Family release deltas are order-dependent; not exclusive bytes per operator.",
+    "Replay uses zero/one synthetic data with recorded shapes; no trained model quality or full-update speed evidence.",
+    "Snapshots can retain allocator pages after graph deletion; footprint delta is not sum of graph allocation sizes."
+  ],
+  "numeric_rows": 765964,
+  "numeric_padded_rows": 778656
+}

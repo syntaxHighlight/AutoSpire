@@ -20,7 +20,7 @@ from encoding.arrays import batch_arrays
 from encoding.map_input import scene_map_input
 from encoding.tensors import LAYOUTS, EntityGroup
 from game.actions import ActionSpace
-from game.numbers import PackedDecimal, PackedNumber
+from game.numbers import DecimalFeatures, NumberFeatures
 from game.observation import Entity, Observation, ProtocolError, integer
 from policy.complete_action import CompleteAction, action_role
 from policy.contracts import SYMBOLS
@@ -95,16 +95,16 @@ class _ModelGraph(nn.Module):
             for field, number in group.numbers.items():
                 for component in ('status', 'quantity'):
                     self.inputs[f'{kind}__{field}__{component}'] = getattr(number, component)
-                if isinstance(number, PackedNumber):
+                if isinstance(number, NumberFeatures):
                     self.inputs[f'{kind}__{field}__values'] = number.values
 
     def forward(self, fields: dict[str, Tensor]) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
         groups = {}
         for kind, group in self.batch.groups.items():
-            numbers: dict[str, PackedNumber | PackedDecimal] = {}
+            numbers: dict[str, NumberFeatures | DecimalFeatures] = {}
             for field, number in group.numbers.items():
                 key = f'{kind}__{field}'
-                if isinstance(number, PackedNumber):
+                if isinstance(number, NumberFeatures):
                     numbers[field] = replace(number, status=fields[f'{key}__status'],
                                              quantity=fields[f'{key}__quantity'],
                                              values=fields[f'{key}__values'])

@@ -1,0 +1,48 @@
+"""Isolate Scene bias mutation using the frozen pre-change module."""
+import importlib.util
+import json
+import sys
+from pathlib import Path
+import torch
+from torch.profiler import profile, ProfilerActivity
+from encoding.scene_encoder import SceneInputEncoder
+from encoding.scene_input import SceneInputAdapter
+from encoding.tensors import Vocabulary, collate
+from tests.encoding.test_scene_encoder import observations
+
+spec = importlib.util.spec_from_file_location('old_scene_encoder', '/tmp/autospire-overhead-baseline/src/encoding/scene_encoder.py')
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+torch.set_num_threads(2)
+torch.manual_seed(123)
+obs = observations()
+vocab = Vocabulary.from_observations(obs)
+old = module.SceneInputEncoder(vocab, dimension=16, heads=2, layers=2)
+new = SceneInputEncoder(vocab, dimension=16, heads=2, layers=2)
+new.load_state_dict(old.state_dict())
+scenes = [SceneInputAdapter().encode(o) for o in obs]
+checks = []
+for checkpoint in (False, True):
+    old.activation_checkpointing = new.activation_checkpointing = checkpoint
+    a, b = old(scenes), new(scenes)
+    for key in ('records','maps','attachments','block_headers','summaries'):
+        torch.testing.assert_close(getattr(a,key),getattr(b,key),rtol=0,atol=0)
+    ga = torch.autograd.grad(a.summaries.square().sum(), tuple(old.parameters()), allow_unused=True)
+    gb = torch.autograd.grad(b.summaries.square().sum(), tuple(new.parameters()), allow_unused=True)
+    for x,y in zip(ga,gb):
+        assert (x is None)==(y is None)
+        if x is not None: torch.testing.assert_close(x,y,rtol=0,atol=0)
+    checks.append(dict(checkpoint=checkpoint, outputs_and_gradients='exact'))
+batch = collate(obs,vocab)
+valid = torch.zeros((2,1024),dtype=torch.bool)
+valid[:,:batch.mask.shape[1]+4]=True
+stats = {}
+for name, model in [('before',old),('after',new)]:
+    with profile(activities=[ProfilerActivity.CPU], profile_memory=True) as p:
+        bias=model._attention_bias(batch,valid,4)
+    stats[name] = dict(positive_allocation_bytes=sum(max(0,e.self_cpu_memory_usage) for e in p.events()), dense_bias_bytes=bias.numel()*bias.element_size())
+    del bias
+report=dict(scope='CPU isolated Scene bias forward, allocation traffic not peak; complete Scene output/gradient comparison', checks=checks, allocations=stats)
+Path('docs/validation/evidence/training-overhead-2026-10-22/bias.json').write_text(json.dumps(report,indent=2)+'\n')
+print(json.dumps(report))

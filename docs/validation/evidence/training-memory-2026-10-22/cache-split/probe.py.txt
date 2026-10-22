@@ -1,0 +1,62 @@
+"""Single-update diagnostic; private cache access pinned to installed Torch ABI."""
+import ctypes
+import sys
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path.cwd() / 'scripts/benchmarks'))
+import training_memory as harness
+
+original_record = harness.Recorder.record
+bridge = None
+cleared = False
+
+def record(self, label, **kwargs):
+    global bridge
+    if 'torch' in sys.modules and bridge is None:
+        import torch
+        assert torch.version.git_version == '5c4886908584029761b579af026dcfb627c84070'
+        bridge = ctypes.CDLL('/tmp/autospire-mps-cache-probe/bridge.dylib')
+        for name in ('cache_count', 'allocator_reserved'):
+            getattr(bridge, name).restype = ctypes.c_size_t
+        for name in ('allocator_clear', 'graph_clear'):
+            getattr(bridge, name).restype = None
+        bridge.cache_keys.argtypes = [ctypes.c_char_p]
+        bridge.cache_keys.restype = ctypes.c_int
+        bridge.graph_clear_prefix.argtypes = [ctypes.c_char_p]
+        bridge.graph_clear_prefix.restype = ctypes.c_size_t
+        original_empty = torch.mps.empty_cache
+        def split_clear():
+            global cleared
+            if cleared:
+                original_empty()
+                return
+            cleared = True
+            torch.mps.synchronize()
+            self.record('split_before')
+            path = self.output / 'graph-keys.txt'
+            assert bridge.cache_keys(str(path).encode()) == 0
+            keys = path.read_text().splitlines()
+            # Group by native key's first colon-delimited operation prefix.
+            families = Counter(key.split(':', 1)[0] + ':' for key in keys if ':' in key)
+            self.report['graph_families'] = dict(families.most_common())
+            bridge.allocator_clear()
+            self.record('split_allocator_only', vmmap=True)
+            self.report['family_releases'] = []
+            for index, (prefix, _) in enumerate(families.most_common()):
+                removed = bridge.graph_clear_prefix(prefix.encode())
+                self.report['family_releases'].append(dict(index=index, prefix=prefix, removed=removed))
+                self.record(f'split_family_{index}')
+            bridge.graph_clear()
+            self.record('split_graphs_cleared', vmmap=True)
+            bridge.allocator_clear()
+            self.record('split_allocator_again', vmmap=True)
+        torch.mps.empty_cache = split_clear
+    original_record(self, label, **kwargs)
+    if bridge is not None:
+        self.report['records'][-1]['native'] = dict(
+            graph_count=bridge.cache_count(), allocator_reserved_bytes=bridge.allocator_reserved())
+        self.save()
+
+harness.Recorder.record = record
+harness.main()

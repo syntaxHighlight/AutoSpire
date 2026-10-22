@@ -554,7 +554,7 @@ def forward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
     return _unpack(output, v.shape, chunk, padding), final, g, a, m, r, s
 
 
-def backward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
+def backward(q: Tensor, k: Tensor, v: Tensor, erase: Tensor,
              write: Tensor, padding: Tensor, g: Tensor, a: Tensor, m: Tensor,
              r: Tensor, s: Tensor, dy: Tensor, dfinal: Tensor, scale: float,
              chunk: int) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
@@ -600,6 +600,6 @@ def backward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
     grads = (grads[0], grads[1], grads[2], decay_grad, grads[4], grads[5])
     result = tuple(
         _unpack(grad, original.shape, chunk, padding, mask=True)
-        for grad, original in zip(grads, (q, k, v, decay, erase, write), strict=True))
+        for grad, original in zip(grads, (q, k, v, q, erase, write), strict=True))
     dinitial = adj[:, 0, :dk, :dv].reshape(b, h, dk, dv).contiguous()
     return (result[0], result[1], result[2], result[3], result[4], result[5], dinitial)

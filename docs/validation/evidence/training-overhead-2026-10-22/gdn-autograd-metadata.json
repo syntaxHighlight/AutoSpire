@@ -1,0 +1,143 @@
+{
+  "measurement": "FakeTensor autograd metadata; no actual allocation/peak measurement",
+  "baseline_commit": "634a95d70379faa267d635033fcfb9266f4f86ba",
+  "shape": {
+    "batch": 1,
+    "time": 4096,
+    "heads": 8,
+    "key": 32,
+    "value": 32,
+    "chunk": 32,
+    "dtype": "float32"
+  },
+  "before": [
+    {
+      "checkpointed": false,
+      "saved_tensor_bytes": 46174208,
+      "saved_decay_bytes": 4194304,
+      "backward_zero_allocations": [
+        {
+          "operation": "aten.zeros.default",
+          "shape": [
+            8,
+            128,
+            32,
+            32
+          ],
+          "bytes": 4194304
+        },
+        {
+          "operation": "aten.zeros.default",
+          "shape": [
+            8,
+            128,
+            32,
+            32
+          ],
+          "bytes": 4194304
+        },
+        {
+          "operation": "aten.zeros.default",
+          "shape": [
+            8,
+            128,
+            32,
+            32
+          ],
+          "bytes": 4194304
+        },
+        {
+          "operation": "aten.zeros.default",
+          "shape": [
+            8,
+            128,
+            32,
+            32
+          ],
+          "bytes": 4194304
+        },
+        {
+          "operation": "aten.zeros.default",
+          "shape": [
+            8,
+            129,
+            32,
+            32
+          ],
+          "bytes": 4227072
+        }
+      ]
+    },
+    {
+      "checkpointed": true,
+      "saved_tensor_bytes": 25198592,
+      "saved_decay_bytes": 4194304,
+      "backward_zero_allocations": [
+        {
+          "operation": "aten.zeros.default",
+          "shape": [
+            8,
+            128,
+            32,
+            32
+          ],
+          "bytes": 4194304
+        },
+        {
+          "operation": "aten.zeros.default",
+          "shape": [
+            8,
+            128,
+            32,
+            32
+          ],
+          "bytes": 4194304
+        },
+        {
+          "operation": "aten.zeros.default",
+          "shape": [
+            8,
+            128,
+            32,
+            32
+          ],
+          "bytes": 4194304
+        },
+        {
+          "operation": "aten.zeros.default",
+          "shape": [
+            8,
+            128,
+            32,
+            32
+          ],
+          "bytes": 4194304
+        },
+        {
+          "operation": "aten.zeros.default",
+          "shape": [
+            8,
+            129,
+            32,
+            32
+          ],
+          "bytes": 4227072
+        }
+      ]
+    }
+  ],
+  "after": [
+    {
+      "checkpointed": false,
+      "saved_tensor_bytes": 41979904,
+      "saved_decay_bytes": 0,
+      "backward_zero_allocations": []
+    },
+    {
+      "checkpointed": true,
+      "saved_tensor_bytes": 25198592,
+      "saved_decay_bytes": 4194304,
+      "backward_zero_allocations": []
+    }
+  ]
+}

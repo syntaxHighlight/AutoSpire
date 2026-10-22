@@ -1,0 +1,72 @@
+{
+  "same_data_config_environment": true,
+  "steps": [
+    {
+      "number": 0,
+      "plan_index": 0,
+      "before_seconds": 81.68162595800004,
+      "after_seconds": 75.74708083299993,
+      "before_footprint_gib": 6.827839910984039,
+      "after_footprint_gib": 5.744617782533169,
+      "loss_abs_error": 0.0,
+      "value_loss_abs_error": 0.0
+    },
+    {
+      "number": 1,
+      "plan_index": 0,
+      "before_seconds": 57.17631041599998,
+      "after_seconds": 56.971702916999675,
+      "before_footprint_gib": 6.9760181456804276,
+      "after_footprint_gib": 5.166447140276432,
+      "loss_abs_error": 3.1810335863191597e-06,
+      "value_loss_abs_error": 1.982638710429363e-05
+    },
+    {
+      "number": 2,
+      "plan_index": 0,
+      "before_seconds": 57.43297445799999,
+      "after_seconds": 57.5507548329997,
+      "before_footprint_gib": 6.763325929641724,
+      "after_footprint_gib": 5.5919995084404945,
+      "loss_abs_error": 0.00013967274744297598,
+      "value_loss_abs_error": 4.206205669199381e-05
+    },
+    {
+      "number": 3,
+      "plan_index": 1,
+      "before_seconds": 76.92658595800003,
+      "after_seconds": 70.35742824999943,
+      "before_footprint_gib": 10.490927077829838,
+      "after_footprint_gib": 9.101857401430607,
+      "loss_abs_error": 7.931362964175293e-05,
+      "value_loss_abs_error": 1.0270338791640299e-06
+    },
+    {
+      "number": 4,
+      "plan_index": 2,
+      "before_seconds": 72.83700750000025,
+      "after_seconds": 67.49235425000006,
+      "before_footprint_gib": 11.256979838013649,
+      "after_footprint_gib": 9.195515982806683,
+      "loss_abs_error": 3.352501594067192e-05,
+      "value_loss_abs_error": 2.158315558165036e-06
+    }
+  ],
+  "final_state": {
+    "parameters": {
+      "tensors": 455,
+      "changed_tensors": 452,
+      "relative_l2": 0.0008066773882922211,
+      "max_absolute_error": 0.010448217391967773
+    },
+    "gradients": {
+      "tensors": 452,
+      "changed_tensors": 452,
+      "relative_l2": 0.0042830720405518915,
+      "max_absolute_error": 9.642867371439934e-05
+    }
+  },
+  "before_seconds": 346.0545042900003,
+  "after_seconds": 328.1193210829988,
+  "note": "End-of-update footprint, not peak. Five optimizer updates, not long-term quality evidence."
+}

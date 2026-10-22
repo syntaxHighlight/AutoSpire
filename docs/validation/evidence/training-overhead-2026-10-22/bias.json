@@ -1,0 +1,23 @@
+{
+  "scope": "CPU isolated Scene bias forward, allocation traffic not peak; complete Scene output/gradient comparison",
+  "checks": [
+    {
+      "checkpoint": false,
+      "outputs_and_gradients": "exact"
+    },
+    {
+      "checkpoint": true,
+      "outputs_and_gradients": "exact"
+    }
+  ],
+  "allocations": {
+    "before": {
+      "positive_allocation_bytes": 33560144,
+      "dense_bias_bytes": 16777216
+    },
+    "after": {
+      "positive_allocation_bytes": 16782928,
+      "dense_bias_bytes": 16777216
+    }
+  }
+}

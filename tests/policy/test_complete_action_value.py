@@ -1,8 +1,11 @@
 """Terminal evidence stays outside the model's observable input sequence."""
 
 import json
+from contextlib import nullcontext
+from copy import deepcopy
 from pathlib import Path
 
+import pytest
 import torch
 from torch.nn import functional as F
 
@@ -47,6 +50,41 @@ def test_value_bce_averages_positions_then_labelled_trajectories() -> None:
         for logits, target in zip(result.value_logits, result.value_targets, strict=True)
     ]).mean()
     torch.testing.assert_close(result.value_loss, expected)
+
+
+@pytest.mark.parametrize('amp', [False, True])
+@pytest.mark.parametrize('checkpointed', [False, True])
+def test_value_supervision_matches_separate_predictions_and_gradients(
+    amp: bool, checkpointed: bool,
+) -> None:
+    model, step = selection()
+    model.train()
+    reference = deepcopy(model)
+    model.set_activation_checkpointing(checkpointed)
+    reference.set_activation_checkpointing(checkpointed)
+    rows = [[step, terminal(True)], [step, step, step, terminal(False)], [step]]
+    with torch.autocast('cpu', dtype=torch.bfloat16) if amp else nullcontext():
+        result = model.supervise(model.encode(rows))
+        predictions = reference.predict_values(reference.encode(rows))
+        expected = torch.stack([
+            F.binary_cross_entropy_with_logits(prediction.logits,
+                                               torch.full_like(prediction.logits, target))
+            for prediction, target in zip(predictions[:2], (1.0, 0.0), strict=True)
+        ]).mean()
+    assert result.value_count == 2
+    assert result.value_position_count == 8
+    atol, rtol = (0.003, 0.03) if amp else (3e-6, 3e-5)
+    torch.testing.assert_close(result.value_loss, expected, atol=atol, rtol=rtol)
+    for logits, prediction in zip(result.value_logits, predictions[:2], strict=True):
+        torch.testing.assert_close(logits, prediction.logits, atol=atol, rtol=rtol)
+    actual_gradients = torch.autograd.grad(result.value_loss, tuple(model.parameters()),
+                                          allow_unused=True)
+    expected_gradients = torch.autograd.grad(expected, tuple(reference.parameters()),
+                                            allow_unused=True)
+    for actual, original in zip(actual_gradients, expected_gradients, strict=True):
+        assert (actual is None) == (original is None)
+        if actual is not None and original is not None:
+            torch.testing.assert_close(actual, original, atol=atol, rtol=rtol)
 
 
 def test_value_predictions_cannot_read_future_scene() -> None:

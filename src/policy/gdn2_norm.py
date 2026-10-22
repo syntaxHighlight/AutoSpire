@@ -146,6 +146,7 @@ class _Context(Protocol):
 
     def save_for_backward(self, *tensors: Tensor) -> None: ...
     def mark_non_differentiable(self, *tensors: Tensor) -> None: ...
+    def set_materialize_grads(self, value: bool) -> None: ...
 
 
 @torch.library.custom_op('autospire::gdn2_norm_gate_forward', mutates_args=())
@@ -191,9 +192,13 @@ def _setup_context(ctx: _Context, inputs: tuple[Tensor, Tensor, Tensor, float],
     value, gate, weight, _ = inputs
     ctx.save_for_backward(value, gate, weight, output[1])
     ctx.mark_non_differentiable(output[1])
+    ctx.set_materialize_grads(False)
 
 
-def _backward(ctx: _Context, gradient: Tensor, drstd: Tensor) -> tuple[Tensor | None, ...]:
+def _backward(ctx: _Context, gradient: Tensor | None,
+              drstd: Tensor | None) -> tuple[Tensor | None, ...]:
+    if gradient is None:
+        return None, None, None, None
     output, gate, weight, rstd = ctx.saved_tensors
     gradients: tuple[Tensor, Tensor, Tensor] = _metal_backward(output, gate, weight, rstd, gradient)
     return (*gradients, None)

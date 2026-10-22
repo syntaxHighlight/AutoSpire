@@ -1,0 +1,55 @@
+{
+  "bucket": 32,
+  "calls": 810,
+  "rows_min": 1,
+  "rows_max": 2769,
+  "distinct_rows": 810,
+  "elapsed_diagnostic_seconds": 0.18073758399987128,
+  "records": [
+    {
+      "label": "baseline",
+      "current_rss_bytes": 208257024,
+      "physical_footprint_bytes": 155845496,
+      "count": 0,
+      "reserved": 0,
+      "driver": 475136,
+      "active": 0
+    },
+    {
+      "label": "all_shapes",
+      "current_rss_bytes": 408420352,
+      "physical_footprint_bytes": 333694008,
+      "count": 85,
+      "reserved": 8388608,
+      "driver": 8880128,
+      "active": 0
+    },
+    {
+      "label": "allocator_only",
+      "current_rss_bytes": 408420352,
+      "physical_footprint_bytes": 333694008,
+      "count": 85,
+      "reserved": 0,
+      "driver": 491520,
+      "active": 0
+    },
+    {
+      "label": "graphs_cleared",
+      "current_rss_bytes": 408453120,
+      "physical_footprint_bytes": 316310584,
+      "count": 0,
+      "reserved": 0,
+      "driver": 491520,
+      "active": 0
+    },
+    {
+      "label": "allocator_again",
+      "current_rss_bytes": 408453120,
+      "physical_footprint_bytes": 316310584,
+      "count": 0,
+      "reserved": 0,
+      "driver": 491520,
+      "active": 0
+    }
+  ]
+}

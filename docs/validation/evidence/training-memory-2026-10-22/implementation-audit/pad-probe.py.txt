@@ -1,0 +1,37 @@
+"""Replay positive row-padding signatures with exact output/input-gradient checks."""
+import argparse
+import ctypes
+import json
+import re
+from pathlib import Path
+import torch
+import torch.nn.functional as F
+from training.process_memory import current_process_memory
+
+parser=argparse.ArgumentParser();parser.add_argument('mode',choices=('pad','cat'));args=parser.parse_args()
+root=Path('/tmp/autospire-audit-probes')
+bridge=ctypes.CDLL(str(root/'bridge.dylib'));bridge.cache_count.restype=ctypes.c_size_t
+bridge.allocator_reserved.restype=ctypes.c_size_t
+shapes=[]
+for key in Path('docs/validation/evidence/training-memory-2026-10-22/cache-split/graph-keys.txt').read_text().splitlines():
+    m=re.fullmatch(r'constant_pad_nd_mps:f32\[(\d+),(\d+),(\d+)\]:Undefined:f32\[\d+,\d+,\d+\]:\[0,0,0,(\d+)\]:0.000000',key)
+    if m and int(m[4])>0:shapes.append(tuple(map(int,m.groups())))
+records=[]
+def record(label: str) -> None:
+    torch.mps.synchronize()
+    records.append(dict(label=label,**current_process_memory(),graphs=bridge.cache_count(),
+                        active=torch.mps.current_allocated_memory(),reserved=bridge.allocator_reserved()))
+record('baseline')
+for batch,rows,dim,pad in shapes:
+    cpu=torch.arange(batch*rows*dim,dtype=torch.float32).reshape(batch,rows,dim)
+    x=cpu.to('mps').requires_grad_()
+    y=F.pad(x,(0,0,0,pad)) if args.mode=='pad' else torch.cat((x,x.new_zeros(batch,pad,dim)),dim=1)
+    torch.testing.assert_close(y.cpu(),F.pad(cpu,(0,0,0,pad)),rtol=0,atol=0)
+    grad=torch.arange(y.numel(),dtype=y.dtype,device='cpu').reshape(y.shape)%7
+    y.backward(grad.to('mps'))
+    torch.testing.assert_close(x.grad.cpu(),grad[:,:rows,:],rtol=0,atol=0)
+    del x,y,cpu,grad
+record('after_forward_backward')
+result=dict(mode=args.mode,cases=len(shapes),shapes=shapes,output_and_gradients='exact',records=records)
+(root/f'pad-{args.mode}.json').write_text(json.dumps(result,indent=2)+'\n')
+print(json.dumps({k:v for k,v in result.items() if k!='shapes'}))

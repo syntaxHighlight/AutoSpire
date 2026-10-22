@@ -1,0 +1,28 @@
+{
+  "date": "2026-10-22",
+  "cpu": {
+    "command": "UV_CACHE_DIR=/tmp/autospire-uv-cache uv run --project . --no-sync pytest -q tests/policy/test_gdn2_metal.py tests/policy/test_gdn2_norm.py tests/policy/test_gdn2_buckets.py tests/policy/test_gdn2_reference.py",
+    "result": "87 passed, 72 skipped in 3.97s",
+    "notes": "MPS unavailable in sandbox; includes independent recurrent-reference and bucket metadata checks."
+  },
+  "strict_types": {
+    "command": "UV_CACHE_DIR=/tmp/autospire-uv-cache MYPYPATH=src uv run --project . --no-sync mypy src/policy/gdn2.py src/policy/gdn2_norm.py src/policy/gdn2_tilelang.py tests/policy/test_gdn2_metal.py tests/policy/test_gdn2_buckets.py scripts/benchmarks/gdn2_layout.py",
+    "result": "Success: no issues found in 6 source files"
+  },
+  "lint": {
+    "command": "UV_CACHE_DIR=/tmp/autospire-uv-cache uv run --project . --no-sync ruff check src/policy/gdn2.py src/policy/gdn2_norm.py src/policy/gdn2_tilelang.py tests/policy/test_gdn2_metal.py tests/policy/test_gdn2_buckets.py scripts/benchmarks/gdn2_layout.py",
+    "result": "All checks passed!"
+  },
+  "mps": {
+    "command": "UV_CACHE_DIR=/tmp/autospire-uv-cache PYTORCH_MPS_PREFER_METAL=1 uv run --project . --no-sync pytest -q tests/policy/test_gdn2_metal.py tests/policy/test_gdn2_norm.py tests/policy/test_gdn2_buckets.py -k 'partial_losses or fullgraph_compile or norm_gate_compile_and_checkpoint or fake_outputs'",
+    "result": "31 passed, 98 deselected in 7.35s",
+    "conditions": "Exclusive GPU correctness run after baseline/combined benchmarks finished; host MPS access enabled. CPU suite may run concurrently, so duration is not a performance measurement.",
+    "coverage": [
+      "12 MPS plus 12 CPU cases: FP32/BF16 x checkpoint enabled/disabled x output-only/state-only/combined loss; all seven input gradients compared with independent CPU recurrence, mixed padding and fully padded trajectory",
+      "2 MPS fullgraph compile forward/backward cases, contiguous and noncontiguous inputs",
+      "4 MPS Norm compile/checkpoint combinations: FP32/BF16 x eager/aot_eager",
+      "1 FakeTensor metadata contract: logical output lengths and bucketed workspace shapes"
+    ]
+  },
+  "limits": "Bounded correctness checks only; no exhaustive GPU suite, new higher-order differentiation support, measured memory peak, or standalone throughput claim. Resource mechanism evidence is recorded separately in gdn-autograd-metadata.json."
+}

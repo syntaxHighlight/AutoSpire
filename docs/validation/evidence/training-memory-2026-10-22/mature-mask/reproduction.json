@@ -1,0 +1,16 @@
+{
+  "torch_version": "2.14.1",
+  "bridge_source": "../cache-split/bridge.mm.txt",
+  "build_command": "../cache-split/reproduction.json (replace temporary directory with /tmp/autospire-mature-mask)",
+  "commands": [
+    "UV_CACHE_DIR=/tmp/autospire-uv-cache uv run --project . --no-sync python /tmp/autospire-mature-mask/masked_fill.py --bucket 0",
+    "UV_CACHE_DIR=/tmp/autospire-uv-cache uv run --project . --no-sync python /tmp/autospire-mature-mask/equivalence.py"
+  ],
+  "sha256": {
+    "bridge.mm": "4aef9eaddf17ef525faef466f368776c018cfdbb5d478ca32c8ff9f9e695551f",
+    "bridge.dylib": "8737cfc51a54a1303460b4b112536f048279b5633f469a527955d008a04f84df",
+    "masked_fill.py": "fed95731af1ce6290bf36397eaa6ad9611b4c5360f868a9724616dbb703cbfe0",
+    "equivalence.py": "fcc7bc9df655110a3be12086e1ba53b28bc379928b41a528df73362fdc11ac49"
+  },
+  "limitation": "Primitive-only fresh-process shape replay and local equivalence, not full training performance or gradient equivalence."
+}

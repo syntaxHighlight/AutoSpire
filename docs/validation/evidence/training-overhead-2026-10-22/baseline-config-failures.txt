@@ -1,0 +1,33 @@
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+____________ test_example_yaml_cli_override_and_resolved_roundtrip _____________
+
+tmp_path = PosixPath('/private/var/folders/rh/0_4fygxn4s7cnszphh2rq00m0000gn/T/pytest-of-unlikely/pytest-6/test_example_yaml_cli_override0')
+
+    def test_example_yaml_cli_override_and_resolved_roundtrip(tmp_path: Path) -> None:
+        example = Path(__file__).resolve().parents[2] / "configs/train/scene-trace.yaml"
+        args = parse_args(["--config", str(example), "--dataset", str(tmp_path)])
+        assert args.architecture == "scene-trace"
+>       assert args.scene_loops == args.trace_loops == 2
+E       AssertionError: assert 2 == 4
+E        +  where 2 = Namespace(mps_prefer_metal=True, mps_fast_math=False, mps_fallback=False, mps_high_watermark_ratio=None, mps_low_water... eval_request_timeout=30.0, checkpoint_every_steps=100, checkpoint_keep_last=3, checkpoint_every_epoch=True, resume='').scene_loops
+E        +  and   4 = Namespace(mps_prefer_metal=True, mps_fast_math=False, mps_fallback=False, mps_high_watermark_ratio=None, mps_low_water... eval_request_timeout=30.0, checkpoint_every_steps=100, checkpoint_keep_last=3, checkpoint_every_epoch=True, resume='').trace_loops
+
+tests/training/test_loop_config.py:15: AssertionError
+_______ test_default_config_has_explicit_training_and_evaluation_choices _______
+
+    def test_default_config_has_explicit_training_and_evaluation_choices() -> None:
+        args = parse_args([])
+        config = model_config(args, Vocabulary.from_observations(()))
+        assert config.trace_dimension == 256
+>       assert (config.scene_layers, config.trace_layers) == (2, 4)
+E       assert (2, 2) == (2, 4)
+E
+E         At index 1 diff: 2 != 4
+E         Use -v to get more diff
+
+tests/training/test_model_analysis.py:20: AssertionError
+=========================== short test summary info ============================
+FAILED tests/training/test_loop_config.py::test_example_yaml_cli_override_and_resolved_roundtrip
+FAILED tests/training/test_model_analysis.py::test_default_config_has_explicit_training_and_evaluation_choices
+2 failed in 1.89s

@@ -82,23 +82,45 @@ class PackedDecimal:
         )
 
 
+@dataclass(frozen=True)
+class NumberFeatures:
+    """Learning input; exact integer values also support buckets and ratios."""
+
+    values: Tensor
+    status: Tensor
+    quantity: Tensor
+
+    def to(self, device: str | torch.device) -> "NumberFeatures":
+        return NumberFeatures(self.values.to(device), self.status.to(device), self.quantity.to(device))
+
+
+@dataclass(frozen=True)
+class DecimalFeatures:
+    """Learning input; exact decimal metadata stays in the source protocol."""
+
+    status: Tensor
+    quantity: Tensor
+
+    def to(self, device: str | torch.device) -> "DecimalFeatures":
+        return DecimalFeatures(self.status.to(device), self.quantity.to(device))
+
+
+def _quantity(magnitude: Tensor) -> Tensor:
+    return torch.stack((magnitude, magnitude.sign() * magnitude.abs().log1p()), -1)
+
+
 class DecimalCodec:
     def __init__(self, scale: float = 100) -> None:
         if not math.isfinite(scale) or scale <= 0:
             raise ValueError("scale must be finite and positive")
         self.scale = scale
 
-    def pack(
-        self, values: Sequence[int | Decimal | None], statuses: Sequence[Availability]
-    ) -> PackedDecimal:
+    def _validated(
+        self, values: Sequence[int | Decimal | None], statuses: Sequence[Availability],
+    ) -> list[tuple[int, int, int, float]]:
         if len(values) != len(statuses):
             raise ValueError("value/status length mismatch")
-        if not values:
-            empty = torch.empty(0, dtype=torch.int64)
-            return PackedDecimal(empty, empty.reshape(0, 29), empty, empty,
-                                 torch.empty((0, 2), dtype=torch.float32))
-        components = []
-        magnitudes = []
+        result = []
         for value, status in zip(values, statuses, strict=True):
             if not isinstance(status, Availability):
                 raise ValueError("invalid availability")
@@ -110,11 +132,31 @@ class DecimalCodec:
                 raise ValueError("decimal input must be exact")
             assert isinstance(value, (int, Decimal))
             coefficient, sign, scale = decimal_components(value)
+            result.append((coefficient, sign, scale, float(value) / self.scale))
+        return result
+
+    def features(
+        self, values: Sequence[int | Decimal | None], statuses: Sequence[Availability],
+    ) -> DecimalFeatures:
+        """Validate exact sources without expanding unused decimal digits."""
+        data = self._validated(values, statuses)
+        magnitude = torch.tensor([item[3] for item in data], dtype=torch.float32)
+        return DecimalFeatures(torch.tensor(list(statuses), dtype=torch.int64), _quantity(magnitude))
+
+    def pack(
+        self, values: Sequence[int | Decimal | None], statuses: Sequence[Availability]
+    ) -> PackedDecimal:
+        data = self._validated(values, statuses)
+        if not values:
+            empty = torch.empty(0, dtype=torch.int64)
+            return PackedDecimal(empty, empty.reshape(0, 29), empty, empty,
+                                 torch.empty((0, 2), dtype=torch.float32))
+        components = []
+        for status, (coefficient, sign, scale, _) in zip(statuses, data, strict=True):
             # Two base-10**15 limbs fit int64 even for a full 96-bit coefficient.
-            # Keep the low limb first to extract all little-endian digits at once.
             high, low = divmod(coefficient, 10**15)
             components.append((status, sign, scale, low, high))
-            magnitudes.append(float(value) / self.scale)
+        magnitudes = [item[3] for item in data]
         metadata = torch.tensor(components, dtype=torch.int64).reshape(-1, 5)
         digits = metadata[:, 3:, None] // _digit_powers(15, metadata.device)
         digits.remainder_(10)
@@ -138,7 +180,7 @@ class NumberCodec:
         self.bits = bits
         self.width = len(str(2 ** (bits - 1)))
 
-    def pack(self, values: Sequence[int | None], statuses: Sequence[Availability]) -> PackedNumber:
+    def features(self, values: Sequence[int | None], statuses: Sequence[Availability]) -> NumberFeatures:
         if len(values) != len(statuses):
             raise ValueError("value/status length mismatch")
         raw: list[int] = []
@@ -159,12 +201,16 @@ class NumberCodec:
                 raw.append(0)
         integers = torch.tensor(raw, dtype=torch.int64)
         status_tensor = torch.tensor(list(statuses), dtype=torch.int64)
-        # Integer arithmetic occurs on CPU before transfer to MPS.
+        magnitude = integers.to(torch.float32) / self.scale
+        return NumberFeatures(integers, status_tensor, _quantity(magnitude))
+
+    def pack(self, values: Sequence[int | None], statuses: Sequence[Availability]) -> PackedNumber:
+        """Explicit exact digit expansion for protocol consumers, outside training."""
+        features = self.features(values, statuses)
+        integers = features.values
         digits = integers.abs().unsqueeze(-1) // _digit_powers(self.width, integers.device)
         digits.remainder_(10)
-        magnitude = integers.to(torch.float32) / self.scale
-        quantity = torch.stack((magnitude, magnitude.sign() * magnitude.abs().log1p()), -1)
-        return PackedNumber(integers, status_tensor, digits, integers.sign() + 1, quantity)
+        return PackedNumber(integers, features.status, digits, integers.sign() + 1, features.quantity)
 
 
 # Thresholds apply after field scaling. Dense near zero, coarser in the tails.
@@ -177,7 +223,7 @@ SCALAR_BUCKET_BOUNDARIES = (
 class SemanticNumberEmbedding(nn.Module):
     """Field-local buckets + smooth magnitude features, independent of batch stats.
 
-    Exact values/digits remain in the packed protocol; this learned representation
+    Exact decimal metadata remains in the source protocol; this learned representation
     prioritizes magnitude and thresholds rather than decimal digit arithmetic.
     Discrete tails have separate under/overflow buckets and retain magnitude.
     """
@@ -198,14 +244,14 @@ class SemanticNumberEmbedding(nn.Module):
     def _continuous_bucket_indices(self, quantity: Tensor) -> Tensor:
         return torch.bucketize(quantity[:, 0].contiguous(), cast(Tensor, self.boundaries))
 
-    def forward(self, packed: PackedNumber | PackedDecimal) -> Tensor:
+    def forward(self, packed: NumberFeatures | DecimalFeatures | PackedNumber | PackedDecimal) -> Tensor:
         device = self.buckets.weight.device
         status = packed.status.to(device)
         known = status == Availability.KNOWN
         quantity = packed.quantity.to(device)
-        quantity = torch.where(known[:, None], quantity, 0.)
+        quantity = quantity.masked_fill(~known[:, None], 0.)
         if self.discrete_max is not None:
-            assert isinstance(packed, PackedNumber)
+            assert isinstance(packed, (NumberFeatures, PackedNumber))
             indices = packed.values.to(device).clamp(-1, self.discrete_max + 1) + 1
         else:
             indices = self._continuous_bucket_indices(quantity)
@@ -214,7 +260,8 @@ class SemanticNumberEmbedding(nn.Module):
         return cast(Tensor, self.projection(torch.cat((self.status(status), buckets, features), -1)))
 
 
-def ratio_features(numerator: PackedNumber, denominator: PackedNumber) -> Tensor:
+def ratio_features(numerator: NumberFeatures | PackedNumber,
+                   denominator: NumberFeatures | PackedNumber) -> Tensor:
     """A bounded ratio and validity bit; missing/zero denominators are not zero HP."""
     valid = (
         (numerator.status == Availability.KNOWN)
