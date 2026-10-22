@@ -22,6 +22,7 @@ from training.checkpoints import atomic_save_checkpoint, save_epoch_snapshot
 from training.data.dataset import TraceDataset
 from training.data.loading import load_microbatches
 from training.optimizers import build_optimizers, build_schedulers
+from training.process_memory import current_process_memory
 
 
 def _supervision_counts(model: SceneTracePolicy,
@@ -292,11 +293,29 @@ def _resources(device: str) -> dict[str, float]:
 
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     values = {'resources/process_peak_rss_bytes': float(rss if sys.platform == 'darwin' else rss*1024)}
+    values.update({f'resources/process_{key}': float(value)
+                   for key, value in current_process_memory().items()})
     if device == 'mps':
         values['resources/mps_allocated_bytes'] = float(torch.mps.current_allocated_memory())
         values['resources/mps_driver_bytes'] = float(torch.mps.driver_allocated_memory())
     elif device == 'cuda':
         values['resources/cuda_allocated_bytes'] = float(torch.cuda.memory_allocated())
+    return values
+
+
+def _resource_summary(metrics: dict[str, float]) -> dict[str, str]:
+    labels = {
+        'resources/process_peak_rss_bytes': '主进程峰值 RSS GiB',
+        'resources/process_current_rss_bytes': '主进程当前 RSS GiB',
+        'resources/process_physical_footprint_bytes': '主进程 footprint GiB',
+        'resources/mps_allocated_bytes': 'MPS 张量分配 GiB',
+        'resources/mps_driver_bytes': 'MPS 驱动分配 GiB',
+    }
+    values = {label: f'{metrics[key]/2**30:.2f}' for key, label in labels.items() if key in metrics}
+    # TrainingUI keeps previous named metrics. Clear stale "current" readings
+    # explicitly if a later native sample is unavailable.
+    for key in ('resources/process_current_rss_bytes', 'resources/process_physical_footprint_bytes'):
+        values.setdefault(labels[key], '不可用')
     return values
 
 
@@ -532,9 +551,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                                     '价值 BCE': f'{details["value_loss"]:.5f}',
                                     '有效动作/秒': f'{metrics["train/effective_actions_per_second"]:.2f}',
                                     '更新耗时/秒': f'{elapsed:.2f}',
-                                    '进程峰值 GiB': f'{metrics["resources/process_peak_rss_bytes"]/2**30:.2f}',
-                                    **({'MPS 当前分配 GiB': f'{metrics["resources/mps_allocated_bytes"]/2**30:.2f}'}
-                                       if args.device == 'mps' else {})})
+                                    **_resource_summary(metrics)})
                         ui.update(completed=position)
                         if ui.stop_requested or (args.checkpoint_every_steps and
                                                   global_updates % args.checkpoint_every_steps == 0):
