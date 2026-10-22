@@ -1,0 +1,743 @@
+{
+  "format": "autospire-training-performance-v1",
+  "status": "complete",
+  "config": {
+    "model": {
+      "dimension": 128,
+      "scene_layers": 2,
+      "trace_layers": 2,
+      "heads": 4,
+      "max_entities": 4096,
+      "max_action_tokens": 512,
+      "summary_tokens": 2,
+      "max_trace_tokens": 32768,
+      "scene_loops": 2,
+      "trace_loops": 4,
+      "trace_heads": 8,
+      "scene_ffn_dimension": 0,
+      "trace_ffn_dimension": 0,
+      "gdn2_heads": 8,
+      "gdn2_key_dimension": 32,
+      "gdn2_value_dimension": 32,
+      "gdn2_chunk_size": 32,
+      "trace_backend": "gdn2"
+    },
+    "trace": {
+      "architecture": "scene-trace",
+      "bucket_size": 128,
+      "batch_tokens": 4096,
+      "accumulation_tokens": 16384,
+      "accumulation_steps": 4
+    },
+    "optimizer": {
+      "name": "muon",
+      "adamw_lr": 0.0003,
+      "muon_lr": 0.01,
+      "muon_momentum": 0.95,
+      "muon_adjust_lr_fn": "original",
+      "weight_decay": 0.01
+    },
+    "schedule": {
+      "name": "cosine",
+      "warmup_ratio": 0.05,
+      "min_lr_ratio": 0.1
+    },
+    "training": {
+      "epochs": 1,
+      "batch_size": 8,
+      "data_workers": 0,
+      "prefetch_factor": 2,
+      "scene_batch_size": 32,
+      "scene_entity_slots": 8192,
+      "scene_attention_cells": 4194304,
+      "seed": 42,
+      "device": "mps",
+      "threads": 4,
+      "value_loss_weight": 1.0,
+      "activation_checkpointing": true,
+      "precision": "bf16",
+      "compile_query_head": false
+    },
+    "data": {
+      "dataset": ".local/data/replay-traces-all",
+      "catalog": "data/catalog-24724944.json"
+    },
+    "checkpoint": {
+      "every_steps": 100,
+      "keep_last": 3,
+      "every_epoch": true,
+      "resume": ""
+    },
+    "output": {
+      "directory": ".local/training/complete-action-policy"
+    },
+    "logging": {
+      "tensorboard": false,
+      "trackio": true,
+      "live_dashboard": true,
+      "trackio_project": "autospire",
+      "trackio_directory": ".local/training/trackio",
+      "dashboard_port": 7860
+    },
+    "evaluation": {
+      "enabled": true,
+      "every_epochs": 1,
+      "workers": 4,
+      "games_per_character": 10,
+      "ascension": 0,
+      "seed": 20261018,
+      "engine": "vendor/sts2-cli",
+      "dotnet": ".local/runtime/dotnet/dotnet",
+      "max_actions": 10000,
+      "timeout_seconds": 1800.0,
+      "request_timeout_seconds": 30.0
+    }
+  },
+  "versions": {
+    "torch": "2.14.1",
+    "numpy": "2.5.3",
+    "tilelang": "0.1.15"
+  },
+  "system": "macOS-27.0.1-arm64-arm-64bit",
+  "machine": "arm64",
+  "cpu_count": 14,
+  "benchmark_sha256": "51f2eb5819a80c93bbc9bf14af026b8e64ecdfb7472b04c13fcef106dbb5c165",
+  "source_root": "/Users/unlikely/projects/AutoSpire/src",
+  "source_sha256": "6c6f0b5ebdc286a92e80b5a326686e3dd40254714178a8a2e3f3831c43006b4a",
+  "invocation_git_head": "c0dc800331911bdd0a901f87ef366d20f54e406f",
+  "environment": {
+    "PYTORCH_MPS_PREFER_METAL": "1"
+  },
+  "dataset_fingerprint": "7f532e2f564546ce8119f533313f4de2ec729e010ab06ec30bc15f9a899bfcda",
+  "vocabulary": "ef7375b2c83ce5d0657f05507ed0face7ddca2b77878db5f9b8ecae662ecbce7",
+  "data_setup_seconds": 2.0648965000000317,
+  "parameter_report": {
+    "total_parameters": 5282512,
+    "unfolded_logical_parameters": 11410880,
+    "trainable_parameters": 5282512,
+    "modules": {
+      "scene_structure_and_summaries": 3840,
+      "scene_fields": 135420,
+      "scene_transformer": 395776,
+      "trace_transformer": 1911120,
+      "conditional_action_head": 1843200,
+      "complete_action_encoder": 463744,
+      "value_head": 529412
+    },
+    "optimizers": [
+      {
+        "name": "Muon",
+        "parameters": 5098576,
+        "learning_rates": [
+          0.0014285714285714286
+        ]
+      },
+      {
+        "name": "AdamW",
+        "parameters": 183936,
+        "learning_rates": [
+          4.285714285714285e-05
+        ]
+      }
+    ],
+    "parameter_bytes": 21130048,
+    "gradient_bytes_if_dense": 21130048,
+    "scene_dimension": 128,
+    "trace_dimension": 256,
+    "scene_ffn_dimension": 344,
+    "trace_ffn_dimension": 688,
+    "scene_effective_layers": 4,
+    "trace_effective_layers": 8,
+    "notes": [
+      "Parameter and gradient bytes exclude optimizer state, activations, attention masks, KV caches, input data and allocator overhead.",
+      "Unfolded logical parameters replace each shared Scene/Trace pass with independent stack parameters; this is not a performance estimate."
+    ]
+  },
+  "sequence": [
+    0,
+    0,
+    0,
+    1,
+    2
+  ],
+  "selected": [
+    [
+      [
+        2678,
+        2297,
+        1927,
+        2660,
+        1751,
+        2620,
+        2667,
+        1760
+      ],
+      [
+        2148,
+        1510,
+        468,
+        2346,
+        2406,
+        998,
+        354
+      ],
+      [
+        160
+      ],
+      [
+        1397,
+        2562,
+        1537,
+        2389,
+        1980,
+        2610,
+        907,
+        2309
+      ],
+      [
+        387
+      ],
+      [
+        2845,
+        1665,
+        2320,
+        121
+      ],
+      [
+        591
+      ],
+      [
+        217,
+        1195,
+        569,
+        750,
+        69,
+        11,
+        439,
+        2230
+      ]
+    ],
+    [
+      [
+        2678,
+        2297,
+        1927,
+        2660,
+        1751,
+        2620,
+        2667,
+        1760
+      ],
+      [
+        2148,
+        1510,
+        468,
+        2346,
+        2406,
+        998,
+        354
+      ],
+      [
+        160
+      ],
+      [
+        1397,
+        2562,
+        1537,
+        2389,
+        1980,
+        2610,
+        907,
+        2309
+      ],
+      [
+        387
+      ],
+      [
+        2845,
+        1665,
+        2320,
+        121
+      ],
+      [
+        591
+      ],
+      [
+        217,
+        1195,
+        569,
+        750,
+        69,
+        11,
+        439,
+        2230
+      ]
+    ],
+    [
+      [
+        2678,
+        2297,
+        1927,
+        2660,
+        1751,
+        2620,
+        2667,
+        1760
+      ],
+      [
+        2148,
+        1510,
+        468,
+        2346,
+        2406,
+        998,
+        354
+      ],
+      [
+        160
+      ],
+      [
+        1397,
+        2562,
+        1537,
+        2389,
+        1980,
+        2610,
+        907,
+        2309
+      ],
+      [
+        387
+      ],
+      [
+        2845,
+        1665,
+        2320,
+        121
+      ],
+      [
+        591
+      ],
+      [
+        217,
+        1195,
+        569,
+        750,
+        69,
+        11,
+        439,
+        2230
+      ]
+    ],
+    [
+      [
+        232,
+        2371,
+        208,
+        1215
+      ],
+      [
+        1836,
+        1231,
+        1962
+      ],
+      [
+        445,
+        531
+      ],
+      [
+        1363
+      ],
+      [
+        699,
+        2674,
+        1739,
+        1767
+      ],
+      [
+        2295,
+        2328,
+        2579,
+        71
+      ]
+    ],
+    [
+      [
+        2630
+      ],
+      [
+        94,
+        901,
+        1661,
+        790,
+        2404,
+        31,
+        2746,
+        613
+      ],
+      [
+        1710,
+        109
+      ],
+      [
+        166,
+        1463
+      ],
+      [
+        2015,
+        1136,
+        1414,
+        831,
+        1782,
+        27,
+        1880,
+        729
+      ],
+      [
+        1431,
+        1509,
+        602,
+        673,
+        2142,
+        2891,
+        196,
+        2470
+      ]
+    ]
+  ],
+  "trace_lengths": {
+    "2678": 36,
+    "2297": 36,
+    "1927": 46,
+    "2660": 64,
+    "1751": 112,
+    "2620": 114,
+    "2667": 124,
+    "1760": 150,
+    "2148": 504,
+    "1510": 518,
+    "468": 530,
+    "2346": 544,
+    "2406": 558,
+    "998": 568,
+    "354": 584,
+    "160": 2074,
+    "1397": 288,
+    "2562": 292,
+    "1537": 292,
+    "2389": 302,
+    "1980": 302,
+    "2610": 302,
+    "907": 306,
+    "2309": 308,
+    "387": 2060,
+    "2845": 782,
+    "1665": 782,
+    "2320": 796,
+    "121": 828,
+    "591": 2158,
+    "217": 198,
+    "1195": 202,
+    "569": 206,
+    "750": 210,
+    "69": 218,
+    "11": 218,
+    "439": 222,
+    "2230": 242,
+    "232": 824,
+    "2371": 852,
+    "208": 938,
+    "1215": 942,
+    "1836": 1006,
+    "1231": 1054,
+    "1962": 1078,
+    "445": 1668,
+    "531": 1686,
+    "1363": 2142,
+    "699": 746,
+    "2674": 748,
+    "1739": 788,
+    "1767": 850,
+    "2295": 820,
+    "2328": 828,
+    "2579": 890,
+    "71": 900,
+    "2630": 2808,
+    "94": 428,
+    "901": 428,
+    "1661": 430,
+    "790": 460,
+    "2404": 472,
+    "31": 476,
+    "2746": 480,
+    "613": 496,
+    "1710": 1526,
+    "109": 1536,
+    "166": 1384,
+    "1463": 1398,
+    "2015": 414,
+    "1136": 420,
+    "1414": 424,
+    "831": 432,
+    "1782": 460,
+    "27": 476,
+    "1880": 478,
+    "729": 480,
+    "1431": 336,
+    "1509": 362,
+    "602": 368,
+    "673": 370,
+    "2142": 400,
+    "2891": 402,
+    "196": 406,
+    "2470": 412
+  },
+  "timing": "synchronized stage boundaries; no profiler; loading included in end_to_end",
+  "shapes_diagnostic": false,
+  "samples": [
+    {
+      "number": 0,
+      "plan_index": 0,
+      "learning_rates": [
+        [
+          0.0014285714285714286
+        ],
+        [
+          4.285714285714285e-05
+        ]
+      ],
+      "loading_seconds": 9.401291332993424,
+      "stages_seconds": {
+        "setup": 0.2395150419906713,
+        "forward": 27.846415623032954,
+        "backward": 41.38888587697875,
+        "reduction": 0.02187291599693708,
+        "optimizer": 0.31716466700891033
+      },
+      "end_to_end_seconds": 79.21528983299504,
+      "details": {
+        "loss": 2.7672164548837115,
+        "loss_sum": 17740.703125,
+        "action_loss": 2.069127959528808,
+        "effective_actions": 8574,
+        "value_loss": 0.6980884953549034,
+        "value_loss_sum": 13.263681411743164,
+        "value_count": 19,
+        "value_position_count": 12892,
+        "updated": 1,
+        "grad_norm": 10.621869087219238
+      },
+      "memory": {
+        "current_rss_bytes": 3379675136,
+        "physical_footprint_bytes": 7090918512,
+        "process_lifetime_peak_rss_bytes": 3752427520,
+        "mps_allocated_bytes": 64806144,
+        "mps_driver_bytes": 2695741440
+      },
+      "memory_sampling": null
+    },
+    {
+      "number": 1,
+      "plan_index": 0,
+      "learning_rates": [
+        [
+          0.002857142857142857
+        ],
+        [
+          8.57142857142857e-05
+        ]
+      ],
+      "loading_seconds": 9.818469666992314,
+      "stages_seconds": {
+        "setup": 0.020402416994329542,
+        "forward": 13.071632875973592,
+        "backward": 30.23778691503685,
+        "reduction": 0.014474249997874722,
+        "optimizer": 0.09356254199519753
+      },
+      "end_to_end_seconds": 53.25644958400517,
+      "details": {
+        "loss": 2.6347726016463597,
+        "loss_sum": 16645.71875,
+        "action_loss": 1.941418095404712,
+        "effective_actions": 8574,
+        "value_loss": 0.6933545062416478,
+        "value_loss_sum": 13.173735618591309,
+        "value_count": 19,
+        "value_position_count": 12892,
+        "updated": 1,
+        "grad_norm": 9.380600929260254
+      },
+      "memory": {
+        "current_rss_bytes": 3429367808,
+        "physical_footprint_bytes": 7358420176,
+        "process_lifetime_peak_rss_bytes": 4001677312,
+        "mps_allocated_bytes": 64478464,
+        "mps_driver_bytes": 2737684480
+      },
+      "memory_sampling": null
+    },
+    {
+      "number": 2,
+      "plan_index": 0,
+      "learning_rates": [
+        [
+          0.004285714285714286
+        ],
+        [
+          0.00012857142857142855
+        ]
+      ],
+      "loading_seconds": 9.72309620899614,
+      "stages_seconds": {
+        "setup": 0.008543416013708338,
+        "forward": 13.388012957992032,
+        "backward": 29.906306334014516,
+        "reduction": 0.014427457994315773,
+        "optimizer": 0.09198812500108033
+      },
+      "end_to_end_seconds": 53.13244958399446,
+      "details": {
+        "loss": 2.4161372374603136,
+        "loss_sum": 14851.412109375,
+        "action_loss": 1.732145102562981,
+        "effective_actions": 8574,
+        "value_loss": 0.6839921348973325,
+        "value_loss_sum": 12.995850563049316,
+        "value_count": 19,
+        "value_position_count": 12892,
+        "updated": 1,
+        "grad_norm": 6.78143835067749
+      },
+      "memory": {
+        "current_rss_bytes": 3765272576,
+        "physical_footprint_bytes": 7062476032,
+        "process_lifetime_peak_rss_bytes": 4001677312,
+        "mps_allocated_bytes": 64478464,
+        "mps_driver_bytes": 2754461696
+      },
+      "memory_sampling": null
+    },
+    {
+      "number": 3,
+      "plan_index": 1,
+      "learning_rates": [
+        [
+          0.005714285714285714
+        ],
+        [
+          0.0001714285714285714
+        ]
+      ],
+      "loading_seconds": 10.05673954199301,
+      "stages_seconds": {
+        "setup": 0.011590541020268574,
+        "forward": 23.256286626972724,
+        "backward": 39.752698040014366,
+        "reduction": 0.015503250004258007,
+        "optimizer": 0.10293312498833984
+      },
+      "end_to_end_seconds": 73.19598487499752,
+      "details": {
+        "loss": 2.2330035071466816,
+        "loss_sum": 13921.458984375,
+        "action_loss": 1.5565137504891546,
+        "effective_actions": 8944,
+        "value_loss": 0.6764897566575271,
+        "value_loss_sum": 8.794366836547852,
+        "value_count": 13,
+        "value_position_count": 14618,
+        "updated": 1,
+        "grad_norm": 3.7071919441223145
+      },
+      "memory": {
+        "current_rss_bytes": 1920466944,
+        "physical_footprint_bytes": 11518204480,
+        "process_lifetime_peak_rss_bytes": 4001677312,
+        "mps_allocated_bytes": 65020160,
+        "mps_driver_bytes": 5132320768
+      },
+      "memory_sampling": null
+    },
+    {
+      "number": 4,
+      "plan_index": 2,
+      "learning_rates": [
+        [
+          0.007142857142857143
+        ],
+        [
+          0.00021428571428571425
+        ]
+      ],
+      "loading_seconds": 11.253972459002398,
+      "stages_seconds": {
+        "setup": 0.03061691700713709,
+        "forward": 22.267846417002147,
+        "backward": 38.627899498998886,
+        "reduction": 0.016556749993469566,
+        "optimizer": 0.09601220898912288
+      },
+      "end_to_end_seconds": 72.29306454199832,
+      "details": {
+        "loss": 2.1264377548341695,
+        "loss_sum": 13360.5302734375,
+        "action_loss": 1.4704523743602795,
+        "effective_actions": 9086,
+        "value_loss": 0.6559853804738898,
+        "value_loss_sum": 12.463722229003906,
+        "value_count": 19,
+        "value_position_count": 13838,
+        "updated": 1,
+        "grad_norm": 1.887251615524292
+      },
+      "memory": {
+        "current_rss_bytes": 2092630016,
+        "physical_footprint_bytes": 13511875856,
+        "process_lifetime_peak_rss_bytes": 4001677312,
+        "mps_allocated_bytes": 65872128,
+        "mps_driver_bytes": 6294175744
+      },
+      "memory_sampling": null
+    }
+  ],
+  "initial_memory": {
+    "current_rss_bytes": 521961472,
+    "physical_footprint_bytes": 574490040,
+    "process_lifetime_peak_rss_bytes": 1655914496,
+    "mps_allocated_bytes": 21185792,
+    "mps_driver_bytes": 50823168
+  },
+  "memory_diagnostic": false,
+  "max_footprint_gib": 0,
+  "limitations": "Boundary memory is not sampled peak; RSS/footprint/MPS are not additive. Finite window does not establish long-term convergence or absence of leaks.",
+  "released_memory": {
+    "current_rss_bytes": 2714746880,
+    "physical_footprint_bytes": 13180902504,
+    "process_lifetime_peak_rss_bytes": 4001677312,
+    "mps_allocated_bytes": 65872128,
+    "mps_driver_bytes": 6294175744
+  },
+  "linear_shapes": {},
+  "summary": {
+    "0": {
+      "samples": 2,
+      "median": 53.19444958399981,
+      "minimum": 53.13244958399446,
+      "maximum": 53.25644958400517
+    },
+    "1": {
+      "samples": 1,
+      "median": 73.19598487499752,
+      "minimum": 73.19598487499752,
+      "maximum": 73.19598487499752
+    },
+    "2": {
+      "samples": 1,
+      "median": 72.29306454199832,
+      "minimum": 72.29306454199832,
+      "maximum": 72.29306454199832
+    }
+  },
+  "final_state_sha256": "80107a00c3934f580e2ba6a42a468fb4914a8edfec046451949d66baece0ae8f"
+}

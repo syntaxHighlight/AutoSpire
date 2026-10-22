@@ -5,7 +5,7 @@ features. Maps remain separately addressable for temporal map-version handling.
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Sequence
 
 import torch
@@ -23,6 +23,12 @@ from game.observation import ProtocolError
 def swiglu_dimension(dimension: int) -> int:
     """Round the parameter-matched 8d/3 gated FFN width up to eight."""
     return ((8 * dimension + 23) // 24) * 8
+
+
+def scene_entity_width(entities: int, summary_tokens: int) -> int:
+    """Align the actual Scene token axis, including its always-valid headers."""
+    offset = summary_tokens + len(BLOCK_ORDER) + 1
+    return ((entities + offset + 31) // 32) * 32 - offset
 
 
 class SceneTransformerLayer(nn.TransformerEncoderLayer):
@@ -145,13 +151,25 @@ class SceneInputEncoder(nn.Module):
             item.validate_scene(scene)
         return self._encode(scenes, batch)
 
-    def forward_arrays(self, inputs: Sequence[ArraySceneInput]) -> SceneVectors:
+    def forward_arrays(self, inputs: Sequence[ArraySceneInput], *,
+                       padded_entities: int | None = None) -> SceneVectors:
         """Encode standalone CPU arrays without rebuilding scenes or observations."""
         batch = batch_arrays(inputs, self.vocabulary, max_entities=self.max_entities)
+        width = batch.mask.shape[1]
+        if padded_entities is not None:
+            if type(padded_entities) is not int or padded_entities < width:
+                raise ProtocolError('Scene padding must retain every entity')
+            if padded_entities > scene_entity_width(self.max_entities, len(self.summary_queries)):
+                raise ProtocolError('padded Scene entity resource limit exceeded')
+            if padded_entities != width:
+                batch = replace(batch, mask=F.pad(batch.mask, (0, padded_entities - width)))
+        block_ids = nn.utils.rnn.pad_sequence(
+            [item.block_ids for item in inputs], batch_first=True)
+        if block_ids.shape[1] != batch.mask.shape[1]:
+            block_ids = F.pad(block_ids, (0, batch.mask.shape[1] - block_ids.shape[1]))
         return self._encode_layout(
             batch, state_ids=torch.stack([item.block_states for item in inputs]),
-            block_ids=nn.utils.rnn.pad_sequence(
-                [item.block_ids for item in inputs], batch_first=True),
+            block_ids=block_ids,
             record_indices=[item.record_indices for item in inputs],
             map_indices=[item.map_indices for item in inputs],
             attachment_indices=[item.attachment_indices for item in inputs],

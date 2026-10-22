@@ -114,10 +114,10 @@ def scene_map_input(item: ArraySceneInput, vocabulary: Vocabulary,
     current = group.numbers['current']
     assert isinstance(current, ArrayNumber)
     required = set(required_refs)
-    retained = {int(location) for row, location in enumerate(group.locations.tolist())
-                if item.references[location] in required or (
-                    int(current.status[row]) == int(Availability.KNOWN)
-                    and int(current.values[row]) == 1)}
+    retained = {location for location, status, value in zip(
+        group.locations.tolist(), current.status.tolist(), current.values.tolist(), strict=True,
+    ) if item.references[location] in required or (
+        status == int(Availability.KNOWN) and value == 1)}
     keep = item.block_ids != len(BLOCK_ORDER)
     roots = item.map_indices.tolist()
     for index, root in enumerate(roots):
@@ -129,6 +129,11 @@ def scene_map_input(item: ArraySceneInput, vocabulary: Vocabulary,
     positions[selected] = torch.arange(len(selected))
     groups = {}
     for kind, source in item.groups.items():
+        # Map pruning usually leaves every non-map group and its positions
+        # intact. Preserve those exact columns instead of indexing each field.
+        if torch.equal(positions[source.locations], source.locations):
+            groups[kind] = source
+            continue
         rows = keep[source.locations]
         groups[kind] = ArrayGroup(positions[source.locations[rows]], source.categories[rows],
                                   {field: _select_number(number, rows)

@@ -56,6 +56,25 @@ def test_joint_update_is_invariant_to_microbatch_partition() -> None:
         torch.testing.assert_close(divided.state_dict()[name], value, rtol=2e-4, atol=2e-6)
 
 
+@pytest.mark.parametrize('streamed', [False, True])
+def test_stage_observation_preserves_complete_update(streamed: bool) -> None:
+    model, traces = _case()
+    observed = SceneTracePolicy(model.policy_config)
+    observed.load_state_dict(model.state_dict())
+    batches = [[trace] for trace in traces]
+    expected = update(model, [torch.optim.SGD(model.parameters(), lr=0.01)],
+                      iter(batches) if streamed else batches)
+    stages: list[str] = []
+    actual = update(observed, [torch.optim.SGD(observed.parameters(), lr=0.01)],
+                    iter(batches) if streamed else batches, stage_callback=stages.append)
+    assert actual == expected
+    assert {'forward', 'backward', 'optimizer', 'complete'} <= set(stages)
+    for value, reference in zip(observed.parameters(), model.parameters(), strict=True):
+        torch.testing.assert_close(value, reference, rtol=0, atol=0)
+        if reference.grad is not None:
+            torch.testing.assert_close(value.grad, reference.grad, rtol=0, atol=0)
+
+
 @pytest.mark.parametrize('precision', ['fp32', 'bf16'])
 @pytest.mark.parametrize('value_weight', [0.0, 1.0, 2.5])
 def test_sequence_uses_one_combined_backward_and_matches_streamed_gradients(

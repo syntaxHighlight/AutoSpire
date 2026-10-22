@@ -157,7 +157,14 @@ class _Reader:
         if (pool.dtype != dtype or offset < 0 or offset + size > pool.numel() or
                 (shape is not None and shape != dimensions)):
             raise ValueError('invalid binary tensor dtype, shape or offset')
-        return pool[offset:offset + size].reshape(dimensions)
+        strides = []
+        stride = 1
+        for dimension in reversed(dimensions):
+            strides.append(stride)
+            stride *= max(dimension, 1)
+        # One view operation per column; retain the pool's shared Tensor
+        # storage so explicit DataLoader workers can still transfer it once.
+        return pool.as_strided(dimensions, tuple(reversed(strides)), offset)
 
     def refs(self, value: object) -> tuple[str, ...]:
         return tuple(self.references[_integer(item)] for item in _list(value))

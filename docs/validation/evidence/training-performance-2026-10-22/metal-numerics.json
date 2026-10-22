@@ -1,0 +1,30 @@
+{
+  "parameters": {
+    "relative_l2": 0.0009114003795767675,
+    "max_absolute_error": 0.0082416832447052,
+    "finite": true,
+    "tensors": 455
+  },
+  "gradients": {
+    "relative_l2": 0.01233230565269869,
+    "max_absolute_error": 0.00021514319814741611,
+    "finite": true,
+    "tensors": 452
+  },
+  "comparison": {
+    "candidate_report": "metal.json",
+    "reference_report": "candidate.json",
+    "sequence": [
+      0,
+      0,
+      0,
+      1,
+      2
+    ],
+    "state_sha256": {
+      "metal": "80107a00c3934f580e2ba6a42a468fb4914a8edfec046451949d66baece0ae8f",
+      "candidate": "002751152c567fa77033757b8e6a20fb2a961d225fd41e779e8b7e17190e5190"
+    },
+    "method": "Across corresponding named tensors: relative_l2 = sqrt(sum((candidate-reference)^2)/sum(reference^2)); double precision CPU accumulation. Maximum absolute error across all tensors. Missing gradients must match."
+  }
+}

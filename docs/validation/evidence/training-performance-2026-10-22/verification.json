@@ -1,0 +1,24 @@
+{
+  "date": "2026-10-22",
+  "pytest": {
+    "command": "env -u PYTORCH_MPS_PREFER_METAL -u AUTOSPIRE_ENGINE -u AUTOSPIRE_DOTNET uv run --project . --no-sync pytest -q",
+    "passed": 2954,
+    "skipped": 617,
+    "xfailed": 1,
+    "failed": 2,
+    "seconds": 226.4,
+    "failures": [
+      "tests/training/test_loop_config.py::test_example_yaml_cli_override_and_resolved_roundtrip",
+      "tests/training/test_model_analysis.py::test_default_config_has_explicit_training_and_evaluation_choices"
+    ],
+    "cause": "Both hardcode baseline trace_layers=4 / trace_loops=2; existing user config changes these to 2 / 4. Targeted rerun reproduced both; config and these tests left untouched."
+  },
+  "mypy": {
+    "changed_sources_and_scripts": "pass, strict",
+    "full_src": 115,
+    "baseline_src": 115,
+    "normalized_diagnostics": "identical after no-incremental current run and normalized source paths; no new diagnostics"
+  },
+  "ruff": "changed sources, scripts and tests passed",
+  "integration": "Real engine variables unset; native-game integration tests skipped by existing gates. No new native replay, dataset rebuild or full epoch."
+}

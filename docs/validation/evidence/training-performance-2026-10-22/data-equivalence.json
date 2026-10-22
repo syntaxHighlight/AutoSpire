@@ -1,0 +1,332 @@
+{
+  "equal": true,
+  "baseline_root": "/private/tmp/autospire-training-performance-baseline",
+  "snapshot": {
+    "dataset_fingerprint": "7f532e2f564546ce8119f533313f4de2ec729e010ab06ec30bc15f9a899bfcda",
+    "update": 0,
+    "batches": [
+      [
+        2678,
+        2297,
+        1927,
+        2660,
+        1751,
+        2620,
+        2667,
+        1760
+      ],
+      [
+        2148,
+        1510,
+        468,
+        2346,
+        2406,
+        998,
+        354
+      ],
+      [
+        160
+      ],
+      [
+        1397,
+        2562,
+        1537,
+        2389,
+        1980,
+        2610,
+        907,
+        2309
+      ],
+      [
+        387
+      ],
+      [
+        2845,
+        1665,
+        2320,
+        121
+      ],
+      [
+        591
+      ],
+      [
+        217,
+        1195,
+        569,
+        750,
+        69,
+        11,
+        439,
+        2230
+      ]
+    ],
+    "trajectories": [
+      {
+        "index": 2678,
+        "steps": 18,
+        "trace_length": 36,
+        "terminals": 0,
+        "all_fields_sha256": "9bc15249f2557747a03b6c820582337acf30691de8e47734b1058eacfd9369e8"
+      },
+      {
+        "index": 2297,
+        "steps": 18,
+        "trace_length": 36,
+        "terminals": 0,
+        "all_fields_sha256": "239db9a598643bfbcf08086dda4da3b405ec1d340b05180535558520a4405896"
+      },
+      {
+        "index": 1927,
+        "steps": 23,
+        "trace_length": 46,
+        "terminals": 0,
+        "all_fields_sha256": "2a7ce94d8d015b42f58f24d6dbc07503fe605e7013e666449baa6978e21681d9"
+      },
+      {
+        "index": 2660,
+        "steps": 32,
+        "trace_length": 64,
+        "terminals": 0,
+        "all_fields_sha256": "25c9611d2ff3c3644484d0404038c58ed40ebeb0748a3a3958b9fe5cd14db804"
+      },
+      {
+        "index": 1751,
+        "steps": 56,
+        "trace_length": 112,
+        "terminals": 0,
+        "all_fields_sha256": "18663f79f30480daa7712de40b2245de8ddf9a43031d12123a26e3b7712bed48"
+      },
+      {
+        "index": 2620,
+        "steps": 58,
+        "trace_length": 114,
+        "terminals": 1,
+        "all_fields_sha256": "3e6eebe2d1673c0a7a197b71cb7f577ffd685b864d35521bbd36ff1152e374ad"
+      },
+      {
+        "index": 2667,
+        "steps": 62,
+        "trace_length": 124,
+        "terminals": 0,
+        "all_fields_sha256": "b140e8f3eb1903130fbab0af7c2674a9b7fba8318f5dd169b4d08e131d5053cf"
+      },
+      {
+        "index": 1760,
+        "steps": 76,
+        "trace_length": 150,
+        "terminals": 1,
+        "all_fields_sha256": "0152c86bf7d50b3dd06e4c4e7375e7eeac249e02d04d6382f943145c2b97da5d"
+      },
+      {
+        "index": 2148,
+        "steps": 252,
+        "trace_length": 504,
+        "terminals": 0,
+        "all_fields_sha256": "b561757ae1faf24494e03fe7b03eff98cbae4b875b72aa5ed5f2aa05124ac8e6"
+      },
+      {
+        "index": 1510,
+        "steps": 260,
+        "trace_length": 518,
+        "terminals": 1,
+        "all_fields_sha256": "93952d26d8456636b39ae4d18ccc33f4cef87beb862976cb34b861ab813b0a1c"
+      },
+      {
+        "index": 468,
+        "steps": 265,
+        "trace_length": 530,
+        "terminals": 0,
+        "all_fields_sha256": "4d9ac81ad2ea940b4db81335522c875c931101fd7d5b14d888b829d7ffaec57f"
+      },
+      {
+        "index": 2346,
+        "steps": 273,
+        "trace_length": 544,
+        "terminals": 1,
+        "all_fields_sha256": "4cf31bef415773e40992d24844bb30bf77285f5006c97a878b4147eed193d45c"
+      },
+      {
+        "index": 2406,
+        "steps": 279,
+        "trace_length": 558,
+        "terminals": 0,
+        "all_fields_sha256": "2a7b69bc37b3fc04ad065049bb3494f2a11fec9fe2a63469fe093dad116a6960"
+      },
+      {
+        "index": 998,
+        "steps": 285,
+        "trace_length": 568,
+        "terminals": 1,
+        "all_fields_sha256": "e59e2b9dc76fb5c4bfd4ef1c7f94bc51f676822b8bd29f37847e5ee7c4111dd1"
+      },
+      {
+        "index": 354,
+        "steps": 293,
+        "trace_length": 584,
+        "terminals": 1,
+        "all_fields_sha256": "ad99c5f21dd52121bea11e28fc1508af310c6a998cd7a128c2c1dc71ba5a1155"
+      },
+      {
+        "index": 160,
+        "steps": 1038,
+        "trace_length": 2074,
+        "terminals": 1,
+        "all_fields_sha256": "1860d2fb0424b3734d3015d9a7022373fe5fb9be02f3d17b2e7730da981d5ff5"
+      },
+      {
+        "index": 1397,
+        "steps": 144,
+        "trace_length": 288,
+        "terminals": 0,
+        "all_fields_sha256": "7bccc907e277c6b9fa7eebb16f2dd7ebe09382432ce3685e491698d94f8f514f"
+      },
+      {
+        "index": 2562,
+        "steps": 146,
+        "trace_length": 292,
+        "terminals": 0,
+        "all_fields_sha256": "caa70f6dffa18285b5c163ea766e7237b67dc13cbdbc626c2289f4410efe41e4"
+      },
+      {
+        "index": 1537,
+        "steps": 147,
+        "trace_length": 292,
+        "terminals": 1,
+        "all_fields_sha256": "af2c11146abdc418cf094e9986c873e115344af50492996397a3de1d4047b944"
+      },
+      {
+        "index": 2389,
+        "steps": 151,
+        "trace_length": 302,
+        "terminals": 0,
+        "all_fields_sha256": "e5a09c685fa002ef0ee501fbeba6062eec1a98be455d543250cfa00594044811"
+      },
+      {
+        "index": 1980,
+        "steps": 151,
+        "trace_length": 302,
+        "terminals": 0,
+        "all_fields_sha256": "efe69cddc2ff8201017c1eb187607f4793b3eeb6cec1557ad121d6aa59c97812"
+      },
+      {
+        "index": 2610,
+        "steps": 152,
+        "trace_length": 302,
+        "terminals": 1,
+        "all_fields_sha256": "413a466101da65bd0864d063c521228d5c9189fc26de3af3d128f780495b1f6e"
+      },
+      {
+        "index": 907,
+        "steps": 154,
+        "trace_length": 306,
+        "terminals": 1,
+        "all_fields_sha256": "b8d407fff13e8e3ac616bd63341b3be9c3974620bc50da388729e77ae5dfee28"
+      },
+      {
+        "index": 2309,
+        "steps": 154,
+        "trace_length": 308,
+        "terminals": 0,
+        "all_fields_sha256": "aa935239702072129396dd4e73c27b410dfc3aa434dd73b2bd188d48e7d6fc20"
+      },
+      {
+        "index": 387,
+        "steps": 1031,
+        "trace_length": 2060,
+        "terminals": 1,
+        "all_fields_sha256": "f194b878401cf28aff0ab561e08611ab03d52dc865b1b814723a3e157142bf62"
+      },
+      {
+        "index": 2845,
+        "steps": 391,
+        "trace_length": 782,
+        "terminals": 0,
+        "all_fields_sha256": "9ba1204ea222fa6fbc143497a619a948baee63ba28c3f6ccaa65e4438a18fe90"
+      },
+      {
+        "index": 1665,
+        "steps": 392,
+        "trace_length": 782,
+        "terminals": 1,
+        "all_fields_sha256": "e6a9058d980512589657646ab1a3000698ac6707df0840789b74e1a2ee02b76e"
+      },
+      {
+        "index": 2320,
+        "steps": 399,
+        "trace_length": 796,
+        "terminals": 1,
+        "all_fields_sha256": "68d3467cbae7bc964e3d1f7099c43a724491939f527705dbf2513fd33ba03524"
+      },
+      {
+        "index": 121,
+        "steps": 415,
+        "trace_length": 828,
+        "terminals": 1,
+        "all_fields_sha256": "a6e3ddf9d9f6eaed9d4fe2a6ef373af9b677e8cdae1e86a387fe249169fc40cd"
+      },
+      {
+        "index": 591,
+        "steps": 1080,
+        "trace_length": 2158,
+        "terminals": 1,
+        "all_fields_sha256": "740d43690cd4e5f128889d2146ecf996ed8c28e7d3103259627dc9ab269824fb"
+      },
+      {
+        "index": 217,
+        "steps": 100,
+        "trace_length": 198,
+        "terminals": 1,
+        "all_fields_sha256": "4d41cf1a3e758cb2175d209723b49c18ff0239d1f748d9754a60c7796e1f89a5"
+      },
+      {
+        "index": 1195,
+        "steps": 102,
+        "trace_length": 202,
+        "terminals": 1,
+        "all_fields_sha256": "e693877d9f0ab835be34bef2ed3a1511c53e3bfff7ea4c5d3c805189d09abb1c"
+      },
+      {
+        "index": 569,
+        "steps": 104,
+        "trace_length": 206,
+        "terminals": 1,
+        "all_fields_sha256": "a1d4dfa1327a5ceb042ad6fe49f1b1d54c9758fca88bcc6b32d42da09545c98b"
+      },
+      {
+        "index": 750,
+        "steps": 106,
+        "trace_length": 210,
+        "terminals": 1,
+        "all_fields_sha256": "e2e138538eb15f18b7b22c385a8383a7c174e9a5d218fdf58fc1ed2fd5fc3070"
+      },
+      {
+        "index": 69,
+        "steps": 109,
+        "trace_length": 218,
+        "terminals": 0,
+        "all_fields_sha256": "38610d283e088f0cc51aa8ef418873bdbf7f1c7e217a42c661fcbaffd3d4a081"
+      },
+      {
+        "index": 11,
+        "steps": 109,
+        "trace_length": 218,
+        "terminals": 0,
+        "all_fields_sha256": "1d7e1b571917e1121d6f677efde6497e2b74e079eb195c5e358551ed7e314c76"
+      },
+      {
+        "index": 439,
+        "steps": 111,
+        "trace_length": 222,
+        "terminals": 0,
+        "all_fields_sha256": "9b00da78462afe5fcb2aea253eede810d0279eb69e0f3dbf3684a2295001b673"
+      },
+      {
+        "index": 2230,
+        "steps": 121,
+        "trace_length": 242,
+        "terminals": 0,
+        "all_fields_sha256": "5259bf5e47ccdf469859b2c0bd6fa8baa0fb0880a5687a057a5d0a24f0d8a840"
+      }
+    ]
+  }
+}

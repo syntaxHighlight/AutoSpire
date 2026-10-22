@@ -1,0 +1,78 @@
+# First learning baseline. Relative paths are resolved from the project directory.
+data:
+  dataset: .local/data/replay-traces-all
+  catalog: data/catalog-24724944.json
+output:
+  directory: .local/training/complete-action-policy
+trace:
+  architecture: scene-trace
+  bucket_size: 128 # Shuffle, then sort windows of this many trajectories by Trace length.
+  batch_tokens: 4096 # Padded tokens per microbatch; an oversized trajectory runs alone.
+  accumulation_tokens: 16384 # Real tokens per update; 0 uses accumulation_steps instead.
+  accumulation_steps: 4
+model:
+  trace_backend: gdn2
+  dimension: 128
+  heads: 4
+  summary_tokens: 2 # Trace width = dimension * summary_tokens = 256
+  trace_heads: 8
+  scene_layers: 2
+  trace_layers: 2
+  scene_loops: 2
+  trace_loops: 4
+  # 0: ceil((8/3 * width) / 8) * 8; effective defaults are 344 and 688.
+  scene_ffn_dimension: 0
+  trace_ffn_dimension: 0
+  max_entities: 4096
+  max_action_tokens: 512
+  max_trace_tokens: 32768
+training:
+  compile_query_head: false # Optional Inductor experiment; measure complete updates before enabling.
+  scene_batch_size: 32 # Maximum Scenes in one Scene encoder group.
+  scene_entity_slots: 8192 # Maximum padded Scene entities per group.
+  scene_attention_cells: 4194304 # Maximum padded Scene attention cells per group.
+  data_workers: 0 # Keep trajectory loading synchronous unless explicitly enabled.
+  prefetch_factor: 2 # Bounded microbatches prefetched per worker.
+  precision: bf16 # Autocast forward operations; retain FP32 master parameters.
+  activation_checkpointing: true # Recompute activations; retain full history and depth.
+  batch_size: 8 # Maximum trajectories per microbatch, also capped by batch_tokens.
+  epochs: 1
+  value_loss_weight: 1.0
+  seed: 42
+  device: mps
+  threads: 4
+optimizer:
+  name: muon
+  muon_lr: 0.01
+  muon_momentum: 0.95
+  muon_adjust_lr_fn: original
+  adamw_lr: 0.0003
+  weight_decay: 0.01
+schedule:
+  name: cosine
+  warmup_ratio: 0.05
+  min_lr_ratio: 0.1
+logging:
+  tensorboard: false
+  trackio: true
+  live_dashboard: true # Start a local dashboard with training; close it on exit.
+  trackio_project: autospire
+  trackio_directory: .local/training/trackio
+  dashboard_port: 7860
+checkpoint:
+  every_steps: 100
+  keep_last: 3
+  every_epoch: true
+  resume: ""
+evaluation:
+  enabled: true
+  every_epochs: 1
+  workers: 4
+  games_per_character: 10
+  ascension: 0
+  seed: 20261018
+  engine: vendor/sts2-cli
+  dotnet: .local/runtime/dotnet/dotnet
+  max_actions: 10000
+  timeout_seconds: 1800.0
+  request_timeout_seconds: 30.0

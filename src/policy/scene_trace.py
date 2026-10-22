@@ -16,7 +16,7 @@ from torch.utils.checkpoint import checkpoint
 from encoding.arrays import ArraySceneInput
 from encoding.map_input import MapVersion, PreparedMapInput, prepare_map_input, scene_map_input
 from encoding.prepared import PreparedSceneInput
-from encoding.scene_encoder import SceneInputEncoder, SceneVectors
+from encoding.scene_encoder import SceneInputEncoder, SceneVectors, scene_entity_width
 from encoding.scene_input import BLOCK_ORDER, SceneInput, SceneInputAdapter, SceneRecord
 from encoding.tensors import Vocabulary
 from game.action_structure import ActionStructure, DemonstrationPath
@@ -67,6 +67,16 @@ def scene_reference_table(scene: SceneInput) -> tuple[str, ...]:
     return result
 
 
+def _scene_batch_width(entities: int, size: int, *, summary_tokens: int, heads: int,
+                       entity_slots: int, attention_cells: int) -> int:
+    width = scene_entity_width(entities, summary_tokens)
+    tokens = width + len(BLOCK_ORDER) + 1 + summary_tokens
+    if size == 1 and (width > entity_slots or heads * tokens * tokens > attention_cells):
+        # A legal oversized singleton remains intact without extra bucket work.
+        return entities
+    return width
+
+
 def _scene_batches(scenes: Sequence[SceneInput | ArraySceneInput], *, summary_tokens: int = 1,
                    heads: int = 1, max_scenes: int | None = None,
                    entity_slots: int | None = None,
@@ -87,8 +97,10 @@ def _scene_batches(scenes: Sequence[SceneInput | ArraySceneInput], *, summary_to
     largest = 0
 
     def fits(size: int, maximum: int) -> bool:
-        tokens = maximum + len(BLOCK_ORDER) + 1 + summary_tokens
-        return (size <= max_scenes and size * maximum <= entity_slots
+        width = _scene_batch_width(maximum, size, summary_tokens=summary_tokens, heads=heads,
+                                  entity_slots=entity_slots, attention_cells=attention_cells)
+        tokens = width + len(BLOCK_ORDER) + 1 + summary_tokens
+        return (size <= max_scenes and size * width <= entity_slots
                 and size * heads * tokens * tokens <= attention_cells)
 
     for index in order:
@@ -480,7 +492,12 @@ class SceneTracePolicy(nn.Module):
                                     max_scenes=self.scene_batch_size,
                                     entity_slots=self.scene_entity_slots,
                                     attention_cells=self.scene_attention_cells):
-            values = self._encoded_scenes(self.scene.forward_arrays([arrays[i] for i in batch]))
+            inputs = [arrays[i] for i in batch]
+            width = _scene_batch_width(
+                max(len(item.references) for item in inputs), len(inputs),
+                summary_tokens=self.policy_config.summary_tokens, heads=self.policy_config.heads,
+                entity_slots=self.scene_entity_slots, attention_cells=self.scene_attention_cells)
+            values = self._encoded_scenes(self.scene.forward_arrays(inputs, padded_entities=width))
             encoded.update(zip(batch, values, strict=True))
         ordered = [encoded[i] for i in range(len(arrays))]
         summaries = torch.stack([item.summary for item in ordered]) if ordered else (
@@ -771,6 +788,10 @@ class SceneTracePolicy(nn.Module):
                 group = [i for indices in batch_groups for i in indices]
                 requests = [queries[indices[0]] for indices in batch_groups]
                 raw = _pad_rows([memory.objects[request.scene] for request in requests])
+                # Keep object-free calls on the existing no-attention branch;
+                # adding an empty key would otherwise create all-masked rows.
+                if raw.shape[1] and raw.shape[1] != objects:
+                    raw = F.pad(raw, (0, 0, 0, objects - raw.shape[1]))
                 lengths = torch.tensor([len(memory.objects[request.scene]) for request in requests],
                                        device=hidden.device)
                 valid = torch.arange(raw.shape[1], device=hidden.device)[None] < lengths[:, None]
@@ -805,7 +826,7 @@ class SceneTracePolicy(nn.Module):
                         (row, node_ids[row, queries[i].prefix])
                         for row, indices in enumerate(batch_groups) for i in indices
                     ], dtype=torch.long, device=hidden.device)
-                    width = max(len(queries[i].options) for i in group)
+                    width = candidates
                     candidate_ids = torch.tensor([
                         [memory.token_indices[queries[i].scene][token] for token in queries[i].options]
                         + [0] * (width - len(queries[i].options)) for i in group],

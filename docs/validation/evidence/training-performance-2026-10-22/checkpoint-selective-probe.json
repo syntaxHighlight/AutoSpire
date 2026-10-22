@@ -1,0 +1,35 @@
+{
+  "on": {
+    "wy_forward_calls": 8,
+    "output_and_all_grads_within_existing_bf16_tolerance": true,
+    "max_absolute_error": 0.0
+  },
+  "selective-default-cache": {
+    "error": "aten._to_copy.default invocation index 18 encountered during backward but not found in storage. This can happen if the operations in the checkpointed region are nondeterministic or depend on global state that changed between forward and backward."
+  },
+  "selective-no-cache": {
+    "wy_forward_calls": 4,
+    "output_and_all_grads_within_existing_bf16_tolerance": true,
+    "max_absolute_error": 0.00146484375
+  },
+  "conditions": {
+    "seed": 138,
+    "dimension": 16,
+    "heads": 2,
+    "layers": 1,
+    "loops": 4,
+    "length": 9,
+    "batch": 2,
+    "key_dimension": 3,
+    "value_dimension": 5,
+    "chunk": 4,
+    "bf16": true,
+    "tolerance": {
+      "rtol": 0.03,
+      "atol": 0.003
+    },
+    "scope": "small Trace diagnostic; actual native WY forward calls, not compile counts"
+  },
+  "reproduction_python": "import json\nfrom contextlib import nullcontext\nfrom functools import partial\nfrom unittest.mock import patch\nimport torch\nfrom torch.utils.checkpoint import checkpoint, create_selective_checkpoint_contexts\nfrom policy.gdn2_trace import GDN2TraceBackbone\nimport policy.gdn2_tilelang as native\n\n\ndef selective(function, *args, **kwargs):\n    with torch.autocast('mps', enabled=torch.is_autocast_enabled('mps'),\n                        dtype=torch.get_autocast_dtype('mps'), cache_enabled=False):\n        return checkpoint(function, *args, **kwargs, context_fn=partial(\n            create_selective_checkpoint_contexts,\n            [torch.ops.autospire.gdn2_wy_bucket_forward.default]))\n\nresults = {}\nreference = None\nfor mode in ['on', 'selective-default-cache', 'selective-no-cache']:\n    torch.manual_seed(138)\n    torch.set_num_threads(4)\n    model = GDN2TraceBackbone(dimension=16, heads=2, layers=1, loops=4, max_tokens=32,\n                              key_dimension=3, value_dimension=5, chunk_size=4).to('mps')\n    model.activation_checkpointing = True\n    inputs = torch.randn(2, 9, 16, device='mps', requires_grad=True)\n    padding = torch.zeros(2, 9, dtype=torch.bool, device='mps')\n    padding[0, -2:] = True\n    fn = selective if mode == 'selective-no-cache' else partial(checkpoint, context_fn=partial(\n        create_selective_checkpoint_contexts, [torch.ops.autospire.gdn2_wy_bucket_forward.default]))\n    try:\n        with patch.object(native, 'forward', wraps=native.forward) as calls:\n            with patch('policy.gdn2_trace.checkpoint', fn) if mode != 'on' else nullcontext():\n                with torch.autocast('mps', dtype=torch.bfloat16):\n                    output = model(inputs, padding)\n                    loss = output.square().mean() + output[..., 0].mean()\n                grads = torch.autograd.grad(loss, (inputs, *model.parameters()))\n            values = [output.detach().cpu(), *(g.cpu() for g in grads)]\n            if reference is None:\n                reference = values\n            for got, expected in zip(values, reference, strict=True):\n                torch.testing.assert_close(got, expected, rtol=0.03, atol=0.003)\n            results[mode] = dict(wy_forward_calls=calls.call_count, output_and_all_grads_within_existing_bf16_tolerance=True, max_absolute_error=max(float((a-b).abs().max()) for a,b in zip(values, reference, strict=True)))\n    except RuntimeError as error:\n        results[mode] = dict(error=str(error))\nprint(json.dumps(results, indent=2))\n",
+  "execution": "env -u PYTORCH_MPS_PREFER_METAL PYTHONPATH=src uv run --project . python <saved reproduction_python script>"
+}

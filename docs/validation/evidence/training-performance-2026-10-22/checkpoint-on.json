@@ -1,0 +1,801 @@
+{
+  "format": "autospire-training-performance-v1",
+  "status": "complete",
+  "config": {
+    "model": {
+      "dimension": 128,
+      "scene_layers": 2,
+      "trace_layers": 2,
+      "heads": 4,
+      "max_entities": 4096,
+      "max_action_tokens": 512,
+      "summary_tokens": 2,
+      "max_trace_tokens": 32768,
+      "scene_loops": 2,
+      "trace_loops": 4,
+      "trace_heads": 8,
+      "scene_ffn_dimension": 0,
+      "trace_ffn_dimension": 0,
+      "gdn2_heads": 8,
+      "gdn2_key_dimension": 32,
+      "gdn2_value_dimension": 32,
+      "gdn2_chunk_size": 32,
+      "trace_backend": "gdn2"
+    },
+    "trace": {
+      "architecture": "scene-trace",
+      "bucket_size": 128,
+      "batch_tokens": 4096,
+      "accumulation_tokens": 16384,
+      "accumulation_steps": 4
+    },
+    "optimizer": {
+      "name": "muon",
+      "adamw_lr": 0.0003,
+      "muon_lr": 0.01,
+      "muon_momentum": 0.95,
+      "muon_adjust_lr_fn": "original",
+      "weight_decay": 0.01
+    },
+    "schedule": {
+      "name": "cosine",
+      "warmup_ratio": 0.05,
+      "min_lr_ratio": 0.1
+    },
+    "training": {
+      "epochs": 1,
+      "batch_size": 8,
+      "data_workers": 0,
+      "prefetch_factor": 2,
+      "scene_batch_size": 32,
+      "scene_entity_slots": 8192,
+      "scene_attention_cells": 4194304,
+      "seed": 42,
+      "device": "mps",
+      "threads": 4,
+      "value_loss_weight": 1.0,
+      "activation_checkpointing": true,
+      "precision": "bf16",
+      "compile_query_head": false
+    },
+    "data": {
+      "dataset": ".local/data/replay-traces-all",
+      "catalog": "data/catalog-24724944.json"
+    },
+    "checkpoint": {
+      "every_steps": 100,
+      "keep_last": 3,
+      "every_epoch": true,
+      "resume": ""
+    },
+    "output": {
+      "directory": ".local/training/complete-action-policy"
+    },
+    "logging": {
+      "tensorboard": false,
+      "trackio": true,
+      "live_dashboard": true,
+      "trackio_project": "autospire",
+      "trackio_directory": ".local/training/trackio",
+      "dashboard_port": 7860
+    },
+    "evaluation": {
+      "enabled": true,
+      "every_epochs": 1,
+      "workers": 4,
+      "games_per_character": 10,
+      "ascension": 0,
+      "seed": 20261018,
+      "engine": "vendor/sts2-cli",
+      "dotnet": ".local/runtime/dotnet/dotnet",
+      "max_actions": 10000,
+      "timeout_seconds": 1800.0,
+      "request_timeout_seconds": 30.0
+    }
+  },
+  "versions": {
+    "torch": "2.14.1",
+    "numpy": "2.5.3",
+    "tilelang": "0.1.15"
+  },
+  "system": "macOS-27.0.1-arm64-arm-64bit",
+  "machine": "arm64",
+  "cpu_count": 14,
+  "benchmark_sha256": "51f2eb5819a80c93bbc9bf14af026b8e64ecdfb7472b04c13fcef106dbb5c165",
+  "source_root": "/Users/unlikely/projects/AutoSpire/src",
+  "source_sha256": "6c6f0b5ebdc286a92e80b5a326686e3dd40254714178a8a2e3f3831c43006b4a",
+  "invocation_git_head": "c0dc800331911bdd0a901f87ef366d20f54e406f",
+  "environment": {},
+  "dataset_fingerprint": "7f532e2f564546ce8119f533313f4de2ec729e010ab06ec30bc15f9a899bfcda",
+  "vocabulary": "ef7375b2c83ce5d0657f05507ed0face7ddca2b77878db5f9b8ecae662ecbce7",
+  "data_setup_seconds": 2.9041745830036234,
+  "parameter_report": {
+    "total_parameters": 5282512,
+    "unfolded_logical_parameters": 11410880,
+    "trainable_parameters": 5282512,
+    "modules": {
+      "scene_structure_and_summaries": 3840,
+      "scene_fields": 135420,
+      "scene_transformer": 395776,
+      "trace_transformer": 1911120,
+      "conditional_action_head": 1843200,
+      "complete_action_encoder": 463744,
+      "value_head": 529412
+    },
+    "optimizers": [
+      {
+        "name": "Muon",
+        "parameters": 5098576,
+        "learning_rates": [
+          0.0014285714285714286
+        ]
+      },
+      {
+        "name": "AdamW",
+        "parameters": 183936,
+        "learning_rates": [
+          4.285714285714285e-05
+        ]
+      }
+    ],
+    "parameter_bytes": 21130048,
+    "gradient_bytes_if_dense": 21130048,
+    "scene_dimension": 128,
+    "trace_dimension": 256,
+    "scene_ffn_dimension": 344,
+    "trace_ffn_dimension": 688,
+    "scene_effective_layers": 4,
+    "trace_effective_layers": 8,
+    "notes": [
+      "Parameter and gradient bytes exclude optimizer state, activations, attention masks, KV caches, input data and allocator overhead.",
+      "Unfolded logical parameters replace each shared Scene/Trace pass with independent stack parameters; this is not a performance estimate."
+    ]
+  },
+  "sequence": [
+    0
+  ],
+  "selected": [
+    [
+      [
+        2678,
+        2297,
+        1927,
+        2660,
+        1751,
+        2620,
+        2667,
+        1760
+      ],
+      [
+        2148,
+        1510,
+        468,
+        2346,
+        2406,
+        998,
+        354
+      ],
+      [
+        160
+      ],
+      [
+        1397,
+        2562,
+        1537,
+        2389,
+        1980,
+        2610,
+        907,
+        2309
+      ],
+      [
+        387
+      ],
+      [
+        2845,
+        1665,
+        2320,
+        121
+      ],
+      [
+        591
+      ],
+      [
+        217,
+        1195,
+        569,
+        750,
+        69,
+        11,
+        439,
+        2230
+      ]
+    ]
+  ],
+  "trace_lengths": {
+    "2678": 36,
+    "2297": 36,
+    "1927": 46,
+    "2660": 64,
+    "1751": 112,
+    "2620": 114,
+    "2667": 124,
+    "1760": 150,
+    "2148": 504,
+    "1510": 518,
+    "468": 530,
+    "2346": 544,
+    "2406": 558,
+    "998": 568,
+    "354": 584,
+    "160": 2074,
+    "1397": 288,
+    "2562": 292,
+    "1537": 292,
+    "2389": 302,
+    "1980": 302,
+    "2610": 302,
+    "907": 306,
+    "2309": 308,
+    "387": 2060,
+    "2845": 782,
+    "1665": 782,
+    "2320": 796,
+    "121": 828,
+    "591": 2158,
+    "217": 198,
+    "1195": 202,
+    "569": 206,
+    "750": 210,
+    "69": 218,
+    "11": 218,
+    "439": 222,
+    "2230": 242
+  },
+  "timing": "synchronized stage boundaries; no profiler; loading included in end_to_end",
+  "shapes_diagnostic": true,
+  "samples": [
+    {
+      "number": 0,
+      "plan_index": 0,
+      "learning_rates": [
+        [
+          0.0014285714285714286
+        ],
+        [
+          4.285714285714285e-05
+        ]
+      ],
+      "loading_seconds": 9.814717207977083,
+      "stages_seconds": {
+        "setup": 0.22551600000588223,
+        "forward": 33.83429545798572,
+        "backward": 78.52901541700703,
+        "reduction": 0.044313250022241846,
+        "optimizer": 0.5725510419870261
+      },
+      "end_to_end_seconds": 123.02076695798314,
+      "details": {
+        "loss": 2.7672164548837115,
+        "loss_sum": 17740.703125,
+        "action_loss": 2.069127959528808,
+        "effective_actions": 8574,
+        "value_loss": 0.6980884953549034,
+        "value_loss_sum": 13.263681411743164,
+        "value_count": 19,
+        "value_position_count": 12892,
+        "updated": 1,
+        "grad_norm": 10.62186336517334
+      },
+      "memory": {
+        "current_rss_bytes": 1678311424,
+        "physical_footprint_bytes": 13347989008,
+        "process_lifetime_peak_rss_bytes": 5525192704,
+        "mps_allocated_bytes": 64871680,
+        "mps_driver_bytes": 2696003584
+      },
+      "memory_sampling": {
+        "interval_ms": 50.0,
+        "samples": 1903,
+        "sampled_maxima": {
+          "current_rss_bytes": 5517967360,
+          "physical_footprint_bytes": 13348038184,
+          "process_lifetime_peak_rss_bytes": 5525192704,
+          "mps_allocated_bytes": 883428096,
+          "mps_driver_bytes": 2696019968
+        },
+        "errors": [],
+        "note": "Separate diagnostic run; sampled maxima are lower bounds. Short-lived peaks may fall between samples; no device synchronization."
+      }
+    }
+  ],
+  "initial_memory": {
+    "current_rss_bytes": 519716864,
+    "physical_footprint_bytes": 574391736,
+    "process_lifetime_peak_rss_bytes": 1657143296,
+    "mps_allocated_bytes": 21185792,
+    "mps_driver_bytes": 50823168
+  },
+  "memory_diagnostic": true,
+  "max_footprint_gib": 22.0,
+  "limitations": "Boundary memory is not sampled peak; RSS/footprint/MPS are not additive. Finite window does not establish long-term convergence or absence of leaks.",
+  "released_memory": {
+    "current_rss_bytes": 2502033408,
+    "physical_footprint_bytes": 12818900376,
+    "process_lifetime_peak_rss_bytes": 5525192704,
+    "mps_allocated_bytes": 64871680,
+    "mps_driver_bytes": 2696003584
+  },
+  "summary": {},
+  "linear_shape_summary": {
+    "scene.fields.number_embeddings.attribute:amount.projection.0": {
+      "calls": 335,
+      "shape_dtype_variants": 310
+    },
+    "scene.fields.number_embeddings.attribute:amount.projection.2": {
+      "calls": 335,
+      "shape_dtype_variants": 310
+    },
+    "scene.fields.number_embeddings.card:cost.projection.0": {
+      "calls": 335,
+      "shape_dtype_variants": 276
+    },
+    "scene.fields.number_embeddings.card:cost.projection.2": {
+      "calls": 335,
+      "shape_dtype_variants": 276
+    },
+    "scene.fields.number_embeddings.card:star_cost.projection.0": {
+      "calls": 335,
+      "shape_dtype_variants": 276
+    },
+    "scene.fields.number_embeddings.card:star_cost.projection.2": {
+      "calls": 335,
+      "shape_dtype_variants": 276
+    },
+    "scene.fields.number_embeddings.card:upgrade.projection.0": {
+      "calls": 335,
+      "shape_dtype_variants": 276
+    },
+    "scene.fields.number_embeddings.card:upgrade.projection.2": {
+      "calls": 335,
+      "shape_dtype_variants": 276
+    },
+    "scene.fields.number_embeddings.card:position.projection.0": {
+      "calls": 335,
+      "shape_dtype_variants": 276
+    },
+    "scene.fields.number_embeddings.card:position.projection.2": {
+      "calls": 335,
+      "shape_dtype_variants": 276
+    },
+    "scene.fields.number_embeddings.context:ascension.projection.0": {
+      "calls": 335,
+      "shape_dtype_variants": 14
+    },
+    "scene.fields.number_embeddings.context:ascension.projection.2": {
+      "calls": 335,
+      "shape_dtype_variants": 14
+    },
+    "scene.fields.number_embeddings.context:act.projection.0": {
+      "calls": 335,
+      "shape_dtype_variants": 14
+    },
+    "scene.fields.number_embeddings.context:act.projection.2": {
+      "calls": 335,
+      "shape_dtype_variants": 14
+    },
+    "scene.fields.number_embeddings.context:floor.projection.0": {
+      "calls": 335,
+      "shape_dtype_variants": 14
+    },
+    "scene.fields.number_embeddings.context:floor.projection.2": {
+      "calls": 335,
+      "shape_dtype_variants": 14
+    },
+    "scene.fields.number_embeddings.map_node:row.projection.0": {
+      "calls": 125,
+      "shape_dtype_variants": 47
+    },
+    "scene.fields.number_embeddings.map_node:row.projection.2": {
+      "calls": 125,
+      "shape_dtype_variants": 47
+    },
+    "scene.fields.number_embeddings.map_node:col.projection.0": {
+      "calls": 125,
+      "shape_dtype_variants": 47
+    },
+    "scene.fields.number_embeddings.map_node:col.projection.2": {
+      "calls": 125,
+      "shape_dtype_variants": 47
+    },
+    "scene.fields.number_embeddings.player:player_turn.projection.0": {
+      "calls": 124,
+      "shape_dtype_variants": 3
+    },
+    "scene.fields.number_embeddings.player:player_turn.projection.2": {
+      "calls": 124,
+      "shape_dtype_variants": 3
+    },
+    "scene.fields.number_embeddings.relic:counter.projection.0": {
+      "calls": 335,
+      "shape_dtype_variants": 169
+    },
+    "scene.fields.number_embeddings.relic:counter.projection.2": {
+      "calls": 335,
+      "shape_dtype_variants": 169
+    },
+    "scene.fields.number_embeddings.relic:stack_count.projection.0": {
+      "calls": 334,
+      "shape_dtype_variants": 169
+    },
+    "scene.fields.number_embeddings.relic:stack_count.projection.2": {
+      "calls": 334,
+      "shape_dtype_variants": 169
+    },
+    "scene.fields.number_embeddings.reward:amount.projection.0": {
+      "calls": 87,
+      "shape_dtype_variants": 30
+    },
+    "scene.fields.number_embeddings.reward:amount.projection.2": {
+      "calls": 87,
+      "shape_dtype_variants": 30
+    },
+    "scene.fields.number_embeddings.reward:enabled.projection.0": {
+      "calls": 83,
+      "shape_dtype_variants": 28
+    },
+    "scene.fields.number_embeddings.reward:enabled.projection.2": {
+      "calls": 83,
+      "shape_dtype_variants": 28
+    },
+    "scene.fields.number_embeddings.prompt:cancelable.projection.0": {
+      "calls": 223,
+      "shape_dtype_variants": 11
+    },
+    "scene.fields.number_embeddings.prompt:cancelable.projection.2": {
+      "calls": 223,
+      "shape_dtype_variants": 11
+    },
+    "scene.fields.number_embeddings.potion:position.projection.0": {
+      "calls": 322,
+      "shape_dtype_variants": 54
+    },
+    "scene.fields.number_embeddings.potion:position.projection.2": {
+      "calls": 322,
+      "shape_dtype_variants": 54
+    },
+    "scene.fields.projections.attribute": {
+      "calls": 335,
+      "shape_dtype_variants": 310
+    },
+    "scene.fields.projections.card": {
+      "calls": 335,
+      "shape_dtype_variants": 276
+    },
+    "scene.fields.projections.context": {
+      "calls": 335,
+      "shape_dtype_variants": 14
+    },
+    "scene.fields.projections.map_node": {
+      "calls": 335,
+      "shape_dtype_variants": 60
+    },
+    "scene.fields.map_act_projection": {
+      "calls": 335,
+      "shape_dtype_variants": 60
+    },
+    "scene.fields.projections.player": {
+      "calls": 335,
+      "shape_dtype_variants": 14
+    },
+    "scene.fields.projections.relic": {
+      "calls": 335,
+      "shape_dtype_variants": 169
+    },
+    "scene.fields.projections.reward": {
+      "calls": 94,
+      "shape_dtype_variants": 30
+    },
+    "scene.fields.projections.prompt": {
+      "calls": 240,
+      "shape_dtype_variants": 12
+    },
+    "scene.fields.projections.potion": {
+      "calls": 331,
+      "shape_dtype_variants": 55
+    },
+    "scene.relation_bias": {
+      "calls": 670,
+      "shape_dtype_variants": 1
+    },
+    "scene.interaction.layers.0.linear1": {
+      "calls": 1340,
+      "shape_dtype_variants": 22
+    },
+    "scene.interaction.layers.0.value": {
+      "calls": 1340,
+      "shape_dtype_variants": 22
+    },
+    "scene.interaction.layers.0.linear2": {
+      "calls": 1340,
+      "shape_dtype_variants": 22
+    },
+    "scene.interaction.layers.1.linear1": {
+      "calls": 1340,
+      "shape_dtype_variants": 22
+    },
+    "scene.interaction.layers.1.value": {
+      "calls": 1340,
+      "shape_dtype_variants": 22
+    },
+    "scene.interaction.layers.1.linear2": {
+      "calls": 1340,
+      "shape_dtype_variants": 22
+    },
+    "scene.fields.number_embeddings.choice:enabled.projection.0": {
+      "calls": 126,
+      "shape_dtype_variants": 38
+    },
+    "scene.fields.number_embeddings.choice:enabled.projection.2": {
+      "calls": 126,
+      "shape_dtype_variants": 38
+    },
+    "scene.fields.number_embeddings.choice:price.projection.0": {
+      "calls": 138,
+      "shape_dtype_variants": 37
+    },
+    "scene.fields.number_embeddings.choice:price.projection.2": {
+      "calls": 138,
+      "shape_dtype_variants": 37
+    },
+    "scene.fields.projections.reward_alternative": {
+      "calls": 94,
+      "shape_dtype_variants": 8
+    },
+    "scene.fields.projections.choice": {
+      "calls": 142,
+      "shape_dtype_variants": 39
+    },
+    "scene.fields.number_embeddings.card_effect:amount.projection.0": {
+      "calls": 271,
+      "shape_dtype_variants": 87
+    },
+    "scene.fields.number_embeddings.card_effect:amount.projection.2": {
+      "calls": 271,
+      "shape_dtype_variants": 87
+    },
+    "scene.fields.number_embeddings.enemy:position.projection.0": {
+      "calls": 290,
+      "shape_dtype_variants": 59
+    },
+    "scene.fields.number_embeddings.enemy:position.projection.2": {
+      "calls": 290,
+      "shape_dtype_variants": 59
+    },
+    "scene.fields.number_embeddings.intent:hits.projection.0": {
+      "calls": 295,
+      "shape_dtype_variants": 72
+    },
+    "scene.fields.number_embeddings.intent:hits.projection.2": {
+      "calls": 295,
+      "shape_dtype_variants": 72
+    },
+    "scene.fields.number_embeddings.orb:position.projection.0": {
+      "calls": 138,
+      "shape_dtype_variants": 40
+    },
+    "scene.fields.number_embeddings.orb:position.projection.2": {
+      "calls": 138,
+      "shape_dtype_variants": 40
+    },
+    "scene.fields.projections.card_effect": {
+      "calls": 279,
+      "shape_dtype_variants": 87
+    },
+    "scene.fields.projections.enemy": {
+      "calls": 302,
+      "shape_dtype_variants": 60
+    },
+    "scene.fields.projections.intent": {
+      "calls": 302,
+      "shape_dtype_variants": 72
+    },
+    "scene.fields.projections.orb": {
+      "calls": 143,
+      "shape_dtype_variants": 41
+    },
+    "scene.fields.number_embeddings.intent:damage.projection.0": {
+      "calls": 254,
+      "shape_dtype_variants": 65
+    },
+    "scene.fields.number_embeddings.intent:damage.projection.2": {
+      "calls": 254,
+      "shape_dtype_variants": 65
+    },
+    "scene.fields.number_embeddings.power:amount.projection.0": {
+      "calls": 298,
+      "shape_dtype_variants": 149
+    },
+    "scene.fields.number_embeddings.power:amount.projection.2": {
+      "calls": 298,
+      "shape_dtype_variants": 149
+    },
+    "scene.fields.projections.pet": {
+      "calls": 70,
+      "shape_dtype_variants": 21
+    },
+    "scene.fields.projections.power": {
+      "calls": 299,
+      "shape_dtype_variants": 149
+    },
+    "action_head.objects": {
+      "calls": 526,
+      "shape_dtype_variants": 84
+    },
+    "action_encoder.input": {
+      "calls": 296,
+      "shape_dtype_variants": 24
+    },
+    "action_encoder.layers.0.ffn.up": {
+      "calls": 296,
+      "shape_dtype_variants": 24
+    },
+    "action_encoder.layers.0.ffn.down": {
+      "calls": 296,
+      "shape_dtype_variants": 24
+    },
+    "action_encoder.layers.1.ffn.up": {
+      "calls": 296,
+      "shape_dtype_variants": 24
+    },
+    "action_encoder.layers.1.ffn.down": {
+      "calls": 296,
+      "shape_dtype_variants": 24
+    },
+    "action_encoder.output": {
+      "calls": 296,
+      "shape_dtype_variants": 15
+    },
+    "trace.layers.0.mixer.q_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.0.mixer.k_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.0.mixer.v_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.0.mixer.f_proj.0": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.0.mixer.f_proj.1": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.0.mixer.b_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.0.mixer.w_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.0.mixer.g_proj.0": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.0.mixer.g_proj.1": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.0.mixer.o_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.0.mlp.gate_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.0.mlp.up_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.0.mlp.down_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.1.mixer.q_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.1.mixer.k_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.1.mixer.v_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.1.mixer.f_proj.0": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.1.mixer.f_proj.1": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.1.mixer.b_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.1.mixer.w_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.1.mixer.g_proj.0": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.1.mixer.g_proj.1": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.1.mixer.o_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.1.mlp.gate_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.1.mlp.up_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "trace.layers.1.mlp.down_proj": {
+      "calls": 64,
+      "shape_dtype_variants": 8
+    },
+    "action_head.ffn.up": {
+      "calls": 1052,
+      "shape_dtype_variants": 62
+    },
+    "action_head.ffn.down": {
+      "calls": 1052,
+      "shape_dtype_variants": 62
+    },
+    "action_head.condition.up": {
+      "calls": 534,
+      "shape_dtype_variants": 51
+    },
+    "action_head.condition.down": {
+      "calls": 534,
+      "shape_dtype_variants": 51
+    },
+    "action_head.score_key": {
+      "calls": 518,
+      "shape_dtype_variants": 157
+    },
+    "action_head.score_query": {
+      "calls": 518,
+      "shape_dtype_variants": 94
+    },
+    "value_head.hidden.up": {
+      "calls": 19,
+      "shape_dtype_variants": 19
+    },
+    "value_head.hidden.down": {
+      "calls": 19,
+      "shape_dtype_variants": 19
+    },
+    "value_head.output": {
+      "calls": 19,
+      "shape_dtype_variants": 19
+    }
+  },
+  "evidence_postprocessing": "Per-shape Linear call histograms reduced to per-module total calls and shape/dtype variant counts after review. Timings, memory samples, source identity and numerical results unchanged. Rerun --shapes to regenerate full histograms."
+}

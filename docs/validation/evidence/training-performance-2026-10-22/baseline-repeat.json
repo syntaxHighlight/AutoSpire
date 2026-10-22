@@ -1,0 +1,322 @@
+{
+  "format": "autospire-training-performance-v1",
+  "status": "complete",
+  "config": {
+    "model": {
+      "dimension": 128,
+      "scene_layers": 2,
+      "trace_layers": 2,
+      "heads": 4,
+      "max_entities": 4096,
+      "max_action_tokens": 512,
+      "summary_tokens": 2,
+      "max_trace_tokens": 32768,
+      "scene_loops": 2,
+      "trace_loops": 4,
+      "trace_heads": 8,
+      "scene_ffn_dimension": 0,
+      "trace_ffn_dimension": 0,
+      "gdn2_heads": 8,
+      "gdn2_key_dimension": 32,
+      "gdn2_value_dimension": 32,
+      "gdn2_chunk_size": 32,
+      "trace_backend": "gdn2"
+    },
+    "trace": {
+      "architecture": "scene-trace",
+      "bucket_size": 128,
+      "batch_tokens": 4096,
+      "accumulation_tokens": 16384,
+      "accumulation_steps": 4
+    },
+    "optimizer": {
+      "name": "muon",
+      "adamw_lr": 0.0003,
+      "muon_lr": 0.01,
+      "muon_momentum": 0.95,
+      "muon_adjust_lr_fn": "original",
+      "weight_decay": 0.01
+    },
+    "schedule": {
+      "name": "cosine",
+      "warmup_ratio": 0.05,
+      "min_lr_ratio": 0.1
+    },
+    "training": {
+      "epochs": 1,
+      "batch_size": 8,
+      "data_workers": 0,
+      "prefetch_factor": 2,
+      "scene_batch_size": 32,
+      "scene_entity_slots": 8192,
+      "scene_attention_cells": 4194304,
+      "seed": 42,
+      "device": "mps",
+      "threads": 4,
+      "value_loss_weight": 1.0,
+      "activation_checkpointing": true,
+      "precision": "bf16",
+      "compile_query_head": false
+    },
+    "data": {
+      "dataset": ".local/data/replay-traces-all",
+      "catalog": "data/catalog-24724944.json"
+    },
+    "checkpoint": {
+      "every_steps": 100,
+      "keep_last": 3,
+      "every_epoch": true,
+      "resume": ""
+    },
+    "output": {
+      "directory": ".local/training/complete-action-policy"
+    },
+    "logging": {
+      "tensorboard": false,
+      "trackio": true,
+      "live_dashboard": true,
+      "trackio_project": "autospire",
+      "trackio_directory": ".local/training/trackio",
+      "dashboard_port": 7860
+    },
+    "evaluation": {
+      "enabled": true,
+      "every_epochs": 1,
+      "workers": 4,
+      "games_per_character": 10,
+      "ascension": 0,
+      "seed": 20261018,
+      "engine": "vendor/sts2-cli",
+      "dotnet": ".local/runtime/dotnet/dotnet",
+      "max_actions": 10000,
+      "timeout_seconds": 1800.0,
+      "request_timeout_seconds": 30.0
+    }
+  },
+  "versions": {
+    "torch": "2.14.1",
+    "numpy": "2.5.3",
+    "tilelang": "0.1.15"
+  },
+  "system": "macOS-27.0.1-arm64-arm-64bit",
+  "machine": "arm64",
+  "cpu_count": 14,
+  "benchmark_sha256": "b611b4980fd1a8076764cbbf161a86e73416044c55e23a53e8aa3360c617aa23",
+  "source_root": "/private/tmp/autospire-training-performance-baseline/src",
+  "source_sha256": "5d7265ff7040d5ca3f9ab4093e964542e3aa50e46f637d11a7f57e8c1b06eaab",
+  "invocation_git_head": "c0dc800331911bdd0a901f87ef366d20f54e406f",
+  "environment": {},
+  "dataset_fingerprint": "7f532e2f564546ce8119f533313f4de2ec729e010ab06ec30bc15f9a899bfcda",
+  "vocabulary": "ef7375b2c83ce5d0657f05507ed0face7ddca2b77878db5f9b8ecae662ecbce7",
+  "data_setup_seconds": 2.8518099159991834,
+  "parameter_report": {
+    "total_parameters": 5282512,
+    "unfolded_logical_parameters": 11410880,
+    "trainable_parameters": 5282512,
+    "modules": {
+      "scene_structure_and_summaries": 3840,
+      "scene_fields": 135420,
+      "scene_transformer": 395776,
+      "trace_transformer": 1911120,
+      "conditional_action_head": 1843200,
+      "complete_action_encoder": 463744,
+      "value_head": 529412
+    },
+    "optimizers": [
+      {
+        "name": "Muon",
+        "parameters": 5098576,
+        "learning_rates": [
+          0.0014285714285714286
+        ]
+      },
+      {
+        "name": "AdamW",
+        "parameters": 183936,
+        "learning_rates": [
+          4.285714285714285e-05
+        ]
+      }
+    ],
+    "parameter_bytes": 21130048,
+    "gradient_bytes_if_dense": 21130048,
+    "scene_dimension": 128,
+    "trace_dimension": 256,
+    "scene_ffn_dimension": 344,
+    "trace_ffn_dimension": 688,
+    "scene_effective_layers": 4,
+    "trace_effective_layers": 8,
+    "notes": [
+      "Parameter and gradient bytes exclude optimizer state, activations, attention masks, KV caches, input data and allocator overhead.",
+      "Unfolded logical parameters replace each shared Scene/Trace pass with independent stack parameters; this is not a performance estimate."
+    ]
+  },
+  "sequence": [
+    0
+  ],
+  "selected": [
+    [
+      [
+        2678,
+        2297,
+        1927,
+        2660,
+        1751,
+        2620,
+        2667,
+        1760
+      ],
+      [
+        2148,
+        1510,
+        468,
+        2346,
+        2406,
+        998,
+        354
+      ],
+      [
+        160
+      ],
+      [
+        1397,
+        2562,
+        1537,
+        2389,
+        1980,
+        2610,
+        907,
+        2309
+      ],
+      [
+        387
+      ],
+      [
+        2845,
+        1665,
+        2320,
+        121
+      ],
+      [
+        591
+      ],
+      [
+        217,
+        1195,
+        569,
+        750,
+        69,
+        11,
+        439,
+        2230
+      ]
+    ]
+  ],
+  "trace_lengths": {
+    "2678": 36,
+    "2297": 36,
+    "1927": 46,
+    "2660": 64,
+    "1751": 112,
+    "2620": 114,
+    "2667": 124,
+    "1760": 150,
+    "2148": 504,
+    "1510": 518,
+    "468": 530,
+    "2346": 544,
+    "2406": 558,
+    "998": 568,
+    "354": 584,
+    "160": 2074,
+    "1397": 288,
+    "2562": 292,
+    "1537": 292,
+    "2389": 302,
+    "1980": 302,
+    "2610": 302,
+    "907": 306,
+    "2309": 308,
+    "387": 2060,
+    "2845": 782,
+    "1665": 782,
+    "2320": 796,
+    "121": 828,
+    "591": 2158,
+    "217": 198,
+    "1195": 202,
+    "569": 206,
+    "750": 210,
+    "69": 218,
+    "11": 218,
+    "439": 222,
+    "2230": 242
+  },
+  "timing": "synchronized stage boundaries; no profiler; loading included in end_to_end",
+  "shapes_diagnostic": false,
+  "samples": [
+    {
+      "number": 0,
+      "plan_index": 0,
+      "learning_rates": [
+        [
+          0.0014285714285714286
+        ],
+        [
+          4.285714285714285e-05
+        ]
+      ],
+      "loading_seconds": 12.44913424999686,
+      "stages_seconds": {
+        "setup": 0.05538645799970254,
+        "forward": 43.31746979095624,
+        "backward": 110.57825283403508,
+        "reduction": 0.02466537500731647,
+        "optimizer": 0.6170309589942917
+      },
+      "end_to_end_seconds": 167.0421140420076,
+      "details": {
+        "loss": 2.7672041809092147,
+        "loss_sum": 17740.599609375,
+        "action_loss": 2.0691158863278516,
+        "effective_actions": 8574,
+        "value_loss": 0.6980882945813631,
+        "value_loss_sum": 13.263677597045898,
+        "value_count": 19,
+        "value_position_count": 12892,
+        "updated": 1,
+        "grad_norm": 10.621660232543945
+      },
+      "memory": {
+        "current_rss_bytes": 1679163392,
+        "physical_footprint_bytes": 18034242184,
+        "process_lifetime_peak_rss_bytes": 5502418944,
+        "mps_allocated_bytes": 65068288,
+        "mps_driver_bytes": 4348493824
+      },
+      "memory_sampling": null
+    }
+  ],
+  "initial_memory": {
+    "current_rss_bytes": 517947392,
+    "physical_footprint_bytes": 573719968,
+    "process_lifetime_peak_rss_bytes": 1658093568,
+    "mps_allocated_bytes": 21185792,
+    "mps_driver_bytes": 50823168
+  },
+  "checkpoint_strategy": "config",
+  "checkpoint_saved_operator": null,
+  "trace_checkpoint_autocast_cache": "unchanged",
+  "memory_diagnostic": false,
+  "max_footprint_gib": 0,
+  "limitations": "Boundary memory is not sampled peak; RSS/footprint/MPS are not additive. Finite window does not establish long-term convergence or absence of leaks.",
+  "released_memory": {
+    "current_rss_bytes": 2416132096,
+    "physical_footprint_bytes": 16778162680,
+    "process_lifetime_peak_rss_bytes": 5502418944,
+    "mps_allocated_bytes": 65068288,
+    "mps_driver_bytes": 4348493824
+  },
+  "linear_shapes": {},
+  "summary": {}
+}

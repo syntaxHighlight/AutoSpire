@@ -1,0 +1,144 @@
+{
+  "date": "2026-10-22",
+  "scope": "Synchronous loading only; not complete-update throughput",
+  "dataset": ".local/data/replay-traces-all",
+  "dataset_fingerprint": "7f532e2f564546ce8119f533313f4de2ec729e010ab06ec30bc15f9a899bfcda",
+  "selection": {
+    "seed": 42,
+    "threads": 4,
+    "batch_size": 8,
+    "bucket_size": 128,
+    "batch_tokens": 4096,
+    "accumulation_steps": 4,
+    "accumulation_tokens": 16384,
+    "update": 0,
+    "trajectories": 38,
+    "steps": 9057,
+    "terminal_steps": 19,
+    "batches": [
+      [
+        2678,
+        2297,
+        1927,
+        2660,
+        1751,
+        2620,
+        2667,
+        1760
+      ],
+      [
+        2148,
+        1510,
+        468,
+        2346,
+        2406,
+        998,
+        354
+      ],
+      [
+        160
+      ],
+      [
+        1397,
+        2562,
+        1537,
+        2389,
+        1980,
+        2610,
+        907,
+        2309
+      ],
+      [
+        387
+      ],
+      [
+        2845,
+        1665,
+        2320,
+        121
+      ],
+      [
+        591
+      ],
+      [
+        217,
+        1195,
+        569,
+        750,
+        69,
+        11,
+        439,
+        2230
+      ]
+    ]
+  },
+  "measurements": [
+    {
+      "candidate": "original decoder and original map preparation",
+      "seconds": [
+        12.67820799999754,
+        12.371365875005722,
+        12.371281500003533
+      ],
+      "median_seconds": 12.371365875005722
+    },
+    {
+      "candidate": "NumPy pool views and torch.from_numpy only",
+      "seconds": [
+        11.653858374978881,
+        11.663458333001472,
+        11.79046233301051
+      ],
+      "median_seconds": 11.663458333001472,
+      "retained": false,
+      "reason": "Per-field torch.from_numpy creates separate Tensor Storage wrappers despite sharing NumPy memory, threatening pool-level IPC sharing with explicit DataLoader workers. Prefer shared-Storage Tensor views."
+    },
+    {
+      "candidate": "NumPy decoder plus reuse unchanged map groups",
+      "seconds": [
+        10.893599707982503,
+        9.600290583010064,
+        9.494563291984377
+      ],
+      "median_seconds": 9.600290583010064
+    },
+    {
+      "candidate": "NumPy decoder plus both map optimizations (group reuse and bulk current columns)",
+      "seconds": [
+        8.955169875000138,
+        8.918772041011835,
+        8.702884792000987
+      ],
+      "median_seconds": 8.918772041011835,
+      "retained": false,
+      "reason": "NumPy decoder replaced for Storage-sharing compatibility; both map optimizations retained."
+    },
+    {
+      "candidate": "final shared-Storage as_strided decoder plus both map optimizations",
+      "seconds": [
+        9.124205250001978,
+        9.248363874998176,
+        9.186486249993322
+      ],
+      "median_seconds": 9.186486249993322,
+      "median_reduction_fraction": 0.257439648600014,
+      "retained": true
+    }
+  ],
+  "validation_at_handoff": {
+    "tests": "129 related binary/map/trajectory/batching tests passed before final as_strided substitution",
+    "lint_and_types": "ruff and mypy passed for both changed files before final as_strided substitution",
+    "real_data_equivalence": "38 trajectories, 9057 steps, 19 terminals: exact original/prepared scene fields, refs, action labels, terminal evidence, trajectory lengths and map versions matched original implementation with NumPy decoder plus final map optimizations",
+    "final_as_strided_equivalence": "not yet rerun at this handoff; no claim of final-view validation",
+    "reusable_equivalence_command": "uv run --project . python scripts/benchmarks/training_data_equivalence.py --config docs/validation/evidence/training-performance-2026-10-22/config.yaml --baseline-root <baseline-checkout> --output <result.json>"
+  },
+  "limitations": [
+    "Exploratory component timings; some test work and parent GPU benchmark preparation overlapped portions of the window. Use the final production harness for end-to-end comparisons.",
+    "Times exclude dataset index setup, model execution and optimizer work. They do not imply a matching complete-update speedup.",
+    "No full epoch, replay, dataset rebuild, worker throughput comparison or long-term memory claim."
+  ],
+  "final_verification": {
+    "exact_equivalence": "data-equivalence.json: 38 trajectories / 9057 steps / 19 terminal steps, all original and prepared fields matched baseline exactly",
+    "targeted_checks": "37 binary/map/prepared-map/joint-update tests passed; strict mypy on the changed sources passed"
+  }
+}

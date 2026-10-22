@@ -1,0 +1,30 @@
+{
+  "parameters": {
+    "relative_l2": 4.111394435603624e-05,
+    "max_absolute_error": 0.0010279091075062752,
+    "finite": true,
+    "tensors": 455,
+    "within_existing_bf16_tolerance": true
+  },
+  "gradients": {
+    "relative_l2": 0.00043951226802232984,
+    "max_absolute_error": 2.031354233622551e-05,
+    "finite": true,
+    "tensors": 444,
+    "within_existing_bf16_tolerance": true
+  },
+  "comparison": {
+    "candidate_report": "checkpoint-selective.json",
+    "reference_report": "candidate-repeat.json",
+    "sequence": [
+      0
+    ],
+    "rtol": 0.03,
+    "atol": 0.003,
+    "method": "Corresponding named tensors; double precision CPU accumulation of squared errors and reference values; all keys, shapes and dtypes equal.",
+    "state_sha256": {
+      "checkpoint-selective": "ba30cc604b67677c8f56d36929a07b20bc7f283e061c85c435b3142a7f40fe57",
+      "candidate-repeat": "37fd02f74632ed4328bd815078bbe95cb7cc94974244aadce9e52460ea8804dd"
+    }
+  }
+}

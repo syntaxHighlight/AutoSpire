@@ -153,10 +153,11 @@ def loss(vectors: SceneVectors) -> Tensor:
     )), start=vectors.summaries.new_zeros(()))
 
 
+@pytest.mark.parametrize('padded', [False, True])
 @pytest.mark.parametrize('names', [('map',), ('card-selection',), ('decimal',),
                                   ('map', 'decimal', 'card-selection')])
 def test_forward_arrays_outputs_and_all_parameter_gradients_match_without_reconstruction(
-    names: tuple[str, ...],
+    names: tuple[str, ...], padded: bool,
 ) -> None:
     torch.set_num_threads(2)
     torch.manual_seed(73)
@@ -182,14 +183,16 @@ def test_forward_arrays_outputs_and_all_parameter_gradients_match_without_recons
         patch.object(NumberCodec, 'pack', side_effect=AssertionError('integer objects')),
         patch.object(DecimalCodec, 'pack', side_effect=AssertionError('decimal objects')),
     ):
-        actual = model.forward_arrays(arrays)
+        width = max(len(item.references) for item in arrays) + 7 if padded else None
+        actual = model.forward_arrays(arrays, padded_entities=width)
         torch.autograd.backward(loss(actual))
     assert_vectors_equal(actual, expected)
     assert {name for name, parameter in model.named_parameters()
             if parameter.grad is not None} == gradients.keys()
     for name, parameter in model.named_parameters():
         if parameter.grad is not None:
-            torch.testing.assert_close(parameter.grad, gradients[name], rtol=0, atol=0)
+            torch.testing.assert_close(parameter.grad, gradients[name],
+                                       rtol=3e-5 if padded else 0, atol=3e-6 if padded else 0)
     model.eval()
     with torch.no_grad():
         assert_vectors_equal(model.forward_arrays(arrays), model(scenes))

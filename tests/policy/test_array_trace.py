@@ -278,10 +278,12 @@ def test_array_buckets_obey_full_entity_and_attention_budgets() -> None:
     batches: list[tuple[int, int, int]] = []
     original = model.scene.forward_arrays
 
-    def capture(inputs: Sequence[ArraySceneInput]) -> SceneVectors:
-        entities = max(len(item.references) for item in inputs)
+    def capture(inputs: Sequence[ArraySceneInput], *,
+                padded_entities: int | None = None) -> SceneVectors:
+        entities = (max(len(item.references) for item in inputs)
+                    if padded_entities is None else padded_entities)
         batches.append((len(inputs), entities, entities + len(BLOCK_ORDER) + 1 + 2))
-        return original(inputs)
+        return original(inputs, padded_entities=padded_entities)
 
     with (patch.object(model.scene, 'forward_arrays', side_effect=capture),
           patch.object(model, '_encode_scene_batch', side_effect=AssertionError('legacy encode')),

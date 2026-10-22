@@ -40,15 +40,16 @@ def _noop(*args: Tensor) -> None:
 
 
 @pytest.mark.parametrize('dtype', [torch.float32, torch.bfloat16])
-def test_same_bucket_reuses_every_forward_and_backward_kernel(dtype: torch.dtype) -> None:
+def test_same_bucket_reuses_every_wy_forward_and_backward_kernel(dtype: torch.dtype) -> None:
     native = pytest.importorskip('policy.gdn2_tilelang')
-    factories = (native._pack_kernel, native._prefix, native._scores, native._inverse,
+    factories = (native._layout_library, native._prefix, native._scores, native._inverse,
                  native._matmul, native._transforms, native._key_transforms,
                  native._state_scan, native._reverse_scan, native._gradient)
     for factory in factories:
         factory.cache_clear()
     try:
-        with patch.object(native, '_compile', return_value=_noop) as compile_kernel:
+        with (patch.object(native, '_compile', return_value=_noop) as compile_kernel,
+              patch.object(native, '_layout_library')):
             counts = []
             for time in (513, 514, 516, 768, 769):
                 q = torch.zeros((1, time, 1, 16), dtype=dtype)

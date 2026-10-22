@@ -1,0 +1,247 @@
+{
+  "date": "2026-10-22",
+  "baseline_ref": "c0dc800331911bdd0a901f87ef366d20f54e406f",
+  "baseline_source_sha256": "fa5ee367e1aa641501f19ce01dc62d53cd23aad1fac786183480bc09eebfa077",
+  "environment": {
+    "platform": "macOS-27.0.1-arm64-arm-64bit",
+    "architecture": "arm64",
+    "python": "3.12.9",
+    "torch": "2.14.1",
+    "tilelang": "0.1.15",
+    "torch_threads": 1,
+    "PYTORCH_MPS_PREFER_METAL": null
+  },
+  "scope": "Hot layout and complete GDN2 operator forward/backward; no full model, optimizer, data loading or cold-start measurement.",
+  "setup": {
+    "batch": 1,
+    "key_dimension": 32,
+    "value_dimension": 32,
+    "chunk": 32,
+    "seed": "1234 + time",
+    "padding": "every seventh token starting at 2",
+    "projection_dtype": "bfloat16",
+    "gates_state_workspace_dtype": "float32",
+    "operator_loops_per_group": 5,
+    "layout_loops_per_group": 50,
+    "groups": 7,
+    "warmup_calls_per_operation": 2,
+    "order": "before then after, MPS synchronized after every timed group",
+    "concurrent_project_gpu_work": false
+  },
+  "equality": {
+    "outputs_final_state_workspaces_and_all_7_input_gradients": "bitwise equal for all five cases",
+    "pack": "bitwise equal"
+  },
+  "cases": [
+    {
+      "time": 128,
+      "heads": 4,
+      "dtype": "BF16 projection / FP32 gates",
+      "native": {
+        "before": {
+          "median_ms": 0.8213084016460925,
+          "min_ms": 0.7280584017280489,
+          "max_ms": 1.1644081969279796
+        },
+        "after": {
+          "median_ms": 0.7073666027281433,
+          "min_ms": 0.6391000002622604,
+          "max_ms": 0.8617832034360617
+        }
+      },
+      "layout": {
+        "pack_before": {
+          "median_ms": 0.00830333970952779,
+          "min_ms": 0.007765000336803496,
+          "max_ms": 0.01457999984268099
+        },
+        "pack_after": {
+          "median_ms": 0.008689159876666963,
+          "min_ms": 0.008520000264979899,
+          "max_ms": 0.00967083964496851
+        },
+        "unpack_before": {
+          "median_ms": 0.0208858196856454,
+          "min_ms": 0.01932834042236209,
+          "max_ms": 0.02868916024453938
+        },
+        "unpack_after": {
+          "median_ms": 0.008870000019669533,
+          "min_ms": 0.00847000046633184,
+          "max_ms": 0.00939667981583625
+        }
+      }
+    },
+    {
+      "time": 129,
+      "heads": 4,
+      "dtype": "BF16 projection / FP32 gates",
+      "native": {
+        "before": {
+          "median_ms": 1.2777916039340198,
+          "min_ms": 0.9977000008802861,
+          "max_ms": 1.5696250018663704
+        },
+        "after": {
+          "median_ms": 0.725175003753975,
+          "min_ms": 0.6707831984385848,
+          "max_ms": 0.9307334024924785
+        }
+      },
+      "layout": {
+        "pack_before": {
+          "median_ms": 0.0553091597976163,
+          "min_ms": 0.0468458398245275,
+          "max_ms": 0.0741916598053649
+        },
+        "pack_after": {
+          "median_ms": 0.009311660542152822,
+          "min_ms": 0.008481679833494127,
+          "max_ms": 0.011000000522471964
+        },
+        "unpack_before": {
+          "median_ms": 0.019884160137735307,
+          "min_ms": 0.018766679568216205,
+          "max_ms": 0.02762584015727043
+        },
+        "unpack_after": {
+          "median_ms": 0.008629999938420951,
+          "min_ms": 0.00826000003144145,
+          "max_ms": 0.009545820066705346
+        }
+      }
+    },
+    {
+      "time": 513,
+      "heads": 8,
+      "dtype": "BF16 projection / FP32 gates",
+      "native": {
+        "before": {
+          "median_ms": 1.8782333994749933,
+          "min_ms": 1.589116599643603,
+          "max_ms": 2.2236417979002
+        },
+        "after": {
+          "median_ms": 1.3640750024933368,
+          "min_ms": 1.2883499963209033,
+          "max_ms": 1.436741603538394
+        }
+      },
+      "layout": {
+        "pack_before": {
+          "median_ms": 0.05315584014169872,
+          "min_ms": 0.04975333984475583,
+          "max_ms": 0.07625334023032337
+        },
+        "pack_after": {
+          "median_ms": 0.016709159826859832,
+          "min_ms": 0.01625168020837009,
+          "max_ms": 0.02748583967331797
+        },
+        "unpack_before": {
+          "median_ms": 0.035099179949611425,
+          "min_ms": 0.034360819845460355,
+          "max_ms": 0.04877831961493939
+        },
+        "unpack_after": {
+          "median_ms": 0.014255819842219353,
+          "min_ms": 0.013948319829069078,
+          "max_ms": 0.036690839915536344
+        }
+      }
+    },
+    {
+      "time": 768,
+      "heads": 8,
+      "dtype": "BF16 projection / FP32 gates",
+      "native": {
+        "before": {
+          "median_ms": 1.5309916052501649,
+          "min_ms": 1.376258401433006,
+          "max_ms": 1.7510665988083929
+        },
+        "after": {
+          "median_ms": 1.4290584018453956,
+          "min_ms": 1.241816603578627,
+          "max_ms": 1.527916599297896
+        }
+      },
+      "layout": {
+        "pack_before": {
+          "median_ms": 0.009036660194396973,
+          "min_ms": 0.008813340100459754,
+          "max_ms": 0.00976499984972179
+        },
+        "pack_after": {
+          "median_ms": 0.02137749979738146,
+          "min_ms": 0.017987500177696347,
+          "max_ms": 0.03379168047104031
+        },
+        "unpack_before": {
+          "median_ms": 0.0452833401504904,
+          "min_ms": 0.04289750009775162,
+          "max_ms": 0.05844999977853149
+        },
+        "unpack_after": {
+          "median_ms": 0.01761249965056777,
+          "min_ms": 0.017275819554924965,
+          "max_ms": 0.025646680151112378
+        }
+      }
+    },
+    {
+      "time": 1025,
+      "heads": 8,
+      "dtype": "BF16 projection / FP32 gates",
+      "native": {
+        "before": {
+          "median_ms": 2.56868340075016,
+          "min_ms": 2.351675002137199,
+          "max_ms": 2.9240500007290393
+        },
+        "after": {
+          "median_ms": 2.125025005079806,
+          "min_ms": 1.912408199859783,
+          "max_ms": 2.227224997477606
+        }
+      },
+      "layout": {
+        "pack_before": {
+          "median_ms": 0.06129999994300306,
+          "min_ms": 0.05577250034548342,
+          "max_ms": 0.07772415992803872
+        },
+        "pack_after": {
+          "median_ms": 0.02582250046543777,
+          "min_ms": 0.025504999794065952,
+          "max_ms": 0.02639415964949876
+        },
+        "unpack_before": {
+          "median_ms": 0.05758750019595027,
+          "min_ms": 0.05415500025264919,
+          "max_ms": 0.07483166002202779
+        },
+        "unpack_after": {
+          "median_ms": 0.02203000010922551,
+          "min_ms": 0.02120999968610704,
+          "max_ms": 0.031144999666139483
+        }
+      }
+    }
+  ],
+  "validation": {
+    "mps_selected_tests": "9 passed: bucket padding, representative mixed dtype output/gradients, empty/noncontiguous inputs",
+    "cpu_bucket_fake_reuse_tests": "21 passed",
+    "mypy": "src/policy/gdn2_tilelang.py passed",
+    "ruff": "production wrapper and changed bucket test passed",
+    "remaining": "Complete MPS operator/compile/checkpoint suite and full-model combinations are coordinated by the main agent."
+  },
+  "interpretation": [
+    "Non-aligned cases eliminate native F.pad launches and temporary inputs, and show clear operator gains.",
+    "At aligned time 768, pack alone regresses from 0.0090 to 0.0214 ms; complete operator medians improve 1.531 to 1.429 ms but overlap in measured ranges.",
+    "This operator evidence cannot establish a complete training update gain; the final combined full-update measurements decide retention.",
+    "The small baseline/after timing ordering is sequential and can be affected by noise and machine state; min/max are included."
+  ],
+  "reproduce": "UV_CACHE_DIR=/private/tmp/autospire-uv-cache uv run --no-sync --project . python scripts/benchmarks/gdn2_layout.py --baseline-ref c0dc800331911bdd0a901f87ef366d20f54e406f --output /private/tmp/gdn2-layout.json",
+  "measurement_origin": "Originally run using an equivalent bounded temporary prototype; the permanent benchmark retains the same fixed cases, seeds, comparisons, order, warmups and loop counts, and additionally records raw timing groups."
+}

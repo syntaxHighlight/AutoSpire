@@ -2,6 +2,8 @@
 
 import json
 from collections.abc import Sequence
+from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -25,6 +27,7 @@ from policy.scene_trace import (
     TraceStep,
     _scene_batches,
 )
+from tests.policy.test_batched_complete_actions import _examples, _models
 
 
 def _array_scene_with_entities(count: int) -> ArraySceneInput:
@@ -149,11 +152,13 @@ def test_scene_batches_bound_padding_and_retain_every_scene_in_original_order() 
     batches: list[tuple[int, int, int]] = []
     original_forward = model.scene.forward_arrays
 
-    def capture(inputs: Sequence[ArraySceneInput]) -> SceneVectors:
-        entities = max(len(item.references) for item in inputs)
+    def capture(inputs: Sequence[ArraySceneInput], *,
+                padded_entities: int | None = None) -> SceneVectors:
+        entities = (max(len(item.references) for item in inputs)
+                    if padded_entities is None else padded_entities)
         batches.append((len(inputs), entities, entities + len(BLOCK_ORDER) + 1
                         + model.policy_config.summary_tokens))
-        return original_forward(inputs)
+        return original_forward(inputs, padded_entities=padded_entities)
 
     with patch.object(model.scene, 'forward_arrays', side_effect=capture), torch.no_grad():
         memory = model.encode(trajectories)
@@ -227,7 +232,7 @@ def test_attachment_heavy_scene_batches_also_obey_field_budget() -> None:
 def test_scene_batches_use_exact_attention_boundary_and_map_header(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    count, summaries, heads = 4, 3, 2
+    count, summaries, heads = 14, 3, 2
     tokens = count + len(BLOCK_ORDER) + 1 + summaries
     exact_cells = 2 * heads * tokens**2
     monkeypatch.setattr('policy.scene_trace._SCENE_BATCH_ENTITY_SLOTS', count * 2)
@@ -268,3 +273,56 @@ def test_scene_batches_stably_sort_and_cover_all_indices() -> None:
     batches = _scene_batches(scenes)
     flattened = [index for batch in batches for index in batch]
     assert flattened == sorted(range(len(counts)), key=counts.__getitem__)
+
+
+def test_scene_batches_budget_physical_padding_and_keep_oversized_singletons() -> None:
+    # Two six-entity Scenes have 23 real tokens but execute 32-token buckets
+    # (14 block headers, one map header, and two summary tokens).
+    scenes = [_array_scene_with_entities(6)] * 2
+    assert _scene_batches(scenes, summary_tokens=2, heads=2,
+                          entity_slots=30, attention_cells=4096) == ((0, 1),)
+    assert _scene_batches(scenes, summary_tokens=2, heads=2,
+                          entity_slots=29, attention_cells=4096) == ((0,), (1,))
+    assert _scene_batches(scenes, summary_tokens=2, heads=2,
+                          entity_slots=30, attention_cells=4095) == ((0,), (1,))
+
+
+@pytest.mark.parametrize('amp', [False, True])
+@pytest.mark.parametrize('checkpointed', [False, True])
+def test_scene_padding_preserves_full_supervision_and_all_parameter_gradients(
+    amp: bool, checkpointed: bool,
+) -> None:
+    rows = _examples()
+    model, _ = _models(rows)
+    reference = deepcopy(model)
+    model.set_activation_checkpointing(checkpointed)
+    reference.set_activation_checkpointing(checkpointed)
+    unpadded = reference.scene.forward_arrays
+
+    def without_padding(inputs: Sequence[ArraySceneInput], *,
+                        padded_entities: int | None = None) -> SceneVectors:
+        return unpadded(inputs)
+
+    with torch.autocast('cpu', dtype=torch.bfloat16) if amp else nullcontext():
+        actual = model.supervise(model.encode(rows))
+        with patch.object(reference.scene, 'forward_arrays', side_effect=without_padding):
+            expected = reference.supervise(reference.encode(rows))
+    assert actual.choices == expected.choices
+    assert actual.scores.tokens == expected.scores.tokens
+    assert actual.action_count == expected.action_count
+    assert actual.value_count == expected.value_count
+    assert actual.value_position_count == expected.value_position_count
+    torch.testing.assert_close(actual.targets, expected.targets, rtol=0, atol=0)
+    tolerance = dict(rtol=0.02, atol=0.003) if amp else dict(rtol=3e-5, atol=3e-6)
+    torch.testing.assert_close(actual.scores.logits, expected.scores.logits, **tolerance)
+    torch.testing.assert_close(actual.loss, expected.loss, **tolerance)
+    torch.testing.assert_close(actual.value_loss, expected.value_loss, **tolerance)
+    gradients = torch.autograd.grad(actual.loss + actual.value_loss, tuple(model.parameters()),
+                                    allow_unused=True)
+    original = torch.autograd.grad(expected.loss + expected.value_loss,
+                                   tuple(reference.parameters()), allow_unused=True)
+    for (name, _), gradient, old in zip(model.named_parameters(), gradients, original, strict=True):
+        assert (gradient is None) == (old is None), name
+        if gradient is not None and old is not None:
+            torch.testing.assert_close(gradient, old, **tolerance,
+                                       msg=lambda message: f'{name}: {message}')

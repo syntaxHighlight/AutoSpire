@@ -1,0 +1,2818 @@
+{
+  "label": "action-padding-only-candidate",
+  "candidate_scope": "Captured before the Scene padding candidate; these counts cover only action length, object, and candidate width padding. They do not measure the later Scene bucket change.",
+  "diagnostic_only": true,
+  "note": "CPU BF16 no-grad; whole Scene/action paths; Trace bypassed after input hook. Shape variants are input metadata, not MPS compilation counts or timing.",
+  "config": "configs/train/scene-trace.yaml",
+  "seed": 42,
+  "selection": {
+    "dataset_identity": "110a51476803aee77b27467380a3ebbaad3df332fa17b42ea191b8e1ecebd7cf",
+    "vocabulary": "ef7375b2c83ce5d0657f05507ed0face7ddca2b77878db5f9b8ecae662ecbce7",
+    "sha256": "c82377c4cd8fd568d2b0a0ff5d8edd2397bbd1c5f9f9044e8fa617f1c56b38d1",
+    "partition": "explicit benchmark holdout: fixed seed 42; shared player/seed disjoint",
+    "selection": "seeded candidate permutation; bounded terminal-evidence filter; whole trajectories, no length filtering",
+    "skipped_candidates": [
+      {
+        "partition": "validation",
+        "run_hash": "66802a25e911dccd",
+        "reason": "no nonempty whole trajectory with terminal evidence"
+      }
+    ],
+    "selected": [
+      {
+        "partition": "train",
+        "run_hash": "9c04d1c1db1784b3",
+        "payload_sha256": "6cbb752eef51636d291db0013aaed7b5bb7249a43ede2caab06d413269158746",
+        "trace_tokens": 1054,
+        "complete_actions": 527,
+        "effective_actions": 488
+      },
+      {
+        "partition": "train",
+        "run_hash": "34e361464fe5cbb1",
+        "payload_sha256": "2a7bec6ed923e726feceee5bd2d0e543288219bafa1d531272f753f7849ce3e6",
+        "trace_tokens": 424,
+        "complete_actions": 212,
+        "effective_actions": 184
+      },
+      {
+        "partition": "train",
+        "run_hash": "9e3473e709042739",
+        "payload_sha256": "f21e829d173e5907039a015ef063cd96c5e43f8bb405419a0440ed6fa58ec6d6",
+        "trace_tokens": 1462,
+        "complete_actions": 731,
+        "effective_actions": 714
+      },
+      {
+        "partition": "train",
+        "run_hash": "9a07d4282c812408",
+        "payload_sha256": "72af2fba9741ba963c009ca33dac9ecc6895c254f49984fa9ac15ba6245ba799",
+        "trace_tokens": 318,
+        "complete_actions": 159,
+        "effective_actions": 147
+      },
+      {
+        "partition": "validation",
+        "run_hash": "61f26f713c5a45d2",
+        "payload_sha256": "f0967f9ae6efee97e9f4079b7cd62fffea0cad172d29954c9ca9e2d120b162c3",
+        "trace_tokens": 1896,
+        "complete_actions": 948,
+        "effective_actions": 912
+      }
+    ]
+  },
+  "modules": {
+    "action_encoder.input": {
+      "calls": 59,
+      "variants": 15,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "3": {
+          "variants": 15,
+          "axes": [
+            {
+              "count": 11,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 4,
+              "minimum": 1,
+              "maximum": 8,
+              "values": [
+                1,
+                2,
+                4,
+                8
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 256,
+              "maximum": 256,
+              "values": [
+                256
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "action_encoder.layers.0.attention": {
+      "calls": 59,
+      "variants": 15,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "3": {
+          "variants": 15,
+          "axes": [
+            {
+              "count": 11,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 4,
+              "minimum": 1,
+              "maximum": 8,
+              "values": [
+                1,
+                2,
+                4,
+                8
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 128,
+              "maximum": 128,
+              "values": [
+                128
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "action_encoder.layers.0.ffn.down": {
+      "calls": 59,
+      "variants": 15,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "3": {
+          "variants": 15,
+          "axes": [
+            {
+              "count": 11,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 4,
+              "minimum": 1,
+              "maximum": 8,
+              "values": [
+                1,
+                2,
+                4,
+                8
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 344,
+              "maximum": 344,
+              "values": [
+                344
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "action_encoder.layers.0.ffn.up": {
+      "calls": 59,
+      "variants": 15,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "3": {
+          "variants": 15,
+          "axes": [
+            {
+              "count": 11,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 4,
+              "minimum": 1,
+              "maximum": 8,
+              "values": [
+                1,
+                2,
+                4,
+                8
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 128,
+              "maximum": 128,
+              "values": [
+                128
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "action_encoder.layers.1.attention": {
+      "calls": 59,
+      "variants": 15,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "3": {
+          "variants": 15,
+          "axes": [
+            {
+              "count": 11,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 4,
+              "minimum": 1,
+              "maximum": 8,
+              "values": [
+                1,
+                2,
+                4,
+                8
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 128,
+              "maximum": 128,
+              "values": [
+                128
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "action_encoder.layers.1.ffn.down": {
+      "calls": 59,
+      "variants": 15,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "3": {
+          "variants": 15,
+          "axes": [
+            {
+              "count": 11,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 4,
+              "minimum": 1,
+              "maximum": 8,
+              "values": [
+                1,
+                2,
+                4,
+                8
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 344,
+              "maximum": 344,
+              "values": [
+                344
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "action_encoder.layers.1.ffn.up": {
+      "calls": 59,
+      "variants": 15,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "3": {
+          "variants": 15,
+          "axes": [
+            {
+              "count": 11,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 4,
+              "minimum": 1,
+              "maximum": 8,
+              "values": [
+                1,
+                2,
+                4,
+                8
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 128,
+              "maximum": 128,
+              "values": [
+                128
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "action_encoder.output": {
+      "calls": 59,
+      "variants": 11,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 11,
+          "axes": [
+            {
+              "count": 11,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 1,
+              "minimum": 128,
+              "maximum": 128,
+              "values": [
+                128
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "action_head.condition.down": {
+      "calls": 88,
+      "variants": 30,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 30,
+          "axes": [
+            {
+              "count": 30,
+              "minimum": 1,
+              "maximum": 64
+            },
+            {
+              "count": 1,
+              "minimum": 688,
+              "maximum": 688,
+              "values": [
+                688
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "action_head.condition.up": {
+      "calls": 88,
+      "variants": 30,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 30,
+          "axes": [
+            {
+              "count": 30,
+              "minimum": 1,
+              "maximum": 64
+            },
+            {
+              "count": 1,
+              "minimum": 512,
+              "maximum": 512,
+              "values": [
+                512
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "action_head.ffn.down": {
+      "calls": 160,
+      "variants": 32,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 32,
+          "axes": [
+            {
+              "count": 32,
+              "minimum": 1,
+              "maximum": 64
+            },
+            {
+              "count": 1,
+              "minimum": 688,
+              "maximum": 688,
+              "values": [
+                688
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "action_head.ffn.up": {
+      "calls": 160,
+      "variants": 32,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 32,
+          "axes": [
+            {
+              "count": 32,
+              "minimum": 1,
+              "maximum": 64
+            },
+            {
+              "count": 1,
+              "minimum": 256,
+              "maximum": 256,
+              "values": [
+                256
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "action_head.objects": {
+      "calls": 76,
+      "variants": 46,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 4,
+          "axes": [
+            {
+              "count": 4,
+              "minimum": 174,
+              "maximum": 783,
+              "values": [
+                174,
+                246,
+                661,
+                783
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 128,
+              "maximum": 128,
+              "values": [
+                128
+              ]
+            }
+          ]
+        },
+        "3": {
+          "variants": 42,
+          "axes": [
+            {
+              "count": 26,
+              "minimum": 1,
+              "maximum": 64
+            },
+            {
+              "count": 5,
+              "minimum": 32,
+              "maximum": 512,
+              "values": [
+                32,
+                64,
+                128,
+                256,
+                512
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 128,
+              "maximum": 128,
+              "values": [
+                128
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "action_head.score_key": {
+      "calls": 72,
+      "variants": 62,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "3": {
+          "variants": 62,
+          "axes": [
+            {
+              "count": 48,
+              "minimum": 1,
+              "maximum": 131
+            },
+            {
+              "count": 5,
+              "minimum": 2,
+              "maximum": 32,
+              "values": [
+                2,
+                4,
+                8,
+                16,
+                32
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 256,
+              "maximum": 256,
+              "values": [
+                256
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "action_head.score_query": {
+      "calls": 72,
+      "variants": 48,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 48,
+          "axes": [
+            {
+              "count": 48,
+              "minimum": 1,
+              "maximum": 131
+            },
+            {
+              "count": 1,
+              "minimum": 256,
+              "maximum": 256,
+              "values": [
+                256
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.map_act_projection": {
+      "calls": 64,
+      "variants": 38,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 38,
+          "axes": [
+            {
+              "count": 38,
+              "minimum": 1,
+              "maximum": 108
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.attribute:amount.projection.0": {
+      "calls": 64,
+      "variants": 64,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 64,
+          "axes": [
+            {
+              "count": 64,
+              "minimum": 157,
+              "maximum": 2692
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.attribute:amount.projection.2": {
+      "calls": 64,
+      "variants": 64,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 64,
+          "axes": [
+            {
+              "count": 64,
+              "minimum": 157,
+              "maximum": 2692
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.card:cost.projection.0": {
+      "calls": 64,
+      "variants": 61,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 61,
+          "axes": [
+            {
+              "count": 61,
+              "minimum": 67,
+              "maximum": 1487
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.card:cost.projection.2": {
+      "calls": 64,
+      "variants": 61,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 61,
+          "axes": [
+            {
+              "count": 61,
+              "minimum": 67,
+              "maximum": 1487
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.card:position.projection.0": {
+      "calls": 64,
+      "variants": 61,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 61,
+          "axes": [
+            {
+              "count": 61,
+              "minimum": 67,
+              "maximum": 1487
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.card:position.projection.2": {
+      "calls": 64,
+      "variants": 61,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 61,
+          "axes": [
+            {
+              "count": 61,
+              "minimum": 67,
+              "maximum": 1487
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.card:star_cost.projection.0": {
+      "calls": 64,
+      "variants": 61,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 61,
+          "axes": [
+            {
+              "count": 61,
+              "minimum": 67,
+              "maximum": 1487
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.card:star_cost.projection.2": {
+      "calls": 64,
+      "variants": 61,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 61,
+          "axes": [
+            {
+              "count": 61,
+              "minimum": 67,
+              "maximum": 1487
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.card:upgrade.projection.0": {
+      "calls": 64,
+      "variants": 61,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 61,
+          "axes": [
+            {
+              "count": 61,
+              "minimum": 67,
+              "maximum": 1487
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.card:upgrade.projection.2": {
+      "calls": 64,
+      "variants": 61,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 61,
+          "axes": [
+            {
+              "count": 61,
+              "minimum": 67,
+              "maximum": 1487
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.card_effect:amount.projection.0": {
+      "calls": 60,
+      "variants": 48,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 48,
+          "axes": [
+            {
+              "count": 48,
+              "minimum": 1,
+              "maximum": 330
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.card_effect:amount.projection.2": {
+      "calls": 60,
+      "variants": 48,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 48,
+          "axes": [
+            {
+              "count": 48,
+              "minimum": 1,
+              "maximum": 330
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.choice:enabled.projection.0": {
+      "calls": 20,
+      "variants": 14,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 14,
+          "axes": [
+            {
+              "count": 14,
+              "minimum": 2,
+              "maximum": 68
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.choice:enabled.projection.2": {
+      "calls": 20,
+      "variants": 14,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 14,
+          "axes": [
+            {
+              "count": 14,
+              "minimum": 2,
+              "maximum": 68
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.choice:price.projection.0": {
+      "calls": 21,
+      "variants": 14,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 14,
+          "axes": [
+            {
+              "count": 14,
+              "minimum": 2,
+              "maximum": 68
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.choice:price.projection.2": {
+      "calls": 21,
+      "variants": 14,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 14,
+          "axes": [
+            {
+              "count": 14,
+              "minimum": 2,
+              "maximum": 68
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.context:act.projection.0": {
+      "calls": 64,
+      "variants": 22,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 22,
+          "axes": [
+            {
+              "count": 22,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.context:act.projection.2": {
+      "calls": 64,
+      "variants": 22,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 22,
+          "axes": [
+            {
+              "count": 22,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.context:ascension.projection.0": {
+      "calls": 64,
+      "variants": 22,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 22,
+          "axes": [
+            {
+              "count": 22,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.context:ascension.projection.2": {
+      "calls": 64,
+      "variants": 22,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 22,
+          "axes": [
+            {
+              "count": 22,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.context:floor.projection.0": {
+      "calls": 64,
+      "variants": 22,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 22,
+          "axes": [
+            {
+              "count": 22,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.context:floor.projection.2": {
+      "calls": 64,
+      "variants": 22,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 22,
+          "axes": [
+            {
+              "count": 22,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.enemy:position.projection.0": {
+      "calls": 60,
+      "variants": 40,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 40,
+          "axes": [
+            {
+              "count": 40,
+              "minimum": 1,
+              "maximum": 75
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.enemy:position.projection.2": {
+      "calls": 60,
+      "variants": 40,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 40,
+          "axes": [
+            {
+              "count": 40,
+              "minimum": 1,
+              "maximum": 75
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.intent:damage.projection.0": {
+      "calls": 48,
+      "variants": 32,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 32,
+          "axes": [
+            {
+              "count": 32,
+              "minimum": 2,
+              "maximum": 82
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.intent:damage.projection.2": {
+      "calls": 48,
+      "variants": 32,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 32,
+          "axes": [
+            {
+              "count": 32,
+              "minimum": 2,
+              "maximum": 82
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.intent:hits.projection.0": {
+      "calls": 56,
+      "variants": 39,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 39,
+          "axes": [
+            {
+              "count": 39,
+              "minimum": 1,
+              "maximum": 82
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.intent:hits.projection.2": {
+      "calls": 56,
+      "variants": 39,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 39,
+          "axes": [
+            {
+              "count": 39,
+              "minimum": 1,
+              "maximum": 82
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.map_node:col.projection.0": {
+      "calls": 20,
+      "variants": 17,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 17,
+          "axes": [
+            {
+              "count": 17,
+              "minimum": 34,
+              "maximum": 108
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.map_node:col.projection.2": {
+      "calls": 20,
+      "variants": 17,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 17,
+          "axes": [
+            {
+              "count": 17,
+              "minimum": 34,
+              "maximum": 108
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.map_node:row.projection.0": {
+      "calls": 21,
+      "variants": 17,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 17,
+          "axes": [
+            {
+              "count": 17,
+              "minimum": 34,
+              "maximum": 108
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.map_node:row.projection.2": {
+      "calls": 21,
+      "variants": 17,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 17,
+          "axes": [
+            {
+              "count": 17,
+              "minimum": 34,
+              "maximum": 108
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.player:player_turn.projection.0": {
+      "calls": 19,
+      "variants": 2,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 2,
+          "axes": [
+            {
+              "count": 2,
+              "minimum": 31,
+              "maximum": 32,
+              "values": [
+                31,
+                32
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.player:player_turn.projection.2": {
+      "calls": 19,
+      "variants": 2,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 2,
+          "axes": [
+            {
+              "count": 2,
+              "minimum": 31,
+              "maximum": 32,
+              "values": [
+                31,
+                32
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.potion:position.projection.0": {
+      "calls": 56,
+      "variants": 46,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 46,
+          "axes": [
+            {
+              "count": 46,
+              "minimum": 1,
+              "maximum": 128
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.potion:position.projection.2": {
+      "calls": 56,
+      "variants": 46,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 46,
+          "axes": [
+            {
+              "count": 46,
+              "minimum": 1,
+              "maximum": 128
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.power:amount.projection.0": {
+      "calls": 60,
+      "variants": 52,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 52,
+          "axes": [
+            {
+              "count": 52,
+              "minimum": 1,
+              "maximum": 249
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.power:amount.projection.2": {
+      "calls": 60,
+      "variants": 52,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 52,
+          "axes": [
+            {
+              "count": 52,
+              "minimum": 1,
+              "maximum": 249
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.prompt:cancelable.projection.0": {
+      "calls": 54,
+      "variants": 7,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 7,
+          "axes": [
+            {
+              "count": 7,
+              "minimum": 1,
+              "maximum": 7,
+              "values": [
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.prompt:cancelable.projection.2": {
+      "calls": 54,
+      "variants": 7,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 7,
+          "axes": [
+            {
+              "count": 7,
+              "minimum": 1,
+              "maximum": 7,
+              "values": [
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.relic:counter.projection.0": {
+      "calls": 63,
+      "variants": 54,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 54,
+          "axes": [
+            {
+              "count": 54,
+              "minimum": 15,
+              "maximum": 290
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.relic:counter.projection.2": {
+      "calls": 63,
+      "variants": 54,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 54,
+          "axes": [
+            {
+              "count": 54,
+              "minimum": 15,
+              "maximum": 290
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.relic:stack_count.projection.0": {
+      "calls": 64,
+      "variants": 54,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 54,
+          "axes": [
+            {
+              "count": 54,
+              "minimum": 15,
+              "maximum": 290
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.relic:stack_count.projection.2": {
+      "calls": 64,
+      "variants": 54,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 54,
+          "axes": [
+            {
+              "count": 54,
+              "minimum": 15,
+              "maximum": 290
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.reward:amount.projection.0": {
+      "calls": 16,
+      "variants": 10,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 10,
+          "axes": [
+            {
+              "count": 10,
+              "minimum": 6,
+              "maximum": 28
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.reward:amount.projection.2": {
+      "calls": 16,
+      "variants": 10,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 10,
+          "axes": [
+            {
+              "count": 10,
+              "minimum": 6,
+              "maximum": 28
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.reward:enabled.projection.0": {
+      "calls": 16,
+      "variants": 10,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 10,
+          "axes": [
+            {
+              "count": 10,
+              "minimum": 6,
+              "maximum": 28
+            },
+            {
+              "count": 1,
+              "minimum": 14,
+              "maximum": 14,
+              "values": [
+                14
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.number_embeddings.reward:enabled.projection.2": {
+      "calls": 16,
+      "variants": 10,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 10,
+          "axes": [
+            {
+              "count": 10,
+              "minimum": 6,
+              "maximum": 28
+            },
+            {
+              "count": 1,
+              "minimum": 8,
+              "maximum": 8,
+              "values": [
+                8
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.projections.attribute": {
+      "calls": 64,
+      "variants": 64,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 64,
+          "axes": [
+            {
+              "count": 64,
+              "minimum": 157,
+              "maximum": 2692
+            },
+            {
+              "count": 1,
+              "minimum": 24,
+              "maximum": 24,
+              "values": [
+                24
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.projections.card": {
+      "calls": 64,
+      "variants": 61,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 61,
+          "axes": [
+            {
+              "count": 61,
+              "minimum": 67,
+              "maximum": 1487
+            },
+            {
+              "count": 1,
+              "minimum": 112,
+              "maximum": 112,
+              "values": [
+                112
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.projections.card_effect": {
+      "calls": 61,
+      "variants": 49,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 49,
+          "axes": [
+            {
+              "count": 49,
+              "minimum": 1,
+              "maximum": 330
+            },
+            {
+              "count": 1,
+              "minimum": 24,
+              "maximum": 24,
+              "values": [
+                24
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.projections.choice": {
+      "calls": 23,
+      "variants": 15,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 15,
+          "axes": [
+            {
+              "count": 15,
+              "minimum": 2,
+              "maximum": 68
+            },
+            {
+              "count": 1,
+              "minimum": 40,
+              "maximum": 40,
+              "values": [
+                40
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.projections.context": {
+      "calls": 64,
+      "variants": 22,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 22,
+          "axes": [
+            {
+              "count": 22,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 1,
+              "minimum": 56,
+              "maximum": 56,
+              "values": [
+                56
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.projections.enemy": {
+      "calls": 61,
+      "variants": 40,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 40,
+          "axes": [
+            {
+              "count": 40,
+              "minimum": 1,
+              "maximum": 75
+            },
+            {
+              "count": 1,
+              "minimum": 42,
+              "maximum": 42,
+              "values": [
+                42
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.projections.intent": {
+      "calls": 61,
+      "variants": 40,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 40,
+          "axes": [
+            {
+              "count": 40,
+              "minimum": 1,
+              "maximum": 82
+            },
+            {
+              "count": 1,
+              "minimum": 24,
+              "maximum": 24,
+              "values": [
+                24
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.projections.map_node": {
+      "calls": 64,
+      "variants": 38,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 38,
+          "axes": [
+            {
+              "count": 38,
+              "minimum": 1,
+              "maximum": 108
+            },
+            {
+              "count": 1,
+              "minimum": 40,
+              "maximum": 40,
+              "values": [
+                40
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.projections.pet": {
+      "calls": 30,
+      "variants": 20,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 20,
+          "axes": [
+            {
+              "count": 20,
+              "minimum": 1,
+              "maximum": 31
+            },
+            {
+              "count": 1,
+              "minimum": 34,
+              "maximum": 34,
+              "values": [
+                34
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.projections.player": {
+      "calls": 64,
+      "variants": 22,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 22,
+          "axes": [
+            {
+              "count": 22,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 1,
+              "minimum": 84,
+              "maximum": 84,
+              "values": [
+                84
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.projections.potion": {
+      "calls": 57,
+      "variants": 47,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 47,
+          "axes": [
+            {
+              "count": 47,
+              "minimum": 1,
+              "maximum": 128
+            },
+            {
+              "count": 1,
+              "minimum": 32,
+              "maximum": 32,
+              "values": [
+                32
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.projections.power": {
+      "calls": 61,
+      "variants": 53,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 53,
+          "axes": [
+            {
+              "count": 53,
+              "minimum": 1,
+              "maximum": 249
+            },
+            {
+              "count": 1,
+              "minimum": 32,
+              "maximum": 32,
+              "values": [
+                32
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.projections.prompt": {
+      "calls": 55,
+      "variants": 7,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 7,
+          "axes": [
+            {
+              "count": 7,
+              "minimum": 1,
+              "maximum": 7,
+              "values": [
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 40,
+              "maximum": 40,
+              "values": [
+                40
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.projections.relic": {
+      "calls": 64,
+      "variants": 54,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 54,
+          "axes": [
+            {
+              "count": 54,
+              "minimum": 15,
+              "maximum": 290
+            },
+            {
+              "count": 1,
+              "minimum": 32,
+              "maximum": 32,
+              "values": [
+                32
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.projections.reward": {
+      "calls": 16,
+      "variants": 10,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 10,
+          "axes": [
+            {
+              "count": 10,
+              "minimum": 6,
+              "maximum": 28
+            },
+            {
+              "count": 1,
+              "minimum": 32,
+              "maximum": 32,
+              "values": [
+                32
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.fields.projections.reward_alternative": {
+      "calls": 18,
+      "variants": 4,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 4,
+          "axes": [
+            {
+              "count": 4,
+              "minimum": 1,
+              "maximum": 4,
+              "values": [
+                1,
+                2,
+                3,
+                4
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 16,
+              "maximum": 16,
+              "values": [
+                16
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.interaction.layers.0.linear1": {
+      "calls": 128,
+      "variants": 60,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "3": {
+          "variants": 60,
+          "axes": [
+            {
+              "count": 22,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 60,
+              "minimum": 67,
+              "maximum": 324
+            },
+            {
+              "count": 1,
+              "minimum": 128,
+              "maximum": 128,
+              "values": [
+                128
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.interaction.layers.0.linear2": {
+      "calls": 128,
+      "variants": 60,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "3": {
+          "variants": 60,
+          "axes": [
+            {
+              "count": 22,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 60,
+              "minimum": 67,
+              "maximum": 324
+            },
+            {
+              "count": 1,
+              "minimum": 344,
+              "maximum": 344,
+              "values": [
+                344
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.interaction.layers.0.self_attn": {
+      "calls": 128,
+      "variants": 60,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "3": {
+          "variants": 60,
+          "axes": [
+            {
+              "count": 22,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 60,
+              "minimum": 67,
+              "maximum": 324
+            },
+            {
+              "count": 1,
+              "minimum": 128,
+              "maximum": 128,
+              "values": [
+                128
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.interaction.layers.0.value": {
+      "calls": 128,
+      "variants": 60,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "3": {
+          "variants": 60,
+          "axes": [
+            {
+              "count": 22,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 60,
+              "minimum": 67,
+              "maximum": 324
+            },
+            {
+              "count": 1,
+              "minimum": 128,
+              "maximum": 128,
+              "values": [
+                128
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.interaction.layers.1.linear1": {
+      "calls": 128,
+      "variants": 60,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "3": {
+          "variants": 60,
+          "axes": [
+            {
+              "count": 22,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 60,
+              "minimum": 67,
+              "maximum": 324
+            },
+            {
+              "count": 1,
+              "minimum": 128,
+              "maximum": 128,
+              "values": [
+                128
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.interaction.layers.1.linear2": {
+      "calls": 128,
+      "variants": 60,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "3": {
+          "variants": 60,
+          "axes": [
+            {
+              "count": 22,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 60,
+              "minimum": 67,
+              "maximum": 324
+            },
+            {
+              "count": 1,
+              "minimum": 344,
+              "maximum": 344,
+              "values": [
+                344
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.interaction.layers.1.self_attn": {
+      "calls": 128,
+      "variants": 60,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "3": {
+          "variants": 60,
+          "axes": [
+            {
+              "count": 22,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 60,
+              "minimum": 67,
+              "maximum": 324
+            },
+            {
+              "count": 1,
+              "minimum": 128,
+              "maximum": 128,
+              "values": [
+                128
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.interaction.layers.1.value": {
+      "calls": 128,
+      "variants": 60,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "3": {
+          "variants": 60,
+          "axes": [
+            {
+              "count": 22,
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "count": 60,
+              "minimum": 67,
+              "maximum": 324
+            },
+            {
+              "count": 1,
+              "minimum": 128,
+              "maximum": 128,
+              "values": [
+                128
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "scene.relation_bias": {
+      "calls": 64,
+      "variants": 1,
+      "dtypes": [
+        "torch.float32"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 1,
+          "axes": [
+            {
+              "count": 1,
+              "minimum": 9,
+              "maximum": 9,
+              "values": [
+                9
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 128,
+              "maximum": 128,
+              "values": [
+                128
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "trace_input": {
+      "calls": 4,
+      "variants": 4,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "3": {
+          "variants": 4,
+          "axes": [
+            {
+              "count": 1,
+              "minimum": 1,
+              "maximum": 1,
+              "values": [
+                1
+              ]
+            },
+            {
+              "count": 4,
+              "minimum": 318,
+              "maximum": 1462,
+              "values": [
+                318,
+                424,
+                1054,
+                1462
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 256,
+              "maximum": 256,
+              "values": [
+                256
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "value_head.hidden.down": {
+      "calls": 4,
+      "variants": 4,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 4,
+          "axes": [
+            {
+              "count": 4,
+              "minimum": 318,
+              "maximum": 1462,
+              "values": [
+                318,
+                424,
+                1054,
+                1462
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 688,
+              "maximum": 688,
+              "values": [
+                688
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "value_head.hidden.up": {
+      "calls": 4,
+      "variants": 4,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 4,
+          "axes": [
+            {
+              "count": 4,
+              "minimum": 318,
+              "maximum": 1462,
+              "values": [
+                318,
+                424,
+                1054,
+                1462
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 256,
+              "maximum": 256,
+              "values": [
+                256
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "value_head.output": {
+      "calls": 4,
+      "variants": 4,
+      "dtypes": [
+        "torch.bfloat16"
+      ],
+      "ranks": {
+        "2": {
+          "variants": 4,
+          "axes": [
+            {
+              "count": 4,
+              "minimum": 318,
+              "maximum": 1462,
+              "values": [
+                318,
+                424,
+                1054,
+                1462
+              ]
+            },
+            {
+              "count": 1,
+              "minimum": 256,
+              "maximum": 256,
+              "values": [
+                256
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

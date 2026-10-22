@@ -6,7 +6,7 @@ import random
 import resource
 import time
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -53,13 +53,17 @@ def _supervision_counts(model: SceneTracePolicy,
 
 def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
            microbatches: Iterable[list[tuple[PolicyStep, ...]]], *,
-           value_loss_weight: float = 1.0, precision: str = 'fp32') -> dict[str, float | int]:
+           value_loss_weight: float = 1.0, precision: str = 'fp32',
+           stage_callback: Callable[[str], None] | None = None) -> dict[str, float | int]:
     """Independently normalise action and value tasks without keeping graphs.
 
     Bounded sequences expose CPU labels up front, allowing one combined backward
     per microbatch. General one-pass iterables keep separate value gradients
     until both task denominators are known. Neither path retains encoded graphs
     across microbatches.
+
+    Optional diagnostic callbacks mark stage boundaries; callers own timing and
+    device synchronization. Normal training does not synchronize these stages.
     """
     if not math.isfinite(value_loss_weight) or value_loss_weight < 0:
         raise ValueError('value loss weight must be finite and nonnegative')
@@ -75,9 +79,13 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
     numerators = torch.zeros(2, device=model.device)
     total, count, value_total, value_count, value_positions = 0.0, 0, 0.0, 0, 0
     for batch in microbatches:
+        if stage_callback is not None:
+            stage_callback('forward')
         with torch.autocast(device_type=model.device.type, dtype=torch.bfloat16,
                             enabled=precision == 'bf16'):
             result = model.supervise(model.encode(batch))
+        if stage_callback is not None:
+            stage_callback('backward')
         has_value = result.value_count > 0 and result.value_loss_sum is not None
         train_value = has_value and value_loss_weight > 0
         if denominators is not None:
@@ -135,6 +143,8 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
             total += numerator
             count += result.action_count
         del result, batch
+    if stage_callback is not None:
+        stage_callback('reduction')
     if denominators is not None:
         if (count, value_count) != denominators:
             raise RuntimeError('CPU supervision counts disagree with encoded training labels')
@@ -147,6 +157,8 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
         value_loss_sum=value_total, value_count=value_count, value_position_count=value_positions,
         updated=0, grad_norm=0.0)
     if not count and not (value_count and value_loss_weight > 0):
+        if stage_callback is not None:
+            stage_callback('complete')
         return details
     if denominators is None:
         for parameter, value_gradient in zip(parameters, value_gradients, strict=True):
@@ -159,9 +171,13 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
                 else:
                     parameter.grad.add_(value_gradient)
     norm = torch.nn.utils.clip_grad_norm_(parameters, 1.0, error_if_nonfinite=True)
+    if stage_callback is not None:
+        stage_callback('optimizer')
     for optimizer in optimizers:
         optimizer.step()
     details.update(updated=1, grad_norm=float(norm))
+    if stage_callback is not None:
+        stage_callback('complete')
     return details
 
 

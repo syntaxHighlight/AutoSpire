@@ -1,4 +1,4 @@
-"""Stable WY chunk kernels compiled by TileLang for Apple Metal.
+"""Stable TileLang WY chunks and runtime-length layout kernels for Apple Metal.
 
 Algebra follows NVlabs/GatedDeltaNet-2 e3580edec6b12d788572cbda3a7b326451df5ed1
 (lit_gpt/gdn2_ops/chunk_gdn2.py). Its license is retained under docs/licenses.
@@ -20,30 +20,92 @@ from policy.gdn2_layout import tile_dimensions, workspace_shapes
 Kernel = Callable[..., object]
 
 
-def _pack(x: Tensor, chunk: int, dimension: int, padding: Tensor | None = None) -> Tensor:
+class _LayoutKernel(Protocol):
+    def __call__(self, *args: Tensor | int, threads: int, group_size: int) -> None: ...
+
+
+class _LayoutLibrary(Protocol):
+    pack: _LayoutKernel
+    unpack: _LayoutKernel
+
+
+@lru_cache(maxsize=2)
+def _layout_library(dtype: str) -> _LayoutLibrary:
+    # Length and all strides are runtime scalars: layout kernels never specialize
+    # on logical lengths, while the WY kernels retain their existing shape buckets.
+    # Packing preserves each source BF16 value exactly in FP32; WY accumulation,
+    # outputs and analytic input gradients remain FP32 as in the original path.
+    scalar = 'bfloat' if dtype == 'bfloat16' else 'float'
+    source = r'''
+#include <metal_stdlib>
+using namespace metal;
+typedef SCALAR scalar_t;
+
+kernel void pack(device const scalar_t* x, device const bool* padding,
+                 device float* out, constant uint& time, constant uint& heads,
+                 constant uint& dimension, constant uint& chunks,
+                 constant uint& chunk, constant uint& tile,
+                 constant uint& physical_dimension,
+                 uint index [[thread_position_in_grid]]) {
+    const uint channel = index % physical_dimension;
+    const uint row = index / physical_dimension;
+    const uint local = row % tile;
+    const uint block = row / tile % chunks;
+    const uint head = row / tile / chunks % heads;
+    const uint batch = row / tile / chunks / heads;
+    const uint token = block * chunk + local;
+    float value = 0.0f;
+    if (local < chunk && token < time && channel < dimension) {
+        if (!padding[batch * time + token]) {
+            value = float(x[((batch * time + token) * heads + head) * dimension + channel]);
+        }
+    }
+    out[index] = value;
+}
+
+kernel void unpack(device const float* x, device const bool* padding,
+                   device float* out, constant uint& time, constant uint& heads,
+                   constant uint& dimension, constant uint& chunks,
+                   constant uint& chunk, constant uint& tile,
+                   constant uint& physical_dimension, constant uint& mask,
+                   uint index [[thread_position_in_grid]]) {
+    const uint channel = index % dimension;
+    const uint head = index / dimension % heads;
+    const uint token = index / dimension / heads % time;
+    const uint batch = index / dimension / heads / time;
+    float value = 0.0f;
+    if (!mask || !padding[batch * time + token]) {
+        const uint row = ((batch * heads + head) * chunks + token / chunk) * tile + token % chunk;
+        value = x[row * physical_dimension + channel];
+    }
+    out[index] = value;
+}
+'''.replace('SCALAR', scalar)
+    compile_shader: Callable[[str], _LayoutLibrary] = torch.mps.compile_shader
+    return compile_shader(source)
+
+
+def _pack(x: Tensor, chunk: int, dimension: int, padding: Tensor) -> Tensor:
     b, t, h, d = x.shape
     n, c, _, _ = tile_dimensions(t, d, d, chunk)
     dtype = str(x.dtype).removeprefix('torch.')
     if dtype not in ('float32', 'bfloat16'):
         raise ValueError('TileLang GDN-2 packing requires FP32 or BF16')
-    if padding is None:
-        padding = torch.zeros((b, t), dtype=torch.bool, device=x.device)
-    physical_time = n * chunk
-    if t != physical_time:
-        x = F.pad(x, (0, 0, 0, 0, 0, physical_time - t))
-    if padding.shape[1] != physical_time:
-        padding = F.pad(padding, (0, physical_time - padding.shape[1]), value=True)
     result = x.new_empty((b * h, n, c, dimension), dtype=torch.float32)
-    _pack_kernel(b, physical_time, h, d, chunk, dimension, dtype)(
-        x.contiguous(), padding.contiguous(), result)
+    _layout_library(dtype).pack(
+        x.contiguous(), padding.contiguous(), result, t, h, d, n, chunk, c, dimension,
+        threads=result.numel(), group_size=256)
     return result
 
 
-def _unpack(x: Tensor, shape: torch.Size, chunk: int) -> Tensor:
+def _unpack(x: Tensor, shape: torch.Size, chunk: int, padding: Tensor,
+            *, mask: bool = False) -> Tensor:
     b, t, h, d = shape
-    n = x.shape[1]
-    return x[:, :, :chunk, :d].reshape(b, h, n, chunk, d).permute(
-        0, 2, 3, 1, 4).reshape(b, n * chunk, h, d)[:, :t].contiguous()
+    result = x.new_empty(shape)
+    _layout_library('float32').unpack(
+        x.contiguous(), padding.contiguous(), result, t, h, d, x.shape[1], chunk,
+        x.shape[2], x.shape[3], int(mask), threads=result.numel(), group_size=256)
+    return result
 
 
 class _Buffer(Protocol):
@@ -72,32 +134,6 @@ def _compile(function: object) -> Kernel:
         function, target='metal', execution_backend='torch',
         # This is the validated M4 FP32 SIMD-matrix configuration.
         pass_configs={'tirx.disable_vectorize': True}))
-
-
-@lru_cache(maxsize=128)
-def _pack_kernel(b: int, t: int, h: int, d: int, chunk: int, dimension: int,
-                 dtype: str) -> Kernel:
-    n, c, _, _ = tile_dimensions(t, d, d, chunk)
-
-    # One native launch converts dtype, masks, transposes and pads each tensor.
-    # TileLang parses these shape expressions as DSL buffer declarations.
-    @T.prim_func  # type: ignore[untyped-decorator]
-    def kernel(p00_x: T.Tensor((b, t, h, d), dtype),  # type: ignore[valid-type]
-               p01_padding: T.Tensor((b, t), 'bool'),  # type: ignore[valid-type]
-               p02_out: T.Tensor((b * h, n, c, dimension), 'float32')) -> None:  # type: ignore[valid-type]
-        with T.Kernel(b * h * n, threads=128) as group:
-            batch = group // n // h
-            head = group // n % h
-            block = group % n
-            for i, j in T.Parallel(c, dimension):
-                token = block * chunk + i
-                value = T.alloc_var('float32')
-                value = 0.0
-                if i < chunk and token < t and j < d:
-                    if not p01_padding[batch, token]:
-                        value = T.cast(p00_x[batch, token, head, j], 'float32')
-                p02_out[group // n, block, i, j] = value
-    return _compile(kernel)
 
 
 @lru_cache(maxsize=64)
@@ -487,10 +523,6 @@ def forward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
     dv = v.shape[-1]
     n, c, kp, vp = tile_dimensions(t, dk, dv, chunk)
     bh, bn = b * h, b * h * n
-    if t != n * chunk:
-        # Reuse the bucket mask for all six packs; padded rows are identity
-        # transitions (zero log decay, keys, values and gates).
-        padding = F.pad(padding, (0, n * chunk - t), value=True)
     pq, pk, pv, pd, pe, pw = (
         _pack(x, chunk, dim, padding) for x, dim in
         ((q, kp), (k, kp), (v, vp), (decay, kp), (erase, kp), (write, vp)))
@@ -519,7 +551,7 @@ def forward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
             s[:, block + 1].copy_(state)
     output = (_mm(qg, s[:, :-1]) + _mm(m, r)) * scale
     final = s[:, -1, :dk, :dv].reshape(b, h, dk, dv).clone()
-    return _unpack(output, v.shape, chunk), final, g, a, m, r, s
+    return _unpack(output, v.shape, chunk, padding), final, g, a, m, r, s
 
 
 def backward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
@@ -531,10 +563,8 @@ def backward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
     dv = v.shape[-1]
     bh, n, c, kp = g.shape
     vp, bn = r.shape[-1], bh * n
-    packed_padding = (F.pad(padding, (0, n * chunk - t), value=True)
-                      if t != n * chunk else padding)
     pq, pk, pv, pe, pw, po = (
-        _pack(x, chunk, dim, packed_padding) for x, dim in
+        _pack(x, chunk, dim, padding) for x, dim in
         ((q, kp), (k, kp), (v, vp), (erase, kp), (write, vp), (dy, vp)))
     po = po * scale
     qg, u, z = _derived_keys(pq, pk, pe, g)
@@ -568,8 +598,8 @@ def backward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
     decay_grad = torch.empty_like(grads[3])
     _prefix(bn, c, kp, True)(grads[3].reshape(bn, c, kp), decay_grad.reshape(bn, c, kp))
     grads = (grads[0], grads[1], grads[2], decay_grad, grads[4], grads[5])
-    result = tuple(_unpack(grad, original.shape, chunk).masked_fill(
-        padding[:, :, None, None], 0.0) for grad, original in
-        zip(grads, (q, k, v, decay, erase, write), strict=True))
+    result = tuple(
+        _unpack(grad, original.shape, chunk, padding, mask=True)
+        for grad, original in zip(grads, (q, k, v, decay, erase, write), strict=True))
     dinitial = adj[:, 0, :dk, :dv].reshape(b, h, dk, dv).contiguous()
     return (result[0], result[1], result[2], result[3], result[4], result[5], dinitial)

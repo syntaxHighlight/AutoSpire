@@ -1,0 +1,8 @@
+{
+  "chip": "Apple M4 Pro",
+  "physical_memory_bytes": 25769803776,
+  "os": "macOS 27.0.1",
+  "os_build": "26A434",
+  "measurement_policy": "One GPU benchmark process at a time; agent tests and data measurements suspended during complete-update timing. Other application and OS activity was not disabled.",
+  "cold_definition": "First update in a new Python process; filesystem and persistent compiler caches are not flushed."
+}
