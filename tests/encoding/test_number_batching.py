@@ -10,7 +10,8 @@ import pytest
 import torch
 from torch import Tensor, nn
 
-from encoding import number_batching
+from encoding import number_batching as ragged_batching
+from encoding import number_reference as number_batching
 from encoding.number_batching import NumberRequest, forward_many
 from game.numbers import (
     DecimalCodec,
@@ -78,7 +79,7 @@ def test_batched_number_mlp_matches_outputs_gradients_optimizer_step_and_checkpo
         expected_parts.append(tuple(row_parts))
     expected = tuple(parts[0] if len(parts) == 1 else torch.cat(parts) for parts in expected_parts)
     with torch.autocast('cpu', dtype=torch.bfloat16, enabled=precision == 'bf16'):
-        with patch('encoding.number_batching._project_number_fields',
+        with patch('encoding.number_reference._project_number_fields',
                    wraps=number_batching._project_number_fields) as grouped:
             actual = forward_many(requests, max_field_slots=slots)
         whole = (tuple(module(number) for module, number in zip(list(whole_reference)[:6], packed,
@@ -178,7 +179,7 @@ def test_numeric_projection_batches_same_row_count_and_bounds_all_temporary_fiel
         shapes.append((len(fields), count))
         return original(fields)
 
-    with patch('encoding.number_batching._project_number_fields', side_effect=capture):
+    with patch('encoding.number_reference._project_number_fields', side_effect=capture):
         outputs = forward_many(requests, max_field_slots=8)
     assert [len(value) for value in outputs] == rows
     assert all(shape[0] * max(1, shape[1]) <= 8 for shape in shapes)
@@ -226,7 +227,7 @@ def test_continuous_bucketization_materializes_the_physical_column_before_vmap(
             reference, reference_inputs, strict=True))
         with catch_warnings(record=True) as caught:
             simplefilter('always')
-            with patch('encoding.number_batching.torch.searchsorted',
+            with patch('encoding.number_reference.torch.searchsorted',
                        wraps=torch.searchsorted) as searchsorted:
                 actual = forward_many(list(zip(modules, packed, strict=True)))
         assert searchsorted.call_count == 1
@@ -249,3 +250,26 @@ def test_continuous_bucketization_materializes_the_physical_column_before_vmap(
     for number, other_number in zip(packed, reference_inputs, strict=True):
         torch.testing.assert_close(number.quantity.grad, other_number.quantity.grad,
                                    rtol=rtol, atol=atol)
+
+
+def test_fused_dispatch_batches_ragged_rows_and_bounds_real_field_slots() -> None:
+    modules = [SemanticNumberEmbedding(8) for _ in range(9)]
+    rows = [4, 4, 4, 2, 2, 9, 0, 0, 0]
+    requests = [(module, NumberCodec(10.).features(list(range(count)), [Availability.KNOWN] * count))
+                for module, count in zip(modules, rows, strict=True)]
+    shapes: list[tuple[int, ...]] = []
+
+    def capture(fields: Sequence[NumberRequest]) -> tuple[Tensor, ...]:
+        shapes.append(tuple(len(packed.status) for _, packed in fields))
+        return tuple(module(packed) for module, packed in fields)
+
+    # Exercise only the fused scheduler on CPU; real MPS forward/backward has
+    # separate parity tests. The fallback retains its original exact-row groups.
+    with patch.object(ragged_batching, '_supports_fusion', return_value=True):
+        with patch.object(ragged_batching, '_project_number_fields', side_effect=capture):
+            outputs = forward_many(requests, max_field_slots=8)
+    assert [len(value) for value in outputs] == rows
+    assert all(sum(max(1, count) for count in shape) <= 8 for shape in shapes)
+    assert shapes == [(4, 4), (4, 2, 2), (8,), (1, 0, 0, 0)]
+    torch.autograd.backward([value.sum() for value in outputs])
+    assert all(parameter.grad is not None for module in modules for parameter in module.parameters())

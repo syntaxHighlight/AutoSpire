@@ -6,6 +6,7 @@ from pathlib import Path
 
 from monitoring.terminal import TrainingUI
 from training.config import parse_args
+from training.runtime import apply_mps_environment
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -21,6 +22,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         launch_dashboard(project=args.trackio_project, directory=args.trackio_directory,
                          port=args.dashboard_port)
         return 0
+    apply_mps_environment(args)
     if args.inspect and not args.export_only:
         from monitoring.model_viewer import netron_backend
 
@@ -53,6 +55,8 @@ def run(args: argparse.Namespace, ui: TrainingUI) -> int | Path:
     import hashlib
     import json
     from dataclasses import replace
+
+    apply_mps_environment(args)
 
     import torch
 

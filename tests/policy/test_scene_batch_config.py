@@ -7,12 +7,13 @@ from pathlib import Path
 import pytest
 
 from encoding.arrays import ArraySceneInput
+from encoding.owner_layout import prepare_owner_layout
 from encoding.scene_input import SceneInput
 from encoding.tensors import Vocabulary
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter
 from policy import scene_trace
-from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
+from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep, array_trace_step
 from training.config import parse_args
 from training.model_setup import configure_model_runtime, model_config
 
@@ -48,15 +49,19 @@ def test_runtime_configuration_reaches_scene_batcher_without_changing_weights(
 
     original = scene_trace._scene_batches
     observed: list[dict[str, int]] = []
+    observed_counts: list[tuple[int, ...]] = []
 
     def capture(scenes: Sequence[SceneInput | ArraySceneInput], *, summary_tokens: int = 1,
                 heads: int = 1, max_scenes: int = 32, entity_slots: int = 8192,
-                attention_cells: int = 4194304) -> tuple[tuple[int, ...], ...]:
+                attention_cells: int = 4194304,
+                counts: Sequence[int] | None = None) -> tuple[tuple[int, ...], ...]:
+        assert counts is not None
+        observed_counts.append(tuple(counts))
         observed.append(dict(summary_tokens=summary_tokens, heads=heads, max_scenes=max_scenes,
                              entity_slots=entity_slots, attention_cells=attention_cells))
         return original(scenes, summary_tokens=summary_tokens, heads=heads,
                         max_scenes=max_scenes, entity_slots=entity_slots,
-                        attention_cells=attention_cells)
+                        attention_cells=attention_cells, counts=counts)
 
     monkeypatch.setattr(scene_trace, '_scene_batches', capture)
     model.encode([[step]])
@@ -64,6 +69,11 @@ def test_runtime_configuration_reaches_scene_batcher_without_changing_weights(
         'summary_tokens': 2, 'heads': 2, 'max_scenes': 3,
         'entity_slots': 1234, 'attention_cells': 56789,
     }]
+    array_step = array_trace_step(step, vocabulary)
+    layout = prepare_owner_layout(array_step.array_scene, vocabulary,
+                                  referenced_refs=step.space.structure.references,
+                                  owner_slots=model.policy_config.owner_slots)
+    assert observed_counts == [(layout.interaction_count,)]
 
 
 def test_model_config_does_not_depend_on_scene_batching_args(tmp_path: Path) -> None:

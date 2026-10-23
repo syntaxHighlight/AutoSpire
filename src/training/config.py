@@ -9,11 +9,20 @@ from typing import Any
 import yaml  # type: ignore[import-untyped]
 from yaml.nodes import MappingNode  # type: ignore[import-untyped]
 
+from training.runtime import add_mps_arguments, validate_mps_options
+
 CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
+    "mps": {
+        "prefer_metal": ("mps_prefer_metal", bool),
+        "fast_math": ("mps_fast_math", bool),
+        "fallback": ("mps_fallback", bool),
+        "high_watermark_ratio": ("mps_high_watermark_ratio", float),
+        "low_watermark_ratio": ("mps_low_watermark_ratio", float),
+    },
     "model": {key: (key, int) for key in (
         "dimension", "scene_layers", "trace_layers", "heads", "max_entities",
         "max_action_tokens", "summary_tokens", "max_trace_tokens", "scene_loops", "trace_loops",
-        "trace_heads", "scene_ffn_dimension", "trace_ffn_dimension",
+        "trace_heads", "scene_ffn_dimension", "trace_ffn_dimension", "owner_slots", "field_dimension",
         "gdn2_heads", "gdn2_key_dimension", "gdn2_value_dimension", "gdn2_chunk_size",
     )} | {"trace_backend": ("trace_backend", str)},
     "trace": {"architecture": ("architecture", str),
@@ -101,6 +110,8 @@ def load_config(path: Path) -> dict[str, Any]:
             valid = type(value) is kind
             if kind is float:
                 valid = type(value) in (int, float) and math.isfinite(value)
+            if value is None and section == "mps":
+                valid = True
             if not valid:
                 raise ValueError(f"Invalid type for {section}.{key}: expected {kind.__name__}")
             defaults[destination] = value
@@ -118,6 +129,7 @@ def resolved_config(args: argparse.Namespace) -> dict[str, dict[str, Any]]:
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    add_mps_arguments(parser)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--dataset", type=Path,
                         help="Directory containing preprocessing.sqlite3 or legacy trace-manifest.json")
@@ -167,7 +179,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ("accumulation-steps", 1), ("epochs", 1), ("batch-size", 1), ("threads", 4),
         ("gdn2-heads", 8), ("gdn2-key-dimension", 32), ("gdn2-value-dimension", 32),
         ("gdn2-chunk-size", 32),
-        ("trace-heads", 8), ("scene-ffn-dimension", 0), ("trace-ffn-dimension", 0),
+        ("owner-slots", 1), ("field-dimension", 0), ("trace-heads", 8), ("scene-ffn-dimension", 0), ("trace-ffn-dimension", 0),
     ):
         parser.add_argument("--" + name, type=int, default=default)
     parser.add_argument("--activation-checkpointing", action=argparse.BooleanOptionalAction,
@@ -225,6 +237,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         except (OSError, ValueError, yaml.YAMLError) as error:
             parser.error(str(error))
     args = parser.parse_args(argv)
+    try:
+        validate_mps_options(args)
+    except ValueError as error:
+        parser.error(str(error))
     if args.measure_warmup < 0:
         parser.error("measure-warmup must be nonnegative")
     if args.measure_steps < 1:
@@ -271,12 +287,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                 if args.data_workers < 0:
                     parser.error("data-workers must be nonnegative")
                 continue
-            if destination in ("scene_ffn_dimension", "trace_ffn_dimension"):
+            if destination in ("scene_ffn_dimension", "trace_ffn_dimension", "field_dimension"):
                 if getattr(args, destination) < 0:
                     parser.error(f"{destination} must be nonnegative (0 selects automatic width)")
                 continue
             if kind is int and destination != "seed" and getattr(args, destination) < 1:
                 parser.error(f"{destination.replace('_', '-')} must be positive")
+    if args.owner_slots not in (1, 2):
+        parser.error("owner-slots must be one or two")
     trace_dimension = args.dimension * args.summary_tokens
     if args.dimension % args.heads:
         parser.error("Scene dimension must be divisible by heads")

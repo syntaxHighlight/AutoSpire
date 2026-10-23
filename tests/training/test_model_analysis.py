@@ -17,8 +17,8 @@ def test_default_config_has_explicit_training_and_evaluation_choices() -> None:
     args = parse_args([])
     config = model_config(args, Vocabulary.from_observations(()))
     assert config.trace_dimension == 256
-    assert (config.scene_layers, config.trace_layers) == (2, 4)
-    assert config.scene_loops == config.trace_loops == 2
+    assert (config.scene_layers, config.trace_layers) == (2, 2)
+    assert (config.scene_loops, config.trace_loops) == (2, 4)
     assert args.epochs == 1 and args.value_loss_weight == 1.0
     assert args.optimizer == 'muon'
     assert args.accumulation_steps == 4

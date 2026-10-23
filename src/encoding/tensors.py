@@ -2,7 +2,8 @@
 
 import hashlib
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, cast
@@ -10,6 +11,7 @@ from typing import Any, cast
 import torch
 from torch import Tensor, nn
 
+from encoding.field_storage import FieldParameterStorage
 from encoding.number_batching import forward_many
 from game.numbers import (
     DecimalCodec,
@@ -518,6 +520,11 @@ class EntityEncoder(nn.Module):
         # map_node row/col fields. Act comes from the current public context;
         # share its numeric embedding rather than invent a ref-based identity.
         self.map_act_projection = nn.Linear(number_embedding_dim, dimension, bias=False)
+        self.field_storage = FieldParameterStorage(tuple(
+            module for module in self.number_embeddings.values()
+            if isinstance(module, SemanticNumberEmbedding)))
+        # PyTorch exposes this public hook without a typed signature.
+        self.register_load_state_dict_post_hook(self._restore_field_storage)  # type: ignore[no-untyped-call]
         # Layout-only metadata is safe to reuse across forwards. Learned values
         # and batch tensors remain local so weight updates and edited inputs
         # never leave a stale embedding cache behind.
@@ -526,6 +533,23 @@ class EntityEncoder(nn.Module):
                         for field in layout.categories)
             for kind, layout in LAYOUTS.items()
         }
+
+    def _restore_field_storage(self, module: nn.Module, incompatible_keys: object) -> None:
+        self.field_storage.rebuild()
+
+    def __deepcopy__(self, memo: dict[int, object]) -> 'EntityEncoder':
+        result = type(self).__new__(type(self))
+        memo[id(self)] = result
+        for name, value in self.__dict__.items():
+            setattr(result, name, deepcopy(value, memo))
+        result.field_storage.rebuild()
+        return result
+
+    def _apply(self, fn: Callable[[Tensor], Tensor], recurse: bool = True) -> 'EntityEncoder':
+        # Module._apply is the untyped PyTorch boundary behind .to/.float/.half.
+        super()._apply(fn, recurse=recurse)  # type: ignore[no-untyped-call]
+        self.field_storage.rebuild()
+        return self
 
     def forward(self, batch: EntityBatch) -> Tensor:
         device = self.relation_embedding.weight.device

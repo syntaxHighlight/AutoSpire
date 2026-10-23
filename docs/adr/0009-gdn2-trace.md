@@ -43,6 +43,16 @@ PyTorch `torch.mps.compile_shader` 执行 Metal 前后向，不增加 FLA、Lige
 不直接采用参考实现中不同的低精度反向舍入。CPU 与不满足融合条件的输入使用原生
 PyTorch 路径。该优化不改变默认 SDPA 后端，也不合并线性投影参数。
 
+后续训练融合将 SwiGLU 提取为 Scene、Action／Value 和 GDN 共用的算子，直接读取
+packed gate/up 的行列 stride，避免额外连续化。GDN 的投影后 SiLU、Q/K 归一化、
+衰减及擦除／写入门另由 prepare 前后向统一处理；投影参数和 WY 布局接口保持原样。
+这两类逐元素／归约融合沿用 Metal shader，不因采用统一接口而增加 TileLang 依赖。
+
+训练 checkpoint 以整个 Trace 共享循环块为单位，覆盖块内所有独立层；SDPA 与 GDN
+遵循相同粒度。Scene 保留每个受资源预算约束的分片一个整堆栈 checkpoint，动作头
+不再单独 checkpoint。将全部 Scene 编码及序列聚合包成单个 Trace 入口 checkpoint
+的真实微批对照增加了反向重算峰值，因此未采用该边界。
+
 与官方模型的其他差异：外壳保留本项目的归一化、FFN 和共享循环；key/value 维度
 独立配置，不使用 grouped-value heads；不启用允许负特征值的双倍擦除门。
 本项目沿用既有优化器参数分组，官方 A_log/dt_bias 不做 weight decay 的策略

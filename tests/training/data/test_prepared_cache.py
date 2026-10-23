@@ -66,7 +66,7 @@ def test_cache_roundtrip_restores_scene_and_optional_prepared_inputs(
         if packed:
             with (
                 patch('encoding.tensors.collate', side_effect=AssertionError('collate')),
-                patch('encoding.scene_encoder.collate', side_effect=AssertionError('collate')),
+                patch('encoding.tensors.collate', side_effect=AssertionError('collate')),
             ):
                 actual_loss = model.supervise(model.encode([restored])).loss_sum
         else:
@@ -204,7 +204,7 @@ def test_explicit_rebuild_repacks_old_entry_when_corpus_vocabulary_grows(tmp_pat
     with (
         patch.object(SceneInputAdapter, 'encode', side_effect=AssertionError('adapter')),
         patch('encoding.tensors.collate', side_effect=AssertionError('collate')),
-        patch('encoding.scene_encoder.collate', side_effect=AssertionError('collate')),
+        patch('encoding.tensors.collate', side_effect=AssertionError('collate')),
     ):
         actual_loss = model.supervise(model.encode([restored])).loss_sum
     torch.testing.assert_close(actual_loss, expected_loss, rtol=0, atol=0)

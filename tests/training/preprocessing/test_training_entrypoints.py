@@ -39,7 +39,7 @@ def test_cli_trains_and_resumes_direct_sql_without_sources(
     for name in ('open', 'GzipFile', 'compress', 'decompress'):
         monkeypatch.setattr(gzip, name, forbidden)
     monkeypatch.setattr(PreparedSceneInput, 'from_scene', forbidden)
-    monkeypatch.setattr('encoding.scene_encoder.collate', forbidden)
+    monkeypatch.setattr('encoding.tensors.collate', forbidden)
     # SceneInput.from_dict still uses the canonical adapter to validate disk inputs.
 
     output = tmp_path / 'training'

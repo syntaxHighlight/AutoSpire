@@ -7,7 +7,6 @@ from unittest.mock import patch
 
 import pytest
 import torch
-from torch import Tensor
 
 from encoding.tensors import Vocabulary
 from game.actions import ActionSpace
@@ -58,23 +57,19 @@ def test_interleaved_sessions_match_full_generated_histories_and_encode_once() -
 def test_failed_decision_rolls_back_map_and_action_history() -> None:
     choice, mapped = _step('card-selection'), _step('map')
     model = _policy([choice, mapped])
+    model.policy_config = replace(model.policy_config, max_trace_tokens=3)
     session = PolicySession(model)
     action = session.act(choice.observation, choice.space)
     committed = session.history_length
-    # Fail after appending some of the new decision, not merely at validation.
-    original = model._action_input
-
-    def fail(*args: object, **kwargs: object) -> Tensor:
-        raise RuntimeError('decode failed')
-
-    with patch.object(model, '_action_input', side_effect=fail):
-        with pytest.raises(RuntimeError, match='decode failed'):
-            session.act(mapped.observation, mapped.space)
+    # The next Scene fits, but its completed Action exceeds the resource limit.
+    # This fails after appending the Scene, exercising transactional rollback.
+    with pytest.raises(ProtocolError, match='trace resource limit'):
+        session.act(mapped.observation, mapped.space)
     assert session.history_length == committed
+    model.policy_config = replace(model.policy_config, max_trace_tokens=4)
     with torch.no_grad():
         memory = model.encode([[replace(choice, action=action), mapped]])
         expected = model.act(memory, [mapped.space], use_cache=False)[0]
-    assert model._action_input == original
     assert session.act(mapped.observation, mapped.space) == expected
     # Weight changes invalidate every pre-existing session cache.
     with torch.no_grad():

@@ -232,6 +232,14 @@ class TraceBackbone(nn.Module):
                                use_cache=False)
         return output
 
+    def _forward_loop(self, hidden: Tensor, *, causal: Tensor | BlockMask | None,
+                      positions: Tensor, rotations: tuple[Tensor, Tensor],
+                      padding: Tensor) -> Tensor:
+        for layer in self.layers:
+            hidden = self._forward_layer(hidden, layer=layer, causal=causal,
+                                         positions=positions, rotations=rotations)
+        return hidden.masked_fill(padding[..., None], 0)
+
     def forward(self, inputs: Tensor, padding: Tensor) -> Tensor:
         positions = torch.arange(inputs.shape[1], device=inputs.device)[None]
         causal = create_causal_mask(self.config, inputs, ~padding,
@@ -240,17 +248,16 @@ class TraceBackbone(nn.Module):
         # layer still rotates its freshly projected Q/K on every shared pass.
         rotations = self.rotary_emb(inputs, position_ids=positions)
         hidden = inputs
+        # Bind the shared positional tensors once. A recomputation region owns
+        # an entire stack pass, including its padding mask, rather than every
+        # individual layer's output activations.
+        forward = partial(self._forward_loop, causal=causal, positions=positions,
+                          rotations=rotations, padding=padding)
         for _ in range(self.loops):
-            for layer in self.layers:
-                # Bind each module and its position tensors now: recomputation
-                # must not read the last layer from a loop-variable closure.
-                forward = partial(self._forward_layer, layer=layer, causal=causal,
-                                  positions=positions, rotations=rotations)
-                if self.activation_checkpointing and self.training and torch.is_grad_enabled():
-                    hidden = checkpoint(forward, hidden, use_reentrant=False)
-                else:
-                    hidden = forward(hidden)
-            hidden = hidden.masked_fill(padding[..., None], 0)
+            if self.activation_checkpointing and self.training and torch.is_grad_enabled():
+                hidden = checkpoint(forward, hidden, use_reentrant=False)
+            else:
+                hidden = forward(hidden)
         normalized = self.norm(hidden)
         # nn.Module.__call__ is untyped; keep HF's result at this typed seam.
         if not isinstance(normalized, Tensor):

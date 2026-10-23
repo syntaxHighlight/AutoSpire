@@ -11,6 +11,7 @@ import pytest
 import torch
 
 from encoding.arrays import ArraySceneInput
+from encoding.owner_layout import OwnerLayout, prepare_owner_layout
 from encoding.prepared import PreparedSceneInput
 from encoding.scene_encoder import SceneVectors
 from encoding.scene_input import BLOCK_ORDER, SceneInput, SceneInputAdapter
@@ -271,19 +272,26 @@ def test_array_buckets_obey_full_entity_and_attention_budgets() -> None:
     large = _larger(small, 180)
     model = _policy([(small, large)])
     arrays = [array_trace_step(step, model.vocabulary) for step in (small, large)] * 34
-    layouts = [step.array_scene for step in arrays]
+    array_scenes = [step.array_scene for step in arrays]
+    layouts = [prepare_owner_layout(step.array_scene, model.vocabulary,
+                                   referenced_refs=step.structure.references,
+                                   owner_slots=model.policy_config.owner_slots) for step in arrays]
+    counts = [layout.interaction_count for layout in layouts]
     scenes = [SceneInputAdapter().encode(step.observation) for step in (small, large)] * 34
-    assert _scene_batches(layouts, summary_tokens=2, heads=2) == _scene_batches(
-        scenes, summary_tokens=2, heads=2)
+    assert _scene_batches(array_scenes, summary_tokens=2, heads=2, counts=counts) == _scene_batches(
+        scenes, summary_tokens=2, heads=2, counts=counts)
     batches: list[tuple[int, int, int]] = []
     original = model.scene.forward_arrays
 
     def capture(inputs: Sequence[ArraySceneInput], *,
-                padded_entities: int | None = None) -> SceneVectors:
-        entities = (max(len(item.references) for item in inputs)
+                padded_entities: int | None = None,
+                layouts: Sequence[OwnerLayout] | None = None) -> SceneVectors:
+        assert layouts is not None
+        entities = (max(layout.interaction_count for layout in layouts)
                     if padded_entities is None else padded_entities)
+        assert all(layout.interaction_count <= entities for layout in layouts)
         batches.append((len(inputs), entities, entities + len(BLOCK_ORDER) + 1 + 2))
-        return original(inputs, padded_entities=padded_entities)
+        return original(inputs, padded_entities=padded_entities, layouts=layouts)
 
     with (patch.object(model.scene, 'forward_arrays', side_effect=capture),
           patch.object(model, '_encode_scene_batch', side_effect=AssertionError('legacy encode')),
@@ -295,10 +303,10 @@ def test_array_buckets_obey_full_entity_and_attention_budgets() -> None:
     assert all(size == 1 or size * model.policy_config.heads * tokens**2
                <= _SCENE_BATCH_ATTENTION_CELLS for size, _, tokens in batches)
     assert [len(objects) for objects in memory.objects] == [len(refs) for refs in memory.references]
-    for item, refs, step in zip(layouts, memory.references, arrays, strict=True):
+    for item, layout, refs, step in zip(array_scenes, layouts, memory.references, arrays, strict=True):
         assert set(refs) <= set(item.references)
-        static_map = {item.references[i] for i in item.map_indices}
-        assert set(item.references) - static_map <= set(refs)
+        assert set(layout.record_references + layout.attachment_references) <= set(refs)
+        assert not {item.references[i] for i in layout.field_indices} & set(refs)
         assert set(step.structure.references) <= set(refs)
 
 

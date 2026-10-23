@@ -2,6 +2,8 @@
 
 规格于 2026-10-20 确认，实施验收见[任务集](../.scratch/complete-action-policy/spec.md)。本文件取代 v5 中逐子动作历史、固定符号分类、独立地图 Trace 块和仅动作监督的条款；决策依据见 [ADR 0008](adr/0008-complete-action-policy.md)。测试及实验结果以任务记录为准，不沿用旧架构的资源或质量结论。
 
+2026-10-23 输入和执行布局更新为 `scene-trace-v7`，见 [ADR 0010](adr/0010-model-input-compute.md)。普通 attribute 按直接 owner 聚合，水晶球走轻量空间编码和 tool／x／y 条件动作；训练采用候选分桶归约及 packed GDN-2。下文保留 Scene／Trace、完整动作与价值的公共契约，具体布局以下述更新为准。
+
 ## 输入与真实观察
 
 游戏提供实际场景观察，模型不生成下一场景，也不读取隐藏状态或未来结果。SceneInputAdapter 校验原始观察，ArraySceneInput 复用确定性字段、精确数值、关系和引用数组。ref 只定位当次观察中的实例，不作为学习特征或跨步身份。不按牌种合并实例，不截断候选、动作或历史；未知、空、不适用、无地图更新及 padding 分别表达。
@@ -12,7 +14,7 @@
 
 ## Scene 与 Trace
 
-Scene 将实体、附件、区块状态头和摘要放入同一双向 Transformer。各原生关系对注意力 logits 添加按类型、方向区分的 head bias。Scene 使用 Post-LayerNorm、无 bias SwiGLU 和零 dropout，保留可变对象表示供输出头与动作编码读取。
+普通 Scene 将对象主体、必要独立附件、可选对象属性摘要槽、区块状态头和摘要放入同一双向 Transformer。可折叠 attribute 作为直接 owner 的内部字段批量聚合；必要合法目标与跨边仍独立。各原生关系对注意力 logits 添加按类型、方向区分的 head bias。Scene 使用 Post-LayerNorm、无 bias SwiGLU 和零 dropout，保留可变对象表示供输出头与动作编码读取。
 
 起步 Scene 为 128 维、4 heads、2 个独立层循环 2 次。两个摘要按固定索引直接拼接成一个 256 维 Trace 输入，不排序、不求平均、不另加摘要投影。FFN 默认取宽度的 8/3 并向上舍入到 8 的倍数，可配置覆盖。分桶预算限制单批计算，不表示机制容量；超大单场景独立编码，不截断。
 
@@ -56,7 +58,7 @@ PolicySession 每局持有独立 Trace cache、地图版本与终局状态，多
 
 ## 资源与验收
 
-目标资源为 M4 Pro／24 GB。报告各模块实际可训练参数、循环展开逻辑计数、吞吐、耗时和内存；历史约 617 万／973 万仅为估算。分桶与预算不截断历史，资源不足按正常运行错误报告，不能凭历史变短推断一定更省资源。训练默认启用 `training.activation_checkpointing`：Scene、Trace 与条件查询通过 PyTorch non-reentrant checkpoint 在反向时重算激活，保持相同结构、概率与梯度；可用 `--no-activation-checkpointing` 关闭作数值与资源对照。该运行选项不改变权重格式，续训签名记录它。MPS 起步配置使用 `training.precision: bf16`（CLI `--precision bf16`）的 autocast，保留 FP32 主权重与优化器状态，CE／BCE 使用 FP32，反向位于 autocast 上下文之外；`--precision fp32` 提供对照。缓存绑定执行精度，不能跨 autocast 设置复用。
+目标资源为 M4 Pro／24 GB。报告各模块实际可训练参数、循环展开逻辑计数、吞吐、耗时和内存；历史约 617 万／973 万仅为估算。分桶与预算不截断历史，资源不足按正常运行错误报告，不能凭历史变短推断一定更省资源。训练默认启用 `training.activation_checkpointing`：Scene 分片与 Trace 共享循环块通过 PyTorch non-reentrant checkpoint 在反向时重算激活，保持相同结构、概率与梯度；可用 `--no-activation-checkpointing` 关闭作数值与资源对照。该运行选项不改变权重格式，续训签名记录它。MPS 起步配置使用 `training.precision: bf16`（CLI `--precision bf16`）的 autocast，保留 FP32 主权重与优化器状态，CE／BCE 使用 FP32，反向位于 autocast 上下文之外；`--precision fp32` 提供对照。缓存绑定执行精度，不能跨 autocast 设置复用。
 
 主要验收边界是公开策略编码／监督／评分／完整动作解码、逐局在线会话及训练／评估／保存加载工作流。覆盖原生命令往返、源对象改变目标偏好、多选分布与概率重算、因果性、历史学习、会话隔离、失败回滚、地图更新、终局标签、两项损失分母及缓存复用。实际实验结果和未验证项分别记录，不将小拟合或一个 epoch 宣称为策略质量提升。
 

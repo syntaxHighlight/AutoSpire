@@ -32,7 +32,69 @@ uv run --project . python -m cli.train --config configs/train/scene-trace.yaml -
 Scene 内部如何组批由 `training.scene_batch_size`、`scene_entity_slots` 和
 `scene_attention_cells` 控制。调大这些值之前，可用 `--measure` 比较速度和内存占用，
 详见[资源测量](../reference/training.md#测量资源用量)。
-检查点为 v6，不兼容旧权重。
+检查点为 v7，不兼容旧权重。
+
+### 内存与分片预算
+
+这里的分片包括完整轨迹微批和 Scene 编码分组；不会切断轨迹历史。先固定执行后端、
+精度和 checkpoint，再调整这些预算。MPS 后端开关见[运行环境配置](../reference/training.md)。
+
+改造前的历史配置有 5,282,512 个唯一参数：FP32 参数和 dense 梯度各约 20.15 MiB。
+按 Muon 一份动量、AdamW 两份 FP32 moment 估算，优化器状态约 20.85 MiB，三者约
+61.1 MiB；当前 v7 参数量应重新运行 `--analyze`。这是历史状态预算，不含激活、输入、更新临时缓冲、驱动池或建图开销。
+
+原 dense GDN2 一次调用保存的五类 FP32 WY 工作区为
+`4 × B × H × [N×C×K + 2×N×C² + N×C×V + (N+1)×K×V]` 字节。
+`N` 是实际分桶后的 chunk 数。当前 `H=8, C=K=V=32`，以 `B=8`、每条轨迹恰好
+填满计划预算且落在整桶边界为例：
+
+| `trace.batch_tokens` | 每条轨迹长度 | 单次五类 WY 工作区 |
+| --- | ---: | ---: |
+| 2048 | 256 | 10.25 MiB |
+| 4096 | 512 | 20.25 MiB |
+| 8192 | 1024 | 40.25 MiB |
+
+这张表描述dense参考，不是当前packed训练分配；packed按总token、段数与chunk容量分桶，保存每chunk的两个边界状态，公式与实测见[本轮验收](../validation/model-input-compute.md)。这张表不是完整激活峰值。pack、投影、反向临时量、Scene 和动作编码都另占内存；
+整层 checkpoint 下也不能直接将工作区乘以所有层数和共享循环数。分桶产生台阶，
+计划的 `B×T` 不含 GDN2 再次补齐的额外长度。
+
+2026-10-22 只读现有 `scene-action-index.json` 的 2957 条长度，固定 seed 42、
+`batch_size=8 / bucket_size=128 / accumulation_tokens=16384` 复算计划：
+
+| token 预算 | 微批数 | 单例微批数 | 超预算完整轨迹数 | padding 占补齐后 token | 参数更新数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2048 | 1369 | 795 | 88 | 1.83% | 125 |
+| 4096 | 729 | 95 | 0 | 3.60% | 119 |
+| 8192 | 451 | 0 | 0 | 7.99% | 111 |
+
+总真实 Trace token 为 2,134,236，最长轨迹 3234。此表只统计计划，无训练或完整轨迹解码；
+padding 尚不包含 GDN2 内部时间桶。它说明 2048 会产生很多单例，8192 则明显增加无效补齐。
+
+Scene 分组同时受实体槽与注意力预算约束：实际完整长度为
+`S = align32(实际交互token数 + 17)`，当前四个 heads，注意力单元数为 `场景数 × 4 × S²`。
+4194304 个单元仅一份 FP32 矩阵就有 16 MiB；多个 bias、中间量和反向另计。
+因此实体较大的场景，即便 Trace 较短，也可能成为内存热点。
+
+| 设置 | 主要影响 |
+| --- | --- |
+| `batch_size` / `batch_tokens` | 单微批同时处理的轨迹与激活量；减小通常降低该部分峰值 |
+| `scene_batch_size` / `scene_entity_slots` / `scene_attention_cells` | 单次 Scene 编码的物理尺寸与临时工作区；分组变小仍会保留整微批反向需要的输出 |
+| `accumulation_tokens` | 每次参数更新的数据量；GPU 图逐微批释放，但当前加载器会同时持有这次更新的全部 CPU 输入 |
+| `bucket_size` | 长度分组与 padding 浪费，不是内存容量限制 |
+| `data_workers` / `prefetch_factor` | 额外 CPU 预取与进程开销；workers 为 0 时不启用 worker 预取 |
+
+对本机 24 GiB M4 Pro，建议先沿用 `batch_size=8 / batch_tokens=4096`、
+Scene `32 / 8192 / 4194304`、累计 16384 token，并启用配置中的 prefer Metal。
+[已有五步实测](../validation/training-performance.md)中，该后端第五步结束 footprint
+约 12.58 GiB，默认后端约 23.56 GiB；这些是更新结束值，不能当作峰值或长程保证。
+
+若出现内存压力，可先试微批 `4 / 2048`；Scene 临时量仍高时再试
+`16 / 4096 / 2097152`。8192 token 只作为下一档吞吐候选，不直接将当前内存乘二预测。
+比较时固定每次更新的轨迹集合，记录真实 token/s、峰值 footprint 和连续新形状增长。
+简单重跑 planner 会改变更新边界及调度步数，不能把不同更新的数据量直接比较为加速。
+
+超预算完整轨迹和单个 Scene 仍会独立执行；调小预算无法拆开它们。
+应单独检查最长轨迹／最大场景，MPS allocator 水位也不是整个进程的 footprint 上限。
 
 ## 训练前查看模型结构
 
@@ -77,7 +139,7 @@ uv run --project . --extra inspect python -m cli.train --inspect --inspect-view 
 ```
 
 详细视图保存在 `model-graph/scene-trace.pt2`，旁边的 `scene-trace.json`
-记录配置、示例输入和导出范围。可用 Cmd+F 搜索 `scene_interaction`、`trace_layers`、
+记录配置、示例输入和导出范围。自定义算子图示例目前仅支持普通场景；历史或当前场景含水晶球时会明确拒绝，避免展示与实际专用分支不符的计算图。可用 Cmd+F 搜索 `scene_interaction`、`trace_layers`、
 `pointer_query` 或 `symbol_logits`，查看权重与张量尺寸。
 
 只生成文件、不打开浏览器时添加 `--export-only`；该模式无需安装 Netron：

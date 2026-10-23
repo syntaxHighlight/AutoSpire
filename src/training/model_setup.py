@@ -13,6 +13,7 @@ from policy.scene_trace import SceneTraceConfig, SceneTracePolicy
 def model_config(args: argparse.Namespace, vocabulary: Vocabulary) -> SceneTraceConfig:
     return SceneTraceConfig(
         vocabulary, dimension=args.dimension, heads=args.heads,
+        owner_slots=args.owner_slots, field_dimension=args.field_dimension,
         scene_layers=args.scene_layers, trace_layers=args.trace_layers,
         summary_tokens=args.summary_tokens, max_entities=args.max_entities,
         max_action_tokens=args.max_action_tokens, max_trace_tokens=args.max_trace_tokens,
@@ -86,6 +87,8 @@ def parameter_report(model: SceneTracePolicy,
                 parameter_bytes=parameter_bytes,
                 gradient_bytes_if_dense=parameter_bytes,
                 scene_dimension=config.dimension,
+                field_dimension=model.scene.field_dimension,
+                owner_slots=config.owner_slots,
                 trace_dimension=config.dimension * config.summary_tokens,
                 scene_ffn_dimension=model.scene.ffn_dimension,
                 trace_ffn_dimension=model.trace.config.intermediate_size,

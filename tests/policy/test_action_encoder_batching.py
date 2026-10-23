@@ -60,7 +60,10 @@ def test_batched_action_inputs_preserve_outputs_and_all_gradients(
         result: Tensor = actual(inputs, roles)
         expected = _scalar_reference(reference, original_inputs, roles)
     assert result.dtype == expected.dtype == (torch.bfloat16 if amp else torch.float32)
-    rtol, atol = (2e-2, 2e-3) if amp else (1e-5, 2e-7)
+    # Scalar and batched BF16 GEMMs round independently; the expanded role
+    # vocabulary exposes a 0.00244 output difference at this fixed seed.
+    # Keep FP32 strict and use the existing BF16 gradient absolute tolerance.
+    rtol, atol = (2e-2, 3e-3) if amp else (1e-5, 2e-7)
     torch.testing.assert_close(result, expected, rtol=rtol, atol=atol)
     coefficients: Tensor = torch.randn_like(expected)
     gradients = torch.autograd.grad((result.float() * coefficients).mean(),

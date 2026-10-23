@@ -12,7 +12,8 @@ import pytest
 import torch
 
 from encoding.arrays import ArraySceneInput
-from encoding.scene_encoder import SceneVectors
+from encoding.owner_layout import OwnerLayout, prepare_owner_layout
+from encoding.scene_encoder import SceneVectors, scene_entity_width
 from encoding.scene_input import BLOCK_ORDER, SceneInputAdapter
 from encoding.tensors import Vocabulary
 from game.actions import ActionSpace, CardSelection
@@ -26,6 +27,7 @@ from policy.scene_trace import (
     TraceMemory,
     TraceStep,
     _scene_batches,
+    array_trace_step,
 )
 from tests.policy.test_batched_complete_actions import _examples, _models
 
@@ -153,12 +155,15 @@ def test_scene_batches_bound_padding_and_retain_every_scene_in_original_order() 
     original_forward = model.scene.forward_arrays
 
     def capture(inputs: Sequence[ArraySceneInput], *,
-                padded_entities: int | None = None) -> SceneVectors:
-        entities = (max(len(item.references) for item in inputs)
+                padded_entities: int | None = None,
+                layouts: Sequence[OwnerLayout] | None = None) -> SceneVectors:
+        assert layouts is not None
+        entities = (max(layout.interaction_count for layout in layouts)
                     if padded_entities is None else padded_entities)
+        assert all(layout.interaction_count <= entities for layout in layouts)
         batches.append((len(inputs), entities, entities + len(BLOCK_ORDER) + 1
                         + model.policy_config.summary_tokens))
-        return original_forward(inputs, padded_entities=padded_entities)
+        return original_forward(inputs, padded_entities=padded_entities, layouts=layouts)
 
     with patch.object(model.scene, 'forward_arrays', side_effect=capture), torch.no_grad():
         memory = model.encode(trajectories)
@@ -169,17 +174,22 @@ def test_scene_batches_bound_padding_and_retain_every_scene_in_original_order() 
     assert all(size == 1 or size * model.policy_config.heads * tokens**2
                <= _SCENE_BATCH_ATTENTION_CELLS for size, _, tokens in batches)
     flat = [s for trajectory in trajectories for s in trajectory]
-    for refs, step in zip(memory.references, flat, strict=True):
+    layouts = [prepare_owner_layout(array_trace_step(step, model.vocabulary).array_scene,
+                                   model.vocabulary, referenced_refs=step.space.structure.references,
+                                   owner_slots=model.policy_config.owner_slots) for step in flat]
+    for refs, step, layout in zip(memory.references, flat, layouts, strict=True):
         assert set(refs) <= {entity.ref for entity in step.observation.entities}
-        assert {entity.ref for entity in step.observation.entities
-                if entity.entity_type != 'map_node'} <= set(refs)
+        assert set(layout.record_references + layout.attachment_references) <= set(refs)
+        assert not {layout.references[i] for i in layout.field_indices} & set(refs)
         assert set(step.space.structure.references) <= set(refs)
     assert [len(objects) for objects in memory.objects] == [len(refs) for refs in memory.references]
     padded_slots = sum(size * entities for size, entities, _ in batches)
     padded_attention = sum(size * model.policy_config.heads * tokens**2
                            for size, _, tokens in batches)
-    assert padded_slots < len(flat) * len(large.observation.entities)
-    max_tokens = len(large.observation.entities) + len(BLOCK_ORDER) + 1 + model.policy_config.summary_tokens
+    global_width = scene_entity_width(max(layout.interaction_count for layout in layouts),
+                                      model.policy_config.summary_tokens)
+    assert padded_slots < len(flat) * global_width
+    max_tokens = global_width + len(BLOCK_ORDER) + 1 + model.policy_config.summary_tokens
     assert padded_attention < len(flat) * model.policy_config.heads * max_tokens**2
     assert all(m.ndim == 2 and len(m) == 0 for m in memory.maps)
 
@@ -192,12 +202,21 @@ def test_single_scene_exceeding_batch_budget_is_not_truncated(
     step = _larger(_step('card-selection'), 520)
     trajectories = ((step,),)
     model = _policy(trajectories)
-    scene = SceneInputAdapter().encode(step.observation)
-    assert len(scene.records)**2 > budget
-    assert _scene_batches([scene, scene]) == ((0,), (1,))
+    scene = array_trace_step(step, model.vocabulary).array_scene
+    layout = prepare_owner_layout(scene, model.vocabulary,
+                                  referenced_refs=step.space.structure.references,
+                                  owner_slots=model.policy_config.owner_slots)
+    count = layout.interaction_count
+    tokens = count + len(BLOCK_ORDER) + 1 + model.policy_config.summary_tokens
+    assert model.policy_config.heads * tokens**2 > budget
+    assert _scene_batches([scene, scene], summary_tokens=model.policy_config.summary_tokens,
+                          heads=model.policy_config.heads, counts=[count, count]) == ((0,), (1,))
     with torch.no_grad():
         memory = model.encode(trajectories)
-        assert len(memory.objects[0]) == len(step.observation.entities)
+        assert memory.references[0] == (layout.record_references + layout.map_references
+                                        + layout.attachment_references)
+        assert len(memory.objects[0]) == len(layout.main_indices)
+        assert set(step.space.structure.references) <= set(memory.references[0])
         assert torch.isfinite(model.loss(memory))
 
 
@@ -300,8 +319,9 @@ def test_scene_padding_preserves_full_supervision_and_all_parameter_gradients(
     unpadded = reference.scene.forward_arrays
 
     def without_padding(inputs: Sequence[ArraySceneInput], *,
-                        padded_entities: int | None = None) -> SceneVectors:
-        return unpadded(inputs)
+                        padded_entities: int | None = None,
+                        layouts: Sequence[OwnerLayout] | None = None) -> SceneVectors:
+        return unpadded(inputs, layouts=layouts)
 
     with torch.autocast('cpu', dtype=torch.bfloat16) if amp else nullcontext():
         actual = model.supervise(model.encode(rows))

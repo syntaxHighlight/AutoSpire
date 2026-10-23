@@ -4,6 +4,14 @@ data:
   catalog: data/catalog-24724944.json
 output:
   directory: .local/training/complete-action-policy
+mps:
+  prefer_metal: true # Measured choice for mixed variable-length MPS training.
+  fast_math: false # Keep the default numerical behavior.
+  fallback: false # Fail explicitly for unsupported MPS operators.
+  # null inherits the launch environment, otherwise PyTorch's allocator defaults.
+  # Ratios are relative to recommendedMaxWorkingSetSize, not process footprint.
+  high_watermark_ratio: null
+  low_watermark_ratio: null
 trace:
   architecture: scene-trace
   bucket_size: 128 # Shuffle, then sort windows of this many trajectories by Trace length.
@@ -13,13 +21,15 @@ trace:
 model:
   trace_backend: gdn2
   dimension: 128
+  owner_slots: 1 # One global interaction token per owner; 2 separates attribute summary.
+  field_dimension: 0 # 0 follows Scene width; user may tune after acceptance.
   heads: 4
   summary_tokens: 2 # Trace width = dimension * summary_tokens = 256
   trace_heads: 8
   scene_layers: 2
-  trace_layers: 4
+  trace_layers: 2
   scene_loops: 2
-  trace_loops: 2
+  trace_loops: 4
   # 0: ceil((8/3 * width) / 8) * 8; effective defaults are 344 and 688.
   scene_ffn_dimension: 0
   trace_ffn_dimension: 0
@@ -32,7 +42,7 @@ training:
   scene_entity_slots: 8192 # Maximum padded Scene entities per group.
   scene_attention_cells: 4194304 # Maximum padded Scene attention cells per group.
   data_workers: 0 # Keep trajectory loading synchronous unless explicitly enabled.
-  prefetch_factor: 1 # Bounded microbatches prefetched per worker.
+  prefetch_factor: 8 # Bounded microbatches prefetched per worker.
   precision: bf16 # Autocast forward operations; retain FP32 master parameters.
   activation_checkpointing: true # Recompute activations; retain full history and depth.
   batch_size: 8 # Maximum trajectories per microbatch, also capped by batch_tokens.
@@ -43,13 +53,13 @@ training:
   threads: 4
 optimizer:
   name: muon
-  muon_lr: 0.02
+  muon_lr: 0.01
   muon_momentum: 0.95
   muon_adjust_lr_fn: original
   adamw_lr: 0.0003
   weight_decay: 0.01
 schedule:
-  name: constant
+  name: cosine
   warmup_ratio: 0.05
   min_lr_ratio: 0.1
 logging:

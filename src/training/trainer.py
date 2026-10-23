@@ -248,7 +248,7 @@ def evaluate(model: SceneTracePolicy, trajectories: Iterable[tuple[PolicyStep, .
         rows, groups = [], []
         effective_actions: set[int] = set()
         for row, (_, t, _) in enumerate(result.choices):
-            if len(result.scores.tokens[row]) > 1:
+            if result.branching[row]:
                 metrics = by_scene[kinds[t]]
                 metrics['choices'] += 1
                 rows.append(row)
@@ -257,14 +257,12 @@ def evaluate(model: SceneTracePolicy, trajectories: Iterable[tuple[PolicyStep, .
         # All choice losses/correctness stay on device until grouped statistics
         # and the total loss can be read together. Forced choices contribute
         # neither to the choice count nor the effective-action denominator.
-        statistics = result.scores.logits.new_zeros((len(scene_kinds), 2), dtype=torch.float32)
+        statistics = result.choice_log_probs.new_zeros((len(scene_kinds), 2), dtype=torch.float32)
         if rows:
             indices = torch.tensor(rows, dtype=torch.long, device=result.targets.device)
             group_indices = torch.tensor(groups, dtype=torch.long, device=result.targets.device)
-            logits = result.scores.logits.index_select(0, indices).float()
-            targets = result.targets.index_select(0, indices)
-            losses = torch.nn.functional.cross_entropy(logits, targets, reduction='none')
-            correct = logits.argmax(dim=1).eq(targets)
+            losses = -result.choice_log_probs.index_select(0, indices)
+            correct = result.choice_correct.index_select(0, indices)
             statistics.index_add_(0, group_indices,
                                   torch.stack((losses, correct), dim=1).to(torch.float32))
         values = torch.cat((result.loss_sum.reshape(1), statistics.flatten())).cpu().tolist()
@@ -291,7 +289,7 @@ def evaluate(model: SceneTracePolicy, trajectories: Iterable[tuple[PolicyStep, .
         # trajectory. No encoded history or supervision survives this boundary.
         del memory, result, statistics, trajectory, step
         if rows:
-            del logits, targets, losses, correct, indices, group_indices
+            del losses, correct, indices, group_indices
     return dict(loss=total/max(count, 1) + value_loss_weight*value_total/max(value_count, 1),
                 action_loss=total/max(count, 1), effective_actions=count,
                 value_loss=value_total/max(value_count, 1), value_count=value_count,
@@ -340,6 +338,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     from training.config import resolved_config
     from training.game_evaluation import prepare_engine, run_games
     from training.model_setup import configure_model_runtime, model_config, parameter_report
+    from training.runtime import mps_environment
 
     if inputs.validation:
         raise ValueError('training no longer accepts a holdout partition; reload the full dataset')
@@ -420,6 +419,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     # Preserve the historical signature file while recording every user-editable option separately.
     atomic_json(output / 'resolved-config.json', signature)
     atomic_json(output / 'run-config.json', resolved_config(args))
+    atomic_json(output / 'runtime-environment.json', {'mps': mps_environment()})
     model = SceneTracePolicy(config).to(args.device)
     configure_model_runtime(model, args)
     optimizers = build_optimizers(model, args)
@@ -433,7 +433,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     total_steps = (sum(len(epoch_plan(number)) for number in range(args.epochs))
                    if args.lr_schedule != 'constant' else 0)
     schedulers = build_schedulers(optimizers, args, total_steps)
-    report: dict[str, Any] = dict(architecture='scene-trace-v6', fingerprint=inputs.fingerprint,
+    report: dict[str, Any] = dict(architecture='scene-trace-v7', fingerprint=inputs.fingerprint,
                                 config=config.to_dict(), precision=args.precision,
                                 compile_query_head=args.compile_query_head, epochs=[], train_runs=len(inputs.train),
                                 trace_backbone=config.trace_metadata(), parameters=parameters,

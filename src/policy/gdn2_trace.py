@@ -13,16 +13,17 @@ from functools import partial
 
 import torch
 from torch import Tensor, nn
-from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 from transformers.activations import SiLUActivation
 from transformers.models.llama.modeling_llama import LlamaMLP, LlamaRMSNorm
 
 from encoding.scene_encoder import swiglu_dimension
+from encoding.swiglu import swiglu
 from game.observation import ProtocolError
-from policy.gdn2 import gdn2
+from policy.gdn2 import gdn2, gdn2_packed
 from policy.gdn2_norm import gdn2_output_norm_gate
-from policy.gdn2_swiglu import gdn2_swiglu
+from policy.gdn2_prepare import gdn2_prepare
+from policy.packed_trace import PackedTraceLayout
 from policy.trace_backbone import TraceState
 
 
@@ -69,23 +70,23 @@ class _GDN2Mixer(nn.Module):
                 if module.bias is not None:
                     nn.init.zeros_(module.bias)
 
-    def forward(self, inputs: Tensor, padding: Tensor,
+    def forward(self, inputs: Tensor, padding: Tensor | PackedTraceLayout,
                 initial: Tensor | None = None) -> tuple[Tensor, Tensor]:
         b, t, _ = inputs.shape
         h, dk, dv = (self.config.num_attention_heads, self.config.key_dimension,
                      self.config.value_dimension)
-        q = F.silu(self.q_proj(inputs)).reshape(b, t, h, dk)
-        k = F.silu(self.k_proj(inputs)).reshape(b, t, h, dk)
-        v = F.silu(self.v_proj(inputs)).reshape(b, t, h, dv)
-        q = F.normalize(q.float(), dim=-1, eps=1e-6).to(q.dtype)
-        k = F.normalize(k.float(), dim=-1, eps=1e-6).to(k.dtype)
-        log_decay = (-self.A_log.float().exp()[None, None, :, None]
-                     * F.softplus(self.f_proj(inputs).float()
-                                  + self.dt_bias.float()).reshape(b, t, h, dk))
-        erase = self.b_proj(inputs).float().sigmoid().reshape(b, t, h, dk)
-        write = self.w_proj(inputs).float().sigmoid().reshape(b, t, h, dv)
-        output, state = gdn2(q, k, v, log_decay, erase, write, initial, padding,
-                             chunk_size=self.config.chunk_size)
+        q, k, v, log_decay, erase, write = gdn2_prepare(
+            self.q_proj(inputs).reshape(b, t, h, dk),
+            self.k_proj(inputs).reshape(b, t, h, dk),
+            self.v_proj(inputs).reshape(b, t, h, dv),
+            self.f_proj(inputs).reshape(b, t, h, dk),
+            self.b_proj(inputs).reshape(b, t, h, dk),
+            self.w_proj(inputs).reshape(b, t, h, dv), self.A_log, self.dt_bias)
+        if isinstance(padding, PackedTraceLayout):
+            output, state = gdn2_packed(q, k, v, log_decay, erase, write, padding, initial)
+        else:
+            output, state = gdn2(q, k, v, log_decay, erase, write, initial, padding,
+                                 chunk_size=self.config.chunk_size)
         gate = self.g_proj(inputs).reshape(b, t, h, dv)
         gated = gdn2_output_norm_gate(output, gate, self.o_norm, self.o_norm.variance_epsilon)
         projected: Tensor = self.o_proj(gated.flatten(-2))
@@ -106,7 +107,7 @@ class _GDN2MLP(LlamaMLP):
                      or activation._backward_hooks or activation._backward_pre_hooks)
             and not (isinstance(activation, nn.SiLU) and activation.inplace)
         )
-        hidden = gdn2_swiglu(gate, up) if supported else activation(gate) * up
+        hidden = swiglu(gate, up) if supported else activation(gate) * up
         result: Tensor = self.down_proj(hidden)
         return result
 
@@ -123,12 +124,13 @@ class _GDN2Layer(nn.Module):
         mlp_constructor: Callable[[GDN2TraceConfig], nn.Module] = _GDN2MLP
         self.mlp = mlp_constructor(config)
 
-    def forward(self, hidden: Tensor, padding: Tensor,
+    def forward(self, hidden: Tensor, padding: Tensor | PackedTraceLayout,
                 initial: Tensor | None = None) -> tuple[Tensor, Tensor]:
         mixed, state = self.mixer(self.input_layernorm(hidden), padding, initial)
         hidden = hidden + mixed
         hidden = hidden + self.mlp(self.post_attention_layernorm(hidden))
-        return hidden.masked_fill(padding[..., None], 0), state
+        mask = ~padding.valid_tokens[None] if isinstance(padding, PackedTraceLayout) else padding
+        return hidden.masked_fill(mask[..., None], 0), state
 
 
 _States = tuple[tuple[Tensor, ...], ...]
@@ -218,28 +220,45 @@ class GDN2TraceBackbone(nn.Module):
         self._require_incremental_mode()
         return GDN2TraceCache(self, self._cache_signature())
 
-    def _run(self, inputs: Tensor, padding: Tensor,
+    def _run(self, inputs: Tensor, padding: Tensor | PackedTraceLayout,
              initial: _States | None = None) -> tuple[Tensor, _States]:
         hidden = inputs
         states = []
         for loop in range(self.loops):
-            loop_states = []
-            for index, layer in enumerate(self.layers):
-                state = None if initial is None else initial[loop][index]
-                forward = partial(layer, padding=padding, initial=state)
-                if self.activation_checkpointing and self.training and torch.is_grad_enabled():
-                    hidden, final = checkpoint(forward, hidden, use_reentrant=False)
-                else:
-                    hidden, final = forward(hidden)
-                loop_states.append(final)
-            states.append(tuple(loop_states))
+            forward = partial(self._run_loop, padding=padding,
+                              initial=None if initial is None else initial[loop])
+            if self.activation_checkpointing and self.training and torch.is_grad_enabled():
+                hidden, final = checkpoint(forward, hidden, use_reentrant=False)
+            else:
+                hidden, final = forward(hidden)
+            states.append(final)
         normalized = self.norm(hidden)
         if not isinstance(normalized, Tensor):
             raise TypeError('GDN-2 RMSNorm must return a tensor')
-        return normalized.masked_fill(padding[..., None], 0), tuple(states)
+        mask = ~padding.valid_tokens[None] if isinstance(padding, PackedTraceLayout) else padding
+        return normalized.masked_fill(mask[..., None], 0), tuple(states)
+
+    def _run_loop(self, hidden: Tensor, padding: Tensor | PackedTraceLayout,
+                  initial: tuple[Tensor, ...] | None) -> tuple[Tensor, tuple[Tensor, ...]]:
+        """One shared loop is the activation checkpoint's recomputation unit."""
+        states = []
+        for index, layer in enumerate(self.layers):
+            state = None if initial is None else initial[index]
+            hidden, final = layer(hidden, padding, state)
+            states.append(final)
+        return hidden, tuple(states)
 
     def forward(self, inputs: Tensor, padding: Tensor) -> Tensor:
         output, _ = self._run(inputs, padding)
+        return output
+
+    def forward_packed(self, inputs: Tensor, layout: PackedTraceLayout) -> Tensor:
+        """Keep contiguous capacity storage throughout every layer and shared pass."""
+        if layout.chunk_size != self.config.chunk_size:
+            raise ValueError('packed chunk size must match the GDN-2 Trace configuration')
+        if inputs.shape != (1, layout.token_capacity, self.config.hidden_size):
+            raise ValueError('packed Trace requires [1, token capacity, hidden size]')
+        output, _ = self._run(inputs, layout)
         return output
 
     def incremental(self, inputs: Tensor, cache: TraceState) -> Tensor:

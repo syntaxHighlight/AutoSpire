@@ -1,0 +1,210 @@
+"""Crystal decisions through the public policy lifecycle."""
+from dataclasses import replace
+from decimal import Decimal
+
+import torch
+
+from encoding.tensors import Vocabulary
+from game.actions import ActionSpace
+from game.observation import Entity, Number, Relation
+from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
+from tests.policy.test_scene_trace import example
+
+
+def crystal_step() -> TraceStep:
+    base = example()
+    entities = [entity for entity in base.observation.entities
+                if entity.entity_type in ('context', 'player', 'potion')]
+    entities = [replace(entity, categories={**entity.categories, 'phase': 'event_choice'})
+                if entity.entity_type == 'context' else entity for entity in entities]
+    if not any(entity.entity_type == 'potion' for entity in entities):
+        entities.append(Entity('potion-0', 'potion', {'kind': 'POTION.FIRE_POTION',
+                        'target_type': 'AnyEnemy', 'usage': 'Combat'}, {'position': Number(0)}))
+    relations: list[Relation] = []
+    commands: dict[tuple[str, ...], dict[str, object]] = {}
+    for y in range(2):
+        for x in range(3):
+            for tool in ('small', 'big'):
+                ref = f'cell-{tool}-{x}-{y}'
+                entities.append(Entity(ref, 'choice', {
+                    'kind': f'crystal_sphere_{tool}', 'action': 'choose_option',
+                    'context': 'EVENT.CRYSTAL_SPHERE:minigame',
+                }, {'enabled': Number(int((x, y) != (0, 0))), 'price': Number(0)}))
+                fields = dict(grid_x=x, grid_y=y, grid_width=3, grid_height=2,
+                              divinations_remaining=2, hidden=int((x, y) != (0, 0)))
+                for name, value in fields.items():
+                    attr = f'{ref}:{name}'
+                    entities.append(Entity(attr, 'attribute', {'kind': name, 'source': 'visible'},
+                                           {'amount': Number(Decimal(value))}))
+                    relations.append(Relation(attr, 'attribute_of', ref))
+                if (x, y) != (0, 0):
+                    commands['choose_option', ref] = {'cmd': 'choose_option', 'option_index': len(commands)}
+    for entity in entities:
+        if entity.entity_type == 'potion':
+            commands['discard_potion', entity.ref] = {'cmd': 'discard_potion', 'potion_index': 0}
+    observation = replace(base.observation, entities=tuple(entities), relations=tuple(relations))
+    space = ActionSpace('crystal-test', commands)
+    return TraceStep(observation, space, next(iter(commands)))
+
+
+def model_for(step: TraceStep) -> SceneTracePolicy:
+    torch.manual_seed(42)
+    torch.set_num_threads(2)
+    return SceneTracePolicy(SceneTraceConfig(
+        Vocabulary.from_observations([step.observation]), dimension=16, heads=2,
+        scene_layers=1, trace_layers=1, scene_loops=1, trace_loops=1,
+        trace_heads=2, summary_tokens=2,
+    )).eval()
+
+
+def test_crystal_bypasses_global_scene_and_preserves_joint_probabilities() -> None:
+    step = crystal_step()
+    model = model_for(step)
+    calls: list[object] = []
+    hook = model.scene.interaction.register_forward_hook(lambda *args: calls.append(True))
+    memory = model.encode([[step]])
+    hook.remove()
+    assert not calls
+    scores = model.score(memory, [('choose_option',)], [step.space])
+    assert set(scores.tokens[0]) == set(step.space.options(('choose_option',)))
+    for _ in range(4):
+        actions, probability = model.sample(memory, [step.space], use_cache=False)
+        step.space.command(actions[0], revision=step.space.revision)
+        torch.testing.assert_close(probability, model.log_prob(memory, actions))
+    supervision = model.supervise(memory)
+    torch.testing.assert_close(supervision.loss, -model.log_prob(memory, [step.action])[0])
+    supervision.loss.backward()
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+
+
+def test_crystal_revealed_cells_and_label_independence(tmp_path) -> None:
+    step = crystal_step()
+    model = model_for(step)
+    other = replace(step, action=list(step.space.commands)[-1])
+    left = model.encode([[step]])
+    right = model.encode([[other]])
+    torch.testing.assert_close(left.summaries, right.summaries)
+    changed = replace(step, observation=replace(step.observation, entities=tuple(
+        replace(entity, numbers={'amount': Number(Decimal(1))})
+        if entity.ref in ('cell-small-0-0:hidden', 'cell-big-0-0:hidden') else entity
+        for entity in step.observation.entities)))
+    assert not torch.allclose(left.summaries, model.encode([[changed]]).summaries)
+    model.save_pretrained(tmp_path)
+    restored = SceneTracePolicy.from_pretrained(tmp_path)
+    torch.testing.assert_close(model.log_prob(left, [step.action]),
+                               restored.log_prob(restored.encode([[step]]), [step.action]))
+
+
+def test_crystal_tool_duplicate_fields_must_agree() -> None:
+    import pytest
+
+    from game.observation import ProtocolError
+
+    step = crystal_step()
+    changed = replace(step, observation=replace(step.observation, entities=tuple(
+        replace(entity, numbers={'amount': Number(Decimal(7))})
+        if entity.ref == 'cell-big-0-0:divinations_remaining' else entity
+        for entity in step.observation.entities)))
+    with pytest.raises(ProtocolError, match='disagree'):
+        model_for(step).encode([[changed]])
+
+
+def test_crystal_mixed_history_slots_and_ordinary_resume() -> None:
+    step = crystal_step()
+    ordinary = example()
+    model = SceneTracePolicy(replace(model_for(step).policy_config,
+        vocabulary=Vocabulary.from_observations([step.observation, ordinary.observation])))
+    model.set_activation_checkpointing(True)
+    memory = model.encode([[step, ordinary], [ordinary, step]])
+    result = model.supervise(memory)
+    assert result.action_count == 4
+    result.loss.backward()
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+    assert [len(row.logits) for row in model.predict_values(memory)] == [4, 4]
+
+
+def test_native_crystal_model_clicks_and_reward_resume() -> None:
+    import os
+    from pathlib import Path
+
+    import pytest
+
+    from game.engine import EngineClient
+    from game.observation import ObservationAdapter
+    from tests.game.engine.test_crystal_sphere import finish_rewards, start_sphere, visible_choice
+
+    if not os.environ.get('AUTOSPIRE_ENGINE'):
+        pytest.skip('local engine not configured')
+    adapter = ObservationAdapter(game_build='24724944', ascension=0)
+    with EngineClient(Path(os.environ['AUTOSPIRE_ENGINE']), allow_debug=True) as client:
+        state = start_sphere(client, 'model-input-compute', 'UNCOVER_FUTURE')
+        for tool in ('crystal_sphere_small', 'crystal_sphere_big', 'crystal_sphere_big'):
+            space = ActionSpace.from_response(state)
+            observation = adapter.encode(state)
+            step = TraceStep(observation, space)
+            model = model_for(step)
+            memory = model.encode([[step]])
+            choices = model.score(memory, [('choose_option',)], [space])
+            refs = {choice['ref'] for choice in state['autospire']['choices'] if choice['kind'] == tool}
+            candidates = [i for i, ref in enumerate(choices.tokens[0]) if ref in refs]
+            index = max(candidates, key=lambda i: float(choices.logits[0, i].detach()))
+            action = ('choose_option', choices.tokens[0][index])
+            assert torch.isfinite(model.log_prob(memory, [action])).all()
+            state = client.submit(action, revision=space.revision)
+        for _ in range(6):
+            if state.get('minigame') != 'crystal_sphere':
+                break
+            choice = visible_choice(state)
+            state = client.submit(('choose_option', choice['ref']),
+                                  revision=ActionSpace.from_response(state).revision)
+        state, _ = finish_rewards(client, state)
+        assert state['decision'] == 'map_select'
+
+
+def test_crystal_discard_probability_and_history() -> None:
+    step = crystal_step()
+    action = next(action for action in step.space.commands if action[0] == 'discard_potion')
+    step = replace(step, action=action)
+    model = model_for(step)
+    memory = model.encode([[step]])
+    result = model.supervise(memory)
+    torch.testing.assert_close(result.loss, -model.log_prob(memory, [action])[0])
+    assert result.action_count == 1
+    assert model.predict_values(memory)[0].logits.shape[0] == 2
+
+
+def test_crystal_lazy_scores_preserve_supervision_autocast() -> None:
+    step = crystal_step()
+    model = model_for(step)
+    with torch.autocast('cpu', dtype=torch.bfloat16):
+        memory = model.encode([[step]])
+        result = model.supervise(memory)
+        expected = model.score(memory, [('choose_option',)], [step.space])
+    actual = result.scores
+    row = actual.tokens.index(expected.tokens[0])
+    torch.testing.assert_close(actual.logits[row, :len(expected.tokens[0])], expected.logits[0])
+
+
+def test_crystal_record_order_does_not_choose_a_different_tool_representation() -> None:
+    step = crystal_step()
+    reordered = replace(step, observation=replace(step.observation,
+                        entities=tuple(reversed(step.observation.entities)),
+                        relations=tuple(reversed(step.observation.relations))))
+    model = model_for(step)
+    left, right = model.encode([[step]]), model.encode([[reordered]])
+    torch.testing.assert_close(left.summaries, right.summaries)
+    torch.testing.assert_close(model.log_prob(left, [step.action]),
+                               model.log_prob(right, [step.action]))
+
+
+def test_crystal_coordinate_probabilities_use_bounded_physical_capacities() -> None:
+    step = crystal_step()
+    model = model_for(step)
+    memory = model.encode([[step]])
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU],
+                                record_shapes=True) as profile:
+        result = model.supervise(memory)
+    widths = [event.input_shapes[0][0] for event in profile.events()
+              if event.name == 'aten::_log_softmax' and len(event.input_shapes[0]) == 1]
+    assert widths and all(width & (width - 1) == 0 for width in widths)
+    torch.testing.assert_close(result.loss, -model.log_prob(memory, [step.action])[0])

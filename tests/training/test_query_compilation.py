@@ -31,6 +31,7 @@ def test_runtime_compilation_keeps_original_state_dict_and_model_config(tmp_path
     before = {name: value.clone() for name, value in model.state_dict().items()}
     model.set_query_compilation(True)
     assert model.state_dict().keys() == before.keys()
+
     model.save_pretrained(tmp_path / 'model')
     config = json.loads((tmp_path / 'model/config.json').read_text())
     assert 'compile_query_head' not in config
@@ -40,6 +41,46 @@ def test_runtime_compilation_keeps_original_state_dict_and_model_config(tmp_path
         torch.testing.assert_close(value, before[name], rtol=0, atol=0)
     model.set_query_compilation(False)
     assert model.state_dict().keys() == before.keys()
+
+
+def test_public_supervision_reuses_fixed_stage_capacities_for_actual_context_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.policy.test_batched_complete_actions import _models
+    from tests.policy.test_complete_actions import ordinary_target_step
+
+    type QueryFunction = Callable[[torch.Tensor, torch.Tensor, torch.Tensor,
+                                   torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
+                                   torch.Tensor, torch.Tensor, tuple[bool, bool]], torch.Tensor]
+    signatures: list[tuple[tuple[int, ...], ...]] = []
+
+    def inspect_compile(function: QueryFunction, *, backend: str, fullgraph: bool,
+                        dynamic: bool, options: dict[str, bool] | None = None) -> QueryFunction:
+        assert backend == 'inductor' and fullgraph and dynamic
+
+        def run(context: torch.Tensor, objects: torch.Tensor, valid: torch.Tensor,
+                paths: torch.Tensor, stages: torch.Tensor, active: torch.Tensor,
+                candidates: torch.Tensor, source_tokens: torch.Tensor, source_slots: torch.Tensor,
+                enabled: tuple[bool, bool]) -> torch.Tensor:
+            signatures.append(tuple(tuple(value.shape) for value in (
+                context, objects, valid, paths, stages, active, candidates, source_tokens, source_slots)))
+            return function(context, objects, valid, paths, stages, active, candidates,
+                            source_tokens, source_slots, enabled)
+
+        return run
+
+    monkeypatch.setattr(torch, 'compile', inspect_compile)
+    step, _, _, _, _ = ordinary_target_step()
+    model, _ = _models([[step]])
+    model.set_query_compilation(True)
+    for count in (3, 4):
+        result = model.supervise(model.encode([[step] * count]))
+        assert result.action_count == count
+        assert torch.isfinite(result.loss)
+    assert len(signatures) == 2
+    assert signatures[0] == signatures[1]
+    assert signatures[0][3] == (4, 2, 2)  # context/request capacities and two incoming tokens
+    assert signatures[0][7] == (4, 1)  # one unique operation prefix per context
 
 
 @pytest.mark.parametrize('precision', ['fp32', 'bf16'])
@@ -54,8 +95,8 @@ def test_task_masks_and_microbatch_reduction_with_optional_compilation(
     # aot_eager here is a numerical CI backend, never a performance claim.
     compile_tensor = torch.compile
     type QueryFunction = Callable[[torch.Tensor, torch.Tensor, torch.Tensor,
-                                   tuple[tuple[torch.Tensor, bool], ...],
-                                   torch.Tensor, torch.Tensor], torch.Tensor]
+                                   torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor,
+                                   torch.Tensor, torch.Tensor, tuple[bool, bool]], torch.Tensor]
 
     def ci_compile(function: QueryFunction, *, backend: str, fullgraph: bool,
                    dynamic: bool, options: dict[str, bool] | None = None) -> QueryFunction:

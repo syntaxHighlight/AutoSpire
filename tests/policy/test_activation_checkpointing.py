@@ -54,7 +54,7 @@ def _saved_objective(model: SceneTracePolicy, trajectories: list[list[TraceStep]
     return result.scores.logits, loss, elements
 
 
-@pytest.mark.parametrize('component', ['scene', 'trace', 'head', 'both'])
+@pytest.mark.parametrize('component', ['scene', 'trace', 'both'])
 def test_checkpointed_policy_reduces_saved_tensors_and_preserves_all_training_gradients(
     component: str,
 ) -> None:
@@ -62,7 +62,7 @@ def test_checkpointed_policy_reduces_saved_tensors_and_preserves_all_training_gr
     recomputed = deepcopy(original)
     if component == 'both':
         recomputed.set_activation_checkpointing(True)
-    recomputed.activation_checkpointing = component in {'head', 'both'}
+    recomputed.activation_checkpointing = component == 'both'
     recomputed.scene.activation_checkpointing = component in {'scene', 'both'}
     recomputed.trace.activation_checkpointing = component in {'trace', 'both'}
     expected_scores, expected_loss, expected_saved = _saved_objective(original, trajectories)

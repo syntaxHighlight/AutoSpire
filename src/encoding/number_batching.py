@@ -1,21 +1,22 @@
-"""Bounded vmap execution of independent field-local numeric embeddings."""
+"""Bounded ragged execution of independent field-local numeric embeddings."""
 
 from collections.abc import Sequence
+from importlib.util import find_spec
 
 import torch
 from torch import Tensor, nn
-from torch.func import functional_call, vmap
-from torch.nn import functional as F
 
+from encoding import number_reference
+from encoding.field_storage import FieldBinding, ensure_field_storage, field_binding
 from game.numbers import DecimalFeatures, NumberFeatures, SemanticNumberEmbedding
 
-# Bound stacked field rows, including empty fields' parameter stacks. A field
-# larger than this limit is sliced; no padding or learned values are cached.
+# This bounds real rows (empty fields cost one slot). GPU workspace buckets are
+# at most twice that size; no exact row count participates in compatibility.
 NUMBER_EMBEDDING_FIELD_SLOTS = 8192
 
 type NumberRequest = tuple[SemanticNumberEmbedding, NumberFeatures | DecimalFeatures]
-type NumberGroup = tuple[int, torch.device, torch.dtype, int | None, int,
-                         type[NumberFeatures] | type[DecimalFeatures], tuple[tuple[int, ...], ...]]
+type NumberGroup = tuple[torch.device, torch.dtype, int | None, int,
+                         tuple[tuple[int, ...], ...], int]
 
 
 def _columns(packed: NumberFeatures | DecimalFeatures) -> tuple[Tensor, ...]:
@@ -24,124 +25,87 @@ def _columns(packed: NumberFeatures | DecimalFeatures) -> tuple[Tensor, ...]:
     return packed.status, packed.quantity
 
 
-class _NumberFeatures(SemanticNumberEmbedding):
-    """Reuse the original forward with its final projection replaced by identity.
-
-    This adapter owns no new learned values and does not modify the source
-    module. The empty Sequential has the same identity behavior as nn.Identity.
-    """
-
-    def __init__(self, source: SemanticNumberEmbedding, indices: Tensor | None) -> None:
-        nn.Module.__init__(self)
-        self.discrete_max = source.discrete_max
-        self.buckets = source.buckets
-        self.status = source.status
-        boundaries = source.boundaries
-        assert isinstance(boundaries, Tensor)
-        self.register_buffer('boundaries', boundaries)
-        self.register_buffer('_continuous_indices', indices)
-        self.projection = nn.Sequential()
-
-    def _continuous_bucket_indices(self, quantity: Tensor) -> Tensor:
-        indices = self._continuous_indices
-        assert isinstance(indices, Tensor)
-        return indices
+def _slice(packed: NumberFeatures | DecimalFeatures, start: int,
+           stop: int) -> NumberFeatures | DecimalFeatures:
+    return type(packed)(*(value[start:stop] for value in _columns(packed)))
 
 
 def _project_number_fields(fields: Sequence[NumberRequest]) -> tuple[Tensor, ...]:
-    """Transform the original forward, retaining its sole source of feature rules."""
-    if len(fields) == 1:
-        module, packed = fields[0]
-        return (module(packed),)
-    parameter_columns: dict[str, list[Tensor]] = {}
-    buffer_columns: dict[str, list[Tensor]] = {}
-    for module, _ in fields:
-        for name, parameter in module.named_parameters():
-            if not name.startswith('projection.'):
-                parameter_columns.setdefault(name, []).append(parameter)
-        for name, buffer in module.named_buffers():
-            buffer_columns.setdefault(name, []).append(buffer)
-    parameters = {name: torch.stack(values) for name, values in parameter_columns.items()}
-    buffers = {name: torch.stack(values) for name, values in buffer_columns.items()}
-    inputs = tuple(torch.stack(values) for values in zip(
-        *(_columns(packed) for _, packed in fields), strict=True))
-    indices = None
-    if fields[0][0].discrete_max is None:
-        # The original forward accepts CPU packed values for a device module.
-        # Reuse this transfer in its later feature computation as well.
-        inputs = (*inputs[:-1], inputs[-1].to(buffers['boundaries'].device))
-        # Materialize the scalar column before vmap hides the field dimension.
-        # For a one-row field, vmap sees an already-contiguous [1] view even
-        # though the physical [fields, 1] column has stride 2. searchsorted
-        # would then silently copy it. Its native batched form needs one
-        # explicit contiguous column for all fields and supports their own
-        # boundaries. Unavailable rows' indices are masked by the original
-        # forward, so their unmasked quantity cannot affect outputs or gradients.
-        indices = torch.searchsorted(buffers['boundaries'], inputs[-1][..., 0].contiguous())
-        buffers['_continuous_indices'] = indices
-    template = _NumberFeatures(fields[0][0], indices)
-    packed_type = type(fields[0][1])
+    """Fuse compatible ragged fields, preserving each original Parameter owner."""
+    from encoding.number_kernel import project_fields
+    return project_fields(fields)
 
-    def apply(parameters: dict[str, Tensor], buffers: dict[str, Tensor],
-              columns: tuple[Tensor, ...]) -> Tensor:
-        value = functional_call(template, (parameters, buffers), (packed_type(*columns),), strict=True)
-        if not isinstance(value, Tensor):
-            raise TypeError('number embedding must return a tensor')
-        return value
 
-    features = vmap(apply)(parameters, buffers, inputs)
-    first_weights: list[Tensor] = []
-    first_biases: list[Tensor] = []
-    last_weights: list[Tensor] = []
-    last_biases: list[Tensor] = []
-    for module, _ in fields:
-        first, last = module.projection[0], module.projection[2]
-        assert isinstance(first, nn.Linear) and isinstance(last, nn.Linear)
-        assert first.bias is not None and last.bias is not None
-        first_weights.append(first.weight)
-        first_biases.append(first.bias)
-        last_weights.append(last.weight)
-        last_biases.append(last.bias)
-    # Unlike vmap(Linear), baddbmm keeps bias inside the affine operator. Under
-    # autocast this matches Linear/addmm's single rounding after adding bias.
-    hidden = F.silu(torch.baddbmm(torch.stack(first_biases)[:, None, :], features,
-                                  torch.stack(first_weights).transpose(1, 2)))
-    result = torch.baddbmm(torch.stack(last_biases)[:, None, :], hidden,
-                          torch.stack(last_weights).transpose(1, 2))
-    return result.unbind(0)
+def _supports_fusion(requests: Sequence[NumberRequest]) -> bool:
+    if not requests:
+        return False
+    for module, packed in requests:
+        first = module.projection[0]
+        assert isinstance(first, nn.Linear)
+        if (first.weight.device.type != 'mps' or first.weight.dtype != torch.float32
+                or packed.quantity.dtype != torch.float32):
+            return False
+    return (find_spec('tilelang') is not None
+            and (not torch.is_autocast_enabled('mps')
+                 or torch.get_autocast_dtype('mps') == torch.bfloat16))
 
 
 def forward_many(requests: Sequence[NumberRequest], *,
                  max_field_slots: int = NUMBER_EMBEDDING_FIELD_SLOTS) -> tuple[Tensor, ...]:
-    """Run compatible independent fields together with gradients to original weights.
+    """Batch different field lengths without sharing learned values or row padding.
 
-    torch.stack preserves parameter history; stack_module_state would instead
-    create detached leaf parameters. Compatibility includes the original forward's
-    discrete-bucket branch and packed layout, so feature rules are never copied.
+    Each oversized field is sliced at the budget. Otherwise whole fields are
+    greedily packed together; concatenated rows are mapped to their own weights.
+    The GPU implementation uses bounded workspace buckets and runtime offsets.
     """
     if type(max_field_slots) is not int or max_field_slots < 1:
         raise ValueError('number embedding field slots must be a positive integer')
+    if not _supports_fusion(requests):
+        # Keep the original exact-length groups, vmap/baddbmm arithmetic and
+        # chunk boundaries. Replacing this by per-field Linear changes BF16
+        # reductions and can change convergence even on CPU FP32 training.
+        bindings = [getattr(module, '_shared_field_binding', None) for module, _ in requests]
+        shared = bool(requests) and all(isinstance(binding, FieldBinding) for binding in bindings)
+        return number_reference.forward_many(requests, max_field_slots=max_field_slots,
+                                             shared=shared)
+    ensure_field_storage([module for module, _ in requests])
     groups: dict[NumberGroup, list[int]] = {}
     for index, (module, packed) in enumerate(requests):
         first = module.projection[0]
         assert isinstance(first, nn.Linear)
-        key: NumberGroup = (len(packed.status), first.weight.device, first.weight.dtype,
-                            module.discrete_max, first.out_features, type(packed),
-                            tuple(tuple(value.shape[1:]) for value in _columns(packed)))
+        # Discrete and continuous bucket tables have distinct mathematical rules.
+        # Continuous integer/decimal inputs share the same status/quantity layout.
+        key: NumberGroup = (first.weight.device, first.weight.dtype,
+                            module.discrete_max, first.out_features,
+                            (tuple(packed.status.shape[1:]), tuple(packed.quantity.shape[1:])),
+                            id(field_binding(module).bank) if isinstance(
+                                getattr(module, '_shared_field_binding', None), FieldBinding) else 0)
         groups.setdefault(key, []).append(index)
-    outputs: dict[int, Tensor] = {}
-    for (rows, *_), indices in groups.items():
-        fields_per_batch = max(1, max_field_slots // max(1, rows))
-        for start in range(0, len(indices), fields_per_batch):
-            selected = indices[start:start + fields_per_batch]
-            row_limit = max_field_slots // len(selected)
-            parts: list[list[Tensor]] = [[] for _ in selected]
-            for row_start in range(0, max(1, rows), row_limit):
-                fields = [(requests[i][0], type(requests[i][1])(
-                    *(value[row_start:row_start + row_limit] for value in _columns(requests[i][1]))))
-                          for i in selected]
-                for result, value in zip(parts, _project_number_fields(fields), strict=True):
-                    result.append(value)
-            for index, values in zip(selected, parts, strict=True):
-                outputs[index] = values[0] if len(values) == 1 else torch.cat(values)
-    return tuple(outputs[index] for index in range(len(requests)))
+    outputs: dict[int, list[Tensor]] = {index: [] for index in range(len(requests))}
+    for indices in groups.values():
+        pending: list[NumberRequest] = []
+        owners: list[int] = []
+        slots = 0
+
+        def flush() -> None:
+            for owner, result in zip(owners, _project_number_fields(tuple(pending)), strict=True):
+                outputs[owner].append(result)
+            pending.clear()
+            owners.clear()
+
+        for index in indices:
+            module, packed = requests[index]
+            rows = len(packed.status)
+            for start in range(0, max(1, rows), max_field_slots):
+                count = min(max_field_slots, rows - start)
+                cost = max(1, count)
+                if pending and slots + cost > max_field_slots:
+                    flush()
+                    slots = 0
+                pending.append((module, _slice(packed, start, start + count)))
+                owners.append(index)
+                slots += cost
+        if pending:
+            flush()
+    return tuple(parts[0] if len(parts) == 1 else torch.cat(parts)
+                 for parts in outputs.values())

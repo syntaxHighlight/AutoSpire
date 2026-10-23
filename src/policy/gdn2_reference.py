@@ -10,6 +10,8 @@ import math
 import torch
 from torch import Tensor
 
+from policy.packed_trace import PackedTraceLayout
+
 
 def validate_gdn2_inputs(
     q: Tensor,
@@ -187,3 +189,28 @@ def gdn2_chunked_reference(
         outgoing_keys = key * (final_decay.unsqueeze(-2) - prefix).exp()
         state = state * final_decay.exp().unsqueeze(-1) + outgoing_keys.transpose(-1, -2) @ residual
     return torch.cat(outputs, dim=1), state + q.to(state.dtype).sum() * 0.0
+
+
+def gdn2_packed_reference(
+    q: Tensor, k: Tensor, v: Tensor, log_decay: Tensor, erase: Tensor, write: Tensor,
+    layout: PackedTraceLayout, initial_state: Tensor, scale: float | None = None,
+) -> tuple[Tensor, Tensor]:
+    """Independent CPU segmented oracle; never used as an MPS fallback."""
+    if q.device.type != 'cpu':
+        raise ValueError('packed mathematical reference requires CPU inputs')
+    boundaries: list[int] = layout.cu_seqlens.tolist()
+    outputs, states = [], []
+    for index in range(layout.padding.shape[0]):
+        start, stop = boundaries[index:index + 2]
+        query, key, value, decay, erasing, writing = (
+            x[:, start:stop] for x in (q, k, v, log_decay, erase, write))
+        output, state = gdn2_chunked_reference(
+            query, key, value, decay, erasing, writing, initial_state[index:index + 1],
+            scale=scale, chunk_size=layout.chunk_size)
+        outputs.append(output)
+        states.append(state)
+    end = boundaries[-1]
+    zero = sum(x.float().sum() * 0 for x in (q, k, v, log_decay, erase, write))
+    outputs.append(v[:, end:] * 0 + initial_state.sum().to(v.dtype) * 0)
+    states.append(initial_state[layout.padding.shape[0]:] * 0)
+    return torch.cat(outputs, dim=1), torch.cat(states, dim=0) + zero

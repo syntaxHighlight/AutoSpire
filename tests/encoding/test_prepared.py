@@ -255,7 +255,6 @@ def test_prepared_policy_outputs_loss_and_all_gradients_match_raw_without_adapte
     with (
         patch.object(SceneInputAdapter, 'encode', side_effect=AssertionError('adapter during encode')),
         patch.object(SceneInput, 'to_dict', side_effect=AssertionError('JSON during encode')),
-        patch('encoding.scene_encoder.collate', side_effect=AssertionError('collate during encode')),
         patch('encoding.tensors.collate', side_effect=AssertionError('collate during encode')),
     ):
         restored = model.encode([(packed, packed), (packed,)])
@@ -287,7 +286,6 @@ def test_mixed_raw_scene_and_prepared_batch_reuses_adapted_sources() -> None:
     with (
         patch.object(PreparedSceneInput, 'from_scene',
                      wraps=PreparedSceneInput.from_scene) as prepared,
-        patch('encoding.scene_encoder.collate', side_effect=AssertionError('whole batch collate')),
         patch('encoding.tensors.collate', side_effect=AssertionError('raw collate')),
         patch.object(SceneInputAdapter, 'encode', wraps=SceneInputAdapter().encode) as adapted,
     ):

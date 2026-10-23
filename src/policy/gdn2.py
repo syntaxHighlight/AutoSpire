@@ -6,7 +6,12 @@ import torch
 from torch import Tensor
 
 from policy.gdn2_layout import workspace_shapes
-from policy.gdn2_reference import gdn2_chunked_reference, validate_gdn2_inputs
+from policy.gdn2_reference import (
+    gdn2_chunked_reference,
+    gdn2_packed_reference,
+    validate_gdn2_inputs,
+)
+from policy.packed_trace import PackedTraceLayout
 
 ForwardResult = tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]
 Gradients = tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]
@@ -143,3 +148,107 @@ def gdn2_execution_path(device: torch.device) -> str:
     if device.type == 'cpu':
         return 'torch-chunked-reference'
     raise ValueError('GDN-2 supports CPU reference or MPS Metal execution')
+
+
+@torch.library.custom_op('autospire::gdn2_packed_wy_forward', mutates_args=())
+def _packed_metal_forward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
+                          write: Tensor, initial: Tensor, descriptors: Tensor,
+                          valid_sequences: Tensor, scale: float, chunk: int) -> ForwardResult:
+    try:
+        from policy.gdn2_packed_tilelang import forward
+    except ModuleNotFoundError as error:
+        if error.name == 'tilelang':
+            raise RuntimeError('GDN-2 on MPS requires TileLang; install with uv sync --extra gdn2'
+                               ) from error
+        raise
+    return forward(q, k, v, decay, erase, write, initial, descriptors,
+                   valid_sequences, scale, chunk)
+
+
+@_packed_metal_forward.register_fake
+def _packed_forward_fake(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
+                         write: Tensor, initial: Tensor, descriptors: Tensor,
+                         valid_sequences: Tensor, scale: float, chunk: int) -> ForwardResult:
+    from policy.gdn2_layout import tile_dimensions
+    _, c, kp, vp = tile_dimensions(q.shape[1], q.shape[-1], v.shape[-1], chunk)
+    h, n = q.shape[2], descriptors.shape[0]
+    shapes = ((h, n, c, kp), (h, n, c, c), (h, n, c, c),
+              (h, n, c, vp), (h, n, 2, kp, vp))
+    prefix, inverse, scores, residual, boundaries = (initial.new_empty(shape) for shape in shapes)
+    return (v.new_empty(v.shape, dtype=torch.float32), torch.empty_like(initial),
+            prefix, inverse, scores, residual, boundaries)
+
+
+@torch.library.custom_op('autospire::gdn2_packed_wy_backward', mutates_args=())
+def _packed_metal_backward(q: Tensor, k: Tensor, v: Tensor, erase: Tensor, write: Tensor,
+                           descriptors: Tensor, valid_sequences: Tensor, prefix: Tensor,
+                           inverse: Tensor, scores: Tensor, residual: Tensor, boundaries: Tensor,
+                           dy: Tensor, dfinal: Tensor, scale: float, chunk: int) -> Gradients:
+    from policy.gdn2_packed_tilelang import backward
+    return backward(q, k, v, erase, write, descriptors, valid_sequences,
+                    prefix, inverse, scores, residual, boundaries, dy, dfinal, scale, chunk)
+
+
+@_packed_metal_backward.register_fake
+def _packed_backward_fake(q: Tensor, k: Tensor, v: Tensor, erase: Tensor, write: Tensor,
+                          descriptors: Tensor, valid_sequences: Tensor, prefix: Tensor,
+                          inverse: Tensor, scores: Tensor, residual: Tensor, boundaries: Tensor,
+                          dy: Tensor, dfinal: Tensor, scale: float, chunk: int) -> Gradients:
+    dq, dk, dv, dd, de, dw, di = (t.new_empty(t.shape, dtype=torch.float32)
+                                  for t in (q, k, v, q, erase, write, dfinal))
+    return dq, dk, dv, dd, de, dw, di
+
+
+def _packed_setup_context(ctx: _Context,
+                          inputs: tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor,
+                                        Tensor, Tensor, Tensor, float, int],
+                          output: ForwardResult) -> None:
+    q, k, v, _, erase, write, _, descriptors, valid_sequences, scale, chunk = inputs
+    ctx.save_for_backward(q, k, v, erase, write, descriptors, valid_sequences, *output[2:])
+    ctx.scale, ctx.chunk = scale, chunk
+    ctx.mark_non_differentiable(*output[2:])
+    ctx.set_materialize_grads(False)
+
+
+def _packed_backward(ctx: _Context, dy: Tensor | None, dfinal: Tensor | None,
+                     dprefix: Tensor | None, dinverse: Tensor | None, dscores: Tensor | None,
+                     dresidual: Tensor | None, dboundaries: Tensor | None
+                     ) -> tuple[Tensor | None, ...]:
+    q, k, v, erase, write, descriptors, valid_sequences, *workspaces = ctx.saved_tensors
+    if dy is None and dfinal is None:
+        return (None,) * 11
+    if dy is None:
+        dy = v.new_zeros(v.shape, dtype=torch.float32)
+    if dfinal is None:
+        dfinal = q.new_zeros((valid_sequences.numel(), q.shape[2], q.shape[-1], v.shape[-1]),
+                             dtype=torch.float32)
+    gradients = _packed_metal_backward(q, k, v, erase, write, descriptors, valid_sequences,
+                                       *workspaces, dy, dfinal, ctx.scale, ctx.chunk)
+    return (*gradients, None, None, None, None)
+
+
+_packed_metal_forward.register_autograd(_packed_backward, setup_context=_packed_setup_context)
+
+
+def gdn2_packed(q: Tensor, k: Tensor, v: Tensor, log_decay: Tensor, erase: Tensor,
+                write: Tensor, layout: PackedTraceLayout, initial_state: Tensor | None = None,
+                scale: float | None = None) -> tuple[Tensor, Tensor]:
+    """Apply GDN-2 to contiguous runtime segments with independent FP32 states."""
+    validate_gdn2_inputs(q, k, v, log_decay, erase, write, scale=scale)
+    if q.shape[:2] != (1, layout.token_capacity):
+        raise ValueError('packed GDN-2 requires [1, token capacity, heads, dimension]')
+    if layout.cu_seqlens.device != q.device:
+        raise ValueError('packed metadata and inputs must use the same device')
+    shape = (layout.sequence_capacity, q.shape[2], q.shape[3], v.shape[-1])
+    initial = q.new_zeros(shape, dtype=torch.float32) if initial_state is None else initial_state
+    if initial.shape != shape or initial.dtype != torch.float32 or initial.device != q.device:
+        raise ValueError('initial state must be FP32 [sequence capacity, heads, Dk, Dv]')
+    if q.device.type == 'cpu':
+        return gdn2_packed_reference(q, k, v, log_decay, erase, write, layout, initial, scale)
+    if q.device.type != 'mps':
+        raise ValueError('GDN-2 supports CPU reference or MPS Metal execution')
+    output, final, *_ = _packed_metal_forward(
+        q, k, v, log_decay, erase, write, initial, layout.descriptors,
+        layout.valid_sequences, q.shape[-1]**-0.5 if scale is None else scale,
+        layout.chunk_size)
+    return output.to(q.dtype), final

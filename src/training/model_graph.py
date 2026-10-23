@@ -3,6 +3,8 @@
 This is an inspection artifact, not a general observation/action inference API.
 Python scene grouping, action grammar and history layout are specialized to the
 example; learned field values remain tensor inputs to the exported program.
+Examples containing crystal-sphere scenes are rejected: their specialized Scene
+and coordinate-action paths are not represented by this ordinary-scene wrapper.
 """
 
 import copy
@@ -18,12 +20,14 @@ from torch.export.graph_signature import TensorArgument
 
 from encoding.arrays import batch_arrays
 from encoding.map_input import scene_map_input
+from encoding.owner_layout import prepare_owner_layout
 from encoding.tensors import LAYOUTS, EntityGroup
 from game.actions import ActionSpace
 from game.numbers import DecimalFeatures, NumberFeatures
 from game.observation import Entity, Observation, ProtocolError, integer
 from policy.complete_action import CompleteAction, action_role
 from policy.contracts import SYMBOLS
+from policy.crystal import prepare_crystal
 from policy.scene_trace import SceneTracePolicy, TraceStep, array_trace_step
 
 
@@ -72,23 +76,27 @@ class _ModelGraph(nn.Module):
             bound = array_trace_step(step, model.vocabulary)
             scene, version = scene_map_input(bound.array_scene, model.vocabulary, version,
                                              required_refs=bound.structure.references)
+            if prepare_crystal(scene, model.vocabulary, step.space) is not None:
+                raise ProtocolError(
+                    'model graph export does not support crystal-sphere scenes in history or '
+                    'the current decision; pass an ordinary-scene example')
             arrays.append(scene)
             if step.action is None:
                 raise ProtocolError('model graph example requires demonstrated complete actions')
             self.actions.append(CompleteAction.from_tokens(step.action, bound.structure))
         self.arrays = tuple(arrays)
+        self.layouts = tuple(prepare_owner_layout(item, model.vocabulary,
+                             referenced_refs=step.space.structure.references,
+                             owner_slots=model.policy_config.owner_slots)
+                             for item, step in zip(arrays, example, strict=True))
+        self.width = max(layout.interaction_count for layout in self.layouts)
         self.batch = batch_arrays(arrays, model.vocabulary,
                                   max_entities=model.policy_config.max_entities)
-        self.references = tuple(tuple(item.references[i] for indices in (
-            item.record_indices, item.map_indices, item.attachment_indices)
-            for i in indices.tolist()) for item in arrays)
-        self.record_refs = tuple(tuple(item.references[i] for i in item.record_indices.tolist())
-                                 for item in arrays)
-        self.map_refs = tuple(tuple(item.references[i] for i in item.map_indices.tolist())
-                              for item in arrays)
-        self.attachment_refs = tuple(tuple(item.references[i]
-                                          for i in item.attachment_indices.tolist())
-                                     for item in arrays)
+        self.record_refs = tuple(layout.record_references for layout in self.layouts)
+        self.map_refs = tuple(layout.map_references for layout in self.layouts)
+        self.attachment_refs = tuple(layout.attachment_references for layout in self.layouts)
+        self.references = tuple(a + b + c for a, b, c in zip(
+            self.record_refs, self.map_refs, self.attachment_refs, strict=True))
         self.inputs: dict[str, Tensor] = {}
         for kind, group in self.batch.groups.items():
             self.inputs[f'{kind}__categories'] = group.categories
@@ -114,12 +122,12 @@ class _ModelGraph(nn.Module):
             groups[kind] = EntityGroup(group.locations, fields[f'{kind}__categories'], numbers)
         batch = replace(self.batch, groups=groups)
         vectors = self.policy.scene._encode_layout(
-            batch, state_ids=torch.stack([item.block_states for item in self.arrays]),
+            batch, layouts=self.layouts, width=self.width, state_ids=torch.stack([item.block_states for item in self.arrays]),
             block_ids=nn.utils.rnn.pad_sequence(
-                [item.block_ids for item in self.arrays], batch_first=True),
-            record_indices=[item.record_indices for item in self.arrays],
-            map_indices=[item.map_indices for item in self.arrays],
-            attachment_indices=[item.attachment_indices for item in self.arrays],
+                [item.block_ids for item in self.layouts], batch_first=True),
+            record_indices=[item.record_indices for item in self.layouts],
+            map_indices=[item.map_indices for item in self.layouts],
+            attachment_indices=[item.attachment_indices for item in self.layouts],
             references=self.record_refs, map_references=self.map_refs,
             attachment_references=self.attachment_refs)
         objects = tuple(torch.cat((records[:len(refs)], maps[:len(map_refs)],
@@ -211,6 +219,8 @@ def export_model_graph(model: SceneTracePolicy, destination: Path, *,
     The caller's weights, mode, device and vocabulary are preserved. The default
     example has two context/player/map-node scenes. Missing required categories
     fail with advice to supply an example, preserving the model vocabulary.
+    Custom examples must contain ordinary scenes only; any crystal-sphere Scene
+    in the history or current decision is rejected before creating artifacts.
     """
     if destination.suffix and destination.suffix != '.pt2':
         raise ValueError('model graph destination must be a directory or a .pt2 file')
@@ -255,6 +265,8 @@ def export_model_graph(model: SceneTracePolicy, destination: Path, *,
                          'interpretation is established.',
         'symbols': SYMBOLS,
         'limitations': [
+            'Crystal-sphere scenes in either history or the current decision are unsupported; '
+            'use an ordinary-scene example.',
             'Scene grouping, block states, relations and reference layout are fixed to the example.',
             'Numeric inputs are packed neural features; values/status/quantity must stay consistent.',
             'Heads expose raw operation/object scores before legal filtering, conditioned on the '

@@ -9,12 +9,13 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from encoding.swiglu import swiglu
 from game.action_structure import ACTION_SYMBOLS, ActionStructure
 from game.observation import ProtocolError
 from policy.tensor_batching import _pad_rows
 
-ActionRole = Literal['operation', 'source', 'target', 'selected', 'stop']
-ROLES: tuple[ActionRole, ...] = ('operation', 'source', 'target', 'selected', 'stop')
+ActionRole = Literal['operation', 'source', 'target', 'selected', 'stop', 'tool', 'x', 'y']
+ROLES: tuple[ActionRole, ...] = ('operation', 'source', 'target', 'selected', 'stop', 'tool', 'x', 'y')
 
 
 @dataclass(frozen=True)
@@ -92,7 +93,7 @@ class SwiGLU(nn.Module):
 
     def forward(self, value: Tensor) -> Tensor:
         gate, content = self.up(value).chunk(2, dim=-1)
-        output: Tensor = self.down(F.silu(gate) * content)
+        output: Tensor = self.down(swiglu(gate, content))
         return output
 
 
@@ -125,6 +126,32 @@ class ConditionalActionHead(nn.Module):
         output: Tensor = query + self.ffn(self.ffn_norm(query))
         return output
 
+    def prepare_read(self, objects: Tensor) -> tuple[Tensor, Tensor] | None:
+        """Project one context's read K/V once for incremental action decoding."""
+        if not len(objects):
+            return None
+        dimension = objects.shape[-1]
+        weight, bias = self.read.in_proj_weight, self.read.in_proj_bias
+        assert weight is not None and bias is not None
+        key, value = F.linear(objects, weight[dimension:], bias[dimension:]).chunk(2, dim=-1)
+        heads = self.read.num_heads
+        return (key.reshape(-1, heads, dimension // heads).transpose(0, 1)[None],
+                value.reshape(-1, heads, dimension // heads).transpose(0, 1)[None])
+
+    def read_prepared(self, query: Tensor, prepared: tuple[Tensor, Tensor] | None,
+                      role: ActionRole) -> Tensor:
+        query = query + self.roles.weight[ROLES.index(role)].to(query.dtype)
+        if prepared is not None:
+            dimension = query.shape[-1]
+            weight, bias = self.read.in_proj_weight, self.read.in_proj_bias
+            assert weight is not None and bias is not None
+            projected = F.linear(self.read_norm(query), weight[:dimension], bias[:dimension])
+            projected = projected.reshape(1, self.read.num_heads, 1, -1)
+            update = F.scaled_dot_product_attention(projected, *prepared).reshape(dimension)
+            query = query + F.linear(update, self.read.out_proj.weight, self.read.out_proj.bias)
+        output: Tensor = query + self.ffn(self.ffn_norm(query))
+        return output
+
     def advance(self, query: Tensor, selected: Tensor) -> Tensor:
         output: Tensor = query + self.condition(torch.cat((query, selected), dim=-1))
         return output
@@ -132,6 +159,70 @@ class ConditionalActionHead(nn.Module):
     def scores(self, query: Tensor, candidates: Tensor) -> Tensor:
         output: Tensor = self.score_key(candidates).mv(self.score_query(query)) / math.sqrt(query.shape[-1])
         return output
+
+    def fixed_stage_logits(self, context: Tensor, raw_objects: Tensor, valid: Tensor,
+                           paths: Tensor, stages: Tensor, active: Tensor,
+                           candidates: Tensor, source_tokens: Tensor, source_slots: Tensor,
+                           enabled: tuple[bool, bool]) -> Tensor:
+        """Score bounded ordinary requests at operation/source/target stages.
+
+        Paths have shape [contexts, requests, 2]; stages and active select the
+        requested prefix and valid rows. Source tokens have their own capacity
+        and requests gather their unique operation prefix through source slots.
+        Selection uses the source stage with its own role. Physical shapes
+        depend on capacities, never prefix-tree frontiers. Object projections,
+        read K/V, and common prefix states are shared by all requests.
+        """
+        objects = self.objects(raw_objects).to(context.dtype)
+        operations = self.operations.weight.to(context.dtype)[None].expand(context.shape[0], -1, -1)
+        table = torch.cat((operations, objects), dim=1) if objects.shape[1] else operations
+        dimension = context.shape[-1]
+        heads = self.read.num_heads
+        head_dimension = dimension // heads
+        weight = self.read.in_proj_weight
+        bias = self.read.in_proj_bias
+        assert weight is not None and bias is not None
+        has_objects = valid.any(dim=1)
+        if objects.shape[1]:
+            key, value = F.linear(objects, weight[dimension:], bias[dimension:]).chunk(2, dim=-1)
+            key = key.reshape(len(context), -1, heads, head_dimension).transpose(1, 2)
+            value = value.reshape(len(context), -1, heads, head_dimension).transpose(1, 2)
+            # Empty contexts must not run an all-masked softmax. Their complete
+            # read update (including out-projection bias) is zero below.
+            readable = valid | ~has_objects[:, None]
+            read_mask = context.new_zeros(valid.shape).masked_fill(~readable, -float('inf'))
+            read_mask = read_mask[:, None, None]
+
+        def read(query: Tensor, roles: Tensor) -> Tensor:
+            query = query + self.roles(roles).to(query.dtype)
+            if objects.shape[1]:
+                projected = F.linear(self.read_norm(query), weight[:dimension], bias[:dimension])
+                projected = projected.reshape(len(context), -1, heads, head_dimension).transpose(1, 2)
+                update = F.scaled_dot_product_attention(projected, key, value, attn_mask=read_mask)
+                update = update.transpose(1, 2).reshape_as(query)
+                update = F.linear(update, self.read.out_proj.weight, self.read.out_proj.bias)
+                query = query + update * has_objects[:, None, None]
+            output: Tensor = query + self.ffn(self.ffn_norm(query))
+            return output
+
+        rows = torch.arange(len(context), device=context.device)[:, None]
+        root = read(context[:, None], torch.zeros_like(stages[:, :1]))
+        query = root.expand(-1, paths.shape[1], -1)
+        if enabled[0]:
+            incoming = table[rows, source_tokens]
+            source_role = torch.where(source_tokens == ACTION_SYMBOLS.index('select_cards'),
+                                      ROLES.index('selected'), ROLES.index('source'))
+            sources = read(self.advance(root.expand_as(incoming), incoming), source_role)
+            source = sources[rows, source_slots]
+            query = torch.where((stages == 0)[..., None], root, source)
+            if enabled[1]:
+                target = read(self.advance(source, table[rows, paths[:, :, 1]]),
+                              torch.full_like(stages, ROLES.index('target')))
+                query = torch.where((stages == 2)[..., None], target, query)
+        keys = self.score_key(table)[rows[:, :, None], candidates]
+        scores = (keys * self.score_query(query)[:, :, None]).sum(-1) / math.sqrt(dimension)
+        result: Tensor = scores.masked_fill(~active[:, :, None], -float('inf'))
+        return result
 
 
     def prefix_tree_logits(self, context: Tensor, raw_objects: Tensor, valid: Tensor,

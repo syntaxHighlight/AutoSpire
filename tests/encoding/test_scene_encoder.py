@@ -149,9 +149,10 @@ def test_nested_attachments_remain_addressable_and_affect_summaries() -> None:
     model = SceneInputEncoder(Vocabulary.from_observations([nested]), dimension=16,
                               heads=2, layers=2)
     result = model([scene])
-    expected = tuple(e.ref for root in scene.records for e in root.entities[1:])
+    expected = tuple(e.ref for root in scene.records for e in root.entities[1:]
+                     if e.entity_type != 'attribute' or e.ref == parent.ref)
     assert result.attachment_references == (expected,)
-    assert child.ref in expected and parent.ref in expected
+    assert child.ref not in expected and parent.ref in expected
     assert result.attachments.shape == (1, len(expected), 16)
     result.summaries[..., 0].sum().backward()
     gradient = model.fields.projections["attribute"].weight.grad

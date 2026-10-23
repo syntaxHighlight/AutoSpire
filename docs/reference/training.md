@@ -4,19 +4,62 @@
 
 ## 调整训练配置
 
-默认 Scene 宽度 d=64、摘要数 K=2，两个摘要按固定顺序拼成一个 D=128 的 Trace token。
-Scene 和 Trace 各有两层、四个注意力头，loop=1，SwiGLU 中间宽度分别为176和344。
+当前示例 YAML 的 Scene 宽度 d=128、摘要数 K=2，普通场景摘要拼成 D=256 的 Trace token。
+Scene 为2层、4头、loop=2；GDN-2 Trace 为2层、8头、loop=4。FFN 派生宽度分别为344和688。
 `scene_ffn_dimension`、`trace_ffn_dimension` 为0时，程序按各自模型宽度的8/3计算中间宽度，
 再向上取8的倍数；也可以填正整数直接指定。层数、头数、loop、摘要数及资源上限都在 YAML 中。
-模型和训练检查点使用 v6 格式，旧权重及优化器状态不会自动迁移。
+模型和训练检查点使用 v7 格式，旧权重及优化器状态不会自动迁移。
 
 已完成的预处理数据按显式格式和语义版本检查兼容性。源码指纹保留用于追溯，
 不作为训练加载的硬门槛；模型实现优化不要求重新生成训练输入。
 索引完整性、来源和词表绑定仍会校验。改变数据解释或准入语义时，必须更新对应版本。
 
-Muon 默认学习率为0.02，momentum=0.95，adjust_lr_fn=original，负责更新隐藏矩阵；
+当前 YAML 的 Muon 学习率为0.01，momentum=0.95，adjust_lr_fn=original，负责更新隐藏矩阵；
 embedding、归一化及输出头等其余参数由 AdamW 更新，默认学习率为0.0003。
 优化器按模块职责分组，不能把所有二维参数都交给 Muon。全部优化器参数都可在 YAML 中配置。
+
+`model.owner_slots` 可取1或2，默认1；第二槽只为有可折叠属性的对象生成属性摘要，动作引用仍指向主体。`model.field_dimension` 默认0，表示局部字段宽度跟随 `dimension`；两者独立配置。水晶球自动走公开棋盘专用分支。修改这些模型参数后重新创建 v7 模型，不迁移旧权重。参数由用户后续调整，本轮未扫描。
+
+### MPS 进程环境
+
+`mps` 配置集中管理以下常用启动选项。它们只在实际使用 MPS 训练、测量或评估时应用，
+CPU/CUDA、`--analyze` 与 `--inspect` 保持原环境。
+
+| YAML 参数 | 默认训练配置 | 对应环境变量 |
+| --- | --- | --- |
+| `mps.prefer_metal` | `true` | `PYTORCH_MPS_PREFER_METAL` |
+| `mps.fast_math` | `false` | `PYTORCH_MPS_FAST_MATH` |
+| `mps.fallback` | `false` | `PYTORCH_ENABLE_MPS_FALLBACK` |
+| `mps.high_watermark_ratio` | `null` | `PYTORCH_MPS_HIGH_WATERMARK_RATIO` |
+| `mps.low_watermark_ratio` | `null` | `PYTORCH_MPS_LOW_WATERMARK_RATIO` |
+
+优先级为 CLI > YAML > 启动环境 > PyTorch 默认值。省略字段或写 `null` 表示继承环境；
+布尔字段明确设为 `false` 会删除对应环境变量，明确设为 `true` 则写入 `1`。
+特别是当前 PyTorch 的 `prefer_metal` 按变量是否存在判断，外部设为 `0` 仍会启用；
+使用 `--no-mps-prefer-metal` 才能明确关闭。另两个布尔选项对应
+`--mps-fast-math`／`--no-mps-fast-math`、`--mps-fallback`／`--no-mps-fallback`。
+
+高低水位 CLI 为 `--mps-high-watermark-ratio`、`--mps-low-watermark-ratio`。
+比率必须有限且在 `[0, 2]`；非零高水位必须不小于低水位，检查包含继承的环境值和
+PyTorch 默认高水位 `1.7`、统一内存低水位 `1.4`。高水位为 `0` 时关闭硬限制，
+低水位为 `0` 时关闭相应的自适应提交与回收。水位按设备的推荐工作集大小计算，
+只控制 MPS 分配器，不能作为整个进程 footprint 的上限。
+
+训练入口在导入 PyTorch 前应用配置。直接从 Python 调用 `cli.train.run` 也执行同样检查；
+若已导入 PyTorch，则不能再应用明确的 MPS 配置，需启动新进程，或先调用
+`training.runtime.apply_mps_environment(args)` 再导入 PyTorch。已在导入前应用的相同配置
+可以重复检查。`run-config.json` 保留用户配置（包括 `null`）；实际训练另外在
+`runtime-environment.json` 记录五项环境变量的最终值，缺失变量记录为 `null`。
+独立评估与 `--measure` 应用相同启动配置，但不额外写此训练环境文件。
+
+`scripts/benchmarks/training_performance.py` 也在导入 PyTorch 前应用同一配置，支持以上
+CLI 覆盖，并在原有报告的 `environment` 中记录生效值。比较原生默认矩阵后端时应使用
+`--no-mps-prefer-metal`，仅在 shell 中删除变量会被默认 YAML 的 `true` 覆盖。
+当前默认选择来自[有界性能测量](../validation/training-performance.md)；fast math 会改变
+数值行为，fallback 可能把不支持的算子转到 CPU，因此两者默认关闭。
+环境变量语义见 [PyTorch 官方文档](https://docs.pytorch.org/docs/2.14/mps_environment_variables.html)；
+`prefer_metal` 的存在性判断见
+[当前版本实现](https://github.com/pytorch/pytorch/blob/v2.14.1/aten/src/ATen/native/mps/operations/LinearAlgebra.mm#L497)。
 
 ### Trace 长度分桶与梯度累积
 
@@ -54,7 +97,7 @@ Trackio／TensorBoard 的 `train/microbatches`、`train/trajectories` 记录每�
 
 ### GDN2 内核形状桶
 
-MPS 上的 GDN2 按 `1、2、3、4、6、8、12…` 个 chunk 向上选择时间桶。
+dense参考中，MPS 上的 GDN2 按 `1、2、3、4、6、8、12…` 个 chunk 向上选择时间桶。
 同一 batch 大小、模型维度、dtype 和时间桶复用 TileLang 内核，避免每个精确序列长度
 都生成新版本。首次遇到新桶仍会编译；这与 `training.compile_query_head` 无关。
 
@@ -68,7 +111,7 @@ MPS 上的 GDN2 按 `1、2、3、4、6、8、12…` 个 chunk 向上选择时间
 
 ### Scene 组批预算
 
-Scene 编码在一个训练微批内部按真实实体数排序、贪心组批，与完整轨迹的
+Scene 编码在一个训练微批内部按实际交互 token 数排序、贪心组批，与完整轨迹的
 `training.batch_size` 分开控制。`training` 下可配置：
 
 | 参数 | 默认值 | 含义 |
@@ -104,7 +147,7 @@ worker 使用 spawn，退出、异常或中断时会清理。预取会增加 CPU
 也不要求至少两个独立玩家/种子分组。缺少玩家标识的有效轨迹仍可训练。
 每轮训练后的模型表现由自主游戏评估衡量，不计算留出集损失和动作准确率；
 来源和引擎身份、动作合法性及词表契约仍保留；训练启动不扫描轨迹正文核对哈希。
-含来源留出划分或离线验证阶段的旧训练状态不能直接续训；模型权重格式仍为 v6。
+含来源留出划分或离线验证阶段的旧训练状态不能直接续训；模型权重格式仍为 v7。
 
 ## 保存检查点和处理中断
 
@@ -173,10 +216,10 @@ Trackio 0.25.1 与 Hub 1.33.0 存在导入兼容问题，因此项目固定使�
 
 ## 已验证的范围
 
-使用协议和静态目录词表时，默认配置共有684,255个参数：字段编码86,796、Scene主干100,608、
+历史配置使用协议和静态目录词表时共有684,255个参数：字段编码86,796、Scene主干100,608、
 Scene结构与摘要1,856、Trace主干395,904、动作头及输入适配99,091。
 其中566,352个由 Muon 管理，117,903个由 AdamW 管理。语料新增类别后，精确数量可能变化。
-这些数字描述当前模型实例，不能用来判断学习效果或长轨迹资源是否够用。
+这些是旧配置记录，不代表当前 v7 实例。当前参数量使用 `--analyze`，本轮功能与资源验收见[模型输入改造](../validation/model-input-compute.md)。
 
 模型测试覆盖了梯度、因果性、浮点关系mask、拼接顺序、缓存，以及在线会话隔离和回滚。
 并发评估测试覆盖了进程清理、完成局持久化、种子隔离和中断续跑。
@@ -221,3 +264,5 @@ uv run --project . python -m cli.train --config configs/train/scene-trace.yaml -
 
 无参数启动会读取默认 YAML；单独使用 `--dataset` 时采用解析器基础默认值，
 不会自动开启自主评估或 Trackio。日常运行建议显式提供 `--config`。
+
+当前v7训练使用packed GDN-2，总有效token、段数与chunk数分别分桶；不再每层还原矩形。原dense公式用于参考接口，实际工作区与有界测量见[模型输入与计算验收](../validation/model-input-compute.md)。

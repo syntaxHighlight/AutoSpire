@@ -178,7 +178,6 @@ def test_forward_arrays_outputs_and_all_parameter_gradients_match_without_recons
         patch.object(SceneInput, 'to_observation', side_effect=AssertionError('observation rebuild')),
         patch.object(SceneInputAdapter, 'encode', side_effect=AssertionError('adapter')),
         patch.object(Observation, 'validate', side_effect=AssertionError('observation validation')),
-        patch('encoding.scene_encoder.collate', side_effect=AssertionError('collate')),
         patch('encoding.arrays.decimal_components', side_effect=AssertionError('decimal conversion')),
         patch.object(NumberCodec, 'pack', side_effect=AssertionError('integer objects')),
         patch.object(DecimalCodec, 'pack', side_effect=AssertionError('decimal objects')),

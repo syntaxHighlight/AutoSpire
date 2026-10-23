@@ -12,8 +12,8 @@ def test_example_yaml_cli_override_and_resolved_roundtrip(tmp_path: Path) -> Non
     example = Path(__file__).resolve().parents[2] / "configs/train/scene-trace.yaml"
     args = parse_args(["--config", str(example), "--dataset", str(tmp_path)])
     assert args.architecture == "scene-trace"
-    assert args.scene_loops == args.trace_loops == 2
-    assert (args.dimension, args.scene_layers, args.trace_layers) == (128, 2, 4)
+    assert (args.scene_loops, args.trace_loops) == (2, 4)
+    assert (args.dimension, args.scene_layers, args.trace_layers) == (128, 2, 2)
     assert args.summary_tokens == 2
     override = parse_args([
         "--config", str(example), "--dataset", str(tmp_path), "--scene-loops", "3",

@@ -8,13 +8,16 @@ from typing import Any
 
 import torch
 
+from encoding.owner_layout import prepare_owner_layout
 from encoding.scene_input import BLOCK_ORDER
 from monitoring.terminal import TrainingUI
 from monitoring.tracking import atomic_json
+from policy.crystal import prepare_crystal
 from policy.scene_trace import (
     ArrayTraceStep,
     PolicyStep,
     SceneTracePolicy,
+    _scene_batch_width,
     _scene_batches,
     array_trace_step,
     prepare_array_trajectory,
@@ -58,21 +61,39 @@ def _scene_batch_report(model: SceneTracePolicy,
          for step in trajectory], model.vocabulary)
     arrays = [step.prepared_map.scene if step.prepared_map is not None else step.array_scene
               for step in prepared if not step.space.terminal]
-    batches = _scene_batches(arrays, summary_tokens=model.policy_config.summary_tokens,
+    spaces = [step.space for step in prepared if not step.space.terminal]
+    crystals = [prepare_crystal(item, model.vocabulary, space)
+                for item, space in zip(arrays, spaces, strict=True)]
+    ordinary = [(item, space) for item, space, crystal in zip(arrays, spaces, crystals, strict=True)
+                if crystal is None]
+    raw_entities = sum(len(item.references) for item in arrays)
+    arrays = [item for item, _ in ordinary]
+    entities = [prepare_owner_layout(item, model.vocabulary,
+                                    referenced_refs=space.structure.references,
+                                    owner_slots=model.policy_config.owner_slots).interaction_count
+                for item, space in ordinary]
+    batches = _scene_batches(arrays, counts=entities, summary_tokens=model.policy_config.summary_tokens,
                             heads=model.policy_config.heads, max_scenes=model.scene_batch_size,
                             entity_slots=model.scene_entity_slots,
                             attention_cells=model.scene_attention_cells)
     sizes = [len(batch) for batch in batches]
-    entities = [len(item.references) for item in arrays]
-    padded_entities = [len(batch) * max(entities[i] for i in batch) for batch in batches]
+    widths = [_scene_batch_width(
+        max(entities[i] for i in batch), len(batch),
+        summary_tokens=model.policy_config.summary_tokens, heads=model.policy_config.heads,
+        entity_slots=model.scene_entity_slots, attention_cells=model.scene_attention_cells,
+    ) for batch in batches]
+    padded_entities = [len(batch) * width for batch, width in zip(batches, widths, strict=True)]
     offset = len(BLOCK_ORDER) + 1 + model.policy_config.summary_tokens
     attention = [len(batch) * model.policy_config.heads
-                 * (max(entities[i] for i in batch) + offset) ** 2 for batch in batches]
-    return dict(scene_count=len(arrays), group_count=len(batches),
+                 * (width + offset) ** 2 for batch, width in zip(batches, widths, strict=True)]
+    return dict(scene_count=len(spaces), ordinary_scene_count=len(arrays),
+                crystal_scene_count=sum(crystal is not None for crystal in crystals),
+                raw_entity_count=raw_entities, interaction_token_count=sum(entities),
+                group_count=len(batches),
                 group_size_distribution=dict(sorted(Counter(sizes).items())),
-                group_size_min=min(sizes), group_size_median=statistics.median(sizes),
-                group_size_max=max(sizes), entity_count_max=max(entities),
-                padded_entity_slots_max=max(padded_entities), attention_cells_max=max(attention),
+                group_size_min=min(sizes, default=0), group_size_median=statistics.median(sizes) if sizes else 0,
+                group_size_max=max(sizes, default=0), entity_count_max=max(entities, default=0),
+                padded_entity_slots_max=max(padded_entities, default=0), attention_cells_max=max(attention, default=0),
                 budgets=dict(max_scenes=model.scene_batch_size, entity_slots=model.scene_entity_slots,
                              attention_cells=model.scene_attention_cells),
                 scope='Selected trajectory after deterministic map preparation; same Scene batching '

@@ -113,8 +113,9 @@ def test_combined_fields_and_gather_preserve_full_scene_outputs_and_gradients(
             assert parameter.grad is None, name
         else:
             assert parameter.grad is not None, name
-            # Combining shared lookups changes floating-point gradient reduction order.
-            torch.testing.assert_close(parameter.grad, reference.grad, rtol=2e-5, atol=2e-6,
+            # Shared lookups and summing owner fields change floating-point
+            # reduction order; use the full Scene FP32 comparison tolerance.
+            torch.testing.assert_close(parameter.grad, reference.grad, rtol=3e-5, atol=3e-6,
                                        msg=lambda message: f'{name}: {message}')
 
 

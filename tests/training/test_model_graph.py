@@ -94,6 +94,7 @@ def test_export_reloads_matches_policy_and_preserves_caller(tmp_path: Path) -> N
                                    'scene_action_value_logits', 'value_probability_mean',
                                    'value_probability_variance']
     assert metadata['value_outputs_per_position'] == 4
+    assert any('Crystal-sphere scenes' in limitation for limitation in metadata['limitations'])
 
 
 def test_changed_fields_reach_both_heads_after_disk_reload(tmp_path: Path) -> None:
@@ -215,3 +216,23 @@ def test_invalid_destination_and_empty_example_are_rejected(tmp_path: Path) -> N
         export_model_graph(model, tmp_path / 'model.onnx')
     with pytest.raises(ValueError, match='nonterminal final decision'):
         export_model_graph(model, tmp_path, example=[])
+
+
+@pytest.mark.parametrize('placement', ['only', 'history', 'current'])
+def test_crystal_examples_are_rejected_before_exporting_an_incorrect_graph(
+    tmp_path: Path, placement: str,
+) -> None:
+    from tests.policy.test_crystal_policy import crystal_step
+    from tests.policy.test_scene_trace import example
+
+    crystal, ordinary = crystal_step(), example()
+    steps = ((crystal,) if placement == 'only' else
+             (crystal, ordinary) if placement == 'history' else (ordinary, crystal))
+    model = SceneTracePolicy(SceneTraceConfig(
+        Vocabulary.from_observations([step.observation for step in steps]),
+        dimension=8, heads=2, scene_layers=1, trace_layers=1, summary_tokens=2,
+    )).eval()
+    destination = tmp_path / 'unsupported-graph'
+    with pytest.raises(ProtocolError, match='does not support crystal'):
+        export_model_graph(model, destination, example=steps)
+    assert not destination.exists()
