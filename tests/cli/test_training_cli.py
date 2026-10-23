@@ -40,8 +40,9 @@ def test_export_only_does_not_launch_netron(
     assert train.main(['--inspect', '--export-only']) == 0
 
 
-def test_inspection_defaults_to_modules_and_can_select_operators() -> None:
-    assert parse_args(['--inspect']).inspect_view == 'modules'
+def test_inspection_defaults_to_combined_and_can_select_previous_views() -> None:
+    assert parse_args(['--inspect']).inspect_view == 'combined'
+    assert parse_args(['--inspect', '--inspect-view', 'modules']).inspect_view == 'modules'
     assert parse_args(['--inspect', '--inspect-view', 'operators']).inspect_view == 'operators'
 
 

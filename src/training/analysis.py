@@ -66,6 +66,8 @@ def _scene_batch_report(model: SceneTracePolicy,
                 for item, space in zip(arrays, spaces, strict=True)]
     ordinary = [(item, space) for item, space, crystal in zip(arrays, spaces, crystals, strict=True)
                 if crystal is None]
+    crystal_entities = [crystal.interaction_count(model.policy_config.crystal_channels)
+                        for crystal in crystals if crystal is not None]
     raw_entities = sum(len(item.references) for item in arrays)
     arrays = [item for item, _ in ordinary]
     entities = [prepare_owner_layout(item, model.vocabulary,
@@ -86,18 +88,28 @@ def _scene_batch_report(model: SceneTracePolicy,
     offset = len(BLOCK_ORDER) + 1 + model.policy_config.summary_tokens
     attention = [len(batch) * model.policy_config.heads
                  * (width + offset) ** 2 for batch, width in zip(batches, widths, strict=True)]
+    # Each crystal currently executes one exact-sized injected-token group;
+    # Scene adds summary queries but no ordinary block headers or token padding.
+    sizes.extend([1] * len(crystal_entities))
+    padded_entities.extend(crystal_entities)
+    attention.extend(model.policy_config.heads * (count + model.policy_config.summary_tokens) ** 2
+                     for count in crystal_entities)
     return dict(scene_count=len(spaces), ordinary_scene_count=len(arrays),
                 crystal_scene_count=sum(crystal is not None for crystal in crystals),
-                raw_entity_count=raw_entities, interaction_token_count=sum(entities),
-                group_count=len(batches),
+                raw_entity_count=raw_entities, interaction_token_count=sum(entities) + sum(crystal_entities),
+                crystal_interaction_token_count=sum(crystal_entities),
+                crystal_channels=model.policy_config.crystal_channels,
+                group_count=len(sizes),
                 group_size_distribution=dict(sorted(Counter(sizes).items())),
                 group_size_min=min(sizes, default=0), group_size_median=statistics.median(sizes) if sizes else 0,
-                group_size_max=max(sizes, default=0), entity_count_max=max(entities, default=0),
+                group_size_max=max(sizes, default=0), entity_count_max=max([*entities, *crystal_entities], default=0),
                 padded_entity_slots_max=max(padded_entities, default=0), attention_cells_max=max(attention, default=0),
                 budgets=dict(max_scenes=model.scene_batch_size, entity_slots=model.scene_entity_slots,
                              attention_cells=model.scene_attention_cells),
                 scope='Selected trajectory after deterministic map preparation; same Scene batching '
-                      'function and runtime budgets used by policy.encode. Oversized scenes remain '
+                      'function and runtime budgets used by policy.encode for ordinary scenes. Crystal scenes '
+                      'use one exact-sized channel/resource group each, without block headers or padding. '
+                      'Oversized scenes remain '
                       'intact singletons, so configured budgets are not strict per-scene ceilings.')
 
 

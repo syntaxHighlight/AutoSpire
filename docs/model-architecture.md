@@ -2,7 +2,7 @@
 
 规格于 2026-10-20 确认，实施验收见[任务集](../.scratch/complete-action-policy/spec.md)。本文件取代 v5 中逐子动作历史、固定符号分类、独立地图 Trace 块和仅动作监督的条款；决策依据见 [ADR 0008](adr/0008-complete-action-policy.md)。测试及实验结果以任务记录为准，不沿用旧架构的资源或质量结论。
 
-2026-10-23 输入和执行布局更新为 `scene-trace-v7`，见 [ADR 0010](adr/0010-model-input-compute.md)。普通 attribute 按直接 owner 聚合，水晶球走轻量空间编码和 tool／x／y 条件动作；训练采用候选分桶归约及 packed GDN-2。下文保留 Scene／Trace、完整动作与价值的公共契约，具体布局以下述更新为准。
+2026-10-23 输入和执行布局更新为 `scene-trace-v8`，见 [ADR 0010](adr/0010-model-input-compute.md)。普通 attribute 按直接 owner 聚合，水晶球的完整棋盘卷积通道展平为多个 token，与公共资源 token 一起 进入共享 Scene Transformer，动作使用 tool／x／y 条件分解；训练采用候选分桶归约及 packed GDN-2。下文保留 Scene／Trace、完整动作与价值的公共契约，具体布局以下述更新为准。
 
 ## 输入与真实观察
 

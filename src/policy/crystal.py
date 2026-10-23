@@ -8,13 +8,13 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from encoding.arrays import ArrayDecimal, ArrayGroup, ArrayNumber, ArraySceneInput, batch_arrays
-from encoding.tensors import EntityEncoder, Vocabulary
+from encoding.scene_encoder import SceneInputEncoder
+from encoding.tensors import Vocabulary
 from game.actions import ActionSpace
-from game.observation import ProtocolError
-from game.wire import Availability
 
 TOOLS = ('crystal_sphere_small', 'crystal_sphere_big')
 CONTEXT = 'EVENT.CRYSTAL_SPHERE:minigame'
+BOARD_SIZE = 11
 
 
 @dataclass(frozen=True)
@@ -28,6 +28,15 @@ class CrystalLayout:
     targets: tuple[int, ...]
     references: tuple[str, ...]
     clicks: dict[str, tuple[int, int, int]]
+
+    @property
+    def resource_roots(self) -> tuple[int, ...]:
+        cells = set(self.cells)
+        return tuple(i for i, owner in enumerate(self.owners.tolist()) if i == owner and i not in cells)
+
+    def interaction_count(self, channels: int) -> int:
+        """Actual injected Scene rows; summary queries are added by Scene itself."""
+        return channels + len(self.resource_roots)
 
 
 def _select(item: ArraySceneInput, selected: list[int]) -> ArraySceneInput:
@@ -93,37 +102,24 @@ def prepare_crystal(item: ArraySceneInput, vocabulary: Vocabulary,
     for source, kind, target in item.relations.tolist():
         if kind == relation:
             children.setdefault(target, []).append(source)
-    cells: dict[tuple[int, int], tuple[int, tuple[tuple[str, str, int, Decimal], ...]]] = {}
+    cells: dict[tuple[int, int], int] = {}
     clicks: dict[str, tuple[int, int, int]] = {}
-    dimensions: set[tuple[int, int]] = set()
     for location, tool in board:
-        fields = tuple(sorted(attributes_by_location[index] for index in children[location]))
-        values = {name: value for name, source, status, value in fields
-                  if source == 'visible' and status == int(Availability.KNOWN)}
-        required = ('grid_x', 'grid_y', 'grid_width', 'grid_height', 'hidden', 'divinations_remaining')
-        if any(name not in values or values[name] != int(values[name]) for name in required):
-            raise ProtocolError('crystal board requires known integer public coordinates and resources')
-        x, y, width, height = (int(values[name]) for name in required[:4])
-        if not (0 <= x < width and 0 <= y < height):
-            raise ProtocolError('crystal coordinate outside public board')
-        dimensions.add((width, height))
-        previous = cells.get((x, y))
-        if previous is not None and previous[1] != fields:
-            raise ProtocolError('crystal tools disagree on public cell fields')
-        if previous is None or tool == 0:
-            cells[x, y] = location, fields
+        # The executor emits both tool choices from the same public cell stats.
+        # Small is the sole field source; Big only contributes its wire action.
+        values = {attributes_by_location[index][0]: attributes_by_location[index][3]
+                  for index in children[location]}
+        x, y = int(values['grid_x']), int(values['grid_y'])
+        if tool == 0:
+            cells[x, y] = location
+            width, height = int(values['grid_width']), int(values['grid_height'])
         clicks[item.references[location]] = tool, x, y
-    if len(dimensions) != 1:
-        raise ProtocolError('crystal board dimensions disagree')
-    width, height = next(iter(dimensions))
-    if len(cells) != width * height:
-        raise ProtocolError('crystal board is incomplete')
     required_refs = set(space.structure.references) - clicks.keys()
     roots = [location for kind in ('context', 'player', 'potion') if kind in item.groups
              for location in item.groups[kind].locations.tolist()]
     roots.extend(i for i, ref in enumerate(item.references) if ref in required_refs and i not in roots)
     coordinates = tuple(sorted(cells, key=lambda cell: (cell[1], cell[0])))
-    roots.extend(cells[coordinate][0] for coordinate in coordinates)
+    roots.extend(cells[coordinate] for coordinate in coordinates)
     selected = sorted({index for root in roots for index in (root, *children.get(root, ()))})
     positions = {old: new for new, old in enumerate(selected)}
     owners = list(range(len(selected)))
@@ -132,25 +128,28 @@ def prepare_crystal(item: ArraySceneInput, vocabulary: Vocabulary,
             owners[positions[child]] = positions[root]
     targets = tuple(positions[i] for i in roots if item.references[i] in required_refs)
     return CrystalLayout(_select(item, selected), torch.tensor(owners),
-                         tuple(positions[cells[coordinate][0]] for coordinate in coordinates),
+                         tuple(positions[cells[coordinate]] for coordinate in coordinates),
                          coordinates, width, height, targets,
                          tuple(item.references[selected[i]] for i in targets),
                          {ref: clicks[ref] for ref in space.options(('choose_option',))})
 
 
 class CrystalEncoder(nn.Module):
-    def __init__(self, dimension: int, trace_dimension: int, object_dimension: int) -> None:
+    """Each convolution channel becomes one whole-board Scene token."""
+    def __init__(self, dimension: int, scene_dimension: int, channels: int) -> None:
         super().__init__()
-        self.objects = nn.Linear(dimension, object_dimension, bias=False)
+        self.channels = channels
         self.position = nn.Linear(2, dimension, bias=False)
-        self.spatial = nn.Sequential(nn.Conv2d(dimension, dimension, 3, padding=1), nn.SiLU(),
-                                     nn.Conv2d(dimension, dimension, 3, padding=1), nn.SiLU())
-        self.summary = nn.Linear(2 * dimension, trace_dimension)
+        self.spatial = nn.Sequential(nn.Conv2d(dimension, channels, 3, padding=1), nn.SiLU(),
+                                     nn.Conv2d(channels, channels, 3, padding=1), nn.SiLU())
+        self.channel_projection = nn.Linear(BOARD_SIZE ** 2, scene_dimension, bias=False)
+        self.channel_identity = nn.Parameter(torch.randn(channels, scene_dimension)
+                                             / scene_dimension ** 0.5)
 
-    def forward(self, layout: CrystalLayout, fields: EntityEncoder,
-                vocabulary: Vocabulary) -> tuple[Tensor, Tensor]:
-        batch = batch_arrays([layout.fields], vocabulary, max_entities=len(layout.fields.references))
-        values = fields(batch)[0]
+    def forward(self, layout: CrystalLayout, scene: SceneInputEncoder) -> tuple[Tensor, Tensor]:
+        batch = batch_arrays([layout.fields], scene.vocabulary,
+                             max_entities=len(layout.fields.references))
+        values = scene.fields(batch)[0]
         owners = layout.owners.to(values.device)
         merged = torch.zeros_like(values).index_add(0, owners, values)
         cells = merged[list(layout.cells)]
@@ -158,19 +157,20 @@ class CrystalEncoder(nn.Module):
         coordinates = coordinates / cells.new_tensor([layout.width, layout.height])
         cells = cells + self.position(coordinates)
         grid = cells.T.reshape(1, cells.shape[-1], layout.height, layout.width)
-        height = 1 << (layout.height - 1).bit_length()
-        width = 1 << (layout.width - 1).bit_length()
-        grid = F.pad(grid, (0, width - layout.width, 0, height - layout.height))
-        valid = grid.new_zeros((1, 1, height, width))
-        valid[:, :, :layout.height, :layout.width] = 1
-        for layer in self.spatial:
-            grid = layer(grid) * valid
-        spatial = grid.sum(dim=(2, 3))[0] / (layout.height * layout.width)
-        cell_set = set(layout.cells)
-        other_roots = [i for i, owner in enumerate(layout.owners.tolist())
-                       if i == owner and i not in cell_set]
-        resources = merged[other_roots].mean(0) if other_roots else spatial * 0
-        return self.summary(torch.cat((spatial, resources)))[None], self.objects(merged[list(layout.targets)])
+        channels = self.spatial(grid)
+        # The native minigame is 11x11. Tiny fixture boards retain their origin
+        # and are zero-filled before the shared, position-sensitive flatten map.
+        if layout.width != BOARD_SIZE or layout.height != BOARD_SIZE:
+            channels = F.pad(channels, (0, BOARD_SIZE - layout.width, 0, BOARD_SIZE - layout.height))
+        channels = self.channel_projection(channels.flatten(2)) + self.channel_identity
+        roots = layout.resource_roots
+        resources = scene.main_projection(merged[list(roots)])
+        blocks = layout.fields.block_ids[list(roots)].to(values.device)
+        resources = resources + scene.block_types(blocks)
+        summaries, tokens = scene.forward_tokens(torch.cat((channels, resources[None]), dim=1))
+        resource_positions = {root: self.channels + i for i, root in enumerate(roots)}
+        objects = tokens[0, [resource_positions[target] for target in layout.targets]]
+        return summaries.flatten(1), objects
 
 
 class CrystalHead(nn.Module):

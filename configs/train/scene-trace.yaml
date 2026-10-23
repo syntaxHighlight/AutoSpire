@@ -23,6 +23,7 @@ model:
   dimension: 128
   owner_slots: 1 # One global interaction token per owner; 2 separates attribute summary.
   field_dimension: 0 # 0 follows Scene width; user may tune after acceptance.
+  crystal_channels: 4 # Each flattened 11x11 convolution channel enters Scene as one token.
   heads: 4
   summary_tokens: 2 # Trace width = dimension * summary_tokens = 256
   trace_heads: 8

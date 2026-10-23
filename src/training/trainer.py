@@ -433,7 +433,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     total_steps = (sum(len(epoch_plan(number)) for number in range(args.epochs))
                    if args.lr_schedule != 'constant' else 0)
     schedulers = build_schedulers(optimizers, args, total_steps)
-    report: dict[str, Any] = dict(architecture='scene-trace-v7', fingerprint=inputs.fingerprint,
+    report: dict[str, Any] = dict(architecture='scene-trace-v8', fingerprint=inputs.fingerprint,
                                 config=config.to_dict(), precision=args.precision,
                                 compile_query_head=args.compile_query_head, epochs=[], train_runs=len(inputs.train),
                                 trace_backbone=config.trace_metadata(), parameters=parameters,

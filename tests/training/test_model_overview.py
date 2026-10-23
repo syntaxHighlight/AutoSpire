@@ -69,7 +69,7 @@ def test_hierarchy_references_shapes_and_real_shared_stack(
     calls = {_operation(node): node for node in nodes if node['domain'] == 'autospire.diagram'}
     sources = {_operation(node): node for node in nodes if node['domain'] != 'autospire.diagram'}
     assert len(nodes) == 14
-    assert set(calls) == set(functions) == {
+    assert set(calls) == set(functions) - {'CrystalChannels'} == {
         'Scene', 'SummaryConcat', 'CompleteAction', 'HistoryAssembly',
         'Trace', 'ConditionalAction', 'SharedValue',
     }
@@ -167,7 +167,7 @@ def test_hierarchy_references_shapes_and_real_shared_stack(
     local = {name: {_operation(node): node for node in _records(function['node'])}
              for name, function in functions.items()}
     for scope_name, routing, routing_outputs in [
-        ('Scene', '[index] SceneRouting', ['entity_layout', 'object_layout', 'map_layout']),
+        ('Scene', '[index] SceneRouting', ['entity_layout', 'object_layout', 'map_layout', 'scene_kind']),
         ('HistoryAssembly', '[index] HistoryRouting', ['history_layout']),
         ('Trace', '[index] QueryIndex', ['query_layout']),
         ('ConditionalAction', '[index] QueryIndex', ['query_layout']),
@@ -180,7 +180,7 @@ def test_hierarchy_references_shapes_and_real_shared_stack(
     assert scene['HeaderSummaryAssembly']['input'] == [
         'fields', 'block_status', 'entity_layout', 'entity_valid', 'block_tables', 'summary_queries']
     assert scene['DirectionalRelationBias']['input'] == [
-        'relations', 'scene_valid', 'relation_table']
+        'relations', 'ordinary_valid', 'relation_table']
     assert scene['GatherSceneRows']['input'] == ['encoded_scene', 'object_layout', 'map_layout']
     assert local['CompleteAction']['GatherActionComponents']['input'] == [
         'objects', 'action_layout', 'operation_table']
@@ -208,6 +208,41 @@ def test_hierarchy_references_shapes_and_real_shared_stack(
     assert output_shapes['value_logits'] == ['V', 4]
     assert output_shapes['value_probability_mean'] == ['V']
     assert output_shapes['value_probability_variance'] == ['V']
+
+
+def test_crystal_channels_join_the_same_scene_stack_and_counts_cover_actual_parameters(
+    tmp_path: Path,
+) -> None:
+    model = SceneTracePolicy(SceneTraceConfig(
+        Vocabulary.from_observations(()), dimension=12, field_dimension=8,
+        heads=2, trace_heads=2, summary_tokens=2, crystal_channels=3,
+    ))
+    document = _load(export_model_overview(model, tmp_path))
+    functions = {str(func['name']): func for func in _records(document['functions'])}
+    scene = {_operation(node): node for node in _records(functions['Scene']['node'])}
+    crystal = {_operation(node): node for node in _records(functions['CrystalChannels']['node'])}
+    assert _attributes(scene['FieldEncoder'])['dimension'] == 8
+    assert _attributes(scene['OwnerAggregation'])['scene_dimension'] == 12
+    assert _attributes(crystal['FlattenBoardChannels'])['channel_tokens'] == 3
+    assert 'crystal_channels' in _strings(scene['SelectSceneInputs']['input'])
+    assert 'crystal_resources' in _strings(scene['SelectSceneInputs']['input'])
+    assert scene['SelectSceneInputs']['output'] == ['scene_tokens', 'scene_valid', 'attention_bias']
+    assert scene['SharedStack']['input'] == ['scene_tokens', 'attention_bias', 'scene_valid']
+    assert not any(_operation(node) == 'SharedStack'
+                   for node in _records(functions['CrystalChannels']['node']))
+    metadata = {str(item['key']): str(item['value'])
+                for item in _records(document['metadata_props'])}
+    assert int(metadata['unique_parameters']) == sum(p.numel() for p in model.parameters())
+    graph_nodes = {_operation(node): node for node in _records(_record(document['graph'])['node'])}
+    combined = {id(p): p for module in (model.scene, model.crystal_encoder)
+                for p in module.parameters()}
+    assert _attributes(graph_nodes['Scene'])['unique_parameters'] == sum(
+        p.numel() for p in combined.values())
+    conditional = {_operation(node): node
+                   for node in _records(functions['ConditionalAction']['node'])}
+    assert _attributes(conditional['CrystalToolXY'])['stages'] == 3
+    assert _attributes(graph_nodes['ConditionalAction'])['unique_parameters'] == sum(
+        p.numel() for module in (model.action_head, model.crystal_head) for p in module.parameters())
 
 
 def test_gdn2_overview_describes_recurrent_gates_and_independent_state(tmp_path: Path) -> None:

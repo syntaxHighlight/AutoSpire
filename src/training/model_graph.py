@@ -211,20 +211,9 @@ def _name_nodes(program: torch.export.ExportedProgram) -> None:
     program.graph_module.recompile()
 
 
-def export_model_graph(model: SceneTracePolicy, destination: Path, *,
-                       example: Sequence[TraceStep] | None = None) -> Path:
-    """Export a Netron-readable .pt2 and fixed-example metadata JSON.
-
-    A suffix-free destination is a directory. Explicit files must end in .pt2.
-    The caller's weights, mode, device and vocabulary are preserved. The default
-    example has two context/player/map-node scenes. Missing required categories
-    fail with advice to supply an example, preserving the model vocabulary.
-    Custom examples must contain ordinary scenes only; any crystal-sphere Scene
-    in the history or current decision is rejected before creating artifacts.
-    """
-    if destination.suffix and destination.suffix != '.pt2':
-        raise ValueError('model graph destination must be a directory or a .pt2 file')
-    path = destination if destination.suffix else destination / 'scene-trace.pt2'
+def capture_model_graph(model: SceneTracePolicy, *, example: Sequence[TraceStep] | None = None,
+                        ) -> tuple[torch.export.ExportedProgram, dict[str, object]]:
+    """Capture and verify the fixed CPU forward; preserve the caller's model."""
     policy = copy.deepcopy(model).cpu().eval()
     steps = tuple(example) if example is not None else _example(policy)
     if not steps or steps[-1].space.terminal:
@@ -236,11 +225,6 @@ def export_model_graph(model: SceneTracePolicy, destination: Path, *,
         _name_nodes(program)
         actual = program.module()(wrapper.inputs)
         for original, exported in zip(expected, actual, strict=True):
-            torch.testing.assert_close(original, exported)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        torch.export.save(program, path)
-        restored = torch.export.load(path).module()(wrapper.inputs)
-        for original, exported in zip(expected, restored, strict=True):
             torch.testing.assert_close(original, exported)
     metadata = {
         'format': 'torch.export',
@@ -275,5 +259,32 @@ def export_model_graph(model: SceneTracePolicy, destination: Path, *,
             'No runtime dependency on tests or fixture files.',
         ],
     }
+    metadata['execution'] = (
+        'CPU evaluation forward with fixed ordinary-scene routing. GDN-2 uses its dense '
+        'CPU reference; this is not the packed training, backward or MPS kernel graph.')
+    return program, metadata
+
+
+def export_model_graph(model: SceneTracePolicy, destination: Path, *,
+                       example: Sequence[TraceStep] | None = None) -> Path:
+    """Export a Netron-readable .pt2 and fixed-example metadata JSON.
+
+    A suffix-free destination is a directory. Explicit files must end in .pt2.
+    Custom examples must contain ordinary scenes only. Weights, mode, device and
+    vocabulary of the caller are preserved.
+    """
+    if destination.suffix and destination.suffix != '.pt2':
+        raise ValueError('model graph destination must be a directory or a .pt2 file')
+    path = destination if destination.suffix else destination / 'scene-trace.pt2'
+    program, metadata = capture_model_graph(model, example=example)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.export.save(program, path)
+    assert program.example_inputs is not None
+    args, kwargs = program.example_inputs
+    with torch.no_grad():
+        expected = program.module()(*args, **kwargs)
+        restored = torch.export.load(path).module()(*args, **kwargs)
+        for original, exported in zip(expected, restored, strict=True):
+            torch.testing.assert_close(original, exported)
     path.with_suffix('.json').write_text(json.dumps(metadata, indent=2) + '\n')
     return path

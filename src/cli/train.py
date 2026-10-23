@@ -105,11 +105,16 @@ def run(args: argparse.Namespace, ui: TrainingUI) -> int | Path:
 
             ui.stage('导出详细算子图（CPU；不训练）')
             destination = export_model_graph(model, args.output / 'model-graph')
-        else:
+        elif args.inspect_view == 'modules':
             from training.model_overview import export_model_overview
 
             ui.stage('生成模型模块概览（不训练）')
             destination = export_model_overview(model, args.output / 'model-graph')
+        else:
+            from training.model_inspection import export_model_inspection
+
+            ui.stage('聚合模块概览与详细算子图（CPU；不训练）')
+            destination = export_model_inspection(model, args.output / 'model-graph')
         ui.log(f'模型图：{destination}')
         ui.stage('模型图导出完成')
         return destination

@@ -2,6 +2,8 @@
 
 2026-10-23。六项实现及依赖任务完成，架构为 `scene-trace-v7`，不兼容旧checkpoint。本轮不调参、不运行长训练。原始观察／缓存／原生命令协议保持不变。
 
+后续设计调整：用户随后选择将水晶卷积特征按输出通道展平为多个整棋盘 token（不做空间pooling），进入共享 Scene Transformer，并取消 Small／Big 重复字段一致性检查。下文是 v7 完成时的历史验收与测量，不能作为调整后架构的耗时、内存或质量结论；当前结构见 [ADR 0010](../adr/0010-model-input-compute.md)。
+
 ## 实现与行为
 
 - 普通属性按直接owner批量聚合；实例、来源、availability、精确数值保留。Power、Intent、CardEffect及必要动作目标／跨边属性仍独立。`owner_slots=1/2`、`field_dimension`可配置，预算使用实际交互位置。

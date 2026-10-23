@@ -188,21 +188,10 @@ def _trace_mixing_nodes(trace: TraceBackbone | GDN2TraceBackbone) -> list[_Recor
     ]
 
 
-def export_model_overview(model: SceneTracePolicy, destination: Path) -> Path:
-    """Write a hierarchical Netron ONNX JSON diagram without running or changing model.
-
-    A directory receives ``scene-trace-overview.onnx.json``. Explicit files must
-    end in ``.onnx.json``. No observations, tensor execution, weights, dependency
-    installation, mode/device changes or caller configuration changes are needed.
-    """
-    if destination.is_dir() or not destination.suffix:
-        path = destination / 'scene-trace-overview.onnx.json'
-    elif destination.name.endswith('.onnx.json'):
-        path = destination
-    else:
-        raise ValueError('model overview destination must be a directory or an .onnx.json file')
-
+def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
+    """Describe the hierarchy without executing or changing the supplied model."""
     scene, trace = model.scene, model.trace
+    crystal, crystal_head = model.crystal_encoder, model.crystal_head
     d = scene.dimension
     k = scene.summary_queries.shape[0]
     width = model.policy_config.trace_dimension
@@ -225,11 +214,12 @@ def export_model_overview(model: SceneTracePolicy, destination: Path) -> Path:
                     'field_tables', 'block_tables', 'summary_queries', 'relation_table']
     functions = [
         _function('Scene', scene_inputs, ['summaries', 'objects'], [
-            _routing('SceneRouting', ['entity_layout', 'object_layout', 'map_layout'],
-                     'Entity kind/root block and object/map reference-table rows; integer indices.'),
+            _routing('SceneRouting', ['entity_layout', 'object_layout', 'map_layout', 'scene_kind'],
+                     'Entity kind/root block, scene kind and object/map reference-table rows; '
+                     'integer indices. Crystal object routing retains public resource targets.'),
             _node('FieldEncoder', ['category_ids', 'numeric_fields', 'entity_layout', 'entity_valid',
                                    'field_tables'],
-                  ['fields'], module_path='scene.fields', dimension=d,
+                  ['raw_fields'], module_path='scene.fields', dimension=scene.field_dimension,
                   unique_parameters=_count(scene.fields.category_embeddings,
                                            scene.fields.number_embeddings, scene.fields.projections,
                                            scene.fields.map_act_projection),
@@ -237,20 +227,41 @@ def export_model_overview(model: SceneTracePolicy, destination: Path) -> Path:
                        'per-kind concatenation/projection and scatter. References are not features. '
                        'Map roots share Act/row/col numeric fields; '
                        'static maps appear only on updates, current/legal nodes on every step.'),
+            _node('OwnerAggregation', ['raw_fields', 'entity_layout'], ['fields'],
+                  module_path='scene.main_projection,scene.owner_fields,scene.attribute_slot',
+                  owner_slots=scene.owner_slots, field_dimension=scene.field_dimension,
+                  scene_dimension=d,
+                  unique_parameters=_count(scene.main_projection, scene.owner_fields)
+                  + scene.attribute_slot.numel(),
+                  note='Project ordinary main rows and aggregate foldable attributes by direct '
+                       'owner. Optional second owner slot carries the attribute summary; '
+                       'legal independently addressed attributes retain their own row.'),
             _node('HeaderSummaryAssembly', ['fields', 'block_status', 'entity_layout', 'entity_valid',
                                             'block_tables', 'summary_queries'],
-                  ['scene_tokens', 'scene_valid'], summary_tokens=k, dimension=d,
+                  ['ordinary_tokens', 'ordinary_valid'], summary_tokens=k, dimension=d,
                   header_tokens=headers,
                   unique_parameters=_count(scene.block_types, scene.block_states)
                   + scene.summary_queries.numel(),
                   note='Learned summary queries; block type + state headers; '
                        'fields inherit root block type. Order: summaries, headers, entities.'),
-            _node('DirectionalRelationBias', ['relations', 'scene_valid', 'relation_table'],
-                  ['attention_bias'],
+            _node('DirectionalRelationBias', ['relations', 'ordinary_valid', 'relation_table'],
+                  ['ordinary_bias'],
                   heads=scene.heads, entity_offset=k + headers,
                   unique_parameters=_count(scene.fields.relation_embedding, scene.relation_bias),
                   note='Relation embedding -> Linear(d,2*heads); accumulate both directions '
                        'independently; invalid keys receive -infinity.'),
+            _node('CrystalChannels', ['raw_fields', 'entity_layout', 'block_tables'],
+                  ['crystal_channels', 'crystal_resources'], call=True,
+                  channel_tokens=crystal.channels,
+                  unique_parameters=_count(crystal, scene.main_projection, scene.block_types),
+                  note='Alternative public crystal board preparation, not a second Scene stack.'),
+            _node('SelectSceneInputs', ['ordinary_tokens', 'ordinary_valid', 'ordinary_bias',
+                                      'crystal_channels', 'crystal_resources', 'summary_queries',
+                                      'scene_kind'], ['scene_tokens', 'scene_valid', 'attention_bias'],
+                  note='Runtime alternative routes, not simultaneous execution: ordinary rows '
+                       'use headers, validity and directional relation bias; crystal channels '
+                       'and resources prepend the same learned summary queries, all rows valid '
+                       'and no relation bias. Both routes use the single shared stack below.'),
             _shared_stack(scene.interaction.layers,
                           ['scene_tokens', 'attention_bias', 'scene_valid'], ['encoded_scene'],
                           path='scene.interaction.layers', loops=scene.loops, heads=scene.heads,
@@ -262,7 +273,42 @@ def export_model_overview(model: SceneTracePolicy, destination: Path) -> Path:
                   ['summaries', 'objects'], summary_tokens=k,
                   note='First K summaries. Objects in reference-table order: records, maps, '
                        'attachments. Maps retain map reference order; no duplicate learned stack.'),
-        ], parameters=_count(scene)),
+        ], parameters=_count(scene, crystal)),
+        _function('CrystalChannels', ['raw_fields', 'entity_layout', 'block_tables'],
+                  ['crystal_channels', 'crystal_resources'], [
+            _node('PublicBoardOwners', ['raw_fields', 'entity_layout'],
+                  ['cell_fields', 'resource_fields', 'coordinates'],
+                  note='One public field set per integer coordinate; fold its attributes into '
+                       'its cell. Retain player/context, resources and legal non-click targets. '
+                       'Raw typed fields retain identity/category/status encodings.'),
+            _node('CellPosition', ['cell_fields', 'coordinates'], ['board_grid'],
+                  module_path='crystal_encoder.position', channels=scene.field_dimension,
+                  unique_parameters=_count(crystal.position),
+                  note='Add normalized x/y projection and reshape the native 11 x 11 board.'),
+            _node('SpatialConv2d', ['board_grid'], ['spatial_grid'],
+                  module_path='crystal_encoder.spatial', input_channels=scene.field_dimension,
+                  output_channels=crystal.channels,
+                  convolution_layers=2, kernel=3, unique_parameters=_count(crystal.spatial),
+                  note='Multi-channel 3x3 convolution + SiLU twice, preserving the spatial grid.'),
+            _node('FlattenBoardChannels', ['spatial_grid'], ['channel_boards'],
+                  channel_tokens=crystal.channels, board_width=11, board_height=11,
+                  note='Flatten all 121 spatial positions independently for each output channel. '
+                       'No spatial pooling; smaller test boards are zero-padded to 11 x 11.'),
+            _node('ChannelProjectionIdentity', ['channel_boards'], ['crystal_channels'],
+                  module_path='crystal_encoder.channel_projection,crystal_encoder.channel_identity',
+                  dimension=d, unique_parameters=_count(crystal.channel_projection)
+                  + crystal.channel_identity.numel(),
+                  note='One shared Linear(121, Scene width) preserves position-specific weights; '
+                       'add a distinct learned identity for each whole-board channel token.'),
+            _node('PublicResourceProjection', ['resource_fields', 'block_tables'],
+                  ['crystal_resources'], module_path='scene.main_projection,scene.block_types',
+                  dimension=d, unique_parameters=_count(scene.main_projection, scene.block_types),
+                  note='Shared main-row projection plus block type. Player, context and public '
+                       'resource/potion targets remain separate tokens for Scene interaction; '
+                       'legal object targets are gathered after the shared Transformer.'),
+        ], parameters=_count(crystal, scene.main_projection, scene.block_types),
+                  note='Schematic crystal branch; the default captured operator example is '
+                       'ordinary and does not execute this path.'),
         _function('SummaryConcat', ['summaries'], ['summary_tokens'], [
             _node('ConcatenateSummaryRows', ['summaries'], ['summary_tokens'],
                   summary_count=k, scene_dimension=d, trace_dimension=width,
@@ -270,10 +316,14 @@ def export_model_overview(model: SceneTracePolicy, destination: Path) -> Path:
         _function('CompleteAction', ['objects', 'action_layout', 'operation_table',
                                      'action_role_table'], ['action_tokens'], [
             _node('GatherActionComponents', ['objects', 'action_layout', 'operation_table'],
-                  ['components'], module_path='action_head.objects',
-                  unique_parameters=_count(head.objects),
+                  ['components'], module_path='action_head.objects,crystal_head.tools,'
+                                             'crystal_head.roles,crystal_head.coordinate',
+                  unique_parameters=_count(head.objects, crystal_head.tools, crystal_head.roles,
+                                           crystal_head.coordinate),
                   note='Read operation and ordered source/target/selected object content from '
-                       'the preceding Scene. Finish is grammar, not an object or a history token.'),
+                       'the preceding Scene. Crystal choose_option uses operation plus tool, '
+                       'x and y embeddings with distinct roles from crystal_head. Finish is '
+                       'grammar, not an object or a history token.'),
             _linear('InputProjection', encoder.input, ['components'], ['action_fields'],
                     'action_encoder.input'),
             _node('RoleOrderCount', ['action_fields', 'action_layout', 'action_role_table'],
@@ -288,7 +338,8 @@ def export_model_overview(model: SceneTracePolicy, destination: Path) -> Path:
                        'then average valid components. Preserve submission order and count.'),
             _linear('OutputProjection', encoder.output, ['pooled'], ['action_tokens'],
                     'action_encoder.output'),
-        ], parameters=_count(head.objects, encoder)),
+        ], parameters=_count(head.objects, encoder, crystal_head.tools, crystal_head.roles,
+                             crystal_head.coordinate)),
         _function('HistoryAssembly', ['summary_tokens', 'action_tokens'],
                   ['trace_inputs', 'padding'], [
             _routing('HistoryRouting', ['history_layout'],
@@ -328,15 +379,25 @@ def export_model_overview(model: SceneTracePolicy, destination: Path) -> Path:
                        'concatenate query and selected operation/object for shared SwiGLU update. '
                        'No Scene/Trace rerun. Multi-select computes object/stop scores once, '
                        'then grammar masks selected objects and enforces min/max/cancel.'),
-            _node('CandidateMatch', ['queries', 'object_values', 'operation_table'],
+            _node('CrystalToolXY', ['queries', 'prefix_layout'], ['crystal_coordinate_scores'],
+                  module_path='crystal_head', tools=crystal_head.tools.num_embeddings,
+                  stages=3, unique_parameters=_count(crystal_head),
+                  note='Only exact crystal choose_option: tool -> integer x -> integer y, '
+                       'each normalized over the legal conditional subset. Learned tool/role '
+                       'tables and one shared numeric coordinate MLP; query advances after '
+                       'each selected component. Logical output uses existing command references.'),
+            _node('CandidateMatch', ['queries', 'object_values', 'operation_table',
+                                    'crystal_coordinate_scores'],
                   ['operation_logits', 'object_logits'],
                   module_path='action_head.score_query,action_head.score_key',
                   scale=width ** -0.5,
                   unique_parameters=_count(head.score_query, head.score_key),
                   note='Shared matching for operation embeddings and current Scene objects. '
                        'Independent projections from attention K/V; native grammar defines '
-                       'legal candidates and forced probabilities, before action log-prob sum.'),
-        ], parameters=_count(head)),
+                       'legal candidates and forced probabilities, before action log-prob sum. '
+                       'Crystal click candidates use the conditional tool/x/y path instead; '
+                       'public score materialization is optional, training reduces bucket rows.'),
+        ], parameters=_count(head, crystal_head)),
     ]
     graph: _Record = {
         'name': 'Overview', 'doc_string': _NOTICE,
@@ -383,13 +444,14 @@ def export_model_overview(model: SceneTracePolicy, destination: Path) -> Path:
                   note='Shared ordinary query role embeddings; not within-action positions.'),
             _node('Scene', scene_inputs, ['summaries', 'objects'], call=True,
                   dimension=d, heads=scene.heads, layers=len(scene.interaction.layers),
-                  loops=scene.loops, unique_parameters=_count(scene)),
+                  loops=scene.loops, unique_parameters=_count(scene, crystal)),
             _node('SummaryConcat', ['summaries'], ['summary_tokens'], call=True,
                   summary_tokens=k, dimension=width, unique_parameters=0),
             _node('CompleteAction', ['objects', 'action_layout', 'operation_table',
                                      'action_role_table'], ['action_tokens'], call=True,
                   dimension=128, layers=len(encoder.layers), heads=4,
-                  unique_parameters=_count(head.objects, encoder)),
+                  unique_parameters=_count(head.objects, encoder, crystal_head.tools,
+                                           crystal_head.roles, crystal_head.coordinate)),
             _node('HistoryAssembly', ['summary_tokens', 'action_tokens'],
                   ['trace_inputs', 'padding'], call=True),
             _node('Trace', ['trace_inputs', 'padding'], ['hidden'], call=True,
@@ -397,7 +459,7 @@ def export_model_overview(model: SceneTracePolicy, destination: Path) -> Path:
                   layers=len(trace.layers), loops=trace.loops, unique_parameters=_count(trace)),
             _node('ConditionalAction', ['hidden', 'objects', 'prefix_layout', 'operation_table',
                                         'query_role_table'], ['operation_logits', 'object_logits'],
-                  call=True, dimension=width, unique_parameters=_count(head)),
+                  call=True, dimension=width, unique_parameters=_count(head, crystal_head)),
         ],
         'value_info': [_value(name, shape, dtype) for name, shape, dtype in shapes],
         'output': [_value('operation_logits', ['Q', head.operations.num_embeddings]),
@@ -459,6 +521,18 @@ def export_model_overview(model: SceneTracePolicy, destination: Path) -> Path:
             {'key': 'symbols', 'value': str(head.operations.num_embeddings)},
         ],
     }
+    return document
+
+
+def export_model_overview(model: SceneTracePolicy, destination: Path) -> Path:
+    """Write a hierarchical Netron diagram without running or changing model."""
+    if destination.is_dir() or not destination.suffix:
+        path = destination / 'scene-trace-overview.onnx.json'
+    elif destination.name.endswith('.onnx.json'):
+        path = destination
+    else:
+        raise ValueError('model overview destination must be a directory or an .onnx.json file')
+    document = model_overview_document(model)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(document, indent=2) + '\n', encoding='utf-8')
     return path

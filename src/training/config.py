@@ -24,6 +24,7 @@ CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
         "max_action_tokens", "summary_tokens", "max_trace_tokens", "scene_loops", "trace_loops",
         "trace_heads", "scene_ffn_dimension", "trace_ffn_dimension", "owner_slots", "field_dimension",
         "gdn2_heads", "gdn2_key_dimension", "gdn2_value_dimension", "gdn2_chunk_size",
+        "crystal_channels",
     )} | {"trace_backend": ("trace_backend", str)},
     "trace": {"architecture": ("architecture", str),
               "bucket_size": ("bucket_size", int),
@@ -141,8 +142,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     modes.add_argument("--evaluate", action="store_true", help="Evaluate a saved checkpoint in sts2cli")
     modes.add_argument("--dashboard", action="store_true", help="Open the local Trackio dashboard")
     modes.add_argument("--inspect", action="store_true", help="Export the model graph and open Netron")
-    parser.add_argument("--inspect-view", choices=("modules", "operators"), default="modules",
-                        help="Netron view: module overview (default) or detailed operator graph")
+    parser.add_argument("--inspect-view", choices=("combined", "modules", "operators"),
+                        default="combined",
+                        help="Netron view: combined hierarchy/operators (default), modules or operators")
     parser.add_argument("--export-only", action="store_true",
                         help="With --inspect, save the graph without starting Netron")
     parser.add_argument("--inspect-port", type=int, default=8081,
@@ -178,7 +180,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ("max-trace-tokens", 32768), ("scene-loops", 2), ("trace-loops", 2),
         ("accumulation-steps", 1), ("epochs", 1), ("batch-size", 1), ("threads", 4),
         ("gdn2-heads", 8), ("gdn2-key-dimension", 32), ("gdn2-value-dimension", 32),
-        ("gdn2-chunk-size", 32),
+        ("gdn2-chunk-size", 32), ("crystal-channels", 4),
         ("owner-slots", 1), ("field-dimension", 0), ("trace-heads", 8), ("scene-ffn-dimension", 0), ("trace-ffn-dimension", 0),
     ):
         parser.add_argument("--" + name, type=int, default=default)

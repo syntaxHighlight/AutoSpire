@@ -146,6 +146,7 @@ class SceneTraceConfig:
     trace_heads: int | None = 8
     owner_slots: int = 1
     field_dimension: int = 0
+    crystal_channels: int = 4
     scene_ffn_dimension: int = 0
     trace_ffn_dimension: int = 0
     trace_backend: str = 'sdpa'
@@ -157,7 +158,7 @@ class SceneTraceConfig:
     def __post_init__(self) -> None:
         positive = ('dimension', 'heads', 'scene_layers', 'trace_layers', 'summary_tokens',
                     'max_entities', 'max_action_tokens', 'max_trace_tokens', 'scene_loops',
-                    'trace_loops', 'gdn2_heads', 'gdn2_key_dimension',
+                    'trace_loops', 'crystal_channels', 'gdn2_heads', 'gdn2_key_dimension',
                     'gdn2_value_dimension', 'gdn2_chunk_size')
         if any(type(getattr(self, k)) is not int or getattr(self, k) < 1 for k in positive):
             raise ProtocolError('positive integer Scene/Trace configuration required')
@@ -408,7 +409,7 @@ class SceneTracePolicy(nn.Module):
                                        ffn_dimension=config.trace_ffn_dimension)
         self.action_head = ConditionalActionHead(trace_d, d, config.effective_trace_heads)
         self.action_encoder = CompleteActionEncoder(trace_d)
-        self.crystal_encoder = CrystalEncoder(config.field_dimension or d, trace_d, d)
+        self.crystal_encoder = CrystalEncoder(config.field_dimension or d, d, config.crystal_channels)
         self.crystal_head = CrystalHead(trace_d)
         self.value_head = ValueHead(trace_d)
         self.activation_checkpointing = False
@@ -543,7 +544,7 @@ class SceneTracePolicy(nn.Module):
             encoded.update(zip(batch, values, strict=True))
         for i, crystal in enumerate(crystals):
             if crystal is not None:
-                summary, objects = self.crystal_encoder(crystal, self.scene.fields, self.vocabulary)
+                summary, objects = self.crystal_encoder(crystal, self.scene)
                 encoded[i] = _EncodedScene(summary, summary.new_empty((0, summary.shape[-1])),
                                            objects, crystal.references)
         ordered = [encoded[i] for i in range(len(arrays))]
@@ -1277,7 +1278,7 @@ class SceneTracePolicy(nn.Module):
         path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)
         config = self.policy_config.to_dict()
-        config.update(architecture='scene-trace-v7', tensor_schema=schema_fingerprint(),
+        config.update(architecture='scene-trace-v8', tensor_schema=schema_fingerprint(),
                       trace_backbone=self.policy_config.trace_metadata())
         (path / 'config.json').write_text(json.dumps(config, indent=2) + '\n')
         torch.save(self.state_dict(), path / 'model.pt')
@@ -1291,7 +1292,7 @@ class SceneTracePolicy(nn.Module):
             key_dimension=raw.get('gdn2_key_dimension', 32),
             value_dimension=raw.get('gdn2_value_dimension', 32),
             chunk_size=raw.get('gdn2_chunk_size', 32))
-        if raw.pop('architecture', None) != 'scene-trace-v7' or (
+        if raw.pop('architecture', None) != 'scene-trace-v8' or (
             raw.pop('tensor_schema', None) != schema_fingerprint()
         ) or (
             raw.pop('trace_backbone', None) != expected_trace

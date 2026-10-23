@@ -32,7 +32,7 @@ uv run --project . python -m cli.train --config configs/train/scene-trace.yaml -
 Scene 内部如何组批由 `training.scene_batch_size`、`scene_entity_slots` 和
 `scene_attention_cells` 控制。调大这些值之前，可用 `--measure` 比较速度和内存占用，
 详见[资源测量](../reference/training.md#测量资源用量)。
-检查点为 v7，不兼容旧权重。
+检查点为 v8，不兼容旧权重。
 
 ### 内存与分片预算
 
@@ -41,7 +41,7 @@ Scene 内部如何组批由 `training.scene_batch_size`、`scene_entity_slots` �
 
 改造前的历史配置有 5,282,512 个唯一参数：FP32 参数和 dense 梯度各约 20.15 MiB。
 按 Muon 一份动量、AdamW 两份 FP32 moment 估算，优化器状态约 20.85 MiB，三者约
-61.1 MiB；当前 v7 参数量应重新运行 `--analyze`。这是历史状态预算，不含激活、输入、更新临时缓冲、驱动池或建图开销。
+61.1 MiB；当前 v8 参数量应重新运行 `--analyze`。这是历史状态预算，不含激活、输入、更新临时缓冲、驱动池或建图开销。
 
 原 dense GDN2 一次调用保存的五类 FP32 WY 工作区为
 `4 × B × H × [N×C×K + 2×N×C² + N×C×V + (N+1)×K×V]` 字节。
@@ -109,18 +109,25 @@ uv run --project . --extra inspect python -m cli.train \
 默认地址为 `http://127.0.0.1:8081`，可用 `--inspect-port` 修改，Ctrl+C 关闭服务。
 修改模型 YAML 后，重新运行命令即可更新图。
 
-默认视图包含 Scene、摘要拼接、历史组装、Trace 和两类动作头。
-点击模块节点旁的 `ƒ` 进入内部结构，用底部返回键回到整体图；也可用底部图选择器切换子图。
-图中的层数、宽度和共享循环次数来自当前模型。这张概览图仅用于展示结构，不能作为 ONNX 模型执行。
+默认生成一个聚合文件 `model-graph/scene-trace-inspection.onnx.json`。
+顶层的 `ArchitectureOverview` 是模块概览，`FixedCPUForward` 是实际固定样本前向的算子视图。
+点击节点旁的 `ƒ` 展开，用底部返回键回到上一层；底部图选择器也可直接切换概览、
+Scene、Trace、动作头和完整算子图。配置、样本范围、算子计数和限制都包含在同一个
+Netron 文件中，可通过 Model Properties、Graph Properties 和节点侧栏查看。
+
+概览中的层数、宽度和共享循环次数来自当前模型，包括 owner 属性聚合和水晶通道分支：
+两层窄通道卷积，每个输出通道保留整张棋盘，不做空间 pooling；通道 token 和公共资源一起进入共享 Scene Transformer。
+卷积输出通道数由 `crystal_channels` 控制，默认 4；每个通道的完整 11×11 棋盘展平并共享映射为一个 Scene token，加入通道身份；Scene 摘要仍拼接为一个 Trace 位置。
+概览是结构示意，聚合文件中的 ONNX JSON 也仅作为 Netron 可视化容器，不能执行。
 
 嵌入参数各自显示为源节点，并连接到使用它们的模块。FieldTables（字段表集合）、
 BlockTables（块类型/状态）、SummaryQueries、RelationTable 连到 Scene；
-SymbolTable、PositionTable 连到 ActionInputs。参数节点标题带徽标：
+OperationTable、ActionRoles、QueryRoles 分别连到动作输入和条件动作头。参数节点标题带徽标：
 `[E:T]` 可训练、`[E:F]` 冻结、`[E:M]` 部分冻结。
 
 SummaryQueries 是可学习的初始汇总向量，`query_layout` 则是预测位置索引。
 辅助布局索引只在模块内部显示，标为 `[index]`。这些节点表示运行时提供的元数据，
-不代表权重或常量计算。Trace 和 PointerHead 的 QueryIndex 指向同一组查询记录。
+不代表权重或常量计算。Trace 和 ConditionalAction 的 QueryIndex 指向同一组查询记录。
 `action_layout` 保留为输入，因为它包含示范动作的符号/对象及动作内位置。
 非学习的位置编码显示 `[fixed]`。这些标记不需要打开侧栏或 Show Attributes。
 
@@ -128,19 +135,24 @@ SummaryQueries 是可学习的初始汇总向量，`query_layout` 则是预测�
 循环次数和参数量。`embeddings` 标记为 `trainable`、`frozen` 或 `mixed`，以当前
 `requires_grad` 为准；`trainable_embeddings` 是可训练嵌入的参数个数。
 点击节点可在侧栏的 `embedding_inventory` 查看各张表的路径、形状和训练状态。
-其中包含类别、数值桶/状态、关系、块类型/状态、动作符号/位置，以及可学习的 summary queries；
+其中包含类别、数值桶/状态、关系、块类型/状态、动作操作/角色，以及可学习的 summary queries；
 RoPE 和序列位置标为 `fixed`。这里只描述权重的形状和数量，不导出权重数值。
-文件保存在输出目录的 `model-graph/scene-trace-overview.onnx.json`。
+算子子图来自同一次 `torch.export` 捕获，每个节点保留实际算子与重载、依赖关系、
+张量 shape/dtype、模块路径和标量实参。`aten::linear::default` 等标题对应原始 torch target；
+权重、缓存常量和运行时输入区分为不同的来源节点，此视图不序列化张量数值。
+节点的 `tensor`、`arguments` 和 `torch_target` 属性可在侧栏查看；张量边也保留捕获的类型和尺寸。
 
-需要查看真实前向中的切片、矩阵乘法等底层算子时，切换到详细视图：
+需要单独导出原有的模块示意或原生 `.pt2` 算子图时，仍可使用：
 
 ```sh
+uv run --project . --extra inspect python -m cli.train --inspect --inspect-view modules
 uv run --project . --extra inspect python -m cli.train --inspect --inspect-view operators
 ```
 
-详细视图保存在 `model-graph/scene-trace.pt2`，旁边的 `scene-trace.json`
-记录配置、示例输入和导出范围。自定义算子图示例目前仅支持普通场景；历史或当前场景含水晶球时会明确拒绝，避免展示与实际专用分支不符的计算图。可用 Cmd+F 搜索 `scene_interaction`、`trace_layers`、
-`pointer_query` 或 `symbol_logits`，查看权重与张量尺寸。
+模块模式输出 `scene-trace-overview.onnx.json`，无需执行模型；原生算子模式输出
+`scene-trace.pt2`，继续保留其 `scene-trace.json` 导出元数据。
+聚合模式只输出一个可视化文件。可用 Cmd+F 搜索 `scene_interaction`、`trace_layers`、
+`action_head` 或 `operation_logits`。
 
 只生成文件、不打开浏览器时添加 `--export-only`；该模式无需安装 Netron：
 
@@ -149,11 +161,14 @@ uv run --project . python -m cli.train \
   --config configs/train/scene-trace.yaml --inspect --export-only
 ```
 
-详细算子图用小型示例输入展示 Scene、摘要拼接、Trace 与动作头之间的计算。
+聚合与原生算子视图都用小型示例输入展示 Scene、摘要拼接、Trace 与动作头之间的计算。
 默认是两个包含 context、player 和 map node 的场景，保留历史动作及当前对象指针路径；
-输出为合法动作过滤之前的符号与对象分数。
+输出为合法动作过滤之前的操作与对象分数，以及价值 logits、均值和总体方差。
 示例固定了场景布局和动作路径，不代表所有游戏场景、动态动作分支或完整训练循环，
-也不是通用推理部署产物。没有训练数据时，词表使用协议与静态目录范围。
+也不是通用推理部署产物。捕获的是 CPU eval 前向，GDN-2 使用 dense CPU 参考实现；
+不代表 packed 训练、反向、优化器、MPS 内核或在线缓存图。默认算子样本不覆盖水晶执行，
+水晶结构显示在概览中；自定义算子样本含水晶时仍明确拒绝。
+没有训练数据时，词表使用协议与静态目录范围。
 
 ## 查看进度
 

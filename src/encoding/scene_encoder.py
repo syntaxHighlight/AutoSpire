@@ -220,6 +220,27 @@ class SceneInputEncoder(nn.Module):
             attachment_references=tuple(layout.attachment_references for layout in layouts),
         )
 
+    def forward_tokens(self, fields: Tensor) -> tuple[Tensor, Tensor]:
+        """Interact pre-encoded rows with the ordinary shared summary queries.
+
+        Spatial branches supply their own identity and position features. This
+        interface has no block headers or padding: all supplied rows are valid.
+        """
+        if fields.shape[1] > self.max_entities:
+            raise ProtocolError('entity resource limit exceeded')
+        summaries = self.summary_queries[None].expand(fields.shape[0], -1, -1)
+        tokens = torch.cat((summaries, fields), dim=1).to(fields.dtype)
+        if self.activation_checkpointing and self.training and torch.is_grad_enabled():
+            tokens = checkpoint(self._injected_interaction, tokens, use_reentrant=False)
+        else:
+            tokens = self._injected_interaction(tokens)
+        return tokens[:, :summaries.shape[1]], tokens[:, summaries.shape[1]:]
+
+    def _injected_interaction(self, tokens: Tensor) -> Tensor:
+        for _ in range(self.loops):
+            tokens = self.interaction(tokens)
+        return tokens
+
     def _attention_bias(self, batch: EntityBatch, valid: Tensor, offset: int) -> Tensor:
         """Allocate one additive mask, including padding and summed typed edges."""
         count, length = valid.shape
