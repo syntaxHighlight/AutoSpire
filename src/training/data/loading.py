@@ -10,18 +10,22 @@ from typing import Any, Callable, TypeVar
 import torch
 from torch.utils.data import DataLoader, Dataset
 
+from encoding.array_kernels import data_jit_mode, validate_data_jit
+
 T = TypeVar('T')
 
 
 class _TrajectorySequence(Dataset[T]):
-    def __init__(self, trajectories: Sequence[T]) -> None:
+    def __init__(self, trajectories: Sequence[T], data_jit: str) -> None:
         self.trajectories = trajectories
+        self.data_jit = data_jit
 
     def __len__(self) -> int:
         return len(self.trajectories)
 
     def __getitem__(self, index: int) -> T:
-        return self.trajectories[index]
+        with data_jit_mode(self.data_jit):
+            return self.trajectories[index]
 
 
 def _worker_init(_: int) -> None:
@@ -53,6 +57,7 @@ def _keep_microbatch(items: list[T]) -> list[T]:
 def load_microbatches(
     trajectories: Sequence[T], microbatches: Sequence[Sequence[int]], *,
     workers: int = 0, prefetch_factor: int = 1, seed: int = 0,
+    data_jit: str = 'off',
 ) -> Iterator[Iterator[list[T]]]:
     """Load predetermined batches with bounded worker prefetch and explicit cleanup.
 
@@ -65,9 +70,10 @@ def load_microbatches(
         raise ValueError('prefetch_factor must be a positive integer')
     if type(seed) is not int:
         raise ValueError('seed must be an integer')
+    validate_data_jit(data_jit)
     generator = torch.Generator()
     generator.manual_seed(seed)
-    dataset = _TrajectorySequence(trajectories)
+    dataset = _TrajectorySequence(trajectories, data_jit)
     batch_sampler = [list(indices) for indices in microbatches]
     if workers:
         loader: DataLoader[T] = DataLoader(

@@ -3,6 +3,7 @@
 import json
 import multiprocessing
 import os
+import shutil
 import socket
 import time
 from dataclasses import replace
@@ -55,10 +56,11 @@ def _observed_prepare(task: batch.Task, result: socket.socket, output: Path) -> 
     return prepared
 
 
-def _observed_pack(output: Path, entry: CacheEntry, vocabulary: Vocabulary) -> CacheEntry:
+def _observed_pack(output: Path, entry: CacheEntry, vocabulary: Vocabulary,
+                   data_jit: str = 'off') -> CacheEntry:
     assert entry.storage == 'sqlite'
     _overlap(output, 'pack', entry.run_hash)
-    packed = batch._pack(output, entry, vocabulary)
+    packed = batch._pack(output, entry, vocabulary, data_jit)
     assert packed.storage == 'sqlite'
     assert packed.vocabulary_fingerprint == vocabulary.fingerprint()
     return packed
@@ -77,9 +79,10 @@ def _blocked_prepare(task: batch.Task, result: socket.socket, output: Path) -> b
     return batch._prepare(task, result, output)
 
 
-def _blocked_pack(output: Path, entry: CacheEntry, vocabulary: Vocabulary) -> CacheEntry:
+def _blocked_pack(output: Path, entry: CacheEntry, vocabulary: Vocabulary,
+                  data_jit: str = 'off') -> CacheEntry:
     _pause_second(output, 'pack', entry.run_hash)
-    return batch._pack(output, entry, vocabulary)
+    return batch._pack(output, entry, vocabulary, data_jit)
 
 
 def _bounded_prepare(task: batch.Task, result: socket.socket, output: Path) -> batch.PreparedTrajectory:
@@ -180,4 +183,31 @@ def test_owned_process_cleanup_and_resume(
     assert len(sql_blobs(config.output)) == 2
     assert not list(config.output.glob('*.jsonl.gz'))
     assert not list(config.output.glob('*.stage.*'))
+    _assert_no_owned_children(before)
+
+
+def test_derived_only_spawn_is_source_free_and_incremental(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cohort = make_cohort(tmp_path)
+    monkeypatch.setattr(batch, 'run_worker', cohort.replay)
+    assert batch.run(cohort.config)['summary']['succeeded'] == 2
+    original = sql_blobs(cohort.config.output)
+    shutil.rmtree(cohort.config.output / 'derived')
+    shutil.rmtree(cohort.inputs.directory)
+    shutil.rmtree(cohort.snapshot)
+    config = replace(cohort.config, batches=(), derived_only=True, workers=2)
+    before = {process.pid for process in multiprocessing.active_children()}
+    report = batch.run(config)
+    assert report['derived'] == dict(built=2, reused=0, total=2, missing=0)
+    timestamps = {path.name: path.stat().st_mtime_ns
+                  for path in (config.output / 'derived').glob('*.npz')}
+    assert len(timestamps) == 2
+    report = batch.run(config, resume=True)
+    assert report['derived'] == dict(built=0, reused=2, total=2, missing=0)
+    assert timestamps == {path.name: path.stat().st_mtime_ns
+                          for path in (config.output / 'derived').glob('*.npz')}
+    assert sql_blobs(config.output) == original
+    assert len(cohort.calls) == 2
+    assert len(list(load_dataset(config.output).trajectories)) == 2
     _assert_no_owned_children(before)

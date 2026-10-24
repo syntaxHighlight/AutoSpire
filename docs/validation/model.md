@@ -102,69 +102,40 @@ compilation:
 
 ## Trackio 本地监控
 
-默认使用精简监控，仅记录 9 条曲线：训练／验证 CE、验证完整动作准确率、战斗／非战斗
-准确率、最后一层实体表示趋同比例、全局梯度范数、裁剪比例和训练速度。
-默认探针只读取固定验证样本的最后一层表示，不运行训练集探针、候选解码、案例表或逐层分析。
-使用 `--diagnostics` 或 `logging.diagnostics: true` 才启用下文的完整诊断项。
-已有实验的历史曲线保留；精简设置影响重启后的新记录，新实验界面最清晰。
-
-当前 `configs/train/muon.yaml` 默认启用 Trackio、关闭 TensorBoard。安装依赖后运行：
+当前 `configs/train/scene-trace.yaml` 启用本地 Trackio、关闭 TensorBoard。
+训练自动启动看板，地址为 http://127.0.0.1:7860，项目为 `autospire`，
+数据保存在 `.local/training/trackio/`。`--no-live-dashboard` 只关闭自动启动；
+`--no-trackio` 关闭记录。已有服务保持运行，本次启动的服务随训练退出关闭。
+训练后可独立查看：
 
 ```sh
-uv run --project . python -u -m cli.train --stage imitation --config configs/train/muon.yaml
+TRACKIO_DIR="$PWD/.local/training/trackio" uv run --project . trackio show --project autospire --host 127.0.0.1
 ```
 
-训练自动启动看板，访问 http://127.0.0.1:7860。项目名为 `autospire`，数据默认保存在 `.local/training/trackio/`。
-已有本地 Trackio 服务时复用（应使用相同的存储目录），不会关闭它；本次训练启动的服务随训练退出关闭。
-训练后独立查看结果：`TRACKIO_DIR="$PWD/.local/training/trackio" uv run --project . trackio show --project autospire --host 127.0.0.1`。
-使用 `--no-dashboard` 或 `logging.dashboard: false` 关闭自动启动，仍继续记录数据。
-可在训练和独立看板命令中设置同一个 `TRACKIO_DIR` 改变本地存储位置。
-训练接入明确禁用环境变量中的远程 Space、Server、Bucket 和 webhook 目的地，不上传数据。
-run 名由输出目录名及绝对路径摘要组成；同目录续训接入同一 run，新输出目录创建新 run。
-默认参数保持旧 CLI 行为；使用 `--trackio` 显式开启，或使用当前 YAML。
-已运行的训练进程不会热加载新监控。旧 TensorBoard 日志没有自动导入，也无法补回未采集的诊断指标。
+| 页面 | 内容与频率 |
+| --- | --- |
+| Metrics / train | 每次成功更新的动作 CE、价值 BCE、教师强制选择及完整动作准确率 |
+| Metrics / optimization、optimizer | 加权总损失、裁剪前梯度范数、各优化器学习率 |
+| Metrics / evaluation | 每批完整自主评估的汇总，保留评估方案身份 |
+| System Metrics | 每次更新的吞吐、耗时、内存、批次规模、填充比例及进度；每局完成时的评估结局计数 |
+| Media & Tables | 完整评估的逐局角色、种子、结局、动作数、耗时、章节及章内楼层、错误 |
+| Alerts & Reports | 指标解释与每批自主评估摘要 |
 
-```yaml
-logging:
-  tensorboard: false
-  trackio: true
-  dashboard: true
-  diagnostics: false
-  log_every: 10
-  probe_every: 250
-  probe_samples: 64
-```
+学习曲线横轴为累计成功优化更新步；系统指标横轴为时间。无心跳、定时额外前向或
+自由解码评估。终端也显示教师强制准确率。
+准确率复用更新前同一次训练前向已有的选择正确性：选择分母只含多候选步骤，
+完整动作分母只含存在非强制选择的动作，且其全部非强制选择必须正确。
+没有适用选择时不记录准确率；不能将其理解为独立验证或自主生成完整动作的准确率。
+计数在设备端跨微批累加，更新结束后读取，不逐选择同步设备。
 
-以下为完整诊断模式的指标说明；默认只记录上述关键曲线。
+动作 CE 按有效完整动作平均；价值 BCE 先按位置、再按有标签轨迹平均。
+加权总损失仅用于优化诊断。更新吞吐和耗时不含之后的日志、检查点和自主评估；
+设备分配不等同于峰值显存。胜率分母包含超时和引擎错误，须同时查看局数与异常数。
 
-- 所有 Trackio 曲线使用累计优化步数；epoch 是诊断模式的附加指标。
-- `train/`：batch CE、裁剪前全局梯度范数、窗口裁剪比例和样本吞吐。
-  `gradient/`：各顶层模块裁剪前梯度范数；`update_ratio_sample/`：各模块首个有梯度参数
-  的实际更新范数／更新前参数范数，是参数抽样而非整个模块的更新比例。
-  学习率分别记录 Muon、AdamW；MPS 记录张量和驱动分配 MB，不等于峰值显存。
-- `validation/`：每轮完整验证，按 domain（战斗／非战斗）、phase 和真实动作类型分项，
-  记录样本数、非强制决策数、完整动作匹配率、合法随机基线及 token CE。
-  `choice/` 只统计多候选步骤，并拆分真实 token 为符号还是实体；准确率使用教师强制前缀，
-  与自由解码的完整动作准确率不同。战斗中的选牌按 context.round 归入战斗。
-- `probe/train`、`probe/validation`：每 250 步运行固定的 64 条样本。
-  分别对整个通过预检查的训练／验证来源做确定性蓄水池采样，扫描时只保留少量原始记录；
-  使用独立 RNG，固定数据和 split_seed 下重启／续训选样不变。
-  记录相同的分项评估，以及各编码层实体差异、相对差异、向量范数、差异小于 1e-5 的比例。
-  每个观察取首对身份不同的卡牌，同时记录有效配对数量；这是诊断抽样，不代表全量分布。
-  候选侧记录归一化熵、top-2 分数间隔、实体分数范围，以及近乎并列比例。
-  同身份卡牌等合法等价候选也可能同分，不能仅凭 tie 比例断言模型退化。
-- `cases/`：探针前 8 个样本的多候选步骤表，包含阶段、人类动作、自由解码动作、
-  教师强制前缀、候选名称及概率。不是最坏案例排名。
-- `probe/*/seconds` 单独记录诊断成本。探针无梯度、恢复模型模式和 Python／PyTorch／设备 RNG，
-  不改变优化过程。窗口吞吐排除探针和轮末验证；轮训练耗时仍包含探针和保存成本。
-
-`probe_every: 0` 关闭固定探针；分项全量验证仍然记录。Trackio 自动系统采集关闭，
-避免额外 Apple GPU 采集依赖，当前仅直接采集 PyTorch MPS 分配和训练吞吐。
-监控用于观察，不会因表示趋同自动中断训练或修改超参数。
-
-验证包含真实 Trackio 本地 SQLite 写入、表格、续训同一 run，以及开关监控后的 CPU
-模型权重逐元素一致性对照。监控和训练入口测试 54 项通过，本机 MPS 探针额外 1 项通过，
-确认模式及设备随机状态保留；ruff、mypy 通过。本地看板 HTTP 返回 200。
+Trackio 本地 SQLite 是看板的查询数据源，保留历史和续训身份；不额外导出日志副本。
+记录故障会提示并停用本次监控，不使已完成的训练更新失败。当前接入禁用远程目的地
+及自动系统采集，性能数据来自训练已有测量。已有历史曲线不删除，运行中的旧进程
+不会热加载新的监控结构。
 
 ## 历史结构：2026-10-05 门控关系传播与共享指针头
 

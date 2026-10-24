@@ -36,8 +36,8 @@ def _attached(step: TraceStep) -> TraceStep:
         relations=(*step.observation.relations, Relation(power.ref, 'effect_of', 'player'),
                    Relation(attribute.ref, 'attribute_of', power.ref)),
     )
-    space = ActionSpace('nested', {}, CardSelection({power.ref: 0, attribute.ref: 1}, 0, 1))
-    return TraceStep(observation, space, ('select_cards', attribute.ref, 'finish'))
+    # Attachments enrich their subjects; legal selection stays on real cards.
+    return replace(step, observation=observation)
 
 
 def _forced(step: TraceStep) -> TraceStep:

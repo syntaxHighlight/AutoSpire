@@ -15,39 +15,41 @@ mps:
 trace:
   architecture: scene-trace
   bucket_size: 128 # Shuffle, then sort windows of this many trajectories by Trace length.
-  batch_tokens: 4096 # Padded tokens per microbatch; an oversized trajectory runs alone.
-  accumulation_tokens: 16384 # Real tokens per update; 0 uses accumulation_steps instead.
+  batch_tokens: 6144 # Padded tokens per microbatch; an oversized trajectory runs alone.
+  accumulation_tokens: 12288 # Real tokens per update; 0 uses accumulation_steps instead.
   accumulation_steps: 4
 model:
   trace_backend: gdn2
   dimension: 128
-  owner_slots: 1 # One global interaction token per owner; 2 separates attribute summary.
   field_dimension: 0 # 0 follows Scene width; user may tune after acceptance.
   crystal_channels: 4 # Each flattened 11x11 convolution channel enters Scene as one token.
   heads: 4
-  summary_tokens: 2 # Trace width = dimension * summary_tokens = 256
+  summary_tokens: 4 # Concatenated Scene summary width = 128 * 4 = 512
+  trace_width: 0 # 0 follows summary width; a different width uses a bias-free Linear.
+  action_head_dimension: 256 # 0 follows Trace; e.g. 256 projects to a narrower action head.
+  value_head_dimension: 128 # 0 follows Trace; e.g. 128 projects to a narrower value head.
   trace_heads: 8
   scene_layers: 2
-  trace_layers: 2
+  trace_layers: 6
   scene_loops: 2
   trace_loops: 4
-  # 0: ceil((8/3 * width) / 8) * 8; effective defaults are 344 and 688.
+  # 0: ceil((8/3 * width) / 8) * 8, using the respective Scene/Trace width.
   scene_ffn_dimension: 0
   trace_ffn_dimension: 0
   max_entities: 4096
   max_action_tokens: 512
   max_trace_tokens: 32768
 training:
-  compile_query_head: false # Optional Inductor experiment; measure complete updates before enabling.
+  compile_targets: [scene, action_encoder, query_head] # Optional Inductor experiment; measure complete updates before enabling.
   scene_batch_size: 32 # Maximum Scenes in one Scene encoder group.
   scene_entity_slots: 8192 # Maximum padded Scene entities per group.
   scene_attention_cells: 4194304 # Maximum padded Scene attention cells per group.
   data_workers: 0 # Keep trajectory loading synchronous unless explicitly enabled.
-  prefetch_factor: 8 # Bounded microbatches prefetched per worker.
+  prefetch_factor: 16 # Bounded microbatches prefetched per worker.
   precision: bf16 # Autocast forward operations; retain FP32 master parameters.
   activation_checkpointing: true # Recompute activations; retain full history and depth.
-  batch_size: 8 # Maximum trajectories per microbatch, also capped by batch_tokens.
-  epochs: 1
+  batch_size: 16 # Maximum trajectories per microbatch, also capped by batch_tokens.
+  epochs: 4
   value_loss_weight: 1.0
   seed: 42
   device: mps

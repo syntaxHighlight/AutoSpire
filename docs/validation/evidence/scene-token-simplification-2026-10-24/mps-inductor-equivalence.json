@@ -1,0 +1,66 @@
+[
+  {
+    "precision": "fp32",
+    "device": "mps:0",
+    "backend": "inductor",
+    "targets": [
+      "scene",
+      "action_encoder",
+      "query_head"
+    ],
+    "activation_checkpointing": true,
+    "loss": 4.9580912590026855,
+    "value_loss": 0.6966539025306702,
+    "gradient_parameters_compared": 320,
+    "gradient_rtol_atol": [
+      0.002,
+      2e-05
+    ],
+    "max_gradient_absolute_difference": 3.5762786865234375e-07,
+    "max_gradient_relative_difference": 0.2561137080192566,
+    "aot_settings_restored": {
+      "donated_buffer": true,
+      "backward_pass_autocast": "same_as_forward"
+    },
+    "mps_current_allocated_bytes": 7354880,
+    "mps_driver_allocated_bytes": 20971520,
+    "source_sha256": {
+      "src/encoding/compilation.py": "29c7e90c6cfe63fd31251cdc34bcae1b00c9d17f0d92000bc6c992cfb8b4ad27",
+      "src/encoding/scene_encoder.py": "ee91e72a16ed3edb1fe31d94a62f15985feded878ca584ac91185f5fbd45ea64",
+      "src/policy/complete_action.py": "66c07ff9573bced0f8a148779c5444c244e7956c6c8204140c97e2efc0fd8810",
+      "src/policy/scene_trace.py": "0cb5be95294f0dfcc63a2ee7dfad62e81c3f479ce4848284591b4103ee8b28d7"
+    }
+  },
+  {
+    "precision": "bf16",
+    "device": "mps:0",
+    "backend": "inductor",
+    "targets": [
+      "scene",
+      "action_encoder",
+      "query_head"
+    ],
+    "activation_checkpointing": true,
+    "loss": 4.955887317657471,
+    "value_loss": 0.6966776251792908,
+    "gradient_parameters_compared": 320,
+    "gradient_rtol_atol": [
+      0.03,
+      0.003
+    ],
+    "max_gradient_absolute_difference": 0.0078125,
+    "max_gradient_relative_difference": 13732.91015625,
+    "aot_settings_restored": {
+      "donated_buffer": true,
+      "backward_pass_autocast": "same_as_forward"
+    },
+    "mps_current_allocated_bytes": 7354880,
+    "mps_driver_allocated_bytes": 20971520,
+    "source_sha256": {
+      "src/encoding/compilation.py": "29c7e90c6cfe63fd31251cdc34bcae1b00c9d17f0d92000bc6c992cfb8b4ad27",
+      "src/encoding/scene_encoder.py": "ee91e72a16ed3edb1fe31d94a62f15985feded878ca584ac91185f5fbd45ea64",
+      "src/policy/complete_action.py": "66c07ff9573bced0f8a148779c5444c244e7956c6c8204140c97e2efc0fd8810",
+      "src/policy/scene_trace.py": "0cb5be95294f0dfcc63a2ee7dfad62e81c3f479ce4848284591b4103ee8b28d7"
+    }
+  }
+]

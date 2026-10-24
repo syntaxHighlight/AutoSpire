@@ -34,10 +34,10 @@ def test_record_encoder_batches_backpropagates_and_preserves_pointer_rows() -> N
     assert not any(isinstance(m, (torch.nn.GRU, torch.nn.GRUCell)) for m in model.modules())
     result.summaries[..., 0].square().sum().backward()
     assert model.relation_bias.weight.grad is not None
-    assert model.relation_bias.weight.grad.abs().sum() > 0
+    assert model.owner_fusion[0].weight.grad.abs().sum() > 0
     assert model.fields.projections["attribute"].weight.grad is not None
     assert model.fields.relation_embedding.weight.grad is not None
-    assert model.fields.relation_embedding.weight.grad.abs().sum() > 0
+    assert model.block_projection.weight.grad.abs().sum() > 0
     assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
 
 
@@ -79,7 +79,7 @@ def test_resource_limit_fails_without_truncating_records() -> None:
         model([SceneInputAdapter().encode(obs)])
 
 
-def test_map_vectors_remain_separate_and_headers_preserve_unknown_status() -> None:
+def test_map_vectors_remain_separate_without_header_positions() -> None:
     combat = observations()[0]
     raw = json.loads((Path(__file__).parents[1] / "fixtures/protocol/map.json").read_text())
     map_obs = ObservationAdapter(game_build="24724944", ascension=0).encode(raw["before"])
@@ -90,20 +90,17 @@ def test_map_vectors_remain_separate_and_headers_preserve_unknown_status() -> No
     assert torch.count_nonzero(output.maps[~output.map_mask]) == 0
     assert all(not set(a) & set(b) for a, b in zip(output.references, output.map_references))
     assert output.block_headers.shape == (2, len(output.block_kinds), 16)
-    map_index = output.block_kinds.index("map_node")
-    assert not torch.equal(output.block_headers[0, map_index], output.block_headers[1, map_index])
+    assert output.block_kinds == ()
 
 
-def test_attachment_cross_links_are_encoded() -> None:
+def test_attachment_cross_links_are_rejected() -> None:
     obs = observations()[0]
     source = next(e.ref for e in obs.entities if e.entity_type == "attribute")
     target = next(e.ref for e in obs.entities if e.entity_type == "context")
     changed = replace(obs, relations=(*obs.relations, Relation(source, "owned_by", target)))
     model = SceneInputEncoder(Vocabulary.from_observations([changed]), dimension=16).eval()
-    with torch.no_grad():
-        original = model([SceneInputAdapter().encode(obs)])
-        actual = model([SceneInputAdapter().encode(changed)])
-    assert not torch.allclose(original.records, actual.records)
+    with pytest.raises(ProtocolError, match="attachment cross-links"):
+        model([SceneInputAdapter().encode(changed)])
 
 
 @pytest.mark.parametrize("change", ["direction", "type", "ownership"])
@@ -121,7 +118,7 @@ def test_attention_preserves_relation_direction_type_and_ownership(change: str) 
         ))
         source = obs
     else:
-        edge = Relation("player", "owned_by", "context")
+        edge = Relation("player", "candidate_for", "context")
         source = replace(obs, relations=(*obs.relations, edge))
         altered = (replace(edge, source=edge.target, target=edge.source) if change == "direction"
                    else replace(edge, kind="offered_by"))
@@ -136,7 +133,7 @@ def test_attention_preserves_relation_direction_type_and_ownership(change: str) 
     assert not torch.allclose(left.records[0], right.records[0, order])
 
 
-def test_nested_attachments_remain_addressable_and_affect_summaries() -> None:
+def test_nested_attachments_are_internal_and_affect_summaries() -> None:
     torch.manual_seed(19)
     obs = observations()[0]
     parent = next(e for e in obs.entities if e.entity_type == "attribute")
@@ -149,11 +146,8 @@ def test_nested_attachments_remain_addressable_and_affect_summaries() -> None:
     model = SceneInputEncoder(Vocabulary.from_observations([nested]), dimension=16,
                               heads=2, layers=2)
     result = model([scene])
-    expected = tuple(e.ref for root in scene.records for e in root.entities[1:]
-                     if e.entity_type != 'attribute' or e.ref == parent.ref)
-    assert result.attachment_references == (expected,)
-    assert child.ref not in expected and parent.ref in expected
-    assert result.attachments.shape == (1, len(expected), 16)
+    assert result.attachment_references == ((),)
+    assert result.attachments.shape == (1, 0, 16)
     result.summaries[..., 0].sum().backward()
     gradient = model.fields.projections["attribute"].weight.grad
     assert isinstance(gradient, torch.Tensor)
@@ -203,7 +197,7 @@ def test_shared_stack_loops_preserve_all_passes_in_gradient_graph() -> None:
     actual.summaries[..., 0].sum().backward()
     assert all(value.grad is not None and value.grad.abs().sum() > 0 for value in intermediates)
     assert looped.relation_bias.weight.grad is not None
-    assert looped.relation_bias.weight.grad.abs().sum() > 0
+    assert looped.owner_fusion[0].weight.grad.abs().sum() > 0
 
 
 def test_relation_attention_eval_fastpath_matches_training() -> None:

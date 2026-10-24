@@ -74,7 +74,10 @@ TileLang 使用其官方
 选择共享存储的 simdgroup FP32 GEMM，以实际 M4 Pro 验证为依据，不将官方 M5 FP16
 完整矩阵块的性能快照外推到本项目。形状以物理 tile 补齐，逻辑块长及实际 Dk 缩放不变。
 时间维按 `1、2、3、4、6、8、12…` 个 chunk 分桶，packing 和前后向工作区共用桶尺寸，
-使同桶的不同真实长度复用 TileLang 内核。新增 padding 保持状态不变，输出及输入梯度
+控制 padding 与工作区大小。2026-10-24 起，批量、chunk 数量及 packed 序列数量改为
+TileLang 运行时尺寸；项目内 Metal 启动适配器绑定张量形状、标量参数和启动网格，
+使不同容量桶也能复用内核。tile 长度及 key/value 物理宽度仍为编译参数；不修改
+安装目录中的 TileLang，也不提供跨进程编译产物缓存。新增 padding 保持状态不变，输出及输入梯度
 裁回真实长度。工作区形状变化通过新的 custom op 名称隔离旧 AOT 缓存，不改变模型权重格式。
 验收见 [TileLang 重构记录](../validation/gdn2-tilelang.md)。
 

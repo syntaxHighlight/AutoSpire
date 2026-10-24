@@ -1,13 +1,18 @@
 """Map updates share the normal Scene encoding and keep legal destinations addressable."""
 
+import importlib.util
 import json
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
+import pytest
 import torch
 
-from encoding.arrays import ArraySceneInput
-from encoding.map_input import scene_map_input
+from encoding.array_kernels import data_jit_mode
+from encoding.arrays import ArrayDecimal, ArrayNumber, ArraySceneInput
+from encoding.map_input import cache_map_input, prepare_cached_map_input, scene_map_input
 from encoding.scene_encoder import SceneInputEncoder
 from encoding.scene_input import BLOCK_ORDER, BlockStatus, SceneInputAdapter
 from encoding.tensors import EntityEncoder, Vocabulary, collate
@@ -126,3 +131,84 @@ def test_invisible_map_is_distinct_and_local_subtrees_keep_exact_relations() -> 
     vectors = model.forward_arrays([unseen, local])
     assert vectors.map_references[0] == ()
     assert destination in vectors.map_references[1]
+
+
+def _assert_array_scene(actual: ArraySceneInput, expected: ArraySceneInput) -> None:
+    assert actual.references == expected.references
+    assert actual.vocabulary_fingerprint == expected.vocabulary_fingerprint
+    assert actual.scene_type == expected.scene_type
+    for field in ('relations', 'block_states', 'block_ids', 'record_indices',
+                  'map_indices', 'attachment_indices'):
+        assert torch.equal(getattr(actual, field), getattr(expected, field))
+    assert actual.groups.keys() == expected.groups.keys()
+    for kind, group in actual.groups.items():
+        reference = expected.groups[kind]
+        assert torch.equal(group.locations, reference.locations)
+        assert torch.equal(group.categories, reference.categories)
+        assert group.numbers.keys() == reference.numbers.keys()
+        for field, number in group.numbers.items():
+            original = reference.numbers[field]
+            assert torch.equal(number.status, original.status)
+            if isinstance(number, ArrayNumber):
+                assert isinstance(original, ArrayNumber)
+                assert torch.equal(number.values, original.values)
+            else:
+                assert isinstance(original, ArrayDecimal)
+                assert torch.equal(number.coefficient, original.coefficient)
+                assert torch.equal(number.sign, original.sign)
+                assert torch.equal(number.scale, original.scale)
+
+
+@pytest.mark.parametrize('backend', [
+    'off', pytest.param('numba', marks=pytest.mark.skipif(
+        importlib.util.find_spec('numba') is None, reason='optional Numba extra absent')),
+])
+def test_cached_map_layouts_follow_actual_history_without_rebuilding(backend: str) -> None:
+    observation = map_observation()
+    modified = replace(observation, entities=tuple(
+        replace(entity, numbers={**entity.numbers, 'act': Number(2, Availability.KNOWN)})
+        if entity.entity_type == 'context' else entity for entity in observation.entities))
+    invisible = replace(observation, entities=tuple(
+        entity for entity in observation.entities if entity.entity_type in {'context', 'player'}),
+        relations=())
+    vocabulary = Vocabulary.from_observations([observation])
+    sources = [ArraySceneInput.from_scene(SceneInputAdapter().encode(source), vocabulary)
+               for source in (observation, modified, invisible)]
+    with data_jit_mode(backend):
+        cached = [cache_map_input(source, vocabulary, required_refs=('map:0:3:0',))
+                  for source in sources]
+    # Include new trace starts, repeats, an invisible map and a static act update.
+    for order in ((0, 0, 2, 0, 1, 1, 0), (1, 0, 1), (0,), (2, 0)):
+        previous = None
+        for index in order:
+            expected, version = scene_map_input(
+                sources[index], vocabulary, previous, required_refs=('map:0:3:0',))
+            with (patch('encoding.map_input.map_version', side_effect=AssertionError('rebuild')),
+                  patch('encoding.map_input.map_selection', side_effect=AssertionError('prune'))):
+                actual = prepare_cached_map_input(cached[index], previous)
+            _assert_array_scene(actual.scene, expected)
+            assert actual.version == version
+            assert actual.source is sources[index]
+            previous = version
+    assert prepare_cached_map_input(cached[0], None).scene is sources[0]
+
+
+def test_legal_map_attachment_keeps_its_root_and_exact_decimal_fields() -> None:
+    observation = map_observation()
+    destination = 'map:0:3:0'
+    detail = Entity('legal-map-detail', 'attribute', {'kind': 'terrain', 'source': 'visible'},
+                    {'amount': Number(Decimal('-7922816251426433759354395033.5'))})
+    observation = replace(observation, entities=(*observation.entities, detail),
+                          relations=(*observation.relations,
+                                     Relation(detail.ref, 'attribute_of', destination)))
+    vocabulary = Vocabulary.from_observations([observation])
+    arrays = ArraySceneInput.from_scene(SceneInputAdapter().encode(observation), vocabulary)
+    cached = cache_map_input(arrays, vocabulary, required_refs=(detail.ref,))
+    local = prepare_cached_map_input(cached, cached.version).scene
+    assert destination in local.references and detail.ref in local.references
+    field = local.groups['attribute'].numbers['amount']
+    source = arrays.groups['attribute'].numbers['amount']
+    assert isinstance(field, ArrayDecimal) and isinstance(source, ArrayDecimal)
+    for name in ('coefficient', 'sign', 'scale', 'status'):
+        assert torch.equal(getattr(field, name), getattr(source, name))
+    assert local.groups['context'] is arrays.groups['context']

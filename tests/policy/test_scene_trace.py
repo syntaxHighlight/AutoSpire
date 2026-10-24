@@ -147,7 +147,7 @@ def test_map_updates_do_not_consume_static_history_capacity():
     assert torch.isfinite(model.loss(model.encode([[step, changed]])))
 
 
-def test_legal_attached_object_remains_addressable():
+def test_direct_attachment_action_reference_is_rejected():
     from dataclasses import replace
 
     from game.actions import CardSelection
@@ -163,9 +163,10 @@ def test_legal_attached_object_remains_addressable():
     space = ActionSpace('test', {}, CardSelection({attachment.ref: 0}, 0, 1))
     step = TraceStep(observation, space, ('select_cards', attachment.ref, 'finish'))
     model = policy(step)
-    scores = model.score(model.encode([[step]]), [('select_cards',)], [space])
-    assert attachment.ref in scores.tokens[0]
-    assert torch.isfinite(scores.logits).all()
+    from game.observation import ProtocolError
+
+    with pytest.raises(ProtocolError, match='attachment'):
+        model.encode([[step]])
 
 
 def test_all_existing_action_modes_train_and_decode_through_history_policy():

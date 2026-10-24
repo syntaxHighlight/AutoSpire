@@ -1,0 +1,57 @@
+BASELINE SOURCES: /tmp/autospire-scene-token-baseline/tree/src/training/config.py /tmp/autospire-scene-token-baseline/tree/src/training/trainer.py /tmp/autospire-scene-token-baseline/tree/src/replay/jobs/batch.py
+FFFFFF                                                                   [100%]
+=================================== FAILURES ===================================
+__________ test_default_training_uses_the_current_trace_configuration __________
+/Users/unlikely/projects/AutoSpire/tests/cli/test_training_cli.py:122: in test_default_training_uses_the_current_trace_configuration
+    assert (args.bucket_size, args.batch_tokens, args.batch_size) == (128, 4096, 8)
+E   assert (128, 6144, 16) == (128, 4096, 8)
+E
+E     At index 1 diff: 6144 != 4096
+E     Use -v to get more diff
+__________ test_resume_preserves_finished_rows_and_original_metadata ___________
+/Users/unlikely/projects/AutoSpire/tests/replay/jobs/test_runs.py:89: in test_resume_preserves_finished_rows_and_original_metadata
+    report = batch.run_batch(config, tmp_path, resume=True)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/tmp/autospire-scene-token-baseline/tree/src/replay/jobs/batch.py:130: in run_batch
+    report = _run_locked(config, root, on_progress=on_progress, resume=resume)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/tmp/autospire-scene-token-baseline/tree/src/replay/jobs/batch.py:180: in _run_locked
+    snapshot = Path(previous_run['snapshot'])
+                    ^^^^^^^^^^^^^^^^^^^^^^^^
+E   KeyError: 'snapshot'
+____________ test_example_yaml_cli_override_and_resolved_roundtrip _____________
+/Users/unlikely/projects/AutoSpire/tests/training/test_loop_config.py:16: in test_example_yaml_cli_override_and_resolved_roundtrip
+    assert (args.dimension, args.scene_layers, args.trace_layers) == (128, 2, 2)
+E   assert (128, 2, 6) == (128, 2, 2)
+E
+E     At index 2 diff: 6 != 2
+E     Use -v to get more diff
+_______ test_default_config_has_explicit_training_and_evaluation_choices _______
+/Users/unlikely/projects/AutoSpire/tests/training/test_model_analysis.py:19: in test_default_config_has_explicit_training_and_evaluation_choices
+    assert config.trace_dimension == 256
+E   AssertionError: assert 512 == 256
+E    +  where 512 = SceneTraceConfig(vocabulary=Vocabulary(categories={'attribute:source': ('instance', 'keyword', 'preview', 'visible'), ..._dimension=128, trace_backend='gdn2', gdn2_heads=8, gdn2_key_dimension=32, gdn2_value_dimension=32, gdn2_chunk_size=32).trace_dimension
+___________ test_joint_training_checkpoint_resumes_both_tasks[fp32] ____________
+/Users/unlikely/projects/AutoSpire/tests/training/test_value_training.py:252: in test_joint_training_checkpoint_resumes_both_tasks
+    assert resumed['signature']['compile_query_head'] is False
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   KeyError: 'compile_query_head'
+___________ test_joint_training_checkpoint_resumes_both_tasks[bf16] ____________
+/Users/unlikely/projects/AutoSpire/tests/training/test_value_training.py:252: in test_joint_training_checkpoint_resumes_both_tasks
+    assert resumed['signature']['compile_query_head'] is False
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   KeyError: 'compile_query_head'
+=============================== warnings summary ===============================
+../../../../Users/unlikely/projects/AutoSpire/.venv/lib/python3.12/site-packages/_pytest/config/__init__.py:1345
+  /Users/unlikely/projects/AutoSpire/.venv/lib/python3.12/site-packages/_pytest/config/__init__.py:1345: PytestAssertRewriteWarning: Module already imported so cannot be rewritten; anyio
+    self._mark_plugins_for_rewrite(hook, disable_autoload)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/cli/test_training_cli.py::test_default_training_uses_the_current_trace_configuration
+FAILED tests/replay/jobs/test_runs.py::test_resume_preserves_finished_rows_and_original_metadata
+FAILED tests/training/test_loop_config.py::test_example_yaml_cli_override_and_resolved_roundtrip
+FAILED tests/training/test_model_analysis.py::test_default_config_has_explicit_training_and_evaluation_choices
+FAILED tests/training/test_value_training.py::test_joint_training_checkpoint_resumes_both_tasks[fp32]
+FAILED tests/training/test_value_training.py::test_joint_training_checkpoint_resumes_both_tasks[bf16]
+6 failed, 1 warning in 2.65s

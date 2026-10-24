@@ -225,6 +225,54 @@ def test_interrupted_games_resume_before_training_and_preserve_global_update_ste
         torch.testing.assert_close(value, epoch_two['model'][name], rtol=0, atol=0)
 
 
+@pytest.mark.parametrize('changed,expected_games', [
+    (['--eval-timeout', '900', '--eval-request-timeout', '15'], 5),
+    (['--eval-games', '2'], 10),
+    (['--eval-every-epochs', '2'], 0),
+    (['--no-eval-enabled'], 0),
+])
+def test_interrupted_games_accept_new_evaluation_config_without_repeating_training(
+    workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
+    changed: list[str], expected_games: int,
+) -> None:
+    _, output, args = workflow
+    args += ['--epochs', '1']
+    games = NativeGames([], interrupt_once=True)
+    monkeypatch.setattr(game_evaluation, 'evaluate_games', games.evaluate)
+    assert train.main(args) == 130
+    checkpoint = output / 'checkpoints/trace-latest.pt'
+    interrupted = torch.load(checkpoint, weights_only=True)
+    journal, = (output / 'evaluations').glob('*/evaluation.json')
+    partial = journal.read_bytes()
+    starts = len(games.starts)
+    # Runtime fields recorded by existing checkpoints are also ignored.
+    interrupted['signature'].update(eval_games=1, eval_timeout=1800., eval_enabled=True,
+                                    evaluation_engine='previous-engine')
+    torch.save(interrupted, checkpoint)
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError('resume repeated an already completed training update')
+
+    monkeypatch.setattr(trainer, 'update', forbidden)
+    assert train.main(args + ['--resume', 'latest', *changed]) == 0
+    completed = torch.load(checkpoint, weights_only=True)
+    assert completed['epoch'] == completed['global_updates'] == 1
+    for actual, saved in zip(completed['optimizers'], interrupted['optimizers'], strict=True):
+        assert actual['param_groups'] == saved['param_groups']
+        torch.testing.assert_close(actual['state'], saved['state'], rtol=0, atol=0)
+    assert journal.read_bytes() == partial
+    assert len(games.starts) - starts == expected_games
+    epoch = completed['report']['epochs'][0]
+    if expected_games:
+        assert epoch['autonomous_evaluation']['complete']
+        assert epoch['autonomous_evaluation']['metrics']['games'] == expected_games
+        assert Path(epoch['autonomous_evaluation']['results_path']) != journal
+    else:
+        assert epoch['autonomous_evaluation'] is None
+    assert not any(key.startswith('eval_') or key == 'evaluation_engine'
+                   for key in completed['signature'])
+
+
 def test_independent_evaluate_uses_requested_epoch_checkpoint_without_training(
     workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -341,6 +389,37 @@ def test_training_checkpoints_reject_other_trace_backend_without_writes_or_engin
     assert all(path.read_bytes() == contents for path, contents in original.items())
 
 
+@pytest.mark.parametrize('changed', ['data', 'optimizer', 'format', 'structure'])
+def test_runtime_flexibility_still_rejects_incompatible_training_state(
+    workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch, changed: str,
+) -> None:
+    _, output, args = workflow
+    args += ['--no-eval-enabled', '--epochs', '1']
+    assert train.main(args) == 0
+    checkpoint = output / 'checkpoints/trace-latest.pt'
+    state = torch.load(checkpoint, weights_only=True)
+    if changed == 'data':
+        state['fingerprint'] = 'different-training-data'
+    elif changed == 'optimizer':
+        state['signature']['lr'] *= 2
+    elif changed == 'structure':
+        state['report']['config']['trace_width'] = 96
+    else:
+        state['version'] = 'future-incompatible-format'
+    torch.save(state, checkpoint)
+    before = {path: path.read_bytes() for path in (
+        checkpoint, output / 'run-config.json', output / 'bootstrap-metrics.json')}
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError('incompatible checkpoint launched training or evaluation')
+
+    monkeypatch.setattr(trainer, 'update', forbidden)
+    monkeypatch.setattr(game_evaluation, 'prepare_engine', forbidden)
+    with pytest.raises(ValueError, match='incompatible trace training checkpoint'):
+        train.main(args + ['--resume', 'latest', '--eval-enabled'])
+    assert all(path.read_bytes() == contents for path, contents in before.items())
+
+
 @pytest.mark.parametrize('saved_phase', ['finalize', 'training'])
 def test_finalize_resume_does_not_repeat_updates_or_completed_games(
     workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch, saved_phase: str,
@@ -377,7 +456,9 @@ def test_finalize_resume_does_not_repeat_updates_or_completed_games(
     monkeypatch.setattr(trainer, '_atomic_checkpoint', original_save)
     monkeypatch.setattr(trainer, 'update', forbidden)
     monkeypatch.setattr(game_evaluation, 'run_games', forbidden)
-    assert train.main(args + ['--resume', 'latest']) == 0
+    monkeypatch.setattr(game_evaluation, 'prepare_engine', forbidden)
+    assert train.main(args + ['--resume', 'latest', '--eval-games', '2',
+                             '--eval-every-epochs', '3', '--eval-timeout', '900']) == 0
     completed = torch.load(checkpoint, weights_only=True)
     report = json.loads((output / 'bootstrap-metrics.json').read_text())
     assert json.loads(json.dumps(completed['report'])) == report

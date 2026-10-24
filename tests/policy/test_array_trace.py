@@ -14,10 +14,10 @@ from encoding.arrays import ArraySceneInput
 from encoding.owner_layout import OwnerLayout, prepare_owner_layout
 from encoding.prepared import PreparedSceneInput
 from encoding.scene_encoder import SceneVectors
-from encoding.scene_input import BLOCK_ORDER, SceneInput, SceneInputAdapter
+from encoding.scene_input import SceneInput, SceneInputAdapter
 from encoding.tensors import Vocabulary
 from game.action_structure import ActionStructure
-from game.actions import ActionSpace, CardSelection
+from game.actions import ActionSpace
 from game.observation import Entity, ObservationAdapter, ProtocolError, Relation, integer
 from policy.scene_trace import (
     _SCENE_BATCH_ATTENTION_CELLS,
@@ -77,8 +77,7 @@ def _trajectories() -> tuple[tuple[TraceStep, ...], ...]:
         step.observation, entities=(*step.observation.entities, power, attribute),
         relations=(*step.observation.relations, Relation(power.ref, 'effect_of', 'player'),
                    Relation(attribute.ref, 'attribute_of', power.ref))),
-        ActionSpace('array-attached', {}, CardSelection({power.ref: 0, attribute.ref: 1}, 0, 1)),
-        ('select_cards', attribute.ref, 'finish'))
+        step.space, step.action)
     observations, spaces, actions = examples()
     return ((mapped, dynamic, absent, mapped, topology, attached, _step('terminal')),
             (_larger(step, 70), step),
@@ -274,8 +273,7 @@ def test_array_buckets_obey_full_entity_and_attention_budgets() -> None:
     arrays = [array_trace_step(step, model.vocabulary) for step in (small, large)] * 34
     array_scenes = [step.array_scene for step in arrays]
     layouts = [prepare_owner_layout(step.array_scene, model.vocabulary,
-                                   referenced_refs=step.structure.references,
-                                   owner_slots=model.policy_config.owner_slots) for step in arrays]
+                                   referenced_refs=step.structure.references) for step in arrays]
     counts = [layout.interaction_count for layout in layouts]
     scenes = [SceneInputAdapter().encode(step.observation) for step in (small, large)] * 34
     assert _scene_batches(array_scenes, summary_tokens=2, heads=2, counts=counts) == _scene_batches(
@@ -290,7 +288,7 @@ def test_array_buckets_obey_full_entity_and_attention_budgets() -> None:
         entities = (max(layout.interaction_count for layout in layouts)
                     if padded_entities is None else padded_entities)
         assert all(layout.interaction_count <= entities for layout in layouts)
-        batches.append((len(inputs), entities, entities + len(BLOCK_ORDER) + 1 + 2))
+        batches.append((len(inputs), entities, entities + 2))
         return original(inputs, padded_entities=padded_entities, layouts=layouts)
 
     with (patch.object(model.scene, 'forward_arrays', side_effect=capture),
@@ -306,7 +304,7 @@ def test_array_buckets_obey_full_entity_and_attention_budgets() -> None:
     for item, layout, refs, step in zip(array_scenes, layouts, memory.references, arrays, strict=True):
         assert set(refs) <= set(item.references)
         assert set(layout.record_references + layout.attachment_references) <= set(refs)
-        assert not {item.references[i] for i in layout.field_indices} & set(refs)
+        assert set(refs) <= {item.references[i] for i in layout.main_indices}
         assert set(step.structure.references) <= set(refs)
 
 

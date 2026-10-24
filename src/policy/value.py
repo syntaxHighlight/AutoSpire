@@ -50,11 +50,14 @@ def terminal_result(observation: Observation | ArraySceneInput,
 
 
 class ValueHead(nn.Module):
-    def __init__(self, dimension: int) -> None:
+    def __init__(self, dimension: int, input_dimension: int | None = None) -> None:
         super().__init__()
+        input_dimension = dimension if input_dimension is None else input_dimension
+        self.input = (nn.Identity() if input_dimension == dimension else
+                      nn.Linear(input_dimension, dimension, bias=False))
         self.hidden = SwiGLU(dimension)
         self.output = nn.Linear(dimension, 4)
 
     def forward(self, hidden: Tensor) -> Tensor:
-        result: Tensor = self.output(self.hidden(hidden))
+        result: Tensor = self.output(self.hidden(self.input(hidden)))
         return result

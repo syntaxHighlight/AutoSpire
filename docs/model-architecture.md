@@ -2,7 +2,7 @@
 
 规格于 2026-10-20 确认，实施验收见[任务集](../.scratch/complete-action-policy/spec.md)。本文件取代 v5 中逐子动作历史、固定符号分类、独立地图 Trace 块和仅动作监督的条款；决策依据见 [ADR 0008](adr/0008-complete-action-policy.md)。测试及实验结果以任务记录为准，不沿用旧架构的资源或质量结论。
 
-2026-10-23 输入和执行布局更新为 `scene-trace-v8`，见 [ADR 0010](adr/0010-model-input-compute.md)。普通 attribute 按直接 owner 聚合，水晶球的完整棋盘卷积通道展平为多个 token，与公共资源 token 一起 进入共享 Scene Transformer，动作使用 tool／x／y 条件分解；训练采用候选分桶归约及 packed GDN-2。下文保留 Scene／Trace、完整动作与价值的公共契约，具体布局以下述更新为准。
+2026-10-24 普通 Scene 更新为 `scene-trace-v9`，见 [ADR 0011](adr/0011-scene-subject-tokens.md)。四类附件聚合到直接所属对象，区块状态并入 context，移除 owned_by 学习偏置；新增可配置 Trace 宽度。水晶、完整动作与 packed GDN-2 契约继续沿用 [ADR 0010](adr/0010-model-input-compute.md)。
 
 ## 输入与真实观察
 
@@ -14,11 +14,13 @@
 
 ## Scene 与 Trace
 
-普通 Scene 将对象主体、必要独立附件、可选对象属性摘要槽、区块状态头和摘要放入同一双向 Transformer。可折叠 attribute 作为直接 owner 的内部字段批量聚合；必要合法目标与跨边仍独立。各原生关系对注意力 logits 添加按类型、方向区分的 head bias。Scene 使用 Post-LayerNorm、无 bias SwiGLU 和零 dropout，保留可变对象表示供输出头与动作编码读取。
+普通 Scene 将主体对象和摘要放入同一双向 Transformer。attribute、Power、CardEffect、Intent 先按直接归属自底向上聚合，按类型分别求和，再将汇总、数量、存在信息与主体融合为残差。每个主体一个位置；附件没有独立动作指针，也不因引用恢复独立位置。未支持的附件动作引用与非归属跨边明确报错。
 
-起步 Scene 为 128 维、4 heads、2 个独立层循环 2 次。两个摘要按固定索引直接拼接成一个 256 维 Trace 输入，不排序、不求平均、不另加摘要投影。FFN 默认取宽度的 8/3 并向上舍入到 8 的倍数，可配置覆盖。分桶预算限制单批计算，不表示机制容量；超大单场景独立编码，不截断。
+15 个区块状态按固定顺序编码、拼接并投影到 context。保留根区块身份与 prompt。owned_by 不进入学习偏置；候选、地图连接、提供者等主体关系继续区分类型和方向。Scene 使用 Post-LayerNorm、无 bias SwiGLU 和零 dropout。
 
-Trace 使用 Llama decoder 层、因果 SDPA、RoPE(theta=10000)、Pre-RMSNorm(eps=1e-6) 和无 bias SwiGLU，不创建语言模型词表头。起步为 256 维、8 heads、4 个独立层循环 2 次。每次循环共享整组参数，保持因果及 padding mask；循环结束后应用最终 RMSNorm。循环增加计算、激活与 KV 缓存，不增加该组可训练参数。
+当前训练 YAML 的 Scene 为 128 维、4 heads、2 层循环 2 次，4 个摘要按固定顺序拼接为 512 维。`trace_width=0` 默认采用拼接宽度；显式宽度不同时经无 bias Linear，等宽使用 Identity。普通与水晶摘要共用该适配，完整 Action 直接输出实际 Trace 宽度。FFN 默认取实际宽度的 8/3 并向上舍入到 8 的倍数。分桶预算按主体与摘要位置计算；超大单场景保持完整。
+
+Trace 使用 Llama decoder 层、因果 SDPA、RoPE(theta=10000)、Pre-RMSNorm(eps=1e-6) 和无 bias SwiGLU，不创建语言模型词表头。宽度由实际 Trace 配置决定，层数、heads 和循环数独立配置。每次循环共享整组参数，保持因果及 padding mask；循环结束后应用最终 RMSNorm。循环增加计算、激活与 KV 缓存，不增加该组可训练参数。
 
 历史严格为 Scene、完整 Action 交替；一个真实决策恰有两个位置。地图节点、动作内部参数及停止事件不增加位置。完整轨迹以最后一个 Action 结束；等待动作的在线历史可暂以 Scene 结束。teacher forcing 先独立编码各 Scene，再 gather 示范对象构造 Action，最后并行执行因果 Trace。当前 Action 输入不能影响预测它的 Scene 输出，未来观察及动作也不能影响此前输出。
 
@@ -29,6 +31,11 @@ Trace 使用 Llama decoder 层、因果 SDPA、RoPE(theta=10000)、Pre-RMSNorm(e
 普通动作按操作、源对象、必要目标推进。操作采用可学习 embedding，对象采用当前 Scene 表示，统一匹配候选；不保留独立操作分类头，不展开命令参数笛卡尔积。Trace 上下文和角色初始化查询，一层多头 cross-attention 读取当前 Scene 全部有效可寻址对象，再通过残差 SwiGLU 和已选表示更新查询。读取范围与合法选择范围分别处理，读取注意力和候选评分使用独立参数，不更新 Scene 对象。
 
 一个完整动作只执行一次 Scene／Trace 上下文计算；输出头内部允许随普通动作前缀条件计算。无需目标和唯一合法后继由原生语法补齐，不制造监督选择。
+
+动作头和价值头宽度可分别通过 `action_head_dimension`、`value_head_dimension` 配置，0 表示跟随 Trace。
+宽度不同时，Trace 输出经各分支独立线性投影后进入对应头部；等宽时使用恒等映射。
+动作头的对象投影、读取、前缀更新和评分均使用动作头宽度，该宽度须能被 `trace_heads` 整除。
+完整动作编码器接收动作头宽度的组件，仍输出 Trace 宽度的历史 token；历史长度和因果语义保持不变。
 
 多选进入选择阶段后一次计算所有对象和停止分数。之后分数固定，仅屏蔽已选对象并更新数量约束：未满足最小数量屏蔽停止，达到最大数量强制停止，允许取消时可在开始停止，开始选择后仍遵守最低数量。保留原生提交顺序，不枚举子集或排列，不设数量头或固定槽位。
 

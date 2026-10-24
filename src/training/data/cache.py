@@ -2,7 +2,6 @@
 
 import gzip
 import hashlib
-import inspect
 import json
 import os
 import tempfile
@@ -21,6 +20,7 @@ from policy.scene_trace import PolicyStep, TraceStep, scene_reference_table
 
 CACHE_SCHEMA = 'autospire-preprocessed-trajectories-v2'
 PREPROCESSING_VERSION = 'continuous-retained-actions-automatic-origin-v1'
+REFERENCE_LAYOUT_VERSION = 'scene-reference-order-v1'
 
 
 @dataclass(frozen=True)
@@ -80,28 +80,11 @@ def _step_inputs(step: TraceStep
     return scene, structure, path, references
 
 
-def code_version(paths: Sequence[str]) -> str:
-    """Pin validation implementations as well as their declared schema versions."""
-    root = Path(__file__).parents[2]
-    digest = hashlib.sha256()
-    for name in paths:
-        digest.update(name.encode())
-        digest.update((root / name).read_bytes())
-    return digest.hexdigest()
-
-
 def preprocessing_version() -> dict[str, str]:
+    """Bump the relevant declared version when stored input semantics change."""
     return dict(format=CACHE_SCHEMA, actions=ACTION_STRUCTURE_SCHEMA, scene=SCENE_INPUT_SCHEMA,
                 prepared=PREPARED_INPUT_SCHEMA,
-                reference_layout=hashlib.sha256(
-                    inspect.getsource(scene_reference_table).encode()).hexdigest(),
-                semantics=PREPROCESSING_VERSION, implementation=code_version((
-                    'game/action_structure.py', 'game/actions.py', 'game/observation.py',
-                    'game/wire.py', 'game/numbers.py', 'encoding/scene_input.py',
-                    'encoding/tensors.py', 'encoding/prepared.py', 'encoding/arrays.py',
-                    'training/data/dataset.py', 'training/data/cache.py',
-                    'training/data/sql_cache.py', 'training/data/binary_cache.py',
-                    'training/batching.py')))
+                reference_layout=REFERENCE_LAYOUT_VERSION, semantics=PREPROCESSING_VERSION)
 
 
 def identity(row: dict[str, Any], evidence: bytes, versions: dict[str, str], *,
@@ -309,8 +292,10 @@ def write_trajectory(directory: Path, key: str, run_hash: str,
 def read_trajectory(directory: Path, entry: CacheEntry) -> tuple[PolicyStep, ...]:
     if entry.payload_format == 'arrays-v1':
         from training.data.binary_cache import read_binary_trajectory
+        from training.data.derived_cache import read_derived_trajectory
 
-        return read_binary_trajectory(directory, entry)
+        derived = read_derived_trajectory(directory, entry)
+        return derived if derived is not None else read_binary_trajectory(directory, entry)
     return _read_trajectory(directory, entry)[0]
 
 

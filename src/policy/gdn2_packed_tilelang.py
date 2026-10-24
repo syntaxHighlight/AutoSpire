@@ -29,7 +29,8 @@ from policy.gdn2_tilelang import (
 
 
 @lru_cache(maxsize=64)
-def _state_scan(bh: int, n: int, c: int, k: int, v: int, sequences: int) -> Kernel:
+def _state_scan(c: int, k: int, v: int) -> Kernel:
+    bh, n, sequences = (T.dynamic(name) for name in ('heads', 'chunks', 'sequences'))
     # Shared memory scales with K, never with the logical chunk length C.
     # TileLang parses these shape expressions as DSL buffer declarations.
     @T.prim_func  # type: ignore[untyped-decorator]
@@ -100,7 +101,8 @@ def _state_scan(bh: int, n: int, c: int, k: int, v: int, sequences: int) -> Kern
 
 
 @lru_cache(maxsize=64)
-def _reverse_scan(bh: int, n: int, k: int, v: int, sequences: int) -> Kernel:
+def _reverse_scan(k: int, v: int) -> Kernel:
+    bh, n, sequences = (T.dynamic(name) for name in ('heads', 'chunks', 'sequences'))
     # TileLang parses these shape expressions as DSL buffer declarations.
     @T.prim_func  # type: ignore[untyped-decorator]
     def kernel(p00_f: T.Tensor((bh, n, k, k), 'float32'),  # type: ignore[valid-type]
@@ -221,7 +223,7 @@ def forward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
             scale: float, chunk: int) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
     """Run WY blocks in parallel, then scan each runtime segment independently."""
     _, t, h, dk = q.shape
-    dv, n, sequences = v.shape[-1], descriptors.shape[0], initial.shape[0]
+    dv, n = v.shape[-1], descriptors.shape[0]
     _, c, kp, vp = tile_dimensions(t, dk, dv, chunk)
     bn = h * n
     pq, pk, pv, pd, pe, pw = (
@@ -232,10 +234,10 @@ def forward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
     m, lower = torch.empty_like(a), torch.empty_like(a)
     r = torch.zeros_like(pv)
     s = q.new_zeros((h, n, 2, kp, vp), dtype=torch.float32)
-    _prefix(bn, c, kp)(pd.reshape(bn, c, kp), g.reshape(bn, c, kp))
+    _prefix(c, kp)(pd.reshape(bn, c, kp), g.reshape(bn, c, kp))
     del pd
-    _scores(bn, c, kp)(*(x.reshape(bn, *x.shape[-2:]) for x in (pq, pk, pe, g, lower, m)))
-    _inverse(bn, c)(lower.reshape(bn, c, c), a.reshape(bn, c, c))
+    _scores(c, kp)(*(x.reshape(bn, *x.shape[-2:]) for x in (pq, pk, pe, g, lower, m)))
+    _inverse(c)(lower.reshape(bn, c, c), a.reshape(bn, c, c))
     del lower
     qg, u, z, val = _derived(pq, pk, pv, pe, pw, g)
     del pq, pk, pv, pe, pw
@@ -244,7 +246,7 @@ def forward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
     initial_pad = F.pad(initial, (0, vp - dv, 0, kp - dk)).contiguous()
     final = initial_pad * valid_sequences[:, None, None, None]
     if kp <= 128:
-        _state_scan(h, n, c, kp, vp, sequences)(wy, vv, z, g, initial_pad, r, s,
+        _state_scan(c, kp, vp)(wy, vv, z, g, initial_pad, r, s,
                                                descriptors, final)
     else:
         # As in the dense implementation, large key tiles use a fixed host
@@ -273,7 +275,7 @@ def backward(q: Tensor, k: Tensor, v: Tensor, erase: Tensor, write: Tensor,
              chunk: int) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
     """Analytic WY VJP with segment resets in the reverse boundary scan."""
     _, _, h, dk = q.shape
-    dv, sequences = v.shape[-1], dfinal.shape[0]
+    dv = v.shape[-1]
     _, n, c, kp = g.shape
     vp, bn = r.shape[-1], h * n
     pq, pk, pv, pe, pw, po = (
@@ -291,7 +293,7 @@ def backward(q: Tensor, k: Tensor, v: Tensor, erase: Tensor, write: Tensor,
     dinitial = last * valid_sequences[:, None, None, None]
     adj = torch.zeros_like(s)
     if kp <= 128:
-        _reverse_scan(h, n, kp, vp, sequences)(f, local, last, adj, descriptors, dinitial)
+        _reverse_scan(kp, vp)(f, local, last, adj, descriptors, dinitial)
     else:
         for block in reversed(range(n)):
             segment = descriptors[block, :1].long().clamp_min(0)
@@ -314,10 +316,10 @@ def backward(q: Tensor, k: Tensor, v: Tensor, erase: Tensor, write: Tensor,
     dz = _mm(r, outgoing, tb=True)
     grads = tuple(torch.empty_like(tensor) for tensor in (pq, pk, pv, pq, pe, pw))
     args = (pq, pk, pv, pe, pw, g, dqg, du, dz, dl, dm, x, incoming, outgoing, *grads)
-    _gradient(bn, c, kp, vp)(*(tensor.reshape(bn, *tensor.shape[-2:]) for tensor in args))
+    _gradient(c, kp, vp)(*(tensor.reshape(bn, *tensor.shape[-2:]) for tensor in args))
     del args, dqg, du, dz, dl, dm, x, incoming, outgoing
     decay_grad = torch.empty_like(grads[3])
-    _prefix(bn, c, kp, True)(grads[3].reshape(bn, c, kp), decay_grad.reshape(bn, c, kp))
+    _prefix(c, kp, True)(grads[3].reshape(bn, c, kp), decay_grad.reshape(bn, c, kp))
     gradients = (grads[0], grads[1], grads[2], decay_grad, grads[4], grads[5])
     result = tuple(_unpack(grad, original.shape, descriptors)
                    for grad, original in zip(gradients, (q, k, v, q, erase, write), strict=True))

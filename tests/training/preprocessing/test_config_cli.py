@@ -97,3 +97,33 @@ def test_cli_check_returns_failure_for_rejected_inputs(
     monkeypatch.setattr(batch, 'check', lambda config, **kwargs: dict(summary=dict(failed=1), rows=[]))
     assert preprocess.main(['check', '--config', str(config_file(tmp_path))]) == 1
     assert json.loads(capsys.readouterr().out)['summary']['failed'] == 1
+
+
+def test_derived_only_config_drops_replay_settings_without_reading_inputs(tmp_path: Path) -> None:
+    path = config_file(tmp_path)
+    config = load_config(path, {'derived_only': True, 'data_jit': 'numba'}, root=tmp_path)
+    assert config.derived_only and config.data_jit == 'numba'
+    assert config.batches == () and config.catalog is None
+    assert config.to_dict()['data_jit'] == 'numba'
+    with pytest.raises(ValueError, match='data_jit'):
+        load_config(path, {'data_jit': 'unknown'}, root=tmp_path)
+
+
+def test_cli_derived_only_passes_existing_output_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from cli import preprocess
+    from training.preprocessing import batch
+
+    def execute(config: PreprocessConfig, **options: Any) -> dict[str, Any]:
+        assert config.derived_only and config.data_jit == 'off'
+        assert config.output == tmp_path / 'existing'
+        assert config.batches == () and config.catalog is None
+        return dict(summary=dict(succeeded=2, failed=0), derived=dict(built=2), rows=[])
+
+    monkeypatch.setattr(preprocess, 'ROOT', tmp_path)
+    monkeypatch.setattr(batch, 'run', execute)
+    assert preprocess.main(['run', '--config', str(config_file(tmp_path)),
+                            '--output', 'existing', '--derived-only', '--data-jit', 'off',
+                            '--no-progress']) == 0
+    assert json.loads(capsys.readouterr().out)['derived'] == dict(built=2)

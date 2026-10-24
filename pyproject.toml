@@ -17,6 +17,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+data-jit = [
+    "numba==0.68.0",
+    "numpy>=2.5,<2.6",
+]
 inspect = [
     "netron>=9.3.2,<10",
 ]
@@ -49,3 +53,6 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.uv]
+constraint-dependencies = ["certifi>=2026.10.19"]

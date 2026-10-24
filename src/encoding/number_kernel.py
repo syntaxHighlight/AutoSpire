@@ -1,6 +1,6 @@
 """TileLang ragged field-local numeric MLPs, including analytical training gradients.
 
-Rows carry a field id; only workspace bucket sizes specialize compiled kernels.
+Rows carry a field id and remain dynamic across compiled kernels.
 Parameters are shared views of the caller's independent leaves, never copied
 or registered a second time. FP32 embeddings and BF16 affine/activation rounding match the reference.
 """
@@ -9,12 +9,12 @@ from collections.abc import Callable, Sequence
 from functools import lru_cache
 from typing import Protocol, cast
 
-import tilelang  # type: ignore[import-untyped]
 import tilelang.language as T  # type: ignore[import-untyped]
 import torch
 from torch import Tensor, nn
 
 from encoding.field_storage import ensure_field_storage, field_binding, numeric_layout
+from encoding.tilelang_metal import compile_metal
 from game.numbers import DecimalFeatures, NumberFeatures, SemanticNumberEmbedding
 
 type NumberRequest = tuple[SemanticNumberEmbedding, NumberFeatures | DecimalFeatures]
@@ -40,19 +40,20 @@ def _layout(width: int, buckets: int) -> tuple[int, int, int, int, int, int, int
 
 
 def _compile(function: object) -> Kernel:
-    # Position-prefixed buffers preserve Metal adapter argument order (0.1.15).
-    # Offsets/field ids are constructed here and all row loops have explicit
+    # The shared Metal adapter binds dynamic rows at dispatch. Offsets/field ids
+    # are constructed here and all row loops have explicit
     # bounds. 0.1.15's safe-load legalization emits invalid Metal statements
     # inside expressions for these indirect parameter loads.
-    return cast(Kernel, tilelang.compile(function, target='metal', execution_backend='torch',
-                                       pass_configs={'tirx.disable_vectorize': True,
-                                                     'tl.disable_safe_memory_legalize': True}))
+    return cast(Kernel, compile_metal(function,
+                                    pass_configs={'tirx.disable_vectorize': True,
+                                                  'tl.disable_safe_memory_legalize': True}))
 
 
 @lru_cache(maxsize=128)
-def _forward_kernel(rows: int, fields: int, width: int, buckets: int,
+def _forward_kernel(fields: int, width: int, buckets: int,
                     discrete: bool, dtype: str) -> Kernel:
     bucket, boundaries, first, first_bias, last, last_bias, parameters = _layout(width, buckets)
+    rows = T.dynamic('rows')
 
     @T.prim_func  # type: ignore[untyped-decorator]
     def kernel(p00_meta: T.Tensor((rows, 3), 'int64'),  # type: ignore[valid-type]
@@ -132,9 +133,10 @@ def _forward_kernel(rows: int, fields: int, width: int, buckets: int,
 
 
 @lru_cache(maxsize=128)
-def _backward_rows_kernel(rows: int, fields: int, width: int, buckets: int,
+def _backward_rows_kernel(fields: int, width: int, buckets: int,
                           dtype: str) -> Kernel:
     _, _, first, _, last, _, parameters = _layout(width, buckets)
+    rows = T.dynamic('rows')
 
     @T.prim_func  # type: ignore[untyped-decorator]
     def kernel(p00_meta: T.Tensor((rows, 3), 'int64'),  # type: ignore[valid-type]
@@ -190,9 +192,10 @@ def _backward_rows_kernel(rows: int, fields: int, width: int, buckets: int,
 
 
 @lru_cache(maxsize=128)
-def _backward_parameters_kernel(rows: int, fields: int, width: int, buckets: int,
+def _backward_parameters_kernel(fields: int, width: int, buckets: int,
                                 dtype: str) -> Kernel:
     bucket, boundaries, first, first_bias, last, last_bias, parameters = _layout(width, buckets)
+    rows = T.dynamic('rows')
 
     @T.prim_func  # type: ignore[untyped-decorator]
     def kernel(p00_meta: T.Tensor((rows, 3), 'int64'),  # type: ignore[valid-type]
@@ -261,7 +264,7 @@ def _forward(meta: Tensor, quantity: Tensor, parameters: Tensor, offsets: Tensor
     pre = torch.empty_like(output)
     hidden = torch.empty_like(output)
     indices = meta.new_empty((rows,), dtype=torch.int32)
-    _forward_kernel(rows, fields, width, buckets, discrete, str(dtype).removeprefix('torch.'))(
+    _forward_kernel(fields, width, buckets, discrete, str(dtype).removeprefix('torch.'))(
         meta, quantity, parameters, output, features, pre, hidden, indices)
     return output, features, pre, hidden, indices
 
@@ -282,15 +285,15 @@ def _forward_fake(meta: Tensor, quantity: Tensor, parameters: Tensor, offsets: T
 def _backward_kernel(meta: Tensor, quantity: Tensor, parameters: Tensor, offsets: Tensor,
                      features: Tensor, pre: Tensor, hidden: Tensor, indices: Tensor,
                      dy: Tensor, width: int, buckets: int) -> tuple[Tensor, Tensor]:
-    rows, fields = len(meta), len(parameters) // _layout(width, buckets)[-1]
+    fields = len(parameters) // _layout(width, buckets)[-1]
     delta = torch.empty_like(pre)
     dfeatures = torch.empty_like(features)
     dquantity = torch.empty_like(quantity)
     dparameters = torch.empty_like(parameters)
     dtype = str(dy.dtype).removeprefix('torch.')
-    _backward_rows_kernel(rows, fields, width, buckets, dtype)(
+    _backward_rows_kernel(fields, width, buckets, dtype)(
         meta, quantity, parameters, pre, dy.contiguous(), delta, dfeatures, dquantity)
-    _backward_parameters_kernel(rows, fields, width, buckets, dtype)(
+    _backward_parameters_kernel(fields, width, buckets, dtype)(
         meta, offsets, indices, features, hidden, delta, dfeatures, dy.contiguous(), dparameters)
     return dquantity, dparameters
 

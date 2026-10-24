@@ -4,11 +4,19 @@
 
 ## 调整训练配置
 
-当前示例 YAML 的 Scene 宽度 d=128、摘要数 K=2，普通场景摘要拼成 D=256 的 Trace token。
-Scene 为2层、4头、loop=2；GDN-2 Trace 为2层、8头、loop=4。FFN 派生宽度分别为344和688。
+当前示例 YAML 的 Scene 宽度 d=128、摘要数 K=4，普通场景摘要拼成 D=512 的 Trace token。
+Scene 为2层、4头、loop=2；GDN-2 Trace 为6层、8个内部头、loop=4。FFN 派生宽度分别为344和1368。
 `scene_ffn_dimension`、`trace_ffn_dimension` 为0时，程序按各自模型宽度的8/3计算中间宽度，
 再向上取8的倍数；也可以填正整数直接指定。层数、头数、loop、摘要数及资源上限都在 YAML 中。
-模型和训练检查点使用 v8 格式，旧权重及优化器状态不会自动迁移。
+模型使用 scene-trace-v9、训练检查点使用 scene-trace-training-v7 格式，旧权重及优化器状态不会自动迁移。
+
+`model.action_head_dimension`、`model.value_head_dimension` 分别控制动作头和价值头的内部宽度，
+默认 `0` 表示跟随实际 Trace 宽度。例如 Trace 为512维时，可分别设为256和128；
+每个分支在宽度不同时使用独立可学习线性投影，随后整个头部在指定宽度计算，等宽时直接传入。
+动作头宽度必须能被 `trace_heads` 整除；价值头只要求正整数或0。
+CLI 对应 `--action-head-dimension` 和 `--value-head-dimension`。
+这两个选项不改变 Trace 或完整动作历史 token 的宽度，也不对历史位置做池化。
+配置随模型保存并纳入续训签名；改变宽度需要新建模型，不能直接续训不同形状的权重和优化器状态。
 
 已完成的预处理数据按显式格式和语义版本检查兼容性。源码指纹保留用于追溯，
 不作为训练加载的硬门槛；模型实现优化不要求重新生成训练输入。
@@ -18,7 +26,7 @@ Scene 为2层、4头、loop=2；GDN-2 Trace 为2层、8头、loop=4。FFN 派生
 embedding、归一化及输出头等其余参数由 AdamW 更新，默认学习率为0.0003。
 优化器按模块职责分组，不能把所有二维参数都交给 Muon。全部优化器参数都可在 YAML 中配置。
 
-`model.owner_slots` 可取1或2，默认1；第二槽只为有可折叠属性的对象生成属性摘要，动作引用仍指向主体。`model.field_dimension` 默认0，表示局部字段宽度跟随 `dimension`；两者独立配置。水晶球自动从 Small 读取每格公开字段，两次 3×3 卷积按 `field_dimension → crystal_channels → crystal_channels` 生成多通道输出。每个通道将整张 11×11 棋盘展平为 121 维，通过共享线性映射和独立通道身份向量成为一个 Scene token，与公共资源 token 一起进入共享 Scene Transformer，不做区域平均。`model.crystal_channels` 默认 4，可通过 `--crystal-channels` 调整。当前原生棋盘固定为 11×11，模型以此为输入契约。水晶场景最终仍生成一个 Trace 位置，公共资源目标使用 Scene 交互后的表示；实际通道和资源 token 计入 `max_entities` 和分析报告的 attention 成本。修改这些模型参数后重新创建 v8 模型，不迁移旧权重。参数由用户后续调整，本轮未扫描。
+`model.trace_width`（CLI `--trace-width`）默认0，派生为 `dimension * summary_tokens`；显式宽度不同时经无 bias Linear，等宽时使用 Identity。完整 Action、输出头与缓存跟随实际宽度。`owner_slots` 已移除：普通 Scene 每主体一个位置，四类附件按直接归属分层聚合；附件直接动作引用不受支持。`model.field_dimension` 默认0，表示局部字段宽度跟随 `dimension`，聚合在 Scene 宽度进行。水晶球自动从 Small 读取每格公开字段，两次 3×3 卷积按 `field_dimension → crystal_channels → crystal_channels` 生成多通道输出。每个通道将整张 11×11 棋盘展平为 121 维，通过共享线性映射和独立通道身份向量成为一个 Scene token，与公共资源 token 一起进入共享 Scene Transformer，不做区域平均。`model.crystal_channels` 默认 4，可通过 `--crystal-channels` 调整。当前原生棋盘固定为 11×11，模型以此为输入契约。水晶场景最终仍生成一个 Trace 位置，公共资源目标使用 Scene 交互后的表示；实际通道和资源 token 计入 `max_entities` 和分析报告的 attention 成本。修改这些模型参数后重新创建 v9 模型，不迁移旧权重。参数由用户后续调整，本轮未扫描。
 
 ### MPS 进程环境
 
@@ -95,11 +103,48 @@ Trackio／TensorBoard 的 `train/microbatches`、`train/trajectories` 记录每�
 动态模式还记录 `train/trace_tokens`、`train/padded_trace_tokens` 和 `train/padding_fraction`，
 可结合更新耗时与设备内存调整预算。
 
+### 按模块启用编译
+
+`training.data_jit` 单独控制 CPU 数组处理，可选 `off`（默认）或 `numba`，
+对应 CLI `--data-jit`。Numba 仅用于地图保留掩码、索引重映射和关系筛选，
+不编译 PyTorch 模型或 Python 对象恢复。使用前安装 `data-jit` 可选依赖；
+使用 GDN2 的环境可执行 `uv sync --extra gdn2 --extra data-jit`。
+选择 `numba` 但依赖不可用时明确报错，不静默退回参考路径。
+该设置随 DataLoader 数据集传入 worker，并在读取作用域结束后恢复。
+首次调用需要编译，Numba 缓存可复用；比较性能时应区分首次与预热后的耗时。
+派生缓存已保存的地图布局不需要重复运行此内核，因此 JIT 主要作用于派生预处理、
+原始缓存读取和需要重新计算布局的路径，不能将内核加速比例外推为训练加速。
+
+`training.compile_targets` 是字符串列表，默认 `[]`，可选 `scene`、`action_encoder`、
+`query_head`，分别控制 Scene 张量计算、完整动作历史编码与批量查询头的编译入口。
+例如 `compile_targets: [scene, action_encoder]`。未知名称、重复名称和非字符串元素会报错；
+保存时统一按上述顺序排列。此选项只改变运行方式，不进入模型权重配置。
+编译首次调用有额外开销，实际收益需在目标设备与代表性输入上测量。
+查询头编译路径将非空对象、候选、请求和来源容量至少补齐到 2，并用原有效位掩码
+排除补齐位置；批次容量仍可为 1，资源预算按补齐后的容量计算。
+无对象上下文保留空张量及未参与计算参数的 `grad=None`，使用独立的编译入口。
+这些容量轴在编译前显式标为动态，避免 0/1 特化与首次尺寸恰好相等导致的重编译。
+动作阶段开关仍保留独立编译变体；不提高全局重编译上限，也不自动退回普通执行。
+Scene 和 Action 共享区域禁用 AOT buffer donation，流式联合训练的保图反向也在局部作用域内
+关闭 donation，以支持动作与价值梯度先后回传；相关作用域退出后恢复原设置。
+
+CLI `--compile-targets scene action_encoder` 替换 YAML 的整个列表；
+单独使用 `--compile-targets` 将列表清空。旧的 `training.compile_query_head` 和
+`--compile-query-head` 继续可用，为 `true` 时将 `query_head` 并入有效目标。
+`--no-compile-query-head` 只关闭旧布尔开关，不删除列表中显式指定的 `query_head`。
+若 YAML 同时设置了这两项，要关闭所有编译，使用
+`--compile-targets --no-compile-query-head`。
+
+`run-config.json` 保存新列表和旧开关，训练与分析报告的 `compile_targets` 记录有效目标。
+报告中的 `compile_query_head` 同样记录查询头是否实际启用。
+编译目标与 activation checkpointing 属于执行配置，可在续训时改变。
+它们记录在运行配置和报告中，不参与训练检查点兼容性判断。
+
 ### GDN2 内核形状桶
 
 dense参考中，MPS 上的 GDN2 按 `1、2、3、4、6、8、12…` 个 chunk 向上选择时间桶。
 同一 batch 大小、模型维度、dtype 和时间桶复用 TileLang 内核，避免每个精确序列长度
-都生成新版本。首次遇到新桶仍会编译；这与 `training.compile_query_head` 无关。
+都生成新版本。首次遇到新桶仍会编译；这与 `training.compile_targets` 和旧查询头开关无关。
 
 分桶只作用于 GDN2 内部存储和计算，真实长度、损失计数和梯度累积目标不变。
 新增位置按 padding 处理，输出和输入梯度裁回真实长度。batch 大小仍按实际值处理，
@@ -156,7 +201,13 @@ worker 使用 spawn，退出、异常或中断时会清理。预取会增加 CPU
 全局更新步、Python／Torch／设备随机状态，以及当前阶段。
 
 每个 epoch 的训练更新完成后，程序先保存检查点，再执行自主游戏评估。
-如果评估中断，续训会先完成该检查点剩余的评估，再进入下一个 epoch。
+如果评估中断且评估配置不变，续训会先完成该检查点剩余的评估，再进入下一个 epoch。
+续训可以调整评估开关、频率、局数、超时或引擎；这些设置不影响模型和优化器恢复。
+局数、难度、种子、停止预算或引擎改变时，当前轮评估使用独立结果目录重新开始，
+不混用旧配置的部分结果，也不重复该轮已完成的训练更新。关闭评估或调整频率使该轮
+无需评估时，直接完成该轮；已经完成、等待提交的评估保留原结果。
+检查点格式和训练流程以代码中的人工版本维护；模型结构、优化器、批次计划及训练数据
+仍需匹配，修改日志或执行方式不会自动改变这些版本。
 完成局以原子写入保存；未完成局会用相同角色和种子从开局重跑，中断本身不计为死亡。
 `checkpoint.every_steps` 控制常规保存间隔，默认每100次参数更新保存一次；
 设为0可关闭按步保存。Ctrl+C和阶段切换仍会强制保存。
@@ -185,10 +236,25 @@ uv run --project . python -m cli.train --status --output /path/to/experiment
 | `bootstrap-metrics.json` | 每个 epoch 的训练统计与自主游戏评估结果 |
 
 Trackio 将日志保存在配置指定的本地目录，不上传至 Hub；看板绑定127.0.0.1。
-`train/update_seconds` 包含本次累计更新的数据读取、前向、反向和优化器更新，
+Trackio 按原生页面组织监控：Metrics 显示动作 CE、价值 BCE、教师强制准确率、
+优化诊断与最终自主评估；System Metrics 显示性能、资源、批次规模与逐局评估进度；
+Media & Tables 显示完整评估的逐局明细；Alerts & Reports 显示指标说明与评估摘要。
+训练反馈随每次更新产生，评估进度随每局完成产生，不采集心跳或追加定时验证。
+
+`train/teacher_forced_choice_accuracy` 只统计多候选选择；
+`train/teacher_forced_action_accuracy` 要求一个完整动作内所有非强制选择均正确。
+两者复用当前更新前的训练前向及真实前缀，不额外执行前向或自由解码；
+没有适用选择时不记录准确率。这是训练批次拟合情况，不是独立验证或自主策略准确率。
+
+Trackio 的 `performance/update_seconds`（TensorBoard 中仍为 `train/update_seconds`）
+包含本次累计更新的数据读取、前向、反向和优化器更新，
 不含之后的日志、检查点保存和每轮自主游戏评估；不是整轮训练耗时。
 续训沿用相同的 run_id，并按指标和全局更新步去重。Trackio 故障会显示在 Rich 中，
 已完成的训练更新仍然有效。
+
+当前 Trackio 0.25 本地看板从 SQLite 查询数据；SQLite 是看板的数据源，
+也保留历史及续训的运行身份，不是额外启用的日志副本。保持本地看板时保留此存储。
+`--no-trackio` 会关闭 Trackio 看板数据记录，训练检查点不依赖它。
 
 Trackio 0.25.1 与 Hub 1.33.0 存在导入兼容问题，因此项目固定使用 huggingface-hub 1.31.0。
 该版本也满足当前 Transformers 的依赖要求。

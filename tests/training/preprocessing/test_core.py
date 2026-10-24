@@ -157,6 +157,121 @@ def test_full_preparation_repeat_resume_and_source_free_loading(cohort: Cohort) 
     assert not list(cohort.config.output.glob('.preprocess-work-*'))
 
 
+@pytest.mark.parametrize('resume', [False, True])
+def test_operational_options_do_not_change_prepared_identity(
+    cohort: Cohort, monkeypatch: pytest.MonkeyPatch, resume: bool,
+) -> None:
+    batch.run(cohort.config)
+    expected = load_dataset(cohort.config.output)
+    # Numba availability is tested at its own boundary; cached data needs no JIT.
+    monkeypatch.setattr('encoding.array_kernels.validate_data_jit', lambda mode: mode)
+    config = replace(cohort.config, workers=3, timeout=999, reuse=False, data_jit='numba')
+    planned = batch.check(config)
+    assert planned['fingerprint'] == read_manifest(cohort.config.output)['fingerprint']
+    # `run --no-reuse` deliberately re-exports; resume keeps committed results.
+    if not resume:
+        config = replace(config, reuse=True)
+    report = batch.run(config, resume=resume)
+    assert report['summary']['reused'] == 2
+    assert cohort.calls == ['a', 'b']
+    assert load_dataset(config.output).fingerprint == expected.fingerprint
+    with store.connect(config.output) as connection:
+        assert store.metadata(connection)['config'] == config.to_dict()
+
+
+def test_source_output_and_catalog_can_move_without_rebuilding(cohort: Cohort) -> None:
+    catalog = cohort.config.output.parent / 'catalog.json'
+    catalog.write_text(json.dumps(dict(schema='autospire-catalog-v1', game_build='24724944', categories={})))
+    cohort.config = replace(cohort.config, catalog=catalog)
+    batch.run(cohort.config)
+    expected = load_dataset(cohort.config.output)
+    blobs = sql_blobs(cohort.config.output)
+    moved = cohort.inputs.directory.parent / 'moved'
+    moved.mkdir()
+    output = moved / 'prepared'
+    source = moved / 'batch'
+    shutil.move(cohort.config.output, output)
+    shutil.move(cohort.inputs.directory, source)
+    catalog.rename(moved / catalog.name)
+    cohort.inputs.directory = source
+    cohort.inputs.database = source / 'acquisition.sqlite3'
+    run = read_json(source / 'run.json')
+    for manifest in run['inputs']['manifests'].values():
+        for row in manifest['runs']:
+            row['path'] = str(cohort.inputs.database)
+    write_json(source / 'run.json', run)
+    config = replace(cohort.config, batches=(source,), output=output, catalog=moved / catalog.name)
+    report = batch.run(config, resume=True)
+    assert report['summary']['reused'] == 2
+    assert cohort.calls == ['a', 'b']
+    assert sql_blobs(output) == blobs
+    assert load_dataset(output).fingerprint == expected.fingerprint
+
+
+def test_snapshot_source_bytes_do_not_change_declared_input_identity(
+    cohort: Cohort,
+) -> None:
+    batch.run(cohort.config)
+    expected = load_dataset(cohort.config.output)
+    files = json.loads((cohort.snapshot / 'snapshot.json').read_bytes())
+    source = 'snapshot/src/replay/__init__.py'
+    changed = b'# reporting-only change\n'
+    files[source] = hashlib.sha256(changed).hexdigest()
+    snapshot = cohort.snapshot.parent / digest(files)
+    shutil.copytree(cohort.snapshot, snapshot)
+    (snapshot / source).write_bytes(changed)
+    (snapshot / 'snapshot.json').write_text(json.dumps(files))
+    run = read_json(cohort.inputs.directory / 'run.json')
+    run['snapshot'] = str(snapshot)
+    write_json(cohort.inputs.directory / 'run.json', run)
+    report = batch.run(cohort.config, resume=True)
+    assert report['summary']['reused'] == 2
+    assert cohort.calls == ['a', 'b']
+    assert load_dataset(cohort.config.output).fingerprint == expected.fingerprint
+
+
+def test_legacy_resume_preserves_existing_dataset_identity(cohort: Cohort) -> None:
+    batch.run(cohort.config)
+    with store.connect(cohort.config.output, readonly=False) as connection:
+        versions = store.metadata(connection)['versions']
+        versions['validation'] = 'a' * 64
+        versions['source_validation'] = 'b' * 64
+        versions['preprocessing']['reference_layout'] = 'c' * 64
+        versions['preprocessing']['implementation'] = 'd' * 64
+        store.set_metadata(connection, dict(versions=versions, identity='e' * 64))
+    expected = load_dataset(cohort.config.output)
+    config = replace(cohort.config, workers=3, timeout=999)
+    assert batch.run(config, resume=True)['summary']['reused'] == 2
+    assert load_dataset(config.output).fingerprint == expected.fingerprint
+    assert cohort.calls == ['a', 'b']
+
+
+@pytest.mark.parametrize('field', ['validation', 'source_validation', 'reference_layout'])
+@pytest.mark.parametrize('legacy', [False, True])
+def test_declared_version_bump_rejects_current_and_legacy_data(
+    cohort: Cohort, monkeypatch: pytest.MonkeyPatch, field: str, legacy: bool,
+) -> None:
+    batch.run(cohort.config)
+    if legacy:
+        with store.connect(cohort.config.output, readonly=False) as connection:
+            versions = store.metadata(connection)['versions']
+            versions['validation'] = 'a' * 64
+            versions['source_validation'] = 'b' * 64
+            versions['preprocessing']['reference_layout'] = 'c' * 64
+            versions['preprocessing']['implementation'] = 'd' * 64
+            store.set_metadata(connection, dict(versions=versions))
+    assert len(load_dataset(cohort.config.output).trajectories) == 2
+    if field == 'reference_layout':
+        monkeypatch.setattr(cache, 'REFERENCE_LAYOUT_VERSION', 'scene-reference-order-v2')
+    else:
+        name = 'VALIDATION_VERSION' if field == 'validation' else 'SOURCE_VALIDATION_VERSION'
+        monkeypatch.setattr(store, name, 'changed-v2')
+    with pytest.raises(ValueError, match='versions changed'):
+        load_dataset(cohort.config.output)
+    with pytest.raises(ValueError, match='versions changed'):
+        batch.run(cohort.config, resume=True)
+
+
 def test_incomplete_batch_requires_explicit_published_selection(cohort: Cohort) -> None:
     status = cohort.status()
     status['rows'] = status['rows'][:1]
@@ -387,15 +502,16 @@ def test_successful_admission_cache_check_is_readonly_and_skips_full_validation(
     assert len(cohort.calls) == 2
 
 
-def test_prepare_load_and_resume_do_not_read_trajectory_bodies(
+def test_load_and_resume_do_not_read_authoritative_trajectory_bodies(
     cohort: Cohort, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def forbidden(*args: object, **kwargs: object) -> None:
         pytest.fail('metadata operations must not read or verify trajectory bodies')
 
+    # First preparation derives vocabulary-bound inputs from authoritative arrays.
+    assert batch.run(cohort.config)['summary']['succeeded'] == 2
     with monkeypatch.context() as metadata_only:
         metadata_only.setattr(sql_cache, '_load_sql_entry', forbidden)
-        assert batch.run(cohort.config)['summary']['succeeded'] == 2
         dataset = load_dataset(cohort.config.output)
         assert dataset.train == (0, 1) and dataset.validation == ()
         assert batch.check(cohort.config)['summary']['eligible'] == 2
@@ -415,7 +531,8 @@ def test_admission_cache_revalidates_only_when_input_metadata_changes(
         write_json(path, dict(read_json(path), note='new package bytes'))
     elif change == 'runtime':
         def changed_runtime(config: PreprocessConfig, original: dict[str, Any]) -> dict[str, Any]:
-            return dict(export_runtime(config, original), changed_runtime=True)
+            runtime = export_runtime(config, original)
+            return dict(runtime, identities=dict(runtime['identities'], engine='changed-engine'))
 
         monkeypatch.setattr(batch, 'export_runtime', changed_runtime)
     elif change == 'versions':
@@ -750,15 +867,16 @@ def test_corrupted_sql_blobs_fail_on_read_without_implicit_scans_or_repair(
     assert dataset.train == (0, 1) and dataset.validation == ()
     with pytest.raises(ValueError):
         dataset.trajectories[0]
-    reused = batch.run(cohort.config, resume=resume)
-    assert reused['summary']['reused'] == reused['summary']['succeeded'] == 2
+    # Derived reuse checks the source row and length, without scanning its body.
+    with pytest.raises(ValueError, match='metadata or length mismatch'):
+        batch.run(cohort.config, resume=resume)
     assert len(cohort.calls) == 2
     assert sql_blobs(cohort.config.output) == damaged
     with pytest.raises(ValueError):
         load_dataset(cohort.config.output).trajectories[0]
 
 
-@pytest.mark.parametrize('damage', ['snapshot', 'dotnet', 'package', 'config', 'catalog', 'version'])
+@pytest.mark.parametrize('damage', ['snapshot', 'dotnet', 'package', 'prefix', 'catalog', 'version'])
 def test_changed_identity_is_rejected_on_resume(
     cohort: Cohort, monkeypatch: pytest.MonkeyPatch, damage: str,
 ) -> None:
@@ -778,8 +896,8 @@ def test_changed_identity_is_rejected_on_resume(
         payload = read_json(path)
         payload['note'] = 'changed'
         write_json(path, payload)
-    elif damage == 'config':
-        cohort.config = replace(cohort.config, workers=3)
+    elif damage == 'prefix':
+        cohort.config = replace(cohort.config, include_prefixes=False)
     elif damage == 'catalog':
         catalog.write_text(catalog.read_text() + '\n')
     else:
@@ -1055,7 +1173,7 @@ def test_legacy_arrays_reuse_admitted_evidence_and_convert_trace_lengths(cohort:
 
 
 @pytest.mark.parametrize('field', [
-    'format', 'actions', 'scene', 'prepared', 'semantics',
+    'format', 'actions', 'scene', 'prepared', 'semantics', 'reference_layout',
 ])
 def test_array_reuse_rejects_changed_input_semantics(
     cohort: Cohort, field: str,
@@ -1131,7 +1249,7 @@ def test_array_reuse_preserves_fingerprints_after_validator_source_changes(
     # Exercise versioning against a filesystem-content change while preserving
     # declared schemas and avoiding edits to the shared source tree.
     monkeypatch.setattr(Path, 'read_bytes', changed_source)
-    assert store.source_validation_version() != original_version
+    assert store.source_validation_version() == original_version
     actual = load_dataset(cohort.config.output)
     assert actual.fingerprint == expected.fingerprint
     assert actual.trace_lengths == expected.trace_lengths
@@ -1181,7 +1299,7 @@ def test_legacy_conversion_reuses_lengths_and_preserves_validator_provenance(
         return content + b'\n# continuity validator changed\n' if path == changed_path else content
 
     monkeypatch.setattr(Path, 'read_bytes', changed_source)
-    assert store.source_validation_version() != original_version
+    assert store.source_validation_version() == original_version
     loaded = load_dataset(cohort.config.output)
     assert loaded.fingerprint == first.fingerprint
     assert loaded.trace_lengths == first.trace_lengths
@@ -1243,3 +1361,22 @@ def test_legacy_conversion_rejects_corrupt_sidecar(cohort: Cohort, damage: str) 
         with pytest.raises(ValueError, match='invalid scene/action conversion index'):
             reader(cohort.config.output)
     assert path.read_bytes() == damaged
+
+
+def test_derived_only_uses_finalized_arrays_without_sources(cohort: Cohort) -> None:
+    batch.run(cohort.config)
+    before = sql_blobs(cohort.config.output)
+    shutil.rmtree(cohort.config.output / 'derived')
+    shutil.rmtree(cohort.inputs.directory)
+    shutil.rmtree(cohort.snapshot)
+    config = replace(cohort.config, batches=(), derived_only=True)
+    checked = batch.check(config)
+    assert checked['derived'] == dict(built=0, reused=0, missing=2, total=2)
+    first = batch.run(config)
+    assert first['derived'] == dict(built=2, reused=0, missing=0, total=2)
+    second = batch.run(config, resume=True)
+    assert second['derived'] == dict(built=0, reused=2, missing=0, total=2)
+    assert sql_blobs(cohort.config.output) == before
+    assert len(cohort.calls) == 2
+    assert all(step.cached_map is not None for trajectory in load_dataset(config.output).trajectories
+               for step in trajectory if isinstance(step, ArrayTraceStep))

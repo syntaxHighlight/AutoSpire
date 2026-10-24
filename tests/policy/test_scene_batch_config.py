@@ -71,8 +71,7 @@ def test_runtime_configuration_reaches_scene_batcher_without_changing_weights(
     }]
     array_step = array_trace_step(step, vocabulary)
     layout = prepare_owner_layout(array_step.array_scene, vocabulary,
-                                  referenced_refs=step.space.structure.references,
-                                  owner_slots=model.policy_config.owner_slots)
+                                  referenced_refs=step.space.structure.references)
     assert observed_counts == [(layout.interaction_count,)]
 
 

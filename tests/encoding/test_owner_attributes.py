@@ -36,54 +36,38 @@ def test_folded_attributes_affect_owner_without_global_pointer_rows() -> None:
     assert isinstance(gradient, torch.Tensor) and gradient.abs().sum() > 0
 
 
-def test_legal_targets_and_cross_edges_preserve_independent_attributes() -> None:
+@pytest.mark.parametrize('reference', [True, False])
+def test_attachment_references_and_cross_edges_are_rejected(reference: bool) -> None:
     original = observations()[0]
-    attrs = [entity for entity in original.entities if entity.entity_type == 'attribute']
-    targeted, linked = attrs[:2]
-    changed = replace(original, relations=(*original.relations,
-                                          Relation(linked.ref, 'owned_by', 'context')))
+    attribute = next(entity for entity in original.entities if entity.entity_type == 'attribute')
+    changed = (original if reference else replace(original, relations=(
+        *original.relations, Relation(attribute.ref, 'owned_by', 'context'))))
     vocabulary = Vocabulary.from_observations([changed])
-    scene = SceneInputAdapter().encode(changed)
-    arrays = ArraySceneInput.from_scene(scene, vocabulary)
     model = SceneInputEncoder(vocabulary, dimension=16, heads=2)
-    layout = prepare_owner_layout(arrays, vocabulary, referenced_refs=(targeted.ref,))
-    output = model.forward_arrays([arrays], layouts=[layout])
-    assert targeted.ref in output.attachment_references[0]
-    assert linked.ref in output.attachment_references[0]
-    assert all(entity.ref not in output.attachment_references[0] for entity in attrs[2:])
-    assert output.attachment_references[0] == model(
-        [scene], referenced_refs=[(targeted.ref,)]).attachment_references[0]
+    with pytest.raises(ProtocolError, match='attachment'):
+        model([SceneInputAdapter().encode(changed)],
+              referenced_refs=[(attribute.ref,)] if reference else None)
 
 
-@pytest.mark.parametrize('slots', [1, 2])
-def test_owner_slots_preserve_pointers_budgets_and_saved_outputs(slots: int) -> None:
+def test_one_subject_position_preserves_pointers_budgets_and_saved_outputs() -> None:
     original = observations()[0]
     vocabulary = Vocabulary.from_observations([original])
     scene = SceneInputAdapter().encode(original)
     arrays = ArraySceneInput.from_scene(scene, vocabulary)
-    layout = prepare_owner_layout(arrays, vocabulary, owner_slots=slots)
-    attributes = [entity for entity in original.entities if entity.entity_type == 'attribute']
-    owners = {edge.target for edge in original.relations
-              if edge.kind == 'attribute_of'}
-    expected = len(original.entities) - len(attributes) + (len(owners) if slots == 2 else 0)
+    layout = prepare_owner_layout(arrays, vocabulary)
+    expected = len(scene.records) + len(scene.map_block.records)
     assert layout.interaction_count == expected
-    # An exact interaction budget accepts the lossless source arrays even when
-    # their raw entity count is larger; extra summary slots consume capacity.
-    model = SceneInputEncoder(vocabulary, dimension=16, heads=2, owner_slots=slots,
+    model = SceneInputEncoder(vocabulary, dimension=16, heads=2,
                               field_dimension=8, max_entities=expected)
     result = model.forward_arrays([arrays], layouts=[layout])
     assert result.references == (tuple(root.entity.ref for root in scene.records),)
     assert result.mask.sum().item() == len(scene.records)
-    assert layout.token_owners[:len(layout.main_indices)].tolist() == list(
-        range(len(layout.main_indices)))
-    assert len(layout.summary_owners) == (len(owners) if slots == 2 else 0)
-    restored = SceneInputEncoder(vocabulary, dimension=16, heads=2, owner_slots=slots,
+    restored = SceneInputEncoder(vocabulary, dimension=16, heads=2,
                                  field_dimension=8, max_entities=expected)
     restored.load_state_dict(model.state_dict())
     torch.testing.assert_close(restored([scene]).records, result.records)
     torch.testing.assert_close(restored([scene]).summaries, result.summaries)
-    limited = SceneInputEncoder(vocabulary, dimension=16, heads=2, owner_slots=slots,
-                               max_entities=expected - 1)
+    limited = SceneInputEncoder(vocabulary, dimension=16, heads=2, max_entities=expected - 1)
     with pytest.raises(ProtocolError, match='resource limit'):
         limited([scene])
 
@@ -120,7 +104,7 @@ def test_owner_field_semantics_change_public_outputs(change: str) -> None:
     assert not torch.allclose(baseline.summaries, altered.summaries)
 
 
-def test_power_intent_effect_and_direct_owner_stay_independent() -> None:
+def test_power_intent_effect_and_nested_attribute_are_internal() -> None:
     original = observations()[0]
     attribute = next(entity for entity in original.entities if entity.entity_type == 'attribute')
     additions = (
@@ -137,24 +121,17 @@ def test_power_intent_effect_and_direct_owner_stay_independent() -> None:
     scene = SceneInputAdapter().encode(changed)
     vocabulary = Vocabulary.from_observations([changed])
     arrays = ArraySceneInput.from_scene(scene, vocabulary)
-    layout = prepare_owner_layout(arrays, vocabulary, owner_slots=2)
-    raw_field = arrays.references.index('power-field')
-    field_row = layout.field_indices.tolist().index(raw_field)
-    owner = int(layout.main_indices[layout.field_owners[field_row]].item())
-    assert arrays.references[owner] == 'power'
-    result = SceneInputEncoder(vocabulary, dimension=16, heads=2, owner_slots=2)([scene])
-    assert {'power', 'effect'}.issubset(result.attachment_references[0])
-    assert 'power-field' not in result.attachment_references[0]
-    assert all(entity.ref in result.attachment_references[0] for entity in changed.entities
-               if entity.entity_type == 'intent')
+    layout = prepare_owner_layout(arrays, vocabulary)
+    assert layout.interaction_count == len(scene.records) + len(scene.map_block.records)
+    result = SceneInputEncoder(vocabulary, dimension=16, heads=2)([scene])
+    assert result.attachment_references == ((),)
+    result.summaries[..., 0].sum().backward()
+
 
 
 def test_invalid_owner_configuration_and_unknown_legal_refs_fail() -> None:
     original = observations()[0]
     vocabulary = Vocabulary.from_observations([original])
-    for slots in (0, 3):
-        with pytest.raises(ValueError, match='owner_slots'):
-            SceneInputEncoder(vocabulary, owner_slots=slots)
     with pytest.raises(ValueError, match='field_dimension'):
         SceneInputEncoder(vocabulary, field_dimension=-1)
     with pytest.raises(ProtocolError, match='legal action reference'):
@@ -170,7 +147,7 @@ def test_reordered_instances_and_opaque_refs_preserve_corresponding_outputs() ->
                       relations=tuple(replace(edge, source=refs[edge.source], target=refs[edge.target])
                                       for edge in reversed(original.relations)))
     vocabulary = Vocabulary.from_observations([original])
-    model = SceneInputEncoder(vocabulary, dimension=16, heads=2, owner_slots=2).eval()
+    model = SceneInputEncoder(vocabulary, dimension=16, heads=2).eval()
     adapter = SceneInputAdapter()
     with torch.no_grad():
         baseline = model([adapter.encode(original)])
@@ -182,7 +159,7 @@ def test_reordered_instances_and_opaque_refs_preserve_corresponding_outputs() ->
     torch.testing.assert_close(baseline.summaries, reordered.summaries, rtol=3e-5, atol=3e-6)
 
 
-def test_map_attribute_legal_target_and_no_field_owner_slots() -> None:
+def test_map_attachment_target_is_rejected_and_no_attachment_scene_is_supported() -> None:
     from tests.encoding.test_array_inputs import observation
 
     original = observation('map')
@@ -192,13 +169,13 @@ def test_map_attribute_legal_target_and_no_field_owner_slots() -> None:
     changed = replace(original, entities=(*original.entities, attribute), relations=(
         *original.relations, Relation(attribute.ref, 'attribute_of', node.ref)))
     vocabulary = Vocabulary.from_observations([changed])
-    model = SceneInputEncoder(vocabulary, dimension=16, heads=2, owner_slots=2)
-    output = model([SceneInputAdapter().encode(changed)], referenced_refs=[(attribute.ref,)])
-    assert output.attachment_references == ((attribute.ref,),)
+    model = SceneInputEncoder(vocabulary, dimension=16, heads=2)
+    with pytest.raises(ProtocolError, match='attachment'):
+        model([SceneInputAdapter().encode(changed)], referenced_refs=[(attribute.ref,)])
     empty = replace(original, entities=tuple(entity for entity in original.entities
                                             if entity.entity_type in {'context', 'player'}),
                     relations=())
     base = ArraySceneInput.from_scene(SceneInputAdapter().encode(empty), vocabulary)
-    layout = prepare_owner_layout(base, vocabulary, owner_slots=2)
+    layout = prepare_owner_layout(base, vocabulary)
     assert layout.interaction_count == 2
-    assert not len(layout.summary_owners)
+    assert torch.isfinite(model.forward_arrays([base]).summaries).all()

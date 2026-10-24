@@ -222,7 +222,10 @@ def test_empty_groups_and_map_owned_attachments_keep_output_routing() -> None:
 
 def test_empty_relations_numeric_and_zero_category_groups() -> None:
     obs = observation('map')
-    scene = replace(SceneInputAdapter().encode(obs), relations=())
+    obs = replace(obs, entities=tuple(entity for entity in obs.entities if entity.entity_type
+                                     not in {'attribute', 'power', 'card_effect', 'intent'}),
+                  relations=())
+    scene = SceneInputAdapter().encode(obs)
     vocabulary = Vocabulary.from_observations([obs])
     item = ArraySceneInput.from_scene(scene, vocabulary)
     empty = ArrayGroup(torch.empty(0, dtype=torch.int64), torch.empty((0, 0), dtype=torch.int64),

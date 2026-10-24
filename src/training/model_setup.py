@@ -8,12 +8,13 @@ import torch
 
 from encoding.tensors import Vocabulary
 from policy.scene_trace import SceneTraceConfig, SceneTracePolicy
+from training.config import effective_compile_targets
 
 
 def model_config(args: argparse.Namespace, vocabulary: Vocabulary) -> SceneTraceConfig:
     return SceneTraceConfig(
         vocabulary, dimension=args.dimension, heads=args.heads,
-        owner_slots=args.owner_slots, field_dimension=args.field_dimension,
+        trace_width=args.trace_width, field_dimension=args.field_dimension,
         crystal_channels=args.crystal_channels,
         scene_layers=args.scene_layers, trace_layers=args.trace_layers,
         summary_tokens=args.summary_tokens, max_entities=args.max_entities,
@@ -21,6 +22,8 @@ def model_config(args: argparse.Namespace, vocabulary: Vocabulary) -> SceneTrace
         scene_loops=args.scene_loops, trace_loops=args.trace_loops,
         trace_heads=args.trace_heads, scene_ffn_dimension=args.scene_ffn_dimension,
         trace_ffn_dimension=args.trace_ffn_dimension, trace_backend=args.trace_backend,
+        action_head_dimension=args.action_head_dimension,
+        value_head_dimension=args.value_head_dimension,
         gdn2_heads=args.gdn2_heads, gdn2_key_dimension=args.gdn2_key_dimension,
         gdn2_value_dimension=args.gdn2_value_dimension, gdn2_chunk_size=args.gdn2_chunk_size,
     )
@@ -29,7 +32,7 @@ def model_config(args: argparse.Namespace, vocabulary: Vocabulary) -> SceneTrace
 def configure_model_runtime(model: SceneTracePolicy, args: argparse.Namespace) -> None:
     """Apply execution options that do not belong to the saved model weights."""
     model.set_activation_checkpointing(args.activation_checkpointing)
-    model.set_query_compilation(args.compile_query_head)
+    model.set_compilation_targets(effective_compile_targets(args))
     model.set_scene_batching(
         max_scenes=args.scene_batch_size,
         entity_slots=args.scene_entity_slots,
@@ -89,9 +92,10 @@ def parameter_report(model: SceneTracePolicy,
                 gradient_bytes_if_dense=parameter_bytes,
                 scene_dimension=config.dimension,
                 field_dimension=model.scene.field_dimension,
-                owner_slots=config.owner_slots,
                 crystal_channels=config.crystal_channels,
-                trace_dimension=config.dimension * config.summary_tokens,
+                trace_dimension=config.trace_dimension,
+                action_head_dimension=config.effective_action_head_dimension,
+                value_head_dimension=config.effective_value_head_dimension,
                 scene_ffn_dimension=model.scene.ffn_dimension,
                 trace_ffn_dimension=model.trace.config.intermediate_size,
                 scene_effective_layers=config.scene_layers * config.scene_loops,

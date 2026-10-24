@@ -28,6 +28,7 @@ from monitoring.tracking import (
 class FakeRun:
     id: str
     calls: list[tuple[int | None, dict[str, object]]] = field(default_factory=list)
+    system_calls: list[dict[str, object]] = field(default_factory=list)
     finished: bool = False
     fail: bool = False
 
@@ -35,6 +36,11 @@ class FakeRun:
         if self.fail:
             raise OSError("disk full")
         self.calls.append((step, metrics))
+
+    def log_system(self, metrics: dict[str, object]) -> None:
+        if self.fail:
+            raise OSError("disk full")
+        self.system_calls.append(metrics)
 
     def finish(self) -> None:
         self.finished = True
@@ -57,6 +63,12 @@ class FakeTrackio:
     def show(self, **kwargs: object) -> object:
         self.dashboard = kwargs
         return "http://127.0.0.1:7860"
+
+    def Table(self, *, columns: list[str], data: list[list[object]]) -> object:
+        return {"table": {"columns": columns, "data": data}}
+
+    def Markdown(self, text: str) -> object:
+        return {"markdown": text}
 
 
 def test_resume_preserves_identity_and_skips_replayed_metrics(tmp_path: Path) -> None:
@@ -90,9 +102,81 @@ def test_backend_failure_is_visible_and_does_not_raise_into_training(tmp_path: P
     tracking.finish("interrupted")
 
 
+def test_system_metrics_repeat_without_advancing_training_step(tmp_path: Path) -> None:
+    backend = FakeTrackio()
+    tracking = TrackingRun(tmp_path, backend=backend)
+    assert tracking.log({"learning/action_ce": 2.0}, step=4)
+    assert tracking.log_system({"evaluation/games": 1})
+    assert tracking.log_system({"evaluation/games": 2})
+    run = backend.runs[tracking.backend_name]
+    assert run.system_calls == [{"evaluation/games": 1}, {"evaluation/games": 2}]
+    assert tracking.last_step == 4
+    tracking.finish("interrupted")
+    resumed = TrackingRun(tmp_path, backend=backend, resume=True)
+    assert resumed.log_system({"evaluation/games": 3})
+    assert resumed.last_step == 4
+    resumed.finish()
+    assert run.finished
+    assert not resumed.log_system({"evaluation/games": 4})
+
+
+def test_system_failure_is_isolated_and_finish_still_flushes(tmp_path: Path) -> None:
+    backend = FakeTrackio()
+    messages: list[str] = []
+    tracking = TrackingRun(tmp_path, backend=backend, warning=messages.append)
+    run = backend.runs[tracking.backend_name]
+    run.fail = True
+    assert not tracking.log_system({"performance/update_seconds": 1.0})
+    assert not tracking.enabled
+    assert messages == ["Trackio system logging failed: disk full"]
+    assert tracking.last_step == -1
+    tracking.finish("interrupted")
+    assert run.finished
+    assert json.loads(tracking.path.read_text())["status"] == "interrupted"
+
+
+def test_native_tables_and_reports_share_resume_deduplication(tmp_path: Path) -> None:
+    backend = FakeTrackio()
+    tracking = TrackingRun(tmp_path, backend=backend)
+    assert tracking.log_table("evaluation/games", columns=("outcome", "actions", "error"),
+                              rows=(("victory", 0, None),), step=4)
+    assert tracking.log_report("evaluation/summary", "# Evaluation\n\n1 game completed.", step=4)
+    run = backend.runs[tracking.backend_name]
+    assert run.calls == [
+        (4, {"evaluation/games": {"table": {
+            "columns": ["outcome", "actions", "error"], "data": [["victory", 0, None]],
+        }}}),
+        (4, {"evaluation/summary": {"markdown": "# Evaluation\n\n1 game completed."}}),
+    ]
+    tracking.finish("interrupted")
+    resumed = TrackingRun(tmp_path, backend=backend, resume=True)
+    assert not resumed.log_table("evaluation/games", columns=(), rows=(), step=4)
+    assert not resumed.log_report("evaluation/summary", "replayed", step=4)
+    assert len(run.calls) == 2
+    assert resumed.log_report("evaluation/summary", "next evaluation", step=5)
+    resumed.finish()
+
+
+def test_media_construction_failure_does_not_escape_to_training(tmp_path: Path) -> None:
+    class BrokenMedia(FakeTrackio):
+        def Markdown(self, text: str) -> object:
+            raise ValueError("invalid report")
+
+    messages: list[str] = []
+    tracking = TrackingRun(tmp_path, backend=BrokenMedia(), warning=messages.append)
+    assert not tracking.log_report("evaluation/summary", "report", step=1)
+    assert not tracking.enabled
+    assert messages == ["Trackio media construction failed: invalid report"]
+    assert tracking.last_step == -1
+    tracking.finish()
+
+
 def test_disabled_tracking_does_not_import_backend_or_write_files(tmp_path: Path) -> None:
     tracking = TrackingRun(tmp_path, enabled=False)
     assert not tracking.log({"train/loss": 1.0}, step=1)
+    assert not tracking.log_system({"performance/update_seconds": 1.0})
+    assert not tracking.log_table("evaluation/games", columns=(), rows=(), step=1)
+    assert not tracking.log_report("evaluation/summary", "report", step=1)
     tracking.finish()
     assert not list(tmp_path.iterdir())
 

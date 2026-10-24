@@ -86,8 +86,7 @@ class _ModelGraph(nn.Module):
             self.actions.append(CompleteAction.from_tokens(step.action, bound.structure))
         self.arrays = tuple(arrays)
         self.layouts = tuple(prepare_owner_layout(item, model.vocabulary,
-                             referenced_refs=step.space.structure.references,
-                             owner_slots=model.policy_config.owner_slots)
+                             referenced_refs=step.space.structure.references)
                              for item, step in zip(arrays, example, strict=True))
         self.width = max(layout.interaction_count for layout in self.layouts)
         self.batch = batch_arrays(arrays, model.vocabulary,
@@ -139,7 +138,7 @@ class _ModelGraph(nn.Module):
         projected = tuple(self.policy.action_head.objects(row) for row in objects)
         pieces = []
         for index, action in enumerate(self.actions):
-            pieces.append(vectors.summaries[index].reshape(1, -1))
+            pieces.append(self.policy.scene_to_trace(vectors.summaries[index].reshape(1, -1)))
             if index == len(self.actions) - 1:
                 continue
             operation = self.policy.action_head.operations.weight[SYMBOLS.index(action.operation)]
@@ -153,7 +152,7 @@ class _ModelGraph(nn.Module):
         # as ordinary decoding. The demonstrated prefix specializes routing only.
         current = len(self.steps) - 1
         head = self.policy.action_head
-        query = head.read_query(hidden[0, -1], projected[current], 'operation')
+        query = head.read_query(head.context(hidden[0, -1]), projected[current], 'operation')
         operation_scores = head.scores(query, head.operations.weight)[None]
         action = self.actions[current]
         query = head.advance(query, head.operations.weight[SYMBOLS.index(action.operation)])

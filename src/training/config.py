@@ -11,6 +11,8 @@ from yaml.nodes import MappingNode  # type: ignore[import-untyped]
 
 from training.runtime import add_mps_arguments, validate_mps_options
 
+COMPILE_TARGETS = ("scene", "action_encoder", "query_head")
+
 CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
     "mps": {
         "prefer_metal": ("mps_prefer_metal", bool),
@@ -22,9 +24,9 @@ CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
     "model": {key: (key, int) for key in (
         "dimension", "scene_layers", "trace_layers", "heads", "max_entities",
         "max_action_tokens", "summary_tokens", "max_trace_tokens", "scene_loops", "trace_loops",
-        "trace_heads", "scene_ffn_dimension", "trace_ffn_dimension", "owner_slots", "field_dimension",
+        "trace_heads", "scene_ffn_dimension", "trace_ffn_dimension", "trace_width", "field_dimension",
         "gdn2_heads", "gdn2_key_dimension", "gdn2_value_dimension", "gdn2_chunk_size",
-        "crystal_channels",
+        "crystal_channels", "action_head_dimension", "value_head_dimension",
     )} | {"trace_backend": ("trace_backend", str)},
     "trace": {"architecture": ("architecture", str),
               "bucket_size": ("bucket_size", int),
@@ -43,6 +45,7 @@ CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
     "training": {
         "epochs": ("epochs", int), "batch_size": ("batch_size", int),
         "data_workers": ("data_workers", int),
+        "data_jit": ("data_jit", str),
         "prefetch_factor": ("prefetch_factor", int),
         "scene_batch_size": ("scene_batch_size", int),
         "scene_entity_slots": ("scene_entity_slots", int),
@@ -52,6 +55,7 @@ CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
         "activation_checkpointing": ("activation_checkpointing", bool),
         "precision": ("precision", str),
         "compile_query_head": ("compile_query_head", bool),
+        "compile_targets": ("compile_targets", list),
     },
     "data": {"dataset": ("dataset", str), "catalog": ("catalog", str)},
     "checkpoint": {"every_steps": ("checkpoint_every_steps", int),
@@ -76,6 +80,31 @@ CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
 
 
 DEFAULT_CONFIG = Path("configs/train/scene-trace.yaml")
+
+
+def _compile_targets(value: object) -> list[str]:
+    """Validate the external list before imposing a stable execution order."""
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise ValueError("compile_targets must be a list of strings")
+    if any(item not in COMPILE_TARGETS for item in value):
+        raise ValueError(f"compile_targets must contain only {', '.join(COMPILE_TARGETS)}")
+    if len(value) != len(set(value)):
+        raise ValueError("compile_targets must not contain duplicates")
+    return [target for target in COMPILE_TARGETS if target in value]
+
+
+def effective_compile_targets(args: argparse.Namespace) -> list[str]:
+    """Merge the legacy query switch with the explicit module list."""
+    targets = _compile_targets(args.compile_targets)
+    if args.compile_query_head and "query_head" not in targets:
+        targets.append("query_head")
+    return targets
+
+
+def compilation_signature(args: argparse.Namespace) -> dict[str, object]:
+    """Record canonical runtime compilation metadata, outside compatibility checks."""
+    targets = effective_compile_targets(args)
+    return {"compile_query_head": "query_head" in targets, "compile_targets": targets}
 
 
 # PyYAML has no bundled annotations; only this inheritance boundary is untyped.
@@ -108,6 +137,9 @@ def load_config(path: Path) -> dict[str, Any]:
             if key not in CONFIG_FIELDS[section]:
                 raise ValueError(f"Unknown configuration field: {section}.{key}")
             destination, kind = CONFIG_FIELDS[section][key]
+            if destination == "compile_targets":
+                defaults[destination] = _compile_targets(value)
+                continue
             valid = type(value) is kind
             if kind is float:
                 valid = type(value) in (int, float) and math.isfinite(value)
@@ -164,6 +196,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         help="Maximum padded Scene attention cells per encoder call")
     parser.add_argument("--data-workers", type=int, default=0,
                         help="CPU trajectory loader workers; 0 reads synchronously")
+    parser.add_argument("--data-jit", choices=("off", "numba"), default="off",
+                        help="Optional CPU array JIT backend; numba requires the data-jit extra")
     parser.add_argument("--prefetch-factor", type=int, default=1,
                         help="Microbatches prefetched per trajectory loader worker")
     parser.add_argument("--measure-warmup", type=int, default=1,
@@ -181,13 +215,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ("accumulation-steps", 1), ("epochs", 1), ("batch-size", 1), ("threads", 4),
         ("gdn2-heads", 8), ("gdn2-key-dimension", 32), ("gdn2-value-dimension", 32),
         ("gdn2-chunk-size", 32), ("crystal-channels", 4),
-        ("owner-slots", 1), ("field-dimension", 0), ("trace-heads", 8), ("scene-ffn-dimension", 0), ("trace-ffn-dimension", 0),
+        ("action-head-dimension", 0), ("value-head-dimension", 0),
+        ("trace-width", 0), ("field-dimension", 0), ("trace-heads", 8), ("scene-ffn-dimension", 0), ("trace-ffn-dimension", 0),
     ):
         parser.add_argument("--" + name, type=int, default=default)
     parser.add_argument("--activation-checkpointing", action=argparse.BooleanOptionalAction,
                         default=True, help="Recompute training activations to reduce memory")
     parser.add_argument("--compile-query-head", action=argparse.BooleanOptionalAction,
-                        default=False, help="Experimentally compile the batched training query head")
+                        default=False, help="Legacy query compilation switch; disabling it does not "
+                        "remove query_head from --compile-targets")
+    parser.add_argument("--compile-targets", nargs="*", choices=COMPILE_TARGETS, default=[],
+                        help="Modules to compile (default: none); replaces the configured list. "
+                        "The legacy --compile-query-head switch is merged into this list")
     parser.add_argument("--optimizer", choices=("adamw", "muon"), default="adamw")
     parser.add_argument("--lr", type=float, default=3e-4, help="AdamW learning rate")
     parser.add_argument("--muon-lr", type=float, default=0.02)
@@ -239,7 +278,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         except (OSError, ValueError, yaml.YAMLError) as error:
             parser.error(str(error))
     args = parser.parse_args(argv)
+    if args.data_jit not in ("off", "numba"):
+        parser.error("data-jit must be off or numba")
     try:
+        args.compile_targets = _compile_targets(args.compile_targets)
         validate_mps_options(args)
     except ValueError as error:
         parser.error(str(error))
@@ -289,21 +331,22 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                 if args.data_workers < 0:
                     parser.error("data-workers must be nonnegative")
                 continue
-            if destination in ("scene_ffn_dimension", "trace_ffn_dimension", "field_dimension"):
+            if destination in ("scene_ffn_dimension", "trace_ffn_dimension", "field_dimension",
+                               "action_head_dimension", "value_head_dimension", "trace_width"):
                 if getattr(args, destination) < 0:
                     parser.error(f"{destination} must be nonnegative (0 selects automatic width)")
                 continue
             if kind is int and destination != "seed" and getattr(args, destination) < 1:
                 parser.error(f"{destination.replace('_', '-')} must be positive")
-    if args.owner_slots not in (1, 2):
-        parser.error("owner-slots must be one or two")
-    trace_dimension = args.dimension * args.summary_tokens
+    trace_dimension = args.trace_width or args.dimension * args.summary_tokens
+    if (args.action_head_dimension or trace_dimension) % args.trace_heads:
+        parser.error("Action head dimension must be divisible by trace-heads")
     if args.dimension % args.heads:
         parser.error("Scene dimension must be divisible by heads")
     if args.trace_backend not in ("sdpa", "gdn2"):
         parser.error("Trace backend must be sdpa or gdn2")
-    if trace_dimension % args.trace_heads or (
-        args.trace_backend == "sdpa" and (trace_dimension // args.trace_heads) % 2
+    if args.trace_backend == "sdpa" and (
+        trace_dimension % args.trace_heads or (trace_dimension // args.trace_heads) % 2
     ):
         parser.error("Trace dimension must be divisible by trace-heads with an even head dimension")
     for key in ("eval_workers", "eval_games", "eval_every_epochs", "eval_max_actions"):

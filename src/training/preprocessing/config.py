@@ -20,10 +20,20 @@ class PreprocessConfig:
     catalog: Path | None = None
     engine: Path | None = None
     dotnet: Path | None = None
+    derived_only: bool = False
+    data_jit: str = 'off'
 
     def __post_init__(self) -> None:
-        if not self.batches or len(set(self.batches)) != len(self.batches):
+        if ((not self.batches and not self.derived_only)
+                or len(set(self.batches)) != len(self.batches)):
             raise ValueError('batches must contain distinct replay batch directories')
+        if type(self.derived_only) is not bool:
+            raise ValueError('derived_only must be a boolean')
+        if self.data_jit not in ('off', 'numba'):
+            raise ValueError('data_jit must be off or numba')
+        if self.derived_only and (self.run_hashes or self.engine is not None
+                                  or self.catalog is not None or self.dotnet is not None):
+            raise ValueError('derived-only preparation uses the complete finalized dataset')
         if type(self.workers) is not int or self.workers < 1:
             raise ValueError('workers must be a positive integer')
         if type(self.timeout) not in (int, float) or not math.isfinite(self.timeout) or self.timeout <= 0:
@@ -48,7 +58,8 @@ class PreprocessConfig:
                     run_hashes=list(self.run_hashes),
                     catalog=str(self.catalog) if self.catalog is not None else None,
                     engine=str(self.engine) if self.engine is not None else None,
-                    dotnet=str(self.dotnet) if self.dotnet is not None else None)
+                    dotnet=str(self.dotnet) if self.dotnet is not None else None,
+                    derived_only=self.derived_only, data_jit=self.data_jit)
 
 
 def _path(value: object, root: Path) -> Path:
@@ -69,11 +80,17 @@ def load_config(path: Path, overrides: dict[str, object], *, root: Path) -> Prep
     if not isinstance(raw, dict) or any(not isinstance(key, str) for key in raw):
         raise ValueError('preprocessing config must be a mapping')
     values = raw | {key: value for key, value in overrides.items() if value is not None}
+    if values.get('derived_only'):
+        # Source configuration is irrelevant when converting a finalized output.
+        for key, default in (('batches', []), ('catalog', None), ('engine', None),
+                             ('dotnet', None), ('run_hashes', [])):
+            if overrides.get(key) is None:
+                values[key] = default
     allowed = {'batches', 'output', 'workers', 'timeout', 'include_prefixes', 'reuse',
-               'run_hashes', 'catalog', 'engine', 'dotnet'}
+               'run_hashes', 'catalog', 'engine', 'dotnet', 'derived_only', 'data_jit'}
     if values.keys() - allowed:
         raise ValueError(f'unknown preprocessing fields: {sorted(values.keys() - allowed)}')
-    batches = values.get('batches')
+    batches = values.get('batches', [] if values.get('derived_only') else None)
     if not isinstance(batches, (list, tuple)):
         raise ValueError('batches must be a list of replay batch directories')
     hashes = values.get('run_hashes', [])
@@ -87,4 +104,5 @@ def load_config(path: Path, overrides: dict[str, object], *, root: Path) -> Prep
         catalog=_path(values['catalog'], root) if values.get('catalog') is not None else None,
         engine=_path(values['engine'], root) if values.get('engine') is not None else None,
         dotnet=_path(values['dotnet'], root) if values.get('dotnet') is not None else None,
+        derived_only=values.get('derived_only', False), data_jit=values.get('data_jit', 'off'),
     )

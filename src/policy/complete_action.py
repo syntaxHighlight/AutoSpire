@@ -1,7 +1,7 @@
 """Observation-local complete actions and the lightweight conditional output path."""
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -9,6 +9,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from encoding.compilation import compile_training_function
 from encoding.swiglu import swiglu
 from game.action_structure import ACTION_SYMBOLS, ActionStructure
 from game.observation import ProtocolError
@@ -97,6 +98,25 @@ class SwiGLU(nn.Module):
         return output
 
 
+class ObjectProjection(nn.Linear):
+    """Keep shared object-projection reductions stable across batching under AMP.
+
+    A subject can be projected by many scalar conditionals or one batched call.
+    BF16 per-call weight-gradient rounding otherwise depends on that partition.
+    Parameters remain ordinary Linear leaves with unchanged state-dict names.
+    """
+
+    def forward(self, values: Tensor) -> Tensor:
+        device_type = values.device.type
+        if not torch.is_autocast_enabled(device_type):
+            return super().forward(values)
+        dtype = torch.get_autocast_dtype(device_type)
+        with torch.autocast(device_type, enabled=False):
+            bias = None if self.bias is None else self.bias.float()
+            projected = F.linear(values.float(), self.weight.float(), bias)
+        return projected.to(dtype)
+
+
 class ConditionalActionHead(nn.Module):
     """Read all current objects, then match only the legal candidates.
 
@@ -104,11 +124,15 @@ class ConditionalActionHead(nn.Module):
     share their parameters for operations, sources, and targets.
     """
 
-    def __init__(self, dimension: int, object_dimension: int, heads: int) -> None:
+    def __init__(self, dimension: int, object_dimension: int, heads: int,
+                 context_dimension: int | None = None) -> None:
         super().__init__()
+        context_dimension = dimension if context_dimension is None else context_dimension
+        self.context = (nn.Identity() if context_dimension == dimension else
+                        nn.Linear(context_dimension, dimension, bias=False))
         self.operations = nn.Embedding(len(ACTION_SYMBOLS), dimension)
         self.roles = nn.Embedding(len(ROLES), dimension)
-        self.objects = nn.Linear(object_dimension, dimension, bias=False)
+        self.objects = ObjectProjection(object_dimension, dimension, bias=False)
         self.read = nn.MultiheadAttention(dimension, heads, dropout=0, batch_first=True)
         self.read_norm = nn.LayerNorm(dimension)
         self.ffn_norm = nn.LayerNorm(dimension)
@@ -159,6 +183,19 @@ class ConditionalActionHead(nn.Module):
     def scores(self, query: Tensor, candidates: Tensor) -> Tensor:
         output: Tensor = self.score_key(candidates).mv(self.score_query(query)) / math.sqrt(query.shape[-1])
         return output
+
+    def objectless_stage_logits(self, context: Tensor, raw_objects: Tensor, valid: Tensor,
+                               paths: Tensor, stages: Tensor, active: Tensor,
+                               candidates: Tensor, source_tokens: Tensor, source_slots: Tensor,
+                               enabled: tuple[bool, bool]) -> Tensor:
+        """Keep the no-object graph separate, including its unused parameters.
+
+        This distinct compile entry avoids mixing the absent-read branch with
+        dynamic object counts in the same Dynamo cache. No fake objects enter
+        autograd, so absent read/projection parameters keep their None gradients.
+        """
+        return self.fixed_stage_logits(context, raw_objects, valid, paths, stages, active,
+                                       candidates, source_tokens, source_slots, enabled)
 
     def fixed_stage_logits(self, context: Tensor, raw_objects: Tensor, valid: Tensor,
                            paths: Tensor, stages: Tensor, active: Tensor,
@@ -310,13 +347,36 @@ class CompleteActionEncoder(nn.Module):
     bound padded work, while individual long actions are never truncated.
     """
 
-    def __init__(self, dimension: int) -> None:
+    def __init__(self, dimension: int, input_dimension: int | None = None) -> None:
         super().__init__()
-        self.input = nn.Linear(dimension, 128, bias=False)
+        self.input = nn.Linear(input_dimension or dimension, 128, bias=False)
         self.roles = nn.Embedding(len(ROLES), 128)
         self.layers = nn.ModuleList([_ActionLayer(), _ActionLayer()])
         self.norm = nn.LayerNorm(128)
         self.output = nn.Linear(128, dimension, bias=False)
+        self._compiled_stack: Callable[[Tensor, Tensor, Tensor, Tensor], Tensor] | None = None
+
+    def set_compilation(self, enabled: bool) -> None:
+        """Compile tensor projections and attention after Python action assembly."""
+        self._compiled_stack = (compile_training_function(
+            self._tensor_stack, device=self.input.weight.device, retain_graph=True,
+        ) if enabled else None)
+
+    def _tensor_stack(self, raw: Tensor, role_ids: Tensor, lengths: Tensor,
+                      padding: Tensor) -> Tensor:
+        projected = self.input(raw)
+        # Autocast may change the projection dtype relative to raw inputs.
+        positions = _positions(raw.shape[1] + 1, 128, projected)
+        # Count contributes independently of position and order.
+        counts = positions.index_select(0, lengths)[:, None]
+        padded = (projected + self.roles(role_ids).to(projected.dtype)
+                  + positions[None, :-1] + counts)
+        for layer in self.layers:
+            padded = layer(padded, padding)
+        valid = (~padding).unsqueeze(-1)
+        pooled = (self.norm(padded) * valid).sum(1) / lengths[:, None]
+        output: Tensor = self.output(pooled)
+        return output
 
     def forward(self, values: Sequence[Tensor], roles: Sequence[tuple[ActionRole, ...]]) -> Tensor:
         if not values:
@@ -336,18 +396,10 @@ class CompleteActionEncoder(nn.Module):
                     [ROLES.index(role) for role in roles[i]]
                     + [0] * (raw.shape[1] - len(roles[i])) for i in group
                 ], device=raw.device)
-                projected = self.input(raw)
-                # Autocast may change the projection dtype relative to raw inputs.
-                positions = _positions(raw.shape[1] + 1, 128, projected)
-                # Count contributes independently of position and order.
-                counts = positions.index_select(0, lengths)[:, None]
-                padded = (projected + self.roles(role_ids).to(projected.dtype)
-                          + positions[None, :-1] + counts)
-                padding = torch.arange(padded.shape[1], device=padded.device)[None] >= lengths[:, None]
-                for layer in self.layers:
-                    padded = layer(padded, padding)
-                valid = (~padding).unsqueeze(-1)
-                pooled = (self.norm(padded) * valid).sum(1) / lengths[:, None]
-                for i, result in zip(group, self.output(pooled).unbind(0), strict=True):
+                padding = torch.arange(raw.shape[1], device=raw.device)[None] >= lengths[:, None]
+                stack: Callable[[Tensor, Tensor, Tensor, Tensor], Tensor] = self._tensor_stack
+                if self.training and torch.is_grad_enabled() and self._compiled_stack is not None:
+                    stack = self._compiled_stack
+                for i, result in zip(group, stack(raw, role_ids, lengths, padding).unbind(0), strict=True):
                     outputs[i] = result
         return torch.stack([outputs[i] for i in range(len(values))])

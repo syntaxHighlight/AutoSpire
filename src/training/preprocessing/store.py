@@ -8,45 +8,56 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
-from training.data.cache import CacheEntry, code_version, preprocessing_version
+from training.data.cache import CacheEntry, preprocessing_version
 
 DATABASE_NAME = 'preprocessing.sqlite3'
 FORMAT = 'autospire-prepared-training-v1'
 _SCHEMA = 1
+SOURCE_VALIDATION_VERSION = 'retained-source-admission-v1'
+VALIDATION_VERSION = 'prepared-training-validation-v1'
 
 
 def source_validation_version() -> str:
-    """Bind admission, retained-record checks and their native input validators.
-
-    Whole modules conservatively cover their private helpers as well as public
-    entry points. Model batching, optimizers and learned representations are not
-    part of this fingerprint; reference layout and input schemas are bound by
-    preprocessing_version separately.
-    """
-    return code_version((
-        'training/data/replay.py', 'training/data/dataset.py',
-        'training/preprocessing/worker.py', 'training/preprocessing/batch.py',
-        'training/preprocessing/runtime.py',
-        'game/actions.py', 'game/action_structure.py', 'game/observation.py',
-        'game/wire.py', 'game/numbers.py', 'encoding/scene_input.py',
-        'replay/source/admission.py', 'replay/source/storage.py', 'replay/source/version.py',
-        'replay/package.py', 'replay/ir.py', 'replay/artifacts.py',
-        'replay/playback/projection.py', 'replay/playback/verification.py', 'replay/runtime.py',
-    ))
+    """Bump when source admission or retained-record validation semantics change."""
+    return SOURCE_VALIDATION_VERSION
 
 
 def versions() -> dict[str, Any]:
-    """Bind admission, continuity, encoding and the SQL/worker protocol to their code."""
+    """Declared compatibility versions, independent of implementation source."""
     return dict(preprocessing=preprocessing_version(),
-                source_validation=source_validation_version(), validation=code_version((
-        'training/data/replay.py', 'training/data/splitting.py',
-        'replay/source/admission.py', 'replay/source/storage.py', 'replay/source/version.py',
-        'replay/package.py', 'replay/ir.py', 'replay/artifacts.py',
-        'replay/playback/projection.py', 'replay/playback/verification.py', 'replay/runtime.py',
-        'training/preprocessing/config.py', 'training/preprocessing/batch.py',
-        'training/preprocessing/worker.py', 'training/preprocessing/store.py',
-        'training/preprocessing/runtime.py', 'training/data/sql_cache.py',
-        'training/preprocessing/loading.py')))
+                source_validation=source_validation_version(), validation=VALIDATION_VERSION)
+
+
+def _is_sha256(value: object) -> bool:
+    return (isinstance(value, str) and len(value) == 64 and
+            all(character in '0123456789abcdef' for character in value))
+
+
+def compatible_versions(saved: object, current: dict[str, Any]) -> bool:
+    """Read existing finalized snapshots while moving to declared versions.
+
+    The SHA fields in the original format described implementation provenance.
+    They map only to these first declared versions; future semantic bumps still
+    invalidate both old snapshots and newly generated data.
+    """
+    if not isinstance(saved, dict):
+        return False
+    old = dict(saved)
+    inputs = old.get('preprocessing')
+    if not isinstance(inputs, dict):
+        return False
+    inputs = dict(inputs)
+    if 'implementation' in inputs:
+        if not _is_sha256(inputs.pop('implementation')):
+            return False
+    if _is_sha256(inputs.get('reference_layout')):
+        inputs['reference_layout'] = 'scene-reference-order-v1'
+    old['preprocessing'] = inputs
+    for key, initial in (('validation', 'prepared-training-validation-v1'),
+                         ('source_validation', 'retained-source-admission-v1')):
+        if _is_sha256(old.get(key)) or (key == 'source_validation' and key not in old):
+            old[key] = initial
+    return old == current
 
 
 def encode(value: object) -> str:
@@ -109,7 +120,7 @@ def admission_cache(output: Path, expected_versions: dict[str, Any]) -> dict[str
     with connect(output) as connection:
         connection.execute('BEGIN')
         meta = metadata(connection)
-        if (meta.get('format') != FORMAT or meta.get('versions') != expected_versions
+        if (meta.get('format') != FORMAT or not compatible_versions(meta.get('versions'), expected_versions)
                 or not meta.get('complete') or not meta.get('finalized')):
             return {}
         items = records(connection)

@@ -51,7 +51,7 @@ def test_cli_trains_and_resumes_direct_sql_without_sources(
     assert main(args + ['--epochs', '1']) == 0
     checkpoint = output / 'checkpoints' / 'trace-latest.pt'
     first = torch.load(checkpoint, weights_only=True, map_location='cpu')
-    assert first['version'] == 'scene-trace-training-v6'
+    assert first['version'] == 'scene-trace-training-v7'
     assert first['epoch'] == 1 and first['global_updates'] == 2
     assert first['phase'] == 'training' and first['position'] == 0
     assert len(first['optimizers']) == 2

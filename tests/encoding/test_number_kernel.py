@@ -49,9 +49,9 @@ def test_fake_forward_backward_need_no_device_or_compilation() -> None:
             assert quantity.grad is not None and parameters.grad is not None
 
 
-def _requests(discrete: bool) -> list[NumberRequest]:
+def _requests(discrete: bool, rows_by_field: tuple[int, ...] = (0, 1, 4, 9)) -> list[NumberRequest]:
     requests: list[NumberRequest] = []
-    for index, rows in enumerate((0, 1, 4, 9)):
+    for index, rows in enumerate(rows_by_field):
         module = SemanticNumberEmbedding(8, discrete_max=4 if discrete else None)
         boundaries = module.boundaries
         assert isinstance(boundaries, Tensor)
@@ -86,6 +86,55 @@ def _optimizers(requests: list[NumberRequest]) -> tuple[torch.optim.Optimizer,
     return (torch.optim.Muon(hidden, lr=.01, momentum=.95, adjust_lr_fn='original',
                              weight_decay=.01),
             torch.optim.AdamW(other, lr=.0003, weight_decay=.01))
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason='requires MPS')
+@pytest.mark.parametrize('precision', ['fp32', 'bf16'])
+@pytest.mark.parametrize('discrete', [False, True])
+def test_mps_row_counts_reuse_forward_and_backward_kernels(
+    precision: str, discrete: bool,
+) -> None:
+    pytest.importorskip('tilelang')
+    from encoding.number_kernel import (
+        _backward_parameters_kernel,
+        _backward_rows_kernel,
+        _forward_kernel,
+    )
+    factories = (_forward_kernel, _backward_rows_kernel, _backward_parameters_kernel)
+    misses: tuple[int, ...] | None = None
+    torch.manual_seed(981)
+    # Exact shapes deliberately cross a threadgroup boundary; production keeps
+    # its workspace buckets, but neither layout should specialize the program.
+    for lengths in ((0, 0, 0, 1), (0, 0, 1, 2), (0, 1, 4, 124), (0, 1, 4, 128), (0, 0, 0, 0)):
+        requests = _requests(discrete, lengths)
+        reference = deepcopy(requests)
+        for group in (requests, reference):
+            for module, _ in group:
+                module.to('mps')
+        with torch.autocast('mps', dtype=torch.bfloat16, enabled=precision == 'bf16'):
+            expected = tuple(module(packed) for module, packed in reference)
+            with patch('encoding.number_kernel._bucket', side_effect=lambda rows: max(1, rows)):
+                actual = forward_many(requests)
+        gradients = [torch.randn_like(value) for value in actual]
+        torch.autograd.backward(actual, gradients)
+        torch.autograd.backward(expected, gradients)
+        rtol, atol = (3e-2, 3e-3) if precision == 'bf16' else (1e-5, 1e-6)
+        for result, other in zip(actual, expected, strict=True):
+            torch.testing.assert_close(result, other, rtol=rtol, atol=atol)
+        # Long FP32 reductions differ from MPS Linear's summation order by a
+        # few ulps; static and dynamic TileLang variants produce identical grads.
+        gradient_atol = 5e-6 if precision == 'fp32' else atol
+        for (module, packed), (other, other_packed) in zip(requests, reference, strict=True):
+            for parameter, other_parameter in zip(module.parameters(), other.parameters(), strict=True):
+                assert parameter.grad is not None and other_parameter.grad is not None
+                torch.testing.assert_close(parameter.grad, other_parameter.grad,
+                                           rtol=rtol, atol=gradient_atol)
+            torch.testing.assert_close(packed.quantity.grad, other_packed.quantity.grad,
+                                       rtol=rtol, atol=atol)
+        current = tuple(factory.cache_info().misses for factory in factories)
+        if misses is not None:
+            assert current == misses
+        misses = current
 
 
 @pytest.mark.skipif(not torch.backends.mps.is_available(), reason='requires MPS')

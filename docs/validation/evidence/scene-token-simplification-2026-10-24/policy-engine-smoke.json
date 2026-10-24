@@ -1,0 +1,113 @@
+[
+  {
+    "scenario": "combat",
+    "max_complete_actions": 2,
+    "receipts": [
+      {
+        "decision": "combat_play",
+        "tokens": [
+          "play_card",
+          "1a3ca83eba334b57a8bc70dd3e3e49ce",
+          "8f0cb80d62104f179e9e77781f88657a"
+        ],
+        "command": {
+          "action": "play_card",
+          "args": {
+            "card_index": 2,
+            "target_index": 0
+          },
+          "cmd": "action"
+        },
+        "next_decision": "combat_play",
+        "history_length": 2
+      },
+      {
+        "decision": "combat_play",
+        "tokens": [
+          "play_card",
+          "8d9a6a7cf17a475ab0639469fb5393ab",
+          "8f0cb80d62104f179e9e77781f88657a"
+        ],
+        "command": {
+          "action": "play_card",
+          "args": {
+            "card_index": 1,
+            "target_index": 0
+          },
+          "cmd": "action"
+        },
+        "next_decision": "combat_play",
+        "history_length": 4
+      }
+    ]
+  },
+  {
+    "scenario": "nested_card_selection",
+    "setup_native_actions": [
+      "play_card",
+      "end_turn"
+    ],
+    "max_policy_complete_actions": 1,
+    "receipts": [
+      {
+        "decision": "card_select",
+        "tokens": [
+          "select_cards",
+          "64c70f6db22a44a5b6188b4ed2030e1c",
+          "d365b05c59a64f61a461a7bc25bc4565",
+          "finish"
+        ],
+        "command": {
+          "cmd": "action",
+          "action": "select_cards",
+          "args": {
+            "indices": "3,6"
+          }
+        },
+        "next_decision": "combat_play",
+        "history_length": 2
+      }
+    ]
+  },
+  {
+    "scenario": "crystal",
+    "setup_native_actions": [
+      "UNCOVER_FUTURE"
+    ],
+    "max_policy_complete_actions": 2,
+    "receipts": [
+      {
+        "decision": "event_choice",
+        "tokens": [
+          "choose_option",
+          "38f94175119c4e15818a0b701e3c0dca"
+        ],
+        "command": {
+          "action": "choose_option",
+          "args": {
+            "option_index": 87
+          },
+          "cmd": "action"
+        },
+        "next_decision": "event_choice",
+        "history_length": 2
+      },
+      {
+        "decision": "event_choice",
+        "tokens": [
+          "choose_option",
+          "21668d3c8fa14093ba4e2a6b77027c0e"
+        ],
+        "command": {
+          "action": "choose_option",
+          "args": {
+            "option_index": 131
+          },
+          "cmd": "action"
+        },
+        "next_decision": "event_choice",
+        "history_length": 4
+      }
+    ]
+  }
+]

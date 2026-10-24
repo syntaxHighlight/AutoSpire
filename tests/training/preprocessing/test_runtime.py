@@ -56,6 +56,17 @@ def test_matching_local_runtime_is_an_assertion_only(
     assert original['identities'] == versions
 
 
+def test_matching_engine_and_dotnet_accept_legacy_environment_provenance(
+    tmp_path: Path, engine: Path,
+) -> None:
+    dotnet = Path(sys.executable).resolve()
+    versions = dict(identities(engine, dotnet=dotnet), environment='a' * 64)
+    original = dict(snapshot='original-snapshot', identities=versions, dotnet=str(dotnet),
+                    dotnet_sha256=file_hash(dotnet))
+    config = replace(make_cohort(tmp_path).config, engine=engine, dotnet=dotnet)
+    assert export_runtime(config, original) is original
+
+
 @pytest.mark.parametrize('damage', ['engine', 'environment', 'both'])
 def test_different_local_runtime_requires_rebuilding_replay(
     tmp_path: Path, engine: Path, damage: str,

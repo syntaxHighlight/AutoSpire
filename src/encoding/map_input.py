@@ -7,9 +7,11 @@ successful decision. No learned vectors or transport references enter the versio
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
+import numpy as np
 import torch
 from torch import Tensor
 
+from encoding.array_kernels import map_selection
 from encoding.arrays import ArrayDecimal, ArrayGroup, ArrayNumber, ArraySceneInput
 from encoding.scene_input import BLOCK_ORDER, BlockStatus
 from encoding.tensors import Vocabulary
@@ -37,6 +39,21 @@ class PreparedMapInput:
     required_refs: tuple[str, ...]
     scene: ArraySceneInput
     version: MapVersion | None
+
+
+@dataclass(frozen=True)
+class CachedMapInput:
+    """History-independent layouts, reusable after slicing or reordering scenes.
+
+    The complete source is retained because any scene can start a new trace or
+    follow a different static map version. No sampled action labels enter this
+    cache: required refs come from the complete legal action structure.
+    """
+
+    source: ArraySceneInput
+    required_refs: tuple[str, ...]
+    version: MapVersion | None
+    repeated_scene: ArraySceneInput
 
 
 def map_version(item: ArraySceneInput, vocabulary: Vocabulary) -> MapVersion | None:
@@ -87,6 +104,23 @@ def prepare_map_input(item: ArraySceneInput, vocabulary: Vocabulary,
     return PreparedMapInput(item, previous, tuple(required_refs), scene, version)
 
 
+def cache_map_input(item: ArraySceneInput, vocabulary: Vocabulary, *,
+                    required_refs: Sequence[str] = ()) -> CachedMapInput:
+    """Compute both possible map layouts once, independently of trace history."""
+    version = map_version(item, vocabulary)
+    repeated = item if version is None else _repeated_map_input(item, required_refs)
+    return CachedMapInput(item, tuple(required_refs), version, repeated)
+
+
+def prepare_cached_map_input(cached: CachedMapInput,
+                             previous: MapVersion | None) -> PreparedMapInput:
+    """Select a cached layout using the actual preceding scene's map version."""
+    repeated = cached.version is not None and cached.version == previous
+    scene = cached.repeated_scene if repeated else cached.source
+    version = previous if cached.version is None or repeated else cached.version
+    return PreparedMapInput(cached.source, previous, cached.required_refs, scene, version)
+
+
 def _select_number(number: ArrayNumber | ArrayDecimal, rows: Tensor
                    ) -> ArrayNumber | ArrayDecimal:
     if isinstance(number, ArrayNumber):
@@ -110,23 +144,24 @@ def scene_map_input(item: ArraySceneInput, vocabulary: Vocabulary,
         return item, previous_version if version is None else version
     # Reuse the preceding structural value rather than retaining duplicate maps.
     version = previous_version
+    return _repeated_map_input(item, required_refs), version
+
+
+def _repeated_map_input(item: ArraySceneInput, required_refs: Sequence[str]) -> ArraySceneInput:
     group = item.groups['map_node']
     current = group.numbers['current']
     assert isinstance(current, ArrayNumber)
     required = set(required_refs)
-    retained = {location for location, status, value in zip(
-        group.locations.tolist(), current.status.tolist(), current.values.tolist(), strict=True,
-    ) if item.references[location] in required or (
-        status == int(Availability.KNOWN) and value == 1)}
-    keep = item.block_ids != len(BLOCK_ORDER)
-    roots = item.map_indices.tolist()
-    for index, root in enumerate(roots):
-        if root in retained:
-            end = roots[index + 1] if index + 1 < len(roots) else len(keep)
-            keep[root:end] = True
-    selected = keep.nonzero().flatten()
-    positions = torch.full((len(item.references),), -1, dtype=torch.int64)
-    positions[selected] = torch.arange(len(selected))
+    retained = np.fromiter((ref in required for ref in item.references), dtype=np.bool_,
+                           count=len(item.references))
+    retained[group.locations.numpy()] |= (
+        (current.status.numpy() == int(Availability.KNOWN)) & (current.values.numpy() == 1))
+    keep_array, selected_array, positions_array, edges_array = map_selection(
+        item.block_ids.numpy(), item.map_indices.numpy(), retained, item.relations.numpy(),
+        len(BLOCK_ORDER))
+    keep = torch.from_numpy(keep_array)
+    selected = torch.from_numpy(selected_array)
+    positions = torch.from_numpy(positions_array)
     groups = {}
     for kind, source in item.groups.items():
         # Map pruning usually leaves every non-map group and its positions
@@ -138,9 +173,7 @@ def scene_map_input(item: ArraySceneInput, vocabulary: Vocabulary,
         groups[kind] = ArrayGroup(positions[source.locations[rows]], source.categories[rows],
                                   {field: _select_number(number, rows)
                                    for field, number in source.numbers.items()})
-    edges = item.relations[keep[item.relations[:, 0]] & keep[item.relations[:, 2]]].clone()
-    edges[:, 0] = positions[edges[:, 0]]
-    edges[:, 2] = positions[edges[:, 2]]
+    edges = torch.from_numpy(edges_array)
     states = item.block_states.clone()
     states[len(BLOCK_ORDER)] = list(BlockStatus).index(BlockStatus.NO_UPDATE)
     return replace(
@@ -149,4 +182,4 @@ def scene_map_input(item: ArraySceneInput, vocabulary: Vocabulary,
         record_indices=positions[item.record_indices],
         map_indices=positions[item.map_indices[keep[item.map_indices]]],
         attachment_indices=positions[item.attachment_indices],
-    ), version
+    )

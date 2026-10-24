@@ -30,6 +30,7 @@ from replay.runtime import verification_identity
 from replay.source.storage import read_source
 from training.data.cache import CacheEntry, merged_vocabulary
 from training.data.dataset import NoDecisionTrajectory
+from training.data.derived_cache import derived_path, prepare_derived_trajectory
 from training.data.replay import (
     TraceRecordStream,
     validate_trace_admission,
@@ -134,17 +135,33 @@ def _source_row(source: dict[str, Any], raw: bytes) -> dict[str, Any]:
 
 
 def _source_inputs(item: dict[str, Any]) -> dict[str, Any]:
-    """Separate source inputs from execution evidence and terminal exclusions."""
-    return dict(row={key: value for key, value in item['row'].items()
-                     if key != 'exclusion_reason'},
-                provenance={key: value for key, value in item['provenance'].items()
-                            if key != 'export_verification'})
+    """Content and admission inputs; locations and execution reports are provenance."""
+    provenance = item['provenance']
+    source = {key: value for key, value in provenance['source'].items()
+              if key not in ('path', 'storage')}
+    runtime = provenance['runtime']
+    row = {key: value for key, value in item['row'].items()
+           if key not in ('source', 'package', 'exclusion_reason')}
+    return dict(row=row, source=source,
+                package_sha256=provenance.get('package_sha256'),
+                compile_status=provenance['status'].get('compile_status'),
+                runtime={key: runtime[key] for key in
+                         ('dotnet_sha256', 'identities')})
 
 
 def _task_identity(item: dict[str, Any], versions: dict[str, Any],
                    config: PreprocessConfig, catalog: dict[str, str] | None) -> str:
-    return _hash(dict(provenance=item['provenance'], versions=versions,
-                      include_prefixes=config.include_prefixes, catalog=catalog))
+    return _hash(dict(inputs=_source_inputs(item), versions=versions,
+                      include_prefixes=config.include_prefixes,
+                      catalog=None if catalog is None else catalog['sha256']))
+
+
+def _content_identity(items: list[dict[str, Any]], versions: dict[str, Any], *,
+                      include_prefixes: bool, catalog: dict[str, str] | None) -> str:
+    return _hash(dict(inputs=[_source_inputs(item) for item in
+                              sorted(items, key=lambda item: item['run_hash'])],
+                      versions=versions, include_prefixes=include_prefixes,
+                      catalog=None if catalog is None else catalog['sha256']))
 
 
 def _reuse_admission(cached: dict[str, Any] | None,
@@ -275,15 +292,16 @@ def _build_plan(config: PreprocessConfig,
     meta = dict(format=store.FORMAT, output=str(config.output.resolve()), config=config.to_dict(),
                 inputs=inputs, catalog=catalog, versions=versions, complete=False,
                 finalized=False, phase='checking')
-    meta['identity'] = _hash(dict(config=meta['config'], inputs=inputs, catalog=catalog,
-                                 versions=meta['versions'],
-                                 tasks=[(task.item['identity'], task.item['state']) for task in tasks]))
+    meta['identity'] = _content_identity([task.item for task in tasks], versions,
+        include_prefixes=config.include_prefixes, catalog=catalog)
     return meta, tasks
 
 
 def check(config: PreprocessConfig, *,
           on_progress: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     """Check pinned inputs without creating outputs or launching a native engine."""
+    if config.derived_only:
+        return _derive_existing(config, on_progress=on_progress, check_only=True)
     meta, tasks = _plan(config, on_progress)
     return store.report(meta, [task.item for task in tasks])
 
@@ -362,12 +380,16 @@ def _cpu_pool(workers: int) -> Pool:
     return multiprocessing.get_context('spawn').Pool(workers, initializer=_initialize_cpu)
 
 
-def _pack(output: Path, entry: CacheEntry, vocabulary: Vocabulary) -> CacheEntry:
+def _pack(output: Path, entry: CacheEntry, vocabulary: Vocabulary,
+          data_jit: str = 'off') -> CacheEntry:
     from training.data.cache import prepare_model_inputs
 
     if entry.storage == 'sqlite':
-        # The immutable trajectory is already committed; bind only its vocabulary.
-        return replace(entry, vocabulary_fingerprint=vocabulary.fingerprint())
+        # Preserve immutable authoritative arrays; publish a separate training artifact.
+        bound = replace(entry, vocabulary_fingerprint=vocabulary.fingerprint())
+        if bound.payload_format == 'arrays-v1':
+            prepare_derived_trajectory(output, bound, data_jit=data_jit)
+        return bound
     if entry.vocabulary_fingerprint == vocabulary.fingerprint():
         return entry
     return prepare_model_inputs(output, entry, vocabulary)
@@ -403,7 +425,7 @@ def _finalize(config: PreprocessConfig, meta: dict[str, Any], items: list[dict[s
         if item is not None:
             assert pool is not None
             original = store.entry_from_item(item)
-            result = pool.apply_async(_pack, (config.output, original, vocabulary))
+            result = pool.apply_async(_pack, (config.output, original, vocabulary, config.data_jit))
             packing[result] = item, original, time.monotonic()
 
     for _ in range(config.workers):
@@ -434,7 +456,12 @@ def _finalize(config: PreprocessConfig, meta: dict[str, Any], items: list[dict[s
 def run(config: PreprocessConfig, *, on_progress: Callable[[dict[str, Any]], None] | None = None,
         resume: bool = False) -> dict[str, Any]:
     """Publish one admitted trajectory at a time; failures never become training rows."""
+    from encoding.array_kernels import validate_data_jit
+
+    validate_data_jit(config.data_jit)
     output = config.output.resolve()
+    if config.derived_only and not (output / store.DATABASE_NAME).exists():
+        raise ValueError('derived-only preparation requires an existing finalized dataset')
     output.mkdir(parents=True, exist_ok=True)
     with (output / '.preprocessing.lock').open('a') as lock:
         try:
@@ -442,9 +469,72 @@ def run(config: PreprocessConfig, *, on_progress: Callable[[dict[str, Any]], Non
         except BlockingIOError as exc:
             raise ValueError('preprocessing output is locked by another task') from exc
         try:
+            if config.derived_only:
+                return _derive_existing(config, on_progress=on_progress)
             return _run_locked(config, on_progress=on_progress, resume=resume)
         except sqlite3.Error as exc:
             raise ValueError(f'cannot write preprocessing database: {exc}') from exc
+
+
+def _derive_existing(config: PreprocessConfig, *,
+                     on_progress: Callable[[dict[str, Any]], None] | None = None,
+                     check_only: bool = False) -> dict[str, Any]:
+    """Prepare existing arrays without consulting replay inputs or native runtime."""
+    from training.preprocessing.loading import _read, _vocabulary
+
+    meta, items = _read(config.output)
+    vocabulary = _vocabulary(meta['vocabulary'])
+    if vocabulary.fingerprint() != meta.get('vocabulary_fingerprint'):
+        raise ValueError('prepared vocabulary fingerprint mismatch')
+    entries = [store.entry_from_item(item) for item in items if item['state'] == 'succeeded']
+    if not entries:
+        raise ValueError('prepared dataset has no successful trajectories')
+    if any(entry.vocabulary_fingerprint != vocabulary.fingerprint() for entry in entries):
+        raise ValueError('trajectory model inputs use a different vocabulary')
+    built = reused = completed = 0
+
+    def report_progress() -> None:
+        if on_progress is not None:
+            on_progress(dict(phase='derived', completed=completed, total=len(entries),
+                             succeeded=completed, failed=0))
+
+    if check_only:
+        reused = sum(derived_path(config.output, entry).exists() for entry in entries)
+        completed = len(entries)
+        report_progress()
+    else:
+        pending = iter(entries)
+        active: dict[AsyncResult[bool], tuple[CacheEntry, float]] = {}
+        with _cpu_pool(config.workers) as pool:
+            def submit_next() -> None:
+                entry = next(pending, None)
+                if entry is not None:
+                    result = pool.apply_async(prepare_derived_trajectory, (config.output, entry),
+                                              dict(data_jit=config.data_jit))
+                    active[result] = entry, time.monotonic()
+
+            for _ in range(config.workers):
+                submit_next()
+            while active:
+                for result, (entry, started) in list(active.items()):
+                    if not result.ready():
+                        if time.monotonic() - started >= config.timeout:
+                            raise TimeoutError(f'derived packing timeout for {entry.run_hash}')
+                        continue
+                    if result.get():
+                        built += 1
+                    else:
+                        reused += 1
+                    completed += 1
+                    del active[result]
+                    report_progress()
+                    submit_next()
+                if active:
+                    time.sleep(.02)
+    report = store.report(meta, items)
+    report['derived'] = dict(built=built, reused=reused, total=len(entries),
+                             missing=len(entries) - reused if check_only else 0)
+    return report
 
 
 def _run_locked(config: PreprocessConfig, *, on_progress: Callable[[dict[str, Any]], None] | None,
@@ -464,24 +554,24 @@ def _run_locked(config: PreprocessConfig, *, on_progress: Callable[[dict[str, An
         if (old_meta.get('finalized') and old_meta.get('index_fingerprint') !=
                 index_fingerprint(list(previous.values()))):
             raise ValueError('prepared SQL index content changed; rebuild in a new directory')
-        if resume and old_meta.get('identity') != meta['identity']:
-            raise ValueError('resume requires unchanged inputs, configuration and versions; rebuild')
-        if not resume and old_meta.get('identity') != meta['identity']:
-            raise ValueError('preprocessing inputs/configuration changed; use a new output directory')
-        if old_meta.get('versions') != meta['versions']:
-            raise ValueError('preprocessing implementation versions changed; rebuild in a new directory')
+        if not store.compatible_versions(old_meta.get('versions'), meta['versions']):
+            raise ValueError('preprocessing declared versions changed; rebuild in a new directory')
+        old_identity = _content_identity(list(previous.values()), meta['versions'],
+            include_prefixes=old_meta['config']['include_prefixes'], catalog=old_meta.get('catalog'))
+        if old_identity != meta['identity']:
+            raise ValueError('preprocessing input content changed; use a new output directory')
+        # A change to the identity algorithm itself must not rename existing data.
+        meta['identity'] = old_meta['identity']
     elif any(path.name != '.preprocessing.lock' for path in output.iterdir()):
         raise ValueError('nonempty output has no preprocessing index')
     store.initialize(output)
     for task in tasks:
         old = previous.get(task.item['run_hash'])
-        if old is not None and old['identity'] == task.item['identity']:
+        if old is not None and _task_identity(old, meta['versions'], config, meta.get('catalog')) == task.item['identity']:
             if resume or (config.reuse and old['state'] == 'succeeded' and task.item['state'] == 'pending'):
                 if store.encode(_source_inputs(old)) != store.encode(_source_inputs(task.item)):
                     raise ValueError('prepared source provenance changed; rebuild in a new directory')
                 task.item = dict(old, reused=old['state'] == 'succeeded')
-    if resume:
-        meta = dict(old_meta)
     items = [task.item for task in tasks]
     meta.update(complete=False, finalized=False, phase='running')
     with store.connect(output, readonly=False) as connection:

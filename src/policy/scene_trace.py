@@ -12,11 +12,19 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from encoding.arrays import ArraySceneInput
-from encoding.map_input import MapVersion, PreparedMapInput, prepare_map_input, scene_map_input
+from encoding.compilation import compile_training_function
+from encoding.map_input import (
+    CachedMapInput,
+    MapVersion,
+    PreparedMapInput,
+    prepare_cached_map_input,
+    prepare_map_input,
+    scene_map_input,
+)
 from encoding.owner_layout import prepare_owner_layout
 from encoding.prepared import PreparedSceneInput
 from encoding.scene_encoder import SceneInputEncoder, SceneVectors, scene_entity_width
-from encoding.scene_input import BLOCK_ORDER, SceneInput, SceneInputAdapter, SceneRecord
+from encoding.scene_input import SceneInput, SceneInputAdapter, SceneRecord
 from encoding.tensors import Vocabulary
 from game.action_structure import ActionStructure, DemonstrationPath
 from game.actions import ActionSpace
@@ -70,7 +78,7 @@ def scene_reference_table(scene: SceneInput) -> tuple[str, ...]:
 def _scene_batch_width(entities: int, size: int, *, summary_tokens: int, heads: int,
                        entity_slots: int, attention_cells: int) -> int:
     width = scene_entity_width(entities, summary_tokens)
-    tokens = width + len(BLOCK_ORDER) + 1 + summary_tokens
+    tokens = width + summary_tokens
     if size == 1 and (width > entity_slots or heads * tokens * tokens > attention_cells):
         # A legal oversized singleton remains intact without extra bucket work.
         return entities
@@ -100,7 +108,7 @@ def _scene_batches(scenes: Sequence[SceneInput | ArraySceneInput], *, summary_to
     def fits(size: int, maximum: int) -> bool:
         width = _scene_batch_width(maximum, size, summary_tokens=summary_tokens, heads=heads,
                                   entity_slots=entity_slots, attention_cells=attention_cells)
-        tokens = width + len(BLOCK_ORDER) + 1 + summary_tokens
+        tokens = width + summary_tokens
         return (size <= max_scenes and size * width <= entity_slots
                 and size * heads * tokens * tokens <= attention_cells)
 
@@ -144,11 +152,13 @@ class SceneTraceConfig:
     scene_loops: int = 2
     trace_loops: int = 2
     trace_heads: int | None = 8
-    owner_slots: int = 1
+    trace_width: int = 0
     field_dimension: int = 0
     crystal_channels: int = 4
     scene_ffn_dimension: int = 0
     trace_ffn_dimension: int = 0
+    action_head_dimension: int = 0
+    value_head_dimension: int = 0
     trace_backend: str = 'sdpa'
     gdn2_heads: int = 8
     gdn2_key_dimension: int = 32
@@ -168,14 +178,19 @@ class SceneTraceConfig:
             self.scene_ffn_dimension, self.trace_ffn_dimension,
         )):
             raise ProtocolError('nonnegative integer FFN dimensions required')
-        if self.owner_slots not in (1, 2) or type(self.owner_slots) is not int:
-            raise ProtocolError('owner_slots must be one or two')
+        if type(self.trace_width) is not int or self.trace_width < 0:
+            raise ProtocolError('trace_width must be a nonnegative integer')
         if type(self.field_dimension) is not int or self.field_dimension < 0:
             raise ProtocolError('field_dimension must be nonnegative')
+        for name in ('action_head_dimension', 'value_head_dimension'):
+            if type(getattr(self, name)) is not int or getattr(self, name) < 0:
+                raise ProtocolError(f'{name} must be a nonnegative integer')
         if self.dimension % self.heads:
             raise ProtocolError('dimension must be divisible by heads')
-        if self.trace_dimension % self.effective_trace_heads:
+        if self.trace_backend == 'sdpa' and self.trace_dimension % self.effective_trace_heads:
             raise ProtocolError('Trace dimension must be divisible by Trace heads')
+        if self.effective_action_head_dimension % self.effective_trace_heads:
+            raise ProtocolError('Action head dimension must be divisible by Trace heads')
         if self.trace_backend not in ('sdpa', 'gdn2'):
             raise ProtocolError('Trace backend must be sdpa or gdn2')
         if self.trace_backend == 'sdpa' and (self.trace_dimension // self.effective_trace_heads) % 2:
@@ -183,11 +198,19 @@ class SceneTraceConfig:
 
     @property
     def trace_dimension(self) -> int:
-        return self.dimension * self.summary_tokens
+        return self.trace_width or self.dimension * self.summary_tokens
 
     @property
     def effective_trace_heads(self) -> int:
         return self.heads if self.trace_heads is None else self.trace_heads
+
+    @property
+    def effective_action_head_dimension(self) -> int:
+        return self.action_head_dimension or self.trace_dimension
+
+    @property
+    def effective_value_head_dimension(self) -> int:
+        return self.value_head_dimension or self.trace_dimension
 
     def trace_metadata(self) -> dict[str, str | int | float | bool]:
         return trace_backbone_config(
@@ -224,6 +247,7 @@ class ArrayTraceStep:
     map_version: str | None
     terminal_outcome: float | None = None
     prepared_map: PreparedMapInput | None = field(default=None, compare=False, repr=False)
+    cached_map: CachedMapInput | None = field(default=None, compare=False, repr=False)
 
 
 PolicyStep = TraceStep | ArrayTraceStep
@@ -242,8 +266,10 @@ def prepare_array_trajectory(steps: Sequence[ArrayTraceStep], vocabulary: Vocabu
         if step.space.terminal:
             result.append(step)
             continue
-        prepared = prepare_map_input(step.array_scene, vocabulary, previous,
-                                     required_refs=step.structure.references)
+        prepared = (prepare_cached_map_input(step.cached_map, previous)
+                    if step.cached_map is not None else
+                    prepare_map_input(step.array_scene, vocabulary, previous,
+                                      required_refs=step.structure.references))
         result.append(replace(step, prepared_map=prepared))
         previous = prepared.version
     return tuple(result)
@@ -380,6 +406,38 @@ class TraceSupervision:
     def loss(self) -> Tensor:
         return self.loss_sum / max(1, self.action_count)
 
+    @cached_property
+    def teacher_forced_accuracy_counts(self) -> Tensor:
+        """Return detached device counts for teacher-forced batch accuracy.
+
+        Entries are correct choices, choices, correct complete actions, and
+        complete actions. Only non-forced choices and actions containing them
+        count; an action is correct when all its non-forced choices are correct
+        under demonstrated prefixes. This does not measure free decoding.
+        """
+        rows = []
+        groups = []
+        actions: dict[tuple[int, int], int] = {}
+        for row, ((batch, scene, _), branching) in enumerate(
+            zip(self.choices, self.branching, strict=True)
+        ):
+            if branching:
+                rows.append(row)
+                groups.append(actions.setdefault((batch, scene), len(actions)))
+        counts = torch.zeros(4, dtype=torch.long, device=self.choice_correct.device)
+        if not rows:
+            return counts
+        indices = torch.tensor(rows, dtype=torch.long, device=counts.device)
+        correct = self.choice_correct.detach().index_select(0, indices).to(torch.long)
+        action_indices = torch.tensor(groups, dtype=torch.long, device=counts.device)
+        errors = counts.new_zeros(len(actions))
+        errors.index_add_(0, action_indices, 1 - correct)
+        counts[0] = correct.sum()
+        counts[1] = len(rows)
+        counts[2] = (errors == 0).sum()
+        counts[3] = len(actions)
+        return counts
+
 
 class SceneTracePolicy(nn.Module):
     """Public encode/score/loss/act boundary with explicit completed history."""
@@ -394,7 +452,10 @@ class SceneTracePolicy(nn.Module):
                                        layers=config.scene_layers, max_entities=config.max_entities,
                                        loops=config.scene_loops, summary_tokens=config.summary_tokens,
                                        ffn_dimension=config.scene_ffn_dimension,
-                                       owner_slots=config.owner_slots, field_dimension=config.field_dimension)
+                                       field_dimension=config.field_dimension)
+        summary_dimension = d * config.summary_tokens
+        self.scene_to_trace = (nn.Identity() if summary_dimension == trace_d else
+                               nn.Linear(summary_dimension, trace_d, bias=False))
         self.trace: TraceBackbone | GDN2TraceBackbone
         if config.trace_backend == 'gdn2':
             self.trace = GDN2TraceBackbone(
@@ -407,11 +468,13 @@ class SceneTracePolicy(nn.Module):
                                        layers=config.trace_layers, loops=config.trace_loops,
                                        max_tokens=config.max_trace_tokens,
                                        ffn_dimension=config.trace_ffn_dimension)
-        self.action_head = ConditionalActionHead(trace_d, d, config.effective_trace_heads)
-        self.action_encoder = CompleteActionEncoder(trace_d)
+        action_d = config.effective_action_head_dimension
+        self.action_head = ConditionalActionHead(action_d, d, config.effective_trace_heads,
+                                                context_dimension=trace_d)
+        self.action_encoder = CompleteActionEncoder(trace_d, input_dimension=action_d)
         self.crystal_encoder = CrystalEncoder(config.field_dimension or d, d, config.crystal_channels)
-        self.crystal_head = CrystalHead(trace_d)
-        self.value_head = ValueHead(trace_d)
+        self.crystal_head = CrystalHead(action_d)
+        self.value_head = ValueHead(config.effective_value_head_dimension, input_dimension=trace_d)
         self.activation_checkpointing = False
         self._compiled_query_logits: _QueryLogits | None = None
         self.scene_batch_size = _SCENE_BATCH_SIZE
@@ -441,13 +504,32 @@ class SceneTracePolicy(nn.Module):
         remain those of the original weights. Full-graph mode surfaces compiler
         failures and recompile limits; offline/online inference stays eager.
         """
-        self._compiled_query_logits = (torch.compile(
-            self.action_head.fixed_stage_logits, backend='inductor',
-            fullgraph=True, dynamic=True,
-            # MPS can return contiguous GEMM outputs where Inductor's saved
-            # backward inputs expect padded strides (e.g. 1376 versus 1408).
-            options={'comprehensive_padding': False} if self.device.type == 'mps' else None,
-        ) if enabled else None)
+        if not enabled:
+            self._compiled_query_logits = None
+            return
+        ordinary = compile_training_function(self.action_head.fixed_stage_logits, device=self.device)
+        objectless = compile_training_function(self.action_head.objectless_stage_logits,
+                                              device=self.device)
+
+        def score(context: Tensor, raw_objects: Tensor, valid: Tensor,
+                  paths: Tensor, stages: Tensor, active: Tensor,
+                  candidates: Tensor, source_tokens: Tensor, source_slots: Tensor,
+                  enabled: tuple[bool, bool]) -> Tensor:
+            function = ordinary if raw_objects.shape[1] else objectless
+            return function(context, raw_objects, valid, paths, stages, active,
+                            candidates, source_tokens, source_slots, enabled)
+
+        self._compiled_query_logits = score
+
+    def set_compilation_targets(self, targets: Sequence[str]) -> None:
+        """Replace runtime training compilation targets; inference stays eager."""
+        selected = set(targets)
+        unknown = selected - {'scene', 'action_encoder', 'query_head'}
+        if unknown:
+            raise ValueError(f'unknown compilation targets: {", ".join(sorted(unknown))}')
+        self.scene.set_compilation('scene' in selected)
+        self.action_encoder.set_compilation('action_encoder' in selected)
+        self.set_query_compilation('query_head' in selected)
 
     @property
     def device(self) -> torch.device:
@@ -507,7 +589,12 @@ class SceneTracePolicy(nn.Module):
                             max_entities=max(self.policy_config.max_entities, len(current.scene.all_entities)))
                 required_refs = tuple(current.space.structure.references)
                 prepared_map = current.prepared_map if isinstance(current, ArrayTraceStep) else None
-                if (prepared_map is not None and prepared_map.source is item
+                cached_map = current.cached_map if isinstance(current, ArrayTraceStep) else None
+                if (cached_map is not None and cached_map.source is item
+                        and cached_map.required_refs == required_refs):
+                    prepared_map = prepare_cached_map_input(cached_map, version)
+                    item, version = prepared_map.scene, prepared_map.version
+                elif (prepared_map is not None and prepared_map.source is item
                         and prepared_map.previous == version
                         and prepared_map.required_refs == required_refs):
                     item, version = prepared_map.scene, prepared_map.version
@@ -525,7 +612,7 @@ class SceneTracePolicy(nn.Module):
         encoded: dict[int, _EncodedScene] = {}
         ordinary = [i for i, crystal in enumerate(crystals) if crystal is None]
         layouts = {i: prepare_owner_layout(arrays[i], self.vocabulary,
-                                          referenced_refs=legal_refs[i], owner_slots=self.policy_config.owner_slots)
+                                          referenced_refs=legal_refs[i])
                    for i in ordinary}
         for local_batch in _scene_batches([arrays[i] for i in ordinary], summary_tokens=self.policy_config.summary_tokens,
                                     heads=self.policy_config.heads,
@@ -545,6 +632,7 @@ class SceneTracePolicy(nn.Module):
         for i, crystal in enumerate(crystals):
             if crystal is not None:
                 summary, objects = self.crystal_encoder(crystal, self.scene)
+                summary = self.scene_to_trace(summary)
                 encoded[i] = _EncodedScene(summary, summary.new_empty((0, summary.shape[-1])),
                                            objects, crystal.references)
         ordered = [encoded[i] for i in range(len(arrays))]
@@ -571,8 +659,9 @@ class SceneTracePolicy(nn.Module):
         result = []
         # Unbind once per bucket so scene lookups do not each scatter a gradient
         # over a whole padded batch. Only unpadded maps/objects escape this method.
+        summaries = self.scene_to_trace(scenes.summaries.flatten(1))
         for i, (summary, records, maps, attachments) in enumerate(zip(
-            scenes.summaries.unbind(0), scenes.records.unbind(0), scenes.maps.unbind(0),
+            summaries.unbind(0), scenes.records.unbind(0), scenes.maps.unbind(0),
             scenes.attachments.unbind(0), strict=True,
         )):
             refs = scenes.references[i]
@@ -790,7 +879,7 @@ class SceneTracePolicy(nn.Module):
     def _conditioned_query(self, memory: TraceMemory, scene: int, context: Tensor,
                            prefix: tuple[str, ...]) -> Tensor:
         objects = self.action_head.objects(memory.objects[scene])
-        query = context
+        query = self.action_head.context(context)
         for i, token in enumerate(prefix):
             query = self.action_head.read_query(query, objects, action_role(prefix[:i]))
             selected = self._action_input(memory, scene, token, i)
@@ -838,6 +927,12 @@ class SceneTracePolicy(nn.Module):
             requests = 1 << (len(indices) - 1).bit_length()
             sources = max(1, len({queries[i].prefix[0] for i in indices if queries[i].prefix}))
             sources = 1 << (sources - 1).bit_length()
+            if score_queries is self._compiled_query_logits:
+                # Dynamo specializes zero/one dimensions even with dynamic=True.
+                # Masked padding keeps those cases in the ordinary dynamic graph.
+                objects = max(2, objects) if objects else 0
+                candidates, requests, sources = (
+                    max(2, value) for value in (candidates, requests, sources))
             groups.setdefault((objects, candidates, requests, sources), []).append(indices)
         for (objects, candidates, requests, sources), context_groups in sorted(groups.items()):
             # Capacities bound temporary read/candidate tables, not legal actions.
@@ -861,7 +956,7 @@ class SceneTracePolicy(nn.Module):
                 valid = torch.arange(objects, device=hidden.device)[None] < lengths[:, None]
                 locations = torch.tensor([[request.batch, request.position]
                                           for request in representatives], device=hidden.device)
-                context = hidden[locations[:, 0], locations[:, 1]]
+                context = self.action_head.context(hidden[locations[:, 0], locations[:, 1]])
                 context = F.pad(context, (0, 0, 0, capacity - len(representatives)))
                 path_rows = []
                 stage_rows = []
@@ -907,14 +1002,23 @@ class SceneTracePolicy(nn.Module):
                 candidate_rows.extend([[[0] * candidates] * requests] * missing)
                 enabled = (any(stage >= 1 for row in stage_rows for stage in row),
                            any(stage == 2 for row in stage_rows for stage in row))
-                scores = score_queries(
+                query_inputs = (
                     context, raw, valid,
                     torch.tensor(path_rows, dtype=torch.long, device=hidden.device),
                     torch.tensor(stage_rows, dtype=torch.long, device=hidden.device),
                     torch.tensor(active_rows, dtype=torch.bool, device=hidden.device),
                     torch.tensor(candidate_rows, dtype=torch.long, device=hidden.device),
                     torch.tensor(source_token_rows, dtype=torch.long, device=hidden.device),
-                    torch.tensor(source_slot_rows, dtype=torch.long, device=hidden.device), enabled)
+                    torch.tensor(source_slot_rows, dtype=torch.long, device=hidden.device))
+                if score_queries is self._compiled_query_logits:
+                    # Independent capacities must not acquire equality guards
+                    # just because they happened to match on the first call.
+                    dimensions = ((0,), (0, 1), (0, 1), (0, 1), (0, 1),
+                                  (0, 1), (0, 1, 2), (0, 1), (0, 1))
+                    for tensor, axes in zip(query_inputs, dimensions, strict=True):
+                        torch._dynamo.mark_dynamic(
+                            tensor, [axis for axis in axes if tensor.shape[axis] > 1])
+                scores = score_queries(*query_inputs, enabled)
                 for row, indices in enumerate(batch_groups):
                     for slot, i in enumerate(indices):
                         outputs[i] = scores[row, slot, :len(queries[i].options)]
@@ -1174,7 +1278,7 @@ class SceneTracePolicy(nn.Module):
         structure = step.structure or step.space.structure
         cursor = structure.start()
         prefix: tuple[str, ...] = ()
-        query = hidden[0, -1]
+        query = self.action_head.context(hidden[0, -1])
         objects = self.action_head.objects(memory.objects[scene])
         prepared_read = self.action_head.prepare_read(objects)
         operations = self.action_head.operations.weight.to(query.dtype)
@@ -1278,7 +1382,7 @@ class SceneTracePolicy(nn.Module):
         path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)
         config = self.policy_config.to_dict()
-        config.update(architecture='scene-trace-v8', tensor_schema=schema_fingerprint(),
+        config.update(architecture='scene-trace-v9', tensor_schema=schema_fingerprint(),
                       trace_backbone=self.policy_config.trace_metadata())
         (path / 'config.json').write_text(json.dumps(config, indent=2) + '\n')
         torch.save(self.state_dict(), path / 'model.pt')
@@ -1292,7 +1396,7 @@ class SceneTracePolicy(nn.Module):
             key_dimension=raw.get('gdn2_key_dimension', 32),
             value_dimension=raw.get('gdn2_value_dimension', 32),
             chunk_size=raw.get('gdn2_chunk_size', 32))
-        if raw.pop('architecture', None) != 'scene-trace-v8' or (
+        if raw.pop('architecture', None) != 'scene-trace-v9' or (
             raw.pop('tensor_schema', None) != schema_fingerprint()
         ) or (
             raw.pop('trace_backbone', None) != expected_trace

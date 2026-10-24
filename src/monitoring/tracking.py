@@ -4,6 +4,7 @@ Trackio is imported lazily, after its local storage directory is selected. Its
 environment-based remote destinations are explicitly disabled. Metrics use a
 global update step; separate calls at the same step may add different keys.
 Replayed (metric, step) pairs are skipped when resuming an older checkpoint.
+System metrics instead use Trackio timestamps and are never update-step deduplicated.
 """
 
 import importlib
@@ -14,7 +15,7 @@ import sys
 import tempfile
 import uuid
 import warnings
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -69,6 +70,8 @@ class TrackioHandle(Protocol):
 
     def log(self, metrics: dict[str, object], step: int | None = None) -> None: ...
 
+    def log_system(self, metrics: dict[str, object]) -> None: ...
+
     def finish(self) -> None: ...
 
 
@@ -77,6 +80,13 @@ class TrackioBackend(Protocol):
     def init(self, **kwargs: object) -> object: ...
 
     def show(self, **kwargs: object) -> object: ...
+
+
+@runtime_checkable
+class TrackioMediaBackend(Protocol):
+    def Table(self, *, columns: list[str], data: list[list[object]]) -> object: ...
+
+    def Markdown(self, text: str) -> object: ...
 
 
 _REMOTE_VARIABLES = (
@@ -98,6 +108,7 @@ def _local_backend(directory: Path) -> TrackioBackend:
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
     os.environ["GRADIO_ANALYTICS_ENABLED"] = "False"
+    os.environ.setdefault("TRACKIO_PLOT_ORDER", "train/*,evaluation/*,optimization/*,optimizer/*")
     backend = importlib.import_module("trackio")
     if not isinstance(backend, TrackioBackend):
         raise TypeError("installed Trackio does not expose init/show")
@@ -126,6 +137,7 @@ class TrackingRun:
         self.enabled = enabled
         self.error: str | None = None
         self._warning = warning
+        self._backend: TrackioBackend | None = None
         self._run: TrackioHandle | None = None
         self._initialized = False
         self._state = read_json(self.path) if resume else {}
@@ -149,6 +161,7 @@ class TrackingRun:
                                 self._state.get("directory") != str(self.directory.resolve())):
                 raise ValueError("tracking project/directory changed during resume")
             backend = backend or _local_backend(self.directory)
+            self._backend = backend
             run = backend.init(project=project, name=self.backend_name, config=dict(config or {}),
                                resume="must" if self.run_id else "allow", space_id=None,
                                server_url=None, embed=False, auto_log_gpu=False)
@@ -201,6 +214,42 @@ class TrackingRun:
         except Exception as exc:
             self._fail("logging", exc)
             return False
+
+    def log_system(self, metrics: Mapping[str, object]) -> bool:
+        """Record measured performance/progress by time, independently of updates."""
+        if not self.enabled or self._run is None or not metrics:
+            return False
+        try:
+            self._run.log_system(dict(metrics))
+            return True
+        except Exception as exc:
+            self._fail("system logging", exc)
+            return False
+
+    def _log_media(self, name: str, create: Callable[[TrackioMediaBackend], object],
+                   step: int) -> bool:
+        if step < 0:
+            raise ValueError("tracking step must be nonnegative")
+        if not self.enabled or self._run is None or step <= self._steps.get(name, -1):
+            return False
+        try:
+            if not isinstance(self._backend, TrackioMediaBackend):
+                raise TypeError("installed Trackio does not expose Table/Markdown")
+            content = create(self._backend)
+        except Exception as exc:
+            self._fail("media construction", exc)
+            return False
+        return self.log({name: content}, step)
+
+    def log_table(self, name: str, *, columns: Sequence[str],
+                  rows: Sequence[Sequence[object]], step: int) -> bool:
+        """Construct a native Media & Tables entry only at the backend boundary."""
+        return self._log_media(name, lambda backend: backend.Table(
+            columns=list(columns), data=[list(row) for row in rows]), step)
+
+    def log_report(self, name: str, markdown: str, *, step: int) -> bool:
+        """Construct a native Alerts & Reports entry without importing Trackio upstream."""
+        return self._log_media(name, lambda backend: backend.Markdown(markdown), step)
 
     def finish(self, status: str = "completed") -> None:
         try:

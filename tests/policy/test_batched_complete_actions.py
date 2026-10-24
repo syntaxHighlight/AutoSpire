@@ -292,3 +292,20 @@ def test_supervision_reduces_narrow_and_wide_candidates_in_separate_capacity_buc
     assert result.scores.logits.shape == (len(result.choices), 65)
     assert result.scores.tokens == expected.scores.tokens
     torch.testing.assert_close(result.scores.logits, expected.scores.logits, atol=3e-6, rtol=3e-5)
+
+
+@pytest.mark.parametrize('dtype,amp', [(torch.float32, False), (torch.float32, True),
+                                      (torch.bfloat16, True)])
+def test_policy_supervision_supports_explicit_and_autocast_precision(
+    dtype: torch.dtype, amp: bool,
+) -> None:
+    rows = _examples()
+    actual, _ = _models(rows)
+    # Explicit BF16 weights still use AMP: semantic numeric features are FP32.
+    actual.to(dtype=dtype)
+    with torch.autocast('cpu', dtype=torch.bfloat16, enabled=amp):
+        result = actual.supervise(actual.encode(rows))
+    assert torch.isfinite(result.loss)
+    result.loss.backward()
+    gradients = [parameter.grad for parameter in actual.parameters() if parameter.grad is not None]
+    assert gradients and all(torch.isfinite(gradient).all() for gradient in gradients)

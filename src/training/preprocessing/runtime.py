@@ -6,7 +6,7 @@ from typing import Any
 
 from replay.runtime import identities, prepare_snapshot
 from training.preprocessing.config import PreprocessConfig
-from training.preprocessing.worker import validate_snapshot
+from training.preprocessing.worker import file_hash, validate_snapshot
 
 
 def export_runtime(config: PreprocessConfig, original: dict[str, Any]) -> dict[str, Any]:
@@ -18,8 +18,12 @@ def export_runtime(config: PreprocessConfig, original: dict[str, Any]) -> dict[s
     if not os.access(dotnet, os.X_OK):
         raise ValueError('preprocessing dotnet executable is unavailable')
     versions = identities(engine, dotnet=dotnet)
-    mismatched = [key for key in ('engine', 'environment')
-                  if versions[key] != original['identities'][key]]
+    mismatched = ['engine'] if versions['engine'] != original['identities']['engine'] else []
+    expected_dotnet = original.get('dotnet_sha256')
+    if expected_dotnet is None:
+        expected_dotnet = file_hash(Path(original['dotnet']))
+    if file_hash(dotnet) != expected_dotnet:
+        mismatched.append('environment')
     if mismatched:
         raise ValueError(
             f'preprocessing {", ".join(mismatched)} identity differs from replay frozen runtime; '

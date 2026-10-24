@@ -130,3 +130,43 @@ PYTHONPATH="$baseline_dir/src" uv run --project . --extra gdn2 python \
 
 旧版与新版都可将 `--batch-size` 改为 8，另存输出文件。串行执行，比较相同输入
 哈希和精度的报告；若系统负载或参考耗时明显漂移，不据此宣布加速。
+
+## 运行时工作量尺寸与编译复用（2026-10-24）
+
+WY 内核的编译缓存键移除 batch、batch×heads、heads×chunk 数、chunk 数和
+sequence 容量。它们改为 TileLang 动态符号，从本次输入／输出工作区形状绑定；
+C、K、V 物理 tile 和矩阵转置方向仍按静态参数优化。原有分桶、padding、
+custom-op 工作区 ABI 与 Torch compile 输入形状保留。
+
+项目内 `encoding.tilelang_metal` 适配固定 TileLang 0.1.15 的 Metal ABI，
+不修改安装目录，也不增加依赖补丁步骤。它通过 TileLang lowering 取得生成的
+Metal 源码和设备参数元数据，按设备参数顺序重排 buffer，并将整型符号按生成
+代码的每项八字节常量槽合并传入。启动 grid 每次根据实际 tensor.shape 计算。
+符号绑定和 grid 表达式在编译时生成 Python callable，运行时不遍历 TIR、不读取
+GPU 张量内容、不分配尺寸张量。调用方继续提供全部输出和工作区 tensor。
+该适配器目前限定一个设备 kernel、由 tensor 独立轴绑定的整型动态尺寸；
+不承担任意多 kernel PrimFunc 或显式标量接口的通用适配。
+
+真实 MPS 验证：
+
+- 最小动态内核以故意反序的 buffer 名测试参数重排，并在同一 shader 下改变两个
+  动态轴、尾块和零 grid，验证 packed scalar 常量与动态启动范围。
+- Dense 的 `(batch,time,heads)` 为 `(1,5,1)`、`(2,33,2)`、`(1,65,3)`。
+  Packed 的 `(heads,chunk容量,sequence容量)` 为 `(1,2,1)`、`(2,4,4)`、
+  `(3,6,2)`、`(1,6,4)`，包括空段和容量尾部。两类测试均覆盖 FP32/BF16，
+  对独立 CPU 参考验证输出、最终状态与全部七个输入梯度。
+- 上述 `C=K=V=16` 的每类完整前后向首组各需 **12 个**静态内核变体；随后各形状
+  的逐工厂 cache miss 均不增加。此数目对应该测试 tile 配置，其他 C/K/V 组合
+  仍可能需要更多静态矩阵变体；工作量维变化不再新增变体。
+- `test_gdn2_metal.py`、`test_gdn2_buckets.py`、`test_tilelang_metal.py`、
+  `test_packed_trace.py` 原定向组为 **124 passed、1 existing xfailed**（21.60 秒）；
+  新增多工作量真实缓存／梯度四例为 **4 passed**（5.87 秒）。既有组包含非连续输入、
+  checkpoint、部分输出损失、空段、C64/128 和大 key 存储路径。
+- 共用适配器的数值编码前向／反向也移除 rows 特化，既有 workspace 分桶保留。
+  数值编码及批量路径 **21 passed**（4.77 秒），覆盖连续／离散值和 FP32/BF16；
+  八组静态／动态直接对照的输出、参数梯度和 quantity 梯度最大绝对差均为 0。
+- 核心三个文件与两个改动测试文件严格 mypy、Ruff 通过。
+
+本轮验收针对编译复用与数值正确性，没有启动训练或做吞吐基准；不能据此宣称
+训练震荡全部消失或端到端吞吐提升。现有未归一化压力输入的 strict xfail 保留，
+数值边界与上文一致。该 Metal 路径仍是进程内编译复用，未新增磁盘 AOT 缓存。

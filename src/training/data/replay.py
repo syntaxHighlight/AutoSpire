@@ -11,7 +11,6 @@ from replay.package import read_package
 from replay.playback.projection import boundary_projection
 from replay.source.admission import admit_replay
 from replay.source.storage import is_database, read_source
-from training.data.cache import code_version
 from training.data.dataset import TraceDataset, _TraceStepBuilder
 
 
@@ -192,13 +191,12 @@ def prepare_trace_inputs(directory: Path) -> TraceDataset:
     if (directory / DATABASE_NAME).exists():
         return load_dataset(directory)
 
+    from training.preprocessing.store import source_validation_version
+
     return TraceDataset.prepare(directory,
         boundary=lambda raw, ascension: boundary_projection(raw, ascension=ascension),
         admission=lambda row, records: validate_trace_admission(directory, row, records),
-        validation_version=code_version((
-            'training/data/replay.py', 'replay/source/admission.py', 'replay/ir.py',
-            'replay/package.py', 'replay/artifacts.py', 'replay/source/storage.py',
-            'replay/source/version.py', 'replay/playback/projection.py', 'replay/runtime.py')))
+        validation_version=source_validation_version())
 
 
 def validated_trace_steps(row: dict[str, Any], records: list[dict[str, Any]]) -> tuple[

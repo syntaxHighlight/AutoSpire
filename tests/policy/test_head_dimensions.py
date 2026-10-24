@@ -1,0 +1,221 @@
+"""Head width choices preserve complete actions and Trace history contracts."""
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+import torch
+from torch import nn
+
+from encoding.tensors import Vocabulary
+from game.observation import ProtocolError
+from policy.scene_trace import PolicySession, SceneTracePolicy, TraceStep
+from tests.policy.test_complete_action_distribution import selection
+from tests.policy.test_complete_action_value import terminal
+from tests.policy.test_crystal_policy import crystal_step, model_for
+from tests.policy.test_scene_trace import examples
+
+
+def test_default_and_explicit_trace_width_preserve_identical_parameters() -> None:
+    base, _ = selection()
+    config = base.policy_config
+    torch.manual_seed(7)
+    default = SceneTracePolicy(config)
+    torch.manual_seed(7)
+    explicit = SceneTracePolicy(replace(
+        config, trace_width=config.trace_dimension,
+        action_head_dimension=config.trace_dimension,
+        value_head_dimension=config.trace_dimension))
+    assert isinstance(default.scene_to_trace, nn.Identity)
+    assert isinstance(explicit.scene_to_trace, nn.Identity)
+    assert isinstance(default.action_head.context, nn.Identity)
+    assert isinstance(default.value_head.input, nn.Identity)
+    assert isinstance(explicit.action_head.context, nn.Identity)
+    assert isinstance(explicit.value_head.input, nn.Identity)
+    assert default.state_dict().keys() == explicit.state_dict().keys()
+    for name, value in default.state_dict().items():
+        torch.testing.assert_close(value, explicit.state_dict()[name], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize('backend,trace_width', [
+    ('sdpa', 16), ('sdpa', 48), ('gdn2', 16), ('gdn2', 48), ('gdn2', 15),
+])
+def test_scene_width_adapter_preserves_actions_history_and_save_load(
+    trace_width: int, backend: str, tmp_path: Path,
+) -> None:
+    base, ordinary = selection()
+    crystal = crystal_step()
+    steps = [ordinary, crystal]
+    config = replace(base.policy_config,
+        vocabulary=Vocabulary.from_observations([step.observation for step in steps]),
+        trace_width=trace_width, trace_backend=backend,
+        action_head_dimension=16 if trace_width == 15 else 0,
+        gdn2_heads=2, gdn2_key_dimension=5, gdn2_value_dimension=7)
+    model = SceneTracePolicy(config).eval()
+    memory = model.encode([[step] for step in steps])
+    assert memory.summaries.shape == (2, 1, trace_width)
+    assert config.trace_dimension == trace_width
+    result = model.supervise(memory)
+    for index, step in enumerate(steps):
+        assert step.action is not None
+        view = memory.prefix(index, 1)
+        torch.testing.assert_close(model.log_prob(view, [step.action])[0],
+            result.choice_log_probs[[i for i, choice in enumerate(result.choices)
+                                    if choice[0] == index]].sum())
+        assert PolicySession(model).act(step.observation, step.space) == model.act(
+            view, [step.space], use_cache=False)[0]
+    (result.loss + result.value_loss).backward()
+    assert isinstance(model.scene_to_trace, nn.Linear)
+    assert model.scene_to_trace.bias is None
+    assert model.scene_to_trace.weight.grad is not None
+    assert model.scene_to_trace.weight.grad.count_nonzero() > 0
+    model.save_pretrained(tmp_path)
+    restored = SceneTracePolicy.from_pretrained(tmp_path).eval()
+    assert restored.policy_config == config
+    torch.testing.assert_close(restored.encode([[step] for step in steps]).summaries,
+                               memory.summaries)
+
+
+@pytest.mark.parametrize('field', ['action_head_dimension', 'value_head_dimension', 'trace_width'])
+@pytest.mark.parametrize('invalid', [-1, True, 1.5])
+def test_head_width_requires_nonnegative_integer(field: str, invalid: int | float) -> None:
+    base, _ = selection()
+    with pytest.raises(ProtocolError, match=f'{field} must be a nonnegative integer'):
+        replace(base.policy_config, **{field: invalid})
+
+
+def test_action_width_requires_divisibility_by_query_heads() -> None:
+    base, _ = selection()
+    with pytest.raises(ProtocolError, match='Action head dimension must be divisible'):
+        replace(base.policy_config, action_head_dimension=7)
+    config = replace(base.policy_config, action_head_dimension=8, value_head_dimension=7)
+    assert config.effective_action_head_dimension == 8
+    assert config.effective_value_head_dimension == 7
+
+
+def test_trace_width_respects_backend_attention_constraints() -> None:
+    base, _ = selection()
+    with pytest.raises(ProtocolError, match='Trace dimension must be divisible'):
+        replace(base.policy_config, trace_width=15)
+    with pytest.raises(ProtocolError, match='must be even for RoPE'):
+        replace(base.policy_config, trace_width=24)
+    # GDN-2 has independent key/value state widths, so external heads may be odd.
+    assert replace(base.policy_config, trace_backend='gdn2', trace_width=24).trace_dimension == 24
+    assert replace(base.policy_config, trace_backend='gdn2', trace_width=15,
+                   action_head_dimension=16).trace_dimension == 15
+
+
+@pytest.mark.parametrize('action_dimension,value_dimension', [(8, 7), (64, 48)])
+@pytest.mark.parametrize('amp', [False, True])
+def test_independent_heads_match_prefix_scores_sampling_and_online_history(
+    action_dimension: int, value_dimension: int, amp: bool,
+) -> None:
+    base, selected = selection()
+    observations, spaces, actions = examples()
+    ordinary = [TraceStep(o, s, a) for o, s, a in zip(observations, spaces, actions, strict=True)]
+    steps = [*ordinary, selected]
+    config = replace(base.policy_config,
+        vocabulary=Vocabulary.from_observations([step.observation for step in steps]),
+        action_head_dimension=action_dimension, value_head_dimension=value_dimension)
+    model = SceneTracePolicy(config).eval()
+    assert model.action_head.read.embed_dim == action_dimension
+    assert model.action_encoder.input.in_features == action_dimension
+    assert model.action_encoder.output.out_features == config.trace_dimension
+    assert model.crystal_head.tools.embedding_dim == action_dimension
+    assert model.value_head.output.in_features == value_dimension
+    with torch.autocast('cpu', dtype=torch.bfloat16, enabled=amp):
+        memory = model.encode([[step] for step in steps])
+        supervision = model.supervise(memory)
+        for i, step in enumerate(steps):
+            assert step.action is not None
+            view = memory.prefix(i, 1)
+            hidden, queries = model._sequence(view, [step.action[:-1]])
+            for request in queries:
+                if request.prefix and request.prefix[0] == 'select_cards':
+                    # Selection scores intentionally ignore the chosen subset.
+                    continue
+                expected = model._candidate_logits(
+                    view, request.scene, hidden[request.batch, request.position],
+                    request.prefix, request.options)
+                actual = model._batch_candidate_logits(view, hidden, [request])[0]
+                torch.testing.assert_close(actual, expected, rtol=0.03, atol=0.01)
+            for j in range(len(step.action)):
+                scores = model.score(view, [step.action[:j]], [step.space])
+                row = supervision.choices.index((i, 0, j))
+                torch.testing.assert_close(scores.logits[0].float(),
+                    supervision.scores.logits[row, :len(scores.tokens[0])].float(),
+                    rtol=0.03, atol=0.01)
+            sampled, probability = model.sample(view, [step.space], use_cache=False)
+            torch.testing.assert_close(probability, model.log_prob(view, sampled),
+                                       rtol=0.03, atol=0.01)
+            expected_action = model.act(view, [step.space], use_cache=False)[0]
+            assert model.act(view, [step.space], use_cache=True)[0] == expected_action
+            # Match the online Scene's inference path; duplicate card objects
+            # can have tied scores sensitive to different kernel rounding.
+            with torch.no_grad():
+                online_memory = model.encode([[replace(step, action=None)]])
+                expected_online = model.act(online_memory, [step.space], use_cache=False)[0]
+                session = PolicySession(model)
+                assert session.act(step.observation, step.space) == expected_online
+            assert session.history_length == 2
+
+
+@pytest.mark.parametrize('backend', ['sdpa', 'gdn2'])
+@pytest.mark.parametrize('amp', [False, True])
+def test_projected_heads_backpropagate_and_roundtrip(
+    backend: str, amp: bool, tmp_path: Path,
+) -> None:
+    base, step = selection()
+    config = replace(base.policy_config, action_head_dimension=8, value_head_dimension=7,
+        trace_backend=backend, gdn2_heads=2, gdn2_key_dimension=5, gdn2_value_dimension=7)
+    model = SceneTracePolicy(config)
+    model.set_activation_checkpointing(True)
+    steps = [[step, terminal(True)], [step, step, terminal(False)]]
+    with torch.autocast('cpu', dtype=torch.bfloat16, enabled=amp):
+        memory = model.encode(steps)
+        result = model.supervise(memory)
+        predictions = model.predict_values(memory)
+    for logits, prediction in zip(result.value_logits, predictions, strict=True):
+        torch.testing.assert_close(logits, prediction.logits, rtol=0.03, atol=0.01)
+    (result.loss + result.value_loss).backward()
+    assert isinstance(model.action_head.context, nn.Linear)
+    assert isinstance(model.value_head.input, nn.Linear)
+    for projection in (model.action_head.context, model.value_head.input):
+        assert projection.weight.grad is not None
+        assert torch.isfinite(projection.weight.grad).all()
+        assert projection.weight.grad.count_nonzero() > 0
+    model.eval()
+    model.save_pretrained(tmp_path)
+    restored = SceneTracePolicy.from_pretrained(tmp_path).eval()
+    assert restored.policy_config == config
+    expected = model.supervise(model.encode(steps))
+    actual = restored.supervise(restored.encode(steps))
+    torch.testing.assert_close(actual.loss, expected.loss)
+    torch.testing.assert_close(actual.value_logits[0], expected.value_logits[0])
+
+
+@pytest.mark.parametrize('amp', [False, True])
+def test_crystal_and_ordinary_branches_share_projected_head_width(amp: bool) -> None:
+    step = crystal_step()
+    base = model_for(step)
+    model = SceneTracePolicy(replace(base.policy_config,
+        action_head_dimension=8, value_head_dimension=7)).eval()
+    discard = next(action for action in step.space.commands if action[0] == 'discard_potion')
+    with torch.autocast('cpu', dtype=torch.bfloat16, enabled=amp):
+        memory = model.encode([[step], [replace(step, action=discard)]])
+        result = model.supervise(memory)
+        for i, action in enumerate((step.action, discard)):
+            assert action is not None
+            view = memory.prefix(i, 1)
+            torch.testing.assert_close(-model.log_prob(view, [action])[0],
+                -result.choice_log_probs[[j for j, choice in enumerate(result.choices)
+                                          if choice[0] == i]].sum(), rtol=0.03, atol=0.01)
+            sampled, probabilities = model.sample(view, [step.space])
+            torch.testing.assert_close(probabilities, model.log_prob(view, sampled),
+                                       rtol=0.03, atol=0.01)
+            expected = model.act(view, [step.space], use_cache=False)[0]
+            assert PolicySession(model).act(step.observation, step.space) == expected
+        assert [len(value.logits) for value in model.predict_values(memory)] == [2, 2]
+    result.loss.backward()
+    assert model.action_encoder.input.weight.grad is not None
+    assert model.crystal_head.coordinate[0].weight.grad is not None

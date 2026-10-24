@@ -1,0 +1,25 @@
+{
+  "scene_count": 2,
+  "ordinary_scene_count": 2,
+  "crystal_scene_count": 0,
+  "raw_entity_count": 162,
+  "interaction_token_count": 104,
+  "crystal_interaction_token_count": 0,
+  "crystal_channels": 4,
+  "group_count": 1,
+  "group_size_distribution": {
+    "2": 1
+  },
+  "group_size_min": 2,
+  "group_size_median": 2,
+  "group_size_max": 2,
+  "entity_count_max": 78,
+  "padded_entity_slots_max": 188,
+  "attention_cells_max": 36864,
+  "budgets": {
+    "max_scenes": 32,
+    "entity_slots": 8192,
+    "attention_cells": 4194304
+  },
+  "scope": "Selected trajectory after deterministic map preparation; same Scene batching function and runtime budgets used by policy.encode for ordinary scenes. Crystal scenes use one exact-sized channel/resource group each, without block headers or padding. Oversized scenes remain intact singletons, so configured budgets are not strict per-scene ceilings."
+}

@@ -22,6 +22,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--catalog', type=Path)
     parser.add_argument('--engine', type=Path, help='校验此引擎与 replay 冻结运行时一致；不替换执行引擎')
     parser.add_argument('--dotnet', type=Path, help='校验运行时一致；必须与 --engine 一起使用')
+    parser.add_argument('--derived-only', action=argparse.BooleanOptionalAction, default=None,
+                        help='仅从已有 finalized 数组缓存增量生成训练输入，不复播游戏')
+    parser.add_argument('--data-jit', choices=('off', 'numba'))
     parser.add_argument('--workers', type=int)
     parser.add_argument('--timeout', type=float)
     parser.add_argument('--include-prefixes', action=argparse.BooleanOptionalAction, default=None)
@@ -34,7 +37,8 @@ def main(argv: list[str] | None = None) -> int:
         from training.preprocessing.store import status
 
         overrides: dict[str, object] = {key: getattr(args, key) for key in (
-            'output', 'catalog', 'engine', 'dotnet', 'workers', 'timeout', 'include_prefixes', 'reuse')}
+            'output', 'catalog', 'engine', 'dotnet', 'workers', 'timeout', 'include_prefixes', 'reuse',
+            'derived_only', 'data_jit')}
         overrides.update(batches=args.batch, run_hashes=args.run_hash)
         config = load_config(args.config, overrides, root=ROOT)
         if args.command in {'status', 'report'}:

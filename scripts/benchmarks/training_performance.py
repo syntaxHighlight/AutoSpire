@@ -1,7 +1,8 @@
 """Bounded real-data updates, using the production config, planner and update.
 
-Run each comparison in a fresh process. Unset PYTORCH_MPS_PREFER_METAL for the
-native default (setting it to '0' still enables it). No replay or dataset rebuild.
+Run each comparison in a fresh process. Use --no-mps-prefer-metal to override
+YAML for the native default (the environment value '0' still enables Metal).
+No replay or dataset rebuild.
 """
 from __future__ import annotations
 
@@ -24,25 +25,21 @@ from contextlib import nullcontext
 from functools import partial
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
-import torch
-from torch import Tensor, nn
-from torch.utils.checkpoint import checkpoint, create_selective_checkpoint_contexts
-
-from policy.scene_trace import SceneTracePolicy
-from training.batching import plan_epoch
 from training.config import parse_args, resolved_config
-from training.data.loading import load_microbatches
-from training.model_setup import configure_model_runtime, model_config, parameter_report
-from training.optimizers import build_optimizers, build_schedulers
-from training.preprocessing.loading import load_dataset
 from training.process_memory import current_process_memory
-from training.trainer import update
+from training.runtime import add_mps_arguments, apply_mps_environment
+
+if TYPE_CHECKING:
+    import torch
+    from torch import Tensor
 
 
 def synchronize(device: torch.device) -> None:
+    import torch
+
     if device.type == 'mps':
         torch.mps.synchronize()
     elif device.type == 'cuda':
@@ -50,6 +47,8 @@ def synchronize(device: torch.device) -> None:
 
 
 def memory(device: torch.device) -> dict[str, int]:
+    import torch
+
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     result = dict(current_process_memory(), process_lifetime_peak_rss_bytes=int(
         peak if sys.platform == 'darwin' else peak * 1024))
@@ -60,6 +59,8 @@ def memory(device: torch.device) -> dict[str, int]:
 
 
 def source_identity() -> dict[str, str]:
+    from training.trainer import update
+
     root = Path(update.__code__.co_filename).resolve().parents[1]
     digest = hashlib.sha256()
     for path in sorted(root.rglob('*.py')):
@@ -123,6 +124,9 @@ class MemoryWindow:
 
 def selective_checkpoint(function: Callable[..., object], *args: Tensor,
                          use_reentrant: bool = False) -> object:
+    import torch
+    from torch.utils.checkpoint import checkpoint, create_selective_checkpoint_contexts
+
     # Shared loops can hit autocast's weight cache only in the original forward.
     # SAC requires the same cast sequence during recomputation. Preserve BF16
     # execution but disable that cache within Trace checkpoints in this experiment.
@@ -135,6 +139,7 @@ def selective_checkpoint(function: Callable[..., object], *args: Tensor,
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    add_mps_arguments(parser)
     parser.add_argument('--config', type=Path, default=Path('configs/train/scene-trace.yaml'))
     parser.add_argument('--sequence', default='0,0,0,1,2',
                         help='production optimizer-update indices; repeated indices measure warm shapes')
@@ -155,7 +160,27 @@ def main() -> None:
         parser.error('memory sample interval must be finite and nonnegative')
     if not math.isfinite(args.max_footprint_gib) or args.max_footprint_gib < 0:
         parser.error('footprint budget must be finite and nonnegative')
-    config = parse_args(['--config', str(args.config)])
+    overrides: list[str] = []
+    for name, value in vars(args).items():
+        if name.startswith('mps_') and value is not None:
+            option = name.replace('_', '-')
+            if isinstance(value, bool):
+                overrides.append('--' + ('' if value else 'no-') + option)
+            else:
+                overrides.extend(('--' + option, str(value)))
+    config = parse_args(['--config', str(args.config), *overrides])
+    apply_mps_environment(config)
+
+    import torch
+    from torch import Tensor, nn
+
+    from policy.scene_trace import SceneTracePolicy
+    from training.batching import plan_epoch
+    from training.data.loading import load_microbatches
+    from training.model_setup import configure_model_runtime, model_config, parameter_report
+    from training.optimizers import build_optimizers, build_schedulers
+    from training.preprocessing.loading import load_dataset
+    from training.trainer import update
     if args.checkpoint is not None:
         config.activation_checkpointing = args.checkpoint != 'off'
     if args.checkpoint == 'selective' and (config.device != 'mps' or config.trace_backend != 'gdn2'):
@@ -228,7 +253,8 @@ def main() -> None:
         synchronize(device)
         start = time.perf_counter()
         with load_microbatches(inputs.trajectories, batches, workers=0,
-                               prefetch_factor=config.prefetch_factor, seed=config.seed) as stream:
+                               prefetch_factor=config.prefetch_factor, seed=config.seed,
+                               data_jit=config.data_jit) as stream:
             loaded = list(stream)
         loading = time.perf_counter() - start
         stages = Stages(device, int(args.max_footprint_gib * 2**30))

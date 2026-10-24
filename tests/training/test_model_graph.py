@@ -16,7 +16,8 @@ from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
 from training.model_graph import _example, _ModelGraph, export_model_graph
 
 
-def _policy() -> SceneTracePolicy:
+def _policy(*, action_dimension: int = 0, value_dimension: int = 0,
+            trace_width: int = 0) -> SceneTracePolicy:
     torch.manual_seed(7)
     vocabulary = Vocabulary({
         **PROTOCOL_CATEGORIES,
@@ -27,6 +28,8 @@ def _policy() -> SceneTracePolicy:
     return SceneTracePolicy(SceneTraceConfig(
         vocabulary, dimension=8, heads=2, scene_layers=2, trace_layers=1,
         summary_tokens=2, scene_loops=2, trace_loops=2, max_trace_tokens=64,
+        action_head_dimension=action_dimension, value_head_dimension=value_dimension,
+        trace_width=trace_width,
     )).eval()
 
 
@@ -56,8 +59,13 @@ def _reference(model: SceneTracePolicy, example: tuple[TraceStep, ...]
             probabilities.mean(-1), probabilities.var(-1, correction=0))
 
 
-def test_export_reloads_matches_policy_and_preserves_caller(tmp_path: Path) -> None:
-    model = _policy().train()
+@pytest.mark.parametrize('action_dimension,value_dimension,trace_width',
+                         [(0, 0, 0), (8, 4, 0), (8, 4, 32)])
+def test_export_reloads_matches_policy_and_preserves_caller(
+    tmp_path: Path, action_dimension: int, value_dimension: int, trace_width: int,
+) -> None:
+    model = _policy(action_dimension=action_dimension, value_dimension=value_dimension,
+                    trace_width=trace_width).train()
     with torch.no_grad():
         model.value_head.output.weight.zero_()
         model.value_head.output.bias.copy_(torch.tensor([0.1, 0.2, 0.8, 0.9]).logit())
@@ -97,8 +105,11 @@ def test_export_reloads_matches_policy_and_preserves_caller(tmp_path: Path) -> N
     assert any('Crystal-sphere scenes' in limitation for limitation in metadata['limitations'])
 
 
-def test_changed_fields_reach_both_heads_after_disk_reload(tmp_path: Path) -> None:
-    model = _policy()
+@pytest.mark.parametrize('action_dimension,value_dimension', [(0, 0), (8, 4)])
+def test_changed_fields_reach_both_heads_after_disk_reload(
+    tmp_path: Path, action_dimension: int, value_dimension: int,
+) -> None:
+    model = _policy(action_dimension=action_dimension, value_dimension=value_dimension)
     example = _example(model)
     # Change only the current observation, keeping the history and layout fixed.
     current = example[-1]

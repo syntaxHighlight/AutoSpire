@@ -8,8 +8,8 @@ from typing import Any
 
 import torch
 
+from encoding.array_kernels import data_jit_mode
 from encoding.owner_layout import prepare_owner_layout
-from encoding.scene_input import BLOCK_ORDER
 from monitoring.terminal import TrainingUI
 from monitoring.tracking import atomic_json
 from policy.crystal import prepare_crystal
@@ -23,6 +23,7 @@ from policy.scene_trace import (
     prepare_array_trajectory,
 )
 from training.batching import trajectory_length
+from training.config import effective_compile_targets
 from training.data.cache import CachedTrajectories
 from training.data.dataset import TraceDataset
 from training.model_setup import configure_model_runtime, model_config, parameter_report
@@ -71,8 +72,7 @@ def _scene_batch_report(model: SceneTracePolicy,
     raw_entities = sum(len(item.references) for item in arrays)
     arrays = [item for item, _ in ordinary]
     entities = [prepare_owner_layout(item, model.vocabulary,
-                                    referenced_refs=space.structure.references,
-                                    owner_slots=model.policy_config.owner_slots).interaction_count
+                                    referenced_refs=space.structure.references).interaction_count
                 for item, space in ordinary]
     batches = _scene_batches(arrays, counts=entities, summary_tokens=model.policy_config.summary_tokens,
                             heads=model.policy_config.heads, max_scenes=model.scene_batch_size,
@@ -85,7 +85,7 @@ def _scene_batch_report(model: SceneTracePolicy,
         entity_slots=model.scene_entity_slots, attention_cells=model.scene_attention_cells,
     ) for batch in batches]
     padded_entities = [len(batch) * width for batch, width in zip(batches, widths, strict=True)]
-    offset = len(BLOCK_ORDER) + 1 + model.policy_config.summary_tokens
+    offset = model.policy_config.summary_tokens
     attention = [len(batch) * model.policy_config.heads
                  * (width + offset) ** 2 for batch, width in zip(batches, widths, strict=True)]
     # Each crystal currently executes one exact-sized injected-token group;
@@ -121,7 +121,8 @@ def analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
         report.update(status='running', phase='initializing')
         atomic_json(destination, report)
     try:
-        return _analyze(args, inputs, ui, measure=measure, report=report, destination=destination)
+        with data_jit_mode(args.data_jit):
+            return _analyze(args, inputs, ui, measure=measure, report=report, destination=destination)
     except BaseException as error:
         if measure:
             report.update(status='failed', error=f'{type(error).__name__}: {error}')
@@ -138,10 +139,13 @@ def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
     torch.manual_seed(args.seed)
     model = SceneTracePolicy(model_config(args, inputs.vocabulary)).to(args.device if measure else 'cpu')
     configure_model_runtime(model, args)
+    compile_targets = effective_compile_targets(args)
     optimizers = build_optimizers(model, args)
     report.update(parameter_report(model, optimizers))
     report.update(config=model.policy_config.to_dict(), fingerprint=inputs.fingerprint,
-                  precision=args.precision, compile_query_head=args.compile_query_head,
+                  precision=args.precision, data_jit=args.data_jit,
+                  compile_query_head='query_head' in compile_targets,
+                  compile_targets=compile_targets,
                   vocabulary_scope='corpus_and_catalog' if inputs.train else 'protocol_and_catalog_only')
     ui.configure(experiment=args.output.name, device=args.device,
                  parameters=report['total_parameters'], scene_width=args.dimension,
@@ -189,7 +193,8 @@ def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
         report['measurement']['runtime'] = dict(
             device=args.device, precision=args.precision, threads=args.threads, seed=args.seed,
             activation_checkpointing=args.activation_checkpointing,
-            compile_query_head=args.compile_query_head, scene_batch_size=model.scene_batch_size,
+            compile_query_head='query_head' in compile_targets, scene_batch_size=model.scene_batch_size,
+            compile_targets=compile_targets,
             scene_entity_slots=model.scene_entity_slots,
             scene_attention_cells=model.scene_attention_cells,
             max_trace_tokens=args.max_trace_tokens)

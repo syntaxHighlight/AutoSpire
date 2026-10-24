@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +44,8 @@ def model_identity(model: SceneTracePolicy) -> str:
 
 
 def run_games(args: argparse.Namespace, model: SceneTracePolicy, ui: TrainingUI, *,
-              epoch: int, engine_identity: str) -> dict[str, Any]:
+              epoch: int, engine_identity: str,
+              on_progress: Callable[[EvaluationReport], None] | None = None) -> dict[str, Any]:
     config = evaluation_config(args)
     if (args.dataset / 'preprocessing.sqlite3').exists():
         from training.preprocessing.loading import read_manifest
@@ -81,6 +83,8 @@ def run_games(args: argparse.Namespace, model: SceneTracePolicy, ui: TrainingUI,
             values['角色等权胜率'] = f'{metrics["macro_win_rate"]:.1%}'
         ui.summary(values)
         ui.update(completed=len(report.results))
+        if on_progress is not None:
+            on_progress(report)
 
     report = evaluate_games(model, config, engine=Path(args.eval_engine),
                             output_dir=destination, checkpoint_identity=identity,

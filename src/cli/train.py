@@ -28,6 +28,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         netron_backend()  # Fail before preparing inputs if the optional extra is missing.
     with TrainingUI() as ui:
+        from encoding.array_kernels import data_jit_mode
         from monitoring.tracking import training_dashboard
 
         live_dashboard = args.trackio and args.live_dashboard and not any((
@@ -37,7 +38,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                                 directory=args.trackio_directory, port=args.dashboard_port,
                                 message=ui.log):
             try:
-                result = run(args, ui)
+                with data_jit_mode(args.data_jit):
+                    result = run(args, ui)
             except KeyboardInterrupt:
                 ui.log("已中断。未保存正在执行的操作；可从最近完整检查点恢复。")
                 ui.stage("已停止")

@@ -5,7 +5,7 @@ features. Maps remain separately addressable for temporal map-version handling.
 """
 
 import math
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 
 import torch
@@ -14,12 +14,15 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from encoding.arrays import ArraySceneInput, batch_arrays
-from encoding.owner_layout import OwnerLayout, prepare_owner_layout
+from encoding.compilation import compile_training_function
+from encoding.owner_layout import ATTACHMENT_TYPES, OwnerLayout, prepare_owner_layout
 from encoding.prepared import PreparedSceneInput
 from encoding.scene_input import BLOCK_ORDER, BlockStatus, SceneInput
 from encoding.swiglu import swiglu
 from encoding.tensors import EntityBatch, EntityEncoder, Vocabulary
+from game.numbers import NumberFeatures, SemanticNumberEmbedding
 from game.observation import ProtocolError
+from game.wire import Availability
 
 
 def swiglu_dimension(dimension: int) -> int:
@@ -28,8 +31,8 @@ def swiglu_dimension(dimension: int) -> int:
 
 
 def scene_entity_width(entities: int, summary_tokens: int) -> int:
-    """Align the actual Scene token axis, including its always-valid headers."""
-    offset = summary_tokens + len(BLOCK_ORDER) + 1
+    """Align subjects plus summary queries to the Scene token bucket."""
+    offset = summary_tokens
     return ((entities + offset + 31) // 32) * 32 - offset
 
 
@@ -96,8 +99,8 @@ def _gather_scene_row_groups(
 class SceneInputEncoder(nn.Module):
     """One shared bidirectional stack for entities, block states and summaries.
 
-    Ordinary attributes are encoded in bulk and summed into immediate owners.
-    Legal targets and cross-linked attributes retain independent pointer rows.
+    Typed attachments are encoded bottom-up within their immediate owners.
+    Only real subjects retain independent pointer rows.
     Typed attention biases encode both directions of remaining observed edges.
     Inputs are already normalized by SceneInputAdapter.encode or SceneInput.from_dict.
     """
@@ -106,7 +109,7 @@ class SceneInputEncoder(nn.Module):
         self, vocabulary: Vocabulary, *, dimension: int = 64,
         heads: int = 4, layers: int = 2, max_entities: int = 4096, loops: int = 1,
         summary_tokens: int = 1, ffn_dimension: int = 0,
-        owner_slots: int = 1, field_dimension: int = 0,
+        field_dimension: int = 0,
     ) -> None:
         super().__init__()
         if dimension < 1 or heads < 1 or dimension % heads or layers < 1:
@@ -119,11 +122,8 @@ class SceneInputEncoder(nn.Module):
             raise ValueError("summary_tokens must be a positive integer")
         if type(ffn_dimension) is not int or ffn_dimension < 0:
             raise ValueError("Scene FFN dimension must be a nonnegative integer")
-        if type(owner_slots) is not int or owner_slots not in (1, 2):
-            raise ValueError("owner_slots must be one or two")
         if type(field_dimension) is not int or field_dimension < 0:
             raise ValueError("field_dimension must be a nonnegative integer")
-        self.owner_slots = owner_slots
         self.field_dimension = field_dimension or dimension
         self.ffn_dimension = ffn_dimension or swiglu_dimension(dimension)
         self.vocabulary = vocabulary
@@ -132,16 +132,23 @@ class SceneInputEncoder(nn.Module):
         self.heads = heads
         self.loops = loops
         self.activation_checkpointing = False
+        self._compiled_interaction: Callable[[Tensor, Tensor | None, Tensor | None], Tensor] | None = None
         self.fields = EntityEncoder(vocabulary, dimension=self.field_dimension)
         self.main_projection = (nn.Identity() if self.field_dimension == dimension else
                                 nn.Linear(self.field_dimension, dimension, bias=False))
-        self.owner_fields = nn.Sequential(
-            nn.Linear(self.field_dimension, self.field_dimension), nn.SiLU(),
-            nn.Linear(self.field_dimension, dimension, bias=False),
+        self.attachment_mappings = nn.ModuleDict({
+            kind: nn.Sequential(nn.Linear(dimension, dimension), nn.SiLU(),
+                                nn.Linear(dimension, dimension, bias=False))
+            for kind in ATTACHMENT_TYPES
+        })
+        self.attachment_counts = SemanticNumberEmbedding(dimension, discrete_max=32)
+        self.owner_fusion = nn.Sequential(
+            nn.Linear(9 * dimension + 8, dimension), nn.SiLU(),
+            nn.Linear(dimension, dimension, bias=False),
         )
-        self.attribute_slot = nn.Parameter(torch.randn(dimension) / math.sqrt(dimension))
         self.block_types = nn.Embedding(len(BLOCK_ORDER) + 1, dimension)
         self.block_states = nn.Embedding(len(BlockStatus), dimension)
+        self.block_projection = nn.Linear((len(BLOCK_ORDER) + 1) * dimension, dimension, bias=False)
         self.summary_queries = nn.Parameter(torch.randn(summary_tokens, dimension) / math.sqrt(dimension))
         # The two head groups distinguish source attending target from target
         # attending source. Project the existing typed relation embeddings once.
@@ -150,6 +157,12 @@ class SceneInputEncoder(nn.Module):
             SceneTransformerLayer(dimension, heads, self.ffn_dimension),
             layers, enable_nested_tensor=False,
         )
+
+    def set_compilation(self, enabled: bool) -> None:
+        """Compile only the tensor stack, preserving the original module weights."""
+        self._compiled_interaction = (compile_training_function(
+            self._tensor_interaction, device=self.summary_queries.device, retain_graph=True,
+        ) if enabled else None)
 
     def forward(self, scenes: Sequence[SceneInput], *,
                 referenced_refs: Sequence[Collection[str]] | None = None) -> SceneVectors:
@@ -185,13 +198,13 @@ class SceneInputEncoder(nn.Module):
             raise ProtocolError('legal reference scene count mismatch')
         if layouts is None:
             layouts = [prepare_owner_layout(
-                item, self.vocabulary, owner_slots=self.owner_slots,
+                item, self.vocabulary,
                 referenced_refs=() if referenced_refs is None else referenced_refs[index],
             ) for index, item in enumerate(inputs)]
         if len(layouts) != len(inputs):
             raise ProtocolError('owner layout scene count mismatch')
         for item, layout in zip(inputs, layouts, strict=True):
-            if layout.references != item.references or layout.owner_slots != self.owner_slots:
+            if layout.references != item.references:
                 raise ProtocolError('owner layout does not match scene or configuration')
         width = max(layout.interaction_count for layout in layouts)
         if width > self.max_entities:
@@ -237,9 +250,22 @@ class SceneInputEncoder(nn.Module):
         return tokens[:, :summaries.shape[1]], tokens[:, summaries.shape[1]:]
 
     def _injected_interaction(self, tokens: Tensor) -> Tensor:
+        return self._run_interaction(tokens, None, None)
+
+    def _tensor_interaction(self, tokens: Tensor, bias: Tensor | None,
+                            valid: Tensor | None) -> Tensor:
         for _ in range(self.loops):
-            tokens = self.interaction(tokens)
+            tokens = self.interaction(tokens, mask=bias, is_causal=False)
+            if valid is not None:
+                tokens = tokens.masked_fill(~valid[..., None], 0)
         return tokens
+
+    def _run_interaction(self, tokens: Tensor, bias: Tensor | None,
+                         valid: Tensor | None) -> Tensor:
+        stack: Callable[[Tensor, Tensor | None, Tensor | None], Tensor] = self._tensor_interaction
+        if self.training and torch.is_grad_enabled() and self._compiled_interaction is not None:
+            stack = self._compiled_interaction
+        return stack(tokens, bias, valid)
 
     def _attention_bias(self, batch: EntityBatch, valid: Tensor, offset: int) -> Tensor:
         """Allocate one additive mask, including padding and summed typed edges."""
@@ -267,10 +293,7 @@ class SceneInputEncoder(nn.Module):
         # retaining it as a checkpoint input would keep a quadratic allocation
         # for every Scene bucket until backward.
         bias = self._attention_bias(batch, valid, offset)
-        for _ in range(self.loops):
-            tokens = self.interaction(tokens, mask=bias)
-            tokens = tokens.masked_fill(~valid[..., None], 0)
-        return tokens
+        return self._run_interaction(tokens, bias, valid)
 
     def _encode_layout(self, batch: EntityBatch, *, layouts: Sequence[OwnerLayout],
                        width: int, state_ids: Tensor, block_ids: Tensor,
@@ -294,27 +317,48 @@ class SceneInputEncoder(nn.Module):
                                   for index, layout in enumerate(layouts)]).to(device)
         main_targets = torch.cat([torch.arange(len(layout.main_indices)) + index * width
                                   for index, layout in enumerate(layouts)]).to(device)
-        field_sources = torch.cat([layout.field_indices + index * raw_width
-                                   for index, layout in enumerate(layouts)]).to(device)
-        field_targets = torch.cat([layout.field_owners + index * width
-                                   for index, layout in enumerate(layouts)]).to(device)
-        flattened = raw_fields.reshape(-1, self.field_dimension)
-        fields = raw_fields.new_zeros((len(layouts) * width, self.dimension))
-        fields = fields.index_copy(0, main_targets, self.main_projection(flattened[main_sources]))
-        if len(field_sources):
-            aggregate = fields.new_zeros(fields.shape).index_add(
-                0, field_targets, self.owner_fields(flattened[field_sources]))
-            if self.owner_slots == 1:
-                fields = fields + aggregate
-            else:
-                summary_sources = torch.cat([
-                    layout.summary_owners + index * width
-                    for index, layout in enumerate(layouts)]).to(device)
-                summary_targets = torch.cat([
-                    torch.arange(len(layout.summary_owners)) + len(layout.main_indices) + index * width
-                    for index, layout in enumerate(layouts)]).to(device)
-                fields = fields.index_copy(0, summary_targets,
-                                           aggregate[summary_sources] + self.attribute_slot)
+        flattened = self.main_projection(raw_fields.reshape(-1, self.field_dimension))
+        completed = flattened.new_zeros(flattened.shape)
+        # CPU routing groups all nodes at the same depth, across all scenes.
+        # Each neural operation is batched by type/depth, never by object.
+        maximum_depth = max(len(layout.levels) for layout in layouts)
+        for depth in range(maximum_depth - 1, -1, -1):
+            selected = [(index, layout.levels[len(layout.levels) - 1 - depth])
+                        for index, layout in enumerate(layouts) if depth < len(layout.levels)]
+            indices = torch.cat([level.indices + index * raw_width
+                                 for index, level in selected]).to(device)
+            counts = torch.cat([level.counts for _, level in selected]).to(device)
+            applicable = torch.cat([level.applicable for _, level in selected]).to(device)
+            magnitude = counts.flatten().float()
+            count_features = NumberFeatures(
+                counts.flatten(),
+                torch.where(applicable.flatten(), int(Availability.KNOWN),
+                            int(Availability.NOT_APPLICABLE)),
+                torch.stack((magnitude, magnitude.log1p()), dim=-1),
+            )
+            count_values = self.attachment_counts(count_features).reshape(len(indices), -1)
+            sums = []
+            for type_index, kind in enumerate(ATTACHMENT_TYPES):
+                sources = torch.cat([level.child_indices[type_index] + index * raw_width
+                                     for index, level in selected]).to(device)
+                offsets = []
+                offset = 0
+                for _, level in selected:
+                    offsets.append(level.child_owners[type_index] + offset)
+                    offset += len(level.indices)
+                targets = torch.cat(offsets).to(device)
+                aggregate = flattened.new_zeros((len(indices), self.dimension))
+                if len(sources):
+                    aggregate = aggregate.index_add(
+                        0, targets, self.attachment_mappings[kind](completed[sources]))
+                sums.append(aggregate)
+            subject = flattened[indices]
+            fused = self.owner_fusion(torch.cat((subject, *sums, count_values,
+                                                 (counts > 0).to(subject.dtype),
+                                                 applicable.to(subject.dtype)), dim=-1))
+            completed = completed.index_copy(0, indices, subject + fused)
+        fields = flattened.new_zeros((len(layouts) * width, self.dimension))
+        fields = fields.index_copy(0, main_targets, completed[main_sources])
         fields = fields.reshape(len(layouts), width, self.dimension)
         mask = torch.arange(width)[None] < torch.tensor([
             layout.interaction_count for layout in layouts])[:, None]
@@ -322,19 +366,18 @@ class SceneInputEncoder(nn.Module):
                                                  dtype=torch.int64), layout.relations), dim=1)
                            for index, layout in enumerate(layouts)])
         batch = replace(batch, mask=mask.to(device), relations=edges.to(device))
-        kinds = (*BLOCK_ORDER, "map_node")
         state_ids = state_ids.to(fields.device)
         block_ids = block_ids.to(fields.device)
-        headers = self.block_types(torch.arange(len(kinds), device=fields.device))[None] + (
-            self.block_states(state_ids)
-        )
-        # Root block identity also tags its entire ownership subtree. Explicit
-        # typed edges below preserve the individual immediate parent links.
+        state_values = self.block_states(state_ids).flatten(1)
+        context_values = self.block_projection(state_values).to(fields.dtype)
+        context_indices = torch.tensor([layout.context_index for layout in layouts], device=device)
+        context_update = fields.new_zeros(fields.shape)
+        context_update[torch.arange(len(layouts), device=device), context_indices] = context_values
+        fields = fields + context_update
         count = len(batch.references)
         summaries = self.summary_queries[None].expand(count, -1, -1)
-        offset = summaries.shape[1] + len(kinds)
-        tokens = torch.cat((summaries, headers, fields + self.block_types(block_ids)), dim=1).to(
-            fields.dtype)
+        offset = summaries.shape[1]
+        tokens = torch.cat((summaries, fields + self.block_types(block_ids)), dim=1).to(fields.dtype)
         valid = torch.cat((batch.mask.new_ones((count, offset)), batch.mask), dim=1)
         if self.activation_checkpointing and self.training and torch.is_grad_enabled():
             tokens = checkpoint(self._interaction_stack, tokens, batch, valid, offset,
@@ -346,6 +389,6 @@ class SceneInputEncoder(nn.Module):
             entity_rows, (record_indices, map_indices, attachment_indices))
         return SceneVectors(
             records, mask, references, maps, map_mask, map_references,
-            tokens[:, summaries.shape[1]:offset], kinds, attachments, attachment_references,
+            tokens.new_empty((count, 0, self.dimension)), (), attachments, attachment_references,
             tokens[:, :summaries.shape[1]],
         )

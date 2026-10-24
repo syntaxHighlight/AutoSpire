@@ -43,6 +43,31 @@ def test_runtime_compilation_keeps_original_state_dict_and_model_config(tmp_path
     assert model.state_dict().keys() == before.keys()
 
 
+def test_bf16_inductor_matches_eager_gradients_with_backward_outside_autocast() -> None:
+    from tests.policy.test_batched_complete_actions import _examples, _models
+
+    rows = _examples()
+    compiled, _ = _models(rows)
+    eager = SceneTracePolicy(compiled.policy_config)
+    eager.load_state_dict(compiled.state_dict())
+    compiled.set_query_compilation(True)
+    results = []
+    for model in (eager, compiled):
+        with torch.autocast('cpu', dtype=torch.bfloat16):
+            result = model.supervise(model.encode(rows))
+        # This is the production trainer contract: AMP covers forward only.
+        (result.loss + result.value_loss).backward()
+        results.append(result)
+    torch.testing.assert_close(results[1].scores.logits, results[0].scores.logits,
+                               atol=0.003, rtol=0.02)
+    for (name, actual), (_, expected) in zip(compiled.named_parameters(),
+                                             eager.named_parameters(), strict=True):
+        assert (actual.grad is None) == (expected.grad is None), name
+        if actual.grad is not None and expected.grad is not None:
+            torch.testing.assert_close(actual.grad, expected.grad, atol=0.003, rtol=0.02,
+                                       msg=lambda message: f'{name}: {message}')
+
+
 def test_public_supervision_reuses_fixed_stage_capacities_for_actual_context_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -80,7 +105,7 @@ def test_public_supervision_reuses_fixed_stage_capacities_for_actual_context_cou
     assert len(signatures) == 2
     assert signatures[0] == signatures[1]
     assert signatures[0][3] == (4, 2, 2)  # context/request capacities and two incoming tokens
-    assert signatures[0][7] == (4, 1)  # one unique operation prefix per context
+    assert signatures[0][7] == (4, 2)  # one operation prefix plus masked dynamic padding
 
 
 @pytest.mark.parametrize('precision', ['fp32', 'bf16'])

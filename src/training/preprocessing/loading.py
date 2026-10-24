@@ -28,30 +28,7 @@ def _is_sha256(value: object) -> bool:
 
 
 def _compatible_versions(saved: object, current: dict[str, Any]) -> bool:
-    """Require declared input semantics; keep source fingerprints as provenance.
-
-    Finalized snapshots retain their original validation evidence. A source edit
-    does not change that evidence or the cached inputs; incompatible data changes
-    must be declared in the preprocessing format or semantic versions.
-    """
-    if not isinstance(saved, dict):
-        return False
-    if set(saved) - {'preprocessing', 'validation', 'source_validation'} or set(current) != {
-        'preprocessing', 'validation', 'source_validation'
-    }:
-        return False
-    old, new = saved.get('preprocessing'), current['preprocessing']
-    if not isinstance(old, dict) or not isinstance(new, dict):
-        return False
-    provenance = {'implementation', 'reference_layout'}
-    if {key: value for key, value in old.items() if key not in provenance} != {
-        key: value for key, value in new.items() if key not in provenance
-    }:
-        return False
-    if not _is_sha256(saved.get('validation')):
-        return False
-    return ('source_validation' not in saved or
-            _is_sha256(saved['source_validation']))
+    return store.compatible_versions(saved, current)
 
 
 _CONVERSION_INDEX = 'scene-action-index.json'
@@ -78,7 +55,8 @@ def _converted_lengths(directory: Path, meta: dict[str, Any],
             if 'source_validation' not in meta['versions']:
                 raise ValueError('legacy source binding changed after input conversion')
             return None  # A freshly validated preprocessing snapshot supersedes the sidecar.
-        if not _is_sha256(payload['source_validation']):
+        if (payload['source_validation'] != store.source_validation_version()
+                and not _is_sha256(payload['source_validation'])):
             raise ValueError('invalid conversion source fingerprint')
         values = payload['lengths']
         if (not isinstance(values, list) or len(values) != count or

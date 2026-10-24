@@ -6,11 +6,12 @@ import random
 import resource
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import torch
+from torch._functorch import config as aot_config
 
 from encoding.scene_input import SceneInputAdapter
 from monitoring.terminal import TrainingUI
@@ -21,8 +22,26 @@ from training.batching import plan_epoch, trajectory_length
 from training.checkpoints import atomic_save_checkpoint, save_epoch_snapshot
 from training.data.dataset import TraceDataset
 from training.data.loading import load_microbatches
+from training.monitoring import (
+    log_evaluation_progress,
+    log_evaluation_summary,
+    log_monitoring_guide,
+    log_training_metrics,
+)
 from training.optimizers import build_optimizers, build_schedulers
 from training.process_memory import current_process_memory
+
+# Bump these manually when persisted state or training semantics become incompatible.
+_CHECKPOINT_VERSION = 'scene-trace-training-v7'
+_WORKFLOW_VERSION = 'all-trajectories-policy-value-v1'
+
+
+def _training_signature(signature: Mapping[str, object]) -> dict[str, object]:
+    """Exclude execution choices from older checkpoint compatibility records."""
+    runtime = {'compile_query_head', 'compile_targets', 'activation_checkpointing',
+               'evaluation_engine'}
+    return {key: value for key, value in signature.items()
+            if key not in runtime and not key.startswith('eval_')}
 
 
 def _supervision_counts(model: SceneTracePolicy,
@@ -54,7 +73,8 @@ def _supervision_counts(model: SceneTracePolicy,
 def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
            microbatches: Iterable[list[tuple[PolicyStep, ...]]], *,
            value_loss_weight: float = 1.0, precision: str = 'fp32',
-           stage_callback: Callable[[str], None] | None = None) -> dict[str, float | int]:
+           stage_callback: Callable[[str], None] | None = None,
+           track_accuracy: bool = True) -> dict[str, float | int]:
     """Independently normalise action and value tasks without keeping graphs.
 
     Bounded sequences expose CPU labels up front, allowing one combined backward
@@ -77,6 +97,7 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
     value_gradients: list[torch.Tensor | None] = (
         [None] * len(parameters) if denominators is None else [])
     numerators = torch.zeros(2, device=model.device)
+    accuracy_counts = torch.zeros(4, dtype=torch.int64, device=model.device)
     total, count, value_total, value_count, value_positions = 0.0, 0, 0.0, 0, 0
     for batch in microbatches:
         if stage_callback is not None:
@@ -84,6 +105,8 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
         with torch.autocast(device_type=model.device.type, dtype=torch.bfloat16,
                             enabled=precision == 'bf16'):
             result = model.supervise(model.encode(batch))
+        if track_accuracy:
+            accuracy_counts.add_(result.teacher_forced_accuracy_counts)
         if stage_callback is not None:
             stage_callback('backward')
         has_value = result.value_count > 0 and result.value_loss_sum is not None
@@ -118,12 +141,14 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
             value_count += result.value_count
             value_positions += result.value_position_count
             if train_value:
-                # Value never reads query logits. Retain only the shared backbone
-                # here, then run compiled-query backward without retain_graph;
-                # Inductor's donated buffers require that final backward mode.
-                gradients = torch.autograd.grad(result.value_loss_sum, parameters,
-                                                retain_graph=bool(result.action_count),
-                                                allow_unused=True)
+                # Shared Scene/Action regions are captured without donation.
+                # AOT also checks the live setting during retained backward,
+                # so scope its workaround here and restore it for the final
+                # action/query backward (which does not retain the graph).
+                with aot_config.patch(donated_buffer=False):
+                    gradients = torch.autograd.grad(result.value_loss_sum, parameters,
+                                                    retain_graph=bool(result.action_count),
+                                                    allow_unused=True)
                 for index, gradient in enumerate(gradients):
                     if gradient is not None:
                         existing = value_gradients[index]
@@ -156,6 +181,14 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
         action_loss=action_loss, effective_actions=count, value_loss=value_loss,
         value_loss_sum=value_total, value_count=value_count, value_position_count=value_positions,
         updated=0, grad_norm=0.0)
+    if track_accuracy:
+        correct_choices, choices, correct_actions, actions = accuracy_counts.cpu().tolist()
+        details.update(correct_choices=correct_choices, choices=choices,
+                       correct_actions=correct_actions, accuracy_actions=actions)
+        if choices:
+            details['teacher_forced_choice_accuracy'] = correct_choices / choices
+        if actions:
+            details['teacher_forced_action_accuracy'] = correct_actions / actions
     if not count and not (value_count and value_loss_weight > 0):
         if stage_callback is not None:
             stage_callback('complete')
@@ -335,7 +368,7 @@ def _resource_summary(metrics: dict[str, float]) -> dict[str, str]:
 
 def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int:
     from monitoring.tracking import TrackingRun, atomic_json
-    from training.config import resolved_config
+    from training.config import effective_compile_targets, resolved_config
     from training.game_evaluation import prepare_engine, run_games
     from training.model_setup import configure_model_runtime, model_config, parameter_report
     from training.runtime import mps_environment
@@ -346,15 +379,15 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     torch.manual_seed(args.seed)
     random.seed(args.seed)
     config = model_config(args, inputs.vocabulary)
+    compile_targets = effective_compile_targets(args)
     signature = {k: v for k, v in vars(args).items() if k in (
         'architecture', 'dimension', 'heads', 'trace_heads', 'scene_layers', 'trace_layers',
         'summary_tokens', 'scene_ffn_dimension', 'trace_ffn_dimension',
+        'action_head_dimension', 'value_head_dimension',
         'max_entities', 'max_action_tokens', 'max_trace_tokens', 'optimizer', 'lr', 'muon_lr',
         'muon_momentum', 'muon_adjust_lr_fn', 'weight_decay', 'batch_size', 'accumulation_steps',
         'seed', 'lr_schedule', 'warmup_ratio', 'min_lr_ratio',
-        'device', 'scene_loops', 'trace_loops', 'eval_enabled', 'eval_every_epochs',
-        'eval_games', 'eval_ascension', 'eval_seed', 'eval_max_actions', 'eval_timeout',
-        'eval_request_timeout', 'value_loss_weight', 'activation_checkpointing', 'precision', 'compile_query_head',
+        'device', 'scene_loops', 'trace_loops', 'value_loss_weight', 'precision',
     )}
     # Preserve v6 SDPA signatures; unused GDN-2 options do not change that model.
     if config.trace_backend == 'gdn2':
@@ -363,7 +396,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
             'gdn2_chunk_size',
         )})
     # The full training set and independent loss denominators are checkpoint semantics.
-    signature['workflow'] = 'all-trajectories-policy-value-v1'
+    signature['workflow'] = _WORKFLOW_VERSION
     dynamic_batches = bool(args.bucket_size or args.batch_tokens or args.accumulation_tokens)
     if dynamic_batches:
         signature['batching'] = dict(version=1, bucket_size=args.bucket_size,
@@ -380,22 +413,34 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     if args.resume:
         resume = torch.load(checkpoint if args.resume == 'latest' else Path(args.resume),
                             weights_only=True, map_location='cpu')
-        if resume['signature'].get('workflow') != 'all-trajectories-policy-value-v1':
+        if resume['signature'].get('workflow') != _WORKFLOW_VERSION:
             raise ValueError('incompatible training workflow checkpoint; '
                              'start a new run using all admitted trajectories and game evaluation')
         if resume.get('phase') not in ('training', 'games', 'finalize'):
             raise ValueError('invalid training checkpoint phase')
-    engine_identity = prepare_engine(args) if args.eval_enabled else ''
-    if args.eval_enabled:
-        signature['evaluation_engine'] = engine_identity
     if resume is not None:
-        if (resume['signature'] != signature or resume['fingerprint'] != inputs.fingerprint
-                or resume['version'] != 'scene-trace-training-v6'):
+        saved_model = resume['report']['config']
+        # These structural fields were not recorded in older hand-written signatures.
+        # Missing fields mean the original SceneTraceConfig defaults, not a wildcard.
+        changed_structure = any(saved_model.get(name, default) != getattr(config, name)
+                                for name, default in (('trace_width', 0),
+                                                      ('field_dimension', 0),
+                                                      ('crystal_channels', 4)))
+        if (_training_signature(resume['signature']) != signature
+                or resume['fingerprint'] != inputs.fingerprint
+                or resume['version'] != _CHECKPOINT_VERSION or changed_structure):
             raise ValueError('incompatible trace training checkpoint or changed data')
         if args.epochs < resume['epoch']:
             raise ValueError('epochs is smaller than completed checkpoint epochs')
     elif any((output / name).exists() for name in ('model', 'checkpoints', 'bootstrap-metrics.json')):
         raise ValueError('output already contains training artifacts')
+    # A finalized epoch already has its evaluation; committing it needs no engine.
+    first_pending_epoch = (1 if resume is None else
+                           resume['epoch'] + 1 + int(resume['phase'] == 'finalize'))
+    next_evaluation = ((first_pending_epoch + args.eval_every_epochs - 1)
+                       // args.eval_every_epochs * args.eval_every_epochs)
+    needs_evaluation = args.eval_enabled and next_evaluation <= args.epochs
+    engine_identity = prepare_engine(args) if needs_evaluation else ''
     lengths = dict.fromkeys(inputs.train, 1)
     if dynamic_batches:
         ui.stage('读取训练轨迹长度索引' if inputs.trace_lengths is not None else
@@ -433,9 +478,11 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     total_steps = (sum(len(epoch_plan(number)) for number in range(args.epochs))
                    if args.lr_schedule != 'constant' else 0)
     schedulers = build_schedulers(optimizers, args, total_steps)
-    report: dict[str, Any] = dict(architecture='scene-trace-v8', fingerprint=inputs.fingerprint,
+    report: dict[str, Any] = dict(architecture='scene-trace-v9', fingerprint=inputs.fingerprint,
                                 config=config.to_dict(), precision=args.precision,
-                                compile_query_head=args.compile_query_head, epochs=[], train_runs=len(inputs.train),
+                                compile_query_head='query_head' in compile_targets,
+                                compile_targets=compile_targets,
+                                epochs=[], train_runs=len(inputs.train),
                                 trace_backbone=config.trace_metadata(), parameters=parameters,
                                 limitations=[
                                     'Native execution continuity is not source-state equivalence',
@@ -468,9 +515,12 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
             torch.mps.set_rng_state(resume['device_rng'])
         elif args.device == 'cuda':
             torch.cuda.set_rng_state_all(resume['device_rng'])
+    # Report the current effective options after restoring a checkpoint report.
+    report['compile_targets'] = compile_targets
+    report['compile_query_head'] = 'query_head' in compile_targets
 
     def save() -> None:
-        _atomic_checkpoint(checkpoint, dict(version='scene-trace-training-v6', signature=signature,
+        _atomic_checkpoint(checkpoint, dict(version=_CHECKPOINT_VERSION, signature=signature,
             fingerprint=inputs.fingerprint, model=model.state_dict(),
             optimizers=[o.state_dict() for o in optimizers], schedulers=[s.state_dict() for s in schedulers],
             epoch=epoch, position=position, total=total, count=count, updates=updates,
@@ -486,6 +536,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                            name=output.name, directory=args.trackio_directory,
                            config={'configuration': resolved_config(args), 'parameters': parameters},
                            resume=bool(args.resume), warning=ui.log)
+    log_monitoring_guide(tracking)
     writer = None
     outcome = 'failed'
     try:
@@ -509,6 +560,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                 with load_microbatches(
                     inputs.trajectories, microbatches, workers=args.data_workers,
                     prefetch_factor=args.prefetch_factor, seed=args.seed + epoch,
+                    data_jit=args.data_jit,
                 ) as microbatch_stream:
                     for selected in remaining:
                         ui.defer_interrupt = True
@@ -548,6 +600,12 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                                    'train/skipped_updates': float(skipped_updates), **_resources(args.device)}
                         metrics['train/microbatches'] = float(len(selected))
                         metrics['train/trajectories'] = float(sum(len(batch) for batch in selected))
+                        for name in ('teacher_forced_choice_accuracy', 'teacher_forced_action_accuracy'):
+                            if name in details:
+                                metrics[f'train/{name}'] = float(details[name])
+                        for name in ('choices', 'accuracy_actions'):
+                            if name in details:
+                                metrics[f'train/{name}'] = float(details[name])
                         if dynamic_batches:
                             tokens = sum(lengths[i] for batch in selected for i in batch)
                             padded = sum(len(batch) * max(lengths[i] for i in batch)
@@ -557,8 +615,9 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                                             'train/padding_fraction': 1 - tokens / padded})
                         for optimizer in optimizers:
                             metrics[f'optimizer/{type(optimizer).__name__}/lr'] = optimizer.param_groups[0]['lr']
+                        log_training_metrics(tracking, metrics, step=global_updates,
+                                             updated=bool(details['updated']))
                         if details['updated']:
-                            tracking.log(metrics, step=global_updates)
                             if writer is not None:
                                 for key, value in metrics.items():
                                     writer.add_scalar(key, value, global_updates)
@@ -568,6 +627,10 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                                     '有效动作/秒': f'{metrics["train/effective_actions_per_second"]:.2f}',
                                     '更新耗时/秒': f'{elapsed:.2f}',
                                     **_resource_summary(metrics)})
+                        ui.summary({label: (f'{details[name]:.1%}' if name in details
+                                            else '无非强制选择') for name, label in (
+                            ('teacher_forced_choice_accuracy', '教师强制选择准确率'),
+                            ('teacher_forced_action_accuracy', '教师强制完整动作准确率'))})
                         ui.update(completed=position)
                         if ui.stop_requested or (args.checkpoint_every_steps and
                                                   global_updates % args.checkpoint_every_steps == 0):
@@ -582,11 +645,13 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
             if phase == 'games':
                 if args.eval_enabled and (epoch+1) % args.eval_every_epochs == 0:
                     started = time.perf_counter()
-                    games = run_games(args, model, ui, epoch=epoch+1, engine_identity=engine_identity)
+                    games = run_games(args, model, ui, epoch=epoch+1, engine_identity=engine_identity,
+                                      on_progress=lambda report: log_evaluation_progress(
+                                          tracking, report, step=global_updates, epoch=epoch+1))
                     epoch_seconds += time.perf_counter()-started
-                    tracking.log({f'evaluation/{games["suite"][:12]}/{key}': value
-                                  for key, value in games['metrics'].items()},
-                                 step=global_updates)
+                    log_evaluation_summary(tracking, games['metrics'], suite=games['suite'],
+                                           step=global_updates, epoch=epoch+1,
+                                           complete=games['complete'])
                 phase = 'finalize'
                 save()
             if phase != 'finalize':
@@ -635,7 +700,7 @@ def evaluate_checkpoint(args: argparse.Namespace, inputs: TraceDataset, ui: Trai
 
     checkpoint = args.checkpoint or args.output / 'checkpoints' / 'trace-latest.pt'
     state = torch.load(checkpoint, weights_only=True, map_location='cpu')
-    if state.get('version') != 'scene-trace-training-v6' or state['fingerprint'] != inputs.fingerprint:
+    if state.get('version') != _CHECKPOINT_VERSION or state['fingerprint'] != inputs.fingerprint:
         raise ValueError('incompatible checkpoint or changed evaluation source binding')
     config = model_config(args, inputs.vocabulary)
     saved_config = dict(state['report']['config'])
@@ -657,12 +722,22 @@ def evaluate_checkpoint(args: argparse.Namespace, inputs: TraceDataset, ui: Trai
                  scene_width=config.dimension, trace_width=config.trace_dimension)
     # A checkpoint saved before epoch-finalization still belongs to the current epoch.
     epoch = state['epoch'] + int(state['phase'] != 'training' or state['position'] > 0)
-    games = run_games(args, model, ui, epoch=epoch, engine_identity=prepare_engine(args))
+    engine_identity = prepare_engine(args)
     tracking = TrackingRun(args.output, enabled=args.trackio, project=args.trackio_project,
                            directory=args.trackio_directory, resume=True, warning=ui.log)
-    tracking.log({f'evaluation/{games["suite"][:12]}/{key}': value
-                  for key, value in games['metrics'].items()},
-                 step=state['global_updates'])
-    tracking.finish('completed')
+    outcome = 'failed'
+    try:
+        games = run_games(args, model, ui, epoch=epoch, engine_identity=engine_identity,
+                          on_progress=lambda report: log_evaluation_progress(
+                              tracking, report, step=state['global_updates'], epoch=epoch))
+        log_evaluation_summary(tracking, games['metrics'], suite=games['suite'],
+                               step=state['global_updates'], epoch=epoch,
+                               complete=games['complete'])
+        outcome = 'completed'
+    except KeyboardInterrupt:
+        outcome = 'interrupted'
+        raise
+    finally:
+        tracking.finish(outcome)
     ui.stage('自主游玩评估完成')
     return 0

@@ -210,6 +210,41 @@ def test_hierarchy_references_shapes_and_real_shared_stack(
     assert output_shapes['value_probability_variance'] == ['V']
 
 
+def test_independent_head_dimensions_describe_projection_and_narrow_matching(tmp_path: Path) -> None:
+    model = SceneTracePolicy(SceneTraceConfig(
+        Vocabulary.from_observations(()), dimension=8, heads=2, summary_tokens=4,
+        action_head_dimension=16, value_head_dimension=8,
+    ))
+    document = _load(export_model_overview(model, tmp_path))
+    functions = {str(func['name']): func for func in _records(document['functions'])}
+    calls = {_operation(node): node for node in _records(_record(document['graph'])['node'])}
+    action = {_operation(node): node for node in _records(functions['ConditionalAction']['node'])}
+    projection = action['ContextProjection']
+    assert projection['input'] == ['hidden']
+    assert projection['output'] == ['action_context']
+    assert _attributes(projection)['input_dimension'] == 32
+    assert _attributes(projection)['output_dimension'] == 16
+    assert action['CurrentSceneRead']['input'][0] == 'action_context'
+    assert _attributes(action['CurrentSceneRead'])['dimension'] == 16
+    assert _attributes(action['CandidateMatch'])['scale'] == 16 ** -0.5
+    assert _attributes(calls['OperationTable'])['shape'].endswith(' x 16')
+    assert _attributes(calls['QueryRoles'])['shape'].endswith(' x 16')
+    assert _attributes(calls['ConditionalAction'])['dimension'] == 16
+
+    complete = {_operation(node): node for node in _records(functions['CompleteAction']['node'])}
+    assert _attributes(complete['InputProjection'])['input_dimension'] == 16
+    assert _attributes(complete['OutputProjection'])['output_dimension'] == 32
+    value = {_operation(node): node for node in _records(functions['SharedValue']['node'])}
+    assert _attributes(value['InputProjection'])['input_dimension'] == 32
+    assert _attributes(value['InputProjection'])['output_dimension'] == 8
+    assert value['SwiGLUFourOutputs']['input'] == ['value_features']
+    assert _attributes(value['SwiGLUFourOutputs'])['dimension'] == 8
+    assert _attributes(calls['SharedValue'])['dimension'] == 8
+    assert sum(int(_attributes(value[name])['unique_parameters'])
+               for name in ('InputProjection', 'SwiGLUFourOutputs')) == sum(
+                   parameter.numel() for parameter in model.value_head.parameters())
+
+
 def test_crystal_channels_join_the_same_scene_stack_and_counts_cover_actual_parameters(
     tmp_path: Path,
 ) -> None:

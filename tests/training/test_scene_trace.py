@@ -110,7 +110,7 @@ def test_training_entry_trains_full_histories_saves_and_resumes(
     assert restored.policy_config.trace_loops == loop_count
     assert all(torch.isfinite(p).all() for p in restored.parameters())
     report = json.loads((output / 'bootstrap-metrics.json').read_text())
-    assert report['architecture'] == 'scene-trace-v8'
+    assert report['architecture'] == 'scene-trace-v9'
     assert report['trace_backbone'] == json.loads(
         (output / 'model' / 'config.json').read_text())['trace_backbone']
     assert report['trace_backbone'] == json.loads(

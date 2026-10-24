@@ -5,16 +5,15 @@ Algebra follows NVlabs/GatedDeltaNet-2 e3580edec6b12d788572cbda3a7b326451df5ed1
 Pairwise decays are evaluated directly; inverse cumulative decays are never used.
 """
 
-from collections.abc import Mapping, Sequence
 from functools import lru_cache
-from typing import Callable, Protocol, cast
+from typing import Callable, Protocol
 
-import tilelang  # type: ignore[import-untyped]
 import tilelang.language as T  # type: ignore[import-untyped]
 import torch
 import torch.nn.functional as F
 from torch import Tensor
 
+from encoding.tilelang_metal import compile_metal
 from policy.gdn2_layout import tile_dimensions, workspace_shapes
 
 Kernel = Callable[..., object]
@@ -32,7 +31,7 @@ class _LayoutLibrary(Protocol):
 @lru_cache(maxsize=2)
 def _layout_library(dtype: str) -> _LayoutLibrary:
     # Length and all strides are runtime scalars: layout kernels never specialize
-    # on logical lengths, while the WY kernels retain their existing shape buckets.
+    # on logical lengths, and WY kernels infer their workload dimensions from these workspaces.
     # Packing preserves each source BF16 value exactly in FP32; WY accumulation,
     # outputs and analytic input gradients remain FP32 as in the original path.
     scalar = 'bfloat' if dtype == 'bfloat16' else 'float'
@@ -108,36 +107,14 @@ def _unpack(x: Tensor, shape: torch.Size, chunk: int, padding: Tensor,
     return result
 
 
-class _Buffer(Protocol):
-    name: str
-
-
-class _PrimFunc(Protocol):
-    params: Sequence[object]
-    buffer_map: Mapping[object, _Buffer]
-
-
-class _Compiled(Protocol):
-    def __call__(self, *args: Tensor) -> object: ...
-    def get_kernel_source(self) -> str: ...
-
-
 def _compile(function: object) -> Kernel:
-    prim = cast(_PrimFunc, function)
-    names = tuple(prim.buffer_map[param].name for param in prim.params)
-    if names != tuple(sorted(names)):
-        raise RuntimeError('Metal kernel parameters require ordered position prefixes')
-    # TileLang 0.1.15's Metal torch adapter forwards positional buffers without
-    # applying the lowerer's alphabetical buffer permutation. Position prefixes
-    # make both orders identical; the structured metadata check fails fast.
-    return cast(_Compiled, tilelang.compile(
-        function, target='metal', execution_backend='torch',
-        # This is the validated M4 FP32 SIMD-matrix configuration.
-        pass_configs={'tirx.disable_vectorize': True}))
+    # Preserve the validated M4 FP32 SIMD-matrix lowering configuration.
+    return compile_metal(function, pass_configs={'tirx.disable_vectorize': True})
 
 
 @lru_cache(maxsize=64)
-def _prefix(batch: int, c: int, k: int, reverse: bool = False) -> Kernel:
+def _prefix(c: int, k: int, reverse: bool = False) -> Kernel:
+    batch = T.dynamic('batch')
     # TileLang parses these shape expressions as DSL buffer declarations.
     @T.prim_func  # type: ignore[untyped-decorator]
     def kernel(p00_d: T.Tensor((batch, c, k), 'float32'),  # type: ignore[valid-type]
@@ -157,7 +134,8 @@ def _prefix(batch: int, c: int, k: int, reverse: bool = False) -> Kernel:
 
 
 @lru_cache(maxsize=64)
-def _scores(batch: int, c: int, k: int) -> Kernel:
+def _scores(c: int, k: int) -> Kernel:
+    batch = T.dynamic('batch')
     # TileLang parses these shape expressions as DSL buffer declarations.
     @T.prim_func  # type: ignore[untyped-decorator]
     def kernel(p00_q: T.Tensor((batch, c, k), 'float32'),  # type: ignore[valid-type]
@@ -184,7 +162,8 @@ def _scores(batch: int, c: int, k: int) -> Kernel:
 
 
 @lru_cache(maxsize=64)
-def _inverse(batch: int, c: int) -> Kernel:
+def _inverse(c: int) -> Kernel:
+    batch = T.dynamic('batch')
     # Forward substitution is more stable than a finite matrix-power expansion
     # for the legal, unnormalized-key stress cases. Each column has one owner;
     # its scalar prefix is private and requires no C*C shared allocation.
@@ -214,7 +193,8 @@ def _inverse(batch: int, c: int) -> Kernel:
 
 
 @lru_cache(maxsize=128)
-def _matmul(batch: int, m: int, n: int, k: int, ta: bool, tb: bool) -> Kernel:
+def _matmul(m: int, n: int, k: int, ta: bool, tb: bool) -> Kernel:
+    batch = T.dynamic('batch')
     ashape, bshape = ((k, m) if ta else (m, k)), ((n, k) if tb else (k, n))
 
     # TileLang parses these shape expressions as DSL buffer declarations.
@@ -259,14 +239,15 @@ def _mm(a: Tensor, b: Tensor, *, ta: bool = False, tb: bool = False) -> Tensor:
     n = b.shape[-2] if tb else b.shape[-1]
     batch = a.numel() // (m * k)
     result = a.new_empty((*leading, m, n))
-    _matmul(batch, m, n, k, ta, tb)(
+    _matmul(m, n, k, ta, tb)(
         a.contiguous().reshape(batch, *a.shape[-2:]),
         b.contiguous().reshape(batch, *b.shape[-2:]), result.reshape(batch, m, n))
     return result
 
 
 @lru_cache(maxsize=64)
-def _transforms(batch: int, c: int, k: int, v: int) -> Kernel:
+def _transforms(c: int, k: int, v: int) -> Kernel:
+    batch = T.dynamic('batch')
     # TileLang parses these shape expressions as DSL buffer declarations.
     @T.prim_func  # type: ignore[untyped-decorator]
     def kernel(p00_q: T.Tensor((batch, c, k), 'float32'),  # type: ignore[valid-type]
@@ -296,13 +277,14 @@ def _derived(q: Tensor, k: Tensor, v: Tensor, erase: Tensor, write: Tensor,
     bh, n, c, kd = q.shape
     vd = v.shape[-1]
     qg, u, z, b = (torch.empty_like(x) for x in (q, k, k, v))
-    _transforms(bh * n, c, kd, vd)(*(x.reshape(bh * n, *x.shape[-2:]) for x in
+    _transforms(c, kd, vd)(*(x.reshape(bh * n, *x.shape[-2:]) for x in
                                    (q, k, v, erase, write, prefix, qg, u, z, b)))
     return qg, u, z, b
 
 
 @lru_cache(maxsize=64)
-def _key_transforms(batch: int, c: int, k: int) -> Kernel:
+def _key_transforms(c: int, k: int) -> Kernel:
+    batch = T.dynamic('batch')
     # TileLang parses these shape expressions as DSL buffer declarations.
     @T.prim_func  # type: ignore[untyped-decorator]
     def kernel(p00_q: T.Tensor((batch, c, k), 'float32'),  # type: ignore[valid-type]
@@ -326,13 +308,14 @@ def _derived_keys(q: Tensor, k: Tensor, erase: Tensor,
                   prefix: Tensor) -> tuple[Tensor, Tensor, Tensor]:
     bh, n, c, kd = q.shape
     qg, u, z = (torch.empty_like(x) for x in (q, k, k))
-    _key_transforms(bh * n, c, kd)(*(x.reshape(bh * n, c, kd) for x in
+    _key_transforms(c, kd)(*(x.reshape(bh * n, c, kd) for x in
                                     (q, k, erase, prefix, qg, u, z)))
     return qg, u, z
 
 
 @lru_cache(maxsize=64)
-def _state_scan(bh: int, n: int, c: int, k: int, v: int) -> Kernel:
+def _state_scan(c: int, k: int, v: int) -> Kernel:
+    bh, n = T.dynamic('batch_heads'), T.dynamic('chunks')
     # Shared memory scales with K, never with the logical chunk length C.
     # TileLang parses these shape expressions as DSL buffer declarations.
     @T.prim_func  # type: ignore[untyped-decorator]
@@ -392,7 +375,8 @@ def _state_scan(bh: int, n: int, c: int, k: int, v: int) -> Kernel:
 
 
 @lru_cache(maxsize=64)
-def _reverse_scan(bh: int, n: int, k: int, v: int) -> Kernel:
+def _reverse_scan(k: int, v: int) -> Kernel:
+    bh, n = T.dynamic('batch_heads'), T.dynamic('chunks')
     # TileLang parses these shape expressions as DSL buffer declarations.
     @T.prim_func  # type: ignore[untyped-decorator]
     def kernel(p00_f: T.Tensor((bh, n, k, k), 'float32'),  # type: ignore[valid-type]
@@ -438,7 +422,8 @@ def _reverse_scan(bh: int, n: int, k: int, v: int) -> Kernel:
 
 
 @lru_cache(maxsize=64)
-def _gradient(batch: int, c: int, k: int, v: int) -> Kernel:
+def _gradient(c: int, k: int, v: int) -> Kernel:
+    batch = T.dynamic('batch')
     # TileLang parses these shape expressions as DSL buffer declarations.
     @T.prim_func  # type: ignore[untyped-decorator]
     def kernel(p00_q: T.Tensor((batch, c, k), 'float32'),  # type: ignore[valid-type]
@@ -528,15 +513,15 @@ def forward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
         ((q, kp), (k, kp), (v, vp), (decay, kp), (erase, kp), (write, vp)))
     g, a, m, r, s = (q.new_empty(shape, dtype=torch.float32)
                      for shape in workspace_shapes(b, t, h, dk, dv, chunk))
-    _prefix(bn, c, kp)(pd.reshape(bn, c, kp), g.reshape(bn, c, kp))
+    _prefix(c, kp)(pd.reshape(bn, c, kp), g.reshape(bn, c, kp))
     lower = torch.empty_like(a)
-    _scores(bn, c, kp)(*(x.reshape(bn, *x.shape[-2:]) for x in (pq, pk, pe, g, lower, m)))
-    _inverse(bn, c)(lower.reshape(bn, c, c), a.reshape(bn, c, c))
+    _scores(c, kp)(*(x.reshape(bn, *x.shape[-2:]) for x in (pq, pk, pe, g, lower, m)))
+    _inverse(c)(lower.reshape(bn, c, c), a.reshape(bn, c, c))
     qg, u, z, val = _derived(pq, pk, pv, pe, pw, g)
     wy, vv = _mm(a, u), _mm(a, val)
     initial_pad = F.pad(initial, (0, vp - dv, 0, kp - dk)).reshape(bh, kp, vp)
     if kp <= 128:
-        _state_scan(bh, n, c, kp, vp)(wy, vv, z, g, initial_pad, r, s)
+        _state_scan(c, kp, vp)(wy, vv, z, g, initial_pad, r, s)
     else:
         # Large legal key dimensions use the identical GPU GEMMs with a host
         # chunk schedule, keeping each threadgroup below M4 shared-memory limits.
@@ -577,7 +562,7 @@ def backward(q: Tensor, k: Tensor, v: Tensor, erase: Tensor,
     last = F.pad(dfinal, (0, vp - dv, 0, kp - dk)).reshape(bh, kp, vp)
     adj = torch.empty_like(s)
     if kp <= 128:
-        _reverse_scan(bh, n, kp, vp)(f, local, last, adj)
+        _reverse_scan(kp, vp)(f, local, last, adj)
     else:
         state = last
         adj[:, n].copy_(state)
@@ -594,9 +579,9 @@ def backward(q: Tensor, k: Tensor, v: Tensor, erase: Tensor,
     dz = _mm(r, outgoing, tb=True)
     grads = tuple(torch.empty_like(tensor) for tensor in (pq, pk, pv, pq, pe, pw))
     args = (pq, pk, pv, pe, pw, g, dqg, du, dz, dl, dm, x, incoming, outgoing, *grads)
-    _gradient(bn, c, kp, vp)(*(tensor.reshape(bn, *tensor.shape[-2:]) for tensor in args))
+    _gradient(c, kp, vp)(*(tensor.reshape(bn, *tensor.shape[-2:]) for tensor in args))
     decay_grad = torch.empty_like(grads[3])
-    _prefix(bn, c, kp, True)(grads[3].reshape(bn, c, kp), decay_grad.reshape(bn, c, kp))
+    _prefix(c, kp, True)(grads[3].reshape(bn, c, kp), decay_grad.reshape(bn, c, kp))
     grads = (grads[0], grads[1], grads[2], decay_grad, grads[4], grads[5])
     result = tuple(
         _unpack(grad, original.shape, chunk, padding, mask=True)

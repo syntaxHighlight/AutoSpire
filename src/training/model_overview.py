@@ -196,6 +196,11 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
     k = scene.summary_queries.shape[0]
     width = model.policy_config.trace_dimension
     head, encoder = model.action_head, model.action_encoder
+    action_width = head.operations.embedding_dim
+    value_width = model.value_head.output.in_features
+    action_context = 'action_context' if isinstance(head.context, nn.Linear) else 'hidden'
+    value_input = ('value_features' if isinstance(model.value_head.input, nn.Linear)
+                   else 'value_hidden')
     headers = scene.block_types.num_embeddings
     shapes: list[tuple[str, _Shape, int]] = [
         ('summaries', ['S', k, d], 1), ('objects', ['S', 'O', d], 1),
@@ -210,6 +215,10 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
         ('query_role_table', list(head.roles.weight.shape), 1),
         ('relation_table', list(scene.fields.relation_embedding.weight.shape), 1),
     ]
+    if isinstance(head.context, nn.Linear):
+        shapes.append(('action_context', ['Q', action_width], 1))
+    if isinstance(model.value_head.input, nn.Linear):
+        shapes.append(('value_features', ['V', value_width], 1))
     scene_inputs = ['category_ids', 'numeric_fields', 'block_status', 'entity_valid', 'relations',
                     'field_tables', 'block_tables', 'summary_queries', 'relation_table']
     functions = [
@@ -228,25 +237,24 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
                        'Map roots share Act/row/col numeric fields; '
                        'static maps appear only on updates, current/legal nodes on every step.'),
             _node('OwnerAggregation', ['raw_fields', 'entity_layout'], ['fields'],
-                  module_path='scene.main_projection,scene.owner_fields,scene.attribute_slot',
-                  owner_slots=scene.owner_slots, field_dimension=scene.field_dimension,
-                  scene_dimension=d,
-                  unique_parameters=_count(scene.main_projection, scene.owner_fields)
-                  + scene.attribute_slot.numel(),
-                  note='Project ordinary main rows and aggregate foldable attributes by direct '
-                       'owner. Optional second owner slot carries the attribute summary; '
-                       'legal independently addressed attributes retain their own row.'),
+                  module_path='scene.main_projection,scene.attachment_mappings,scene.owner_fusion',
+                  field_dimension=scene.field_dimension, scene_dimension=d,
+                  unique_parameters=_count(scene.main_projection, scene.attachment_mappings,
+                                           scene.attachment_counts, scene.owner_fusion),
+                  note='Bottom-up immediate-owner aggregation: typed attachment MLPs and sums, '
+                       'semantic counts and presence, fused with each owner through a residual. '
+                       'Only subjects retain global positions and action pointers.'),
             _node('HeaderSummaryAssembly', ['fields', 'block_status', 'entity_layout', 'entity_valid',
                                             'block_tables', 'summary_queries'],
                   ['ordinary_tokens', 'ordinary_valid'], summary_tokens=k, dimension=d,
-                  header_tokens=headers,
-                  unique_parameters=_count(scene.block_types, scene.block_states)
-                  + scene.summary_queries.numel(),
-                  note='Learned summary queries; block type + state headers; '
-                       'fields inherit root block type. Order: summaries, headers, entities.'),
+                  header_tokens=0,
+                  unique_parameters=_count(scene.block_types, scene.block_states,
+                                           scene.block_projection) + scene.summary_queries.numel(),
+                  note='Fixed-order block states project into context; subjects inherit root '
+                       'block type. Order: summaries, subjects. No separate block headers.'),
             _node('DirectionalRelationBias', ['relations', 'ordinary_valid', 'relation_table'],
                   ['ordinary_bias'],
-                  heads=scene.heads, entity_offset=k + headers,
+                  heads=scene.heads, entity_offset=k,
                   unique_parameters=_count(scene.fields.relation_embedding, scene.relation_bias),
                   note='Relation embedding -> Linear(d,2*heads); accumulate both directions '
                        'independently; invalid keys receive -infinity.'),
@@ -259,7 +267,7 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
                                       'crystal_channels', 'crystal_resources', 'summary_queries',
                                       'scene_kind'], ['scene_tokens', 'scene_valid', 'attention_bias'],
                   note='Runtime alternative routes, not simultaneous execution: ordinary rows '
-                       'use headers, validity and directional relation bias; crystal channels '
+                       'use validity and directional relation bias; crystal channels '
                        'and resources prepend the same learned summary queries, all rows valid '
                        'and no relation bias. Both routes use the single shared stack below.'),
             _shared_stack(scene.interaction.layers,
@@ -272,7 +280,7 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
             _node('GatherSceneRows', ['encoded_scene', 'object_layout', 'map_layout'],
                   ['summaries', 'objects'], summary_tokens=k,
                   note='First K summaries. Objects in reference-table order: records, maps, '
-                       'attachments. Maps retain map reference order; no duplicate learned stack.'),
+                       'with no independent attachments. Maps retain reference order.'),
         ], parameters=_count(scene, crystal)),
         _function('CrystalChannels', ['raw_fields', 'entity_layout', 'block_tables'],
                   ['crystal_channels', 'crystal_resources'], [
@@ -312,7 +320,9 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
         _function('SummaryConcat', ['summaries'], ['summary_tokens'], [
             _node('ConcatenateSummaryRows', ['summaries'], ['summary_tokens'],
                   summary_count=k, scene_dimension=d, trace_dimension=width,
-                  note='Fixed summary-index order: [S,K,d] -> [S,1,K*d]. No projection.')]),
+                  module_path='scene_to_trace', unique_parameters=_count(model.scene_to_trace),
+                  note='Fixed summary-index concatenation, then Identity at equal width or '
+                       'bias-free Linear to the configured Trace width.')]),
         _function('CompleteAction', ['objects', 'action_layout', 'operation_table',
                                      'action_role_table'], ['action_tokens'], [
             _node('GatherActionComponents', ['objects', 'action_layout', 'operation_table'],
@@ -367,11 +377,13 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
                                         'query_role_table'], ['operation_logits', 'object_logits'], [
             _routing('QueryIndex', ['query_layout'],
                      'Query-owning current Scene and supplied complete-action prefix roles.'),
+            *([_linear('ContextProjection', head.context, ['hidden'], ['action_context'],
+                       'action_head.context')] if isinstance(head.context, nn.Linear) else []),
             _linear('ObjectProjection', head.objects, ['objects'], ['object_values'],
                     'action_head.objects'),
-            _node('CurrentSceneRead', ['hidden', 'object_values', 'prefix_layout', 'query_layout',
+            _node('CurrentSceneRead', [action_context, 'object_values', 'prefix_layout', 'query_layout',
                                        'operation_table', 'query_role_table'], ['queries'],
-                  module_path='action_head', heads=head.read.num_heads,
+                  module_path='action_head', dimension=action_width, heads=head.read.num_heads,
                   unique_parameters=_count(head.read, head.read_norm, head.ffn_norm, head.ffn,
                                            head.condition),
                   note='Shared role query: multihead cross-attention over all valid current '
@@ -390,7 +402,7 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
                                     'crystal_coordinate_scores'],
                   ['operation_logits', 'object_logits'],
                   module_path='action_head.score_query,action_head.score_key',
-                  scale=width ** -0.5,
+                  scale=action_width ** -0.5,
                   unique_parameters=_count(head.score_query, head.score_key),
                   note='Shared matching for operation embeddings and current Scene objects. '
                        'Independent projections from attention K/V; native grammar defines '
@@ -432,7 +444,7 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
                   note='Relation-type lookup table; consumed before directional bias projection.'),
             _node('OperationTable', [], ['operation_table'],
                   **_embeddings(('action_head.operations', head.operations)),
-                  shape=f'{head.operations.num_embeddings} x {width}',
+                  shape=f'{head.operations.num_embeddings} x {action_width}',
                   note='Shared operation candidate and complete-action input embeddings.'),
             _node('ActionRoles', [], ['action_role_table'],
                   **_embeddings(('action_encoder.roles', encoder.roles)),
@@ -440,13 +452,13 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
                   note='Semantic component roles within the complete-action encoder.'),
             _node('QueryRoles', [], ['query_role_table'],
                   **_embeddings(('action_head.roles', head.roles)),
-                  shape=f'{head.roles.num_embeddings} x {width}',
+                  shape=f'{head.roles.num_embeddings} x {action_width}',
                   note='Shared ordinary query role embeddings; not within-action positions.'),
             _node('Scene', scene_inputs, ['summaries', 'objects'], call=True,
                   dimension=d, heads=scene.heads, layers=len(scene.interaction.layers),
                   loops=scene.loops, unique_parameters=_count(scene, crystal)),
             _node('SummaryConcat', ['summaries'], ['summary_tokens'], call=True,
-                  summary_tokens=k, dimension=width, unique_parameters=0),
+                  summary_tokens=k, dimension=width, unique_parameters=_count(model.scene_to_trace)),
             _node('CompleteAction', ['objects', 'action_layout', 'operation_table',
                                      'action_role_table'], ['action_tokens'], call=True,
                   dimension=128, layers=len(encoder.layers), heads=4,
@@ -459,7 +471,8 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
                   layers=len(trace.layers), loops=trace.loops, unique_parameters=_count(trace)),
             _node('ConditionalAction', ['hidden', 'objects', 'prefix_layout', 'operation_table',
                                         'query_role_table'], ['operation_logits', 'object_logits'],
-                  call=True, dimension=width, unique_parameters=_count(head, crystal_head)),
+                  call=True, input_dimension=width, dimension=action_width,
+                  unique_parameters=_count(head, crystal_head)),
         ],
         'value_info': [_value(name, shape, dtype) for name, shape, dtype in shapes],
         'output': [_value('operation_logits', ['Q', head.operations.num_embeddings]),
@@ -477,10 +490,13 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
         'provides labels only; it has no model position.')
     value_outputs = ['value_logits', 'value_probability_mean', 'value_probability_variance']
     functions.append(_function('SharedValue', ['value_hidden'], value_outputs, [
-        _node('SwiGLUFourOutputs', ['value_hidden'], ['value_logits'], module_path='value_head',
+        *([_linear('InputProjection', value_head.input, ['value_hidden'], ['value_features'],
+                   'value_head.input')] if isinstance(value_head.input, nn.Linear) else []),
+        _node('SwiGLUFourOutputs', [value_input], ['value_logits'], module_path='value_head',
+              dimension=value_width,
               outputs_per_position=value_head.output.out_features,
-              unique_parameters=_count(value_head),
-              note='Shared SwiGLU hidden block, Linear(D,4) logits for each Scene/Action. '
+              unique_parameters=_count(value_head.hidden, value_head.output),
+              note='Shared SwiGLU hidden block, Linear(value width,4) logits per Scene/Action. '
                    'Every output receives the same real victory/defeat BCE target. '
                    'Average over heads and positions, then labelled trajectories.'),
         _node('Sigmoid', ['value_logits'], ['value_probabilities'],
@@ -498,6 +514,7 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
     next(node for node in graph_nodes if node['op_type'] == 'Trace')['output'] = [
         'hidden', 'value_hidden']
     graph_nodes.append(_node('SharedValue', ['value_hidden'], value_outputs, call=True,
+                             input_dimension=width, dimension=value_width,
                              unique_parameters=_count(value_head)))
     graph_outputs = graph['output']
     assert isinstance(graph_outputs, list)
@@ -517,7 +534,8 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
             {'key': 'unique_parameters', 'value': str(_count(model))},
             {'key': 'trainable_parameters', 'value': str(sum(
                 p.numel() for p in model.parameters() if p.requires_grad))},
-            {'key': 'dimensions', 'value': f'Scene d={d}; summaries K={k}; Trace D={width}'},
+            {'key': 'dimensions', 'value': f'Scene d={d}; summaries K={k}; Trace D={width}; '
+             f'Action head={action_width}; Value head={value_width}'},
             {'key': 'symbols', 'value': str(head.operations.num_embeddings)},
         ],
     }
