@@ -1,0 +1,1453 @@
+{
+  "torch": "2.14.1",
+  "device": "mps",
+  "machine": "arm64",
+  "warmup": 2,
+  "repeat": 7,
+  "rows": [
+    {
+      "source": "new batch session API",
+      "backend": "sdpa",
+      "precision": "fp32",
+      "compile_targets": [],
+      "mode": "eager_batch_call",
+      "batch_size": 1,
+      "fixture": "map and card-selection policy session test observations",
+      "weight_sha256": "02a98854140a1f0641e0f3121f1674bea9005ea1c194b0a1b09427ee15f993fe",
+      "source_file": "/Users/unlikely/projects/AutoSpire/src/policy/scene_trace.py",
+      "source_file_sha256": "50ce3a4c19e1c26c697692938174d6fe4d18b42e318cec476e9b1c177cac3651",
+      "allocator_policy": "do not clear MPS cache between samples",
+      "inference_context": "torch.inference_mode + autocast(mps,bf16 if selected)",
+      "input_sequence": {
+        "history_prefix_decisions_per_session": 1,
+        "history_prefix_action_tokens": [
+          [
+            "select_cards",
+            "finish"
+          ]
+        ],
+        "history_prefix_observations": "session i uses card-selection when i is even, map when odd",
+        "measured_decisions_per_session": 1,
+        "measured_observations": "session i uses map when i is even, card-selection when odd",
+        "measured_action_space_lengths": [
+          4
+        ],
+        "last_measured_action_tokens": [
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ]
+        ]
+      },
+      "model_config": {
+        "dimension": 16,
+        "heads": 2,
+        "trace_heads": 4,
+        "summary_tokens": 2,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "first_decision_after_history_ms": 39.91362501983531,
+      "steady_batch_total_ms": [
+        15.959500015014783,
+        16.08220799244009,
+        15.798833017470315,
+        16.11733401659876,
+        15.710540988948196,
+        16.38425001874566,
+        16.53525000438094
+      ],
+      "median_batch_total_ms": 16.08220799244009,
+      "amortized_ms_per_decision": 16.08220799244009,
+      "p95_batch_total_ms": 16.53525000438094,
+      "post_call_live_allocated_delta_bytes": 2048,
+      "warmup_calls": 2
+    },
+    {
+      "source": "new batch session API",
+      "backend": "sdpa",
+      "precision": "fp32",
+      "compile_targets": [],
+      "mode": "eager_batch_call",
+      "batch_size": 4,
+      "fixture": "map and card-selection policy session test observations",
+      "weight_sha256": "02a98854140a1f0641e0f3121f1674bea9005ea1c194b0a1b09427ee15f993fe",
+      "source_file": "/Users/unlikely/projects/AutoSpire/src/policy/scene_trace.py",
+      "source_file_sha256": "50ce3a4c19e1c26c697692938174d6fe4d18b42e318cec476e9b1c177cac3651",
+      "allocator_policy": "do not clear MPS cache between samples",
+      "inference_context": "torch.inference_mode + autocast(mps,bf16 if selected)",
+      "input_sequence": {
+        "history_prefix_decisions_per_session": 1,
+        "history_prefix_action_tokens": [
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ]
+        ],
+        "history_prefix_observations": "session i uses card-selection when i is even, map when odd",
+        "measured_decisions_per_session": 1,
+        "measured_observations": "session i uses map when i is even, card-selection when odd",
+        "measured_action_space_lengths": [
+          4,
+          5,
+          4,
+          5
+        ],
+        "last_measured_action_tokens": [
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ]
+        ]
+      },
+      "model_config": {
+        "dimension": 16,
+        "heads": 2,
+        "trace_heads": 4,
+        "summary_tokens": 2,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "first_decision_after_history_ms": 91.77962498506531,
+      "steady_batch_total_ms": [
+        26.461375004146248,
+        28.210667020175606,
+        28.036208997946233,
+        27.784875012002885,
+        27.721165999537334,
+        30.045999999856576,
+        27.492209017509595
+      ],
+      "median_batch_total_ms": 27.784875012002885,
+      "amortized_ms_per_decision": 6.946218753000721,
+      "p95_batch_total_ms": 30.045999999856576,
+      "post_call_live_allocated_delta_bytes": 8192,
+      "warmup_calls": 2
+    },
+    {
+      "source": "new batch session API",
+      "backend": "sdpa",
+      "precision": "fp32",
+      "compile_targets": [],
+      "mode": "eager_batch_call",
+      "batch_size": 8,
+      "fixture": "map and card-selection policy session test observations",
+      "weight_sha256": "02a98854140a1f0641e0f3121f1674bea9005ea1c194b0a1b09427ee15f993fe",
+      "source_file": "/Users/unlikely/projects/AutoSpire/src/policy/scene_trace.py",
+      "source_file_sha256": "50ce3a4c19e1c26c697692938174d6fe4d18b42e318cec476e9b1c177cac3651",
+      "allocator_policy": "do not clear MPS cache between samples",
+      "inference_context": "torch.inference_mode + autocast(mps,bf16 if selected)",
+      "input_sequence": {
+        "history_prefix_decisions_per_session": 1,
+        "history_prefix_action_tokens": [
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ]
+        ],
+        "history_prefix_observations": "session i uses card-selection when i is even, map when odd",
+        "measured_decisions_per_session": 1,
+        "measured_observations": "session i uses map when i is even, card-selection when odd",
+        "measured_action_space_lengths": [
+          4,
+          5,
+          4,
+          5,
+          4,
+          5,
+          4,
+          5
+        ],
+        "last_measured_action_tokens": [
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ]
+        ]
+      },
+      "model_config": {
+        "dimension": 16,
+        "heads": 2,
+        "trace_heads": 4,
+        "summary_tokens": 2,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "first_decision_after_history_ms": 145.60587500454858,
+      "steady_batch_total_ms": [
+        35.444292007014155,
+        34.16416700929403,
+        35.60583302169107,
+        37.12666599312797,
+        34.8952499916777,
+        34.81662497506477,
+        35.2898339915555
+      ],
+      "median_batch_total_ms": 35.2898339915555,
+      "amortized_ms_per_decision": 4.411229248944437,
+      "p95_batch_total_ms": 37.12666599312797,
+      "post_call_live_allocated_delta_bytes": 16384,
+      "warmup_calls": 2
+    },
+    {
+      "source": "new batch session API",
+      "backend": "sdpa",
+      "precision": "fp32",
+      "compile_targets": [
+        "scene",
+        "action_encoder",
+        "query_head"
+      ],
+      "mode": "compiled_batch_call",
+      "batch_size": 4,
+      "fixture": "map and card-selection policy session test observations",
+      "weight_sha256": "02a98854140a1f0641e0f3121f1674bea9005ea1c194b0a1b09427ee15f993fe",
+      "source_file": "/Users/unlikely/projects/AutoSpire/src/policy/scene_trace.py",
+      "source_file_sha256": "50ce3a4c19e1c26c697692938174d6fe4d18b42e318cec476e9b1c177cac3651",
+      "allocator_policy": "do not clear MPS cache between samples",
+      "inference_context": "torch.inference_mode + autocast(mps,bf16 if selected)",
+      "input_sequence": {
+        "history_prefix_decisions_per_session": 1,
+        "history_prefix_action_tokens": [
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ]
+        ],
+        "history_prefix_observations": "session i uses card-selection when i is even, map when odd",
+        "measured_decisions_per_session": 1,
+        "measured_observations": "session i uses map when i is even, card-selection when odd",
+        "measured_action_space_lengths": [
+          4,
+          5,
+          4,
+          5
+        ],
+        "last_measured_action_tokens": [
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ]
+        ]
+      },
+      "model_config": {
+        "dimension": 16,
+        "heads": 2,
+        "trace_heads": 4,
+        "summary_tokens": 2,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "first_decision_after_history_ms": 1772.932583000511,
+      "steady_batch_total_ms": [
+        28.59816700220108,
+        29.11499998299405,
+        28.242833010153845,
+        29.190041997935623,
+        30.642333993455395,
+        29.818334005540237,
+        28.857832978246734
+      ],
+      "median_batch_total_ms": 29.11499998299405,
+      "amortized_ms_per_decision": 7.2787499957485124,
+      "p95_batch_total_ms": 30.642333993455395,
+      "post_call_live_allocated_delta_bytes": 8192,
+      "warmup_calls": 2
+    },
+    {
+      "source": "new batch session API",
+      "backend": "sdpa",
+      "precision": "bf16",
+      "compile_targets": [],
+      "mode": "eager_batch_call",
+      "batch_size": 1,
+      "fixture": "map and card-selection policy session test observations",
+      "weight_sha256": "02a98854140a1f0641e0f3121f1674bea9005ea1c194b0a1b09427ee15f993fe",
+      "source_file": "/Users/unlikely/projects/AutoSpire/src/policy/scene_trace.py",
+      "source_file_sha256": "50ce3a4c19e1c26c697692938174d6fe4d18b42e318cec476e9b1c177cac3651",
+      "allocator_policy": "do not clear MPS cache between samples",
+      "inference_context": "torch.inference_mode + autocast(mps,bf16 if selected)",
+      "input_sequence": {
+        "history_prefix_decisions_per_session": 1,
+        "history_prefix_action_tokens": [
+          [
+            "select_cards",
+            "finish"
+          ]
+        ],
+        "history_prefix_observations": "session i uses card-selection when i is even, map when odd",
+        "measured_decisions_per_session": 1,
+        "measured_observations": "session i uses map when i is even, card-selection when odd",
+        "measured_action_space_lengths": [
+          4
+        ],
+        "last_measured_action_tokens": [
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ]
+        ]
+      },
+      "model_config": {
+        "dimension": 16,
+        "heads": 2,
+        "trace_heads": 4,
+        "summary_tokens": 2,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "first_decision_after_history_ms": 35.119458014378324,
+      "steady_batch_total_ms": [
+        18.19683299981989,
+        19.36016697436571,
+        18.29520898172632,
+        18.4052920085378,
+        18.539915996370837,
+        19.539000000804663,
+        18.538042000727728
+      ],
+      "median_batch_total_ms": 18.538042000727728,
+      "amortized_ms_per_decision": 18.538042000727728,
+      "p95_batch_total_ms": 19.539000000804663,
+      "post_call_live_allocated_delta_bytes": 0,
+      "warmup_calls": 2
+    },
+    {
+      "source": "new batch session API",
+      "backend": "sdpa",
+      "precision": "bf16",
+      "compile_targets": [],
+      "mode": "eager_batch_call",
+      "batch_size": 4,
+      "fixture": "map and card-selection policy session test observations",
+      "weight_sha256": "02a98854140a1f0641e0f3121f1674bea9005ea1c194b0a1b09427ee15f993fe",
+      "source_file": "/Users/unlikely/projects/AutoSpire/src/policy/scene_trace.py",
+      "source_file_sha256": "50ce3a4c19e1c26c697692938174d6fe4d18b42e318cec476e9b1c177cac3651",
+      "allocator_policy": "do not clear MPS cache between samples",
+      "inference_context": "torch.inference_mode + autocast(mps,bf16 if selected)",
+      "input_sequence": {
+        "history_prefix_decisions_per_session": 1,
+        "history_prefix_action_tokens": [
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ]
+        ],
+        "history_prefix_observations": "session i uses card-selection when i is even, map when odd",
+        "measured_decisions_per_session": 1,
+        "measured_observations": "session i uses map when i is even, card-selection when odd",
+        "measured_action_space_lengths": [
+          4,
+          5,
+          4,
+          5
+        ],
+        "last_measured_action_tokens": [
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ]
+        ]
+      },
+      "model_config": {
+        "dimension": 16,
+        "heads": 2,
+        "trace_heads": 4,
+        "summary_tokens": 2,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "first_decision_after_history_ms": 70.13074998394586,
+      "steady_batch_total_ms": [
+        29.405917011899874,
+        29.692916985368356,
+        29.204249993199483,
+        29.547707992605865,
+        29.807459010044113,
+        30.568540998501703,
+        29.854041000362486
+      ],
+      "median_batch_total_ms": 29.692916985368356,
+      "amortized_ms_per_decision": 7.423229246342089,
+      "p95_batch_total_ms": 30.568540998501703,
+      "post_call_live_allocated_delta_bytes": 0,
+      "warmup_calls": 2
+    },
+    {
+      "source": "new batch session API",
+      "backend": "sdpa",
+      "precision": "bf16",
+      "compile_targets": [],
+      "mode": "eager_batch_call",
+      "batch_size": 8,
+      "fixture": "map and card-selection policy session test observations",
+      "weight_sha256": "02a98854140a1f0641e0f3121f1674bea9005ea1c194b0a1b09427ee15f993fe",
+      "source_file": "/Users/unlikely/projects/AutoSpire/src/policy/scene_trace.py",
+      "source_file_sha256": "50ce3a4c19e1c26c697692938174d6fe4d18b42e318cec476e9b1c177cac3651",
+      "allocator_policy": "do not clear MPS cache between samples",
+      "inference_context": "torch.inference_mode + autocast(mps,bf16 if selected)",
+      "input_sequence": {
+        "history_prefix_decisions_per_session": 1,
+        "history_prefix_action_tokens": [
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ]
+        ],
+        "history_prefix_observations": "session i uses card-selection when i is even, map when odd",
+        "measured_decisions_per_session": 1,
+        "measured_observations": "session i uses map when i is even, card-selection when odd",
+        "measured_action_space_lengths": [
+          4,
+          5,
+          4,
+          5,
+          4,
+          5,
+          4,
+          5
+        ],
+        "last_measured_action_tokens": [
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ]
+        ]
+      },
+      "model_config": {
+        "dimension": 16,
+        "heads": 2,
+        "trace_heads": 4,
+        "summary_tokens": 2,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "first_decision_after_history_ms": 64.09212498692796,
+      "steady_batch_total_ms": [
+        36.726374994032085,
+        36.8475420109462,
+        35.92533300979994,
+        35.399667016463354,
+        35.82362501765601,
+        35.17574997385964,
+        35.96024998114444
+      ],
+      "median_batch_total_ms": 35.92533300979994,
+      "amortized_ms_per_decision": 4.490666626224993,
+      "p95_batch_total_ms": 36.8475420109462,
+      "post_call_live_allocated_delta_bytes": 0,
+      "warmup_calls": 2
+    },
+    {
+      "source": "new batch session API",
+      "backend": "sdpa",
+      "precision": "bf16",
+      "compile_targets": [
+        "scene",
+        "action_encoder",
+        "query_head"
+      ],
+      "mode": "compiled_batch_call",
+      "batch_size": 4,
+      "fixture": "map and card-selection policy session test observations",
+      "weight_sha256": "02a98854140a1f0641e0f3121f1674bea9005ea1c194b0a1b09427ee15f993fe",
+      "source_file": "/Users/unlikely/projects/AutoSpire/src/policy/scene_trace.py",
+      "source_file_sha256": "50ce3a4c19e1c26c697692938174d6fe4d18b42e318cec476e9b1c177cac3651",
+      "allocator_policy": "do not clear MPS cache between samples",
+      "inference_context": "torch.inference_mode + autocast(mps,bf16 if selected)",
+      "input_sequence": {
+        "history_prefix_decisions_per_session": 1,
+        "history_prefix_action_tokens": [
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ]
+        ],
+        "history_prefix_observations": "session i uses card-selection when i is even, map when odd",
+        "measured_decisions_per_session": 1,
+        "measured_observations": "session i uses map when i is even, card-selection when odd",
+        "measured_action_space_lengths": [
+          4,
+          5,
+          4,
+          5
+        ],
+        "last_measured_action_tokens": [
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ]
+        ]
+      },
+      "model_config": {
+        "dimension": 16,
+        "heads": 2,
+        "trace_heads": 4,
+        "summary_tokens": 2,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "first_decision_after_history_ms": 1732.927707984345,
+      "steady_batch_total_ms": [
+        30.516832979628816,
+        30.041249992791563,
+        28.191457997309044,
+        29.830583021976054,
+        30.298875004518777,
+        29.345458024181426,
+        28.681250027148053
+      ],
+      "median_batch_total_ms": 29.830583021976054,
+      "amortized_ms_per_decision": 7.457645755494013,
+      "p95_batch_total_ms": 30.516832979628816,
+      "post_call_live_allocated_delta_bytes": 0,
+      "warmup_calls": 2
+    },
+    {
+      "source": "new batch session API",
+      "backend": "gdn2",
+      "precision": "fp32",
+      "compile_targets": [],
+      "mode": "eager_batch_call",
+      "batch_size": 1,
+      "fixture": "map and card-selection policy session test observations",
+      "weight_sha256": "7cd8908cb8fb521122fb2d9e9cce4cadfe6df5a4e579b3733b682bf4db8b287e",
+      "source_file": "/Users/unlikely/projects/AutoSpire/src/policy/scene_trace.py",
+      "source_file_sha256": "50ce3a4c19e1c26c697692938174d6fe4d18b42e318cec476e9b1c177cac3651",
+      "allocator_policy": "do not clear MPS cache between samples",
+      "inference_context": "torch.inference_mode + autocast(mps,bf16 if selected)",
+      "input_sequence": {
+        "history_prefix_decisions_per_session": 1,
+        "history_prefix_action_tokens": [
+          [
+            "select_cards",
+            "finish"
+          ]
+        ],
+        "history_prefix_observations": "session i uses card-selection when i is even, map when odd",
+        "measured_decisions_per_session": 1,
+        "measured_observations": "session i uses map when i is even, card-selection when odd",
+        "measured_action_space_lengths": [
+          4
+        ],
+        "last_measured_action_tokens": [
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ]
+        ]
+      },
+      "model_config": {
+        "dimension": 16,
+        "heads": 2,
+        "trace_heads": 4,
+        "summary_tokens": 2,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "first_decision_after_history_ms": 22.16808299999684,
+      "steady_batch_total_ms": [
+        20.34404201549478,
+        20.05516699864529,
+        22.870665998198092,
+        20.624791010050103,
+        21.941207989584655,
+        20.05875000031665,
+        19.149125000694767
+      ],
+      "median_batch_total_ms": 20.34404201549478,
+      "amortized_ms_per_decision": 20.34404201549478,
+      "p95_batch_total_ms": 22.870665998198092,
+      "post_call_live_allocated_delta_bytes": 512,
+      "warmup_calls": 2
+    },
+    {
+      "source": "new batch session API",
+      "backend": "gdn2",
+      "precision": "fp32",
+      "compile_targets": [],
+      "mode": "eager_batch_call",
+      "batch_size": 4,
+      "fixture": "map and card-selection policy session test observations",
+      "weight_sha256": "7cd8908cb8fb521122fb2d9e9cce4cadfe6df5a4e579b3733b682bf4db8b287e",
+      "source_file": "/Users/unlikely/projects/AutoSpire/src/policy/scene_trace.py",
+      "source_file_sha256": "50ce3a4c19e1c26c697692938174d6fe4d18b42e318cec476e9b1c177cac3651",
+      "allocator_policy": "do not clear MPS cache between samples",
+      "inference_context": "torch.inference_mode + autocast(mps,bf16 if selected)",
+      "input_sequence": {
+        "history_prefix_decisions_per_session": 1,
+        "history_prefix_action_tokens": [
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ]
+        ],
+        "history_prefix_observations": "session i uses card-selection when i is even, map when odd",
+        "measured_decisions_per_session": 1,
+        "measured_observations": "session i uses map when i is even, card-selection when odd",
+        "measured_action_space_lengths": [
+          4,
+          5,
+          4,
+          5
+        ],
+        "last_measured_action_tokens": [
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ]
+        ]
+      },
+      "model_config": {
+        "dimension": 16,
+        "heads": 2,
+        "trace_heads": 4,
+        "summary_tokens": 2,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "first_decision_after_history_ms": 32.03949998714961,
+      "steady_batch_total_ms": [
+        28.61970799858682,
+        30.366708000656217,
+        28.81270900252275,
+        28.300334000959992,
+        30.03950000857003,
+        28.87745900079608,
+        28.592332993866876
+      ],
+      "median_batch_total_ms": 28.81270900252275,
+      "amortized_ms_per_decision": 7.203177250630688,
+      "p95_batch_total_ms": 30.366708000656217,
+      "post_call_live_allocated_delta_bytes": 2048,
+      "warmup_calls": 2
+    },
+    {
+      "source": "new batch session API",
+      "backend": "gdn2",
+      "precision": "fp32",
+      "compile_targets": [],
+      "mode": "eager_batch_call",
+      "batch_size": 8,
+      "fixture": "map and card-selection policy session test observations",
+      "weight_sha256": "7cd8908cb8fb521122fb2d9e9cce4cadfe6df5a4e579b3733b682bf4db8b287e",
+      "source_file": "/Users/unlikely/projects/AutoSpire/src/policy/scene_trace.py",
+      "source_file_sha256": "50ce3a4c19e1c26c697692938174d6fe4d18b42e318cec476e9b1c177cac3651",
+      "allocator_policy": "do not clear MPS cache between samples",
+      "inference_context": "torch.inference_mode + autocast(mps,bf16 if selected)",
+      "input_sequence": {
+        "history_prefix_decisions_per_session": 1,
+        "history_prefix_action_tokens": [
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ]
+        ],
+        "history_prefix_observations": "session i uses card-selection when i is even, map when odd",
+        "measured_decisions_per_session": 1,
+        "measured_observations": "session i uses map when i is even, card-selection when odd",
+        "measured_action_space_lengths": [
+          4,
+          5,
+          4,
+          5,
+          4,
+          5,
+          4,
+          5
+        ],
+        "last_measured_action_tokens": [
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ]
+        ]
+      },
+      "model_config": {
+        "dimension": 16,
+        "heads": 2,
+        "trace_heads": 4,
+        "summary_tokens": 2,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "first_decision_after_history_ms": 38.61499999766238,
+      "steady_batch_total_ms": [
+        36.78470800514333,
+        37.03020798275247,
+        35.24129101424478,
+        35.21883301436901,
+        34.795249986927956,
+        33.95549999549985,
+        35.39450000971556
+      ],
+      "median_batch_total_ms": 35.24129101424478,
+      "amortized_ms_per_decision": 4.4051613767805975,
+      "p95_batch_total_ms": 37.03020798275247,
+      "post_call_live_allocated_delta_bytes": 4096,
+      "warmup_calls": 2
+    },
+    {
+      "source": "new batch session API",
+      "backend": "gdn2",
+      "precision": "fp32",
+      "compile_targets": [
+        "scene",
+        "action_encoder",
+        "query_head"
+      ],
+      "mode": "compiled_batch_call",
+      "batch_size": 4,
+      "fixture": "map and card-selection policy session test observations",
+      "weight_sha256": "7cd8908cb8fb521122fb2d9e9cce4cadfe6df5a4e579b3733b682bf4db8b287e",
+      "source_file": "/Users/unlikely/projects/AutoSpire/src/policy/scene_trace.py",
+      "source_file_sha256": "50ce3a4c19e1c26c697692938174d6fe4d18b42e318cec476e9b1c177cac3651",
+      "allocator_policy": "do not clear MPS cache between samples",
+      "inference_context": "torch.inference_mode + autocast(mps,bf16 if selected)",
+      "input_sequence": {
+        "history_prefix_decisions_per_session": 1,
+        "history_prefix_action_tokens": [
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ]
+        ],
+        "history_prefix_observations": "session i uses card-selection when i is even, map when odd",
+        "measured_decisions_per_session": 1,
+        "measured_observations": "session i uses map when i is even, card-selection when odd",
+        "measured_action_space_lengths": [
+          4,
+          5,
+          4,
+          5
+        ],
+        "last_measured_action_tokens": [
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ]
+        ]
+      },
+      "model_config": {
+        "dimension": 16,
+        "heads": 2,
+        "trace_heads": 4,
+        "summary_tokens": 2,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "first_decision_after_history_ms": 28.003874991554767,
+      "steady_batch_total_ms": [
+        29.612666985485703,
+        31.099417014047503,
+        30.100832984317094,
+        29.896374995587394,
+        30.954374989960343,
+        29.29825001046993,
+        29.06375000020489
+      ],
+      "median_batch_total_ms": 29.896374995587394,
+      "amortized_ms_per_decision": 7.474093748896848,
+      "p95_batch_total_ms": 31.099417014047503,
+      "post_call_live_allocated_delta_bytes": 2048,
+      "warmup_calls": 2
+    },
+    {
+      "source": "new batch session API",
+      "backend": "gdn2",
+      "precision": "bf16",
+      "compile_targets": [],
+      "mode": "eager_batch_call",
+      "batch_size": 1,
+      "fixture": "map and card-selection policy session test observations",
+      "weight_sha256": "7cd8908cb8fb521122fb2d9e9cce4cadfe6df5a4e579b3733b682bf4db8b287e",
+      "source_file": "/Users/unlikely/projects/AutoSpire/src/policy/scene_trace.py",
+      "source_file_sha256": "50ce3a4c19e1c26c697692938174d6fe4d18b42e318cec476e9b1c177cac3651",
+      "allocator_policy": "do not clear MPS cache between samples",
+      "inference_context": "torch.inference_mode + autocast(mps,bf16 if selected)",
+      "input_sequence": {
+        "history_prefix_decisions_per_session": 1,
+        "history_prefix_action_tokens": [
+          [
+            "select_cards",
+            "finish"
+          ]
+        ],
+        "history_prefix_observations": "session i uses card-selection when i is even, map when odd",
+        "measured_decisions_per_session": 1,
+        "measured_observations": "session i uses map when i is even, card-selection when odd",
+        "measured_action_space_lengths": [
+          4
+        ],
+        "last_measured_action_tokens": [
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ]
+        ]
+      },
+      "model_config": {
+        "dimension": 16,
+        "heads": 2,
+        "trace_heads": 4,
+        "summary_tokens": 2,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "first_decision_after_history_ms": 21.193458000198007,
+      "steady_batch_total_ms": [
+        20.526500011328608,
+        19.907832989702,
+        20.81499999621883,
+        19.74333298858255,
+        19.565291004255414,
+        20.675083011155948,
+        20.43895801762119
+      ],
+      "median_batch_total_ms": 20.43895801762119,
+      "amortized_ms_per_decision": 20.43895801762119,
+      "p95_batch_total_ms": 20.81499999621883,
+      "post_call_live_allocated_delta_bytes": 512,
+      "warmup_calls": 2
+    },
+    {
+      "source": "new batch session API",
+      "backend": "gdn2",
+      "precision": "bf16",
+      "compile_targets": [],
+      "mode": "eager_batch_call",
+      "batch_size": 4,
+      "fixture": "map and card-selection policy session test observations",
+      "weight_sha256": "7cd8908cb8fb521122fb2d9e9cce4cadfe6df5a4e579b3733b682bf4db8b287e",
+      "source_file": "/Users/unlikely/projects/AutoSpire/src/policy/scene_trace.py",
+      "source_file_sha256": "50ce3a4c19e1c26c697692938174d6fe4d18b42e318cec476e9b1c177cac3651",
+      "allocator_policy": "do not clear MPS cache between samples",
+      "inference_context": "torch.inference_mode + autocast(mps,bf16 if selected)",
+      "input_sequence": {
+        "history_prefix_decisions_per_session": 1,
+        "history_prefix_action_tokens": [
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ]
+        ],
+        "history_prefix_observations": "session i uses card-selection when i is even, map when odd",
+        "measured_decisions_per_session": 1,
+        "measured_observations": "session i uses map when i is even, card-selection when odd",
+        "measured_action_space_lengths": [
+          4,
+          5,
+          4,
+          5
+        ],
+        "last_measured_action_tokens": [
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ]
+        ]
+      },
+      "model_config": {
+        "dimension": 16,
+        "heads": 2,
+        "trace_heads": 4,
+        "summary_tokens": 2,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "first_decision_after_history_ms": 29.89258398883976,
+      "steady_batch_total_ms": [
+        30.482708010822535,
+        30.233958997996524,
+        30.69433299242519,
+        31.808957981411368,
+        31.94270801031962,
+        30.536292004399,
+        30.084458994679153
+      ],
+      "median_batch_total_ms": 30.536292004399,
+      "amortized_ms_per_decision": 7.63407300109975,
+      "p95_batch_total_ms": 31.94270801031962,
+      "post_call_live_allocated_delta_bytes": 2048,
+      "warmup_calls": 2
+    },
+    {
+      "source": "new batch session API",
+      "backend": "gdn2",
+      "precision": "bf16",
+      "compile_targets": [],
+      "mode": "eager_batch_call",
+      "batch_size": 8,
+      "fixture": "map and card-selection policy session test observations",
+      "weight_sha256": "7cd8908cb8fb521122fb2d9e9cce4cadfe6df5a4e579b3733b682bf4db8b287e",
+      "source_file": "/Users/unlikely/projects/AutoSpire/src/policy/scene_trace.py",
+      "source_file_sha256": "50ce3a4c19e1c26c697692938174d6fe4d18b42e318cec476e9b1c177cac3651",
+      "allocator_policy": "do not clear MPS cache between samples",
+      "inference_context": "torch.inference_mode + autocast(mps,bf16 if selected)",
+      "input_sequence": {
+        "history_prefix_decisions_per_session": 1,
+        "history_prefix_action_tokens": [
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ]
+        ],
+        "history_prefix_observations": "session i uses card-selection when i is even, map when odd",
+        "measured_decisions_per_session": 1,
+        "measured_observations": "session i uses map when i is even, card-selection when odd",
+        "measured_action_space_lengths": [
+          4,
+          5,
+          4,
+          5,
+          4,
+          5,
+          4,
+          5
+        ],
+        "last_measured_action_tokens": [
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:6"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ]
+        ]
+      },
+      "model_config": {
+        "dimension": 16,
+        "heads": 2,
+        "trace_heads": 4,
+        "summary_tokens": 2,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "first_decision_after_history_ms": 43.34466700674966,
+      "steady_batch_total_ms": [
+        36.899083002936095,
+        36.384666978847235,
+        36.681291996501386,
+        37.062083021737635,
+        36.754041997483,
+        36.09145799418911,
+        36.57633299008012
+      ],
+      "median_batch_total_ms": 36.681291996501386,
+      "amortized_ms_per_decision": 4.585161499562673,
+      "p95_batch_total_ms": 37.062083021737635,
+      "post_call_live_allocated_delta_bytes": 4096,
+      "warmup_calls": 2
+    },
+    {
+      "source": "new batch session API",
+      "backend": "gdn2",
+      "precision": "bf16",
+      "compile_targets": [
+        "scene",
+        "action_encoder",
+        "query_head"
+      ],
+      "mode": "compiled_batch_call",
+      "batch_size": 4,
+      "fixture": "map and card-selection policy session test observations",
+      "weight_sha256": "7cd8908cb8fb521122fb2d9e9cce4cadfe6df5a4e579b3733b682bf4db8b287e",
+      "source_file": "/Users/unlikely/projects/AutoSpire/src/policy/scene_trace.py",
+      "source_file_sha256": "50ce3a4c19e1c26c697692938174d6fe4d18b42e318cec476e9b1c177cac3651",
+      "allocator_policy": "do not clear MPS cache between samples",
+      "inference_context": "torch.inference_mode + autocast(mps,bf16 if selected)",
+      "input_sequence": {
+        "history_prefix_decisions_per_session": 1,
+        "history_prefix_action_tokens": [
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:3"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:3"
+          ]
+        ],
+        "history_prefix_observations": "session i uses card-selection when i is even, map when odd",
+        "measured_decisions_per_session": 1,
+        "measured_observations": "session i uses map when i is even, card-selection when odd",
+        "measured_action_space_lengths": [
+          4,
+          5,
+          4,
+          5
+        ],
+        "last_measured_action_tokens": [
+          [
+            "select_map_node",
+            "map:0:1:3"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ],
+          [
+            "select_map_node",
+            "map:0:1:3"
+          ],
+          [
+            "select_cards",
+            "finish"
+          ]
+        ]
+      },
+      "model_config": {
+        "dimension": 16,
+        "heads": 2,
+        "trace_heads": 4,
+        "summary_tokens": 2,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "first_decision_after_history_ms": 30.385499994736165,
+      "steady_batch_total_ms": [
+        29.849457991076633,
+        30.38591702352278,
+        30.063083017012104,
+        30.50945801078342,
+        32.62362501118332,
+        31.260832998668775,
+        30.748541990760714
+      ],
+      "median_batch_total_ms": 30.50945801078342,
+      "amortized_ms_per_decision": 7.627364502695855,
+      "p95_batch_total_ms": 32.62362501118332,
+      "post_call_live_allocated_delta_bytes": 2048,
+      "warmup_calls": 2
+    }
+  ]
+}

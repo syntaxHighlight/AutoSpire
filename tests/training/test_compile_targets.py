@@ -26,15 +26,17 @@ from training.trainer import train
 def test_compile_targets_roundtrip_and_cli_overrides(tmp_path: Path) -> None:
     assert effective_compile_targets(parse_args(['--dataset', str(tmp_path)])) == []
     config = tmp_path / 'training.yaml'
-    config.write_text('training:\n  compile_targets: [query_head, scene]\n'
-                      '  compile_query_head: true\n')
+    legacy = ('training:\n  compile_targets: [query_head, scene]\n'
+              '  compile_query_head: true\n')
+    config.write_text(legacy)
     arguments = ['--config', str(config), '--dataset', str(tmp_path)]
     args = parse_args(arguments)
     assert args.compile_targets == ['scene', 'query_head']
     saved = resolved_config(args)
-    assert saved['training']['compile_targets'] == ['scene', 'query_head']
+    assert saved['runtime']['compile_targets'] == ['scene', 'query_head']
     config.write_text(json.dumps(saved))
     assert resolved_config(parse_args(['--config', str(config)])) == saved
+    config.write_text(legacy)
     assert effective_compile_targets(parse_args(arguments + ['--no-compile-query-head'])) == [
         'scene', 'query_head']
     assert effective_compile_targets(parse_args(arguments + ['--compile-targets'])) == ['query_head']
@@ -100,7 +102,7 @@ def test_analysis_reports_effective_query_compilation(
     report = json.loads((tmp_path / 'parameters.json').read_text())
     assert report['compile_targets'] == ['query_head']
     assert report['compile_query_head'] is True
-    assert resolved_config(args)['training']['compile_query_head'] is False
+    assert resolved_config(args)['runtime']['compile_targets'] == ['query_head']
 
 
 @pytest.mark.parametrize('query', [False, True])

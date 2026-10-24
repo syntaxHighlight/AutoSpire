@@ -23,6 +23,7 @@ def model_config(args: argparse.Namespace, vocabulary: Vocabulary) -> SceneTrace
         trace_heads=args.trace_heads, scene_ffn_dimension=args.scene_ffn_dimension,
         trace_ffn_dimension=args.trace_ffn_dimension, trace_backend=args.trace_backend,
         action_head_dimension=args.action_head_dimension,
+        action_heads=args.action_heads,
         value_head_dimension=args.value_head_dimension,
         gdn2_heads=args.gdn2_heads, gdn2_key_dimension=args.gdn2_key_dimension,
         gdn2_value_dimension=args.gdn2_value_dimension, gdn2_chunk_size=args.gdn2_chunk_size,
@@ -32,6 +33,7 @@ def model_config(args: argparse.Namespace, vocabulary: Vocabulary) -> SceneTrace
 def configure_model_runtime(model: SceneTracePolicy, args: argparse.Namespace) -> None:
     """Apply execution options that do not belong to the saved model weights."""
     model.set_activation_checkpointing(args.activation_checkpointing)
+    model.inference_precision = args.precision
     model.set_compilation_targets(effective_compile_targets(args))
     model.set_scene_batching(
         max_scenes=args.scene_batch_size,

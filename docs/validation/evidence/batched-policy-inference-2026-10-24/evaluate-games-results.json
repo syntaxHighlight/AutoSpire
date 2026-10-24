@@ -1,0 +1,55 @@
+{
+  "evaluation_complete": true,
+  "metrics": {
+    "games": 2.0,
+    "ironclad/games": 2.0,
+    "ironclad/victory": 0.0,
+    "ironclad/death": 0.0,
+    "ironclad/timeout": 2.0,
+    "ironclad/engine_error": 0.0,
+    "ironclad/win_rate": 0.0,
+    "ironclad/mean_act_reached": 1.0,
+    "ironclad/mean_act_floor_reached": 2.0,
+    "ironclad/mean_bosses_defeated": 0.0,
+    "macro_win_rate": 0.0,
+    "victory": 0.0,
+    "death": 0.0,
+    "timeout": 2.0,
+    "engine_error": 0.0
+  },
+  "games": [
+    {
+      "character": "IRONCLAD",
+      "seed": "7DD0E0DD9B03",
+      "outcome": "timeout",
+      "actions": 4,
+      "seconds": 7.46877920802217,
+      "error": "evaluation game budget exhausted"
+    },
+    {
+      "character": "IRONCLAD",
+      "seed": "E01032E5B262",
+      "outcome": "timeout",
+      "actions": 4,
+      "seconds": 7.480545375001384,
+      "error": "evaluation game budget exhausted"
+    }
+  ],
+  "actual_policy_batch_sizes": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+  ],
+  "config": {
+    "workers": 2,
+    "batch_size": 2,
+    "max_actions": 4,
+    "precision": "bf16",
+    "decision_mode": "sample"
+  }
+}

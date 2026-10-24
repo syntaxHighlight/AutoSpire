@@ -537,4 +537,5 @@ def test_boss_exit_inside_automatic_batch_is_counted_without_extra_policy_histor
     assert result.actions == len(owner.sessions[0].history) == policy_actions
     assert result.bosses_defeated == 1
     assert (result.act_reached, result.act_floor_reached) == (2, 1)
+    assert result.floor_reached == 16
     assert owner.clients[0].closed

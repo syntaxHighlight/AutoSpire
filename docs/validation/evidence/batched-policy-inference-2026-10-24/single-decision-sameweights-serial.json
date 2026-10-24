@@ -1,0 +1,111 @@
+{
+  "version": "old",
+  "mode": "inference",
+  "source": "/tmp/autospire-batch-inference-baseline/src/policy/scene_trace.py",
+  "torch": "2.14.1",
+  "seed": 83,
+  "precision": "bf16",
+  "threads": 2,
+  "warmup": 2,
+  "repeat": 5,
+  "weights": "/tmp/autospire-inference-parts-weights.pt",
+  "state_dict_sha256": "02a98854140a1f0641e0f3121f1674bea9005ea1c194b0a1b09427ee15f993fe",
+  "samples": [
+    {
+      "parts_ms": {
+        "other": 21.065042004920542
+      },
+      "total_ms": 21.065042004920542,
+      "warm_action": [
+        "select_cards",
+        "finish"
+      ],
+      "action": [
+        "select_map_node",
+        "map:0:1:6"
+      ],
+      "action_length": 2,
+      "warm_action_length": 2,
+      "before_history": 2,
+      "after_history": 4
+    },
+    {
+      "parts_ms": {
+        "other": 19.846208015223965
+      },
+      "total_ms": 19.846208015223965,
+      "warm_action": [
+        "select_cards",
+        "finish"
+      ],
+      "action": [
+        "select_map_node",
+        "map:0:1:6"
+      ],
+      "action_length": 2,
+      "warm_action_length": 2,
+      "before_history": 2,
+      "after_history": 4
+    },
+    {
+      "parts_ms": {
+        "other": 21.405290986876935
+      },
+      "total_ms": 21.405290986876935,
+      "warm_action": [
+        "select_cards",
+        "finish"
+      ],
+      "action": [
+        "select_map_node",
+        "map:0:1:6"
+      ],
+      "action_length": 2,
+      "warm_action_length": 2,
+      "before_history": 2,
+      "after_history": 4
+    },
+    {
+      "parts_ms": {
+        "other": 18.330082995817065
+      },
+      "total_ms": 18.330082995817065,
+      "warm_action": [
+        "select_cards",
+        "finish"
+      ],
+      "action": [
+        "select_map_node",
+        "map:0:1:6"
+      ],
+      "action_length": 2,
+      "warm_action_length": 2,
+      "before_history": 2,
+      "after_history": 4
+    },
+    {
+      "parts_ms": {
+        "other": 19.131084001855925
+      },
+      "total_ms": 19.131084001855925,
+      "warm_action": [
+        "select_cards",
+        "finish"
+      ],
+      "action": [
+        "select_map_node",
+        "map:0:1:6"
+      ],
+      "action_length": 2,
+      "warm_action_length": 2,
+      "before_history": 2,
+      "after_history": 4
+    }
+  ],
+  "median_parts_ms": {
+    "other": 19.846208015223965
+  },
+  "median_total_ms": 19.846208015223965,
+  "plain_wall_measurement": true,
+  "note": "plain wall measurement without per-stage barriers"
+}

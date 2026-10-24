@@ -1,0 +1,196 @@
+[
+  {
+    "scenario": "combat",
+    "precision": "bf16",
+    "compiled_targets": [
+      "action_encoder",
+      "query_head",
+      "scene"
+    ],
+    "max_policy_decisions": 2,
+    "receipts": [
+      [
+        {
+          "turn": 0,
+          "decision": "combat_play",
+          "action": [
+            "end_turn"
+          ],
+          "log_prob": -0.49379611015319824,
+          "command_validated": true,
+          "history_length": 2,
+          "batch_wall_ms": 9344.687332981266
+        },
+        {
+          "turn": 1,
+          "decision": "combat_play",
+          "action": [
+            "play_card",
+            "aca6c944cf8743c1b65223d798efff15"
+          ],
+          "log_prob": -2.2323951721191406,
+          "command_validated": true,
+          "history_length": 4,
+          "batch_wall_ms": 2081.4491249911953
+        }
+      ],
+      [
+        {
+          "turn": 0,
+          "decision": "combat_play",
+          "action": [
+            "end_turn"
+          ],
+          "log_prob": -0.4903029501438141,
+          "command_validated": true,
+          "history_length": 2,
+          "batch_wall_ms": 9378.218041005312
+        },
+        {
+          "turn": 1,
+          "decision": "combat_play",
+          "action": [
+            "play_card",
+            "b9eff2c348414214816072ecb943fcf1"
+          ],
+          "log_prob": -2.2130563259124756,
+          "command_validated": true,
+          "history_length": 4,
+          "batch_wall_ms": 2095.6186660041567
+        }
+      ]
+    ]
+  },
+  {
+    "scenario": "nested-card-selection",
+    "precision": "bf16",
+    "compiled_targets": [
+      "action_encoder",
+      "query_head",
+      "scene"
+    ],
+    "max_policy_decisions": 2,
+    "receipts": [
+      [
+        {
+          "turn": 0,
+          "decision": "combat_play",
+          "action": [
+            "select_cards",
+            "08f5088ffe2a4c449135c35516c66fbc",
+            "6657a346531740b284aadf7462a0afe8",
+            "finish"
+          ],
+          "log_prob": -3.7129228115081787,
+          "command_validated": true,
+          "history_length": 2,
+          "batch_wall_ms": 86.13537499331869
+        },
+        {
+          "turn": 1,
+          "decision": "combat_play",
+          "action": [
+            "play_card",
+            "d08d958bd14c4d48b352dcca8fc7115e"
+          ],
+          "log_prob": -2.474710702896118,
+          "command_validated": true,
+          "history_length": 4,
+          "batch_wall_ms": 38.55154101620428
+        }
+      ],
+      [
+        {
+          "turn": 0,
+          "decision": "combat_play",
+          "action": [
+            "select_cards",
+            "189e5d54d86f4c44b4db97af4f86d651",
+            "b7d5ab0acbdb4b5c8d1b16cdba866b14",
+            "finish"
+          ],
+          "log_prob": -3.7106995582580566,
+          "command_validated": true,
+          "history_length": 2,
+          "batch_wall_ms": 92.83350000623614
+        },
+        {
+          "turn": 1,
+          "decision": "combat_play",
+          "action": [
+            "play_card",
+            "b7d5ab0acbdb4b5c8d1b16cdba866b14"
+          ],
+          "log_prob": -2.4719345569610596,
+          "command_validated": true,
+          "history_length": 4,
+          "batch_wall_ms": 43.46795802121051
+        }
+      ]
+    ]
+  },
+  {
+    "scenario": "crystal",
+    "precision": "bf16",
+    "compiled_targets": [
+      "action_encoder",
+      "query_head",
+      "scene"
+    ],
+    "max_policy_decisions": 2,
+    "receipts": [
+      [
+        {
+          "turn": 0,
+          "decision": "event_choice",
+          "action": [
+            "choose_option",
+            "1816a23330a047739966c54c5c05ac17"
+          ],
+          "log_prob": -5.042607307434082,
+          "command_validated": true,
+          "history_length": 2,
+          "batch_wall_ms": 2985.509167017881
+        },
+        {
+          "turn": 1,
+          "decision": "event_choice",
+          "action": [
+            "choose_option",
+            "dd87b896acb741b781eb909d9b2d7d5d"
+          ],
+          "log_prob": -4.757009506225586,
+          "command_validated": true,
+          "history_length": 4,
+          "batch_wall_ms": 191.30283300182782
+        }
+      ],
+      [
+        {
+          "turn": 0,
+          "decision": "event_choice",
+          "action": [
+            "choose_option",
+            "41ad32f49fcd4c5f989e0ccf41e80ecd"
+          ],
+          "log_prob": -4.842660903930664,
+          "command_validated": true,
+          "history_length": 2,
+          "batch_wall_ms": 2998.5454170091543
+        },
+        {
+          "turn": 1,
+          "decision": "event_choice",
+          "action": [
+            "choose_option",
+            "9116a7e731a647e8bebd5525d8a57130"
+          ],
+          "log_prob": -4.739788055419922,
+          "command_validated": true,
+          "history_length": 4,
+          "batch_wall_ms": 197.8068749886006
+        }
+      ]
+    ]
+  }
+]

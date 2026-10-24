@@ -1,0 +1,180 @@
+{
+  "device": "mps",
+  "torch": "2.14.1",
+  "machine": "arm64",
+  "sampling_is_separate_from_timing": true,
+  "rows": [
+    {
+      "device": "mps",
+      "torch": "2.14.1",
+      "machine": "arm64",
+      "backend": "sdpa",
+      "precision": "bf16",
+      "batch_size": 1,
+      "fixture": "map and card-selection policy session test observations",
+      "model_config": {
+        "dimension": 16,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "history_prefix_decisions": 1,
+      "calls_requested": 5,
+      "calls_completed": 5,
+      "sampling_interval_ms": 2.0,
+      "sample_count": 96,
+      "elapsed_seconds_unrelated_to_latency_benchmark": 0.24102691598818637,
+      "process_peak_rss_bytes_before_batch_window": 647217152,
+      "process_peak_rss_bytes_after_batch_window": 668647424,
+      "process_peak_rss_delta_bytes": 21430272,
+      "mps_memory_before_window": {
+        "current_allocated_bytes": 2158848,
+        "driver_allocated_bytes": 12632064
+      },
+      "mps_sampled_peaks_bytes": {
+        "current_allocated_bytes": 2288384,
+        "driver_allocated_bytes": 13123584
+      },
+      "mps_memory_after_window": {
+        "current_allocated_bytes": 2162944,
+        "driver_allocated_bytes": 13107200
+      },
+      "limitations": [
+        "This is a separate-process memory diagnostic; it does not report latency.",
+        "ru_maxrss is process lifetime peak RSS, not device-only memory.",
+        "MPS values are bounded-interval samples and their maxima are lower bounds on transient peaks, not exact GPU peak allocation.",
+        "Sampling is bounded by calls and max-seconds; sub-interval peaks may be missed."
+      ]
+    },
+    {
+      "device": "mps",
+      "torch": "2.14.1",
+      "machine": "arm64",
+      "backend": "sdpa",
+      "precision": "bf16",
+      "batch_size": 8,
+      "fixture": "map and card-selection policy session test observations",
+      "model_config": {
+        "dimension": 16,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "history_prefix_decisions": 1,
+      "calls_requested": 5,
+      "calls_completed": 5,
+      "sampling_interval_ms": 2.0,
+      "sample_count": 145,
+      "elapsed_seconds_unrelated_to_latency_benchmark": 0.36790450001717545,
+      "process_peak_rss_bytes_before_batch_window": 654737408,
+      "process_peak_rss_bytes_after_batch_window": 708263936,
+      "process_peak_rss_delta_bytes": 53526528,
+      "mps_memory_before_window": {
+        "current_allocated_bytes": 2173184,
+        "driver_allocated_bytes": 12681216
+      },
+      "mps_sampled_peaks_bytes": {
+        "current_allocated_bytes": 3433728,
+        "driver_allocated_bytes": 14663680
+      },
+      "mps_memory_after_window": {
+        "current_allocated_bytes": 2205952,
+        "driver_allocated_bytes": 14663680
+      },
+      "limitations": [
+        "This is a separate-process memory diagnostic; it does not report latency.",
+        "ru_maxrss is process lifetime peak RSS, not device-only memory.",
+        "MPS values are bounded-interval samples and their maxima are lower bounds on transient peaks, not exact GPU peak allocation.",
+        "Sampling is bounded by calls and max-seconds; sub-interval peaks may be missed."
+      ]
+    },
+    {
+      "device": "mps",
+      "torch": "2.14.1",
+      "machine": "arm64",
+      "backend": "gdn2",
+      "precision": "bf16",
+      "batch_size": 1,
+      "fixture": "map and card-selection policy session test observations",
+      "model_config": {
+        "dimension": 16,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "history_prefix_decisions": 1,
+      "calls_requested": 5,
+      "calls_completed": 5,
+      "sampling_interval_ms": 2.0,
+      "sample_count": 54,
+      "elapsed_seconds_unrelated_to_latency_benchmark": 0.1361859159951564,
+      "process_peak_rss_bytes_before_batch_window": 803012608,
+      "process_peak_rss_bytes_after_batch_window": 811073536,
+      "process_peak_rss_delta_bytes": 8060928,
+      "mps_memory_before_window": {
+        "current_allocated_bytes": 2800896,
+        "driver_allocated_bytes": 12632064
+      },
+      "mps_sampled_peaks_bytes": {
+        "current_allocated_bytes": 3092224,
+        "driver_allocated_bytes": 12779520
+      },
+      "mps_memory_after_window": {
+        "current_allocated_bytes": 2803456,
+        "driver_allocated_bytes": 12763136
+      },
+      "limitations": [
+        "This is a separate-process memory diagnostic; it does not report latency.",
+        "ru_maxrss is process lifetime peak RSS, not device-only memory.",
+        "MPS values are bounded-interval samples and their maxima are lower bounds on transient peaks, not exact GPU peak allocation.",
+        "Sampling is bounded by calls and max-seconds; sub-interval peaks may be missed."
+      ]
+    },
+    {
+      "device": "mps",
+      "torch": "2.14.1",
+      "machine": "arm64",
+      "backend": "gdn2",
+      "precision": "bf16",
+      "batch_size": 8,
+      "fixture": "map and card-selection policy session test observations",
+      "model_config": {
+        "dimension": 16,
+        "scene_layers": 2,
+        "trace_layers": 2,
+        "scene_loops": 2,
+        "trace_loops": 2
+      },
+      "history_prefix_decisions": 1,
+      "calls_requested": 5,
+      "calls_completed": 5,
+      "sampling_interval_ms": 2.0,
+      "sample_count": 129,
+      "elapsed_seconds_unrelated_to_latency_benchmark": 0.31266529200365767,
+      "process_peak_rss_bytes_before_batch_window": 802127872,
+      "process_peak_rss_bytes_after_batch_window": 836026368,
+      "process_peak_rss_delta_bytes": 33898496,
+      "mps_memory_before_window": {
+        "current_allocated_bytes": 3721984,
+        "driver_allocated_bytes": 12664832
+      },
+      "mps_sampled_peaks_bytes": {
+        "current_allocated_bytes": 10105600,
+        "driver_allocated_bytes": 22806528
+      },
+      "mps_memory_after_window": {
+        "current_allocated_bytes": 3742464,
+        "driver_allocated_bytes": 22790144
+      },
+      "limitations": [
+        "This is a separate-process memory diagnostic; it does not report latency.",
+        "ru_maxrss is process lifetime peak RSS, not device-only memory.",
+        "MPS values are bounded-interval samples and their maxima are lower bounds on transient peaks, not exact GPU peak allocation.",
+        "Sampling is bounded by calls and max-seconds; sub-interval peaks may be missed."
+      ]
+    }
+  ]
+}

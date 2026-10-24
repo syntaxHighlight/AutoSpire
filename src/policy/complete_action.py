@@ -9,7 +9,7 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from encoding.compilation import compile_training_function
+from encoding.compilation import compile_inference_function, compile_training_function
 from encoding.swiglu import swiglu
 from game.action_structure import ACTION_SYMBOLS, ActionStructure
 from game.observation import ProtocolError
@@ -98,25 +98,6 @@ class SwiGLU(nn.Module):
         return output
 
 
-class ObjectProjection(nn.Linear):
-    """Keep shared object-projection reductions stable across batching under AMP.
-
-    A subject can be projected by many scalar conditionals or one batched call.
-    BF16 per-call weight-gradient rounding otherwise depends on that partition.
-    Parameters remain ordinary Linear leaves with unchanged state-dict names.
-    """
-
-    def forward(self, values: Tensor) -> Tensor:
-        device_type = values.device.type
-        if not torch.is_autocast_enabled(device_type):
-            return super().forward(values)
-        dtype = torch.get_autocast_dtype(device_type)
-        with torch.autocast(device_type, enabled=False):
-            bias = None if self.bias is None else self.bias.float()
-            projected = F.linear(values.float(), self.weight.float(), bias)
-        return projected.to(dtype)
-
-
 class ConditionalActionHead(nn.Module):
     """Read all current objects, then match only the legal candidates.
 
@@ -132,7 +113,7 @@ class ConditionalActionHead(nn.Module):
                         nn.Linear(context_dimension, dimension, bias=False))
         self.operations = nn.Embedding(len(ACTION_SYMBOLS), dimension)
         self.roles = nn.Embedding(len(ROLES), dimension)
-        self.objects = ObjectProjection(object_dimension, dimension, bias=False)
+        self.objects = nn.Linear(object_dimension, dimension, bias=False)
         self.read = nn.MultiheadAttention(dimension, heads, dropout=0, batch_first=True)
         self.read_norm = nn.LayerNorm(dimension)
         self.ffn_norm = nn.LayerNorm(dimension)
@@ -140,6 +121,82 @@ class ConditionalActionHead(nn.Module):
         self.condition = SwiGLU(dimension, 2 * dimension)
         self.score_key = nn.Linear(dimension, dimension, bias=False)
         self.score_query = nn.Linear(dimension, dimension, bias=False)
+        self._inference_prepare: Callable[[Tensor, Tensor], tuple[Tensor, ...]] | None = None
+        self._inference_read: Callable[[Tensor, Tensor, Tensor, Tensor, Tensor], Tensor] | None = None
+        self._inference_score: Callable[[Tensor, Tensor], Tensor] | None = None
+        self._inference_advance: Callable[[Tensor, Tensor], Tensor] | None = None
+
+    def set_inference_compilation(self, enabled: bool) -> None:
+        """Compile the shared tensor stages used by online active-row decoding."""
+        device = self.objects.weight.device
+        self._inference_prepare = (compile_inference_function(
+            self._prepare_batch, device=device) if enabled else None)
+        self._inference_read = (compile_inference_function(
+            self._read_batch, device=device) if enabled else None)
+        self._inference_score = (compile_inference_function(
+            self._scores_batch, device=device) if enabled else None)
+        self._inference_advance = (compile_inference_function(
+            self.advance, device=device) if enabled else None)
+
+    def _prepare_batch(self, context: Tensor, raw_objects: Tensor) -> tuple[Tensor, ...]:
+        # An Identity context adapter aliases the caller's Trace output. Online
+        # prefix transitions own mutable working queries, never that input.
+        query = self.context(context).clone()
+        objects = self.objects(raw_objects)
+        operations = self.operations.weight.to(query.dtype)[None].expand(len(query), -1, -1)
+        table = torch.cat((operations, objects.to(query.dtype)), dim=1)
+        dimension, heads = query.shape[-1], self.read.num_heads
+        weight, bias = self.read.in_proj_weight, self.read.in_proj_bias
+        assert weight is not None and bias is not None
+        key, value = F.linear(objects, weight[dimension:], bias[dimension:]).chunk(2, dim=-1)
+        shape = (len(query), raw_objects.shape[1], heads, dimension // heads)
+        return (query, table, key.reshape(shape).transpose(1, 2),
+                value.reshape(shape).transpose(1, 2), self.score_key(table))
+
+    def prepare_batch(self, context: Tensor, raw_objects: Tensor) -> tuple[Tensor, ...]:
+        function = (self._inference_prepare if not self.training and not torch.is_grad_enabled()
+                    else None) or self._prepare_batch
+        return function(context, raw_objects)
+
+    def _read_batch(self, query: Tensor, key: Tensor, value: Tensor,
+                    valid: Tensor, roles: Tensor) -> Tensor:
+        query = query + self.roles(roles).to(query.dtype)
+        if key.shape[2]:
+            dimension = query.shape[-1]
+            weight, bias = self.read.in_proj_weight, self.read.in_proj_bias
+            assert weight is not None and bias is not None
+            projected = F.linear(self.read_norm(query), weight[:dimension], bias[:dimension])
+            projected = projected.reshape(len(query), self.read.num_heads, 1, -1)
+            has_objects = valid.any(-1)
+            readable = valid | ~has_objects[:, None]
+            mask = query.new_zeros(valid.shape).masked_fill(~readable, -float('inf'))
+            update = F.scaled_dot_product_attention(projected, key, value,
+                                                    attn_mask=mask[:, None, None])
+            update = update.reshape_as(query)
+            update = F.linear(update, self.read.out_proj.weight, self.read.out_proj.bias)
+            query = query + update * has_objects[:, None]
+        output: Tensor = query + self.ffn(self.ffn_norm(query))
+        return output
+
+    def read_batch(self, query: Tensor, key: Tensor, value: Tensor,
+                   valid: Tensor, roles: Tensor) -> Tensor:
+        function = (self._inference_read if not self.training and not torch.is_grad_enabled()
+                    else None) or self._read_batch
+        return function(query, key, value, valid, roles)
+
+    def _scores_batch(self, query: Tensor, candidate_keys: Tensor) -> Tensor:
+        scores: Tensor = (candidate_keys * self.score_query(query)[:, None]).sum(-1)
+        return scores / math.sqrt(query.shape[-1])
+
+    def scores_batch(self, query: Tensor, candidate_keys: Tensor) -> Tensor:
+        function = (self._inference_score if not self.training and not torch.is_grad_enabled()
+                    else None) or self._scores_batch
+        return function(query, candidate_keys)
+
+    def advance_batch(self, query: Tensor, selected: Tensor) -> Tensor:
+        function = (self._inference_advance if not self.training and not torch.is_grad_enabled()
+                    else None) or self.advance
+        return function(query, selected)
 
     def read_query(self, query: Tensor, objects: Tensor, role: ActionRole) -> Tensor:
         query = query + self.roles.weight[ROLES.index(role)].to(query.dtype)
@@ -355,12 +412,15 @@ class CompleteActionEncoder(nn.Module):
         self.norm = nn.LayerNorm(128)
         self.output = nn.Linear(128, dimension, bias=False)
         self._compiled_stack: Callable[[Tensor, Tensor, Tensor, Tensor], Tensor] | None = None
+        self._compiled_inference_stack: Callable[[Tensor, Tensor, Tensor, Tensor], Tensor] | None = None
 
     def set_compilation(self, enabled: bool) -> None:
         """Compile tensor projections and attention after Python action assembly."""
         self._compiled_stack = (compile_training_function(
             self._tensor_stack, device=self.input.weight.device, retain_graph=True,
         ) if enabled else None)
+        self._compiled_inference_stack = (compile_inference_function(
+            self._tensor_stack, device=self.input.weight.device) if enabled else None)
 
     def _tensor_stack(self, raw: Tensor, role_ids: Tensor, lengths: Tensor,
                       padding: Tensor) -> Tensor:
@@ -400,6 +460,9 @@ class CompleteActionEncoder(nn.Module):
                 stack: Callable[[Tensor, Tensor, Tensor, Tensor], Tensor] = self._tensor_stack
                 if self.training and torch.is_grad_enabled() and self._compiled_stack is not None:
                     stack = self._compiled_stack
+                elif (not self.training and not torch.is_grad_enabled()
+                      and self._compiled_inference_stack is not None):
+                    stack = self._compiled_inference_stack
                 for i, result in zip(group, stack(raw, role_ids, lengths, padding).unbind(0), strict=True):
                     outputs[i] = result
         return torch.stack([outputs[i] for i in range(len(values))])

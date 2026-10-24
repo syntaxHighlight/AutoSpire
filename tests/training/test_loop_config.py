@@ -12,15 +12,19 @@ def test_example_yaml_cli_override_and_resolved_roundtrip(tmp_path: Path) -> Non
     example = Path(__file__).resolve().parents[2] / "configs/train/scene-trace.yaml"
     args = parse_args(["--config", str(example), "--dataset", str(tmp_path)])
     assert args.architecture == "scene-trace"
-    assert (args.scene_loops, args.trace_loops) == (2, 4)
-    assert (args.dimension, args.scene_layers, args.trace_layers) == (128, 2, 2)
-    assert args.summary_tokens == 2
+    example_model = yaml.safe_load(example.read_text())["model"]
+    assert (args.scene_loops, args.trace_loops) == (
+        example_model["scene"]["repeats"], example_model["trace"]["repeats"])
+    assert (args.dimension, args.scene_layers, args.trace_layers) == (
+        example_model["scene"]["width"], example_model["scene"]["layers"],
+        example_model["trace"]["layers"])
+    assert args.summary_tokens == example_model["scene"]["summary_tokens"]
     override = parse_args([
         "--config", str(example), "--dataset", str(tmp_path), "--scene-loops", "3",
     ])
     assert override.scene_loops == 3
     resolved = resolved_config(override)
-    assert resolved["model"]["scene_loops"] == 3
+    assert resolved["model"]["scene"]["repeats"] == 3
     saved = tmp_path / "resolved.yaml"
     saved.write_text(yaml.safe_dump(resolved))
     assert resolved_config(parse_args(["--config", str(saved)])) == resolved
@@ -52,4 +56,4 @@ def test_layer_configuration_overrides_yaml(tmp_path: Path, field: str) -> None:
     assert getattr(parse_args(base), field) == 3
     flag = "--" + field.replace("_", "-")
     args = parse_args([*base, flag, "4"])
-    assert resolved_config(args)["model"][field] == 4
+    assert resolved_config(args)["model"][field.split("_")[0]]["layers"] == 4

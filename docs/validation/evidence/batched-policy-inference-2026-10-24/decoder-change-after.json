@@ -1,0 +1,92 @@
+[
+  {
+    "source": "new batch session API",
+    "backend": "sdpa",
+    "precision": "bf16",
+    "compile_targets": [],
+    "mode": "eager_batch_call",
+    "batch_size": 1,
+    "fixture": "map and card-selection policy session test observations",
+    "model_config": {
+      "dimension": 16,
+      "scene_layers": 2,
+      "trace_layers": 2,
+      "scene_loops": 2,
+      "trace_loops": 2
+    },
+    "first_decision_after_history_ms": 61.00250000599772,
+    "steady_batch_total_ms": [
+      46.69987500528805,
+      44.51512498781085,
+      47.19516698969528,
+      45.11041700607166,
+      43.650042003719136,
+      46.965249988716096,
+      46.33420900790952
+    ],
+    "median_batch_total_ms": 46.33420900790952,
+    "amortized_ms_per_decision": 46.33420900790952,
+    "p95_batch_total_ms": 47.19516698969528,
+    "post_call_live_allocated_delta_bytes": 0
+  },
+  {
+    "source": "new batch session API",
+    "backend": "sdpa",
+    "precision": "bf16",
+    "compile_targets": [],
+    "mode": "eager_batch_call",
+    "batch_size": 4,
+    "fixture": "map and card-selection policy session test observations",
+    "model_config": {
+      "dimension": 16,
+      "scene_layers": 2,
+      "trace_layers": 2,
+      "scene_loops": 2,
+      "trace_loops": 2
+    },
+    "first_decision_after_history_ms": 154.43729198887013,
+    "steady_batch_total_ms": [
+      92.43383398279548,
+      95.16591700958088,
+      89.58758399239741,
+      90.4463329934515,
+      93.89449999434873,
+      91.94891600054689,
+      91.59783401992172
+    ],
+    "median_batch_total_ms": 91.94891600054689,
+    "amortized_ms_per_decision": 22.987229000136722,
+    "p95_batch_total_ms": 95.16591700958088,
+    "post_call_live_allocated_delta_bytes": 0
+  },
+  {
+    "source": "new batch session API",
+    "backend": "sdpa",
+    "precision": "bf16",
+    "compile_targets": [],
+    "mode": "eager_batch_call",
+    "batch_size": 8,
+    "fixture": "map and card-selection policy session test observations",
+    "model_config": {
+      "dimension": 16,
+      "scene_layers": 2,
+      "trace_layers": 2,
+      "scene_loops": 2,
+      "trace_loops": 2
+    },
+    "first_decision_after_history_ms": 113.98370802635327,
+    "steady_batch_total_ms": [
+      103.08787500252947,
+      99.46512497845106,
+      99.26845799782313,
+      101.0376250196714,
+      95.9443750034552,
+      100.84075000486337,
+      97.75291700498201
+    ],
+    "median_batch_total_ms": 99.46512497845106,
+    "amortized_ms_per_decision": 12.433140622306382,
+    "p95_batch_total_ms": 103.08787500252947,
+    "post_call_live_allocated_delta_bytes": 0
+  }
+]

@@ -13,7 +13,7 @@ def test_value_weight_defaults_to_one_and_roundtrips_yaml(tmp_path: Path) -> Non
     config.write_text('training:\n  value_loss_weight: 0.25\n')
     args = parse_args(['--config', str(config), '--dataset', str(tmp_path)])
     assert args.value_loss_weight == 0.25
-    assert resolved_config(args)['training']['value_loss_weight'] == 0.25
+    assert resolved_config(args)['training']['loss']['value_weight'] == 0.25
     assert parse_args(['--config', str(config), '--dataset', str(tmp_path),
                        '--value-loss-weight', '0']).value_loss_weight == 0
 

@@ -2,6 +2,7 @@
 
 import argparse
 import math
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -9,11 +10,12 @@ from typing import Any
 import yaml  # type: ignore[import-untyped]
 from yaml.nodes import MappingNode  # type: ignore[import-untyped]
 
+from training.config_schema import AUTO_DESTINATIONS, CANONICAL_PATHS, ENUMS
 from training.runtime import add_mps_arguments, validate_mps_options
 
 COMPILE_TARGETS = ("scene", "action_encoder", "query_head")
 
-CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
+LEGACY_CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
     "mps": {
         "prefer_metal": ("mps_prefer_metal", bool),
         "fast_math": ("mps_fast_math", bool),
@@ -26,7 +28,7 @@ CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
         "max_action_tokens", "summary_tokens", "max_trace_tokens", "scene_loops", "trace_loops",
         "trace_heads", "scene_ffn_dimension", "trace_ffn_dimension", "trace_width", "field_dimension",
         "gdn2_heads", "gdn2_key_dimension", "gdn2_value_dimension", "gdn2_chunk_size",
-        "crystal_channels", "action_head_dimension", "value_head_dimension",
+        "crystal_channels", "action_head_dimension", "value_head_dimension", "action_heads",
     )} | {"trace_backend": ("trace_backend", str)},
     "trace": {"architecture": ("architecture", str),
               "bucket_size": ("bucket_size", int),
@@ -69,7 +71,11 @@ CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
                 "dashboard_port": ("dashboard_port", int)},
     "evaluation": {
         "enabled": ("eval_enabled", bool), "every_epochs": ("eval_every_epochs", int),
+        "rounds_per_epoch": ("eval_rounds_per_epoch", int),
         "workers": ("eval_workers", int), "games_per_character": ("eval_games", int),
+        "batch_size": ("eval_batch_size", int),
+        "decision_mode": ("eval_decision_mode", str),
+        "precision": ("eval_precision", str),
         "ascension": ("eval_ascension", int), "seed": ("eval_seed", int),
         "engine": ("eval_engine", str), "dotnet": ("eval_dotnet", str),
         "max_actions": ("eval_max_actions", int),
@@ -125,42 +131,149 @@ def unique_mapping(loader: ConfigLoader, node: MappingNode) -> dict[str, object]
 ConfigLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, unique_mapping)
 
 
+def _field_paths() -> dict[str, tuple[str, type]]:
+    """Use one destination for both supported spellings of every field."""
+    fields = {f"{section}.{key}": spec
+              for section, values in LEGACY_CONFIG_FIELDS.items()
+              for key, spec in values.items()}
+    for section, values in LEGACY_CONFIG_FIELDS.items():
+        for key, (destination, kind) in values.items():
+            if destination in ("accumulation_tokens", "accumulation_steps", "compile_query_head"):
+                continue
+            path = CANONICAL_PATHS.get(destination, f"{section}.{key}")
+            if section == "mps":
+                path = f"runtime.mps.{key}"
+            elif section == "schedule":
+                path = f"lr_schedule.{key}"
+            fields[path] = (destination, kind)
+    fields["training.accumulation.mode"] = ("accumulation_mode", str)
+    fields["training.accumulation.target"] = ("accumulation_target", int)
+    return fields
+
+
+FIELD_PATHS = _field_paths()
+
+
 def load_config(path: Path) -> dict[str, Any]:
-    raw = yaml.load(path.read_text(), Loader=ConfigLoader)
+    raw: object = yaml.load(path.read_text(), Loader=ConfigLoader)
     if not isinstance(raw, dict):
         raise ValueError("Configuration must be a mapping")
     defaults: dict[str, Any] = {}
-    for section, values in raw.items():
-        if section not in CONFIG_FIELDS or not isinstance(values, dict):
-            raise ValueError(f"Unknown section or invalid mapping: {section}")
-        for key, value in values.items():
-            if key not in CONFIG_FIELDS[section]:
-                raise ValueError(f"Unknown configuration field: {section}.{key}")
-            destination, kind = CONFIG_FIELDS[section][key]
+    sources: dict[str, str] = {}
+
+    def read_mapping(mapping: dict[str, object], prefix: str = "") -> None:
+        for key, value in mapping.items():
+            field = f"{prefix}.{key}" if prefix else key
+            if field not in FIELD_PATHS:
+                if any(path.startswith(field + ".") for path in FIELD_PATHS):
+                    if not isinstance(value, dict):
+                        raise ValueError(f"Invalid mapping for {field}")
+                    read_mapping(value, field)
+                    continue
+                if field == "evaluation.fast_math":
+                    raise ValueError("Unknown configuration field: evaluation.fast_math; "
+                                     "move it to runtime.mps.fast_math")
+                raise ValueError(f"Unknown configuration field: {field}")
+            destination, kind = FIELD_PATHS[field]
+            if destination in sources:
+                raise ValueError(f"Duplicate configuration aliases: {sources[destination]} "
+                                 f"and {field}")
+            sources[destination] = field
             if destination == "compile_targets":
                 defaults[destination] = _compile_targets(value)
                 continue
+            if destination in AUTO_DESTINATIONS and value == "auto":
+                value = 0
             valid = type(value) is kind
             if kind is float:
-                valid = type(value) in (int, float) and math.isfinite(value)
-            if value is None and section == "mps":
+                valid = (type(value) in (int, float) and isinstance(value, (int, float))
+                         and math.isfinite(value))
+            if value is None and destination.startswith("mps_"):
                 valid = True
             if not valid:
-                raise ValueError(f"Invalid type for {section}.{key}: expected {kind.__name__}")
+                expected = kind.__name__ + (" or auto" if destination in AUTO_DESTINATIONS else "")
+                raise ValueError(f"Invalid type for {field}: expected {expected}")
+            if destination in ENUMS and value not in ENUMS[destination]:
+                raise ValueError(f"Invalid value for {field}: expected "
+                                 f"{', '.join(ENUMS[destination])}")
             defaults[destination] = value
+
+    read_mapping(raw)
+    accumulation = ("accumulation_mode", "accumulation_target")
+    if any(key in defaults for key in accumulation):
+        if any(key in defaults for key in ("accumulation_tokens", "accumulation_steps")):
+            raise ValueError("Duplicate configuration aliases: training.accumulation and "
+                             "legacy trace.accumulation_tokens/accumulation_steps")
+        if not all(key in defaults for key in accumulation):
+            raise ValueError("training.accumulation requires both mode and target")
+        mode, target = (defaults.pop(key) for key in accumulation)
+        if target < 1:
+            raise ValueError("training.accumulation.target must be positive")
+        defaults["accumulation_tokens"] = target if mode == "tokens" else 0
+        defaults["accumulation_steps"] = target if mode == "microbatches" else 1
     return defaults
 
 
 def resolved_config(args: argparse.Namespace) -> dict[str, dict[str, Any]]:
-    return {
-        section: {key: str(value) if isinstance(value, Path) else value
-                  for key, (destination, _) in fields.items()
-                  for value in [getattr(args, destination)]}
-        for section, fields in CONFIG_FIELDS.items()
-    }
+    """Export only the canonical hierarchy, retaining automatic derived widths."""
+    result: dict[str, dict[str, Any]] = {}
+
+    def put(path: str, value: object) -> None:
+        parts = path.split(".")
+        section = result.setdefault(parts[0], {})
+        for part in parts[1:-1]:
+            section = section.setdefault(part, {})
+        section[parts[-1]] = str(value) if isinstance(value, Path) else value
+
+    for section, fields in LEGACY_CONFIG_FIELDS.items():
+        for key, (destination, _) in fields.items():
+            if destination in ("compile_query_head", "accumulation_tokens", "accumulation_steps"):
+                continue
+            path = CANONICAL_PATHS.get(destination, f"{section}.{key}")
+            if section == "mps":
+                path = f"runtime.mps.{key}"
+            elif section == "schedule":
+                path = f"lr_schedule.{key}"
+            value = getattr(args, destination)
+            if destination == "compile_targets":
+                value = effective_compile_targets(args)
+            elif destination in AUTO_DESTINATIONS and value == 0:
+                value = "auto"
+            put(path, value)
+    tokens = args.accumulation_tokens
+    put("training.accumulation.mode", "tokens" if tokens else "microbatches")
+    put("training.accumulation.target", tokens or args.accumulation_steps)
+    return result
+
+
+CLI_ALIASES = {
+    "dimension": "--scene-width", "heads": "--scene-heads",
+    "field_dimension": "--scene-field-width", "scene_loops": "--scene-repeats",
+    "trace_loops": "--trace-repeats", "scene_ffn_dimension": "--scene-ffn-width",
+    "trace_ffn_dimension": "--trace-ffn-width", "action_head_dimension": "--action-head-width",
+    "value_head_dimension": "--value-head-width", "threads": "--cpu-threads",
+    "eval_workers": "--eval-engine-workers", "eval_batch_size": "--eval-inference-batch-size",
+    "eval_max_actions": "--eval-max-engine-steps",
+    "checkpoint_every_steps": "--checkpoint-every-updates",
+}
+
+
+def _automatic_integer(value: str) -> int:
+    return 0 if value == "auto" else int(value)
+
+
+def _reject_cli_aliases(parser: argparse.ArgumentParser, argv: Sequence[str]) -> None:
+    """Reject ambiguous spellings within one CLI layer, before applying YAML defaults."""
+    for destination, alias in CLI_ALIASES.items():
+        original = "--" + destination.replace("_", "-")
+        present = {argument.split("=", 1)[0] for argument in argv
+                   if argument.split("=", 1)[0] in (original, alias)}
+        if len(present) > 1:
+            parser.error(f"Duplicate CLI aliases: {original} and {alias}")
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     add_mps_arguments(parser)
     parser.add_argument("--config", type=Path)
@@ -215,10 +328,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         ("accumulation-steps", 1), ("epochs", 1), ("batch-size", 1), ("threads", 4),
         ("gdn2-heads", 8), ("gdn2-key-dimension", 32), ("gdn2-value-dimension", 32),
         ("gdn2-chunk-size", 32), ("crystal-channels", 4),
-        ("action-head-dimension", 0), ("value-head-dimension", 0),
+        ("action-head-dimension", 0), ("value-head-dimension", 0), ("action-heads", 0),
         ("trace-width", 0), ("field-dimension", 0), ("trace-heads", 8), ("scene-ffn-dimension", 0), ("trace-ffn-dimension", 0),
     ):
-        parser.add_argument("--" + name, type=int, default=default)
+        destination = name.replace("-", "_")
+        options = ["--" + name]
+        if destination in CLI_ALIASES:
+            options.append(CLI_ALIASES[destination])
+        parser.add_argument(*options, dest=destination,
+                            type=_automatic_integer if destination in AUTO_DESTINATIONS else int,
+                            default=default)
     parser.add_argument("--activation-checkpointing", action=argparse.BooleanOptionalAction,
                         default=True, help="Recompute training activations to reduce memory")
     parser.add_argument("--compile-query-head", action=argparse.BooleanOptionalAction,
@@ -252,21 +371,30 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--catalog", default="data/catalog-24724944.json")
     parser.add_argument("--eval-enabled", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--eval-every-epochs", type=int, default=1)
-    parser.add_argument("--eval-workers", type=int, default=4)
+    parser.add_argument("--eval-rounds-per-epoch", type=int, default=1)
+    parser.add_argument("--eval-workers", CLI_ALIASES["eval_workers"],
+                        dest="eval_workers", type=int, default=4)
+    parser.add_argument("--eval-batch-size", CLI_ALIASES["eval_batch_size"],
+                        dest="eval_batch_size", type=int, default=16)
+    parser.add_argument("--eval-decision-mode", choices=("greedy", "sample"), default="greedy")
+    parser.add_argument("--eval-precision", choices=("inherit", "fp32", "bf16"), default="inherit")
     parser.add_argument("--eval-games", type=int, default=10)
     parser.add_argument("--eval-ascension", type=int, default=0)
     parser.add_argument("--eval-seed", type=int, default=20261018)
     parser.add_argument("--eval-engine", default="vendor/sts2-cli")
     parser.add_argument("--eval-dotnet", default=".local/runtime/dotnet/dotnet")
-    parser.add_argument("--eval-max-actions", type=int, default=10000)
+    parser.add_argument("--eval-max-actions", CLI_ALIASES["eval_max_actions"],
+                        dest="eval_max_actions", type=int, default=10000)
     parser.add_argument("--eval-timeout", type=float, default=1800.)
     parser.add_argument("--eval-request-timeout", type=float, default=30.)
-    parser.add_argument("--checkpoint-every-steps", type=int, default=100)
+    parser.add_argument("--checkpoint-every-steps", CLI_ALIASES["checkpoint_every_steps"],
+                        dest="checkpoint_every_steps", type=int, default=100)
     parser.add_argument("--checkpoint-keep-last", type=int, default=3,
                         help="Number of epoch checkpoint snapshots to retain")
     parser.add_argument("--checkpoint-every-epoch", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--resume", nargs="?", const="latest", default="",
                         help="Resume a checkpoint path, or the latest complete checkpoint")
+    _reject_cli_aliases(parser, argv)
     preliminary, _ = parser.parse_known_args(argv)
     if (preliminary.config is None and preliminary.dataset is None
             and not (preliminary.status and preliminary.output is not None)):
@@ -278,6 +406,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         except (OSError, ValueError, yaml.YAMLError) as error:
             parser.error(str(error))
     args = parser.parse_args(argv)
+    supplied = {argument.split("=", 1)[0] for argument in argv}
+    if "--accumulation-steps" in supplied and "--accumulation-tokens" not in supplied:
+        args.accumulation_tokens = 0
     if args.data_jit not in ("off", "numba"):
         parser.error("data-jit must be off or numba")
     try:
@@ -322,7 +453,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     args.dataset = Path(args.dataset)
     args.output = Path(args.output) if args.output is not None else args.dataset
     for section in ("model", "training", "trace"):
-        for destination, kind in CONFIG_FIELDS[section].values():
+        for destination, kind in LEGACY_CONFIG_FIELDS[section].values():
             if destination in ("bucket_size", "batch_tokens", "accumulation_tokens"):
                 if getattr(args, destination) < 0:
                     parser.error(f"{destination.replace('_', '-')} must be nonnegative")
@@ -332,15 +463,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                     parser.error("data-workers must be nonnegative")
                 continue
             if destination in ("scene_ffn_dimension", "trace_ffn_dimension", "field_dimension",
-                               "action_head_dimension", "value_head_dimension", "trace_width"):
+                               "action_head_dimension", "value_head_dimension", "trace_width",
+                               "action_heads"):
                 if getattr(args, destination) < 0:
-                    parser.error(f"{destination} must be nonnegative (0 selects automatic width)")
+                    parser.error(f"{destination} must be nonnegative (0 selects automatic value)")
                 continue
             if kind is int and destination != "seed" and getattr(args, destination) < 1:
                 parser.error(f"{destination.replace('_', '-')} must be positive")
     trace_dimension = args.trace_width or args.dimension * args.summary_tokens
-    if (args.action_head_dimension or trace_dimension) % args.trace_heads:
-        parser.error("Action head dimension must be divisible by trace-heads")
+    if (args.action_head_dimension or trace_dimension) % (args.action_heads or args.trace_heads):
+        parser.error("Action head dimension must be divisible by action-heads "
+                     "(or inherited trace-heads)")
     if args.dimension % args.heads:
         parser.error("Scene dimension must be divisible by heads")
     if args.trace_backend not in ("sdpa", "gdn2"):
@@ -349,9 +482,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         trace_dimension % args.trace_heads or (trace_dimension // args.trace_heads) % 2
     ):
         parser.error("Trace dimension must be divisible by trace-heads with an even head dimension")
-    for key in ("eval_workers", "eval_games", "eval_every_epochs", "eval_max_actions"):
+    for key in ("eval_workers", "eval_batch_size", "eval_games", "eval_every_epochs",
+                "eval_rounds_per_epoch",
+                "eval_max_actions"):
         if getattr(args, key) < 1:
             parser.error(f"{key} must be positive")
+    if args.eval_decision_mode not in ("greedy", "sample"):
+        parser.error("eval-decision-mode must be greedy or sample")
+    if args.eval_precision not in ("inherit", "fp32", "bf16"):
+        parser.error("eval-precision must be inherit, fp32 or bf16")
     if not 0 <= args.eval_ascension <= 10 or not 0 <= args.eval_seed < 2**32:
         parser.error("evaluation ascension must be in [0, 10] and seed in [0, 2**32)")
     if any(not math.isfinite(v) or v <= 0 for v in (args.eval_timeout, args.eval_request_timeout)):

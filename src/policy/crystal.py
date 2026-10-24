@@ -1,5 +1,5 @@
 """Public crystal board preparation and conditional integer-coordinate decisions."""
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
@@ -8,6 +8,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 
 from encoding.arrays import ArrayDecimal, ArrayGroup, ArrayNumber, ArraySceneInput, batch_arrays
+from encoding.compilation import compile_inference_function
 from encoding.scene_encoder import SceneInputEncoder
 from encoding.tensors import Vocabulary
 from game.actions import ActionSpace
@@ -147,30 +148,60 @@ class CrystalEncoder(nn.Module):
                                              / scene_dimension ** 0.5)
 
     def forward(self, layout: CrystalLayout, scene: SceneInputEncoder) -> tuple[Tensor, Tensor]:
-        batch = batch_arrays([layout.fields], scene.vocabulary,
-                             max_entities=len(layout.fields.references))
-        values = scene.fields(batch)[0]
-        owners = layout.owners.to(values.device)
-        merged = torch.zeros_like(values).index_add(0, owners, values)
-        cells = merged[list(layout.cells)]
-        coordinates = cells.new_tensor(layout.coordinates)
-        coordinates = coordinates / cells.new_tensor([layout.width, layout.height])
-        cells = cells + self.position(coordinates)
-        grid = cells.T.reshape(1, cells.shape[-1], layout.height, layout.width)
-        channels = self.spatial(grid)
-        # The native minigame is 11x11. Tiny fixture boards retain their origin
-        # and are zero-filled before the shared, position-sensitive flatten map.
-        if layout.width != BOARD_SIZE or layout.height != BOARD_SIZE:
-            channels = F.pad(channels, (0, BOARD_SIZE - layout.width, 0, BOARD_SIZE - layout.height))
-        channels = self.channel_projection(channels.flatten(2)) + self.channel_identity
-        roots = layout.resource_roots
-        resources = scene.main_projection(merged[list(roots)])
-        blocks = layout.fields.block_ids[list(roots)].to(values.device)
-        resources = resources + scene.block_types(blocks)
-        summaries, tokens = scene.forward_tokens(torch.cat((channels, resources[None]), dim=1))
-        resource_positions = {root: self.channels + i for i, root in enumerate(roots)}
-        objects = tokens[0, [resource_positions[target] for target in layout.targets]]
-        return summaries.flatten(1), objects
+        summaries, objects = self.forward_batch([layout], scene)
+        return summaries, objects[0]
+
+    def forward_batch(self, layouts: Sequence[CrystalLayout],
+                      scene: SceneInputEncoder) -> tuple[Tensor, list[Tensor]]:
+        """Batch fields, convolutions and Scene interaction for compatible boards.
+
+        Resource counts are grouped because injected Scene tokens have no
+        padding. Empty resource rows must never become visible attention keys.
+        """
+        if not layouts:
+            raise ValueError('crystal encoder requires layouts')
+        groups: dict[tuple[int, int, int], list[int]] = {}
+        for index, layout in enumerate(layouts):
+            groups.setdefault((layout.width, layout.height, len(layout.resource_roots)), []).append(index)
+        summary_rows: dict[int, Tensor] = {}
+        object_rows: dict[int, Tensor] = {}
+        for (width, height, _), indices in groups.items():
+            rows = [layouts[index] for index in indices]
+            raw_width = max(len(layout.fields.references) for layout in rows)
+            batch = batch_arrays([layout.fields for layout in rows], scene.vocabulary,
+                                 max_entities=raw_width)
+            values = scene.fields(batch)
+            owners = torch.cat([
+                torch.cat((layout.owners, torch.arange(len(layout.owners), raw_width)))
+                + row * raw_width for row, layout in enumerate(rows)
+            ]).to(values.device)
+            flat = values.flatten(0, 1)
+            merged = torch.zeros_like(flat).index_add(0, owners, flat).reshape_as(values)
+            row_ids = torch.arange(len(rows), device=values.device)[:, None]
+            cell_ids = torch.tensor([layout.cells for layout in rows], device=values.device)
+            cells = merged[row_ids, cell_ids]
+            coordinates = cells.new_tensor([layout.coordinates for layout in rows])
+            coordinates = coordinates / cells.new_tensor([width, height])
+            cells = cells + self.position(coordinates)
+            grid = cells.transpose(1, 2).reshape(len(rows), cells.shape[-1], height, width)
+            channels = self.spatial(grid)
+            if width != BOARD_SIZE or height != BOARD_SIZE:
+                channels = F.pad(channels, (0, BOARD_SIZE - width, 0, BOARD_SIZE - height))
+            channels = self.channel_projection(channels.flatten(2)) + self.channel_identity
+            root_ids = torch.tensor([layout.resource_roots for layout in rows],
+                                    dtype=torch.long, device=values.device)
+            resources = scene.main_projection(merged[row_ids, root_ids])
+            blocks = torch.stack([layout.fields.block_ids[list(layout.resource_roots)]
+                                  for layout in rows]).to(values.device)
+            resources = resources + scene.block_types(blocks)
+            summaries, tokens = scene.forward_tokens(torch.cat((channels, resources), dim=1))
+            for row, index in enumerate(indices):
+                positions = {root: self.channels + i
+                             for i, root in enumerate(layouts[index].resource_roots)}
+                object_rows[index] = tokens[row, [positions[target] for target in layouts[index].targets]]
+                summary_rows[index] = summaries[row].flatten()
+        return (torch.stack([summary_rows[index] for index in range(len(layouts))]),
+                [object_rows[index] for index in range(len(layouts))])
 
 
 class CrystalHead(nn.Module):
@@ -183,6 +214,39 @@ class CrystalHead(nn.Module):
                                         nn.Linear(dimension, dimension))
         self.condition = nn.Linear(2 * dimension, dimension)
         self.key = nn.Linear(dimension, dimension, bias=False)
+        self._inference_distribution: Callable[[Tensor, Tensor, Tensor, int], tuple[Tensor, Tensor]] | None = None
+        self._inference_advance: Callable[[Tensor, Tensor], Tensor] | None = None
+
+    def set_inference_compilation(self, enabled: bool) -> None:
+        device = self.tools.weight.device
+        self._inference_distribution = (compile_inference_function(
+            self._distribution_batch, device=device) if enabled else None)
+        self._inference_advance = (compile_inference_function(
+            self.advance, device=device) if enabled else None)
+
+    def _distribution_batch(self, query: Tensor, values: Tensor, valid: Tensor,
+                            stage: int) -> tuple[Tensor, Tensor]:
+        if stage == 0:
+            embeddings = self.tools(values)
+        else:
+            numbers = values.to(query.dtype)
+            embeddings = self.coordinate(torch.stack((numbers / 10, torch.log1p(numbers),
+                                                       (numbers == 0).to(numbers.dtype)), dim=-1))
+        embeddings = embeddings + self.roles.weight[stage]
+        keys = self.key(embeddings)
+        logits = (keys * query.to(keys.dtype)[:, None]).sum(-1) / query.shape[-1] ** 0.5
+        return F.log_softmax(logits.float().masked_fill(~valid, -float('inf')), dim=-1), embeddings
+
+    def distribution_batch(self, query: Tensor, values: Tensor, valid: Tensor,
+                           stage: int) -> tuple[Tensor, Tensor]:
+        function = (self._inference_distribution if not self.training and not torch.is_grad_enabled()
+                    else None) or self._distribution_batch
+        return function(query, values, valid, stage)
+
+    def advance_batch(self, query: Tensor, value: Tensor) -> Tensor:
+        function = (self._inference_advance if not self.training and not torch.is_grad_enabled()
+                    else None) or self.advance
+        return function(query, value)
 
     def embeddings(self, values: Sequence[int], stage: int, reference: Tensor) -> Tensor:
         indices = torch.tensor(values, device=reference.device)
@@ -196,7 +260,7 @@ class CrystalHead(nn.Module):
         return output
 
     def advance(self, query: Tensor, value: Tensor) -> Tensor:
-        return query + torch.tanh(self.condition(torch.cat((query, value))))
+        return query + torch.tanh(self.condition(torch.cat((query, value), dim=-1)))
 
     def distribution(self, query: Tensor, layout: CrystalLayout,
                      prefix: tuple[int, ...]) -> tuple[tuple[int, ...], Tensor, Tensor]:
@@ -273,3 +337,16 @@ class CrystalHead(nn.Module):
     def action_components(self, layout: CrystalLayout, reference: str, anchor: Tensor) -> Tensor:
         return torch.stack([self.embeddings((value,), stage, anchor)[0]
                             for stage, value in enumerate(layout.clicks[reference])])
+
+    def action_components_batch(self, layouts: Sequence[CrystalLayout],
+                                references: Sequence[str], anchor: Tensor) -> Tensor:
+        """Encode chosen tool/x/y components in one batch per embedding type."""
+        coordinates = torch.tensor([layout.clicks[reference]
+                                    for layout, reference in zip(layouts, references, strict=True)],
+                                   device=anchor.device)
+        tools = self.tools(coordinates[:, 0]) + self.roles.weight[0]
+        numbers = coordinates[:, 1:].to(anchor.dtype)
+        values = self.coordinate(torch.stack((numbers / 10, torch.log1p(numbers),
+                                              (numbers == 0).to(numbers.dtype)), dim=-1))
+        values = values + self.roles.weight[1:]
+        return torch.cat((tools[:, None], values), dim=1)

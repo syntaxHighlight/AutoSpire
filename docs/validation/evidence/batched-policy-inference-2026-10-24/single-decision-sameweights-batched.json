@@ -1,0 +1,111 @@
+{
+  "version": "new",
+  "mode": "inference",
+  "source": "/Users/unlikely/projects/AutoSpire/src/policy/scene_trace.py",
+  "torch": "2.14.1",
+  "seed": 83,
+  "precision": "bf16",
+  "threads": 2,
+  "warmup": 2,
+  "repeat": 5,
+  "weights": "/tmp/autospire-inference-parts-weights.pt",
+  "state_dict_sha256": "02a98854140a1f0641e0f3121f1674bea9005ea1c194b0a1b09427ee15f993fe",
+  "samples": [
+    {
+      "parts_ms": {
+        "other": 21.98024999233894
+      },
+      "total_ms": 21.98024999233894,
+      "warm_action": [
+        "select_cards",
+        "finish"
+      ],
+      "action": [
+        "select_map_node",
+        "map:0:1:6"
+      ],
+      "action_length": 2,
+      "warm_action_length": 2,
+      "before_history": 2,
+      "after_history": 4
+    },
+    {
+      "parts_ms": {
+        "other": 22.0582089968957
+      },
+      "total_ms": 22.0582089968957,
+      "warm_action": [
+        "select_cards",
+        "finish"
+      ],
+      "action": [
+        "select_map_node",
+        "map:0:1:6"
+      ],
+      "action_length": 2,
+      "warm_action_length": 2,
+      "before_history": 2,
+      "after_history": 4
+    },
+    {
+      "parts_ms": {
+        "other": 22.836457996163517
+      },
+      "total_ms": 22.836457996163517,
+      "warm_action": [
+        "select_cards",
+        "finish"
+      ],
+      "action": [
+        "select_map_node",
+        "map:0:1:6"
+      ],
+      "action_length": 2,
+      "warm_action_length": 2,
+      "before_history": 2,
+      "after_history": 4
+    },
+    {
+      "parts_ms": {
+        "other": 21.050666022347286
+      },
+      "total_ms": 21.050666022347286,
+      "warm_action": [
+        "select_cards",
+        "finish"
+      ],
+      "action": [
+        "select_map_node",
+        "map:0:1:6"
+      ],
+      "action_length": 2,
+      "warm_action_length": 2,
+      "before_history": 2,
+      "after_history": 4
+    },
+    {
+      "parts_ms": {
+        "other": 23.12649998930283
+      },
+      "total_ms": 23.12649998930283,
+      "warm_action": [
+        "select_cards",
+        "finish"
+      ],
+      "action": [
+        "select_map_node",
+        "map:0:1:6"
+      ],
+      "action_length": 2,
+      "warm_action_length": 2,
+      "before_history": 2,
+      "after_history": 4
+    }
+  ],
+  "median_parts_ms": {
+    "other": 22.0582089968957
+  },
+  "median_total_ms": 22.0582089968957,
+  "plain_wall_measurement": true,
+  "note": "plain wall measurement without per-stage barriers"
+}

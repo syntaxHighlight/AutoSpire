@@ -201,8 +201,8 @@ def replay(args: argparse.Namespace, timeline: Timeline,
     run_directory = args.run_directory.resolve()
     run_config_path = run_directory / 'run-config.json'
     config = parse_args(['--config', str(run_config_path)])
-    if resolved_config(config) != read_object(run_config_path):
-        raise ValueError('run-config.json is incomplete or differs from parsed configuration')
+    # Accept legacy and canonical config layouts. The checkpoint signature below
+    # checks effective training semantics rather than the serialized field names.
     if config.output.resolve() != run_directory:
         raise ValueError('run configuration output does not match --run-directory')
     original_environment = read_object(run_directory / 'runtime-environment.json')['mps']

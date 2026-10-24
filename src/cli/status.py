@@ -5,10 +5,10 @@ from pathlib import Path
 from monitoring.tracking import read_json
 
 
-def _metric(value: object, *, percent: bool = False) -> str:
+def _metric(value: object, *, percent: bool = False, count: bool = False) -> str:
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return "暂无结果"
-    return f"{value:.1%}" if percent else f"{value:.4f}"
+    return f"{value:.1%}" if percent else f"{value:.0f}" if count else f"{value:.4f}"
 
 
 def report(output: Path) -> str:
@@ -47,17 +47,27 @@ def report(output: Path) -> str:
         games = evaluation["metrics"]
         lines.extend([
             f"真实游戏评估 epoch：{row.get('epoch', '未记录')}",
+            f"评估轮次：{evaluation.get('round', '未记录')}",
+            f"评估对应更新：{evaluation.get('global_step', '未记录')}",
             f"评估完成：{'是' if evaluation.get('complete') is True else '否'}",
             f"评估局数：{games.get('games', '暂无结果')}",
             f"角色等权胜率：{_metric(games.get('macro_win_rate'), percent=True)}",
+            f"平均累计到达层数：{_metric(games.get('mean_floor_reached'))}",
+            f"平均击败 Boss 数：{_metric(games.get('mean_bosses_defeated'))}",
             "胜 / 负 / 超时 / 引擎错误：" + " / ".join(
                 str(games.get(key, '暂无结果'))
                 for key in ('victory', 'death', 'timeout', 'engine_error')),
         ])
+        lines.extend(["角色 | 局数 | 胜率 | 平均累计到达层数 | 平均击败 Boss 数",
+                      "--- | --- | --- | --- | ---"])
         for key, value in games.items():
             if isinstance(key, str) and key.endswith('/win_rate'):
-                lines.append(f"{key.removesuffix('/win_rate').upper()} 胜率："
-                             f"{_metric(value, percent=True)}")
+                character = key.removesuffix('/win_rate')
+                lines.append(' | '.join((character.upper(),
+                                         _metric(games.get(character + '/games'), count=True),
+                                         _metric(value, percent=True),
+                                         _metric(games.get(character + '/mean_floor_reached')),
+                                         _metric(games.get(character + '/mean_bosses_defeated')))))
         break
     else:
         lines.append("真实游戏评估：暂无结果")

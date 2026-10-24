@@ -1,59 +1,80 @@
-# First learning baseline. Relative paths are resolved from the project directory.
+# 训练与在线评估配置；相对路径以项目目录为基准。
 data:
   dataset: .local/data/replay-traces-all
   catalog: data/catalog-24724944.json
 output:
   directory: .local/training/complete-action-policy
-mps:
-  prefer_metal: true # Measured choice for mixed variable-length MPS training.
-  fast_math: false # Keep the default numerical behavior.
-  fallback: false # Fail explicitly for unsupported MPS operators.
-  # null inherits the launch environment, otherwise PyTorch's allocator defaults.
-  # Ratios are relative to recommendedMaxWorkingSetSize, not process footprint.
-  high_watermark_ratio: null
-  low_watermark_ratio: null
-trace:
-  architecture: scene-trace
-  bucket_size: 128 # Shuffle, then sort windows of this many trajectories by Trace length.
-  batch_tokens: 6144 # Padded tokens per microbatch; an oversized trajectory runs alone.
-  accumulation_tokens: 12288 # Real tokens per update; 0 uses accumulation_steps instead.
-  accumulation_steps: 4
+
 model:
-  trace_backend: gdn2
-  dimension: 128
-  field_dimension: 0 # 0 follows Scene width; user may tune after acceptance.
-  crystal_channels: 4 # Each flattened 11x11 convolution channel enters Scene as one token.
-  heads: 4
-  summary_tokens: 4 # Concatenated Scene summary width = 128 * 4 = 512
-  trace_width: 0 # 0 follows summary width; a different width uses a bias-free Linear.
-  action_head_dimension: 256 # 0 follows Trace; e.g. 256 projects to a narrower action head.
-  value_head_dimension: 128 # 0 follows Trace; e.g. 128 projects to a narrower value head.
-  trace_heads: 8
-  scene_layers: 2
-  trace_layers: 6
-  scene_loops: 2
-  trace_loops: 4
-  # 0: ceil((8/3 * width) / 8) * 8, using the respective Scene/Trace width.
-  scene_ffn_dimension: 0
-  trace_ffn_dimension: 0
-  max_entities: 4096
-  max_action_tokens: 512
-  max_trace_tokens: 32768
-training:
-  compile_targets: [scene, action_encoder, query_head] # Optional Inductor experiment; measure complete updates before enabling.
-  scene_batch_size: 32 # Maximum Scenes in one Scene encoder group.
-  scene_entity_slots: 8192 # Maximum padded Scene entities per group.
-  scene_attention_cells: 4194304 # Maximum padded Scene attention cells per group.
-  data_workers: 0 # Keep trajectory loading synchronous unless explicitly enabled.
-  prefetch_factor: 16 # Bounded microbatches prefetched per worker.
-  precision: bf16 # Autocast forward operations; retain FP32 master parameters.
-  activation_checkpointing: true # Recompute activations; retain full history and depth.
-  batch_size: 16 # Maximum trajectories per microbatch, also capped by batch_tokens.
-  epochs: 4
-  value_loss_weight: 1.0
-  seed: 42
+  architecture: scene-trace
+  scene:
+    width: 128
+    field_width: auto # 跟随 Scene 宽度。
+    heads: 4
+    layers: 6 # 独立参数层数。
+    repeats: 4 # 重复执行整组层，复用参数。
+    summary_tokens: 4 # 拼接后的摘要宽度为 width × summary_tokens。
+    ffn_width: auto # 按宽度的 8/3 计算，向上取 8 的倍数。
+    crystal_channels: 4 # 每个 11×11 卷积通道展平后作为一个 Scene token。
+  trace:
+    backend: gdn2
+    width: auto # 跟随 Scene 摘要拼接宽度；显式宽度不同时使用 Linear 转换。
+    layers: 2
+    repeats: 2
+    ffn_width: auto
+    sdpa:
+      heads: 8 # 仅 SDPA Trace 使用。
+    gdn2:
+      heads: 8
+      key_width: 32
+      value_width: 32
+      chunk_size: 32
+  action_head:
+    width: 128 # auto 表示跟随 Trace 宽度。
+    heads: 8 # 动作头独立配置，不随 Trace 后端切换。
+  value_head:
+    width: 128 # auto 表示跟随 Trace 宽度。
+  limits:
+    scene_entities: 4096 # 单个场景的实体容量上限。
+    action_tokens: 512 # 单个完整动作的 token 上限。
+    trace_tokens: 32768 # 单条完整历史的 token 上限，不自动截断。
+
+runtime:
   device: mps
-  threads: 4
+  precision: bf16 # 激活与残差使用 BF16；主参数及敏感状态、统计量保留 FP32。
+  cpu_threads: 4 # PyTorch CPU 算子线程数，与数据加载及引擎进程数独立。
+  compile_targets: [scene, action_encoder, query_head] # 训练和推理分别捕获并复用计算图。
+  mps:
+    prefer_metal: true
+    fast_math: false # 训练与评估均关闭，继续共享模型和编译缓存。
+    fallback: false # 遇到 MPS 不支持的算子时明确报错。
+    # null 继承启动环境；环境未设置时使用 PyTorch 分配器默认值。
+    # 比例以 recommendedMaxWorkingSetSize 为基准，不是进程内存上限。
+    high_watermark_ratio: null
+    low_watermark_ratio: null
+  scene_batching:
+    max_scenes: 32 # 训练与推理共用的单次 Scene 编码组容量。
+    max_entity_slots: 8192 # 每组补齐后的实体槽位预算。
+    max_attention_cells: 4194304 # 每组补齐后的注意力矩阵元素预算。
+
+training:
+  epochs: 4
+  seed: 42
+  activation_checkpointing: true # 重算激活以节省内存，保留完整历史和模型深度。
+  batching:
+    max_trajectories: 16 # 每个微批的轨迹数上限。
+    max_padded_tokens: 8192 # 微批补齐后的 token 预算；单条超预算轨迹独立运行。
+    length_bucket_size: 128 # 打乱轨迹后，每个排序窗口包含的轨迹数；0 关闭分桶。
+  accumulation:
+    mode: tokens # tokens 按真实 Trace token 累积；microbatches 按微批数量累积。
+    target: 8192 # 达到目标后更新参数，epoch 末不足目标也会更新。
+  loader:
+    workers: 0 # 0 同步加载；正数启用加载工作进程。
+    prefetch_batches: 16 # 每个加载工作进程预取的微批数上限。
+    jit: "off"
+  loss:
+    value_weight: 1.0
+
 optimizer:
   name: muon
   muon_lr: 0.01
@@ -61,31 +82,37 @@ optimizer:
   muon_adjust_lr_fn: original
   adamw_lr: 0.0003
   weight_decay: 0.01
-schedule:
+lr_schedule:
   name: cosine
   warmup_ratio: 0.05
   min_lr_ratio: 0.1
+
 logging:
   tensorboard: false
   trackio: true
-  live_dashboard: true # Start a local dashboard with training; close it on exit.
+  live_dashboard: true # 随训练启动本地看板，退出时关闭。
   trackio_project: autospire
   trackio_directory: .local/training/trackio
   dashboard_port: 7860
 checkpoint:
-  every_steps: 100
-  keep_last: 3
+  every_updates: 100 # 按成功的优化器更新步保存；0 关闭此周期保存。
+  keep_last: 3 # 保留的 epoch 检查点快照数。
   every_epoch: true
   resume: ""
+
 evaluation:
   enabled: true
   every_epochs: 1
-  workers: 4
+  rounds_per_epoch: 2 # 在 epoch 中点和结束的完整更新边界评估。
+  engine_workers: 8 # 并发游戏引擎数，尚未测定最优值。
+  inference_batch_size: 8 # 每批处理的就绪决策数上限，不等待凑满批次。
+  precision: inherit # 继承 runtime.precision；可单独设为 fp32 或 bf16。
+  decision_mode: greedy # sample 表示按策略分布采样。
   games_per_character: 10
   ascension: 0
   seed: 20261018
   engine: vendor/sts2-cli
   dotnet: .local/runtime/dotnet/dotnet
-  max_actions: 10000
-  timeout_seconds: 1800.0
-  request_timeout_seconds: 30.0
+  max_engine_steps: 10000 # 每局原生操作预算，包含自动推进。
+  timeout_seconds: 1800.0 # 单局总耗时预算。
+  request_timeout_seconds: 30.0 # 单次引擎请求超时。

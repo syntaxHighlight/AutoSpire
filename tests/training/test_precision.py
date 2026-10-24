@@ -23,7 +23,7 @@ def test_precision_configuration_defaults_and_yaml_override(tmp_path: Path) -> N
     saved.write_text(json.dumps(resolved_config(args)))
     assert resolved_config(parse_args(['--config', str(saved)])) == resolved_config(args)
     assert parse_args([]).precision == 'bf16'
-    assert resolved_config(args)['training']['precision'] == 'bf16'
+    assert resolved_config(args)['runtime']['precision'] == 'bf16'
     assert parse_args(['--dataset', str(tmp_path), '--config', str(config),
                        '--precision', 'fp32']).precision == 'fp32'
     with pytest.raises(SystemExit):

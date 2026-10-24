@@ -1,6 +1,6 @@
 """Full-history Trace layers using Hugging Face's Llama implementation."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -21,6 +21,30 @@ from transformers.models.llama.modeling_llama import (
 
 from encoding.scene_encoder import swiglu_dimension
 from game.observation import ProtocolError
+
+
+class TraceRMSNorm(LlamaRMSNorm):
+    """Keep FP32 norm statistics without promoting the residual activation.
+
+    HF rounds the normalized value before multiplying the master weight. Keep
+    that rounding boundary, then restore the activation dtype after the scale.
+    FP32 execution and state-dict keys remain identical to LlamaRMSNorm.
+    """
+
+    def forward(self, hidden_states: Tensor) -> Tensor:
+        normalized: Tensor = super().forward(hidden_states)
+        if hidden_states.dtype == torch.bfloat16:
+            return normalized.to(hidden_states.dtype)
+        return normalized
+
+
+def trace_compute_input(inputs: Tensor) -> Tensor:
+    """Use one activation dtype for full-history and incremental residuals."""
+    device_type = inputs.device.type
+    if (torch.is_autocast_enabled(device_type)
+            and torch.get_autocast_dtype(device_type) == torch.bfloat16):
+        return inputs.to(torch.bfloat16)
+    return inputs
 
 
 class TraceState(Protocol):
@@ -143,8 +167,11 @@ class TraceBackbone(nn.Module):
         )
         self.config._attn_implementation = 'sdpa'
         self.layers = nn.ModuleList(LlamaDecoderLayer(self.config, i) for i in range(layers))
+        for layer in self.layers:
+            layer.input_layernorm = TraceRMSNorm(dimension, eps=1e-6)
+            layer.post_attention_layernorm = TraceRMSNorm(dimension, eps=1e-6)
         self.rotary_emb = LlamaRotaryEmbedding(self.config)
-        self.norm = LlamaRMSNorm(dimension, eps=1e-6)
+        self.norm = TraceRMSNorm(dimension, eps=1e-6)
         self._cache_owner = object()
 
     def _cache_signature(self) -> tuple[object, ...]:
@@ -185,15 +212,14 @@ class TraceBackbone(nn.Module):
         ):
             raise ProtocolError('Trace cache requires nonempty unpadded [1, tokens, dimension] input')
         parameter = next(self.parameters())
-        # Autocast changes eligible operations, not every residual tensor.
-        # In particular MPS Scene summaries can remain FP32 while projected
-        # Action inputs are BF16. Let the layers perform the same casts as full
-        # forward instead of rejecting or downcasting valid master-dtype inputs.
+        # Public callers can provide master- or compute-dtype activations. Both
+        # enter the same explicit compute-dtype residual stream as full forward.
         dtypes = {parameter.dtype}
         if torch.is_autocast_enabled(parameter.device.type):
             dtypes.add(torch.get_autocast_dtype(parameter.device.type))
         if inputs.device != parameter.device or inputs.dtype not in dtypes:
             raise ProtocolError('Trace cache input must match the execution device and dtype')
+        inputs = trace_compute_input(inputs)
         start = cache.length
         stop = start + inputs.shape[1]
         if stop > self.config.max_position_embeddings:
@@ -224,6 +250,111 @@ class TraceBackbone(nn.Module):
             raise
         return normalized
 
+    def incremental_batch(self, inputs: Sequence[Tensor],
+                          caches: Sequence[TraceState]) -> list[Tensor]:
+        """Append independent ragged histories with one batched layer stack.
+
+        Temporary KV caches contain padding between each old prefix and the
+        new tokens. True positions and the explicit mask keep that padding
+        invisible; only valid rows are committed to the individual caches.
+        """
+        self._require_incremental_mode()
+        if len(inputs) != len(caches):
+            raise ProtocolError('Trace cache batch size mismatch')
+        if not inputs:
+            return []
+        if len({id(cache) for cache in caches}) != len(caches):
+            raise ProtocolError('Trace cache batch requires distinct caches')
+        if len(inputs) == 1:
+            return [self.incremental(inputs[0], caches[0])]
+        parameter = next(self.parameters())
+        allowed_dtypes = {parameter.dtype}
+        if torch.is_autocast_enabled(parameter.device.type):
+            allowed_dtypes.add(torch.get_autocast_dtype(parameter.device.type))
+        owned: list[TraceCache] = []
+        signature = self._cache_signature()
+        for values, cache in zip(inputs, caches, strict=True):
+            if not isinstance(cache, TraceCache) or cache._owner is not self._cache_owner:
+                raise ProtocolError('Trace cache belongs to another backbone')
+            if cache._signature != signature:
+                raise ProtocolError('stale Trace cache; model weights or execution settings changed')
+            if (values.ndim != 3 or values.shape[0] != 1 or values.shape[1] < 1
+                    or values.shape[2] != self.config.hidden_size):
+                raise ProtocolError('Trace cache requires nonempty unpadded [1, tokens, dimension] input')
+            if values.device != parameter.device or values.dtype not in allowed_dtypes:
+                raise ProtocolError('Trace cache input must match the execution device and dtype')
+            if cache.length + values.shape[1] > self.config.max_position_embeddings:
+                raise ProtocolError('trace resource limit exceeded; cache history was not truncated')
+            owned.append(cache)
+        lengths = [cache.length for cache in owned]
+        counts = [values.shape[1] for values in inputs]
+        history = max(lengths)
+        hidden = trace_compute_input(nn.utils.rnn.pad_sequence(
+            [values[0] for values in inputs], batch_first=True))
+        tokens = hidden.shape[1]
+        starts = torch.tensor(lengths, device=hidden.device)
+        offsets = torch.arange(tokens, device=hidden.device)
+        positions = starts[:, None] + offsets
+        rotations = self.rotary_emb(hidden, position_ids=positions)
+        old_positions = torch.arange(history, device=hidden.device)
+        old_visible = (old_positions[None, :] < starts[:, None])[:, None, :]
+        new_visible = offsets[None, :] <= offsets[:, None]
+        visible = torch.cat((old_visible.expand(-1, tokens, -1),
+                             new_visible[None].expand(len(inputs), -1, -1)), dim=-1)
+        causal = hidden.new_zeros(visible.shape).masked_fill(~visible, -float('inf'))[:, None]
+        staged: list[DynamicCache] = []
+        for loop in range(self.loops):
+            layer_data: list[tuple[Tensor, Tensor]] = []
+            if history:
+                for layer_index in range(len(self.layers)):
+                    keys: list[Tensor] = []
+                    cached_values: list[Tensor] = []
+                    for length, cache in zip(lengths, owned, strict=True):
+                        layer_cache = cache._loops[loop].layers[layer_index]
+                        if length:
+                            assert isinstance(layer_cache, DynamicLayer)
+                            assert layer_cache.keys is not None and layer_cache.values is not None
+                            keys.append(nn.functional.pad(layer_cache.keys,
+                                                          (0, 0, 0, history - length)))
+                            cached_values.append(nn.functional.pad(
+                                layer_cache.values, (0, 0, 0, history - length)))
+                        else:
+                            shape = (1, self.config.num_attention_heads, history,
+                                     self.config.hidden_size // self.config.num_attention_heads)
+                            keys.append(hidden.new_zeros(shape))
+                            cached_values.append(hidden.new_zeros(shape))
+                    layer_data.append((torch.cat(keys), torch.cat(cached_values)))
+            temporary = DynamicCache(layer_data if history else None, config=self.config)
+            for layer in self.layers:
+                hidden = layer(hidden, attention_mask=causal, position_ids=positions,
+                               position_embeddings=rotations, past_key_values=temporary,
+                               use_cache=True)
+            staged.append(temporary)
+        normalized = self.norm(hidden)
+        if not isinstance(normalized, Tensor):
+            raise TypeError('Llama RMSNorm must return a tensor')
+        # Materialize every result/cache before changing any owned state.
+        outputs = [normalized[index:index + 1, :count]
+                   for index, count in enumerate(counts)]
+        committed: list[list[DynamicCache]] = []
+        for index, (length, count) in enumerate(zip(lengths, counts, strict=True)):
+            loops = []
+            for temporary in staged:
+                data = []
+                for layer_cache in temporary.layers:
+                    assert isinstance(layer_cache, DynamicLayer)
+                    assert layer_cache.keys is not None and layer_cache.values is not None
+                    data.append(tuple(torch.cat((value[index:index + 1, :, :length],
+                                                 value[index:index + 1, :, history:history + count]),
+                                                dim=-2)
+                                      for value in (layer_cache.keys, layer_cache.values)))
+                loops.append(DynamicCache(data, config=self.config))
+            committed.append(loops)
+        for cache, loops in zip(owned, committed, strict=True):
+            for destination, source in zip(cache._loops, loops, strict=True):
+                destination.layers = source.layers
+        return outputs
+
     def _forward_layer(self, hidden: Tensor, *, layer: nn.Module,
                        causal: Tensor | BlockMask | None, positions: Tensor,
                        rotations: tuple[Tensor, Tensor]) -> Tensor:
@@ -241,6 +372,7 @@ class TraceBackbone(nn.Module):
         return hidden.masked_fill(padding[..., None], 0)
 
     def forward(self, inputs: Tensor, padding: Tensor) -> Tensor:
+        inputs = trace_compute_input(inputs)
         positions = torch.arange(inputs.shape[1], device=inputs.device)[None]
         causal = create_causal_mask(self.config, inputs, ~padding,
                                     past_key_values=None, position_ids=positions)

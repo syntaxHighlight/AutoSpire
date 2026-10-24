@@ -1,0 +1,110 @@
+--- a/src/encoding/scene_encoder.py
++++ b/src/encoding/scene_encoder.py
+@@ -38,0 +39,13 @@
++class SceneLayerNorm(nn.LayerNorm):
++    """Accumulate normalization in FP32 without widening the residual stream."""
++
++    def forward(self, inputs: Tensor) -> Tensor:
++        if inputs.dtype != torch.bfloat16:
++            return super().forward(inputs)
++        with torch.autocast(inputs.device.type, enabled=False):
++            weight = None if self.weight is None else self.weight.float()
++            bias = None if self.bias is None else self.bias.float()
++            output = F.layer_norm(inputs.float(), self.normalized_shape, weight, bias, self.eps)
++        return output.to(inputs.dtype)
++
++
+@@ -44,0 +58,2 @@
++        self.norm1 = SceneLayerNorm(dimension, eps=self.norm1.eps, bias=False)
++        self.norm2 = SceneLayerNorm(dimension, eps=self.norm2.eps, bias=False)
+@@ -264,0 +280,3 @@
++        if (torch.is_autocast_enabled(tokens.device.type)
++                and torch.get_autocast_dtype(tokens.device.type) == torch.bfloat16):
++            tokens = tokens.to(torch.bfloat16)
+--- a/src/policy/complete_action.py
++++ b/src/policy/complete_action.py
+@@ -101,19 +100,0 @@
+-class ObjectProjection(nn.Linear):
+-    """Keep shared object-projection reductions stable across batching under AMP.
+-
+-    A subject can be projected by many scalar conditionals or one batched call.
+-    BF16 per-call weight-gradient rounding otherwise depends on that partition.
+-    Parameters remain ordinary Linear leaves with unchanged state-dict names.
+-    """
+-
+-    def forward(self, values: Tensor) -> Tensor:
+-        device_type = values.device.type
+-        if not torch.is_autocast_enabled(device_type):
+-            return super().forward(values)
+-        dtype = torch.get_autocast_dtype(device_type)
+-        with torch.autocast(device_type, enabled=False):
+-            bias = None if self.bias is None else self.bias.float()
+-            projected = F.linear(values.float(), self.weight.float(), bias)
+-        return projected.to(dtype)
+-
+-
+@@ -135 +116 @@
+-        self.objects = ObjectProjection(object_dimension, dimension, bias=False)
++        self.objects = nn.Linear(object_dimension, dimension, bias=False)
+--- a/src/policy/gdn2_trace.py
++++ b/src/policy/gdn2_trace.py
+@@ -27 +27 @@
+-from policy.trace_backbone import TraceState
++from policy.trace_backbone import TraceRMSNorm, TraceState, trace_compute_input
+@@ -118 +118 @@
+-        self.input_layernorm = LlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
++        self.input_layernorm = TraceRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+@@ -120 +120 @@
+-        self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size,
++        self.post_attention_layernorm = TraceRMSNorm(config.hidden_size,
+@@ -194 +194 @@
+-        self.norm = LlamaRMSNorm(dimension, eps=self.config.rms_norm_eps)
++        self.norm = TraceRMSNorm(dimension, eps=self.config.rms_norm_eps)
+@@ -225 +225 @@
+-        hidden = inputs
++        hidden = trace_compute_input(inputs)
+--- a/src/policy/trace_backbone.py
++++ b/src/policy/trace_backbone.py
+@@ -23,0 +24,24 @@
++
++
++class TraceRMSNorm(LlamaRMSNorm):
++    """Keep FP32 norm statistics without promoting the residual activation.
++
++    HF rounds the normalized value before multiplying the master weight. Keep
++    that rounding boundary, then restore the activation dtype after the scale.
++    FP32 execution and state-dict keys remain identical to LlamaRMSNorm.
++    """
++
++    def forward(self, hidden_states: Tensor) -> Tensor:
++        normalized: Tensor = super().forward(hidden_states)
++        if hidden_states.dtype == torch.bfloat16:
++            return normalized.to(hidden_states.dtype)
++        return normalized
++
++
++def trace_compute_input(inputs: Tensor) -> Tensor:
++    """Use one activation dtype for full-history and incremental residuals."""
++    device_type = inputs.device.type
++    if (torch.is_autocast_enabled(device_type)
++            and torch.get_autocast_dtype(device_type) == torch.bfloat16):
++        return inputs.to(torch.bfloat16)
++    return inputs
+@@ -145,0 +170,3 @@
++        for layer in self.layers:
++            layer.input_layernorm = TraceRMSNorm(dimension, eps=1e-6)
++            layer.post_attention_layernorm = TraceRMSNorm(dimension, eps=1e-6)
+@@ -147 +174 @@
+-        self.norm = LlamaRMSNorm(dimension, eps=1e-6)
++        self.norm = TraceRMSNorm(dimension, eps=1e-6)
+@@ -188,4 +215,2 @@
+-        # Autocast changes eligible operations, not every residual tensor.
+-        # In particular MPS Scene summaries can remain FP32 while projected
+-        # Action inputs are BF16. Let the layers perform the same casts as full
+-        # forward instead of rejecting or downcasting valid master-dtype inputs.
++        # Public callers can provide master- or compute-dtype activations. Both
++        # enter the same explicit compute-dtype residual stream as full forward.
+@@ -196,0 +222 @@
++        inputs = trace_compute_input(inputs)
+@@ -243,0 +270 @@
++        inputs = trace_compute_input(inputs)

@@ -13,7 +13,7 @@ from encoding.tensors import Vocabulary
 from game.actions import ActionSpace, CardSelection
 from game.observation import Entity, ObservationAdapter, ProtocolError, Relation, integer
 from policy.scene_trace import PolicySession, SceneTraceConfig, SceneTracePolicy, TraceStep
-from policy.trace_backbone import TraceCache
+from policy.trace_backbone import TraceCache, TraceState
 from training.trainer import evaluate
 
 
@@ -169,6 +169,8 @@ def test_incremental_calls_append_new_tokens_without_recomputing_history(
         memory = model.encode(trajectories)
     chunks: list[tuple[TraceCache, int, int]] = []
     original = model.trace.incremental
+    batches: list[list[tuple[TraceState, int, int]]] = []
+    original_batch = model.trace.incremental_batch
     full_chunks: list[int] = []
     original_forward = model.trace.forward
 
@@ -176,20 +178,28 @@ def test_incremental_calls_append_new_tokens_without_recomputing_history(
         chunks.append((cache, cache.length, inputs.shape[1]))
         return original(inputs, cache)
 
+    def record_batch(inputs: Sequence[Tensor], caches: Sequence[TraceState]) -> list[Tensor]:
+        batches.append([(cache, cache.length, row.shape[1])
+                        for row, cache in zip(inputs, caches, strict=True)])
+        return original_batch(inputs, caches)
+
     def record_forward(inputs: Tensor, padding: Tensor) -> Tensor:
         full_chunks.append(inputs.shape[1])
         return original_forward(inputs, padding)
 
     monkeypatch.setattr(model.trace, 'incremental', record)
+    monkeypatch.setattr(model.trace, 'incremental_batch', record_batch)
     monkeypatch.setattr(model.trace, 'forward', record_forward)
     expected = model.act(memory, [step.space, step.space], use_cache=False)
     assert model.act(memory, [step.space, step.space]) == expected
-    # Prefill once per trajectory, then commit one complete Action.
-    assert [(length, count) for _, length, count in chunks] == [
-        (0, 7), (7, 1), (0, 3), (3, 1),
-    ]
-    assert chunks[0][0] is not chunks[2][0]
-    assert sum(count for _, length, count in chunks if length == 0) == sum(full_chunks)
+    # One batched prefill, then one batched complete-Action append. No
+    # individual incremental calls or recomputation of completed history.
+    lengths = [2 * len(row) - 1 for row in trajectories]
+    assert [[(length, count) for _, length, count in batch] for batch in batches] == [
+        [(0, length) for length in lengths], [(length, 1) for length in lengths]]
+    assert batches[0][0][0] is not batches[0][1][0]
+    assert not chunks
+    assert full_chunks == [max(lengths)]
     chunks.clear()
     full_chunks.clear()
     assert model.act_trajectory(memory, use_cache=False) == [step.action] * 4

@@ -40,8 +40,46 @@ def _training_signature(signature: Mapping[str, object]) -> dict[str, object]:
     """Exclude execution choices from older checkpoint compatibility records."""
     runtime = {'compile_query_head', 'compile_targets', 'activation_checkpointing',
                'evaluation_engine'}
-    return {key: value for key, value in signature.items()
-            if key not in runtime and not key.startswith('eval_')}
+    result = {key: value for key, value in signature.items()
+              if key not in runtime and not key.startswith('eval_')}
+    trace_heads = result.get('trace_heads', 8)
+    inherited_heads = result.get('heads', 4) if trace_heads is None else trace_heads
+    if result.get('action_heads', 0) in (0, inherited_heads):
+        result.pop('action_heads', None)
+    batching = result.get('batching')
+    if isinstance(batching, dict) and batching.get('accumulation_tokens', 0):
+        # The token target supersedes the inactive fixed microbatch count.
+        result.pop('accumulation_steps', None)
+    return result
+
+
+def _model_configuration(config: Mapping[str, object]) -> dict[str, object]:
+    """Normalize additive compatibility fields without changing model identity."""
+    result = dict(config)
+    if result.get('trace_backend', 'sdpa') == 'sdpa':
+        # Original v6 SDPA configurations predate the optional recurrent backend.
+        for name, default in (('trace_backend', 'sdpa'), ('gdn2_heads', 8),
+                              ('gdn2_key_dimension', 32), ('gdn2_value_dimension', 32),
+                              ('gdn2_chunk_size', 32)):
+            result.setdefault(name, default)
+    trace_heads = result.get('trace_heads', 8)
+    inherited_heads = result.get('heads', 4) if trace_heads is None else trace_heads
+    if result.get('action_heads', 0) in (0, inherited_heads):
+        result.pop('action_heads', None)
+    return result
+
+
+def evaluation_boundaries(update_count: int, rounds_per_epoch: int) -> tuple[int, ...]:
+    """Space evaluations over complete update groups, including the final group.
+
+    A short epoch cannot evaluate more often than its number of update boundaries.
+    Integer arithmetic rounds each requested fraction up without floating point drift.
+    """
+    if update_count < 0 or rounds_per_epoch < 1:
+        raise ValueError('update count must be nonnegative and rounds per epoch positive')
+    rounds = min(update_count, rounds_per_epoch)
+    return tuple((index * update_count + rounds - 1) // rounds
+                 for index in range(1, rounds + 1))
 
 
 def _supervision_counts(model: SceneTracePolicy,
@@ -383,7 +421,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     signature = {k: v for k, v in vars(args).items() if k in (
         'architecture', 'dimension', 'heads', 'trace_heads', 'scene_layers', 'trace_layers',
         'summary_tokens', 'scene_ffn_dimension', 'trace_ffn_dimension',
-        'action_head_dimension', 'value_head_dimension',
+        'action_head_dimension', 'action_heads', 'value_head_dimension',
         'max_entities', 'max_action_tokens', 'max_trace_tokens', 'optimizer', 'lr', 'muon_lr',
         'muon_momentum', 'muon_adjust_lr_fn', 'weight_decay', 'batch_size', 'accumulation_steps',
         'seed', 'lr_schedule', 'warmup_ratio', 'min_lr_ratio',
@@ -407,6 +445,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     signature['vocabulary'] = inputs.vocabulary.fingerprint()
     if args.lr_schedule != 'constant':
         signature['epochs'] = args.epochs
+    signature = _training_signature(signature)
     output: Path = args.output
     checkpoint = output / 'checkpoints' / 'trace-latest.pt'
     resume = None
@@ -426,6 +465,11 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                                 for name, default in (('trace_width', 0),
                                                       ('field_dimension', 0),
                                                       ('crystal_channels', 4)))
+        saved_trace_heads = saved_model.get('trace_heads', 8)
+        saved_action_heads = (saved_model.get('action_heads', 0)
+                              or (saved_model.get('heads', 4) if saved_trace_heads is None
+                                  else saved_trace_heads))
+        changed_structure |= saved_action_heads != config.effective_action_heads
         if (_training_signature(resume['signature']) != signature
                 or resume['fingerprint'] != inputs.fingerprint
                 or resume['version'] != _CHECKPOINT_VERSION or changed_structure):
@@ -494,6 +538,8 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     skipped_updates, epoch_seconds = 0, 0.0
     phase = 'training'
     games: dict[str, Any] | None = None
+    evaluation_rounds: list[dict[str, Any]] = []
+    evaluation_round: int | None = None
     if resume:
         model.load_state_dict(resume['model'])
         for optimizer, state in zip(optimizers, resume['optimizers'], strict=True):
@@ -508,6 +554,12 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
         skipped_updates = resume['skipped_updates']
         epoch_seconds = resume['epoch_seconds']
         phase, games = resume['phase'], resume['games']
+        evaluation_rounds = resume.get('evaluation_rounds', [])
+        evaluation_round = resume.get('evaluation_round')
+        if phase == 'games' and 'evaluation_round' not in resume:
+            # Earlier checkpoints had a single epoch-end round and its legacy
+            # journal path. Keep that identity even if new settings request more rounds.
+            evaluation_round = 1
         report = resume['report']
         torch.set_rng_state(resume['rng'])
         random.setstate(resume['python_rng'])
@@ -526,7 +578,9 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
             epoch=epoch, position=position, total=total, count=count, updates=updates,
             value_total=value_total, value_count=value_count, value_positions=value_positions,
             global_updates=global_updates, skipped_updates=skipped_updates, phase=phase,
-            epoch_seconds=epoch_seconds, games=games, report=report,
+            epoch_seconds=epoch_seconds, games=games, evaluation_rounds=evaluation_rounds,
+            evaluation_round=evaluation_round,
+            report=report,
             rng=torch.get_rng_state(), python_rng=random.getstate(),
             device_rng=(torch.mps.get_rng_state() if args.device == 'mps'
                 else torch.cuda.get_rng_state_all() if args.device == 'cuda' else None)))
@@ -537,6 +591,27 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                            config={'configuration': resolved_config(args), 'parameters': parameters},
                            resume=bool(args.resume), warning=ui.log)
     log_monitoring_guide(tracking)
+
+    def run_round(round_index: int) -> None:
+        nonlocal phase, games, epoch_seconds, evaluation_round
+        phase = 'games'
+        evaluation_round = round_index
+        save()
+        started = time.perf_counter()
+        games = run_games(args, model, ui, epoch=epoch+1, round_index=round_index,
+                          global_step=global_updates, engine_identity=engine_identity,
+                          on_progress=lambda report: log_evaluation_progress(
+                              tracking, report, step=global_updates, epoch=epoch+1,
+                              round_index=round_index))
+        epoch_seconds += time.perf_counter()-started
+        log_evaluation_summary(tracking, games['metrics'], suite=games['suite'],
+                               step=global_updates, epoch=epoch+1, round_index=round_index,
+                               complete=games['complete'])
+        evaluation_rounds.append(dict(games, position=position))
+        evaluation_round = None
+        phase = 'finalize' if position == len(inputs.train) else 'training'
+        save()
+
     writer = None
     outcome = 'failed'
     try:
@@ -548,10 +623,32 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
         while epoch < args.epochs:
             model.train()
             plan = epoch_plan(epoch)
+            boundaries = [0]
+            for group in plan:
+                boundaries.append(boundaries[-1] + sum(len(batch) for batch in group))
+            scheduled = ({boundaries[boundary]: index for index, boundary in enumerate(
+                evaluation_boundaries(len(plan), args.eval_rounds_per_epoch), 1)}
+                if args.eval_enabled and (epoch+1) % args.eval_every_epochs == 0 else {})
+
+            def pending_round() -> int | None:
+                if any(result['position'] == position for result in evaluation_rounds):
+                    return None
+                if not args.eval_enabled or (epoch+1) % args.eval_every_epochs:
+                    return None
+                if phase == 'games' and evaluation_round is not None:
+                    return evaluation_round
+                index = scheduled.get(position)
+                previous = max((int(result['round']) for result in evaluation_rounds), default=0)
+                return max(index, previous + 1) if index is not None else None
+
+            # Mid-epoch checkpoints can precede or interrupt an evaluation. Complete
+            # that boundary before consuming another training microbatch on resume.
+            if position < len(inputs.train) and phase in ('training', 'games'):
+                round_index = pending_round()
+                if round_index is not None:
+                    run_round(round_index)
+                phase = 'training'
             if phase == 'training':
-                boundaries = [0]
-                for group in plan:
-                    boundaries.append(boundaries[-1] + sum(len(batch) for batch in group))
                 if position not in boundaries:
                     raise ValueError('checkpoint position is not an optimizer-update boundary')
                 ui.stage(f'训练 · epoch {epoch + 1}/{args.epochs}', len(inputs.train), position)
@@ -640,18 +737,17 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                             ui.stage('已保存并停止')
                             return 130
                         ui.defer_interrupt = False
+                        round_index = pending_round()
+                        if round_index is not None and position < len(inputs.train):
+                            run_round(round_index)
+                            ui.stage(f'训练 · epoch {epoch + 1}/{args.epochs}',
+                                     len(inputs.train), position)
                 phase = 'games'
                 save()  # Game evaluation always begins from an intact training checkpoint.
             if phase == 'games':
-                if args.eval_enabled and (epoch+1) % args.eval_every_epochs == 0:
-                    started = time.perf_counter()
-                    games = run_games(args, model, ui, epoch=epoch+1, engine_identity=engine_identity,
-                                      on_progress=lambda report: log_evaluation_progress(
-                                          tracking, report, step=global_updates, epoch=epoch+1))
-                    epoch_seconds += time.perf_counter()-started
-                    log_evaluation_summary(tracking, games['metrics'], suite=games['suite'],
-                                           step=global_updates, epoch=epoch+1,
-                                           complete=games['complete'])
+                round_index = pending_round()
+                if round_index is not None:
+                    run_round(round_index)
                 phase = 'finalize'
                 save()
             if phase != 'finalize':
@@ -661,12 +757,15 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                 action_loss=total/max(count, 1), value_loss=value_total/max(value_count, 1),
                 value_count=value_count, value_position_count=value_positions,
                 effective_actions=count, optimizer_updates=updates, global_updates=global_updates,
-                autonomous_evaluation=games, seconds=epoch_seconds,
+                autonomous_evaluation=games, autonomous_evaluations=evaluation_rounds,
+                seconds=epoch_seconds,
                 **_resources(args.device)))
             epoch += 1
             position, total, count, updates, epoch_seconds = 0, 0.0, 0, 0, 0.0
             value_total, value_count, value_positions = 0.0, 0, 0
             phase, games = 'training', None
+            evaluation_rounds = []
+            evaluation_round = None
             save()
             if args.checkpoint_every_epoch:
                 save_epoch_snapshot(checkpoint, epoch, keep_last=args.checkpoint_keep_last)
@@ -703,14 +802,8 @@ def evaluate_checkpoint(args: argparse.Namespace, inputs: TraceDataset, ui: Trai
     if state.get('version') != _CHECKPOINT_VERSION or state['fingerprint'] != inputs.fingerprint:
         raise ValueError('incompatible checkpoint or changed evaluation source binding')
     config = model_config(args, inputs.vocabulary)
-    saved_config = dict(state['report']['config'])
-    if saved_config.get('trace_backend', 'sdpa') == 'sdpa':
-        # Original v6 SDPA configurations predate the optional recurrent backend.
-        for name, default in (('trace_backend', 'sdpa'), ('gdn2_heads', 8),
-                              ('gdn2_key_dimension', 32), ('gdn2_value_dimension', 32),
-                              ('gdn2_chunk_size', 32)):
-            saved_config.setdefault(name, default)
-    if (config.to_dict() != saved_config
+    saved_config = _model_configuration(state['report']['config'])
+    if (_model_configuration(config.to_dict()) != saved_config
             or state['signature']['schema'] != schema_fingerprint()
             or state['signature']['trace_backbone'] != config.trace_metadata()):
         raise ValueError('evaluation model configuration differs from checkpoint')
@@ -722,16 +815,35 @@ def evaluate_checkpoint(args: argparse.Namespace, inputs: TraceDataset, ui: Trai
                  scene_width=config.dimension, trace_width=config.trace_dimension)
     # A checkpoint saved before epoch-finalization still belongs to the current epoch.
     epoch = state['epoch'] + int(state['phase'] != 'training' or state['position'] > 0)
+    completed_rounds = state.get('evaluation_rounds', [])
+    epoch_snapshot = state['phase'] == 'training' and state['position'] == 0
+    if epoch_snapshot and state['report']['epochs']:
+        completed_rounds = state['report']['epochs'][-1].get('autonomous_evaluations', [])
+    pending_index = state.get('evaluation_round')
+    if pending_index is not None:
+        round_index = int(pending_index)
+    elif state['phase'] == 'games' and 'evaluation_round' not in state:
+        round_index = 1
+    elif completed_rounds:
+        latest = completed_rounds[-1]
+        same_boundary = epoch_snapshot or latest['position'] == state['position']
+        round_index = int(latest['round']) + int(
+            not same_boundary or latest['global_step'] != state['global_updates'])
+    else:
+        round_index = 1
     engine_identity = prepare_engine(args)
     tracking = TrackingRun(args.output, enabled=args.trackio, project=args.trackio_project,
                            directory=args.trackio_directory, resume=True, warning=ui.log)
     outcome = 'failed'
     try:
-        games = run_games(args, model, ui, epoch=epoch, engine_identity=engine_identity,
+        games = run_games(args, model, ui, epoch=epoch, round_index=round_index,
+                          global_step=state['global_updates'], engine_identity=engine_identity,
                           on_progress=lambda report: log_evaluation_progress(
-                              tracking, report, step=state['global_updates'], epoch=epoch))
+                              tracking, report, step=state['global_updates'], epoch=epoch,
+                              round_index=round_index))
         log_evaluation_summary(tracking, games['metrics'], suite=games['suite'],
                                step=state['global_updates'], epoch=epoch,
+                               round_index=round_index,
                                complete=games['complete'])
         outcome = 'completed'
     except KeyboardInterrupt:

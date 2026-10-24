@@ -119,11 +119,13 @@ def test_default_training_uses_the_current_trace_configuration() -> None:
     assert args.architecture == 'scene-trace'
     assert args.dataset == Path(load_config(args.config)['dataset'])
     assert args.output == Path('.local/training/complete-action-policy')
-    assert (args.bucket_size, args.batch_tokens, args.batch_size) == (128, 4096, 8)
-    assert args.accumulation_tokens == 16384
+    configured = load_config(args.config)
+    assert (args.bucket_size, args.batch_tokens, args.batch_size) == (
+        configured['bucket_size'], configured['batch_tokens'], configured['batch_size'])
+    assert args.accumulation_tokens == configured['accumulation_tokens']
     assert (args.scene_batch_size, args.scene_entity_slots, args.scene_attention_cells) == (
         32, 8192, 4194304)
-    assert resolved_config(args)['training']['scene_attention_cells'] == 4194304
+    assert resolved_config(args)['runtime']['scene_batching']['max_attention_cells'] == 4194304
     assert args.checkpoint_every_steps == 100
     assert args.checkpoint_keep_last == 3
 
@@ -148,7 +150,7 @@ def test_data_loader_config_defaults_and_cli_overrides(tmp_path: Path) -> None:
                       '  data_workers: 2\n  prefetch_factor: 3\n')
     args = parse_args(['--config', str(config), '--data-workers', '1', '--prefetch-factor', '4'])
     assert (args.data_workers, args.prefetch_factor) == (1, 4)
-    assert resolved_config(args)['training']['data_workers'] == 1
+    assert resolved_config(args)['training']['loader']['workers'] == 1
 
 
 @pytest.mark.parametrize('options', [
@@ -327,7 +329,7 @@ def test_status_reads_saved_results_without_modifying_run(
     assert '已完成 epoch：3' in output and '训练损失：0.4000' in output
     assert '真实游戏评估 epoch：2' in output and '评估完成：是' in output
     assert '评估局数：10' in output and '角色等权胜率：30.0%' in output
-    assert 'IRONCLAD 胜率：50.0%' in output
+    assert 'IRONCLAD | 暂无结果 | 50.0% | 暂无结果 | 暂无结果' in output
     assert '胜 / 负 / 超时 / 引擎错误：3 / 5 / 1 / 1' in output
     assert '验证损失' not in output and '准确率' not in output
     assert {p: p.read_bytes() for p in tmp_path.iterdir()} == before

@@ -6,7 +6,7 @@ is explicit at this boundary rather than repeated inside the operator.
 """
 
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import astuple, dataclass, field
 from functools import partial
@@ -24,7 +24,7 @@ from policy.gdn2 import gdn2, gdn2_packed
 from policy.gdn2_norm import gdn2_output_norm_gate
 from policy.gdn2_prepare import gdn2_prepare
 from policy.packed_trace import PackedTraceLayout
-from policy.trace_backbone import TraceState
+from policy.trace_backbone import TraceRMSNorm, TraceState, trace_compute_input
 
 
 @dataclass
@@ -115,9 +115,9 @@ class _GDN2MLP(LlamaMLP):
 class _GDN2Layer(nn.Module):
     def __init__(self, config: GDN2TraceConfig) -> None:
         super().__init__()
-        self.input_layernorm = LlamaRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.input_layernorm = TraceRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         self.mixer = _GDN2Mixer(config)
-        self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size,
+        self.post_attention_layernorm = TraceRMSNorm(config.hidden_size,
                                                    eps=config.rms_norm_eps)
         # HF leaves LlamaMLP's constructor unannotated; constrain that boundary
         # to the config fields its standard SwiGLU implementation consumes.
@@ -191,7 +191,7 @@ class GDN2TraceBackbone(nn.Module):
                                      max_tokens, heads, layers, key_dimension, value_dimension,
                                      chunk_size)
         self.layers = nn.ModuleList(_GDN2Layer(self.config) for _ in range(layers))
-        self.norm = LlamaRMSNorm(dimension, eps=self.config.rms_norm_eps)
+        self.norm = TraceRMSNorm(dimension, eps=self.config.rms_norm_eps)
 
     def _cache_signature(self) -> tuple[object, ...]:
         parameter = next(self.parameters())
@@ -222,7 +222,7 @@ class GDN2TraceBackbone(nn.Module):
 
     def _run(self, inputs: Tensor, padding: Tensor | PackedTraceLayout,
              initial: _States | None = None) -> tuple[Tensor, _States]:
-        hidden = inputs
+        hidden = trace_compute_input(inputs)
         states = []
         for loop in range(self.loops):
             forward = partial(self._run_loop, padding=padding,
@@ -282,6 +282,53 @@ class GDN2TraceBackbone(nn.Module):
         retained = (*owned._inputs, inputs.detach().clone())
         owned._states, owned._inputs, owned._length = states, retained, stop
         return output
+
+    def incremental_batch(self, inputs: Sequence[Tensor],
+                          caches: Sequence[TraceState]) -> list[Tensor]:
+        """Batch new tokens and FP32 matrices without replaying old prefixes."""
+        self._require_incremental_mode()
+        if len(inputs) != len(caches):
+            raise ProtocolError('Trace cache batch size mismatch')
+        if not inputs:
+            return []
+        if len({id(cache) for cache in caches}) != len(caches):
+            raise ProtocolError('Trace cache batch requires distinct caches')
+        if len(inputs) == 1:
+            return [self.incremental(inputs[0], caches[0])]
+        owned = [self._require_cache(cache) for cache in caches]
+        parameter = next(self.parameters())
+        allowed_dtypes = {parameter.dtype}
+        if torch.is_autocast_enabled(parameter.device.type):
+            allowed_dtypes.add(torch.get_autocast_dtype(parameter.device.type))
+        for values, cache in zip(inputs, owned, strict=True):
+            if (values.ndim != 3 or values.shape[0] != 1 or values.shape[1] < 1
+                    or values.shape[2] != self.config.hidden_size):
+                raise ProtocolError('Trace cache requires nonempty unpadded [1, tokens, dimension] input')
+            if values.device != parameter.device or values.dtype not in allowed_dtypes:
+                raise ProtocolError('Trace cache input must match the execution device and dtype')
+            if cache.length + values.shape[1] > self.config.max_position_embeddings:
+                raise ProtocolError('trace resource limit exceeded; cache history was not truncated')
+        counts = [values.shape[1] for values in inputs]
+        batch = nn.utils.rnn.pad_sequence([values[0] for values in inputs], batch_first=True)
+        padding = torch.arange(batch.shape[1], device=batch.device)[None] >= torch.tensor(
+            counts, device=batch.device)[:, None]
+        empty = parameter.new_zeros((1, self.config.num_attention_heads,
+                                     self.config.key_dimension, self.config.value_dimension),
+                                    dtype=torch.float32)
+        initial = tuple(tuple(torch.cat([
+            empty if cache._states is None else cache._states[loop][layer]
+            for cache in owned]) for layer in range(len(self.layers)))
+                        for loop in range(self.loops))
+        output, final = self._run(batch, padding, initial)
+        outputs = [output[index:index + 1, :count] for index, count in enumerate(counts)]
+        states = [tuple(tuple(state[index:index + 1].clone() for state in loop)
+                        for loop in final) for index in range(len(owned))]
+        retained = [(*cache._inputs, values.detach().clone())
+                    for cache, values in zip(owned, inputs, strict=True)]
+        for cache, values, state, history in zip(owned, inputs, states, retained, strict=True):
+            cache._states, cache._inputs = state, history
+            cache._length += values.shape[1]
+        return outputs
 
     def _crop_cache(self, cache: GDN2TraceCache, length: int) -> None:
         self._require_cache(cache)

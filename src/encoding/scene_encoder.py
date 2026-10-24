@@ -14,7 +14,7 @@ from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from encoding.arrays import ArraySceneInput, batch_arrays
-from encoding.compilation import compile_training_function
+from encoding.compilation import compile_inference_function, compile_training_function
 from encoding.owner_layout import ATTACHMENT_TYPES, OwnerLayout, prepare_owner_layout
 from encoding.prepared import PreparedSceneInput
 from encoding.scene_input import BLOCK_ORDER, BlockStatus, SceneInput
@@ -36,12 +36,27 @@ def scene_entity_width(entities: int, summary_tokens: int) -> int:
     return ((entities + offset + 31) // 32) * 32 - offset
 
 
+class SceneLayerNorm(nn.LayerNorm):
+    """Accumulate normalization in FP32 without widening the residual stream."""
+
+    def forward(self, inputs: Tensor) -> Tensor:
+        if inputs.dtype != torch.bfloat16:
+            return super().forward(inputs)
+        with torch.autocast(inputs.device.type, enabled=False):
+            weight = None if self.weight is None else self.weight.float()
+            bias = None if self.bias is None else self.bias.float()
+            output = F.layer_norm(inputs.float(), self.normalized_shape, weight, bias, self.eps)
+        return output.to(inputs.dtype)
+
+
 class SceneTransformerLayer(nn.TransformerEncoderLayer):
     """Post-LayerNorm encoder with a gated, bias-free feed-forward block."""
 
     def __init__(self, dimension: int, heads: int, ffn_dimension: int) -> None:
         super().__init__(dimension, heads, dim_feedforward=ffn_dimension,
                          activation=F.silu, dropout=0.0, batch_first=True, bias=False)
+        self.norm1 = SceneLayerNorm(dimension, eps=self.norm1.eps, bias=False)
+        self.norm2 = SceneLayerNorm(dimension, eps=self.norm2.eps, bias=False)
         self.value = nn.Linear(dimension, ffn_dimension, bias=False)
 
     def _ff_block(self, x: Tensor) -> Tensor:
@@ -133,6 +148,7 @@ class SceneInputEncoder(nn.Module):
         self.loops = loops
         self.activation_checkpointing = False
         self._compiled_interaction: Callable[[Tensor, Tensor | None, Tensor | None], Tensor] | None = None
+        self._compiled_inference: Callable[[Tensor, Tensor | None, Tensor | None], Tensor] | None = None
         self.fields = EntityEncoder(vocabulary, dimension=self.field_dimension)
         self.main_projection = (nn.Identity() if self.field_dimension == dimension else
                                 nn.Linear(self.field_dimension, dimension, bias=False))
@@ -162,6 +178,9 @@ class SceneInputEncoder(nn.Module):
         """Compile only the tensor stack, preserving the original module weights."""
         self._compiled_interaction = (compile_training_function(
             self._tensor_interaction, device=self.summary_queries.device, retain_graph=True,
+        ) if enabled else None)
+        self._compiled_inference = (compile_inference_function(
+            self._tensor_interaction, device=self.summary_queries.device,
         ) if enabled else None)
 
     def forward(self, scenes: Sequence[SceneInput], *,
@@ -262,9 +281,14 @@ class SceneInputEncoder(nn.Module):
 
     def _run_interaction(self, tokens: Tensor, bias: Tensor | None,
                          valid: Tensor | None) -> Tensor:
+        if (torch.is_autocast_enabled(tokens.device.type)
+                and torch.get_autocast_dtype(tokens.device.type) == torch.bfloat16):
+            tokens = tokens.to(torch.bfloat16)
         stack: Callable[[Tensor, Tensor | None, Tensor | None], Tensor] = self._tensor_interaction
         if self.training and torch.is_grad_enabled() and self._compiled_interaction is not None:
             stack = self._compiled_interaction
+        elif not self.training and not torch.is_grad_enabled() and self._compiled_inference is not None:
+            stack = self._compiled_inference
         return stack(tokens, bias, valid)
 
     def _attention_bias(self, batch: EntityBatch, valid: Tensor, offset: int) -> Tensor:

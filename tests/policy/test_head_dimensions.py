@@ -1,5 +1,6 @@
 """Head width choices preserve complete actions and Trace history contracts."""
 
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -35,6 +36,58 @@ def test_default_and_explicit_trace_width_preserve_identical_parameters() -> Non
     assert default.state_dict().keys() == explicit.state_dict().keys()
     for name, value in default.state_dict().items():
         torch.testing.assert_close(value, explicit.state_dict()[name], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize('backend', ['sdpa', 'gdn2'])
+def test_inherited_action_heads_preserve_model_identity_and_legacy_load(
+    backend: str, tmp_path: Path,
+) -> None:
+    base, step = selection()
+    config = replace(base.policy_config, trace_backend=backend, gdn2_heads=2,
+                     gdn2_key_dimension=5, gdn2_value_dimension=7)
+    explicit_config = replace(config, action_heads=config.effective_trace_heads)
+    torch.manual_seed(7)
+    inherited = SceneTracePolicy(config).eval()
+    torch.manual_seed(7)
+    explicit = SceneTracePolicy(explicit_config).eval()
+    assert config.to_dict() == explicit_config.to_dict()
+    assert 'action_heads' not in config.to_dict()
+    for name, parameter in inherited.state_dict().items():
+        torch.testing.assert_close(parameter, explicit.state_dict()[name], rtol=0, atol=0)
+    inherited.save_pretrained(tmp_path / 'inherited')
+    explicit.save_pretrained(tmp_path / 'explicit')
+    assert (tmp_path / 'inherited/config.json').read_bytes() == (
+        tmp_path / 'explicit/config.json').read_bytes()
+    restored = SceneTracePolicy.from_pretrained(tmp_path / 'inherited').eval()
+    assert restored.policy_config.effective_action_heads == config.effective_trace_heads
+    assert step.action is not None
+    expected = inherited.log_prob(inherited.encode([[step]]), [step.action])
+    actual = restored.log_prob(restored.encode([[step]]), [step.action])
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize('backend', ['sdpa', 'gdn2'])
+def test_action_heads_are_independent_of_trace_heads_and_roundtrip(
+    backend: str, tmp_path: Path,
+) -> None:
+    base, step = selection()
+    config = replace(base.policy_config, trace_backend=backend, trace_heads=4,
+                     action_heads=2, gdn2_heads=3, gdn2_key_dimension=5,
+                     gdn2_value_dimension=7)
+    model = SceneTracePolicy(config).eval()
+    assert model.action_head.read.num_heads == 2
+    assert model.trace.config.num_attention_heads == (3 if backend == 'gdn2' else 4)
+    assert step.action is not None
+    memory = model.encode([[step]])
+    expected = model.log_prob(memory, [step.action])
+    torch.testing.assert_close(expected.sum(), model.supervise(memory).choice_log_probs.sum())
+    model.save_pretrained(tmp_path)
+    saved = json.loads((tmp_path / 'config.json').read_text())
+    assert saved['action_heads'] == 2
+    restored = SceneTracePolicy.from_pretrained(tmp_path).eval()
+    assert restored.policy_config == config
+    torch.testing.assert_close(restored.log_prob(restored.encode([[step]]), [step.action]),
+                               expected, rtol=0, atol=0)
 
 
 @pytest.mark.parametrize('backend,trace_width', [
@@ -76,7 +129,8 @@ def test_scene_width_adapter_preserves_actions_history_and_save_load(
                                memory.summaries)
 
 
-@pytest.mark.parametrize('field', ['action_head_dimension', 'value_head_dimension', 'trace_width'])
+@pytest.mark.parametrize('field', ['action_head_dimension', 'value_head_dimension', 'trace_width',
+                                   'action_heads'])
 @pytest.mark.parametrize('invalid', [-1, True, 1.5])
 def test_head_width_requires_nonnegative_integer(field: str, invalid: int | float) -> None:
     base, _ = selection()
@@ -91,6 +145,9 @@ def test_action_width_requires_divisibility_by_query_heads() -> None:
     config = replace(base.policy_config, action_head_dimension=8, value_head_dimension=7)
     assert config.effective_action_head_dimension == 8
     assert config.effective_value_head_dimension == 7
+    assert replace(config, action_head_dimension=6, action_heads=3).effective_action_heads == 3
+    with pytest.raises(ProtocolError, match='Action head dimension must be divisible'):
+        replace(config, action_head_dimension=8, action_heads=3)
 
 
 def test_trace_width_respects_backend_attention_constraints() -> None:
@@ -155,7 +212,7 @@ def test_independent_heads_match_prefix_scores_sampling_and_online_history(
             with torch.no_grad():
                 online_memory = model.encode([[replace(step, action=None)]])
                 expected_online = model.act(online_memory, [step.space], use_cache=False)[0]
-                session = PolicySession(model)
+                session = PolicySession(model, precision='bf16' if amp else 'fp32')
                 assert session.act(step.observation, step.space) == expected_online
             assert session.history_length == 2
 

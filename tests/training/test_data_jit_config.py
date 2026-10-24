@@ -33,7 +33,7 @@ def test_data_jit_config_and_override(tmp_path: Path) -> None:
     config = tmp_path / 'train.yaml'
     config.write_text(f'data:\n  dataset: {tmp_path}\ntraining:\n  data_jit: numba\n')
     args = parse_args(['--config', str(config)])
-    assert resolved_config(args)['training']['data_jit'] == 'numba'
+    assert resolved_config(args)['training']['loader']['jit'] == 'numba'
     assert parse_args(['--config', str(config), '--data-jit', 'off']).data_jit == 'off'
     config.write_text(f'data:\n  dataset: {tmp_path}\ntraining:\n  data_jit: invalid\n')
     with pytest.raises(SystemExit):

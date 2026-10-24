@@ -13,6 +13,7 @@ _OPTIMIZATION = {'train/loss': 'optimization/weighted_loss',
                  'train/grad_norm': 'optimization/grad_norm'}
 _PERFORMANCE = frozenset({'effective_actions_per_second', 'update_seconds'})
 _PROGRESS = frozenset({'epoch', 'skipped_updates'})
+_EVALUATION_CURVES = ('macro_win_rate', 'mean_floor_reached', 'mean_bosses_defeated')
 
 
 def log_training_metrics(tracking: TrackingRun, metrics: Mapping[str, float], *,
@@ -38,7 +39,7 @@ def log_training_metrics(tracking: TrackingRun, metrics: Mapping[str, float], *,
 
 
 def log_evaluation_progress(tracking: TrackingRun, report: EvaluationReport, *,
-                            step: int, epoch: int) -> None:
+                            step: int, epoch: int, round_index: int = 1) -> None:
     """Publish game completions without inventing optimization updates."""
     metrics = report.metrics()
     progress: dict[str, object] = {
@@ -47,35 +48,63 @@ def log_evaluation_progress(tracking: TrackingRun, report: EvaluationReport, *,
     }
     progress.update({'evaluation_progress/expected_games': report.expected_games,
                      'evaluation_progress/checkpoint_update': step,
-                     'evaluation_progress/epoch': epoch})
+                     'evaluation_progress/epoch': epoch,
+                     'evaluation_progress/round': round_index})
     tracking.log_system(progress)
     if report.complete:
-        tracking.log_table(f'evaluation/{report.identity[:12]}/games', columns=(
+        name = (f'evaluation/{report.identity[:12]}/epoch-{epoch:04d}/'
+                f'round-{round_index:04d}/games')
+        tracking.log_table(name, columns=(
             'character', 'seed', 'outcome', 'actions', 'seconds', 'act_reached',
-            'act_floor_reached', 'bosses_defeated', 'error'), rows=[
+            'act_floor_reached', 'floor_reached', 'bosses_defeated', 'error'), rows=[
                 (row.character, row.seed, row.outcome, row.actions, row.seconds,
-                 row.act_reached, row.act_floor_reached, row.bosses_defeated, row.error)
+                 row.act_reached, row.act_floor_reached, row.floor_reached,
+                 row.bosses_defeated, row.error)
                 for row in report.results], step=step)
 
 
 def log_evaluation_summary(tracking: TrackingRun, metrics: Mapping[str, float], *,
-                           suite: str, step: int, epoch: int, complete: bool) -> None:
-    tracking.log({f'evaluation/{suite[:12]}/{key}': value
-                  for key, value in metrics.items()}, step=step)
+                           suite: str, step: int, epoch: int, complete: bool,
+                           round_index: int = 1) -> None:
+    if complete:
+        tracking.log({f'evaluation/{suite[:12]}/{key}': metrics[key]
+                      for key in _EVALUATION_CURVES if key in metrics}, step=step)
     rate = metrics.get('macro_win_rate')
     rate_text = f'{rate:.1%}' if rate is not None else 'unavailable'
-    tracking.log_report(f'evaluation/{suite[:12]}/summary', (
-        f'# Autonomous evaluation · epoch {epoch}\n\n'
+    floors = metrics.get('mean_floor_reached')
+    bosses = metrics.get('mean_bosses_defeated')
+    floor_text = f'{floors:.2f}' if floors is not None else 'unavailable'
+    boss_text = f'{bosses:.2f}' if bosses is not None else 'unavailable'
+    characters = tuple(key.removesuffix('/games') for key in metrics if key.endswith('/games'))
+    character_lines = [
+        '| Character | Games | Win rate | Mean cumulative floor reached | Mean bosses defeated |',
+        '| --- | --- | --- | --- | --- |',
+    ]
+    for character in characters:
+        values = [metrics.get(character + '/' + name) for name in (
+            'win_rate', 'mean_floor_reached', 'mean_bosses_defeated')]
+        formatted = [('unavailable' if value is None else
+                      f'{value:.1%}' if index == 0 else f'{value:.2f}')
+                     for index, value in enumerate(values)]
+        games = str(int(metrics[character + '/games']))
+        character_lines.append('| ' + ' | '.join([character.upper(), games, *formatted]) + ' |')
+    name = f'evaluation/{suite[:12]}/epoch-{epoch:04d}/round-{round_index:04d}/summary'
+    tracking.log_report(name, (
+        f'# Autonomous evaluation · round {round_index} · epoch {epoch}\n\n'
         f'- Checkpoint update: {step}\n'
         f'- Suite: `{suite}`\n'
         f'- Complete: {complete}\n'
         f'- Completed games: {int(metrics["games"])}\n'
         f'- Character-equal win rate: {rate_text}\n'
-        f'- Victories / deaths / timeouts / engine errors: '
+        f'- Mean cumulative floor reached: {floor_text}\n'
+        f'- Mean bosses defeated: {boss_text}\n'
+        '- Victories / deaths / timeouts / engine errors: '
         + ' / '.join(str(int(metrics[key])) for key in (
             'victory', 'death', 'timeout', 'engine_error'))
+        + '\n\n' + '\n'.join(character_lines)
         + '\n\nWin-rate denominators include timeouts and engine errors. '
-          'Floor numbers are local to the reported Act. '
+          'Progress averages include only games with recorded values; missing values '
+          'are unavailable, never zero. '
           'Per-game results are in Media & Tables.\n'), step=step)
 
 
@@ -85,9 +114,11 @@ def log_monitoring_guide(tracking: TrackingRun) -> None:
         '- **Metrics / train**: action CE, value BCE and batch teacher-forced accuracy.\n'
         '- **Metrics / optimization and optimizer**: weighted loss, pre-clipping '
         'gradient norm and learning rates.\n'
-        '- **Metrics / evaluation**: completed autonomous evaluation suites.\n'
+        '- **Metrics / evaluation**: overall win rate, mean cumulative floor reached '
+        'and mean bosses defeated for completed autonomous evaluation suites.\n'
         '- **System Metrics**: update performance, workload, memory and live '
         'evaluation completion counts, using wall time. No heartbeat is collected.\n'
+        '- **Alerts & Reports**: per-character evaluation summary tables.\n'
         '- **Media & Tables**: completed per-game evaluation results.\n\n'
         'Learning curves use cumulative successful optimizer updates. Accuracy '
         'uses the same pre-update training forward pass and correct demonstration '

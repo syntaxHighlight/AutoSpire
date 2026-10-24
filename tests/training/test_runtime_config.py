@@ -17,7 +17,7 @@ from training.runtime import (
 
 
 def test_nullable_configuration_roundtrip_and_cli_precedence(tmp_path: Path) -> None:
-    inherited = resolved_config(parse_args(['--dataset', str(tmp_path)]))['mps']
+    inherited = resolved_config(parse_args(['--dataset', str(tmp_path)]))['runtime']['mps']
     assert all(value is None for value in inherited.values())
     config = tmp_path / 'train.yaml'
     config.write_text('mps:\n  prefer_metal: true\n  fast_math: null\n'

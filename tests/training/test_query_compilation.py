@@ -11,7 +11,7 @@ import torch
 from game.actions import ActionSpace
 from policy.scene_trace import SceneTracePolicy
 from tests.training.test_value_training import _case
-from training.config import parse_args, resolved_config
+from training.config import effective_compile_targets, parse_args, resolved_config
 from training.trainer import update
 
 
@@ -22,7 +22,9 @@ def test_query_compilation_is_explicit_and_config_roundtrips(tmp_path: Path) -> 
     assert enabled.compile_query_head
     config = tmp_path / 'training.yaml'
     config.write_text(json.dumps(resolved_config(enabled)))
-    assert parse_args(['--config', str(config)]).compile_query_head
+    restored = parse_args(['--config', str(config)])
+    assert effective_compile_targets(restored) == ['query_head']
+    assert resolved_config(restored) == resolved_config(enabled)
     assert not parse_args(['--config', str(config), '--no-compile-query-head']).compile_query_head
 
 

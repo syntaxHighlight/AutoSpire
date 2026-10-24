@@ -14,10 +14,10 @@ import shutil
 import threading
 import time
 from collections import Counter, deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterator, Literal, Protocol
 
@@ -44,6 +44,9 @@ class EvaluationConfig:
     ascension: int = 0
     seed: int = 1729
     workers: int = 4
+    batch_size: int = 16
+    decision_mode: Literal['greedy', 'sample'] = 'greedy'
+    precision: Literal['inherit', 'fp32', 'bf16'] = 'inherit'
     # Native action budget includes automatic confirmations. GameResult.actions
     # counts policy decisions only, matching retained training history.
     max_actions: int = 10000
@@ -54,10 +57,14 @@ class EvaluationConfig:
         if (not self.characters or len(set(self.characters)) != len(self.characters)
                 or any(c not in CHARACTERS for c in self.characters)):
             raise ValueError('evaluation characters must be distinct supported characters')
-        for name in ('games_per_character', 'workers', 'max_actions'):
+        for name in ('games_per_character', 'workers', 'batch_size', 'max_actions'):
             value = getattr(self, name)
             if type(value) is not int or value < 1:
                 raise ValueError(f'evaluation {name} must be a positive integer')
+        if self.decision_mode not in ('greedy', 'sample'):
+            raise ValueError('evaluation decision_mode must be greedy or sample')
+        if self.precision not in ('inherit', 'fp32', 'bf16'):
+            raise ValueError('evaluation precision must be inherit, fp32 or bf16')
         if type(self.seed) is not int:
             raise ValueError('evaluation seed must be an integer')
         if type(self.ascension) is not int or not 0 <= self.ascension <= 10:
@@ -71,6 +78,12 @@ class EvaluationConfig:
 
 class OnlineSession(Protocol):
     def act(self, observation: Observation, space: ActionSpace) -> tuple[str, ...]: ...
+
+
+BatchDecision = Callable[
+    [Sequence[OnlineSession], Sequence[Observation], Sequence[ActionSpace], bool],
+    Sequence[tuple[str, ...]],
+]
 
 
 class EvaluationPolicy(Protocol):
@@ -107,6 +120,8 @@ class GameResult:
     act_floor_reached: int | None
     bosses_defeated: int | None
     error: str | None = None
+    # Optional for journals written before cumulative progress was collected.
+    floor_reached: int | None = None
 
     @property
     def key(self) -> str:
@@ -139,18 +154,20 @@ class EvaluationReport:
                 rate = counts['victory'] / len(rows)
                 rates.append(rate)
                 metrics[prefix + 'win_rate'] = rate
-                # Complete native act count is meaningful across act-local floors.
-                acts = [r.act_reached for r in rows if r.act_reached is not None]
-                if acts:
-                    metrics[prefix + 'mean_act_reached'] = sum(acts) / len(acts)
-                floors = [r.act_floor_reached for r in rows if r.act_floor_reached is not None]
+                floors = [r.floor_reached for r in rows if r.floor_reached is not None]
                 if floors:
-                    metrics[prefix + 'mean_act_floor_reached'] = sum(floors) / len(floors)
+                    metrics[prefix + 'mean_floor_reached'] = sum(floors) / len(floors)
                 bosses = [r.bosses_defeated for r in rows if r.bosses_defeated is not None]
                 if bosses:
                     metrics[prefix + 'mean_bosses_defeated'] = sum(bosses) / len(bosses)
         if len(rates) == len(self.characters):
             metrics['macro_win_rate'] = sum(rates) / len(rates)
+        floors = [r.floor_reached for r in self.results if r.floor_reached is not None]
+        if floors:
+            metrics['mean_floor_reached'] = sum(floors) / len(floors)
+        bosses = [r.bosses_defeated for r in self.results if r.bosses_defeated is not None]
+        if bosses:
+            metrics['mean_bosses_defeated'] = sum(bosses) / len(bosses)
         for outcome in ('victory', 'death', 'timeout', 'engine_error'):
             metrics[outcome] = float(sum(r.outcome == outcome for r in self.results))
         return metrics
@@ -184,7 +201,33 @@ def evaluation_config_identity(config: EvaluationConfig) -> str:
     """
     semantic = asdict(config)
     semantic.pop('workers')
+    semantic.pop('batch_size')
+    # Existing autonomous journals used FP32 greedy inference, before these
+    # options were recorded. Preserve their semantic fingerprint when resolved
+    # execution still matches those defaults.
+    if config.decision_mode == 'greedy':
+        semantic.pop('decision_mode')
+    if config.precision == 'fp32':
+        semantic.pop('precision')
     return _digest({'version': _EVALUATION_VERSION, 'config': semantic})
+
+
+def resolve_evaluation_config(config: EvaluationConfig, model: EvaluationPolicy) -> EvaluationConfig:
+    """Resolve inherited policy settings before fingerprinting an evaluation."""
+    precision: str = config.precision
+    if precision == 'inherit':
+        precision = model.inference_precision if isinstance(model, SceneTracePolicy) else 'fp32'
+    if precision == 'fp32':
+        return replace(config, precision='fp32')
+    if precision == 'bf16':
+        return replace(config, precision='bf16')
+    raise ValueError('effective evaluation precision must be fp32 or bf16')
+
+
+def evaluation_session_seed(config: EvaluationConfig, game: EvaluationGame) -> int:
+    """Give each game a stable random stream independent of scheduling."""
+    payload = f'autospire-policy-sampling:{config.seed}:{game.key}'
+    return int.from_bytes(hashlib.sha256(payload.encode()).digest()[:8], 'little')
 
 
 def evaluation_engine_identity(engine: Path) -> str:
@@ -245,7 +288,8 @@ def _load_results(path: Path, identity: str, jobs: tuple[EvaluationGame, ...]) -
                 or not isinstance(result.seconds, (int, float))
                 or not 0 <= result.seconds < float('inf')
                 or any(v is not None and (type(v) is not int or v < 0) for v in (
-                    result.act_reached, result.act_floor_reached, result.bosses_defeated))
+                    result.act_reached, result.act_floor_reached, result.bosses_defeated,
+                    result.floor_reached))
                 or result.error is not None and not isinstance(result.error, str)):
             raise ValueError('invalid or duplicate evaluation result')
         available.remove(result.key)
@@ -262,6 +306,8 @@ class _RunningGame:
     native_actions: int = 0
     act: int | None = None
     floor: int | None = None
+    act_floors: dict[int, int] = field(default_factory=dict)
+    floor_history_complete: bool = True
     # Count only public transitions past a live boss fight, never a predicted outcome.
     defeated_bosses: set[tuple[int, int]] = field(default_factory=set)
     boss_room: tuple[int, int] | None = None
@@ -270,10 +316,21 @@ class _RunningGame:
     def observe(self, raw: dict[str, Any]) -> None:
         context = raw.get('context')
         if not isinstance(context, dict):
+            self.floor_history_complete = False
             return
         act, floor = context.get('act'), context.get('floor')
-        if type(act) is not int or type(floor) is not int:
+        if type(act) is not int or type(floor) is not int or act < 1 or floor < 0:
+            self.floor_history_complete = False
             return
+        # Public context.floor is native ActFloor, not TotalFloor. A game is
+        # observed from start_run, including every automatic before/after and
+        # its terminal state. Sum the maximum actually reached in each act;
+        # repeated decisions at one floor must never increase the total. Only
+        # a continuous history beginning in act 1 can establish this total.
+        previous_act = max(self.act_floors, default=0)
+        if act > previous_act + 1 or act < previous_act:
+            self.floor_history_complete = False
+        self.act_floors[act] = max(floor, self.act_floors.get(act, 0))
         if self.act is None or (act, floor) > (self.act, self.floor or 0):
             self.act, self.floor = act, floor
         victory = raw.get('decision') == 'game_over' and raw.get('victory') is True
@@ -291,7 +348,9 @@ class _RunningGame:
     def result(self, outcome: Outcome, error: str | None = None) -> GameResult:
         return GameResult(self.job.character, self.job.seed, outcome, self.actions,
                           time.monotonic() - self.started, self.act, self.floor,
-                          len(self.defeated_bosses), error)
+                          len(self.defeated_bosses) if self.act is not None else None, error,
+                          sum(self.act_floors.values())
+                          if self.floor_history_complete and self.act_floors else None)
 
 
 class _Engines:
@@ -339,6 +398,26 @@ def _native_session(model: EvaluationPolicy) -> OnlineSession:
     return PolicySession(model)
 
 
+def _native_batch(sessions: Sequence[OnlineSession], observations: Sequence[Observation],
+                  spaces: Sequence[ActionSpace], sample: bool) -> Sequence[tuple[str, ...]]:
+    owned = []
+    for session in sessions:
+        if not isinstance(session, PolicySession):
+            raise TypeError('native batch evaluation requires PolicySession instances')
+        owned.append(session)
+    actions, _ = PolicySession.act_batch(owned, observations, spaces, sample=sample)
+    return actions
+
+
+def _custom_session_batch(sessions: Sequence[OnlineSession], observations: Sequence[Observation],
+                          spaces: Sequence[ActionSpace], sample: bool) -> Sequence[tuple[str, ...]]:
+    """Preserve the explicit single-session test seam, outside native execution."""
+    if sample:
+        raise ValueError('custom sampled evaluation requires a batch_decision callable')
+    return [session.act(observation, space) for session, observation, space in
+            zip(sessions, observations, spaces, strict=True)]
+
+
 @dataclass(frozen=True)
 class _Boundary:
     state: dict[str, Any]
@@ -367,6 +446,7 @@ def evaluate_games(
     engine_identity: str | None = None,
     engine_factory: Callable[[Path, float], EvaluationEngine] = _native_engine,
     session_factory: Callable[[EvaluationPolicy], OnlineSession] = _native_session,
+    batch_decision: BatchDecision | None = None,
 ) -> EvaluationReport:
     """Resume a frozen checkpoint's seed suite; Ctrl+C retains completed games.
 
@@ -376,6 +456,18 @@ def evaluate_games(
     """
     if not checkpoint_identity:
         raise ValueError('evaluation requires a frozen checkpoint identity')
+    effective_config = resolve_evaluation_config(config, model)
+    precision = effective_config.precision
+    execution = {
+        'precision': precision,
+        'compile_targets': list(model.compilation_targets)
+        if isinstance(model, SceneTracePolicy) else [],
+        'batch_size': config.batch_size,
+        'decision_mode': config.decision_mode,
+        'sampling_seed_policy': 'sha256-config-seed-game-key-v1',
+    }
+    decide = batch_decision or (_native_batch if session_factory is _native_session
+                               else _custom_session_batch)
     jobs = evaluation_games(config)
     candidates = {hashlib.sha256(seed.encode()).hexdigest() for job in jobs
                   for seed in (job.seed, job.seed.lower())}
@@ -385,10 +477,14 @@ def evaluate_games(
     binding = {'version': _EVALUATION_VERSION, 'checkpoint': checkpoint_identity,
                'config': asdict(config), 'engine': engine_identity, 'player_group': _PLAYER_GROUP,
                'training_seeds': sorted(training_seed_hashes),
-               'training_players': sorted(training_player_groups)}
+               'training_players': sorted(training_player_groups),
+               'effective_precision': precision}
     # Preserve actual execution settings in the journal without making a
     # different concurrency setting invalidate an interrupted benchmark.
-    identity = _digest({**binding, 'config': evaluation_config_identity(config)})
+    identity_binding = {key: value for key, value in binding.items()
+                        if key != 'effective_precision'}
+    identity = _digest({**identity_binding,
+                        'config': evaluation_config_identity(effective_config)})
     with _exclusive(output_dir):
         path = output_dir / 'evaluation.json'
         results = _load_results(path, identity, jobs)
@@ -398,7 +494,7 @@ def evaluate_games(
 
         def publish() -> None:
             current = report()
-            _atomic_json(path, {'identity': identity, 'binding': binding,
+            _atomic_json(path, {'identity': identity, 'binding': binding, 'execution': execution,
                                 'results': [asdict(row) for row in results],
                                 'complete': current.complete, 'metrics': current.metrics()})
             if on_progress is not None:
@@ -423,6 +519,14 @@ def evaluate_games(
                                      'ascension': config.ascension, 'seed': game.job.seed,
                                      'lang': 'eng'})
 
+        def session(job: EvaluationGame) -> OnlineSession:
+            if session_factory is _native_session:
+                if not isinstance(model, SceneTracePolicy):
+                    raise TypeError('autonomous evaluation requires a SceneTracePolicy')
+                return PolicySession(model, precision=precision,
+                                     seed=evaluation_session_seed(config, job))
+            return session_factory(model)
+
         def finish(game: _RunningGame, outcome: Outcome, error: str | None = None) -> None:
             if game.engine is not None:
                 registry.remove(game.engine)
@@ -434,10 +538,12 @@ def evaluate_games(
             with torch.inference_mode():
                 while pending or futures:
                     while pending and len(futures) < config.workers:
-                        game = _RunningGame(pending.popleft(), session_factory(model))
+                        job = pending.popleft()
+                        game = _RunningGame(job, session(job))
                         futures[executor.submit(launch, game)] = game
                     done, _ = wait(futures, timeout=0.1, return_when=FIRST_COMPLETED)
-                    for future in done:
+                    ready: list[tuple[_RunningGame, Observation, ActionSpace]] = []
+                    for future in sorted(done, key=lambda item: futures[item].job.key):
                         game = futures.pop(future)
                         try:
                             boundary = future.result()
@@ -502,11 +608,22 @@ def evaluate_games(
                         observation = ObservationAdapter(game_build='24724944',
                                                          ascension=config.ascension).encode(raw)
                         space = ActionSpace.from_response(raw)
-                        tokens = game.session.act(observation, space)
-                        command = space.command(tokens, revision=space.revision)
-                        game.actions += 1
-                        game.native_actions += 1
-                        futures[executor.submit(_request, client, command)] = game
+                        ready.append((game, observation, space))
+                    for offset in range(0, len(ready), config.batch_size):
+                        batch = ready[offset:offset + config.batch_size]
+                        actions = decide([game.session for game, _, _ in batch],
+                                         [observation for _, observation, _ in batch],
+                                         [space for _, _, space in batch],
+                                         config.decision_mode == 'sample')
+                        if len(actions) != len(batch):
+                            raise ProtocolError('batch policy result count mismatch')
+                        for (game, _, space), tokens in zip(batch, actions, strict=True):
+                            client = game.engine
+                            assert client is not None
+                            command = space.command(tokens, revision=space.revision)
+                            game.actions += 1
+                            game.native_actions += 1
+                            futures[executor.submit(_request, client, command)] = game
         finally:
             # Closing pipes wakes transport receivers; a client still in its
             # constructor registers into a stopped registry and closes itself.

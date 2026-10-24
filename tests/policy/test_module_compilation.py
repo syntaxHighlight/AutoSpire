@@ -177,10 +177,12 @@ def test_compilation_targets_preserve_state_and_are_independent(
     scene_compiled = model.scene._compiled_interaction
     action_compiled = model.action_encoder._compiled_stack
     model.set_query_compilation(False)
+    assert 'query_head' not in model.compilation_targets
     assert model.scene._compiled_interaction is scene_compiled
     assert model.action_encoder._compiled_stack is action_compiled
     assert model._compiled_query_logits is None
     model.set_query_compilation(True)
+    assert 'query_head' in model.compilation_targets
     assert model.scene._compiled_interaction is scene_compiled
     assert model.action_encoder._compiled_stack is action_compiled
     with pytest.raises(ValueError, match='unknown compilation targets: trace'):
@@ -251,9 +253,10 @@ def test_shared_backward_capture_restores_donation_setting(
     ['scene'], ['action_encoder'], ['query_head'], ['scene', 'action_encoder', 'query_head'],
 ])
 @pytest.mark.parametrize('checkpointing', [False, True])
+@pytest.mark.parametrize('amp', [False, True])
 def test_compiled_public_forward_backward_matches_eager(
     monkeypatch: pytest.MonkeyPatch, aot_compilation: None,
-    targets: list[str], checkpointing: bool,
+    targets: list[str], checkpointing: bool, amp: bool,
 ) -> None:
     reference, traces = _case()
     compiled = SceneTracePolicy(reference.policy_config)
@@ -261,7 +264,8 @@ def test_compiled_public_forward_backward_matches_eager(
     for model in (reference, compiled):
         model.set_activation_checkpointing(checkpointing)
     compiled.set_compilation_targets(targets)
-    expected = reference.supervise(reference.encode(traces[:1]))
+    with torch.autocast('cpu', dtype=torch.bfloat16, enabled=amp):
+        expected = reference.supervise(reference.encode(traces[:1]))
     bias_shapes: set[tuple[int, ...]] = set()
     saved_shapes: set[tuple[int, ...]] = set()
     attention_bias = compiled.scene._attention_bias
@@ -276,13 +280,15 @@ def test_compiled_public_forward_backward_matches_eager(
         return tensor
 
     monkeypatch.setattr(compiled.scene, '_attention_bias', record_bias)
-    with torch.autograd.graph.saved_tensors_hooks(record_saved, lambda tensor: tensor):
+    with (torch.autograd.graph.saved_tensors_hooks(record_saved, lambda tensor: tensor),
+          torch.autocast('cpu', dtype=torch.bfloat16, enabled=amp)):
         actual = compiled.supervise(compiled.encode(traces[:1]))
     if checkpointing:
         # The quadratic relation bias is recreated inside the original region,
         # never retained as an input when compiled attention runs within it.
         assert bias_shapes and bias_shapes.isdisjoint(saved_shapes)
-    torch.testing.assert_close(actual.loss, expected.loss, rtol=2e-5, atol=1e-6)
+    torch.testing.assert_close(actual.loss, expected.loss,
+                               rtol=0.03 if amp else 2e-5, atol=0.003 if amp else 1e-6)
     torch.autograd.backward(expected.loss)
     torch.autograd.backward(actual.loss)
     assert compiled.scene.relation_bias.weight.grad is not None
@@ -296,7 +302,8 @@ def test_compiled_public_forward_backward_matches_eager(
             assert other.grad is None, name
         else:
             assert other.grad is not None, name
-            torch.testing.assert_close(other.grad, parameter.grad, rtol=2e-4, atol=2e-6,
+            torch.testing.assert_close(other.grad, parameter.grad,
+                                       rtol=0.03 if amp else 2e-4, atol=0.003 if amp else 2e-6,
                                        msg=lambda message: f'{name}: {message}')
 
 

@@ -7,6 +7,16 @@ from torch import Tensor
 from torch._functorch import config as aot_config
 
 
+def compile_inference_function[**P, R](function: Callable[P, R], *,
+                                      device: torch.device) -> Callable[P, R]:
+    """Capture the eval/no-grad graph separately from training's AOT backward."""
+    compiled: Callable[P, R] = torch.compile(
+        function, backend='inductor', fullgraph=True, dynamic=True,
+        options={'comprehensive_padding': False} if device.type == 'mps' else None,
+    )
+    return compiled
+
+
 def compile_training_function[**P](function: Callable[P, Tensor], *,
                                   device: torch.device,
                                   retain_graph: bool = False) -> Callable[P, Tensor]:

@@ -4,17 +4,32 @@
 
 ## 调整训练配置
 
+配置按职责分组：`model` 定义模型结构，`runtime` 定义训练与推理共用的执行设置，
+`training` 定义训练组批、累积、加载和损失；`evaluation` 定义评估调度和游戏预算。
+学习率调度使用 `lr_schedule`，检查点保存周期使用 `checkpoint.every_updates`。
+
+`model.scene`、`model.trace`、`model.action_head`、`model.value_head` 分别设置各模块，
+单样本容量放在 `model.limits`。`width` 指特征宽度，`layers` 表示独立参数层数，
+`repeats` 表示整组层重复执行的次数。派生宽度写 `auto`，无需用0表达跟随或自动计算。
+Scene 编码批预算位于 `runtime.scene_batching`，与 `training.batching` 的完整轨迹微批独立。
+
+旧 YAML 字段和 CLI 参数仍可读取，导出的 `run-config.json` 统一使用新结构。
+同一文件不能同时用新旧别名重复设置同一参数；CLI 可以显式覆盖 YAML。
+旧 `--accumulation-tokens`、`--accumulation-steps` 可分别选择 token 或微批累积。
+迁移配置不改变模型权重和实际训练设置的兼容性；token 累积模式下未生效的微批累积次数
+不作为恢复限制。`evaluation.fast_math` 不受支持，应使用 `runtime.mps.fast_math`。
+
 当前示例 YAML 的 Scene 宽度 d=128、摘要数 K=4，普通场景摘要拼成 D=512 的 Trace token。
-Scene 为2层、4头、loop=2；GDN-2 Trace 为6层、8个内部头、loop=4。FFN 派生宽度分别为344和1368。
-`scene_ffn_dimension`、`trace_ffn_dimension` 为0时，程序按各自模型宽度的8/3计算中间宽度，
+Scene 为4层、4头、repeats=4；GDN-2 Trace 为2层、8个内部头、repeats=2。FFN 派生宽度分别为344和1368。
+`model.scene.ffn_width`、`model.trace.ffn_width` 为 `auto` 时，程序按各自模型宽度的8/3计算中间宽度，
 再向上取8的倍数；也可以填正整数直接指定。层数、头数、loop、摘要数及资源上限都在 YAML 中。
 模型使用 scene-trace-v9、训练检查点使用 scene-trace-training-v7 格式，旧权重及优化器状态不会自动迁移。
 
-`model.action_head_dimension`、`model.value_head_dimension` 分别控制动作头和价值头的内部宽度，
-默认 `0` 表示跟随实际 Trace 宽度。例如 Trace 为512维时，可分别设为256和128；
+`model.action_head.width`、`model.value_head.width` 分别控制动作头和价值头的内部宽度，
+默认 `auto` 表示跟随实际 Trace 宽度。例如 Trace 为512维时，可分别设为256和128；
 每个分支在宽度不同时使用独立可学习线性投影，随后整个头部在指定宽度计算，等宽时直接传入。
-动作头宽度必须能被 `trace_heads` 整除；价值头只要求正整数或0。
-CLI 对应 `--action-head-dimension` 和 `--value-head-dimension`。
+动作头宽度必须能被 `model.action_head.heads` 整除；动作头头数独立于 SDPA Trace 与 GDN 头数。价值头宽度接受正整数或 `auto`。
+CLI 对应 `--action-head-width` 和 `--value-head-width`，旧的 `--*-head-dimension` 仍可使用。
 这两个选项不改变 Trace 或完整动作历史 token 的宽度，也不对历史位置做池化。
 配置随模型保存并纳入续训签名；改变宽度需要新建模型，不能直接续训不同形状的权重和优化器状态。
 
@@ -26,26 +41,30 @@ CLI 对应 `--action-head-dimension` 和 `--value-head-dimension`。
 embedding、归一化及输出头等其余参数由 AdamW 更新，默认学习率为0.0003。
 优化器按模块职责分组，不能把所有二维参数都交给 Muon。全部优化器参数都可在 YAML 中配置。
 
-`model.trace_width`（CLI `--trace-width`）默认0，派生为 `dimension * summary_tokens`；显式宽度不同时经无 bias Linear，等宽时使用 Identity。完整 Action、输出头与缓存跟随实际宽度。`owner_slots` 已移除：普通 Scene 每主体一个位置，四类附件按直接归属分层聚合；附件直接动作引用不受支持。`model.field_dimension` 默认0，表示局部字段宽度跟随 `dimension`，聚合在 Scene 宽度进行。水晶球自动从 Small 读取每格公开字段，两次 3×3 卷积按 `field_dimension → crystal_channels → crystal_channels` 生成多通道输出。每个通道将整张 11×11 棋盘展平为 121 维，通过共享线性映射和独立通道身份向量成为一个 Scene token，与公共资源 token 一起进入共享 Scene Transformer，不做区域平均。`model.crystal_channels` 默认 4，可通过 `--crystal-channels` 调整。当前原生棋盘固定为 11×11，模型以此为输入契约。水晶场景最终仍生成一个 Trace 位置，公共资源目标使用 Scene 交互后的表示；实际通道和资源 token 计入 `max_entities` 和分析报告的 attention 成本。修改这些模型参数后重新创建 v9 模型，不迁移旧权重。参数由用户后续调整，本轮未扫描。
+`model.trace.width`（CLI `--trace-width`）默认 `auto`，派生为 Scene 的 `width * summary_tokens`；显式宽度不同时经无 bias Linear，等宽时使用 Identity。完整 Action、输出头与缓存跟随实际宽度。`owner_slots` 已移除：普通 Scene 每主体一个位置，四类附件按直接归属分层聚合；附件直接动作引用不受支持。`model.scene.field_width` 默认 `auto`，表示局部字段宽度跟随 Scene 的 `width`，聚合在 Scene 宽度进行。水晶球自动从 Small 读取每格公开字段，两次 3×3 卷积按 `field_dimension → crystal_channels → crystal_channels` 生成多通道输出。每个通道将整张 11×11 棋盘展平为 121 维，通过共享线性映射和独立通道身份向量成为一个 Scene token，与公共资源 token 一起进入共享 Scene Transformer，不做区域平均。`model.scene.crystal_channels` 默认 4，可通过 `--crystal-channels` 调整。当前原生棋盘固定为 11×11，模型以此为输入契约。水晶场景最终仍生成一个 Trace 位置，公共资源目标使用 Scene 交互后的表示；实际通道和资源 token 计入 `max_entities` 和分析报告的 attention 成本。修改这些模型参数后重新创建 v9 模型，不迁移旧权重。参数由用户后续调整，本轮未扫描。
 
 ### MPS 进程环境
 
-`mps` 配置集中管理以下常用启动选项。它们只在实际使用 MPS 训练、测量或评估时应用，
+`runtime.mps` 配置集中管理以下常用启动选项。它们只在实际使用 MPS 训练、测量或评估时应用，
 CPU/CUDA、`--analyze` 与 `--inspect` 保持原环境。
 
 | YAML 参数 | 默认训练配置 | 对应环境变量 |
 | --- | --- | --- |
-| `mps.prefer_metal` | `true` | `PYTORCH_MPS_PREFER_METAL` |
-| `mps.fast_math` | `false` | `PYTORCH_MPS_FAST_MATH` |
-| `mps.fallback` | `false` | `PYTORCH_ENABLE_MPS_FALLBACK` |
-| `mps.high_watermark_ratio` | `null` | `PYTORCH_MPS_HIGH_WATERMARK_RATIO` |
-| `mps.low_watermark_ratio` | `null` | `PYTORCH_MPS_LOW_WATERMARK_RATIO` |
+| `runtime.mps.prefer_metal` | `true` | `PYTORCH_MPS_PREFER_METAL` |
+| `runtime.mps.fast_math` | `false` | `PYTORCH_MPS_FAST_MATH` |
+| `runtime.mps.fallback` | `false` | `PYTORCH_ENABLE_MPS_FALLBACK` |
+| `runtime.mps.high_watermark_ratio` | `null` | `PYTORCH_MPS_HIGH_WATERMARK_RATIO` |
+| `runtime.mps.low_watermark_ratio` | `null` | `PYTORCH_MPS_LOW_WATERMARK_RATIO` |
 
 优先级为 CLI > YAML > 启动环境 > PyTorch 默认值。省略字段或写 `null` 表示继承环境；
 布尔字段明确设为 `false` 会删除对应环境变量，明确设为 `true` 则写入 `1`。
 特别是当前 PyTorch 的 `prefer_metal` 按变量是否存在判断，外部设为 `0` 仍会启用；
 使用 `--no-mps-prefer-metal` 才能明确关闭。另两个布尔选项对应
 `--mps-fast-math`／`--no-mps-fast-math`、`--mps-fallback`／`--no-mps-fallback`。
+
+`runtime.mps.fast_math` 是独立于 BF16 的进程级开关。当前配置为 `false`，训练与评估
+均关闭快速数学计算，继续共享模型与编译缓存；不为此引入独立评估进程。
+如果手动启用，它会同时影响训练和评估，不能只在评估阶段临时切换。
 
 高低水位 CLI 为 `--mps-high-watermark-ratio`、`--mps-low-watermark-ratio`。
 比率必须有限且在 `[0, 2]`；非零高水位必须不小于低水位，检查包含继承的环境值和
@@ -64,7 +83,7 @@ PyTorch 默认高水位 `1.7`、统一内存低水位 `1.4`。高水位为 `0` �
 CLI 覆盖，并在原有报告的 `environment` 中记录生效值。比较原生默认矩阵后端时应使用
 `--no-mps-prefer-metal`，仅在 shell 中删除变量会被默认 YAML 的 `true` 覆盖。
 当前默认选择来自[有界性能测量](../validation/training-performance.md)；fast math 会改变
-数值行为，fallback 可能把不支持的算子转到 CPU，因此两者默认关闭。
+数值行为，fallback 可能把不支持的算子转到 CPU，当前配置将两者都关闭。
 环境变量语义见 [PyTorch 官方文档](https://docs.pytorch.org/docs/2.14/mps_environment_variables.html)；
 `prefer_metal` 的存在性判断见
 [当前版本实现](https://github.com/pytorch/pytorch/blob/v2.14.1/aten/src/ATen/native/mps/operations/LinearAlgebra.mm#L497)。
@@ -78,11 +97,11 @@ token 和示范动作 token。每条完整轨迹仍独占 batch 的一行，沿�
 
 | YAML 参数 | 默认配置 | 含义 |
 | --- | --- | --- |
-| `trace.bucket_size` | 128 | 排序窗口内的轨迹数；不是微批大小，0关闭分桶 |
-| `trace.batch_tokens` | 4096 | 每个微批的补齐后 token 预算，即轨迹数×批内最长 Trace 长度；0关闭预算 |
-| `training.batch_size` | 8 | 每个微批的完整轨迹条数上限 |
-| `trace.accumulation_tokens` | 16384 | 一次更新累计的真实 Trace token 目标，不计 padding；0改用固定微批次数 |
-| `trace.accumulation_steps` | 4 | 仅在 `accumulation_tokens=0` 时生效，累计多少个微批后更新 |
+| `training.batching.length_bucket_size` | 128 | 排序窗口内的轨迹数；不是微批大小，0关闭分桶 |
+| `training.batching.max_padded_tokens` | 8192 | 每个微批的补齐后 token 预算，即轨迹数×批内最长 Trace 长度；0关闭预算 |
+| `training.batching.max_trajectories` | 16 | 每个微批的完整轨迹条数上限 |
+| `training.accumulation.mode` | `tokens` | `tokens` 按真实 token 累积；`microbatches` 按微批数量累积 |
+| `training.accumulation.target` | 8192 | 当前模式的累积目标，须为正整数 |
 
 对应命令行参数为 `--bucket-size`、`--batch-tokens`、`--batch-size`、
 `--accumulation-tokens` 和 `--accumulation-steps`。token 累积在完整微批结束时检查，
@@ -90,7 +109,7 @@ token 和示范动作 token。每条完整轨迹仍独占 batch 的一行，沿�
 各微批先对损失求和并反向传播，更新前统一除以有效完整动作总数，再裁剪梯度并更新优化器；
 不对微批均值取平均。token 目标控制处理规模，并不保证每次更新的有效动作数相同。
 
-超过微批 token 预算的单条轨迹独立成批，但仍受 `model.max_trace_tokens` 硬上限约束；
+超过微批 token 预算的单条轨迹独立成批，但仍受 `model.limits.trace_tokens` 硬上限约束；
 超过模型上限会报错。token 预算不是显存保证，注意力成本还取决于长度平方和 Scene 的大小。
 这些默认值是可调起点，尚未经过真实长轨迹吞吐与显存验收。
 
@@ -105,7 +124,7 @@ Trackio／TensorBoard 的 `train/microbatches`、`train/trajectories` 记录每�
 
 ### 按模块启用编译
 
-`training.data_jit` 单独控制 CPU 数组处理，可选 `off`（默认）或 `numba`，
+`training.loader.jit` 单独控制 CPU 数组处理，可选 `off`（默认）或 `numba`，
 对应 CLI `--data-jit`。Numba 仅用于地图保留掩码、索引重映射和关系筛选，
 不编译 PyTorch 模型或 Python 对象恢复。使用前安装 `data-jit` 可选依赖；
 使用 GDN2 的环境可执行 `uv sync --extra gdn2 --extra data-jit`。
@@ -115,11 +134,14 @@ Trackio／TensorBoard 的 `train/microbatches`、`train/trajectories` 记录每�
 派生缓存已保存的地图布局不需要重复运行此内核，因此 JIT 主要作用于派生预处理、
 原始缓存读取和需要重新计算布局的路径，不能将内核加速比例外推为训练加速。
 
-`training.compile_targets` 是字符串列表，默认 `[]`，可选 `scene`、`action_encoder`、
+`runtime.compile_targets` 是字符串列表，默认 `[]`，可选 `scene`、`action_encoder`、
 `query_head`，分别控制 Scene 张量计算、完整动作历史编码与批量查询头的编译入口。
 例如 `compile_targets: [scene, action_encoder]`。未知名称、重复名称和非字符串元素会报错；
 保存时统一按上述顺序排列。此选项只改变运行方式，不进入模型权重配置。
 编译首次调用有额外开销，实际收益需在目标设备与代表性输入上测量。
+这些目标也用于在线推理：Scene、完整动作编码和动作解码的张量阶段分别捕获
+`eval + no_grad` 图；训练的 AOT backward 配置不套用到推理图。在线查询包含水晶
+tool/x/y 评分，批量解码按活跃样本推进。编译失败显式报告，不静默退回 eager。
 查询头编译路径将非空对象、候选、请求和来源容量至少补齐到 2，并用原有效位掩码
 排除补齐位置；批次容量仍可为 1，资源预算按补齐后的容量计算。
 无对象上下文保留空张量及未参与计算参数的 `grad=None`，使用独立的编译入口。
@@ -135,7 +157,8 @@ CLI `--compile-targets scene action_encoder` 替换 YAML 的整个列表；
 若 YAML 同时设置了这两项，要关闭所有编译，使用
 `--compile-targets --no-compile-query-head`。
 
-`run-config.json` 保存新列表和旧开关，训练与分析报告的 `compile_targets` 记录有效目标。
+`run-config.json` 将旧开关合并到 `runtime.compile_targets`，只导出有效目标列表；
+训练与分析报告的 `compile_targets` 同样记录有效目标。
 报告中的 `compile_query_head` 同样记录查询头是否实际启用。
 编译目标与 activation checkpointing 属于执行配置，可在续训时改变。
 它们记录在运行配置和报告中，不参与训练检查点兼容性判断。
@@ -144,30 +167,30 @@ CLI `--compile-targets scene action_encoder` 替换 YAML 的整个列表；
 
 dense参考中，MPS 上的 GDN2 按 `1、2、3、4、6、8、12…` 个 chunk 向上选择时间桶。
 同一 batch 大小、模型维度、dtype 和时间桶复用 TileLang 内核，避免每个精确序列长度
-都生成新版本。首次遇到新桶仍会编译；这与 `training.compile_targets` 和旧查询头开关无关。
+都生成新版本。首次遇到新桶仍会编译；这与 `runtime.compile_targets` 和旧查询头开关无关。
 
 分桶只作用于 GDN2 内部存储和计算，真实长度、损失计数和梯度累积目标不变。
 新增位置按 padding 处理，输出和输入梯度裁回真实长度。batch 大小仍按实际值处理，
 因此内核数量也取决于 batch 上限和使用的模型配置。
 
-时间桶会增加计算和工作区内存，`trace.batch_tokens` 不包含这部分额外补齐。
+时间桶会增加计算和工作区内存，`training.batching.max_padded_tokens` 不包含这部分额外补齐。
 它与组批时的长度排序窗口是两种不同设置：前者减少内核形状，后者减少微批 padding。
 更新代码后需重新启动训练进程才能使用新的分桶实现。
 
 ### Scene 组批预算
 
 Scene 编码在一个训练微批内部按实际交互 token 数排序、贪心组批，与完整轨迹的
-`training.batch_size` 分开控制。`training` 下可配置：
+`training.batching.max_trajectories` 分开控制。`runtime.scene_batching` 下可配置，训练和推理共用：
 
 | 参数 | 默认值 | 含义 |
 | --- | ---: | --- |
-| `scene_batch_size` | 32 | 一次 Scene 编码的场景数上限 |
-| `scene_entity_slots` | 8192 | 场景数 × 批内最大实体数的上限，包含实体 padding |
-| `scene_attention_cells` | 4194304 | 场景数 × Scene heads × 批内最大完整长度平方的上限 |
+| `max_scenes` | 32 | 一次 Scene 编码的场景数上限 |
+| `max_entity_slots` | 8192 | 场景数 × 批内最大实体数的上限，包含实体 padding |
+| `max_attention_cells` | 4194304 | 场景数 × Scene heads × 批内最大完整长度平方的上限 |
 
-完整长度包含实体、所有区块头（含地图头）与摘要 token。对应 CLI 参数是
+完整长度按当前 Scene 编码器的实际主体、地图及摘要 token 计算。对应 CLI 参数是
 `--scene-batch-size`、`--scene-entity-slots`、`--scene-attention-cells`，均须为正整数。
-单个超预算场景保持完整、独立运行，仍受 `model.max_entities` 限制。
+单个超预算场景保持完整、独立运行，仍受 `model.limits.scene_entities` 限制。
 这些预算只约束 Scene 编码，不约束 Trace、动作查询或整个更新的峰值内存。
 它们作为运行设置记录在 `run-config.json`，不改变权重格式，可以在续训时调整；
 不同组批方式可能改变浮点归约顺序。
@@ -175,8 +198,8 @@ Scene 编码在一个训练微批内部按实际交互 token 数排序、贪心�
 ### 训练数据预取
 
 `Dataset` 提供按索引读取，预取由 PyTorch `DataLoader` 执行。
-`training.data_workers` 默认0，保持同步加载；设为1可启用单个 CPU worker。
-`training.prefetch_factor` 默认1，控制每个 worker 最多预取多少个微批，
+`training.loader.workers` 默认0，保持同步加载；设为1可启用单个 CPU worker。
+`training.loader.prefetch_batches` 默认1，控制每个 worker 最多预取多少个微批，
 对应CLI参数为 `--data-workers` 和 `--prefetch-factor`。预取不改变已确定的
 微批顺序、梯度累积边界和断点位置，也不把学习向量放入 worker。
 worker 使用 spawn，退出、异常或中断时会清理。预取会增加 CPU／共享内存占用，
@@ -209,7 +232,7 @@ worker 使用 spawn，退出、异常或中断时会清理。预取会增加 CPU
 检查点格式和训练流程以代码中的人工版本维护；模型结构、优化器、批次计划及训练数据
 仍需匹配，修改日志或执行方式不会自动改变这些版本。
 完成局以原子写入保存；未完成局会用相同角色和种子从开局重跑，中断本身不计为死亡。
-`checkpoint.every_steps` 控制常规保存间隔，默认每100次参数更新保存一次；
+`checkpoint.every_updates` 控制常规保存间隔，默认每100次参数更新保存一次；
 设为0可关闭按步保存。Ctrl+C和阶段切换仍会强制保存。
 `every_epoch` 控制是否额外保留独立的 epoch 文件；`keep_last` 默认3，只保留最近3份
 epoch快照，latest始终另外保留。新快照原子保存成功后才清理旧快照。
@@ -261,23 +284,55 @@ Trackio 0.25.1 与 Hub 1.33.0 存在导入兼容问题，因此项目固定使�
 
 ## 自主评估
 
-默认评估全部五个角色，每个角色十局，难度为 A0；`evaluation.workers` 默认为4。
-每个 worker 负责一个独立引擎的 I/O，主线程串行调用共享模型，每局使用独立的 PolicySession KV缓存。
-当前尚未实现跨局模型合批。模型从开局自主决策，不读取示范动作或回放私有证据。
+默认评估全部五个角色，每个角色十局，难度为 A0；`evaluation.engine_workers` 默认为4。
+示例 YAML 使用8个 worker、推理 batch 上限8，并设置 `evaluation.rounds_per_epoch: 2`，
+在选中的 epoch 中点和结束时分别评估。`every_epochs` 继续控制哪些 epoch 执行评估；
+`rounds_per_epoch` 默认1，保持原来的 epoch 末评估。每轮都使用相同种子和局数。
+CLI 对应 `--eval-rounds-per-epoch`。当前示例每轮50局，因此每个 epoch 共两轮、100局。
+评估点按该 epoch 的更新计划均匀分布，只在完整更新边界触发；更新边界不足时合并重复点。
+评估暂停训练、复用模型，完成后继续剩余训练；轮次和更新位置随检查点记录以支持恢复。
+每个 worker 负责一个独立引擎的 I/O，主线程将已经就绪的决策合批调用共享模型。
+`evaluation.inference_batch_size` 默认16，独立于引擎 worker 数；不等待凑满批次，不建立慢游戏屏障。
+每局使用独立的 PolicySession：SDPA 保留 KV，GDN 保留 FP32 递归状态；不同历史长度
+可以合批，padding 不进入有效历史。模型从开局自主决策，不读取示范动作或回放私有证据。
 地图更新、动作语法、强制选择、完整历史和容量上限都沿用策略契约。
+
+`evaluation.precision` 默认为 `inherit`，解析为训练运行时的有效精度；可显式设为
+`fp32` 或 `bf16`。`evaluation.decision_mode` 默认为 `greedy`，可改为 `sample`。
+对应 CLI 为 `--eval-batch-size`、`--eval-precision`、`--eval-decision-mode`。
+采样随机流绑定配置种子和游戏身份，不取决于临时 batch 行号或其他局的推进顺序。
+不同批量形状的低精度舍入可能改变临界采样动作，不承诺跨执行模式逐动作完全相同。
+`evaluation.json` 的 `execution` 记录有效精度、编译目标、批量容量和决策模式。
+
+Python 调用使用 `PolicySession(model, precision='bf16', seed=123)`；单局 `act` 返回
+完整动作，`sample` 返回完整动作和 log-prob。`PolicySession.act_batch(sessions,
+observations, spaces, sample=True)` 返回按请求排序的动作列表和 FP32 log-prob 张量。
+同一批要求共享模型和有效精度，会话不能重复。强制选择的概率贡献为零，不消耗随机数；
+推理失败会回滚整批会话本次新增的历史、地图/终止状态和随机状态。
 
 原生自动确认使用与数据采集相同的自动推进规则。这些确认不会写入模型历史，也不计入模型动作数，
 但会占用 `max_actions` 安全预算。每批自动推进最多32步，中间状态仍用于统计进度。
 
 不同检查点复用固定种子组，程序会检查来源种子哈希，确保评估种子与训练来源隔离。
 结果绑定模型权重、评估设置、有效引擎文件和训练来源组，只有兼容的结果才会进入同一份报告。
-并发 worker 数不影响这项身份检查，中断后可以调整并发数继续评估。
-改变局数、难度、种子或引擎会形成独立评估方案；目录和 Trackio 指标都带有方案身份，
+并发 worker 数、推理 batch 容量和编译目标不影响这项身份检查，中断后可以调整它们继续评估。
+相同实际精度的 `inherit` 和显式配置属于同一方案。改变实际精度、决策模式、局数、难度、种子
+或引擎会形成独立评估方案；目录和 Trackio 指标都带有方案身份，
 因此新评估的日志不会被当作重复记录跳过。
 
 逐局结果保存在 `evaluations/epoch-.../evaluation.json`，分别记录胜利、死亡、预算超时和引擎错误。
 每个角色的胜率等于胜利数除以已完成尝试数，分母包含超时和引擎错误；总指标为各角色胜率的等权平均。
-查看胜率时，需要同时看局数和异常数。进度中的 act 与楼层表示当前章和章内楼层，不是累计总楼层。
+默认评估曲线只有角色等权胜率、平均累计到达层数、平均击败 Boss 数。
+逐角色同类指标和局数放在评估文本汇总表中，不再展开为各角色曲线。
+文本报告与逐局表按 epoch 和轮次分别保存；跳过参数更新导致多轮共享一个更新步时，
+同一步的曲线点合并，但各轮报告仍独立保留。恢复同一轮不会重复写入。
+完成局数、超时和引擎错误保留为运行状态；原始逐局结果继续保存。
+查看胜率时，需要同时看局数和异常数。
+
+引擎公开的 `floor` 是章内层数；累计到达层数由从第一章开始的连续公开观察，
+累加各章实际观察到的最大章内层数得到，包含自动推进前后及终局观察，不假定固定章长。
+原有 `act_reached`、`act_floor_reached` 仍分别表示章与章内层数。
+旧记录缺少累计层数或观察不足时，该值保持缺失；层数与 Boss 均值只统计有值的记录。
 评估期间不会更新模型，也不执行强化学习训练。
 
 ## 已验证的范围

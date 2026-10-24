@@ -22,17 +22,17 @@ uv run --project . python -m cli.train --config configs/train/scene-trace.yaml -
 uv run --project . python -m cli.train --config configs/train/scene-trace.yaml --measure
 ```
 
-这份 YAML 使用 GDN2，Scene 宽度为 128，Trace 宽度为 256，优化器为 Muon＋AdamW。
+这份 YAML 使用 GDN2，Scene 宽度为 128，Trace 宽度为 512，优化器为 Muon＋AdamW。
 参数量可用上面的分析命令查看。
 
-训练按 Trace 长度分桶。每个微批最多包含 8 条完整轨迹，补齐后最多 4096 个 token；
-单条轨迹超过预算时会单独运行。累计至少 16384 个真实 token 后更新一次，epoch 末尾不足目标也会更新。
+训练按 Trace 长度分桶。每个微批最多包含 16 条完整轨迹，补齐后最多 8192 个 token；
+单条轨迹超过预算时会单独运行。累计至少 8192 个真实 token 后更新一次，epoch 末尾不足目标也会更新。
 分桶窗口、微批预算和累积目标均可配置，详见[训练配置](../reference/training.md#trace-长度分桶与梯度累积)。
 
-Scene 内部如何组批由 `training.scene_batch_size`、`scene_entity_slots` 和
-`scene_attention_cells` 控制。调大这些值之前，可用 `--measure` 比较速度和内存占用，
+Scene 内部如何组批由 `runtime.scene_batching.max_scenes`、`max_entity_slots` 和
+`max_attention_cells` 控制。调大这些值之前，可用 `--measure` 比较速度和内存占用，
 详见[资源测量](../reference/training.md#测量资源用量)。
-检查点为 v8，不兼容旧权重。
+模型权重为 scene-trace-v9，训练检查点为 scene-trace-training-v7；配置字段迁移不改变权重格式。
 
 ### 内存与分片预算
 
@@ -48,7 +48,7 @@ Scene 内部如何组批由 `training.scene_batch_size`、`scene_entity_slots` �
 `N` 是实际分桶后的 chunk 数。当前 `H=8, C=K=V=32`，以 `B=8`、每条轨迹恰好
 填满计划预算且落在整桶边界为例：
 
-| `trace.batch_tokens` | 每条轨迹长度 | 单次五类 WY 工作区 |
+| `training.batching.max_padded_tokens` | 每条轨迹长度 | 单次五类 WY 工作区 |
 | --- | ---: | ---: |
 | 2048 | 256 | 10.25 MiB |
 | 4096 | 512 | 20.25 MiB |
