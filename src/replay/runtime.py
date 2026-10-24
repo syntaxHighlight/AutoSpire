@@ -15,6 +15,12 @@ from replay.playback.verification import digest
 from replay.snapshot import atomic_json, copy_files, file_hash
 
 RECORD_PROTOCOL = "autospire-replay-records-v3"
+# Bump the affected version only when replay semantics or its contract changes.
+# Source bytes belong to immutable snapshots, not cache compatibility.
+COMPILER_VERSION = "autospire-replay-compiler-v1"
+EXECUTOR_VERSION = "autospire-replay-executor-v1"
+POLICY_VERSION = "autospire-replay-policy-v1"
+ENVIRONMENT_VERSION = "autospire-replay-environment-v1"
 _ROOT = Path(__file__).resolve().parents[1]
 CODE = dict(
     compiler=("replay/compilation/compiler.py", "replay/compilation/scheduling.py", "replay/compilation/pruning.py", "replay/compilation/heuristics.py",
@@ -47,23 +53,50 @@ def source_files(paths: tuple[str, ...]) -> dict[str, Path]:
 
 def identities(engine: Path, *, dotnet: Path | None = None) -> dict[str, str]:
     dotnet = dotnet or Path(os.environ.get("AUTOSPIRE_DOTNET") or shutil.which("dotnet") or "dotnet")
-    code = {key: digest({p: file_hash(source) for p, source in source_files(paths).items()})
-            for key, paths in CODE.items()}
-    try:
-        solver = importlib.metadata.version('z3-solver')
-    except importlib.metadata.PackageNotFoundError:
-        solver = 'unavailable'  # Playback does not need the compiler's solver installation.
-    code['compiler'] = digest([code['compiler'], code.pop('worker'), solver])
     return dict(
-        **code,
+        compiler=COMPILER_VERSION, executor=EXECUTOR_VERSION, policy=POLICY_VERSION,
         engine_manifest=RUNTIME_MANIFEST_VERSION,
         engine=digest(dict(version=RUNTIME_MANIFEST_VERSION,
                            files={p: file_hash(source) for p, source in runtime_files(engine).items()})),
         protocol=RECORD_PROTOCOL,
-        environment=digest({"python": platform.python_version(),
-                            "jsonschema": importlib.metadata.version("jsonschema"),
-                            "dotnet": file_hash(dotnet)}),
+        environment=digest(dict(version=ENVIRONMENT_VERSION, dotnet=file_hash(dotnet))),
     )
+
+
+def provenance() -> dict[str, str]:
+    """Record installed tools without making patch releases cache-invalidating."""
+    result = dict(python=platform.python_version())
+    for name in ('jsonschema', 'z3-solver'):
+        try:
+            result[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            result[name] = 'unavailable'
+    return result
+
+
+def validate_snapshot(snapshot: Path) -> str:
+    """Verify frozen bytes independently of the manually maintained semantics."""
+    files = json.loads((snapshot / 'snapshot.json').read_bytes())
+    if not isinstance(files, dict) or not files or digest(files) != snapshot.name:
+        raise ValueError('invalid frozen snapshot manifest identity')
+    declared: set[str] = set()
+    for relative, expected in files.items():
+        if not isinstance(relative, str) or not isinstance(expected, str):
+            raise ValueError('invalid frozen snapshot manifest entry')
+        path = snapshot / relative
+        if (not relative.startswith(('snapshot/src/', 'engine/'))
+                or not path.resolve().is_relative_to(snapshot.resolve())
+                or not path.is_file() or file_hash(path) != expected):
+            raise ValueError(f'frozen runtime files changed: {relative}')
+        declared.add(relative)
+    actual = {str(path.relative_to(snapshot))
+              for path in (snapshot / 'snapshot/src').rglob('*') if path.is_file()
+              and '__pycache__' not in path.parts and path.suffix != '.pyc'}
+    # Native logs and output files are not executable runtime dependencies.
+    actual.update("engine/" + p for p in runtime_files(snapshot / 'engine'))
+    if actual != declared:
+        raise ValueError('frozen runtime files changed: inventory')
+    return snapshot.name
 
 
 def prepare_snapshot(output: Path, engine: Path) -> Path:
@@ -84,10 +117,8 @@ def prepare_snapshot(output: Path, engine: Path) -> Path:
 
 def _publish_snapshot(snapshot: Path, files: dict[str, Path], fingerprints: dict[str, str]) -> None:
     if snapshot.exists():
-        if ({"engine/" + p for p in runtime_files(snapshot / "engine")}
-                != {p for p in fingerprints if p.startswith("engine/")}
-                or json.loads((snapshot / "snapshot.json").read_text()) != fingerprints
-                or any(file_hash(snapshot / p) != sha for p, sha in fingerprints.items())):
+        validate_snapshot(snapshot)
+        if json.loads((snapshot / "snapshot.json").read_text()) != fingerprints:
             raise ValueError("frozen runtime files changed")
     else:
         snapshot.parent.mkdir(parents=True, exist_ok=True)

@@ -94,8 +94,13 @@ def main(argv: list[str] | None = None) -> int:
             saved = read_json(Path(config['output']) / 'run.json')
             if saved.get('format') != RUN_FORMAT:
                 raise ValueError('not an IR batch output')
+            # Defaults and the YAML used to locate a run must not replace its
+            # pinned source cohort. Explicit CLI values still apply on resume.
+            resumed = dict(saved['config'])
+            resumed.update({key: config[key] for key, value in overrides.items()
+                            if value is not None and key != 'output'})
             with ir_progress(enabled=args.progress) as update:
-                report = run_batch(saved['config'], ROOT, on_progress=update, resume=True)
+                report = run_batch(resumed, ROOT, on_progress=update, resume=True)
             print(json.dumps(dict(output=report['output'], **report['summary']), ensure_ascii=False, indent=2))
             return 0
         if args.command == 'audit':

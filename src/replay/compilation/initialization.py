@@ -261,14 +261,12 @@ def infer_initialization(logs: list[dict[str, Any]], start: dict[str, Any], engi
                          before_probe: Callable[[], None] | None = None) -> tuple[list[str] | None, dict[str, Any]]:
     """Reuse a complete inference, never persist speculative native candidate rows."""
     from replay.playback.verification import digest
-    from replay.runtime import CODE, source_files
-    from replay.snapshot import file_hash
+    from replay.runtime import COMPILER_VERSION
 
     binding = None
     if probe_cache is not None and probe_cache.directory is not None:
         binding = dict(source=digest(logs), start=start,
-                       implementation=digest({name: file_hash(path) for name, path in
-                                              source_files(CODE['compiler']).items()}))
+                       implementation=COMPILER_VERSION)
         found = probe_cache.load_result(binding)
         if found is not None:
             return found

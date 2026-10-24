@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from replay.runtime import identities, prepare_snapshot
+from replay.runtime import identities, prepare_snapshot, validate_snapshot
 
 
 def test_logs_do_not_change_runtime_identity_or_snapshot(tmp_path: Path, runtime_engine: Path) -> None:
@@ -19,6 +19,11 @@ def test_logs_do_not_change_runtime_identity_or_snapshot(tmp_path: Path, runtime
     assert identities(engine, dotnet=dotnet) == before
     assert prepare_snapshot(tmp_path / 'snapshots', engine) == snapshot
     assert not (snapshot / 'engine/logs').exists()
+    frozen_logs = snapshot / 'engine/logs'
+    frozen_logs.mkdir()
+    (frozen_logs / 'native.log').write_text('generated native output')
+    assert validate_snapshot(snapshot) == snapshot.name
+    assert prepare_snapshot(tmp_path / 'snapshots', engine) == snapshot
 
 
 @pytest.mark.parametrize('relative', [
@@ -101,3 +106,60 @@ def test_added_dependency_in_existing_snapshot_is_rejected(
     (snapshot / 'engine/lib/Extra.dll').write_bytes(b'unexpected effective dependency')
     with pytest.raises(ValueError, match='frozen runtime files changed'):
         prepare_snapshot(tmp_path / 'snapshots', runtime_engine)
+
+
+def test_source_edits_change_snapshot_without_invalidating_semantics(
+    tmp_path: Path, runtime_engine: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from replay import runtime
+
+    dotnet = tmp_path / 'dotnet'
+    dotnet.write_bytes(b'fixed dotnet')
+    source = tmp_path / 'worker.py'
+    source.write_text('# original implementation\n')
+    monkeypatch.setattr(runtime, 'source_files', lambda paths: {'worker.py': source})
+    before = identities(runtime_engine, dotnet=dotnet)
+    first = prepare_snapshot(tmp_path / 'output', runtime_engine)
+    source.write_text('# compatible worker/report edit\n')
+    second = prepare_snapshot(tmp_path / 'output', runtime_engine)
+    assert second != first
+    assert identities(runtime_engine, dotnet=dotnet) == before
+    monkeypatch.setattr(runtime, 'COMPILER_VERSION', 'autospire-replay-compiler-v2')
+    after = identities(runtime_engine, dotnet=dotnet)
+    assert after['compiler'] != before['compiler']
+    assert runtime.verification_identity(after) == runtime.verification_identity(before)
+
+
+@pytest.mark.parametrize('change', ['source', 'addition', 'manifest'])
+def test_manual_version_does_not_hide_frozen_snapshot_corruption(
+    tmp_path: Path, runtime_engine: Path, change: str,
+) -> None:
+    snapshot = prepare_snapshot(tmp_path / 'output', runtime_engine)
+    assert validate_snapshot(snapshot) == snapshot.name
+    if change == 'source':
+        (snapshot / 'snapshot/src/replay/jobs/worker.py').write_text('# altered frozen code')
+    elif change == 'addition':
+        (snapshot / 'snapshot/src/replay/extra.py').write_text('# unexpected module')
+    else:
+        (snapshot / 'snapshot.json').write_text('{}')
+    with pytest.raises(ValueError, match='frozen'):
+        validate_snapshot(snapshot)
+
+
+def test_worker_rejects_modified_snapshot_before_running_compiler(
+    tmp_path: Path, runtime_engine: Path,
+) -> None:
+    import json
+
+    from replay.jobs.worker import execute_job
+    from replay.snapshot import atomic_json
+
+    snapshot = prepare_snapshot(tmp_path / 'output', runtime_engine)
+    (snapshot / 'snapshot/src/replay/compilation/compiler.py').write_text('# corrupt code')
+    job = tmp_path / 'job.json'
+    atomic_json(job, dict(source=dict(run_hash='source'), engine=str(snapshot / 'engine'),
+                          snapshot_identity=snapshot.name))
+    assert execute_job(job) == 0
+    report = json.loads((tmp_path / 'result.json').read_text())
+    assert report['failure_kind'] == 'infrastructure'
+    assert 'frozen runtime files changed' in report['error']

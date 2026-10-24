@@ -250,29 +250,19 @@ for module in (scheduling, runtime, worker, package):
                    check=True, timeout=30)
 
 
-def test_solver_version_changes_build_identity_without_changing_playback(
+def test_solver_version_is_provenance_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime_engine: Path,
 ) -> None:
-    from replay import runtime as artifacts
+    from replay import runtime
 
-    engine = runtime_engine
     dotnet = tmp_path / 'dotnet'
     dotnet.write_bytes(b'fixed runtime')
-    original = artifacts.identities(engine, dotnet=dotnet)
-    version = artifacts.importlib.metadata.version
-    monkeypatch.setattr(artifacts.importlib.metadata, 'version',
+    original = runtime.identities(runtime_engine, dotnet=dotnet)
+    version = runtime.importlib.metadata.version
+    monkeypatch.setattr(runtime.importlib.metadata, 'version',
                         lambda name: 'another-solver' if name == 'z3-solver' else version(name))
-    changed = artifacts.identities(engine, dotnet=dotnet)
-    assert changed['compiler'] != original['compiler']
-    assert artifacts.verification_identity(changed) == artifacts.verification_identity(original)
-
-    def unavailable(name):
-        if name == 'z3-solver':
-            raise artifacts.importlib.metadata.PackageNotFoundError(name)
-        return version(name)
-    monkeypatch.setattr(artifacts.importlib.metadata, 'version', unavailable)
-    absent = artifacts.identities(engine, dotnet=dotnet)
-    assert artifacts.verification_identity(absent) == artifacts.verification_identity(original)
+    assert runtime.identities(runtime_engine, dotnet=dotnet) == original
+    assert runtime.provenance()['z3-solver'] == 'another-solver'
 
 
 @pytest.mark.parametrize('mode', ['auto', 'off', 'fixed'])
@@ -400,6 +390,7 @@ def sql_batch(
         source_count=2, manifests={'test': dict(runs=sources)}))
     monkeypatch.setattr(batch, 'identities', lambda *args, **kwargs: versions)
     monkeypatch.setattr(batch, 'prepare_snapshot', lambda *args: tmp_path / 'snapshot')
+    monkeypatch.setattr(batch, 'validate_snapshot', lambda path: path.name)
     launched: list[str] = []
     fixture = Path(__file__).parents[2] / 'fixtures/replay/ir-v5-nested.json'
 
@@ -562,3 +553,31 @@ def test_batch_reserved_path_names_publish_and_reuse_in_one_database(
     assert all(row['reused'] for row in reused['rows'])
     assert not launched
     assert list(tmp_path.rglob(DATABASE_NAME)) == [output / DATABASE_NAME]
+
+
+@pytest.mark.parametrize('key,value', [('workers', 1), ('worker_timeout', 60),
+                                      ('diagnostics', 'failures'), ('reuse', False)])
+def test_resume_accepts_operational_configuration_changes(
+    tmp_path: Path, sql_batch: tuple[dict[str, object], list[str]], key: str, value: object,
+) -> None:
+    config, launched = sql_batch
+    first = run_batch(config, tmp_path)
+    output = Path(str(config['output']))
+    write_json(output / 'status.json', dict(rows=first['rows'][:1], elapsed_seconds=0))
+    launched.clear()
+    resumed = run_batch(dict(config, **{key: value}), tmp_path, resume=True)
+    expected_launches = ['b'] if key in {'worker_timeout', 'reuse'} else []
+    assert launched == expected_launches
+    assert resumed['rows'][0] == first['rows'][0]
+    old = read_package(Path(first['rows'][1]['package']))
+    new = read_package(Path(resumed['rows'][1]['package']))
+    assert (old['compile_key'] != new['compile_key']) == (key == 'worker_timeout')
+
+
+def test_resume_rejects_changed_replay_semantics(
+    tmp_path: Path, sql_batch: tuple[dict[str, object], list[str]],
+) -> None:
+    config, _ = sql_batch
+    run_batch(config, tmp_path)
+    with pytest.raises(ValueError, match='replay semantics'):
+        run_batch(dict(config, recovery='off'), tmp_path, resume=True)

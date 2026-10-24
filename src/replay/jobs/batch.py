@@ -23,11 +23,27 @@ from replay.jobs.lane import WorkerLane
 from replay.jobs.report import source_report
 from replay.jobs.runs import allocate_run
 from replay.package import read_package
-from replay.runtime import compile_identity, identities, prepare_snapshot, verification_identity
+from replay.runtime import (
+    compile_identity,
+    identities,
+    prepare_snapshot,
+    provenance,
+    validate_snapshot,
+    verification_identity,
+)
 from replay.snapshot import atomic_json
 from replay.source.manifest import check_inputs
 
 RUN_FORMAT = "autospire-ir-batch-v1"
+# These affect dispatch, diagnostics or reuse, not the meaning of completed rows.
+RESUME_RUNTIME_KEYS = frozenset({
+    'workers', 'worker_timeout', 'diagnostics', 'reuse', 'session_reuse',
+    'cache_adjacent', 'probe_cache', 'snapshot_store',
+})
+
+
+def resume_identity(config: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in config.items() if key not in RESUME_RUNTIME_KEYS}
 
 
 def build_report(row: dict[str, Any]) -> dict[str, Any]:
@@ -128,8 +144,8 @@ def _run_locked(config: dict[str, Any], root: Path, *,
     previous_report = read_json(output/'status.json') if resume else None
     if previous_run is not None and (previous_run['identities'] != versions
                                     or previous_run['inputs'] != inputs
-                                    or previous_run['config'] != config):
-        raise ValueError('resume requires unchanged runtime, inputs and saved configuration')
+                                    or resume_identity(previous_run['config']) != resume_identity(config)):
+        raise ValueError('resume requires unchanged runtime, inputs and replay semantics')
     # Keep the existing search budget; reserve a quarter for publication and
     # optional independent replay instead of searching until the hard deadline.
     options = dict(timeout=min(30, config["worker_timeout"]), search_limit=config["search_limit"],
@@ -157,10 +173,15 @@ def _run_locked(config: dict[str, Any], root: Path, *,
                 with history_lock:
                     successes.setdefault(record['source_sha256'], record)
 
-    snapshot = prepare_snapshot(Path(config.get('snapshot_store') or output), Path(config["engine"]))
+    if previous_run is None:
+        snapshot = prepare_snapshot(Path(config.get('snapshot_store') or output), Path(config["engine"]))
+    else:
+        # Continue the same frozen implementation even after compatible source edits.
+        snapshot = Path(previous_run['snapshot'])
+        validate_snapshot(snapshot)
     if previous_run is None:
         write_json(output / "run.json", dict(format=RUN_FORMAT, snapshot=str(snapshot),
-                                         identities=versions, options=options,
+                                         identities=versions, provenance=provenance(), options=options,
                                          config=config, inputs=inputs,
                                          source_count=inputs["source_count"]))
     rows_to_run = [row for manifest in inputs["manifests"].values() for row in manifest["runs"]]
@@ -249,6 +270,7 @@ def _run_locked(config: dict[str, Any], root: Path, *,
         with tempfile.TemporaryDirectory(prefix="ir-worker-", dir=output) as directory:
             work = Path(directory)
             job: dict[str, Any] = dict(source=source, engine=str(snapshot / 'engine'), identities=versions,
+                       snapshot_identity=snapshot.name,
                        compile_key=key, options=dict(job_options))
             if persistent:
                 job['job_id'] = uuid4().hex
@@ -314,6 +336,7 @@ def _run_locked(config: dict[str, Any], root: Path, *,
             job_id = uuid4().hex
             atomic_json(work/'job.json', dict(job_id=job_id, operation='verify', source=source,
                 candidate=task['candidate'], engine=str(snapshot/'engine'), identities=versions,
+                snapshot_identity=snapshot.name,
                 compile_key=task['compile_key'], options=task['options']))
             lane(verification=True).run(work/'job.json', job_id, timeout=task['remaining'])
             row = json.loads((work/'result.json').read_text())

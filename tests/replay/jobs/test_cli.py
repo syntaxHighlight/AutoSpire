@@ -206,3 +206,19 @@ def test_sql_resume_uses_database_configuration(
     monkeypatch.setattr(batch, 'run_batch', resume)
     assert main(['resume', '--output', str(tmp_path), '--no-progress']) == 0
     assert json.loads(capsys.readouterr().out)['sources'] == 1
+
+
+def test_resume_applies_explicit_cli_overrides_to_saved_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved = dict(output=str(tmp_path), marker='saved cohort', workers=3, worker_timeout=30)
+    write_json(tmp_path / 'run.json', dict(format=batch.RUN_FORMAT, config=saved))
+
+    def resume(config: dict[str, object], root: Path, **kwargs: object) -> dict[str, object]:
+        assert config == dict(saved, workers=1, worker_timeout=60)
+        assert kwargs['resume'] is True
+        return dict(output=str(tmp_path), summary=dict(sources=1))
+
+    monkeypatch.setattr(batch, 'run_batch', resume)
+    assert main(['resume', '--output', str(tmp_path), '--workers', '1',
+                 '--worker-timeout', '60', '--no-progress']) == 0

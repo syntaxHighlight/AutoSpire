@@ -11,7 +11,7 @@ from game.engine import EngineClient
 from replay.jobs.report import source_report
 from replay.package import make_package, read_package
 from replay.playback.host import ReplayEngineHost
-from replay.runtime import identities, verification_identity
+from replay.runtime import identities, validate_snapshot, verification_identity
 from replay.snapshot import atomic_json
 
 
@@ -30,6 +30,9 @@ def execute_job(job_path: Path, host: ReplayEngineHost | None = None) -> int:
     report = source_report(source)
     try:
         engine = Path(job["engine"])
+        if 'snapshot_identity' in job:
+            if validate_snapshot(engine.parent) != job['snapshot_identity']:
+                raise ValueError('worker snapshot identity changed')
         versions = identities(engine)
         if versions != job["identities"]:
             raise ValueError("worker snapshot or engine identity changed")

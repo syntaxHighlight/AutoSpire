@@ -61,7 +61,7 @@ def test_result_cache_is_bound_to_all_inference_inputs(
     elif change in identity:
         identity[change] = 'two'
     else:
-        monkeypatch.setattr('replay.snapshot.file_hash', lambda path: 'changed')
+        monkeypatch.setattr('replay.runtime.COMPILER_VERSION', 'changed-semantics')
     initialization.infer_initialization(logs, start, tmp_path, timeout=1,
                                        probe_cache=ProbeCache(tmp_path, identity))
     assert len(calls) == 2
@@ -86,3 +86,20 @@ def test_transient_or_fallback_result_is_not_persisted(
         else:
             initialization.infer_initialization([], {}, tmp_path, timeout=1, probe_cache=cache)
     assert not (tmp_path / 'cache').exists()
+
+
+def test_result_cache_survives_compatible_source_edits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[bool] = []
+
+    def infer(*args: Any, **kwargs: Any) -> tuple[list[str], dict[str, Any]]:
+        calls.append(True)
+        return deepcopy(result())
+
+    monkeypatch.setattr(initialization, '_infer_initialization', infer)
+    cache = ProbeCache(tmp_path, {'engine': 'one'})
+    initialization.infer_initialization([], {}, tmp_path, timeout=1, probe_cache=cache)
+    monkeypatch.setattr('replay.snapshot.file_hash', lambda path: 'compatible-source-edit')
+    assert initialization.infer_initialization([], {}, tmp_path, timeout=1, probe_cache=cache) == result()
+    assert len(calls) == 1
