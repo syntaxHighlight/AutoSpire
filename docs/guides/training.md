@@ -9,7 +9,11 @@
 ## 配置与启动
 
 在 [scene-trace.yaml](../../configs/train/scene-trace.yaml) 中设置 `data.dataset`，并为每次实验指定独立的 `output.directory`。
-模型、优化器和评估参数也在这份配置中。命令行参数会覆盖 YAML 中的对应设置。
+模型、优化器和评估参数也在这份配置中。临时覆盖统一使用可重复的
+`--set canonical.path=value`；例如 `--set runtime.precision=fp32`。旧配置 flags 已移除，
+操作选项（如 `--analyze`、`--measure`）和 `--resume`、`--checkpoint` 继续保留。
+运行 `uv run --project . python -m cli.train --help` 查看精简入口，
+值的写法见[配置覆盖](../reference/training.md#命令行配置覆盖)。
 
 ```sh
 # 参数量分析，无训练数据也可运行

@@ -1,6 +1,7 @@
 """Joint updates preserve each task's denominator across streamed microbatches."""
 
 import json
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -228,14 +229,27 @@ def test_joint_training_checkpoint_resumes_both_tasks(
         raise AssertionError('training must not run offline trajectory validation')
 
     monkeypatch.setattr('training.trainer.evaluate', forbidden_validation)
-    options = ['--dataset', str(tmp_path / 'data'), '--catalog', '', '--device', 'cpu',
-               '--dimension', '8', '--heads', '2', '--trace-heads', '2', '--scene-layers', '1',
-               '--trace-layers', '1', '--summary-tokens', '2', '--threads', '1',
-               '--optimizer', 'adamw', '--batch-size', '2', '--no-eval-enabled',
-               '--no-tensorboard', '--no-trackio', '--precision', precision]
+    options = ['--set', f"data.dataset={tmp_path / 'data'}",
+        '--set', 'data.catalog=""',
+        '--set', 'runtime.device=cpu',
+               '--set', 'model.scene.width=8',
+               '--set', 'model.scene.heads=2',
+               '--set', 'model.trace.sdpa.heads=2',
+               '--set', 'model.scene.layers=1',
+               '--set', 'model.trace.layers=1',
+               '--set', 'model.scene.summary_tokens=2',
+               '--set', 'runtime.cpu_threads=1',
+               '--set', 'optimizer.name=adamw',
+               '--set', 'training.batching.max_trajectories=2',
+               '--set', 'evaluation.enabled=false',
+               '--set', 'logging.tensorboard=false',
+               '--set', 'logging.trackio=false',
+               '--set', f'runtime.precision={precision}']
 
     def run(directory: Path, epochs: int, *, resume: bool = False) -> dict[str, object]:
-        args = parse_args([*options, '--output', str(directory), '--epochs', str(epochs),
+        args = parse_args([*options,
+            '--set', f'output.directory={directory}',
+            '--set', f'training.epochs={epochs}',
                            *(['--resume', 'latest'] if resume else [])])
         assert train(args, inputs, TrainingUI(manage_signals=False)) == 0
         checkpoint: object = torch.load(directory / 'checkpoints/trace-latest.pt',
@@ -249,11 +263,8 @@ def test_joint_training_checkpoint_resumes_both_tasks(
     assert resumed['signature'] == uninterrupted['signature']
     assert isinstance(resumed['signature'], dict)
     assert resumed['signature']['precision'] == precision
-    assert resumed['signature']['compile_query_head'] is False
-    changed = parse_args([*options, '--output', str(tmp_path / 'resumed'), '--epochs', '2',
-                          '--resume', 'latest', '--compile-query-head'])
-    with pytest.raises(ValueError, match='incompatible trace training checkpoint'):
-        train(changed, inputs, TrainingUI(manage_signals=False))
+    assert 'compile_query_head' not in resumed['signature']
+    assert 'compile_targets' not in resumed['signature']
     for directory in ('whole', 'resumed'):
         report = json.loads((tmp_path / directory / 'bootstrap-metrics.json').read_text())
         assert 'validation_runs' not in report
@@ -272,3 +283,28 @@ def test_joint_training_checkpoint_resumes_both_tasks(
     expected = SceneTracePolicy.from_pretrained(tmp_path / 'whole/model')
     for name, value in restored.state_dict().items():
         torch.testing.assert_close(value, expected.state_dict()[name], rtol=0, atol=0)
+
+    # Exercise an additional real joint update with a different runtime target.
+    # Backend compilation has its own numerical tests; this checks resume state.
+    compilation_calls: list[tuple[str, ...]] = []
+
+    def set_targets(policy: SceneTracePolicy, targets: Sequence[str]) -> None:
+        compilation_calls.append(tuple(targets))
+
+    monkeypatch.setattr(SceneTracePolicy, 'set_compilation_targets', set_targets)
+    changed = parse_args([*options, '--set', f"output.directory={tmp_path / 'resumed'}",
+                          '--set', 'training.epochs=3', '--resume', 'latest',
+                          '--set', 'runtime.compile_targets=[query_head]'])
+    assert train(changed, inputs, TrainingUI(manage_signals=False)) == 0
+    continued = torch.load(tmp_path / 'resumed/checkpoints/trace-latest.pt', weights_only=True)
+    assert compilation_calls == [('query_head',)]
+    assert continued['signature'] == resumed['signature']
+    assert continued['global_updates'] > resumed['global_updates']
+    assert continued['epoch'] == 3
+    assert any(not torch.equal(value, resumed['model'][name])
+               for name, value in continued['model'].items())
+    report = json.loads((tmp_path / 'resumed/bootstrap-metrics.json').read_text())
+    assert report['compile_targets'] == ['query_head']
+    assert report['compile_query_head'] is True
+    assert report['epochs'][-1]['action_loss'] > 0
+    assert report['epochs'][-1]['value_loss'] > 0

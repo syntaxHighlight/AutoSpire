@@ -68,11 +68,23 @@ def workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         raise AssertionError('training invoked offline validation')
 
     monkeypatch.setattr(trainer, 'evaluate', forbidden_evaluate)
-    args = ['--dataset', str(source), '--output', str(output), '--catalog', '',
-            '--dimension', '8', '--heads', '2', '--trace-heads', '2',
-            '--scene-layers', '1', '--trace-layers', '1', '--summary-tokens', '2',
-            '--threads', '2', '--optimizer', 'muon', '--epochs', '2', '--batch-size', '2',
-            '--eval-games', '1', '--eval-workers', '2', '--no-tensorboard', '--no-trackio']
+    args = ['--set', f'data.dataset={source}',
+        '--set', f'output.directory={output}',
+        '--set', 'data.catalog=""',
+            '--set', 'model.scene.width=8',
+            '--set', 'model.scene.heads=2',
+            '--set', 'model.trace.sdpa.heads=2',
+            '--set', 'model.scene.layers=1',
+            '--set', 'model.trace.layers=1',
+            '--set', 'model.scene.summary_tokens=2',
+            '--set', 'runtime.cpu_threads=2',
+            '--set', 'optimizer.name=muon',
+            '--set', 'training.epochs=2',
+            '--set', 'training.batching.max_trajectories=2',
+            '--set', 'evaluation.games_per_character=1',
+            '--set', 'evaluation.engine_workers=2',
+            '--set', 'logging.tensorboard=false',
+            '--set', 'logging.trackio=false']
     return source, output, args
 
 
@@ -80,14 +92,19 @@ def test_low_budget_prefetch_preserves_training_weights(
     workflow: tuple[Path, Path, list[str]],
 ) -> None:
     _, output, args = workflow
-    reduced = args + ['--epochs', '1', '--batch-size', '1', '--no-eval-enabled',
-                      '--scene-batch-size', '2', '--scene-entity-slots', '256',
-                      '--scene-attention-cells', '32768', '--threads', '1']
-    assert train.main(reduced + ['--data-workers', '0']) == 0
+    reduced = args + ['--set', 'training.epochs=1',
+        '--set', 'training.batching.max_trajectories=1',
+        '--set', 'evaluation.enabled=false',
+                      '--set', 'runtime.scene_batching.max_scenes=2',
+                      '--set', 'runtime.scene_batching.max_entity_slots=256',
+                      '--set', 'runtime.scene_batching.max_attention_cells=32768',
+                      '--set', 'runtime.cpu_threads=1']
+    assert train.main(reduced + ['--set', 'training.loader.workers=0']) == 0
     baseline = torch.load(output / 'checkpoints/trace-latest.pt', weights_only=True)
     prefetched_output = output.with_name('prefetched')
-    assert train.main(reduced + ['--output', str(prefetched_output), '--data-workers', '1',
-                                 '--prefetch-factor', '1']) == 0
+    assert train.main(reduced + ['--set', f'output.directory={prefetched_output}',
+        '--set', 'training.loader.workers=1',
+                                 '--set', 'training.loader.prefetch_batches=1']) == 0
     prefetched = torch.load(prefetched_output / 'checkpoints/trace-latest.pt', weights_only=True)
     assert baseline['global_updates'] == prefetched['global_updates'] == 2
     assert baseline['position'] == prefetched['position']
@@ -228,17 +245,18 @@ def test_interrupted_games_resume_before_training_and_preserve_global_update_ste
 
 
 @pytest.mark.parametrize('changed,expected_games', [
-    (['--eval-timeout', '900', '--eval-request-timeout', '15'], 5),
-    (['--eval-games', '2'], 10),
-    (['--eval-every-epochs', '2'], 0),
-    (['--no-eval-enabled'], 0),
+    (['--set', 'evaluation.timeout_seconds=900',
+        '--set', 'evaluation.request_timeout_seconds=15'], 5),
+    (['--set', 'evaluation.games_per_character=2'], 10),
+    (['--set', 'evaluation.every_epochs=2'], 0),
+    (['--set', 'evaluation.enabled=false'], 0),
 ])
 def test_interrupted_games_accept_new_evaluation_config_without_repeating_training(
     workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
     changed: list[str], expected_games: int,
 ) -> None:
     _, output, args = workflow
-    args += ['--epochs', '1']
+    args += ['--set', 'training.epochs=1']
     games = NativeGames([], interrupt_once=True)
     monkeypatch.setattr(game_evaluation, 'evaluate_games', games.evaluate)
     assert train.main(args) == 130
@@ -279,7 +297,7 @@ def test_independent_evaluate_uses_requested_epoch_checkpoint_without_training(
     workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _, output, args = workflow
-    assert train.main(args + ['--no-eval-enabled']) == 0
+    assert train.main(args + ['--set', 'evaluation.enabled=false']) == 0
     checkpoint = output / 'checkpoints' / 'trace-epoch-0001.pt'
     latest = output / 'checkpoints' / 'trace-latest.pt'
     original_files = {path: path.read_bytes() for path in (
@@ -310,8 +328,8 @@ def test_resume_accepts_original_v6_sdpa_checkpoint_and_keeps_optimizer_progress
     workflow: tuple[Path, Path, list[str]],
 ) -> None:
     _, output, args = workflow
-    args += ['--no-eval-enabled']
-    assert train.main(args + ['--epochs', '1']) == 0
+    args += ['--set', 'evaluation.enabled=false']
+    assert train.main(args + ['--set', 'training.epochs=1']) == 0
     checkpoint = output / 'checkpoints' / 'trace-latest.pt'
     state = torch.load(checkpoint, weights_only=True)
     for name in ('trace_backend', 'gdn2_heads', 'gdn2_key_dimension',
@@ -320,8 +338,9 @@ def test_resume_accepts_original_v6_sdpa_checkpoint_and_keeps_optimizer_progress
         del state['report']['config'][name]
     torch.save(state, checkpoint)
 
-    assert train.main(args + ['--epochs', '2', '--resume', 'latest',
-                             '--data-workers', '1', '--prefetch-factor', '1']) == 0
+    assert train.main(args + ['--set', 'training.epochs=2', '--resume', 'latest',
+                             '--set', 'training.loader.workers=1',
+                             '--set', 'training.loader.prefetch_batches=1']) == 0
     resumed = torch.load(checkpoint, weights_only=True)
     assert resumed['epoch'] == resumed['global_updates'] == 2
     assert resumed['report']['epochs'][0] == state['report']['epochs'][0]
@@ -333,7 +352,8 @@ def test_evaluate_accepts_original_v6_sdpa_checkpoint_without_changing_training_
     workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _, output, args = workflow
-    assert train.main(args + ['--no-eval-enabled', '--epochs', '1']) == 0
+    assert train.main(args + ['--set', 'evaluation.enabled=false',
+        '--set', 'training.epochs=1']) == 0
     checkpoint = output / 'checkpoints' / 'trace-latest.pt'
     state = torch.load(checkpoint, weights_only=True)
     for name in ('trace_backend', 'gdn2_heads', 'gdn2_key_dimension',
@@ -359,8 +379,10 @@ def test_canonical_resume_preserves_legacy_heads_and_token_accumulation(
     workflow: tuple[Path, Path, list[str]],
 ) -> None:
     _, output, args = workflow
-    args += ['--no-eval-enabled', '--epochs', '1', '--accumulation-tokens', '128',
-             '--accumulation-steps', '3']
+    args += ['--set', 'evaluation.enabled=false',
+        '--set', 'training.epochs=1',
+        '--set', 'training.accumulation.mode=tokens',
+        '--set', 'training.accumulation.target=128']
     assert train.main(args) == 0
     checkpoint = output / 'checkpoints/trace-latest.pt'
     saved = torch.load(checkpoint, weights_only=True)
@@ -371,8 +393,9 @@ def test_canonical_resume_preserves_legacy_heads_and_token_accumulation(
     torch.save(saved, checkpoint)
     canonical = output / 'canonical.yaml'
     canonical.write_text(yaml.safe_dump(resolved_config(parse_args(
-        args + ['--action-heads', '2']))))
-    assert train.main(['--config', str(canonical), '--epochs', '2', '--resume', 'latest']) == 0
+        args + ['--set', 'model.action_head.heads=2']))))
+    assert train.main(['--config', str(canonical),
+        '--set', 'training.epochs=2', '--resume', 'latest']) == 0
     resumed = torch.load(checkpoint, weights_only=True)
     assert resumed['epoch'] == resumed['global_updates'] == 2
     assert resumed['report']['epochs'][0] == saved['report']['epochs'][0]
@@ -386,7 +409,7 @@ def test_action_head_count_change_rejected_before_training_or_evaluation(
     workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch, operation: str,
 ) -> None:
     _, output, args = workflow
-    args += ['--no-eval-enabled', '--epochs', '1']
+    args += ['--set', 'evaluation.enabled=false', '--set', 'training.epochs=1']
     assert train.main(args) == 0
     checkpoint = output / 'checkpoints/trace-latest.pt'
     original = {path: path.read_bytes() for path in (
@@ -401,7 +424,7 @@ def test_action_head_count_change_rejected_before_training_or_evaluation(
     error = ('incompatible trace training checkpoint' if operation == 'resume' else
              'evaluation model configuration differs from checkpoint')
     with pytest.raises(ValueError, match=error):
-        train.main(args + ['--action-heads', '1', *selection])
+        train.main(args + ['--set', 'model.action_head.heads=1', *selection])
     assert all(path.read_bytes() == contents for path, contents in original.items())
 
 
@@ -412,9 +435,13 @@ def test_training_checkpoints_reject_other_trace_backend_without_writes_or_engin
     backend: str, operation: str,
 ) -> None:
     _, output, args = workflow
-    args += ['--no-eval-enabled', '--epochs', '1', '--trace-backend', backend,
-             '--gdn2-heads', '2', '--gdn2-key-dimension', '3', '--gdn2-value-dimension', '4',
-             '--gdn2-chunk-size', '2']
+    args += ['--set', 'evaluation.enabled=false',
+        '--set', 'training.epochs=1',
+        '--set', f'model.trace.backend={backend}',
+             '--set', 'model.trace.gdn2.heads=2',
+             '--set', 'model.trace.gdn2.key_width=3',
+             '--set', 'model.trace.gdn2.value_width=4',
+             '--set', 'model.trace.gdn2.chunk_size=2']
     assert train.main(args) == 0
     checkpoint = output / 'checkpoints' / 'trace-latest.pt'
     state = torch.load(checkpoint, weights_only=True)
@@ -437,7 +464,7 @@ def test_training_checkpoints_reject_other_trace_backend_without_writes_or_engin
     error = ('incompatible trace training checkpoint' if operation == 'resume' else
              'evaluation model configuration differs from checkpoint')
     with pytest.raises(ValueError, match=error):
-        train.main(args + ['--trace-backend', other, *selection])
+        train.main(args + ['--set', f'model.trace.backend={other}', *selection])
     assert all(path.read_bytes() == contents for path, contents in original.items())
 
 
@@ -446,7 +473,7 @@ def test_runtime_flexibility_still_rejects_incompatible_training_state(
     workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch, changed: str,
 ) -> None:
     _, output, args = workflow
-    args += ['--no-eval-enabled', '--epochs', '1']
+    args += ['--set', 'evaluation.enabled=false', '--set', 'training.epochs=1']
     assert train.main(args) == 0
     checkpoint = output / 'checkpoints/trace-latest.pt'
     state = torch.load(checkpoint, weights_only=True)
@@ -468,7 +495,7 @@ def test_runtime_flexibility_still_rejects_incompatible_training_state(
     monkeypatch.setattr(trainer, 'update', forbidden)
     monkeypatch.setattr(game_evaluation, 'prepare_engine', forbidden)
     with pytest.raises(ValueError, match='incompatible trace training checkpoint'):
-        train.main(args + ['--resume', 'latest', '--eval-enabled'])
+        train.main(args + ['--resume', 'latest', '--set', 'evaluation.enabled=true'])
     assert all(path.read_bytes() == contents for path, contents in before.items())
 
 
@@ -477,7 +504,7 @@ def test_finalize_resume_does_not_repeat_updates_or_completed_games(
     workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch, saved_phase: str,
 ) -> None:
     _, output, args = workflow
-    args += ['--epochs', '1']
+    args += ['--set', 'training.epochs=1']
     games = NativeGames([])
     monkeypatch.setattr(game_evaluation, 'evaluate_games', games.evaluate)
     original_save = trainer._atomic_checkpoint
@@ -509,8 +536,9 @@ def test_finalize_resume_does_not_repeat_updates_or_completed_games(
     monkeypatch.setattr(trainer, 'update', forbidden)
     monkeypatch.setattr(game_evaluation, 'run_games', forbidden)
     monkeypatch.setattr(game_evaluation, 'prepare_engine', forbidden)
-    assert train.main(args + ['--resume', 'latest', '--eval-games', '2',
-                             '--eval-every-epochs', '3', '--eval-timeout', '900']) == 0
+    assert train.main(args + ['--resume', 'latest', '--set', 'evaluation.games_per_character=2',
+                             '--set', 'evaluation.every_epochs=3',
+                             '--set', 'evaluation.timeout_seconds=900']) == 0
     completed = torch.load(checkpoint, weights_only=True)
     report = json.loads((output / 'bootstrap-metrics.json').read_text())
     assert json.loads(json.dumps(completed['report'])) == report
@@ -532,7 +560,7 @@ def test_incompatible_workflow_or_phase_is_rejected_without_writes_or_engine_lau
     field: str, value: str | None, error: str,
 ) -> None:
     _, output, args = workflow
-    args += ['--no-eval-enabled', '--epochs', '1']
+    args += ['--set', 'evaluation.enabled=false', '--set', 'training.epochs=1']
     assert train.main(args) == 0
     checkpoint = output / 'checkpoints' / 'trace-latest.pt'
     state = torch.load(checkpoint, weights_only=True)
@@ -553,7 +581,7 @@ def test_incompatible_workflow_or_phase_is_rejected_without_writes_or_engine_lau
     monkeypatch.setattr(game_evaluation, 'prepare_engine', forbidden)
     monkeypatch.setattr(trainer, 'update', forbidden)
     with pytest.raises(ValueError, match=error):
-        train.main(args + ['--eval-enabled', '--resume', 'latest'])
+        train.main(args + ['--set', 'evaluation.enabled=true', '--resume', 'latest'])
     assert all(path.read_bytes() == contents for path, contents in original.items())
 
 
@@ -632,7 +660,9 @@ def test_mid_epoch_evaluation_resumes_before_next_update_and_records_both_rounds
     resume_rounds: int,
 ) -> None:
     _, output, args = workflow
-    args += ['--epochs', '1', '--batch-size', '1', '--eval-rounds-per-epoch', '2']
+    args += ['--set', 'training.epochs=1',
+        '--set', 'training.batching.max_trajectories=1',
+        '--set', 'evaluation.rounds_per_epoch=2']
     events: list[str] = []
     games = NativeGames(events, interrupt_once=True)
     monkeypatch.setattr(game_evaluation, 'evaluate_games', games.evaluate)
@@ -657,7 +687,7 @@ def test_mid_epoch_evaluation_resumes_before_next_update_and_records_both_rounds
     before_resume = len(games.starts)
     events.clear()
     assert train.main(args + ['--resume', 'latest',
-                             '--eval-rounds-per-epoch', str(resume_rounds)]) == 0
+                             '--set', f'evaluation.rounds_per_epoch={resume_rounds}']) == 0
     assert events == ['games:0001', 'train', 'games:0001']
     assert len(games.starts) - before_resume == 9
     assert games.closed == len(games.starts)
@@ -676,7 +706,9 @@ def test_completed_mid_epoch_round_is_not_repeated_after_checkpoint_resume(
     workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _, output, args = workflow
-    args += ['--epochs', '1', '--batch-size', '1', '--eval-rounds-per-epoch', '2']
+    args += ['--set', 'training.epochs=1',
+        '--set', 'training.batching.max_trajectories=1',
+        '--set', 'evaluation.rounds_per_epoch=2']
     games = NativeGames([])
     monkeypatch.setattr(game_evaluation, 'evaluate_games', games.evaluate)
     original_save = trainer._atomic_checkpoint
@@ -703,8 +735,11 @@ def test_evaluation_rounds_respect_epoch_interval_and_accumulation_boundaries(
     _, output, args = workflow
     games = NativeGames([])
     monkeypatch.setattr(game_evaluation, 'evaluate_games', games.evaluate)
-    assert train.main(args + ['--batch-size', '1', '--accumulation-steps', '2',
-                             '--eval-rounds-per-epoch', '5', '--eval-every-epochs', '2']) == 0
+    assert train.main(args + ['--set', 'training.batching.max_trajectories=1',
+        '--set', 'training.accumulation.mode=microbatches',
+        '--set', 'training.accumulation.target=2',
+                             '--set', 'evaluation.rounds_per_epoch=5',
+                             '--set', 'evaluation.every_epochs=2']) == 0
     state = torch.load(output / 'checkpoints/trace-latest.pt', weights_only=True)
     first, second = state['report']['epochs']
     assert first['autonomous_evaluations'] == []
@@ -718,8 +753,10 @@ def test_mid_epoch_evaluation_preserves_training_weights_rng_and_mode(
     workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _, output, args = workflow
-    args += ['--epochs', '1', '--batch-size', '1', '--eval-rounds-per-epoch', '2']
-    assert train.main(args + ['--no-eval-enabled']) == 0
+    args += ['--set', 'training.epochs=1',
+        '--set', 'training.batching.max_trajectories=1',
+        '--set', 'evaluation.rounds_per_epoch=2']
+    assert train.main(args + ['--set', 'evaluation.enabled=false']) == 0
     baseline = torch.load(output / 'checkpoints/trace-latest.pt', weights_only=True)
     games = NativeGames([])
 
@@ -741,7 +778,7 @@ def test_mid_epoch_evaluation_preserves_training_weights_rng_and_mode(
 
     monkeypatch.setattr(game_evaluation, 'evaluate_games', consuming_evaluate)
     evaluated_output = output.with_name('evaluated')
-    assert train.main(args + ['--output', str(evaluated_output)]) == 0
+    assert train.main(args + ['--set', f'output.directory={evaluated_output}']) == 0
     actual = torch.load(evaluated_output / 'checkpoints/trace-latest.pt', weights_only=True)
     assert actual['python_rng'] == baseline['python_rng']
     torch.testing.assert_close(actual['rng'], baseline['rng'], rtol=0, atol=0)
@@ -754,7 +791,7 @@ def test_legacy_checkpoint_without_round_state_resumes_partial_evaluation(
     workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _, output, args = workflow
-    args += ['--epochs', '1']
+    args += ['--set', 'training.epochs=1']
     games = NativeGames([], interrupt_once=True)
     monkeypatch.setattr(game_evaluation, 'evaluate_games', games.evaluate)
     assert train.main(args) == 130
@@ -767,7 +804,7 @@ def test_legacy_checkpoint_without_round_state_resumes_partial_evaluation(
     legacy_directory = journal.parent.with_name(f'epoch-0001-{identity}-{suite}')
     journal.parent.rename(legacy_directory)
     before_resume = len(games.starts)
-    assert train.main(args + ['--resume', 'latest', '--eval-rounds-per-epoch', '2']) == 0
+    assert train.main(args + ['--resume', 'latest', '--set', 'evaluation.rounds_per_epoch=2']) == 0
     assert len(games.starts) - before_resume == 4
     state = torch.load(checkpoint, weights_only=True)
     assert state['global_updates'] == 1
@@ -780,7 +817,9 @@ def test_independent_evaluation_resumes_pending_round_after_skipped_update(
     workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _, output, args = workflow
-    args += ['--epochs', '1', '--batch-size', '1', '--eval-rounds-per-epoch', '2']
+    args += ['--set', 'training.epochs=1',
+        '--set', 'training.batching.max_trajectories=1',
+        '--set', 'evaluation.rounds_per_epoch=2']
     games = NativeGames([])
     original_update = trainer.update
     updates = 0

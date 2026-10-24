@@ -10,7 +10,7 @@ from training.config import parse_args, resolved_config
 
 def test_example_yaml_cli_override_and_resolved_roundtrip(tmp_path: Path) -> None:
     example = Path(__file__).resolve().parents[2] / "configs/train/scene-trace.yaml"
-    args = parse_args(["--config", str(example), "--dataset", str(tmp_path)])
+    args = parse_args(["--config", str(example), '--set', f'data.dataset={tmp_path}'])
     assert args.architecture == "scene-trace"
     example_model = yaml.safe_load(example.read_text())["model"]
     assert (args.scene_loops, args.trace_loops) == (
@@ -20,7 +20,9 @@ def test_example_yaml_cli_override_and_resolved_roundtrip(tmp_path: Path) -> Non
         example_model["trace"]["layers"])
     assert args.summary_tokens == example_model["scene"]["summary_tokens"]
     override = parse_args([
-        "--config", str(example), "--dataset", str(tmp_path), "--scene-loops", "3",
+        "--config", str(example),
+            '--set', f'data.dataset={tmp_path}',
+            '--set', 'model.scene.repeats=3',
     ])
     assert override.scene_loops == 3
     resolved = resolved_config(override)
@@ -36,7 +38,7 @@ def test_invalid_yaml_loop_count(tmp_path: Path, value: str, field: str) -> None
     config = tmp_path / "invalid.yaml"
     config.write_text(f"trace:\n  architecture: scene-trace\nmodel:\n  {field}: {value}\n")
     with pytest.raises(SystemExit):
-        parse_args(["--config", str(config), "--dataset", str(tmp_path)])
+        parse_args(["--config", str(config), '--set', f'data.dataset={tmp_path}'])
 
 
 @pytest.mark.parametrize("field", ["scene_loops", "trace_loops"])
@@ -44,7 +46,9 @@ def test_invalid_yaml_loop_count(tmp_path: Path, value: str, field: str) -> None
 def test_invalid_cli_loop_count(tmp_path: Path, value: str, field: str) -> None:
     with pytest.raises(SystemExit):
         parse_args([
-            "--dataset", str(tmp_path), "--architecture", "scene-trace", "--" + field.replace("_", "-"), value,
+            '--set', f'data.dataset={tmp_path}',
+            '--set', 'model.architecture=scene-trace',
+            '--set', f'model.{field.split("_")[0]}.repeats={value}',
         ])
 
 
@@ -52,8 +56,8 @@ def test_invalid_cli_loop_count(tmp_path: Path, value: str, field: str) -> None:
 def test_layer_configuration_overrides_yaml(tmp_path: Path, field: str) -> None:
     config = tmp_path / "layers.yaml"
     config.write_text(yaml.safe_dump({"model": {field: 3}}))
-    base = ["--dataset", str(tmp_path), "--config", str(config)]
+    base = ['--set', f'data.dataset={tmp_path}', "--config", str(config)]
     assert getattr(parse_args(base), field) == 3
-    flag = "--" + field.replace("_", "-")
-    args = parse_args([*base, flag, "4"])
+    path = f'model.{field.split("_")[0]}.layers'
+    args = parse_args([*base, '--set', f'{path}=4'])
     assert resolved_config(args)["model"][field.split("_")[0]]["layers"] == 4

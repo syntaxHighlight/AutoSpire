@@ -14,23 +14,23 @@ from training.trainer import evaluate, update
 
 
 def test_precision_configuration_defaults_and_yaml_override(tmp_path: Path) -> None:
-    assert parse_args(['--dataset', str(tmp_path)]).precision == 'fp32'
+    assert parse_args(['--set', f'data.dataset={tmp_path}']).precision == 'fp32'
     config = tmp_path / 'training.yaml'
     config.write_text('training:\n  precision: bf16\n')
-    args = parse_args(['--dataset', str(tmp_path), '--config', str(config)])
+    args = parse_args(['--set', f'data.dataset={tmp_path}', '--config', str(config)])
     assert args.precision == 'bf16'
     saved = tmp_path / 'resolved.yaml'
     saved.write_text(json.dumps(resolved_config(args)))
     assert resolved_config(parse_args(['--config', str(saved)])) == resolved_config(args)
     assert parse_args([]).precision == 'bf16'
     assert resolved_config(args)['runtime']['precision'] == 'bf16'
-    assert parse_args(['--dataset', str(tmp_path), '--config', str(config),
-                       '--precision', 'fp32']).precision == 'fp32'
+    assert parse_args(['--set', f'data.dataset={tmp_path}', '--config', str(config),
+                       '--set', 'runtime.precision=fp32']).precision == 'fp32'
     with pytest.raises(SystemExit):
-        parse_args(['--dataset', str(tmp_path), '--precision', 'fp16'])
+        parse_args(['--set', f'data.dataset={tmp_path}', '--set', 'runtime.precision=fp16'])
     config.write_text('training:\n  precision: fp16\n')
     with pytest.raises(SystemExit):
-        parse_args(['--dataset', str(tmp_path), '--config', str(config)])
+        parse_args(['--set', f'data.dataset={tmp_path}', '--config', str(config)])
 
 
 @pytest.mark.parametrize('checkpointing', [False, True])

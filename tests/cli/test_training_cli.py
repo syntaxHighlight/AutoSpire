@@ -59,8 +59,8 @@ def test_training_entry_applies_overrides_without_mutating_process_argv(
 
     monkeypatch.setattr(train, 'run', run)
     original = list(sys.argv)
-    assert train.main(['--config', str(config), '--output', str(tmp_path),
-                       '--device', 'cpu', '--resume']) == 0
+    assert train.main(['--config', str(config), '--set', f'output.directory={tmp_path}',
+                       '--set', 'runtime.device=cpu', '--resume']) == 0
     assert len(calls) == 1
     assert calls[0].device == 'cpu'
     assert calls[0].dataset == Path('data/source')
@@ -70,7 +70,7 @@ def test_training_entry_applies_overrides_without_mutating_process_argv(
 
 
 def test_explicit_dataset_uses_parser_defaults(tmp_path: Path) -> None:
-    args = parse_args(['--dataset', str(tmp_path), '--resume', 'point.pt'])
+    args = parse_args(['--set', f'data.dataset={tmp_path}', '--resume', 'point.pt'])
     assert args.config is None
     assert args.dataset == args.output == tmp_path
     assert args.resume == 'point.pt'
@@ -79,7 +79,8 @@ def test_explicit_dataset_uses_parser_defaults(tmp_path: Path) -> None:
     assert set(resolved_config(args)['data']) == {'dataset', 'catalog'}
     assert not hasattr(args, 'validation_fraction')
     assert not hasattr(args, 'split_seed')
-    assert not parse_args(['--dataset', str(tmp_path), '--no-eval-enabled']).eval_enabled
+    assert not parse_args(['--set', f'data.dataset={tmp_path}',
+        '--set', 'evaluation.enabled=false']).eval_enabled
 
 
 @pytest.mark.parametrize('key,value', [('validation_fraction', '0.2'), ('split_seed', '42')])
@@ -87,7 +88,7 @@ def test_removed_split_options_are_rejected_in_cli_and_yaml(
     tmp_path: Path, key: str, value: str,
 ) -> None:
     with pytest.raises(SystemExit):
-        parse_args(['--dataset', str(tmp_path), '--' + key.replace('_', '-'), value])
+        parse_args(['--set', f'data.dataset={tmp_path}', '--' + key.replace('_', '-'), value])
     config = tmp_path / 'obsolete.yaml'
     config.write_text(f'data:\n  dataset: data/source\n  {key}: {value}\n')
     with pytest.raises(ValueError, match=f'Unknown configuration field: data.{key}'):
@@ -101,16 +102,17 @@ def test_trace_batching_yaml_and_cli_overrides(tmp_path: Path) -> None:
     config.write_text('data:\n  dataset: data/source\ntrace:\n  bucket_size: 128\n'
                       '  batch_tokens: 4096\n  accumulation_tokens: 16384\n'
                       'training:\n  batch_size: 8\n')
-    args = parse_args(['--config', str(config), '--batch-tokens', '2048',
-                       '--accumulation-tokens', '0', '--accumulation-steps', '3'])
+    args = parse_args(['--config', str(config), '--set', 'training.batching.max_padded_tokens=2048',
+                       '--set', 'training.accumulation.mode=microbatches',
+                       '--set', 'training.accumulation.target=3'])
     assert (args.bucket_size, args.batch_tokens, args.batch_size) == (128, 2048, 8)
     assert (args.accumulation_tokens, args.accumulation_steps) == (0, 3)
 
 
-@pytest.mark.parametrize('option', ['--bucket-size', '--batch-tokens', '--accumulation-tokens'])
-def test_negative_batching_settings_are_rejected(option: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize('path', ['training.batching.length_bucket_size', 'training.batching.max_padded_tokens', 'training.accumulation.target'])
+def test_negative_batching_settings_are_rejected(path: str, tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
-        parse_args(['--dataset', str(tmp_path), option, '-1'])
+        parse_args(['--set', f'data.dataset={tmp_path}', '--set', f'{path}=-1'])
 
 
 def test_default_training_uses_the_current_trace_configuration() -> None:
@@ -135,40 +137,43 @@ def test_scene_batching_config_and_cli_overrides(tmp_path: Path) -> None:
     config.write_text('data:\n  dataset: data/source\ntraining:\n'
                       '  scene_batch_size: 7\n  scene_entity_slots: 1234\n'
                       '  scene_attention_cells: 56789\n')
-    args = parse_args(['--config', str(config), '--scene-batch-size', '5'])
+    args = parse_args(['--config', str(config), '--set', 'runtime.scene_batching.max_scenes=5'])
     assert (args.scene_batch_size, args.scene_entity_slots, args.scene_attention_cells) == (
         5, 1234, 56789)
     assert load_config(config)['scene_attention_cells'] == 56789
 
 
 def test_data_loader_config_defaults_and_cli_overrides(tmp_path: Path) -> None:
-    defaults = parse_args(['--dataset', str(tmp_path)])
+    defaults = parse_args(['--set', f'data.dataset={tmp_path}'])
     assert defaults.data_workers == 0
     assert defaults.prefetch_factor == 1
     config = tmp_path / 'loader.yaml'
     config.write_text('data:\n  dataset: data/source\ntraining:\n'
                       '  data_workers: 2\n  prefetch_factor: 3\n')
-    args = parse_args(['--config', str(config), '--data-workers', '1', '--prefetch-factor', '4'])
+    args = parse_args(['--config', str(config),
+        '--set', 'training.loader.workers=1',
+        '--set', 'training.loader.prefetch_batches=4'])
     assert (args.data_workers, args.prefetch_factor) == (1, 4)
     assert resolved_config(args)['training']['loader']['workers'] == 1
 
 
 @pytest.mark.parametrize('options', [
-    ['--data-workers', '-1'], ['--prefetch-factor', '0'],
+    ['--set', 'training.loader.workers=-1'], ['--set', 'training.loader.prefetch_batches=0'],
 ])
 def test_invalid_data_loader_settings_are_rejected(
     options: list[str], tmp_path: Path,
 ) -> None:
     with pytest.raises(SystemExit):
-        parse_args(['--dataset', str(tmp_path), *options])
+        parse_args(['--set', f'data.dataset={tmp_path}', *options])
 
 
-@pytest.mark.parametrize('option', [
-    '--scene-batch-size', '--scene-entity-slots', '--scene-attention-cells',
+@pytest.mark.parametrize('path', [
+    'runtime.scene_batching.max_scenes', 'runtime.scene_batching.max_entity_slots',
+    'runtime.scene_batching.max_attention_cells',
 ])
-def test_scene_batching_budgets_must_be_positive(option: str, tmp_path: Path) -> None:
+def test_scene_batching_budgets_must_be_positive(path: str, tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
-        parse_args(['--dataset', str(tmp_path), option, '0'])
+        parse_args(['--set', f'data.dataset={tmp_path}', '--set', f'{path}=0'])
 
 
 @pytest.mark.parametrize('field', [
@@ -185,20 +190,20 @@ def test_checkpoint_frequency_and_retention_config_override(tmp_path: Path) -> N
     config = tmp_path / 'checkpoint-config.yaml'
     config.write_text('data:\n  dataset: data/source\ncheckpoint:\n'
                       '  every_steps: 0\n  keep_last: 5\n')
-    args = parse_args(['--config', str(config), '--checkpoint-every-steps', '17',
-                       '--checkpoint-keep-last', '2'])
+    args = parse_args(['--config', str(config), '--set', 'checkpoint.every_updates=17',
+                       '--set', 'checkpoint.keep_last=2'])
     assert (args.checkpoint_every_steps, args.checkpoint_keep_last) == (17, 2)
     assert resolved_config(args)['checkpoint']['keep_last'] == 2
 
 
 @pytest.mark.parametrize('option,value', [
-    ('--checkpoint-every-steps', '-1'), ('--checkpoint-keep-last', '0'),
+    ('--set', 'checkpoint.every_updates=-1'), ('--set', 'checkpoint.keep_last=0'),
 ])
 def test_invalid_checkpoint_settings_are_rejected(
     option: str, value: str, tmp_path: Path,
 ) -> None:
     with pytest.raises(SystemExit):
-        parse_args(['--dataset', str(tmp_path), option, value])
+        parse_args(['--set', f'data.dataset={tmp_path}', option, value])
 
 
 def test_nonpositive_checkpoint_retention_yaml_is_rejected(tmp_path: Path) -> None:
@@ -209,15 +214,15 @@ def test_nonpositive_checkpoint_retention_yaml_is_rejected(tmp_path: Path) -> No
 
 
 def test_measure_options_are_independent_and_validated(tmp_path: Path) -> None:
-    defaults = parse_args(['--dataset', str(tmp_path), '--measure'])
+    defaults = parse_args(['--set', f'data.dataset={tmp_path}', '--measure'])
     assert (defaults.measure_warmup, defaults.measure_steps,
             defaults.measure_memory_interval_ms) == (1, 3, 10.0)
-    measured = parse_args(['--dataset', str(tmp_path), '--measure', '--measure-warmup', '0',
+    measured = parse_args(['--set', f'data.dataset={tmp_path}', '--measure', '--measure-warmup', '0',
                            '--measure-steps', '2', '--measure-memory-interval-ms', '2.5'])
     assert (measured.measure_warmup, measured.measure_steps,
             measured.measure_memory_interval_ms) == (0, 2, 2.5)
     with pytest.raises(SystemExit):
-        parse_args(['--dataset', str(tmp_path), '--measure-warmup', '0'])
+        parse_args(['--set', f'data.dataset={tmp_path}', '--measure-warmup', '0'])
 
 
 @pytest.mark.parametrize('option,value', [
@@ -229,24 +234,27 @@ def test_invalid_measure_settings_are_rejected(
     option: str, value: str, tmp_path: Path,
 ) -> None:
     with pytest.raises(SystemExit):
-        parse_args(['--dataset', str(tmp_path), '--measure', option, value])
+        parse_args(['--set', f'data.dataset={tmp_path}', '--measure', option, value])
 
 
 def test_live_dashboard_configuration_and_override(tmp_path: Path) -> None:
-    assert parse_args(['--dataset', str(tmp_path)]).live_dashboard
+    assert parse_args(['--set', f'data.dataset={tmp_path}']).live_dashboard
     config = tmp_path / 'dashboard.yaml'
     config.write_text(f'data:\n  dataset: {tmp_path}\nlogging:\n  live_dashboard: false\n')
     args = parse_args(['--config', str(config)])
     assert not args.live_dashboard
     assert resolved_config(args)['logging']['live_dashboard'] is False
-    assert parse_args(['--config', str(config), '--live-dashboard']).live_dashboard
-    assert not parse_args(['--dataset', str(tmp_path), '--no-live-dashboard']).live_dashboard
+    assert parse_args(['--config', str(config),
+        '--set', 'logging.live_dashboard=true']).live_dashboard
+    assert not parse_args(['--set', f'data.dataset={tmp_path}',
+        '--set', 'logging.live_dashboard=false']).live_dashboard
 
 
 @pytest.mark.parametrize('options,expected', [
-    (['--trackio'], True), (['--trackio', '--no-live-dashboard'], False),
-    (['--no-trackio'], False), (['--trackio', '--analyze'], False),
-    (['--trackio', '--measure'], False), (['--trackio', '--evaluate'], False),
+    (['--set', 'logging.trackio=true'], True), (['--set', 'logging.trackio=true',
+        '--set', 'logging.live_dashboard=false'], False),
+    (['--set', 'logging.trackio=false'], False), (['--set', 'logging.trackio=true', '--analyze'], False),
+    (['--set', 'logging.trackio=true', '--measure'], False), (['--set', 'logging.trackio=true', '--evaluate'], False),
 ])
 def test_training_entry_integrates_dashboard_without_changing_other_modes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: list[str], expected: bool,
@@ -270,7 +278,7 @@ def test_training_entry_integrates_dashboard_without_changing_other_modes(
 
     monkeypatch.setattr(tracking, 'training_dashboard', dashboard)
     monkeypatch.setattr(train, 'run', run)
-    assert train.main(['--dataset', str(tmp_path), *options]) == 0
+    assert train.main(['--set', f'data.dataset={tmp_path}', *options]) == 0
     assert events == ['enter', 'run', 'exit']
 
 
@@ -298,8 +306,9 @@ def test_help_works_from_real_entry() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert '--resume' in result.stdout and '--config' in result.stdout
-    assert '--dataset' in result.stdout and '--status' in result.stdout
-    assert '--evaluate' in result.stdout and '--eval-enabled' in result.stdout
+    assert '--set' in result.stdout and '--status' in result.stdout
+    assert '--dataset' not in result.stdout
+    assert '--evaluate' in result.stdout and '--eval-enabled' not in result.stdout
     assert '--validation-fraction' not in result.stdout and '--split-seed' not in result.stdout
 
 
@@ -309,7 +318,8 @@ def test_status_resolves_yaml_output_and_cli_override(tmp_path: Path) -> None:
     config = tmp_path / 'experiment.yaml'
     config.write_text(f'output:\n  directory: {output}\ndata:\n  dataset: data/source\n')
     assert parse_args(['--config', str(config), '--status']).output == output
-    assert parse_args(['--config', str(config), '--status', '--output', str(tmp_path)]).output == tmp_path
+    assert parse_args(['--config', str(config), '--status',
+        '--set', f'output.directory={tmp_path}']).output == tmp_path
 
 
 def test_status_reads_saved_results_without_modifying_run(
@@ -324,7 +334,7 @@ def test_status_reads_saved_results_without_modifying_run(
         {'epoch': 3, 'loss': 0.4, 'autonomous_evaluation': None},
     ]}))
     before = {p: p.read_bytes() for p in tmp_path.iterdir()}
-    assert train.main(['--status', '--output', str(tmp_path)]) == 0
+    assert train.main(['--status', '--set', f'output.directory={tmp_path}']) == 0
     output = capsys.readouterr().out
     assert '已完成 epoch：3' in output and '训练损失：0.4000' in output
     assert '真实游戏评估 epoch：2' in output and '评估完成：是' in output
@@ -344,7 +354,7 @@ def test_status_without_games_omits_offline_validation(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], saved: dict[str, object],
 ) -> None:
     (tmp_path / 'bootstrap-metrics.json').write_text(json.dumps(saved))
-    assert train.main(['--status', '--output', str(tmp_path)]) == 0
+    assert train.main(['--status', '--set', f'output.directory={tmp_path}']) == 0
     output = capsys.readouterr().out
     assert '真实游戏评估：暂无结果' in output
     assert '验证损失' not in output and '准确率' not in output
@@ -353,7 +363,7 @@ def test_status_without_games_omits_offline_validation(
 def test_status_outside_project_does_not_import_torch_or_start_an_engine(tmp_path: Path) -> None:
     code = (
         "import sys; from cli.train import main; "
-        "assert main(['--status', '--output', sys.argv[1]]) == 0; "
+        "assert main(['--status', '--set', f'output.directory={sys.argv[1]}']) == 0; "
         "assert 'torch' not in sys.modules; assert 'game.engine' not in sys.modules"
     )
     subprocess.run([sys.executable, '-c', code, str(tmp_path)], cwd=tmp_path, check=True,

@@ -65,7 +65,7 @@ PolicySession 每局持有独立 Trace cache、地图版本与终局状态，多
 
 ## 资源与验收
 
-目标资源为 M4 Pro／24 GB。报告各模块实际可训练参数、循环展开逻辑计数、吞吐、耗时和内存；历史约 617 万／973 万仅为估算。分桶与预算不截断历史，资源不足按正常运行错误报告，不能凭历史变短推断一定更省资源。训练默认启用 `training.activation_checkpointing`：Scene 分片与 Trace 共享循环块通过 PyTorch non-reentrant checkpoint 在反向时重算激活，保持相同结构、概率与梯度；可用 `--no-activation-checkpointing` 关闭作数值与资源对照。该运行选项不改变权重格式，续训签名记录它。MPS 起步配置使用 `training.precision: bf16`（CLI `--precision bf16`）的 autocast，保留 FP32 主权重与优化器状态，CE／BCE 使用 FP32，反向位于 autocast 上下文之外；`--precision fp32` 提供对照。缓存绑定执行精度，不能跨 autocast 设置复用。
+目标资源为 M4 Pro／24 GB。报告各模块实际可训练参数、循环展开逻辑计数、吞吐、耗时和内存；历史约 617 万／973 万仅为估算。分桶与预算不截断历史，资源不足按正常运行错误报告，不能凭历史变短推断一定更省资源。训练默认启用 `training.activation_checkpointing`：Scene 分片与 Trace 共享循环块通过 PyTorch non-reentrant checkpoint 在反向时重算激活，保持相同结构、概率与梯度；可用 `--set training.activation_checkpointing=false` 关闭作数值与资源对照。该运行选项不改变权重格式，作为运行设置记录，可在续训时调整。MPS 起步配置使用 `runtime.precision: bf16`（CLI `--set runtime.precision=bf16`）的 autocast，保留 FP32 主权重与优化器状态，CE／BCE 使用 FP32，反向位于 autocast 上下文之外；`--set runtime.precision=fp32` 提供对照。缓存绑定执行精度，不能跨 autocast 设置复用。
 
 主要验收边界是公开策略编码／监督／评分／完整动作解码、逐局在线会话及训练／评估／保存加载工作流。覆盖原生命令往返、源对象改变目标偏好、多选分布与概率重算、因果性、历史学习、会话隔离、失败回滚、地图更新、终局标签、两项损失分母及缓存复用。实际实验结果和未验证项分别记录，不将小拟合或一个 epoch 宣称为策略质量提升。
 

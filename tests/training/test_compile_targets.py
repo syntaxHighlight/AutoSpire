@@ -24,12 +24,12 @@ from training.trainer import train
 
 
 def test_compile_targets_roundtrip_and_cli_overrides(tmp_path: Path) -> None:
-    assert effective_compile_targets(parse_args(['--dataset', str(tmp_path)])) == []
+    assert effective_compile_targets(parse_args(['--set', f'data.dataset={tmp_path}'])) == []
     config = tmp_path / 'training.yaml'
     legacy = ('training:\n  compile_targets: [query_head, scene]\n'
               '  compile_query_head: true\n')
     config.write_text(legacy)
-    arguments = ['--config', str(config), '--dataset', str(tmp_path)]
+    arguments = ['--config', str(config), '--set', f'data.dataset={tmp_path}']
     args = parse_args(arguments)
     assert args.compile_targets == ['scene', 'query_head']
     saved = resolved_config(args)
@@ -37,13 +37,12 @@ def test_compile_targets_roundtrip_and_cli_overrides(tmp_path: Path) -> None:
     config.write_text(json.dumps(saved))
     assert resolved_config(parse_args(['--config', str(config)])) == saved
     config.write_text(legacy)
-    assert effective_compile_targets(parse_args(arguments + ['--no-compile-query-head'])) == [
-        'scene', 'query_head']
-    assert effective_compile_targets(parse_args(arguments + ['--compile-targets'])) == ['query_head']
     assert effective_compile_targets(parse_args(
-        arguments + ['--compile-targets', '--no-compile-query-head'])) == []
+        arguments + ['--set', 'runtime.compile_targets=[scene]'])) == ['scene']
     assert effective_compile_targets(parse_args(
-        arguments + ['--compile-targets', 'action_encoder'])) == ['action_encoder', 'query_head']
+        arguments + ['--set', 'runtime.compile_targets=[]'])) == []
+    assert effective_compile_targets(parse_args(
+        arguments + ['--set', 'runtime.compile_targets=[action_encoder]'])) == ['action_encoder']
 
 
 @pytest.mark.parametrize('value', ['scene', 'null', '[scene, scene]', '[trace]', '[1]', '[true]'])
@@ -51,13 +50,14 @@ def test_invalid_yaml_compile_targets_rejected(tmp_path: Path, value: str) -> No
     config = tmp_path / 'invalid.yaml'
     config.write_text(f'training:\n  compile_targets: {value}\n')
     with pytest.raises(SystemExit):
-        parse_args(['--config', str(config), '--dataset', str(tmp_path)])
+        parse_args(['--config', str(config), '--set', f'data.dataset={tmp_path}'])
 
 
 @pytest.mark.parametrize('targets', [['scene', 'scene'], ['trace']])
 def test_invalid_cli_compile_targets_rejected(tmp_path: Path, targets: list[str]) -> None:
     with pytest.raises(SystemExit):
-        parse_args(['--dataset', str(tmp_path), '--compile-targets', *targets])
+        parse_args(['--set', f'data.dataset={tmp_path}',
+            '--set', f'runtime.compile_targets={json.dumps(targets)}'])
 
 
 def test_runtime_receives_effective_targets(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -68,8 +68,8 @@ def test_runtime_receives_effective_targets(monkeypatch: pytest.MonkeyPatch, tmp
 
     monkeypatch.setattr(SceneTracePolicy, 'set_compilation_targets', set_targets)
     model, _ = _case()
-    args = parse_args(['--dataset', str(tmp_path), '--compile-targets', 'action_encoder', 'scene',
-                       '--compile-query-head'])
+    args = parse_args(['--set', f'data.dataset={tmp_path}',
+        '--set', 'runtime.compile_targets=[action_encoder, scene, query_head]'])
     configure_model_runtime(model, args)
     assert calls == [['scene', 'action_encoder', 'query_head']]
 
@@ -96,7 +96,8 @@ def test_analysis_reports_effective_query_compilation(
     monkeypatch.setattr(SceneTracePolicy, 'set_compilation_targets', set_targets)
     model, traces = _case()
     inputs = TraceDataset(traces[:1], (0,), (), model.vocabulary, 'compile-targets-fixture')
-    args = parse_args(['--dataset', str(tmp_path), '--analyze', '--compile-targets', 'query_head'])
+    args = parse_args(['--set', f'data.dataset={tmp_path}', '--analyze',
+        '--set', 'runtime.compile_targets=[query_head]'])
     assert not args.compile_query_head
     assert analyze(args, inputs, TrainingUI(manage_signals=False)) == 0
     report = json.loads((tmp_path / 'parameters.json').read_text())
@@ -117,12 +118,20 @@ def test_current_checkpoint_resumes_with_changed_targets(
     monkeypatch.setattr(SceneTracePolicy, 'set_compilation_targets', set_targets)
     model, traces = _case()
     inputs = TraceDataset(traces[:1], (0,), (), model.vocabulary, 'compile-targets-fixture')
-    options = ['--dataset', str(tmp_path / 'data'), '--output', str(tmp_path / 'run'),
-               '--dimension', '8', '--heads', '2', '--trace-heads', '2', '--scene-layers', '1',
-               '--trace-layers', '1', '--summary-tokens', '2', '--threads', '1',
-               '--no-eval-enabled', '--no-tensorboard', '--no-trackio']
+    options = ['--set', f"data.dataset={tmp_path / 'data'}",
+        '--set', f"output.directory={tmp_path / 'run'}",
+               '--set', 'model.scene.width=8',
+               '--set', 'model.scene.heads=2',
+               '--set', 'model.trace.sdpa.heads=2',
+               '--set', 'model.scene.layers=1',
+               '--set', 'model.trace.layers=1',
+               '--set', 'model.scene.summary_tokens=2',
+               '--set', 'runtime.cpu_threads=1',
+               '--set', 'evaluation.enabled=false',
+               '--set', 'logging.tensorboard=false',
+               '--set', 'logging.trackio=false']
     targets = ['query_head'] if query else []
-    first = parse_args(options + ['--compile-targets', *targets])
+    first = parse_args(options + ['--set', f'runtime.compile_targets={json.dumps(targets)}'])
     assert train(first, inputs, TrainingUI(manage_signals=False)) == 0
     checkpoint = torch.load(tmp_path / 'run/checkpoints/trace-latest.pt', weights_only=True)
     assert 'compile_targets' not in checkpoint['signature']
@@ -130,8 +139,9 @@ def test_current_checkpoint_resumes_with_changed_targets(
     # Existing execution metadata does not become a compatibility requirement.
     checkpoint['signature'].update(compile_targets=targets, compile_query_head=query)
     torch.save(checkpoint, tmp_path / 'run/checkpoints/trace-latest.pt')
-    resumed = parse_args(options + ['--resume', 'latest', '--epochs', '2', '--compile-targets',
-                                    *(['query_head'] if query else [])])
+    resumed = parse_args(options + ['--resume', 'latest',
+        '--set', 'training.epochs=2',
+        '--set', f'runtime.compile_targets={json.dumps(targets)}'])
     assert train(resumed, inputs, TrainingUI(manage_signals=False)) == 0
     restored = torch.load(tmp_path / 'run/checkpoints/trace-latest.pt', weights_only=True)
     assert restored['global_updates'] == checkpoint['global_updates'] * 2
@@ -141,9 +151,10 @@ def test_current_checkpoint_resumes_with_changed_targets(
     report = json.loads((tmp_path / 'run/bootstrap-metrics.json').read_text())
     assert report['compile_targets'] == (['query_head'] if query else [])
     assert report['compile_query_head'] is query
-    changed = parse_args(options + ['--resume', 'latest', '--epochs', '3', '--compile-targets',
-                                   'scene', '--compile-query-head',
-                                   '--no-activation-checkpointing'])
+    changed = parse_args(options + ['--resume', 'latest',
+        '--set', 'training.epochs=3',
+        '--set', 'runtime.compile_targets=[scene, query_head]',
+                                   '--set', 'training.activation_checkpointing=false'])
     assert train(changed, inputs, TrainingUI(manage_signals=False)) == 0
     report = json.loads((tmp_path / 'run/bootstrap-metrics.json').read_text())
     assert report['compile_targets'] == ['scene', 'query_head']

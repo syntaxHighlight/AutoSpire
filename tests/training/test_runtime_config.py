@@ -17,14 +17,15 @@ from training.runtime import (
 
 
 def test_nullable_configuration_roundtrip_and_cli_precedence(tmp_path: Path) -> None:
-    inherited = resolved_config(parse_args(['--dataset', str(tmp_path)]))['runtime']['mps']
+    inherited = resolved_config(parse_args(['--set', f'data.dataset={tmp_path}']))['runtime']['mps']
     assert all(value is None for value in inherited.values())
     config = tmp_path / 'train.yaml'
     config.write_text('mps:\n  prefer_metal: true\n  fast_math: null\n'
                       '  fallback: false\n  high_watermark_ratio: null\n'
                       '  low_watermark_ratio: 0.9\n')
-    args = parse_args(['--config', str(config), '--dataset', str(tmp_path),
-                       '--no-mps-prefer-metal', '--mps-high-watermark-ratio', '1.2'])
+    args = parse_args(['--config', str(config), '--set', f'data.dataset={tmp_path}',
+                       '--set', 'runtime.mps.prefer_metal=false',
+                       '--set', 'runtime.mps.high_watermark_ratio=1.2'])
     assert args.mps_prefer_metal is False
     assert args.mps_fast_math is None
     assert args.mps_fallback is False
@@ -38,7 +39,8 @@ def test_nullable_configuration_roundtrip_and_cli_precedence(tmp_path: Path) -> 
 @pytest.mark.parametrize('option', ['high-watermark-ratio', 'low-watermark-ratio'])
 def test_invalid_cli_watermarks(value: str, option: str, tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
-        parse_args(['--dataset', str(tmp_path), '--mps-' + option, value])
+        parse_args(['--set', f'data.dataset={tmp_path}',
+            '--set', f'runtime.mps.{option.replace("-", "_")}={value}'])
 
 
 @pytest.mark.parametrize('value', ['true', '"1"', '.nan', '-1', '3'])
@@ -46,23 +48,25 @@ def test_invalid_yaml_watermark(value: str, tmp_path: Path) -> None:
     config = tmp_path / 'train.yaml'
     config.write_text('mps:\n  high_watermark_ratio: ' + value + '\n')
     with pytest.raises(SystemExit):
-        parse_args(['--config', str(config), '--dataset', str(tmp_path)])
+        parse_args(['--config', str(config), '--set', f'data.dataset={tmp_path}'])
 
 
 def test_low_must_not_exceed_nonzero_high(tmp_path: Path) -> None:
-    base = ['--dataset', str(tmp_path), '--mps-low-watermark-ratio', '1.4']
+    base = ['--set', f'data.dataset={tmp_path}', '--set', 'runtime.mps.low_watermark_ratio=1.4']
     with pytest.raises(SystemExit):
-        parse_args([*base, '--mps-high-watermark-ratio', '1'])
-    assert parse_args([*base, '--mps-high-watermark-ratio', '0']).mps_high_watermark_ratio == 0
+        parse_args([*base, '--set', 'runtime.mps.high_watermark_ratio=1'])
+    assert parse_args([*base,
+        '--set', 'runtime.mps.high_watermark_ratio=0']).mps_high_watermark_ratio == 0
 
 
 def test_cpu_and_cpu_analysis_leave_environment_unchanged(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     monkeypatch.setenv('PYTORCH_MPS_PREFER_METAL', '0')
-    for mode in (['--device', 'cpu'], ['--device', 'mps', '--analyze'],
-                 ['--device', 'mps', '--inspect']):
-        args = parse_args(['--dataset', str(tmp_path), '--no-mps-prefer-metal', *mode])
+    for mode in (['--set', 'runtime.device=cpu'], ['--set', 'runtime.device=mps', '--analyze'],
+                 ['--set', 'runtime.device=mps', '--inspect']):
+        args = parse_args(['--set', f'data.dataset={tmp_path}',
+            '--set', 'runtime.mps.prefer_metal=false', *mode])
         apply_mps_environment(args)
         assert os.environ['PYTORCH_MPS_PREFER_METAL'] == '0'
 
@@ -83,8 +87,10 @@ def test_false_removes_flags_null_inherits_and_late_override_is_rejected(tmp_pat
 import os, sys
 from training.config import parse_args
 from training.runtime import apply_mps_environment
-args = parse_args(['--dataset', sys.argv[1], '--device', 'mps',
-                   '--no-mps-prefer-metal', '--no-mps-fast-math', '--no-mps-fallback'])
+args = parse_args(['--set', f'data.dataset={sys.argv[1]}', '--set', 'runtime.device=mps',
+                   '--set', 'runtime.mps.prefer_metal=false',
+                   '--set', 'runtime.mps.fast_math=false',
+                   '--set', 'runtime.mps.fallback=false'])
 effective = apply_mps_environment(args)
 assert all(effective[name] is None for name in
            ('PYTORCH_MPS_PREFER_METAL', 'PYTORCH_MPS_FAST_MATH', 'PYTORCH_ENABLE_MPS_FALLBACK'))
@@ -111,8 +117,8 @@ def test_effective_watermarks_include_inherited_environment(tmp_path: Path) -> N
 import sys
 from training.config import parse_args
 from training.runtime import apply_mps_environment
-args = parse_args(['--dataset', sys.argv[1], '--device', 'mps',
-                   '--mps-high-watermark-ratio', '1'])
+args = parse_args(['--set', f'data.dataset={sys.argv[1]}', '--set', 'runtime.device=mps',
+                   '--set', 'runtime.mps.high_watermark_ratio=1'])
 try:
     apply_mps_environment(args)
 except ValueError as error:
@@ -149,14 +155,14 @@ sys.meta_path.insert(0, Guard())
 try:
     if sys.argv[1] == 'benchmark':
         sys.argv = [sys.argv[3], '--config', sys.argv[2], '--output', sys.argv[4],
-                    *(['--no-mps-prefer-metal'] if override else [])]
+                    *(['--set', 'runtime.mps.prefer_metal=false'] if override else [])]
         runpy.run_path(sys.argv[0], run_name='__main__')
     else:
         from cli.train import main, run
         from training.config import parse_args
         from monitoring.terminal import TrainingUI
-        options = ['--config', sys.argv[2], '--no-trackio',
-                   *(['--no-mps-prefer-metal'] if override else [])]
+        options = ['--config', sys.argv[2], '--set', 'logging.trackio=false',
+                   *(['--set', 'runtime.mps.prefer_metal=false'] if override else [])]
         if sys.argv[1] == 'main':
             main(options)
         else:
@@ -178,7 +184,8 @@ import torch, sys
 from cli.train import run
 from training.config import parse_args
 from monitoring.terminal import TrainingUI
-args = parse_args(['--dataset', sys.argv[1], '--device', 'mps', '--mps-prefer-metal'])
+args = parse_args(['--set', f'data.dataset={sys.argv[1]}', '--set', 'runtime.device=mps',
+                   '--set', 'runtime.mps.prefer_metal=true'])
 try:
     run(args, TrainingUI())
 except RuntimeError as error:

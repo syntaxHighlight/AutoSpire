@@ -43,9 +43,9 @@ def test_gdn2_training_cli_resolves_independent_internal_shapes(tmp_path: Path) 
     from training.config import parse_args
     from training.model_setup import model_config
 
-    args = parse_args(['--dataset', str(tmp_path), '--trace-backend', 'gdn2',
-                       '--gdn2-heads', '3', '--gdn2-key-dimension', '7',
-                       '--gdn2-value-dimension', '11'])
+    args = parse_args(['--set', f'data.dataset={tmp_path}', '--set', 'model.trace.backend=gdn2',
+                       '--set', 'model.trace.gdn2.heads=3', '--set', 'model.trace.gdn2.key_width=7',
+                       '--set', 'model.trace.gdn2.value_width=11'])
     step = _step('card-selection')
     config = model_config(args, Vocabulary.from_observations([step.observation]))
     assert (config.gdn2_heads, config.gdn2_key_dimension, config.gdn2_value_dimension) == (3, 7, 11)

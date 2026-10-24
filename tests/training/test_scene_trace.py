@@ -101,9 +101,13 @@ def test_training_entry_trains_full_histories_saves_and_resumes(
         f'  scene_loops: {loop_count}\n  trace_loops: {loop_count}\n'
         'training:\n  epochs: 1\n  batch_size: 1\n'
     )
-    args = ['--config', str(config), '--dataset', str(source), '--output', str(output),
-            '--threads', '2', '--no-tensorboard', '--no-eval-enabled',
-            '--optimizer', 'adamw' if loop_count == 1 else 'muon']
+    args = ['--config', str(config),
+        '--set', f'data.dataset={source}',
+        '--set', f'output.directory={output}',
+            '--set', 'runtime.cpu_threads=2',
+            '--set', 'logging.tensorboard=false',
+            '--set', 'evaluation.enabled=false',
+            '--set', f"optimizer.name={'adamw' if loop_count == 1 else 'muon'}"]
     assert train.main(args) == 0
     restored = SceneTracePolicy.from_pretrained(output / 'model')
     assert restored.policy_config.scene_loops == loop_count
@@ -122,16 +126,16 @@ def test_training_entry_trains_full_histories_saves_and_resumes(
     assert report['epochs'][0]['optimizer_updates'] == 2
     assert 'validation' not in report['epochs'][0]
     assert report['epochs'][0]['autonomous_evaluation'] is None
-    assert train.main(args + ['--epochs', '2', '--resume', 'latest']) == 0
+    assert train.main(args + ['--set', 'training.epochs=2', '--resume', 'latest']) == 0
     report = json.loads((output / 'bootstrap-metrics.json').read_text())
     assert len(report['epochs']) == 2
     assert report['config']['scene_layers'] == report['config']['trace_layers'] == 1
     assert report['config']['scene_loops'] == report['config']['trace_loops'] == loop_count
     assert 'encoder_layers' not in report['config'] and 'decoder_layers' not in report['config']
-    for option in ('--scene-loops', '--trace-loops'):
+    for path in ('model.scene.repeats', 'model.trace.repeats'):
         with pytest.raises(ValueError, match='incompatible trace training checkpoint'):
-            train.main(args + ['--epochs', '3', '--resume', 'latest', option,
-                                   str(3 - loop_count)])
+            train.main(args + ['--set', 'training.epochs=3', '--resume', 'latest', '--set',
+                                   f'{path}={3 - loop_count}'])
 
     checkpoint = output / 'checkpoints' / 'trace-latest.pt'
     state = torch.load(checkpoint, weights_only=True)
@@ -139,7 +143,7 @@ def test_training_entry_trains_full_histories_saves_and_resumes(
     old_checkpoint = tmp_path / 'old-scene-architecture.pt'
     torch.save(state, old_checkpoint)
     with pytest.raises(ValueError, match='incompatible trace training checkpoint'):
-        train.main(args + ['--epochs', '3', '--resume', str(old_checkpoint)])
+        train.main(args + ['--set', 'training.epochs=3', '--resume', str(old_checkpoint)])
     for field in ('scene_layers', 'trace_layers', 'scene_loops', 'trace_loops',
                   'trace_backbone', 'schema'):
         state = torch.load(checkpoint, weights_only=True)
@@ -147,7 +151,7 @@ def test_training_entry_trains_full_histories_saves_and_resumes(
         old_checkpoint = tmp_path / f'old-{field}.pt'
         torch.save(state, old_checkpoint)
         with pytest.raises(ValueError, match='incompatible trace training checkpoint'):
-            train.main(args + ['--epochs', '3', '--resume', str(old_checkpoint)])
+            train.main(args + ['--set', 'training.epochs=3', '--resume', str(old_checkpoint)])
 
 
 def test_accumulation_matches_joint_batch_and_forced_actions_skip_update():
@@ -197,8 +201,9 @@ def test_training_entry_rejects_a_gap_in_native_history(tmp_path):
     rows[0]['sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
     (source / 'trace-manifest.json').write_text(json.dumps(dict(format='autospire-traces-v1', runs=rows)))
     with pytest.raises(ValueError, match='non-continuous'):
-        train.main(['--architecture', 'scene-trace', '--dataset', str(source),
-                        '--output', str(tmp_path / 'out'), '--no-tensorboard'])
+        train.main(['--set', 'model.architecture=scene-trace', '--set', f'data.dataset={source}',
+                        '--set', f"output.directory={tmp_path / 'out'}",
+                        '--set', 'logging.tensorboard=false'])
 
 
 def test_automatic_controls_preserve_history_without_becoming_labels(tmp_path):
@@ -230,8 +235,8 @@ def test_training_rejects_unscreened_or_midrun_histories(tmp_path):
     rows = dataset(source)
     source_name = rows[0].pop('source')
     (source / 'trace-manifest.json').write_text(json.dumps(dict(format='autospire-traces-v1', runs=rows)))
-    args = ['--architecture', 'scene-trace', '--dataset', str(source),
-            '--output', str(tmp_path / 'out'), '--no-tensorboard']
+    args = ['--set', 'model.architecture=scene-trace', '--set', f'data.dataset={source}',
+            '--set', f"output.directory={tmp_path / 'out'}", '--set', 'logging.tensorboard=false']
     with pytest.raises(ValueError, match='screening'):
         train.main(args)
     rows[0]['source'] = source_name
@@ -264,5 +269,7 @@ def test_native_package_does_not_override_source_admission(tmp_path):
         (source / row['source']).write_text('\n'.join(json.dumps(e) for e in events))
         bind_package(source, row, records)
         with pytest.raises(ValueError, match=reason):
-            train.main(['--architecture', 'scene-trace', '--dataset', str(source),
-                            '--output', str(tmp_path / 'out'), '--no-tensorboard'])
+            train.main(['--set', 'model.architecture=scene-trace',
+                '--set', f'data.dataset={source}',
+                            '--set', f"output.directory={tmp_path / 'out'}",
+                            '--set', 'logging.tensorboard=false'])

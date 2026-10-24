@@ -397,12 +397,20 @@ def test_training_entry_streams_accumulation_and_resumes_identically(
             self.stop_requested = True
 
     def run(output: Path, epochs: int, *, resume: bool = False, stop: bool = False) -> None:
-        options = ['--dataset', str(source), '--output', str(output), '--dimension', '16',
-                   '--heads', '2', '--scene-layers', '1', '--trace-layers', '1',
-                   '--summary-tokens', '1', '--batch-size', str(batch_size),
-                   '--accumulation-steps', str(accumulation_steps),
-                   '--epochs', str(epochs), '--threads', '2', '--no-eval-enabled',
-                   '--no-tensorboard', '--no-trackio']
+        options = ['--set', f'data.dataset={source}',
+            '--set', f'output.directory={output}',
+            '--set', 'model.scene.width=16',
+                   '--set', 'model.scene.heads=2',
+                   '--set', 'model.scene.layers=1',
+                   '--set', 'model.trace.layers=1',
+                   '--set', 'model.scene.summary_tokens=1',
+                   '--set', f'training.batching.max_trajectories={batch_size}',
+                   '--set', 'training.accumulation.mode=microbatches',
+                   '--set', f'training.accumulation.target={accumulation_steps}',
+                   '--set', f'training.epochs={epochs}',
+                   '--set', 'runtime.cpu_threads=2',
+                   '--set', 'evaluation.enabled=false',
+                   '--set', 'logging.tensorboard=false', '--set', 'logging.trackio=false']
         if resume:
             options += ['--resume', 'latest']
         ui = StopAfterUpdate(manage_signals=False) if stop else CheckUpdateLifetime(manage_signals=False)

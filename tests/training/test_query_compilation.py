@@ -16,16 +16,18 @@ from training.trainer import update
 
 
 def test_query_compilation_is_explicit_and_config_roundtrips(tmp_path: Path) -> None:
-    assert not parse_args(['--dataset', str(tmp_path)]).compile_query_head
+    assert not parse_args(['--set', f'data.dataset={tmp_path}']).compile_query_head
     assert not parse_args([]).compile_query_head
-    enabled = parse_args(['--dataset', str(tmp_path), '--compile-query-head'])
-    assert enabled.compile_query_head
+    enabled = parse_args(['--set', f'data.dataset={tmp_path}',
+        '--set', 'runtime.compile_targets=[query_head]'])
+    assert effective_compile_targets(enabled) == ['query_head']
     config = tmp_path / 'training.yaml'
     config.write_text(json.dumps(resolved_config(enabled)))
     restored = parse_args(['--config', str(config)])
     assert effective_compile_targets(restored) == ['query_head']
     assert resolved_config(restored) == resolved_config(enabled)
-    assert not parse_args(['--config', str(config), '--no-compile-query-head']).compile_query_head
+    assert effective_compile_targets(parse_args(
+        ['--config', str(config), '--set', 'runtime.compile_targets=[]'])) == []
 
 
 def test_runtime_compilation_keeps_original_state_dict_and_model_config(tmp_path: Path) -> None:

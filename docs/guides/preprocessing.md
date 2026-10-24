@@ -62,7 +62,7 @@ uv run --project . python -m cli.train --config configs/train/scene-trace.yaml
 ```
 
 训练使用与预处理相同的 catalog，默认均为 `data/catalog-24724944.json`。
-若修改输出位置，训练时传 `--dataset PATH`。
+若修改输出位置，训练时传 `--set 'data.dataset=PATH'`，或修改训练 YAML 的 `data.dataset`。
 固定词表的预打包输入不能使用另一个 catalog；需要变更时重新预处理。
 
 预存类别 ID、精确原始数值与可用性状态、实体和关系索引，不预存展开后的数值特征。

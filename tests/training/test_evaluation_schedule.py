@@ -17,13 +17,13 @@ def test_evaluation_boundaries(updates: int, rounds: int, expected: tuple[int, .
 
 
 def test_rounds_config_defaults_and_roundtrip(tmp_path: Path) -> None:
-    assert parse_args(['--dataset', str(tmp_path)]).eval_rounds_per_epoch == 1
+    assert parse_args(['--set', f'data.dataset={tmp_path}']).eval_rounds_per_epoch == 1
     config = tmp_path / 'rounds.yaml'
     config.write_text('evaluation:\n  rounds_per_epoch: 2\n')
-    args = parse_args(['--dataset', str(tmp_path), '--config', str(config)])
+    args = parse_args(['--set', f'data.dataset={tmp_path}', '--config', str(config)])
     assert resolved_config(args)['evaluation']['rounds_per_epoch'] == 2
-    assert parse_args(['--dataset', str(tmp_path), '--config', str(config),
-                       '--eval-rounds-per-epoch', '3']).eval_rounds_per_epoch == 3
+    assert parse_args(['--set', f'data.dataset={tmp_path}', '--config', str(config),
+                       '--set', 'evaluation.rounds_per_epoch=3']).eval_rounds_per_epoch == 3
 
 
 @pytest.mark.parametrize('value', ['0', '-1', 'true', '1.5'])
@@ -31,10 +31,11 @@ def test_invalid_yaml_rounds(tmp_path: Path, value: str) -> None:
     config = tmp_path / 'rounds.yaml'
     config.write_text(f'evaluation:\n  rounds_per_epoch: {value}\n')
     with pytest.raises(SystemExit):
-        parse_args(['--dataset', str(tmp_path), '--config', str(config)])
+        parse_args(['--set', f'data.dataset={tmp_path}', '--config', str(config)])
 
 
 @pytest.mark.parametrize('value', ['0', '-1', 'true', '1.5'])
 def test_invalid_cli_rounds(tmp_path: Path, value: str) -> None:
     with pytest.raises(SystemExit):
-        parse_args(['--dataset', str(tmp_path), '--eval-rounds-per-epoch', value])
+        parse_args(['--set', f'data.dataset={tmp_path}',
+            '--set', f'evaluation.rounds_per_epoch={value}'])

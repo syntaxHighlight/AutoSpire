@@ -16,7 +16,7 @@ def test_legacy_configuration_exports_only_canonical_paths(tmp_path: Path) -> No
                       'mps:\n  fast_math: true\nschedule:\n  name: cosine\n'
                       'checkpoint:\n  every_steps: 7\nevaluation:\n  workers: 2\n'
                       '  batch_size: 3\n  max_actions: 4\n')
-    args = parse_args(['--config', str(source), '--dataset', str(tmp_path)])
+    args = parse_args(['--config', str(source), '--set', f'data.dataset={tmp_path}'])
     exported = resolved_config(args)
     assert set(exported) == {'model', 'runtime', 'training', 'optimizer', 'lr_schedule',
                              'data', 'checkpoint', 'output', 'logging', 'evaluation'}
@@ -73,44 +73,57 @@ def test_canonical_types_and_enums_are_validated(tmp_path: Path, document: str) 
     path = tmp_path / 'invalid.yaml'
     path.write_text(document)
     with pytest.raises(SystemExit):
-        parse_args(['--config', str(path), '--dataset', str(tmp_path)])
+        parse_args(['--config', str(path), '--set', f'data.dataset={tmp_path}'])
 
 
 @pytest.mark.parametrize('options,expected', [
     ([], (80, 1)),
-    (['--accumulation-steps', '3'], (0, 3)),
-    (['--accumulation-tokens', '40'], (40, 1)),
-    (['--accumulation-tokens', '0'], (0, 1)),
-    (['--accumulation-tokens', '40', '--accumulation-steps', '3'], (40, 3)),
-    (['--accumulation-steps', '3', '--accumulation-tokens', '40'], (40, 3)),
+    (['--set', 'training.accumulation.mode=microbatches',
+        '--set', 'training.accumulation.target=3'], (0, 3)),
+    (['--set', 'training.accumulation.mode=tokens',
+        '--set', 'training.accumulation.target=40'], (40, 1)),
+    (['--set', 'training.accumulation.mode=microbatches',
+        '--set', 'training.accumulation.target=1'], (0, 1)),
+    (['--set', 'training.accumulation.mode=tokens',
+        '--set', 'training.accumulation.target=40',
+        '--set', 'training.accumulation.mode=microbatches',
+        '--set', 'training.accumulation.target=3'], (0, 3)),
+    (['--set', 'training.accumulation.mode=microbatches',
+        '--set', 'training.accumulation.target=3',
+        '--set', 'training.accumulation.mode=tokens',
+        '--set', 'training.accumulation.target=40'], (40, 1)),
 ])
 def test_cli_accumulation_switches_yaml_mode(
     tmp_path: Path, options: list[str], expected: tuple[int, int],
 ) -> None:
     path = tmp_path / 'tokens.yaml'
     path.write_text('training:\n  accumulation:\n    mode: tokens\n    target: 80\n')
-    args = parse_args(['--config', str(path), '--dataset', str(tmp_path), *options])
+    args = parse_args(['--config', str(path), '--set', f'data.dataset={tmp_path}', *options])
     assert (args.accumulation_tokens, args.accumulation_steps) == expected
 
 
 def test_tokens_cli_overrides_microbatch_yaml(tmp_path: Path) -> None:
     path = tmp_path / 'microbatches.yaml'
     path.write_text('training:\n  accumulation:\n    mode: microbatches\n    target: 3\n')
-    args = parse_args(['--config', str(path), '--dataset', str(tmp_path),
-                       '--accumulation-tokens', '40'])
+    args = parse_args(['--config', str(path), '--set', f'data.dataset={tmp_path}',
+                       '--set', 'training.accumulation.mode=tokens',
+                       '--set', 'training.accumulation.target=40'])
     assert resolved_config(args)['training']['accumulation'] == {'mode': 'tokens', 'target': 40}
 
 
-def test_new_cli_names_override_canonical_yaml(tmp_path: Path) -> None:
+def test_set_paths_override_canonical_yaml(tmp_path: Path) -> None:
     path = tmp_path / 'config.yaml'
     path.write_text('model:\n  scene:\n    width: 64\n    heads: 4\n'
                     '  action_head:\n    width: auto\n    heads: auto\n'
                     'runtime:\n  cpu_threads: 3\n')
-    args = parse_args(['--config', str(path), '--dataset', str(tmp_path),
-                       '--scene-width', '32', '--scene-heads', '2', '--action-heads', '4',
-                       '--cpu-threads', '2', '--eval-engine-workers', '3',
-                       '--eval-inference-batch-size', '5', '--eval-max-engine-steps', '6',
-                       '--checkpoint-every-updates', '7'])
+    args = parse_args(['--config', str(path), '--set', f'data.dataset={tmp_path}',
+                       '--set', 'model.scene.width=32',
+                       '--set', 'model.scene.heads=2',
+                       '--set', 'model.action_head.heads=4',
+                       '--set', 'runtime.cpu_threads=2', '--set', 'evaluation.engine_workers=3',
+                       '--set', 'evaluation.inference_batch_size=5',
+                       '--set', 'evaluation.max_engine_steps=6',
+                       '--set', 'checkpoint.every_updates=7'])
     assert (args.dimension, args.heads, args.action_heads, args.threads) == (32, 2, 4, 2)
     assert (args.eval_workers, args.eval_batch_size, args.eval_max_actions,
             args.checkpoint_every_steps) == (3, 5, 6, 7)
@@ -120,9 +133,9 @@ def test_new_cli_names_override_canonical_yaml(tmp_path: Path) -> None:
     ['--dimension', '32', '--scene-width', '32'],
     ['--eval-workers=2', '--eval-engine-workers=2'],
 ])
-def test_duplicate_cli_aliases_rejected(tmp_path: Path, options: list[str]) -> None:
+def test_removed_cli_aliases_rejected(tmp_path: Path, options: list[str]) -> None:
     with pytest.raises(SystemExit):
-        parse_args(['--dataset', str(tmp_path), *options])
+        parse_args(['--set', f'data.dataset={tmp_path}', *options])
 
 
 def test_unknown_evaluation_fast_math_has_migration_hint(tmp_path: Path) -> None:

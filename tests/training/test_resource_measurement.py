@@ -35,11 +35,21 @@ def _inputs() -> TraceDataset:
 
 
 def _args(output: Path) -> argparse.Namespace:
-    return parse_args(['--measure', '--output', str(output), '--device', 'cpu', '--precision', 'fp32',
-                       '--dimension', '8', '--heads', '2', '--trace-heads', '2',
-                       '--scene-layers', '1', '--trace-layers', '1', '--scene-loops', '1',
-                       '--trace-loops', '1', '--threads', '2', '--summary-tokens', '1',
-                       '--optimizer', 'adamw', '--measure-steps', '1', '--no-trackio'])
+    return parse_args(['--measure',
+        '--set', f'output.directory={output}',
+        '--set', 'runtime.device=cpu',
+        '--set', 'runtime.precision=fp32',
+                       '--set', 'model.scene.width=8',
+                       '--set', 'model.scene.heads=2',
+                       '--set', 'model.trace.sdpa.heads=2',
+                       '--set', 'model.scene.layers=1',
+                       '--set', 'model.trace.layers=1',
+                       '--set', 'model.scene.repeats=1',
+                       '--set', 'model.trace.repeats=1',
+                       '--set', 'runtime.cpu_threads=2',
+                       '--set', 'model.scene.summary_tokens=1',
+                       '--set', 'optimizer.name=adamw', '--measure-steps', '1',
+                       '--set', 'logging.trackio=false'])
 
 
 def test_longest_selection_uses_current_index_and_reads_only_selected_cached_trajectory(

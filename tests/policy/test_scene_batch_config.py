@@ -31,8 +31,9 @@ def test_runtime_configuration_reaches_scene_batcher_without_changing_weights(
     step = _step()
     vocabulary = Vocabulary.from_observations([step.observation])
     args = parse_args([
-        '--dataset', str(tmp_path), '--scene-batch-size', '3',
-        '--scene-entity-slots', '1234', '--scene-attention-cells', '56789',
+        '--set', f'data.dataset={tmp_path}', '--set', 'runtime.scene_batching.max_scenes=3',
+        '--set', 'runtime.scene_batching.max_entity_slots=1234',
+        '--set', 'runtime.scene_batching.max_attention_cells=56789',
     ])
     model = SceneTracePolicy(SceneTraceConfig(
         vocabulary, dimension=16, heads=2, scene_layers=1, trace_layers=1,
@@ -78,9 +79,10 @@ def test_runtime_configuration_reaches_scene_batcher_without_changing_weights(
 def test_model_config_does_not_depend_on_scene_batching_args(tmp_path: Path) -> None:
     step = _step()
     vocabulary = Vocabulary.from_observations([step.observation])
-    default_args = parse_args(['--dataset', str(tmp_path)])
+    default_args = parse_args(['--set', f'data.dataset={tmp_path}'])
     changed_args = parse_args([
-        '--dataset', str(tmp_path), '--scene-batch-size', '2',
-        '--scene-entity-slots', '1024', '--scene-attention-cells', '10000',
+        '--set', f'data.dataset={tmp_path}', '--set', 'runtime.scene_batching.max_scenes=2',
+        '--set', 'runtime.scene_batching.max_entity_slots=1024',
+        '--set', 'runtime.scene_batching.max_attention_cells=10000',
     ])
     assert model_config(default_args, vocabulary) == model_config(changed_args, vocabulary)

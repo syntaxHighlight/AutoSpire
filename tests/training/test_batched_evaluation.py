@@ -55,14 +55,15 @@ def _legacy_config_identity(config: EvaluationConfig) -> str:
 def test_evaluation_batch_settings_roundtrip_and_cli_override(tmp_path: Path) -> None:
     source = tmp_path / 'config.yaml'
     source.write_text('evaluation:\n  batch_size: 3\n  decision_mode: sample\n  precision: bf16\n')
-    args = parse_args(['--dataset', str(tmp_path), '--config', str(source)])
+    args = parse_args(['--set', f'data.dataset={tmp_path}', '--config', str(source)])
     config = evaluation_config(args)
     assert config.batch_size == 3
     assert config.decision_mode == 'sample' and config.precision == 'bf16'
     assert resolved_config(args)['evaluation']['inference_batch_size'] == 3
-    explicit = parse_args(['--dataset', str(tmp_path), '--config', str(source),
-                           '--eval-batch-size', '2', '--eval-decision-mode', 'greedy',
-                           '--eval-precision', 'inherit'])
+    explicit = parse_args(['--set', f'data.dataset={tmp_path}', '--config', str(source),
+                           '--set', 'evaluation.inference_batch_size=2',
+                           '--set', 'evaluation.decision_mode=greedy',
+                           '--set', 'evaluation.precision=inherit'])
     changed = evaluation_config(explicit)
     assert changed.batch_size == 2
     assert changed.decision_mode == 'greedy' and changed.precision == 'inherit'
@@ -255,7 +256,8 @@ def test_game_evaluation_destination_uses_resolved_precision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     (tmp_path / 'trace-manifest.json').write_text(json.dumps({'runs': []}))
-    args = parse_args(['--dataset', str(tmp_path), '--output', str(tmp_path)])
+    args = parse_args(['--set', f'data.dataset={tmp_path}',
+        '--set', f'output.directory={tmp_path}'])
     model, _ = _case()
     model.inference_precision = 'bf16'
     requested: list[str] = []

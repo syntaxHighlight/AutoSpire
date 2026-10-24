@@ -1,6 +1,6 @@
 """Bounded real-data updates, using the production config, planner and update.
 
-Run each comparison in a fresh process. Use --no-mps-prefer-metal to override
+Run each comparison in a fresh process. Use --set runtime.mps.prefer_metal=false to override
 YAML for the native default (the environment value '0' still enables Metal).
 No replay or dataset rebuild.
 """
@@ -30,7 +30,7 @@ from unittest.mock import patch
 
 from training.config import parse_args, resolved_config
 from training.process_memory import current_process_memory
-from training.runtime import add_mps_arguments, apply_mps_environment
+from training.runtime import apply_mps_environment
 
 if TYPE_CHECKING:
     import torch
@@ -139,13 +139,15 @@ def selective_checkpoint(function: Callable[..., object], *args: Tensor,
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    add_mps_arguments(parser)
     parser.add_argument('--config', type=Path, default=Path('configs/train/scene-trace.yaml'))
+    parser.add_argument('--set', dest='overrides', action='append', default=[],
+                        metavar='PATH=VALUE', help='override a canonical training config path; repeatable')
     parser.add_argument('--sequence', default='0,0,0,1,2',
                         help='production optimizer-update indices; repeated indices measure warm shapes')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--checkpoint', choices=('on', 'off', 'selective'),
-                        help='selective saves GDN2 WY outputs/workspaces inside Trace checkpoints')
+                        help='override activation checkpointing after --set; selective saves '
+                             'GDN2 WY outputs/workspaces inside Trace checkpoints')
     parser.add_argument('--shapes', action='store_true', help='separate diagnostic run, not throughput')
     parser.add_argument('--memory-sample-ms', type=float, default=0,
                         help='separate diagnostic run; 0 disables background memory sampling')
@@ -160,14 +162,10 @@ def main() -> None:
         parser.error('memory sample interval must be finite and nonnegative')
     if not math.isfinite(args.max_footprint_gib) or args.max_footprint_gib < 0:
         parser.error('footprint budget must be finite and nonnegative')
-    overrides: list[str] = []
-    for name, value in vars(args).items():
-        if name.startswith('mps_') and value is not None:
-            option = name.replace('_', '-')
-            if isinstance(value, bool):
-                overrides.append('--' + ('' if value else 'no-') + option)
-            else:
-                overrides.extend(('--' + option, str(value)))
+    overrides = [argument for value in args.overrides for argument in ('--set', value)]
+    if args.checkpoint is not None:
+        overrides.extend(('--set', 'training.activation_checkpointing='
+                          + ('false' if args.checkpoint == 'off' else 'true')))
     config = parse_args(['--config', str(args.config), *overrides])
     apply_mps_environment(config)
 
@@ -181,8 +179,6 @@ def main() -> None:
     from training.optimizers import build_optimizers, build_schedulers
     from training.preprocessing.loading import load_dataset
     from training.trainer import update
-    if args.checkpoint is not None:
-        config.activation_checkpointing = args.checkpoint != 'off'
     if args.checkpoint == 'selective' and (config.device != 'mps' or config.trace_backend != 'gdn2'):
         parser.error('selective checkpoint diagnostic requires MPS with the GDN2 backend')
     if config.data_workers:

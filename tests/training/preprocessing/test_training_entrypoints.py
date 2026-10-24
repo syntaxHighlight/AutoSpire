@@ -43,12 +43,23 @@ def test_cli_trains_and_resumes_direct_sql_without_sources(
     # SceneInput.from_dict still uses the canonical adapter to validate disk inputs.
 
     output = tmp_path / 'training'
-    args = ['--dataset', str(cohort.config.output), '--output', str(output), '--catalog', '',
-            '--device', 'cpu', '--dimension', '8', '--heads', '2', '--trace-heads', '2',
-            '--scene-layers', '1', '--trace-layers', '1', '--summary-tokens', '2',
-            '--threads', '2', '--optimizer', 'muon', '--lr-schedule', 'constant',
-            '--no-eval-enabled', '--no-tensorboard', '--no-trackio']
-    assert main(args + ['--epochs', '1']) == 0
+    args = ['--set', f'data.dataset={cohort.config.output}',
+        '--set', f'output.directory={output}',
+        '--set', 'data.catalog=""',
+            '--set', 'runtime.device=cpu',
+            '--set', 'model.scene.width=8',
+            '--set', 'model.scene.heads=2',
+            '--set', 'model.trace.sdpa.heads=2',
+            '--set', 'model.scene.layers=1',
+            '--set', 'model.trace.layers=1',
+            '--set', 'model.scene.summary_tokens=2',
+            '--set', 'runtime.cpu_threads=2',
+            '--set', 'optimizer.name=muon',
+            '--set', 'lr_schedule.name=constant',
+            '--set', 'evaluation.enabled=false',
+            '--set', 'logging.tensorboard=false',
+            '--set', 'logging.trackio=false']
+    assert main(args + ['--set', 'training.epochs=1']) == 0
     checkpoint = output / 'checkpoints' / 'trace-latest.pt'
     first = torch.load(checkpoint, weights_only=True, map_location='cpu')
     assert first['version'] == 'scene-trace-training-v7'
@@ -65,7 +76,7 @@ def test_cli_trains_and_resumes_direct_sql_without_sources(
     assert math.isfinite(report['epochs'][0]['loss'])
     assert 'validation' not in report['epochs'][0]
 
-    assert main(args + ['--epochs', '2', '--resume', 'latest']) == 0
+    assert main(args + ['--set', 'training.epochs=2', '--resume', 'latest']) == 0
     resumed = torch.load(checkpoint, weights_only=True, map_location='cpu')
     assert resumed['epoch'] == 2 and resumed['global_updates'] == 4
     assert resumed['phase'] == 'training' and resumed['position'] == 0
@@ -107,7 +118,7 @@ def test_analysis_loads_prepared_dataset_and_checks_catalog(
 
     monkeypatch.setattr('training.preprocessing.loading.load_dataset', load)
     output = tmp_path / 'report'
-    args = ['--dataset', str(source), '--output', str(output), '--analyze']
+    args = ['--set', f'data.dataset={source}', '--set', f'output.directory={output}', '--analyze']
     assert main(args) == 0
     assert calls == [source]
     assert json.loads((output / 'parameters.json').read_text())['vocabulary_scope'] == 'corpus_and_catalog'
@@ -115,10 +126,10 @@ def test_analysis_loads_prepared_dataset_and_checks_catalog(
     changed = tmp_path / 'catalog.json'
     changed.write_text(json.dumps(dict(catalog, revision='different')))
     with pytest.raises(ValueError, match='词表与训练 catalog 不一致'):
-        main(args + ['--catalog', str(changed)])
+        main(args + ['--set', f'data.catalog={changed}'])
 
 
 def test_analysis_does_not_ignore_unfinished_preprocessing(tmp_path: Path) -> None:
     (tmp_path / 'preprocessing.sqlite3').touch()
     with pytest.raises(ValueError, match='preprocessing SQL schema'):
-        main(['--dataset', str(tmp_path), '--analyze'])
+        main(['--set', f'data.dataset={tmp_path}', '--analyze'])

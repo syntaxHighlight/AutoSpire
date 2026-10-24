@@ -22,17 +22,6 @@ MPS_RATIO_ENVIRONMENT = {
 _applied_environment: dict[str, str | None] | None = None
 
 
-def add_mps_arguments(parser: argparse.ArgumentParser) -> None:
-    """Share nullable runtime overrides with the training and benchmark CLIs."""
-    for option in MPS_BOOLEAN_ENVIRONMENT:
-        parser.add_argument("--mps-" + option.replace("_", "-"),
-                            action=argparse.BooleanOptionalAction, default=None,
-                            help="Override the MPS launch environment; omitted inherits YAML/environment")
-    for option in MPS_RATIO_ENVIRONMENT:
-        parser.add_argument("--mps-" + option.replace("_", "-"), type=float, default=None,
-                            help="MPS allocator ratio, not a process memory limit")
-
-
 def validate_mps_options(args: argparse.Namespace) -> None:
     for option in MPS_BOOLEAN_ENVIRONMENT:
         value: object = getattr(args, "mps_" + option, None)

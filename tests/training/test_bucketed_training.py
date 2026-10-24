@@ -33,7 +33,7 @@ class TrainingCase:
     token_unit: int
 
     def args(self, output: Path, extra: Sequence[str] = ()) -> argparse.Namespace:
-        return parse_args([*self.argv, '--output', str(output), *extra])
+        return parse_args([*self.argv, '--set', f'output.directory={output}', *extra])
 
 
 @pytest.fixture
@@ -52,15 +52,34 @@ def training_case(tmp_path: Path) -> TrainingCase:
         Vocabulary.from_observations([observation]), 'bucketed-training-fixture-v1',
     )
     argv = (
-        '--dataset', str(tmp_path / 'in-memory'), '--catalog', '', '--device', 'cpu',
-        '--dimension', '8', '--heads', '2', '--trace-heads', '2',
-        '--scene-layers', '1', '--trace-layers', '1', '--summary-tokens', '2',
-        '--max-entities', '64', '--max-action-tokens', '16', '--max-trace-tokens', '256',
-        '--threads', '1', '--optimizer', 'adamw', '--lr', '0.001', '--epochs', '2',
-        '--lr-schedule', 'cosine', '--warmup-ratio', '0', '--min-lr-ratio', '0.1',
-        '--batch-size', '3', '--bucket-size', '64', '--batch-tokens', str(10 * unit),
-        '--accumulation-tokens', str(15 * unit), '--accumulation-steps', '99',
-        '--checkpoint-every-steps', '0', '--no-eval-enabled', '--no-tensorboard', '--no-trackio',
+        '--set', f"data.dataset={tmp_path / 'in-memory'}",
+        '--set', 'data.catalog=""',
+        '--set', 'runtime.device=cpu',
+        '--set', 'model.scene.width=8',
+        '--set', 'model.scene.heads=2',
+        '--set', 'model.trace.sdpa.heads=2',
+        '--set', 'model.scene.layers=1',
+        '--set', 'model.trace.layers=1',
+        '--set', 'model.scene.summary_tokens=2',
+        '--set', 'model.limits.scene_entities=64',
+        '--set', 'model.limits.action_tokens=16',
+        '--set', 'model.limits.trace_tokens=256',
+        '--set', 'runtime.cpu_threads=1',
+        '--set', 'optimizer.name=adamw',
+        '--set', 'optimizer.adamw_lr=0.001',
+        '--set', 'training.epochs=2',
+        '--set', 'lr_schedule.name=cosine',
+        '--set', 'lr_schedule.warmup_ratio=0',
+        '--set', 'lr_schedule.min_lr_ratio=0.1',
+        '--set', 'training.batching.max_trajectories=3',
+        '--set', 'training.batching.length_bucket_size=64',
+        '--set', f'training.batching.max_padded_tokens={10 * unit}',
+        '--set', 'training.accumulation.mode=tokens',
+        '--set', f'training.accumulation.target={15 * unit}',
+        '--set', 'checkpoint.every_updates=0',
+        '--set', 'evaluation.enabled=false',
+        '--set', 'logging.tensorboard=false',
+        '--set', 'logging.trackio=false',
     )
     return TrainingCase(inputs, argv, unit)
 
@@ -140,7 +159,7 @@ def _assert_state_equal(actual: object, expected: object) -> None:
 def test_indexed_lengths_skip_trajectory_scan_and_preserve_training(
     training_case: TrainingCase, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    baseline = _run(training_case, tmp_path / 'baseline', monkeypatch, extra=('--epochs', '1'))
+    baseline = _run(training_case, tmp_path / 'baseline', monkeypatch, extra=('--set', 'training.epochs=1'))
     lengths = tuple(len(trace) * training_case.token_unit
                     for trace in training_case.inputs.trajectories)
     indexed = replace(training_case, inputs=replace(training_case.inputs, trace_lengths=lengths))
@@ -149,7 +168,7 @@ def test_indexed_lengths_skip_trajectory_scan_and_preserve_training(
         raise AssertionError('indexed trajectories must not be decoded to count tokens')
 
     monkeypatch.setattr(trainer, 'trajectory_length', forbidden_scan)
-    actual = _run(indexed, tmp_path / 'indexed', monkeypatch, extra=('--epochs', '1'))
+    actual = _run(indexed, tmp_path / 'indexed', monkeypatch, extra=('--set', 'training.epochs=1'))
     assert actual.result == 0
     assert actual.updates == baseline.updates
     _assert_state_equal(actual.state['model'], baseline.state['model'])
@@ -207,8 +226,8 @@ def test_dynamic_batches_resume_identical_weights_optimizer_and_cosine_schedule(
     _assert_budgets(full.updates, case, args)
     batches = [batch for group in full.updates for batch in group]
     assert {len(batch) for batch in batches} == {1, 2, 3}
-    assert any(len(group) > 1 for group in full.updates)  # Token target overrides 99 steps.
-    assert max(map(len, full.updates)) < args.accumulation_steps
+    assert any(len(group) > 1 for group in full.updates)
+    assert args.accumulation_steps == 1
     assert (8,) in batches  # Oversized trajectory is kept whole, not dropped or truncated.
     assert len(full.updates) > args.epochs
     for step, lr in enumerate(full.learning_rates):
@@ -260,9 +279,11 @@ def test_optional_budgets_and_step_accumulation_reach_real_model(
     training_case: TrainingCase, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
     case = training_case
-    extra = ('--epochs', '1', '--bucket-size', '64' if mode == 'bucket_only' else '0',
-             '--batch-tokens', str(10 * case.token_unit) if mode == 'budget_only' else '0',
-             '--accumulation-tokens', '0', '--accumulation-steps', '2')
+    extra = ('--set', 'training.epochs=1',
+        '--set', f"training.batching.length_bucket_size={'64' if mode == 'bucket_only' else '0'}",
+             '--set', f"training.batching.max_padded_tokens={str(10 * case.token_unit) if mode == 'budget_only' else '0'}",
+             '--set', 'training.accumulation.mode=microbatches',
+             '--set', 'training.accumulation.target=2')
     output = tmp_path / mode
     run = _run(case, output, monkeypatch, extra=extra)
     assert run.result == 0
@@ -288,7 +309,10 @@ def test_exact_real_token_target_closes_update_at_microbatch_boundary(
 ) -> None:
     case = training_case
     target = 6 * case.token_unit
-    extra = ('--epochs', '1', '--batch-tokens', '0', '--accumulation-tokens', str(target))
+    extra = ('--set', 'training.epochs=1',
+        '--set', 'training.batching.max_padded_tokens=0',
+        '--set', 'training.accumulation.mode=tokens',
+        '--set', f'training.accumulation.target={target}')
     output = tmp_path / 'exact-target'
     run = _run(case, output, monkeypatch, extra=extra)
     assert run.result == 0
@@ -317,11 +341,17 @@ def test_checkpoint_rejects_changed_batching_parameters_before_training(
 
     monkeypatch.setattr(trainer, 'update', forbidden_update)
     changes = (
-        ('--bucket-size', '4'), ('--bucket-size', '0'),
-        ('--batch-tokens', str(11 * case.token_unit)), ('--batch-tokens', '0'),
-        ('--accumulation-tokens', str(16 * case.token_unit)), ('--accumulation-tokens', '0'),
-        ('--batch-size', '2'), ('--accumulation-steps', '1'),
-        ('--bucket-size', '0', '--batch-tokens', '0', '--accumulation-tokens', '0'),
+        ('--set', 'training.batching.length_bucket_size=4'), ('--set', 'training.batching.length_bucket_size=0'),
+        ('--set', f'training.batching.max_padded_tokens={11 * case.token_unit}'), ('--set', 'training.batching.max_padded_tokens=0'),
+        ('--set', 'training.accumulation.mode=tokens',
+            '--set', f'training.accumulation.target={16 * case.token_unit}'), ('--set', 'training.accumulation.mode=microbatches',
+            '--set', 'training.accumulation.target=1'),
+        ('--set', 'training.batching.max_trajectories=2'), ('--set', 'training.accumulation.mode=microbatches',
+            '--set', 'training.accumulation.target=1'),
+        ('--set', 'training.batching.length_bucket_size=0',
+            '--set', 'training.batching.max_padded_tokens=0',
+            '--set', 'training.accumulation.mode=microbatches',
+            '--set', 'training.accumulation.target=1'),
     )
     for change in changes:
         with pytest.raises(ValueError, match='incompatible.*checkpoint'):
