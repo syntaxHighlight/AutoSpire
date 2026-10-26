@@ -172,7 +172,7 @@ def test_hierarchy_references_shapes_and_real_shared_stack(
              for name, function in functions.items()}
     for scope_name, routing, routing_outputs in [
         ('Scene', '[index] SceneRouting', ['entity_layout', 'object_layout', 'map_layout', 'scene_kind']),
-        ('HistoryAssembly', '[index] HistoryRouting', ['history_layout']),
+        ('HistoryAssembly', '[index] HistoryRouting', ['history_layout', 'padding']),
         ('Trace', '[index] QueryIndex', ['query_layout']),
         ('ConditionalAction', '[index] QueryIndex', ['query_layout']),
     ]:
@@ -188,14 +188,14 @@ def test_hierarchy_references_shapes_and_real_shared_stack(
         'objects', 'action_layout', 'operation_table']
     assert local['CompleteAction']['RoleOrderCount']['input'] == [
         'action_fields', 'action_layout', 'action_role_table']
-    assert local['HistoryAssembly']['AssembleSuppliedHistory']['input'] == [
-        'summary_tokens', 'action_tokens', 'history_layout']
+    assert local['HistoryAssembly']['RightShiftActions']['input'] == [
+        'action_tokens', 'history_layout']
     assert local['Trace']['GatherPredictionPositions']['input'] == ['normalized', 'query_layout']
     assert local['ConditionalAction']['CurrentSceneRead']['input'] == [
         'hidden', 'object_values', 'prefix_layout', 'query_layout', 'operation_table', 'query_role_table']
     assert 'MapInput' not in functions
-    assert 'Strict Scene-Action alternation' in str(
-        local['HistoryAssembly']['AssembleSuppliedHistory']['doc_string'])
+    assert 'right shift' in str(
+        local['HistoryAssembly']['RightShiftActions']['doc_string'])
     value_nodes = local['SharedValue']
     assert _attributes(value_nodes['SwiGLUScalarReturn'])['outputs_per_position'] == 1
     assert _strings(functions['SharedValue']['output']) == ['remaining_returns']

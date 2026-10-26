@@ -256,7 +256,7 @@ def test_independent_heads_match_prefix_scores_sampling_and_online_history(
                 expected_online = model.act(online_memory, [step.space], use_cache=False)[0]
                 session = PolicySession(model, precision='bf16' if amp else 'fp32')
                 assert session.act(step.observation, step.space) == expected_online
-            assert session.history_length == 2
+            assert session.history_length == 1
 
 
 @pytest.mark.parametrize('backend', ['sdpa', 'gdn2'])
@@ -314,7 +314,13 @@ def test_crystal_and_ordinary_branches_share_projected_head_width(amp: bool) -> 
                                        rtol=0.03, atol=0.01)
             expected = model.act(view, [step.space], use_cache=False)[0]
             assert PolicySession(model).act(step.observation, step.space) == expected
-        assert [len(value.values) for value in model.predict_values(memory)] == [2, 2]
+        assert [len(value.values) for value in model.predict_values(memory)] == [1, 1]
     result.loss.backward()
+    # A single decision has no previous action, so its own label cannot train
+    # the history encoder. A later decision must train both action contexts.
+    assert model.action_encoder.input.weight.grad is None
+    with torch.autocast('cpu', dtype=torch.bfloat16, enabled=amp):
+        history = model.supervise(model.encode([[step, step], [replace(step, action=discard), step]]))
+    history.loss.backward()
     assert model.action_encoder.input.weight.grad is not None
     assert model.crystal_head.coordinate[0].weight.grad is not None

@@ -55,7 +55,7 @@ def test_joint_update_is_invariant_to_microbatch_partition() -> None:
                             ([trace] for trace in traces))
     assert whole_result['effective_actions'] == 6
     assert whole_result['value_count'] == 2
-    assert whole_result['value_position_count'] == 8
+    assert whole_result['value_position_count'] == 4
     assert whole_result['value_loss'] > 0
     for key in ('action_loss', 'value_loss', 'loss', 'grad_norm'):
         assert divided_result[key] == pytest.approx(whole_result[key], rel=2e-5, abs=1e-6)
@@ -118,7 +118,7 @@ def test_sequence_uses_one_combined_backward_and_matches_streamed_gradients(
         assert actual[key] == pytest.approx(reference[key], rel=0.02 if precision == 'bf16' else 2e-5,
                                             abs=1e-6)
     assert actual['effective_actions'] == 5 and actual['value_count'] == 2
-    assert actual['value_position_count'] == 8
+    assert actual['value_position_count'] == 4
     gradients = []
     errors = []
     for parameter, expected in zip(model.parameters(), streamed.parameters(), strict=True):
@@ -169,7 +169,7 @@ def test_bounded_array_updates_reuse_bound_paths_and_recover_terminal_evidence(
     monkeypatch.setattr(ActionStructure, 'align_demonstration', forbidden_alignment)
     result = update(model, [torch.optim.SGD(model.parameters(), lr=0.01)], batches)
     assert result['effective_actions'] == 6
-    assert result['value_count'] == 2 and result['value_position_count'] == 8
+    assert result['value_count'] == 2 and result['value_position_count'] == 4
     assert result['updated'] == 1
 
 
@@ -181,11 +181,11 @@ def test_value_evaluation_matches_trajectory_means_and_model_reload(tmp_path: Pa
         expected = float((short.value_loss + long.value_loss) / 2)
     report = evaluate(model, traces)
     assert report['value_count'] == 2
-    assert report['value_position_count'] == 8
+    assert report['value_position_count'] == 4
     assert report['value_loss'] == pytest.approx(expected)
     assert report['loss'] == pytest.approx(report['action_loss'] + expected)
     assert set(report['value_metrics']) == {
-        'scene_huber', 'action_huber', 'scene_mae', 'action_mae', 'scene_mse', 'action_mse'}
+        'decision_huber', 'decision_mae', 'decision_mse'}
     model.save_pretrained(tmp_path / 'model')
     restored = SceneTracePolicy.from_pretrained(tmp_path / 'model')
     assert evaluate(restored, traces) == report
@@ -197,7 +197,7 @@ def test_scalar_value_evaluation_reports_return_regression_errors() -> None:
         model.value_head.output.weight.zero_()
         model.value_head.output.bias.fill_(0.5)
     report = evaluate(model, traces)
-    for kind in ('scene', 'action'):
+    for kind in ('decision',):
         metrics = report['value_metrics']
         assert metrics[f'{kind}_mae'] == pytest.approx(0.5)
         assert metrics[f'{kind}_mse'] == pytest.approx(0.25)
@@ -209,7 +209,7 @@ def test_joint_update_trains_the_shared_scalar_value_output() -> None:
     before = model.value_head.output.weight.detach().clone()
     biases = model.value_head.output.bias.detach().clone()
     result = update(model, [torch.optim.SGD(model.parameters(), lr=0.01)], [[traces[0]]])
-    assert result['value_count'] == 1 and result['value_position_count'] == 2
+    assert result['value_count'] == 1 and result['value_position_count'] == 1
     assert model.value_head.output.weight.shape[0] == 1
     assert (model.value_head.output.weight.detach() - before).abs().sum() > 0
     assert (model.value_head.output.bias.detach() - biases).abs().sum() > 0
@@ -275,7 +275,7 @@ def test_joint_training_checkpoint_resumes_both_tasks(
         for epoch in report['epochs']:
             assert epoch['effective_actions'] == 6
             assert epoch['value_count'] == 2
-            assert epoch['value_position_count'] == 8
+            assert epoch['value_position_count'] == 4
             assert epoch['action_loss'] > 0 and epoch['value_loss'] > 0
             assert 'validation' not in epoch
     restored = SceneTracePolicy.from_pretrained(tmp_path / 'resumed/model')

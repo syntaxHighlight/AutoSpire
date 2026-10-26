@@ -92,3 +92,31 @@ def test_advantage_settings_fail_at_supervision_boundary(kwargs: dict[str, float
     model, step = selection()
     with pytest.raises(ValueError, match='advantage'):
         model.supervise(model.encode([[step]]), **kwargs)
+
+
+def test_transition_diagnostics_align_rewards_values_and_real_terminal() -> None:
+    from policy.scene_trace import SceneTraceConfig, SceneTracePolicy
+
+    _, step = selection()
+    rows = [_at(step, floor=1, phase='card_select'),
+            _at(step, floor=2, phase='card_select'),
+            _at(terminal(True), floor=2, phase='game_over')]
+    vocabulary = Vocabulary.from_observations(row.observation for row in rows)
+    model = SceneTracePolicy(SceneTraceConfig(
+        vocabulary, dimension=16, heads=2, trace_heads=2,
+        scene_layers=1, trace_layers=1, scene_loops=1, trace_loops=1)).eval()
+    with torch.no_grad():
+        model.value_head.output.weight.zero_()
+        model.value_head.output.bias.fill_(0.5)
+        full = model.predict_transitions(model.encode([rows]))[0]
+        partial = model.predict_transitions(model.encode([rows[:2]]))[0]
+    assert len(full) == len(partial) == 2
+    assert [transition.reward for transition in full] == pytest.approx([0.01, 1.0])
+    assert full[0].value.item() == full[0].next_value.item() == 0.5
+    assert full[0].td_error().item() == pytest.approx(0.01)
+    assert full[1].terminated and not full[1].truncated
+    assert full[1].next_value.item() == 0
+    assert full[1].td_error().item() == pytest.approx(0.5)
+    assert partial[0].reward == pytest.approx(0.01)
+    assert not partial[1].terminated and partial[1].truncated
+    assert partial[1].reward is partial[1].next_value is partial[1].td_error() is None

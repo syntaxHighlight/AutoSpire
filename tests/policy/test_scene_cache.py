@@ -137,7 +137,7 @@ def test_maps_append_only_on_static_changes_and_match_full_history(
             generated = model.act(current, [step.space], use_cache=False)[0]
         assert session.act(step.observation, step.space) == generated
         history.append(replace(step, action=generated))
-        assert session.history_length == 2 * (index + 1)
+        assert session.history_length == index + 1
 
 
 def test_future_scene_and_action_cannot_change_earlier_predictions(
@@ -192,11 +192,11 @@ def test_incremental_calls_append_new_tokens_without_recomputing_history(
     monkeypatch.setattr(model.trace, 'forward', record_forward)
     expected = model.act(memory, [step.space, step.space], use_cache=False)
     assert model.act(memory, [step.space, step.space]) == expected
-    # One batched prefill, then one batched complete-Action append. No
-    # individual incremental calls or recomputation of completed history.
-    lengths = [2 * len(row) - 1 for row in trajectories]
+    # One batched decision prefill; decoded actions stay pending for a next
+    # observation. No independent action append or history recomputation.
+    lengths = [len(row) for row in trajectories]
     assert [[(length, count) for _, length, count in batch] for batch in batches] == [
-        [(0, length) for length in lengths], [(length, 1) for length in lengths]]
+        [(0, length) for length in lengths]]
     assert batches[0][0][0] is not batches[0][1][0]
     assert not chunks
     assert full_chunks == [max(lengths)]
@@ -204,10 +204,10 @@ def test_incremental_calls_append_new_tokens_without_recomputing_history(
     full_chunks.clear()
     assert model.act_trajectory(memory, use_cache=False) == [step.action] * 4
     assert model.act_trajectory(memory) == [step.action] * 4
-    assert [count for _, _, count in chunks] == [1, 1, 1] * 4
-    assert [length for _, length, _ in chunks] == [0, 1, 1, 2, 3, 3, 4, 5, 5, 6, 7, 7]
-    assert chunks[-1][0].length == 8
-    assert sum(count for _, _, count in chunks) == 12
+    assert [count for _, _, count in chunks] == [1] * 4
+    assert [length for _, length, _ in chunks] == [0, 1, 2, 3]
+    assert chunks[-1][0].length == 4
+    assert sum(count for _, _, count in chunks) == 4
     assert sum(count for _, _, count in chunks) < sum(full_chunks)
 
 
@@ -222,7 +222,7 @@ def test_complete_action_checks_final_token_trace_and_action_limits(use_cache: b
     assert exact.act_trajectory(memory, use_cache=use_cache) == [step.action]
     limited = _policy(trajectory, max_trace_tokens=1, max_action_tokens=3)
     with torch.no_grad():
-        memory = limited.encode(trajectory)
+        memory = limited.encode([(step, step)])
     with pytest.raises(ProtocolError, match='trace resource limit'):
         limited.act(memory, [step.space], use_cache=use_cache)
     with pytest.raises(ProtocolError, match='trace resource limit'):

@@ -35,7 +35,7 @@ def _inputs() -> TraceDataset:
 
 
 def _args(output: Path) -> argparse.Namespace:
-    return parse_args(['--measure',
+    return parse_args(['--measure', '--set', f'data.dataset={output.parent / "in-memory"}',
         '--set', f'output.directory={output}',
         '--set', 'runtime.device=cpu',
         '--set', 'runtime.precision=fp32',
@@ -65,7 +65,7 @@ def test_longest_selection_uses_current_index_and_reads_only_selected_cached_tra
         return inputs.trajectories[int(entry.run_hash[-1])]
 
     monkeypatch.setattr('training.data.cache.read_trajectory', read)
-    cached = replace(inputs, trajectories=CachedTrajectories(tmp_path, entries), trace_lengths=(2, 4))
+    cached = replace(inputs, trajectories=CachedTrajectories(tmp_path, entries), trace_lengths=(1, 2))
     index, trajectory, source = analysis._longest_trajectory(cached)
     assert index == 1 and len(trajectory) == 2
     assert source == 'current_trace_length_index'
@@ -162,7 +162,7 @@ def test_cpu_real_updates_write_statistics_without_weights_and_separate_memory_p
     measured = report['measurement']
     assert measured_calls == 3  # cold/warmup + one timed + one separate diagnostic
     assert report['status'] == 'complete'
-    assert measured['index'] == 1 and measured['trace_tokens'] == 4
+    assert measured['index'] == 1 and measured['trace_tokens'] == 2
     assert measured['seconds'] == measured['timing']['seconds_median']
     assert measured['timing']['measured_updates'] == 1
     assert measured['memory']['included_in_timing'] is False

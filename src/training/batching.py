@@ -7,7 +7,7 @@ from policy.scene_trace import PolicyStep
 
 
 def trajectory_length(steps: Sequence[PolicyStep]) -> int:
-    """Count one Scene and one complete Action per nonterminal decision.
+    """Count one fused input per nonterminal decision.
 
     Real terminal evidence only supplies a label and consumes no model positions.
     """
@@ -19,7 +19,7 @@ def trajectory_length(steps: Sequence[PolicyStep]) -> int:
         elif step.action is None:
             raise ValueError('supervision requires an action')
         else:
-            length += 2
+            length += 1
     return length
 
 

@@ -139,17 +139,18 @@ class _ModelGraph(nn.Module):
                             vectors.attachments.unbind(), vectors.references,
                             vectors.map_references, vectors.attachment_references, strict=True))
         projected = tuple(self.policy.action_head.objects(row) for row in objects)
-        pieces = []
-        for index, action in enumerate(self.actions):
-            pieces.append(self.policy.scene_to_trace(vectors.summaries[index].reshape(1, -1)))
-            if index == len(self.actions) - 1:
-                continue
+        components = []
+        roles = []
+        for index, action in enumerate(self.actions[:-1]):
             operation = self.policy.action_head.operations.weight[SYMBOLS.index(action.operation)]
-            values = torch.stack((operation, *(projected[index][self.references[index].index(
-                item.reference)] for item in action.references)))
-            roles = ('operation', *(item.role for item in action.references))
-            pieces.append(self.policy.action_encoder([values], [roles]))
-        inputs = torch.cat(pieces)[None]
+            components.append(torch.stack((operation, *(projected[index][self.references[index].index(
+                item.reference)] for item in action.references))))
+            roles.append(('operation', *(item.role for item in action.references)))
+        previous = self.policy.start_action[None]
+        if components:
+            previous = torch.cat((previous, self.policy.action_encoder(components, roles)))
+        summaries = self.policy.scene_to_trace(vectors.summaries.flatten(1))
+        inputs = self.policy.decision_fusion(torch.cat((summaries, previous), -1))[None]
         hidden = self.policy.trace(inputs, torch.zeros(inputs.shape[:2], dtype=torch.bool))
         # Operation and parameter queries follow the same shared read/update path
         # as ordinary decoding. The demonstrated prefix specializes routing only.
@@ -193,7 +194,7 @@ def _name_nodes(program: torch.export.ExportedProgram) -> None:
     renamed = {}
     for value, original_name, name in zip(
         values, original_names, ('operation_logits', 'current_scene_object_logits',
-                                'scene_action_returns'), strict=True,
+                                'decision_returns'), strict=True,
     ):
         if not isinstance(value, torch.fx.Node):
             raise TypeError('model graph outputs must be graph nodes')
@@ -240,9 +241,9 @@ def capture_model_graph(model: SceneTracePolicy, *, example: Sequence[TraceStep]
         'actions': [step.action for step in wrapper.steps],
         'inputs': {key: {'shape': list(value.shape), 'dtype': str(value.dtype)}
                    for key, value in wrapper.inputs.items()},
-        'outputs': ['operation_logits', 'current_scene_object_logits', 'scene_action_returns'],
+        'outputs': ['operation_logits', 'current_scene_object_logits', 'decision_returns'],
         'value_outputs_per_position': 1,
-        'value_summary': 'Shared scalar expected remaining progress return per Scene/Action.',
+        'value_summary': 'Scalar expected remaining progress return per decision.',
         'symbols': SYMBOLS,
         'limitations': [
             'Crystal-sphere scenes in either history or the current decision are unsupported; '

@@ -374,17 +374,21 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
                              crystal_head.coordinate)),
         _function('HistoryAssembly', ['summary_tokens', 'action_tokens'],
                   ['trace_inputs', 'padding'], [
-            _routing('HistoryRouting', ['history_layout'],
-                     'Supplied Scene/complete Action positions; -1 marks padding.'),
-            _node('AssembleSuppliedHistory', ['summary_tokens', 'action_tokens', 'history_layout'],
-                  ['trace_inputs', 'padding'],
-                  note='Strict Scene-Action alternation. One position per real decision Scene '
-                       'and one per complete action; no map, parameter, stop or terminal positions. '
-                       'Waiting online history may end at Scene; future observations remain causal.')]),
+            _routing('HistoryRouting', ['history_layout', 'padding'],
+                     'Current Scene with previous complete Action from its original Scene; -1 marks padding.'),
+            _node('RightShiftActions', ['action_tokens', 'history_layout'], ['previous_actions'],
+                  module_path='start_action', unique_parameters=model.start_action.numel(),
+                  note='Resolve each complete Action in its original Scene; right shift within '
+                       'each trajectory, using a learned start vector for the first decision.'),
+            _node('ConcatenateDecision', ['summary_tokens', 'previous_actions'], ['decision_features'],
+                  note='One input per nonterminal decision; the current action label is excluded.'),
+            _linear('DecisionFusion', model.decision_fusion, ['decision_features'], ['trace_inputs'],
+                    'decision_fusion')],
+                  parameters=_count(model.decision_fusion) + model.start_action.numel()),
         _function('Trace', ['trace_inputs', 'padding'], ['hidden'], [
             _routing('QueryIndex', ['query_layout'],
                      'Trajectory, preceding prediction position and owning scene. '
-                     'Also supplies every valid nonterminal Scene/Action value position. '
+                     'Also supplies every valid nonterminal decision value position. '
                      'Action query records match ConditionalAction; not learned summary queries.'),
             *_trace_mixing_nodes(trace),
             _node('FinalRMSNorm', ['decoded', 'padding'], ['normalized'],
@@ -508,8 +512,8 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
     assert isinstance(trace_nodes, list)
     trace_nodes[-1]['output'] = ['hidden', 'value_hidden']
     trace_nodes[-1]['doc_string'] = (
-        'Read current Scene contexts for action queries and every valid nonterminal '
-        'Scene/complete Action position for shared value supervision. Terminal evidence '
+        'Read decision contexts for action queries and each nonterminal decision '
+        'for V supervision. Terminal evidence '
         'provides labels only; it has no model position.')
     value_outputs = ['remaining_returns']
     functions.append(_function('SharedValue', ['value_hidden'], value_outputs, [
@@ -518,8 +522,8 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
         _node('SwiGLUScalarReturn', [value_input], ['remaining_returns'], module_path='value_head',
               dimension=value_width, outputs_per_position=1,
               unique_parameters=_count(value_head.hidden, value_head.output),
-              note='Shared scalar remaining progress return at Scene V and complete Action Q '
-                   'positions. Huber regression on observed terminal trajectories; no sigmoid.')],
+              note='Pre-action scalar V once per decision. Huber regression on observed '
+                   'terminal trajectories; no sigmoid or independent Q supervision.')],
         parameters=_count(value_head)))
     graph_nodes = graph['node']
     assert isinstance(graph_nodes, list)
@@ -531,7 +535,7 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
     graph_outputs = graph['output']
     assert isinstance(graph_outputs, list)
     graph_outputs.append(_value('remaining_returns', ['V'],
-                                note='Scalar remaining progress return per Scene/Action.'))
+                                note='Scalar remaining progress return per decision.'))
     document = {
         'ir_version': 10, 'producer_name': 'AutoSpire architecture schematic',
         'producer_version': '1', 'domain': _DOMAIN, 'doc_string': _NOTICE,

@@ -31,9 +31,9 @@ def _compatible_versions(saved: object, current: dict[str, Any]) -> bool:
     return store.compatible_versions(saved, current)
 
 
-_CONVERSION_INDEX = 'scene-action-index.json'
-_CONVERSION_SCHEMA = 'autospire-scene-action-index-v1'
-_TRACE_LAYOUT = 'scene-action-v1'
+_CONVERSION_INDEX = 'fused-decision-index.json'
+_CONVERSION_SCHEMA = 'autospire-fused-decision-index-v1'
+_TRACE_LAYOUT = 'fused-decision-v1'
 
 
 def _converted_lengths(directory: Path, meta: dict[str, Any],
@@ -64,7 +64,7 @@ def _converted_lengths(directory: Path, meta: dict[str, Any],
             raise ValueError('invalid converted Trace lengths')
         return tuple(values)
     except (OSError, KeyError, TypeError, ValueError) as error:
-        raise ValueError(f'invalid scene/action conversion index: {error}') from error
+        raise ValueError(f'invalid fused-decision conversion index: {error}') from error
 
 
 def _current_lengths(directory: Path, entries: tuple[CacheEntry, ...], meta: dict[str, Any]
@@ -76,6 +76,11 @@ def _current_lengths(directory: Path, entries: tuple[CacheEntry, ...], meta: dic
     for entry in entries:
         if entry.trace_layout == _TRACE_LAYOUT and entry.trace_tokens is not None:
             lengths.append(entry.trace_tokens)
+        elif entry.trace_layout == 'scene-action-v1' and entry.trace_tokens is not None:
+            # Only resource metadata changes; retain the reusable array payloads.
+            if entry.trace_tokens % 2:
+                raise ValueError('invalid alternating Trace length')
+            lengths.append(entry.trace_tokens // 2)
         elif entry.payload_format == 'arrays-v1':
             lengths.append(read_binary_trace_length(directory, entry))
         else:

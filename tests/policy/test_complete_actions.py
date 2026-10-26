@@ -19,7 +19,7 @@ def test_ordinary_complete_action_occupies_one_history_position() -> None:
     step = replace(step, space=space, action=next(iter(space.commands)))
     model = policy(step).eval()
     session = PolicySession(model)
-    for expected in (2, 4):
+    for expected in (1, 2):
         action = session.act(step.observation, space)
         space.command(action, revision=space.revision)
         assert session.history_length == expected

@@ -76,7 +76,7 @@ AutoSpire 从《杀戮尖塔 2》的玩家观察和示范动作训练游戏策�
 
 ## 本地文件组织
 
-`configs/train/scene-trace.yaml` 是维护中的模仿训练入口；配置说明见[训练指南](docs/guides/training.md)。
+`configs/train/scene-trace-20m.yaml` 是维护中的模仿训练入口；配置说明见[训练指南](docs/guides/training.md)。
 后续变体配置放在 `.local/experiments/`，每个变体指定独立输出目录。
 已运行实验的实际参数以各输出目录内的 `resolved-config` 为准。
 
@@ -134,7 +134,7 @@ Trackio 数据及三份本地实验配置归档至 `.local/archive/2026-10-06-be
 按[训练指南](docs/guides/training.md)准备数据并设置输出目录后，运行：
 
 ```sh
-uv run --project . python -m cli.train --config configs/train/scene-trace.yaml
+uv run --project . python -m cli.train --config configs/train/scene-trace-20m.yaml
 ```
 
 同一入口支持参数分析、断点续训、状态查看、本地 Trackio 看板和自主评估。参数集中在 YAML 中，命令行参数可覆盖配置。

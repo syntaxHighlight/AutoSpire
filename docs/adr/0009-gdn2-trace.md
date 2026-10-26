@@ -1,5 +1,7 @@
 # 可选 GDN-2 Trace 与分块 Metal 训练
 
+2026-10-26 更新：[ADR 0014](0014-fused-decision-trace.md) 取代 Scene／Action 交替位置与 V/Q 双位置监督的相关约定；以下保留原决定的历史记录。
+
 2026-10-21。已实现的可选后端；不切换默认 SDPA。功能范围见
 [GDN-2 规格](../../.scratch/gdn2-trace/spec.md)，实测结果与已知边界见
 [验收记录](../validation/gdn2-trace.md)。完整模型未达到默认切换的性能与质量门槛。

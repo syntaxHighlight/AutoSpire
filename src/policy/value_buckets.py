@@ -29,7 +29,7 @@ class ValueBucket:
             raise ValueError('value supervision requires hidden [batch,time,dimension]')
         if not batches or len(batches) != len(returns) or any(not row for row in returns):
             raise ValueError('value supervision requires one nonempty return row per batch')
-        lengths = tuple(2 * len(row) for row in returns)
+        lengths = tuple(len(row) for row in returns)
         if any(not 0 <= batch < hidden.shape[0] or length > hidden.shape[1]
                for batch, length in zip(batches, lengths, strict=True)):
             raise ValueError('value supervision positions must fit hidden trajectories')
@@ -46,7 +46,7 @@ class ValueBucket:
             source_batches.append([batches[index] if length else 0] * time_capacity)
             source_positions.append([position if position < length else 0
                                      for position in range(time_capacity)])
-            target_rows.append([returns[index][position // 2] if position < length else 0.0
+            target_rows.append([returns[index][position] if position < length else 0.0
                                 for position in range(time_capacity)])
             valid_rows.append([position < length for position in range(time_capacity)])
         source = torch.tensor([source_batches, source_positions], dtype=torch.long,
@@ -66,8 +66,8 @@ class ValueBucket:
 
     def action_weights(self, *, strength: float, temperature: float,
                        minimum: float, maximum: float) -> Tensor:
-        """Compute AWR weights at Scene positions on the same physical bucket."""
-        advantage = (self.targets[:, ::2] - self.predictions[:, ::2].detach()) / temperature
+        """Compute AWR weights at decision positions on the same physical bucket."""
+        advantage = (self.targets - self.predictions.detach()) / temperature
         clipped = advantage.clamp(math.log(minimum), math.log(maximum)).exp()
         return (1 + strength * (clipped - 1)).detach()
 
