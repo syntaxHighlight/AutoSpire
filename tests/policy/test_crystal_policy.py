@@ -214,7 +214,7 @@ def test_crystal_coordinate_probabilities_use_bounded_physical_capacities() -> N
                                 record_shapes=True) as profile:
         result = model.supervise(memory)
     widths = [event.input_shapes[0][0] for event in profile.events()
-              if event.name == 'aten::_log_softmax' and len(event.input_shapes[0]) == 1]
+              if event.name == 'aten::scatter' and len(event.input_shapes[0]) == 1]
     assert widths and all(width & (width - 1) == 0 for width in widths)
     torch.testing.assert_close(result.loss, -model.log_prob(memory, [step.action])[0])
 
@@ -298,3 +298,43 @@ def test_crystal_whole_board_channels_flatten_with_shared_spatial_projection() -
                 + model.crystal_encoder.channel_identity)
     torch.testing.assert_close(scene_inputs[0][:, 2:6], expected)
     assert memory.summaries.shape == (1, 1, model.policy_config.trace_dimension)
+
+
+def test_crystal_confident_tool_distribution_retains_target_gradient() -> None:
+    from policy.crystal import CrystalHead
+
+    head = CrystalHead(1)
+    with torch.no_grad():
+        head.tools.weight.copy_(torch.tensor([[9.], [-9.]]))
+        head.roles.weight.zero_()
+        head.key.weight.fill_(1.)
+    query = torch.ones((2, 1), requires_grad=True)
+    probabilities, _ = head.distribution_batch(query, torch.tensor([[0, 1], [0, 1]]),
+                                               torch.tensor([[True, True], [True, False]]), 0)
+    assert probabilities[0, 0] < 0
+    assert probabilities[1, 0] == 0
+    gradient, = torch.autograd.grad(-probabilities[:, 0].sum(), head.tools.weight)
+    assert gradient[0, 0] < 0
+    assert gradient.sum().abs() < 1e-13
+    torch.testing.assert_close(gradient[:, 0], torch.tensor([-1.5229979e-8, 1.5229979e-8]),
+                               rtol=2e-6, atol=0)
+
+
+@pytest.mark.parametrize('device', ['cpu', 'mps'])
+def test_crystal_inductor_inference_handles_dynamic_singleton_rows(device: str) -> None:
+    from policy.crystal import CrystalHead
+
+    if device == 'mps' and not torch.backends.mps.is_available():
+        pytest.skip('MPS unavailable')
+    torch._dynamo.reset()
+    head = CrystalHead(4).to(device).eval()
+    query = torch.ones((1, 4), device=device)
+    rows = [(torch.arange(width, device=device)[None],
+             torch.arange(width, device=device)[None] < count)
+            for width, count in ((2, 1), (4, 3), (1, 1))]
+    with torch.inference_mode():
+        expected = [head.distribution_batch(query, values, valid, 1)[0] for values, valid in rows]
+        head.set_inference_compilation(True)
+        for (values, valid), reference in zip(rows, expected, strict=True):
+            actual, _ = head.distribution_batch(query, values, valid, 1)
+            torch.testing.assert_close(actual, reference, rtol=2e-5, atol=2e-6)

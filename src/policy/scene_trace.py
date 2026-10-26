@@ -11,7 +11,6 @@ from typing import Any
 
 import torch
 from torch import Tensor, nn
-from torch.nn import functional as F
 
 from encoding.arrays import ArraySceneInput
 from encoding.compilation import compile_training_function
@@ -32,6 +31,7 @@ from game.action_structure import ActionStructure, DemonstrationPath
 from game.actions import ActionSpace
 from game.observation import Observation, ProtocolError
 from policy.action_diagnostics import action_head_collapse_counts
+from policy.action_numerics import action_cross_entropy, action_log_softmax
 from policy.complete_action import (
     ActionRole,
     CompleteAction,
@@ -1172,7 +1172,7 @@ class SceneTracePolicy(nn.Module):
                 if index in probabilities:
                     continue
                 value = row if isinstance(row, Tensor) else row()
-                probabilities[index] = F.log_softmax(value.float(), dim=-1)[targets[index]]
+                probabilities[index] = action_log_softmax(value.float())[targets[index]]
                 correct[index] = value.argmax(-1).eq(targets[index])
             log_probs = torch.stack([probabilities[i] for i in range(len(queries))]) if queries else (
                 hidden.new_empty((0,), dtype=torch.float32))
@@ -1198,7 +1198,12 @@ class SceneTracePolicy(nn.Module):
                 logits = _pad_batch_rows(logits, row_capacity)
                 labels = torch.tensor([targets[i] for i in group] + [0] * (row_capacity - len(group)),
                                       dtype=torch.long, device=hidden.device)
-                losses = F.cross_entropy(logits, labels, reduction='none')[:len(group)]
+                lengths = [len(queries[i].options) for i in group] + [1] * (
+                    row_capacity - len(group))
+                legal = torch.tensor([[slot < length for slot in range(capacity)]
+                                      for length in lengths], dtype=torch.bool,
+                                     device='cpu').to(hidden.device)
+                losses = action_cross_entropy(logits, labels, legal)[:len(group)]
                 matches = logits.argmax(-1).eq(labels)[:len(group)]
                 for i, loss, match in zip(group, losses.unbind(), matches.unbind(), strict=True):
                     probabilities[i] = -loss
@@ -1462,7 +1467,7 @@ class SceneTracePolicy(nn.Module):
                     candidates = table[torch.tensor([token_indices[token] for token in options],
                                                      device=query.device)]
                     logits = self.action_head.scores(query, candidates)
-                log_probs = F.log_softmax(logits.float(), dim=0)
+                log_probs = action_log_softmax(logits.float())
                 index = int(torch.multinomial(log_probs.exp(), 1)) if sample else int(logits.argmax())
                 token = options[index]
                 log_probability = log_probability + log_probs[index]

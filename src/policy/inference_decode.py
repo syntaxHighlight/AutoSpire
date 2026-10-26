@@ -8,6 +8,7 @@ from torch import Tensor
 from torch.nn import functional as F
 
 from game.observation import ProtocolError
+from policy.action_numerics import action_log_softmax
 from policy.complete_action import ROLES, action_role
 from policy.crystal import CrystalHead, CrystalLayout
 from policy.tensor_batching import _pad_rows
@@ -219,8 +220,11 @@ def decode_actions(model: 'SceneTracePolicy', memory: 'TraceMemory', scenes: Seq
                         score_rows.append(ordinary_scores[row])
                 capacity = _capacity(max(map(len, score_rows)))
                 logits = _pad_inference_rows(score_rows, capacity, -float('inf'))
-            probabilities = F.log_softmax(logits.float(), dim=-1)
-            chosen = _choose(probabilities, [len(choices[row]) for row in choosing],
+            counts = [len(choices[row]) for row in choosing]
+            legal = (torch.arange(logits.shape[-1])[None] < torch.tensor(counts)[:, None]
+                     ).to(hidden.device)
+            probabilities = action_log_softmax(logits.float(), legal)
+            chosen = _choose(probabilities, counts,
                              sample=sample, generators=[generators[row] for row in choosing])
             selected_probabilities = probabilities.gather(
                 1, torch.tensor(chosen, device=hidden.device)[:, None]).flatten()

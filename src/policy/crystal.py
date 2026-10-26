@@ -12,6 +12,7 @@ from encoding.compilation import compile_inference_function
 from encoding.scene_encoder import SceneInputEncoder
 from encoding.tensors import Vocabulary
 from game.actions import ActionSpace
+from policy.action_numerics import action_log_softmax
 
 TOOLS = ('crystal_sphere_small', 'crystal_sphere_big')
 CONTEXT = 'EVENT.CRYSTAL_SPHERE:minigame'
@@ -253,7 +254,7 @@ class CrystalHead(nn.Module):
         embeddings = embeddings + self.roles.weight[stage]
         keys = self.key(embeddings)
         logits = (keys * query.to(keys.dtype)[:, None]).sum(-1) / query.shape[-1] ** 0.5
-        return F.log_softmax(logits.float().masked_fill(~valid, -float('inf')), dim=-1), embeddings
+        return action_log_softmax(logits.float(), valid), embeddings
 
     def distribution_batch(self, query: Tensor, values: Tensor, valid: Tensor,
                            stage: int) -> tuple[Tensor, Tensor]:
@@ -290,7 +291,7 @@ class CrystalHead(nn.Module):
         keys = self.key(embeddings)
         logits = keys.mv(query.to(keys.dtype)) / query.shape[-1] ** 0.5
         valid = torch.arange(capacity, device=query.device) < len(options)
-        probabilities = F.log_softmax(logits.float().masked_fill(~valid, -float('inf')), dim=0)
+        probabilities = action_log_softmax(logits.float(), valid)
         return options, probabilities[:len(options)], embeddings[:len(options)]
 
     def log_prob(self, query: Tensor, layout: CrystalLayout, reference: str) -> Tensor:

@@ -121,3 +121,20 @@ def test_training_statistics_and_collapse_never_materialize_or_repad_score_rows(
     for row, other in zip(scores, expected.score_rows, strict=True):
         assert isinstance(row, Tensor) and isinstance(other, Tensor)
         torch.testing.assert_close(row, other, atol=atol, rtol=rtol)
+
+
+def test_bucket_confident_and_forced_actions_keep_balanced_gradients() -> None:
+    logits = torch.tensor([[9., -9., -9., float('nan')],
+                           [3., float('nan'), float('inf'), -float('inf')],
+                           [float('nan')] * 4], requires_grad=True)
+    bucket = QueryBucket.create(logits, (0, 1, -1), (3, 1, 0))
+    probabilities, correct = bucket.selected_statistics([0, 0])
+    assert probabilities[0] < 0
+    torch.testing.assert_close(probabilities[1:], torch.zeros(2), rtol=0, atol=0)
+    assert correct.all()
+    gradient, = torch.autograd.grad(-probabilities.sum(), logits)
+    assert gradient[0, 0] < 0
+    assert gradient[0].sum().abs() < 1e-13
+    assert torch.isfinite(gradient).all()
+    assert gradient[1:].count_nonzero() == 0
+    assert gradient[0, 3] == 0
