@@ -64,6 +64,24 @@ Trace位置减半并未让完整更新速度加倍。Scene／Action编码、动�
 
 ## 复现与验证
 
+### 实现与检查范围
+
+生产实现提交为 `aa9b6d7`，集成审查基点为 `f8893ec`（保留实施前工作区内容的快照）。对运行时源码摘要复核后确认：实验结束至该实现提交的唯一 Python 源码差异是 `training/config.py` 将默认入口改为现存的 `scene-trace-20m.yaml`；将此文件还原为基线内容后，整个 `src` 树摘要与融合实验记录完全匹配。因此该默认路径修正不影响已测模型或训练设置。
+
+实际 MPS 定向检查通过 11 项，覆盖 GDN2 FP32/BF16 策略优化、SDPA/GDN2 批量会话和编译推理。CPU 大组完成 1,369 项、跳过 164 项后，在已有子进程测试处停滞并中断；随后补查后半组及相关回归。会话专项 28 项、缓存长度 sidecar 12 项、修正默认配置后的入口与资源检查 12 项通过。不同定向组有重叠，不累加为独立测试总数。
+
+全仓 Ruff 通过。严格 mypy 与固定基线逐条比较相同：12 个文件共 113 个存量错误，没有新增类型错误。两个 `query_reuse` 的 BF16 梯度容差用例仍失败；固定基线也存在相关编译/BF16失败。沙箱中的预处理子进程失败与停滞也已在基线复现，因此没有宣称全仓测试全部通过。未验证 CUDA、长训练、完整游戏胜率或 20m 生产配置的性能。
+
+独立双轴审查：Standards 无需修复的发现；Spec 发现一处奖励诊断边界问题——更远的缺失进度不应抹去已确认的前缀转移奖励。修复提交 `1ff0554` 已通过原审查者复核；45 项相关测试通过，8 条完整实验轨迹的 FP32 目标哈希逐条不变。该修复只保留缺失边界之前已知的诊断奖励，MC 监督仍屏蔽整条不完整轨迹。实验记录对应修复前源码摘要，其完整轨迹训练计算未受影响。
+
+实际执行的关键检查命令如下，工作目录为被检查源码的项目根；各命令均设置 `UV_CACHE_DIR=/private/tmp/autospire-fused-uv-cache`、`UV_PROJECT_ENVIRONMENT=/Users/unlikely/projects/AutoSpire/.venv` 和 `PYTHONPATH=src:.`。MPS 命令另设 `TORCHINDUCTOR_CACHE_DIR=/private/tmp/autospire-fused-01-inductor`，并在允许设备访问的权限下运行。
+
+```sh
+uv run --project . --no-sync pytest -q tests/policy/test_progress_returns.py tests/policy/test_complete_action_value.py tests/policy/test_value_buckets.py tests/training/test_value_training.py
+uv run --project . --no-sync pytest -q tests/policy/test_policy_session.py tests/policy/test_batched_policy_session.py -k 'not mps' tests/policy/test_progress_returns.py
+uv run --project . --no-sync pytest -q tests/policy/test_batched_policy_session.py tests/policy/test_gdn2_policy.py::test_gdn2_mps_complete_policy_optimizer_update tests/policy/test_trace_precision.py -k mps
+```
+
 从待测源码项目根执行，`PYTHONPATH`必须指向该版本的`src`。以下是本机实际环境形式；`prepare`与`run`输出路径必须不存在。
 
 ```sh
