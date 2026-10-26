@@ -1,0 +1,301 @@
+{
+  "arm": "alternating-v",
+  "seed": 20261027,
+  "source": "/private/tmp/autospire-fused-experiment/src/policy/scene_trace.py",
+  "torch": "2.14.1",
+  "device": "mps",
+  "precision": "bf16",
+  "config": {
+    "dimension": 32,
+    "heads": 4,
+    "scene_layers": 1,
+    "trace_layers": 1,
+    "summary_tokens": 2,
+    "max_entities": 4096,
+    "max_action_tokens": 512,
+    "max_trace_tokens": 32768,
+    "scene_loops": 1,
+    "trace_loops": 2,
+    "trace_heads": 8,
+    "trace_width": 64,
+    "field_dimension": 0,
+    "identity_embedding_dim": 8,
+    "category_embedding_dim": 8,
+    "number_embedding_dim": 8,
+    "attribute_dimension": 32,
+    "crystal_channels": 4,
+    "scene_ffn_dimension": 0,
+    "trace_ffn_dimension": 0,
+    "action_head_dimension": 32,
+    "action_heads": 4,
+    "value_head_dimension": 32,
+    "trace_backend": "gdn2",
+    "gdn2_heads": 4,
+    "gdn2_key_dimension": 16,
+    "gdn2_value_dimension": 16,
+    "gdn2_chunk_size": 32
+  },
+  "parameters": 607457,
+  "manifest_sha256": "ef4eff5207a843862b2b1eb4f9a37b929d3e5fed221443b00952a0077574fa24",
+  "optimizer": {
+    "name": "AdamW",
+    "lr": 0.0003,
+    "weight_decay": 0.01,
+    "clip": 1.0
+  },
+  "budget": {
+    "passes": 3,
+    "training_actions_per_pass": 236,
+    "train_trajectories": 4,
+    "validation_trajectories": 4
+  },
+  "initial": {
+    "train": {
+      "v_mse": 0.017401676392182708,
+      "v_mae": 0.13050973042845726,
+      "constant_prediction": 0.026867485254083487,
+      "constant_mse": 0.00035984009446110576,
+      "constant_mae": 0.01583339856006205,
+      "unweighted_action_ce": 1.7872516704055499,
+      "choice_accuracy": 0.4136986301369863,
+      "complete_action_accuracy": 0.27358490566037735,
+      "branching_choices": 365,
+      "branching_actions": 212,
+      "value_reduction": "equal trajectory means",
+      "action_reduction": "sum choice CE / complete actions containing a choice"
+    },
+    "validation": {
+      "v_mse": 0.017301687970757484,
+      "v_mae": 0.12954706698656082,
+      "constant_prediction": 0.026867485254083487,
+      "constant_mse": 0.0005191786767682061,
+      "constant_mae": 0.02157512493431568,
+      "unweighted_action_ce": 1.9420133104511337,
+      "choice_accuracy": 0.31266846361185985,
+      "complete_action_accuracy": 0.18137254901960784,
+      "branching_choices": 371,
+      "branching_actions": 204,
+      "value_reduction": "equal trajectory means",
+      "action_reduction": "sum choice CE / complete actions containing a choice"
+    }
+  },
+  "passes": [
+    {
+      "pass_index": 1,
+      "advantage_strength": 0.0,
+      "objective": 1.7243664264678955,
+      "evaluation": {
+        "train": {
+          "v_mse": 0.011003514984622598,
+          "v_mae": 0.10306037962436676,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.00035984009446110576,
+          "constant_mae": 0.01583339856006205,
+          "unweighted_action_ce": 1.6076880760912626,
+          "choice_accuracy": 0.6219178082191781,
+          "complete_action_accuracy": 0.42452830188679247,
+          "branching_choices": 365,
+          "branching_actions": 212,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        },
+        "validation": {
+          "v_mse": 0.010951824020594358,
+          "v_mae": 0.10208592750132084,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.0005191786767682061,
+          "constant_mae": 0.02157512493431568,
+          "unweighted_action_ce": 1.7484966726864086,
+          "choice_accuracy": 0.6307277628032345,
+          "complete_action_accuracy": 0.36764705882352944,
+          "branching_choices": 371,
+          "branching_actions": 204,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        }
+      }
+    },
+    {
+      "pass_index": 2,
+      "advantage_strength": 0.0,
+      "objective": 1.5548137724399567,
+      "evaluation": {
+        "train": {
+          "v_mse": 0.005057504866272211,
+          "v_mae": 0.06823457311838865,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.00035984009446110576,
+          "constant_mae": 0.01583339856006205,
+          "unweighted_action_ce": 1.4672746478386645,
+          "choice_accuracy": 0.6301369863013698,
+          "complete_action_accuracy": 0.4386792452830189,
+          "branching_choices": 365,
+          "branching_actions": 212,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        },
+        "validation": {
+          "v_mse": 0.00508881825953722,
+          "v_mae": 0.06735373847186565,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.0005191786767682061,
+          "constant_mae": 0.02157512493431568,
+          "unweighted_action_ce": 1.5980641982134651,
+          "choice_accuracy": 0.6226415094339622,
+          "complete_action_accuracy": 0.3480392156862745,
+          "branching_choices": 371,
+          "branching_actions": 204,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        }
+      }
+    },
+    {
+      "pass_index": 3,
+      "advantage_strength": 1.0,
+      "objective": 1.4218235909938812,
+      "evaluation": {
+        "train": {
+          "v_mse": 0.0011420585360610858,
+          "v_mae": 0.02774049388244748,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.00035984009446110576,
+          "constant_mae": 0.01583339856006205,
+          "unweighted_action_ce": 1.359185776620541,
+          "choice_accuracy": 0.6821917808219178,
+          "complete_action_accuracy": 0.4528301886792453,
+          "branching_choices": 365,
+          "branching_actions": 212,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        },
+        "validation": {
+          "v_mse": 0.0012583666539285332,
+          "v_mae": 0.02780254650861025,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.0005191786767682061,
+          "constant_mae": 0.02157512493431568,
+          "unweighted_action_ce": 1.4894305584477443,
+          "choice_accuracy": 0.6415094339622641,
+          "complete_action_accuracy": 0.37254901960784315,
+          "branching_choices": 371,
+          "branching_actions": 204,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        }
+      }
+    }
+  ],
+  "training_memory": {
+    "process_lifetime_peak_rss_bytes": 2575892480
+  },
+  "performance": {
+    "full_update_seconds": [
+      2.0596799579798244,
+      0.6197148330393247,
+      0.5330069169867784,
+      0.5687710830243304,
+      0.5002452080370858,
+      0.4944438749807887,
+      0.4491023750160821,
+      0.4899610829888843,
+      0.5779596249922179,
+      0.448020167008508,
+      0.6936495840200223,
+      0.6394462079624645
+    ],
+    "total_update_seconds": 8.074000916036312,
+    "actions_per_second": 87.6888679308661,
+    "updates_per_second": 1.486251998828239,
+    "trace_positions_per_pass": 472,
+    "measured_scope": "encode + policy/value loss + backward + clip + AdamW + synchronize",
+    "compilation": "torch.compile disabled; first backward kernel use included in first update",
+    "excludes": "data disk reads, evaluation and engine I/O"
+  },
+  "engine": {
+    "config": {
+      "characters": [
+        "IRONCLAD",
+        "DEFECT"
+      ],
+      "games_per_character": 1,
+      "ascension": 0,
+      "seed": 20261027,
+      "workers": 2,
+      "batch_size": 2,
+      "decision_mode": "greedy",
+      "precision": "bf16",
+      "max_actions": 80,
+      "max_seconds": 30.0,
+      "engine_timeout": 10.0,
+      "batch_wait_ms": 0.0
+    },
+    "metrics": {
+      "games": 2.0,
+      "ironclad/games": 1.0,
+      "ironclad/victory": 0.0,
+      "ironclad/death": 0.0,
+      "ironclad/timeout": 1.0,
+      "ironclad/engine_error": 0.0,
+      "ironclad/win_rate": 0.0,
+      "ironclad/mean_floor_reached": 5.0,
+      "ironclad/mean_bosses_defeated": 0.0,
+      "defect/games": 1.0,
+      "defect/victory": 0.0,
+      "defect/death": 0.0,
+      "defect/timeout": 1.0,
+      "defect/engine_error": 0.0,
+      "defect/win_rate": 0.0,
+      "defect/mean_floor_reached": 9.0,
+      "defect/mean_bosses_defeated": 0.0,
+      "macro_win_rate": 0.0,
+      "mean_floor_reached": 7.0,
+      "mean_bosses_defeated": 0.0,
+      "victory": 0.0,
+      "death": 0.0,
+      "timeout": 2.0,
+      "engine_error": 0.0
+    },
+    "results": [
+      {
+        "character": "DEFECT",
+        "seed": "7974370ABEF7",
+        "outcome": "timeout",
+        "actions": 72,
+        "seconds": 7.3165397080010734,
+        "act_reached": 1,
+        "act_floor_reached": 9,
+        "bosses_defeated": 0,
+        "error": "evaluation action_budget exhausted; diagnostics={\"engine_timeout\": 10.0, \"last_decision\": \"combat_play\", \"last_state\": \"b97d7c2e609c4db40315568ee9b5ff806b846394c639bcbcbd92f7a721ac3c1a\", \"max_actions\": 80, \"max_seconds\": 30.0, \"native_actions\": 80, \"reason\": \"action_budget\", \"recent_actions\": [{\"command\": {\"action\": \"select_map_node\", \"args\": {\"col\": 0, \"row\": 7}, \"cmd\": \"action\"}, \"decision\": \"map_select\", \"source\": \"automatic\", \"state\": \"4485ec50ee1e9b6a640fb3282babcbe23db7c5b19a90994d00eba1310f6bd8d1\"}, {\"command\": {\"action\": \"leave_room\", \"args\": {}, \"cmd\": \"action\"}, \"decision\": \"shop\", \"source\": \"policy\", \"state\": \"61b38b77a8648bdd6a9f870299ed01cb94e0e9b5687fdfb3ec94dc51ca651366\"}, {\"command\": {\"action\": \"select_map_node\", \"args\": {\"col\": 0, \"row\": 8}, \"cmd\": \"action\"}, \"decision\": \"map_select\", \"source\": \"automatic\", \"state\": \"b9b3b113d16852317ea5b92615da8d3c8c996a1ab1125314537a99b40813c587\"}, {\"command\": {\"action\": \"play_card\", \"args\": {\"card_index\": 1, \"target_index\": 0}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"4b4eb900de3e7c1b5c00ead2c9814dbf633704b3fefaf1328dfd825a700b8795\"}, {\"command\": {\"action\": \"play_card\", \"args\": {\"card_index\": 3, \"target_index\": 2}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"f8e78769ceee303c38f16ed1fa80fd596672b2bff7ce121236a94ea3f1c1b680\"}, {\"command\": {\"action\": \"play_card\", \"args\": {\"card_index\": 2}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"af9c9672d3028cb2bb31c325aeeb75d82c6704c5f34321a79cb79d1052a19571\"}, {\"command\": {\"action\": \"end_turn\", \"args\": {}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"a730d63847e1ff4981187c24e391b3e96fa64d985421b8ae9bbf15e2943b505b\"}, {\"command\": {\"action\": \"play_card\", \"args\": {\"card_index\": 4, \"target_index\": 1}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"8e154d212f3f7b72fc04d7897d702a11635c112ef096d9ee997cce2594c9d308\"}], \"recent_repeated_state_action_pairs\": 0}",
+        "floor_reached": 9
+      },
+      {
+        "character": "IRONCLAD",
+        "seed": "7974370ABEF7",
+        "outcome": "timeout",
+        "actions": 77,
+        "seconds": 7.328423583006952,
+        "act_reached": 1,
+        "act_floor_reached": 5,
+        "bosses_defeated": 0,
+        "error": "evaluation action_budget exhausted; diagnostics={\"engine_timeout\": 10.0, \"last_decision\": \"card_reward\", \"last_state\": \"31ae0dfb492b5e3a28afd828fb72566f90cb09ed247060356b40664bf9ab56b6\", \"max_actions\": 80, \"max_seconds\": 30.0, \"native_actions\": 80, \"reason\": \"action_budget\", \"recent_actions\": [{\"command\": {\"action\": \"play_card\", \"args\": {\"card_index\": 2}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"9ac88e6154408d3467dfa693a293dc0542251d12e0449b590beddbab19bcd8c8\"}, {\"command\": {\"action\": \"end_turn\", \"args\": {}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"c4fdf01e9997213ee6e76df8979a3144984004eb4291720296abb843ef66c3bb\"}, {\"command\": {\"action\": \"play_card\", \"args\": {\"card_index\": 3, \"target_index\": 0}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"3e617fffe85246e2175b9f9780a8e6c910ec02e0d1d7e65ad4e693543974bb11\"}, {\"command\": {\"action\": \"play_card\", \"args\": {\"card_index\": 3, \"target_index\": 0}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"40a10920982350ef44b7c93bc23c5afce8daf44fdbd8c927f070a70f72dae600\"}, {\"command\": {\"action\": \"end_turn\", \"args\": {}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"2c6731838b7ad8f7a6483df7e68e0370d07538ea3e398f9e528eb239f8a4845d\"}, {\"command\": {\"action\": \"play_card\", \"args\": {\"card_index\": 4, \"target_index\": 0}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"01c25dcc1744d81d1be62ef76d7b97c8a1a8ced09508cf76f25965678e4926ba\"}, {\"command\": {\"action\": \"play_card\", \"args\": {\"card_index\": 2, \"target_index\": 0}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"cf701b1d2cc426cc00fc6dca0912adedc7a44ea5b9a2725dbffc54e4be28014b\"}, {\"command\": {\"action\": \"take_reward\", \"args\": {\"reward_index\": 1}, \"cmd\": \"action\"}, \"decision\": \"reward_screen\", \"source\": \"policy\", \"state\": \"fdea840ffc347b25db76f571c64f47bf46ea842258b46f6200bbc2a94bd04330\"}], \"recent_repeated_state_action_pairs\": 0}",
+        "floor_reached": 5
+      }
+    ],
+    "identity": "792b2d0282a63fd37decdf631b015ed7411942086dcf02bbd0a83efd5bf3e183",
+    "engine_identity": "106762935a4404ea75e9e20c4991528a7a23147d420e6e103a5ae94c6b01a422"
+  },
+  "memory_probe": {
+    "current_rss_bytes": 2027438080,
+    "physical_footprint_bytes": 2613874000,
+    "mps_allocated_bytes": 20141824,
+    "mps_driver_bytes": 135675904,
+    "process_lifetime_peak_rss_bytes": 2575892480,
+    "sampling_interval_seconds": 0.01,
+    "scope": "one separate discarded full update after evaluation",
+    "actions": 64
+  },
+  "manifest_hash_note": "Return digests canonicalized to actual FP32 supervision after baseline runs; selected trajectories and FP32 targets unchanged.",
+  "source_python_tree_sha256": "05692be43a22cd1451f205eaded7d7db15e3769b035fc2dcd2ca478be6d27ce3",
+  "source_binding_note": "Python source tree digest recorded after both runs, before implementation integration."
+}
