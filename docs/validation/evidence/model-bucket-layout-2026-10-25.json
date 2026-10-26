@@ -1,0 +1,67 @@
+{
+  "date": "2026-10-25",
+  "scope": "Scene object banks, shared query logits and reductions, direct GDN2 packing, bucketed value supervision",
+  "formal_training": "remained stopped; diagnostic random-initialized model only; no checkpoint writes",
+  "config": "# 约 20M 参数的独立实验；相对路径以项目目录为基准。\n# 当前数据词表下共 19,762,217 参数；结构改变，须从头训练。\ndata:\n  dataset: .local/data/replay-traces-all\n  catalog: data/catalog-24724944.json\noutput:\n  directory: .local/training/scene-trace-20m\n\nmodel:\n  architecture: scene-trace\n  scene:\n    width: 128\n    field_width: auto # 跟随 Scene 宽度。\n    heads: 4\n    layers: 4 # 增加独立层容量；通过动作头健康度监控对象区分能力。\n    repeats: 2 # 重复执行整组层，复用参数。\n    summary_tokens: 4 # 拼接后的摘要宽度为 width × summary_tokens。\n    ffn_width: auto # 按宽度的 8/3 计算，向上取 8 的倍数。\n    crystal_channels: 4 # 每个 11×11 卷积通道展平后作为一个 Scene token。\n  trace:\n    backend: gdn2\n    width: 512 # Scene 的 4 × 192 摘要经过 Linear 转为 Trace 宽度。\n    layers: 4 # 原先共享一层重复四次，改为四个独立参数层。\n    repeats: 2\n    ffn_width: auto\n    sdpa:\n      heads: 8 # 仅 SDPA Trace 使用。\n    gdn2:\n      heads: 8\n      key_width: 32\n      value_width: 32\n      chunk_size: 32\n  action_head:\n    width: 128 # auto 表示跟随 Trace 宽度。\n    heads: 8 # 动作头独立配置，不随 Trace 后端切换。\n  value_head:\n    width: 128 # auto 表示跟随 Trace 宽度。\n  limits:\n    scene_entities: 4096 # 单个场景的实体容量上限。\n    action_tokens: 512 # 单个完整动作的 token 上限。\n    trace_tokens: 32768 # 单条完整历史的 token 上限，不自动截断。\n\nruntime:\n  device: mps\n  precision: bf16 # 激活与残差使用 BF16；主参数及敏感状态、统计量保留 FP32。\n  cpu_threads: 4 # PyTorch CPU 算子线程数，与数据加载及引擎进程数独立。\n  compile_targets: [scene, action_encoder, query_head] # 训练和推理分别捕获并复用计算图。\n  mps:\n    prefer_metal: true # 沿用当前训练实测更快的 Metal 矩阵路径。\n    fast_math: false # 训练与评估均关闭，继续共享模型和编译缓存。\n    fallback: false # 遇到 MPS 不支持的算子时明确报错。\n    # null 继承启动环境；环境未设置时使用 PyTorch 分配器默认值。\n    # 比例以 recommendedMaxWorkingSetSize 为基准，不是进程内存上限。\n    high_watermark_ratio: null\n    low_watermark_ratio: null\n  scene_batching:\n    max_scenes: 32 # 沿用小模型的组批上限；新模型仍受下方槽位和注意力预算限制。\n    max_entity_slots: 4096 # 每组补齐后的实体槽位预算。\n    max_attention_cells: 4194304 # 每组补齐后的注意力矩阵元素预算。\n\ntraining:\n  epochs: 4\n  seed: 42\n  activation_checkpointing: true # 重算激活以节省内存，保留完整历史和模型深度。\n  batching:\n    max_trajectories: 16 # 每个微批的轨迹数上限。\n    max_padded_tokens: 8192 # 微批补齐后的 token 预算；单条超预算轨迹独立运行。\n    length_bucket_size: 128 # 打乱轨迹后，每个排序窗口包含的轨迹数；0 关闭分桶。\n  accumulation:\n    mode: tokens # tokens 按真实 Trace token 累积；microbatches 按微批数量累积。\n    target: 8192 # 达到目标后更新参数，epoch 末不足目标也会更新。\n  loader:\n    backend: thread # 线程直接交接已解码轨迹，避免跨进程序列化和对象重建。\n    workers: 1 # 单个后台线程加载 CPU 轨迹；0 为同步加载。\n    prefetch_batches: 2 # 每个加载线程最多排队 2 个微批，另有当前训练微批。\n    jit: \"numba\"\n  loss:\n    value_weight: 1.0 # 标量剩余进度回报的 Huber 损失权重。\n  advantage:\n    enabled: true\n    warmup_epochs: 1.0 # 预热期使用等权模仿，并学习真实终局轨迹的价值。\n    ramp_epochs: 1.0 # 预热后逐步混入优势权重，未结束轨迹保持等权。\n    temperature: 1.0 # 越小越强调高于基线的示范动作。\n    min_weight: 0.2 # 权重边界包含 1，避免丢弃低权重示范。\n    max_weight: 5.0\n\noptimizer:\n  name: muon\n  muon_lr: 0.01\n  muon_momentum: 0.95\n  muon_adjust_lr_fn: original\n  adamw_lr: 0.0003\n  weight_decay: 0.01\nlr_schedule:\n  name: cosine\n  warmup_ratio: 0.05\n  min_lr_ratio: 0.1\n\nlogging:\n  tensorboard: false\n  trackio: true\n  live_dashboard: true # 随训练启动本地看板，退出时关闭。\n  trackio_project: autospire\n  trackio_directory: .local/training/trackio\n  dashboard_host: 0.0.0.0 # 监听所有 IPv4 接口；其他设备使用本机的局域网地址访问。\n  dashboard_port: 7860\ncheckpoint:\n  every_updates: 100 # 按成功的优化器更新步保存；0 关闭此周期保存。\n  keep_last: 3 # 保留的 epoch 检查点快照数。\n  every_epoch: true\n  resume: \"\"\n\nevaluation:\n  enabled: true\n  every_epochs: 1\n  rounds_per_epoch: 2 # 在 epoch 中点和结束的完整更新边界评估。\n  engine_workers: 8 # 并发游戏引擎数，尚未测定最优值。\n  inference_batch_size: 8 # 每批处理的就绪决策数上限，不等待凑满批次。\n  precision: inherit # 继承 runtime.precision；可单独设为 fp32 或 bf16。\n  decision_mode: greedy # sample 表示按策略分布采样。\n  games_per_character: 10\n  ascension: 0\n  seed: 20261018\n  engine: vendor/sts2-cli\n  dotnet: .local/runtime/dotnet/dotnet\n  max_engine_steps: 10000 # 每局原生操作预算，包含自动推进。\n  timeout_seconds: 1800.0 # 单局总耗时预算。\n  request_timeout_seconds: 30.0 # 单次引擎请求超时。\n",
+  "mps_records": [
+    {
+      "label": "initial",
+      "current_rss_bytes": 687046656,
+      "physical_footprint_bytes": 681280952,
+      "active": 59191040,
+      "driver": 101154816
+    },
+    {
+      "label": "update_0_trace_669",
+      "current_rss_bytes": 1230307328,
+      "physical_footprint_bytes": 2083031536,
+      "active": 179056896,
+      "driver": 1099513856,
+      "update_seconds": 23.505208707996644
+    },
+    {
+      "label": "update_1_trace_669",
+      "current_rss_bytes": 1225736192,
+      "physical_footprint_bytes": 2233272864,
+      "active": 179056896,
+      "driver": 1175011328,
+      "update_seconds": 2.7527397499943618
+    },
+    {
+      "label": "update_2_trace_329",
+      "current_rss_bytes": 1175879680,
+      "physical_footprint_bytes": 2327743080,
+      "active": 179032064,
+      "driver": 1175191552,
+      "update_seconds": 2.183043124998221
+    },
+    {
+      "label": "update_3_trace_1887",
+      "current_rss_bytes": 1184661504,
+      "physical_footprint_bytes": 2450098816,
+      "active": 179278336,
+      "driver": 1259290624,
+      "update_seconds": 2.422335708979517
+    }
+  ],
+  "probe_source": "import ctypes,gc,json,time\nfrom collections import Counter\nfrom pathlib import Path\nfrom training.config import parse_args\nfrom training.runtime import apply_mps_environment\nargs=parse_args(['--config','configs/train/scene-trace-20m.yaml'])\napply_mps_environment(args)\nimport torch\nfrom training.process_memory import current_process_memory\nfrom training.preprocessing.loading import load_dataset\nfrom training.model_setup import model_config,configure_model_runtime\nfrom training.optimizers import build_optimizers\nfrom training.trainer import update\nfrom policy.scene_trace import SceneTracePolicy\nassert torch.version.git_version=='5c4886908584029761b579af026dcfb627c84070'\ntorch.set_num_threads(args.threads)\ntorch.manual_seed(42)\nrecords=[]\ndef record(label):\n torch.mps.synchronize()\n gc.collect()\n r=dict(label=label,**current_process_memory(),active=torch.mps.current_allocated_memory(),driver=torch.mps.driver_allocated_memory())\n records.append(r)\n Path('/tmp/autospire-bucket-validation/result.json').write_text(json.dumps(records,indent=2))\n print(json.dumps(r),flush=True)\n if r.get('physical_footprint_bytes',0)>12*2**30: raise RuntimeError('diagnostic footprint budget exceeded')\ndata=load_dataset(args.dataset)\nmodel=SceneTracePolicy(model_config(args,data.vocabulary)).to('mps').train()\nconfigure_model_runtime(model,args)\noptimizers=build_optimizers(model,args)\nrecord('initial')\nfor n,index in enumerate([669,669,329,1887]):\n trace=data.trajectories[index]\n t=time.perf_counter()\n details=update(model,optimizers,[[trace]],precision=args.precision,value_loss_weight=args.value_loss_weight)\n del trace\n record(f'update_{n}_trace_{index}')\n records[-1]['update_seconds']=time.perf_counter()-t\n Path('/tmp/autospire-bucket-validation/result.json').write_text(json.dumps(records,indent=2))\n print('update_seconds',time.perf_counter()-t,flush=True)\n",
+  "checkpoint_compatibility": {
+    "global_updates": 57,
+    "strict_load": "all keys matched",
+    "parameters": 14737641
+  },
+  "validation": {
+    "integration_suite": "140 passed, 3 skipped",
+    "trace_suite": "103 passed, 25 deselected",
+    "direct_policy_pack": "3 passed",
+    "strict_mypy": "11 files passed",
+    "ruff": "passed",
+    "final_boundary_regression": "41 passed"
+  },
+  "limits": [
+    "Four MPS updates are a bounded smoke, not proof of long-run memory stability or a throughput A/B comparison.",
+    "Packed Trace output retains one dense query-layout restoration boundary.",
+    "Crystal and legacy object rows retain adapters; field encoding, complete action encoding, and SDPA Trace do not have every axis fixed.",
+    "Dataset loader reported two pre-existing excluded failed trajectories."
+  ]
+}

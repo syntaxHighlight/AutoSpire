@@ -8,6 +8,33 @@ import pytest
 from training.config import load_config, parse_args, resolved_config
 
 
+def test_inference_cache_directory_roundtrips_and_cli_can_disable(tmp_path: Path) -> None:
+    source = tmp_path / 'cache.yaml'
+    source.write_text('runtime:\n  inference_cache_directory: .local/cache/inference-aot\n')
+    args = parse_args(['--config', str(source), '--set', f'data.dataset={tmp_path}'])
+    assert args.inference_cache_directory == '.local/cache/inference-aot'
+    exported = resolved_config(args)
+    assert exported['runtime']['inference_cache_directory'] == '.local/cache/inference-aot'
+    source.write_text(json.dumps(exported))
+    assert resolved_config(parse_args(['--config', str(source)])) == exported
+    disabled = parse_args(['--config', str(source), '--set',
+                           'runtime.inference_cache_directory=null'])
+    assert disabled.inference_cache_directory is None
+    assert resolved_config(disabled)['runtime']['inference_cache_directory'] is None
+
+
+def test_inference_cache_directory_defaults_to_disabled(tmp_path: Path) -> None:
+    args = parse_args(['--set', f'data.dataset={tmp_path}'])
+    assert args.inference_cache_directory is None
+
+
+@pytest.mark.parametrize('value', ['false', '12', '[]', '{}', '""', '"  "'])
+def test_inference_cache_directory_rejects_invalid_values(tmp_path: Path, value: str) -> None:
+    with pytest.raises(SystemExit, match='2'):
+        parse_args(['--set', f'data.dataset={tmp_path}', '--set',
+                    f'runtime.inference_cache_directory={value}'])
+
+
 def test_legacy_configuration_exports_only_canonical_paths(tmp_path: Path) -> None:
     source = tmp_path / 'legacy.yaml'
     source.write_text('model:\n  dimension: 32\n  trace_width: 0\n  action_head_dimension: 0\n'
@@ -68,6 +95,10 @@ def test_duplicate_yaml_aliases_are_rejected_even_when_equal(
     'training:\n  accumulation:\n    mode: tokens\n',
     'training:\n  accumulation:\n    target: 4\n',
     'evaluation:\n  inference_batch_size: true\n',
+    'evaluation:\n  batch_wait_ms: true\n',
+    'evaluation:\n  batch_wait_ms: -1\n',
+    'evaluation:\n  batch_wait_ms: .inf\n',
+    'evaluation:\n  batch_wait_ms: .nan\n',
 ])
 def test_canonical_types_and_enums_are_validated(tmp_path: Path, document: str) -> None:
     path = tmp_path / 'invalid.yaml'

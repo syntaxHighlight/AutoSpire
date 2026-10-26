@@ -5,11 +5,13 @@ import multiprocessing
 import os
 import signal
 import sqlite3
+import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+from typing import overload
 
 import pytest
 import torch
@@ -32,7 +34,13 @@ class _FailingTrajectories(Sequence[tuple[int, ...]]):
     def __len__(self) -> int:
         return 2
 
-    def __getitem__(self, index: int) -> tuple[int, ...]:
+    @overload
+    def __getitem__(self, index: int) -> tuple[int, ...]: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[tuple[int, ...]]: ...
+
+    def __getitem__(self, index: int | slice) -> tuple[int, ...] | Sequence[tuple[int, ...]]:
         raise RuntimeError(f'read failed for {index}')
 
 
@@ -114,7 +122,7 @@ def test_cached_card_selection_array_step_roundtrips_through_spawn_worker(
     assert restored.demonstration is not None
     assert restored.space.structure is restored.structure
     assert restored.demonstration.structure is restored.structure
-    assert restored.structure._candidate_indices  # type: ignore[attr-defined]
+    assert restored.structure._candidate_indices
 
 
 def test_spawn_worker_ignores_sigint_until_context_cleans_it_up() -> None:
@@ -140,3 +148,94 @@ def test_loader_rejects_invalid_options(
         with load_microbatches([], [], workers=workers,
                                prefetch_factor=prefetch_factor, seed=seed):
             pytest.fail('invalid options must fail before entering the context')
+
+
+@pytest.mark.parametrize('workers', [0, 1, 2])
+def test_thread_loader_preserves_order_rng_and_unpicklable_objects(workers: int) -> None:
+    # Lambdas cannot cross the process queue; threads should preserve identity.
+    trajectories = [lambda: 1, lambda: 2, lambda: 3]
+    planned = [[2, 0], [1]]
+    torch.manual_seed(811)
+    expected_rng = torch.rand(4)
+    torch.manual_seed(811)
+    with load_microbatches(trajectories, planned, workers=workers, backend='thread',
+                           prefetch_factor=2) as stream:
+        batches = list(stream)
+    assert batches == [[trajectories[2], trajectories[0]], [trajectories[1]]]
+    torch.testing.assert_close(torch.rand(4), expected_rng, rtol=0, atol=0)
+
+
+class _ThreadReads(Sequence[int]):
+    def __init__(self) -> None:
+        self.next_started = threading.Event()
+        self.release = threading.Event()
+        self.finished = threading.Event()
+
+    def __len__(self) -> int:
+        return 10
+
+    @overload
+    def __getitem__(self, index: int) -> int: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[int]: ...
+
+    def __getitem__(self, index: int | slice) -> int | Sequence[int]:
+        if isinstance(index, slice):
+            raise ValueError('test fixture does not support slicing')
+        if index:
+            self.next_started.set()
+            assert self.release.wait(5), 'background read was never released'
+            self.finished.set()
+        return index
+
+
+def test_thread_prefetch_overlaps_with_consumer_and_closes_running_read() -> None:
+    trajectories = _ThreadReads()
+    with load_microbatches(trajectories, [[0], [1]], workers=1, backend='thread',
+                           prefetch_factor=1) as stream:
+        assert next(stream) == [0]
+        # Even a one-batch queue starts the next read before the consumer asks.
+        assert trajectories.next_started.wait(5)
+        trajectories.release.set()
+    assert trajectories.finished.is_set()
+    assert not any(thread.name.startswith('trace-loader') for thread in threading.enumerate())
+
+
+def test_thread_loader_propagates_read_failure_and_stops_threads() -> None:
+    with pytest.raises(RuntimeError, match='read failed for 0'):
+        with load_microbatches(_FailingTrajectories(), [[0], [1]], workers=2,
+                               backend='thread', prefetch_factor=1) as stream:
+            next(stream)
+    assert not any(thread.name.startswith('trace-loader') for thread in threading.enumerate())
+
+
+def test_thread_loader_cancels_pending_batches_on_early_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from concurrent.futures import Future, ThreadPoolExecutor
+
+    import training.data.loading as loading
+
+    completions: list[Callable[[], bool]] = []
+
+    class CountingExecutor(ThreadPoolExecutor):
+        def submit[R, **P](self, fn: Callable[P, R], /,
+                          *args: P.args, **kwargs: P.kwargs) -> Future[R]:
+            future = super().submit(fn, *args, **kwargs)
+            completions.append(future.done)
+            return future
+
+    monkeypatch.setattr(loading, 'ThreadPoolExecutor', CountingExecutor)
+    with load_microbatches(list(range(20)), [[i] for i in range(20)], workers=1,
+                           backend='thread', prefetch_factor=2) as stream:
+        assert next(stream) == [0]
+        # At most two pending batches plus the one delivered to this consumer.
+        assert len(completions) == 3
+    assert all(done() for done in completions)
+
+
+def test_loader_rejects_unknown_backend_before_loading() -> None:
+    with pytest.raises(ValueError, match='loader backend'):
+        with load_microbatches([], [], backend='invalid'):
+            pytest.fail('invalid backend must fail before entering the context')

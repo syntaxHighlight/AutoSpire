@@ -6,6 +6,7 @@ from typing import Any
 
 import torch
 
+from encoding.inference_cache import configure_inference_cache
 from encoding.tensors import Vocabulary
 from policy.scene_trace import SceneTraceConfig, SceneTracePolicy
 from training.config import effective_compile_targets
@@ -15,6 +16,10 @@ def model_config(args: argparse.Namespace, vocabulary: Vocabulary) -> SceneTrace
     return SceneTraceConfig(
         vocabulary, dimension=args.dimension, heads=args.heads,
         trace_width=args.trace_width, field_dimension=args.field_dimension,
+        identity_embedding_dim=args.identity_embedding_dim,
+        category_embedding_dim=args.category_embedding_dim,
+        number_embedding_dim=args.number_embedding_dim,
+        attribute_dimension=args.attribute_dimension,
         crystal_channels=args.crystal_channels,
         scene_layers=args.scene_layers, trace_layers=args.trace_layers,
         summary_tokens=args.summary_tokens, max_entities=args.max_entities,
@@ -34,6 +39,9 @@ def configure_model_runtime(model: SceneTracePolicy, args: argparse.Namespace) -
     """Apply execution options that do not belong to the saved model weights."""
     model.set_activation_checkpointing(args.activation_checkpointing)
     model.inference_precision = args.precision
+    for owner in (model.scene, model.action_encoder, model.action_head):
+        configure_inference_cache(owner, getattr(args, 'inference_cache_directory', None))
+    model.set_scene_attention_backend(args.scene_attention)
     model.set_compilation_targets(effective_compile_targets(args))
     model.set_scene_batching(
         max_scenes=args.scene_batch_size,
@@ -94,6 +102,10 @@ def parameter_report(model: SceneTracePolicy,
                 gradient_bytes_if_dense=parameter_bytes,
                 scene_dimension=config.dimension,
                 field_dimension=model.scene.field_dimension,
+                identity_embedding_dim=config.identity_embedding_dim,
+                category_embedding_dim=config.category_embedding_dim,
+                number_embedding_dim=config.number_embedding_dim,
+                attribute_dimension=config.attribute_dimension,
                 crystal_channels=config.crystal_channels,
                 trace_dimension=config.trace_dimension,
                 action_head_dimension=config.effective_action_head_dimension,

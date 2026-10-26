@@ -69,7 +69,6 @@ def _label(op: str, state: str | int | float | None = None, *, fixed: bool = Fal
     # Netron hides attributes by default and truncates titles after 21 characters.
     if state in ('trainable', 'frozen', 'mixed'):
         short = {'HeaderSummaryAssembly': 'Header+Summary',
-                 'DirectionalRelationBias': 'RelationBias',
                  'ActionPositionEmbedding': 'ActionPosEmbed'}.get(op, op)
         badge = {'trainable': 'T', 'frozen': 'F', 'mixed': 'M'}[str(state)]
         return f'[E:{badge}] {short}'
@@ -213,14 +212,13 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
         ('operation_table', list(head.operations.weight.shape), 1),
         ('action_role_table', list(encoder.roles.weight.shape), 1),
         ('query_role_table', list(head.roles.weight.shape), 1),
-        ('relation_table', list(scene.fields.relation_embedding.weight.shape), 1),
     ]
     if isinstance(head.context, nn.Linear):
         shapes.append(('action_context', ['Q', action_width], 1))
     if isinstance(model.value_head.input, nn.Linear):
         shapes.append(('value_features', ['V', value_width], 1))
     scene_inputs = ['category_ids', 'numeric_fields', 'block_status', 'entity_valid', 'relations',
-                    'field_tables', 'block_tables', 'summary_queries', 'relation_table']
+                    'field_tables', 'block_tables', 'summary_queries', 'subject_tables']
     functions = [
         _function('Scene', scene_inputs, ['summaries', 'objects'], [
             _routing('SceneRouting', ['entity_layout', 'object_layout', 'map_layout', 'scene_kind'],
@@ -230,20 +228,41 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
                                    'field_tables'],
                   ['raw_fields'], module_path='scene.fields', dimension=scene.field_dimension,
                   unique_parameters=_count(scene.fields.category_embeddings,
-                                           scene.fields.number_embeddings, scene.fields.projections,
+                                           scene.fields.number_embedding, scene.fields.projections,
                                            scene.fields.map_act_projection),
                   note='Category/shared identity and semantic number embeddings, ratio features; '
-                       'per-kind concatenation/projection and scatter. References are not features. '
+                       'per-kind concatenation/projection, compact attribute rows. '
+                       'All numeric fields and relation counts share one encoder with bounded raw/8, raw/128 and signed-log features. '
+                       'References are not features. '
                        'Map roots share Act/row/col numeric fields; '
                        'static maps appear only on updates, current/legal nodes on every step.'),
-            _node('OwnerAggregation', ['raw_fields', 'entity_layout'], ['fields'],
-                  module_path='scene.main_projection,scene.attachment_mappings,scene.owner_fusion',
+            _node('OwnerAggregation', ['raw_fields', 'entity_layout'], ['owned_fields'],
+                  module_path='scene.main_projection,scene.attachment_gates,scene.attribute_projection',
                   field_dimension=scene.field_dimension, scene_dimension=d,
-                  unique_parameters=_count(scene.main_projection, scene.attachment_mappings,
-                                           scene.attachment_counts, scene.owner_fusion),
-                  note='Bottom-up immediate-owner aggregation: typed attachment MLPs and sums, '
-                       'semantic counts and presence, fused with each owner through a residual. '
+                  unique_parameters=_count(scene.main_projection, scene.attachment_gates,
+                                           scene.attribute_projection),
+                  attribute_dimension=scene.attribute_dimension,
+                  note='Attachments use x*sigmoid(Wx+b), batched by width and dependency depth. '
+                       'Sum in the activation dtype before a width adapter and owner residual. '
+                       'No owner query, type softmax or extra attachment count network. '
+                       'Empty owners bypass fusion. '
                        'Only subjects retain global positions and action pointers.'),
+            _node('SubjectRelationLayout', ['relations', 'numeric_fields', 'entity_layout'],
+                  ['subject_relation_layout'],
+                  note='CPU routing from public relations and exact map row/column coordinates; '
+                       'positive counts and coordinates join one scalar batch with entity fields. '
+                       'References and source order are routing metadata, never learned features. '
+                       'Content sources fold into their offer/bundle unless independently '
+                       'addressable by the complete legal space or active candidates.'),
+            _node('SubjectRelations', ['owned_fields', 'subject_relation_layout', 'subject_tables'],
+                  ['fields'], module_path='scene.subject_relations', dimension=d,
+                  unique_parameters=_count(scene.subject_relations),
+                  note='Candidate membership adds a two-state embedding. Completed offered_by '
+                       'content enters its offer/provider; member_of content enters its bundle. '
+                       'Separate typed MLPs sum content with semantic counts. Directed map '
+                       'outgoing destinations encode exact row/column coordinates, then sum '
+                       'with outgoing counts into the source node. Add these updates before '
+                       'Scene attention; no pairwise relation table or attention bias.'),
             _node('HeaderSummaryAssembly', ['fields', 'block_status', 'entity_layout', 'entity_valid',
                                             'block_tables', 'summary_queries'],
                   ['ordinary_tokens', 'ordinary_valid'], summary_tokens=k, dimension=d,
@@ -252,31 +271,31 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
                                            scene.block_projection) + scene.summary_queries.numel(),
                   note='Fixed-order block states project into context; subjects inherit root '
                        'block type. Order: summaries, subjects. No separate block headers.'),
-            _node('DirectionalRelationBias', ['relations', 'ordinary_valid', 'relation_table'],
-                  ['ordinary_bias'],
-                  heads=scene.heads, entity_offset=k,
-                  unique_parameters=_count(scene.fields.relation_embedding, scene.relation_bias),
-                  note='Relation embedding -> Linear(d,2*heads); accumulate both directions '
-                       'independently; invalid keys receive -infinity.'),
             _node('CrystalChannels', ['raw_fields', 'entity_layout', 'block_tables'],
                   ['crystal_channels', 'crystal_resources'], call=True,
                   channel_tokens=crystal.channels,
                   unique_parameters=_count(crystal, scene.main_projection, scene.block_types),
                   note='Alternative public crystal board preparation, not a second Scene stack.'),
-            _node('SelectSceneInputs', ['ordinary_tokens', 'ordinary_valid', 'ordinary_bias',
+            _node('SelectSceneInputs', ['ordinary_tokens', 'ordinary_valid',
                                       'crystal_channels', 'crystal_resources', 'summary_queries',
-                                      'scene_kind'], ['scene_tokens', 'scene_valid', 'attention_bias'],
+                                      'scene_kind'], ['scene_tokens', 'scene_valid'],
                   note='Runtime alternative routes, not simultaneous execution: ordinary rows '
-                       'use validity and directional relation bias; crystal channels '
+                       'use subject-enriched content and validity; crystal channels '
                        'and resources prepend the same learned summary queries, all rows valid '
                        'and no relation bias. Both routes use the single shared stack below.'),
             _shared_stack(scene.interaction.layers,
-                          ['scene_tokens', 'attention_bias', 'scene_valid'], ['encoded_scene'],
+                          ['scene_tokens', 'scene_valid'], ['contextual_scene'],
                           path='scene.interaction.layers', loops=scene.loops, heads=scene.heads,
-                          gate='linear1', note='Bidirectional multihead self-attention; residual + '
-                          'Post-LayerNorm; SwiGLU (linear1 gate, value, linear2); residual + '
-                          'Post-LayerNorm. Repeat entire stack with shared weights, '
-                          'clearing invalid rows after each pass.'),
+                          attention_backend=scene.attention_backend,
+                          gate='linear1', note='Pre-RMSNorm attention and SwiGLU residuals; '
+                          'independently initialized layers. Each residual update is scaled '
+                          'by 1/sqrt(2*layers*repeats). Mask invalid keys. SDPA by default; '
+                          'optional TileLang Metal attention. No relation bias.'),
+            _node('SceneInputBypass', ['scene_tokens', 'contextual_scene', 'scene_valid'],
+                  ['encoded_scene'], module_path='scene.output_norm',
+                  unique_parameters=_count(scene.input_norm, scene.output_norm),
+                  note='(Non-affine input RMSNorm + output RMSNorm)/sqrt(2); '
+                       'retain a direct object input path and zero invalid rows.'),
             _node('GatherSceneRows', ['encoded_scene', 'object_layout', 'map_layout'],
                   ['summaries', 'objects'], summary_tokens=k,
                   note='First K summaries. Objects in reference-table order: records, maps, '
@@ -286,8 +305,11 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
                   ['crystal_channels', 'crystal_resources'], [
             _node('PublicBoardOwners', ['raw_fields', 'entity_layout'],
                   ['cell_fields', 'resource_fields', 'coordinates'],
+                  module_path='crystal_encoder.attribute_projection',
+                  unique_parameters=_count(crystal.attribute_projection),
                   note='One public field set per integer coordinate; fold its attributes into '
-                       'its cell. Retain player/context, resources and legal non-click targets. '
+                       'its cell by the shared compact gate and sum followed by a width adapter. '
+                       'Retain player/context, resources and legal non-click targets. '
                        'Raw typed fields retain identity/category/status encodings.'),
             _node('CellPosition', ['cell_fields', 'coordinates'], ['board_grid'],
                   module_path='crystal_encoder.position', channels=scene.field_dimension,
@@ -426,7 +448,7 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
         'node': [
             _node('FieldTables', [], ['field_tables'],
                   **_embeddings(('scene.fields.category_embeddings', scene.fields.category_embeddings),
-                                ('scene.fields.number_embeddings', scene.fields.number_embeddings)),
+                                ('scene.fields.number_embedding', scene.fields.number_embedding)),
                   note='Parameter bundle: shared identity, category, numeric bucket/status tables. '
                        'Each distinct table is counted once; projections are not embeddings. '
                        'This schematic source references weights, not an executed operation.'),
@@ -439,9 +461,10 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
                   shape=f'{k} x {d}',
                   note='Actual scene.summary_queries Parameter, broadcast across scenes before '
                        'Scene attention. Learned initial summary tokens, not routing indices.'),
-            _node('RelationTable', [], ['relation_table'],
-                  **_embeddings(('scene.fields.relation_embedding', scene.fields.relation_embedding)),
-                  note='Relation-type lookup table; consumed before directional bias projection.'),
+            _node('SubjectTables', [], ['subject_tables'],
+                  **_embeddings(('scene.subject_relations', scene.subject_relations)),
+                  note='Candidate membership and semantic content-count/map-coordinate/count '
+                       'lookup tables; typed content and destination projections are not embeddings.'),
             _node('OperationTable', [], ['operation_table'],
                   **_embeddings(('action_head.operations', head.operations)),
                   shape=f'{head.operations.num_embeddings} x {action_width}',
@@ -488,26 +511,15 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
         'Read current Scene contexts for action queries and every valid nonterminal '
         'Scene/complete Action position for shared value supervision. Terminal evidence '
         'provides labels only; it has no model position.')
-    value_outputs = ['value_logits', 'value_probability_mean', 'value_probability_variance']
+    value_outputs = ['remaining_returns']
     functions.append(_function('SharedValue', ['value_hidden'], value_outputs, [
         *([_linear('InputProjection', value_head.input, ['value_hidden'], ['value_features'],
                    'value_head.input')] if isinstance(value_head.input, nn.Linear) else []),
-        _node('SwiGLUFourOutputs', [value_input], ['value_logits'], module_path='value_head',
-              dimension=value_width,
-              outputs_per_position=value_head.output.out_features,
+        _node('SwiGLUScalarReturn', [value_input], ['remaining_returns'], module_path='value_head',
+              dimension=value_width, outputs_per_position=1,
               unique_parameters=_count(value_head.hidden, value_head.output),
-              note='Shared SwiGLU hidden block, Linear(value width,4) logits per Scene/Action. '
-                   'Every output receives the same real victory/defeat BCE target. '
-                   'Average over heads and positions, then labelled trajectories.'),
-        _node('Sigmoid', ['value_logits'], ['value_probabilities'],
-              note='Convert all four logits to probabilities before descriptive aggregation.'),
-        _node('ProbabilityMean', ['value_probabilities'], ['value_probability_mean'], axis=-1,
-              note='Arithmetic mean of the four probabilities; used for accuracy and Brier.'),
-        _node('PopulationVariance', ['value_probabilities'], ['value_probability_variance'],
-              axis=-1, correction=0,
-              note='Population variance across four sigmoid probabilities at each position. '
-                   'Shared backbone and labels make outputs correlated; this spread has no '
-                   'established calibrated-uncertainty interpretation.')],
+              note='Shared scalar remaining progress return at Scene V and complete Action Q '
+                   'positions. Huber regression on observed terminal trajectories; no sigmoid.')],
         parameters=_count(value_head)))
     graph_nodes = graph['node']
     assert isinstance(graph_nodes, list)
@@ -518,12 +530,8 @@ def model_overview_document(model: SceneTracePolicy) -> dict[str, object]:
                              unique_parameters=_count(value_head)))
     graph_outputs = graph['output']
     assert isinstance(graph_outputs, list)
-    graph_outputs.extend([
-        _value('value_logits', ['V', 4], note='Four logits per nonterminal Scene/Action position.'),
-        _value('value_probability_mean', ['V'], note='Mean of four sigmoid probabilities.'),
-        _value('value_probability_variance', ['V'],
-               note='Population variance of four sigmoid probabilities, correction=0.'),
-    ])
+    graph_outputs.append(_value('remaining_returns', ['V'],
+                                note='Scalar remaining progress return per Scene/Action.'))
     document = {
         'ir_version': 10, 'producer_name': 'AutoSpire architecture schematic',
         'producer_version': '1', 'domain': _DOMAIN, 'doc_string': _NOTICE,

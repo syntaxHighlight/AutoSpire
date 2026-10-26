@@ -137,9 +137,12 @@ def prepare_crystal(item: ArraySceneInput, vocabulary: Vocabulary,
 
 class CrystalEncoder(nn.Module):
     """Each convolution channel becomes one whole-board Scene token."""
-    def __init__(self, dimension: int, scene_dimension: int, channels: int) -> None:
+    def __init__(self, dimension: int, scene_dimension: int, channels: int, *,
+                 attribute_dimension: int = 32) -> None:
         super().__init__()
         self.channels = channels
+        self.attribute_projection = (nn.Identity() if attribute_dimension == dimension else
+                                     nn.Linear(attribute_dimension, dimension, bias=False))
         self.position = nn.Linear(2, dimension, bias=False)
         self.spatial = nn.Sequential(nn.Conv2d(dimension, channels, 3, padding=1), nn.SiLU(),
                                      nn.Conv2d(channels, channels, 3, padding=1), nn.SiLU())
@@ -170,15 +173,30 @@ class CrystalEncoder(nn.Module):
             raw_width = max(len(layout.fields.references) for layout in rows)
             batch = batch_arrays([layout.fields for layout in rows], scene.vocabulary,
                                  max_entities=raw_width)
-            values = scene.fields(batch)
+            grouped_values = scene.fields.forward_groups(batch)
+            device = scene.block_types.weight.device
             owners = torch.cat([
                 torch.cat((layout.owners, torch.arange(len(layout.owners), raw_width)))
                 + row * raw_width for row, layout in enumerate(rows)
-            ]).to(values.device)
-            flat = values.flatten(0, 1)
-            merged = torch.zeros_like(flat).index_add(0, owners, flat).reshape_as(values)
-            row_ids = torch.arange(len(rows), device=values.device)[:, None]
-            cell_ids = torch.tensor([layout.cells for layout in rows], device=values.device)
+            ])
+            template = next(iter(grouped_values.values()))
+            merged = template.new_zeros((len(rows) * raw_width, scene.field_dimension))
+            for kind, values in grouped_values.items():
+                locations = batch.groups[kind].locations
+                targets = owners[locations[:, 0] * raw_width + locations[:, 1]]
+                if kind == 'attribute':
+                    # Share the compact attachment gate with ordinary scenes;
+                    # expand only the sums at actual cell/resource owners.
+                    unique, inverse = torch.unique(targets, sorted=True, return_inverse=True)
+                    values = scene.attachment_gates.gate(values)
+                    pooled = values.new_zeros((len(unique), scene.attribute_dimension)).index_add(
+                        0, inverse.to(device), values)
+                    values = self.attribute_projection(pooled)
+                    targets = unique
+                merged = merged.index_add(0, targets.to(device), values.to(merged.dtype))
+            merged = merged.reshape(len(rows), raw_width, scene.field_dimension)
+            row_ids = torch.arange(len(rows), device=device)[:, None]
+            cell_ids = torch.tensor([layout.cells for layout in rows], device=device)
             cells = merged[row_ids, cell_ids]
             coordinates = cells.new_tensor([layout.coordinates for layout in rows])
             coordinates = coordinates / cells.new_tensor([width, height])
@@ -189,10 +207,10 @@ class CrystalEncoder(nn.Module):
                 channels = F.pad(channels, (0, BOARD_SIZE - width, 0, BOARD_SIZE - height))
             channels = self.channel_projection(channels.flatten(2)) + self.channel_identity
             root_ids = torch.tensor([layout.resource_roots for layout in rows],
-                                    dtype=torch.long, device=values.device)
+                                    dtype=torch.long, device=device)
             resources = scene.main_projection(merged[row_ids, root_ids])
             blocks = torch.stack([layout.fields.block_ids[list(layout.resource_roots)]
-                                  for layout in rows]).to(values.device)
+                                  for layout in rows]).to(device)
             resources = resources + scene.block_types(blocks)
             summaries, tokens = scene.forward_tokens(torch.cat((channels, resources), dim=1))
             for row, index in enumerate(indices):

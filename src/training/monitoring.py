@@ -6,7 +6,7 @@ from monitoring.tracking import TrackingRun
 from training.evaluation import EvaluationReport
 
 _LEARNING = frozenset({
-    'train/action_loss', 'train/value_loss', 'train/teacher_forced_choice_accuracy',
+    'train/action_loss', 'train/value_loss', 'train/weighted_policy_loss', 'train/teacher_forced_choice_accuracy',
     'train/teacher_forced_action_accuracy',
 })
 _OPTIMIZATION = {'train/loss': 'optimization/weighted_loss',
@@ -22,7 +22,7 @@ def log_training_metrics(tracking: TrackingRun, metrics: Mapping[str, float], *,
     learning: dict[str, object] = {}
     system: dict[str, object] = {'progress/updates': step}
     for key, value in metrics.items():
-        if key in _LEARNING or key.startswith('optimizer/'):
+        if key in _LEARNING or key.startswith(('optimizer/', 'collapse/')):
             learning[key] = value
         elif key in _OPTIMIZATION:
             learning[_OPTIMIZATION[key]] = value
@@ -111,9 +111,16 @@ def log_evaluation_summary(tracking: TrackingRun, metrics: Mapping[str, float], 
 def log_monitoring_guide(tracking: TrackingRun) -> None:
     tracking.log_report('monitoring/guide', (
         '# Training dashboard\n\n'
-        '- **Metrics / train**: action CE, value BCE and batch teacher-forced accuracy.\n'
+        '- **Metrics / train**: action CE, value Huber and batch teacher-forced accuracy.\n'
         '- **Metrics / optimization and optimizer**: weighted loss, pre-clipping '
         'gradient norm and learning rates.\n'
+        '- **Metrics / collapse**: source/target candidate counts, near-flat logits, '
+        'first-candidate argmax, accuracy above uniform chance and normalized entropy '
+        'every 20 successful updates, using existing teacher-forced logits. '
+        'Only ordinary conditional heads with at least two legal candidates count; '
+        'Crystal, operation and multiselect heads are excluded. Near-flat means '
+        'max(logit)-min(logit) <= 1e-5 in FP32. Nonfinite rows are counted separately '
+        'and excluded from ratios; empty roles only report count=0.\n'
         '- **Metrics / evaluation**: overall win rate, mean cumulative floor reached '
         'and mean bosses defeated for completed autonomous evaluation suites.\n'
         '- **System Metrics**: update performance, workload, memory and live '
@@ -126,7 +133,7 @@ def log_monitoring_guide(tracking: TrackingRun) -> None:
         'an action is correct when all its non-forced choices are correct. '
         'This is neither held-out validation nor free-decoding accuracy. '
         'Batches with no eligible choices omit accuracy instead of reporting zero.\n\n'
-        'Action CE is averaged over effective complete actions. Value BCE is '
+        'Action CE is averaged over effective complete actions. Value Huber loss is '
         'averaged over labeled trajectories after averaging their positions. '
         'Weighted loss combines the two configured objectives. Update time '
         'excludes subsequent logging, checkpoint saving and autonomous evaluation; '

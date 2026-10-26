@@ -38,6 +38,48 @@ def test_default_and_explicit_trace_width_preserve_identical_parameters() -> Non
         torch.testing.assert_close(value, explicit.state_dict()[name], rtol=0, atol=0)
 
 
+def test_field_widths_preserve_actions_gradients_and_save_load(tmp_path: Path) -> None:
+    base, step = selection()
+    steps = [step, crystal_step()]
+    config = replace(base.policy_config,
+                     vocabulary=Vocabulary.from_observations([item.observation for item in steps]),
+                     identity_embedding_dim=5, category_embedding_dim=7,
+                     number_embedding_dim=6, attribute_dimension=11)
+    model = SceneTracePolicy(config).eval()
+    expected = model.supervise(model.encode([[item] for item in steps]))
+    torch.autograd.backward(expected.loss)
+    assert all(torch.isfinite(parameter.grad).all() for parameter in model.parameters()
+               if parameter.grad is not None)
+    model.save_pretrained(tmp_path)
+    restored = SceneTracePolicy.from_pretrained(tmp_path).eval()
+    assert restored.policy_config == config
+    actual = restored.supervise(restored.encode([[item] for item in steps]))
+    torch.testing.assert_close(actual.choice_log_probs, expected.choice_log_probs, rtol=0, atol=0)
+    saved = json.loads((tmp_path / 'config.json').read_text())
+    saved['architecture'] = 'scene-trace-v14'
+    (tmp_path / 'config.json').write_text(json.dumps(saved))
+    with pytest.raises(ProtocolError, match='incompatible Scene/Trace checkpoint'):
+        SceneTracePolicy.from_pretrained(tmp_path)
+
+
+@pytest.mark.parametrize('field', [
+    'identity_embedding_dim', 'category_embedding_dim', 'number_embedding_dim',
+    'attribute_dimension',
+])
+@pytest.mark.parametrize('invalid', [0, -1, True])
+def test_field_widths_require_positive_integers(field: str, invalid: int) -> None:
+    base, _ = selection()
+    with pytest.raises(ProtocolError, match='positive integer Scene/Trace configuration'):
+        if field == 'identity_embedding_dim':
+            replace(base.policy_config, identity_embedding_dim=invalid)
+        elif field == 'category_embedding_dim':
+            replace(base.policy_config, category_embedding_dim=invalid)
+        elif field == 'number_embedding_dim':
+            replace(base.policy_config, number_embedding_dim=invalid)
+        else:
+            replace(base.policy_config, attribute_dimension=invalid)
+
+
 @pytest.mark.parametrize('backend', ['sdpa', 'gdn2'])
 def test_inherited_action_heads_preserve_model_identity_and_legacy_load(
     backend: str, tmp_path: Path,
@@ -232,8 +274,8 @@ def test_projected_heads_backpropagate_and_roundtrip(
         memory = model.encode(steps)
         result = model.supervise(memory)
         predictions = model.predict_values(memory)
-    for logits, prediction in zip(result.value_logits, predictions, strict=True):
-        torch.testing.assert_close(logits, prediction.logits, rtol=0.03, atol=0.01)
+    for logits, prediction in zip(result.value_predictions, predictions, strict=True):
+        torch.testing.assert_close(logits, prediction.values, rtol=0.03, atol=0.01)
     (result.loss + result.value_loss).backward()
     assert isinstance(model.action_head.context, nn.Linear)
     assert isinstance(model.value_head.input, nn.Linear)
@@ -248,7 +290,7 @@ def test_projected_heads_backpropagate_and_roundtrip(
     expected = model.supervise(model.encode(steps))
     actual = restored.supervise(restored.encode(steps))
     torch.testing.assert_close(actual.loss, expected.loss)
-    torch.testing.assert_close(actual.value_logits[0], expected.value_logits[0])
+    torch.testing.assert_close(actual.value_predictions[0], expected.value_predictions[0])
 
 
 @pytest.mark.parametrize('amp', [False, True])
@@ -272,7 +314,7 @@ def test_crystal_and_ordinary_branches_share_projected_head_width(amp: bool) -> 
                                        rtol=0.03, atol=0.01)
             expected = model.act(view, [step.space], use_cache=False)[0]
             assert PolicySession(model).act(step.observation, step.space) == expected
-        assert [len(value.logits) for value in model.predict_values(memory)] == [2, 2]
+        assert [len(value.values) for value in model.predict_values(memory)] == [2, 2]
     result.loss.backward()
     assert model.action_encoder.input.weight.grad is not None
     assert model.crystal_head.coordinate[0].weight.grad is not None

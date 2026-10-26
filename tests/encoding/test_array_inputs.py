@@ -80,13 +80,17 @@ def assert_batches_equal(actual: EntityBatch, expected: EntityBatch) -> None:
                                            getattr(reference, component.name), rtol=0, atol=0)
 
 
-def assert_vectors_equal(actual: SceneVectors, expected: SceneVectors) -> None:
+def assert_vectors_equal(actual: SceneVectors, expected: SceneVectors, *,
+                         padded: bool = False) -> None:
     assert actual.references == expected.references
     assert actual.map_references == expected.map_references
     assert actual.attachment_references == expected.attachment_references
     assert actual.block_kinds == expected.block_kinds
     for name in ('records', 'mask', 'maps', 'map_mask', 'attachments', 'block_headers', 'summaries'):
-        torch.testing.assert_close(getattr(actual, name), getattr(expected, name), rtol=0, atol=0)
+        # Different padding lengths select different SDPA reduction shapes.
+        # Identical layouts still require exact equality.
+        torch.testing.assert_close(getattr(actual, name), getattr(expected, name),
+                                   rtol=3e-5 if padded else 0, atol=3e-6 if padded else 0)
 
 
 def test_constructors_preserve_exact_columns_and_layout_without_scene_hashes() -> None:
@@ -185,7 +189,7 @@ def test_forward_arrays_outputs_and_all_parameter_gradients_match_without_recons
         width = max(len(item.references) for item in arrays) + 7 if padded else None
         actual = model.forward_arrays(arrays, padded_entities=width)
         torch.autograd.backward(loss(actual))
-    assert_vectors_equal(actual, expected)
+    assert_vectors_equal(actual, expected, padded=padded)
     assert {name for name, parameter in model.named_parameters()
             if parameter.grad is not None} == gradients.keys()
     for name, parameter in model.named_parameters():

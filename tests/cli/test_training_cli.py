@@ -83,6 +83,36 @@ def test_explicit_dataset_uses_parser_defaults(tmp_path: Path) -> None:
         '--set', 'evaluation.enabled=false']).eval_enabled
 
 
+def test_scene_field_widths_configure_model_and_resolve(tmp_path: Path) -> None:
+    from encoding.tensors import Vocabulary
+    from training.model_setup import model_config
+
+    config_path = tmp_path / 'field-widths.yaml'
+    config_path.write_text('model:\n  scene:\n    fields:\n'
+                           '      identity_width: 5\n      category_width: 7\n'
+                           '      number_width: 6\n      attribute_width: 11\n')
+    args = parse_args(['--config', str(config_path), '--set', f'data.dataset={tmp_path}',
+                       '--set', 'model.scene.fields.number_width=9'])
+    config = model_config(args, Vocabulary.from_observations(()))
+    assert (config.identity_embedding_dim, config.category_embedding_dim,
+            config.number_embedding_dim, config.attribute_dimension) == (5, 7, 9, 11)
+    assert resolved_config(args)['model']['scene']['fields'] == {
+        'identity_width': 5, 'category_width': 7, 'number_width': 9, 'attribute_width': 11,
+    }
+
+
+@pytest.mark.parametrize('field', [
+    'identity_width', 'category_width', 'number_width', 'attribute_width',
+])
+@pytest.mark.parametrize('invalid', ['0', '-1', 'true', '1.5', 'auto'])
+def test_scene_field_widths_reject_invalid_values(
+    tmp_path: Path, field: str, invalid: str,
+) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(['--set', f'data.dataset={tmp_path}',
+                    '--set', f'model.scene.fields.{field}={invalid}'])
+
+
 @pytest.mark.parametrize('key,value', [('validation_fraction', '0.2'), ('split_seed', '42')])
 def test_removed_split_options_are_rejected_in_cli_and_yaml(
     tmp_path: Path, key: str, value: str,
@@ -120,13 +150,14 @@ def test_default_training_uses_the_current_trace_configuration() -> None:
     assert args.config == Path('configs/train/scene-trace.yaml')
     assert args.architecture == 'scene-trace'
     assert args.dataset == Path(load_config(args.config)['dataset'])
-    assert args.output == Path('.local/training/complete-action-policy')
+    assert args.output == Path(load_config(args.config)['output'])
     configured = load_config(args.config)
     assert (args.bucket_size, args.batch_tokens, args.batch_size) == (
         configured['bucket_size'], configured['batch_tokens'], configured['batch_size'])
     assert args.accumulation_tokens == configured['accumulation_tokens']
     assert (args.scene_batch_size, args.scene_entity_slots, args.scene_attention_cells) == (
-        32, 8192, 4194304)
+        configured['scene_batch_size'], configured['scene_entity_slots'],
+        configured['scene_attention_cells'])
     assert resolved_config(args)['runtime']['scene_batching']['max_attention_cells'] == 4194304
     assert args.checkpoint_every_steps == 100
     assert args.checkpoint_keep_last == 3
@@ -266,6 +297,8 @@ def test_training_entry_integrates_dashboard_without_changing_other_modes(
     @contextmanager
     def dashboard(**kwargs: object) -> Iterator[None]:
         assert kwargs['enabled'] is expected
+        assert kwargs['host'] == '0.0.0.0'
+        assert kwargs['port'] == 17860
         events.append('enter')
         try:
             yield
@@ -278,7 +311,9 @@ def test_training_entry_integrates_dashboard_without_changing_other_modes(
 
     monkeypatch.setattr(tracking, 'training_dashboard', dashboard)
     monkeypatch.setattr(train, 'run', run)
-    assert train.main(['--set', f'data.dataset={tmp_path}', *options]) == 0
+    assert train.main(['--set', f'data.dataset={tmp_path}',
+                       '--set', 'logging.dashboard_host=0.0.0.0',
+                       '--set', 'logging.dashboard_port=17860', *options]) == 0
     assert events == ['enter', 'run', 'exit']
 
 
@@ -295,9 +330,25 @@ def test_independent_dashboard_does_not_start_training(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(tracking, 'launch_dashboard', launch)
     monkeypatch.setattr(train, 'run', run)
-    assert train.main(['--dashboard']) == 0
+    assert train.main(['--dashboard', '--set', 'logging.dashboard_host=0.0.0.0',
+                       '--set', 'logging.dashboard_port=17860']) == 0
     assert len(launches) == 1
-    assert launches[0]['port'] == 7860
+    assert launches[0]['host'] == '0.0.0.0'
+    assert launches[0]['port'] == 17860
+
+
+def test_dashboard_defaults_to_loopback_and_records_configured_host(tmp_path: Path) -> None:
+    config = tmp_path / 'minimal.yaml'
+    config.write_text('{}\n')
+    assert parse_args(['--dashboard', '--config', str(config)]).dashboard_host == '127.0.0.1'
+    args = parse_args(['--dashboard', '--set', 'logging.dashboard_host=0.0.0.0'])
+    assert resolved_config(args)['logging']['dashboard_host'] == '0.0.0.0'
+
+
+@pytest.mark.parametrize('host', ['', ' ', '127.0.0.1\n'])
+def test_dashboard_cli_rejects_empty_or_whitespace_host(host: str) -> None:
+    with pytest.raises(SystemExit):
+        parse_args(['--dashboard', '--set', f'logging.dashboard_host={json.dumps(host)}'])
 
 
 def test_help_works_from_real_entry() -> None:

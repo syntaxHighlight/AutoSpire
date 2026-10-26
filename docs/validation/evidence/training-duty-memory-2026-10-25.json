@@ -1,0 +1,1552 @@
+{
+  "date": "2026-10-25",
+  "scope": "Fixed real trajectories, MPS BF16 prefer_metal=true, Scene4x1 Trace1x4. Each fresh process: one warmup, three uninstrumented optimizer updates; separate synchronized phase probe. All runs include compact GDN packed boundaries; these are NOT before/after speed measurements of that kernel change.",
+  "results": {
+    "old": {
+      "seed": 42,
+      "indices": [
+        669
+      ],
+      "trace_tokens": 1024,
+      "records": [
+        513
+      ],
+      "load_seconds": 0.2094915839843452,
+      "checkpoint": true,
+      "compiled": true,
+      "scene_batch": 32,
+      "prefer_metal": true,
+      "old_statistics": "/tmp/autospire-perf-parent/scene_trace.before.py",
+      "source_checkpoint": null,
+      "warmup": [
+        {
+          "seconds": 21.727002250001533,
+          "actions_per_second": 22.782710394387937,
+          "details": {
+            "loss": 1.9202581204699747,
+            "loss_sum": 925.86474609375,
+            "weighted_policy_loss": 1.8704338304924242,
+            "weighted_loss_sum": 925.86474609375,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.8704338304924242,
+            "effective_actions": 495,
+            "value_loss": 0.04982428997755051,
+            "value_loss_sum": 0.04982428997755051,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 6.190608978271484,
+            "correct_choices": 516,
+            "choices": 844,
+            "correct_actions": 185,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.6113744075829384,
+            "teacher_forced_action_accuracy": 0.37373737373737376
+          },
+          "before_memory": {
+            "allocated": 23781632,
+            "driver": 50823168
+          },
+          "after_memory": {
+            "allocated": 70678784,
+            "driver": 881475584
+          },
+          "phases": []
+        }
+      ],
+      "measurements": [
+        {
+          "seconds": 1.9849101669969968,
+          "actions_per_second": 249.38156307037997,
+          "details": {
+            "loss": 1.6024688682020312,
+            "loss_sum": 775.3552856445312,
+            "weighted_policy_loss": 1.5663743144333964,
+            "weighted_loss_sum": 775.3552856445312,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.5663743144333964,
+            "effective_actions": 495,
+            "value_loss": 0.036094553768634796,
+            "value_loss_sum": 0.036094553768634796,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 4.251655578613281,
+            "correct_choices": 564,
+            "choices": 844,
+            "correct_actions": 226,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.6682464454976303,
+            "teacher_forced_action_accuracy": 0.45656565656565656
+          },
+          "before_memory": {
+            "allocated": 70678784,
+            "driver": 881475584
+          },
+          "after_memory": {
+            "allocated": 70678784,
+            "driver": 906641408
+          },
+          "phases": []
+        },
+        {
+          "seconds": 1.786172791995341,
+          "actions_per_second": 277.12884342339214,
+          "details": {
+            "loss": 1.3947201997944803,
+            "loss_sum": 677.3545532226562,
+            "weighted_policy_loss": 1.368393036813447,
+            "weighted_loss_sum": 677.3545532226562,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.368393036813447,
+            "effective_actions": 495,
+            "value_loss": 0.026327162981033325,
+            "value_loss_sum": 0.026327162981033325,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 2.6162290573120117,
+            "correct_choices": 589,
+            "choices": 844,
+            "correct_actions": 247,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.6978672985781991,
+            "teacher_forced_action_accuracy": 0.498989898989899
+          },
+          "before_memory": {
+            "allocated": 70678784,
+            "driver": 906641408
+          },
+          "after_memory": {
+            "allocated": 70678784,
+            "driver": 915030016
+          },
+          "phases": []
+        },
+        {
+          "seconds": 1.7964075840136502,
+          "actions_per_second": 275.54993889195174,
+          "details": {
+            "loss": 1.2711930338067539,
+            "loss_sum": 617.1309814453125,
+            "weighted_policy_loss": 1.2467292554450757,
+            "weighted_loss_sum": 617.1309814453125,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.2467292554450757,
+            "effective_actions": 495,
+            "value_loss": 0.024463778361678123,
+            "value_loss_sum": 0.024463778361678123,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 1.5240130424499512,
+            "correct_choices": 621,
+            "choices": 844,
+            "correct_actions": 278,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.735781990521327,
+            "teacher_forced_action_accuracy": 0.5616161616161616
+          },
+          "before_memory": {
+            "allocated": 70678784,
+            "driver": 915030016
+          },
+          "after_memory": {
+            "allocated": 70678784,
+            "driver": 923418624
+          },
+          "phases": []
+        }
+      ],
+      "median_seconds": 1.7964075840136502,
+      "instrumented": {
+        "seconds": 1.8190334159880877,
+        "actions_per_second": 272.122543571372,
+        "details": {
+          "loss": 1.195818392608804,
+          "loss_sum": 582.0471801757812,
+          "weighted_policy_loss": 1.1758528892440026,
+          "weighted_loss_sum": 582.0471801757812,
+          "action_weight_sum": 495.0,
+          "advantage_strength": 0.0,
+          "action_loss": 1.1758528892440026,
+          "effective_actions": 495,
+          "value_loss": 0.019965503364801407,
+          "value_loss_sum": 0.019965503364801407,
+          "value_count": 1,
+          "value_position_count": 1024,
+          "updated": 1,
+          "grad_norm": 0.904622495174408,
+          "correct_choices": 626,
+          "choices": 844,
+          "correct_actions": 282,
+          "accuracy_actions": 495,
+          "teacher_forced_choice_accuracy": 0.7417061611374408,
+          "teacher_forced_action_accuracy": 0.5696969696969697
+        },
+        "before_memory": {
+          "allocated": 70678784,
+          "driver": 923418624
+        },
+        "after_memory": {
+          "allocated": 70678784,
+          "driver": 931807232
+        },
+        "phases": [
+          {
+            "stage": "forward",
+            "seconds": 0.8578344590205234,
+            "start_memory": {
+              "allocated": 47416320,
+              "driver": 923418624
+            },
+            "end_memory": {
+              "allocated": 580827648,
+              "driver": 923418624
+            }
+          },
+          {
+            "stage": "backward",
+            "seconds": 0.8356754159904085,
+            "start_memory": {
+              "allocated": 580827648,
+              "driver": 923418624
+            },
+            "end_memory": {
+              "allocated": 70679296,
+              "driver": 931807232
+            }
+          },
+          {
+            "stage": "reduction",
+            "seconds": 0.01519120900775306,
+            "start_memory": {
+              "allocated": 70679296,
+              "driver": 931807232
+            },
+            "end_memory": {
+              "allocated": 70679552,
+              "driver": 931807232
+            }
+          },
+          {
+            "stage": "optimizer",
+            "seconds": 0.10320920799858868,
+            "start_memory": {
+              "allocated": 70679552,
+              "driver": 931807232
+            },
+            "end_memory": {
+              "allocated": 70679552,
+              "driver": 931807232
+            }
+          }
+        ]
+      },
+      "instrumentation_note": "Synchronized wall phases; not additive CPU/GPU shares. Excluded from uninstrumented median. Memory snapshots are phase boundaries, not peaks."
+    },
+    "new": {
+      "seed": 42,
+      "indices": [
+        669
+      ],
+      "trace_tokens": 1024,
+      "records": [
+        513
+      ],
+      "load_seconds": 0.22329770799842663,
+      "checkpoint": true,
+      "compiled": true,
+      "scene_batch": 32,
+      "prefer_metal": true,
+      "old_statistics": null,
+      "source_checkpoint": null,
+      "warmup": [
+        {
+          "seconds": 21.047948624996934,
+          "actions_per_second": 23.517731291501196,
+          "details": {
+            "loss": 1.9201865940909795,
+            "loss_sum": 925.8294677734375,
+            "weighted_policy_loss": 1.8703625611584596,
+            "weighted_loss_sum": 925.8294677734375,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.8703625611584596,
+            "effective_actions": 495,
+            "value_loss": 0.04982403293251991,
+            "value_loss_sum": 0.04982403293251991,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 6.189319133758545,
+            "correct_choices": 519,
+            "choices": 844,
+            "correct_actions": 188,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.6149289099526066,
+            "teacher_forced_action_accuracy": 0.3797979797979798
+          },
+          "before_memory": {
+            "allocated": 23781632,
+            "driver": 50823168
+          },
+          "after_memory": {
+            "allocated": 70678784,
+            "driver": 881475584
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        }
+      ],
+      "measurements": [
+        {
+          "seconds": 2.049013209005352,
+          "actions_per_second": 241.57970179230165,
+          "details": {
+            "loss": 1.602754830569029,
+            "loss_sum": 775.4979858398438,
+            "weighted_policy_loss": 1.56666259765625,
+            "weighted_loss_sum": 775.4979858398438,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.56666259765625,
+            "effective_actions": 495,
+            "value_loss": 0.036092232912778854,
+            "value_loss_sum": 0.036092232912778854,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 4.253830432891846,
+            "correct_choices": 561,
+            "choices": 844,
+            "correct_actions": 223,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.6646919431279621,
+            "teacher_forced_action_accuracy": 0.4505050505050505
+          },
+          "before_memory": {
+            "allocated": 70678784,
+            "driver": 881475584
+          },
+          "after_memory": {
+            "allocated": 70809856,
+            "driver": 906641408
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        },
+        {
+          "seconds": 1.8680569579883013,
+          "actions_per_second": 264.9812137061722,
+          "details": {
+            "loss": 1.3947959387693742,
+            "loss_sum": 677.395263671875,
+            "weighted_policy_loss": 1.368475280145202,
+            "weighted_loss_sum": 677.395263671875,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.368475280145202,
+            "effective_actions": 495,
+            "value_loss": 0.02632065862417221,
+            "value_loss_sum": 0.02632065862417221,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 2.618130683898926,
+            "correct_choices": 591,
+            "choices": 844,
+            "correct_actions": 249,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.7002369668246445,
+            "teacher_forced_action_accuracy": 0.503030303030303
+          },
+          "before_memory": {
+            "allocated": 70809856,
+            "driver": 906641408
+          },
+          "after_memory": {
+            "allocated": 70678784,
+            "driver": 915030016
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        },
+        {
+          "seconds": 1.8218437090108637,
+          "actions_per_second": 271.7027797454432,
+          "details": {
+            "loss": 1.271107701430417,
+            "loss_sum": 617.0787353515625,
+            "weighted_policy_loss": 1.2466237077809343,
+            "weighted_loss_sum": 617.0787353515625,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.2466237077809343,
+            "effective_actions": 495,
+            "value_loss": 0.024483993649482727,
+            "value_loss_sum": 0.024483993649482727,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 1.5233240127563477,
+            "correct_choices": 618,
+            "choices": 844,
+            "correct_actions": 275,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.7322274881516587,
+            "teacher_forced_action_accuracy": 0.5555555555555556
+          },
+          "before_memory": {
+            "allocated": 70678784,
+            "driver": 915030016
+          },
+          "after_memory": {
+            "allocated": 70678784,
+            "driver": 923418624
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        }
+      ],
+      "median_seconds": 1.8680569579883013,
+      "instrumented": {
+        "seconds": 2.090032500011148,
+        "actions_per_second": 236.8384223677669,
+        "details": {
+          "loss": 1.1957088635839297,
+          "loss_sum": 581.9972534179688,
+          "weighted_policy_loss": 1.1757520271070077,
+          "weighted_loss_sum": 581.9972534179688,
+          "action_weight_sum": 495.0,
+          "advantage_strength": 0.0,
+          "action_loss": 1.1757520271070077,
+          "effective_actions": 495,
+          "value_loss": 0.019956836476922035,
+          "value_loss_sum": 0.019956836476922035,
+          "value_count": 1,
+          "value_position_count": 1024,
+          "updated": 1,
+          "grad_norm": 0.9044964909553528,
+          "correct_choices": 625,
+          "choices": 844,
+          "correct_actions": 281,
+          "accuracy_actions": 495,
+          "teacher_forced_choice_accuracy": 0.740521327014218,
+          "teacher_forced_action_accuracy": 0.5676767676767677
+        },
+        "before_memory": {
+          "allocated": 70678784,
+          "driver": 923418624
+        },
+        "after_memory": {
+          "allocated": 70678784,
+          "driver": 931807232
+        },
+        "sampled_peak_memory": {
+          "allocated": 588069376,
+          "driver": 931823616
+        },
+        "phases": [
+          {
+            "stage": "forward",
+            "seconds": 1.0359894580033142,
+            "start_memory": {
+              "allocated": 47416320,
+              "driver": 923418624
+            },
+            "end_memory": {
+              "allocated": 579184640,
+              "driver": 923418624
+            }
+          },
+          {
+            "stage": "backward",
+            "seconds": 0.9280403339944314,
+            "start_memory": {
+              "allocated": 579184640,
+              "driver": 923418624
+            },
+            "end_memory": {
+              "allocated": 70679296,
+              "driver": 931807232
+            }
+          },
+          {
+            "stage": "reduction",
+            "seconds": 0.014870708022499457,
+            "start_memory": {
+              "allocated": 70679296,
+              "driver": 931807232
+            },
+            "end_memory": {
+              "allocated": 70679552,
+              "driver": 931807232
+            }
+          },
+          {
+            "stage": "optimizer",
+            "seconds": 0.10655904197483324,
+            "start_memory": {
+              "allocated": 70679552,
+              "driver": 931807232
+            },
+            "end_memory": {
+              "allocated": 70679552,
+              "driver": 931807232
+            }
+          }
+        ]
+      },
+      "instrumentation_note": "Synchronized wall phases; not additive CPU/GPU shares. Excluded from uninstrumented median. Sampled memory peaks poll at 20ms and may miss brief transients."
+    },
+    "batch64": {
+      "seed": 42,
+      "indices": [
+        669
+      ],
+      "trace_tokens": 1024,
+      "records": [
+        513
+      ],
+      "load_seconds": 0.20293087500613183,
+      "checkpoint": true,
+      "compiled": true,
+      "scene_batch": 64,
+      "prefer_metal": true,
+      "old_statistics": null,
+      "source_checkpoint": null,
+      "warmup": [
+        {
+          "seconds": 21.280239583022194,
+          "actions_per_second": 23.26101630899499,
+          "details": {
+            "loss": 1.9202670198874643,
+            "loss_sum": 925.86962890625,
+            "weighted_policy_loss": 1.870443694760101,
+            "weighted_loss_sum": 925.86962890625,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.870443694760101,
+            "effective_actions": 495,
+            "value_loss": 0.049823325127363205,
+            "value_loss_sum": 0.049823325127363205,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 6.190540313720703,
+            "correct_choices": 519,
+            "choices": 844,
+            "correct_actions": 188,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.6149289099526066,
+            "teacher_forced_action_accuracy": 0.3797979797979798
+          },
+          "before_memory": {
+            "allocated": 23781632,
+            "driver": 50823168
+          },
+          "after_memory": {
+            "allocated": 71334144,
+            "driver": 1770668032
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        }
+      ],
+      "measurements": [
+        {
+          "seconds": 1.8764083749847487,
+          "actions_per_second": 263.8018496394866,
+          "details": {
+            "loss": 1.6029875531867899,
+            "loss_sum": 775.6126708984375,
+            "weighted_policy_loss": 1.566894284643308,
+            "weighted_loss_sum": 775.6126708984375,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.566894284643308,
+            "effective_actions": 495,
+            "value_loss": 0.03609326854348183,
+            "value_loss_sum": 0.03609326854348183,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 4.255519866943359,
+            "correct_choices": 562,
+            "choices": 844,
+            "correct_actions": 225,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.6658767772511849,
+            "teacher_forced_action_accuracy": 0.45454545454545453
+          },
+          "before_memory": {
+            "allocated": 71334144,
+            "driver": 1770668032
+          },
+          "after_memory": {
+            "allocated": 71661824,
+            "driver": 1804222464
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        },
+        {
+          "seconds": 1.6525677079916932,
+          "actions_per_second": 299.5338693877517,
+          "details": {
+            "loss": 1.3949787361716681,
+            "loss_sum": 677.4796142578125,
+            "weighted_policy_loss": 1.368645685369318,
+            "weighted_loss_sum": 677.4796142578125,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.368645685369318,
+            "effective_actions": 495,
+            "value_loss": 0.026333050802350044,
+            "value_loss_sum": 0.026333050802350044,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 2.61788272857666,
+            "correct_choices": 586,
+            "choices": 844,
+            "correct_actions": 244,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.6943127962085308,
+            "teacher_forced_action_accuracy": 0.49292929292929294
+          },
+          "before_memory": {
+            "allocated": 71661824,
+            "driver": 1804222464
+          },
+          "after_memory": {
+            "allocated": 71661824,
+            "driver": 1820999680
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        },
+        {
+          "seconds": 1.6659768340177834,
+          "actions_per_second": 297.1229790790213,
+          "details": {
+            "loss": 1.2711689302114526,
+            "loss_sum": 617.1224975585938,
+            "weighted_policy_loss": 1.2467121162799875,
+            "weighted_loss_sum": 617.1224975585938,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.2467121162799875,
+            "effective_actions": 495,
+            "value_loss": 0.02445681393146515,
+            "value_loss_sum": 0.02445681393146515,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 1.5251656770706177,
+            "correct_choices": 621,
+            "choices": 844,
+            "correct_actions": 278,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.735781990521327,
+            "teacher_forced_action_accuracy": 0.5616161616161616
+          },
+          "before_memory": {
+            "allocated": 71661824,
+            "driver": 1820999680
+          },
+          "after_memory": {
+            "allocated": 71661824,
+            "driver": 1820999680
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        }
+      ],
+      "median_seconds": 1.6659768340177834,
+      "instrumented": {
+        "seconds": 1.6498453749809414,
+        "actions_per_second": 300.0281162746649,
+        "details": {
+          "loss": 1.1956983300396289,
+          "loss_sum": 581.9898071289062,
+          "weighted_policy_loss": 1.1757369840988006,
+          "weighted_loss_sum": 581.9898071289062,
+          "action_weight_sum": 495.0,
+          "advantage_strength": 0.0,
+          "action_loss": 1.1757369840988006,
+          "effective_actions": 495,
+          "value_loss": 0.019961345940828323,
+          "value_loss_sum": 0.019961345940828323,
+          "value_count": 1,
+          "value_position_count": 1024,
+          "updated": 1,
+          "grad_norm": 0.9045641422271729,
+          "correct_choices": 627,
+          "choices": 844,
+          "correct_actions": 283,
+          "accuracy_actions": 495,
+          "teacher_forced_choice_accuracy": 0.7428909952606635,
+          "teacher_forced_action_accuracy": 0.5717171717171717
+        },
+        "before_memory": {
+          "allocated": 71661824,
+          "driver": 1820999680
+        },
+        "after_memory": {
+          "allocated": 71661824,
+          "driver": 1829388288
+        },
+        "sampled_peak_memory": {
+          "allocated": 609014272,
+          "driver": 1829404672
+        },
+        "phases": [
+          {
+            "stage": "forward",
+            "seconds": 0.7032936670002528,
+            "start_memory": {
+              "allocated": 47416320,
+              "driver": 1820999680
+            },
+            "end_memory": {
+              "allocated": 600114176,
+              "driver": 1820999680
+            }
+          },
+          {
+            "stage": "backward",
+            "seconds": 0.8227074579917826,
+            "start_memory": {
+              "allocated": 600114176,
+              "driver": 1820999680
+            },
+            "end_memory": {
+              "allocated": 71662336,
+              "driver": 1829388288
+            }
+          },
+          {
+            "stage": "reduction",
+            "seconds": 0.014855457993689924,
+            "start_memory": {
+              "allocated": 71662336,
+              "driver": 1829388288
+            },
+            "end_memory": {
+              "allocated": 71662592,
+              "driver": 1829388288
+            }
+          },
+          {
+            "stage": "optimizer",
+            "seconds": 0.10418858399498276,
+            "start_memory": {
+              "allocated": 71662592,
+              "driver": 1829388288
+            },
+            "end_memory": {
+              "allocated": 71662592,
+              "driver": 1829388288
+            }
+          }
+        ]
+      },
+      "instrumentation_note": "Synchronized wall phases; not additive CPU/GPU shares. Excluded from uninstrumented median. Sampled memory peaks poll at 20ms and may miss brief transients."
+    },
+    "no-checkpoint": {
+      "seed": 42,
+      "indices": [
+        669
+      ],
+      "trace_tokens": 1024,
+      "records": [
+        513
+      ],
+      "load_seconds": 0.1993792499997653,
+      "checkpoint": false,
+      "compiled": true,
+      "scene_batch": 32,
+      "prefer_metal": true,
+      "old_statistics": null,
+      "source_checkpoint": null,
+      "warmup": [
+        {
+          "seconds": 20.56818299999577,
+          "actions_per_second": 24.066296959731535,
+          "details": {
+            "loss": 1.9202862258135067,
+            "loss_sum": 925.8786010742188,
+            "weighted_policy_loss": 1.870461820351957,
+            "weighted_loss_sum": 925.8786010742188,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.870461820351957,
+            "effective_actions": 495,
+            "value_loss": 0.04982440546154976,
+            "value_loss_sum": 0.04982440546154976,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 6.190029621124268,
+            "correct_choices": 522,
+            "choices": 844,
+            "correct_actions": 191,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.6184834123222749,
+            "teacher_forced_action_accuracy": 0.38585858585858585
+          },
+          "before_memory": {
+            "allocated": 23781632,
+            "driver": 50823168
+          },
+          "after_memory": {
+            "allocated": 70678784,
+            "driver": 1686781952
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        }
+      ],
+      "measurements": [
+        {
+          "seconds": 1.9679029580147471,
+          "actions_per_second": 251.5367935110805,
+          "details": {
+            "loss": 1.6028478929867047,
+            "loss_sum": 775.5431518554688,
+            "weighted_policy_loss": 1.5667538421322602,
+            "weighted_loss_sum": 775.5431518554688,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.5667538421322602,
+            "effective_actions": 495,
+            "value_loss": 0.036094050854444504,
+            "value_loss_sum": 0.036094050854444504,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 4.2535600662231445,
+            "correct_choices": 559,
+            "choices": 844,
+            "correct_actions": 222,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.6623222748815166,
+            "teacher_forced_action_accuracy": 0.4484848484848485
+          },
+          "before_memory": {
+            "allocated": 70678784,
+            "driver": 1686781952
+          },
+          "after_memory": {
+            "allocated": 70678784,
+            "driver": 1711947776
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        },
+        {
+          "seconds": 1.718199208000442,
+          "actions_per_second": 288.09232229600275,
+          "details": {
+            "loss": 1.3950132652439855,
+            "loss_sum": 677.5081787109375,
+            "weighted_policy_loss": 1.3687033913352273,
+            "weighted_loss_sum": 677.5081787109375,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.3687033913352273,
+            "effective_actions": 495,
+            "value_loss": 0.026309873908758163,
+            "value_loss_sum": 0.026309873908758163,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 2.6191110610961914,
+            "correct_choices": 588,
+            "choices": 844,
+            "correct_actions": 246,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.6966824644549763,
+            "teacher_forced_action_accuracy": 0.49696969696969695
+          },
+          "before_memory": {
+            "allocated": 70678784,
+            "driver": 1711947776
+          },
+          "after_memory": {
+            "allocated": 70678784,
+            "driver": 1728724992
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        },
+        {
+          "seconds": 1.7182112080045044,
+          "actions_per_second": 288.09031025637586,
+          "details": {
+            "loss": 1.2710876202794037,
+            "loss_sum": 617.072265625,
+            "weighted_policy_loss": 1.2466106376262627,
+            "weighted_loss_sum": 617.072265625,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.2466106376262627,
+            "effective_actions": 495,
+            "value_loss": 0.02447698265314102,
+            "value_loss_sum": 0.02447698265314102,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 1.5230149030685425,
+            "correct_choices": 621,
+            "choices": 844,
+            "correct_actions": 278,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.735781990521327,
+            "teacher_forced_action_accuracy": 0.5616161616161616
+          },
+          "before_memory": {
+            "allocated": 70678784,
+            "driver": 1728724992
+          },
+          "after_memory": {
+            "allocated": 70678784,
+            "driver": 1745502208
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        }
+      ],
+      "median_seconds": 1.7182112080045044,
+      "instrumented": {
+        "seconds": 1.7354570419993252,
+        "actions_per_second": 285.2274576786629,
+        "details": {
+          "loss": 1.1957732510348462,
+          "loss_sum": 582.0169067382812,
+          "weighted_policy_loss": 1.1757917307844066,
+          "weighted_loss_sum": 582.0169067382812,
+          "action_weight_sum": 495.0,
+          "advantage_strength": 0.0,
+          "action_loss": 1.1757917307844066,
+          "effective_actions": 495,
+          "value_loss": 0.019981520250439644,
+          "value_loss_sum": 0.019981520250439644,
+          "value_count": 1,
+          "value_position_count": 1024,
+          "updated": 1,
+          "grad_norm": 0.9044923782348633,
+          "correct_choices": 629,
+          "choices": 844,
+          "correct_actions": 285,
+          "accuracy_actions": 495,
+          "teacher_forced_choice_accuracy": 0.745260663507109,
+          "teacher_forced_action_accuracy": 0.5757575757575758
+        },
+        "before_memory": {
+          "allocated": 70678784,
+          "driver": 1745502208
+        },
+        "after_memory": {
+          "allocated": 70678784,
+          "driver": 1787445248
+        },
+        "sampled_peak_memory": {
+          "allocated": 1498236928,
+          "driver": 1787461632
+        },
+        "phases": [
+          {
+            "stage": "forward",
+            "seconds": 0.8709261249750853,
+            "start_memory": {
+              "allocated": 47416320,
+              "driver": 1745502208
+            },
+            "end_memory": {
+              "allocated": 1495937280,
+              "driver": 1745502208
+            }
+          },
+          {
+            "stage": "backward",
+            "seconds": 0.7401276670279913,
+            "start_memory": {
+              "allocated": 1495937280,
+              "driver": 1745502208
+            },
+            "end_memory": {
+              "allocated": 70679296,
+              "driver": 1787445248
+            }
+          },
+          {
+            "stage": "reduction",
+            "seconds": 0.015398999996250495,
+            "start_memory": {
+              "allocated": 70679296,
+              "driver": 1787445248
+            },
+            "end_memory": {
+              "allocated": 70679552,
+              "driver": 1787445248
+            }
+          },
+          {
+            "stage": "optimizer",
+            "seconds": 0.10398129100212827,
+            "start_memory": {
+              "allocated": 70679552,
+              "driver": 1787445248
+            },
+            "end_memory": {
+              "allocated": 70679552,
+              "driver": 1787445248
+            }
+          }
+        ]
+      },
+      "instrumentation_note": "Synchronized wall phases; not additive CPU/GPU shares. Excluded from uninstrumented median. Sampled memory peaks poll at 20ms and may miss brief transients."
+    },
+    "long32": {
+      "seed": 42,
+      "indices": [
+        2689
+      ],
+      "trace_tokens": 3234,
+      "records": [
+        1618
+      ],
+      "load_seconds": 0.7479030000104103,
+      "checkpoint": true,
+      "compiled": true,
+      "scene_batch": 32,
+      "prefer_metal": true,
+      "old_statistics": null,
+      "source_checkpoint": null,
+      "warmup": [
+        {
+          "seconds": 32.31398924998939,
+          "actions_per_second": 49.76172974373716,
+          "details": {
+            "loss": 3.2478192214349018,
+            "loss_sum": 3544.00732421875,
+            "weighted_policy_loss": 2.2039846543648944,
+            "weighted_loss_sum": 3544.00732421875,
+            "action_weight_sum": 1608.0,
+            "advantage_strength": 0.0,
+            "action_loss": 2.2039846543648944,
+            "effective_actions": 1608,
+            "value_loss": 1.0438345670700073,
+            "value_loss_sum": 1.0438345670700073,
+            "value_count": 1,
+            "value_position_count": 3234,
+            "updated": 1,
+            "grad_norm": 7.781833171844482,
+            "correct_choices": 1827,
+            "choices": 2968,
+            "correct_actions": 555,
+            "accuracy_actions": 1608,
+            "teacher_forced_choice_accuracy": 0.6155660377358491,
+            "teacher_forced_action_accuracy": 0.3451492537313433
+          },
+          "before_memory": {
+            "allocated": 23781632,
+            "driver": 50823168
+          },
+          "after_memory": {
+            "allocated": 70744320,
+            "driver": 4950179840
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        }
+      ],
+      "measurements": [
+        {
+          "seconds": 7.77960300000268,
+          "actions_per_second": 206.69435188395167,
+          "details": {
+            "loss": 2.824620029523005,
+            "loss_sum": 2952.56640625,
+            "weighted_policy_loss": 1.836173138215174,
+            "weighted_loss_sum": 2952.56640625,
+            "action_weight_sum": 1608.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.836173138215174,
+            "effective_actions": 1608,
+            "value_loss": 0.9884468913078308,
+            "value_loss_sum": 0.9884468913078308,
+            "value_count": 1,
+            "value_position_count": 3234,
+            "updated": 1,
+            "grad_norm": 5.483232021331787,
+            "correct_choices": 1980,
+            "choices": 2968,
+            "correct_actions": 680,
+            "accuracy_actions": 1608,
+            "teacher_forced_choice_accuracy": 0.6671159029649596,
+            "teacher_forced_action_accuracy": 0.4228855721393035
+          },
+          "before_memory": {
+            "allocated": 70744320,
+            "driver": 4950179840
+          },
+          "after_memory": {
+            "allocated": 70678784,
+            "driver": 5000511488
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        },
+        {
+          "seconds": 8.244313125003828,
+          "actions_per_second": 195.0435379659665,
+          "details": {
+            "loss": 2.509815845026899,
+            "loss_sum": 2569.82958984375,
+            "weighted_policy_loss": 1.5981527300023322,
+            "weighted_loss_sum": 2569.82958984375,
+            "action_weight_sum": 1608.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.5981527300023322,
+            "effective_actions": 1608,
+            "value_loss": 0.9116631150245667,
+            "value_loss_sum": 0.9116631150245667,
+            "value_count": 1,
+            "value_position_count": 3234,
+            "updated": 1,
+            "grad_norm": 3.81900954246521,
+            "correct_choices": 2120,
+            "choices": 2968,
+            "correct_actions": 809,
+            "accuracy_actions": 1608,
+            "teacher_forced_choice_accuracy": 0.7142857142857143,
+            "teacher_forced_action_accuracy": 0.5031094527363185
+          },
+          "before_memory": {
+            "allocated": 70678784,
+            "driver": 5000511488
+          },
+          "after_memory": {
+            "allocated": 70678784,
+            "driver": 5008900096
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        },
+        {
+          "seconds": 8.050240167009179,
+          "actions_per_second": 199.74559350288345,
+          "details": {
+            "loss": 2.2705716659773643,
+            "loss_sum": 2333.87841796875,
+            "weighted_policy_loss": 1.4514169265974814,
+            "weighted_loss_sum": 2333.87841796875,
+            "action_weight_sum": 1608.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.4514169265974814,
+            "effective_actions": 1608,
+            "value_loss": 0.8191547393798828,
+            "value_loss_sum": 0.8191547393798828,
+            "value_count": 1,
+            "value_position_count": 3234,
+            "updated": 1,
+            "grad_norm": 3.174076557159424,
+            "correct_choices": 2153,
+            "choices": 2968,
+            "correct_actions": 839,
+            "accuracy_actions": 1608,
+            "teacher_forced_choice_accuracy": 0.7254043126684636,
+            "teacher_forced_action_accuracy": 0.5217661691542289
+          },
+          "before_memory": {
+            "allocated": 70678784,
+            "driver": 5008900096
+          },
+          "after_memory": {
+            "allocated": 70678784,
+            "driver": 5025677312
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        }
+      ],
+      "median_seconds": 8.050240167009179,
+      "instrumented": {
+        "seconds": 7.7511957499955315,
+        "actions_per_second": 207.45186315297573,
+        "details": {
+          "loss": 2.060096719075198,
+          "loss_sum": 2190.8681640625,
+          "weighted_policy_loss": 1.3624802015314055,
+          "weighted_loss_sum": 2190.8681640625,
+          "action_weight_sum": 1608.0,
+          "advantage_strength": 0.0,
+          "action_loss": 1.3624802015314055,
+          "effective_actions": 1608,
+          "value_loss": 0.6976165175437927,
+          "value_loss_sum": 0.6976165175437927,
+          "value_count": 1,
+          "value_position_count": 3234,
+          "updated": 1,
+          "grad_norm": 3.226104259490967,
+          "correct_choices": 2187,
+          "choices": 2968,
+          "correct_actions": 870,
+          "accuracy_actions": 1608,
+          "teacher_forced_choice_accuracy": 0.7368598382749326,
+          "teacher_forced_action_accuracy": 0.5410447761194029
+        },
+        "before_memory": {
+          "allocated": 70678784,
+          "driver": 5025677312
+        },
+        "after_memory": {
+          "allocated": 70678784,
+          "driver": 5034065920
+        },
+        "sampled_peak_memory": {
+          "allocated": 3043985408,
+          "driver": 5034082304
+        },
+        "phases": [
+          {
+            "stage": "forward",
+            "seconds": 3.459939624997787,
+            "start_memory": {
+              "allocated": 47416320,
+              "driver": 5025677312
+            },
+            "end_memory": {
+              "allocated": 3010319104,
+              "driver": 5025677312
+            }
+          },
+          {
+            "stage": "backward",
+            "seconds": 4.153481167013524,
+            "start_memory": {
+              "allocated": 3010319104,
+              "driver": 5025677312
+            },
+            "end_memory": {
+              "allocated": 70679296,
+              "driver": 5034065920
+            }
+          },
+          {
+            "stage": "reduction",
+            "seconds": 0.015932624984998256,
+            "start_memory": {
+              "allocated": 70679296,
+              "driver": 5034065920
+            },
+            "end_memory": {
+              "allocated": 70679552,
+              "driver": 5034065920
+            }
+          },
+          {
+            "stage": "optimizer",
+            "seconds": 0.10735012500663288,
+            "start_memory": {
+              "allocated": 70679552,
+              "driver": 5034065920
+            },
+            "end_memory": {
+              "allocated": 70679552,
+              "driver": 5034065920
+            }
+          }
+        ]
+      },
+      "instrumentation_note": "Synchronized wall phases; not additive CPU/GPU shares. Excluded from uninstrumented median. Sampled memory peaks poll at 20ms and may miss brief transients."
+    },
+    "long64": {
+      "seed": 42,
+      "indices": [
+        2689
+      ],
+      "trace_tokens": 3234,
+      "records": [
+        1618
+      ],
+      "load_seconds": 0.7483642919978593,
+      "checkpoint": true,
+      "compiled": true,
+      "scene_batch": 64,
+      "prefer_metal": true,
+      "old_statistics": null,
+      "source_checkpoint": null,
+      "warmup": [
+        {
+          "seconds": 32.29392429199652,
+          "actions_per_second": 49.79264785105459,
+          "details": {
+            "loss": 3.2477455655140663,
+            "loss_sum": 3543.89501953125,
+            "weighted_policy_loss": 2.2039148131413246,
+            "weighted_loss_sum": 3543.89501953125,
+            "action_weight_sum": 1608.0,
+            "advantage_strength": 0.0,
+            "action_loss": 2.2039148131413246,
+            "effective_actions": 1608,
+            "value_loss": 1.0438307523727417,
+            "value_loss_sum": 1.0438307523727417,
+            "value_count": 1,
+            "value_position_count": 3234,
+            "updated": 1,
+            "grad_norm": 7.781754016876221,
+            "correct_choices": 1831,
+            "choices": 2968,
+            "correct_actions": 558,
+            "accuracy_actions": 1608,
+            "teacher_forced_choice_accuracy": 0.6169137466307277,
+            "teacher_forced_action_accuracy": 0.34701492537313433
+          },
+          "before_memory": {
+            "allocated": 23781632,
+            "driver": 50823168
+          },
+          "after_memory": {
+            "allocated": 70875392,
+            "driver": 4505583616
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        }
+      ],
+      "measurements": [
+        {
+          "seconds": 7.44255270800204,
+          "actions_per_second": 216.05490254319866,
+          "details": {
+            "loss": 2.8246671192681614,
+            "loss_sum": 2952.656982421875,
+            "weighted_policy_loss": 1.8362294666802705,
+            "weighted_loss_sum": 2952.656982421875,
+            "action_weight_sum": 1608.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.8362294666802705,
+            "effective_actions": 1608,
+            "value_loss": 0.9884376525878906,
+            "value_loss_sum": 0.9884376525878906,
+            "value_count": 1,
+            "value_position_count": 3234,
+            "updated": 1,
+            "grad_norm": 5.483183860778809,
+            "correct_choices": 1973,
+            "choices": 2968,
+            "correct_actions": 676,
+            "accuracy_actions": 1608,
+            "teacher_forced_choice_accuracy": 0.6647574123989218,
+            "teacher_forced_action_accuracy": 0.42039800995024873
+          },
+          "before_memory": {
+            "allocated": 70875392,
+            "driver": 4505583616
+          },
+          "after_memory": {
+            "allocated": 70875392,
+            "driver": 4539138048
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        },
+        {
+          "seconds": 6.8772263749851845,
+          "actions_per_second": 233.81519123012205,
+          "details": {
+            "loss": 2.509977083894151,
+            "loss_sum": 2570.2900390625,
+            "weighted_policy_loss": 1.5984390790189678,
+            "weighted_loss_sum": 2570.2900390625,
+            "action_weight_sum": 1608.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.5984390790189678,
+            "effective_actions": 1608,
+            "value_loss": 0.9115380048751831,
+            "value_loss_sum": 0.9115380048751831,
+            "value_count": 1,
+            "value_position_count": 3234,
+            "updated": 1,
+            "grad_norm": 3.8206260204315186,
+            "correct_choices": 2122,
+            "choices": 2968,
+            "correct_actions": 810,
+            "accuracy_actions": 1608,
+            "teacher_forced_choice_accuracy": 0.7149595687331537,
+            "teacher_forced_action_accuracy": 0.503731343283582
+          },
+          "before_memory": {
+            "allocated": 70875392,
+            "driver": 4539138048
+          },
+          "after_memory": {
+            "allocated": 70875392,
+            "driver": 4551720960
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        },
+        {
+          "seconds": 7.230188040994108,
+          "actions_per_second": 222.40085470569718,
+          "details": {
+            "loss": 2.2707827675401866,
+            "loss_sum": 2334.11962890625,
+            "weighted_policy_loss": 1.4515669333994092,
+            "weighted_loss_sum": 2334.11962890625,
+            "action_weight_sum": 1608.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.4515669333994092,
+            "effective_actions": 1608,
+            "value_loss": 0.8192158341407776,
+            "value_loss_sum": 0.8192158341407776,
+            "value_count": 1,
+            "value_position_count": 3234,
+            "updated": 1,
+            "grad_norm": 3.1731607913970947,
+            "correct_choices": 2161,
+            "choices": 2968,
+            "correct_actions": 842,
+            "accuracy_actions": 1608,
+            "teacher_forced_choice_accuracy": 0.7280997304582211,
+            "teacher_forced_action_accuracy": 0.5236318407960199
+          },
+          "before_memory": {
+            "allocated": 70875392,
+            "driver": 4551720960
+          },
+          "after_memory": {
+            "allocated": 70875392,
+            "driver": 4564303872
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        }
+      ],
+      "median_seconds": 7.230188040994108,
+      "instrumented": {
+        "seconds": 7.2439403329917695,
+        "actions_per_second": 221.97863677542068,
+        "details": {
+          "loss": 2.0604782733158093,
+          "loss_sum": 2190.826416015625,
+          "weighted_policy_loss": 1.3624542388156873,
+          "weighted_loss_sum": 2190.826416015625,
+          "action_weight_sum": 1608.0,
+          "advantage_strength": 0.0,
+          "action_loss": 1.3624542388156873,
+          "effective_actions": 1608,
+          "value_loss": 0.6980240345001221,
+          "value_loss_sum": 0.6980240345001221,
+          "value_count": 1,
+          "value_position_count": 3234,
+          "updated": 1,
+          "grad_norm": 3.2251548767089844,
+          "correct_choices": 2181,
+          "choices": 2968,
+          "correct_actions": 861,
+          "accuracy_actions": 1608,
+          "teacher_forced_choice_accuracy": 0.7348382749326146,
+          "teacher_forced_action_accuracy": 0.5354477611940298
+        },
+        "before_memory": {
+          "allocated": 70875392,
+          "driver": 4564303872
+        },
+        "after_memory": {
+          "allocated": 70875392,
+          "driver": 4564303872
+        },
+        "sampled_peak_memory": {
+          "allocated": 3060701952,
+          "driver": 4568580096
+        },
+        "phases": [
+          {
+            "stage": "forward",
+            "seconds": 3.210744334006449,
+            "start_memory": {
+              "allocated": 47416320,
+              "driver": 4564303872
+            },
+            "end_memory": {
+              "allocated": 3028458240,
+              "driver": 4568498176
+            }
+          },
+          {
+            "stage": "backward",
+            "seconds": 3.9008412909752224,
+            "start_memory": {
+              "allocated": 3028458240,
+              "driver": 4568498176
+            },
+            "end_memory": {
+              "allocated": 70875904,
+              "driver": 4564303872
+            }
+          },
+          {
+            "stage": "reduction",
+            "seconds": 0.01583570902585052,
+            "start_memory": {
+              "allocated": 70875904,
+              "driver": 4564303872
+            },
+            "end_memory": {
+              "allocated": 70876160,
+              "driver": 4564303872
+            }
+          },
+          {
+            "stage": "optimizer",
+            "seconds": 0.10410729100112803,
+            "start_memory": {
+              "allocated": 70876160,
+              "driver": 4564303872
+            },
+            "end_memory": {
+              "allocated": 70876160,
+              "driver": 4564303872
+            }
+          }
+        ]
+      },
+      "instrumentation_note": "Synchronized wall phases; not additive CPU/GPU shares. Excluded from uninstrumented median. Sampled memory peaks poll at 20ms and may miss brief transients."
+    }
+  },
+  "config_before": "# 训练与在线评估配置；相对路径以项目目录为基准。\ndata:\n  dataset: .local/data/replay-traces-all\n  catalog: data/catalog-24724944.json\noutput:\n  directory: .local/training/scene-trace-progress\n\nmodel:\n  architecture: scene-trace\n  scene:\n    width: 128\n    field_width: auto # 跟随 Scene 宽度。\n    heads: 4\n    layers: 4 # 独立参数层数；浅层 Scene 保留对象差异。\n    repeats: 1 # 重复执行整组层，复用参数。\n    summary_tokens: 4 # 拼接后的摘要宽度为 width × summary_tokens。\n    ffn_width: auto # 按宽度的 8/3 计算，向上取 8 的倍数。\n    crystal_channels: 4 # 每个 11×11 卷积通道展平后作为一个 Scene token。\n  trace:\n    backend: gdn2\n    width: auto # 跟随 Scene 摘要拼接宽度；显式宽度不同时使用 Linear 转换。\n    layers: 1\n    repeats: 4\n    ffn_width: auto\n    sdpa:\n      heads: 8 # 仅 SDPA Trace 使用。\n    gdn2:\n      heads: 8\n      key_width: 32\n      value_width: 32\n      chunk_size: 32\n  action_head:\n    width: 128 # auto 表示跟随 Trace 宽度。\n    heads: 8 # 动作头独立配置，不随 Trace 后端切换。\n  value_head:\n    width: 128 # auto 表示跟随 Trace 宽度。\n  limits:\n    scene_entities: 4096 # 单个场景的实体容量上限。\n    action_tokens: 512 # 单个完整动作的 token 上限。\n    trace_tokens: 32768 # 单条完整历史的 token 上限，不自动截断。\n\nruntime:\n  device: mps\n  precision: bf16 # 激活与残差使用 BF16；主参数及敏感状态、统计量保留 FP32。\n  cpu_threads: 4 # PyTorch CPU 算子线程数，与数据加载及引擎进程数独立。\n  compile_targets: [scene, action_encoder, query_head] # 训练和推理分别捕获并复用计算图。\n  mps:\n    prefer_metal: true # 使用默认矩阵后端；强制 Metal 在当前主力形状下更慢。\n    fast_math: false # 训练与评估均关闭，继续共享模型和编译缓存。\n    fallback: false # 遇到 MPS 不支持的算子时明确报错。\n    # null 继承启动环境；环境未设置时使用 PyTorch 分配器默认值。\n    # 比例以 recommendedMaxWorkingSetSize 为基准，不是进程内存上限。\n    high_watermark_ratio: null\n    low_watermark_ratio: null\n  scene_batching:\n    max_scenes: 32 # 训练与推理共用的单次 Scene 编码组容量。\n    max_entity_slots: 8192 # 每组补齐后的实体槽位预算。\n    max_attention_cells: 4194304 # 每组补齐后的注意力矩阵元素预算。\n\ntraining:\n  epochs: 4\n  seed: 42\n  activation_checkpointing: true # 重算激活以节省内存，保留完整历史和模型深度。\n  batching:\n    max_trajectories: 16 # 每个微批的轨迹数上限。\n    max_padded_tokens: 8192 # 微批补齐后的 token 预算；单条超预算轨迹独立运行。\n    length_bucket_size: 128 # 打乱轨迹后，每个排序窗口包含的轨迹数；0 关闭分桶。\n  accumulation:\n    mode: tokens # tokens 按真实 Trace token 累积；microbatches 按微批数量累积。\n    target: 8192 # 达到目标后更新参数，epoch 末不足目标也会更新。\n  loader:\n    workers: 0 # 0 同步加载；正数启用加载工作进程。\n    prefetch_batches: 16 # 每个加载工作进程预取的微批数上限。\n    jit: \"off\"\n  loss:\n    value_weight: 1.0 # 标量剩余进度回报的 Huber 损失权重。\n  advantage:\n    enabled: true\n    warmup_epochs: 1.0 # 预热期使用等权模仿，并学习真实终局轨迹的价值。\n    ramp_epochs: 1.0 # 预热后逐步混入优势权重，未结束轨迹保持等权。\n    temperature: 1.0 # 越小越强调高于基线的示范动作。\n    min_weight: 0.2 # 权重边界包含 1，避免丢弃低权重示范。\n    max_weight: 5.0\n\noptimizer:\n  name: muon\n  muon_lr: 0.01\n  muon_momentum: 0.95\n  muon_adjust_lr_fn: original\n  adamw_lr: 0.0003\n  weight_decay: 0.01\nlr_schedule:\n  name: cosine\n  warmup_ratio: 0.05\n  min_lr_ratio: 0.1\n\nlogging:\n  tensorboard: false\n  trackio: true\n  live_dashboard: true # 随训练启动本地看板，退出时关闭。\n  trackio_project: autospire\n  trackio_directory: .local/training/trackio\n  dashboard_host: 0.0.0.0 # 监听所有 IPv4 接口；其他设备使用本机的局域网地址访问。\n  dashboard_port: 7860\ncheckpoint:\n  every_updates: 100 # 按成功的优化器更新步保存；0 关闭此周期保存。\n  keep_last: 3 # 保留的 epoch 检查点快照数。\n  every_epoch: true\n  resume: \"\"\n\nevaluation:\n  enabled: true\n  every_epochs: 1\n  rounds_per_epoch: 2 # 在 epoch 中点和结束的完整更新边界评估。\n  engine_workers: 8 # 并发游戏引擎数，尚未测定最优值。\n  inference_batch_size: 8 # 每批处理的就绪决策数上限，不等待凑满批次。\n  precision: inherit # 继承 runtime.precision；可单独设为 fp32 或 bf16。\n  decision_mode: greedy # sample 表示按策略分布采样。\n  games_per_character: 10\n  ascension: 0\n  seed: 20261018\n  engine: vendor/sts2-cli\n  dotnet: .local/runtime/dotnet/dotnet\n  max_engine_steps: 10000 # 每局原生操作预算，包含自动推进。\n  timeout_seconds: 1800.0 # 单局总耗时预算。\n  request_timeout_seconds: 30.0 # 单次引擎请求超时。\n",
+  "harness_source": "\"\"\"Bounded real-microbatch probe; run every variant in a fresh process.\"\"\"\n\nfrom __future__ import annotations\n\nimport argparse\nimport ast\nimport json\nimport statistics\nimport threading\nimport time\nfrom pathlib import Path\nfrom typing import Any\n\n\ndef main() -> None:\n    parser = argparse.ArgumentParser(description=__doc__)\n    parser.add_argument('--config', default='configs/train/scene-trace.yaml')\n    parser.add_argument('--indices', nargs='+', type=int)\n    parser.add_argument('--target-tokens', type=int, default=1024)\n    parser.add_argument('--checkpoint', action=argparse.BooleanOptionalAction, default=True)\n    parser.add_argument('--compiled', action=argparse.BooleanOptionalAction, default=True)\n    parser.add_argument('--scene-batch', type=int, default=32)\n    parser.add_argument('--warmup', type=int, default=1)\n    parser.add_argument('--steps', type=int, default=3)\n    parser.add_argument('--phase-probe', action='store_true')\n    parser.add_argument('--describe', action='store_true', help='Only load and describe the fixed CPU inputs')\n    parser.add_argument('--initial-state', type=Path)\n    parser.add_argument('--old-statistics', type=Path,\n                        help='Extract the old _selected_statistics method from this source snapshot')\n    parser.add_argument('--output', type=Path, required=True)\n    args = parser.parse_args()\n\n    from training.config import parse_args\n    from training.runtime import apply_mps_environment\n\n    configured = parse_args(['--config', args.config])\n    configured.activation_checkpointing = args.checkpoint\n    configured.scene_batch_size = args.scene_batch\n    if not args.compiled:\n        configured.compile_targets = []\n    apply_mps_environment(configured)\n\n    import torch\n\n    from policy.scene_trace import SceneTracePolicy\n    from training.batching import trajectory_length\n    from training.model_setup import configure_model_runtime, model_config\n    from training.optimizers import build_optimizers\n    from training.preprocessing.loading import load_dataset\n    from training.trainer import update\n\n    if args.old_statistics is not None:\n        import policy.scene_trace as policy_module\n\n        parsed = ast.parse(args.old_statistics.read_text())\n        owner = next(node for node in parsed.body\n                     if isinstance(node, ast.ClassDef) and node.name == 'SceneTracePolicy')\n        method = next(node for node in owner.body\n                      if isinstance(node, ast.FunctionDef) and node.name == '_selected_statistics')\n        namespace = dict(vars(policy_module))\n        isolated = ast.Module(body=[method], type_ignores=[])\n        exec(compile(isolated, str(args.old_statistics), 'exec'), namespace)\n        setattr(SceneTracePolicy, '_selected_statistics', namespace['_selected_statistics'])\n\n    torch.set_num_threads(configured.threads)\n    torch.manual_seed(configured.seed)\n    data = load_dataset(configured.dataset)\n    lengths = data.trace_lengths\n    if lengths is None:\n        raise ValueError('prepared dataset requires precomputed Trace lengths')\n    indices = args.indices or [min(range(len(lengths)),\n                                  key=lambda i: abs(lengths[i] - args.target_tokens))]\n    started = time.perf_counter()\n    traces = [data.trajectories[index] for index in indices]\n    load_seconds = time.perf_counter() - started\n    # One fixed, real microbatch. No truncation and no synthetic legal actions.\n    tokens = sum(trajectory_length(trace) for trace in traces)\n    if args.describe:\n        print(json.dumps(dict(indices=indices, trace_tokens=tokens,\n                              records=[len(trace) for trace in traces],\n                              load_seconds=load_seconds)), flush=True)\n        return\n    model = SceneTracePolicy(model_config(configured, data.vocabulary))\n    if args.initial_state is not None:\n        if args.initial_state.exists():\n            model.load_state_dict(torch.load(args.initial_state, map_location='cpu', weights_only=True))\n        else:\n            args.initial_state.parent.mkdir(parents=True, exist_ok=True)\n            torch.save(model.state_dict(), args.initial_state)\n    model.to(configured.device).train()\n    configure_model_runtime(model, configured)\n    optimizers = build_optimizers(model, configured)\n\n    def sync() -> None:\n        if configured.device == 'mps':\n            torch.mps.synchronize()\n\n    def memory() -> dict[str, int]:\n        if configured.device != 'mps':\n            return {}\n        return dict(allocated=torch.mps.current_allocated_memory(),\n                    driver=torch.mps.driver_allocated_memory())\n\n    def run(*, instrumented: bool) -> dict[str, Any]:\n        phases: list[dict[str, Any]] = []\n        memory_samples: list[dict[str, int]] = []\n        stop_monitor = threading.Event()\n\n        def monitor() -> None:\n            while not stop_monitor.is_set():\n                memory_samples.append(memory())\n                stop_monitor.wait(0.02)\n\n        def stage(label: str) -> None:\n            sync()\n            phases.append(dict(stage=label, seconds=time.perf_counter(), memory=memory()))\n\n        sync()\n        start = time.perf_counter()\n        before = memory()\n        worker = threading.Thread(target=monitor, daemon=True) if instrumented else None\n        if worker is not None:\n            worker.start()\n        try:\n            details = update(model, optimizers, [traces],\n                             precision=configured.precision,\n                             value_loss_weight=configured.value_loss_weight,\n                             advantage_strength=0.0,\n                             stage_callback=stage if instrumented else None)\n            sync()\n        finally:\n            stop_monitor.set()\n            if worker is not None:\n                worker.join()\n        elapsed = time.perf_counter() - start\n        phase_durations = []\n        for left, right in zip(phases, phases[1:]):\n            phase_durations.append(dict(stage=left['stage'],\n                                        seconds=right['seconds'] - left['seconds'],\n                                        start_memory=left['memory'], end_memory=right['memory']))\n        return dict(seconds=elapsed, actions_per_second=details['effective_actions'] / elapsed,\n                    details=details, before_memory=before, after_memory=memory(),\n                    sampled_peak_memory={key: max(sample.get(key, 0) for sample in memory_samples)\n                                         for key in before} if memory_samples else {},\n                    phases=phase_durations)\n\n    result: dict[str, Any] = dict(seed=configured.seed, indices=indices,\n                                trace_tokens=tokens, records=[len(t) for t in traces],\n                                load_seconds=load_seconds, checkpoint=args.checkpoint,\n                                compiled=args.compiled, scene_batch=args.scene_batch,\n                                prefer_metal=configured.mps_prefer_metal,\n                                old_statistics=None if args.old_statistics is None\n                                else str(args.old_statistics),\n                                source_checkpoint=None, warmup=[], measurements=[])\n\n    def save() -> None:\n        args.output.parent.mkdir(parents=True, exist_ok=True)\n        args.output.write_text(json.dumps(result, indent=2) + '\\n')\n\n    for _ in range(args.warmup):\n        result['warmup'].append(run(instrumented=False))\n        save()\n    for _ in range(args.steps):\n        row = run(instrumented=False)\n        result['measurements'].append(row)\n        save()\n        print(json.dumps(dict(kind='uninstrumented', **row)), flush=True)\n    result['median_seconds'] = statistics.median(row['seconds'] for row in result['measurements'])\n    if args.phase_probe:\n        # Separate instrumented run: synchronization changes overlap and timing.\n        result['instrumented'] = run(instrumented=True)\n        result['instrumentation_note'] = ('Synchronized wall phases; not additive CPU/GPU shares. '\n                                          'Excluded from uninstrumented median. Sampled memory '\n                                          'peaks poll at 20ms and may miss brief transients.')\n    save()\n    print(json.dumps(dict(output=str(args.output), median_seconds=result['median_seconds'])), flush=True)\n\n\nif __name__ == '__main__':\n    main()\n",
+  "initial_state_sha256": "33b3a1263628d6d304ac2532c37e3cb5fee945c09b1c906320f4408cbc8f9d51",
+  "validation": {
+    "packed_cpu_passed": 24,
+    "mps_packed_and_compiled_integration_passed": 26,
+    "policy_training_cpu_passed": 31,
+    "ruff": "passed",
+    "strict_mypy": "passed"
+  },
+  "decisions": [
+    "Keep compact packed GDN incoming state and outgoing adjoint, remove two unused copies; persistent workspace 48 to40MiB per loop for T8192 H8 K32 V32 C32.",
+    "Revert batched action-statistics experiment: no measured gain.",
+    "Set example Scene max_scenes=64, keep token/attention budgets unchanged.",
+    "Keep activation checkpointing enabled."
+  ],
+  "limits": [
+    "Two trajectories only, not full training or GPU duty-cycle measurement.",
+    "Stage timings synchronize and are not CPU/GPU utilization shares.",
+    "20ms sampled memory peaks can miss spikes. Initial old run has boundary snapshots only.",
+    "No checkpoint ratio of10-100 reproduced; current model forward-end allocated ratio approximately2.58.",
+    "Small BF16 numerical differences between runs; native tolerance-based output/gradient tests passed.",
+    "Formal training stays stopped; original checkpoints untouched."
+  ]
+}

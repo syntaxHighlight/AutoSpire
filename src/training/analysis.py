@@ -194,7 +194,7 @@ def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
             device=args.device, precision=args.precision, threads=args.threads, seed=args.seed,
             activation_checkpointing=args.activation_checkpointing,
             compile_query_head='query_head' in compile_targets, scene_batch_size=model.scene_batch_size,
-            compile_targets=compile_targets,
+            compile_targets=compile_targets, scene_attention=args.scene_attention,
             scene_entity_slots=model.scene_entity_slots,
             scene_attention_cells=model.scene_attention_cells,
             max_trace_tokens=args.max_trace_tokens)

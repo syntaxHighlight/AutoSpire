@@ -1,0 +1,94 @@
+"""Observed progress, real terminal evidence and detached complete-action weights."""
+
+from dataclasses import replace
+
+import pytest
+import torch
+
+from encoding.tensors import Vocabulary
+from game.observation import Number, Observation
+from policy.returns import trajectory_returns
+from policy.scene_trace import TraceStep, array_trace_step
+from tests.policy.test_complete_action_distribution import selection
+from tests.policy.test_complete_action_value import terminal
+
+
+def _at(step: TraceStep, *, act: int = 1, floor: int = 1,
+        phase: str = 'combat_play', room: str = 'Monster') -> TraceStep:
+    entities = tuple(replace(entity, categories={**entity.categories, 'phase': phase,
+                                                'room_type': room},
+                             numbers={**entity.numbers, 'act': Number(act), 'floor': Number(floor)})
+                     if entity.entity_type == 'context' else entity
+                     for entity in step.observation.entities)
+    return replace(step, observation=replace(step.observation, entities=entities))
+
+
+def test_returns_count_observed_floor_and_boss_once_and_subtract_existing_progress() -> None:
+    _, step = selection()
+    rows = (_at(step, floor=15, room='Boss'),
+            _at(step, floor=15, room='Boss', phase='reward_screen'),
+            _at(step, act=2, floor=1),
+            _at(terminal(True), act=2, floor=1, phase='game_over'))
+    vocabulary = Vocabulary.from_observations(row.observation for row in rows)
+    assert trajectory_returns(rows, vocabulary) == pytest.approx((1.11, 1.01, 1.0))
+    array_rows = (_at(step, floor=1, phase='card_select'),
+                  _at(step, floor=2, phase='card_select'),
+                  _at(terminal(True), floor=2, phase='game_over'))
+    array_vocabulary = Vocabulary.from_observations(row.observation for row in array_rows)
+    arrays = tuple(array_trace_step(row, array_vocabulary) for row in array_rows)
+    assert trajectory_returns(arrays, array_vocabulary) == pytest.approx((1.01, 1.0))
+
+
+def test_death_in_boss_fight_never_counts_boss_defeat() -> None:
+    _, step = selection()
+    rows = (_at(step, floor=15, room='Boss'),
+            _at(terminal(False), floor=15, room='Boss', phase='game_over'))
+    vocabulary = Vocabulary.from_observations(row.observation for row in rows)
+    assert trajectory_returns(rows, vocabulary) == (0.0,)
+
+
+def test_missing_progress_and_unfinished_suffix_have_no_fabricated_return() -> None:
+    _, step = selection()
+    win = terminal(True)
+    missing = replace(step, observation=Observation(
+        step.observation.game_build, step.observation.protocol,
+        tuple(entity for entity in step.observation.entities if entity.entity_type != 'context'),
+        step.observation.relations))
+    vocabulary = Vocabulary.from_observations((step.observation, win.observation))
+    assert trajectory_returns((step,), vocabulary) is None
+    assert trajectory_returns((missing, win), vocabulary) is None
+    # A chapter gap cannot establish how many floors were traversed.
+    assert trajectory_returns((step, _at(win, act=3, phase='game_over')), vocabulary) is None
+
+
+def test_action_weights_apply_once_per_complete_action_and_are_detached() -> None:
+    model, step = selection()
+    with torch.no_grad():
+        model.value_head.output.weight.zero_()
+        model.value_head.output.bias.zero_()
+    rows = ((step, terminal(True)), (step, step, terminal(False)), (step,))
+    memory = model.encode(rows)
+    plain = model.supervise(memory)
+    weighted = model.supervise(memory, advantage_strength=1, advantage_temperature=1)
+    factor = torch.exp(torch.tensor(1.0))
+    expected = plain.unweighted_loss_sum.new_zeros(())
+    for probability, choice in zip(plain.choice_log_probs, plain.choices, strict=True):
+        expected = expected - probability * (factor if choice[0] == 0 else 1)
+    torch.testing.assert_close(weighted.loss_sum, expected)
+    torch.testing.assert_close(weighted.action_weight_sum, factor + 3)
+    assert not weighted.action_weight_sum.requires_grad
+    gradients = torch.autograd.grad(weighted.loss, tuple(model.value_head.parameters()),
+                                    allow_unused=True, retain_graph=True)
+    assert all(gradient is None for gradient in gradients)
+    assert plain.value_count == 2 and plain.action_count == 4
+    torch.testing.assert_close(plain.loss_sum, plain.unweighted_loss_sum)
+
+
+@pytest.mark.parametrize('kwargs', [dict(advantage_strength=1.1),
+                                   dict(advantage_temperature=0),
+                                   dict(advantage_min_weight=0),
+                                   dict(advantage_max_weight=float('inf'))])
+def test_advantage_settings_fail_at_supervision_boundary(kwargs: dict[str, float]) -> None:
+    model, step = selection()
+    with pytest.raises(ValueError, match='advantage'):
+        model.supervise(model.encode([[step]]), **kwargs)

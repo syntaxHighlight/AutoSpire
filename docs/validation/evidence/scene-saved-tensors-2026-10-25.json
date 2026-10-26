@@ -1,0 +1,625 @@
+{
+  "date": "2026-10-25",
+  "scope": "Single actual epoch-0 update58 first microbatch; model config and PyTorch version same as mps-memory-localization-2026-10-25.json. Training remains stopped at update142. No production implementation changes.",
+  "method": "saved_tensors_hooks tracks live packed tensor handles, deduplicated by storage pointer and size; original parameter storages excluded. Modules identify first saver of shared storage; BF16 parameter casts may remain in nonparameter totals. Counts metadata computed separately on CPU with identical map preparation.",
+  "measurement": {
+    "snapshots": [
+      {
+        "stage": "encode",
+        "active": 3925106176,
+        "saved_live_nonparameter_bytes": 3607083617,
+        "parameter_bytes": 109160,
+        "by_module": {
+          "scene.fields": 201994454,
+          "scene.fields.projections.attribute": 12536160,
+          "scene.fields.projections.card": 33070464,
+          "scene.fields.projections.context": 350000,
+          "scene.fields.projections.map_node": 305920,
+          "scene.fields.projections.player": 525000,
+          "scene.fields.projections.relic": 2378048,
+          "scene.fields.projections.reward": 38528,
+          "scene.fields.projections.potion": 305024,
+          "scene.fields.projections.choice": 67040,
+          "scene.fields.projections.prompt": 28160,
+          "scene.fields.projections.reward_alternative": 6048,
+          "scene.attachment_counts": 1093647924,
+          "outside": 474987875,
+          "scene.owner_fusion": 1390414096,
+          "scene.attachment_mappings.attribute.0": 66859520,
+          "scene.attachment_mappings.attribute.1": 66826752,
+          "scene.attachment_mappings.attribute.2": 66859520,
+          "scene.subject_relations": 175154808,
+          "scene.fields.projections.enemy": 294420,
+          "scene.fields.projections.intent": 211200,
+          "scene.fields.projections.power": 980288,
+          "scene.fields.projections.orb": 121280,
+          "scene.attachment_mappings.power.0": 3921152,
+          "scene.attachment_mappings.power.1": 3888384,
+          "scene.attachment_mappings.power.2": 3921152,
+          "scene.attachment_mappings.intent.0": 1126400,
+          "scene.attachment_mappings.intent.1": 1093632,
+          "scene.attachment_mappings.intent.2": 1126400,
+          "scene.fields.projections.card_effect": 239808,
+          "scene.attachment_mappings.card_effect.0": 1278976,
+          "scene.attachment_mappings.card_effect.1": 1246208,
+          "scene.attachment_mappings.card_effect.2": 1278976
+        },
+        "top_shape_groups": [
+          [
+            "('scene.owner_fusion', 'torch.bfloat16', (1160,))",
+            [
+              1139066640,
+              278
+            ]
+          ],
+          [
+            "('scene.attachment_counts', 'torch.bfloat16', (128,))",
+            [
+              1005291520,
+              555
+            ]
+          ],
+          [
+            "('scene.owner_fusion', 'torch.bfloat16', (128,))",
+            [
+              251347456,
+              555
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (128,))",
+            [
+              251255808,
+              780
+            ]
+          ],
+          [
+            "('scene.subject_relations', 'torch.bfloat16', (128,))",
+            [
+              156353536,
+              535
+            ]
+          ],
+          [
+            "('scene.attachment_mappings.attribute.0', 'torch.bfloat16', (128,))",
+            [
+              66859520,
+              184
+            ]
+          ],
+          [
+            "('scene.attachment_mappings.attribute.2', 'torch.bfloat16', (128,))",
+            [
+              66859520,
+              184
+            ]
+          ],
+          [
+            "('scene.attachment_mappings.attribute.1', 'torch.bfloat16', (128,))",
+            [
+              66826752,
+              183
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.int64', ())",
+            [
+              56613336,
+              188
+            ]
+          ],
+          [
+            "('scene.attachment_counts', 'torch.bfloat16', (14,))",
+            [
+              54978672,
+              278
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.bfloat16', (8,))",
+            [
+              48303872,
+              1787
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.bfloat16', (14,))",
+            [
+              42212352,
+              846
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.int64', (3,))",
+            [
+              36182016,
+              846
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (92, 128))",
+            [
+              34504704,
+              44
+            ]
+          ],
+          [
+            "('scene.fields.projections.card', 'torch.bfloat16', (112,))",
+            [
+              33070464,
+              95
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (96, 128))",
+            [
+              32243712,
+              41
+            ]
+          ],
+          [
+            "('scene.attachment_counts', 'torch.int64', ())",
+            [
+              31414336,
+              554
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (64, 128))",
+            [
+              18350080,
+              35
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (60, 128))",
+            [
+              18317312,
+              35
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (128, 128))",
+            [
+              15728640,
+              15
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (124, 128))",
+            [
+              15728640,
+              15
+            ]
+          ],
+          [
+            "('scene.fields.projections.attribute', 'torch.bfloat16', (24,))",
+            [
+              12536160,
+              95
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.float32', (2,))",
+            [
+              12060672,
+              846
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (1920,))",
+            [
+              12000000,
+              95
+            ]
+          ],
+          [
+            "('outside', 'torch.int64', ())",
+            [
+              11824648,
+              1471
+            ]
+          ]
+        ]
+      },
+      {
+        "stage": "supervise",
+        "active": 4897508096,
+        "saved_live_nonparameter_bytes": 4601954993,
+        "parameter_bytes": 114792,
+        "by_module": {
+          "scene.fields": 201994454,
+          "scene.fields.projections.attribute": 12536160,
+          "scene.fields.projections.card": 33070464,
+          "scene.fields.projections.context": 350000,
+          "scene.fields.projections.map_node": 305920,
+          "scene.fields.projections.player": 525000,
+          "scene.fields.projections.relic": 2378048,
+          "scene.fields.projections.reward": 38528,
+          "scene.fields.projections.potion": 305024,
+          "scene.fields.projections.choice": 67040,
+          "scene.fields.projections.prompt": 28160,
+          "scene.fields.projections.reward_alternative": 6048,
+          "scene.attachment_counts": 1093647924,
+          "outside": 1469859251,
+          "scene.owner_fusion": 1390414096,
+          "scene.attachment_mappings.attribute.0": 66859520,
+          "scene.attachment_mappings.attribute.1": 66826752,
+          "scene.attachment_mappings.attribute.2": 66859520,
+          "scene.subject_relations": 175154808,
+          "scene.fields.projections.enemy": 294420,
+          "scene.fields.projections.intent": 211200,
+          "scene.fields.projections.power": 980288,
+          "scene.fields.projections.orb": 121280,
+          "scene.attachment_mappings.power.0": 3921152,
+          "scene.attachment_mappings.power.1": 3888384,
+          "scene.attachment_mappings.power.2": 3921152,
+          "scene.attachment_mappings.intent.0": 1126400,
+          "scene.attachment_mappings.intent.1": 1093632,
+          "scene.attachment_mappings.intent.2": 1126400,
+          "scene.fields.projections.card_effect": 239808,
+          "scene.attachment_mappings.card_effect.0": 1278976,
+          "scene.attachment_mappings.card_effect.1": 1246208,
+          "scene.attachment_mappings.card_effect.2": 1278976
+        },
+        "top_shape_groups": [
+          [
+            "('scene.owner_fusion', 'torch.bfloat16', (1160,))",
+            [
+              1139066640,
+              278
+            ]
+          ],
+          [
+            "('scene.attachment_counts', 'torch.bfloat16', (128,))",
+            [
+              1005291520,
+              555
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (128,))",
+            [
+              370294272,
+              2657
+            ]
+          ],
+          [
+            "('scene.owner_fusion', 'torch.bfloat16', (128,))",
+            [
+              251347456,
+              555
+            ]
+          ],
+          [
+            "('scene.subject_relations', 'torch.bfloat16', (128,))",
+            [
+              156353536,
+              535
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (128, 128))",
+            [
+              119406592,
+              131
+            ]
+          ],
+          [
+            "('outside', 'torch.float32', (16, 128))",
+            [
+              103677952,
+              58
+            ]
+          ],
+          [
+            "('outside', 'torch.float32', (128, 16))",
+            [
+              103677952,
+              58
+            ]
+          ],
+          [
+            "('scene.attachment_mappings.attribute.0', 'torch.bfloat16', (128,))",
+            [
+              66859520,
+              184
+            ]
+          ],
+          [
+            "('scene.attachment_mappings.attribute.2', 'torch.bfloat16', (128,))",
+            [
+              66859520,
+              184
+            ]
+          ],
+          [
+            "('scene.attachment_mappings.attribute.1', 'torch.bfloat16', (128,))",
+            [
+              66826752,
+              183
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (147, 128))",
+            [
+              60738048,
+              59
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (64, 128))",
+            [
+              59244544,
+              89
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.int64', ())",
+            [
+              56613336,
+              188
+            ]
+          ],
+          [
+            "('scene.attachment_counts', 'torch.bfloat16', (14,))",
+            [
+              54978672,
+              278
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.bfloat16', (8,))",
+            [
+              48303872,
+              1787
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (2, 344))",
+            [
+              45837312,
+              660
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.bfloat16', (14,))",
+            [
+              42212352,
+              846
+            ]
+          ],
+          [
+            "('outside', 'torch.float32', (16, 64))",
+            [
+              40894464,
+              27
+            ]
+          ],
+          [
+            "('outside', 'torch.float32', (64, 16))",
+            [
+              40894464,
+              27
+            ]
+          ],
+          [
+            "('outside', 'torch.int64', ())",
+            [
+              38768448,
+              2913
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.int64', (3,))",
+            [
+              36182016,
+              846
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (92, 128))",
+            [
+              34504704,
+              44
+            ]
+          ],
+          [
+            "('scene.fields.projections.card', 'torch.bfloat16', (112,))",
+            [
+              33070464,
+              95
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (344,))",
+            [
+              33024000,
+              375
+            ]
+          ]
+        ]
+      },
+      {
+        "stage": "backward",
+        "active": 118587648,
+        "saved_live_nonparameter_bytes": 0,
+        "parameter_bytes": 0,
+        "by_module": {},
+        "top_shape_groups": []
+      },
+      {
+        "stage": "released",
+        "active": 117863936,
+        "saved_live_nonparameter_bytes": 0,
+        "parameter_bytes": 0,
+        "by_module": {},
+        "top_shape_groups": []
+      }
+    ],
+    "module_calls": {
+      "scene.fields": 94,
+      "scene.fields.projections.attribute": 94,
+      "scene.fields.projections.card": 94,
+      "scene.fields.projections.context": 94,
+      "scene.fields.projections.map_node": 94,
+      "scene.fields.projections.player": 94,
+      "scene.fields.projections.relic": 94,
+      "scene.fields.projections.reward": 44,
+      "scene.fields.projections.potion": 94,
+      "scene.fields.projections.choice": 39,
+      "scene.fields.projections.prompt": 81,
+      "scene.fields.projections.reward_alternative": 36,
+      "scene.attachment_counts": 277,
+      "scene.owner_fusion": 277,
+      "scene.attachment_mappings.attribute": 183,
+      "scene.attachment_mappings.attribute.0": 183,
+      "scene.attachment_mappings.attribute.1": 183,
+      "scene.attachment_mappings.attribute.2": 183,
+      "scene.subject_relations": 94,
+      "scene.fields.projections.enemy": 91,
+      "scene.fields.projections.intent": 91,
+      "scene.fields.projections.power": 91,
+      "scene.fields.projections.orb": 74,
+      "scene.attachment_mappings.power": 91,
+      "scene.attachment_mappings.power.0": 91,
+      "scene.attachment_mappings.power.1": 91,
+      "scene.attachment_mappings.power.2": 91,
+      "scene.attachment_mappings.intent": 91,
+      "scene.attachment_mappings.intent.0": 91,
+      "scene.attachment_mappings.intent.1": 91,
+      "scene.attachment_mappings.intent.2": 91,
+      "scene.fields.projections.card_effect": 44,
+      "scene.attachment_mappings.card_effect": 44,
+      "scene.attachment_mappings.card_effect.0": 44,
+      "scene.attachment_mappings.card_effect.1": 44,
+      "scene.attachment_mappings.card_effect.2": 44
+    }
+  },
+  "counts": {
+    "scenes": 2997,
+    "owners": 490849,
+    "no_children": 309104,
+    "types": [
+      "attribute",
+      "power",
+      "card_effect",
+      "intent"
+    ],
+    "unique_count_states": 19,
+    "states": [
+      {
+        "count": 0,
+        "applicable": false,
+        "occurrences": 1315288
+      },
+      {
+        "count": 0,
+        "applicable": true,
+        "occurrences": 458665
+      },
+      {
+        "count": 1,
+        "applicable": true,
+        "occurrences": 123164
+      },
+      {
+        "count": 2,
+        "applicable": true,
+        "occurrences": 49190
+      },
+      {
+        "count": 3,
+        "applicable": true,
+        "occurrences": 9594
+      },
+      {
+        "count": 4,
+        "applicable": true,
+        "occurrences": 5968
+      },
+      {
+        "count": 5,
+        "applicable": true,
+        "occurrences": 529
+      },
+      {
+        "count": 8,
+        "applicable": true,
+        "occurrences": 420
+      },
+      {
+        "count": 6,
+        "applicable": true,
+        "occurrences": 209
+      },
+      {
+        "count": 7,
+        "applicable": true,
+        "occurrences": 104
+      },
+      {
+        "count": 12,
+        "applicable": true,
+        "occurrences": 103
+      },
+      {
+        "count": 10,
+        "applicable": true,
+        "occurrences": 39
+      },
+      {
+        "count": 9,
+        "applicable": true,
+        "occurrences": 36
+      },
+      {
+        "count": 15,
+        "applicable": true,
+        "occurrences": 24
+      },
+      {
+        "count": 16,
+        "applicable": true,
+        "occurrences": 22
+      },
+      {
+        "count": 11,
+        "applicable": true,
+        "occurrences": 17
+      },
+      {
+        "count": 14,
+        "applicable": true,
+        "occurrences": 15
+      },
+      {
+        "count": 13,
+        "applicable": true,
+        "occurrences": 8
+      },
+      {
+        "count": 23,
+        "applicable": true,
+        "occurrences": 1
+      }
+    ]
+  },
+  "sources": {
+    "setup.py": "import ctypes,gc,json,time,sys\nfrom collections import Counter\nfrom pathlib import Path\nfrom training.config import parse_args\nfrom training.runtime import apply_mps_environment\nargs=parse_args(['--config','configs/train/scene-trace-20m.yaml'])\napply_mps_environment(args)\nimport torch\nfrom training.process_memory import current_process_memory\nfrom training.preprocessing.loading import load_dataset\nfrom training.model_setup import model_config,configure_model_runtime\nfrom training.optimizers import build_optimizers\nfrom training.trainer import update\nfrom training.batching import plan_epoch\nfrom policy.scene_trace import SceneTracePolicy\nassert torch.version.git_version=='5c4886908584029761b579af026dcfb627c84070'\ntorch.set_num_threads(args.threads);torch.manual_seed(42)\nroot=Path('/tmp/autospire-saved-detail')\ndata=load_dataset(args.dataset)\nplan=plan_epoch(data.train,dict(enumerate(data.trace_lengths)),seed=args.seed,batch_size=args.batch_size,bucket_size=args.bucket_size,batch_tokens=args.batch_tokens,accumulation_steps=args.accumulation_steps,accumulation_tokens=args.accumulation_tokens)\nmodel=SceneTracePolicy(model_config(args,data.vocabulary)).to('mps').train();configure_model_runtime(model,args)\noptimizers=build_optimizers(model,args)\n",
+    "probe.py": "exec(open('/tmp/autospire-saved-detail/setup.py').read())\nfrom collections import defaultdict,Counter\nscope=['outside'];live={};calls=Counter();stats=[]\nparameter_storages={p.untyped_storage().data_ptr() for p in model.parameters()}\nclass Box:\n def __init__(self,t):\n  self.tensor=t;self.key=None\n  if t.device.type=='mps':\n   st=t.untyped_storage();k=(st.data_ptr(),st.nbytes());self.key=k\n   if k not in live:live[k]={'bytes':st.nbytes(),'refs':0,'label':scope[-1],'shape':list(t.shape),'dtype':str(t.dtype),'parameter':st.data_ptr() in parameter_storages}\n   live[k]['refs']+=1\n def __del__(self):\n  if self.key in live:\n   live[self.key]['refs']-=1\n   if not live[self.key]['refs']:del live[self.key]\ndef unpack(box):return box.tensor\n\ndef before(name):\n def f(module,args):scope.append(name);calls[name]+=1\n return f\ndef after(module,args,out):scope.pop()\nfor name,m in model.named_modules():\n if name in ('scene.fields','scene.owner_fusion','scene.attachment_counts','scene.subject_relations','scene.interaction','scene') or name.startswith('scene.fields.projections.') or name.startswith('scene.attachment_mappings.'):\n  m.register_forward_pre_hook(before(name));m.register_forward_hook(after)\ndef record(name):\n torch.mps.synchronize()\n summary=defaultdict(int);shapes=defaultdict(lambda:[0,0]);parameters=0\n for v in live.values():\n  if v['parameter']:parameters+=v['bytes'];continue\n  summary[v['label']]+=v['bytes']\n  key=(v['label'],v['dtype'],tuple(v['shape'][1:]))\n  shapes[str(key)][0]+=v['bytes'];shapes[str(key)][1]+=1\n r={'stage':name,'active':torch.mps.current_allocated_memory(),'saved_live_nonparameter_bytes':sum(summary.values()),'parameter_bytes':parameters,'by_module':dict(summary),'top_shape_groups':sorted(shapes.items(),key=lambda x:x[1][0],reverse=True)[:25]}\n stats.append(r);print(json.dumps(r),flush=True)\n (root/'result.json').write_text(json.dumps({'snapshots':stats,'module_calls':dict(calls)},indent=2))\noriginal=model.encode\ndef encode(*a,**kw):\n r=original(*a,**kw);record('encode');return r\nmodel.encode=encode\nids=plan[57][0];batch=[data.trajectories[i] for i in ids]\nprint('trajectories',ids,'steps',list(map(len,batch)),flush=True)\nwith torch.autograd.graph.saved_tensors_hooks(Box,unpack):\n with torch.autocast('mps',dtype=torch.bfloat16):result=model.supervise(model.encode(batch))\nrecord('supervise')\nloss=result.loss_sum/max(result.action_count,1)+result.value_loss_sum/max(result.value_count,1)\nloss.backward();record('backward')\ndel result,loss,batch;gc.collect();record('released')\n",
+    "counts.py": "from collections import Counter\nfrom pathlib import Path\nimport json,torch\nfrom training.preprocessing.loading import load_dataset\nfrom policy.scene_trace import prepare_array_trajectory\nfrom encoding.owner_layout import prepare_owner_layout,ATTACHMENT_TYPES\nfrom encoding.array_kernels import data_jit_mode\nD=load_dataset(Path('.local/data/replay-traces-all'))\ncounts=Counter();owners=0;empty=0;scenes=0\nwith data_jit_mode('numba'):\n for i in (762,87,1691):\n  steps=prepare_array_trajectory(D.trajectories[i],D.vocabulary)\n  for step in steps:\n   if step.space.terminal:continue\n   layout=prepare_owner_layout(step.prepared_map.scene,D.vocabulary,referenced_refs=step.space.structure.references)\n   scenes+=1\n   for level in layout.levels:\n    owners+=len(level.indices);empty+=int((level.counts.sum(-1)==0).sum())\n    counts.update(zip(level.counts.flatten().tolist(),level.applicable.flatten().tolist()))\nr=dict(scenes=scenes,owners=owners,no_children=empty,types=ATTACHMENT_TYPES,unique_count_states=len(counts),states=[dict(count=k[0],applicable=k[1],occurrences=v) for k,v in counts.most_common()])\nprint(json.dumps(r),flush=True)\nPath('/tmp/autospire-saved-detail/counts.json').write_text(json.dumps(r,indent=2))\n"
+  },
+  "findings": [
+    "Scene saved live nonparameter storage 3607083617 bytes, vs3925106176 active MPS bytes after encode.",
+    "Owner fusion accounts for1390414096 bytes (38.5%); shared attachment count MLP1093647924 (30.3%).",
+    "490849 owner rows, four count inputs each (1963396), only19 unique(count,applicable) pairs. 309104 owner rows have no children.",
+    "Two per-count128-wide BF16 activations account for1963396*128*2*2=1005258752 bytes excluding weights.",
+    "Materialized owner concat accounts for490849*1160*2=1138769680 bytes excluding weight casts. Width1160=subject128+four content128+four count128+eight flags.",
+    "Live saved tensors tracked by hooks reach zero after backward; this probe finds retained activations within forward/backward, not a growing retained autograd graph across updates."
+  ],
+  "limitations": [
+    "No deduplication/factored-linear implementation or gradient-equivalence test performed; proposed optimizations remain candidates.",
+    "Not a throughput benchmark; hooks add overhead."
+  ]
+}

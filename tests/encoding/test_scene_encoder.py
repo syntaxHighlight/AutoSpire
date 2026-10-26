@@ -7,7 +7,7 @@ import torch
 
 from encoding.scene_encoder import SceneInputEncoder, SceneTransformerLayer, swiglu_dimension
 from encoding.scene_input import SceneInputAdapter
-from encoding.tensors import Vocabulary, collate
+from encoding.tensors import Vocabulary
 from game.observation import Observation, ObservationAdapter, ProtocolError, Relation
 
 
@@ -33,11 +33,12 @@ def test_record_encoder_batches_backpropagates_and_preserves_pointer_rows() -> N
     assert result.summaries.shape == (2, 3, 16)
     assert not any(isinstance(m, (torch.nn.GRU, torch.nn.GRUCell)) for m in model.modules())
     result.summaries[..., 0].square().sum().backward()
-    assert model.relation_bias.weight.grad is not None
-    assert model.owner_fusion[0].weight.grad.abs().sum() > 0
+    assert model.subject_relations.candidate.weight.grad is not None
+    count_gradient = model.attachment_gates.gates[str(model.attribute_dimension)].get_parameter('weight').grad
+    assert count_gradient is not None and count_gradient.abs().sum() > 0
     assert model.fields.projections["attribute"].weight.grad is not None
-    assert model.fields.relation_embedding.weight.grad is not None
-    assert model.block_projection.weight.grad.abs().sum() > 0
+    block_gradient = model.block_projection.weight.grad
+    assert block_gradient is not None and block_gradient.abs().sum() > 0
     assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
 
 
@@ -103,26 +104,18 @@ def test_attachment_cross_links_are_rejected() -> None:
         model([SceneInputAdapter().encode(changed)])
 
 
-@pytest.mark.parametrize("change", ["direction", "type", "ownership"])
-def test_attention_preserves_relation_direction_type_and_ownership(change: str) -> None:
+def test_attachment_owner_changes_affect_subject_representations() -> None:
     torch.manual_seed(17)
     obs = observations()[0]
     adapter = SceneInputAdapter()
-    if change == "ownership":
-        edge = next(edge for edge in obs.relations if edge.kind == "attribute_of")
-        new_owner = next(e.ref for e in obs.entities if e.entity_type == "player")
-        if new_owner == edge.target:
-            new_owner = next(e.ref for e in obs.entities if e.entity_type == "card")
-        changed = replace(obs, relations=tuple(
-            replace(old, target=new_owner) if old == edge else old for old in obs.relations
-        ))
-        source = obs
-    else:
-        edge = Relation("player", "candidate_for", "context")
-        source = replace(obs, relations=(*obs.relations, edge))
-        altered = (replace(edge, source=edge.target, target=edge.source) if change == "direction"
-                   else replace(edge, kind="offered_by"))
-        changed = replace(obs, relations=(*obs.relations, altered))
+    edge = next(edge for edge in obs.relations if edge.kind == "attribute_of")
+    new_owner = next(e.ref for e in obs.entities if e.entity_type == "player")
+    if new_owner == edge.target:
+        new_owner = next(e.ref for e in obs.entities if e.entity_type == "card")
+    changed = replace(obs, relations=tuple(
+        replace(old, target=new_owner) if old == edge else old for old in obs.relations
+    ))
+    source = obs
     model = SceneInputEncoder(Vocabulary.from_observations([source, changed]), dimension=16,
                               heads=2, layers=2).eval()
     with torch.no_grad():
@@ -157,20 +150,24 @@ def test_nested_attachments_are_internal_and_affect_summaries() -> None:
     assert not torch.allclose(result.summaries, original.summaries)
 
 
-def test_relation_bias_accumulates_typed_edges_and_masks_padding() -> None:
+def test_scene_attention_uses_only_linear_boolean_padding_mask() -> None:
     obs = observations()
     model = SceneInputEncoder(Vocabulary.from_observations(obs), dimension=16, heads=2)
-    batch = collate(obs, model.vocabulary)
-    offset = 4
-    valid = torch.cat((batch.mask.new_ones((2, offset)), batch.mask), dim=1)
-    bias = model._attention_bias(batch, valid, offset).reshape(2, 2, valid.shape[1], -1)
-    expected = torch.zeros_like(bias)
-    relation_values = model.relation_bias(model.fields.relation_embedding.weight)
-    for b, source, kind, target in batch.relations.tolist():
-        expected[b, :, source + offset, target + offset] += relation_values[kind, :2]
-        expected[b, :, target + offset, source + offset] += relation_values[kind, 2:]
-    expected = expected.masked_fill(~valid[:, None, None, :], float("-inf"))
-    torch.testing.assert_close(bias, expected)
+    masks: list[torch.Tensor] = []
+
+    def capture(_module: torch.nn.Module, _inputs: tuple[object, ...],
+                kwargs: dict[str, object]) -> None:
+        mask = kwargs['src_key_padding_mask']
+        assert isinstance(mask, torch.Tensor)
+        masks.append(mask)
+
+    hook = model.interaction.layers[0].register_forward_pre_hook(capture, with_kwargs=True)
+    output = model([SceneInputAdapter().encode(o) for o in obs])
+    hook.remove()
+    assert len(masks) == 1
+    assert masks[0].dtype == torch.bool
+    assert masks[0].shape == (2, output.records.shape[1] + output.maps.shape[1] + 1)
+    assert not hasattr(model, 'relation_bias')
 
 
 def test_shared_stack_loops_preserve_all_passes_in_gradient_graph() -> None:
@@ -187,7 +184,7 @@ def test_shared_stack_loops_preserve_all_passes_in_gradient_graph() -> None:
         output.retain_grad()
         intermediates.append(output)
 
-    handle = looped.interaction.register_forward_hook(capture)
+    handle = looped.interaction.layers[-1].register_forward_hook(capture)
     scenes = [SceneInputAdapter().encode(obs)]
     actual = looped(scenes)
     handle.remove()
@@ -196,8 +193,9 @@ def test_shared_stack_loops_preserve_all_passes_in_gradient_graph() -> None:
     assert not torch.allclose(single(scenes).summaries, actual.summaries)
     actual.summaries[..., 0].sum().backward()
     assert all(value.grad is not None and value.grad.abs().sum() > 0 for value in intermediates)
-    assert looped.relation_bias.weight.grad is not None
-    assert looped.owner_fusion[0].weight.grad.abs().sum() > 0
+    assert looped.subject_relations.candidate.weight.grad is not None
+    count_gradient = looped.attachment_gates.gates[str(looped.attribute_dimension)].get_parameter('weight').grad
+    assert count_gradient is not None and count_gradient.abs().sum() > 0
 
 
 def test_relation_attention_eval_fastpath_matches_training() -> None:
@@ -221,7 +219,7 @@ def test_scene_gated_ffn_matches_explicit_swiglu_and_parameter_budget() -> None:
     actual = layer._ff_block(inputs)
     expected = layer.linear2(torch.nn.functional.silu(layer.linear1(inputs)) * layer.value(inputs))
     torch.testing.assert_close(actual, expected)
-    assert not layer.norm_first
+    assert layer.norm_first
     assert layer.linear1.bias is layer.linear2.bias is layer.value.bias is None
     assert sum(p.numel() for p in layer.parameters()) == 4 * 16 * 16 + 3 * 16 * 48 + 2 * 16
     torch.autograd.backward(actual.square().sum())

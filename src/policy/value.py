@@ -1,4 +1,4 @@
-"""Shared outcome predictions and their four-output disagreement diagnostic."""
+"""Shared scalar remaining-return predictions at Scene and Action positions."""
 
 from dataclasses import dataclass
 
@@ -12,22 +12,9 @@ from policy.complete_action import SwiGLU
 
 @dataclass(frozen=True)
 class ValuePrediction:
-    """Four logits per valid history position, independent of result labels."""
+    """One unconstrained expected remaining return per valid history position."""
 
-    logits: Tensor
-
-    @property
-    def probabilities(self) -> Tensor:
-        return self.logits.float().sigmoid()
-
-    @property
-    def mean(self) -> Tensor:
-        return self.probabilities.mean(dim=-1)
-
-    @property
-    def variance(self) -> Tensor:
-        # A disagreement signal, not a calibrated measure of data coverage.
-        return self.probabilities.var(dim=-1, correction=0)
+    values: Tensor
 
 
 def terminal_result(observation: Observation | ArraySceneInput,
@@ -56,8 +43,8 @@ class ValueHead(nn.Module):
         self.input = (nn.Identity() if input_dimension == dimension else
                       nn.Linear(input_dimension, dimension, bias=False))
         self.hidden = SwiGLU(dimension)
-        self.output = nn.Linear(dimension, 4)
+        self.output = nn.Linear(dimension, 1)
 
     def forward(self, hidden: Tensor) -> Tensor:
         result: Tensor = self.output(self.hidden(self.input(hidden)))
-        return result
+        return result.squeeze(-1)

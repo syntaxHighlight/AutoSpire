@@ -683,3 +683,38 @@ def test_failed_page_checkpoint_retains_rows_when_interrupt_checkpoint_retries(
     assert index["page"] == 2
     assert list(object_row(index["runs"])) == [next(iter(api.rows))]
     assert state == {}
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_archive_retains_invalid_json_evidence_without_pending_or_training_admission(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    compressed: bool,
+) -> None:
+    from replay.source.storage import read_manifest
+
+    good = source(character="IRONCLAD")
+    # A real source contained a complete line of 8669 NUL bytes after valid events.
+    # json.loads(bytes) misidentifies this line as truncated UTF-32.
+    raw = good.replace(b'{"t":"end"', bytes(8669) + b'\n{"t":"end"')
+    payload = gzip.compress(raw) if compressed else raw
+    api = setup(tmp_path, monkeypatch, [payload, good], mode="archive")
+    run(monkeypatch, tmp_path, "archive", "--recorder-version", "7")
+    bad_key, good_key = api.rows
+    state = read(tmp_path, "archive")[1]
+    assert state[bad_key]["status"] == "archived"
+    screening = object_row(state[bad_key]["screening"])
+    assert screening["status"] == "rejected"
+    assert screening["reason"] == "invalid_journal_json"
+    assert screening["invalid_json_lines"] == 1
+    assert screening["first_invalid_json_line"] == 2
+    assert summary(capsys)["phase"] == "finished"
+    with closing(Store(tmp_path / DATABASE_NAME)) as store:
+        assert gzip.decompress(store.read_journal(bad_key)) == raw
+    manifest = read_manifest(tmp_path / DATABASE_NAME)
+    assert [row["run_hash"] for row in manifest["runs"]] == [good_key]
+    with pytest.raises(ValueError):
+        journal.stored_journal(
+            gzip.compress(raw), "v0.111.0", journal_factory=journal.TrainingJournal
+        )

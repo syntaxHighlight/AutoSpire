@@ -1,6 +1,6 @@
 """Shared field storage retains logical leaves and optimizer update semantics."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 
 import pytest
@@ -12,7 +12,7 @@ from torch.utils.checkpoint import checkpoint
 from encoding.field_storage import FieldParameterStorage
 from encoding.number_batching import forward_many
 from encoding.number_reference import forward_many as reference_forward
-from game.numbers import NumberCodec, SemanticNumberEmbedding
+from game.numbers import NumberCodec, SemanticNumberEmbedding, SharedNumberEmbedding
 from game.wire import Availability
 
 
@@ -55,8 +55,8 @@ def test_shared_storage_preserves_leaf_objects_and_only_updates_used_fields() ->
         modules.parameters()).untyped_storage().data_ptr()
 
 
-def _optimizers(fields: list[SemanticNumberEmbedding]) -> tuple[torch.optim.Optimizer, ...]:
-    matrices = [module.weight for field in fields for module in field.projection
+def _optimizers(fields: Sequence[SemanticNumberEmbedding | SharedNumberEmbedding]) -> tuple[torch.optim.Optimizer, ...]:
+    matrices = [module.weight for field in fields for module in field.projection.modules()
                 if isinstance(module, nn.Linear)]
     matrix_ids = {id(parameter) for parameter in matrices}
     others = [parameter for field in fields for parameter in field.parameters()
@@ -123,7 +123,7 @@ def test_multiple_muon_adamw_updates_and_checkpoint_match_independent_reference(
 
 
 @pytest.mark.parametrize('device', ['cpu', 'mps'])
-def test_field_owner_restores_aliases_after_save_load_dtype_and_deepcopy(device: str) -> None:
+def test_shared_number_owner_survives_save_load_dtype_and_deepcopy(device: str) -> None:
     import io
 
     from encoding.tensors import EntityEncoder, Vocabulary
@@ -134,31 +134,30 @@ def test_field_owner_restores_aliases_after_save_load_dtype_and_deepcopy(device:
     dtype = torch.float32 if device == 'mps' else torch.float64
     vocabulary = Vocabulary.from_observations(observations())
     owner = EntityEncoder(vocabulary, dimension=8)
-    # Conversion preserves original leaf identities and rebuilds one bank per
-    # compatible field layout. Copying and loading then rebuild their own banks.
+    # Scene fields now share one numerical module. Its ordinary leaf parameters
+    # survive conversion, deepcopy and optimizer checkpoint restoration.
     identities = [id(parameter) for parameter in owner.parameters()]
     owner.to(device=device, dtype=dtype)
     assert identities == [id(parameter) for parameter in owner.parameters()]
     owner = deepcopy(owner)
-    selected = list(owner.field_storage.banks[0].modules[:3])
-    expected = [SemanticNumberEmbedding(8).to(device=device, dtype=dtype) for _ in selected]
+    selected = [owner.number_embedding]
+    expected = [SharedNumberEmbedding(8).to(device=device, dtype=dtype) for _ in selected]
     for field, reference in zip(selected, expected, strict=True):
         reference.load_state_dict(field.state_dict())
     actual_optimizers, reference_optimizers = _optimizers(selected), _optimizers(expected)
     packed = NumberCodec(10.).features([1, 7], [Availability.KNOWN] * 2)
 
-    def update(fields: list[SemanticNumberEmbedding], optimizers: tuple[torch.optim.Optimizer, ...],
-               *, shared: bool) -> None:
+    def update(fields: list[SharedNumberEmbedding],
+               optimizers: tuple[torch.optim.Optimizer, ...]) -> None:
         for optimizer in optimizers:
             optimizer.zero_grad(set_to_none=True)
-        requests = [(field, packed) for field in fields]
-        output = forward_many(requests) if shared else reference_forward(requests)
+        output = tuple(field(packed) for field in fields)
         torch.autograd.backward([value.square().sum() for value in output])
         for optimizer in optimizers:
             optimizer.step()
 
-    update(selected, actual_optimizers, shared=True)
-    update(expected, reference_optimizers, shared=False)
+    update(selected, actual_optimizers)
+    update(expected, reference_optimizers)
     archive = io.BytesIO()
     torch.save({'model': owner.state_dict(),
                 'optimizers': [optimizer.state_dict() for optimizer in actual_optimizers]}, archive)
@@ -166,23 +165,18 @@ def test_field_owner_restores_aliases_after_save_load_dtype_and_deepcopy(device:
     saved = torch.load(archive, weights_only=True)
     restored = EntityEncoder(vocabulary, dimension=8).to(device=device, dtype=dtype)
     restored.load_state_dict(saved['model'])
-    fields = list(restored.field_storage.banks[0].modules[:3])
+    fields = [restored.number_embedding]
     optimizers = _optimizers(fields)
     for optimizer, state in zip(optimizers, saved['optimizers'], strict=True):
         optimizer.load_state_dict(state)
-    update(fields, optimizers, shared=True)
-    update(expected, reference_optimizers, shared=False)
+    update(fields, optimizers)
+    update(expected, reference_optimizers)
     for field, reference in zip(fields, expected, strict=True):
         for parameter, other in zip(field.parameters(), reference.parameters(), strict=True):
             rtol, atol = (1e-5, 1e-6) if device == 'mps' else (1e-10, 1e-11)
             torch.testing.assert_close(parameter, other, rtol=rtol, atol=atol)
-    for bank in restored.field_storage.banks:
-        pointers = {parameter.untyped_storage().data_ptr()
-                    for field in bank.modules for parameter in field.parameters()}
-        assert pointers == {bank.values.untyped_storage().data_ptr()}
-        intervals = sorted((parameter.storage_offset(), parameter.storage_offset() + parameter.numel())
-                           for field in bank.modules for parameter in field.parameters())
-        assert all(left[1] <= right[0] for left, right in zip(intervals, intervals[1:]))
+    assert len([module for module in restored.modules()
+                if isinstance(module, SharedNumberEmbedding)]) == 1
 
 
 class _NoParameterCopies(TorchDispatchMode):

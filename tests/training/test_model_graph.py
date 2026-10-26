@@ -34,7 +34,7 @@ def _policy(*, action_dimension: int = 0, value_dimension: int = 0,
 
 
 def _reference(model: SceneTracePolicy, example: tuple[TraceStep, ...]
-               ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+               ) -> tuple[Tensor, Tensor, Tensor]:
     """Independent policy path, with dense pre-grammar scores as a reference."""
     memory = model.encode([example])
     hidden, _ = model._sequence(memory, [()])
@@ -53,10 +53,8 @@ def _reference(model: SceneTracePolicy, example: tuple[TraceStep, ...]
             prefix = (*prefix, item.reference)
         if action.operation == 'select_cards':
             break
-    value_logits = model.value_head(hidden[0])
-    probabilities = value_logits.float().sigmoid()
-    return (head.scores(operation, head.operations.weight)[None], torch.stack(rows), value_logits,
-            probabilities.mean(-1), probabilities.var(-1, correction=0))
+    returns = model.value_head(hidden[0])
+    return head.scores(operation, head.operations.weight)[None], torch.stack(rows), returns
 
 
 @pytest.mark.parametrize('action_dimension,value_dimension,trace_width',
@@ -68,7 +66,7 @@ def test_export_reloads_matches_policy_and_preserves_caller(
                     trace_width=trace_width).train()
     with torch.no_grad():
         model.value_head.output.weight.zero_()
-        model.value_head.output.bias.copy_(torch.tensor([0.1, 0.2, 0.8, 0.9]).logit())
+        model.value_head.output.bias.fill_(1.25)
     # Mixed submodule modes must also survive export.
     model.trace.eval()
     modes = [module.training for module in model.modules()]
@@ -87,9 +85,8 @@ def test_export_reloads_matches_policy_and_preserves_caller(
         expected = _reference(model.eval(), _example(model))
     for original, exported in zip(expected, actual, strict=True):
         torch.testing.assert_close(original, exported)
-    assert actual[2].shape == (3, 4)
-    torch.testing.assert_close(actual[3], torch.full((3,), 0.5))
-    torch.testing.assert_close(actual[4], torch.full((3,), 0.125))
+    assert actual[2].shape == (3,)
+    torch.testing.assert_close(actual[2], torch.full((3,), 1.25))
 
     metadata = json.loads(destination.with_suffix('.json').read_text())
     assert metadata['unique_parameter_count'] == sum(p.numel() for p in model.parameters())
@@ -99,9 +96,8 @@ def test_export_reloads_matches_policy_and_preserves_caller(
     assert metadata['entity_kinds'] == ['context', 'map_node', 'player']
     assert 'not general inference' in metadata['purpose']
     assert metadata['outputs'] == ['operation_logits', 'current_scene_object_logits',
-                                   'scene_action_value_logits', 'value_probability_mean',
-                                   'value_probability_variance']
-    assert metadata['value_outputs_per_position'] == 4
+                                   'scene_action_returns']
+    assert metadata['value_outputs_per_position'] == 1
     assert any('Crystal-sphere scenes' in limitation for limitation in metadata['limitations'])
 
 
@@ -140,8 +136,7 @@ def test_graph_preserves_summary_trace_and_scene_pointer_paths(tmp_path: Path) -
     assert any(node.name.startswith('trace_layers_0_') for node in nodes)
     assert any(node.meta.get('stack_trace') for node in nodes if node.op == 'call_function')
     assert [spec.arg.name for spec in program.graph_signature.output_specs] == [
-        'operation_logits', 'current_scene_object_logits', 'scene_action_value_logits',
-        'value_probability_mean', 'value_probability_variance']
+        'operation_logits', 'current_scene_object_logits', 'scene_action_returns']
     pointers = next(node for node in nodes
                     if node.op == 'placeholder' and node.target == 'p_policy_action_head_score_key_weight')
 
@@ -161,7 +156,8 @@ def test_graph_preserves_summary_trace_and_scene_pointer_paths(tmp_path: Path) -
                           and any('interaction' in str(source.meta.get('nn_module_stack', {}))
                                   for source in ancestors(node)))
     key_sources = ancestors(key_projection)
-    assert any(node.op == 'placeholder' and 'player__hp__quantity' in str(node.target)
+    assert any(node.op == 'placeholder' and 'player__hp__' in str(node.target)
+               and str(node.target).endswith(('values', 'quantity'))
                for node in key_sources)
     assert any('interaction' in str(node.meta.get('nn_module_stack', {})) for node in key_sources)
     assert not any('policy.trace' in str(node.meta.get('nn_module_stack', {}))

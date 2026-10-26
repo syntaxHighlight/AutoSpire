@@ -15,27 +15,14 @@ from transformers.cache_utils import DynamicCache, DynamicLayer
 from transformers.masking_utils import create_causal_mask
 from transformers.models.llama.modeling_llama import (
     LlamaDecoderLayer,
-    LlamaRMSNorm,
     LlamaRotaryEmbedding,
 )
 
+from encoding.normalization import RMSNorm
 from encoding.scene_encoder import swiglu_dimension
 from game.observation import ProtocolError
 
-
-class TraceRMSNorm(LlamaRMSNorm):
-    """Keep FP32 norm statistics without promoting the residual activation.
-
-    HF rounds the normalized value before multiplying the master weight. Keep
-    that rounding boundary, then restore the activation dtype after the scale.
-    FP32 execution and state-dict keys remain identical to LlamaRMSNorm.
-    """
-
-    def forward(self, hidden_states: Tensor) -> Tensor:
-        normalized: Tensor = super().forward(hidden_states)
-        if hidden_states.dtype == torch.bfloat16:
-            return normalized.to(hidden_states.dtype)
-        return normalized
+TraceRMSNorm = RMSNorm
 
 
 def trace_compute_input(inputs: Tensor) -> Tensor:

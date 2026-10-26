@@ -15,8 +15,9 @@ import threading
 import time
 from collections import Counter, deque
 from collections.abc import Callable, Sequence
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import ALL_COMPLETED, FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterator, Literal, Protocol
@@ -28,7 +29,7 @@ from game.automatic import MAX_AUTOMATIC_STEPS, AdvanceResult, advance, automati
 from game.engine import EngineClient, EngineError
 from game.observation import Observation, ObservationAdapter
 from game.runtime import RUNTIME_MANIFEST_VERSION, runtime_files
-from game.wire import ProtocolError
+from game.wire import ProtocolError, decision_response
 from policy.scene_trace import PolicySession, SceneTracePolicy
 
 CHARACTERS = ('IRONCLAD', 'SILENT', 'REGENT', 'NECROBINDER', 'DEFECT')
@@ -52,6 +53,7 @@ class EvaluationConfig:
     max_actions: int = 10000
     max_seconds: float = 1800
     engine_timeout: float = 30
+    batch_wait_ms: float = 0.0
 
     def __post_init__(self) -> None:
         if (not self.characters or len(set(self.characters)) != len(self.characters)
@@ -74,6 +76,10 @@ class EvaluationConfig:
             if (isinstance(value, bool) or not isinstance(value, (float, int))
                     or not 0 < value < float('inf')):
                 raise ValueError(f'evaluation {name} must be finite and positive')
+        if (isinstance(self.batch_wait_ms, bool)
+                or not isinstance(self.batch_wait_ms, (float, int))
+                or not 0 <= self.batch_wait_ms < float('inf')):
+            raise ValueError('evaluation batch_wait_ms must be finite and nonnegative')
 
 
 class OnlineSession(Protocol):
@@ -202,6 +208,7 @@ def evaluation_config_identity(config: EvaluationConfig) -> str:
     semantic = asdict(config)
     semantic.pop('workers')
     semantic.pop('batch_size')
+    semantic.pop('batch_wait_ms')
     # Existing autonomous journals used FP32 greedy inference, before these
     # options were recorded. Preserve their semantic fingerprint when resolved
     # execution still matches those defaults.
@@ -312,8 +319,41 @@ class _RunningGame:
     defeated_bosses: set[tuple[int, int]] = field(default_factory=set)
     boss_room: tuple[int, int] | None = None
     engine: EvaluationEngine | None = None
+    last_decision: str | None = None
+    last_state: str | None = None
+    recent_actions: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=8))
+
+    def record_command(self, command: dict[str, Any], *, source: str) -> None:
+        self.recent_actions.append({'source': source, 'decision': self.last_decision,
+                                    'state': self.last_state, 'command': deepcopy(command)})
+
+    def timeout_error(self, reason: str, config: EvaluationConfig,
+                      detail: str | None = None) -> str:
+        # Revisions identify wire snapshots, not changed game state or actions.
+        pairs = {(row['state'], _digest({key: value for key, value in row['command'].items()
+                                        if key != 'revision'})) for row in self.recent_actions}
+        diagnostic = dict(reason=reason, native_actions=self.native_actions,
+                          last_decision=self.last_decision, last_state=self.last_state,
+                          max_actions=config.max_actions, max_seconds=config.max_seconds,
+                          engine_timeout=config.engine_timeout,
+                          recent_actions=list(self.recent_actions),
+                          recent_repeated_state_action_pairs=len(self.recent_actions) - len(pairs))
+        # Keep the existing journal schema and only persist bounded details on timeout.
+        message = detail or f'evaluation {reason} exhausted'
+        return message + '; diagnostics=' + json.dumps(diagnostic, sort_keys=True)
 
     def observe(self, raw: dict[str, Any]) -> None:
+        raw = decision_response(raw)
+        decision = raw.get('decision')
+        self.last_decision = decision if isinstance(decision, str) else None
+        snapshot = {key: raw.get(key) for key in (
+            'decision', 'player', 'context', 'hand', 'enemies', 'energy', 'max_energy',
+            'round', 'victory', 'can_skip')}
+        extension = raw.get('autospire')
+        if isinstance(extension, dict):
+            snapshot['autospire'] = {key: value for key, value in extension.items()
+                                     if key not in ('revision', 'state')}
+        self.last_state = _digest(snapshot)
         context = raw.get('context')
         if not isinstance(context, dict):
             self.floor_history_complete = False
@@ -463,9 +503,12 @@ def evaluate_games(
         'compile_targets': list(model.compilation_targets)
         if isinstance(model, SceneTracePolicy) else [],
         'batch_size': config.batch_size,
+        'batch_wait_ms': config.batch_wait_ms,
         'decision_mode': config.decision_mode,
         'sampling_seed_policy': 'sha256-config-seed-game-key-v1',
     }
+    if isinstance(model, SceneTracePolicy):
+        execution['scene_attention'] = model.scene.attention_backend
     decide = batch_decision or (_native_batch if session_factory is _native_session
                                else _custom_session_batch)
     jobs = evaluation_games(config)
@@ -541,7 +584,14 @@ def evaluate_games(
                         job = pending.popleft()
                         game = _RunningGame(job, session(job))
                         futures[executor.submit(launch, game)] = game
-                    done, _ = wait(futures, timeout=0.1, return_when=FIRST_COMPLETED)
+                    done, waiting = wait(futures, timeout=0.1, return_when=FIRST_COMPLETED)
+                    if (done and waiting and config.batch_wait_ms > 0
+                            and len(done) < config.batch_size):
+                        # Give other in-flight engines one bounded opportunity to
+                        # join this wave; never wait for a full inference batch.
+                        additional, _ = wait(waiting, timeout=config.batch_wait_ms / 1000,
+                                             return_when=ALL_COMPLETED)
+                        done |= additional
                     ready: list[tuple[_RunningGame, Observation, ActionSpace]] = []
                     for future in sorted(done, key=lambda item: futures[item].job.key):
                         game = futures.pop(future)
@@ -550,7 +600,9 @@ def evaluate_games(
                         except EngineError as error:
                             outcome: Outcome = ('timeout' if 'timed out' in str(error).lower()
                                                 else 'engine_error')
-                            finish(game, outcome, str(error))
+                            detail = (game.timeout_error('engine_request_timeout', config, str(error))
+                                      if outcome == 'timeout' else str(error))
+                            finish(game, outcome, detail)
                             continue
                         except (OSError, ProtocolError, ValueError) as error:
                             finish(game, 'engine_error', str(error))
@@ -562,6 +614,7 @@ def evaluate_games(
                             # to the online policy session.
                             for step in boundary.automatic.steps:
                                 game.observe(step.before)
+                                game.record_command(step.command, source='automatic')
                                 game.observe(step.after)
                             game.native_actions += len(boundary.automatic.steps)
                             if (boundary.automatic.stop == 'no_progress'
@@ -577,9 +630,11 @@ def evaluate_games(
                             else:
                                 finish(game, 'victory' if raw['victory'] else 'death')
                             continue
-                        if (game.native_actions >= config.max_actions
-                                or time.monotonic() - game.started >= config.max_seconds):
-                            finish(game, 'timeout', 'evaluation game budget exhausted')
+                        if game.native_actions >= config.max_actions:
+                            finish(game, 'timeout', game.timeout_error('action_budget', config))
+                            continue
+                        if time.monotonic() - game.started >= config.max_seconds:
+                            finish(game, 'timeout', game.timeout_error('time_budget', config))
                             continue
                         client = game.engine
                         assert client is not None
@@ -597,6 +652,7 @@ def evaluate_games(
                                 # the ordinary action channel; it remains absent
                                 # from retained policy history, like collection.
                                 game.native_actions += 1
+                                game.record_command(automatic, source='automatic')
                                 futures[executor.submit(_request, client, automatic)] = game
                                 continue
                             budget = min(MAX_AUTOMATIC_STEPS,
@@ -623,6 +679,7 @@ def evaluate_games(
                             command = space.command(tokens, revision=space.revision)
                             game.actions += 1
                             game.native_actions += 1
+                            game.record_command(command, source='policy')
                             futures[executor.submit(_request, client, command)] = game
         finally:
             # Closing pipes wakes transport receivers; a client still in its

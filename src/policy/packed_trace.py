@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import torch
 from torch import Tensor
+from torch.autograd.function import FunctionCtx
 
 
 def capacity_bucket(size: int) -> int:
@@ -56,6 +57,109 @@ class PackedTraceLayout:
         output = packed[0, self.restore_indices]
         mask = self.padding.reshape(*self.padding.shape, *((1,) * (output.ndim - 2)))
         return output.masked_fill(mask, 0)
+
+    def gather(self, packed: Tensor, batch: Tensor, positions: Tensor) -> Tensor:
+        """Read paired original query positions without restoring dense hidden rows."""
+        if packed.ndim < 3 or packed.shape[:2] != (1, self.token_capacity):
+            raise ValueError('packed output must have shape [1, token capacity, ...]')
+        if batch.shape != positions.shape:
+            raise ValueError('query batch and positions must have the same shape')
+        output = packed[0, self.restore_indices[batch, positions]]
+        padding = self.padding[batch, positions]
+        mask = padding.reshape(*padding.shape, *((1,) * (output.ndim - padding.ndim)))
+        return output.masked_fill(mask, 0)
+
+
+class _PackRowsContext(FunctionCtx):
+    lengths: tuple[int, ...]
+    dtypes: tuple[torch.dtype, ...]
+
+
+class _PackRows(torch.autograd.Function):
+    @staticmethod
+    def forward(capacity: int, *rows: Tensor) -> Tensor:
+        packed = rows[0].new_zeros((1, capacity, rows[0].shape[1]))
+        start = 0
+        for row in rows:
+            end = start + row.shape[0]
+            packed[0, start:end].copy_(row)
+            start = end
+        return packed
+
+    @staticmethod
+    def setup_context(ctx: _PackRowsContext, inputs: tuple[object, ...], output: Tensor) -> None:
+        rows = tuple(value for value in inputs[1:] if isinstance(value, Tensor))
+        ctx.lengths = tuple(row.shape[0] for row in rows)
+        ctx.dtypes = tuple(row.dtype for row in rows)
+
+    @staticmethod
+    def backward(ctx: _PackRowsContext, gradient: Tensor) -> tuple[Tensor | None, ...]:
+        gradients: list[Tensor | None] = [None]
+        start = 0
+        for length, dtype in zip(ctx.lengths, ctx.dtypes, strict=True):
+            end = start + length
+            row = gradient[0, start:end]
+            gradients.append(row if row.dtype == dtype else row.to(dtype=dtype))
+            start = end
+        return tuple(gradients)
+
+
+def pack_trace_rows(rows: Sequence[Tensor], *, chunk_size: int,
+                    token_capacity: int | None = None, sequence_capacity: int | None = None,
+                    chunk_capacity: int | None = None) -> tuple[Tensor, PackedTraceLayout]:
+    """Copy trajectory rows directly into their final contiguous capacity bucket.
+
+    Boundaries come from host-side row shapes. All metadata is built on the CPU
+    and transferred together, without reading any device values. The first row
+    selects the output dtype, matching native row batching. Backward only crops
+    each row's gradient, so it never constructs a padded [batch,time,dimension].
+    """
+    if not rows:
+        raise ValueError('packed Trace requires at least one sequence slot')
+    if type(chunk_size) is not int or chunk_size < 1:
+        raise ValueError('chunk size must be a positive integer')
+    first = rows[0]
+    if first.ndim != 2 or any(row.ndim != 2 or row.shape[1] != first.shape[1] for row in rows):
+        raise ValueError('trajectory rows must have shape [time,dimension] with matching dimension')
+    if any(row.device != first.device for row in rows):
+        raise ValueError('trajectory rows must use the same device')
+    lengths = [row.shape[0] for row in rows]
+    batch, time, tokens = len(rows), max(lengths), sum(lengths)
+    chunks = sum((length + chunk_size - 1) // chunk_size for length in lengths)
+    tc = capacity_bucket(tokens) if token_capacity is None else token_capacity
+    sc = capacity_bucket(batch) if sequence_capacity is None else sequence_capacity
+    nc = capacity_bucket(chunks) if chunk_capacity is None else chunk_capacity
+    if any(type(capacity) is not int or capacity < 1 for capacity in (tc, sc, nc)):
+        raise ValueError('packed capacities must be positive integers')
+    if tc < max(1, tokens):
+        raise ValueError('token capacity would truncate a trajectory')
+    if sc < batch or nc < max(1, chunks):
+        raise ValueError('sequence/chunk capacity would truncate a trajectory')
+    cu = [0]
+    descriptors: list[int] = []
+    restore: list[int] = []
+    padding: list[int] = []
+    for segment, length in enumerate(lengths):
+        start = cu[-1]
+        cu.append(start + length)
+        for offset in range(0, length, chunk_size):
+            descriptors.extend((segment, start + offset, min(chunk_size, length - offset)))
+        restore.extend(max(0, start + min(position, length - 1)) for position in range(time))
+        padding.extend(int(position >= length) for position in range(time))
+    cu.extend([tokens] * (sc - batch))
+    descriptors.extend([-1, 0, 0] * (nc - chunks))
+    metadata = torch.tensor(
+        [*cu, *descriptors, *(int(i < tokens) for i in range(tc)),
+         *(int(i < batch) for i in range(sc)), *restore, *padding],
+        dtype=torch.int32, device='cpu').to(device=first.device)
+    cu_tensor, descriptor_tensor, valid_tokens, valid_sequences, restore_tensor, padding_tensor = (
+        torch.split(metadata, [sc + 1, nc * 3, tc, sc, batch * time, batch * time]))
+    layout = PackedTraceLayout(
+        cu_tensor, descriptor_tensor.reshape(nc, 3), valid_tokens.bool(), valid_sequences.bool(),
+        restore_tensor.reshape(batch, time).long(), padding_tensor.reshape(batch, time).bool(),
+        chunk_size)
+    packed: Tensor = _PackRows.apply(tc, *rows)
+    return packed, layout
 
 
 def pack_trace(inputs: Tensor, padding: Tensor, *, chunk_size: int,

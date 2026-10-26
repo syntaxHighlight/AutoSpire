@@ -1,0 +1,1439 @@
+[
+  {
+    "device": "mps",
+    "machine": "arm64",
+    "platform": "macOS-27.0.1-arm64-arm-64bit",
+    "torch": "2.14.1",
+    "tilelang": "0.1.15",
+    "dtype": "torch.bfloat16",
+    "seed": 20261024,
+    "case_seed_policy": "attention: seed + length; scene: seed + 10000 + length",
+    "warmup": 2,
+    "steps": 5,
+    "cold_definition": "first call of each case in this process; on-disk compiler caches retained; input/model initialization and correctness checks excluded",
+    "rows": [
+      {
+        "mode": "attention",
+        "backend": "sdpa",
+        "shape": [
+          2,
+          4,
+          32,
+          32
+        ],
+        "phase": "inference",
+        "valid_lengths": [
+          32,
+          28
+        ],
+        "first_call_ms": 16.58504200167954,
+        "warm_median_ms": 0.23720800527371466,
+        "warm_min_ms": 0.23358399630524218,
+        "warm_samples_ms": [
+          0.5260000179987401,
+          0.2482919953763485,
+          0.23462498211301863,
+          0.23720800527371466,
+          0.23358399630524218
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "attention",
+        "backend": "tilelang",
+        "shape": [
+          2,
+          4,
+          32,
+          32
+        ],
+        "phase": "inference",
+        "valid_lengths": [
+          32,
+          28
+        ],
+        "first_call_ms": 1688.0951249913778,
+        "warm_median_ms": 0.49024997861124575,
+        "warm_min_ms": 0.2925829903688282,
+        "warm_samples_ms": [
+          0.2925829903688282,
+          1.6157080244738609,
+          1.9074169977102429,
+          0.49024997861124575,
+          0.3212080046068877
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.001953125,
+            "relative_rms": 7.995344640221447e-05,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "attention",
+        "backend": "sdpa",
+        "shape": [
+          2,
+          4,
+          32,
+          32
+        ],
+        "phase": "forward_backward",
+        "valid_lengths": [
+          32,
+          28
+        ],
+        "first_call_ms": 21.367167006246746,
+        "warm_median_ms": 0.8919170068111271,
+        "warm_min_ms": 0.7737079868093133,
+        "warm_samples_ms": [
+          0.8504159923177212,
+          1.2185420200694352,
+          0.7737079868093133,
+          0.8994170057121664,
+          0.8919170068111271
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 0.0,
+          "all_gradients_finite": true
+        }
+      },
+      {
+        "mode": "attention",
+        "backend": "tilelang",
+        "shape": [
+          2,
+          4,
+          32,
+          32
+        ],
+        "phase": "forward_backward",
+        "valid_lengths": [
+          32,
+          28
+        ],
+        "first_call_ms": 3704.3201250198763,
+        "warm_median_ms": 0.5310839915182441,
+        "warm_min_ms": 0.4126249987166375,
+        "warm_samples_ms": [
+          0.4126249987166375,
+          0.5310839915182441,
+          0.5339579947758466,
+          0.4600839747581631,
+          0.9663749951869249
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.001953125,
+            "relative_rms": 7.995283522177488e-05,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 2.756808044068748e-06,
+          "all_gradients_finite": true
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "sdpa",
+        "shape": [
+          2,
+          32,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "inference",
+        "compile_scene": false,
+        "checkpoint_scene": false,
+        "valid_lengths": [
+          32,
+          28
+        ],
+        "first_call_ms": 11.604500003159046,
+        "warm_median_ms": 6.162125006085262,
+        "warm_min_ms": 5.49879198661074,
+        "warm_samples_ms": [
+          6.799666996812448,
+          7.386499986751005,
+          6.162125006085262,
+          5.790249997517094,
+          5.49879198661074
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "tilelang",
+        "shape": [
+          2,
+          32,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "inference",
+        "compile_scene": false,
+        "checkpoint_scene": false,
+        "valid_lengths": [
+          32,
+          28
+        ],
+        "first_call_ms": 8.90600000275299,
+        "warm_median_ms": 6.9629579957108945,
+        "warm_min_ms": 6.535000022267923,
+        "warm_samples_ms": [
+          6.849208002677187,
+          7.56724999519065,
+          7.901083998149261,
+          6.9629579957108945,
+          6.535000022267923
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0546875,
+            "relative_rms": 0.005654468666762114,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "sdpa",
+        "shape": [
+          2,
+          32,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "forward_backward",
+        "compile_scene": false,
+        "checkpoint_scene": true,
+        "valid_lengths": [
+          32,
+          28
+        ],
+        "first_call_ms": 89.61016600369476,
+        "warm_median_ms": 45.46737499185838,
+        "warm_min_ms": 43.2849159988109,
+        "warm_samples_ms": [
+          46.27320897998288,
+          45.46737499185838,
+          46.385624998947605,
+          43.2849159988109,
+          44.19729197979905
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 0.0,
+          "all_gradients_finite": true
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "tilelang",
+        "shape": [
+          2,
+          32,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "forward_backward",
+        "compile_scene": false,
+        "checkpoint_scene": true,
+        "valid_lengths": [
+          32,
+          28
+        ],
+        "first_call_ms": 37.336125009460375,
+        "warm_median_ms": 35.74587500770576,
+        "warm_min_ms": 34.81258300598711,
+        "warm_samples_ms": [
+          35.74587500770576,
+          36.840459011727944,
+          38.7130829913076,
+          35.1970000192523,
+          34.81258300598711
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0390625,
+            "relative_rms": 0.006319049280136824,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 0.011229466646909714,
+          "all_gradients_finite": true
+        }
+      },
+      {
+        "mode": "attention",
+        "backend": "sdpa",
+        "shape": [
+          2,
+          4,
+          128,
+          32
+        ],
+        "phase": "inference",
+        "valid_lengths": [
+          128,
+          112
+        ],
+        "first_call_ms": 4.680209007347003,
+        "warm_median_ms": 0.19454199355095625,
+        "warm_min_ms": 0.1765000051818788,
+        "warm_samples_ms": [
+          0.20629199570976198,
+          0.17762501374818385,
+          0.19454199355095625,
+          0.22683298448100686,
+          0.1765000051818788
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "attention",
+        "backend": "tilelang",
+        "shape": [
+          2,
+          4,
+          128,
+          32
+        ],
+        "phase": "inference",
+        "valid_lengths": [
+          128,
+          112
+        ],
+        "first_call_ms": 0.307999987853691,
+        "warm_median_ms": 0.22916600573807955,
+        "warm_min_ms": 0.20812501315958798,
+        "warm_samples_ms": [
+          0.27550000231713057,
+          0.24274998577311635,
+          0.22916600573807955,
+          0.21866598399356008,
+          0.20812501315958798
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 5.960464477539063e-08,
+            "relative_rms": 2.3876347565732203e-09,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "attention",
+        "backend": "sdpa",
+        "shape": [
+          2,
+          4,
+          128,
+          32
+        ],
+        "phase": "forward_backward",
+        "valid_lengths": [
+          128,
+          112
+        ],
+        "first_call_ms": 14.120041014393792,
+        "warm_median_ms": 0.5729170225095004,
+        "warm_min_ms": 0.5435000057332218,
+        "warm_samples_ms": [
+          0.6322920089587569,
+          0.5729170225095004,
+          0.5502910062205046,
+          0.6198750052135438,
+          0.5435000057332218
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 0.0,
+          "all_gradients_finite": true
+        }
+      },
+      {
+        "mode": "attention",
+        "backend": "tilelang",
+        "shape": [
+          2,
+          4,
+          128,
+          32
+        ],
+        "phase": "forward_backward",
+        "valid_lengths": [
+          128,
+          112
+        ],
+        "first_call_ms": 0.5547920009121299,
+        "warm_median_ms": 0.4562920075841248,
+        "warm_min_ms": 0.4205410077702254,
+        "warm_samples_ms": [
+          0.48679098836146295,
+          0.4205410077702254,
+          0.4562920075841248,
+          0.4343329928815365,
+          0.4628750029951334
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 1.52587890625e-05,
+            "relative_rms": 5.708595267606142e-07,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 4.533448736765422e-05,
+          "all_gradients_finite": true
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "sdpa",
+        "shape": [
+          2,
+          128,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "inference",
+        "compile_scene": false,
+        "checkpoint_scene": false,
+        "valid_lengths": [
+          128,
+          112
+        ],
+        "first_call_ms": 9.436874999664724,
+        "warm_median_ms": 6.992541981162503,
+        "warm_min_ms": 5.96570799825713,
+        "warm_samples_ms": [
+          7.504540990339592,
+          7.436500018229708,
+          6.992541981162503,
+          6.85491698095575,
+          5.96570799825713
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "tilelang",
+        "shape": [
+          2,
+          128,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "inference",
+        "compile_scene": false,
+        "checkpoint_scene": false,
+        "valid_lengths": [
+          128,
+          112
+        ],
+        "first_call_ms": 9.303792001446709,
+        "warm_median_ms": 8.902834000764415,
+        "warm_min_ms": 8.712250011740252,
+        "warm_samples_ms": [
+          9.143207978922874,
+          8.902834000764415,
+          9.22241699299775,
+          8.76204200903885,
+          8.712250011740252
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0546875,
+            "relative_rms": 0.005900430027395487,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "sdpa",
+        "shape": [
+          2,
+          128,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "forward_backward",
+        "compile_scene": false,
+        "checkpoint_scene": true,
+        "valid_lengths": [
+          128,
+          112
+        ],
+        "first_call_ms": 75.04379100282677,
+        "warm_median_ms": 47.05399999511428,
+        "warm_min_ms": 45.89449998456985,
+        "warm_samples_ms": [
+          49.17812501662411,
+          47.321374993771315,
+          47.05399999511428,
+          45.89449998456985,
+          46.64591699838638
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 0.0,
+          "all_gradients_finite": true
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "tilelang",
+        "shape": [
+          2,
+          128,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "forward_backward",
+        "compile_scene": false,
+        "checkpoint_scene": true,
+        "valid_lengths": [
+          128,
+          112
+        ],
+        "first_call_ms": 43.60287499730475,
+        "warm_median_ms": 41.17533299722709,
+        "warm_min_ms": 41.08920801081695,
+        "warm_samples_ms": [
+          97.0345409878064,
+          41.17533299722709,
+          41.340458003105596,
+          41.117916989605874,
+          41.08920801081695
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.046875,
+            "relative_rms": 0.006006340030580759,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 0.01173422671854496,
+          "all_gradients_finite": true
+        }
+      },
+      {
+        "mode": "attention",
+        "backend": "sdpa",
+        "shape": [
+          2,
+          4,
+          512,
+          32
+        ],
+        "phase": "inference",
+        "valid_lengths": [
+          512,
+          448
+        ],
+        "first_call_ms": 4.292167024686933,
+        "warm_median_ms": 0.27799999224953353,
+        "warm_min_ms": 0.2652500115800649,
+        "warm_samples_ms": [
+          0.27799999224953353,
+          0.3007920167874545,
+          0.27308298740535975,
+          0.2894589852076024,
+          0.2652500115800649
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "attention",
+        "backend": "tilelang",
+        "shape": [
+          2,
+          4,
+          512,
+          32
+        ],
+        "phase": "inference",
+        "valid_lengths": [
+          512,
+          448
+        ],
+        "first_call_ms": 1.6260829870589077,
+        "warm_median_ms": 1.1568339832592756,
+        "warm_min_ms": 1.0544170218054205,
+        "warm_samples_ms": [
+          1.2447919871192425,
+          1.1037089861929417,
+          1.672582991886884,
+          1.1568339832592756,
+          1.0544170218054205
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0009765625,
+            "relative_rms": 4.8271795094478875e-05,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "attention",
+        "backend": "sdpa",
+        "shape": [
+          2,
+          4,
+          512,
+          32
+        ],
+        "phase": "forward_backward",
+        "valid_lengths": [
+          512,
+          448
+        ],
+        "first_call_ms": 22.15837498079054,
+        "warm_median_ms": 1.9212090119253844,
+        "warm_min_ms": 1.718208979582414,
+        "warm_samples_ms": [
+          2.169124985812232,
+          1.718208979582414,
+          1.8087909847963601,
+          1.9212090119253844,
+          2.340290986467153
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 0.0,
+          "all_gradients_finite": true
+        }
+      },
+      {
+        "mode": "attention",
+        "backend": "tilelang",
+        "shape": [
+          2,
+          4,
+          512,
+          32
+        ],
+        "phase": "forward_backward",
+        "valid_lengths": [
+          512,
+          448
+        ],
+        "first_call_ms": 3.2382080098614097,
+        "warm_median_ms": 2.740958007052541,
+        "warm_min_ms": 2.669375011464581,
+        "warm_samples_ms": [
+          2.740958007052541,
+          2.829792007105425,
+          2.669375011464581,
+          3.2013329910114408,
+          2.6797089958563447
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0001220703125,
+            "relative_rms": 1.0005910553445574e-05,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 4.8955538659356534e-05,
+          "all_gradients_finite": true
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "sdpa",
+        "shape": [
+          2,
+          512,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "inference",
+        "compile_scene": false,
+        "checkpoint_scene": false,
+        "valid_lengths": [
+          512,
+          448
+        ],
+        "first_call_ms": 13.160333997802809,
+        "warm_median_ms": 10.484083002666011,
+        "warm_min_ms": 9.991166996769607,
+        "warm_samples_ms": [
+          10.464790975674987,
+          9.991166996769607,
+          10.484083002666011,
+          10.78529199003242,
+          10.55649999761954
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "tilelang",
+        "shape": [
+          2,
+          512,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "inference",
+        "compile_scene": false,
+        "checkpoint_scene": false,
+        "valid_lengths": [
+          512,
+          448
+        ],
+        "first_call_ms": 29.226874990854412,
+        "warm_median_ms": 28.716791013721377,
+        "warm_min_ms": 28.483749978477135,
+        "warm_samples_ms": [
+          28.629667009226978,
+          28.716791013721377,
+          29.015667008934543,
+          28.483749978477135,
+          29.160916979890317
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0625,
+            "relative_rms": 0.005610600113868713,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "sdpa",
+        "shape": [
+          2,
+          512,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "forward_backward",
+        "compile_scene": false,
+        "checkpoint_scene": true,
+        "valid_lengths": [
+          512,
+          448
+        ],
+        "first_call_ms": 173.55770801077597,
+        "warm_median_ms": 90.14816698618233,
+        "warm_min_ms": 89.1645840019919,
+        "warm_samples_ms": [
+          90.6769169960171,
+          89.21562499017455,
+          92.0779159932863,
+          90.14816698618233,
+          89.1645840019919
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 0.0,
+          "all_gradients_finite": true
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "tilelang",
+        "shape": [
+          2,
+          512,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "forward_backward",
+        "compile_scene": false,
+        "checkpoint_scene": true,
+        "valid_lengths": [
+          512,
+          448
+        ],
+        "first_call_ms": 123.81220899987966,
+        "warm_median_ms": 121.54745901352726,
+        "warm_min_ms": 118.44295801711269,
+        "warm_samples_ms": [
+          121.54745901352726,
+          122.7113330096472,
+          122.35545800649561,
+          118.44295801711269,
+          120.53816698607989
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0625,
+            "relative_rms": 0.00558649143204093,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 0.011108893901109695,
+          "all_gradients_finite": true
+        }
+      }
+    ]
+  },
+  {
+    "device": "mps",
+    "machine": "arm64",
+    "platform": "macOS-27.0.1-arm64-arm-64bit",
+    "torch": "2.14.1",
+    "tilelang": "0.1.15",
+    "dtype": "torch.bfloat16",
+    "seed": 20261024,
+    "case_seed_policy": "attention: seed + length; scene: seed + 10000 + length",
+    "warmup": 3,
+    "steps": 7,
+    "cold_definition": "first call of each case in this process; on-disk compiler caches retained; input/model initialization and correctness checks excluded",
+    "rows": [
+      {
+        "mode": "scene",
+        "backend": "sdpa",
+        "shape": [
+          2,
+          128,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "inference",
+        "compile_scene": true,
+        "checkpoint_scene": false,
+        "valid_lengths": [
+          128,
+          112
+        ],
+        "first_call_ms": 11376.256874995306,
+        "warm_median_ms": 6.168334017274901,
+        "warm_min_ms": 5.9234159998595715,
+        "warm_samples_ms": [
+          7.127875025616959,
+          6.143792008515447,
+          6.213750020833686,
+          6.168334017274901,
+          5.9234159998595715,
+          5.96124998992309,
+          6.203375000040978
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "tilelang",
+        "shape": [
+          2,
+          128,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "inference",
+        "compile_scene": true,
+        "checkpoint_scene": false,
+        "valid_lengths": [
+          128,
+          112
+        ],
+        "first_call_ms": 9801.834917016095,
+        "warm_median_ms": 7.988083001691848,
+        "warm_min_ms": 7.571665977593511,
+        "warm_samples_ms": [
+          8.24483297765255,
+          7.787042006384581,
+          8.437665994279087,
+          7.93550000526011,
+          8.006667019799352,
+          7.571665977593511,
+          7.988083001691848
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.03125,
+            "relative_rms": 0.00474920216947794,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "sdpa",
+        "shape": [
+          2,
+          128,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "forward_backward",
+        "compile_scene": true,
+        "checkpoint_scene": true,
+        "valid_lengths": [
+          128,
+          112
+        ],
+        "first_call_ms": 21111.449541989714,
+        "warm_median_ms": 25.433375005377457,
+        "warm_min_ms": 24.55079200444743,
+        "warm_samples_ms": [
+          26.165666000451893,
+          24.97241599485278,
+          26.089124992722645,
+          25.433375005377457,
+          27.070583018939942,
+          24.55079200444743,
+          25.131165981292725
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 0.0,
+          "all_gradients_finite": true
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "tilelang",
+        "shape": [
+          2,
+          128,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "forward_backward",
+        "compile_scene": true,
+        "checkpoint_scene": true,
+        "valid_lengths": [
+          128,
+          112
+        ],
+        "first_call_ms": 26168.85379201267,
+        "warm_median_ms": 29.258666996611282,
+        "warm_min_ms": 28.67441700072959,
+        "warm_samples_ms": [
+          29.258666996611282,
+          29.79091598535888,
+          28.82870801840909,
+          29.262584022944793,
+          29.82200001133606,
+          28.67441700072959,
+          28.795416990760714
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.046875,
+            "relative_rms": 0.005909814964979887,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 0.01146782748401165,
+          "all_gradients_finite": true
+        }
+      }
+    ]
+  },
+  {
+    "device": "mps",
+    "machine": "arm64",
+    "platform": "macOS-27.0.1-arm64-arm-64bit",
+    "torch": "2.14.1",
+    "tilelang": "0.1.15",
+    "dtype": "torch.bfloat16",
+    "seed": 20261024,
+    "case_seed_policy": "attention: seed + length; scene: seed + 10000 + length",
+    "warmup": 3,
+    "steps": 7,
+    "cold_definition": "first call of each case in this process; on-disk compiler caches retained; input/model initialization and correctness checks excluded",
+    "rows": [
+      {
+        "mode": "scene",
+        "backend": "sdpa",
+        "shape": [
+          8,
+          32,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "inference",
+        "compile_scene": true,
+        "checkpoint_scene": false,
+        "valid_lengths": [
+          32,
+          28,
+          24,
+          20,
+          32,
+          28,
+          24,
+          20
+        ],
+        "first_call_ms": 12819.153749995166,
+        "warm_median_ms": 5.602125020232052,
+        "warm_min_ms": 5.3715000103693455,
+        "warm_samples_ms": [
+          5.790958006400615,
+          5.575999995926395,
+          5.602125020232052,
+          5.687124998075888,
+          5.965582997305319,
+          5.3715000103693455,
+          5.377458001021296
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "tilelang",
+        "shape": [
+          8,
+          32,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "inference",
+        "compile_scene": true,
+        "checkpoint_scene": false,
+        "valid_lengths": [
+          32,
+          28,
+          24,
+          20,
+          32,
+          28,
+          24,
+          20
+        ],
+        "first_call_ms": 11519.017541984795,
+        "warm_median_ms": 6.816541019361466,
+        "warm_min_ms": 6.46237499313429,
+        "warm_samples_ms": [
+          6.967416993575171,
+          6.856041989522055,
+          6.5667089947965,
+          6.472958019003272,
+          6.46237499313429,
+          7.0031659852247685,
+          6.816541019361466
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.03125,
+            "relative_rms": 0.004122462123632431,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "sdpa",
+        "shape": [
+          8,
+          32,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "forward_backward",
+        "compile_scene": true,
+        "checkpoint_scene": true,
+        "valid_lengths": [
+          32,
+          28,
+          24,
+          20,
+          32,
+          28,
+          24,
+          20
+        ],
+        "first_call_ms": 24478.927915974054,
+        "warm_median_ms": 26.048790983622894,
+        "warm_min_ms": 25.893499987432733,
+        "warm_samples_ms": [
+          26.101082999957725,
+          26.048790983622894,
+          26.061915996251628,
+          25.893499987432733,
+          27.123834006488323,
+          26.01245799451135,
+          26.00183300091885
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 0.0,
+          "all_gradients_finite": true
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "tilelang",
+        "shape": [
+          8,
+          32,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "forward_backward",
+        "compile_scene": true,
+        "checkpoint_scene": true,
+        "valid_lengths": [
+          32,
+          28,
+          24,
+          20,
+          32,
+          28,
+          24,
+          20
+        ],
+        "first_call_ms": 30735.374624986434,
+        "warm_median_ms": 27.91033301036805,
+        "warm_min_ms": 26.962541014654562,
+        "warm_samples_ms": [
+          26.962541014654562,
+          28.778083011275157,
+          27.91033301036805,
+          28.064832993550226,
+          27.150833018822595,
+          39.002916018944234,
+          27.708290988812223
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.046875,
+            "relative_rms": 0.005809751804918051,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 0.007889038883149624,
+          "all_gradients_finite": true
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "sdpa",
+        "shape": [
+          8,
+          128,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "inference",
+        "compile_scene": true,
+        "checkpoint_scene": false,
+        "valid_lengths": [
+          128,
+          112,
+          96,
+          80,
+          128,
+          112,
+          96,
+          80
+        ],
+        "first_call_ms": 19.76454199757427,
+        "warm_median_ms": 8.587458985857666,
+        "warm_min_ms": 8.328249998157844,
+        "warm_samples_ms": [
+          8.587458985857666,
+          8.924499998101965,
+          9.155750012723729,
+          8.328249998157844,
+          8.62129099550657,
+          8.366958005353808,
+          8.37845800560899
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "tilelang",
+        "shape": [
+          8,
+          128,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "inference",
+        "compile_scene": true,
+        "checkpoint_scene": false,
+        "valid_lengths": [
+          128,
+          112,
+          96,
+          80,
+          128,
+          112,
+          96,
+          80
+        ],
+        "first_call_ms": 14.65283299330622,
+        "warm_median_ms": 14.616417000070214,
+        "warm_min_ms": 13.642625010106713,
+        "warm_samples_ms": [
+          14.831541979219764,
+          14.365625014761463,
+          15.722666983492672,
+          13.642625010106713,
+          14.993458025855944,
+          14.361707988427952,
+          14.616417000070214
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.03125,
+            "relative_rms": 0.004644902888685465,
+            "finite": true
+          }
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "sdpa",
+        "shape": [
+          8,
+          128,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "forward_backward",
+        "compile_scene": true,
+        "checkpoint_scene": true,
+        "valid_lengths": [
+          128,
+          112,
+          96,
+          80,
+          128,
+          112,
+          96,
+          80
+        ],
+        "first_call_ms": 71.75537501461804,
+        "warm_median_ms": 42.98695901525207,
+        "warm_min_ms": 42.73683301289566,
+        "warm_samples_ms": [
+          42.75350001989864,
+          43.05312497308478,
+          42.73683301289566,
+          44.2754160030745,
+          44.17612499673851,
+          42.98695901525207,
+          42.79079200932756
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0,
+            "relative_rms": 0.0,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 0.0,
+          "all_gradients_finite": true
+        }
+      },
+      {
+        "mode": "scene",
+        "backend": "tilelang",
+        "shape": [
+          8,
+          128,
+          128
+        ],
+        "layers": 6,
+        "repeats": 4,
+        "heads": 4,
+        "phase": "forward_backward",
+        "compile_scene": true,
+        "checkpoint_scene": true,
+        "valid_lengths": [
+          128,
+          112,
+          96,
+          80,
+          128,
+          112,
+          96,
+          80
+        ],
+        "first_call_ms": 56.59683397971094,
+        "warm_median_ms": 55.26324998936616,
+        "warm_min_ms": 54.28224999923259,
+        "warm_samples_ms": [
+          56.00650000269525,
+          54.438916995422915,
+          55.26324998936616,
+          54.28224999923259,
+          56.413291982607916,
+          55.16708397772163,
+          55.92654200154357
+        ],
+        "return_dtype": "torch.bfloat16",
+        "difference_from_sdpa": {
+          "output": {
+            "max_abs": 0.0546875,
+            "relative_rms": 0.006348961964249611,
+            "finite": true
+          },
+          "max_gradient_relative_rms": 0.008707107976078987,
+          "all_gradients_finite": true
+        }
+      }
+    ]
+  }
+]

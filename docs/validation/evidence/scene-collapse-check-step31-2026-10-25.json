@@ -1,0 +1,2099 @@
+{
+  "checkpoint": 31,
+  "indices": [
+    2828,
+    329,
+    2686,
+    1887,
+    899,
+    2406,
+    1961,
+    563,
+    1417,
+    1654
+  ],
+  "metadata": [
+    {
+      "index": 2828,
+      "run_hash": "f5db1c4206169b0b",
+      "character": "IRONCLAD",
+      "steps": 124,
+      "trace_tokens": 246,
+      "seconds": 4.235072333016433,
+      "action_loss": 1.1581860780715942,
+      "choices": 198,
+      "action_accuracy": 0.5871559633027523
+    },
+    {
+      "index": 329,
+      "run_hash": "1c3f41dcd78da018",
+      "character": "IRONCLAD",
+      "steps": 241,
+      "trace_tokens": 480,
+      "seconds": 0.681305332982447,
+      "action_loss": 1.0550105571746826,
+      "choices": 419,
+      "action_accuracy": 0.592436974789916
+    },
+    {
+      "index": 2686,
+      "run_hash": "ea760ea56930cd5d",
+      "character": "SILENT",
+      "steps": 211,
+      "trace_tokens": 422,
+      "seconds": 0.6942388749739621,
+      "action_loss": 1.3862651586532593,
+      "choices": 356,
+      "action_accuracy": 0.3969849246231156
+    },
+    {
+      "index": 1887,
+      "run_hash": "a637845d0d06c31d",
+      "character": "SILENT",
+      "steps": 368,
+      "trace_tokens": 734,
+      "seconds": 1.0523963749874383,
+      "action_loss": 1.1458889245986938,
+      "choices": 605,
+      "action_accuracy": 0.5416666666666666
+    },
+    {
+      "index": 899,
+      "run_hash": "4f964b91f0e952d5",
+      "character": "REGENT",
+      "steps": 134,
+      "trace_tokens": 268,
+      "seconds": 0.5649499580031261,
+      "action_loss": 1.246463418006897,
+      "choices": 225,
+      "action_accuracy": 0.4634146341463415
+    },
+    {
+      "index": 2406,
+      "run_hash": "d28e79e524ac3401",
+      "character": "REGENT",
+      "steps": 279,
+      "trace_tokens": 558,
+      "seconds": 0.6224771660054103,
+      "action_loss": 1.17216956615448,
+      "choices": 477,
+      "action_accuracy": 0.4925373134328358
+    },
+    {
+      "index": 1961,
+      "run_hash": "ac25b43459a23369",
+      "character": "NECROBINDER",
+      "steps": 121,
+      "trace_tokens": 242,
+      "seconds": 0.5009501659951638,
+      "action_loss": 1.088783621788025,
+      "choices": 203,
+      "action_accuracy": 0.5233644859813084
+    },
+    {
+      "index": 563,
+      "run_hash": "34354a8585ac7c74",
+      "character": "NECROBINDER",
+      "steps": 240,
+      "trace_tokens": 480,
+      "seconds": 0.5186877079831902,
+      "action_loss": 1.13789701461792,
+      "choices": 415,
+      "action_accuracy": 0.5387931034482759
+    },
+    {
+      "index": 1417,
+      "run_hash": "7bd7a77393824a98",
+      "character": "DEFECT",
+      "steps": 128,
+      "trace_tokens": 256,
+      "seconds": 0.3030079590098467,
+      "action_loss": 0.9588549137115479,
+      "choices": 212,
+      "action_accuracy": 0.592
+    },
+    {
+      "index": 1654,
+      "run_hash": "8f188f85fec2d72e",
+      "character": "DEFECT",
+      "steps": 260,
+      "trace_tokens": 518,
+      "seconds": 0.7146604169975035,
+      "action_loss": 1.0984764099121094,
+      "choices": 451,
+      "action_accuracy": 0.5537848605577689
+    }
+  ],
+  "by_stage": {
+    "source": {
+      "n": 1538,
+      "accuracy": 0.4538361508452536,
+      "ce": 1.1709779824835087,
+      "chance": 0.29778410789262805,
+      "first_prediction": 0.3081924577373212,
+      "first_label": 0.3023407022106632,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 1.0934263862577425,
+      "spread_min": 0.0004936456680297852,
+      "pmax": 0.45568219387252246,
+      "label": [
+        [
+          "5b4fd5e03bcb4e59b6a1bb410b7c94ef",
+          6
+        ],
+        [
+          "76ea4154dc0c472eb814583831c4c018",
+          5
+        ],
+        [
+          "9523e6e401bc453c90bdd21d6538cab4",
+          5
+        ],
+        [
+          "c7a7044b5104435eaefdd7c725bd6406",
+          5
+        ],
+        [
+          "37a3bec8c9344a0f9d44a833e6d1e751",
+          4
+        ],
+        [
+          "8b8156bd09254c4f95c557424e18c5b0",
+          4
+        ],
+        [
+          "52969b16da8c439da919a19e887f1401",
+          4
+        ],
+        [
+          "9f1e2984a87a4a3ca4173398259f3f44",
+          4
+        ]
+      ],
+      "prediction": [
+        [
+          "1a6220b29a6a4d22bf92906fbac510cf",
+          17
+        ],
+        [
+          "f9dcf2eaf30b4f8dae099a7ea3348553",
+          16
+        ],
+        [
+          "fd414597419b45fca8b3b179ba3f7b66",
+          14
+        ],
+        [
+          "3eb5297d071c4809bdd6eed8e9ed8eaf",
+          13
+        ],
+        [
+          "1bb613234ec34d42ba506fe225f5b33d",
+          11
+        ],
+        [
+          "3ccc574d794a42c98ff490964e7a462a",
+          11
+        ],
+        [
+          "76ea4154dc0c472eb814583831c4c018",
+          9
+        ],
+        [
+          "59efda61ee6e449c9f130972a3a32701",
+          8
+        ]
+      ]
+    },
+    "operation": {
+      "n": 1848,
+      "accuracy": 0.9567099567099567,
+      "ce": 0.18790676838891152,
+      "chance": 0.3653409090909091,
+      "first_prediction": 0.058982683982683984,
+      "first_label": 0.06872294372294373,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 6.663419094823656,
+      "spread_min": 0.7576347589492798,
+      "pmax": 0.9417728336439246,
+      "label": [
+        [
+          "play_card",
+          1175
+        ],
+        [
+          "end_turn",
+          196
+        ],
+        [
+          "take_reward",
+          167
+        ],
+        [
+          "select_map_node",
+          103
+        ],
+        [
+          "select_card_reward",
+          57
+        ],
+        [
+          "leave_rewards",
+          49
+        ],
+        [
+          "choose_option",
+          40
+        ],
+        [
+          "use_potion",
+          24
+        ]
+      ],
+      "prediction": [
+        [
+          "play_card",
+          1224
+        ],
+        [
+          "take_reward",
+          174
+        ],
+        [
+          "end_turn",
+          169
+        ],
+        [
+          "select_map_node",
+          103
+        ],
+        [
+          "select_card_reward",
+          57
+        ],
+        [
+          "leave_rewards",
+          49
+        ],
+        [
+          "choose_option",
+          40
+        ],
+        [
+          "buy_card",
+          12
+        ]
+      ]
+    },
+    "target": {
+      "n": 169,
+      "accuracy": 0.6331360946745562,
+      "ce": 0.7493310720610196,
+      "chance": 0.4285009861932939,
+      "first_prediction": 0.46153846153846156,
+      "first_label": 0.514792899408284,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 0.4213587709608868,
+      "spread_min": 0.002286553382873535,
+      "pmax": 0.5224937734871926,
+      "label": [
+        [
+          "19803a444c594656bfaacbd88725ccd8",
+          8
+        ],
+        [
+          "183fa229599a4d868c6309453d96d99b",
+          7
+        ],
+        [
+          "c2b754c4889445edb2b301515dcba487",
+          6
+        ],
+        [
+          "0cf5106bc2e24f66b3ab7426351111d9",
+          5
+        ],
+        [
+          "1c91721159cc4655a4a2c7c24d6feec8",
+          5
+        ],
+        [
+          "162700bdcba84e30be35375e6d43ee86",
+          5
+        ],
+        [
+          "996beb67086f4ad686531327d714561e",
+          5
+        ],
+        [
+          "4dd8fa6d2ecd43e3a9d843f63d388f02",
+          5
+        ]
+      ],
+      "prediction": [
+        [
+          "19803a444c594656bfaacbd88725ccd8",
+          8
+        ],
+        [
+          "183fa229599a4d868c6309453d96d99b",
+          7
+        ],
+        [
+          "4dd8fa6d2ecd43e3a9d843f63d388f02",
+          6
+        ],
+        [
+          "fc53562d027b488183c79e42cc057aa4",
+          6
+        ],
+        [
+          "0cf5106bc2e24f66b3ab7426351111d9",
+          5
+        ],
+        [
+          "1c91721159cc4655a4a2c7c24d6feec8",
+          5
+        ],
+        [
+          "162700bdcba84e30be35375e6d43ee86",
+          5
+        ],
+        [
+          "c2b754c4889445edb2b301515dcba487",
+          5
+        ]
+      ]
+    },
+    "selection": {
+      "n": 6,
+      "accuracy": 0.5,
+      "ce": 1.1483797803521156,
+      "chance": 0.3452380952380952,
+      "first_prediction": 0.5,
+      "first_label": 0.3333333333333333,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 1.0106871128082275,
+      "spread_min": 0.003914833068847656,
+      "pmax": 0.4792272001504898,
+      "label": [
+        [
+          "c0ba6d1d4ac94214b1593b9ee15e32d3",
+          1
+        ],
+        [
+          "53ed6f2fe2744e23a5f9ee3ea7049910",
+          1
+        ],
+        [
+          "b93e7d0473e44a63b1a0f560e067c105",
+          1
+        ],
+        [
+          "e192dd5b83d04712a8b2656bd02de668",
+          1
+        ],
+        [
+          "b3df1b3c0eb14ee889dc0351d11c24a5",
+          1
+        ],
+        [
+          "d648fc6bc8aa408688238d48fb96505b",
+          1
+        ]
+      ],
+      "prediction": [
+        [
+          "860ceecca5254804a03692b69077f182",
+          1
+        ],
+        [
+          "59ed6d6aa7bb4ca5a40c098f7d3ddc51",
+          1
+        ],
+        [
+          "a206fc4816cd4158b08efd4398b44838",
+          1
+        ],
+        [
+          "e192dd5b83d04712a8b2656bd02de668",
+          1
+        ],
+        [
+          "b3df1b3c0eb14ee889dc0351d11c24a5",
+          1
+        ],
+        [
+          "d648fc6bc8aa408688238d48fb96505b",
+          1
+        ]
+      ]
+    }
+  },
+  "by_operation": {
+    "choose_option": {
+      "n": 98,
+      "accuracy": 0.7040816326530612,
+      "ce": 0.4815336823592922,
+      "chance": 0.47619047619047616,
+      "first_prediction": 0.6938775510204082,
+      "first_label": 0.7040816326530612,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 3.2134021702697693,
+      "spread_min": 0.010617882013320923,
+      "pmax": 0.7359424136122878,
+      "label": [
+        [
+          "choose_option",
+          40
+        ],
+        [
+          "ac78ce6868744c0b9259588e5cbe7157",
+          1
+        ],
+        [
+          "07ed59ca7a7e4fd18b5799c9db8d8b9e",
+          1
+        ],
+        [
+          "ca582ed62bf1429090fd15afe71e5e7b",
+          1
+        ],
+        [
+          "db317970962c44ffbd52dda19e74181c",
+          1
+        ],
+        [
+          "72e81b62c19442ac87d61c689448e96a",
+          1
+        ],
+        [
+          "dbbfa727e911407091b129980e018f25",
+          1
+        ],
+        [
+          "7da43b3f05f74244999c9e0ed3facf9c",
+          1
+        ]
+      ],
+      "prediction": [
+        [
+          "choose_option",
+          40
+        ],
+        [
+          "32b4c6befcb843d489835534f83fba11",
+          1
+        ],
+        [
+          "a8557a45181f4b32b33f33632d6f99a5",
+          1
+        ],
+        [
+          "ca582ed62bf1429090fd15afe71e5e7b",
+          1
+        ],
+        [
+          "db317970962c44ffbd52dda19e74181c",
+          1
+        ],
+        [
+          "14716349ac6748caa050f25d779d3e15",
+          1
+        ],
+        [
+          "dbbfa727e911407091b129980e018f25",
+          1
+        ],
+        [
+          "7da43b3f05f74244999c9e0ed3facf9c",
+          1
+        ]
+      ]
+    },
+    "take_reward": {
+      "n": 274,
+      "accuracy": 0.9562043795620438,
+      "ce": 0.11761158662610245,
+      "chance": 0.33844282238442824,
+      "first_prediction": 0.1897810218978102,
+      "first_label": 0.17883211678832117,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 5.561398230329917,
+      "spread_min": 0.20865345001220703,
+      "pmax": 0.9263378966898814,
+      "label": [
+        [
+          "take_reward",
+          167
+        ],
+        [
+          "9887c0c588154e499930e6c2705ea7dd",
+          1
+        ],
+        [
+          "431e615914bd48b9909b13451813d14d",
+          1
+        ],
+        [
+          "a3c72ababd664271b28cb12692351768",
+          1
+        ],
+        [
+          "3f67aa8217bc4ee796fc4ea42a20cf45",
+          1
+        ],
+        [
+          "9f0b163e1a094eb8a496b40ffb7ce917",
+          1
+        ],
+        [
+          "df091022a58f406b820bc1ad4cbed029",
+          1
+        ],
+        [
+          "1dfabf8646944ccabd210c85c230685c",
+          1
+        ]
+      ],
+      "prediction": [
+        [
+          "take_reward",
+          167
+        ],
+        [
+          "9f0b163e1a094eb8a496b40ffb7ce917",
+          2
+        ],
+        [
+          "e983bfbd50bb46beb32c69de8ac97e0f",
+          2
+        ],
+        [
+          "9b674d1a7c1a45cbbb4ef8cf0c7ef2df",
+          2
+        ],
+        [
+          "53cfaeca489748a8b4930cb7f9621e2f",
+          2
+        ],
+        [
+          "27e063cb60e2457f862d1439fc5be833",
+          2
+        ],
+        [
+          "09bcf5bd23b648519ef072e87c993a62",
+          2
+        ],
+        [
+          "7d20c4fb151246bc950981d5927d9d5c",
+          2
+        ]
+      ]
+    },
+    "select_map_node": {
+      "n": 162,
+      "accuracy": 0.7962962962962963,
+      "ce": 0.290411252609812,
+      "chance": 0.48559670781893005,
+      "first_prediction": 0.16666666666666666,
+      "first_label": 0.15432098765432098,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 5.669252930967896,
+      "spread_min": 0.0004936456680297852,
+      "pmax": 0.8277005350884096,
+      "label": [
+        [
+          "select_map_node",
+          103
+        ],
+        [
+          "map:0:1:6",
+          3
+        ],
+        [
+          "map:0:8:4",
+          2
+        ],
+        [
+          "map:0:1:1",
+          2
+        ],
+        [
+          "map:0:10:0",
+          2
+        ],
+        [
+          "map:0:2:1",
+          2
+        ],
+        [
+          "map:0:7:3",
+          2
+        ],
+        [
+          "map:0:4:5",
+          2
+        ]
+      ],
+      "prediction": [
+        [
+          "select_map_node",
+          103
+        ],
+        [
+          "map:0:1:3",
+          7
+        ],
+        [
+          "map:0:1:4",
+          3
+        ],
+        [
+          "map:0:13:3",
+          2
+        ],
+        [
+          "map:0:10:0",
+          2
+        ],
+        [
+          "map:0:2:1",
+          2
+        ],
+        [
+          "map:0:6:1",
+          2
+        ],
+        [
+          "map:0:7:5",
+          2
+        ]
+      ]
+    },
+    "play_card": {
+      "n": 2463,
+      "accuracy": 0.7113276492082826,
+      "ce": 0.6530687226677541,
+      "chance": 0.3247966733045905,
+      "first_prediction": 0.16483962647178238,
+      "first_label": 0.15874949248883474,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 3.6135931285389353,
+      "spread_min": 0.0005718469619750977,
+      "pmax": 0.6780097146090869,
+      "label": [
+        [
+          "play_card",
+          1175
+        ],
+        [
+          "19803a444c594656bfaacbd88725ccd8",
+          8
+        ],
+        [
+          "183fa229599a4d868c6309453d96d99b",
+          7
+        ],
+        [
+          "c2b754c4889445edb2b301515dcba487",
+          6
+        ],
+        [
+          "0cf5106bc2e24f66b3ab7426351111d9",
+          5
+        ],
+        [
+          "1c91721159cc4655a4a2c7c24d6feec8",
+          5
+        ],
+        [
+          "76ea4154dc0c472eb814583831c4c018",
+          5
+        ],
+        [
+          "9523e6e401bc453c90bdd21d6538cab4",
+          5
+        ]
+      ],
+      "prediction": [
+        [
+          "play_card",
+          1175
+        ],
+        [
+          "f9dcf2eaf30b4f8dae099a7ea3348553",
+          16
+        ],
+        [
+          "1a6220b29a6a4d22bf92906fbac510cf",
+          14
+        ],
+        [
+          "fd414597419b45fca8b3b179ba3f7b66",
+          14
+        ],
+        [
+          "3eb5297d071c4809bdd6eed8e9ed8eaf",
+          10
+        ],
+        [
+          "1bb613234ec34d42ba506fe225f5b33d",
+          10
+        ],
+        [
+          "3ccc574d794a42c98ff490964e7a462a",
+          10
+        ],
+        [
+          "76ea4154dc0c472eb814583831c4c018",
+          9
+        ]
+      ]
+    },
+    "select_card_reward": {
+      "n": 114,
+      "accuracy": 0.7719298245614035,
+      "ce": 0.4974234340969767,
+      "chance": 0.4144736842105263,
+      "first_prediction": 0.6228070175438597,
+      "first_label": 0.6754385964912281,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 3.4097336122864172,
+      "spread_min": 0.10920989513397217,
+      "pmax": 0.7369402291481955,
+      "label": [
+        [
+          "select_card_reward",
+          57
+        ],
+        [
+          "fa9ed967378949dea160acd33e261960",
+          1
+        ],
+        [
+          "2828585233eb45518e222118e8e5cbcd",
+          1
+        ],
+        [
+          "ed6c9e9cff0046a4a83d174277725a3c",
+          1
+        ],
+        [
+          "4b910af9dddc4ed0ba908625b63cc73e",
+          1
+        ],
+        [
+          "af5ccddcb566496caa9529aa501de187",
+          1
+        ],
+        [
+          "d8be4b9776b8400cba7748a6737a8cb2",
+          1
+        ],
+        [
+          "cd480160dfcd425487155a4ab779b081",
+          1
+        ]
+      ],
+      "prediction": [
+        [
+          "select_card_reward",
+          57
+        ],
+        [
+          "0d221adae503464c80df2f6cf20afa7e",
+          1
+        ],
+        [
+          "181e04c69c964c0789558dc235287d9c",
+          1
+        ],
+        [
+          "ed6c9e9cff0046a4a83d174277725a3c",
+          1
+        ],
+        [
+          "4b910af9dddc4ed0ba908625b63cc73e",
+          1
+        ],
+        [
+          "fd8ec26f029549209895346fb0d81663",
+          1
+        ],
+        [
+          "d8be4b9776b8400cba7748a6737a8cb2",
+          1
+        ],
+        [
+          "cd480160dfcd425487155a4ab779b081",
+          1
+        ]
+      ]
+    },
+    "buy_card": {
+      "n": 29,
+      "accuracy": 0.3793103448275862,
+      "ce": 1.293583382820261,
+      "chance": 0.21592775041050902,
+      "first_prediction": 0.2413793103448276,
+      "first_label": 0.6551724137931034,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 2.1819524502959746,
+      "spread_min": 0.1683240681886673,
+      "pmax": 0.3401692879611048,
+      "label": [
+        [
+          "buy_card",
+          15
+        ],
+        [
+          "e8b5ccfaa04649539c7eed35bb324f5e",
+          1
+        ],
+        [
+          "da98c4555abf4747828a99ff83c13a84",
+          1
+        ],
+        [
+          "ec7c25e2aec34eaa873cc61ae18481d0",
+          1
+        ],
+        [
+          "1a102c657bee45d48a6c6ebd8f400536",
+          1
+        ],
+        [
+          "0bc745b4a277472d8cdb1285fb25e11d",
+          1
+        ],
+        [
+          "c9b994521de146f3b866aa089ce212cc",
+          1
+        ],
+        [
+          "b5202e7ab1ca488eaf58b1306b5e612b",
+          1
+        ]
+      ],
+      "prediction": [
+        [
+          "buy_card",
+          7
+        ],
+        [
+          "remove_card",
+          5
+        ],
+        [
+          "buy_relic",
+          3
+        ],
+        [
+          "0bc745b4a277472d8cdb1285fb25e11d",
+          3
+        ],
+        [
+          "e8b5ccfaa04649539c7eed35bb324f5e",
+          1
+        ],
+        [
+          "96dccfe90f7b43c99900e3076e3c56ce",
+          1
+        ],
+        [
+          "6cbaef69af34430ebd0169c5e1d419dc",
+          1
+        ],
+        [
+          "7cff840dd7a5418a88b8c55598f37cfd",
+          1
+        ]
+      ]
+    },
+    "select_cards": {
+      "n": 112,
+      "accuracy": 0.33035714285714285,
+      "ce": 1.6102779189656888,
+      "chance": 0.19860662558791153,
+      "first_prediction": 0.24107142857142858,
+      "first_label": 0.25892857142857145,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 1.305645115673542,
+      "spread_min": 0.003914833068847656,
+      "pmax": 0.31144533958286047,
+      "label": [
+        [
+          "3667684d70ee42e494071d3e20a72a53",
+          4
+        ],
+        [
+          "5b4fd5e03bcb4e59b6a1bb410b7c94ef",
+          3
+        ],
+        [
+          "f043fe58be7b4b6ca79a4121e3712c81",
+          2
+        ],
+        [
+          "c0ba6d1d4ac94214b1593b9ee15e32d3",
+          2
+        ],
+        [
+          "35ebd4c7a4f34a68b3a37849fbaffdfb",
+          2
+        ],
+        [
+          "06cb167ecd5c4fe3b1f5009ecb37f92b",
+          2
+        ],
+        [
+          "b36de49cd4184ceca0b5c906763385a6",
+          2
+        ],
+        [
+          "9b55c699cf234a4c9b61554f008b242e",
+          2
+        ]
+      ],
+      "prediction": [
+        [
+          "3667684d70ee42e494071d3e20a72a53",
+          4
+        ],
+        [
+          "860ceecca5254804a03692b69077f182",
+          3
+        ],
+        [
+          "3eb5297d071c4809bdd6eed8e9ed8eaf",
+          3
+        ],
+        [
+          "1a6220b29a6a4d22bf92906fbac510cf",
+          3
+        ],
+        [
+          "5ed7f40610c040b5855438c4da1d395c",
+          3
+        ],
+        [
+          "5b4fd5e03bcb4e59b6a1bb410b7c94ef",
+          3
+        ],
+        [
+          "821b8f23ca0b455181c9b428d90380c3",
+          2
+        ],
+        [
+          "a8392d98c4a14b18bafaf28f4d3bee36",
+          2
+        ]
+      ]
+    },
+    "use_potion": {
+      "n": 38,
+      "accuracy": 0.15789473684210525,
+      "ce": 3.1714613092573067,
+      "chance": 0.3364035087719298,
+      "first_prediction": 0.02631578947368421,
+      "first_label": 0.15789473684210525,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 5.571701903876505,
+      "spread_min": 0.018248319625854492,
+      "pmax": 0.7755272490413565,
+      "label": [
+        [
+          "use_potion",
+          24
+        ],
+        [
+          "f965d7ca01b64aaa96dd4a121fe3c949",
+          1
+        ],
+        [
+          "3d51986411524be5b9b13431283ef001",
+          1
+        ],
+        [
+          "92ef263714594312923c1508a62360d2",
+          1
+        ],
+        [
+          "b31644be3fe143e0b1882fd555afbf20",
+          1
+        ],
+        [
+          "6c4731afc4d841829f7a8f9f14963d82",
+          1
+        ],
+        [
+          "c6f86118a89540bcb6bb755bcb5359ff",
+          1
+        ],
+        [
+          "8c7b832174574c8abc770b4167fb3d83",
+          1
+        ]
+      ],
+      "prediction": [
+        [
+          "play_card",
+          20
+        ],
+        [
+          "d57984e1f08e4c0cbe097672a61e85fb",
+          2
+        ],
+        [
+          "end_turn",
+          2
+        ],
+        [
+          "ae864f5f531f4d988b1d2e06be15ac32",
+          2
+        ],
+        [
+          "take_reward",
+          1
+        ],
+        [
+          "f965d7ca01b64aaa96dd4a121fe3c949",
+          1
+        ],
+        [
+          "3e9730974a0b4acab7aa92b9576cf3a3",
+          1
+        ],
+        [
+          "6c4731afc4d841829f7a8f9f14963d82",
+          1
+        ]
+      ]
+    },
+    "leave_rewards": {
+      "n": 49,
+      "accuracy": 0.9591836734693877,
+      "ce": 0.04722531625468816,
+      "chance": 0.4931972789115647,
+      "first_prediction": 0.0,
+      "first_label": 0.0,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 4.9521962087981555,
+      "spread_min": 4.798636436462402,
+      "pmax": 0.9779040545833354,
+      "label": [
+        [
+          "leave_rewards",
+          49
+        ]
+      ],
+      "prediction": [
+        [
+          "leave_rewards",
+          47
+        ],
+        [
+          "skip_reward",
+          2
+        ]
+      ]
+    },
+    "end_turn": {
+      "n": 196,
+      "accuracy": 0.8520408163265306,
+      "ce": 0.5216650241743583,
+      "chance": 0.3469387755102041,
+      "first_prediction": 0.0,
+      "first_label": 0.0663265306122449,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 6.3508903177417055,
+      "spread_min": 2.8754918575286865,
+      "pmax": 0.9079682598916852,
+      "label": [
+        [
+          "end_turn",
+          196
+        ]
+      ],
+      "prediction": [
+        [
+          "end_turn",
+          167
+        ],
+        [
+          "play_card",
+          29
+        ]
+      ]
+    },
+    "leave_room": {
+      "n": 9,
+      "accuracy": 0.5555555555555556,
+      "ce": 0.6855176356103685,
+      "chance": 0.39629629629629626,
+      "first_prediction": 0.3333333333333333,
+      "first_label": 0.0,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 4.160597801208496,
+      "spread_min": 3.743253707885742,
+      "pmax": 0.7731711169083914,
+      "label": [
+        [
+          "leave_room",
+          9
+        ]
+      ],
+      "prediction": [
+        [
+          "leave_room",
+          5
+        ],
+        [
+          "buy_card",
+          3
+        ],
+        [
+          "remove_card",
+          1
+        ]
+      ]
+    },
+    "skip_reward": {
+      "n": 6,
+      "accuracy": 0.0,
+      "ce": 3.344859759012858,
+      "chance": 0.2638888888888889,
+      "first_prediction": 0.0,
+      "first_label": 0.0,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 7.590029795964559,
+      "spread_min": 4.137043476104736,
+      "pmax": 0.9442437787850698,
+      "label": [
+        [
+          "skip_reward",
+          6
+        ]
+      ],
+      "prediction": [
+        [
+          "take_reward",
+          6
+        ]
+      ]
+    },
+    "buy_potion": {
+      "n": 4,
+      "accuracy": 0.25,
+      "ce": 1.3602860867977142,
+      "chance": 0.3125,
+      "first_prediction": 0.25,
+      "first_label": 0.25,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 2.5397415310144424,
+      "spread_min": 0.1609247326850891,
+      "pmax": 0.44909824430942535,
+      "label": [
+        [
+          "buy_potion",
+          2
+        ],
+        [
+          "ff684b668c324331a67115261c0819ce",
+          1
+        ],
+        [
+          "1724e1b8b7524a1e91bf6f6bab86da3d",
+          1
+        ]
+      ],
+      "prediction": [
+        [
+          "buy_card",
+          1
+        ],
+        [
+          "ff684b668c324331a67115261c0819ce",
+          1
+        ],
+        [
+          "buy_relic",
+          1
+        ],
+        [
+          "288d2135f3bd4deea171fa35a391ec9e",
+          1
+        ]
+      ]
+    },
+    "discard_potion": {
+      "n": 4,
+      "accuracy": 0.5,
+      "ce": 2.8791044801473618,
+      "chance": 0.4583333333333333,
+      "first_prediction": 0.0,
+      "first_label": 0.5,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 2.549286812543869,
+      "spread_min": 0.085063636302948,
+      "pmax": 0.6745725870132446,
+      "label": [
+        [
+          "discard_potion",
+          2
+        ],
+        [
+          "c9648e5deb2f4edf9ddb828e4dcacf63",
+          1
+        ],
+        [
+          "6ebf5fb5ddaa459c8318043f3522766d",
+          1
+        ]
+      ],
+      "prediction": [
+        [
+          "skip_reward",
+          1
+        ],
+        [
+          "c9648e5deb2f4edf9ddb828e4dcacf63",
+          1
+        ],
+        [
+          "leave_rewards",
+          1
+        ],
+        [
+          "6ebf5fb5ddaa459c8318043f3522766d",
+          1
+        ]
+      ]
+    },
+    "remove_card": {
+      "n": 3,
+      "accuracy": 0.0,
+      "ce": 1.309567133585612,
+      "chance": 0.21666666666666667,
+      "first_prediction": 0.3333333333333333,
+      "first_label": 0.0,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 4.936559677124023,
+      "spread_min": 4.810600280761719,
+      "pmax": 0.40736501415570575,
+      "label": [
+        [
+          "remove_card",
+          3
+        ]
+      ],
+      "prediction": [
+        [
+          "buy_relic",
+          2
+        ],
+        [
+          "buy_card",
+          1
+        ]
+      ]
+    }
+  },
+  "by_scene": {
+    "event_choice": {
+      "n": 54,
+      "accuracy": 0.6851851851851852,
+      "ce": 0.5373038811494889,
+      "chance": 0.45679012345679015,
+      "first_prediction": 0.7037037037037037,
+      "first_label": 0.6851851851851852,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 2.82101451460686,
+      "spread_min": 0.010617882013320923,
+      "pmax": 0.6665339867273966,
+      "label": [
+        [
+          "choose_option",
+          20
+        ],
+        [
+          "ac78ce6868744c0b9259588e5cbe7157",
+          1
+        ],
+        [
+          "07ed59ca7a7e4fd18b5799c9db8d8b9e",
+          1
+        ],
+        [
+          "ca582ed62bf1429090fd15afe71e5e7b",
+          1
+        ],
+        [
+          "7da43b3f05f74244999c9e0ed3facf9c",
+          1
+        ],
+        [
+          "5f67e869f1ee42b38de5c8da84113557",
+          1
+        ],
+        [
+          "da8f5deced4a465681349644dac7c74c",
+          1
+        ],
+        [
+          "a2940b1aeede4a4cbbf99e4b0470088d",
+          1
+        ]
+      ],
+      "prediction": [
+        [
+          "choose_option",
+          20
+        ],
+        [
+          "32b4c6befcb843d489835534f83fba11",
+          1
+        ],
+        [
+          "a8557a45181f4b32b33f33632d6f99a5",
+          1
+        ],
+        [
+          "ca582ed62bf1429090fd15afe71e5e7b",
+          1
+        ],
+        [
+          "7da43b3f05f74244999c9e0ed3facf9c",
+          1
+        ],
+        [
+          "5f67e869f1ee42b38de5c8da84113557",
+          1
+        ],
+        [
+          "da8f5deced4a465681349644dac7c74c",
+          1
+        ],
+        [
+          "a2940b1aeede4a4cbbf99e4b0470088d",
+          1
+        ]
+      ]
+    },
+    "reward_screen": {
+      "n": 335,
+      "accuracy": 0.9283582089552239,
+      "ce": 0.21379197894720667,
+      "chance": 0.3607462686567164,
+      "first_prediction": 0.15522388059701492,
+      "first_label": 0.15223880597014924,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 5.478776876606158,
+      "spread_min": 0.085063636302948,
+      "pmax": 0.9304749654300177,
+      "label": [
+        [
+          "take_reward",
+          167
+        ],
+        [
+          "leave_rewards",
+          49
+        ],
+        [
+          "skip_reward",
+          6
+        ],
+        [
+          "use_potion",
+          2
+        ],
+        [
+          "discard_potion",
+          2
+        ],
+        [
+          "9887c0c588154e499930e6c2705ea7dd",
+          1
+        ],
+        [
+          "431e615914bd48b9909b13451813d14d",
+          1
+        ],
+        [
+          "a3c72ababd664271b28cb12692351768",
+          1
+        ]
+      ],
+      "prediction": [
+        [
+          "take_reward",
+          174
+        ],
+        [
+          "leave_rewards",
+          49
+        ],
+        [
+          "skip_reward",
+          3
+        ],
+        [
+          "9f0b163e1a094eb8a496b40ffb7ce917",
+          2
+        ],
+        [
+          "e983bfbd50bb46beb32c69de8ac97e0f",
+          2
+        ],
+        [
+          "9b674d1a7c1a45cbbb4ef8cf0c7ef2df",
+          2
+        ],
+        [
+          "53cfaeca489748a8b4930cb7f9621e2f",
+          2
+        ],
+        [
+          "27e063cb60e2457f862d1439fc5be833",
+          2
+        ]
+      ]
+    },
+    "map_select": {
+      "n": 162,
+      "accuracy": 0.7962962962962963,
+      "ce": 0.290411252609812,
+      "chance": 0.48559670781893005,
+      "first_prediction": 0.16666666666666666,
+      "first_label": 0.15432098765432098,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 5.669252930967896,
+      "spread_min": 0.0004936456680297852,
+      "pmax": 0.8277005350884096,
+      "label": [
+        [
+          "select_map_node",
+          103
+        ],
+        [
+          "map:0:1:6",
+          3
+        ],
+        [
+          "map:0:8:4",
+          2
+        ],
+        [
+          "map:0:1:1",
+          2
+        ],
+        [
+          "map:0:10:0",
+          2
+        ],
+        [
+          "map:0:2:1",
+          2
+        ],
+        [
+          "map:0:7:3",
+          2
+        ],
+        [
+          "map:0:4:5",
+          2
+        ]
+      ],
+      "prediction": [
+        [
+          "select_map_node",
+          103
+        ],
+        [
+          "map:0:1:3",
+          7
+        ],
+        [
+          "map:0:1:4",
+          3
+        ],
+        [
+          "map:0:13:3",
+          2
+        ],
+        [
+          "map:0:10:0",
+          2
+        ],
+        [
+          "map:0:2:1",
+          2
+        ],
+        [
+          "map:0:6:1",
+          2
+        ],
+        [
+          "map:0:7:5",
+          2
+        ]
+      ]
+    },
+    "combat_play": {
+      "n": 2695,
+      "accuracy": 0.7142857142857143,
+      "ce": 0.6774675388423059,
+      "chance": 0.32661380569543835,
+      "first_prediction": 0.1510204081632653,
+      "first_label": 0.15213358070500926,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 3.8380730433842247,
+      "spread_min": 0.0005718469619750977,
+      "pmax": 0.6960141979420561,
+      "label": [
+        [
+          "play_card",
+          1175
+        ],
+        [
+          "end_turn",
+          196
+        ],
+        [
+          "use_potion",
+          22
+        ],
+        [
+          "19803a444c594656bfaacbd88725ccd8",
+          8
+        ],
+        [
+          "183fa229599a4d868c6309453d96d99b",
+          7
+        ],
+        [
+          "c2b754c4889445edb2b301515dcba487",
+          6
+        ],
+        [
+          "0cf5106bc2e24f66b3ab7426351111d9",
+          5
+        ],
+        [
+          "1c91721159cc4655a4a2c7c24d6feec8",
+          5
+        ]
+      ],
+      "prediction": [
+        [
+          "play_card",
+          1224
+        ],
+        [
+          "end_turn",
+          169
+        ],
+        [
+          "f9dcf2eaf30b4f8dae099a7ea3348553",
+          16
+        ],
+        [
+          "1a6220b29a6a4d22bf92906fbac510cf",
+          14
+        ],
+        [
+          "fd414597419b45fca8b3b179ba3f7b66",
+          14
+        ],
+        [
+          "3eb5297d071c4809bdd6eed8e9ed8eaf",
+          10
+        ],
+        [
+          "1bb613234ec34d42ba506fe225f5b33d",
+          10
+        ],
+        [
+          "3ccc574d794a42c98ff490964e7a462a",
+          10
+        ]
+      ]
+    },
+    "card_reward": {
+      "n": 114,
+      "accuracy": 0.7719298245614035,
+      "ce": 0.4974234340969767,
+      "chance": 0.4144736842105263,
+      "first_prediction": 0.6228070175438597,
+      "first_label": 0.6754385964912281,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 3.4097336122864172,
+      "spread_min": 0.10920989513397217,
+      "pmax": 0.7369402291481955,
+      "label": [
+        [
+          "select_card_reward",
+          57
+        ],
+        [
+          "fa9ed967378949dea160acd33e261960",
+          1
+        ],
+        [
+          "2828585233eb45518e222118e8e5cbcd",
+          1
+        ],
+        [
+          "ed6c9e9cff0046a4a83d174277725a3c",
+          1
+        ],
+        [
+          "4b910af9dddc4ed0ba908625b63cc73e",
+          1
+        ],
+        [
+          "af5ccddcb566496caa9529aa501de187",
+          1
+        ],
+        [
+          "d8be4b9776b8400cba7748a6737a8cb2",
+          1
+        ],
+        [
+          "cd480160dfcd425487155a4ab779b081",
+          1
+        ]
+      ],
+      "prediction": [
+        [
+          "select_card_reward",
+          57
+        ],
+        [
+          "0d221adae503464c80df2f6cf20afa7e",
+          1
+        ],
+        [
+          "181e04c69c964c0789558dc235287d9c",
+          1
+        ],
+        [
+          "ed6c9e9cff0046a4a83d174277725a3c",
+          1
+        ],
+        [
+          "4b910af9dddc4ed0ba908625b63cc73e",
+          1
+        ],
+        [
+          "fd8ec26f029549209895346fb0d81663",
+          1
+        ],
+        [
+          "d8be4b9776b8400cba7748a6737a8cb2",
+          1
+        ],
+        [
+          "cd480160dfcd425487155a4ab779b081",
+          1
+        ]
+      ]
+    },
+    "shop": {
+      "n": 45,
+      "accuracy": 0.37777777777777777,
+      "ce": 1.1789649460050795,
+      "chance": 0.2606349206349206,
+      "first_prediction": 0.26666666666666666,
+      "first_label": 0.4444444444444444,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 2.793125476108657,
+      "spread_min": 0.1609247326850891,
+      "pmax": 0.44093194272783065,
+      "label": [
+        [
+          "buy_card",
+          15
+        ],
+        [
+          "leave_room",
+          9
+        ],
+        [
+          "remove_card",
+          3
+        ],
+        [
+          "buy_potion",
+          2
+        ],
+        [
+          "e8b5ccfaa04649539c7eed35bb324f5e",
+          1
+        ],
+        [
+          "da98c4555abf4747828a99ff83c13a84",
+          1
+        ],
+        [
+          "ec7c25e2aec34eaa873cc61ae18481d0",
+          1
+        ],
+        [
+          "1a102c657bee45d48a6c6ebd8f400536",
+          1
+        ]
+      ],
+      "prediction": [
+        [
+          "buy_card",
+          12
+        ],
+        [
+          "remove_card",
+          6
+        ],
+        [
+          "buy_relic",
+          6
+        ],
+        [
+          "leave_room",
+          5
+        ],
+        [
+          "0bc745b4a277472d8cdb1285fb25e11d",
+          3
+        ],
+        [
+          "e8b5ccfaa04649539c7eed35bb324f5e",
+          1
+        ],
+        [
+          "96dccfe90f7b43c99900e3076e3c56ce",
+          1
+        ],
+        [
+          "ff684b668c324331a67115261c0819ce",
+          1
+        ]
+      ]
+    },
+    "card_select": {
+      "n": 112,
+      "accuracy": 0.33035714285714285,
+      "ce": 1.6102779189656888,
+      "chance": 0.19860662558791153,
+      "first_prediction": 0.24107142857142858,
+      "first_label": 0.25892857142857145,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 1.305645115673542,
+      "spread_min": 0.003914833068847656,
+      "pmax": 0.31144533958286047,
+      "label": [
+        [
+          "3667684d70ee42e494071d3e20a72a53",
+          4
+        ],
+        [
+          "5b4fd5e03bcb4e59b6a1bb410b7c94ef",
+          3
+        ],
+        [
+          "f043fe58be7b4b6ca79a4121e3712c81",
+          2
+        ],
+        [
+          "c0ba6d1d4ac94214b1593b9ee15e32d3",
+          2
+        ],
+        [
+          "35ebd4c7a4f34a68b3a37849fbaffdfb",
+          2
+        ],
+        [
+          "06cb167ecd5c4fe3b1f5009ecb37f92b",
+          2
+        ],
+        [
+          "b36de49cd4184ceca0b5c906763385a6",
+          2
+        ],
+        [
+          "9b55c699cf234a4c9b61554f008b242e",
+          2
+        ]
+      ],
+      "prediction": [
+        [
+          "3667684d70ee42e494071d3e20a72a53",
+          4
+        ],
+        [
+          "860ceecca5254804a03692b69077f182",
+          3
+        ],
+        [
+          "3eb5297d071c4809bdd6eed8e9ed8eaf",
+          3
+        ],
+        [
+          "1a6220b29a6a4d22bf92906fbac510cf",
+          3
+        ],
+        [
+          "5ed7f40610c040b5855438c4da1d395c",
+          3
+        ],
+        [
+          "5b4fd5e03bcb4e59b6a1bb410b7c94ef",
+          3
+        ],
+        [
+          "821b8f23ca0b455181c9b428d90380c3",
+          2
+        ],
+        [
+          "a8392d98c4a14b18bafaf28f4d3bee36",
+          2
+        ]
+      ]
+    },
+    "rest_site": {
+      "n": 44,
+      "accuracy": 0.7272727272727273,
+      "ce": 0.4130884383895053,
+      "chance": 0.5,
+      "first_prediction": 0.6818181818181818,
+      "first_label": 0.7272727272727273,
+      "fully_equal_fraction": 0.0,
+      "spread_mean": 3.6949688385833395,
+      "spread_min": 0.67717444896698,
+      "pmax": 0.8211254829710181,
+      "label": [
+        [
+          "choose_option",
+          20
+        ],
+        [
+          "db317970962c44ffbd52dda19e74181c",
+          1
+        ],
+        [
+          "72e81b62c19442ac87d61c689448e96a",
+          1
+        ],
+        [
+          "dbbfa727e911407091b129980e018f25",
+          1
+        ],
+        [
+          "8f01c2e5cb6a46b9af1f4780793c3475",
+          1
+        ],
+        [
+          "a1df7fb1f2f04267a1334788f48d50fa",
+          1
+        ],
+        [
+          "ce54545133e14220baa2fd8b8c16df72",
+          1
+        ],
+        [
+          "873e38ca2f7c41f1bf691f608fb25c4a",
+          1
+        ]
+      ],
+      "prediction": [
+        [
+          "choose_option",
+          20
+        ],
+        [
+          "db317970962c44ffbd52dda19e74181c",
+          1
+        ],
+        [
+          "14716349ac6748caa050f25d779d3e15",
+          1
+        ],
+        [
+          "dbbfa727e911407091b129980e018f25",
+          1
+        ],
+        [
+          "8f01c2e5cb6a46b9af1f4780793c3475",
+          1
+        ],
+        [
+          "6bfba70f6f8f4d2bb6014f185231982b",
+          1
+        ],
+        [
+          "d2a5e8813ffc4036ba538996df5a37a6",
+          1
+        ],
+        [
+          "873e38ca2f7c41f1bf691f608fb25c4a",
+          1
+        ]
+      ]
+    }
+  },
+  "depth": {
+    "index": 329,
+    "position": 3,
+    "loops": 1,
+    "independent_layers": 4,
+    "note": "Subject tokens exclude summaries but include context; legal card rows use owner-layout routing.",
+    "source_refs": [
+      "0bb47bc2247c447bb6c5ddcbbb187efd",
+      "0c5e396410c1411cbf7b2977bd31b88d",
+      "5380bc478bae4df09c0dfcf09c89513d",
+      "c8dfdc0a429343179bf427abc08b6163",
+      "df97753dc36547d6b72aa680853bf5b7"
+    ],
+    "layers": [
+      {
+        "layer": "input",
+        "valid_subject_tokens": {
+          "n": 80,
+          "unique": 72,
+          "std": 0.7929599285125732,
+          "relative_std": 0.526890218257904,
+          "max_pair": 5.53125
+        },
+        "legal_cards": {
+          "n": 5,
+          "unique": 5,
+          "std": 0.16835065186023712,
+          "relative_std": 0.11790087819099426,
+          "max_pair": 1.015625
+        }
+      },
+      {
+        "layer": "interaction_1",
+        "valid_subject_tokens": {
+          "n": 80,
+          "unique": 72,
+          "std": 0.7960038185119629,
+          "relative_std": 0.525321900844574,
+          "max_pair": 5.5625
+        },
+        "legal_cards": {
+          "n": 5,
+          "unique": 5,
+          "std": 0.16758622229099274,
+          "relative_std": 0.11634786427021027,
+          "max_pair": 1.0234375
+        }
+      },
+      {
+        "layer": "interaction_2",
+        "valid_subject_tokens": {
+          "n": 80,
+          "unique": 72,
+          "std": 0.7968251705169678,
+          "relative_std": 0.5200691223144531,
+          "max_pair": 5.671875
+        },
+        "legal_cards": {
+          "n": 5,
+          "unique": 5,
+          "std": 0.16844245791435242,
+          "relative_std": 0.11642178893089294,
+          "max_pair": 1.0546875
+        }
+      },
+      {
+        "layer": "interaction_3",
+        "valid_subject_tokens": {
+          "n": 80,
+          "unique": 72,
+          "std": 0.7936558127403259,
+          "relative_std": 0.5118139982223511,
+          "max_pair": 5.640625
+        },
+        "legal_cards": {
+          "n": 5,
+          "unique": 5,
+          "std": 0.16762515902519226,
+          "relative_std": 0.11493076384067535,
+          "max_pair": 1.0546875
+        }
+      },
+      {
+        "layer": "interaction_4",
+        "valid_subject_tokens": {
+          "n": 80,
+          "unique": 72,
+          "std": 0.7922099232673645,
+          "relative_std": 0.5095615983009338,
+          "max_pair": 5.609375
+        },
+        "legal_cards": {
+          "n": 5,
+          "unique": 5,
+          "std": 0.1677633374929428,
+          "relative_std": 0.11654841154813766,
+          "max_pair": 1.0546875
+        }
+      }
+    ],
+    "final_cards": {
+      "raw": {
+        "n": 5,
+        "unique": 5,
+        "std": 0.1659919172525406,
+        "relative_std": 0.11807718127965927,
+        "max_pair": 1.0078125
+      },
+      "projected": {
+        "n": 5,
+        "unique": 5,
+        "std": 0.10094350576400757,
+        "relative_std": 0.11311540752649307,
+        "max_pair": 0.833984375
+      },
+      "score_keys": {
+        "n": 5,
+        "unique": 5,
+        "std": 0.05801108106970787,
+        "relative_std": 0.11224924772977829,
+        "max_pair": 0.400390625
+      }
+    }
+  },
+  "probe_source": "\"\"\"Bounded teacher-forced collapse diagnosis of a saved, trained v12 model.\"\"\"\nfrom __future__ import annotations\n\nimport os\n\nos.environ['PYTORCH_MPS_PREFER_METAL'] = '1'\n\nimport json\nimport time\nfrom collections import Counter, defaultdict\nfrom pathlib import Path\nfrom typing import Any\n\nimport torch\nfrom torch import Tensor, nn\n\nfrom encoding.owner_layout import prepare_owner_layout\nfrom encoding.tensors import Vocabulary\nfrom policy.scene_trace import SceneTraceConfig, SceneTracePolicy\nfrom training.preprocessing.loading import _read, load_dataset\n\nROOT = Path('/Users/unlikely/projects/AutoSpire')\nOUT = Path('/tmp/autospire-current-collapse')\nCHECKPOINT = ROOT / '.local/training/scene-trace-progress/checkpoints/trace-latest.pt'\n\n\ndef vector_stats(values: Tensor) -> dict[str, float | int]:\n    values = values.detach().float().cpu()\n    if not len(values):\n        return {'n': 0, 'unique': 0, 'std': 0.0, 'relative_std': 0.0}\n    centered = values - values.mean(0)\n    return dict(n=len(values), unique=int(torch.unique(values, dim=0).shape[0]),\n                std=float(centered.square().mean().sqrt()),\n                relative_std=float(centered.norm() / values.norm().clamp_min(1e-20)),\n                max_pair=float((values[:, None] - values[None, :]).abs().max()))\n\n\ndef aggregate(rows: list[dict[str, Any]], field: str) -> dict[str, Any]:\n    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)\n    for row in rows:\n        groups[row[field]].append(row)\n    return {key: dict(n=len(group), accuracy=sum(r['correct'] for r in group) / len(group),\n                      ce=sum(r['loss'] for r in group) / len(group),\n                      chance=sum(1 / r['candidates'] for r in group) / len(group),\n                      first_prediction=sum(r['predicted_index'] == 0 for r in group) / len(group),\n                      first_label=sum(r['target_index'] == 0 for r in group) / len(group),\n                      fully_equal_fraction=sum(r['spread'] == 0 for r in group) / len(group),\n                      spread_mean=sum(r['spread'] for r in group) / len(group),\n                      spread_min=min(r['spread'] for r in group),\n                      pmax=sum(r['pmax'] for r in group) / len(group),\n                      label=Counter(r['expected'] for r in group).most_common(8),\n                      prediction=Counter(r['predicted'] for r in group).most_common(8))\n            for key, group in groups.items()}\n\n\ndef main() -> None:\n    torch.set_num_threads(4)\n    data = load_dataset(ROOT / '.local/data/replay-traces-all')\n    _, items = _read(ROOT / '.local/data/replay-traces-all')\n    items = [item for item in items if item['state'] == 'succeeded']\n    state = torch.load(CHECKPOINT, weights_only=True, map_location='cpu')\n    updates = state['global_updates']\n    assert updates > 0, 'Refuse to diagnose the untrained bootstrap checkpoint'\n    cfg = dict(state['report']['config'])\n    raw_vocab = cfg.pop('vocabulary')\n    vocabulary = Vocabulary({k: tuple(v) for k, v in raw_vocab['categories'].items()},\n                            tuple(raw_vocab['relations']), raw_vocab['protocol'],\n                            raw_vocab['game_build'], raw_vocab.get('catalog_fingerprint'))\n    model = SceneTracePolicy(SceneTraceConfig(vocabulary=vocabulary, **cfg)).to('mps').eval()\n    model.load_state_dict(state['model'])\n    model.set_scene_batching(max_scenes=64, entity_slots=8192, attention_cells=4194304)\n    selected = []\n    for character in ('IRONCLAD', 'SILENT', 'REGENT', 'NECROBINDER', 'DEFECT'):\n        indices = sorted([i for i, item in enumerate(items) if item['row']['character'] == character],\n                         key=lambda index: data.trace_lengths[index])\n        selected.extend(indices[int((len(indices) - 1) * quantile)] for quantile in (.25, .5))\n    rows: list[dict[str, Any]] = []\n    metadata = []\n    for index in selected:\n        start = time.monotonic()\n        steps = data.trajectories[index]\n        with torch.inference_mode(), torch.autocast('mps', dtype=torch.bfloat16):\n            memory = model.encode([steps])\n            result = model.supervise(memory)\n        targets = result.targets.cpu().tolist()\n        probabilities = result.choice_log_probs.cpu().tolist()\n        correct = result.choice_correct.cpu().tolist()\n        action_correct: dict[int, bool] = defaultdict(lambda: True)\n        for row_index, ((_, t, j), branching) in enumerate(zip(result.choices, result.branching, strict=True)):\n            if not branching:\n                continue\n            raw = result.score_rows[row_index]\n            with torch.inference_mode(), torch.autocast('mps', dtype=torch.bfloat16):\n                logits = (raw() if callable(raw) else raw).float().cpu()\n            options = result.score_tokens[row_index]\n            action = steps[t].action\n            assert action is not None\n            stage = ('operation' if j == 0 else 'target' if j == 2 and action[0] in\n                     ('play_card', 'use_potion') else 'source' if j == 1 else 'selection')\n            action_correct[t] &= bool(correct[row_index])\n            predicted_index = int(logits.argmax())\n            rows.append(dict(stage=stage, scene=steps[t].array_scene.scene_type,\n                             operation=action[0], expected=action[j], predicted=options[predicted_index],\n                             loss=-probabilities[row_index], correct=bool(correct[row_index]),\n                             candidates=len(options), spread=float(logits.max() - logits.min()),\n                             pmax=float(logits.softmax(-1).max()), target_index=targets[row_index],\n                             predicted_index=predicted_index))\n        metadata.append(dict(index=index, run_hash=items[index]['run_hash'],\n                             character=items[index]['row']['character'], steps=len(steps),\n                             trace_tokens=data.trace_lengths[index], seconds=time.monotonic() - start,\n                             action_loss=float(result.loss), choices=sum(result.branching),\n                             action_accuracy=sum(action_correct.values()) / max(len(action_correct), 1)))\n        print(json.dumps(metadata[-1]), flush=True)\n        del memory, result\n        summary = dict(checkpoint=updates, indices=selected, metadata=metadata,\n                       by_stage=aggregate(rows, 'stage'), by_operation=aggregate(rows, 'operation'),\n                       by_scene=aggregate(rows, 'scene'))\n        (OUT / 'summary.json').write_text(json.dumps(summary, indent=2) + '\\n')\n    # Same known combat scene as the prior deep-Scene diagnostic.\n    index, position = 329, 3\n    step = data.trajectories[index][position]\n    source_refs = step.structure.choices(step.structure.cursor(('play_card',)))\n    assert len(source_refs) > 1, 'Expected a meaningful card-selection scene'\n    layout = prepare_owner_layout(step.array_scene, vocabulary, referenced_refs=step.structure.references)\n    main_refs = [step.array_scene.references[i] for i in layout.main_indices.tolist()]\n    offset = model.policy_config.summary_tokens\n    card_positions = torch.tensor([offset + main_refs.index(ref) for ref in source_refs], device='mps')\n    depth: list[dict[str, Any]] = []\n    captured: dict[str, Tensor] = {}\n\n    def record(values: Tensor, label: str) -> None:\n        valid = captured['valid']\n        objects = values[0, offset:][valid[offset:]]\n        depth.append(dict(layer=label, valid_subject_tokens=vector_stats(objects),\n                          legal_cards=vector_stats(values[0, card_positions])))\n\n    def before(module: nn.Module, args: tuple[Tensor, ...], kwargs: dict[str, Any]) -> None:\n        if not captured:\n            padding = kwargs['src_key_padding_mask']\n            captured['valid'] = ~padding[0]\n            record(args[0], 'input')\n\n    calls = 0\n\n    def after(module: nn.Module, args: tuple[Tensor, ...], output: Tensor) -> None:\n        nonlocal calls\n        calls += 1\n        record(output, f'interaction_{calls}')\n\n    hooks = [model.scene.interaction.layers[0].register_forward_pre_hook(before, with_kwargs=True)]\n    hooks.extend(layer.register_forward_hook(after) for layer in model.scene.interaction.layers)\n    try:\n        with torch.inference_mode(), torch.autocast('mps', dtype=torch.bfloat16):\n            vectors = model.scene.forward_arrays([step.array_scene], referenced_refs=[step.structure.references])\n            encoded = model._encoded_scenes(vectors)[0]\n            indices = [encoded.references.index(ref) for ref in source_refs]\n            objects = encoded.objects[indices]\n            final_cards = dict(raw=vector_stats(objects),\n                               projected=vector_stats(model.action_head.objects(objects)),\n                               score_keys=vector_stats(model.action_head.score_key(model.action_head.objects(objects))))\n    finally:\n        for hook in hooks:\n            hook.remove()\n    summary['depth'] = dict(index=index, position=position, loops=model.scene.loops,\n                            independent_layers=len(model.scene.interaction.layers),\n                            note='Subject tokens exclude summaries but include context; legal card rows use owner-layout routing.',\n                            source_refs=source_refs, layers=depth, final_cards=final_cards)\n    (OUT / 'summary.json').write_text(json.dumps(summary, indent=2) + '\\n')\n    print(json.dumps(summary), flush=True)\n\n\nif __name__ == '__main__':\n    main()\n",
+  "source_sha256": {
+    "src/policy/scene_trace.py": "6163a7dd9dac138e8e3275db83dd04618b38ebb45b5b4f6ae9d0afa491725298",
+    "src/encoding/scene_encoder.py": "99a502e3d09e77de95cc728350c677d986ae5a4738399c1ada88e20402945081"
+  },
+  "scope": "Teacher-forced diagnosis on ten existing training trajectories; not held-out game performance. No exact-all-equal candidate rows observed; depth probe covers one combat scene.",
+  "learning_windows": {
+    "steps1_5": {
+      "action_ce": 2.022,
+      "action_accuracy": 0.299,
+      "choice_accuracy": 0.571
+    },
+    "steps13_17": {
+      "action_ce": 1.431,
+      "action_accuracy": 0.476,
+      "choice_accuracy": 0.687
+    },
+    "steps25_29": {
+      "action_ce": 1.247,
+      "action_accuracy": 0.512,
+      "choice_accuracy": 0.709
+    }
+  },
+  "host_sample": {
+    "duration_seconds": 2,
+    "main_thread_samples": 164,
+    "pickle_loads_samples": 127,
+    "gc_nested_samples": 121,
+    "note": "Short host-side sample, not whole-update CPU/GPU time percentages. workers4, prefetch2, numba enabled; suggests IPC/deserialization/GC overhead."
+  }
+}

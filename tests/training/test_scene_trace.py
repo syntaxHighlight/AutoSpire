@@ -106,6 +106,10 @@ def test_training_entry_trains_full_histories_saves_and_resumes(
         '--set', f'output.directory={output}',
             '--set', 'runtime.cpu_threads=2',
             '--set', 'logging.tensorboard=false',
+            '--set', 'model.scene.fields.identity_width=5',
+            '--set', 'model.scene.fields.category_width=7',
+            '--set', 'model.scene.fields.number_width=6',
+            '--set', 'model.scene.fields.attribute_width=11',
             '--set', 'evaluation.enabled=false',
             '--set', f"optimizer.name={'adamw' if loop_count == 1 else 'muon'}"]
     assert train.main(args) == 0
@@ -114,7 +118,7 @@ def test_training_entry_trains_full_histories_saves_and_resumes(
     assert restored.policy_config.trace_loops == loop_count
     assert all(torch.isfinite(p).all() for p in restored.parameters())
     report = json.loads((output / 'bootstrap-metrics.json').read_text())
-    assert report['architecture'] == 'scene-trace-v9'
+    assert report['architecture'] == 'scene-trace-v15'
     assert report['trace_backbone'] == json.loads(
         (output / 'model' / 'config.json').read_text())['trace_backbone']
     assert report['trace_backbone'] == json.loads(
@@ -138,6 +142,17 @@ def test_training_entry_trains_full_histories_saves_and_resumes(
                                    f'{path}={3 - loop_count}'])
 
     checkpoint = output / 'checkpoints' / 'trace-latest.pt'
+    state = torch.load(checkpoint, weights_only=True)
+    assert {name: state['signature'][name] for name in (
+        'identity_embedding_dim', 'category_embedding_dim', 'number_embedding_dim',
+        'attribute_dimension',
+    )} == dict(identity_embedding_dim=5, category_embedding_dim=7, number_embedding_dim=6,
+              attribute_dimension=11)
+    state['signature']['model_architecture'] = 'scene-trace-v14'
+    old_fusion_checkpoint = tmp_path / 'old-attachment-fusion.pt'
+    torch.save(state, old_fusion_checkpoint)
+    with pytest.raises(ValueError, match='incompatible trace training checkpoint'):
+        train.main(args + ['--set', 'training.epochs=3', '--resume', str(old_fusion_checkpoint)])
     state = torch.load(checkpoint, weights_only=True)
     state['version'] = 'scene-trace-training-v3'
     old_checkpoint = tmp_path / 'old-scene-architecture.pt'

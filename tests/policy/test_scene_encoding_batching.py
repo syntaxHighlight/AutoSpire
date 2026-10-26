@@ -1,7 +1,9 @@
 """Batching invariants for teacher-action encoding."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import torch
@@ -65,6 +67,26 @@ def _legacy_rowwise_sequence(model: SceneTracePolicy, memory: TraceMemory
 def _grads(model: SceneTracePolicy, value: Tensor) -> tuple[Tensor | None, ...]:
     return torch.autograd.grad(value.square().sum(), tuple(model.parameters()),
                                allow_unused=True, retain_graph=True)
+
+
+def test_gdn2_policy_packs_directly_without_dense_input_padding() -> None:
+    step = _step()
+    model = SceneTracePolicy(replace(
+        _model(step).policy_config, trace_backend='gdn2', gdn2_heads=2,
+        gdn2_key_dimension=4, gdn2_value_dimension=4, gdn2_chunk_size=4))
+    memory = model.encode([[step], [step, step, step]])
+    with patch('policy.scene_trace._pad_rows', side_effect=AssertionError('dense Trace input')):
+        actual, queries = model._sequence(memory, None)
+    expected, expected_queries = _legacy_rowwise_sequence(model, memory)
+    assert queries == expected_queries
+    torch.testing.assert_close(actual, expected, atol=2e-6, rtol=2e-5)
+    actual_grads = _grads(model, actual)
+    expected_grads = _grads(model, expected)
+    for actual_grad, expected_grad in zip(actual_grads, expected_grads, strict=True):
+        if actual_grad is None or expected_grad is None:
+            assert actual_grad is expected_grad
+        else:
+            torch.testing.assert_close(actual_grad, expected_grad, atol=2e-5, rtol=2e-4)
 
 
 @pytest.mark.parametrize('bf16', [False, True])

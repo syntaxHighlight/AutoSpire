@@ -1,25 +1,31 @@
-# 训练与在线评估配置；相对路径以项目目录为基准。
+# Scene/Trace 独立实验；相对路径以项目目录为基准。
+# v15 使用共享数值 Linear 与附件门控求和，须从头训练；准确参数量以启动报告为准。
 data:
   dataset: .local/data/replay-traces-all
   catalog: data/catalog-24724944.json
 output:
-  directory: .local/training/complete-action-policy
+  directory: .local/training/scene-trace-20m-v15
 
 model:
   architecture: scene-trace
   scene:
     width: 128
     field_width: auto # 跟随 Scene 宽度。
+    fields:
+      identity_width: 8 # 对象和属性身份的嵌入宽度。
+      category_width: 8 # 来源等类别字段的嵌入宽度。
+      number_width: 8 # 数值字段、关系计数与地图坐标共用的 Linear 输出宽度。
+      attribute_width: 32 # 简单属性在此宽度门控求和，再按需映射到 Scene 宽度。
     heads: 4
-    layers: 6 # 独立参数层数。
-    repeats: 4 # 重复执行整组层，复用参数。
+    layers: 4 # 增加独立层容量；通过动作头健康度监控对象区分能力。
+    repeats: 2 # 重复执行整组层，复用参数。
     summary_tokens: 4 # 拼接后的摘要宽度为 width × summary_tokens。
     ffn_width: auto # 按宽度的 8/3 计算，向上取 8 的倍数。
     crystal_channels: 4 # 每个 11×11 卷积通道展平后作为一个 Scene token。
   trace:
     backend: gdn2
-    width: auto # 跟随 Scene 摘要拼接宽度；显式宽度不同时使用 Linear 转换。
-    layers: 2
+    width: 512 # 与 Scene 的 4 × 128 摘要同宽，使用 Identity。
+    layers: 2 # 原先共享一层重复四次，改为两个独立参数层。
     repeats: 2
     ffn_width: auto
     sdpa:
@@ -44,8 +50,9 @@ runtime:
   precision: bf16 # 激活与残差使用 BF16；主参数及敏感状态、统计量保留 FP32。
   cpu_threads: 4 # PyTorch CPU 算子线程数，与数据加载及引擎进程数独立。
   compile_targets: [scene, action_encoder, query_head] # 训练和推理分别捕获并复用计算图。
+  inference_cache_directory: .local/cache/inference-aot # 推理 AOT 持久缓存；null 关闭。
   mps:
-    prefer_metal: true
+    prefer_metal: true # 沿用当前训练实测更快的 Metal 矩阵路径。
     fast_math: false # 训练与评估均关闭，继续共享模型和编译缓存。
     fallback: false # 遇到 MPS 不支持的算子时明确报错。
     # null 继承启动环境；环境未设置时使用 PyTorch 分配器默认值。
@@ -53,8 +60,8 @@ runtime:
     high_watermark_ratio: null
     low_watermark_ratio: null
   scene_batching:
-    max_scenes: 32 # 训练与推理共用的单次 Scene 编码组容量。
-    max_entity_slots: 8192 # 每组补齐后的实体槽位预算。
+    max_scenes: 32 # 沿用小模型的组批上限；新模型仍受下方槽位和注意力预算限制。
+    max_entity_slots: 4096 # 每组补齐后的实体槽位预算。
     max_attention_cells: 4194304 # 每组补齐后的注意力矩阵元素预算。
 
 training:
@@ -69,11 +76,19 @@ training:
     mode: tokens # tokens 按真实 Trace token 累积；microbatches 按微批数量累积。
     target: 8192 # 达到目标后更新参数，epoch 末不足目标也会更新。
   loader:
-    workers: 0 # 0 同步加载；正数启用加载工作进程。
-    prefetch_batches: 16 # 每个加载工作进程预取的微批数上限。
-    jit: "off"
+    backend: thread # 线程直接交接已解码轨迹，避免跨进程序列化和对象重建。
+    workers: 1 # 单个后台线程加载 CPU 轨迹；0 为同步加载。
+    prefetch_batches: 2 # 每个加载线程最多排队 2 个微批，另有当前训练微批。
+    jit: "numba"
   loss:
-    value_weight: 1.0
+    value_weight: 1.0 # 标量剩余进度回报的 Huber 损失权重。
+  advantage:
+    enabled: true
+    warmup_epochs: 1.0 # 预热期使用等权模仿，并学习真实终局轨迹的价值。
+    ramp_epochs: 1.0 # 预热后逐步混入优势权重，未结束轨迹保持等权。
+    temperature: 1.0 # 越小越强调高于基线的示范动作。
+    min_weight: 0.2 # 权重边界包含 1，避免丢弃低权重示范。
+    max_weight: 5.0
 
 optimizer:
   name: muon
@@ -93,6 +108,7 @@ logging:
   live_dashboard: true # 随训练启动本地看板，退出时关闭。
   trackio_project: autospire
   trackio_directory: .local/training/trackio
+  dashboard_host: 0.0.0.0 # 监听所有 IPv4 接口；其他设备使用本机的局域网地址访问。
   dashboard_port: 7860
 checkpoint:
   every_updates: 100 # 按成功的优化器更新步保存；0 关闭此周期保存。
@@ -104,8 +120,9 @@ evaluation:
   enabled: true
   every_epochs: 1
   rounds_per_epoch: 2 # 在 epoch 中点和结束的完整更新边界评估。
-  engine_workers: 8 # 并发游戏引擎数，尚未测定最优值。
-  inference_batch_size: 8 # 每批处理的就绪决策数上限，不等待凑满批次。
+  engine_workers: 32 # 有界真实引擎对照中较 8 路提高吞吐；长局内存仍需观察。
+  inference_batch_size: 32 # 每批处理的就绪决策数上限。
+  batch_wait_ms: 2.0 # 首项就绪后短暂收集其他引擎结果，不要求等到满批。
   precision: inherit # 继承 runtime.precision；可单独设为 fp32 或 bf16。
   decision_mode: greedy # sample 表示按策略分布采样。
   games_per_character: 10
@@ -113,6 +130,6 @@ evaluation:
   seed: 20261018
   engine: vendor/sts2-cli
   dotnet: .local/runtime/dotnet/dotnet
-  max_engine_steps: 10000 # 每局原生操作预算，包含自动推进。
-  timeout_seconds: 1800.0 # 单局总耗时预算。
+  max_engine_steps: 2000 # 每局原生操作预算，包含自动推进。
+  timeout_seconds: 600.0 # 单局总耗时预算。
   request_timeout_seconds: 30.0 # 单次引擎请求超时。

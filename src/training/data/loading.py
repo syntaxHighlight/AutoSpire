@@ -1,7 +1,9 @@
-"""Bounded PyTorch prefetch for already planned trajectory microbatches."""
+"""Bounded ordered prefetch for already planned trajectory microbatches."""
 
 import signal
+from collections import deque
 from collections.abc import Generator, Iterator, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from multiprocessing.reduction import ForkingPickler
 from types import MappingProxyType
@@ -53,16 +55,53 @@ def _keep_microbatch(items: list[T]) -> list[T]:
     return items
 
 
+def _thread_microbatches(
+    dataset: _TrajectorySequence[T], microbatches: Sequence[Sequence[int]], *,
+    workers: int, prefetch_factor: int,
+) -> Generator[list[T], None, None]:
+    """Keep decoded objects in this process and bound queued/running batches."""
+    executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix='trace-loader')
+    pending: deque[Future[list[T]]] = deque()
+    batches = iter(microbatches)
+
+    def read(indices: Sequence[int]) -> list[T]:
+        return [dataset[index] for index in indices]
+
+    def submit() -> bool:
+        indices = next(batches, None)
+        if indices is None:
+            return False
+        pending.append(executor.submit(read, indices))
+        return True
+
+    try:
+        for _ in range(workers * prefetch_factor):
+            if not submit():
+                break
+        while pending:
+            # Result order follows the plan even if later reads finish first.
+            result = pending.popleft().result()
+            submit()
+            yield result
+    finally:
+        for future in pending:
+            future.cancel()
+        # Running reads own CPU objects until they finish; do not leave loader
+        # threads alive after training exits or propagates a read failure.
+        executor.shutdown(wait=True, cancel_futures=True)
+
+
 @contextmanager
 def load_microbatches(
     trajectories: Sequence[T], microbatches: Sequence[Sequence[int]], *,
     workers: int = 0, prefetch_factor: int = 1, seed: int = 0,
-    data_jit: str = 'off',
+    data_jit: str = 'off', backend: str = 'process',
 ) -> Iterator[Iterator[list[T]]]:
     """Load predetermined batches with bounded worker prefetch and explicit cleanup.
 
-    Closing the yielded stream explicitly shuts down PyTorch's worker iterator
-    on normal exit, exceptions and early interruption.
+    Process workers use PyTorch's DataLoader. Thread workers retain decoded
+    objects in this process, avoiding serialization and shared-memory handles.
+    Closing the stream cleans up either backend on exit or a read failure.
     """
     if type(workers) is not int or workers < 0:
         raise ValueError('workers must be a nonnegative integer')
@@ -70,10 +109,20 @@ def load_microbatches(
         raise ValueError('prefetch_factor must be a positive integer')
     if type(seed) is not int:
         raise ValueError('seed must be an integer')
+    if backend not in ('process', 'thread'):
+        raise ValueError('loader backend must be process or thread')
     validate_data_jit(data_jit)
+    dataset = _TrajectorySequence(trajectories, data_jit)
+    if workers and backend == 'thread':
+        batches = _thread_microbatches(dataset, microbatches, workers=workers,
+                                      prefetch_factor=prefetch_factor)
+        try:
+            yield batches
+        finally:
+            batches.close()
+        return
     generator = torch.Generator()
     generator.manual_seed(seed)
-    dataset = _TrajectorySequence(trajectories, data_jit)
     batch_sampler = [list(indices) for indices in microbatches]
     if workers:
         loader: DataLoader[T] = DataLoader(

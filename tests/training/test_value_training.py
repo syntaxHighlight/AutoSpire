@@ -12,7 +12,13 @@ from encoding.tensors import Vocabulary
 from game.action_structure import ActionStructure, DemonstrationPath
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter
-from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep, array_trace_step
+from policy.scene_trace import (
+    PolicyStep,
+    SceneTraceConfig,
+    SceneTracePolicy,
+    TraceStep,
+    array_trace_step,
+)
 from training.trainer import evaluate, update
 
 
@@ -62,7 +68,7 @@ def test_stage_observation_preserves_complete_update(streamed: bool) -> None:
     model, traces = _case()
     observed = SceneTracePolicy(model.policy_config)
     observed.load_state_dict(model.state_dict())
-    batches = [[trace] for trace in traces]
+    batches: list[list[tuple[PolicyStep, ...]]] = [[trace] for trace in traces]
     expected = update(model, [torch.optim.SGD(model.parameters(), lr=0.01)],
                       iter(batches) if streamed else batches)
     stages: list[str] = []
@@ -88,7 +94,8 @@ def test_sequence_uses_one_combined_backward_and_matches_streamed_gradients(
     assert step.action is not None
     forced = replace(step, space=ActionSpace('forced', {step.action: step.space.command(
         step.action, revision=step.space.revision)}))
-    batches = ([(forced, terminal)], [traces[2]], [traces[1]], [(forced,)])
+    batches: tuple[list[tuple[PolicyStep, ...]], ...] = (
+        [(forced, terminal)], [traces[2]], [traces[1]], [(forced,)])
     reference = update(streamed, [torch.optim.SGD(streamed.parameters(), lr=0.01)],
                        iter(batches), precision=precision, value_loss_weight=value_weight)
     backward = torch.autograd.backward
@@ -153,7 +160,7 @@ def test_bounded_array_updates_reuse_bound_paths_and_recover_terminal_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     model, traces = _case()
-    batches = tuple([tuple(array_trace_step(replace(step, terminal_outcome=None), model.vocabulary)
+    batches: tuple[list[tuple[PolicyStep, ...]], ...] = tuple([tuple(array_trace_step(replace(step, terminal_outcome=None), model.vocabulary)
                            for step in trace)] for trace in traces)
 
     def forbidden_alignment(self: ActionStructure, action: tuple[str, ...]) -> DemonstrationPath:
@@ -178,39 +185,34 @@ def test_value_evaluation_matches_trajectory_means_and_model_reload(tmp_path: Pa
     assert report['value_loss'] == pytest.approx(expected)
     assert report['loss'] == pytest.approx(report['action_loss'] + expected)
     assert set(report['value_metrics']) == {
-        'scene_loss', 'action_loss', 'scene_accuracy', 'action_accuracy', 'scene_brier', 'action_brier',
-        'scene_probability_mean', 'action_probability_mean',
-        'scene_probability_variance', 'action_probability_variance'}
+        'scene_huber', 'action_huber', 'scene_mae', 'action_mae', 'scene_mse', 'action_mse'}
     model.save_pretrained(tmp_path / 'model')
     restored = SceneTracePolicy.from_pretrained(tmp_path / 'model')
     assert evaluate(restored, traces) == report
 
 
-def test_four_value_outputs_report_mean_and_population_variance_of_probabilities() -> None:
+def test_scalar_value_evaluation_reports_return_regression_errors() -> None:
     model, traces = _case()
-    # These probabilities have independently calculable mean .5 and variance .125.
     with torch.no_grad():
         model.value_head.output.weight.zero_()
-        model.value_head.output.bias.copy_(torch.tensor([0.1, 0.2, 0.8, 0.9]).logit())
+        model.value_head.output.bias.fill_(0.5)
     report = evaluate(model, traces)
     for kind in ('scene', 'action'):
         metrics = report['value_metrics']
-        assert metrics[f'{kind}_probability_mean'] == pytest.approx(0.5)
-        assert metrics[f'{kind}_probability_variance'] == pytest.approx(0.125)
-        assert metrics[f'{kind}_brier'] == pytest.approx(0.25)
-        # Short victory and long defeat retain equal trajectory weight.
-        assert metrics[f'{kind}_accuracy'] == pytest.approx(0.5)
+        assert metrics[f'{kind}_mae'] == pytest.approx(0.5)
+        assert metrics[f'{kind}_mse'] == pytest.approx(0.25)
+        assert metrics[f'{kind}_huber'] == pytest.approx(0.125)
 
 
-def test_joint_update_trains_each_of_the_four_value_output_rows() -> None:
+def test_joint_update_trains_the_shared_scalar_value_output() -> None:
     model, traces = _case()
     before = model.value_head.output.weight.detach().clone()
     biases = model.value_head.output.bias.detach().clone()
     result = update(model, [torch.optim.SGD(model.parameters(), lr=0.01)], [[traces[0]]])
     assert result['value_count'] == 1 and result['value_position_count'] == 2
-    assert model.value_head.output.weight.shape[0] == 4
-    assert (model.value_head.output.weight.detach() - before).abs().sum(1).gt(0).all()
-    assert (model.value_head.output.bias.detach() - biases).abs().gt(0).all()
+    assert model.value_head.output.weight.shape[0] == 1
+    assert (model.value_head.output.weight.detach() - before).abs().sum() > 0
+    assert (model.value_head.output.bias.detach() - biases).abs().sum() > 0
 
 
 @pytest.mark.parametrize('precision', ['fp32', 'bf16'])
@@ -301,7 +303,9 @@ def test_joint_training_checkpoint_resumes_both_tasks(
     assert continued['signature'] == resumed['signature']
     assert continued['global_updates'] > resumed['global_updates']
     assert continued['epoch'] == 3
-    assert any(not torch.equal(value, resumed['model'][name])
+    resumed_model = resumed['model']
+    assert isinstance(resumed_model, dict)
+    assert any(not torch.equal(value, resumed_model[name])
                for name, value in continued['model'].items())
     report = json.loads((tmp_path / 'resumed/bootstrap-metrics.json').read_text())
     assert report['compile_targets'] == ['query_head']

@@ -131,6 +131,8 @@ class ArchiveJournal(JournalScanner):
         super().__init__(listed_build)
         self.console_events = 0
         self.events = 0
+        self.line_number = 0
+        self.invalid_json_lines = 0
         self.recorder_versions = recorder_versions
         self.candidate = TrainingJournal(listed_build)
         self.screening = {"status": "not_assessed", "screening_version": 2}
@@ -151,10 +153,23 @@ class ArchiveJournal(JournalScanner):
         except ValueError as error:
             self.screening.update(status="pending", reason=str(error))
 
-    def line(self, line):
+    def line(self, line: bytes) -> None:
+        self.line_number += 1
         if not line.strip():
             return
-        event = json.loads(line)
+        try:
+            event = json.loads(line)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            # Archive the original bytes, but never admit a damaged journal to
+            # training. Continue consuming so transport/gzip integrity is still
+            # checked; a malformed first line cannot establish archive scope.
+            if self.header is None:
+                raise
+            self.screening.update(status="rejected", reason="invalid_journal_json")
+            self.invalid_json_lines += 1
+            self.screening["invalid_json_lines"] = self.invalid_json_lines
+            self.screening.setdefault("first_invalid_json_line", self.line_number)
+            return
         if not isinstance(event, dict) or not isinstance(event.get("t"), str):
             raise ValueError("invalid_event")
         if self.header is None:

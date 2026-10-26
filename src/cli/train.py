@@ -20,7 +20,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         from monitoring.tracking import launch_dashboard
 
         launch_dashboard(project=args.trackio_project, directory=args.trackio_directory,
-                         port=args.dashboard_port)
+                         host=args.dashboard_host, port=args.dashboard_port)
         return 0
     apply_mps_environment(args)
     if args.inspect and not args.export_only:
@@ -35,7 +35,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.analyze, args.measure, args.evaluate, args.inspect,
         ))
         with training_dashboard(enabled=live_dashboard, project=args.trackio_project,
-                                directory=args.trackio_directory, port=args.dashboard_port,
+                                directory=args.trackio_directory, host=args.dashboard_host,
+                                port=args.dashboard_port,
                                 message=ui.log):
             try:
                 with data_jit_mode(args.data_jit):

@@ -27,6 +27,7 @@ def evaluation_config(args: argparse.Namespace) -> EvaluationConfig:
     return EvaluationConfig(games_per_character=args.eval_games, ascension=args.eval_ascension,
                             seed=args.eval_seed, workers=args.eval_workers,
                             batch_size=args.eval_batch_size,
+                            batch_wait_ms=args.eval_batch_wait_ms,
                             decision_mode=args.eval_decision_mode, precision=args.eval_precision,
                             max_actions=args.eval_max_actions, max_seconds=args.eval_timeout,
                             engine_timeout=args.eval_request_timeout)

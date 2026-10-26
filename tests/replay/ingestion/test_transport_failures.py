@@ -1,5 +1,6 @@
 """Curl failure diagnostics without network or environment-dependent stderr."""
 
+import gzip
 import io
 import subprocess
 from dataclasses import dataclass
@@ -8,7 +9,7 @@ from typing import IO
 
 import pytest
 
-from replay.ingestion import acquisition
+from replay.ingestion import acquisition, journal
 
 
 @dataclass(frozen=True)
@@ -142,6 +143,37 @@ def test_http_error_behavior_survives_transport_diagnostic_change(
     with pytest.raises(ValueError, match="^http_404_curl_0$") as raised:
         transport(tmp_path, monkeypatch).request("/api/replays")
     assert getattr(raised.value, "body_bytes") == 4
+
+
+@pytest.mark.parametrize("damage", ["none", "gzip", "transport"])
+def test_invalid_json_archive_still_requires_complete_transfer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    raw = (
+        b'{"t":"header","build_id":"v0.111.0","replay_version":7,"player_count":1}\n'
+        + bytes(8669)
+        + b'\n{"t":"end"}\n'
+    )
+    body = gzip.compress(raw)
+    if damage == "gzip":
+        body = body[:-4]
+    response = Response(18 if damage == "transport" else 0, b"HTTP/1.1 200 OK\r\n\r\n", body)
+    fake_curl(monkeypatch, [response] * 3)
+    client = acquisition.Client(tmp_path, journal_factory=journal.ArchiveJournal)
+    monkeypatch.setattr(client, "wait_for_slot", lambda: None)
+    monkeypatch.setattr(client, "defer", lambda delay: None)
+    if damage != "none":
+        reason = "incomplete_or_multistream_gzip" if damage == "gzip" else "partial_file"
+        with pytest.raises(ValueError, match=reason):
+            client.request("/api/runs/example/replay", journal=True, listed_build="v0.111.0")
+        return
+    received, checker, _, early = client.request(
+        "/api/runs/example/replay", journal=True, listed_build="v0.111.0"
+    )
+    assert received == body
+    assert not early
+    assert checker.size == len(raw)
+    assert checker.screening["reason"] == "invalid_journal_json"
 
 
 def test_proxy_and_informational_headers_do_not_override_final_response(tmp_path: Path) -> None:

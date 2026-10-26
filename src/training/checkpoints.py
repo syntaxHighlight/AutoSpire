@@ -1,4 +1,4 @@
-"""Atomic checkpoint writes and bounded epoch snapshot retention."""
+"""Atomic checkpoint writes, evaluation archives and bounded epoch retention."""
 
 import os
 import re
@@ -86,4 +86,23 @@ def save_epoch_snapshot(latest_path: Path, epoch: int, *, keep_last: int = 3) ->
     destination = latest_path.parent / f'trace-epoch-{epoch:04d}.pt'
     _atomic_copy(latest_path, destination)
     _prune_epoch_snapshots(latest_path.parent, keep_last)
+    return destination
+
+
+def save_evaluation_snapshot(latest_path: Path, *, epoch: int, round_index: int,
+                             global_step: int) -> Path:
+    """Retain the first full checkpoint for this evaluation, including on resume."""
+    for name, value, minimum in (('epoch', epoch, 1), ('round_index', round_index, 1),
+                                 ('global_step', global_step, 0)):
+        if type(value) is not int or value < minimum:
+            raise ValueError(f'{name} must be an integer >= {minimum}')
+    destination = latest_path.parent / (
+        f'trace-eval-epoch-{epoch:04d}-round-{round_index:04d}-step-{global_step:08d}.pt')
+    try:
+        existing = destination.lstat()
+    except FileNotFoundError:
+        _atomic_copy(latest_path, destination)
+    else:
+        if not stat.S_ISREG(existing.st_mode):
+            raise ValueError('evaluation snapshot must be a regular file')
     return destination

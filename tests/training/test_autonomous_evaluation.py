@@ -428,6 +428,11 @@ def test_automatic_only_chain_consumes_bounded_native_budget(tmp_path: Path) -> 
     assert result.results[0].actions == 0
     assert engines.sessions[0].history == []
     assert [command['max_steps'] for command in engines.commands[1:]] == [32, 3]
+    diagnostic = timeout_diagnostics(result.results[0])
+    assert diagnostic['reason'] == 'action_budget'
+    assert diagnostic['native_actions'] == 35
+    assert len(diagnostic['recent_actions']) == 8
+    assert all(row['source'] == 'automatic' for row in diagnostic['recent_actions'])
     assert engines.clients[0].closed
 
 
@@ -539,3 +544,90 @@ def test_boss_exit_inside_automatic_batch_is_counted_without_extra_policy_histor
     assert (result.act_reached, result.act_floor_reached) == (2, 1)
     assert result.floor_reached == 16
     assert owner.clients[0].closed
+
+
+class LoopingClient(Client):
+    def request(self, command: dict[str, Any]) -> dict[str, Any]:
+        if command['cmd'] == 'start_run':
+            self.character, self.seed = command['character'], command['seed']
+        else:
+            self.steps += 1
+        raw: dict[str, Any] = deepcopy(json.loads(_FIXTURE.read_text())['before'])
+        # Native revisions change even when the public game state repeats.
+        raw['autospire']['revision'] = str(self.steps)
+        return raw
+
+
+class LoopingEngines(Engines):
+    def create(self, engine: Path, timeout: float) -> EvaluationEngine:
+        client = LoopingClient(self)
+        self.clients.append(client)
+        return client
+
+
+def timeout_diagnostics(result: GameResult) -> dict[str, Any]:
+    assert result.error is not None
+    value: dict[str, Any] = json.loads(result.error.split('; diagnostics=', 1)[1])
+    return value
+
+
+def test_action_timeout_retains_bounded_commands_and_revision_independent_repetition(
+    tmp_path: Path,
+) -> None:
+    engines = LoopingEngines()
+    config = EvaluationConfig(characters=('IRONCLAD',), games_per_character=1, max_actions=12)
+    report = run(tmp_path, engines, config)
+    result = report.results[0]
+    diagnostic = timeout_diagnostics(result)
+    assert result.outcome == 'timeout' and result.actions == 12
+    assert diagnostic['reason'] == 'action_budget'
+    assert diagnostic['native_actions'] == 12
+    assert diagnostic['last_decision'] == 'card_select'
+    recent = diagnostic['recent_actions']
+    assert len(recent) == 8
+    assert all(row['source'] == 'policy' for row in recent)
+    assert all(row['command'] == {'cmd': 'action', 'action': 'select_cards',
+                                 'args': {'indices': '2,0,4,1,3'}} for row in recent)
+    assert len({row['state'] for row in recent}) == 1
+    assert diagnostic['recent_repeated_state_action_pairs'] == 7
+    # The existing string field roundtrips through the actual resume loader.
+    assert run(tmp_path, engines, config) == report
+
+
+def test_wall_time_and_engine_request_timeout_have_distinct_diagnostics(tmp_path: Path) -> None:
+    config = EvaluationConfig(characters=('IRONCLAD',), games_per_character=1, max_seconds=0.001)
+    timed = run(tmp_path / 'time', Engines(), config).results[0]
+    diagnostic = timeout_diagnostics(timed)
+    assert diagnostic['reason'] == 'time_budget'
+    assert diagnostic['native_actions'] == 0
+    assert diagnostic['last_decision'] == 'card_select'
+    failed = run(tmp_path / 'request', Engines(failure='engine response timed out'), config)
+    diagnostic = timeout_diagnostics(failed.results[0])
+    assert diagnostic['reason'] == 'engine_request_timeout'
+    assert diagnostic['last_decision'] is None
+    assert diagnostic['recent_actions'] == []
+
+
+def test_timeout_state_fingerprint_tracks_authoritative_v2_progress() -> None:
+    from training.evaluation import EvaluationGame, _RunningGame
+
+    raw: dict[str, Any] = dict(type='decision', decision='presentation', energy=99,
+                              autospire=dict(schema='autospire-observation-v2', revision='a',
+                                             state=dict(type='decision', decision='combat_play',
+                                                        player={}, context=dict(act=1, floor=1),
+                                                        energy=3, round=1)))
+    game = _RunningGame(EvaluationGame('IRONCLAD', 'seed'), Session())
+    game.observe(raw)
+    original = game.last_state
+    assert game.last_decision == 'combat_play'
+    raw['energy'] = 98
+    raw['autospire']['revision'] = 'b'
+    game.observe(raw)
+    assert game.last_state == original
+    raw['autospire']['state']['energy'] = 2
+    game.observe(raw)
+    assert game.last_state != original
+    previous = game.last_state
+    raw['autospire']['state']['round'] = 2
+    game.observe(raw)
+    assert game.last_state != previous
