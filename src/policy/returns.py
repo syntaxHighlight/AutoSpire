@@ -66,8 +66,8 @@ def _progress(observation: Observation | ArraySceneInput,
 
 
 def _trajectory_scores(steps: Sequence['PolicyStep'], vocabulary: Vocabulary,
-                       ) -> tuple[float, ...] | None:
-    """Cumulative observed progress; the initial level is already earned."""
+                       ) -> tuple[float, ...]:
+    """Cumulative progress for the continuous known prefix; stop at its first gap."""
     from policy.scene_trace import ArrayTraceStep
 
     observations = [step.array_scene if isinstance(step, ArrayTraceStep) else step.observation
@@ -75,8 +75,6 @@ def _trajectory_scores(steps: Sequence['PolicyStep'], vocabulary: Vocabulary,
     outcome = (terminal_result(observations[-1], vocabulary)
                if steps and steps[-1].space.terminal else None)
     progress = [_progress(observation, vocabulary) for observation in observations]
-    if any(row is None for row in progress):
-        return None
     act_floors: dict[int, int] = {}
     defeated: set[tuple[int, int]] = set()
     boss_room: tuple[int, int] | None = None
@@ -84,11 +82,12 @@ def _trajectory_scores(steps: Sequence['PolicyStep'], vocabulary: Vocabulary,
     previous_act: int | None = None
     previous_floor: int | None = None
     for index, row in enumerate(progress):
-        assert row is not None
+        if row is None:
+            break
         if previous_act is not None and (row.act < previous_act or row.act > previous_act + 1
                 or (row.act == previous_act and previous_floor is not None
                     and row.floor < previous_floor)):
-            return None
+            break
         previous_act, previous_floor = row.act, row.floor
         act_floors[row.act] = max(row.floor, act_floors.get(row.act, 0))
         position = row.act, row.floor
@@ -118,7 +117,7 @@ def trajectory_rewards(steps: Sequence['PolicyStep'], vocabulary: Vocabulary,
     for index, step in enumerate(steps):
         if step.space.terminal:
             continue
-        if scores is None or index + 1 == len(steps):
+        if index + 1 >= len(scores):
             rewards.append(None)
             continue
         following = steps[index + 1]
