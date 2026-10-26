@@ -1,0 +1,300 @@
+{
+  "arm": "fused-v",
+  "seed": 20261027,
+  "source": "/private/tmp/autospire-fused-01/src/policy/scene_trace.py",
+  "torch": "2.14.1",
+  "device": "mps",
+  "precision": "bf16",
+  "config": {
+    "dimension": 32,
+    "heads": 4,
+    "scene_layers": 1,
+    "trace_layers": 1,
+    "summary_tokens": 2,
+    "max_entities": 4096,
+    "max_action_tokens": 512,
+    "max_trace_tokens": 32768,
+    "scene_loops": 1,
+    "trace_loops": 2,
+    "trace_heads": 8,
+    "trace_width": 64,
+    "field_dimension": 0,
+    "identity_embedding_dim": 8,
+    "category_embedding_dim": 8,
+    "number_embedding_dim": 8,
+    "attribute_dimension": 32,
+    "crystal_channels": 4,
+    "scene_ffn_dimension": 0,
+    "trace_ffn_dimension": 0,
+    "action_head_dimension": 32,
+    "action_heads": 4,
+    "value_head_dimension": 32,
+    "trace_backend": "gdn2",
+    "gdn2_heads": 4,
+    "gdn2_key_dimension": 16,
+    "gdn2_value_dimension": 16,
+    "gdn2_chunk_size": 32
+  },
+  "parameters": 615713,
+  "manifest_sha256": "ef4eff5207a843862b2b1eb4f9a37b929d3e5fed221443b00952a0077574fa24",
+  "optimizer": {
+    "name": "AdamW",
+    "lr": 0.0003,
+    "weight_decay": 0.01,
+    "clip": 1.0
+  },
+  "budget": {
+    "passes": 3,
+    "training_actions_per_pass": 236,
+    "train_trajectories": 4,
+    "validation_trajectories": 4
+  },
+  "initial": {
+    "train": {
+      "v_mse": 0.004325304995290935,
+      "v_mae": 0.06296456884592772,
+      "constant_prediction": 0.026867485254083487,
+      "constant_mse": 0.00035984009446110576,
+      "constant_mae": 0.01583339856006205,
+      "unweighted_action_ce": 1.8295275850116082,
+      "choice_accuracy": 0.3726027397260274,
+      "complete_action_accuracy": 0.22169811320754718,
+      "branching_choices": 365,
+      "branching_actions": 212,
+      "value_reduction": "equal trajectory means",
+      "action_reduction": "sum choice CE / complete actions containing a choice"
+    },
+    "validation": {
+      "v_mse": 0.004353435127995908,
+      "v_mae": 0.061804660595953465,
+      "constant_prediction": 0.026867485254083487,
+      "constant_mse": 0.0005191786767682061,
+      "constant_mae": 0.02157512493431568,
+      "unweighted_action_ce": 2.011556251376283,
+      "choice_accuracy": 0.32075471698113206,
+      "complete_action_accuracy": 0.19117647058823528,
+      "branching_choices": 371,
+      "branching_actions": 204,
+      "value_reduction": "equal trajectory means",
+      "action_reduction": "sum choice CE / complete actions containing a choice"
+    }
+  },
+  "passes": [
+    {
+      "pass_index": 1,
+      "advantage_strength": 0.0,
+      "objective": 1.7064021229743958,
+      "evaluation": {
+        "train": {
+          "v_mse": 0.0012333587364992127,
+          "v_mae": 0.029361916705965996,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.00035984009446110576,
+          "constant_mae": 0.01583339856006205,
+          "unweighted_action_ce": 1.5429371527905733,
+          "choice_accuracy": 0.6301369863013698,
+          "complete_action_accuracy": 0.4386792452830189,
+          "branching_choices": 365,
+          "branching_actions": 212,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        },
+        "validation": {
+          "v_mse": 0.0013603830593638122,
+          "v_mae": 0.029058591462671757,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.0005191786767682061,
+          "constant_mae": 0.02157512493431568,
+          "unweighted_action_ce": 1.6894918703565411,
+          "choice_accuracy": 0.6226415094339622,
+          "complete_action_accuracy": 0.3480392156862745,
+          "branching_choices": 371,
+          "branching_actions": 204,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        }
+      }
+    },
+    {
+      "pass_index": 2,
+      "advantage_strength": 0.0,
+      "objective": 1.4830892384052277,
+      "evaluation": {
+        "train": {
+          "v_mse": 0.000581026582949562,
+          "v_mae": 0.018687003292143345,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.00035984009446110576,
+          "constant_mae": 0.01583339856006205,
+          "unweighted_action_ce": 1.400249517188882,
+          "choice_accuracy": 0.6219178082191781,
+          "complete_action_accuracy": 0.42452830188679247,
+          "branching_choices": 365,
+          "branching_actions": 212,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        },
+        "validation": {
+          "v_mse": 0.0007007144449744374,
+          "v_mae": 0.022662101313471794,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.0005191786767682061,
+          "constant_mae": 0.02157512493431568,
+          "unweighted_action_ce": 1.5357554566626455,
+          "choice_accuracy": 0.6253369272237197,
+          "complete_action_accuracy": 0.3480392156862745,
+          "branching_choices": 371,
+          "branching_actions": 204,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        }
+      }
+    },
+    {
+      "pass_index": 3,
+      "advantage_strength": 1.0,
+      "objective": 1.3603575229644775,
+      "evaluation": {
+        "train": {
+          "v_mse": 0.0004440335324034095,
+          "v_mae": 0.017630832735449076,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.00035984009446110576,
+          "constant_mae": 0.01583339856006205,
+          "unweighted_action_ce": 1.3054835121586639,
+          "choice_accuracy": 0.6904109589041096,
+          "complete_action_accuracy": 0.4669811320754717,
+          "branching_choices": 365,
+          "branching_actions": 212,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        },
+        "validation": {
+          "v_mse": 0.0005403975810622796,
+          "v_mae": 0.02092052297666669,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.0005191786767682061,
+          "constant_mae": 0.02157512493431568,
+          "unweighted_action_ce": 1.4443497751273362,
+          "choice_accuracy": 0.6442048517520216,
+          "complete_action_accuracy": 0.37745098039215685,
+          "branching_choices": 371,
+          "branching_actions": 204,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        }
+      }
+    }
+  ],
+  "training_memory": {
+    "process_lifetime_peak_rss_bytes": 2099445760
+  },
+  "performance": {
+    "full_update_seconds": [
+      2.1203950000344776,
+      0.6046796669834293,
+      0.5153869159985334,
+      0.5467172079952434,
+      0.5091170420055278,
+      0.4950107089825906,
+      0.4912609579623677,
+      0.5223366250284016,
+      0.5161714580026455,
+      0.42503904103068635,
+      0.4584457920282148,
+      0.4641342089744285
+    ],
+    "total_update_seconds": 7.668694625026546,
+    "actions_per_second": 92.32340504073066,
+    "updates_per_second": 1.5648034752666213,
+    "trace_positions_per_pass": 236,
+    "measured_scope": "encode + policy/value loss + backward + clip + AdamW + synchronize",
+    "compilation": "torch.compile disabled; first backward kernel use included in first update",
+    "excludes": "data disk reads, evaluation and engine I/O"
+  },
+  "engine": {
+    "config": {
+      "characters": [
+        "IRONCLAD",
+        "DEFECT"
+      ],
+      "games_per_character": 1,
+      "ascension": 0,
+      "seed": 20261027,
+      "workers": 2,
+      "batch_size": 2,
+      "decision_mode": "greedy",
+      "precision": "bf16",
+      "max_actions": 80,
+      "max_seconds": 30.0,
+      "engine_timeout": 10.0,
+      "batch_wait_ms": 0.0
+    },
+    "metrics": {
+      "games": 2.0,
+      "ironclad/games": 1.0,
+      "ironclad/victory": 0.0,
+      "ironclad/death": 0.0,
+      "ironclad/timeout": 1.0,
+      "ironclad/engine_error": 0.0,
+      "ironclad/win_rate": 0.0,
+      "ironclad/mean_floor_reached": 7.0,
+      "ironclad/mean_bosses_defeated": 0.0,
+      "defect/games": 1.0,
+      "defect/victory": 0.0,
+      "defect/death": 0.0,
+      "defect/timeout": 1.0,
+      "defect/engine_error": 0.0,
+      "defect/win_rate": 0.0,
+      "defect/mean_floor_reached": 9.0,
+      "defect/mean_bosses_defeated": 0.0,
+      "macro_win_rate": 0.0,
+      "mean_floor_reached": 8.0,
+      "mean_bosses_defeated": 0.0,
+      "victory": 0.0,
+      "death": 0.0,
+      "timeout": 2.0,
+      "engine_error": 0.0
+    },
+    "identity": "646d00632f39491aca20bd35be484929d3c15a4e11577d5f961e85af1fcd7f69",
+    "engine_identity": "106762935a4404ea75e9e20c4991528a7a23147d420e6e103a5ae94c6b01a422",
+    "results": [
+      {
+        "character": "IRONCLAD",
+        "seed": "7974370ABEF7",
+        "outcome": "timeout",
+        "actions": 74,
+        "seconds": 7.529236417030916,
+        "act_reached": 1,
+        "act_floor_reached": 7,
+        "bosses_defeated": 0,
+        "error": "evaluation action_budget exhausted; diagnostics={\"engine_timeout\": 10.0, \"last_decision\": \"map_select\", \"last_state\": \"66922201b08b3c70d31e0c9b218edd8fad1592da3e5d91dfa7c00abcaf3d3ad2\", \"max_actions\": 80, \"max_seconds\": 30.0, \"native_actions\": 80, \"reason\": \"action_budget\", \"recent_actions\": [{\"command\": {\"action\": \"take_reward\", \"args\": {\"reward_index\": 1}, \"cmd\": \"action\"}, \"decision\": \"reward_screen\", \"source\": \"policy\", \"state\": \"d298584f760bd612dca758cfa76c5c51889c2dfde1255b8df3c05c36c1bad401\"}, {\"command\": {\"action\": \"select_card_reward\", \"args\": {\"card_index\": 2}, \"cmd\": \"action\"}, \"decision\": \"card_reward\", \"source\": \"policy\", \"state\": \"f0f434f0c38d04e1675ed612a8ea93a2375dbeeef8601da842a09dd2ab814819\"}, {\"command\": {\"action\": \"take_reward\", \"args\": {\"reward_index\": 0}, \"cmd\": \"action\"}, \"decision\": \"reward_screen\", \"source\": \"policy\", \"state\": \"bd77de006ed6e4a0b5bb20271034c20cd0c92578c6c8bb4f15926f448ff3ec26\"}, {\"command\": {\"action\": \"leave_rewards\", \"args\": {}, \"cmd\": \"action\"}, \"decision\": \"reward_screen\", \"source\": \"automatic\", \"state\": \"f19d0217412a5358a8dcfb04791f119166c7bbacae5f52c450da16c916aedc9b\"}, {\"command\": {\"action\": \"select_map_node\", \"args\": {\"col\": 0, \"row\": 5}, \"cmd\": \"action\"}, \"decision\": \"map_select\", \"source\": \"automatic\", \"state\": \"e8b529083cb6dff31d5b34c3e62296d386a96ccb13c447aaf05765562a1bc178\"}, {\"command\": {\"action\": \"leave_room\", \"args\": {}, \"cmd\": \"action\"}, \"decision\": \"shop\", \"source\": \"policy\", \"state\": \"307088b7d289f92b282a9b1b2dc6a0cf89d6fae11e1c94285d12d51aae697ba5\"}, {\"command\": {\"action\": \"select_map_node\", \"args\": {\"col\": 0, \"row\": 6}, \"cmd\": \"action\"}, \"decision\": \"map_select\", \"source\": \"automatic\", \"state\": \"3b7b8eab198f54a324d023ceb03e33b5258117e7915a9013cbcf8af0c897e6ae\"}, {\"command\": {\"action\": \"choose_option\", \"args\": {\"option_index\": 0}, \"cmd\": \"action\"}, \"decision\": \"rest_site\", \"source\": \"policy\", \"state\": \"a2598bd05fed02f96707ad35d46183a0edc5e4270610bbb064684a748b96d6a0\"}], \"recent_repeated_state_action_pairs\": 0}",
+        "floor_reached": 7
+      },
+      {
+        "character": "DEFECT",
+        "seed": "7974370ABEF7",
+        "outcome": "timeout",
+        "actions": 72,
+        "seconds": 7.546691333991475,
+        "act_reached": 1,
+        "act_floor_reached": 9,
+        "bosses_defeated": 0,
+        "error": "evaluation action_budget exhausted; diagnostics={\"engine_timeout\": 10.0, \"last_decision\": \"card_reward\", \"last_state\": \"d661f9a2b4060d02f19542751c5496ad22ebdc1dfe3ef5cf9a92792e2ac9234a\", \"max_actions\": 80, \"max_seconds\": 30.0, \"native_actions\": 80, \"reason\": \"action_budget\", \"recent_actions\": [{\"command\": {\"action\": \"end_turn\", \"args\": {}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"859e7e8856b9319317aaa866245d97481cbc9d1469f1a5f0852064f0efab26d8\"}, {\"command\": {\"action\": \"play_card\", \"args\": {\"card_index\": 2, \"target_index\": 0}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"3b1cde627e05e4f1876de25bcc4fce083c34cedb97d7eb267d0ebb2389f477aa\"}, {\"command\": {\"action\": \"play_card\", \"args\": {\"card_index\": 3, \"target_index\": 0}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"e9731978c607885684884766c1bbed8f095dc3ffde2879cff949fe07c2b49b0a\"}, {\"command\": {\"action\": \"end_turn\", \"args\": {}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"83033f64fc15184e6e4557fab44e4fda76da3a588515b847c55c453597dc6159\"}, {\"command\": {\"action\": \"play_card\", \"args\": {\"card_index\": 4, \"target_index\": 1}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"e811a441645a66fb5c9acabc0ca3cc50bea96b405bf6a80b27c0a6547d9d3d03\"}, {\"command\": {\"action\": \"play_card\", \"args\": {\"card_index\": 2, \"target_index\": 0}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"70b83f46c68258b64cc892107da2a1c7d7e0640b55cd1fbea2d4aed21ec1d258\"}, {\"command\": {\"action\": \"play_card\", \"args\": {\"card_index\": 1, \"target_index\": 0}, \"cmd\": \"action\"}, \"decision\": \"combat_play\", \"source\": \"policy\", \"state\": \"0b891150573983c11ecc9fb5fbecc225d384712b51c7319a0135bc561f3608f0\"}, {\"command\": {\"action\": \"take_reward\", \"args\": {\"reward_index\": 1}, \"cmd\": \"action\"}, \"decision\": \"reward_screen\", \"source\": \"policy\", \"state\": \"80735e8398494126a7be3e5db41f66eddcda0a8ba03850f71177954beeb3d274\"}], \"recent_repeated_state_action_pairs\": 0}",
+        "floor_reached": 9
+      }
+    ]
+  },
+  "memory_probe": {
+    "current_rss_bytes": 2033729536,
+    "physical_footprint_bytes": 2625326416,
+    "mps_allocated_bytes": 16643584,
+    "mps_driver_bytes": 127303680,
+    "process_lifetime_peak_rss_bytes": 2172633088,
+    "sampling_interval_seconds": 0.01,
+    "scope": "one separate discarded full update after evaluation",
+    "actions": 64
+  },
+  "source_python_tree_sha256": "9d1a7b3ccc163be5b11a90e26abd253ad56bb433800b634e6dd40b01623bc730",
+  "source_binding_note": "Python source tree digest recorded after both runs, before implementation integration."
+}
