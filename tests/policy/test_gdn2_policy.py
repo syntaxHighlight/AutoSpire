@@ -163,7 +163,7 @@ def test_session_rolls_back_without_reexecuting_a_persistently_failing_trace() -
     def fail(module: nn.Module, args: tuple[object, ...], result: object) -> None:
         nonlocal calls
         calls += 1
-        if calls > 1:
+        if calls >= 1:
             raise RuntimeError('persistent Trace failure')
 
     hook = model.trace.norm.register_forward_hook(fail)

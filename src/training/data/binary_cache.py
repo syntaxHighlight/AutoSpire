@@ -338,7 +338,7 @@ def read_binary_trace_length(directory: Path, entry: 'CacheEntry') -> int:
             else:
                 if record['action'] is None:
                     raise ValueError('supervision requires an action')
-                length += 2
+                length += 1
         return length
     except (BadZipFile, OSError, EOFError, KeyError, TypeError, ValueError) as error:
         raise ValueError(f'invalid binary trajectory length: {error}') from error

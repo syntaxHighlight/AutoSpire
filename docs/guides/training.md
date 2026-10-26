@@ -8,7 +8,7 @@
 
 ## 配置与启动
 
-在 [scene-trace.yaml](../../configs/train/scene-trace.yaml) 中设置 `data.dataset`，并为每次实验指定独立的 `output.directory`。
+在 [scene-trace-20m.yaml](../../configs/train/scene-trace-20m.yaml) 中设置 `data.dataset`，并为每次实验指定独立的 `output.directory`。
 模型、优化器和评估参数也在这份配置中。临时覆盖统一使用可重复的
 `--set canonical.path=value`；例如 `--set runtime.precision=fp32`。旧配置 flags 已移除，
 操作选项（如 `--analyze`、`--measure`）和 `--resume`、`--checkpoint` 继续保留。
@@ -17,13 +17,13 @@
 
 ```sh
 # 参数量分析，无训练数据也可运行
-uv run --project . python -m cli.train --config configs/train/scene-trace.yaml --analyze
+uv run --project . python -m cli.train --config configs/train/scene-trace-20m.yaml --analyze
 # 开始训练
-uv run --project . python -m cli.train --config configs/train/scene-trace.yaml
+uv run --project . python -m cli.train --config configs/train/scene-trace-20m.yaml
 # 断点续训
-uv run --project . python -m cli.train --config configs/train/scene-trace.yaml --resume latest
+uv run --project . python -m cli.train --config configs/train/scene-trace-20m.yaml --resume latest
 # 用最长完整轨迹测量更新速度和内存，不保存训练权重
-uv run --project . python -m cli.train --config configs/train/scene-trace.yaml --measure
+uv run --project . python -m cli.train --config configs/train/scene-trace-20m.yaml --measure
 ```
 
 这份 YAML 使用 GDN2，Scene 宽度为 128，Trace 宽度为 512，优化器为 Muon＋AdamW。
@@ -106,7 +106,7 @@ Scene `32 / 8192 / 4194304`、累计 16384 token，并启用配置中的 prefer 
 
 ```sh
 uv run --project . --extra inspect python -m cli.train \
-  --config configs/train/scene-trace.yaml --inspect
+  --config configs/train/scene-trace-20m.yaml --inspect
 ```
 
 该命令在 CPU 上构建未训练模型、导出图，然后打开本地 Netron 页面，不会启动训练。
@@ -162,7 +162,7 @@ uv run --project . --extra inspect python -m cli.train --inspect --inspect-view 
 
 ```sh
 uv run --project . python -m cli.train \
-  --config configs/train/scene-trace.yaml --inspect --export-only
+  --config configs/train/scene-trace-20m.yaml --inspect --export-only
 ```
 
 聚合与原生算子视图都用小型示例输入展示 Scene、摘要拼接、Trace 与动作头之间的计算。
@@ -179,8 +179,8 @@ uv run --project . python -m cli.train \
 训练进程会显示 Rich 状态。也可以在另一个终端打开本地 Trackio 看板，或查看状态快照：
 
 ```sh
-uv run --project . python -m cli.train --config configs/train/scene-trace.yaml --dashboard
-uv run --project . python -m cli.train --config configs/train/scene-trace.yaml --status
+uv run --project . python -m cli.train --config configs/train/scene-trace-20m.yaml --dashboard
+uv run --project . python -m cli.train --config configs/train/scene-trace-20m.yaml --status
 ```
 
 Trackio 数据保存在本地。`--status` 不加载模型，也不能单凭快照判断进程是否仍在运行。
@@ -194,7 +194,7 @@ Trackio 数据保存在本地。`--status` 不加载模型，也不能单凭快�
 单独评估已有检查点：
 
 ```sh
-uv run --project . python -m cli.train --config configs/train/scene-trace.yaml --evaluate \
+uv run --project . python -m cli.train --config configs/train/scene-trace-20m.yaml --evaluate \
   --checkpoint .local/training/scene-trace/checkpoints/trace-epoch-0001.pt
 ```
 

@@ -162,7 +162,7 @@ class CacheEntry:
         payload_format = data.get('payload_format', 'jsonl')
         trace_tokens = data.get('trace_tokens')
         trace_layout = data.get('trace_layout')
-        if trace_layout not in (None, 'scene-action-v1'):
+        if trace_layout not in (None, 'scene-action-v1', 'fused-decision-v1'):
             raise ValueError('invalid cached Trace layout')
         if payload_format not in ('jsonl', 'arrays-v1'):
             raise ValueError('unsupported trajectory payload format')

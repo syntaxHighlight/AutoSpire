@@ -93,7 +93,7 @@ def test_gdn2_policy_packs_directly_without_dense_input_padding() -> None:
 def test_sequence_batches_action_object_projection_and_encoder_across_trajectories(bf16: bool) -> None:
     step = _step()
     model = _model(step)
-    memory = model.encode([[step], [step]])
+    memory = model.encode([[step, step], [step, step]])
     action_projection_calls: list[tuple[int, ...]] = []
     action_encoder_calls: list[tuple[int, ...]] = []
     projection_hook = model.action_head.objects.register_forward_hook(

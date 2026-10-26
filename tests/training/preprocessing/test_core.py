@@ -1167,7 +1167,7 @@ def test_legacy_arrays_reuse_admitted_evidence_and_convert_trace_lengths(cohort:
         store.set_metadata(connection, dict(versions=versions,
             index_fingerprint=index_fingerprint(store.records(connection))))
     dataset = load_dataset(cohort.config.output)
-    assert dataset.trace_lengths == (2, 2)
+    assert dataset.trace_lengths == (1, 1)
     assert dataset.train == (0, 1) and dataset.validation == ()
     assert len(cohort.calls) == calls
 
@@ -1278,8 +1278,8 @@ def test_legacy_conversion_reuses_lengths_and_preserves_validator_provenance(
     before = database.read_bytes()
     first = load_dataset(cohort.config.output)
     assert database.read_bytes() == before
-    assert first.trace_lengths == (2, 2)
-    sidecar = cohort.config.output / 'scene-action-index.json'
+    assert first.trace_lengths == (1, 1)
+    sidecar = cohort.config.output / 'fused-decision-index.json'
     provenance = sidecar.read_bytes()
     original_version = store.source_validation_version()
 
@@ -1339,7 +1339,7 @@ def test_legacy_conversion_rejects_corrupt_sidecar(cohort: Cohort, damage: str) 
         versions.pop('source_validation')
         store.set_metadata(connection, dict(versions=versions))
     load_dataset(cohort.config.output)
-    path = cohort.config.output / 'scene-action-index.json'
+    path = cohort.config.output / 'fused-decision-index.json'
     payload = json.loads(path.read_bytes())
     payload.pop('sha256')
     if damage in ('format', 'trace_layout'):
@@ -1358,7 +1358,7 @@ def test_legacy_conversion_rejects_corrupt_sidecar(cohort: Cohort, damage: str) 
     path.write_bytes(cache._json(dict(payload, sha256='0' * 64 if damage == 'checksum' else checksum)))
     damaged = path.read_bytes()
     for reader in (load_dataset, read_manifest):
-        with pytest.raises(ValueError, match='invalid scene/action conversion index'):
+        with pytest.raises(ValueError, match='invalid fused-decision conversion index'):
             reader(cohort.config.output)
     assert path.read_bytes() == damaged
 

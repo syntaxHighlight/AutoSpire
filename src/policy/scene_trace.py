@@ -44,11 +44,11 @@ from policy.crystal import CrystalEncoder, CrystalHead, CrystalLayout, prepare_c
 from policy.gdn2_trace import GDN2TraceBackbone
 from policy.packed_trace import pack_trace_rows
 from policy.query_buckets import QueryBucket, QueryScores, ScoreRow
-from policy.returns import trajectory_returns
+from policy.returns import trajectory_returns, trajectory_rewards
 from policy.scene_banks import SceneObjectBank
 from policy.tensor_batching import _pad_batch_rows, _pad_rows
 from policy.trace_backbone import TraceBackbone, TraceState, trace_backbone_config
-from policy.value import ValueHead, ValuePrediction, terminal_result
+from policy.value import ValueHead, ValuePrediction, ValueTransition, terminal_result
 from policy.value_buckets import ValueBucket
 
 # These are batching budgets, not limits on an individual legal scene. A scene
@@ -511,6 +511,9 @@ class SceneTracePolicy(nn.Module):
         self.action_head = ConditionalActionHead(action_d, d, config.effective_action_heads,
                                                 context_dimension=trace_d)
         self.action_encoder = CompleteActionEncoder(trace_d, input_dimension=action_d)
+        self.start_action = nn.Parameter(torch.empty(trace_d))
+        nn.init.normal_(self.start_action, std=trace_d ** -0.5)
+        self.decision_fusion = nn.Linear(2 * trace_d, trace_d, bias=False)
         self.crystal_encoder = CrystalEncoder(
             config.field_dimension or d, d, config.crystal_channels,
             attribute_dimension=config.attribute_dimension)
@@ -826,14 +829,6 @@ class SceneTracePolicy(nn.Module):
                       for row in resolved]
         return components, roles_by_action
 
-    def _action_inputs(self, memory: TraceMemory, scene: int, step: PolicyStep,
-                       action: tuple[str, ...], *, complete: bool) -> Tensor:
-        if not complete:
-            return memory.summaries.new_empty((0, self.policy_config.trace_dimension))
-        values, roles = self._action_components(memory, scene, step, action)
-        output: Tensor = self.action_encoder([values], [roles])
-        return output
-
     def _check_trace_length(self, length: int) -> None:
         if length > self.policy_config.max_trace_tokens:
             raise ProtocolError('trace resource limit exceeded; history was not truncated')
@@ -852,7 +847,7 @@ class SceneTracePolicy(nn.Module):
             component_roles = []
             action_steps = []
             for t, step in enumerate(steps):
-                if step.space.terminal or (prefix is not None and t == len(steps) - 1):
+                if step.space.terminal or t == len(steps) - 1 or steps[t + 1].space.terminal:
                     continue
                 if step.action is None:
                     raise ProtocolError('supervision requires an action')
@@ -865,7 +860,6 @@ class SceneTracePolicy(nn.Module):
                 encoded = self.action_encoder(components, component_roles)
                 completed = dict(zip(action_steps, encoded.unbind(0), strict=True))
         length = 0
-        map_version = None
         for t, step in enumerate(steps):
             if step.space.terminal:
                 if step.action not in (None, ()):
@@ -874,9 +868,10 @@ class SceneTracePolicy(nn.Module):
                     raise ProtocolError('cannot score a completed action')
                 continue
             scene = memory.scene_indices[batch][t]
-            vectors, map_version = self._scene_inputs(memory, scene, step, map_version)
-            pieces.append(vectors)
-            length += len(vectors)
+            vectors = memory._summary_rows[scene]
+            previous = self.start_action if t == 0 else completed[t - 1]
+            pieces.append(torch.cat((vectors, previous[None].to(vectors.dtype)), dim=-1))
+            length += 1
             last = t == len(steps) - 1
             action = prefix if prefix is not None and last else step.action
             if action is None:
@@ -894,11 +889,8 @@ class SceneTracePolicy(nn.Module):
                     raise ProtocolError('cannot score a completed action')
                 queries.append(_Query(batch, length - 1, scene, options,
                                       (batch, t, len(action)), action))
-            else:
-                pieces.append(completed[t][None])
-                length += 1
         self._check_trace_length(length)
-        return (torch.cat(pieces) if pieces else memory.summaries.new_empty(
+        return (self.decision_fusion(torch.cat(pieces)) if pieces else memory.summaries.new_empty(
             (0, self.policy_config.trace_dimension))), queries
 
     def _sequence(self, memory: TraceMemory, prefixes: Sequence[tuple[str, ...] | None] | None
@@ -906,9 +898,8 @@ class SceneTracePolicy(nn.Module):
         action_locations: list[tuple[int, int]] = []
         action_requests: list[tuple[int, PolicyStep, tuple[str, ...]]] = []
         for batch, steps in enumerate(memory.trajectories):
-            prefix = None if prefixes is None else prefixes[batch]
             for t, step in enumerate(steps):
-                if step.space.terminal or (prefix is not None and t == len(steps) - 1):
+                if step.space.terminal or t == len(steps) - 1 or steps[t + 1].space.terminal:
                     continue
                 if step.action is None:
                     raise ProtocolError('supervision requires an action')
@@ -1277,7 +1268,7 @@ class SceneTracePolicy(nn.Module):
                     strength=advantage_strength, temperature=advantage_temperature,
                     minimum=advantage_min_weight, maximum=advantage_max_weight)
                 for index, (b, length) in enumerate(zip(bucket.batches, bucket.lengths, strict=True)):
-                    for t, weight in enumerate(mixed[index, :length // 2].unbind()):
+                    for t, weight in enumerate(mixed[index, :length].unbind()):
                         weights[b, t] = weight
         one = log_probs.new_ones(())
         action_weight_sum = (torch.stack([weights.get(key, one) for key in sorted(active_actions)]).sum()
@@ -1301,19 +1292,36 @@ class SceneTracePolicy(nn.Module):
         return self.supervise(memory).loss
 
     def predict_values(self, memory: TraceMemory) -> tuple[ValuePrediction, ...]:
-        """Predict known Scene/Action positions, including an awaiting Scene.
-
-        Labels are not required. Terminal records never occupy a prediction
-        position, and a pending action has only its preceding Scene output.
-        """
+        """Predict one pre-action V per nonterminal decision, with or without labels."""
         prefixes = tuple(() if not steps[-1].space.terminal and steps[-1].action is None
                          else None for steps in memory.trajectories)
         hidden, _ = self._sequence(memory, prefixes)
-        lengths = [2 * sum(not step.space.terminal for step in steps) - int(
-            not steps[-1].space.terminal and steps[-1].action is None)
-            for steps in memory.trajectories]
+        lengths = [sum(not step.space.terminal for step in steps)
+                   for steps in memory.trajectories]
         return tuple(ValuePrediction(self.value_head(hidden[b, :length]).float())
                      for b, length in enumerate(lengths))
+
+    def predict_transitions(self, memory: TraceMemory) -> tuple[tuple[ValueTransition, ...], ...]:
+        """Expose observed rewards and aligned V without adding a TD training target."""
+        predictions = self.predict_values(memory)
+        rows = []
+        for steps, prediction in zip(memory.trajectories, predictions, strict=True):
+            rewards = trajectory_rewards(steps, self.vocabulary)
+            transitions = []
+            for index, value in enumerate(prediction.values.unbind()):
+                following = steps[index + 1] if index + 1 < len(steps) else None
+                observation = (following.array_scene if isinstance(following, ArrayTraceStep)
+                               else following.observation if following is not None else None)
+                terminated = bool(following is not None and following.space.terminal
+                                  and observation is not None
+                                  and terminal_result(observation, self.vocabulary) is not None)
+                next_value = (value.new_zeros(()) if terminated else
+                              prediction.values[index + 1] if index + 1 < len(prediction.values)
+                              else None)
+                transitions.append(ValueTransition(value, rewards[index], next_value,
+                                                   terminated, next_value is None))
+            rows.append(tuple(transitions))
+        return tuple(rows)
 
     def log_prob(self, memory: TraceMemory, actions: Sequence[tuple[str, ...]]) -> Tensor:
         """Recompute each current complete action with the same legal prefixes."""
@@ -1379,7 +1387,7 @@ class SceneTracePolicy(nn.Module):
                 completed[index][timestep] = value
         inputs = [self._sequence_row(memory, index, (), completed[index])[0] for index in active]
         for input_row in inputs:
-            self._check_trace_length(len(input_row) + 1)
+            self._check_trace_length(len(input_row))
         caches: list[TraceState] = []
         if use_cache and not self.training:
             caches = [self.trace.new_cache() for _ in active]
@@ -1395,12 +1403,6 @@ class SceneTracePolicy(nn.Module):
         decoded, log_probs = decode_actions(
             self, memory, [memory.scene_indices[index][-1] for index in active], hidden,
             sample=sample, generators=[None] * len(active))
-        components, roles = self._action_components_many(memory, [
-            (memory.scene_indices[index][-1], memory.trajectories[index][-1], action)
-            for index, action in zip(active, decoded, strict=True)])
-        encoded = self.action_encoder(components, roles)
-        if caches:
-            self.trace.incremental_batch([row[None, None] for row in encoded.unbind(0)], caches)
         for row, index in enumerate(active):
             result[index], probabilities[index] = decoded[row], log_probs[row]
         return result, probabilities
@@ -1469,10 +1471,6 @@ class SceneTracePolicy(nn.Module):
             cursor = structure.advance(cursor, token)
             prefix += (token,)
         structure.complete_command(cursor, revision=step.space.revision)
-        self._check_trace_length(context_length + 1)
-        action = self._action_inputs(memory, scene, step, prefix, complete=True)
-        if cache is not None:
-            self.trace.incremental(action[None], cache)
         return prefix, log_probability
 
     @torch.no_grad()
@@ -1495,37 +1493,36 @@ class SceneTracePolicy(nn.Module):
                 view = memory.prefix(trajectory, t + 1)
                 inputs, _ = self._sequence_row(view, 0, ())
                 result.append(self._decode_action(view, len(inputs), None, None))
-                if step.action is not None:
-                    teacher = self._action_inputs(memory, memory.scene_indices[trajectory][t],
-                                                  step, step.action, complete=True)
-                    self._check_trace_length(len(inputs) + len(teacher))
             return result
         cache = self.trace.new_cache()
-        map_version = None
+        # Resolve teacher actions against their original Scene in one batch.
+        requests = [(memory.scene_indices[trajectory][t], step, step.action)
+                    for t, step in enumerate(steps[:-1])
+                    if not step.space.terminal and step.action is not None
+                    and not steps[t + 1].space.terminal]
+        previous_actions: list[Tensor] = []
+        if requests:
+            components, roles = self._action_components_many(memory, requests)
+            previous_actions = list(self.action_encoder(components, roles).unbind(0))
         for t, step in enumerate(steps):
             if step.space.terminal:
                 result.append(())
                 continue
             scene = memory.scene_indices[trajectory][t]
-            inputs, map_version = self._scene_inputs(memory, scene, step, map_version)
-            self._check_trace_length(cache.length + len(inputs))
+            summary = memory._summary_rows[scene]
+            previous = self.start_action if t == 0 else previous_actions[t - 1]
+            inputs = self.decision_fusion(torch.cat((summary, previous[None].to(summary.dtype)), -1))
+            self._check_trace_length(cache.length + 1)
             hidden = self.trace.incremental(inputs[None], cache)
-            context_length = cache.length
-            with cache.transaction(commit=False):
-                result.append(self._decode_action(memory.prefix(trajectory, t + 1), context_length,
-                                                  cache, hidden))
-            if step.action is not None:
-                teacher = self._action_inputs(memory, scene, step, step.action, complete=True)
-                self._check_trace_length(cache.length + len(teacher))
-                if len(teacher):
-                    self.trace.incremental(teacher[None], cache)
+            result.append(self._decode_action(memory.prefix(trajectory, t + 1), cache.length,
+                                              None, hidden))
         return result
 
     def save_pretrained(self, directory: str | Path) -> None:
         path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)
         config = self.policy_config.to_dict()
-        config.update(architecture='scene-trace-v15', tensor_schema=schema_fingerprint(),
+        config.update(architecture='scene-trace-v16', tensor_schema=schema_fingerprint(),
                       trace_backbone=self.policy_config.trace_metadata())
         (path / 'config.json').write_text(json.dumps(config, indent=2) + '\n')
         torch.save(self.state_dict(), path / 'model.pt')
@@ -1539,7 +1536,7 @@ class SceneTracePolicy(nn.Module):
             key_dimension=raw.get('gdn2_key_dimension', 32),
             value_dimension=raw.get('gdn2_value_dimension', 32),
             chunk_size=raw.get('gdn2_chunk_size', 32))
-        if raw.pop('architecture', None) != 'scene-trace-v15' or (
+        if raw.pop('architecture', None) != 'scene-trace-v16' or (
             raw.pop('tensor_schema', None) != schema_fingerprint()
         ) or (
             raw.pop('trace_backbone', None) != expected_trace
@@ -1560,6 +1557,15 @@ class SceneTracePolicy(nn.Module):
         return model
 
 
+@dataclass(frozen=True)
+class _SessionDecision:
+    # Retain logical history and weight-version-local encodings for prefix crop.
+    step: TraceStep
+    action: Tensor
+    value: Tensor
+    map_version: MapVersion | None
+
+
 class PolicySession:
     """An independent game's history and random stream over frozen model weights."""
 
@@ -1574,10 +1580,53 @@ class PolicySession:
         self._weight_signature: tuple[object, ...] | None = None
         self._map_version: MapVersion | None = None
         self._terminal = False
+        self._previous_action: Tensor | None = None
+        self._value: Tensor | None = None
+        self._history: list[_SessionDecision] = []
 
     @property
     def history_length(self) -> int:
         return 0 if self._cache is None else self._cache.length
+
+    @property
+    def value(self) -> Tensor | None:
+        """Pre-action V from the last committed decision; terminal calls retain it."""
+        return self._value
+
+    def reset(self) -> None:
+        """Start a new game without carrying over its history or pending action."""
+        self._cache = None
+        self._weight_signature = None
+        self._map_version = None
+        self._terminal = False
+        self._previous_action = None
+        self._value = None
+        self._history.clear()
+
+    @torch.no_grad()
+    def crop(self, length: int) -> None:
+        """Retain a decision prefix and its last action for the next fused input.
+
+        GDN replays retained fused inputs; their boundary action information is
+        already embedded. Random draws are not rewound when explicitly branching.
+        """
+        if type(length) is not int or not 0 <= length <= self.history_length:
+            raise ProtocolError('session crop requires a retained decision prefix length')
+        if length == 0:
+            self.reset()
+            return
+        assert self._cache is not None
+        precision = self.precision or self.model.inference_precision
+        with torch.inference_mode(), torch.autocast(self.model.device.type, dtype=torch.bfloat16,
+                                                   enabled=precision == 'bf16'):
+            if self._weight_signature != self._model_signature():
+                raise ProtocolError('stale Trace cache; policy model weights or execution settings changed')
+            self._cache.crop(length)
+        del self._history[length:]
+        previous = self._history[-1]
+        self._previous_action, self._value = previous.action, previous.value
+        self._map_version = previous.map_version
+        self._terminal = False
 
     def _model_signature(self) -> tuple[object, ...]:
         device = self.model.device.type
@@ -1623,7 +1672,8 @@ class PolicySession:
         if any(session._terminal for session in sessions):
             raise ProtocolError('terminal policy session cannot accept another observation')
         snapshots = [(session._cache, session._weight_signature, session._map_version,
-                      session._terminal, session.generator.get_state()) for session in sessions]
+                      session._terminal, session._previous_action, session._value, len(session._history),
+                      session.generator.get_state()) for session in sessions]
         actions: list[tuple[str, ...]] = [()] * len(sessions)
         probabilities = torch.zeros(len(sessions), dtype=torch.float32, device=model.device)
         with torch.inference_mode(), torch.autocast(model.device.type, dtype=torch.bfloat16,
@@ -1653,9 +1703,16 @@ class PolicySession:
                             [[TraceStep(observations[index], spaces[index])] for index in active],
                             map_versions=[sessions[index]._map_version for index in active])
                         scenes = [row[0] for row in memory.scene_indices]
-                        inputs = [memory.summaries[scene][None] for scene in scenes]
+                        summaries = torch.stack([memory._summary_rows[scene][0] for scene in scenes])
+                        previous_rows = []
+                        for index in active:
+                            action = sessions[index]._previous_action
+                            previous_rows.append(model.start_action if action is None else action)
+                        previous = torch.stack(previous_rows)
+                        fused = model.decision_fusion(torch.cat((summaries, previous.to(summaries.dtype)), -1))
+                        inputs = [row[None, None] for row in fused.unbind(0)]
                         for cache, values in zip(caches, inputs, strict=True):
-                            model._check_trace_length(cache.length + values.shape[1] + 1)
+                            model._check_trace_length(cache.length + values.shape[1])
                         hidden = model.trace.incremental_batch(inputs, caches)
                         from policy.inference_decode import decode_actions
                         decoded, log_probs = decode_actions(
@@ -1665,22 +1722,29 @@ class PolicySession:
                                     for row, (scene, action) in enumerate(zip(scenes, decoded, strict=True))]
                         components, roles = model._action_components_many(memory, requests)
                         encoded = model.action_encoder(components, roles)
-                        model.trace.incremental_batch([row[None, None] for row in encoded.unbind(0)], caches)
+                        values = model.value_head(torch.cat([row[:, -1] for row in hidden])).float()
                         probabilities[torch.tensor(active, device=model.device)] = log_probs
                         for row, index in enumerate(active):
                             actions[index] = decoded[row]
+                            sessions[index]._previous_action = encoded[row]
+                            sessions[index]._value = values[row]
                             sessions[index]._map_version = memory.map_versions[row]
+                            sessions[index]._history.append(_SessionDecision(
+                                TraceStep(observations[index], spaces[index], decoded[row]),
+                                encoded[row], values[row], memory.map_versions[row]))
                             sessions[index]._weight_signature = signature
                     for index, space in enumerate(spaces):
                         sessions[index]._terminal = space.terminal
             except BaseException:
                 # Cancellation must restore RNG and newly allocated caches too;
                 # the original exception is always propagated to the caller.
-                for session, (previous_cache, weight_signature, version, terminal, random_state) in zip(
+                for session, (previous_cache, weight_signature, version, terminal, previous_action, value, history, random_state) in zip(
                     sessions, snapshots, strict=True,
                 ):
                     session._cache, session._weight_signature = previous_cache, weight_signature
                     session._map_version, session._terminal = version, terminal
+                    session._previous_action, session._value = previous_action, value
+                    del session._history[history:]
                     session.generator.set_state(random_state)
                 raise
         return actions, probabilities

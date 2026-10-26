@@ -62,6 +62,8 @@ def parameter_report(model: SceneTracePolicy,
             group = 'scene_transformer'
         elif name.startswith('scene.'):
             group = 'scene_structure_and_summaries'
+        elif name == 'start_action' or name.startswith('decision_fusion.'):
+            group = 'decision_input'
         elif name.startswith('trace.'):
             group = 'trace_transformer'
         elif name.startswith('action_encoder.'):

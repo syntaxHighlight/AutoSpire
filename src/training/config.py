@@ -96,7 +96,7 @@ LEGACY_CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
 }
 
 
-DEFAULT_CONFIG = Path("configs/train/scene-trace.yaml")
+DEFAULT_CONFIG = Path("configs/train/scene-trace-20m.yaml")
 
 
 def _compile_targets(value: object) -> list[str]:

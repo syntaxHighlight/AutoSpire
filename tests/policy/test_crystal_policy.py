@@ -130,7 +130,7 @@ def test_crystal_mixed_history_slots_and_ordinary_resume() -> None:
     assert result.action_count == 4
     result.loss.backward()
     assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
-    assert [len(row.values) for row in model.predict_values(memory)] == [4, 4]
+    assert [len(row.values) for row in model.predict_values(memory)] == [2, 2]
 
 
 def test_native_crystal_model_clicks_and_reward_resume() -> None:
@@ -179,7 +179,7 @@ def test_crystal_discard_probability_and_history() -> None:
     result = model.supervise(memory)
     torch.testing.assert_close(result.loss, -model.log_prob(memory, [action])[0])
     assert result.action_count == 1
-    assert model.predict_values(memory)[0].values.shape[0] == 2
+    assert model.predict_values(memory)[0].values.shape[0] == 1
 
 
 def test_crystal_lazy_scores_preserve_supervision_autocast() -> None:
