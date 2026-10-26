@@ -1,0 +1,819 @@
+{
+  "date": "2026-10-26",
+  "baseline_commit": "e2498ff",
+  "fix_commit": "e892586a7a0611a5bb4f40cb017b8e670e17305d",
+  "reference": "https://jonbarron.info/softmaxfix/",
+  "scope": "hard-label action CE and consistent action log probabilities; attention unchanged",
+  "runs": {
+    "before": {
+      "arm": "fused-v",
+      "seed": 20261026,
+      "source": "/private/tmp/autospire-softmax-before/src/policy/scene_trace.py",
+      "source_python_tree_sha256": "a948dc0ccf5bb07f003978c4f61c1a6c3e4734a3bb60751a36e5482a0abac454",
+      "torch": "2.14.1",
+      "device": "mps",
+      "precision": "bf16",
+      "config": {
+        "dimension": 32,
+        "heads": 4,
+        "scene_layers": 1,
+        "trace_layers": 1,
+        "summary_tokens": 2,
+        "max_entities": 4096,
+        "max_action_tokens": 512,
+        "max_trace_tokens": 32768,
+        "scene_loops": 1,
+        "trace_loops": 2,
+        "trace_heads": 8,
+        "trace_width": 64,
+        "field_dimension": 0,
+        "identity_embedding_dim": 8,
+        "category_embedding_dim": 8,
+        "number_embedding_dim": 8,
+        "attribute_dimension": 32,
+        "crystal_channels": 4,
+        "scene_ffn_dimension": 0,
+        "trace_ffn_dimension": 0,
+        "action_head_dimension": 32,
+        "action_heads": 4,
+        "value_head_dimension": 32,
+        "trace_backend": "gdn2",
+        "gdn2_heads": 4,
+        "gdn2_key_dimension": 16,
+        "gdn2_value_dimension": 16,
+        "gdn2_chunk_size": 32
+      },
+      "parameters": 615713,
+      "manifest_sha256": "ef4eff5207a843862b2b1eb4f9a37b929d3e5fed221443b00952a0077574fa24",
+      "optimizer": {
+        "name": "AdamW",
+        "lr": 0.0003,
+        "weight_decay": 0.01,
+        "clip": 1.0
+      },
+      "budget": {
+        "passes": 3,
+        "training_actions_per_pass": 236,
+        "train_trajectories": 4,
+        "validation_trajectories": 4
+      },
+      "initial": {
+        "train": {
+          "v_mse": 0.0056259905686602,
+          "v_mae": 0.07255762629210949,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.00035984009446110576,
+          "constant_mae": 0.01583339856006205,
+          "unweighted_action_ce": 1.853849878850973,
+          "choice_accuracy": 0.2602739726027397,
+          "complete_action_accuracy": 0.1650943396226415,
+          "branching_choices": 365,
+          "branching_actions": 212,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        },
+        "validation": {
+          "v_mse": 0.005796880926936865,
+          "v_mae": 0.07268213666975498,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.0005191786767682061,
+          "constant_mae": 0.02157512493431568,
+          "unweighted_action_ce": 1.9724344739726944,
+          "choice_accuracy": 0.2371967654986523,
+          "complete_action_accuracy": 0.18137254901960784,
+          "branching_choices": 371,
+          "branching_actions": 204,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        }
+      },
+      "passes": [
+        {
+          "pass_index": 1,
+          "advantage_strength": 0.0,
+          "objective": 1.7599505186080933,
+          "evaluation": {
+            "train": {
+              "v_mse": 0.001346504082903266,
+              "v_mae": 0.03237002668902278,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.00035984009446110576,
+              "constant_mae": 0.01583339856006205,
+              "unweighted_action_ce": 1.6042553163924307,
+              "choice_accuracy": 0.6109589041095891,
+              "complete_action_accuracy": 0.36792452830188677,
+              "branching_choices": 365,
+              "branching_actions": 212,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            },
+            "validation": {
+              "v_mse": 0.0014772219292353839,
+              "v_mae": 0.031225395388901234,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.0005191786767682061,
+              "constant_mae": 0.02157512493431568,
+              "unweighted_action_ce": 1.69973227557014,
+              "choice_accuracy": 0.5983827493261455,
+              "complete_action_accuracy": 0.35784313725490197,
+              "branching_choices": 371,
+              "branching_actions": 204,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            }
+          }
+        },
+        {
+          "pass_index": 2,
+          "advantage_strength": 0.0,
+          "objective": 1.545411616563797,
+          "evaluation": {
+            "train": {
+              "v_mse": 0.00038350107934093103,
+              "v_mae": 0.016267072409391403,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.00035984009446110576,
+              "constant_mae": 0.01583339856006205,
+              "unweighted_action_ce": 1.468318039516233,
+              "choice_accuracy": 0.6465753424657534,
+              "complete_action_accuracy": 0.41037735849056606,
+              "branching_choices": 365,
+              "branching_actions": 212,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            },
+            "validation": {
+              "v_mse": 0.0005239939491730183,
+              "v_mae": 0.021260063163936138,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.0005191786767682061,
+              "constant_mae": 0.02157512493431568,
+              "unweighted_action_ce": 1.5580320545271331,
+              "choice_accuracy": 0.601078167115903,
+              "complete_action_accuracy": 0.3431372549019608,
+              "branching_choices": 371,
+              "branching_actions": 204,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            }
+          }
+        },
+        {
+          "pass_index": 3,
+          "advantage_strength": 1.0,
+          "objective": 1.4331626892089844,
+          "evaluation": {
+            "train": {
+              "v_mse": 0.0003823099978035316,
+              "v_mae": 0.016189283691346645,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.00035984009446110576,
+              "constant_mae": 0.01583339856006205,
+              "unweighted_action_ce": 1.381609394865216,
+              "choice_accuracy": 0.6547945205479452,
+              "complete_action_accuracy": 0.42452830188679247,
+              "branching_choices": 365,
+              "branching_actions": 212,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            },
+            "validation": {
+              "v_mse": 0.00051951537898276,
+              "v_mae": 0.02140437765046954,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.0005191786767682061,
+              "constant_mae": 0.02157512493431568,
+              "unweighted_action_ce": 1.4891317404952704,
+              "choice_accuracy": 0.6172506738544474,
+              "complete_action_accuracy": 0.35784313725490197,
+              "branching_choices": 371,
+              "branching_actions": 204,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            }
+          }
+        }
+      ],
+      "training_memory": {
+        "process_lifetime_peak_rss_bytes": 2494414848
+      },
+      "performance": {
+        "full_update_seconds": [
+          1.9494469999917783,
+          0.5073421659762971,
+          0.528605957981199,
+          0.49500066600739956,
+          0.4204700000118464,
+          0.5340640829526819,
+          0.5384139580419287,
+          0.41334674996323884,
+          0.540914207987953,
+          0.4819529579835944,
+          0.5237399589968845,
+          0.6071689159725793
+        ],
+        "total_update_seconds": 7.540466621867381,
+        "actions_per_second": 93.89339353970448,
+        "updates_per_second": 1.5914134498254997,
+        "trace_positions_per_pass": 236,
+        "measured_scope": "encode + policy/value loss + backward + clip + AdamW + synchronize",
+        "compilation": "torch.compile disabled; first backward kernel use included in first update",
+        "excludes": "data disk reads, evaluation and engine I/O"
+      },
+      "memory_probe": {
+        "current_rss_bytes": 2442543104,
+        "physical_footprint_bytes": 2523630808,
+        "mps_allocated_bytes": 16643584,
+        "mps_driver_bytes": 138838016,
+        "process_lifetime_peak_rss_bytes": 2494414848,
+        "sampling_interval_seconds": 0.01,
+        "scope": "one separate discarded full update after evaluation",
+        "actions": 64
+      }
+    },
+    "after": {
+      "arm": "fused-v",
+      "seed": 20261026,
+      "source": "/Users/unlikely/projects/AutoSpire/.local/worktrees/fused-decision-trace/src/policy/scene_trace.py",
+      "source_python_tree_sha256": "3674ed8af263d165285ec61cf99a8a9799361994d492075e5dd8d8360481e1af",
+      "torch": "2.14.1",
+      "device": "mps",
+      "precision": "bf16",
+      "config": {
+        "dimension": 32,
+        "heads": 4,
+        "scene_layers": 1,
+        "trace_layers": 1,
+        "summary_tokens": 2,
+        "max_entities": 4096,
+        "max_action_tokens": 512,
+        "max_trace_tokens": 32768,
+        "scene_loops": 1,
+        "trace_loops": 2,
+        "trace_heads": 8,
+        "trace_width": 64,
+        "field_dimension": 0,
+        "identity_embedding_dim": 8,
+        "category_embedding_dim": 8,
+        "number_embedding_dim": 8,
+        "attribute_dimension": 32,
+        "crystal_channels": 4,
+        "scene_ffn_dimension": 0,
+        "trace_ffn_dimension": 0,
+        "action_head_dimension": 32,
+        "action_heads": 4,
+        "value_head_dimension": 32,
+        "trace_backend": "gdn2",
+        "gdn2_heads": 4,
+        "gdn2_key_dimension": 16,
+        "gdn2_value_dimension": 16,
+        "gdn2_chunk_size": 32
+      },
+      "parameters": 615713,
+      "manifest_sha256": "ef4eff5207a843862b2b1eb4f9a37b929d3e5fed221443b00952a0077574fa24",
+      "optimizer": {
+        "name": "AdamW",
+        "lr": 0.0003,
+        "weight_decay": 0.01,
+        "clip": 1.0
+      },
+      "budget": {
+        "passes": 3,
+        "training_actions_per_pass": 236,
+        "train_trajectories": 4,
+        "validation_trajectories": 4
+      },
+      "initial": {
+        "train": {
+          "v_mse": 0.005625278456136584,
+          "v_mae": 0.07255634665489197,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.00035984009446110576,
+          "constant_mae": 0.01583339856006205,
+          "unweighted_action_ce": 1.8538271706059295,
+          "choice_accuracy": 0.2547945205479452,
+          "complete_action_accuracy": 0.1650943396226415,
+          "branching_choices": 365,
+          "branching_actions": 212,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        },
+        "validation": {
+          "v_mse": 0.00579411571379751,
+          "v_mae": 0.07265895791351795,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.0005191786767682061,
+          "constant_mae": 0.02157512493431568,
+          "unweighted_action_ce": 1.9726220299215877,
+          "choice_accuracy": 0.23450134770889489,
+          "complete_action_accuracy": 0.18137254901960784,
+          "branching_choices": 371,
+          "branching_actions": 204,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        }
+      },
+      "passes": [
+        {
+          "pass_index": 1,
+          "advantage_strength": 0.0,
+          "objective": 1.759877622127533,
+          "evaluation": {
+            "train": {
+              "v_mse": 0.0013452177518047392,
+              "v_mae": 0.03235012060031295,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.00035984009446110576,
+              "constant_mae": 0.01583339856006205,
+              "unweighted_action_ce": 1.6044187365837816,
+              "choice_accuracy": 0.6136986301369863,
+              "complete_action_accuracy": 0.3632075471698113,
+              "branching_choices": 365,
+              "branching_actions": 212,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            },
+            "validation": {
+              "v_mse": 0.0014770854613743722,
+              "v_mae": 0.03121722536161542,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.0005191786767682061,
+              "constant_mae": 0.02157512493431568,
+              "unweighted_action_ce": 1.6994796453737746,
+              "choice_accuracy": 0.6037735849056604,
+              "complete_action_accuracy": 0.36764705882352944,
+              "branching_choices": 371,
+              "branching_actions": 204,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            }
+          }
+        },
+        {
+          "pass_index": 2,
+          "advantage_strength": 0.0,
+          "objective": 1.5453993082046509,
+          "evaluation": {
+            "train": {
+              "v_mse": 0.00038331323958118446,
+              "v_mae": 0.016263693571090698,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.00035984009446110576,
+              "constant_mae": 0.01583339856006205,
+              "unweighted_action_ce": 1.468219037325877,
+              "choice_accuracy": 0.6383561643835617,
+              "complete_action_accuracy": 0.4009433962264151,
+              "branching_choices": 365,
+              "branching_actions": 212,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            },
+            "validation": {
+              "v_mse": 0.0005229236048762687,
+              "v_mae": 0.021246731746941805,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.0005191786767682061,
+              "constant_mae": 0.02157512493431568,
+              "unweighted_action_ce": 1.5582008361816406,
+              "choice_accuracy": 0.5876010781671159,
+              "complete_action_accuracy": 0.31862745098039214,
+              "branching_choices": 371,
+              "branching_actions": 204,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            }
+          }
+        },
+        {
+          "pass_index": 3,
+          "advantage_strength": 1.0,
+          "objective": 1.43335422873497,
+          "evaluation": {
+            "train": {
+              "v_mse": 0.0003828763437923044,
+              "v_mae": 0.016191450878977776,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.00035984009446110576,
+              "constant_mae": 0.01583339856006205,
+              "unweighted_action_ce": 1.3815123000234928,
+              "choice_accuracy": 0.6410958904109589,
+              "complete_action_accuracy": 0.4009433962264151,
+              "branching_choices": 365,
+              "branching_actions": 212,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            },
+            "validation": {
+              "v_mse": 0.0005188924405956641,
+              "v_mae": 0.021391928661614656,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.0005191786767682061,
+              "constant_mae": 0.02157512493431568,
+              "unweighted_action_ce": 1.489343755385455,
+              "choice_accuracy": 0.6172506738544474,
+              "complete_action_accuracy": 0.35784313725490197,
+              "branching_choices": 371,
+              "branching_actions": 204,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            }
+          }
+        }
+      ],
+      "training_memory": {
+        "process_lifetime_peak_rss_bytes": 2173288448
+      },
+      "performance": {
+        "full_update_seconds": [
+          2.225023874954786,
+          0.6316791669814847,
+          0.5323370000114664,
+          0.6692209159955382,
+          0.6035973749822006,
+          0.5335199170513079,
+          0.49056645802920684,
+          0.45309008401818573,
+          0.48332641599699855,
+          0.4491535409470089,
+          0.4375612920266576,
+          0.44589604099746794
+        ],
+        "total_update_seconds": 7.9549720819923095,
+        "actions_per_second": 89.0009408835892,
+        "updates_per_second": 1.5084905234506643,
+        "trace_positions_per_pass": 236,
+        "measured_scope": "encode + policy/value loss + backward + clip + AdamW + synchronize",
+        "compilation": "torch.compile disabled; first backward kernel use included in first update",
+        "excludes": "data disk reads, evaluation and engine I/O"
+      },
+      "memory_probe": {
+        "current_rss_bytes": 1929445376,
+        "physical_footprint_bytes": 2483752080,
+        "mps_allocated_bytes": 16388608,
+        "mps_driver_bytes": 137871360,
+        "process_lifetime_peak_rss_bytes": 2173288448,
+        "sampling_interval_seconds": 0.01,
+        "scope": "one separate discarded full update after evaluation",
+        "actions": 64
+      }
+    },
+    "final": {
+      "arm": "fused-v",
+      "seed": 20261026,
+      "source": "/Users/unlikely/projects/AutoSpire/.local/worktrees/fused-decision-trace/src/policy/scene_trace.py",
+      "source_python_tree_sha256": "f89e1b770566bb1c2006e989ec5c9c4aa10905eb958a24a8adf19f512586116b",
+      "torch": "2.14.1",
+      "device": "mps",
+      "precision": "bf16",
+      "config": {
+        "dimension": 32,
+        "heads": 4,
+        "scene_layers": 1,
+        "trace_layers": 1,
+        "summary_tokens": 2,
+        "max_entities": 4096,
+        "max_action_tokens": 512,
+        "max_trace_tokens": 32768,
+        "scene_loops": 1,
+        "trace_loops": 2,
+        "trace_heads": 8,
+        "trace_width": 64,
+        "field_dimension": 0,
+        "identity_embedding_dim": 8,
+        "category_embedding_dim": 8,
+        "number_embedding_dim": 8,
+        "attribute_dimension": 32,
+        "crystal_channels": 4,
+        "scene_ffn_dimension": 0,
+        "trace_ffn_dimension": 0,
+        "action_head_dimension": 32,
+        "action_heads": 4,
+        "value_head_dimension": 32,
+        "trace_backend": "gdn2",
+        "gdn2_heads": 4,
+        "gdn2_key_dimension": 16,
+        "gdn2_value_dimension": 16,
+        "gdn2_chunk_size": 32
+      },
+      "parameters": 615713,
+      "manifest_sha256": "ef4eff5207a843862b2b1eb4f9a37b929d3e5fed221443b00952a0077574fa24",
+      "optimizer": {
+        "name": "AdamW",
+        "lr": 0.0003,
+        "weight_decay": 0.01,
+        "clip": 1.0
+      },
+      "budget": {
+        "passes": 3,
+        "training_actions_per_pass": 236,
+        "train_trajectories": 4,
+        "validation_trajectories": 4
+      },
+      "initial": {
+        "train": {
+          "v_mse": 0.005625171470455825,
+          "v_mae": 0.07255400717258453,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.00035984009446110576,
+          "constant_mae": 0.01583339856006205,
+          "unweighted_action_ce": 1.8538898611968417,
+          "choice_accuracy": 0.25753424657534246,
+          "complete_action_accuracy": 0.1650943396226415,
+          "branching_choices": 365,
+          "branching_actions": 212,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        },
+        "validation": {
+          "v_mse": 0.005791402654722333,
+          "v_mae": 0.07264043763279915,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.0005191786767682061,
+          "constant_mae": 0.02157512493431568,
+          "unweighted_action_ce": 1.9725809284285003,
+          "choice_accuracy": 0.23450134770889489,
+          "complete_action_accuracy": 0.18137254901960784,
+          "branching_choices": 371,
+          "branching_actions": 204,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        }
+      },
+      "passes": [
+        {
+          "pass_index": 1,
+          "advantage_strength": 0.0,
+          "objective": 1.7598116397857666,
+          "evaluation": {
+            "train": {
+              "v_mse": 0.0013477214670274407,
+              "v_mae": 0.03239176794886589,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.00035984009446110576,
+              "constant_mae": 0.01583339856006205,
+              "unweighted_action_ce": 1.604206625020729,
+              "choice_accuracy": 0.6191780821917808,
+              "complete_action_accuracy": 0.37264150943396224,
+              "branching_choices": 365,
+              "branching_actions": 212,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            },
+            "validation": {
+              "v_mse": 0.0014779172779526561,
+              "v_mae": 0.031235856469720602,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.0005191786767682061,
+              "constant_mae": 0.02157512493431568,
+              "unweighted_action_ce": 1.699716231402229,
+              "choice_accuracy": 0.5956873315363881,
+              "complete_action_accuracy": 0.35294117647058826,
+              "branching_choices": 371,
+              "branching_actions": 204,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            }
+          }
+        },
+        {
+          "pass_index": 2,
+          "advantage_strength": 0.0,
+          "objective": 1.5455313622951508,
+          "evaluation": {
+            "train": {
+              "v_mse": 0.000383836159016937,
+              "v_mae": 0.016284100711345673,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.00035984009446110576,
+              "constant_mae": 0.01583339856006205,
+              "unweighted_action_ce": 1.468116508339936,
+              "choice_accuracy": 0.6438356164383562,
+              "complete_action_accuracy": 0.41509433962264153,
+              "branching_choices": 365,
+              "branching_actions": 212,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            },
+            "validation": {
+              "v_mse": 0.0005234010677668266,
+              "v_mae": 0.021247785538434982,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.0005191786767682061,
+              "constant_mae": 0.02157512493431568,
+              "unweighted_action_ce": 1.557809081732058,
+              "choice_accuracy": 0.601078167115903,
+              "complete_action_accuracy": 0.3382352941176471,
+              "branching_choices": 371,
+              "branching_actions": 204,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            }
+          }
+        },
+        {
+          "pass_index": 3,
+          "advantage_strength": 1.0,
+          "objective": 1.4329670369625092,
+          "evaluation": {
+            "train": {
+              "v_mse": 0.000381584744900465,
+              "v_mae": 0.016156590776517987,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.00035984009446110576,
+              "constant_mae": 0.01583339856006205,
+              "unweighted_action_ce": 1.3818364773156508,
+              "choice_accuracy": 0.6356164383561644,
+              "complete_action_accuracy": 0.3867924528301887,
+              "branching_choices": 365,
+              "branching_actions": 212,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            },
+            "validation": {
+              "v_mse": 0.0005203621694818139,
+              "v_mae": 0.021424777805805206,
+              "constant_prediction": 0.026867485254083487,
+              "constant_mse": 0.0005191786767682061,
+              "constant_mae": 0.02157512493431568,
+              "unweighted_action_ce": 1.4892789055319393,
+              "choice_accuracy": 0.6307277628032345,
+              "complete_action_accuracy": 0.37254901960784315,
+              "branching_choices": 371,
+              "branching_actions": 204,
+              "value_reduction": "equal trajectory means",
+              "action_reduction": "sum choice CE / complete actions containing a choice"
+            }
+          }
+        }
+      ],
+      "training_memory": {
+        "process_lifetime_peak_rss_bytes": 2114945024
+      },
+      "performance": {
+        "full_update_seconds": [
+          2.069473374984227,
+          0.5399975829641335,
+          0.45192224998027086,
+          0.5052693750476465,
+          0.41884916700655594,
+          0.3689174170140177,
+          0.4260086659924127,
+          0.4567054169601761,
+          0.42745058395667,
+          0.44368433399358764,
+          0.42294533300446346,
+          0.4214299159939401
+        ],
+        "total_update_seconds": 6.952653416898102,
+        "actions_per_second": 101.83162564658248,
+        "updates_per_second": 1.7259597567217368,
+        "trace_positions_per_pass": 236,
+        "measured_scope": "encode + policy/value loss + backward + clip + AdamW + synchronize",
+        "compilation": "torch.compile disabled; first backward kernel use included in first update",
+        "excludes": "data disk reads, evaluation and engine I/O"
+      },
+      "memory_probe": {
+        "current_rss_bytes": 1744158720,
+        "physical_footprint_bytes": 2467220672,
+        "mps_allocated_bytes": 17711616,
+        "mps_driver_bytes": 129482752,
+        "process_lifetime_peak_rss_bytes": 2114945024,
+        "sampling_interval_seconds": 0.01,
+        "scope": "one separate discarded full update after evaluation",
+        "actions": 64
+      }
+    }
+  },
+  "run_notes": {
+    "before": "original numerical formulas on fused architecture",
+    "after": "initial stable implementation, before the equivalent finite-reduction merge; not the final source",
+    "final": "final e892586 source; all full-update runs disable torch.compile and use the same 12-update budget"
+  },
+  "valid_compiled_microbenchmark": [
+    {
+      "device": "mps",
+      "torch": "2.14.1",
+      "cpu_threads": 2
+    },
+    {
+      "shape": [
+        128,
+        32
+      ],
+      "mode": "compiled",
+      "function": "original",
+      "forward_backward_us": 252.18750000931323,
+      "trials_us": [
+        315.83665986545384,
+        252.18750000931323,
+        166.33416060358286
+      ]
+    },
+    {
+      "shape": [
+        128,
+        32
+      ],
+      "mode": "compiled",
+      "function": "fixed",
+      "forward_backward_us": 193.59418074600399,
+      "trials_us": [
+        208.66331993602216,
+        193.59418074600399,
+        157.23415999673307
+      ]
+    },
+    {
+      "shape": [
+        128,
+        128
+      ],
+      "mode": "compiled",
+      "function": "original",
+      "forward_backward_us": 145.93917992897332,
+      "trials_us": [
+        161.03249974548817,
+        122.93666019104421,
+        145.93917992897332
+      ]
+    },
+    {
+      "shape": [
+        128,
+        128
+      ],
+      "mode": "compiled",
+      "function": "fixed",
+      "forward_backward_us": 268.64249957725406,
+      "trials_us": [
+        413.4483402594924,
+        253.8483205717057,
+        268.64249957725406
+      ]
+    },
+    {
+      "shape": [
+        1,
+        16
+      ],
+      "mode": "compiled",
+      "function": "original",
+      "forward_backward_us": 167.00834035873413,
+      "trials_us": [
+        141.92668022587895,
+        171.55749956145883,
+        167.00834035873413
+      ]
+    },
+    {
+      "shape": [
+        1,
+        16
+      ],
+      "mode": "compiled",
+      "function": "fixed",
+      "forward_backward_us": 177.6300009805709,
+      "trials_us": [
+        306.70749954879284,
+        172.0075006596744,
+        177.6300009805709
+      ]
+    },
+    {
+      "shape": [
+        8,
+        16
+      ],
+      "mode": "compiled",
+      "function": "original",
+      "forward_backward_us": 152.35165948979557,
+      "trials_us": [
+        152.35165948979557,
+        159.7824995405972,
+        137.37665954977274
+      ]
+    },
+    {
+      "shape": [
+        8,
+        16
+      ],
+      "mode": "compiled",
+      "function": "fixed",
+      "forward_backward_us": 280.6525002233684,
+      "trials_us": [
+        290.53166043013334,
+        177.1249994635582,
+        280.6525002233684
+      ]
+    }
+  ],
+  "microbenchmark_source": "from __future__ import annotations\n\nimport argparse\nimport json\nimport statistics\nimport time\nfrom collections.abc import Callable\n\nimport torch\nfrom torch import Tensor\nfrom torch.nn import functional as F\n\nfrom policy.action_numerics import action_cross_entropy\n\n\ndef original(logits: Tensor, targets: Tensor, legal: Tensor) -> Tensor:\n    return F.cross_entropy(logits.float().masked_fill(~legal, -float('inf')), targets,\n                           reduction='none')\n\n\ndef main() -> None:\n    parser = argparse.ArgumentParser()\n    parser.add_argument('--device', choices=('cpu', 'mps'), default='cpu')\n    parser.add_argument('--compiled-only', action='store_true')\n    args = parser.parse_args()\n    device = args.device\n    torch.set_num_threads(2)\n    torch.manual_seed(113)\n    if device == 'mps':\n        assert torch.backends.mps.is_available()\n\n    def synchronize() -> None:\n        if device == 'mps':\n            torch.mps.synchronize()\n\n    print(json.dumps({'device': device, 'torch': torch.__version__, 'cpu_threads': 2}), flush=True)\n    for rows, width in ((128, 32), (128, 128), (1, 16), (8, 16)):\n        source = torch.randn(rows, width, device=device)\n        counts = torch.arange(rows, device=device) % (width - 1) + 2\n        legal = torch.arange(width, device=device)[None] < counts[:, None]\n        targets = (counts // 2).long()\n        source[:, 0] += 3.\n        for compiled in ((True,) if args.compiled_only else (False, True)):\n            for name, function in (('original', original), ('fixed', action_cross_entropy)):\n                if compiled:\n                    function = torch.compile(function, backend='inductor', fullgraph=True,\n                        options={'comprehensive_padding': False} if device == 'mps' else None)\n                logits = source.detach().clone().requires_grad_()\n\n                def step() -> None:\n                    loss = function(logits, targets, legal)\n                    torch.autograd.grad(loss.sum(), logits)\n\n                for _ in range(5):\n                    step()\n                synchronize()\n                batches = 100 if device == 'cpu' else 50\n                timings = []\n                for _ in range(3):\n                    synchronize()\n                    start = time.perf_counter()\n                    for _ in range(batches):\n                        step()\n                    synchronize()\n                    timings.append((time.perf_counter() - start) * 1e6 / batches)\n                print(json.dumps({'shape': [rows, width], 'mode': 'compiled' if compiled else 'eager',\n                    'function': name, 'forward_backward_us': statistics.median(timings),\n                    'trials_us': timings}), flush=True)\n        torch._dynamo.reset()\n\n\nif __name__ == '__main__':\n    main()\n",
+  "limitations": [
+    "Single initialization seed and short update runs; not a statistical speed estimate.",
+    "Small model and short complete defeat trajectories, not the 20m production model.",
+    "MPS was exclusive but CPU host load was not rigorously isolated across runs.",
+    "Earlier MPS compiled measurements before the stable log1p lowering workaround are invalid and excluded.",
+    "No new engine quality evaluation or long training for this numeric follow-up."
+  ]
+}
