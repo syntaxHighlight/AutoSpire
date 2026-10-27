@@ -1,14 +1,19 @@
 """Bounded staged training and resume through the public workflow boundary."""
 
 import argparse
+import json
+from collections.abc import Callable
 from pathlib import Path
 
+import pytest
 import torch
 
 from encoding.tensors import Vocabulary
 from monitoring.terminal import TrainingUI
+from policy.scene_trace import SceneTracePolicy
 from training.config import parse_args
 from training.data.dataset import TraceDataset
+from training.evaluation import EvaluationReport, GameResult
 from training.model_setup import model_config
 
 
@@ -69,11 +74,201 @@ def _fixture(directory: Path) -> tuple[argparse.Namespace, TraceDataset]:
         'training.loader.workers': '0', 'training.loader.jit': 'off', 'optimizer.name': 'adamw',
         'lr_schedule.name': 'constant', 'logging.trackio': 'false', 'logging.tensorboard': 'false',
         'evaluation.enabled': 'false', 'checkpoint.every_updates': '1',
+        'runtime.memory_guard.soft_gib': '0', 'runtime.memory_guard.hard_gib': '0',
     }
     arguments = ['--config', 'configs/train/flow-iql.yaml']
     for key, value in values.items():
         arguments.extend(('--set', f'{key}={value}'))
     return parse_args(arguments), datasets
+
+
+def _assert_checkpoint_value_equal(left: object, right: object) -> None:
+    if isinstance(left, torch.Tensor) and isinstance(right, torch.Tensor):
+        torch.testing.assert_close(left, right, rtol=0, atol=0)
+    elif isinstance(left, dict) and isinstance(right, dict):
+        assert left.keys() == right.keys()
+        for key in left:
+            _assert_checkpoint_value_equal(left[key], right[key])
+    elif isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        assert len(left) == len(right)
+        for a, b in zip(left, right, strict=True):
+            _assert_checkpoint_value_equal(a, b)
+    else:
+        assert left == right
+
+
+@pytest.mark.parametrize(('low_readings', 'stage', 'update_index', 'global_updates'), [
+    (0, 'bc', 0, 0), (2, 'bc', 1, 1), (10, 'joint', 1, 4), (8, 'joint', 0, 3),
+])
+def test_memory_hard_stop_after_update_or_stage_resumes_exactly(
+    tmp_path: Path, low_readings: int, stage: str, update_index: int, global_updates: int,
+) -> None:
+    from training.flow_iql import train
+    from training.memory_guard import GIB, MemoryGuard
+
+    args, inputs = _fixture(tmp_path)
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
+    baseline = torch.load(args.output / 'checkpoints/flow-iql-latest.pt', weights_only=True)
+    args.output = tmp_path / 'protected'
+    args.memory_guard_soft_gib, args.memory_guard_hard_gib = 16., 20.
+    readings = iter([GIB] * low_readings + [21 * GIB, 21 * GIB])
+    guard = MemoryGuard(soft_gib=16, hard_gib=20, device='cpu',
+                        read_memory=lambda: {'physical_footprint_bytes': next(readings)},
+                        cleanup=lambda: None)
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'),
+                 memory_guard=guard) == 130
+    pending = torch.load(args.output / 'checkpoints/flow-iql-latest.pt', weights_only=True)
+    assert (pending['stage'], pending['update_index'], pending['global_updates']) == (
+        stage, update_index, global_updates)
+    if stage == 'joint':
+        assert pending['ema']['_extra_state']['update_count'] == update_index
+    args.resume = 'latest'
+    args.memory_guard_soft_gib = args.memory_guard_hard_gib = 0.
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
+    resumed = torch.load(args.output / 'checkpoints/flow-iql-latest.pt', weights_only=True)
+    for key in ('model', 'ema', 'optimizers', 'schedulers', 'rng', 'python_rng', 'flow_rng',
+                'completed_stages', 'global_updates', 'validations', 'signature'):
+        _assert_checkpoint_value_equal(baseline[key], resumed[key])
+
+
+def test_memory_hard_stop_in_development_replays_uncommitted_validation(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from training.flow_iql import train
+    from training.memory_guard import GIB, MemoryGuard
+
+    args, inputs = _fixture(tmp_path)
+    inputs = replace(inputs, train=(0,), validation=(1,))
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
+    baseline = torch.load(args.output / 'checkpoints/flow-iql-latest.pt', weights_only=True)
+    args.output = tmp_path / 'protected-dev'
+    readings = iter([GIB] * 5 + [21 * GIB, 21 * GIB])
+    guard = MemoryGuard(soft_gib=16, hard_gib=20, device='cpu',
+                        read_memory=lambda: {'physical_footprint_bytes': next(readings)},
+                        cleanup=lambda: None)
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'),
+                 memory_guard=guard) == 130
+    pending = torch.load(args.output / 'checkpoints/flow-iql-latest.pt', weights_only=True)
+    assert (pending['stage'], pending['epoch'], pending['global_updates']) == ('bc', 1, 1)
+    assert pending['completed_stages'] == pending['validations'] == []
+    assert not (args.output / 'bc-development.json').exists()
+    event = json.loads((args.output / 'memory-guard.jsonl').read_text())
+    assert event['boundary'] == 'after_development_trajectory' and event['trigger'] == 'hard'
+    assert event['before_bytes'] == event['after_bytes'] == 21 * GIB
+    assert event['reclaimed_bytes'] == 0 and event['hard_stop'] is True
+    args.resume = 'latest'
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
+    resumed = torch.load(args.output / 'checkpoints/flow-iql-latest.pt', weights_only=True)
+    for key in ('model', 'ema', 'optimizers', 'schedulers', 'rng', 'python_rng', 'flow_rng',
+                'completed_stages', 'global_updates', 'validations'):
+        _assert_checkpoint_value_equal(baseline[key], resumed[key])
+
+
+@pytest.mark.parametrize('fail_ui', [False, True])
+def test_memory_guard_log_io_failure_still_checkpoints_last_complete_update(
+    tmp_path: Path, fail_ui: bool,
+) -> None:
+    from training.flow_iql import train
+    from training.memory_guard import GIB, MemoryGuard
+
+    args, inputs = _fixture(tmp_path)
+    # Simulate an unwritable event log without making checkpoints unwritable.
+    (args.output / 'memory-guard.jsonl').mkdir(parents=True)
+    readings = iter([GIB, GIB, 21 * GIB, 21 * GIB])
+    guard = MemoryGuard(soft_gib=16, hard_gib=20, device='cpu',
+                        read_memory=lambda: {'physical_footprint_bytes': next(readings)},
+                        cleanup=lambda: None)
+    class UnwritableLogUI(TrainingUI):
+        def log(self, message: str) -> None:
+            raise OSError('UI log storage unavailable')
+
+    ui = UnwritableLogUI() if fail_ui else TrainingUI()
+    assert train(args, inputs, ui, run_hashes=('closed', 'unknown'),
+                 memory_guard=guard) == 130
+    pending = torch.load(args.output / 'checkpoints/flow-iql-latest.pt', weights_only=True)
+    assert pending['global_updates'] == pending['update_index'] == len(pending['history']) == 1
+    assert pending['stage'] == 'bc' and pending['phase'] == 'training'
+
+
+class _JournaledGames:
+    """Native evaluation boundary: persist a result before calling progress, always close."""
+
+    def __init__(self) -> None:
+        self.pressured = False
+        self.starts = 0
+        self.closed = 0
+
+    def run(
+        self, args: argparse.Namespace, model: SceneTracePolicy, ui: TrainingUI, *,
+        epoch: int, engine_identity: str, round_index: int = 1, global_step: int | None = None,
+        on_progress: Callable[[EvaluationReport, int], None] | None = None,
+    ) -> dict[str, object]:
+        journal = args.output / 'fake-game-journal.json'
+        if not journal.exists():
+            self.starts += 1
+            journal.write_text('{"completed_games": 1}')
+        self.pressured = True
+        try:
+            if on_progress is not None:
+                on_progress(EvaluationReport('fixture', (
+                    GameResult('IRONCLAD', 'fixture', 'victory', 1, .1, 1, 1, 0),
+                ), 1, ('IRONCLAD',)), 0)
+            return {'complete': True, 'global_step': global_step}
+        finally:
+            self.closed += 1
+
+
+def test_game_progress_memory_stop_resumes_evaluation_without_repeating_training(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from training import game_evaluation
+    from training.flow_iql import train
+    from training.memory_guard import GIB, MemoryGuard
+
+    args, inputs = _fixture(tmp_path)
+    args.eval_enabled = True
+    games = _JournaledGames()
+    monkeypatch.setattr(game_evaluation, 'prepare_engine', lambda _args: 'fixture-engine')
+    monkeypatch.setattr(game_evaluation, 'run_games', games.run)
+    guard = MemoryGuard(soft_gib=16, hard_gib=20, device='cpu', cleanup=lambda: None,
+                        read_memory=lambda: {'physical_footprint_bytes':
+                                             (21 if games.pressured else 1) * GIB})
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'),
+                 memory_guard=guard) == 130
+    path = args.output / 'checkpoints/flow-iql-latest.pt'
+    pending = torch.load(path, weights_only=True)
+    assert pending['phase'] == 'evaluation' and pending['stage'] == 'complete'
+    assert pending['global_updates'] == 5 and games.starts == games.closed == 1
+    args.resume = 'latest'
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
+    resumed = torch.load(path, weights_only=True)
+    assert resumed['phase'] == 'complete' and games.starts == 1 and games.closed == 2
+    for key in ('model', 'ema', 'optimizers', 'schedulers', 'rng', 'python_rng', 'flow_rng',
+                'global_updates', 'history'):
+        _assert_checkpoint_value_equal(pending[key], resumed[key])
+
+
+def test_independent_game_progress_memory_stop_preserves_training_checkpoint_and_journal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from training import game_evaluation
+    from training.flow_iql import evaluate_checkpoint, train
+    from training.memory_guard import GIB, MemoryGuard
+
+    args, inputs = _fixture(tmp_path)
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
+    path = args.output / 'checkpoints/flow-iql-latest.pt'
+    original = path.read_bytes()
+    games = _JournaledGames()
+    monkeypatch.setattr(game_evaluation, 'prepare_engine', lambda _args: 'fixture-engine')
+    monkeypatch.setattr(game_evaluation, 'run_games', games.run)
+    guard = MemoryGuard(soft_gib=16, hard_gib=20, device='cpu', cleanup=lambda: None,
+                        read_memory=lambda: {'physical_footprint_bytes':
+                                             (21 if games.pressured else 1) * GIB})
+    assert evaluate_checkpoint(args, inputs, TrainingUI(), memory_guard=guard) == 130
+    assert path.read_bytes() == original and games.starts == games.closed == 1
+    assert evaluate_checkpoint(args, inputs, TrainingUI()) == 0
+    assert path.read_bytes() == original and games.starts == 1 and games.closed == 2
 
 
 def test_flow_iql_three_stages_and_resume_preserve_parameters_and_random_stream(tmp_path: Path) -> None:
