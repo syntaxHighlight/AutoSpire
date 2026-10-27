@@ -50,8 +50,8 @@ uv run --project . python -m cli.train --config configs/train/scene-trace-20m.ya
 `--resume latest` 控制续训，`--evaluate --checkpoint /path/to/checkpoint.pt` 控制独立评估；
 它们继续使用专用操作参数。
 
-当前示例 YAML 的 Scene 宽度 d=128、摘要数 K=4，普通场景摘要拼成 D=512 的 Trace token。
-Scene 为2层、4头、repeats=1；GDN-2 Trace 为1层、8个内部头、repeats=4。FFN 派生宽度分别为344和1368。
+当前示例 YAML 的 Scene 宽度 d=192、摘要数 K=4，普通场景摘要拼成 D=768 的 Trace token。
+Scene 为4层、4头、repeats=2；GDN-2 Trace 为1层、8个内部头、repeats=4。FFN 派生宽度分别为512和2048。
 `model.scene.ffn_width`、`model.trace.ffn_width` 为 `auto` 时，程序按各自模型宽度的8/3计算中间宽度，
 再向上取8的倍数；也可以填正整数直接指定。层数、头数、loop、摘要数及资源上限都在 YAML 中。
 模型使用 scene-trace-v16、训练检查点使用 scene-trace-training-v10 格式。当前 Scene 与上一完整动作拼接投影为每决策一个 Trace 位置，仅监督动作前 V；示例输出目录带 v16 后缀，须从头训练。共享数值 Linear、合批数值请求与附件门控求和保持不变。

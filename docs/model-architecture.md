@@ -44,7 +44,7 @@
 
 15 个区块状态按固定顺序编码、拼接并投影到 context。保留根区块身份与 prompt。owned_by 不进入学习偏置；候选、地图连接、提供者等主体关系继续区分类型和方向。Scene 使用 Pre-RMSNorm、无 bias SwiGLU 和零 dropout。独立层分别初始化；attention 与 FFN 分支乘以 `1/sqrt(2*layers*repeats)`。输出为无仿射归一化输入与归一化交互结果之和，再除以 sqrt(2)，为对象保留直接输入通路。
 
-当前训练 YAML 的 Scene 为 128 维、4 heads、2 层执行 1 次，4 个摘要按固定顺序拼接为 512 维。`trace_width=0` 默认采用拼接宽度；显式宽度不同时经无 bias Linear，等宽使用 Identity。普通与水晶摘要共用该适配，完整 Action 直接输出实际 Trace 宽度。FFN 默认取实际宽度的 8/3 并向上舍入到 8 的倍数。分桶预算按主体与摘要位置计算；超大单场景保持完整。
+当前训练 YAML 的 Scene 为 192 维、4 heads、4 层执行 2 次，4 个摘要按固定顺序拼接为 768 维。`trace_width=0` 默认采用拼接宽度；显式宽度不同时经无 bias Linear，等宽使用 Identity。普通与水晶摘要共用该适配，完整 Action 直接输出实际 Trace 宽度。FFN 默认取实际宽度的 8/3 并向上舍入到 8 的倍数。分桶预算按主体与摘要位置计算；超大单场景保持完整。
 
 Trace 使用 Llama decoder 层、因果 SDPA、RoPE(theta=10000)、Pre-RMSNorm(eps=1e-6) 和无 bias SwiGLU，不创建语言模型词表头。宽度由实际 Trace 配置决定，层数、heads 和循环数独立配置。每次循环共享整组参数，保持因果及 padding mask；循环结束后应用最终 RMSNorm。循环增加计算、激活与 KV 缓存，不增加该组可训练参数。
 

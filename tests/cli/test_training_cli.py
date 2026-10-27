@@ -76,9 +76,12 @@ def test_explicit_dataset_uses_parser_defaults(tmp_path: Path) -> None:
     assert args.resume == 'point.pt'
     assert args.bucket_size == args.batch_tokens == args.accumulation_tokens == 0
     assert args.eval_enabled
-    assert set(resolved_config(args)['data']) == {'dataset', 'catalog'}
-    assert not hasattr(args, 'validation_fraction')
-    assert not hasattr(args, 'split_seed')
+    assert resolved_config(args)['data'] == {
+        'dataset': str(tmp_path), 'catalog': 'data/catalog-24724944.json',
+        'validation_fraction': 0.0, 'split_seed': 42,
+    }
+    assert args.validation_fraction == 0.0
+    assert args.split_seed == 42
     assert not parse_args(['--set', f'data.dataset={tmp_path}',
         '--set', 'evaluation.enabled=false']).eval_enabled
 
@@ -114,17 +117,18 @@ def test_scene_field_widths_reject_invalid_values(
 
 
 @pytest.mark.parametrize('key,value', [('validation_fraction', '0.2'), ('split_seed', '42')])
-def test_removed_split_options_are_rejected_in_cli_and_yaml(
+def test_split_options_use_canonical_yaml_and_overrides(
     tmp_path: Path, key: str, value: str,
 ) -> None:
     with pytest.raises(SystemExit):
         parse_args(['--set', f'data.dataset={tmp_path}', '--' + key.replace('_', '-'), value])
     config = tmp_path / 'obsolete.yaml'
     config.write_text(f'data:\n  dataset: data/source\n  {key}: {value}\n')
-    with pytest.raises(ValueError, match=f'Unknown configuration field: data.{key}'):
-        load_config(config)
-    with pytest.raises(SystemExit):
-        parse_args(['--config', str(config)])
+    expected = float(value) if key == 'validation_fraction' else int(value)
+    assert load_config(config)[key] == expected
+    assert getattr(parse_args(['--config', str(config)]), key) == expected
+    override = parse_args(['--set', f'data.dataset={tmp_path}', '--set', f'data.{key}={value}'])
+    assert getattr(override, key) == expected
 
 
 def test_trace_batching_yaml_and_cli_overrides(tmp_path: Path) -> None:

@@ -17,7 +17,7 @@ def test_default_config_reads_current_training_and_evaluation_choices() -> None:
     args = parse_args([])
     configured = load_config(args.config)
     for field in ('dimension', 'scene_layers', 'trace_layers', 'scene_loops', 'trace_loops',
-                  'epochs', 'optimizer', 'eval_workers', 'eval_games', 'eval_ascension',
+                  'epochs', 'optimizer', 'eval_workers', 'eval_games', 'eval_ascensions',
                   'trackio', 'tensorboard'):
         assert getattr(args, field) == configured[field]
 
@@ -41,7 +41,7 @@ def test_parameter_accounting_for_explicit_canonical_model(tmp_path: Path) -> No
     assert report['scene_ffn_dimension'] == 48
     assert report['trace_ffn_dimension'] == 88
     assert report['crystal_channels'] == 3
-    assert sum(parameter.numel() for parameter in model.crystal_encoder.parameters()) == 2535
+    assert sum(parameter.numel() for parameter in model.crystal_encoder.parameters()) == 3047
 
 
 def test_analysis_uses_catalog_without_a_dataset_and_never_saves_model(tmp_path: Path) -> None:

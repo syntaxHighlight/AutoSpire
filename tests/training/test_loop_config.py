@@ -9,7 +9,7 @@ from training.config import parse_args, resolved_config
 
 
 def test_example_yaml_cli_override_and_resolved_roundtrip(tmp_path: Path) -> None:
-    example = Path(__file__).resolve().parents[2] / "configs/train/scene-trace.yaml"
+    example = Path(__file__).resolve().parents[2] / "configs/train/scene-trace-20m.yaml"
     args = parse_args(["--config", str(example), '--set', f'data.dataset={tmp_path}'])
     assert args.architecture == "scene-trace"
     example_model = yaml.safe_load(example.read_text())["model"]
