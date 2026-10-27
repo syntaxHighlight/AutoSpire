@@ -57,3 +57,6 @@ PYTHONPATH=src uv run --project . python -m cli.train --config configs/train/flo
 它仍不能证明全数据极值及
 生产累积批次的峰值内存可接受。没有运行正式训练、完整数据资格导出或 50 局质量评估；
 模型收益尚无实测结论。遇到资源或资格错误时应保留报错和运行目录，不通过静默删样本继续。
+
+正式训练前追加的 [性能审查与修正](performance-review.md) 已合入：Q 稀疏对象投影、
+Flow block 损失及采样传输批量化。运行命令与训练目标不变，未新增长期特征缓存。

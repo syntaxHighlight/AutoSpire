@@ -1,0 +1,2282 @@
+{
+  "historical": {
+    "run": "scene-trace-20m-v15-merged-14e5a0b7c99f",
+    "training_rows": 967,
+    "raw_system_rows": 1375,
+    "summaries": [
+      {
+        "name": "epoch1",
+        "n": 239,
+        "steps": [
+          1,
+          239
+        ],
+        "utc": [
+          "2026-10-26T13:07:54.142547+00:00",
+          "2026-10-26T15:36:13.150856+00:00"
+        ],
+        "seconds": 8837.795,
+        "actions_s": 167.237,
+        "decisions_s": 173.933,
+        "padded_tokens_s": 386.122,
+        "mean_update_s": 36.978,
+        "median_update_s": 37.647,
+        "mean_actions": 6184.14,
+        "mean_decisions": 6431.72,
+        "mean_microbatches": 2.09,
+        "mean_trajectories": 18.09,
+        "padding": 0.0991,
+        "advantage": [
+          0.0,
+          0.0
+        ],
+        "footprint_gib": [
+          8.625,
+          23.742
+        ],
+        "rss_gib": [
+          4.285,
+          4.366
+        ],
+        "driver_gib": [
+          4.689,
+          6.417
+        ]
+      },
+      {
+        "name": "epoch2",
+        "n": 241,
+        "steps": [
+          240,
+          480
+        ],
+        "utc": [
+          "2026-10-26T16:02:45.490273+00:00",
+          "2026-10-26T19:40:33.595300+00:00"
+        ],
+        "seconds": 12896.184,
+        "actions_s": 114.608,
+        "decisions_s": 119.197,
+        "padded_tokens_s": 267.884,
+        "mean_update_s": 53.511,
+        "median_update_s": 54.327,
+        "mean_actions": 6132.82,
+        "mean_decisions": 6378.34,
+        "mean_microbatches": 2.1,
+        "mean_trajectories": 17.94,
+        "padding": 0.1101,
+        "advantage": [
+          0.0,
+          0.995850622406639
+        ],
+        "footprint_gib": [
+          25.772,
+          27.994
+        ],
+        "rss_gib": [
+          3.776,
+          4.563
+        ],
+        "driver_gib": [
+          7.073,
+          7.327
+        ]
+      },
+      {
+        "name": "epoch3",
+        "n": 244,
+        "steps": [
+          481,
+          724
+        ],
+        "utc": [
+          "2026-10-26T20:06:45.542748+00:00",
+          "2026-10-26T23:46:10.962381+00:00"
+        ],
+        "seconds": 12860.418,
+        "actions_s": 114.927,
+        "decisions_s": 119.528,
+        "padded_tokens_s": 267.552,
+        "mean_update_s": 52.707,
+        "median_update_s": 54.45,
+        "mean_actions": 6057.42,
+        "mean_decisions": 6299.92,
+        "mean_microbatches": 2.07,
+        "mean_trajectories": 17.72,
+        "padding": 0.1065,
+        "advantage": [
+          1.0,
+          1.0
+        ],
+        "footprint_gib": [
+          28.262,
+          29.399
+        ],
+        "rss_gib": [
+          5.596,
+          4.555
+        ],
+        "driver_gib": [
+          7.337,
+          7.557
+        ]
+      },
+      {
+        "name": "epoch4",
+        "n": 243,
+        "steps": [
+          725,
+          967
+        ],
+        "utc": [
+          "2026-10-27T00:14:38.630502+00:00",
+          "2026-10-27T03:53:59.379615+00:00"
+        ],
+        "seconds": 12955.501,
+        "actions_s": 114.084,
+        "decisions_s": 118.651,
+        "padded_tokens_s": 265.518,
+        "mean_update_s": 53.315,
+        "median_update_s": 54.826,
+        "mean_actions": 6082.35,
+        "mean_decisions": 6325.85,
+        "mean_microbatches": 2.08,
+        "mean_trajectories": 17.79,
+        "padding": 0.1063,
+        "advantage": [
+          1.0,
+          1.0
+        ],
+        "footprint_gib": [
+          29.93,
+          31.396
+        ],
+        "rss_gib": [
+          4.848,
+          5.261
+        ],
+        "driver_gib": [
+          7.558,
+          7.756
+        ]
+      }
+    ],
+    "windows": [
+      {
+        "name": "steps1-20",
+        "n": 20,
+        "steps": [
+          1,
+          20
+        ],
+        "utc": [
+          "2026-10-26T13:07:54.142547+00:00",
+          "2026-10-26T13:19:24.978417+00:00"
+        ],
+        "seconds": 764.563,
+        "actions_s": 164.035,
+        "decisions_s": 170.36,
+        "padded_tokens_s": 377.669,
+        "mean_update_s": 38.228,
+        "median_update_s": 37.238,
+        "mean_actions": 6270.75,
+        "mean_decisions": 6512.55,
+        "mean_microbatches": 2.1,
+        "mean_trajectories": 18.05,
+        "padding": 0.0978,
+        "advantage": [
+          0.0,
+          0.0
+        ],
+        "footprint_gib": [
+          8.625,
+          13.431
+        ],
+        "rss_gib": [
+          4.285,
+          6.737
+        ],
+        "driver_gib": [
+          4.689,
+          5.003
+        ]
+      },
+      {
+        "name": "steps21-100",
+        "n": 80,
+        "steps": [
+          21,
+          100
+        ],
+        "utc": [
+          "2026-10-26T13:20:03.963878+00:00",
+          "2026-10-26T14:07:37.906823+00:00"
+        ],
+        "seconds": 2892.708,
+        "actions_s": 171.083,
+        "decisions_s": 178.276,
+        "padded_tokens_s": 395.216,
+        "mean_update_s": 36.159,
+        "median_update_s": 37.185,
+        "mean_actions": 6186.15,
+        "mean_decisions": 6446.26,
+        "mean_microbatches": 2.1,
+        "mean_trajectories": 19.04,
+        "padding": 0.0978,
+        "advantage": [
+          0.0,
+          0.0
+        ],
+        "footprint_gib": [
+          13.492,
+          20.064
+        ],
+        "rss_gib": [
+          6.869,
+          4.914
+        ],
+        "driver_gib": [
+          5.003,
+          6.027
+        ]
+      },
+      {
+        "name": "steps101-120",
+        "n": 20,
+        "steps": [
+          101,
+          120
+        ],
+        "utc": [
+          "2026-10-26T14:08:12.566699+00:00",
+          "2026-10-26T14:20:23.206532+00:00"
+        ],
+        "seconds": 765.113,
+        "actions_s": 165.964,
+        "decisions_s": 172.117,
+        "padded_tokens_s": 375.937,
+        "mean_update_s": 38.256,
+        "median_update_s": 37.991,
+        "mean_actions": 6349.05,
+        "mean_decisions": 6584.45,
+        "mean_microbatches": 2.0,
+        "mean_trajectories": 15.1,
+        "padding": 0.0843,
+        "advantage": [
+          0.0,
+          0.0
+        ],
+        "footprint_gib": [
+          20.042,
+          21.131
+        ],
+        "rss_gib": [
+          4.756,
+          4.587
+        ],
+        "driver_gib": [
+          6.027,
+          6.137
+        ]
+      },
+      {
+        "name": "steps121-140",
+        "n": 20,
+        "steps": [
+          121,
+          140
+        ],
+        "utc": [
+          "2026-10-26T14:23:16.962651+00:00",
+          "2026-10-26T14:34:58.037245+00:00"
+        ],
+        "seconds": 740.762,
+        "actions_s": 170.493,
+        "decisions_s": 177.261,
+        "padded_tokens_s": 393.824,
+        "mean_update_s": 37.038,
+        "median_update_s": 38.341,
+        "mean_actions": 6314.75,
+        "mean_decisions": 6565.4,
+        "mean_microbatches": 2.2,
+        "mean_trajectories": 20.0,
+        "padding": 0.0998,
+        "advantage": [
+          0.0,
+          0.0
+        ],
+        "footprint_gib": [
+          20.994,
+          22.474
+        ],
+        "rss_gib": [
+          6.039,
+          4.593
+        ],
+        "driver_gib": [
+          6.331,
+          6.331
+        ]
+      },
+      {
+        "name": "steps141-219",
+        "n": 79,
+        "steps": [
+          141,
+          219
+        ],
+        "utc": [
+          "2026-10-26T14:35:37.736462+00:00",
+          "2026-10-26T15:24:25.435507+00:00"
+        ],
+        "seconds": 2966.995,
+        "actions_s": 164.065,
+        "decisions_s": 170.43,
+        "padded_tokens_s": 380.065,
+        "mean_update_s": 37.557,
+        "median_update_s": 38.164,
+        "mean_actions": 6161.77,
+        "mean_decisions": 6400.81,
+        "mean_microbatches": 2.09,
+        "mean_trajectories": 17.38,
+        "padding": 0.1032,
+        "advantage": [
+          0.0,
+          0.0
+        ],
+        "footprint_gib": [
+          22.702,
+          23.391
+        ],
+        "rss_gib": [
+          4.74,
+          4.241
+        ],
+        "driver_gib": [
+          6.331,
+          6.386
+        ]
+      },
+      {
+        "name": "steps220-239",
+        "n": 20,
+        "steps": [
+          220,
+          239
+        ],
+        "utc": [
+          "2026-10-26T15:25:10.435699+00:00",
+          "2026-10-26T15:36:13.150856+00:00"
+        ],
+        "seconds": 707.655,
+        "actions_s": 166.249,
+        "decisions_s": 173.203,
+        "padded_tokens_s": 386.426,
+        "mean_update_s": 35.383,
+        "median_update_s": 36.974,
+        "mean_actions": 5882.35,
+        "mean_decisions": 6128.4,
+        "mean_microbatches": 2.05,
+        "mean_trajectories": 18.25,
+        "padding": 0.1036,
+        "advantage": [
+          0.0,
+          0.0
+        ],
+        "footprint_gib": [
+          23.542,
+          23.742
+        ],
+        "rss_gib": [
+          4.141,
+          4.366
+        ],
+        "driver_gib": [
+          6.386,
+          6.417
+        ]
+      },
+      {
+        "name": "steps240-259",
+        "n": 20,
+        "steps": [
+          240,
+          259
+        ],
+        "utc": [
+          "2026-10-26T16:02:45.490273+00:00",
+          "2026-10-26T16:19:43.470363+00:00"
+        ],
+        "seconds": 1071.113,
+        "actions_s": 118.214,
+        "decisions_s": 123.64,
+        "padded_tokens_s": 272.498,
+        "mean_update_s": 53.556,
+        "median_update_s": 54.103,
+        "mean_actions": 6331.0,
+        "mean_decisions": 6621.6,
+        "mean_microbatches": 2.1,
+        "mean_trajectories": 21.6,
+        "padding": 0.0925,
+        "advantage": [
+          0.0,
+          0.07883817427385886
+        ],
+        "footprint_gib": [
+          25.772,
+          25.934
+        ],
+        "rss_gib": [
+          3.776,
+          3.654
+        ],
+        "driver_gib": [
+          7.073,
+          7.128
+        ]
+      },
+      {
+        "name": "steps260-279",
+        "n": 20,
+        "steps": [
+          260,
+          279
+        ],
+        "utc": [
+          "2026-10-26T16:20:15.069944+00:00",
+          "2026-10-26T16:36:35.908931+00:00"
+        ],
+        "seconds": 1012.388,
+        "actions_s": 114.389,
+        "decisions_s": 119.241,
+        "padded_tokens_s": 277.899,
+        "mean_update_s": 50.619,
+        "median_update_s": 50.392,
+        "mean_actions": 5790.3,
+        "mean_decisions": 6035.9,
+        "mean_microbatches": 2.15,
+        "mean_trajectories": 19.5,
+        "padding": 0.1418,
+        "advantage": [
+          0.08298755186721984,
+          0.16182572614107893
+        ],
+        "footprint_gib": [
+          25.903,
+          26.281
+        ],
+        "rss_gib": [
+          4.054,
+          4.449
+        ],
+        "driver_gib": [
+          7.128,
+          7.128
+        ]
+      },
+      {
+        "name": "steps280-359",
+        "n": 80,
+        "steps": [
+          280,
+          359
+        ],
+        "utc": [
+          "2026-10-26T16:37:37.270781+00:00",
+          "2026-10-26T17:48:18.270678+00:00"
+        ],
+        "seconds": 4301.928,
+        "actions_s": 113.415,
+        "decisions_s": 117.753,
+        "padded_tokens_s": 267.262,
+        "mean_update_s": 53.774,
+        "median_update_s": 54.631,
+        "mean_actions": 6098.76,
+        "mean_decisions": 6332.04,
+        "mean_microbatches": 2.1,
+        "mean_trajectories": 17.18,
+        "padding": 0.1188,
+        "advantage": [
+          0.1659751037344399,
+          0.49377593360995853
+        ],
+        "footprint_gib": [
+          26.29,
+          26.691
+        ],
+        "rss_gib": [
+          4.558,
+          4.311
+        ],
+        "driver_gib": [
+          7.128,
+          7.253
+        ]
+      },
+      {
+        "name": "steps361-380",
+        "n": 20,
+        "steps": [
+          361,
+          380
+        ],
+        "utc": [
+          "2026-10-26T17:54:04.576637+00:00",
+          "2026-10-26T18:11:39.321906+00:00"
+        ],
+        "seconds": 1120.385,
+        "actions_s": 112.159,
+        "decisions_s": 116.094,
+        "padded_tokens_s": 258.295,
+        "mean_update_s": 56.019,
+        "median_update_s": 55.205,
+        "mean_actions": 6283.05,
+        "mean_decisions": 6503.5,
+        "mean_microbatches": 2.1,
+        "mean_trajectories": 15.95,
+        "padding": 0.1011,
+        "advantage": [
+          0.5020746887966805,
+          0.5809128630705396
+        ],
+        "footprint_gib": [
+          26.777,
+          27.628
+        ],
+        "rss_gib": [
+          6.734,
+          5.288
+        ],
+        "driver_gib": [
+          7.281,
+          7.304
+        ]
+      },
+      {
+        "name": "steps461-480",
+        "n": 20,
+        "steps": [
+          461,
+          480
+        ],
+        "utc": [
+          "2026-10-26T19:23:55.363641+00:00",
+          "2026-10-26T19:40:33.595300+00:00"
+        ],
+        "seconds": 1041.761,
+        "actions_s": 118.852,
+        "decisions_s": 124.326,
+        "padded_tokens_s": 281.969,
+        "mean_update_s": 52.088,
+        "median_update_s": 53.342,
+        "mean_actions": 6190.75,
+        "mean_decisions": 6475.9,
+        "mean_microbatches": 2.2,
+        "mean_trajectories": 21.55,
+        "padding": 0.1182,
+        "advantage": [
+          0.9170124481327799,
+          0.995850622406639
+        ],
+        "footprint_gib": [
+          27.813,
+          27.994
+        ],
+        "rss_gib": [
+          4.665,
+          4.563
+        ],
+        "driver_gib": [
+          7.327,
+          7.327
+        ]
+      },
+      {
+        "name": "steps481-500",
+        "n": 20,
+        "steps": [
+          481,
+          500
+        ],
+        "utc": [
+          "2026-10-26T20:06:45.542748+00:00",
+          "2026-10-26T20:21:52.476546+00:00"
+        ],
+        "seconds": 974.884,
+        "actions_s": 116.448,
+        "decisions_s": 121.234,
+        "padded_tokens_s": 282.926,
+        "mean_update_s": 48.744,
+        "median_update_s": 46.76,
+        "mean_actions": 5676.15,
+        "mean_decisions": 5909.45,
+        "mean_microbatches": 2.0,
+        "mean_trajectories": 16.1,
+        "padding": 0.143,
+        "advantage": [
+          1.0,
+          1.0
+        ],
+        "footprint_gib": [
+          28.262,
+          28.633
+        ],
+        "rss_gib": [
+          5.596,
+          5.165
+        ],
+        "driver_gib": [
+          7.337,
+          7.337
+        ]
+      },
+      {
+        "name": "steps705-724",
+        "n": 20,
+        "steps": [
+          705,
+          724
+        ],
+        "utc": [
+          "2026-10-26T23:29:22.734225+00:00",
+          "2026-10-26T23:46:10.962381+00:00"
+        ],
+        "seconds": 1071.136,
+        "actions_s": 113.359,
+        "decisions_s": 117.673,
+        "padded_tokens_s": 265.412,
+        "mean_update_s": 53.557,
+        "median_update_s": 55.374,
+        "mean_actions": 6071.15,
+        "mean_decisions": 6302.2,
+        "mean_microbatches": 2.05,
+        "mean_trajectories": 16.4,
+        "padding": 0.1133,
+        "advantage": [
+          1.0,
+          1.0
+        ],
+        "footprint_gib": [
+          29.566,
+          29.399
+        ],
+        "rss_gib": [
+          4.629,
+          4.555
+        ],
+        "driver_gib": [
+          7.534,
+          7.557
+        ]
+      },
+      {
+        "name": "steps725-744",
+        "n": 20,
+        "steps": [
+          725,
+          744
+        ],
+        "utc": [
+          "2026-10-27T00:14:38.630502+00:00",
+          "2026-10-27T00:31:38.162018+00:00"
+        ],
+        "seconds": 1086.464,
+        "actions_s": 114.103,
+        "decisions_s": 118.703,
+        "padded_tokens_s": 258.61,
+        "mean_update_s": 54.323,
+        "median_update_s": 53.384,
+        "mean_actions": 6198.45,
+        "mean_decisions": 6448.35,
+        "mean_microbatches": 2.05,
+        "mean_trajectories": 17.65,
+        "padding": 0.082,
+        "advantage": [
+          1.0,
+          1.0
+        ],
+        "footprint_gib": [
+          29.93,
+          30.491
+        ],
+        "rss_gib": [
+          4.848,
+          4.714
+        ],
+        "driver_gib": [
+          7.558,
+          7.558
+        ]
+      }
+    ],
+    "points": [
+      {
+        "timestamp": "2026-10-26T13:07:54.142547+00:00",
+        "progress/updates": 1,
+        "progress/epoch": 1.0,
+        "performance/update_seconds": 73.77356304199202,
+        "performance/effective_actions_per_second": 92.53992512350341,
+        "workload/effective_actions": 6827.0,
+        "workload/trace_tokens": 13998.0,
+        "workload/padded_trace_tokens": 15028.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 10.0,
+        "workload/advantage_strength": 0.0,
+        "workload/mean_action_weight": 1.0,
+        "resources/process_current_rss_bytes": 4601364480.0,
+        "resources/process_physical_footprint_bytes": 9260815616.0,
+        "resources/mps_driver_bytes": 5034786816.0
+      },
+      {
+        "timestamp": "2026-10-26T14:07:37.906823+00:00",
+        "progress/updates": 100,
+        "progress/epoch": 1.0,
+        "performance/update_seconds": 40.92595116602024,
+        "performance/effective_actions_per_second": 162.6596281903189,
+        "workload/effective_actions": 6657.0,
+        "workload/trace_tokens": 13714.0,
+        "workload/padded_trace_tokens": 14110.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 10.0,
+        "workload/advantage_strength": 0.0,
+        "workload/mean_action_weight": 1.0,
+        "resources/process_current_rss_bytes": 5275975680.0,
+        "resources/process_physical_footprint_bytes": 21543679896.0,
+        "resources/mps_driver_bytes": 6471892992.0
+      },
+      {
+        "timestamp": "2026-10-26T14:19:39.462402+00:00",
+        "progress/updates": 119,
+        "progress/epoch": 1.0,
+        "performance/update_seconds": 31.291382457944565,
+        "performance/effective_actions_per_second": 166.8190917104941,
+        "workload/effective_actions": 5220.0,
+        "workload/trace_tokens": 10860.0,
+        "workload/padded_trace_tokens": 12392.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 20.0,
+        "workload/advantage_strength": 0.0,
+        "workload/mean_action_weight": 1.0,
+        "resources/process_current_rss_bytes": 5309890560.0,
+        "resources/process_physical_footprint_bytes": 22619404880.0,
+        "resources/mps_driver_bytes": 6589349888.0
+      },
+      {
+        "timestamp": "2026-10-26T14:20:23.206532+00:00",
+        "progress/updates": 120,
+        "progress/epoch": 1.0,
+        "performance/update_seconds": 43.74035112501588,
+        "performance/effective_actions_per_second": 159.78381106325568,
+        "workload/effective_actions": 6989.0,
+        "workload/trace_tokens": 14332.0,
+        "workload/padded_trace_tokens": 15352.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 12.0,
+        "workload/advantage_strength": 0.0,
+        "workload/mean_action_weight": 1.0,
+        "resources/process_current_rss_bytes": 4925456384.0,
+        "resources/process_physical_footprint_bytes": 22688954984.0,
+        "resources/mps_driver_bytes": 6589349888.0
+      },
+      {
+        "timestamp": "2026-10-26T14:23:16.962651+00:00",
+        "progress/updates": 121,
+        "progress/epoch": 1.0,
+        "performance/update_seconds": 39.74553175002802,
+        "performance/effective_actions_per_second": 163.11267492340014,
+        "workload/effective_actions": 6483.0,
+        "workload/trace_tokens": 13420.0,
+        "workload/padded_trace_tokens": 14442.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 13.0,
+        "workload/advantage_strength": 0.0,
+        "workload/mean_action_weight": 1.0,
+        "resources/process_current_rss_bytes": 6483968000.0,
+        "resources/process_physical_footprint_bytes": 22541663520.0,
+        "resources/mps_driver_bytes": 6797557760.0
+      },
+      {
+        "timestamp": "2026-10-26T14:23:58.600988+00:00",
+        "progress/updates": 122,
+        "progress/epoch": 1.0,
+        "performance/update_seconds": 41.63607108400902,
+        "performance/effective_actions_per_second": 164.30464791447127,
+        "workload/effective_actions": 6841.0,
+        "workload/trace_tokens": 13976.0,
+        "workload/padded_trace_tokens": 14642.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 9.0,
+        "workload/advantage_strength": 0.0,
+        "workload/mean_action_weight": 1.0,
+        "resources/process_current_rss_bytes": 6684950528.0,
+        "resources/process_physical_footprint_bytes": 22973693480.0,
+        "resources/mps_driver_bytes": 6797557760.0
+      },
+      {
+        "timestamp": "2026-10-26T15:24:25.435507+00:00",
+        "progress/updates": 219,
+        "progress/epoch": 1.0,
+        "performance/update_seconds": 30.893168375012465,
+        "performance/effective_actions_per_second": 167.5775024806892,
+        "workload/effective_actions": 5177.0,
+        "workload/trace_tokens": 10816.0,
+        "workload/padded_trace_tokens": 12338.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 19.0,
+        "workload/advantage_strength": 0.0,
+        "workload/mean_action_weight": 1.0,
+        "resources/process_current_rss_bytes": 4553818112.0,
+        "resources/process_physical_footprint_bytes": 25115493416.0,
+        "resources/mps_driver_bytes": 6856540160.0
+      },
+      {
+        "timestamp": "2026-10-26T15:25:10.435699+00:00",
+        "progress/updates": 220,
+        "progress/epoch": 1.0,
+        "performance/update_seconds": 44.996465958014596,
+        "performance/effective_actions_per_second": 151.78969847038547,
+        "workload/effective_actions": 6830.0,
+        "workload/trace_tokens": 14054.0,
+        "workload/padded_trace_tokens": 15060.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 10.0,
+        "workload/advantage_strength": 0.0,
+        "workload/mean_action_weight": 1.0,
+        "resources/process_current_rss_bytes": 4446765056.0,
+        "resources/process_physical_footprint_bytes": 25278202968.0,
+        "resources/mps_driver_bytes": 6856540160.0
+      },
+      {
+        "timestamp": "2026-10-26T15:31:23.674536+00:00",
+        "progress/updates": 230,
+        "progress/epoch": 1.0,
+        "performance/update_seconds": 32.58195112500107,
+        "performance/effective_actions_per_second": 186.3608467370384,
+        "workload/effective_actions": 6072.0,
+        "workload/trace_tokens": 12732.0,
+        "workload/padded_trace_tokens": 14286.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 16.0,
+        "workload/advantage_strength": 0.0,
+        "workload/mean_action_weight": 1.0,
+        "resources/process_current_rss_bytes": 4830265344.0,
+        "resources/process_physical_footprint_bytes": 25418761400.0,
+        "resources/mps_driver_bytes": 6890094592.0
+      },
+      {
+        "timestamp": "2026-10-26T15:34:32.952633+00:00",
+        "progress/updates": 235,
+        "progress/epoch": 1.0,
+        "performance/update_seconds": 32.61577379197115,
+        "performance/effective_actions_per_second": 176.90826643580567,
+        "workload/effective_actions": 5770.0,
+        "workload/trace_tokens": 12138.0,
+        "workload/padded_trace_tokens": 13128.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 22.0,
+        "workload/advantage_strength": 0.0,
+        "workload/mean_action_weight": 1.0,
+        "resources/process_current_rss_bytes": 5085184000.0,
+        "resources/process_physical_footprint_bytes": 25419154640.0,
+        "resources/mps_driver_bytes": 6890094592.0
+      },
+      {
+        "timestamp": "2026-10-26T15:34:57.818090+00:00",
+        "progress/updates": 236,
+        "progress/epoch": 1.0,
+        "performance/update_seconds": 24.863889708998613,
+        "performance/effective_actions_per_second": 192.16623207071137,
+        "workload/effective_actions": 4778.0,
+        "workload/trace_tokens": 10092.0,
+        "workload/padded_trace_tokens": 11616.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 24.0,
+        "workload/advantage_strength": 0.0,
+        "workload/mean_action_weight": 1.0,
+        "resources/process_current_rss_bytes": 4990500864.0,
+        "resources/process_physical_footprint_bytes": 25469846736.0,
+        "resources/mps_driver_bytes": 6890094592.0
+      },
+      {
+        "timestamp": "2026-10-26T15:35:34.867651+00:00",
+        "progress/updates": 237,
+        "progress/epoch": 1.0,
+        "performance/update_seconds": 37.047327999956906,
+        "performance/effective_actions_per_second": 177.3677173157439,
+        "workload/effective_actions": 6571.0,
+        "workload/trace_tokens": 13800.0,
+        "workload/padded_trace_tokens": 16228.0,
+        "workload/microbatches": 3.0,
+        "workload/trajectories": 37.0,
+        "workload/advantage_strength": 0.0,
+        "workload/mean_action_weight": 1.0,
+        "resources/process_current_rss_bytes": 4956848128.0,
+        "resources/process_physical_footprint_bytes": 25462605008.0,
+        "resources/mps_driver_bytes": 6890094592.0
+      },
+      {
+        "timestamp": "2026-10-26T15:35:57.067706+00:00",
+        "progress/updates": 238,
+        "progress/epoch": 1.0,
+        "performance/update_seconds": 22.19753662502626,
+        "performance/effective_actions_per_second": 188.53443382909833,
+        "workload/effective_actions": 4185.0,
+        "workload/trace_tokens": 8780.0,
+        "workload/padded_trace_tokens": 11080.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 26.0,
+        "workload/advantage_strength": 0.0,
+        "workload/mean_action_weight": 1.0,
+        "resources/process_current_rss_bytes": 4566695936.0,
+        "resources/process_physical_footprint_bytes": 25404638416.0,
+        "resources/mps_driver_bytes": 6890094592.0
+      },
+      {
+        "timestamp": "2026-10-26T15:36:13.150856+00:00",
+        "progress/updates": 239,
+        "progress/epoch": 1.0,
+        "performance/update_seconds": 16.08101587498095,
+        "performance/effective_actions_per_second": 156.76870289781905,
+        "workload/effective_actions": 2521.0,
+        "workload/trace_tokens": 5096.0,
+        "workload/padded_trace_tokens": 7644.0,
+        "workload/microbatches": 1.0,
+        "workload/trajectories": 3.0,
+        "workload/advantage_strength": 0.0,
+        "workload/mean_action_weight": 1.0,
+        "resources/process_current_rss_bytes": 4688216064.0,
+        "resources/process_physical_footprint_bytes": 25492669648.0,
+        "resources/mps_driver_bytes": 6890094592.0
+      },
+      {
+        "timestamp": "2026-10-26T16:02:45.490273+00:00",
+        "progress/updates": 240,
+        "progress/epoch": 2.0,
+        "performance/update_seconds": 53.19078133295989,
+        "performance/effective_actions_per_second": 129.00731720870462,
+        "workload/effective_actions": 6862.0,
+        "workload/trace_tokens": 14280.0,
+        "workload/padded_trace_tokens": 15540.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 15.0,
+        "workload/advantage_strength": 0.0,
+        "workload/mean_action_weight": 1.0,
+        "resources/process_current_rss_bytes": 4054319104.0,
+        "resources/process_physical_footprint_bytes": 27672759064.0,
+        "resources/mps_driver_bytes": 7594901504.0
+      },
+      {
+        "timestamp": "2026-10-26T16:03:28.917423+00:00",
+        "progress/updates": 241,
+        "progress/epoch": 2.0,
+        "performance/update_seconds": 43.42432720802026,
+        "performance/effective_actions_per_second": 110.99768977214619,
+        "workload/effective_actions": 4820.0,
+        "workload/trace_tokens": 10188.0,
+        "workload/padded_trace_tokens": 11168.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 20.0,
+        "workload/advantage_strength": 0.004149377593360981,
+        "workload/mean_action_weight": 1.0035017464665457,
+        "resources/process_current_rss_bytes": 4299456512.0,
+        "resources/process_physical_footprint_bytes": 27735083824.0,
+        "resources/mps_driver_bytes": 7594901504.0
+      },
+      {
+        "timestamp": "2026-10-26T16:04:21.452344+00:00",
+        "progress/updates": 242,
+        "progress/epoch": 2.0,
+        "performance/update_seconds": 52.530631500005256,
+        "performance/effective_actions_per_second": 116.96033008853863,
+        "workload/effective_actions": 6144.0,
+        "workload/trace_tokens": 12984.0,
+        "workload/padded_trace_tokens": 13724.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 22.0,
+        "workload/advantage_strength": 0.008298755186721962,
+        "workload/mean_action_weight": 0.9994637966156006,
+        "resources/process_current_rss_bytes": 3958259712.0,
+        "resources/process_physical_footprint_bytes": 27813989168.0,
+        "resources/mps_driver_bytes": 7594901504.0
+      },
+      {
+        "timestamp": "2026-10-26T16:05:20.747423+00:00",
+        "progress/updates": 243,
+        "progress/epoch": 2.0,
+        "performance/update_seconds": 59.29239479196258,
+        "performance/effective_actions_per_second": 109.62620118155714,
+        "workload/effective_actions": 6500.0,
+        "workload/trace_tokens": 13634.0,
+        "workload/padded_trace_tokens": 14434.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 17.0,
+        "workload/advantage_strength": 0.012448132780082943,
+        "workload/mean_action_weight": 1.0057887620192307,
+        "resources/process_current_rss_bytes": 3516252160.0,
+        "resources/process_physical_footprint_bytes": 27889748784.0,
+        "resources/mps_driver_bytes": 7594901504.0
+      },
+      {
+        "timestamp": "2026-10-26T16:06:26.985181+00:00",
+        "progress/updates": 244,
+        "progress/epoch": 2.0,
+        "performance/update_seconds": 66.23533266596496,
+        "performance/effective_actions_per_second": 104.95908633931096,
+        "workload/effective_actions": 6952.0,
+        "workload/trace_tokens": 14342.0,
+        "workload/padded_trace_tokens": 15196.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 11.0,
+        "workload/advantage_strength": 0.016597510373443924,
+        "workload/mean_action_weight": 1.0108615186052574,
+        "resources/process_current_rss_bytes": 3314024448.0,
+        "resources/process_physical_footprint_bytes": 27901561672.0,
+        "resources/mps_driver_bytes": 7594901504.0
+      },
+      {
+        "timestamp": "2026-10-26T16:07:13.226981+00:00",
+        "progress/updates": 245,
+        "progress/epoch": 2.0,
+        "performance/update_seconds": 46.24003491702024,
+        "performance/effective_actions_per_second": 126.47049273415324,
+        "workload/effective_actions": 5848.0,
+        "workload/trace_tokens": 12504.0,
+        "workload/padded_trace_tokens": 14212.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 30.0,
+        "workload/advantage_strength": 0.020746887966804906,
+        "workload/mean_action_weight": 0.9976194619153984,
+        "resources/process_current_rss_bytes": 4605542400.0,
+        "resources/process_physical_footprint_bytes": 27893140296.0,
+        "resources/mps_driver_bytes": 7594901504.0
+      },
+      {
+        "timestamp": "2026-10-26T16:12:05.632897+00:00",
+        "progress/updates": 250,
+        "progress/epoch": 2.0,
+        "performance/update_seconds": 56.049217667023186,
+        "performance/effective_actions_per_second": 117.91422387485768,
+        "workload/effective_actions": 6609.0,
+        "workload/trace_tokens": 13566.0,
+        "workload/padded_trace_tokens": 14194.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 15.0,
+        "workload/advantage_strength": 0.04149377593361003,
+        "workload/mean_action_weight": 1.0260531921432894,
+        "resources/process_current_rss_bytes": 3769565184.0,
+        "resources/process_physical_footprint_bytes": 28109310912.0,
+        "resources/mps_driver_bytes": 7653621760.0
+      },
+      {
+        "timestamp": "2026-10-26T16:19:43.470363+00:00",
+        "progress/updates": 259,
+        "progress/epoch": 2.0,
+        "performance/update_seconds": 60.6030299999984,
+        "performance/effective_actions_per_second": 116.49582537375089,
+        "workload/effective_actions": 7060.0,
+        "workload/trace_tokens": 14750.0,
+        "workload/padded_trace_tokens": 15680.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 15.0,
+        "workload/advantage_strength": 0.07883817427385886,
+        "workload/mean_action_weight": 1.0473171504293555,
+        "resources/process_current_rss_bytes": 3923640320.0,
+        "resources/process_physical_footprint_bytes": 27846396816.0,
+        "resources/mps_driver_bytes": 7653638144.0
+      },
+      {
+        "timestamp": "2026-10-26T16:20:15.069944+00:00",
+        "progress/updates": 260,
+        "progress/epoch": 2.0,
+        "performance/update_seconds": 31.59708070801571,
+        "performance/effective_actions_per_second": 123.58736669648597,
+        "workload/effective_actions": 3905.0,
+        "workload/trace_tokens": 8330.0,
+        "workload/padded_trace_tokens": 10484.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 27.0,
+        "workload/advantage_strength": 0.08298755186721984,
+        "workload/mean_action_weight": 0.9950137637794094,
+        "resources/process_current_rss_bytes": 4352507904.0,
+        "resources/process_physical_footprint_bytes": 27812744080.0,
+        "resources/mps_driver_bytes": 7653638144.0
+      },
+      {
+        "timestamp": "2026-10-26T16:36:35.908931+00:00",
+        "progress/updates": 279,
+        "progress/epoch": 2.0,
+        "performance/update_seconds": 61.37189345899969,
+        "performance/effective_actions_per_second": 115.5903720770688,
+        "workload/effective_actions": 7094.0,
+        "workload/trace_tokens": 14848.0,
+        "workload/padded_trace_tokens": 17514.0,
+        "workload/microbatches": 3.0,
+        "workload/trajectories": 30.0,
+        "workload/advantage_strength": 0.16182572614107893,
+        "workload/mean_action_weight": 1.0051510867045435,
+        "resources/process_current_rss_bytes": 4777492480.0,
+        "resources/process_physical_footprint_bytes": 28219018272.0,
+        "resources/mps_driver_bytes": 7653638144.0
+      },
+      {
+        "timestamp": "2026-10-26T16:54:26.741472+00:00",
+        "progress/updates": 300,
+        "progress/epoch": 2.0,
+        "performance/update_seconds": 50.94027624995215,
+        "performance/effective_actions_per_second": 127.09000572029841,
+        "workload/effective_actions": 6474.0,
+        "workload/trace_tokens": 13618.0,
+        "workload/padded_trace_tokens": 14980.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 19.0,
+        "workload/advantage_strength": 0.24896265560165975,
+        "workload/mean_action_weight": 0.9718910196072753,
+        "resources/process_current_rss_bytes": 5146378240.0,
+        "resources/process_physical_footprint_bytes": 27961117800.0,
+        "resources/mps_driver_bytes": 7678902272.0
+      },
+      {
+        "timestamp": "2026-10-26T17:48:18.270678+00:00",
+        "progress/updates": 359,
+        "progress/epoch": 2.0,
+        "performance/update_seconds": 45.23914508399321,
+        "performance/effective_actions_per_second": 131.32432076180152,
+        "workload/effective_actions": 5941.0,
+        "workload/trace_tokens": 12538.0,
+        "workload/padded_trace_tokens": 14012.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 25.0,
+        "workload/advantage_strength": 0.49377593360995853,
+        "workload/mean_action_weight": 0.960082042098868,
+        "resources/process_current_rss_bytes": 4628447232.0,
+        "resources/process_physical_footprint_bytes": 28659207584.0,
+        "resources/mps_driver_bytes": 7788003328.0
+      },
+      {
+        "timestamp": "2026-10-26T17:49:14.906190+00:00",
+        "progress/updates": 360,
+        "progress/epoch": 2.0,
+        "performance/update_seconds": 56.63210758304922,
+        "performance/effective_actions_per_second": 116.71824133167993,
+        "workload/effective_actions": 6610.0,
+        "workload/trace_tokens": 13706.0,
+        "workload/padded_trace_tokens": 16714.0,
+        "workload/microbatches": 3.0,
+        "workload/trajectories": 35.0,
+        "workload/advantage_strength": 0.4979253112033195,
+        "workload/mean_action_weight": 1.4138433920994469,
+        "resources/process_current_rss_bytes": 4486201344.0,
+        "resources/process_physical_footprint_bytes": 28678131104.0,
+        "resources/mps_driver_bytes": 7788003328.0
+      },
+      {
+        "timestamp": "2026-10-26T17:54:04.576637+00:00",
+        "progress/updates": 361,
+        "progress/epoch": 2.0,
+        "performance/update_seconds": 65.71124470897485,
+        "performance/effective_actions_per_second": 101.80905915918953,
+        "workload/effective_actions": 6690.0,
+        "workload/trace_tokens": 13746.0,
+        "workload/padded_trace_tokens": 16014.0,
+        "workload/microbatches": 3.0,
+        "workload/trajectories": 24.0,
+        "workload/advantage_strength": 0.5020746887966805,
+        "workload/mean_action_weight": 1.5881711312651812,
+        "resources/process_current_rss_bytes": 7230455808.0,
+        "resources/process_physical_footprint_bytes": 28751613800.0,
+        "resources/mps_driver_bytes": 7817478144.0
+      },
+      {
+        "timestamp": "2026-10-26T19:39:41.794482+00:00",
+        "progress/updates": 479,
+        "progress/epoch": 2.0,
+        "performance/update_seconds": 49.960913541028276,
+        "performance/effective_actions_per_second": 131.72297169057234,
+        "workload/effective_actions": 6581.0,
+        "workload/trace_tokens": 13892.0,
+        "workload/padded_trace_tokens": 15884.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 23.0,
+        "workload/advantage_strength": 0.991701244813278,
+        "workload/mean_action_weight": 0.9602383548520361,
+        "resources/process_current_rss_bytes": 4787191808.0,
+        "resources/process_physical_footprint_bytes": 30016966816.0,
+        "resources/mps_driver_bytes": 7867826176.0
+      },
+      {
+        "timestamp": "2026-10-26T19:40:33.595300+00:00",
+        "progress/updates": 480,
+        "progress/epoch": 2.0,
+        "performance/update_seconds": 51.79848208301701,
+        "performance/effective_actions_per_second": 120.37032262851287,
+        "workload/effective_actions": 6235.0,
+        "workload/trace_tokens": 12960.0,
+        "workload/padded_trace_tokens": 14294.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 14.0,
+        "workload/advantage_strength": 0.995850622406639,
+        "workload/mean_action_weight": 1.9228689871316158,
+        "resources/process_current_rss_bytes": 4899667968.0,
+        "resources/process_physical_footprint_bytes": 30058483872.0,
+        "resources/mps_driver_bytes": 7867826176.0
+      },
+      {
+        "timestamp": "2026-10-26T20:06:45.542748+00:00",
+        "progress/updates": 481,
+        "progress/epoch": 3.0,
+        "performance/update_seconds": 68.00953749998007,
+        "performance/effective_actions_per_second": 103.38255865954184,
+        "workload/effective_actions": 7031.0,
+        "workload/trace_tokens": 14336.0,
+        "workload/padded_trace_tokens": 15184.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 12.0,
+        "workload/advantage_strength": 1.0,
+        "workload/mean_action_weight": 1.4214731107106031,
+        "resources/process_current_rss_bytes": 6008258560.0,
+        "resources/process_physical_footprint_bytes": 30345974472.0,
+        "resources/mps_driver_bytes": 7877509120.0
+      },
+      {
+        "timestamp": "2026-10-26T20:07:29.948801+00:00",
+        "progress/updates": 482,
+        "progress/epoch": 3.0,
+        "performance/update_seconds": 44.40393349999795,
+        "performance/effective_actions_per_second": 113.93134799646148,
+        "workload/effective_actions": 5059.0,
+        "workload/trace_tokens": 10586.0,
+        "workload/padded_trace_tokens": 11424.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 20.0,
+        "workload/advantage_strength": 1.0,
+        "workload/mean_action_weight": 2.0485845393497355,
+        "resources/process_current_rss_bytes": 6090686464.0,
+        "resources/process_physical_footprint_bytes": 30350578376.0,
+        "resources/mps_driver_bytes": 7877509120.0
+      },
+      {
+        "timestamp": "2026-10-26T23:45:34.759854+00:00",
+        "progress/updates": 723,
+        "progress/epoch": 3.0,
+        "performance/update_seconds": 41.47690370795317,
+        "performance/effective_actions_per_second": 105.52861011080519,
+        "workload/effective_actions": 4377.0,
+        "workload/trace_tokens": 8908.0,
+        "workload/padded_trace_tokens": 11988.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 6.0,
+        "workload/advantage_strength": 1.0,
+        "workload/mean_action_weight": 2.0180458799191796,
+        "resources/process_current_rss_bytes": 4744151040.0,
+        "resources/process_physical_footprint_bytes": 31671309960.0,
+        "resources/mps_driver_bytes": 8114405376.0
+      },
+      {
+        "timestamp": "2026-10-26T23:46:10.962381+00:00",
+        "progress/updates": 724,
+        "progress/epoch": 3.0,
+        "performance/update_seconds": 36.199914624972735,
+        "performance/effective_actions_per_second": 112.32070688904456,
+        "workload/effective_actions": 4066.0,
+        "workload/trace_tokens": 8568.0,
+        "workload/padded_trace_tokens": 11976.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 19.0,
+        "workload/advantage_strength": 1.0,
+        "workload/mean_action_weight": 1.5298389560532464,
+        "resources/process_current_rss_bytes": 4890902528.0,
+        "resources/process_physical_footprint_bytes": 31566550664.0,
+        "resources/mps_driver_bytes": 8114405376.0
+      },
+      {
+        "timestamp": "2026-10-27T00:14:38.630502+00:00",
+        "progress/updates": 725,
+        "progress/epoch": 4.0,
+        "performance/update_seconds": 66.99237279198132,
+        "performance/effective_actions_per_second": 104.89253786874525,
+        "workload/effective_actions": 7027.0,
+        "workload/trace_tokens": 14578.0,
+        "workload/padded_trace_tokens": 15096.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 13.0,
+        "workload/advantage_strength": 1.0,
+        "workload/mean_action_weight": 1.153714856535506,
+        "resources/process_current_rss_bytes": 5205966848.0,
+        "resources/process_physical_footprint_bytes": 32136665120.0,
+        "resources/mps_driver_bytes": 8114962432.0
+      },
+      {
+        "timestamp": "2026-10-27T00:15:45.436993+00:00",
+        "progress/updates": 726,
+        "progress/epoch": 4.0,
+        "performance/update_seconds": 66.80247620795853,
+        "performance/effective_actions_per_second": 107.18165562771446,
+        "workload/effective_actions": 7160.0,
+        "workload/trace_tokens": 14778.0,
+        "workload/padded_trace_tokens": 15706.0,
+        "workload/microbatches": 2.0,
+        "workload/trajectories": 11.0,
+        "workload/advantage_strength": 1.0,
+        "workload/mean_action_weight": 1.1743213163407822,
+        "resources/process_current_rss_bytes": 5196693504.0,
+        "resources/process_physical_footprint_bytes": 32241834040.0,
+        "resources/mps_driver_bytes": 8114962432.0
+      },
+      {
+        "timestamp": "2026-10-27T03:53:59.379615+00:00",
+        "progress/updates": 967,
+        "progress/epoch": 4.0,
+        "performance/update_seconds": 28.66653095901711,
+        "performance/effective_actions_per_second": 110.12842832337758,
+        "workload/effective_actions": 3157.0,
+        "workload/trace_tokens": 6368.0,
+        "workload/padded_trace_tokens": 6972.0,
+        "workload/microbatches": 1.0,
+        "workload/trajectories": 3.0,
+        "workload/advantage_strength": 1.0,
+        "workload/mean_action_weight": 1.5690929568716345,
+        "resources/process_current_rss_bytes": 5649039360.0,
+        "resources/process_physical_footprint_bytes": 33710774976.0,
+        "resources/mps_driver_bytes": 8328134656.0
+      }
+    ],
+    "gaps_gt5s": [
+      {
+        "after_step": 120,
+        "before_step": 121,
+        "previous_end": "2026-10-26T14:20:23.206532+00:00",
+        "next_end": "2026-10-26T14:23:16.962651+00:00",
+        "outside_update_s": 134.011
+      },
+      {
+        "after_step": 239,
+        "before_step": 240,
+        "previous_end": "2026-10-26T15:36:13.150856+00:00",
+        "next_end": "2026-10-26T16:02:45.490273+00:00",
+        "outside_update_s": 1539.149
+      },
+      {
+        "after_step": 360,
+        "before_step": 361,
+        "previous_end": "2026-10-26T17:49:14.906190+00:00",
+        "next_end": "2026-10-26T17:54:04.576637+00:00",
+        "outside_update_s": 223.959
+      },
+      {
+        "after_step": 480,
+        "before_step": 481,
+        "previous_end": "2026-10-26T19:40:33.595300+00:00",
+        "next_end": "2026-10-26T20:06:45.542748+00:00",
+        "outside_update_s": 1503.938
+      },
+      {
+        "after_step": 602,
+        "before_step": 603,
+        "previous_end": "2026-10-26T21:53:30.129412+00:00",
+        "next_end": "2026-10-26T22:00:36.239961+00:00",
+        "outside_update_s": 371.666
+      },
+      {
+        "after_step": 724,
+        "before_step": 725,
+        "previous_end": "2026-10-26T23:46:10.962381+00:00",
+        "next_end": "2026-10-27T00:14:38.630502+00:00",
+        "outside_update_s": 1640.676
+      },
+      {
+        "after_step": 846,
+        "before_step": 847,
+        "previous_end": "2026-10-27T02:02:23.545207+00:00",
+        "next_end": "2026-10-27T02:08:02.741332+00:00",
+        "outside_update_s": 271.082
+      }
+    ],
+    "eval_progress_ranges": [
+      {
+        "epoch": 1,
+        "round": 1,
+        "n": 51,
+        "start": "2026-10-26T14:20:27.932291+00:00",
+        "end": "2026-10-26T14:22:36.959930+00:00"
+      },
+      {
+        "epoch": 1,
+        "round": 2,
+        "n": 51,
+        "start": "2026-10-26T15:36:17.234851+00:00",
+        "end": "2026-10-26T15:39:22.832543+00:00"
+      },
+      {
+        "epoch": 2,
+        "round": 1,
+        "n": 51,
+        "start": "2026-10-26T17:49:19.719345+00:00",
+        "end": "2026-10-26T17:52:58.693965+00:00"
+      },
+      {
+        "epoch": 2,
+        "round": 2,
+        "n": 51,
+        "start": "2026-10-26T19:40:38.306648+00:00",
+        "end": "2026-10-26T19:43:22.164757+00:00"
+      },
+      {
+        "epoch": 3,
+        "round": 1,
+        "n": 51,
+        "start": "2026-10-26T21:53:34.000652+00:00",
+        "end": "2026-10-26T21:59:41.611508+00:00"
+      },
+      {
+        "epoch": 3,
+        "round": 2,
+        "n": 51,
+        "start": "2026-10-26T23:46:14.947107+00:00",
+        "end": "2026-10-26T23:51:03.409640+00:00"
+      },
+      {
+        "epoch": 4,
+        "round": 1,
+        "n": 51,
+        "start": "2026-10-27T02:02:27.403539+00:00",
+        "end": "2026-10-27T02:06:54.437953+00:00"
+      },
+      {
+        "epoch": 4,
+        "round": 2,
+        "n": 51,
+        "start": "2026-10-27T03:54:03.495232+00:00",
+        "end": "2026-10-27T03:58:37.389225+00:00"
+      }
+    ]
+  },
+  "workload": [
+    {
+      "steps": [
+        220,
+        239
+      ],
+      "decisions": 122568,
+      "entities": 22602514,
+      "entities_per_decision": 184.40795313621825,
+      "entities_s": 31940.03168242006,
+      "sum_entity_square_s": 6622746.464128392,
+      "max_scene_entities": 1950,
+      "mean_trajectory_decisions": 335.8027397260274
+    },
+    {
+      "steps": [
+        240,
+        259
+      ],
+      "decisions": 132432,
+      "entities": 23091216,
+      "entities_per_decision": 174.36281261326567,
+      "entities_s": 21558.15524886968,
+      "sum_entity_square_s": 4259789.501362198,
+      "max_scene_entities": 2010,
+      "mean_trajectory_decisions": 306.55555555555554
+    },
+    {
+      "steps": [
+        260,
+        279
+      ],
+      "decisions": 120718,
+      "entities": 21801390,
+      "entities_per_decision": 180.59767391772561,
+      "entities_s": 21534.60971769937,
+      "sum_entity_square_s": 4333837.211283001,
+      "max_scene_entities": 1920,
+      "mean_trajectory_decisions": 309.53333333333336
+    },
+    {
+      "steps": [
+        181,
+        181
+      ],
+      "decisions": 7022,
+      "entities": 1245968,
+      "entities_per_decision": 177.4377670179436,
+      "entities_s": 32019.986466602397,
+      "sum_entity_square_s": 6041375.6649012165,
+      "max_scene_entities": 305,
+      "mean_trajectory_decisions": 468.1333333333333
+    },
+    {
+      "steps": [
+        227,
+        227
+      ],
+      "decisions": 7145,
+      "entities": 1352513,
+      "entities_per_decision": 189.29503149055284,
+      "entities_s": 32666.229852077286,
+      "sum_entity_square_s": 6872390.754681875,
+      "max_scene_entities": 1909,
+      "mean_trajectory_decisions": 510.35714285714283
+    },
+    {
+      "steps": [
+        240,
+        240
+      ],
+      "decisions": 7140,
+      "entities": 1433638,
+      "entities_per_decision": 200.78963585434173,
+      "entities_s": 26952.75316648978,
+      "sum_entity_square_s": 7001266.923846426,
+      "max_scene_entities": 2010,
+      "mean_trajectory_decisions": 476.0
+    }
+  ],
+  "controlled_awr": {
+    "run": "b42c42c5977a89fc",
+    "decisions_per_trajectory": 44,
+    "trajectories": 4,
+    "microbatches": 1,
+    "precision": "bf16",
+    "compile_targets": [
+      "scene",
+      "action_encoder",
+      "query_head"
+    ],
+    "activation_checkpointing": true,
+    "parameters": 12220085,
+    "torch": "2.14.1",
+    "lr": 0.0,
+    "initial_hash": "0c56e47efa2dc5495bad25041aa5eb826e7604e9fce35e60b6970ac5052ce102",
+    "initial_memory": {
+      "allocated_bytes": 48903936,
+      "driver_bytes": 59211776,
+      "process": {
+        "current_rss_bytes": 471695360,
+        "physical_footprint_bytes": 536429816
+      },
+      "inference_cache": {},
+      "dynamo_stats": {}
+    },
+    "groups": [
+      {
+        "label": "zero_before",
+        "strength": 0.0,
+        "warmup_seconds": [
+          41.56052229204215,
+          0.8189331659814343
+        ],
+        "samples_seconds": [
+          0.8201087909983471,
+          1.1121635420131497,
+          0.8085170420235954
+        ],
+        "median_seconds": 0.8201087909983471,
+        "memory": {
+          "allocated_bytes": 144780288,
+          "driver_bytes": 565936128,
+          "process": {
+            "current_rss_bytes": 1075331072,
+            "physical_footprint_bytes": 1613629888
+          },
+          "inference_cache": {},
+          "dynamo_stats": {
+            "calls_captured": 1650,
+            "unique_graphs": 5
+          }
+        }
+      },
+      {
+        "label": "tiny_nonzero",
+        "strength": 0.0001,
+        "warmup_seconds": [
+          1.1246376250055619,
+          1.1171607910073362
+        ],
+        "samples_seconds": [
+          1.1186015419661999,
+          1.131373792013619,
+          1.1316678750445135
+        ],
+        "median_seconds": 1.131373792013619,
+        "memory": {
+          "allocated_bytes": 145501184,
+          "driver_bytes": 633044992,
+          "process": {
+            "current_rss_bytes": 1076150272,
+            "physical_footprint_bytes": 1681443264
+          },
+          "inference_cache": {},
+          "dynamo_stats": {
+            "calls_captured": 1650,
+            "unique_graphs": 5
+          }
+        }
+      },
+      {
+        "label": "zero_return",
+        "strength": 0.0,
+        "warmup_seconds": [
+          0.8028563329717144,
+          0.805716333037708
+        ],
+        "samples_seconds": [
+          0.8014364169794135,
+          0.8012309590121731,
+          0.8064262500265613
+        ],
+        "median_seconds": 0.8014364169794135,
+        "memory": {
+          "allocated_bytes": 144780288,
+          "driver_bytes": 633044992,
+          "process": {
+            "current_rss_bytes": 1076445184,
+            "physical_footprint_bytes": 1681770944
+          },
+          "inference_cache": {},
+          "dynamo_stats": {
+            "calls_captured": 1650,
+            "unique_graphs": 5
+          }
+        }
+      },
+      {
+        "label": "zero_after_evaluate",
+        "strength": 0.0,
+        "warmup_seconds": [
+          1.2164233339717612,
+          0.8331569159636274
+        ],
+        "samples_seconds": [
+          0.8572179580223747,
+          0.8635494170011953,
+          0.8534645410254598
+        ],
+        "median_seconds": 0.8572179580223747,
+        "memory": {
+          "allocated_bytes": 144780288,
+          "driver_bytes": 659374080,
+          "process": {
+            "current_rss_bytes": 1165541376,
+            "physical_footprint_bytes": 1797507664
+          },
+          "inference_cache": {
+            "capture_restart": 2,
+            "compiled": 2,
+            "saved": 2,
+            "memory_hit": 26
+          },
+          "dynamo_stats": {
+            "calls_captured": 2870,
+            "unique_graphs": 9
+          }
+        }
+      }
+    ],
+    "evaluation": {
+      "seconds": 10.919806457997765,
+      "effective_actions": 160,
+      "value_count": 4,
+      "memory": {
+        "allocated_bytes": 144780288,
+        "driver_bytes": 659374080,
+        "process": {
+          "current_rss_bytes": 1201061888,
+          "physical_footprint_bytes": 1790872144
+        },
+        "inference_cache": {
+          "capture_restart": 2,
+          "compiled": 2,
+          "saved": 2,
+          "memory_hit": 26
+        },
+        "dynamo_stats": {
+          "calls_captured": 2870,
+          "unique_graphs": 9
+        }
+      }
+    },
+    "final_hash": "0c56e47efa2dc5495bad25041aa5eb826e7604e9fce35e60b6970ac5052ce102",
+    "weights_unchanged": true,
+    "status": "complete"
+  },
+  "flow_comparison": {
+    "baseline": [
+      {
+        "compile_targets": [
+          "scene",
+          "action_encoder",
+          "query_head"
+        ],
+        "decisions": 637,
+        "device": "mps",
+        "kind": "input",
+        "learning_rate": 0,
+        "model_parameters": 15483703,
+        "precision": "bf16",
+        "run_hash": "000bf73ab3f5796c",
+        "seed": 42,
+        "target_parameters": 12464694,
+        "td_valid": 632,
+        "trace_backend": "gdn2"
+      },
+      {
+        "details": {
+          "flow_count": 637.0,
+          "flow_loss": 0.9206779635682398,
+          "flow_sum": 586.4718627929688,
+          "grad_norm": 4.274785041809082,
+          "q_count": 632.0,
+          "q_loss": 0.012687411489365976,
+          "q_sum": 8.018444061279297,
+          "scale/length/1/q": -0.055140177408854164,
+          "scale/length/1/v": 0.0020165021220842996,
+          "scale/length/2/q": -0.050374561439295036,
+          "scale/length/2/v": 0.004407416435819382,
+          "scale/length/3/q": -0.051170008957006366,
+          "scale/length/3/v": 0.005198940349991914,
+          "scale/length/5/q": -0.043701171875,
+          "scale/length/5/v": -0.007171630859375,
+          "scale/reload/12/q": -0.051278346374607535,
+          "scale/reload/12/v": 0.004223997963466674,
+          "scale/scene/card_reward/q": -0.04864142922794118,
+          "scale/scene/card_reward/v": -0.0010721543255974265,
+          "scale/scene/card_select/q": -0.05313773777173913,
+          "scale/scene/card_select/v": 0.0024469209753948708,
+          "scale/scene/combat_play/q": -0.05196977095170455,
+          "scale/scene/combat_play/v": 0.005077301372181285,
+          "scale/scene/event_choice/q": -0.051595052083333336,
+          "scale/scene/event_choice/v": 0.0042947133382161455,
+          "scale/scene/map_select/q": -0.04594607469512195,
+          "scale/scene/map_select/v": 0.005339087509527439,
+          "scale/scene/rest_site/q": -0.052581787109375,
+          "scale/scene/rest_site/v": 0.005641937255859375,
+          "scale/scene/reward_screen/q": -0.04995974978885135,
+          "scale/scene/reward_screen/v": -0.0006392147089983966,
+          "scale/scene/shop/q": -0.05126953125,
+          "scale/scene/shop/v": 0.0068340301513671875,
+          "shared_grad_norm": 3.3010852336883545,
+          "slots": 2256.0,
+          "td_bias": -0.05827912801428686,
+          "td_rmse": 0.07100299811396371,
+          "td_signed_sum": -36.8324089050293,
+          "td_squared_sum": 3.18618106842041,
+          "unit_weight_fallback": 5.0,
+          "unweighted_flow_loss": 0.9728610100139815,
+          "unweighted_flow_sum": 619.7124633789062,
+          "v_count": 632.0,
+          "v_loss": 0.0009351780142965196,
+          "v_sum": 0.5910325050354004,
+          "weight_sum": 602.8671264648438
+        },
+        "iteration": 0,
+        "kind": "joint",
+        "seconds": 35.21097174996976,
+        "warmup": true
+      },
+      {
+        "details": {
+          "flow_count": 637.0,
+          "flow_loss": 0.9197500758867249,
+          "flow_sum": 585.8807983398438,
+          "grad_norm": 4.270461559295654,
+          "q_count": 632.0,
+          "q_loss": 0.01269024233274822,
+          "q_sum": 8.020233154296875,
+          "scale/length/1/q": -0.055127461751302086,
+          "scale/length/1/v": 0.0019962688287099204,
+          "scale/length/2/q": -0.05037711121083551,
+          "scale/length/2/v": 0.004375874840559599,
+          "scale/length/3/q": -0.05118089420780255,
+          "scale/length/3/v": 0.005190150752948348,
+          "scale/length/5/q": -0.043701171875,
+          "scale/length/5/v": -0.007232666015625,
+          "scale/reload/12/q": -0.05128064597233124,
+          "scale/reload/12/v": 0.0041997219367154535,
+          "scale/scene/card_reward/q": -0.048598345588235295,
+          "scale/scene/card_reward/v": -0.001146092134363511,
+          "scale/scene/card_select/q": -0.053158967391304345,
+          "scale/scene/card_select/v": 0.0024221669072690215,
+          "scale/scene/combat_play/q": -0.05196755149147727,
+          "scale/scene/combat_play/v": 0.005056629397652366,
+          "scale/scene/event_choice/q": -0.051534016927083336,
+          "scale/scene/event_choice/v": 0.004254659016927083,
+          "scale/scene/map_select/q": -0.04594607469512195,
+          "scale/scene/map_select/v": 0.005292101604182546,
+          "scale/scene/rest_site/q": -0.052642822265625,
+          "scale/scene/rest_site/v": 0.0056171417236328125,
+          "scale/scene/reward_screen/q": -0.05000923775337838,
+          "scale/scene/reward_screen/v": -0.0006754333908493454,
+          "scale/scene/shop/q": -0.05123623934659091,
+          "scale/scene/shop/v": 0.006867842240767045,
+          "shared_grad_norm": 3.2994396686553955,
+          "slots": 2256.0,
+          "td_bias": -0.058257513408419455,
+          "td_rmse": 0.0709839853692763,
+          "td_signed_sum": -36.818748474121094,
+          "td_squared_sum": 3.1844749450683594,
+          "unit_weight_fallback": 5.0,
+          "unweighted_flow_loss": 0.9718562774418662,
+          "unweighted_flow_sum": 619.0724487304688,
+          "v_count": 632.0,
+          "v_loss": 0.0009343017694316333,
+          "v_sum": 0.5904787182807922,
+          "weight_sum": 602.883544921875
+        },
+        "iteration": 1,
+        "kind": "joint",
+        "seconds": 5.332602749986108,
+        "warmup": false
+      },
+      {
+        "details": {
+          "flow_count": 637.0,
+          "flow_loss": 0.9172647856468309,
+          "flow_sum": 584.2976684570312,
+          "grad_norm": 4.258045196533203,
+          "q_count": 632.0,
+          "q_loss": 0.012692163262186171,
+          "q_sum": 8.02144718170166,
+          "scale/length/1/q": -0.055127461751302086,
+          "scale/length/1/v": 0.002012301702052355,
+          "scale/length/2/q": -0.0503841230825718,
+          "scale/length/2/v": 0.004381405155590247,
+          "scale/length/3/q": -0.051165343849522295,
+          "scale/length/3/v": 0.005207122511165157,
+          "scale/length/5/q": -0.0439453125,
+          "scale/length/5/v": -0.00714111328125,
+          "scale/reload/12/q": -0.05128141250490581,
+          "scale/reload/12/v": 0.004209790162426336,
+          "scale/scene/card_reward/q": -0.04861270680147059,
+          "scale/scene/card_reward/v": -0.001200395471909467,
+          "scale/scene/card_select/q": -0.05313773777173913,
+          "scale/scene/card_select/v": 0.002436015916907269,
+          "scale/scene/combat_play/q": -0.05196477716619318,
+          "scale/scene/combat_play/v": 0.0050677928057583895,
+          "scale/scene/event_choice/q": -0.05157470703125,
+          "scale/scene/event_choice/v": 0.0042858123779296875,
+          "scale/scene/map_select/q": -0.04595798399390244,
+          "scale/scene/map_select/v": 0.005261816629549352,
+          "scale/scene/rest_site/q": -0.052581787109375,
+          "scale/scene/rest_site/v": 0.00565338134765625,
+          "scale/scene/reward_screen/q": -0.05002243454391892,
+          "scale/scene/reward_screen/v": -0.0006394192979142472,
+          "scale/scene/shop/q": -0.05125843394886364,
+          "scale/scene/shop/v": 0.0068687092174183235,
+          "shared_grad_norm": 3.2920141220092773,
+          "slots": 2256.0,
+          "td_bias": -0.05826731573177289,
+          "td_rmse": 0.07099309384264434,
+          "td_signed_sum": -36.82494354248047,
+          "td_squared_sum": 3.1852922439575195,
+          "unit_weight_fallback": 5.0,
+          "unweighted_flow_loss": 0.9692276456105279,
+          "unweighted_flow_sum": 617.3980102539062,
+          "v_count": 632.0,
+          "v_loss": 0.0009347979403749297,
+          "v_sum": 0.5907922983169556,
+          "weight_sum": 602.8748779296875
+        },
+        "iteration": 2,
+        "kind": "joint",
+        "seconds": 5.803113417001441,
+        "warmup": false
+      },
+      {
+        "details": {
+          "flow_count": 637.0,
+          "flow_loss": 0.9187584701849489,
+          "flow_sum": 585.2491455078125,
+          "grad_norm": 4.2699875831604,
+          "q_count": 632.0,
+          "q_loss": 0.012687936613831339,
+          "q_sum": 8.018775939941406,
+          "scale/length/1/q": -0.0551300048828125,
+          "scale/length/1/v": 0.001990813141067823,
+          "scale/length/2/q": -0.050386672854112274,
+          "scale/length/2/v": 0.004402094036729778,
+          "scale/length/3/q": -0.051166898885350316,
+          "scale/length/3/v": 0.005180431779023189,
+          "scale/length/5/q": -0.043701171875,
+          "scale/length/5/v": -0.007598876953125,
+          "scale/reload/12/q": -0.05128332883634223,
+          "scale/reload/12/v": 0.004211693768224312,
+          "scale/scene/card_reward/q": -0.04868451286764706,
+          "scale/scene/card_reward/v": -0.0011794146369485295,
+          "scale/scene/card_select/q": -0.05313773777173913,
+          "scale/scene/card_select/v": 0.0024143301922342052,
+          "scale/scene/combat_play/q": -0.05196699662642045,
+          "scale/scene/combat_play/v": 0.005063351717862216,
+          "scale/scene/event_choice/q": -0.051534016927083336,
+          "scale/scene/event_choice/v": 0.00434112548828125,
+          "scale/scene/map_select/q": -0.045940120045731704,
+          "scale/scene/map_select/v": 0.005314989787776296,
+          "scale/scene/rest_site/q": -0.0526123046875,
+          "scale/scene/rest_site/v": 0.005634307861328125,
+          "scale/scene/reward_screen/q": -0.05002243454391892,
+          "scale/scene/reward_screen/v": -0.0006457663871146537,
+          "scale/scene/shop/q": -0.05125843394886364,
+          "scale/scene/shop/v": 0.006918126886541193,
+          "shared_grad_norm": 3.301466703414917,
+          "slots": 2256.0,
+          "td_bias": -0.05827102178259741,
+          "td_rmse": 0.07099542125805636,
+          "td_signed_sum": -36.82728576660156,
+          "td_squared_sum": 3.1855010986328125,
+          "unit_weight_fallback": 5.0,
+          "unweighted_flow_loss": 0.9708024867849784,
+          "unweighted_flow_sum": 618.4011840820312,
+          "v_count": 632.0,
+          "v_loss": 0.0009348575450197051,
+          "v_sum": 0.5908299684524536,
+          "weight_sum": 602.8729858398438
+        },
+        "iteration": 3,
+        "kind": "joint",
+        "seconds": 5.26440637500491,
+        "warmup": false
+      },
+      {
+        "kind": "joint_summary",
+        "median_seconds": 5.332602749986108,
+        "samples_seconds": [
+          5.332602749986108,
+          5.803113417001441,
+          5.26440637500491
+        ]
+      },
+      {
+        "kind": "ema_summary",
+        "median_seconds": 0.022882582969032228,
+        "samples_seconds": [
+          0.02333475003251806,
+          0.02365033299429342,
+          0.022552667011041194,
+          0.022882582969032228,
+          0.02249337499961257
+        ]
+      },
+      {
+        "fallbacks": 0,
+        "iteration": 0,
+        "kind": "decode",
+        "legal": 32,
+        "seconds": 2.7286996669718064,
+        "warmup": true
+      },
+      {
+        "fallbacks": 0,
+        "iteration": 1,
+        "kind": "decode",
+        "legal": 32,
+        "seconds": 0.3258336249855347,
+        "warmup": false
+      },
+      {
+        "fallbacks": 0,
+        "iteration": 2,
+        "kind": "decode",
+        "legal": 32,
+        "seconds": 0.31438395899022,
+        "warmup": false
+      },
+      {
+        "kind": "decode_summary",
+        "median_seconds": 0.32010879198787734,
+        "samples_seconds": [
+          0.3258336249855347,
+          0.31438395899022
+        ]
+      }
+    ],
+    "after": [
+      {
+        "compile_targets": [
+          "scene",
+          "action_encoder",
+          "query_head"
+        ],
+        "decisions": 637,
+        "device": "mps",
+        "kind": "input",
+        "learning_rate": 0,
+        "model_parameters": 15483703,
+        "precision": "bf16",
+        "run_hash": "000bf73ab3f5796c",
+        "seed": 42,
+        "target_parameters": 12464694,
+        "td_valid": 632,
+        "trace_backend": "gdn2"
+      },
+      {
+        "details": {
+          "flow_count": 637.0,
+          "flow_loss": 0.9206144371811225,
+          "flow_sum": 586.431396484375,
+          "grad_norm": 4.283872604370117,
+          "q_count": 632.0,
+          "q_loss": 0.012687895871415923,
+          "q_sum": 8.018750190734863,
+          "scale/length/1/q": -0.055127461751302086,
+          "scale/length/1/v": 0.0020193010568618774,
+          "scale/length/2/q": -0.050380298425261094,
+          "scale/length/2/v": 0.0044053951691709675,
+          "scale/length/3/q": -0.051162233777866245,
+          "scale/length/3/v": 0.005212231046834569,
+          "scale/length/5/q": -0.043701171875,
+          "scale/length/5/v": -0.00750732421875,
+          "scale/reload/12/q": -0.05127796310832025,
+          "scale/reload/12/v": 0.004225953220385398,
+          "scale/scene/card_reward/q": -0.04865579044117647,
+          "scale/scene/card_reward/v": -0.001168194939108456,
+          "scale/scene/card_select/q": -0.053148352581521736,
+          "scale/scene/card_select/v": 0.002431123153023098,
+          "scale/scene/combat_play/q": -0.051961447975852275,
+          "scale/scene/combat_play/v": 0.00508887767791748,
+          "scale/scene/event_choice/q": -0.05157470703125,
+          "scale/scene/event_choice/v": 0.0043354034423828125,
+          "scale/scene/map_select/q": -0.04594607469512195,
+          "scale/scene/map_select/v": 0.005351880701576791,
+          "scale/scene/rest_site/q": -0.052642822265625,
+          "scale/scene/rest_site/v": 0.005565643310546875,
+          "scale/scene/reward_screen/q": -0.05000263935810811,
+          "scale/scene/reward_screen/v": -0.000678494169905379,
+          "scale/scene/shop/q": -0.05124733664772727,
+          "scale/scene/shop/v": 0.006863680752840909,
+          "shared_grad_norm": 3.3007311820983887,
+          "slots": 2256.0,
+          "td_bias": -0.05827964710283883,
+          "td_rmse": 0.07100068688668218,
+          "td_signed_sum": -36.83273696899414,
+          "td_squared_sum": 3.185973644256592,
+          "unit_weight_fallback": 5.0,
+          "unweighted_flow_loss": 0.9727950882125687,
+          "unweighted_flow_sum": 619.6704711914062,
+          "v_count": 632.0,
+          "v_loss": 0.0009352048929733566,
+          "v_sum": 0.5910494923591614,
+          "weight_sum": 602.867919921875
+        },
+        "iteration": 0,
+        "kind": "joint",
+        "seconds": 26.349354542035144,
+        "warmup": true
+      },
+      {
+        "details": {
+          "flow_count": 637.0,
+          "flow_loss": 0.9197140488557202,
+          "flow_sum": 585.8578491210938,
+          "grad_norm": 4.279779434204102,
+          "q_count": 632.0,
+          "q_loss": 0.012688522097430651,
+          "q_sum": 8.019145965576172,
+          "scale/length/1/q": -0.055145263671875,
+          "scale/length/1/v": 0.0020032996932665506,
+          "scale/length/2/q": -0.05037073678198433,
+          "scale/length/2/v": 0.004385209892810792,
+          "scale/length/3/q": -0.051174674064490444,
+          "scale/length/3/v": 0.005204823366395986,
+          "scale/length/5/q": -0.043701171875,
+          "scale/length/5/v": -0.00738525390625,
+          "scale/reload/12/q": -0.05127796310832025,
+          "scale/reload/12/v": 0.004209771073968669,
+          "scale/scene/card_reward/q": -0.04869887408088235,
+          "scale/scene/card_reward/v": -0.001119052662568934,
+          "scale/scene/card_select/q": -0.05316958220108696,
+          "scale/scene/card_select/v": 0.002431703650433084,
+          "scale/scene/combat_play/q": -0.05196033824573864,
+          "scale/scene/combat_play/v": 0.005063651366667314,
+          "scale/scene/event_choice/q": -0.051554361979166664,
+          "scale/scene/event_choice/v": 0.0042807261149088545,
+          "scale/scene/map_select/q": -0.04594607469512195,
+          "scale/scene/map_select/v": 0.005308011683022104,
+          "scale/scene/rest_site/q": -0.052642822265625,
+          "scale/scene/rest_site/v": 0.005646705627441406,
+          "scale/scene/reward_screen/q": -0.049996040962837836,
+          "scale/scene/reward_screen/v": -0.0006597299833555479,
+          "scale/scene/shop/q": -0.05124733664772727,
+          "scale/scene/shop/v": 0.006880066611550071,
+          "shared_grad_norm": 3.2991011142730713,
+          "slots": 2256.0,
+          "td_bias": -0.05826411066176016,
+          "td_rmse": 0.07099013398269072,
+          "td_signed_sum": -36.82291793823242,
+          "td_squared_sum": 3.1850266456604004,
+          "unit_weight_fallback": 5.0,
+          "unweighted_flow_loss": 0.9718341438137755,
+          "unweighted_flow_sum": 619.058349609375,
+          "v_count": 632.0,
+          "v_loss": 0.000934763988362083,
+          "v_sum": 0.5907708406448364,
+          "weight_sum": 602.8745727539062
+        },
+        "iteration": 1,
+        "kind": "joint",
+        "seconds": 5.329090667015407,
+        "warmup": false
+      },
+      {
+        "details": {
+          "flow_count": 637.0,
+          "flow_loss": 0.9171538300566621,
+          "flow_sum": 584.2269897460938,
+          "grad_norm": 4.267200469970703,
+          "q_count": 632.0,
+          "q_loss": 0.012693009799039817,
+          "q_sum": 8.021982192993164,
+          "scale/length/1/q": -0.055147806803385414,
+          "scale/length/1/v": 0.002023090918858846,
+          "scale/length/2/q": -0.050373286553524806,
+          "scale/length/2/v": 0.004385447377635667,
+          "scale/length/3/q": -0.051166898885350316,
+          "scale/length/3/v": 0.005187048274240676,
+          "scale/length/5/q": -0.043701171875,
+          "scale/length/5/v": -0.007354736328125,
+          "scale/reload/12/q": -0.05127796310832025,
+          "scale/reload/12/v": 0.004208563261166846,
+          "scale/scene/card_reward/q": -0.04871323529411765,
+          "scale/scene/card_reward/v": -0.0011943368350758271,
+          "scale/scene/card_select/q": -0.053105893342391304,
+          "scale/scene/card_select/v": 0.0024321182914402175,
+          "scale/scene/combat_play/q": -0.05196255770596591,
+          "scale/scene/combat_play/v": 0.005058065327731046,
+          "scale/scene/event_choice/q": -0.05157470703125,
+          "scale/scene/event_choice/v": 0.004144032796223958,
+          "scale/scene/map_select/q": -0.045952029344512195,
+          "scale/scene/map_select/v": 0.005346577341963605,
+          "scale/scene/rest_site/q": -0.05255126953125,
+          "scale/scene/rest_site/v": 0.005690574645996094,
+          "scale/scene/reward_screen/q": -0.05000923775337838,
+          "scale/scene/reward_screen/v": -0.0006316803597115182,
+          "scale/scene/shop/q": -0.051225142045454544,
+          "scale/scene/shop/v": 0.006906942887739701,
+          "shared_grad_norm": 3.2918877601623535,
+          "slots": 2256.0,
+          "td_bias": -0.05826328374162505,
+          "td_rmse": 0.07098963977502044,
+          "td_signed_sum": -36.82239532470703,
+          "td_squared_sum": 3.1849822998046875,
+          "unit_weight_fallback": 5.0,
+          "unweighted_flow_loss": 0.9691137197066326,
+          "unweighted_flow_sum": 617.325439453125,
+          "v_count": 632.0,
+          "v_loss": 0.000934914131707783,
+          "v_sum": 0.5908657312393188,
+          "weight_sum": 602.8716430664062
+        },
+        "iteration": 2,
+        "kind": "joint",
+        "seconds": 4.935203125001863,
+        "warmup": false
+      },
+      {
+        "details": {
+          "flow_count": 637.0,
+          "flow_loss": 0.9187615363152473,
+          "flow_sum": 585.2510986328125,
+          "grad_norm": 4.279106140136719,
+          "q_count": 632.0,
+          "q_loss": 0.012690059746368021,
+          "q_sum": 8.02011775970459,
+          "scale/length/1/q": -0.055140177408854164,
+          "scale/length/1/v": 0.002002328634262085,
+          "scale/length/2/q": -0.05036436235313316,
+          "scale/length/2/v": 0.00438548379405049,
+          "scale/length/3/q": -0.05115601363455414,
+          "scale/length/3/v": 0.00520639358812077,
+          "scale/length/5/q": -0.043701171875,
+          "scale/length/5/v": -0.00701904296875,
+          "scale/reload/12/q": -0.05126876471742543,
+          "scale/reload/12/v": 0.004210751322412416,
+          "scale/scene/card_reward/q": -0.04867015165441176,
+          "scale/scene/card_reward/v": -0.0011641558478860295,
+          "scale/scene/card_select/q": -0.05311650815217391,
+          "scale/scene/card_select/v": 0.0025052609650985055,
+          "scale/scene/combat_play/q": -0.051948686079545454,
+          "scale/scene/combat_play/v": 0.005061386932026256,
+          "scale/scene/event_choice/q": -0.051554361979166664,
+          "scale/scene/event_choice/v": 0.0041751861572265625,
+          "scale/scene/map_select/q": -0.04594607469512195,
+          "scale/scene/map_select/v": 0.005345553886599657,
+          "scale/scene/rest_site/q": -0.0526123046875,
+          "scale/scene/rest_site/v": 0.005660057067871094,
+          "scale/scene/reward_screen/q": -0.05001583614864865,
+          "scale/scene/reward_screen/v": -0.0006492460096204603,
+          "scale/scene/shop/q": -0.05123623934659091,
+          "scale/scene/shop/v": 0.006859172474254261,
+          "shared_grad_norm": 3.301464557647705,
+          "slots": 2256.0,
+          "td_bias": -0.058254809319218503,
+          "td_rmse": 0.0709808922612709,
+          "td_signed_sum": -36.817039489746094,
+          "td_squared_sum": 3.184197425842285,
+          "unit_weight_fallback": 5.0,
+          "unweighted_flow_loss": 0.9708027742346939,
+          "unweighted_flow_sum": 618.4013671875,
+          "v_count": 632.0,
+          "v_loss": 0.0009346858987325354,
+          "v_sum": 0.5907214879989624,
+          "weight_sum": 602.876708984375
+        },
+        "iteration": 3,
+        "kind": "joint",
+        "seconds": 5.005700042005628,
+        "warmup": false
+      },
+      {
+        "kind": "joint_summary",
+        "median_seconds": 5.005700042005628,
+        "samples_seconds": [
+          5.329090667015407,
+          4.935203125001863,
+          5.005700042005628
+        ]
+      },
+      {
+        "kind": "ema_summary",
+        "median_seconds": 0.022111917030997574,
+        "samples_seconds": [
+          0.026431875012349337,
+          0.023123582999687642,
+          0.02184966701315716,
+          0.022111917030997574,
+          0.021770749997813255
+        ]
+      },
+      {
+        "fallbacks": 0,
+        "iteration": 0,
+        "kind": "decode",
+        "legal": 32,
+        "seconds": 2.5570287500158884,
+        "warmup": true
+      },
+      {
+        "fallbacks": 0,
+        "iteration": 1,
+        "kind": "decode",
+        "legal": 32,
+        "seconds": 0.11400987498927861,
+        "warmup": false
+      },
+      {
+        "fallbacks": 0,
+        "iteration": 2,
+        "kind": "decode",
+        "legal": 32,
+        "seconds": 0.11193412501597777,
+        "warmup": false
+      },
+      {
+        "kind": "decode_summary",
+        "median_seconds": 0.11297200000262819,
+        "samples_seconds": [
+          0.11400987498927861,
+          0.11193412501597777
+        ]
+      }
+    ]
+  },
+  "before_commit": "74037e4",
+  "after_commit": "2c23946",
+  "note": "Bounded probes only; not formal training. Device peaks not measured in comparison."
+}
