@@ -85,7 +85,7 @@ training:
   loss:
     value_weight: 1.0 # 标量剩余进度回报的 Huber 损失权重。
   advantage:
-    enabled: true
+    enabled: false
     warmup_epochs: 1.0 # 预热期使用等权模仿，并学习真实终局轨迹的价值。
     ramp_epochs: 1.0 # 预热后逐步混入优势权重，未结束轨迹保持等权。
     temperature: 1.0 # 越小越强调高于基线的示范动作。
