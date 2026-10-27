@@ -44,6 +44,12 @@ PYTHONPATH=src uv run --project . python -m cli.train --config configs/train/flo
 束宽 8；Q/V 使用 gamma=1、expectile=0.7、EMA=0.005；联合优势权重裁剪到 [0.2,5]。
 没有 TD 资格的示范保留行为监督，权重为 1。未引入 loop 门控或自动 loss 权重。
 
+Flow 的槽位混合直接复用 Scene 双向 Pre-RMSNorm／SwiGLU 块的实现，参数独立，
+注意力明确使用 SDPA；默认两层、192 宽、8 头、FFN 隐藏宽 512，残差系数保持 1。
+交叉注意力、时间 MLP 与最终 LayerNorm 保持原结构。Flow 模型与训练 workflow 身份
+已升级至 v2；旧 v1 Flow 试跑权重／checkpoint 不支持继续恢复，需选择新运行目录重训。
+输出目录名只是运行名称，不决定模型版本；旧自回归模型身份不受此次修改影响。
+
 开发集指标包含未加权终点分类损失、最多 64 个完整动作的自由生成匹配率、fallback、
 分组 Q/V 尺度及 TD 残差。终点损失不是旧自回归 NLL，V 不是胜率；示范历史下的动作匹配
 也不等于自主游戏表现。正式训练完成后的原生评估才用于报告这一轮模型的实际表现。
