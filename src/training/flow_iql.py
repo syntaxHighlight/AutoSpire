@@ -142,20 +142,11 @@ def preflight(args: argparse.Namespace, inputs: TraceDataset, data: BoundData) -
 def dry_run(args: argparse.Namespace, ui: TrainingUI) -> int:
     """Read prepared metadata without scanning/rewriting trajectory array blobs."""
     from training.data.splitting import partition_manifest, partition_runs
-    from training.preprocessing import store
-    from training.preprocessing.loading import _read, _vocabulary
+    from training.preprocessing.loading import load_dataset_metadata
 
-    meta, items = _read(args.dataset)
-    successes = [item for item in items if item['state'] == 'succeeded']
-    if not successes:
-        raise ValueError('prepared dataset has no successful trajectories')
-    rows = [item['row'] for item in successes]
-    entries = tuple(store.entry_from_item(item) for item in successes)
-    fingerprint = hashlib.sha256(store.encode(dict(identity=meta['identity'],
-        entries=[entry.to_dict() for entry in entries], vocabulary=meta['vocabulary'])).encode()).hexdigest()
-    vocabulary = _vocabulary(meta['vocabulary'])
-    if vocabulary.fingerprint() != meta['vocabulary_fingerprint']:
-        raise ValueError('prepared vocabulary fingerprint mismatch')
+    prepared = load_dataset_metadata(args.dataset)
+    rows, entries = prepared.rows, prepared.entries
+    vocabulary, fingerprint = prepared.vocabulary, prepared.fingerprint
     if args.catalog:
         catalog = json.loads(Path(args.catalog).read_text())
         if vocabulary.with_catalog(catalog).fingerprint() != vocabulary.fingerprint():

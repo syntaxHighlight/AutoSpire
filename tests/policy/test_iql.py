@@ -280,3 +280,26 @@ def test_ema_factory_works_after_scene_trace_runtime_configuration() -> None:
     torch.testing.assert_close(actual, expected)
     assert ema.target.value_head is None
     assert ema.target.compilation_targets == ()
+
+
+def test_mc_trajectory_denominator_works_without_float64_on_mps() -> None:
+    import pytest
+
+    from policy.iql import mc_losses
+
+    if not torch.backends.mps.is_available():
+        pytest.skip('MPS unavailable')
+    q = torch.zeros(4, dtype=torch.bfloat16, device='mps', requires_grad=True)
+    returns = torch.tensor([2., 0., 0., 0.], device='mps')
+    valid = torch.ones(4, dtype=torch.bool, device='mps')
+    lengths = torch.tensor([1, 3, 3, 3], device='mps')
+    full = mc_losses(q, q, q, returns, valid=valid, trajectory_lengths=lengths)
+    first = mc_losses(q[:2], q[:2], q[:2], returns[:2], valid=valid[:2],
+                      trajectory_lengths=lengths[:2])
+    rest = mc_losses(q[2:], q[2:], q[2:], returns[2:], valid=valid[2:],
+                     trajectory_lengths=lengths[2:])
+    assert abs(full.q.count - 2.) < 1e-6
+    count = first.q.count + rest.q.count
+    torch.testing.assert_close(full.q.mean().cpu(), torch.tensor(4.))
+    torch.testing.assert_close(full.v.mean().cpu(), torch.tensor(2.))
+    torch.testing.assert_close(first.q.mean(count) + rest.q.mean(count), full.q.mean())

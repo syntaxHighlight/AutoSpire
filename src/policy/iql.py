@@ -154,7 +154,9 @@ def mc_losses(
               + (_precision(q2[valid]) - target).square()) * weights).sum()
     v_sum = ((_precision(values[valid]) - target).square() * weights).sum()
     _finite_many([('MC Q loss', q_sum), ('MC V loss', v_sum)])
-    count = float(weights.double().sum().item())
+    # Preserve additive trajectory mass in CPU FP64: MPS cannot materialize
+    # float64 tensors. The loss and its gradients remain on the original device.
+    count = float(weights.detach().cpu().double().sum().item())
     return MCLosses(LossTerm(q_sum, count), LossTerm(v_sum, count), int(valid.sum().item()))
 
 
