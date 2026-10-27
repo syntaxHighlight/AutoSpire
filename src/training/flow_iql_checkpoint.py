@@ -21,7 +21,9 @@ from training.data.dataset import TraceDataset
 from training.flow_iql_learning import BoundData, FlowIQLModel, make_target
 from training.model_setup import model_config
 
-WORKFLOW_VERSION = 'shared-flow-iql-training-v1'
+# The workflow identity is also part of its signature. V2 binds the independent
+# pre-RMSNorm/SwiGLU Scene blocks in Flow before restoring weights or optimizers.
+WORKFLOW_VERSION = 'shared-flow-iql-training-v2'
 STAGES = ('bc', 'mc', 'joint')
 
 

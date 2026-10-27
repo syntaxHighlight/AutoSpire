@@ -14,9 +14,9 @@ from dataclasses import dataclass
 
 import torch
 from torch import Tensor, nn
-from torch.nn import functional as F
 
 from encoding.compilation import compile_inference_function, compile_training_function
+from encoding.scene_encoder import SceneTransformerLayer, swiglu_dimension
 from game.action_structure import ACTION_SYMBOLS, ActionCursor, ActionStructure
 from game.observation import ProtocolError
 from policy.complete_action import ROLES, ActionRole, CompleteActionEncoder, _positions
@@ -218,9 +218,13 @@ class FlowActionHead(nn.Module):
         self.roles = nn.Embedding(len(ROLES), dimension)
         self.time = nn.Sequential(nn.Linear(3, dimension), nn.SiLU(), nn.Linear(dimension, dimension))
         self.cross_attention = nn.MultiheadAttention(dimension, heads, dropout=0, batch_first=True)
-        self.layers = nn.ModuleList(nn.TransformerEncoderLayer(
-            dimension, heads, 4 * dimension, dropout=0, activation=F.silu,
-            batch_first=True, norm_first=True) for _ in range(layers))
+        self.layers = nn.ModuleList()
+        for _ in range(layers):
+            layer = SceneTransformerLayer(dimension, heads, swiglu_dimension(dimension))
+            # Flow keeps its own parameters and residual scale; only the basic
+            # Scene block is shared. Slot attention always uses Torch SDPA.
+            layer.attention_backend = 'sdpa'
+            self.layers.append(layer)
         self.norm = nn.LayerNorm(dimension)
         self.output = nn.Linear(dimension, dimension, bias=False)
         self._compiled_training: _FlowForward | None = None

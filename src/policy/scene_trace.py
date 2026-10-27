@@ -1624,7 +1624,7 @@ class SceneTracePolicy(nn.Module):
         path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)
         config = self.policy_config.to_dict()
-        config.update(architecture=('scene-trace-flow-v1' if self.flow_head is not None
+        config.update(architecture=('scene-trace-flow-v2' if self.flow_head is not None
                                     else 'scene-trace-v16'), tensor_schema=schema_fingerprint(),
                       trace_backbone=self.policy_config.trace_metadata())
         if self.flow_head is not None:
@@ -1643,7 +1643,7 @@ class SceneTracePolicy(nn.Module):
             chunk_size=raw.get('gdn2_chunk_size', 32))
         architecture = raw.pop('architecture', None)
         mode = raw.get('action_mode', 'autoregressive')
-        expected_architecture = 'scene-trace-flow-v1' if mode == 'flow' else 'scene-trace-v16'
+        expected_architecture = 'scene-trace-flow-v2' if mode == 'flow' else 'scene-trace-v16'
         if mode == 'flow' and raw.pop('flow_contract', None) != FLOW_CONTRACT:
             raise ProtocolError('incompatible discrete Flow checkpoint contract')
         if architecture != expected_architecture or (
