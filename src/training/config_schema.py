@@ -1,6 +1,34 @@
 """Canonical training configuration paths mapped onto stable runtime destinations."""
 
+FLOW_CONFIG_DESTINATIONS = frozenset({
+    'workflow', 'action_mode', 'flow_layers', 'flow_steps', 'flow_beam_width', 'flow_schedule',
+    'transition_sidecar', 'bc_epochs', 'mc_epochs', 'joint_epochs',
+    'iql_tau', 'iql_gamma', 'iql_ema_rate', 'q_loss_weight', 'flow_loss_weight',
+    'eval_action_limit',
+})
+
+FLOW_UNUSED_DESTINATIONS = frozenset({
+    'epochs', 'value_loss_kind', 'advantage_enabled', 'advantage_warmup_epochs',
+    'advantage_ramp_epochs', 'eval_every_epochs', 'eval_rounds_per_epoch',
+})
+
 CANONICAL_PATHS = {
+    'workflow': 'training.workflow',
+    'action_mode': 'model.action_head.mode',
+    'flow_layers': 'model.flow.layers',
+    'flow_steps': 'model.flow.steps',
+    'flow_beam_width': 'model.flow.beam_width',
+    'flow_schedule': 'model.flow.schedule',
+    'transition_sidecar': 'data.transitions',
+    'bc_epochs': 'training.stages.bc_epochs',
+    'mc_epochs': 'training.stages.mc_epochs',
+    'joint_epochs': 'training.stages.joint_epochs',
+    'iql_tau': 'training.iql.tau',
+    'iql_gamma': 'training.iql.gamma',
+    'iql_ema_rate': 'training.iql.ema_rate',
+    'q_loss_weight': 'training.loss.q_weight',
+    'flow_loss_weight': 'training.loss.flow_weight',
+    'eval_action_limit': 'evaluation.offline_action_limit',
     "dimension": "model.scene.width",
     "field_dimension": "model.scene.field_width",
     "identity_embedding_dim": "model.scene.fields.identity_width",
@@ -66,6 +94,9 @@ AUTO_DESTINATIONS = frozenset({
 })
 
 ENUMS = {
+    'workflow': ('imitation', 'flow-iql'),
+    'action_mode': ('autoregressive', 'flow'),
+    'flow_schedule': ('linear',),
     "scene_attention": ("auto", "sdpa", "tilelang"),
     "trace_backend": ("sdpa", "gdn2"),
     "architecture": ("scene-trace",),
@@ -85,6 +116,12 @@ ENUMS = {
 
 # Runtime namespace defaults, independent of the command-line surface.
 CONFIG_DEFAULTS: dict[str, object] = {
+    'workflow': 'imitation', 'action_mode': 'autoregressive',
+    'flow_layers': 2, 'flow_steps': 16, 'flow_beam_width': 8, 'flow_schedule': 'linear',
+    'transition_sidecar': '', 'bc_epochs': 4, 'mc_epochs': 1, 'joint_epochs': 4,
+    'iql_tau': .7, 'iql_gamma': 1., 'iql_ema_rate': .005,
+    'q_loss_weight': 1., 'flow_loss_weight': 1.,
+    'eval_action_limit': 64,
     "dataset": None, "output": None, "catalog": "data/catalog-24724944.json",
     "validation_fraction": 0.0, "split_seed": 42,
     "dimension": 128, "heads": 4, "scene_layers": 2, "trace_layers": 4,

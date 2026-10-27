@@ -32,7 +32,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         from monitoring.tracking import training_dashboard
 
         live_dashboard = args.trackio and args.live_dashboard and not any((
-            args.analyze, args.measure, args.evaluate, args.inspect,
+            args.analyze, args.measure, args.evaluate, args.inspect, args.dry_run, args.smoke,
         ))
         with training_dashboard(enabled=live_dashboard, project=args.trackio_project,
                                 directory=args.trackio_directory, host=args.dashboard_host,
@@ -66,10 +66,14 @@ def run(args: argparse.Namespace, ui: TrainingUI) -> int | Path:
     from training.data.replay import prepare_trace_inputs
     from training.trainer import train
 
+    if args.workflow == 'flow-iql' and args.dry_run:
+        from training.flow_iql import dry_run
+
+        return dry_run(args, ui)
     inspect_only = args.analyze or args.inspect
-    if not inspect_only and args.device == "mps" and not torch.backends.mps.is_available():
+    if not inspect_only and not args.dry_run and args.device == "mps" and not torch.backends.mps.is_available():
         raise ValueError("MPS is unavailable")
-    if not inspect_only and args.device == "cuda" and not torch.cuda.is_available():
+    if not inspect_only and not args.dry_run and args.device == "cuda" and not torch.cuda.is_available():
         raise ValueError("CUDA is unavailable")
     if inspect_only and not any((args.dataset / name).exists() for name in (
         'trace-manifest.json', 'preprocessing.sqlite3',
@@ -93,6 +97,10 @@ def run(args: argparse.Namespace, ui: TrainingUI) -> int | Path:
             raise ValueError('预存输入的词表与训练 catalog 不一致，请使用相同 catalog 重新预处理')
         fingerprint = hashlib.sha256(
             (inputs.fingerprint + vocabulary.fingerprint()).encode()).hexdigest()
+        if args.workflow == 'flow-iql' and vocabulary.fingerprint() == inputs.vocabulary.fingerprint():
+            # Prepared transition certificates bind the unchanged dataset, not
+            # a second hash caused by reapplying the same vocabulary catalog.
+            fingerprint = inputs.fingerprint
         inputs = replace(inputs, vocabulary=vocabulary, fingerprint=fingerprint)
     if args.analyze or args.measure:
         from training.analysis import analyze
@@ -123,6 +131,11 @@ def run(args: argparse.Namespace, ui: TrainingUI) -> int | Path:
         ui.log(f'模型图：{destination}')
         ui.stage('模型图导出完成')
         return destination
+    if args.workflow == 'flow-iql':
+        from training.flow_iql import evaluate_checkpoint as evaluate_flow
+        from training.flow_iql import train as train_flow
+
+        return evaluate_flow(args, inputs, ui) if args.evaluate else train_flow(args, inputs, ui)
     if args.evaluate:
         from training.trainer import evaluate_checkpoint
 
