@@ -1,6 +1,7 @@
 """Action-supervised scene summaries and causal full-history policy."""
 
 import json
+import math
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field, fields, replace
@@ -30,6 +31,7 @@ from encoding.tensors import Vocabulary
 from game.action_structure import ActionStructure, DemonstrationPath
 from game.actions import ActionSpace
 from game.observation import Observation, ProtocolError
+from policy.action_diagnostics import action_head_collapse_counts
 from policy.complete_action import (
     ActionRole,
     CompleteAction,
@@ -40,10 +42,15 @@ from policy.complete_action import (
 from policy.contracts import SYMBOLS, ActionScores, schema_fingerprint
 from policy.crystal import CrystalEncoder, CrystalHead, CrystalLayout, prepare_crystal
 from policy.gdn2_trace import GDN2TraceBackbone
-from policy.packed_trace import pack_trace
-from policy.tensor_batching import _pad_rows
+from policy.greedy import greedy_argmax
+from policy.packed_trace import pack_trace_rows
+from policy.query_buckets import QueryBucket, QueryScores, ScoreRow
+from policy.returns import trajectory_returns
+from policy.scene_banks import SceneObjectBank
+from policy.tensor_batching import _pad_batch_rows, _pad_rows
 from policy.trace_backbone import TraceBackbone, TraceState, trace_backbone_config
 from policy.value import ValueHead, ValuePrediction, terminal_result
+from policy.value_buckets import ValueBucket
 
 # These are batching budgets, not limits on an individual legal scene. A scene
 # that exceeds either budget is encoded alone under the existing entity limit.
@@ -135,7 +142,8 @@ def _scene_batches(scenes: Sequence[SceneInput | ArraySceneInput], *, summary_to
 class _EncodedScene:
     summary: Tensor
     maps: Tensor
-    objects: Tensor
+    object_bank: SceneObjectBank
+    object_index: int
     references: tuple[str, ...]
 
 
@@ -150,11 +158,15 @@ class SceneTraceConfig:
     max_entities: int = 4096
     max_action_tokens: int = 512
     max_trace_tokens: int = 32768
-    scene_loops: int = 2
+    scene_loops: int = 1
     trace_loops: int = 2
     trace_heads: int | None = 8
     trace_width: int = 0
     field_dimension: int = 0
+    identity_embedding_dim: int = 8
+    category_embedding_dim: int = 8
+    number_embedding_dim: int = 8
+    attribute_dimension: int = 32
     crystal_channels: int = 4
     scene_ffn_dimension: int = 0
     trace_ffn_dimension: int = 0
@@ -171,7 +183,8 @@ class SceneTraceConfig:
         positive = ('dimension', 'heads', 'scene_layers', 'trace_layers', 'summary_tokens',
                     'max_entities', 'max_action_tokens', 'max_trace_tokens', 'scene_loops',
                     'trace_loops', 'crystal_channels', 'gdn2_heads', 'gdn2_key_dimension',
-                    'gdn2_value_dimension', 'gdn2_chunk_size')
+                    'gdn2_value_dimension', 'gdn2_chunk_size', 'identity_embedding_dim',
+                    'category_embedding_dim', 'number_embedding_dim', 'attribute_dimension')
         if any(type(getattr(self, k)) is not int or getattr(self, k) < 1 for k in positive):
             raise ProtocolError('positive integer Scene/Trace configuration required')
         if self.trace_heads is not None and (type(self.trace_heads) is not int or self.trace_heads < 1):
@@ -334,11 +347,16 @@ class TraceMemory:
     maps: tuple[Tensor, ...]
     summaries: Tensor
     scene_indices: tuple[tuple[int, ...], ...]
-    objects: tuple[Tensor, ...]
+    objects: Sequence[Tensor]
     references: tuple[tuple[str, ...], ...]
     scene_types: tuple[str, ...] | None = None
     map_versions: tuple[MapVersion | None, ...] = ()
     crystals: tuple[CrystalLayout | None, ...] = ()
+
+    @cached_property
+    def object_bank(self) -> SceneObjectBank:
+        return self.objects if isinstance(self.objects, SceneObjectBank) else (
+            SceneObjectBank.from_rows(self.objects, self.summaries))
 
     @cached_property
     def _summary_rows(self) -> tuple[Tensor, ...]:
@@ -384,21 +402,30 @@ def _materialize_score_rows(rows: Sequence[Tensor], anchor: Tensor) -> Tensor:
 
 @dataclass(frozen=True)
 class TraceSupervision:
-    score_rows: tuple[Tensor | Callable[[], Tensor], ...]
+    score_rows: Sequence[ScoreRow]
     score_tokens: tuple[tuple[str, ...], ...]
     targets: Tensor
     # Each scored choice is identified without exposing internal sequence positions.
     choices: tuple[tuple[int, int, int], ...]  # trajectory, scene, action sub-selection
     loss_sum: Tensor
     action_count: int
+    unweighted_loss_sum: Tensor
+    action_weight_sum: Tensor
     choice_log_probs: Tensor
     choice_correct: Tensor
     branching: tuple[bool, ...]
     value_loss_sum: Tensor | None = None
     value_count: int = 0
     value_position_count: int = 0
-    value_logits: tuple[Tensor, ...] = ()
-    value_targets: tuple[float, ...] = ()
+    value_predictions: tuple[Tensor, ...] = ()
+    return_targets: tuple[Tensor, ...] = ()
+    choice_roles: tuple[ActionRole, ...] = ()
+
+    @cached_property
+    def action_head_collapse_counts(self) -> Tensor:
+        """Detached source/target sums from this result's existing score rows."""
+        return action_head_collapse_counts(self.score_rows, self.choice_roles, self.targets,
+                                           correctness=self.choice_correct)
 
     @cached_property
     def scores(self) -> ActionScores:
@@ -414,7 +441,7 @@ class TraceSupervision:
 
     @property
     def loss(self) -> Tensor:
-        return self.loss_sum / max(1, self.action_count)
+        return self.loss_sum / self.action_weight_sum.clamp_min(1e-12)
 
     @cached_property
     def teacher_forced_accuracy_counts(self) -> Tensor:
@@ -462,7 +489,11 @@ class SceneTracePolicy(nn.Module):
                                        layers=config.scene_layers, max_entities=config.max_entities,
                                        loops=config.scene_loops, summary_tokens=config.summary_tokens,
                                        ffn_dimension=config.scene_ffn_dimension,
-                                       field_dimension=config.field_dimension)
+                                       field_dimension=config.field_dimension,
+                                       identity_embedding_dim=config.identity_embedding_dim,
+                                       category_embedding_dim=config.category_embedding_dim,
+                                       number_embedding_dim=config.number_embedding_dim,
+                                       attribute_dimension=config.attribute_dimension)
         summary_dimension = d * config.summary_tokens
         self.scene_to_trace = (nn.Identity() if summary_dimension == trace_d else
                                nn.Linear(summary_dimension, trace_d, bias=False))
@@ -482,7 +513,9 @@ class SceneTracePolicy(nn.Module):
         self.action_head = ConditionalActionHead(action_d, d, config.effective_action_heads,
                                                 context_dimension=trace_d)
         self.action_encoder = CompleteActionEncoder(trace_d, input_dimension=action_d)
-        self.crystal_encoder = CrystalEncoder(config.field_dimension or d, d, config.crystal_channels)
+        self.crystal_encoder = CrystalEncoder(
+            config.field_dimension or d, d, config.crystal_channels,
+            attribute_dimension=config.attribute_dimension)
         self.crystal_head = CrystalHead(action_d)
         self.value_head = ValueHead(config.effective_value_head_dimension, input_dimension=trace_d)
         self.activation_checkpointing = False
@@ -492,6 +525,10 @@ class SceneTracePolicy(nn.Module):
         self.scene_batch_size = _SCENE_BATCH_SIZE
         self.scene_entity_slots = _SCENE_BATCH_ENTITY_SLOTS
         self.scene_attention_cells = _SCENE_BATCH_ATTENTION_CELLS
+
+    def set_scene_attention_backend(self, backend: str) -> None:
+        """Select an execution backend without changing saved model weights."""
+        self.scene.set_attention_backend(backend)
 
     def set_scene_batching(self, max_scenes: int, entity_slots: int,
                            attention_cells: int) -> None:
@@ -657,16 +694,21 @@ class SceneTracePolicy(nn.Module):
             present = [layout for layout in crystal_layouts if layout is not None]
             summaries, object_rows = self.crystal_encoder.forward_batch(present, self.scene)
             summaries = self.scene_to_trace(summaries)
-            for index, layout, summary, objects in zip(
-                crystal_batch, present, summaries.unbind(0), object_rows, strict=True,
-            ):
+            bank = SceneObjectBank.from_rows(object_rows, self.action_head.objects.weight)
+            for object_index, (index, layout, summary) in enumerate(zip(
+                crystal_batch, present, summaries.unbind(0), strict=True,
+            )):
                 encoded[index] = _EncodedScene(
-                    summary[None], summary.new_empty((0, summary.shape[-1])), objects, layout.references)
+                    summary[None], summary.new_empty((0, summary.shape[-1])),
+                    bank, object_index, layout.references)
         ordered = [encoded[i] for i in range(len(arrays))]
         summaries = torch.stack([item.summary for item in ordered]) if ordered else (
             self.action_head.operations.weight.new_empty((0, 1, self.policy_config.trace_dimension)))
+        object_bank = SceneObjectBank.combine(
+            [(item.object_bank, item.object_index) for item in ordered],
+            self.action_head.objects.weight)
         return TraceMemory(tuple(prepared), tuple(item.maps for item in ordered), summaries,
-                           tuple(indices), tuple(item.objects for item in ordered),
+                           tuple(indices), object_bank,
                            tuple(item.references for item in ordered),
                            tuple(item.scene_type for item in arrays), tuple(final_versions), tuple(crystals))
 
@@ -684,21 +726,20 @@ class SceneTracePolicy(nn.Module):
 
     def _encoded_scenes(self, scenes: SceneVectors) -> tuple[_EncodedScene, ...]:
         result = []
-        # Unbind once per bucket so scene lookups do not each scatter a gradient
-        # over a whole padded batch. Only unpadded maps/objects escape this method.
+        bank = SceneObjectBank.from_groups(
+            (scenes.records, scenes.maps, scenes.attachments),
+            tuple(tuple(len(refs) for refs in references) for references in (
+                scenes.references, scenes.map_references, scenes.attachment_references)))
+        # Scene object buckets stay intact; only explicit legacy consumers
+        # materialize ragged row views, outside the training gather paths.
         summaries = self.scene_to_trace(scenes.summaries.flatten(1))
-        for i, (summary, records, maps, attachments) in enumerate(zip(
-            summaries.unbind(0), scenes.records.unbind(0), scenes.maps.unbind(0),
-            scenes.attachments.unbind(0), strict=True,
-        )):
+        for i, summary in enumerate(summaries.unbind(0)):
             refs = scenes.references[i]
             map_refs = scenes.map_references[i]
             attached_refs = scenes.attachment_references[i]
-            maps = maps[:len(map_refs)]
-            objects = torch.cat((records[:len(refs)], maps, attachments[:len(attached_refs)]))
             result.append(_EncodedScene(summary.reshape(1, -1),
-                                        maps.new_empty((0, self.policy_config.trace_dimension)),
-                                        objects, refs + map_refs + attached_refs))
+                                        summary.new_empty((0, self.policy_config.trace_dimension)),
+                                        bank, i, refs + map_refs + attached_refs))
         return tuple(result)
 
     def _action_input(self, memory: TraceMemory, scene: int, token: str, role: int) -> Tensor:
@@ -775,18 +816,10 @@ class SceneTracePolicy(nn.Module):
             ):
                 resolved[action_index][token_index] = value
         for start in range(0, len(object_rows), _SCENE_BATCH_ENTITY_SLOTS):
-            by_scene: dict[int, list[tuple[int, tuple[int, int]]]] = {}
-            for (scene, index), slot in zip(
-                object_rows[start:start + _SCENE_BATCH_ENTITY_SLOTS],
-                object_slots[start:start + _SCENE_BATCH_ENTITY_SLOTS], strict=True,
-            ):
-                by_scene.setdefault(scene, []).append((index, slot))
-            gathered = [memory.objects[scene].index_select(
-                0, torch.tensor([index for index, _ in references], device=self.device))
-                for scene, references in by_scene.items()]
             projected = self.action_head.objects(
-                torch.cat(gathered) if len(gathered) > 1 else gathered[0])
-            slots = [slot for references in by_scene.values() for _, slot in references]
+                memory.object_bank.gather_objects(
+                    object_rows[start:start + _SCENE_BATCH_ENTITY_SLOTS]))
+            slots = object_slots[start:start + _SCENE_BATCH_ENTITY_SLOTS]
             for (action_index, token_index), value in zip(
                 slots, projected.unbind(0), strict=True,
             ):
@@ -899,16 +932,16 @@ class SceneTracePolicy(nn.Module):
                 memory, b, None if prefixes is None else prefixes[b], completed_by_row[b])
             rows.append(row)
             queries.extend(requests)
+        if isinstance(self.trace, GDN2TraceBackbone) and any(len(row) for row in rows):
+            packed, layout = pack_trace_rows(rows, chunk_size=self.trace.config.chunk_size)
+            # This is the explicit packed-Trace -> query layout boundary.
+            return layout.restore(self.trace.forward_packed(packed, layout)), queries
         inputs = _pad_rows(rows)
         length = inputs.shape[1]
         padding = torch.arange(length, device=self.device)[None] >= torch.tensor(
             [len(row) for row in rows], device=self.device)[:, None]
         if length == 0:
             return inputs, queries
-        if isinstance(self.trace, GDN2TraceBackbone):
-            packed, layout = pack_trace(inputs, padding, chunk_size=self.trace.config.chunk_size,
-                                        lengths=[len(row) for row in rows])
-            return layout.restore(self.trace.forward_packed(packed, layout)), queries
         return self.trace(inputs, padding), queries
 
     def _conditioned_query(self, memory: TraceMemory, scene: int, context: Tensor,
@@ -938,12 +971,13 @@ class SceneTracePolicy(nn.Module):
                                                ('select_cards',), options)
 
     def _batch_candidate_logits(self, memory: TraceMemory, hidden: Tensor,
-                                queries: list[_Query]) -> list[Tensor]:
+                                queries: list[_Query]) -> QueryScores:
         score_queries: _QueryLogits = self.action_head.fixed_stage_logits
         if self.training and torch.is_grad_enabled() and self._compiled_query_logits is not None:
             score_queries = self._compiled_query_logits
         contexts: dict[tuple[int, int, int], list[int]] = {}
         outputs: dict[int, Tensor] = {}
+        buckets: list[QueryBucket] = []
         for i, query in enumerate(queries):
             if len(query.prefix) > 2:
                 # ActionStructure is generic: deeper public prefixes retain
@@ -956,8 +990,8 @@ class SceneTracePolicy(nn.Module):
         groups: dict[tuple[int, int, int, int], list[list[int]]] = {}
         for indices in contexts.values():
             scene = queries[indices[0]].scene
-            objects = (1 << (len(memory.objects[scene]) - 1).bit_length()
-                       if len(memory.objects[scene]) else 0)
+            object_count = memory.object_bank.lengths[scene]
+            objects = (1 << (object_count - 1).bit_length() if object_count else 0)
             candidates = 1 << (max(len(queries[i].options) for i in indices) - 1).bit_length()
             requests = 1 << (len(indices) - 1).bit_length()
             sources = max(1, len({queries[i].prefix[0] for i in indices if queries[i].prefix}))
@@ -982,17 +1016,14 @@ class SceneTracePolicy(nn.Module):
                 batch_groups = context_groups[start:start + size]
                 capacity = 1 << (len(batch_groups) - 1).bit_length()
                 representatives = [queries[indices[0]] for indices in batch_groups]
-                raw = _pad_rows([memory.objects[request.scene] for request in representatives],
-                                length=objects)
-                raw = F.pad(raw, (0, 0, 0, 0, 0, capacity - len(representatives)))
-                lengths = torch.tensor([
-                    len(memory.objects[request.scene]) for request in representatives
-                ] + [0] * (capacity - len(representatives)), device=hidden.device)
-                valid = torch.arange(objects, device=hidden.device)[None] < lengths[:, None]
+                raw, valid = memory.object_bank.gather(
+                    [request.scene for request in representatives], objects,
+                    batch_capacity=capacity)
                 locations = torch.tensor([[request.batch, request.position]
-                                          for request in representatives], device=hidden.device)
+                                          for request in representatives]
+                                         + [[0, 0]] * (capacity - len(representatives)),
+                                         dtype=torch.long, device='cpu').to(hidden.device)
                 context = self.action_head.context(hidden[locations[:, 0], locations[:, 1]])
-                context = F.pad(context, (0, 0, 0, capacity - len(representatives)))
                 path_rows = []
                 stage_rows = []
                 active_rows = []
@@ -1039,12 +1070,12 @@ class SceneTracePolicy(nn.Module):
                            any(stage == 2 for row in stage_rows for stage in row))
                 query_inputs = (
                     context, raw, valid,
-                    torch.tensor(path_rows, dtype=torch.long, device=hidden.device),
-                    torch.tensor(stage_rows, dtype=torch.long, device=hidden.device),
-                    torch.tensor(active_rows, dtype=torch.bool, device=hidden.device),
-                    torch.tensor(candidate_rows, dtype=torch.long, device=hidden.device),
-                    torch.tensor(source_token_rows, dtype=torch.long, device=hidden.device),
-                    torch.tensor(source_slot_rows, dtype=torch.long, device=hidden.device))
+                    torch.tensor(path_rows, dtype=torch.long, device='cpu').to(hidden.device),
+                    torch.tensor(stage_rows, dtype=torch.long, device='cpu').to(hidden.device),
+                    torch.tensor(active_rows, dtype=torch.bool, device='cpu').to(hidden.device),
+                    torch.tensor(candidate_rows, dtype=torch.long, device='cpu').to(hidden.device),
+                    torch.tensor(source_token_rows, dtype=torch.long, device='cpu').to(hidden.device),
+                    torch.tensor(source_slot_rows, dtype=torch.long, device='cpu').to(hidden.device))
                 if score_queries is self._compiled_query_logits:
                     # Independent capacities must not acquire equality guards
                     # just because they happened to match on the first call.
@@ -1054,13 +1085,15 @@ class SceneTracePolicy(nn.Module):
                         torch._dynamo.mark_dynamic(
                             tensor, [axis for axis in axes if tensor.shape[axis] > 1])
                 scores = score_queries(*query_inputs, enabled)
-                for row, indices in enumerate(batch_groups):
-                    for slot, i in enumerate(indices):
-                        outputs[i] = scores[row, slot, :len(queries[i].options)]
-        return [outputs[i] for i in range(len(queries))]
+                indices = [index for group in batch_groups
+                           for index in (*group, *([-1] * (requests - len(group))))]
+                indices.extend([-1] * (missing * requests))
+                buckets.append(QueryBucket.create(scores.flatten(0, 1), indices,
+                    [len(queries[index].options) if index >= 0 else 0 for index in indices]))
+        return QueryScores(len(queries), buckets, overrides=outputs)
 
     def _score_rows(self, memory: TraceMemory, hidden: Tensor,
-                queries: list[_Query]) -> list[Tensor]:
+                queries: list[_Query]) -> Sequence[ScoreRow]:
         rows: dict[int, Tensor] = {}
         requests: list[_Query] = []
         bindings: list[tuple[int, int, tuple[int, ...] | None]] = []
@@ -1092,29 +1125,30 @@ class SceneTracePolicy(nn.Module):
                 bindings.append((i, len(requests), None))
                 requests.append(request)
         scores = self._batch_candidate_logits(memory, hidden, requests)
-        for i, job, selected in bindings:
-            values = scores[job]
-            rows[i] = values if selected is None else values.index_select(
-                0, torch.tensor(selected, device=hidden.device))
-        return [rows[i] for i in range(len(queries))]
+        return scores.remap(len(queries), bindings, overrides=rows)
 
     def _scores(self, memory: TraceMemory, hidden: Tensor,
                 queries: list[_Query]) -> ActionScores:
         rows = self._score_rows(memory, hidden, queries)
-        logits = _materialize_score_rows(rows, hidden)
+        logits = _materialize_score_rows(
+            [row if isinstance(row, Tensor) else row() for row in rows], hidden)
         return ActionScores(logits, tuple(request.options for request in queries))
 
     def _selected_statistics(
         self, memory: TraceMemory, hidden: Tensor, queries: list[_Query],
         targets: list[int], *, accuracy: bool = True,
-    ) -> tuple[tuple[Tensor | Callable[[], Tensor], ...], Tensor, Tensor]:
+    ) -> tuple[Sequence[ScoreRow], Tensor, Tensor]:
         """Reduce legal rows in bounded candidate buckets without a global table."""
         ordinary = []
         ordinary_indices = []
         score_rows: dict[int, Tensor | Callable[[], Tensor]] = {}
         probabilities: dict[int, Tensor] = {}
         correct: dict[int, Tensor] = {}
+        ranks = []
         for i, request in enumerate(queries):
+            step = memory.trajectories[request.batch][request.choice[1]]
+            structure = step.structure or step.space.structure
+            ranks.append(structure.greedy_ranks(structure.cursor(request.prefix)))
             crystal = memory.crystals[request.scene] if memory.crystals else None
             if len(request.options) == 1:
                 score_rows[i] = hidden.new_zeros(1)
@@ -1138,9 +1172,33 @@ class SceneTracePolicy(nn.Module):
                 ordinary.append(request)
                 ordinary_indices.append(i)
         ordinary_rows = self._score_rows(memory, hidden, ordinary)
-        ordinary_by_index = dict(zip(ordinary_indices, ordinary_rows, strict=True))
+        if isinstance(ordinary_rows, QueryScores):
+            scores = ordinary_rows.remap(len(queries), [
+                (index, local, None) for local, index in enumerate(ordinary_indices)
+            ], overrides=score_rows)
+            for bucket in scores.buckets:
+                values, matches = bucket.selected_statistics(targets, ranks=ranks)
+                for index, value, match in zip(bucket.indices, values.unbind(), matches.unbind(),
+                                                strict=True):
+                    if index >= 0:
+                        probabilities[index] = value
+                        correct[index] = match
+            for index, row in scores.overrides.items():
+                if index in probabilities:
+                    continue
+                value = row if isinstance(row, Tensor) else row()
+                probabilities[index] = F.log_softmax(value.float(), dim=-1)[targets[index]]
+                correct[index] = greedy_argmax(value[None], [ranks[index]])[0].eq(targets[index])
+            log_probs = torch.stack([probabilities[i] for i in range(len(queries))]) if queries else (
+                hidden.new_empty((0,), dtype=torch.float32))
+            correctness = torch.stack([correct[i] for i in range(len(queries))]) if queries else (
+                torch.empty(0, dtype=torch.bool, device=hidden.device))
+            return scores, log_probs, correctness
+        # Preserve custom policy scorers that return public ragged rows.
+        materialized_rows = [row if isinstance(row, Tensor) else row() for row in ordinary_rows]
+        ordinary_by_index = dict(zip(ordinary_indices, materialized_rows, strict=True))
         groups: dict[int, list[int]] = {}
-        for i, row in zip(ordinary_indices, ordinary_rows, strict=True):
+        for i, row in zip(ordinary_indices, materialized_rows, strict=True):
             score_rows[i] = row
             capacity = 1 << (len(queries[i].options) - 1).bit_length()
             groups.setdefault(capacity, []).append(i)
@@ -1152,11 +1210,12 @@ class SceneTracePolicy(nn.Module):
                 rows = [ordinary_by_index[i] for i in group]
                 logits = _pad_rows(rows, length=capacity, padding_value=-float('inf')).float()
                 row_capacity = 1 << (len(group) - 1).bit_length()
-                logits = F.pad(logits, (0, 0, 0, row_capacity - len(group)))
+                logits = _pad_batch_rows(logits, row_capacity)
                 labels = torch.tensor([targets[i] for i in group] + [0] * (row_capacity - len(group)),
                                       dtype=torch.long, device=hidden.device)
                 losses = F.cross_entropy(logits, labels, reduction='none')[:len(group)]
-                matches = logits.argmax(-1).eq(labels)[:len(group)]
+                matches = greedy_argmax(logits, [ranks[i] for i in group] +
+                                        [(0,)] * (row_capacity - len(group))).eq(labels)[:len(group)]
                 for i, loss, match in zip(group, losses.unbind(), matches.unbind(), strict=True):
                     probabilities[i] = -loss
                     correct[i] = match
@@ -1175,7 +1234,20 @@ class SceneTracePolicy(nn.Module):
         hidden, queries = self._sequence(memory, prefixes)
         return self._scores(memory, hidden, queries)
 
-    def supervise(self, memory: TraceMemory) -> TraceSupervision:
+    def supervise(self, memory: TraceMemory, *, value_loss_kind: str = 'huber',
+                  advantage_strength: float = 0.0,
+                  advantage_temperature: float = 1.0, advantage_min_weight: float = 0.2,
+                  advantage_max_weight: float = 5.0) -> TraceSupervision:
+        """Supervise returns and complete actions, with optional detached AWR weights."""
+        if value_loss_kind not in ('huber', 'mse'):
+            raise ValueError('value loss kind must be huber or mse')
+        if not math.isfinite(advantage_strength) or not 0 <= advantage_strength <= 1:
+            raise ValueError('advantage strength must be finite and in [0, 1]')
+        if not math.isfinite(advantage_temperature) or advantage_temperature <= 0:
+            raise ValueError('advantage temperature must be finite and positive')
+        if (not math.isfinite(advantage_min_weight) or not math.isfinite(advantage_max_weight)
+                or not 0 < advantage_min_weight <= 1 <= advantage_max_weight):
+            raise ValueError('advantage weights must be finite with 0 < minimum <= 1 <= maximum')
         hidden, queries = self._sequence(memory, None)
         targets = []
         active_actions = set()
@@ -1189,33 +1261,51 @@ class SceneTracePolicy(nn.Module):
                 active_actions.add((b, t))
         labels = torch.tensor(targets, dtype=torch.long, device=self.device)
         rows, log_probs, correct = self._selected_statistics(memory, hidden, queries, targets)
-        total = -log_probs.sum() if active_actions else hidden.sum() * 0
-        value_logits: list[Tensor] = []
-        value_targets: list[float] = []
-        value_losses: list[Tensor] = []
-        value_rows: list[Tensor] = []
+        unweighted_total = -log_probs.sum() if active_actions else hidden.sum() * 0
+        value_predictions: list[Tensor] = []
+        return_targets: list[Tensor] = []
+        value_total = unweighted_total * 0
+        value_returns: list[tuple[float, ...]] = []
+        value_batches = []
         for b, steps in enumerate(memory.trajectories):
-            outcome = steps[-1].terminal_outcome if steps[-1].space.terminal else None
-            positions = 2 * sum(not step.space.terminal for step in steps)
-            if outcome is None or not positions:
+            returns = trajectory_returns(steps, self.vocabulary)
+            if not returns:
                 continue
-            value_rows.append(hidden[b, :positions])
-            value_targets.append(outcome)
-        if value_rows:
-            combined = torch.cat(value_rows) if len(value_rows) > 1 else value_rows[0]
-            value_logits.extend(self.value_head(combined).float().split(
-                [len(row) for row in value_rows]))
-        for logits, outcome in zip(value_logits, value_targets, strict=True):
-            value_losses.append(F.binary_cross_entropy_with_logits(
-                logits, torch.full_like(logits, outcome)))
-        value_total = torch.stack(value_losses).sum() if value_losses else total * 0
+            value_returns.append(returns)
+            value_batches.append(b)
+        weights: dict[tuple[int, int], Tensor] = {}
+        if value_returns:
+            bucket = ValueBucket.evaluate(self.value_head, hidden, value_batches, value_returns)
+            value_total = bucket.loss_sum(kind=value_loss_kind)
+            predictions, values = bucket.public_rows()
+            value_predictions.extend(predictions)
+            return_targets.extend(values)
+            if advantage_strength:
+                # Scene outputs precede the demonstrated action. No policy
+                # gradient may change its own weights by manipulating value.
+                mixed = bucket.action_weights(
+                    strength=advantage_strength, temperature=advantage_temperature,
+                    minimum=advantage_min_weight, maximum=advantage_max_weight)
+                for index, (b, length) in enumerate(zip(bucket.batches, bucket.lengths, strict=True)):
+                    for t, weight in enumerate(mixed[index, :length // 2].unbind()):
+                        weights[b, t] = weight
+        one = log_probs.new_ones(())
+        action_weight_sum = (torch.stack([weights.get(key, one) for key in sorted(active_actions)]).sum()
+                             if active_actions else log_probs.new_zeros(()))
+        if advantage_strength and weights and queries:
+            choice_weights = torch.stack([weights.get((q.batch, q.choice[1]), one) for q in queries])
+            total = -(log_probs * choice_weights).sum()
+        else:
+            total = unweighted_total
         return TraceSupervision(
             score_rows=rows, score_tokens=tuple(q.options for q in queries), targets=labels,
             choices=tuple(q.choice for q in queries), loss_sum=total, action_count=len(active_actions),
+            unweighted_loss_sum=unweighted_total, action_weight_sum=action_weight_sum,
             choice_log_probs=log_probs, choice_correct=correct,
             branching=tuple(len(q.options) > 1 for q in queries), value_loss_sum=value_total,
-            value_count=len(value_losses), value_position_count=sum(len(row) for row in value_logits),
-            value_logits=tuple(value_logits), value_targets=tuple(value_targets))
+            value_count=len(value_predictions), value_position_count=sum(len(row) for row in value_predictions),
+            value_predictions=tuple(value_predictions), return_targets=tuple(return_targets),
+            choice_roles=tuple(action_role(q.prefix) for q in queries))
 
     def loss(self, memory: TraceMemory) -> Tensor:
         return self.supervise(memory).loss
@@ -1381,7 +1471,8 @@ class SceneTracePolicy(nn.Module):
                                                      device=query.device)]
                     logits = self.action_head.scores(query, candidates)
                 log_probs = F.log_softmax(logits.float(), dim=0)
-                index = int(torch.multinomial(log_probs.exp(), 1)) if sample else int(logits.argmax())
+                index = int(torch.multinomial(log_probs.exp(), 1)) if sample else int(
+                    greedy_argmax(logits[None], [structure.greedy_ranks(cursor)])[0])
                 token = options[index]
                 log_probability = log_probability + log_probs[index]
             if not selecting:
@@ -1445,7 +1536,7 @@ class SceneTracePolicy(nn.Module):
         path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)
         config = self.policy_config.to_dict()
-        config.update(architecture='scene-trace-v9', tensor_schema=schema_fingerprint(),
+        config.update(architecture='scene-trace-v15', tensor_schema=schema_fingerprint(),
                       trace_backbone=self.policy_config.trace_metadata())
         (path / 'config.json').write_text(json.dumps(config, indent=2) + '\n')
         torch.save(self.state_dict(), path / 'model.pt')
@@ -1459,7 +1550,7 @@ class SceneTracePolicy(nn.Module):
             key_dimension=raw.get('gdn2_key_dimension', 32),
             value_dimension=raw.get('gdn2_value_dimension', 32),
             chunk_size=raw.get('gdn2_chunk_size', 32))
-        if raw.pop('architecture', None) != 'scene-trace-v9' or (
+        if raw.pop('architecture', None) != 'scene-trace-v15' or (
             raw.pop('tensor_schema', None) != schema_fingerprint()
         ) or (
             raw.pop('trace_backbone', None) != expected_trace

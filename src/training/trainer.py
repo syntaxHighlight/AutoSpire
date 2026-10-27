@@ -8,18 +8,23 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import torch
 from torch._functorch import config as aot_config
 
 from encoding.scene_input import SceneInputAdapter
 from monitoring.terminal import TrainingUI
+from policy.action_diagnostics import action_head_collapse_metrics
 from policy.contracts import schema_fingerprint
+from policy.returns import BOSS_REWARD, FLOOR_REWARD, VICTORY_REWARD, trajectory_returns
 from policy.scene_trace import ArrayTraceStep, PolicyStep, SceneTracePolicy
-from policy.value import terminal_result
 from training.batching import plan_epoch, trajectory_length
-from training.checkpoints import atomic_save_checkpoint, save_epoch_snapshot
+from training.checkpoints import (
+    atomic_save_checkpoint,
+    save_epoch_snapshot,
+    save_evaluation_snapshot,
+)
 from training.data.dataset import TraceDataset
 from training.data.loading import load_microbatches
 from training.monitoring import (
@@ -32,16 +37,28 @@ from training.optimizers import build_optimizers, build_schedulers
 from training.process_memory import current_process_memory
 
 # Bump these manually when persisted state or training semantics become incompatible.
-_CHECKPOINT_VERSION = 'scene-trace-training-v7'
-_WORKFLOW_VERSION = 'all-trajectories-policy-value-v1'
+_CHECKPOINT_VERSION = 'scene-trace-training-v9'
+_WORKFLOW_VERSION = 'progress-return-advantage-v1'
+_COLLAPSE_EVERY_UPDATES = 20
+
+
+class _CollapseOptions(TypedDict, total=False):
+    track_collapse: bool
+
+
+def sample_action_head_collapse(successful_updates: int) -> bool:
+    """Sample the next successful update; retries keep the same learning clock."""
+    return (successful_updates + 1) % _COLLAPSE_EVERY_UPDATES == 0
 
 
 def _training_signature(signature: Mapping[str, object]) -> dict[str, object]:
     """Exclude execution choices from older checkpoint compatibility records."""
-    runtime = {'compile_query_head', 'compile_targets', 'activation_checkpointing',
+    runtime = {'scene_attention', 'compile_query_head', 'compile_targets', 'activation_checkpointing',
                'evaluation_engine'}
     result = {key: value for key, value in signature.items()
               if key not in runtime and not key.startswith('eval_')}
+    # Earlier checkpoints used Huber before the runtime loss selector existed.
+    result.setdefault('value_loss_kind', 'huber')
     trace_heads = result.get('trace_heads', 8)
     inherited_heads = result.get('heads', 4) if trace_heads is None else trace_heads
     if result.get('action_heads', 0) in (0, inherited_heads):
@@ -100,19 +117,33 @@ def _supervision_counts(model: SceneTracePolicy,
                             demonstration.tokens != step.action):
                         demonstration = structure.align_demonstration(step.action)
                     actions += bool(demonstration.branching_positions)
-            if trajectory and positions and trajectory[-1].space.terminal:
-                terminal = trajectory[-1]
-                evidence = terminal_result(terminal.array_scene if isinstance(
-                    terminal, ArrayTraceStep) else terminal.observation, model.vocabulary)
-                values += evidence is not None
+            if positions:
+                values += trajectory_returns(trajectory, model.vocabulary) is not None
     return actions, values
+
+
+def advantage_strength(args: argparse.Namespace, *, epoch: int, update_index: int,
+                       update_count: int) -> float:
+    """Derive the warmup/ramp phase from the persisted epoch/update boundary."""
+    if not args.advantage_enabled:
+        return 0.0
+    progress = epoch + update_index / max(update_count, 1)
+    elapsed = progress - args.advantage_warmup_epochs
+    if elapsed < 0:
+        return 0.0
+    if args.advantage_ramp_epochs == 0:
+        return 1.0
+    return min(1.0, float(elapsed / args.advantage_ramp_epochs))
 
 
 def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
            microbatches: Iterable[list[tuple[PolicyStep, ...]]], *,
-           value_loss_weight: float = 1.0, precision: str = 'fp32',
+           value_loss_weight: float = 1.0, value_loss_kind: str = 'huber', precision: str = 'fp32',
            stage_callback: Callable[[str], None] | None = None,
-           track_accuracy: bool = True) -> dict[str, float | int]:
+           track_accuracy: bool = True, advantage_strength: float = 0.0,
+           advantage_temperature: float = 1.0, advantage_min_weight: float = 0.2,
+           advantage_max_weight: float = 5.0,
+           track_collapse: bool = False) -> dict[str, float | int]:
     """Independently normalise action and value tasks without keeping graphs.
 
     Bounded sequences expose CPU labels up front, allowing one combined backward
@@ -125,26 +156,37 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
     """
     if not math.isfinite(value_loss_weight) or value_loss_weight < 0:
         raise ValueError('value loss weight must be finite and nonnegative')
+    if value_loss_kind not in ('huber', 'mse'):
+        raise ValueError('value loss kind must be huber or mse')
     if precision not in ('fp32', 'bf16'):
         raise ValueError('precision must be fp32 or bf16')
     denominators = (_supervision_counts(model, microbatches)
-                    if isinstance(microbatches, Sequence) else None)
+                    if isinstance(microbatches, Sequence) and advantage_strength == 0 else None)
     for optimizer in optimizers:
         optimizer.zero_grad(set_to_none=True)
     parameters = tuple(parameter for parameter in model.parameters() if parameter.requires_grad)
     value_gradients: list[torch.Tensor | None] = (
         [None] * len(parameters) if denominators is None else [])
-    numerators = torch.zeros(2, device=model.device)
+    numerators = torch.zeros(3, device=model.device)
     accuracy_counts = torch.zeros(4, dtype=torch.int64, device=model.device)
+    collapse_counts = torch.zeros((2, 6), device=model.device) if track_collapse else None
     total, count, value_total, value_count, value_positions = 0.0, 0, 0.0, 0, 0
+    weighted_total, weight_sum = 0.0, 0.0
     for batch in microbatches:
         if stage_callback is not None:
             stage_callback('forward')
         with torch.autocast(device_type=model.device.type, dtype=torch.bfloat16,
                             enabled=precision == 'bf16'):
-            result = model.supervise(model.encode(batch))
+            result = model.supervise(
+                model.encode(batch), value_loss_kind=value_loss_kind,
+                advantage_strength=advantage_strength,
+                advantage_temperature=advantage_temperature,
+                advantage_min_weight=advantage_min_weight,
+                advantage_max_weight=advantage_max_weight)
         if track_accuracy:
             accuracy_counts.add_(result.teacher_forced_accuracy_counts)
+        if collapse_counts is not None:
+            collapse_counts.add_(result.action_head_collapse_counts)
         if stage_callback is not None:
             stage_callback('backward')
         has_value = result.value_count > 0 and result.value_loss_sum is not None
@@ -155,7 +197,8 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
             value_positions += result.value_position_count
             combined = None
             if result.action_count:
-                numerators[0].add_(result.loss_sum.detach())
+                numerators[0].add_(result.unweighted_loss_sum.detach())
+                numerators[2].add_(result.loss_sum.detach())
                 combined = result.loss_sum / max(denominators[0], 1)
             if has_value and result.value_loss_sum is not None:
                 numerators[1].add_(result.value_loss_sum.detach())
@@ -203,7 +246,9 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
             # Some MPS command-buffer failures log an error and corrupt inputs.
             if float(result.loss_sum.detach()) != numerator:
                 raise RuntimeError('loss changed during backward; device computation failed')
-            total += numerator
+            weighted_total += numerator
+            total += float(result.unweighted_loss_sum.detach())
+            weight_sum += float(result.action_weight_sum)
             count += result.action_count
         del result, batch
     if stage_callback is not None:
@@ -211,11 +256,15 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
     if denominators is not None:
         if (count, value_count) != denominators:
             raise RuntimeError('CPU supervision counts disagree with encoded training labels')
-        total, value_total = numerators.cpu().tolist()
+        total, value_total, weighted_total = numerators.cpu().tolist()
+        weight_sum = float(count)
     action_loss = total / max(count, 1)
+    policy_loss = weighted_total / max(weight_sum, 1e-12)
     value_loss = value_total / max(value_count, 1)
     details: dict[str, float | int] = dict(
-        loss=action_loss + value_loss_weight * value_loss, loss_sum=total,
+        loss=policy_loss + value_loss_weight * value_loss, loss_sum=total,
+        weighted_policy_loss=policy_loss, weighted_loss_sum=weighted_total,
+        action_weight_sum=weight_sum, advantage_strength=advantage_strength,
         action_loss=action_loss, effective_actions=count, value_loss=value_loss,
         value_loss_sum=value_total, value_count=value_count, value_position_count=value_positions,
         updated=0, grad_norm=0.0)
@@ -234,7 +283,7 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
     if denominators is None:
         for parameter, value_gradient in zip(parameters, value_gradients, strict=True):
             if parameter.grad is not None:
-                parameter.grad.div_(max(count, 1))
+                parameter.grad.div_(max(weight_sum, 1e-12))
             if value_gradient is not None:
                 value_gradient.mul_(value_loss_weight / value_count)
                 if parameter.grad is None:
@@ -247,6 +296,8 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
     for optimizer in optimizers:
         optimizer.step()
     details.update(updated=1, grad_norm=float(norm))
+    if collapse_counts is not None:
+        details.update(action_head_collapse_metrics(collapse_counts))
     if stage_callback is not None:
         stage_callback('complete')
     return details
@@ -255,9 +306,11 @@ def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
 @torch.no_grad()
 def evaluate(model: SceneTracePolicy, trajectories: Iterable[tuple[PolicyStep, ...]], *,
              use_cache: bool = True, value_loss_weight: float = 1.0,
-             precision: str = 'fp32') -> dict[str, Any]:
+             value_loss_kind: str = 'huber', precision: str = 'fp32') -> dict[str, Any]:
     if not math.isfinite(value_loss_weight) or value_loss_weight < 0:
         raise ValueError('value loss weight must be finite and nonnegative')
+    if value_loss_kind not in ('huber', 'mse'):
+        raise ValueError('value loss kind must be huber or mse')
     if precision not in ('fp32', 'bf16'):
         raise ValueError('precision must be fp32 or bf16')
     model.eval()
@@ -265,46 +318,59 @@ def evaluate(model: SceneTracePolicy, trajectories: Iterable[tuple[PolicyStep, .
         lambda: dict(actions=0, correct=0, choices=0, correct_choices=0, loss_sum=0.0,
                      effective_actions=0))
     total, count, value_total, value_count, value_positions = 0.0, 0, 0.0, 0, 0
-    value_statistics = dict(scene_loss=0.0, action_loss=0.0, scene_accuracy=0.0,
-                            action_accuracy=0.0, scene_brier=0.0, action_brier=0.0,
-                            scene_probability_mean=0.0, action_probability_mean=0.0,
-                            scene_probability_variance=0.0, action_probability_variance=0.0)
+    value_statistics = dict(scene_huber=0.0, action_huber=0.0, scene_mae=0.0,
+                            action_mae=0.0, scene_mse=0.0, action_mse=0.0)
+    value_moment_count = 0
+    value_moments = {kind: {f'{quantity}_{statistic}': 0.0
+                           for quantity in ('prediction', 'target', 'residual')
+                           for statistic in ('mean', 'm2')}
+                     for kind in ('scene', 'action')}
     for trajectory in trajectories:
         if trajectory and all(step.space.terminal for step in trajectory):
             continue
         with torch.autocast(device_type=model.device.type, dtype=torch.bfloat16,
                             enabled=precision == 'bf16'):
             memory = model.encode([trajectory])
-            result = model.supervise(memory)
+            result = model.supervise(memory, value_loss_kind=value_loss_kind)
         count += result.action_count
         if result.value_loss_sum is not None:
             value_count += result.value_count
             value_positions += result.value_position_count
-            prediction_statistics = result.value_loss_sum.new_zeros((10,), dtype=torch.float32)
-            for prediction_logits, target in zip(result.value_logits, result.value_targets, strict=True):
+            prediction_statistics = []
+            for predictions, targets in zip(result.value_predictions, result.return_targets, strict=True):
+                moments: list[torch.Tensor] = []
                 for offset in range(2):
-                    position_logits = prediction_logits[offset::2].float()
-                    truth = torch.full_like(position_logits, target)
-                    probabilities = position_logits.sigmoid()
-                    probability_means = probabilities.mean(dim=-1)
-                    probability_variances = probabilities.var(dim=-1, correction=0)
-                    prediction_statistics[offset] += (
-                        torch.nn.functional.binary_cross_entropy_with_logits(position_logits, truth))
-                    prediction_statistics[2 + offset] += (
-                        ((probability_means >= 0.5) == bool(target)).float().mean())
-                    prediction_statistics[4 + offset] += (
-                        (probability_means - target).square().mean())
-                    prediction_statistics[6 + offset] += probability_means.mean()
-                    prediction_statistics[8 + offset] += probability_variances.mean()
+                    predicted = predictions[offset::2].float()
+                    truth = targets[offset::2].float()
+                    residual = predicted - truth
+                    prediction_variance, prediction_mean = torch.var_mean(predicted, correction=0)
+                    target_variance, target_mean = torch.var_mean(truth, correction=0)
+                    residual_variance, residual_mean = torch.var_mean(residual, correction=0)
+                    moments.extend((torch.nn.functional.smooth_l1_loss(predicted, truth),
+                                    residual.abs().mean(), residual.square().mean(),
+                                    prediction_mean, prediction_variance, target_mean, target_variance,
+                                    residual_mean, residual_variance))
+                prediction_statistics.append(torch.stack(moments))
+            flattened = (torch.stack(prediction_statistics).flatten() if prediction_statistics else
+                         result.value_loss_sum.new_empty((0,)))
             prediction_values = torch.cat((result.value_loss_sum.reshape(1),
-                                           prediction_statistics)).cpu().tolist()
+                                           flattened)).cpu().tolist()
             value_total += prediction_values[0]
-            for index, key in enumerate(value_statistics):
-                value_statistics[key] += prediction_values[index + 1]
-            del prediction_statistics, prediction_values
-            if result.value_logits:
-                del prediction_logits, position_logits, truth, probabilities
-                del probability_means, probability_variances
+            for start in range(1, len(prediction_values), 18):
+                value_moment_count += 1
+                for offset, kind in enumerate(('scene', 'action')):
+                    moment_row = prediction_values[start + 9 * offset:start + 9 * (offset + 1)]
+                    for metric, value in zip(('huber', 'mae', 'mse'), moment_row[:3], strict=True):
+                        value_statistics[f'{kind}_{metric}'] += value
+                    for column, quantity in ((3, 'prediction'), (5, 'target'), (7, 'residual')):
+                        # Merge central moments with equal mass per trajectory.
+                        # Each incoming variance already averages its positions.
+                        current = value_moments[kind]
+                        delta = moment_row[column] - current[f'{quantity}_mean']
+                        current[f'{quantity}_mean'] += delta / value_moment_count
+                        current[f'{quantity}_m2'] += moment_row[column + 1] + delta * delta * (
+                            value_moment_count - 1) / value_moment_count
+            del prediction_statistics, prediction_values, flattened
         # Encoding already adapted each observation; reuse its scene metadata.
         # The fallback preserves manually constructed legacy TraceMemory values.
         kinds = (tuple(memory.scene_types[i] if i >= 0 else 'game_over'
@@ -361,12 +427,35 @@ def evaluate(model: SceneTracePolicy, trajectories: Iterable[tuple[PolicyStep, .
         del memory, result, statistics, trajectory, step
         if rows:
             del losses, correct, indices, group_indices
+    value_metrics = {key: value/max(value_count, 1) for key, value in value_statistics.items()}
+    for kind, accumulated in value_moments.items():
+        variances = {quantity: max(0.0, accumulated[f'{quantity}_m2'] / max(value_moment_count, 1))
+                     for quantity in ('prediction', 'target', 'residual')}
+        target_spread = variances['target']
+        # R2 uses the mean of this evaluated target distribution as its center;
+        # it is a diagnostic comparison, not a constant fitted on training data.
+        # For zero target variance, a zero numerator scores 1 and any other
+        # numerator scores 0. No labelled trajectories report zero throughout.
+        explained_variance = r2 = 0.0
+        if value_moment_count:
+            explained_variance = (1 - variances['residual'] / target_spread
+                                  if target_spread else float(variances['residual'] == 0))
+            mse = value_metrics[f'{kind}_mse']
+            r2 = 1 - mse / target_spread if target_spread else float(mse == 0)
+        value_metrics.update({
+            f'{kind}_prediction_mean': accumulated['prediction_mean'],
+            f'{kind}_target_mean': accumulated['target_mean'],
+            f'{kind}_prediction_std': math.sqrt(variances['prediction']),
+            f'{kind}_target_std': math.sqrt(target_spread),
+            f'{kind}_bias': accumulated['residual_mean'],
+            f'{kind}_explained_variance': explained_variance,
+            f'{kind}_r2': r2,
+        })
     return dict(loss=total/max(count, 1) + value_loss_weight*value_total/max(value_count, 1),
                 action_loss=total/max(count, 1), effective_actions=count,
                 value_loss=value_total/max(value_count, 1), value_count=value_count,
                 value_position_count=value_positions,
-                value_metrics={key: value/max(value_count, 1)
-                               for key, value in value_statistics.items()}, by_scene=dict(by_scene))
+                value_metrics=value_metrics, by_scene=dict(by_scene))
 
 
 def _atomic_checkpoint(path: Path, state: dict[str, Any]) -> None:
@@ -405,27 +494,33 @@ def _resource_summary(metrics: dict[str, float]) -> dict[str, str]:
 
 
 def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int:
-    from monitoring.tracking import TrackingRun, atomic_json
+    from monitoring.tracking import TrackingRun, atomic_json, dashboard_url
     from training.config import effective_compile_targets, resolved_config
     from training.game_evaluation import prepare_engine, run_games
     from training.model_setup import configure_model_runtime, model_config, parameter_report
     from training.runtime import mps_environment
 
-    if inputs.validation:
-        raise ValueError('training no longer accepts a holdout partition; reload the full dataset')
     torch.set_num_threads(args.threads)
     torch.manual_seed(args.seed)
     random.seed(args.seed)
     config = model_config(args, inputs.vocabulary)
+    value_loss_kind = getattr(args, 'value_loss_kind', 'huber')
+    if value_loss_kind not in ('huber', 'mse'):
+        raise ValueError('value loss kind must be huber or mse')
+    args.value_loss_kind = value_loss_kind
     compile_targets = effective_compile_targets(args)
     signature = {k: v for k, v in vars(args).items() if k in (
         'architecture', 'dimension', 'heads', 'trace_heads', 'scene_layers', 'trace_layers',
         'summary_tokens', 'scene_ffn_dimension', 'trace_ffn_dimension',
+        'identity_embedding_dim', 'category_embedding_dim', 'number_embedding_dim',
+        'attribute_dimension',
         'action_head_dimension', 'action_heads', 'value_head_dimension',
         'max_entities', 'max_action_tokens', 'max_trace_tokens', 'optimizer', 'lr', 'muon_lr',
         'muon_momentum', 'muon_adjust_lr_fn', 'weight_decay', 'batch_size', 'accumulation_steps',
         'seed', 'lr_schedule', 'warmup_ratio', 'min_lr_ratio',
-        'device', 'scene_loops', 'trace_loops', 'value_loss_weight', 'precision',
+        'device', 'scene_loops', 'trace_loops', 'value_loss_weight', 'value_loss_kind', 'precision',
+        'advantage_enabled', 'advantage_warmup_epochs', 'advantage_ramp_epochs',
+        'advantage_temperature', 'advantage_min_weight', 'advantage_max_weight',
     )}
     # Preserve v6 SDPA signatures; unused GDN-2 options do not change that model.
     if config.trace_backend == 'gdn2':
@@ -435,6 +530,15 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
         )})
     # The full training set and independent loss denominators are checkpoint semantics.
     signature['workflow'] = _WORKFLOW_VERSION
+    if inputs.partition is not None:
+        signature['dataset_split'] = inputs.partition['fingerprint']
+    elif inputs.validation:
+        signature['dataset_split'] = dict(train=inputs.train, validation=inputs.validation)
+    signature['model_architecture'] = 'scene-trace-v15'
+    signature['return_objective'] = dict(floor_reward=FLOOR_REWARD, boss_reward=BOSS_REWARD,
+                                       victory_reward=VICTORY_REWARD, discount=1.0,
+                                       loss='smooth-l1' if value_loss_kind == 'huber' else 'half-mse',
+                                       incomplete='masked')
     dynamic_batches = bool(args.bucket_size or args.batch_tokens or args.accumulation_tokens)
     if dynamic_batches:
         signature['batching'] = dict(version=1, bucket_size=args.bucket_size,
@@ -508,6 +612,8 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     # Preserve the historical signature file while recording every user-editable option separately.
     atomic_json(output / 'resolved-config.json', signature)
     atomic_json(output / 'run-config.json', resolved_config(args))
+    if inputs.partition is not None:
+        atomic_json(output / 'dataset-split.json', inputs.partition)
     atomic_json(output / 'runtime-environment.json', {'mps': mps_environment()})
     model = SceneTracePolicy(config).to(args.device)
     configure_model_runtime(model, args)
@@ -517,12 +623,12 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     ui.configure(output=output, experiment=output.name, device=args.device,
                  parameters=parameters['total_parameters'], scene_width=config.dimension,
                  trace_width=config.trace_dimension,
-                 dashboard=(f'http://127.0.0.1:{args.dashboard_port}'
+                 dashboard=(dashboard_url(args.dashboard_host, args.dashboard_port)
                             if args.trackio and args.live_dashboard else ''))
     total_steps = (sum(len(epoch_plan(number)) for number in range(args.epochs))
                    if args.lr_schedule != 'constant' else 0)
     schedulers = build_schedulers(optimizers, args, total_steps)
-    report: dict[str, Any] = dict(architecture='scene-trace-v9', fingerprint=inputs.fingerprint,
+    report: dict[str, Any] = dict(architecture='scene-trace-v15', fingerprint=inputs.fingerprint,
                                 config=config.to_dict(), precision=args.precision,
                                 compile_query_head='query_head' in compile_targets,
                                 compile_targets=compile_targets,
@@ -531,10 +637,13 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                                 limitations=[
                                     'Native execution continuity is not source-state equivalence',
                                     'Training imitation loss does not establish win rate',
-                                    'Terminal probabilities describe demonstration outcomes, '
-                                    'not future autonomous-policy values'])
+                                    'Return predictions describe demonstration continuation, '
+                                    'not optimal autonomous-policy values'])
+    if inputs.validation:
+        report['validation_runs'] = len(inputs.validation)
     epoch, position, total, count, updates, global_updates = 0, 0, 0.0, 0, 0, 0
     value_total, value_count, value_positions = 0.0, 0, 0
+    weighted_total, weight_sum = 0.0, 0.0
     skipped_updates, epoch_seconds = 0, 0.0
     phase = 'training'
     games: dict[str, Any] | None = None
@@ -550,6 +659,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
         total, count, updates = resume['total'], resume['count'], resume['updates']
         value_total, value_count = resume['value_total'], resume['value_count']
         value_positions = resume['value_positions']
+        weighted_total, weight_sum = resume['weighted_total'], resume['weight_sum']
         global_updates = resume['global_updates']
         skipped_updates = resume['skipped_updates']
         epoch_seconds = resume['epoch_seconds']
@@ -570,12 +680,16 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     # Report the current effective options after restoring a checkpoint report.
     report['compile_targets'] = compile_targets
     report['compile_query_head'] = 'query_head' in compile_targets
+    report['scene_attention'] = args.scene_attention
+    report['return_objective'] = signature['return_objective']
+    report['value_loss_kind'] = value_loss_kind
 
     def save() -> None:
         _atomic_checkpoint(checkpoint, dict(version=_CHECKPOINT_VERSION, signature=signature,
             fingerprint=inputs.fingerprint, model=model.state_dict(),
             optimizers=[o.state_dict() for o in optimizers], schedulers=[s.state_dict() for s in schedulers],
             epoch=epoch, position=position, total=total, count=count, updates=updates,
+            weighted_total=weighted_total, weight_sum=weight_sum,
             value_total=value_total, value_count=value_count, value_positions=value_positions,
             global_updates=global_updates, skipped_updates=skipped_updates, phase=phase,
             epoch_seconds=epoch_seconds, games=games, evaluation_rounds=evaluation_rounds,
@@ -597,16 +711,18 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
         phase = 'games'
         evaluation_round = round_index
         save()
+        save_evaluation_snapshot(checkpoint, epoch=epoch+1, round_index=round_index,
+                                 global_step=global_updates)
         started = time.perf_counter()
         games = run_games(args, model, ui, epoch=epoch+1, round_index=round_index,
                           global_step=global_updates, engine_identity=engine_identity,
-                          on_progress=lambda report: log_evaluation_progress(
+                          on_progress=lambda report, ascension: log_evaluation_progress(
                               tracking, report, step=global_updates, epoch=epoch+1,
-                              round_index=round_index))
+                              round_index=round_index, ascension=ascension))
         epoch_seconds += time.perf_counter()-started
         log_evaluation_summary(tracking, games['metrics'], suite=games['suite'],
                                step=global_updates, epoch=epoch+1, round_index=round_index,
-                               complete=games['complete'])
+                               complete=games['complete'], ascension=games.get('ascension'))
         evaluation_rounds.append(dict(games, position=position))
         evaluation_round = None
         phase = 'finalize' if position == len(inputs.train) else 'training'
@@ -657,7 +773,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                 with load_microbatches(
                     inputs.trajectories, microbatches, workers=args.data_workers,
                     prefetch_factor=args.prefetch_factor, seed=args.seed + epoch,
-                    data_jit=args.data_jit,
+                    data_jit=args.data_jit, backend=args.data_backend,
                 ) as microbatch_stream:
                     for selected in remaining:
                         ui.defer_interrupt = True
@@ -665,15 +781,30 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                         # Hold this update and only the configured microbatch prefetch;
                         # encoding and GPU graph lifetime remain per microbatch.
                         batches = tuple(next(microbatch_stream) for _ in selected)
-                        details = (update(model, optimizers, batches)
-                                   if args.value_loss_weight == 1 and args.precision == 'fp32' else
-                                   update(model, optimizers, batches,
-                                          value_loss_weight=args.value_loss_weight,
-                                          precision=args.precision))
+                        strength = advantage_strength(
+                            args, epoch=epoch, update_index=boundaries.index(position),
+                            update_count=len(plan))
+                        collapse_options: _CollapseOptions = (
+                            {'track_collapse': True}
+                            if sample_action_head_collapse(global_updates) else {})
+                        if (args.value_loss_weight == 1 and value_loss_kind == 'huber'
+                                and args.precision == 'fp32'
+                                and not args.advantage_enabled):
+                            details = update(model, optimizers, batches, **collapse_options)
+                        else:
+                            details = update(
+                                model, optimizers, batches, value_loss_weight=args.value_loss_weight,
+                                value_loss_kind=value_loss_kind,
+                                precision=args.precision, advantage_strength=strength,
+                                advantage_temperature=args.advantage_temperature,
+                                advantage_min_weight=args.advantage_min_weight,
+                                advantage_max_weight=args.advantage_max_weight, **collapse_options)
                         del batches
                         elapsed = time.perf_counter()-started
                         epoch_seconds += elapsed
                         total += details['loss_sum']
+                        weighted_total += details.get('weighted_loss_sum', details['loss_sum'])
+                        weight_sum += details.get('action_weight_sum', details['effective_actions'])
                         count += int(details['effective_actions'])
                         value_total += details['value_loss_sum']
                         value_count += int(details['value_count'])
@@ -688,6 +819,12 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                         metrics = {'train/loss': float(details['loss']),
                                    'train/action_loss': float(details['action_loss']),
                                    'train/value_loss': float(details['value_loss']),
+                                   'train/weighted_policy_loss': float(details.get(
+                                       'weighted_policy_loss', details['action_loss'])),
+                                   'train/advantage_strength': strength,
+                                   'train/mean_action_weight': float(details.get(
+                                       'action_weight_sum', details['effective_actions']))
+                                       / max(int(details['effective_actions']), 1),
                                    'train/effective_actions': float(details['effective_actions']),
                                    'train/value_trajectories': float(details['value_count']),
                                    'train/value_positions': float(details['value_position_count']),
@@ -696,6 +833,8 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                                    'train/update_seconds': elapsed, 'train/epoch': float(epoch+1),
                                    'train/skipped_updates': float(skipped_updates), **_resources(args.device)}
                         metrics['train/microbatches'] = float(len(selected))
+                        metrics.update({name: float(value) for name, value in details.items()
+                                        if name.startswith('collapse/')})
                         metrics['train/trajectories'] = float(sum(len(batch) for batch in selected))
                         for name in ('teacher_forced_choice_accuracy', 'teacher_forced_action_accuracy'):
                             if name in details:
@@ -720,7 +859,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                                     writer.add_scalar(key, value, global_updates)
                         ui.summary({'更新步': global_updates, '训练损失': f'{details["loss"]:.5f}',
                                     '动作 CE': f'{details["action_loss"]:.5f}',
-                                    '价值 BCE': f'{details["value_loss"]:.5f}',
+                                    '价值损失': f'{details["value_loss"]:.5f}',
                                     '有效动作/秒': f'{metrics["train/effective_actions_per_second"]:.2f}',
                                     '更新耗时/秒': f'{elapsed:.2f}',
                                     **_resource_summary(metrics)})
@@ -752,17 +891,49 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
                 save()
             if phase != 'finalize':
                 raise ValueError('invalid training checkpoint phase')
+            held_out: dict[str, Any] | None = None
+            if inputs.validation:
+                ui.stage(f'验证 · epoch {epoch + 1}/{args.epochs}', len(inputs.validation))
+                validation_started = time.perf_counter()
+                held_out = evaluate(model, (inputs.trajectories[index] for index in inputs.validation),
+                                    value_loss_weight=args.value_loss_weight,
+                                    value_loss_kind=value_loss_kind, precision=args.precision)
+                epoch_seconds += time.perf_counter() - validation_started
+                scenes = list(held_out['by_scene'].values())
+                choices = sum(row['choices'] for row in scenes)
+                actions = sum(row['actions'] for row in scenes)
+                validation_metrics = {f'validation/{key}': float(held_out[key]) for key in (
+                    'loss', 'action_loss', 'value_loss', 'value_count', 'effective_actions')}
+                validation_metrics.update({f'validation/value/{key}': float(value)
+                                           for key, value in held_out['value_metrics'].items()})
+                if choices:
+                    validation_metrics['validation/teacher_forced_choice_accuracy'] = (
+                        sum(row['correct_choices'] for row in scenes) / choices)
+                if actions:
+                    validation_metrics['validation/decoded_action_accuracy'] = (
+                        sum(row['correct'] for row in scenes) / actions)
+                tracking.log(validation_metrics, step=global_updates)
+                if writer is not None:
+                    for key, value in validation_metrics.items():
+                        writer.add_scalar(key, value, global_updates)
+                ui.summary({'验证动作 CE': f'{held_out["action_loss"]:.5f}',
+                            '验证价值损失': f'{held_out["value_loss"]:.5f}'})
             report['epochs'].append(dict(epoch=epoch+1,
-                loss=total/max(count, 1) + args.value_loss_weight*value_total/max(value_count, 1),
+                loss=weighted_total/max(weight_sum, 1e-12)
+                     + args.value_loss_weight*value_total/max(value_count, 1),
+                weighted_policy_loss=weighted_total/max(weight_sum, 1e-12),
+                action_weight_sum=weight_sum,
                 action_loss=total/max(count, 1), value_loss=value_total/max(value_count, 1),
                 value_count=value_count, value_position_count=value_positions,
                 effective_actions=count, optimizer_updates=updates, global_updates=global_updates,
                 autonomous_evaluation=games, autonomous_evaluations=evaluation_rounds,
                 seconds=epoch_seconds,
-                **_resources(args.device)))
+                **_resources(args.device),
+                **({'validation': held_out} if held_out is not None else {})))
             epoch += 1
             position, total, count, updates, epoch_seconds = 0, 0.0, 0, 0, 0.0
             value_total, value_count, value_positions = 0.0, 0, 0
+            weighted_total, weight_sum = 0.0, 0.0
             phase, games = 'training', None
             evaluation_rounds = []
             evaluation_round = None
@@ -801,6 +972,12 @@ def evaluate_checkpoint(args: argparse.Namespace, inputs: TraceDataset, ui: Trai
     state = torch.load(checkpoint, weights_only=True, map_location='cpu')
     if state.get('version') != _CHECKPOINT_VERSION or state['fingerprint'] != inputs.fingerprint:
         raise ValueError('incompatible checkpoint or changed evaluation source binding')
+    # Evaluation follows the saved training objective, including legacy Huber
+    # checkpoints that predate the selector; current configuration cannot relabel it.
+    saved_loss_kind = state['signature'].get('value_loss_kind', 'huber')
+    if saved_loss_kind not in ('huber', 'mse'):
+        raise ValueError('checkpoint value loss kind must be huber or mse')
+    args.value_loss_kind = saved_loss_kind
     config = model_config(args, inputs.vocabulary)
     saved_config = _model_configuration(state['report']['config'])
     if (_model_configuration(config.to_dict()) != saved_config
@@ -838,13 +1015,13 @@ def evaluate_checkpoint(args: argparse.Namespace, inputs: TraceDataset, ui: Trai
     try:
         games = run_games(args, model, ui, epoch=epoch, round_index=round_index,
                           global_step=state['global_updates'], engine_identity=engine_identity,
-                          on_progress=lambda report: log_evaluation_progress(
+                          on_progress=lambda report, ascension: log_evaluation_progress(
                               tracking, report, step=state['global_updates'], epoch=epoch,
-                              round_index=round_index))
+                              round_index=round_index, ascension=ascension))
         log_evaluation_summary(tracking, games['metrics'], suite=games['suite'],
                                step=state['global_updates'], epoch=epoch,
                                round_index=round_index,
-                               complete=games['complete'])
+                               complete=games['complete'], ascension=games.get('ascension'))
         outcome = 'completed'
     except KeyboardInterrupt:
         outcome = 'interrupted'

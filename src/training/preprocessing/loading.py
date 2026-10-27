@@ -11,7 +11,7 @@ from training.batching import trajectory_length
 from training.data.binary_cache import read_binary_trace_length
 from training.data.cache import CachedTrajectories, CacheEntry, _json, _publish, read_trajectory
 from training.data.dataset import TraceDataset
-from training.data.splitting import partition_runs
+from training.data.splitting import partition_manifest, partition_runs
 from training.preprocessing import store
 
 
@@ -137,7 +137,8 @@ def _vocabulary(data: dict[str, Any]) -> Vocabulary:
                       catalog_fingerprint=data.get('catalog_fingerprint'))
 
 
-def load_dataset(directory: Path) -> TraceDataset:
+def load_dataset(directory: Path, *, validation_fraction: float = 0.0,
+                 split_seed: int = 42) -> TraceDataset:
     meta, items = _read(directory)
     successes = [item for item in items if item['state'] == 'succeeded']
     failures = sum(item['state'] == 'failed' for item in items)
@@ -162,6 +163,8 @@ def load_dataset(directory: Path) -> TraceDataset:
     fingerprint = hashlib.sha256(store.encode(dict(identity=meta['identity'],
         entries=[entry.to_dict() for entry in entries], vocabulary=meta['vocabulary'])).encode()).hexdigest()
     lengths = _current_lengths(directory, entries, meta)
-    train, validation = partition_runs(rows)
+    train, validation = partition_runs(rows, validation_fraction=validation_fraction, seed=split_seed)
+    partition = partition_manifest(rows, train, validation,
+                                   validation_fraction=validation_fraction, seed=split_seed)
     return TraceDataset(CachedTrajectories(directory, entries), train, validation,
-                        vocabulary, fingerprint, lengths)
+                        vocabulary, fingerprint, lengths, partition)

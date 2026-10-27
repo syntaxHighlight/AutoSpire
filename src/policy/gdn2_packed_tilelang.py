@@ -2,7 +2,8 @@
 
 The local WY algebra and analytic VJP are shared with the dense implementation.
 No segment lengths are read by Python and no padded batch is reconstructed.
-Only chunk boundary matrices are retained for backward (two per descriptor).
+Only each chunk's incoming state is retained for backward. The outgoing state
+is already propagated to the next chunk and returned in the final state.
 """
 
 from functools import lru_cache
@@ -40,7 +41,7 @@ def _state_scan(c: int, k: int, v: int) -> Kernel:
                p03_g: T.Tensor((bh, n, c, k), 'float32'),  # type: ignore[valid-type]
                p04_initial: T.Tensor((sequences, bh, k, v), 'float32'),  # type: ignore[valid-type]
                p05_r: T.Tensor((bh, n, c, v), 'float32'),  # type: ignore[valid-type]
-               p06_s: T.Tensor((bh, n, 2, k, v), 'float32'),  # type: ignore[valid-type]
+               p06_s: T.Tensor((bh, n, k, v), 'float32'),  # type: ignore[valid-type]
                p07_desc: T.Tensor((n, 3), 'int32'),  # type: ignore[valid-type]
                p08_final: T.Tensor((sequences, bh, k, v), 'float32')) -> None:  # type: ignore[valid-type]
         with T.Kernel(sequences, bh, v // 16, threads=128) as (segment, head, vi):
@@ -61,7 +62,7 @@ def _state_scan(c: int, k: int, v: int) -> Kernel:
                         T.sync_threads()
                     previous = segment
                     for i, j in T.Parallel(k, 16):
-                        p06_s[head, block, 0, i, vi * 16 + j] = state[i, j]
+                        p06_s[head, block, i, vi * 16 + j] = state[i, j]
                     for i, j in T.Parallel(k, 16):
                         next_state[i, j] = T.exp(p03_g[head, block, c - 1, i]) * state[i, j]
                     for ci in T.serial(c // 16):
@@ -94,7 +95,6 @@ def _state_scan(c: int, k: int, v: int) -> Kernel:
                     T.copy(next_state, state)
                     T.sync_threads()
                     for i, j in T.Parallel(k, 16):
-                        p06_s[head, block, 1, i, vi * 16 + j] = state[i, j]
                         p08_final[segment, head, i, vi * 16 + j] = state[i, j]
     return _compile(kernel)
 
@@ -108,7 +108,7 @@ def _reverse_scan(k: int, v: int) -> Kernel:
     def kernel(p00_f: T.Tensor((bh, n, k, k), 'float32'),  # type: ignore[valid-type]
                p01_j: T.Tensor((bh, n, k, v), 'float32'),  # type: ignore[valid-type]
                p02_last: T.Tensor((sequences, bh, k, v), 'float32'),  # type: ignore[valid-type]
-               p03_adj: T.Tensor((bh, n, 2, k, v), 'float32'),  # type: ignore[valid-type]
+               p03_adj: T.Tensor((bh, n, k, v), 'float32'),  # type: ignore[valid-type]
                p04_desc: T.Tensor((n, 3), 'int32'),  # type: ignore[valid-type]
                p05_initial: T.Tensor((sequences, bh, k, v), 'float32')) -> None:  # type: ignore[valid-type]
         with T.Kernel(sequences, bh, v // 16, threads=128) as (segment, head, vi):
@@ -129,7 +129,7 @@ def _reverse_scan(k: int, v: int) -> Kernel:
                         T.sync_threads()
                     previous = segment
                     for i, j in T.Parallel(k, 16):
-                        p03_adj[head, block, 1, i, vi * 16 + j] = state[i, j]
+                        p03_adj[head, block, i, vi * 16 + j] = state[i, j]
                     for ko in T.serial(k // 16):
                         for ki in T.serial(k // 16):
                             for i, j in T.Parallel(16, 16):
@@ -152,7 +152,6 @@ def _reverse_scan(k: int, v: int) -> Kernel:
                     T.copy(next_state, state)
                     T.sync_threads()
                     for i, j in T.Parallel(k, 16):
-                        p03_adj[head, block, 0, i, vi * 16 + j] = state[i, j]
                         p05_initial[segment, head, i, vi * 16 + j] = state[i, j]
     return _compile(kernel)
 
@@ -233,7 +232,7 @@ def forward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
     a = q.new_empty((h, n, c, c), dtype=torch.float32)
     m, lower = torch.empty_like(a), torch.empty_like(a)
     r = torch.zeros_like(pv)
-    s = q.new_zeros((h, n, 2, kp, vp), dtype=torch.float32)
+    s = q.new_zeros((h, n, kp, vp), dtype=torch.float32)
     _prefix(c, kp)(pd.reshape(bn, c, kp), g.reshape(bn, c, kp))
     del pd
     _scores(c, kp)(*(x.reshape(bn, *x.shape[-2:]) for x in (pq, pk, pe, g, lower, m)))
@@ -260,11 +259,10 @@ def forward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
                 z[:, block], residual, ta=True)
             outgoing = torch.where(descriptors[block, 0] >= 0, outgoing, incoming)
             r[:, block].copy_(residual)
-            s[:, block, 0].copy_(incoming)
-            s[:, block, 1].copy_(outgoing)
+            s[:, block].copy_(incoming)
             final.index_copy_(0, segment, outgoing[None])
     del wy, vv, z, initial_pad
-    output = (_mm(qg, s[:, :, 0].contiguous()) + _mm(m, r)) * scale
+    output = (_mm(qg, s) + _mm(m, r)) * scale
     return (_unpack(output, v.shape, descriptors), final[:, :, :dk, :dv].contiguous(),
             g, a, m, r, s)
 
@@ -300,11 +298,10 @@ def backward(q: Tensor, k: Tensor, v: Tensor, erase: Tensor, write: Tensor,
             outgoing = dinitial.index_select(0, segment)[0]
             incoming = _mm(f[:, block], outgoing, ta=True) + local[:, block]
             incoming = torch.where(descriptors[block, 0] >= 0, incoming, outgoing)
-            adj[:, block, 1].copy_(outgoing)
-            adj[:, block, 0].copy_(incoming)
+            adj[:, block].copy_(outgoing)
             dinitial.index_copy_(0, segment, incoming[None])
     del qg, u, wy, local, f, last
-    incoming, outgoing = s[:, :, 0].contiguous(), adj[:, :, 1].contiguous()
+    incoming, outgoing = s, adj
     dqg = _mm(po, incoming, tb=True)
     dm = _mm(po, r, tb=True)
     dr = mr + _mm(z, outgoing)

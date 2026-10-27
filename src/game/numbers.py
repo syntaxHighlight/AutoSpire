@@ -108,6 +108,27 @@ class DecimalFeatures:
 def _quantity(magnitude: Tensor) -> Tensor:
     return torch.stack((magnitude, magnitude.sign() * magnitude.abs().log1p()), -1)
 
+SHARED_NUMBER_SCALE = 128.0
+
+
+def shared_number_features(
+    packed: NumberFeatures | DecimalFeatures, *, source_scale: float,
+) -> NumberFeatures | DecimalFeatures:
+    """Convert cached field-scaled features to one shared numerical coordinate.
+
+    Integer values are authoritative. Decimal cached magnitude already contains
+    source scaling; undo only that fixed scale, without touching source arrays.
+    Availability is retained and is never replaced by an ordinary numerical zero.
+    """
+    if not math.isfinite(source_scale) or source_scale <= 0:
+        raise ValueError('source scale must be finite and positive')
+    magnitude = (packed.values.float() / SHARED_NUMBER_SCALE if isinstance(packed, NumberFeatures)
+                 else packed.quantity[:, 0] * (source_scale / SHARED_NUMBER_SCALE))
+    quantity = _quantity(magnitude)
+    if isinstance(packed, NumberFeatures):
+        return NumberFeatures(packed.values, packed.status, quantity)
+    return DecimalFeatures(packed.status, quantity)
+
 
 class DecimalCodec:
     def __init__(self, scale: float = 100) -> None:
@@ -260,6 +281,38 @@ class SemanticNumberEmbedding(nn.Module):
         return cast(Tensor, self.projection(torch.cat((self.status(status), buckets, features), -1)))
 
 
+class SharedNumberEmbedding(nn.Module):
+    """One bounded, multiscale representation for every Scene scalar.
+
+    Inputs use shared_number_features. Two power-of-two linear scales retain
+    small-number sensitivity and exact BF16 inputs for integers within +/-256;
+    the signed logarithm retains magnitude after either linear channel clips.
+    This 15-channel module is intentionally separate from the legacy 14-channel
+    SemanticNumberEmbedding and its field-local fused storage/kernel contract.
+    """
+
+    def __init__(self, output_dim: int) -> None:
+        super().__init__()
+        if type(output_dim) is not int or output_dim < 1:
+            raise ValueError('shared numerical width must be a positive integer')
+        self.register_buffer('boundaries', torch.tensor(SCALAR_BUCKET_BOUNDARIES))
+        self.buckets = nn.Embedding(len(SCALAR_BUCKET_BOUNDARIES) + 1, 8)
+        self.status = nn.Embedding(3, 4)
+        self.projection = nn.Linear(15, output_dim)
+
+    def forward(self, packed: NumberFeatures | DecimalFeatures) -> Tensor:
+        device = self.buckets.weight.device
+        status = packed.status.to(device)
+        known = status == Availability.KNOWN
+        quantity = packed.quantity.to(device).masked_fill(~known[:, None], 0.)
+        magnitude = quantity[:, 0]
+        indices = torch.bucketize(magnitude.contiguous(), cast(Tensor, self.boundaries))
+        features = torch.stack(((magnitude * (SHARED_NUMBER_SCALE / 8.0)).clamp(-4., 4.),
+                                magnitude.clamp(-4., 4.), quantity[:, 1] / 4.), -1)
+        buckets = self.buckets(indices) * known[:, None]
+        return cast(Tensor, self.projection(torch.cat((self.status(status), buckets, features), -1)))
+
+
 def ratio_features(numerator: NumberFeatures | PackedNumber,
                    denominator: NumberFeatures | PackedNumber) -> Tensor:
     """A bounded ratio and validity bit; missing/zero denominators are not zero HP."""
@@ -269,5 +322,5 @@ def ratio_features(numerator: NumberFeatures | PackedNumber,
         & (denominator.values > 0)
     )
     ratio = numerator.values.float() / denominator.values.float().clamp_min(1.)
-    ratio = torch.where(valid, ratio, 0.).clamp(-4., 4.)
+    ratio = ratio.masked_fill(~valid, 0.).clamp(-4., 4.)
     return torch.stack((ratio, valid.to(ratio.dtype)), -1)

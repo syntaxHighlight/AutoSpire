@@ -1,6 +1,7 @@
 """Crystal decisions through the public policy lifecycle."""
 from dataclasses import replace
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 import torch
@@ -61,11 +62,17 @@ def model_for(step: TraceStep, *, channels: int = 4) -> SceneTracePolicy:
 def test_crystal_channels_enter_shared_scene_and_preserve_joint_probabilities() -> None:
     step = crystal_step()
     model = model_for(step)
-    calls: list[object] = []
-    hook = model.scene.interaction.register_forward_hook(lambda *args: calls.append(True))
+    scene_inputs: list[torch.Tensor] = []
+    hook = model.scene.interaction.layers[0].register_forward_pre_hook(
+        lambda _module, inputs: scene_inputs.append(inputs[0].detach()))
     memory = model.encode([[step]])
     hook.remove()
-    assert calls == [True]
+    layout = memory.crystals[0]
+    assert layout is not None
+    assert scene_inputs[0].shape == (
+        1, model.scene.summary_queries.shape[0] + layout.interaction_count(4),
+        model.scene.dimension,
+    )
     assert memory.summaries.shape == (1, 1, model.policy_config.trace_dimension)
     scores = model.score(memory, [('choose_option',)], [step.space])
     assert set(scores.tokens[0]) == set(step.space.options(('choose_option',)))
@@ -83,7 +90,7 @@ def test_crystal_channels_enter_shared_scene_and_preserve_joint_probabilities() 
     assert model.scene.summary_queries.grad is not None
 
 
-def test_crystal_revealed_cells_and_label_independence(tmp_path) -> None:
+def test_crystal_revealed_cells_and_label_independence(tmp_path: Path) -> None:
     step = crystal_step()
     model = model_for(step)
     other = replace(step, action=list(step.space.commands)[-1])
@@ -99,6 +106,34 @@ def test_crystal_revealed_cells_and_label_independence(tmp_path) -> None:
     restored = SceneTracePolicy.from_pretrained(tmp_path)
     torch.testing.assert_close(model.log_prob(left, [step.action]),
                                restored.log_prob(restored.encode([[step]]), [step.action]))
+
+
+def test_crystal_accuracy_matches_deployed_greedy_when_joint_maximum_differs() -> None:
+    from policy.inference_decode import _crystal_actions
+
+    step = crystal_step()
+    model = model_for(step)
+    layout = model.encode([[step]]).crystals[0]
+    assert layout is not None
+    generator = torch.Generator().manual_seed(123)
+    queries = [torch.randn(model.policy_config.trace_dimension, generator=generator) * 3
+               for _ in range(2)]
+    query = queries[1].requires_grad_()
+    head = model.crystal_head
+    greedy, _ = head.decode(query, layout, sample=False)
+    references = tuple(layout.clicks)
+    joint_best = references[int(head.scores(query, layout, references).argmax())]
+    assert greedy != joint_best
+    deployed, _ = _crystal_actions(head, query[None], [layout],
+                                   sample=False, generators=[None])
+    assert deployed == [greedy]
+    for reference in (greedy, joint_best):
+        log_probability, correct = head.selected_statistics(query, layout, reference)
+        assert bool(correct) == (reference == greedy)
+        expected = head.log_prob(query, layout, reference)
+        torch.testing.assert_close(log_probability, expected)
+        torch.testing.assert_close(torch.autograd.grad(log_probability, query)[0],
+                                   torch.autograd.grad(expected, query)[0])
 
 
 def test_crystal_reads_small_public_fields_without_duplicate_validation() -> None:
@@ -123,12 +158,11 @@ def test_crystal_mixed_history_slots_and_ordinary_resume() -> None:
     assert result.action_count == 4
     result.loss.backward()
     assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
-    assert [len(row.logits) for row in model.predict_values(memory)] == [4, 4]
+    assert [len(row.values) for row in model.predict_values(memory)] == [4, 4]
 
 
 def test_native_crystal_model_clicks_and_reward_resume() -> None:
     import os
-    from pathlib import Path
 
     import pytest
 
@@ -173,7 +207,7 @@ def test_crystal_discard_probability_and_history() -> None:
     result = model.supervise(memory)
     torch.testing.assert_close(result.loss, -model.log_prob(memory, [action])[0])
     assert result.action_count == 1
-    assert model.predict_values(memory)[0].logits.shape[0] == 2
+    assert model.predict_values(memory)[0].values.shape[0] == 2
 
 
 def test_crystal_lazy_scores_preserve_supervision_autocast() -> None:
@@ -213,11 +247,11 @@ def test_crystal_coordinate_probabilities_use_bounded_physical_capacities() -> N
     torch.testing.assert_close(result.loss, -model.log_prob(memory, [step.action])[0])
 
 
-def test_crystal_channel_identity_and_configuration(tmp_path) -> None:
+def test_crystal_channel_identity_and_configuration(tmp_path: Path) -> None:
     step = crystal_step()
     model = model_for(step, channels=3)
     seen: list[torch.Tensor] = []
-    interaction_hook = model.scene.interaction.register_forward_pre_hook(
+    interaction_hook = model.scene.interaction.layers[0].register_forward_pre_hook(
         lambda _module, inputs: seen.append(inputs[0].detach()))
     memory = model.encode([[step]])
     interaction_hook.remove()
@@ -279,7 +313,7 @@ def test_crystal_whole_board_channels_flatten_with_shared_spatial_projection() -
     scene_inputs: list[torch.Tensor] = []
     convolution_hook = model.crystal_encoder.spatial.register_forward_hook(
         lambda _module, _args, output: convolution.append(output.detach()))
-    interaction_hook = model.scene.interaction.register_forward_pre_hook(
+    interaction_hook = model.scene.interaction.layers[0].register_forward_pre_hook(
         lambda _module, inputs: scene_inputs.append(inputs[0].detach()))
     memory = model.encode([[step]])
     convolution_hook.remove()

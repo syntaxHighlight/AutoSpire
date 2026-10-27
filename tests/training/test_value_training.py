@@ -1,6 +1,8 @@
 """Joint updates preserve each task's denominator across streamed microbatches."""
 
+import argparse
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -12,7 +14,15 @@ from encoding.tensors import Vocabulary
 from game.action_structure import ActionStructure, DemonstrationPath
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter
-from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep, array_trace_step
+from policy.scene_trace import (
+    PolicyStep,
+    SceneTraceConfig,
+    SceneTracePolicy,
+    TraceMemory,
+    TraceStep,
+    TraceSupervision,
+    array_trace_step,
+)
 from training.trainer import evaluate, update
 
 
@@ -62,7 +72,7 @@ def test_stage_observation_preserves_complete_update(streamed: bool) -> None:
     model, traces = _case()
     observed = SceneTracePolicy(model.policy_config)
     observed.load_state_dict(model.state_dict())
-    batches = [[trace] for trace in traces]
+    batches: list[list[tuple[PolicyStep, ...]]] = [[trace] for trace in traces]
     expected = update(model, [torch.optim.SGD(model.parameters(), lr=0.01)],
                       iter(batches) if streamed else batches)
     stages: list[str] = []
@@ -88,7 +98,8 @@ def test_sequence_uses_one_combined_backward_and_matches_streamed_gradients(
     assert step.action is not None
     forced = replace(step, space=ActionSpace('forced', {step.action: step.space.command(
         step.action, revision=step.space.revision)}))
-    batches = ([(forced, terminal)], [traces[2]], [traces[1]], [(forced,)])
+    batches: tuple[list[tuple[PolicyStep, ...]], ...] = (
+        [(forced, terminal)], [traces[2]], [traces[1]], [(forced,)])
     reference = update(streamed, [torch.optim.SGD(streamed.parameters(), lr=0.01)],
                        iter(batches), precision=precision, value_loss_weight=value_weight)
     backward = torch.autograd.backward
@@ -153,7 +164,7 @@ def test_bounded_array_updates_reuse_bound_paths_and_recover_terminal_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     model, traces = _case()
-    batches = tuple([tuple(array_trace_step(replace(step, terminal_outcome=None), model.vocabulary)
+    batches: tuple[list[tuple[PolicyStep, ...]], ...] = tuple([tuple(array_trace_step(replace(step, terminal_outcome=None), model.vocabulary)
                            for step in trace)] for trace in traces)
 
     def forbidden_alignment(self: ActionStructure, action: tuple[str, ...]) -> DemonstrationPath:
@@ -178,44 +189,173 @@ def test_value_evaluation_matches_trajectory_means_and_model_reload(tmp_path: Pa
     assert report['value_loss'] == pytest.approx(expected)
     assert report['loss'] == pytest.approx(report['action_loss'] + expected)
     assert set(report['value_metrics']) == {
-        'scene_loss', 'action_loss', 'scene_accuracy', 'action_accuracy', 'scene_brier', 'action_brier',
-        'scene_probability_mean', 'action_probability_mean',
-        'scene_probability_variance', 'action_probability_variance'}
+        f'{kind}_{metric}' for kind in ('scene', 'action') for metric in (
+            'huber', 'mae', 'mse', 'prediction_mean', 'target_mean', 'prediction_std',
+            'target_std', 'bias', 'explained_variance', 'r2')}
     model.save_pretrained(tmp_path / 'model')
     restored = SceneTracePolicy.from_pretrained(tmp_path / 'model')
     assert evaluate(restored, traces) == report
 
 
-def test_four_value_outputs_report_mean_and_population_variance_of_probabilities() -> None:
+def test_scalar_value_evaluation_reports_return_regression_errors() -> None:
     model, traces = _case()
-    # These probabilities have independently calculable mean .5 and variance .125.
     with torch.no_grad():
         model.value_head.output.weight.zero_()
-        model.value_head.output.bias.copy_(torch.tensor([0.1, 0.2, 0.8, 0.9]).logit())
+        model.value_head.output.bias.fill_(0.5)
     report = evaluate(model, traces)
     for kind in ('scene', 'action'):
         metrics = report['value_metrics']
-        assert metrics[f'{kind}_probability_mean'] == pytest.approx(0.5)
-        assert metrics[f'{kind}_probability_variance'] == pytest.approx(0.125)
-        assert metrics[f'{kind}_brier'] == pytest.approx(0.25)
-        # Short victory and long defeat retain equal trajectory weight.
-        assert metrics[f'{kind}_accuracy'] == pytest.approx(0.5)
+        assert metrics[f'{kind}_mae'] == pytest.approx(0.5)
+        assert metrics[f'{kind}_mse'] == pytest.approx(0.25)
+        assert metrics[f'{kind}_huber'] == pytest.approx(0.125)
 
 
-def test_joint_update_trains_each_of_the_four_value_output_rows() -> None:
+def _evaluate_regression_rows(
+    monkeypatch: pytest.MonkeyPatch, predictions: tuple[tuple[float, ...], ...],
+    targets: tuple[tuple[float, ...], ...],
+) -> dict[str, float]:
+    model, traces = _case()
+    original = model.supervise
+    rows = {len(trace): (predicted, truth) for trace, predicted, truth in
+            zip(traces[:2], predictions, targets, strict=True)}
+
+    def supervise(memory: TraceMemory, *, value_loss_kind: str = 'huber') -> TraceSupervision:
+        result = original(memory, value_loss_kind=value_loss_kind)
+        predicted, truth = rows[len(memory.trajectories[0])]
+        return replace(result, value_predictions=(torch.tensor(predicted),),
+                       return_targets=(torch.tensor(truth),))
+
+    monkeypatch.setattr(model, 'supervise', supervise)
+    report = evaluate(model, traces[:2])
+    metrics = report['value_metrics']
+    assert isinstance(metrics, dict)
+    result = {}
+    for name, value in metrics.items():
+        assert isinstance(name, str) and isinstance(value, float)
+        result[name] = value
+    return result
+
+
+def test_value_diagnostics_weight_unequal_trajectories_equally(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    metrics = _evaluate_regression_rows(monkeypatch,
+        ((0., 2.), (2., 4., 4., 6., 6., 8.)),
+        ((1., 3.), (3., 5., 5., 7., 7., 9.)))
+    # Each trajectory has half the mass, then its own positions share that mass.
+    # Flattening positions would give Scene means (3, 4) instead of (2, 3).
+    for kind, predicted_mean, target_mean in (('scene', 2., 3.), ('action', 4., 5.)):
+        assert metrics[f'{kind}_prediction_mean'] == pytest.approx(predicted_mean)
+        assert metrics[f'{kind}_target_mean'] == pytest.approx(target_mean)
+        assert metrics[f'{kind}_prediction_std'] == pytest.approx(math.sqrt(16 / 3))
+        assert metrics[f'{kind}_target_std'] == pytest.approx(math.sqrt(16 / 3))
+        assert metrics[f'{kind}_bias'] == pytest.approx(-1)
+        assert metrics[f'{kind}_explained_variance'] == pytest.approx(1)
+        assert metrics[f'{kind}_r2'] == pytest.approx(13 / 16)
+
+
+@pytest.mark.parametrize('perfect', [False, True])
+def test_value_diagnostics_distinguish_constant_and_perfect_prediction(
+    monkeypatch: pytest.MonkeyPatch, perfect: bool,
+) -> None:
+    targets = ((0., 1.), (2., 3., 4., 5., 6., 7.))
+    predicted = targets if perfect else ((2., 2.), (2., 2., 2., 2., 2., 2.))
+    metrics = _evaluate_regression_rows(monkeypatch, predicted, targets)
+    for kind in ('scene', 'action'):
+        assert metrics[f'{kind}_explained_variance'] == pytest.approx(float(perfect))
+        assert metrics[f'{kind}_prediction_std'] == pytest.approx(
+            math.sqrt(16 / 3) if perfect else 0.)
+        assert metrics[f'{kind}_target_std'] == pytest.approx(math.sqrt(16 / 3))
+    assert metrics['scene_r2'] == pytest.approx(float(perfect), abs=1e-6)
+    assert metrics['action_r2'] == pytest.approx(1. if perfect else -3 / 16)
+
+
+@pytest.mark.parametrize('prediction', ['perfect', 'biased', 'varying'])
+def test_value_zero_target_variance_has_explicit_finite_diagnostics(
+    monkeypatch: pytest.MonkeyPatch, prediction: str,
+) -> None:
+    targets = ((3., 5.), (3., 5., 3., 5., 3., 5.))
+    if prediction == 'perfect':
+        predicted = targets
+    elif prediction == 'biased':
+        predicted = ((4., 6.), (4., 6., 4., 6., 4., 6.))
+    else:
+        predicted = ((2., 4.), (4., 6., 4., 6., 4., 6.))
+    metrics = _evaluate_regression_rows(monkeypatch, predicted, targets)
+    for kind in ('scene', 'action'):
+        assert metrics[f'{kind}_target_std'] == 0
+        assert metrics[f'{kind}_explained_variance'] == float(prediction != 'varying')
+        assert metrics[f'{kind}_r2'] == float(prediction == 'perfect')
+    # Finite-score conventions also keep strict JSON output valid.
+    json.dumps(metrics, allow_nan=False)
+
+
+def test_value_diagnostics_without_labelled_trajectories_are_zero() -> None:
+    model, traces = _case()
+    report = evaluate(model, (traces[2],))
+    assert report['value_count'] == 0
+    assert all(value == 0 for value in report['value_metrics'].values())
+    assert 'scene_r2' in report['value_metrics']
+
+
+@pytest.mark.parametrize(('kind', 'expected'), [('huber', 2.0), ('mse', 3.25)])
+def test_value_loss_kind_reaches_training_and_evaluation_without_changing_diagnostics(
+    kind: str, expected: float,
+) -> None:
+    model, traces = _case()
+    with torch.no_grad():
+        model.value_head.output.weight.zero_()
+        model.value_head.output.bias.fill_(3.)
+    before = {name: value.clone() for name, value in model.state_dict().items()}
+    result = update(model, [torch.optim.SGD(model.parameters(), lr=0.)], [list(traces)],
+                    value_loss_kind=kind)
+    report = evaluate(model, traces, value_loss_kind=kind)
+    assert result['value_loss'] == pytest.approx(expected)
+    assert report['value_loss'] == pytest.approx(expected)
+    assert report['value_metrics']['scene_huber'] == pytest.approx(2.)
+    assert report['value_metrics']['action_huber'] == pytest.approx(2.)
+    for name, value in model.state_dict().items():
+        torch.testing.assert_close(value, before[name], atol=0, rtol=0)
+
+
+@pytest.mark.parametrize('operation', ['update', 'evaluate'])
+def test_invalid_value_loss_kind_is_rejected(operation: str) -> None:
+    model, traces = _case()
+    with pytest.raises(ValueError, match='value loss kind'):
+        if operation == 'update':
+            update(model, [torch.optim.SGD(model.parameters(), lr=0.)], [list(traces)],
+                   value_loss_kind='unknown')
+        else:
+            evaluate(model, traces, value_loss_kind='unknown')
+
+
+def test_joint_update_trains_the_shared_scalar_value_output() -> None:
     model, traces = _case()
     before = model.value_head.output.weight.detach().clone()
     biases = model.value_head.output.bias.detach().clone()
     result = update(model, [torch.optim.SGD(model.parameters(), lr=0.01)], [[traces[0]]])
     assert result['value_count'] == 1 and result['value_position_count'] == 2
-    assert model.value_head.output.weight.shape[0] == 4
-    assert (model.value_head.output.weight.detach() - before).abs().sum(1).gt(0).all()
-    assert (model.value_head.output.bias.detach() - biases).abs().gt(0).all()
+    assert model.value_head.output.weight.shape[0] == 1
+    assert (model.value_head.output.weight.detach() - before).abs().sum() > 0
+    assert (model.value_head.output.bias.detach() - biases).abs().sum() > 0
 
 
+def _training_options(tmp_path: Path) -> list[str]:
+    return ['--set', f"data.dataset={tmp_path / 'data'}",
+            '--set', 'data.catalog=""', '--set', 'runtime.device=cpu',
+            '--set', 'model.scene.width=8', '--set', 'model.scene.heads=2',
+            '--set', 'model.trace.sdpa.heads=2', '--set', 'model.scene.layers=1',
+            '--set', 'model.trace.layers=1', '--set', 'model.scene.summary_tokens=2',
+            '--set', 'runtime.cpu_threads=1', '--set', 'optimizer.name=adamw',
+            '--set', 'training.batching.max_trajectories=2',
+            '--set', 'evaluation.enabled=false', '--set', 'logging.tensorboard=false',
+            '--set', 'logging.trackio=false']
+
+
+@pytest.mark.parametrize('kind', ['huber', 'mse'])
 @pytest.mark.parametrize('precision', ['fp32', 'bf16'])
 def test_joint_training_checkpoint_resumes_both_tasks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, precision: str,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, precision: str, kind: str,
 ) -> None:
     from monitoring.terminal import TrainingUI
     from training.config import parse_args
@@ -229,22 +369,8 @@ def test_joint_training_checkpoint_resumes_both_tasks(
         raise AssertionError('training must not run offline trajectory validation')
 
     monkeypatch.setattr('training.trainer.evaluate', forbidden_validation)
-    options = ['--set', f"data.dataset={tmp_path / 'data'}",
-        '--set', 'data.catalog=""',
-        '--set', 'runtime.device=cpu',
-               '--set', 'model.scene.width=8',
-               '--set', 'model.scene.heads=2',
-               '--set', 'model.trace.sdpa.heads=2',
-               '--set', 'model.scene.layers=1',
-               '--set', 'model.trace.layers=1',
-               '--set', 'model.scene.summary_tokens=2',
-               '--set', 'runtime.cpu_threads=1',
-               '--set', 'optimizer.name=adamw',
-               '--set', 'training.batching.max_trajectories=2',
-               '--set', 'evaluation.enabled=false',
-               '--set', 'logging.tensorboard=false',
-               '--set', 'logging.trackio=false',
-               '--set', f'runtime.precision={precision}']
+    options = [*_training_options(tmp_path), '--set', f'runtime.precision={precision}',
+               '--set', f'training.loss.value_kind={kind}']
 
     def run(directory: Path, epochs: int, *, resume: bool = False) -> dict[str, object]:
         args = parse_args([*options,
@@ -263,12 +389,17 @@ def test_joint_training_checkpoint_resumes_both_tasks(
     assert resumed['signature'] == uninterrupted['signature']
     assert isinstance(resumed['signature'], dict)
     assert resumed['signature']['precision'] == precision
+    assert resumed['signature']['value_loss_kind'] == kind
+    objective = resumed['signature']['return_objective']
+    assert isinstance(objective, dict)
+    assert objective['loss'] == ('smooth-l1' if kind == 'huber' else 'half-mse')
     assert 'compile_query_head' not in resumed['signature']
     assert 'compile_targets' not in resumed['signature']
     for directory in ('whole', 'resumed'):
         report = json.loads((tmp_path / directory / 'bootstrap-metrics.json').read_text())
         assert 'validation_runs' not in report
         assert report['precision'] == precision
+        assert report['value_loss_kind'] == kind
         assert report['compile_query_head'] is False
         for epoch in report['epochs']:
             assert epoch['effective_actions'] == 6
@@ -301,10 +432,84 @@ def test_joint_training_checkpoint_resumes_both_tasks(
     assert continued['signature'] == resumed['signature']
     assert continued['global_updates'] > resumed['global_updates']
     assert continued['epoch'] == 3
-    assert any(not torch.equal(value, resumed['model'][name])
+    resumed_model = resumed['model']
+    assert isinstance(resumed_model, dict)
+    assert any(not torch.equal(value, resumed_model[name])
                for name, value in continued['model'].items())
     report = json.loads((tmp_path / 'resumed/bootstrap-metrics.json').read_text())
     assert report['compile_targets'] == ['query_head']
     assert report['compile_query_head'] is True
     assert report['epochs'][-1]['action_loss'] > 0
     assert report['epochs'][-1]['value_loss'] > 0
+
+
+@pytest.mark.parametrize(('kind', 'legacy'), [('huber', False), ('huber', True), ('mse', False)])
+def test_training_checkpoint_prevents_switching_value_loss(
+    tmp_path: Path, kind: str, legacy: bool,
+) -> None:
+    from monitoring.terminal import TrainingUI
+    from training.config import parse_args
+    from training.data.dataset import TraceDataset
+    from training.trainer import train
+
+    model, traces = _case()
+    inputs = TraceDataset(traces, (0, 1, 2), (), model.vocabulary, 'loss-kind-checkpoint-v1')
+    options = [*_training_options(tmp_path), '--set', f'output.directory={tmp_path / "run"}',
+               '--set', f'training.loss.value_kind={kind}', '--set', 'training.epochs=1']
+    initial = parse_args(options)
+    if legacy:
+        # Hand-built Namespaces before this option also retain the Huber default.
+        del initial.value_loss_kind
+    assert train(initial, inputs, TrainingUI(manage_signals=False)) == 0
+    checkpoint = tmp_path / 'run/checkpoints/trace-latest.pt'
+    if legacy:
+        saved = torch.load(checkpoint, weights_only=True)
+        del saved['signature']['value_loss_kind']
+        torch.save(saved, checkpoint)
+        resume = parse_args([*options, '--resume', 'latest', '--set', 'training.epochs=2'])
+        assert train(resume, inputs, TrainingUI(manage_signals=False)) == 0
+    before = checkpoint.read_bytes()
+    other = 'mse' if kind == 'huber' else 'huber'
+    changed = parse_args([*options, '--resume', 'latest', '--set', 'training.epochs=3',
+                          '--set', f'training.loss.value_kind={other}'])
+    with pytest.raises(ValueError, match='incompatible trace training checkpoint'):
+        train(changed, inputs, TrainingUI(manage_signals=False))
+    assert checkpoint.read_bytes() == before
+
+
+@pytest.mark.parametrize(('kind', 'legacy'), [('huber', True), ('mse', False)])
+def test_independent_checkpoint_evaluation_uses_saved_value_loss_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, legacy: bool,
+) -> None:
+    from monitoring.terminal import TrainingUI
+    from training.config import parse_args
+    from training.data.dataset import TraceDataset
+    from training.trainer import evaluate_checkpoint, train
+
+    model, traces = _case()
+    inputs = TraceDataset(traces, (0, 1, 2), (), model.vocabulary, 'loss-kind-evaluation-v1')
+    options = [*_training_options(tmp_path), '--set', f'output.directory={tmp_path / "run"}',
+               '--set', f'training.loss.value_kind={kind}', '--set', 'training.epochs=1']
+    assert train(parse_args(options), inputs, TrainingUI(manage_signals=False)) == 0
+    checkpoint = tmp_path / 'run/checkpoints/trace-latest.pt'
+    if legacy:
+        saved = torch.load(checkpoint, weights_only=True)
+        del saved['signature']['value_loss_kind']
+        torch.save(saved, checkpoint)
+    before = checkpoint.read_bytes()
+    observed: list[str] = []
+
+    def run_games(args: argparse.Namespace, model: SceneTracePolicy, ui: TrainingUI,
+                  **kwargs: object) -> dict[str, object]:
+        observed.append(args.value_loss_kind)
+        return dict(metrics=dict(games=0., victory=0., death=0., timeout=0., engine_error=0.),
+                    suite='test', complete=True)
+
+    monkeypatch.setattr('training.game_evaluation.prepare_engine', lambda args: 'test')
+    monkeypatch.setattr('training.game_evaluation.run_games', run_games)
+    other = 'mse' if kind == 'huber' else 'huber'
+    current = parse_args([*options, '--evaluate', '--set', f'training.loss.value_kind={other}'])
+    assert evaluate_checkpoint(current, inputs, TrainingUI(manage_signals=False)) == 0
+    assert observed == [kind]
+    assert current.value_loss_kind == kind
+    assert checkpoint.read_bytes() == before

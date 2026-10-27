@@ -1,0 +1,571 @@
+{
+  "date": "2026-10-25",
+  "scope": "Bounded real-trajectory MPS smoke and head-monitoring timing; no formal training resumed",
+  "conditions": {
+    "indices": [
+      669
+    ],
+    "trace_tokens": 1024,
+    "effective_actions": 495,
+    "precision": "bf16",
+    "compile_targets": [
+      "scene",
+      "action_encoder",
+      "query_head"
+    ],
+    "activation_checkpointing": true,
+    "scene_batch": 64,
+    "prefer_metal": true,
+    "warmup_updates": 1,
+    "timed_updates": {
+      "20m": 2,
+      "current": 3,
+      "current-health": 3
+    },
+    "timing_excludes": "input loading, startup compilation, checkpoint saving, game evaluation",
+    "weights": "fresh initialization, seed42; no existing checkpoint loaded or written"
+  },
+  "model_comparison": {
+    "current_parameters": 5922417,
+    "experiment_parameters": 19762217,
+    "experiment_config": "configs/train/scene-trace-20m.yaml",
+    "experiment_config_sha256": "d9da79f96be1a97ca10b019f99001823b3910608a05262576bafef9f20152ce9",
+    "scene_width": 192,
+    "scene_layers": 10,
+    "trace_width": 512,
+    "trace_layers": 4,
+    "trace_repeats": 1,
+    "update_time_ratio": 2.1726875169663606
+  },
+  "limitations": [
+    "One real complete trajectory; not full-epoch throughput or full-budget peak-memory validation.",
+    "Monitoring enabled every update in its timing probe, versus every20 successful updates in normal training.",
+    "Timing differences between current and current-health are within short-run noise.",
+    "Separate-process MPS BF16 runs show small numeric differences; this measurement does not establish bitwise equality. CPU loss/gradient/weight/RNG equivalence tested separately.",
+    "No conclusion about comparative gameplay quality or convergence."
+  ],
+  "results": {
+    "20m": {
+      "seed": 42,
+      "indices": [
+        669
+      ],
+      "trace_tokens": 1024,
+      "records": [
+        513
+      ],
+      "load_seconds": 0.19930383400060236,
+      "checkpoint": true,
+      "compiled": true,
+      "scene_batch": 64,
+      "prefer_metal": true,
+      "old_statistics": null,
+      "source_checkpoint": null,
+      "warmup": [
+        {
+          "seconds": 51.02281583301374,
+          "actions_per_second": 9.7015421810514,
+          "details": {
+            "loss": 1.9353871489752723,
+            "loss_sum": 943.2147827148438,
+            "weighted_policy_loss": 1.9054844095249368,
+            "weighted_loss_sum": 943.2147827148438,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.9054844095249368,
+            "effective_actions": 495,
+            "value_loss": 0.029902739450335503,
+            "value_loss_sum": 0.029902739450335503,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 7.559072971343994,
+            "correct_choices": 451,
+            "choices": 844,
+            "correct_actions": 131,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.5343601895734598,
+            "teacher_forced_action_accuracy": 0.26464646464646463
+          },
+          "before_memory": {
+            "allocated": 79545600,
+            "driver": 109543424
+          },
+          "after_memory": {
+            "allocated": 243673856,
+            "driver": 2911518720
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        }
+      ],
+      "measurements": [
+        {
+          "seconds": 3.3412317920010537,
+          "actions_per_second": 148.14895547954367,
+          "details": {
+            "loss": 1.5403869663826142,
+            "loss_sum": 752.1234130859375,
+            "weighted_policy_loss": 1.5194412385574494,
+            "weighted_loss_sum": 752.1234130859375,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.5194412385574494,
+            "effective_actions": 495,
+            "value_loss": 0.020945727825164795,
+            "value_loss_sum": 0.020945727825164795,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 3.7261595726013184,
+            "correct_choices": 473,
+            "choices": 844,
+            "correct_actions": 151,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.5604265402843602,
+            "teacher_forced_action_accuracy": 0.30505050505050507
+          },
+          "before_memory": {
+            "allocated": 243673856,
+            "driver": 2911518720
+          },
+          "after_memory": {
+            "allocated": 243673856,
+            "driver": 2953461760
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        },
+        {
+          "seconds": 3.2860233329993207,
+          "actions_per_second": 150.63800522322776,
+          "details": {
+            "loss": 1.3504174447872421,
+            "loss_sum": 660.6617431640625,
+            "weighted_policy_loss": 1.3346701882102272,
+            "weighted_loss_sum": 660.6617431640625,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.3346701882102272,
+            "effective_actions": 495,
+            "value_loss": 0.015747256577014923,
+            "value_loss_sum": 0.015747256577014923,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 2.0039756298065186,
+            "correct_choices": 504,
+            "choices": 844,
+            "correct_actions": 180,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.5971563981042654,
+            "teacher_forced_action_accuracy": 0.36363636363636365
+          },
+          "before_memory": {
+            "allocated": 243673856,
+            "driver": 2953461760
+          },
+          "after_memory": {
+            "allocated": 243673856,
+            "driver": 2961850368
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        }
+      ],
+      "median_seconds": 3.313627562500187
+    },
+    "current": {
+      "seed": 42,
+      "indices": [
+        669
+      ],
+      "trace_tokens": 1024,
+      "records": [
+        513
+      ],
+      "load_seconds": 0.19937437499174848,
+      "checkpoint": true,
+      "compiled": true,
+      "scene_batch": 64,
+      "prefer_metal": true,
+      "old_statistics": null,
+      "source_checkpoint": null,
+      "health": false,
+      "warmup": [
+        {
+          "seconds": 18.765210332989227,
+          "actions_per_second": 26.378601210229462,
+          "details": {
+            "loss": 1.9202391321610923,
+            "loss_sum": 925.8547973632812,
+            "weighted_policy_loss": 1.8704137320470329,
+            "weighted_loss_sum": 925.8547973632812,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.8704137320470329,
+            "effective_actions": 495,
+            "value_loss": 0.04982540011405945,
+            "value_loss_sum": 0.04982540011405945,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 6.190499782562256,
+            "correct_choices": 521,
+            "choices": 844,
+            "correct_actions": 190,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.6172985781990521,
+            "teacher_forced_action_accuracy": 0.3838383838383838
+          },
+          "before_memory": {
+            "allocated": 23781632,
+            "driver": 50823168
+          },
+          "after_memory": {
+            "allocated": 71268608,
+            "driver": 2047492096
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        }
+      ],
+      "measurements": [
+        {
+          "seconds": 1.5251284580153879,
+          "actions_per_second": 324.56282446144326,
+          "details": {
+            "loss": 1.6027366032203039,
+            "loss_sum": 775.48388671875,
+            "weighted_policy_loss": 1.5666341145833333,
+            "weighted_loss_sum": 775.48388671875,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.5666341145833333,
+            "effective_actions": 495,
+            "value_loss": 0.03610248863697052,
+            "value_loss_sum": 0.03610248863697052,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 4.2549662590026855,
+            "correct_choices": 565,
+            "choices": 844,
+            "correct_actions": 228,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.669431279620853,
+            "teacher_forced_action_accuracy": 0.46060606060606063
+          },
+          "before_memory": {
+            "allocated": 71268608,
+            "driver": 2047492096
+          },
+          "after_memory": {
+            "allocated": 71661824,
+            "driver": 2072657920
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        },
+        {
+          "seconds": 1.4936056660080794,
+          "actions_per_second": 331.41277598589556,
+          "details": {
+            "loss": 1.3946678850875058,
+            "loss_sum": 677.3196411132812,
+            "weighted_policy_loss": 1.3683225072995582,
+            "weighted_loss_sum": 677.3196411132812,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.3683225072995582,
+            "effective_actions": 495,
+            "value_loss": 0.026345377787947655,
+            "value_loss_sum": 0.026345377787947655,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 2.6171634197235107,
+            "correct_choices": 590,
+            "choices": 844,
+            "correct_actions": 248,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.6990521327014217,
+            "teacher_forced_action_accuracy": 0.501010101010101
+          },
+          "before_memory": {
+            "allocated": 71661824,
+            "driver": 2072657920
+          },
+          "after_memory": {
+            "allocated": 71334144,
+            "driver": 2081046528
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        },
+        {
+          "seconds": 1.555800458008889,
+          "actions_per_second": 318.164194805226,
+          "details": {
+            "loss": 1.2711812327004441,
+            "loss_sum": 617.1270751953125,
+            "weighted_policy_loss": 1.2467213640309343,
+            "weighted_loss_sum": 617.1270751953125,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.2467213640309343,
+            "effective_actions": 495,
+            "value_loss": 0.024459868669509888,
+            "value_loss_sum": 0.024459868669509888,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 1.5247902870178223,
+            "correct_choices": 623,
+            "choices": 844,
+            "correct_actions": 280,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.7381516587677726,
+            "teacher_forced_action_accuracy": 0.5656565656565656
+          },
+          "before_memory": {
+            "allocated": 71334144,
+            "driver": 2081046528
+          },
+          "after_memory": {
+            "allocated": 71334144,
+            "driver": 2089435136
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        }
+      ],
+      "median_seconds": 1.5251284580153879
+    },
+    "current-health": {
+      "seed": 42,
+      "indices": [
+        669
+      ],
+      "trace_tokens": 1024,
+      "records": [
+        513
+      ],
+      "load_seconds": 0.20194020800408907,
+      "checkpoint": true,
+      "compiled": true,
+      "scene_batch": 64,
+      "prefer_metal": true,
+      "old_statistics": null,
+      "source_checkpoint": null,
+      "health": true,
+      "warmup": [
+        {
+          "seconds": 18.641623333009193,
+          "actions_per_second": 26.55348148374455,
+          "details": {
+            "loss": 1.9202180796349892,
+            "loss_sum": 925.8453979492188,
+            "weighted_policy_loss": 1.8703947433317551,
+            "weighted_loss_sum": 925.8453979492188,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.8703947433317551,
+            "effective_actions": 495,
+            "value_loss": 0.0498233363032341,
+            "value_loss_sum": 0.0498233363032341,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 6.1900506019592285,
+            "correct_choices": 521,
+            "choices": 844,
+            "correct_actions": 190,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.6172985781990521,
+            "teacher_forced_action_accuracy": 0.3838383838383838,
+            "collapse/source/count": 327.0,
+            "collapse/source/nonfinite_count": 0.0,
+            "collapse/source/near_flat_fraction": 0.0030581039755351682,
+            "collapse/source/first_argmax_fraction": 0.3486238532110092,
+            "collapse/source/accuracy_above_chance": 0.09180863989967089,
+            "collapse/source/normalized_entropy": 0.9988654367056097,
+            "collapse/target/count": 24.0,
+            "collapse/target/nonfinite_count": 0.0,
+            "collapse/target/near_flat_fraction": 0.0,
+            "collapse/target/first_argmax_fraction": 0.375,
+            "collapse/target/accuracy_above_chance": 0.3506944179534912,
+            "collapse/target/normalized_entropy": 0.999500592549642
+          },
+          "before_memory": {
+            "allocated": 23781632,
+            "driver": 50823168
+          },
+          "after_memory": {
+            "allocated": 70940928,
+            "driver": 1837875200
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        }
+      ],
+      "measurements": [
+        {
+          "seconds": 1.5185732079844456,
+          "actions_per_second": 325.9638701627022,
+          "details": {
+            "loss": 1.6025286185771528,
+            "loss_sum": 775.3843383789062,
+            "weighted_policy_loss": 1.5664330068260732,
+            "weighted_loss_sum": 775.3843383789062,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.5664330068260732,
+            "effective_actions": 495,
+            "value_loss": 0.03609561175107956,
+            "value_loss_sum": 0.03609561175107956,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 4.253422737121582,
+            "correct_choices": 564,
+            "choices": 844,
+            "correct_actions": 226,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.6682464454976303,
+            "teacher_forced_action_accuracy": 0.45656565656565656,
+            "collapse/source/count": 327.0,
+            "collapse/source/nonfinite_count": 0.0,
+            "collapse/source/near_flat_fraction": 0.0030581039755351682,
+            "collapse/source/first_argmax_fraction": 0.290519877675841,
+            "collapse/source/accuracy_above_chance": 0.09180863989967089,
+            "collapse/source/normalized_entropy": 0.9989032337060397,
+            "collapse/target/count": 24.0,
+            "collapse/target/nonfinite_count": 0.0,
+            "collapse/target/near_flat_fraction": 0.0,
+            "collapse/target/first_argmax_fraction": 0.375,
+            "collapse/target/accuracy_above_chance": 0.3090277711550395,
+            "collapse/target/normalized_entropy": 0.999238650004069
+          },
+          "before_memory": {
+            "allocated": 70940928,
+            "driver": 1837875200
+          },
+          "after_memory": {
+            "allocated": 71006464,
+            "driver": 1863041024
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        },
+        {
+          "seconds": 1.5083622499951161,
+          "actions_per_second": 328.17050413559656,
+          "details": {
+            "loss": 1.3947269881087723,
+            "loss_sum": 677.3651733398438,
+            "weighted_policy_loss": 1.368414491595644,
+            "weighted_loss_sum": 677.3651733398438,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.368414491595644,
+            "effective_actions": 495,
+            "value_loss": 0.02631249651312828,
+            "value_loss_sum": 0.02631249651312828,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 2.616312026977539,
+            "correct_choices": 589,
+            "choices": 844,
+            "correct_actions": 247,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.6978672985781991,
+            "teacher_forced_action_accuracy": 0.498989898989899,
+            "collapse/source/count": 327.0,
+            "collapse/source/nonfinite_count": 0.0,
+            "collapse/source/near_flat_fraction": 0.0030581039755351682,
+            "collapse/source/first_argmax_fraction": 0.27522935779816515,
+            "collapse/source/accuracy_above_chance": 0.09486674387520606,
+            "collapse/source/normalized_entropy": 0.998458815641724,
+            "collapse/target/count": 24.0,
+            "collapse/target/nonfinite_count": 0.0,
+            "collapse/target/near_flat_fraction": 0.0,
+            "collapse/target/first_argmax_fraction": 0.375,
+            "collapse/target/accuracy_above_chance": 0.2673611044883728,
+            "collapse/target/normalized_entropy": 0.9988703727722168
+          },
+          "before_memory": {
+            "allocated": 71006464,
+            "driver": 1863041024
+          },
+          "after_memory": {
+            "allocated": 71006464,
+            "driver": 1879818240
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        },
+        {
+          "seconds": 1.5126165840192698,
+          "actions_per_second": 327.2475029228517,
+          "details": {
+            "loss": 1.2711379235403406,
+            "loss_sum": 617.1158447265625,
+            "weighted_policy_loss": 1.2466986762152779,
+            "weighted_loss_sum": 617.1158447265625,
+            "action_weight_sum": 495.0,
+            "advantage_strength": 0.0,
+            "action_loss": 1.2466986762152779,
+            "effective_actions": 495,
+            "value_loss": 0.024439247325062752,
+            "value_loss_sum": 0.024439247325062752,
+            "value_count": 1,
+            "value_position_count": 1024,
+            "updated": 1,
+            "grad_norm": 1.5237224102020264,
+            "correct_choices": 619,
+            "choices": 844,
+            "correct_actions": 276,
+            "accuracy_actions": 495,
+            "teacher_forced_choice_accuracy": 0.7334123222748815,
+            "teacher_forced_action_accuracy": 0.5575757575757576,
+            "collapse/source/count": 327.0,
+            "collapse/source/nonfinite_count": 0.0,
+            "collapse/source/near_flat_fraction": 0.0030581039755351682,
+            "collapse/source/first_argmax_fraction": 0.2874617737003058,
+            "collapse/source/accuracy_above_chance": 0.17743554538178516,
+            "collapse/source/normalized_entropy": 0.9973396511252867,
+            "collapse/target/count": 24.0,
+            "collapse/target/nonfinite_count": 0.0,
+            "collapse/target/near_flat_fraction": 0.0,
+            "collapse/target/first_argmax_fraction": 0.375,
+            "collapse/target/accuracy_above_chance": 0.2673611044883728,
+            "collapse/target/normalized_entropy": 0.9983152548472086
+          },
+          "before_memory": {
+            "allocated": 71006464,
+            "driver": 1879818240
+          },
+          "after_memory": {
+            "allocated": 71006464,
+            "driver": 1888206848
+          },
+          "sampled_peak_memory": {},
+          "phases": []
+        }
+      ],
+      "median_seconds": 1.5126165840192698
+    }
+  },
+  "harness_source": "\"\"\"Bounded real-microbatch probe; run every variant in a fresh process.\"\"\"\n\nfrom __future__ import annotations\n\nimport argparse\nimport ast\nimport json\nimport statistics\nimport threading\nimport time\nfrom pathlib import Path\nfrom typing import Any\n\n\ndef main() -> None:\n    parser = argparse.ArgumentParser(description=__doc__)\n    parser.add_argument('--config', default='configs/train/scene-trace.yaml')\n    parser.add_argument('--indices', nargs='+', type=int)\n    parser.add_argument('--target-tokens', type=int, default=1024)\n    parser.add_argument('--checkpoint', action=argparse.BooleanOptionalAction, default=True)\n    parser.add_argument('--compiled', action=argparse.BooleanOptionalAction, default=True)\n    parser.add_argument('--scene-batch', type=int, default=32)\n    parser.add_argument('--warmup', type=int, default=1)\n    parser.add_argument('--steps', type=int, default=3)\n    parser.add_argument('--phase-probe', action='store_true')\n    parser.add_argument('--health', action='store_true')\n    parser.add_argument('--describe', action='store_true', help='Only load and describe the fixed CPU inputs')\n    parser.add_argument('--initial-state', type=Path)\n    parser.add_argument('--old-statistics', type=Path,\n                        help='Extract the old _selected_statistics method from this source snapshot')\n    parser.add_argument('--output', type=Path, required=True)\n    args = parser.parse_args()\n\n    from training.config import parse_args\n    from training.runtime import apply_mps_environment\n\n    configured = parse_args(['--config', args.config])\n    configured.activation_checkpointing = args.checkpoint\n    configured.scene_batch_size = args.scene_batch\n    if not args.compiled:\n        configured.compile_targets = []\n    apply_mps_environment(configured)\n\n    import torch\n\n    from policy.scene_trace import SceneTracePolicy\n    from training.batching import trajectory_length\n    from training.model_setup import configure_model_runtime, model_config\n    from training.optimizers import build_optimizers\n    from training.preprocessing.loading import load_dataset\n    from training.trainer import update\n\n    if args.old_statistics is not None:\n        import policy.scene_trace as policy_module\n\n        parsed = ast.parse(args.old_statistics.read_text())\n        owner = next(node for node in parsed.body\n                     if isinstance(node, ast.ClassDef) and node.name == 'SceneTracePolicy')\n        method = next(node for node in owner.body\n                      if isinstance(node, ast.FunctionDef) and node.name == '_selected_statistics')\n        namespace = dict(vars(policy_module))\n        isolated = ast.Module(body=[method], type_ignores=[])\n        exec(compile(isolated, str(args.old_statistics), 'exec'), namespace)\n        setattr(SceneTracePolicy, '_selected_statistics', namespace['_selected_statistics'])\n\n    torch.set_num_threads(configured.threads)\n    torch.manual_seed(configured.seed)\n    data = load_dataset(configured.dataset)\n    lengths = data.trace_lengths\n    if lengths is None:\n        raise ValueError('prepared dataset requires precomputed Trace lengths')\n    indices = args.indices or [min(range(len(lengths)),\n                                  key=lambda i: abs(lengths[i] - args.target_tokens))]\n    started = time.perf_counter()\n    traces = [data.trajectories[index] for index in indices]\n    load_seconds = time.perf_counter() - started\n    # One fixed, real microbatch. No truncation and no synthetic legal actions.\n    tokens = sum(trajectory_length(trace) for trace in traces)\n    if args.describe:\n        print(json.dumps(dict(indices=indices, trace_tokens=tokens,\n                              records=[len(trace) for trace in traces],\n                              load_seconds=load_seconds)), flush=True)\n        return\n    model = SceneTracePolicy(model_config(configured, data.vocabulary))\n    if args.initial_state is not None:\n        if args.initial_state.exists():\n            model.load_state_dict(torch.load(args.initial_state, map_location='cpu', weights_only=True))\n        else:\n            args.initial_state.parent.mkdir(parents=True, exist_ok=True)\n            torch.save(model.state_dict(), args.initial_state)\n    model.to(configured.device).train()\n    configure_model_runtime(model, configured)\n    optimizers = build_optimizers(model, configured)\n\n    def sync() -> None:\n        if configured.device == 'mps':\n            torch.mps.synchronize()\n\n    def memory() -> dict[str, int]:\n        if configured.device != 'mps':\n            return {}\n        return dict(allocated=torch.mps.current_allocated_memory(),\n                    driver=torch.mps.driver_allocated_memory())\n\n    def run(*, instrumented: bool) -> dict[str, Any]:\n        phases: list[dict[str, Any]] = []\n        memory_samples: list[dict[str, int]] = []\n        stop_monitor = threading.Event()\n\n        def monitor() -> None:\n            while not stop_monitor.is_set():\n                memory_samples.append(memory())\n                stop_monitor.wait(0.02)\n\n        def stage(label: str) -> None:\n            sync()\n            phases.append(dict(stage=label, seconds=time.perf_counter(), memory=memory()))\n\n        sync()\n        start = time.perf_counter()\n        before = memory()\n        worker = threading.Thread(target=monitor, daemon=True) if instrumented else None\n        if worker is not None:\n            worker.start()\n        try:\n            details = update(model, optimizers, [traces],\n                             precision=configured.precision,\n                             value_loss_weight=configured.value_loss_weight,\n                             advantage_strength=0.0, track_collapse=args.health,\n                             stage_callback=stage if instrumented else None)\n            sync()\n        finally:\n            stop_monitor.set()\n            if worker is not None:\n                worker.join()\n        elapsed = time.perf_counter() - start\n        phase_durations = []\n        for left, right in zip(phases, phases[1:]):\n            phase_durations.append(dict(stage=left['stage'],\n                                        seconds=right['seconds'] - left['seconds'],\n                                        start_memory=left['memory'], end_memory=right['memory']))\n        return dict(seconds=elapsed, actions_per_second=details['effective_actions'] / elapsed,\n                    details=details, before_memory=before, after_memory=memory(),\n                    sampled_peak_memory={key: max(sample.get(key, 0) for sample in memory_samples)\n                                         for key in before} if memory_samples else {},\n                    phases=phase_durations)\n\n    result: dict[str, Any] = dict(seed=configured.seed, indices=indices,\n                                trace_tokens=tokens, records=[len(t) for t in traces],\n                                load_seconds=load_seconds, checkpoint=args.checkpoint,\n                                compiled=args.compiled, scene_batch=args.scene_batch,\n                                prefer_metal=configured.mps_prefer_metal,\n                                old_statistics=None if args.old_statistics is None\n                                else str(args.old_statistics),\n                                source_checkpoint=None, health=args.health, warmup=[], measurements=[])\n\n    def save() -> None:\n        args.output.parent.mkdir(parents=True, exist_ok=True)\n        args.output.write_text(json.dumps(result, indent=2) + '\\n')\n\n    for _ in range(args.warmup):\n        result['warmup'].append(run(instrumented=False))\n        save()\n    for _ in range(args.steps):\n        row = run(instrumented=False)\n        result['measurements'].append(row)\n        save()\n        print(json.dumps(dict(kind='uninstrumented', **row)), flush=True)\n    result['median_seconds'] = statistics.median(row['seconds'] for row in result['measurements'])\n    if args.phase_probe:\n        # Separate instrumented run: synchronization changes overlap and timing.\n        result['instrumented'] = run(instrumented=True)\n        result['instrumentation_note'] = ('Synchronized wall phases; not additive CPU/GPU shares. '\n                                          'Excluded from uninstrumented median. Sampled memory '\n                                          'peaks poll at 20ms and may miss brief transients.')\n    save()\n    print(json.dumps(dict(output=str(args.output), median_seconds=result['median_seconds'])), flush=True)\n\n\nif __name__ == '__main__':\n    main()\n",
+  "validation": {
+    "related_regression": "158 passed, 1 skipped (MPS unavailable in CPU test environment); MPS smoke separately passed",
+    "new_monitor_tests": 11,
+    "strict_mypy": "4 production files default imports; 2 new test files with MYPYPATH=src and follow-imports=silent",
+    "ruff": "6 changed Python files passed",
+    "review": "Independent scoped read-only review: no substantive findings",
+    "config": "Parsed both YAML files; differences limited to model dimensions/depth/repeats and output path",
+    "diff_check": "passed"
+  }
+}

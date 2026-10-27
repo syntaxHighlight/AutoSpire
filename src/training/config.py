@@ -27,6 +27,8 @@ LEGACY_CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
         "dimension", "scene_layers", "trace_layers", "heads", "max_entities",
         "max_action_tokens", "summary_tokens", "max_trace_tokens", "scene_loops", "trace_loops",
         "trace_heads", "scene_ffn_dimension", "trace_ffn_dimension", "trace_width", "field_dimension",
+        "identity_embedding_dim", "category_embedding_dim", "number_embedding_dim",
+        "attribute_dimension",
         "gdn2_heads", "gdn2_key_dimension", "gdn2_value_dimension", "gdn2_chunk_size",
         "crystal_channels", "action_head_dimension", "value_head_dimension", "action_heads",
     )} | {"trace_backend": ("trace_backend", str)},
@@ -47,6 +49,7 @@ LEGACY_CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
     "training": {
         "epochs": ("epochs", int), "batch_size": ("batch_size", int),
         "data_workers": ("data_workers", int),
+        "data_backend": ("data_backend", str),
         "data_jit": ("data_jit", str),
         "prefetch_factor": ("prefetch_factor", int),
         "scene_batch_size": ("scene_batch_size", int),
@@ -54,12 +57,21 @@ LEGACY_CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
         "scene_attention_cells": ("scene_attention_cells", int),
         "seed": ("seed", int), "device": ("device", str), "threads": ("threads", int),
         "value_loss_weight": ("value_loss_weight", float),
+        "value_loss_kind": ("value_loss_kind", str),
+        "advantage_enabled": ("advantage_enabled", bool),
+        "advantage_warmup_epochs": ("advantage_warmup_epochs", float),
+        "advantage_ramp_epochs": ("advantage_ramp_epochs", float),
+        "advantage_temperature": ("advantage_temperature", float),
+        "advantage_min_weight": ("advantage_min_weight", float),
+        "advantage_max_weight": ("advantage_max_weight", float),
         "activation_checkpointing": ("activation_checkpointing", bool),
         "precision": ("precision", str),
         "compile_query_head": ("compile_query_head", bool),
         "compile_targets": ("compile_targets", list),
     },
-    "data": {"dataset": ("dataset", str), "catalog": ("catalog", str)},
+    "data": {"dataset": ("dataset", str), "catalog": ("catalog", str),
+             "validation_fraction": ("validation_fraction", float),
+             "split_seed": ("split_seed", int)},
     "checkpoint": {"every_steps": ("checkpoint_every_steps", int),
                    "keep_last": ("checkpoint_keep_last", int),
                    "every_epoch": ("checkpoint_every_epoch", bool), "resume": ("resume", str)},
@@ -68,15 +80,18 @@ LEGACY_CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
                 "live_dashboard": ("live_dashboard", bool),
                 "trackio_project": ("trackio_project", str),
                 "trackio_directory": ("trackio_directory", str),
+                "dashboard_host": ("dashboard_host", str),
                 "dashboard_port": ("dashboard_port", int)},
     "evaluation": {
         "enabled": ("eval_enabled", bool), "every_epochs": ("eval_every_epochs", int),
         "rounds_per_epoch": ("eval_rounds_per_epoch", int),
         "workers": ("eval_workers", int), "games_per_character": ("eval_games", int),
         "batch_size": ("eval_batch_size", int),
+        "batch_wait_ms": ("eval_batch_wait_ms", float),
         "decision_mode": ("eval_decision_mode", str),
         "precision": ("eval_precision", str),
-        "ascension": ("eval_ascension", int), "seed": ("eval_seed", int),
+        "ascension": ("eval_ascension", int), "ascensions": ("eval_ascensions", list),
+        "seed": ("eval_seed", int),
         "engine": ("eval_engine", str), "dotnet": ("eval_dotnet", str),
         "max_actions": ("eval_max_actions", int),
         "timeout_seconds": ("eval_timeout", float),
@@ -143,6 +158,8 @@ def _canonical_fields() -> dict[str, tuple[str, type]]:
             elif section == "schedule":
                 path = f"lr_schedule.{key}"
             fields[path] = (destination, kind)
+    fields["runtime.scene_attention"] = ("scene_attention", str)
+    fields["runtime.inference_cache_directory"] = ("inference_cache_directory", str)
     fields["training.accumulation.mode"] = ("accumulation_mode", str)
     fields["training.accumulation.target"] = ("accumulation_target", int)
     return fields
@@ -156,6 +173,17 @@ FIELD_PATHS = {f"{section}.{key}": spec
 
 def _validate_field(field: str, value: object, destination: str, kind: type) -> object:
     """Validate typed YAML and CLI values at their shared input boundary."""
+    if destination == "inference_cache_directory":
+        if value is None or isinstance(value, str) and value.strip():
+            return value
+        raise ValueError(f"Invalid value for {field}: expected a nonempty string or null")
+    if destination == "eval_ascensions":
+        if (not isinstance(value, list) or not value
+                or any(type(item) is not int or not 0 <= item <= 10 for item in value)):
+            raise ValueError(f"Invalid value for {field}: expected a nonempty list of integers in [0, 10]")
+        if len(value) != len(set(value)):
+            raise ValueError(f"Invalid value for {field}: ascensions must not contain duplicates")
+        return value
     if destination == "compile_targets":
         return _compile_targets(value)
     if destination in AUTO_DESTINATIONS and value == "auto":
@@ -203,6 +231,7 @@ def load_config(path: Path) -> dict[str, Any]:
             defaults[destination] = _validate_field(field, value, destination, kind)
 
     read_mapping(raw)
+    _validate_ascension_fields(defaults)
     accumulation = ("accumulation_mode", "accumulation_target")
     if any(key in defaults for key in accumulation):
         if any(key in defaults for key in ("accumulation_tokens", "accumulation_steps")):
@@ -218,6 +247,11 @@ def load_config(path: Path) -> dict[str, Any]:
     return defaults
 
 
+def _validate_ascension_fields(values: dict[str, Any]) -> None:
+    if "eval_ascension" in values and "eval_ascensions" in values:
+        raise ValueError("evaluation.ascension and evaluation.ascensions cannot both be specified")
+
+
 def resolved_config(args: argparse.Namespace) -> dict[str, dict[str, Any]]:
     """Export only the canonical hierarchy, retaining automatic derived widths."""
     result: dict[str, dict[str, Any]] = {}
@@ -229,9 +263,15 @@ def resolved_config(args: argparse.Namespace) -> dict[str, dict[str, Any]]:
             section = section.setdefault(part, {})
         section[parts[-1]] = str(value) if isinstance(value, Path) else value
 
+    put("runtime.scene_attention", args.scene_attention)
+    put("runtime.inference_cache_directory", args.inference_cache_directory)
     for section, fields in LEGACY_CONFIG_FIELDS.items():
         for key, (destination, _) in fields.items():
             if destination in ("compile_query_head", "accumulation_tokens", "accumulation_steps"):
+                continue
+            if destination == "eval_ascension" and args.eval_ascensions is not None:
+                continue
+            if destination == "eval_ascensions" and args.eval_ascensions is None:
                 continue
             path = CANONICAL_PATHS.get(destination, f"{section}.{key}")
             if section == "mps":
@@ -312,8 +352,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                 and not (args.status and "output" in overrides)):
             args.config = DEFAULT_CONFIG
         defaults = CONFIG_DEFAULTS.copy()
-        if args.config is not None:
-            defaults.update(load_config(args.config))
+        configured = load_config(args.config) if args.config is not None else {}
+        _validate_ascension_fields(configured | overrides)
+        defaults.update(configured)
         if "accumulation_mode" in overrides or "accumulation_target" in overrides:
             mode: object = "tokens" if defaults["accumulation_tokens"] else "microbatches"
             target = defaults["accumulation_tokens"] or defaults["accumulation_steps"]
@@ -332,6 +373,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             setattr(args, destination, value)
     except (OSError, ValueError, yaml.YAMLError) as error:
         parser.error(str(error))
+    if not 0 <= args.validation_fraction < 1:
+        parser.error("data.validation_fraction must be in [0, 1)")
     if args.data_jit not in ("off", "numba"):
         parser.error("data-jit must be off or numba")
     try:
@@ -357,6 +400,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("inspect-port must be in [1, 65535]")
     if not 1 <= args.dashboard_port <= 65535 or not args.trackio_project.strip():
         parser.error("valid dashboard port and nonempty Trackio project are required")
+    if not args.dashboard_host or any(character.isspace() for character in args.dashboard_host):
+        parser.error("dashboard host must be nonempty and contain no whitespace")
     if args.dashboard:
         return args
     if args.status:
@@ -413,6 +458,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("evaluation ascension must be in [0, 10] and seed in [0, 2**32)")
     if any(not math.isfinite(v) or v <= 0 for v in (args.eval_timeout, args.eval_request_timeout)):
         parser.error("evaluation timeouts must be finite and positive")
+    if not math.isfinite(args.eval_batch_wait_ms) or args.eval_batch_wait_ms < 0:
+        parser.error("evaluation batch_wait_ms must be finite and nonnegative")
     if args.architecture != "scene-trace":
         parser.error("only scene-trace architecture is supported")
     if args.precision not in ("fp32", "bf16"):
@@ -429,6 +476,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("learning rates must be finite and positive")
     if not math.isfinite(args.value_loss_weight) or args.value_loss_weight < 0:
         parser.error("value-loss-weight must be finite and nonnegative")
+    if args.value_loss_kind not in ("huber", "mse"):
+        parser.error("value-loss-kind must be huber or mse")
+    if any(not math.isfinite(value) or value < 0 for value in (
+            args.advantage_warmup_epochs, args.advantage_ramp_epochs)):
+        parser.error("advantage warmup/ramp epochs must be finite and nonnegative")
+    if not math.isfinite(args.advantage_temperature) or args.advantage_temperature <= 0:
+        parser.error("advantage temperature must be finite and positive")
+    if (not all(math.isfinite(value) for value in (
+            args.advantage_min_weight, args.advantage_max_weight))
+            or not 0 < args.advantage_min_weight <= 1 <= args.advantage_max_weight):
+        parser.error("advantage weights must satisfy 0 < min_weight <= 1 <= max_weight")
     if not math.isfinite(args.weight_decay) or args.weight_decay < 0:
         parser.error("weight-decay must be finite and nonnegative")
     if args.muon_adjust_lr_fn not in ("original", "match_rms_adamw"):

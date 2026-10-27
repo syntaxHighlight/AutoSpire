@@ -1,0 +1,2788 @@
+{
+  "date": "2026-10-25",
+  "architecture": "scene-trace-v15",
+  "configuration": "# Scene/Trace 独立实验；相对路径以项目目录为基准。\n# v15 使用共享数值 Linear 与附件门控求和，须从头训练；准确参数量以启动报告为准。\ndata:\n  dataset: .local/data/replay-traces-all\n  catalog: data/catalog-24724944.json\noutput:\n  directory: .local/training/scene-trace-20m-v15\n\nmodel:\n  architecture: scene-trace\n  scene:\n    width: 128\n    field_width: auto # 跟随 Scene 宽度。\n    fields:\n      identity_width: 8 # 对象和属性身份的嵌入宽度。\n      category_width: 8 # 来源等类别字段的嵌入宽度。\n      number_width: 8 # 数值字段、关系计数与地图坐标共用的 Linear 输出宽度。\n      attribute_width: 32 # 简单属性在此宽度门控求和，再按需映射到 Scene 宽度。\n    heads: 4\n    layers: 4 # 增加独立层容量；通过动作头健康度监控对象区分能力。\n    repeats: 2 # 重复执行整组层，复用参数。\n    summary_tokens: 4 # 拼接后的摘要宽度为 width × summary_tokens。\n    ffn_width: auto # 按宽度的 8/3 计算，向上取 8 的倍数。\n    crystal_channels: 4 # 每个 11×11 卷积通道展平后作为一个 Scene token。\n  trace:\n    backend: gdn2\n    width: 512 # 与 Scene 的 4 × 128 摘要同宽，使用 Identity。\n    layers: 4 # 原先共享一层重复四次，改为四个独立参数层。\n    repeats: 2\n    ffn_width: auto\n    sdpa:\n      heads: 8 # 仅 SDPA Trace 使用。\n    gdn2:\n      heads: 8\n      key_width: 32\n      value_width: 32\n      chunk_size: 32\n  action_head:\n    width: 128 # auto 表示跟随 Trace 宽度。\n    heads: 8 # 动作头独立配置，不随 Trace 后端切换。\n  value_head:\n    width: 128 # auto 表示跟随 Trace 宽度。\n  limits:\n    scene_entities: 4096 # 单个场景的实体容量上限。\n    action_tokens: 512 # 单个完整动作的 token 上限。\n    trace_tokens: 32768 # 单条完整历史的 token 上限，不自动截断。\n\nruntime:\n  device: mps\n  precision: bf16 # 激活与残差使用 BF16；主参数及敏感状态、统计量保留 FP32。\n  cpu_threads: 4 # PyTorch CPU 算子线程数，与数据加载及引擎进程数独立。\n  compile_targets: [scene, action_encoder, query_head] # 训练和推理分别捕获并复用计算图。\n  mps:\n    prefer_metal: true # 沿用当前训练实测更快的 Metal 矩阵路径。\n    fast_math: false # 训练与评估均关闭，继续共享模型和编译缓存。\n    fallback: false # 遇到 MPS 不支持的算子时明确报错。\n    # null 继承启动环境；环境未设置时使用 PyTorch 分配器默认值。\n    # 比例以 recommendedMaxWorkingSetSize 为基准，不是进程内存上限。\n    high_watermark_ratio: null\n    low_watermark_ratio: null\n  scene_batching:\n    max_scenes: 32 # 沿用小模型的组批上限；新模型仍受下方槽位和注意力预算限制。\n    max_entity_slots: 4096 # 每组补齐后的实体槽位预算。\n    max_attention_cells: 4194304 # 每组补齐后的注意力矩阵元素预算。\n\ntraining:\n  epochs: 4\n  seed: 42\n  activation_checkpointing: true # 重算激活以节省内存，保留完整历史和模型深度。\n  batching:\n    max_trajectories: 16 # 每个微批的轨迹数上限。\n    max_padded_tokens: 8192 # 微批补齐后的 token 预算；单条超预算轨迹独立运行。\n    length_bucket_size: 128 # 打乱轨迹后，每个排序窗口包含的轨迹数；0 关闭分桶。\n  accumulation:\n    mode: tokens # tokens 按真实 Trace token 累积；microbatches 按微批数量累积。\n    target: 8192 # 达到目标后更新参数，epoch 末不足目标也会更新。\n  loader:\n    backend: thread # 线程直接交接已解码轨迹，避免跨进程序列化和对象重建。\n    workers: 1 # 单个后台线程加载 CPU 轨迹；0 为同步加载。\n    prefetch_batches: 2 # 每个加载线程最多排队 2 个微批，另有当前训练微批。\n    jit: \"numba\"\n  loss:\n    value_weight: 1.0 # 标量剩余进度回报的 Huber 损失权重。\n  advantage:\n    enabled: true\n    warmup_epochs: 1.0 # 预热期使用等权模仿，并学习真实终局轨迹的价值。\n    ramp_epochs: 1.0 # 预热后逐步混入优势权重，未结束轨迹保持等权。\n    temperature: 1.0 # 越小越强调高于基线的示范动作。\n    min_weight: 0.2 # 权重边界包含 1，避免丢弃低权重示范。\n    max_weight: 5.0\n\noptimizer:\n  name: muon\n  muon_lr: 0.01\n  muon_momentum: 0.95\n  muon_adjust_lr_fn: original\n  adamw_lr: 0.0003\n  weight_decay: 0.01\nlr_schedule:\n  name: cosine\n  warmup_ratio: 0.05\n  min_lr_ratio: 0.1\n\nlogging:\n  tensorboard: false\n  trackio: true\n  live_dashboard: true # 随训练启动本地看板，退出时关闭。\n  trackio_project: autospire\n  trackio_directory: .local/training/trackio\n  dashboard_host: 0.0.0.0 # 监听所有 IPv4 接口；其他设备使用本机的局域网地址访问。\n  dashboard_port: 7860\ncheckpoint:\n  every_updates: 100 # 按成功的优化器更新步保存；0 关闭此周期保存。\n  keep_last: 3 # 保留的 epoch 检查点快照数。\n  every_epoch: true\n  resume: \"\"\n\nevaluation:\n  enabled: true\n  every_epochs: 1\n  rounds_per_epoch: 2 # 在 epoch 中点和结束的完整更新边界评估。\n  engine_workers: 8 # 并发游戏引擎数，尚未测定最优值。\n  inference_batch_size: 8 # 每批处理的就绪决策数上限，不等待凑满批次。\n  precision: inherit # 继承 runtime.precision；可单独设为 fp32 或 bf16。\n  decision_mode: greedy # sample 表示按策略分布采样。\n  games_per_character: 10\n  ascension: 0\n  seed: 20261018\n  engine: vendor/sts2-cli\n  dotnet: .local/runtime/dotnet/dotnet\n  max_engine_steps: 10000 # 每局原生操作预算，包含自动推进。\n  timeout_seconds: 1800.0 # 单局总耗时预算。\n  request_timeout_seconds: 30.0 # 单次引擎请求超时。\n",
+  "workload": {
+    "epoch": 0,
+    "planned_update": 58,
+    "microbatch": 0,
+    "trajectory_indices": [
+      762,
+      87,
+      1691
+    ],
+    "trajectory_steps": [
+      966,
+      981,
+      1053
+    ],
+    "nonterminal_scenes": 2997,
+    "device": "Apple M4 Pro MPS",
+    "precision": "bf16",
+    "seed": 42,
+    "checkpointing": true,
+    "compile_targets": [
+      "scene",
+      "action_encoder",
+      "query_head"
+    ],
+    "torch_git": "5c4886908584029761b579af026dcfb627c84070"
+  },
+  "parameters": {
+    "v14": 14423225,
+    "v15": 14323309
+  },
+  "memory_comparison": {
+    "encode": {
+      "active": {
+        "v14_bytes": 954970112,
+        "v15_bytes": 779926528,
+        "reduction_fraction": 0.1832974475331014
+      },
+      "saved_live_nonparameter_bytes": {
+        "v14_bytes": 813857321,
+        "v15_bytes": 641025421,
+        "reduction_fraction": 0.21236142446643913
+      }
+    },
+    "supervise": {
+      "active": {
+        "v14_bytes": 1909367808,
+        "v15_bytes": 1727476224,
+        "reduction_fraction": 0.09526272687635051
+      },
+      "saved_live_nonparameter_bytes": {
+        "v14_bytes": 1808728697,
+        "v15_bytes": 1635896797,
+        "reduction_fraction": 0.095554352781964
+      }
+    },
+    "backward": {
+      "active": {
+        "v14_bytes": 115985664,
+        "v15_bytes": 115223552,
+        "reduction_fraction": 0.00657074308769745
+      },
+      "saved_live_nonparameter_bytes": {
+        "v14_bytes": 0,
+        "v15_bytes": 0,
+        "reduction_fraction": null
+      }
+    },
+    "released": {
+      "active": {
+        "v14_bytes": 115261952,
+        "v15_bytes": 114499840,
+        "reduction_fraction": 0.006611999769013055
+      },
+      "saved_live_nonparameter_bytes": {
+        "v14_bytes": 0,
+        "v15_bytes": 0,
+        "reduction_fraction": null
+      }
+    }
+  },
+  "v14_memory_probe": {
+    "snapshots": [
+      {
+        "stage": "encode",
+        "parameter_count": 14423225,
+        "active": 954970112,
+        "saved_live_nonparameter_bytes": 813857321,
+        "parameter_bytes": 0,
+        "by_module": {
+          "outside": 559821947,
+          "scene.fields.number_embedding": 91967823,
+          "scene.fields.projections.attribute": 12531552,
+          "scene.fields.projections.card": 33070464,
+          "scene.fields.projections.context": 350000,
+          "scene.fields.projections.map_node": 305920,
+          "scene.fields.projections.player": 525000,
+          "scene.fields.projections.relic": 2378048,
+          "scene.fields.projections.reward": 38528,
+          "scene.fields.projections.potion": 305024,
+          "scene.fields.projections.choice": 67040,
+          "scene.fields.projections.prompt": 28160,
+          "scene.fields.projections.reward_alternative": 6048,
+          "scene.attribute_projection": 11287296,
+          "scene.owner_fusion": 75425064,
+          "scene.subject_relations": 5021131,
+          "scene.fields.projections.enemy": 294420,
+          "scene.fields.projections.intent": 211200,
+          "scene.fields.projections.power": 980288,
+          "scene.fields.projections.orb": 121280,
+          "scene.attachment_mappings.power.0": 3921152,
+          "scene.attachment_mappings.power.1": 3888384,
+          "scene.attachment_mappings.power.2": 3921152,
+          "scene.attachment_mappings.intent.0": 1126400,
+          "scene.attachment_mappings.intent.1": 1093632,
+          "scene.attachment_mappings.intent.2": 1126400,
+          "scene.fields.projections.card_effect": 239808,
+          "scene.attachment_mappings.card_effect.0": 1278976,
+          "scene.attachment_mappings.card_effect.1": 1246208,
+          "scene.attachment_mappings.card_effect.2": 1278976
+        },
+        "top_shape_groups": [
+          [
+            "('outside', 'torch.bfloat16', (128,))",
+            [
+              222959616,
+              782
+            ]
+          ],
+          [
+            "('outside', 'torch.int64', ())",
+            [
+              73245944,
+              2121
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (32,))",
+            [
+              50120064,
+              371
+            ]
+          ],
+          [
+            "('scene.owner_fusion', 'torch.bfloat16', (128,))",
+            [
+              48530176,
+              364
+            ]
+          ],
+          [
+            "('scene.fields.number_embedding', 'torch.bfloat16', (8,))",
+            [
+              37252768,
+              697
+            ]
+          ],
+          [
+            "('scene.fields.number_embedding', 'torch.bfloat16', (15,))",
+            [
+              34924590,
+              349
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (92, 128))",
+            [
+              34504704,
+              44
+            ]
+          ],
+          [
+            "('scene.fields.projections.card', 'torch.bfloat16', (112,))",
+            [
+              33070464,
+              95
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (96, 128))",
+            [
+              32243712,
+              41
+            ]
+          ],
+          [
+            "('scene.fields.number_embedding', 'torch.int64', ())",
+            [
+              18626320,
+              696
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (64, 128))",
+            [
+              18350080,
+              35
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (60, 128))",
+            [
+              18317312,
+              35
+            ]
+          ],
+          [
+            "('scene.owner_fusion', 'torch.float32', (2, 128))",
+            [
+              15765504,
+              180
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (128, 128))",
+            [
+              15728640,
+              15
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (124, 128))",
+            [
+              15728640,
+              15
+            ]
+          ],
+          [
+            "('scene.fields.projections.attribute', 'torch.bfloat16', (24,))",
+            [
+              12531552,
+              95
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (1920,))",
+            [
+              12000000,
+              95
+            ]
+          ],
+          [
+            "('scene.attribute_projection', 'torch.bfloat16', (32,))",
+            [
+              11287296,
+              184
+            ]
+          ],
+          [
+            "('scene.owner_fusion', 'torch.float32', (1, 128))",
+            [
+              3941376,
+              90
+            ]
+          ],
+          [
+            "('scene.owner_fusion', 'torch.bfloat16', (2, 128))",
+            [
+              3941376,
+              90
+            ]
+          ],
+          [
+            "('scene.attachment_mappings.power.0', 'torch.bfloat16', (128,))",
+            [
+              3921152,
+              92
+            ]
+          ],
+          [
+            "('scene.attachment_mappings.power.2', 'torch.bfloat16', (128,))",
+            [
+              3921152,
+              92
+            ]
+          ],
+          [
+            "('scene.attachment_mappings.power.1', 'torch.bfloat16', (128,))",
+            [
+              3888384,
+              91
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (63, 128))",
+            [
+              2580480,
+              5
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (74, 128))",
+            [
+              2424832,
+              4
+            ]
+          ]
+        ]
+      },
+      {
+        "stage": "supervise",
+        "parameter_count": 14423225,
+        "active": 1909367808,
+        "saved_live_nonparameter_bytes": 1808728697,
+        "parameter_bytes": 5632,
+        "by_module": {
+          "outside": 1554693323,
+          "scene.fields.number_embedding": 91967823,
+          "scene.fields.projections.attribute": 12531552,
+          "scene.fields.projections.card": 33070464,
+          "scene.fields.projections.context": 350000,
+          "scene.fields.projections.map_node": 305920,
+          "scene.fields.projections.player": 525000,
+          "scene.fields.projections.relic": 2378048,
+          "scene.fields.projections.reward": 38528,
+          "scene.fields.projections.potion": 305024,
+          "scene.fields.projections.choice": 67040,
+          "scene.fields.projections.prompt": 28160,
+          "scene.fields.projections.reward_alternative": 6048,
+          "scene.attribute_projection": 11287296,
+          "scene.owner_fusion": 75425064,
+          "scene.subject_relations": 5021131,
+          "scene.fields.projections.enemy": 294420,
+          "scene.fields.projections.intent": 211200,
+          "scene.fields.projections.power": 980288,
+          "scene.fields.projections.orb": 121280,
+          "scene.attachment_mappings.power.0": 3921152,
+          "scene.attachment_mappings.power.1": 3888384,
+          "scene.attachment_mappings.power.2": 3921152,
+          "scene.attachment_mappings.intent.0": 1126400,
+          "scene.attachment_mappings.intent.1": 1093632,
+          "scene.attachment_mappings.intent.2": 1126400,
+          "scene.fields.projections.card_effect": 239808,
+          "scene.attachment_mappings.card_effect.0": 1278976,
+          "scene.attachment_mappings.card_effect.1": 1246208,
+          "scene.attachment_mappings.card_effect.2": 1278976
+        },
+        "top_shape_groups": [
+          [
+            "('outside', 'torch.bfloat16', (128,))",
+            [
+              341998080,
+              2659
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (128, 128))",
+            [
+              119406592,
+              131
+            ]
+          ],
+          [
+            "('outside', 'torch.float32', (16, 128))",
+            [
+              103677952,
+              58
+            ]
+          ],
+          [
+            "('outside', 'torch.float32', (128, 16))",
+            [
+              103677952,
+              58
+            ]
+          ],
+          [
+            "('outside', 'torch.int64', ())",
+            [
+              100189744,
+              3563
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (147, 128))",
+            [
+              60738048,
+              59
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (64, 128))",
+            [
+              59244544,
+              89
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (32,))",
+            [
+              50120064,
+              371
+            ]
+          ],
+          [
+            "('scene.owner_fusion', 'torch.bfloat16', (128,))",
+            [
+              48530176,
+              364
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (2, 344))",
+            [
+              45837312,
+              660
+            ]
+          ],
+          [
+            "('outside', 'torch.float32', (16, 64))",
+            [
+              40894464,
+              27
+            ]
+          ],
+          [
+            "('outside', 'torch.float32', (64, 16))",
+            [
+              40894464,
+              27
+            ]
+          ],
+          [
+            "('scene.fields.number_embedding', 'torch.bfloat16', (8,))",
+            [
+              37252768,
+              697
+            ]
+          ],
+          [
+            "('scene.fields.number_embedding', 'torch.bfloat16', (15,))",
+            [
+              34924590,
+              349
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (92, 128))",
+            [
+              34504704,
+              44
+            ]
+          ],
+          [
+            "('scene.fields.projections.card', 'torch.bfloat16', (112,))",
+            [
+              33070464,
+              95
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (344,))",
+            [
+              33024000,
+              375
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (256,))",
+            [
+              32407552,
+              92
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (96, 128))",
+            [
+              32243712,
+              41
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (83, 128))",
+            [
+              27877376,
+              29
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (3072, 344))",
+            [
+              19021824,
+              2
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (6144, 512))",
+            [
+              18874368,
+              3
+            ]
+          ],
+          [
+            "('scene.fields.number_embedding', 'torch.int64', ())",
+            [
+              18626320,
+              696
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (2, 128))",
+            [
+              18571776,
+              1080
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (60, 128))",
+            [
+              18317312,
+              35
+            ]
+          ]
+        ]
+      },
+      {
+        "stage": "backward",
+        "parameter_count": 14423225,
+        "active": 115985664,
+        "saved_live_nonparameter_bytes": 0,
+        "parameter_bytes": 0,
+        "by_module": {},
+        "top_shape_groups": []
+      },
+      {
+        "stage": "released",
+        "parameter_count": 14423225,
+        "active": 115261952,
+        "saved_live_nonparameter_bytes": 0,
+        "parameter_bytes": 0,
+        "by_module": {},
+        "top_shape_groups": []
+      }
+    ],
+    "module_calls": {
+      "scene.fields.number_embedding": 348,
+      "scene.fields.projections.attribute": 94,
+      "scene.fields.projections.card": 94,
+      "scene.fields.projections.context": 94,
+      "scene.fields.projections.map_node": 94,
+      "scene.fields.projections.player": 94,
+      "scene.fields.projections.relic": 94,
+      "scene.fields.projections.reward": 44,
+      "scene.fields.projections.potion": 94,
+      "scene.fields.projections.choice": 39,
+      "scene.fields.projections.prompt": 81,
+      "scene.fields.projections.reward_alternative": 36,
+      "scene.attribute_projection": 183,
+      "scene.owner_fusion": 183,
+      "scene.subject_relations": 94,
+      "scene.fields.projections.enemy": 91,
+      "scene.fields.projections.intent": 91,
+      "scene.fields.projections.power": 91,
+      "scene.fields.projections.orb": 74,
+      "scene.attachment_mappings.power": 91,
+      "scene.attachment_mappings.power.0": 91,
+      "scene.attachment_mappings.power.1": 91,
+      "scene.attachment_mappings.power.2": 91,
+      "scene.attachment_mappings.intent": 91,
+      "scene.attachment_mappings.intent.0": 91,
+      "scene.attachment_mappings.intent.1": 91,
+      "scene.attachment_mappings.intent.2": 91,
+      "scene.fields.projections.card_effect": 44,
+      "scene.attachment_mappings.card_effect": 44,
+      "scene.attachment_mappings.card_effect.0": 44,
+      "scene.attachment_mappings.card_effect.1": 44,
+      "scene.attachment_mappings.card_effect.2": 44
+    }
+  },
+  "v15_memory_probe": {
+    "snapshots": [
+      {
+        "stage": "encode",
+        "parameter_count": 14323309,
+        "active": 779926528,
+        "saved_live_nonparameter_bytes": 641025421,
+        "parameter_bytes": 0,
+        "by_module": {
+          "outside": 480654571,
+          "scene.fields.number_embedding": 48614878,
+          "scene.fields.projections.attribute": 12531552,
+          "scene.fields.projections.card": 33070464,
+          "scene.fields.projections.context": 350000,
+          "scene.fields.projections.map_node": 305920,
+          "scene.fields.projections.player": 525000,
+          "scene.fields.projections.relic": 2378048,
+          "scene.fields.projections.reward": 38528,
+          "scene.fields.projections.potion": 305024,
+          "scene.fields.projections.choice": 67040,
+          "scene.fields.projections.prompt": 28160,
+          "scene.fields.projections.reward_alternative": 6048,
+          "scene.attachment_gates.gates.32": 16708736,
+          "scene.attachment_gates": 22934912,
+          "scene.attribute_projection": 11287296,
+          "scene.subject_relations": 3111256,
+          "scene.fields.projections.enemy": 294420,
+          "scene.fields.projections.intent": 211200,
+          "scene.fields.projections.power": 980288,
+          "scene.fields.projections.orb": 121280,
+          "scene.attachment_gates.gates.128": 6260992,
+          "scene.fields.projections.card_effect": 239808
+        },
+        "top_shape_groups": [
+          [
+            "('outside', 'torch.bfloat16', (128,))",
+            [
+              165342720,
+              553
+            ]
+          ],
+          [
+            "('outside', 'torch.int64', ())",
+            [
+              69929872,
+              1574
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (92, 128))",
+            [
+              34504704,
+              44
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (32,))",
+            [
+              33413376,
+              277
+            ]
+          ],
+          [
+            "('scene.fields.projections.card', 'torch.bfloat16', (112,))",
+            [
+              33070464,
+              95
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (96, 128))",
+            [
+              32243712,
+              41
+            ]
+          ],
+          [
+            "('scene.fields.number_embedding', 'torch.bfloat16', (15,))",
+            [
+              31030860,
+              95
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (64, 128))",
+            [
+              18350080,
+              35
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (60, 128))",
+            [
+              18317312,
+              35
+            ]
+          ],
+          [
+            "('scene.attachment_gates.gates.32', 'torch.bfloat16', (32,))",
+            [
+              16708736,
+              184
+            ]
+          ],
+          [
+            "('scene.attachment_gates', 'torch.bfloat16', (32,))",
+            [
+              16706688,
+              183
+            ]
+          ],
+          [
+            "('scene.fields.number_embedding', 'torch.int64', ())",
+            [
+              16549664,
+              188
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (128, 128))",
+            [
+              15728640,
+              15
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (124, 128))",
+            [
+              15728640,
+              15
+            ]
+          ],
+          [
+            "('scene.fields.projections.attribute', 'torch.bfloat16', (24,))",
+            [
+              12531552,
+              95
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (1920,))",
+            [
+              12000000,
+              95
+            ]
+          ],
+          [
+            "('scene.attribute_projection', 'torch.bfloat16', (32,))",
+            [
+              11287296,
+              184
+            ]
+          ],
+          [
+            "('scene.attachment_gates.gates.128', 'torch.bfloat16', (128,))",
+            [
+              6260992,
+              92
+            ]
+          ],
+          [
+            "('scene.attachment_gates', 'torch.bfloat16', (128,))",
+            [
+              6228224,
+              91
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (63, 128))",
+            [
+              2580480,
+              5
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (74, 128))",
+            [
+              2424832,
+              4
+            ]
+          ],
+          [
+            "('scene.fields.projections.relic', 'torch.bfloat16', (32,))",
+            [
+              2378048,
+              95
+            ]
+          ],
+          [
+            "('scene.subject_relations', 'torch.int64', ())",
+            [
+              1862664,
+              302
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (72, 128))",
+            [
+              1769472,
+              3
+            ]
+          ],
+          [
+            "('outside', 'torch.int64', (128, 128))",
+            [
+              1659904,
+              51
+            ]
+          ]
+        ]
+      },
+      {
+        "stage": "supervise",
+        "parameter_count": 14323309,
+        "active": 1727476224,
+        "saved_live_nonparameter_bytes": 1635896797,
+        "parameter_bytes": 5632,
+        "by_module": {
+          "outside": 1475525947,
+          "scene.fields.number_embedding": 48614878,
+          "scene.fields.projections.attribute": 12531552,
+          "scene.fields.projections.card": 33070464,
+          "scene.fields.projections.context": 350000,
+          "scene.fields.projections.map_node": 305920,
+          "scene.fields.projections.player": 525000,
+          "scene.fields.projections.relic": 2378048,
+          "scene.fields.projections.reward": 38528,
+          "scene.fields.projections.potion": 305024,
+          "scene.fields.projections.choice": 67040,
+          "scene.fields.projections.prompt": 28160,
+          "scene.fields.projections.reward_alternative": 6048,
+          "scene.attachment_gates.gates.32": 16708736,
+          "scene.attachment_gates": 22934912,
+          "scene.attribute_projection": 11287296,
+          "scene.subject_relations": 3111256,
+          "scene.fields.projections.enemy": 294420,
+          "scene.fields.projections.intent": 211200,
+          "scene.fields.projections.power": 980288,
+          "scene.fields.projections.orb": 121280,
+          "scene.attachment_gates.gates.128": 6260992,
+          "scene.fields.projections.card_effect": 239808
+        },
+        "top_shape_groups": [
+          [
+            "('outside', 'torch.bfloat16', (128,))",
+            [
+              284381184,
+              2430
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (128, 128))",
+            [
+              119406592,
+              131
+            ]
+          ],
+          [
+            "('outside', 'torch.float32', (16, 128))",
+            [
+              103677952,
+              58
+            ]
+          ],
+          [
+            "('outside', 'torch.float32', (128, 16))",
+            [
+              103677952,
+              58
+            ]
+          ],
+          [
+            "('outside', 'torch.int64', ())",
+            [
+              96873672,
+              3016
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (147, 128))",
+            [
+              60738048,
+              59
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (64, 128))",
+            [
+              59244544,
+              89
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (2, 344))",
+            [
+              45837312,
+              660
+            ]
+          ],
+          [
+            "('outside', 'torch.float32', (16, 64))",
+            [
+              40894464,
+              27
+            ]
+          ],
+          [
+            "('outside', 'torch.float32', (64, 16))",
+            [
+              40894464,
+              27
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (92, 128))",
+            [
+              34504704,
+              44
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (32,))",
+            [
+              33413376,
+              277
+            ]
+          ],
+          [
+            "('scene.fields.projections.card', 'torch.bfloat16', (112,))",
+            [
+              33070464,
+              95
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (344,))",
+            [
+              33024000,
+              375
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (256,))",
+            [
+              32407552,
+              92
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (96, 128))",
+            [
+              32243712,
+              41
+            ]
+          ],
+          [
+            "('scene.fields.number_embedding', 'torch.bfloat16', (15,))",
+            [
+              31030860,
+              95
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (83, 128))",
+            [
+              27877376,
+              29
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (3072, 344))",
+            [
+              19021824,
+              2
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (6144, 512))",
+            [
+              18874368,
+              3
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (2, 128))",
+            [
+              18571776,
+              1080
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (60, 128))",
+            [
+              18317312,
+              35
+            ]
+          ],
+          [
+            "('scene.attachment_gates.gates.32', 'torch.bfloat16', (32,))",
+            [
+              16708736,
+              184
+            ]
+          ],
+          [
+            "('scene.attachment_gates', 'torch.bfloat16', (32,))",
+            [
+              16706688,
+              183
+            ]
+          ],
+          [
+            "('scene.fields.number_embedding', 'torch.int64', ())",
+            [
+              16549664,
+              188
+            ]
+          ]
+        ]
+      },
+      {
+        "stage": "backward",
+        "parameter_count": 14323309,
+        "active": 115223552,
+        "saved_live_nonparameter_bytes": 0,
+        "parameter_bytes": 0,
+        "by_module": {},
+        "top_shape_groups": []
+      },
+      {
+        "stage": "released",
+        "parameter_count": 14323309,
+        "active": 114499840,
+        "saved_live_nonparameter_bytes": 0,
+        "parameter_bytes": 0,
+        "by_module": {},
+        "top_shape_groups": []
+      }
+    ],
+    "module_calls": {
+      "scene.fields.number_embedding": 94,
+      "scene.fields.projections.attribute": 94,
+      "scene.fields.projections.card": 94,
+      "scene.fields.projections.context": 94,
+      "scene.fields.projections.map_node": 94,
+      "scene.fields.projections.player": 94,
+      "scene.fields.projections.relic": 94,
+      "scene.fields.projections.reward": 44,
+      "scene.fields.projections.potion": 94,
+      "scene.fields.projections.choice": 39,
+      "scene.fields.projections.prompt": 81,
+      "scene.fields.projections.reward_alternative": 36,
+      "scene.attachment_gates": 274,
+      "scene.attachment_gates.gates.32": 183,
+      "scene.attribute_projection": 183,
+      "scene.subject_relations": 94,
+      "scene.fields.projections.enemy": 91,
+      "scene.fields.projections.intent": 91,
+      "scene.fields.projections.power": 91,
+      "scene.fields.projections.orb": 74,
+      "scene.attachment_gates.gates.128": 91,
+      "scene.fields.projections.card_effect": 44
+    }
+  },
+  "numeric_calls": {
+    "v14": 348,
+    "v15": 94
+  },
+  "updates": {
+    "v14": [
+      {
+        "label": "initial",
+        "seconds": null,
+        "active": 57897984,
+        "driver": 92766208,
+        "current_rss_bytes": 570359808,
+        "physical_footprint_bytes": 664356160
+      },
+      {
+        "label": "0_update_58",
+        "seconds": 46.03052166698035,
+        "active": 176738560,
+        "driver": 4952621056,
+        "current_rss_bytes": 2043510784,
+        "physical_footprint_bytes": 7364350704
+      },
+      {
+        "label": "1_update_58",
+        "seconds": 28.973946166981477,
+        "active": 176541952,
+        "driver": 5061672960,
+        "current_rss_bytes": 2240299008,
+        "physical_footprint_bytes": 7482676168
+      },
+      {
+        "label": "2_update_58",
+        "seconds": 29.026300542027457,
+        "active": 176541952,
+        "driver": 5112004608,
+        "current_rss_bytes": 2709848064,
+        "physical_footprint_bytes": 8536118384
+      }
+    ],
+    "v15": [
+      {
+        "label": "initial",
+        "seconds": null,
+        "active": 57497856,
+        "driver": 92766208,
+        "current_rss_bytes": 565641216,
+        "physical_footprint_bytes": 664028504
+      },
+      {
+        "label": "0_update_58",
+        "seconds": 41.601505916012684,
+        "active": 173745408,
+        "driver": 4606935040,
+        "current_rss_bytes": 2288304128,
+        "physical_footprint_bytes": 6706893216
+      },
+      {
+        "label": "1_update_58",
+        "seconds": 26.634005667001475,
+        "active": 173745408,
+        "driver": 4707598336,
+        "current_rss_bytes": 2379579392,
+        "physical_footprint_bytes": 6814306888
+      },
+      {
+        "label": "2_update_58",
+        "seconds": 26.788978875003522,
+        "active": 173745408,
+        "driver": 4741152768,
+        "current_rss_bytes": 2277277696,
+        "physical_footprint_bytes": 7917572824
+      }
+    ],
+    "effective_actions_per_update": 6418,
+    "conditions": "Independent fresh processes, same preloaded update 58 repeated three times; first cold update excluded; two warm measurements each. No saved-tensor or norm hooks in timing runs.",
+    "warm_seconds": {
+      "v14": 29.000123354504467,
+      "v15": 26.7114922710025
+    },
+    "warm_actions_per_second": {
+      "v14": 221.3094034651104,
+      "v15": 240.2711138294307
+    },
+    "observed_throughput_ratio": 1.0856796415671042
+  },
+  "native_bf16_vs_explicit_fp32": {
+    "ordinary_real_microbatch": {
+      "loss_fp32": 2.7953505516052246,
+      "loss_bf16": 2.795297861099243,
+      "relative_loss_difference": 1.884933750122606e-05,
+      "matching_weights": true,
+      "summaries": {
+        "relative_l2": 0.004169217310845852,
+        "max_abs": 0.046875
+      },
+      "log_probs": {
+        "relative_l2": 0.0010930397547781467,
+        "max_abs": 0.008739233016967773
+      },
+      "all_gradients": {
+        "relative_l2": 0.0016268206527456641,
+        "max_abs": 0.00048828125
+      },
+      "gates_gradients": {
+        "relative_l2": 0.005921946372836828,
+        "max_abs": 1.52587890625e-05
+      },
+      "fields_gradients": {
+        "relative_l2": 0.0046865688636898994,
+        "max_abs": 0.0001220703125
+      }
+    },
+    "crystal_fixture": {
+      "loss_fp32": 2.6295790672302246,
+      "loss_bf16": 2.6295790672302246,
+      "relative_loss_difference": 0.0,
+      "summaries": {
+        "relative_l2": 0.0,
+        "max_abs": 0.0
+      },
+      "log_probs": {
+        "relative_l2": 0.0,
+        "max_abs": 0.0
+      },
+      "gradients_relative_l2": 0.00021161431504879147
+    },
+    "decision": "Both aggregations now use activation dtype, without explicit FP32 casts. Internal accumulation precision is backend-defined. Comparisons measure numerical differences, not learning/game quality."
+  },
+  "initial_attachment_norms": {
+    "v14": {
+      "objects": 229807,
+      "updated_objects": 181745,
+      "ratio_quantiles": {
+        "p50": 0.4173602759838104,
+        "p90": 0.5641040802001953,
+        "p99": 0.6840163469314575,
+        "max": 0.8416233658790588
+      },
+      "numeric_calls": 348,
+      "numeric_rows": [
+        3016,
+        4,
+        16,
+        16,
+        643,
+        3673,
+        4,
+        10,
+        10,
+        779,
+        4005,
+        4,
+        8,
+        8,
+        855,
+        4218,
+        4,
+        18,
+        18,
+        911,
+        4573,
+        4,
+        5,
+        5,
+        1000,
+        5233,
+        4,
+        5,
+        5,
+        1093,
+        5139,
+        4,
+        4,
+        4,
+        1083,
+        5374,
+        5,
+        1151,
+        6,
+        6,
+        1151,
+        5671,
+        5,
+        5,
+        5,
+        1210,
+        5928,
+        4,
+        5805,
+        5,
+        1222,
+        1,
+        1,
+        1222,
+        6064,
+        5,
+        1260,
+        7,
+        7,
+        1260,
+        6493,
+        4,
+        1376,
+        4,
+        4,
+        1376,
+        6295,
+        4,
+        1349,
+        5,
+        5,
+        1349,
+        6397,
+        5,
+        1381,
+        5,
+        5,
+        1381,
+        6716,
+        4,
+        2,
+        2,
+        1426,
+        6632,
+        4,
+        11,
+        11,
+        1431,
+        7119,
+        5,
+        1,
+        1,
+        1516,
+        7198,
+        4,
+        7191,
+        6,
+        4,
+        4,
+        1553,
+        7359,
+        5,
+        8,
+        8,
+        1624,
+        7611,
+        5,
+        3,
+        3,
+        1674,
+        7219,
+        4,
+        2,
+        2,
+        1593,
+        7790,
+        6,
+        1700,
+        5,
+        5,
+        1700,
+        8169,
+        5,
+        4,
+        4,
+        1729,
+        8266,
+        5,
+        3,
+        3,
+        1840,
+        8417,
+        4,
+        8670,
+        5,
+        1,
+        1,
+        1844,
+        8242,
+        6,
+        4,
+        4,
+        1808,
+        8537,
+        6,
+        6,
+        6,
+        1868,
+        8772,
+        6,
+        2,
+        2,
+        1923,
+        8634,
+        7,
+        5,
+        5,
+        1876,
+        9660,
+        6,
+        9601,
+        7,
+        9662,
+        6,
+        9759,
+        5,
+        9496,
+        6,
+        5,
+        5,
+        2026,
+        9713,
+        6,
+        3,
+        3,
+        2190,
+        9983,
+        5,
+        1,
+        1,
+        2142,
+        10336,
+        5,
+        10202,
+        8,
+        1,
+        1,
+        2179,
+        10295,
+        6,
+        10273,
+        9,
+        10103,
+        7,
+        2211,
+        3,
+        3,
+        2211,
+        10516,
+        8,
+        2,
+        2,
+        2353,
+        10714,
+        6,
+        2426,
+        3,
+        3,
+        2426,
+        11321,
+        6,
+        2476,
+        2,
+        2,
+        2476,
+        11560,
+        6,
+        1,
+        1,
+        2501,
+        11752,
+        8,
+        2569,
+        11565,
+        6,
+        11927,
+        8,
+        11749,
+        7,
+        2,
+        2,
+        2625,
+        11978,
+        8,
+        11875,
+        8,
+        2693,
+        12321,
+        8,
+        12001,
+        8,
+        2637,
+        12251,
+        8,
+        2752,
+        70,
+        70,
+        2752,
+        12342,
+        8,
+        2790,
+        12337,
+        6,
+        12655,
+        6,
+        12314,
+        7,
+        74,
+        74,
+        2813,
+        12528,
+        6,
+        13564,
+        10,
+        13781,
+        7,
+        78,
+        78,
+        3434,
+        13729,
+        9,
+        3269,
+        13695,
+        9,
+        13404,
+        6,
+        13691,
+        8,
+        13663,
+        6,
+        13679,
+        7,
+        64,
+        64,
+        3019,
+        13871,
+        8,
+        14202,
+        9,
+        14118,
+        9,
+        72,
+        72,
+        3124,
+        14117,
+        8,
+        14492,
+        7,
+        14299,
+        7,
+        14536,
+        8,
+        15075,
+        9,
+        14674,
+        8,
+        15168,
+        8,
+        15839,
+        10,
+        15901,
+        9,
+        16265,
+        8,
+        16549,
+        8,
+        71,
+        71,
+        3678,
+        17441,
+        12,
+        17534,
+        13,
+        84,
+        84,
+        4049,
+        17463,
+        12,
+        64,
+        64,
+        3897,
+        17930,
+        12,
+        17504,
+        9,
+        60,
+        60,
+        4032,
+        17398,
+        9,
+        17282,
+        6,
+        17754,
+        8,
+        18854,
+        9,
+        13278,
+        9
+      ],
+      "unique_numeric_row_counts": 170,
+      "gate_shapes": [],
+      "conditions": "Random seed42 initialization, BF16,no_grad; Transformer bypassed only after the measured attachment stage. This measures initial attachment residual ratios, not trained scales."
+    },
+    "v15": {
+      "objects": 229807,
+      "updated_objects": 181745,
+      "ratio_quantiles": {
+        "p50": 0.3741053640842438,
+        "p90": 0.6908661723136902,
+        "p99": 1.673714280128479,
+        "max": 6.369379997253418
+      },
+      "numeric_calls": 94,
+      "numeric_rows": [
+        3023,
+        3681,
+        4014,
+        4231,
+        4581,
+        5241,
+        5147,
+        5382,
+        5676,
+        5928,
+        5808,
+        6071,
+        6499,
+        6303,
+        6403,
+        6721,
+        6643,
+        7122,
+        7198,
+        7196,
+        7367,
+        7617,
+        7223,
+        7798,
+        8176,
+        8272,
+        8417,
+        8673,
+        8248,
+        8544,
+        8777,
+        8640,
+        9660,
+        9601,
+        9662,
+        9759,
+        9502,
+        9719,
+        9986,
+        10336,
+        10205,
+        10295,
+        10273,
+        10109,
+        10519,
+        10719,
+        11325,
+        11563,
+        11753,
+        11565,
+        11927,
+        11754,
+        11978,
+        11876,
+        12321,
+        12002,
+        12268,
+        12343,
+        12337,
+        12655,
+        12331,
+        12528,
+        13564,
+        13798,
+        13730,
+        13695,
+        13404,
+        13691,
+        13663,
+        13695,
+        13871,
+        14202,
+        14134,
+        14117,
+        14492,
+        14299,
+        14536,
+        15075,
+        14674,
+        15168,
+        15839,
+        15901,
+        16265,
+        16565,
+        17441,
+        17550,
+        17478,
+        17930,
+        17520,
+        17398,
+        17282,
+        17754,
+        18854,
+        13278
+      ],
+      "unique_numeric_row_counts": 93,
+      "gate_shapes": [
+        [
+          545,
+          32
+        ],
+        [
+          755,
+          32
+        ],
+        [
+          4,
+          32
+        ],
+        [
+          816,
+          32
+        ],
+        [
+          8,
+          128
+        ],
+        [
+          888,
+          32
+        ],
+        [
+          908,
+          32
+        ],
+        [
+          17,
+          128
+        ],
+        [
+          17,
+          32
+        ],
+        [
+          1156,
+          32
+        ],
+        [
+          69,
+          128
+        ],
+        [
+          1,
+          32
+        ],
+        [
+          1172,
+          32
+        ],
+        [
+          18,
+          128
+        ],
+        [
+          1219,
+          32
+        ],
+        [
+          32,
+          128
+        ],
+        [
+          7,
+          32
+        ],
+        [
+          1252,
+          32
+        ],
+        [
+          80,
+          128
+        ],
+        [
+          6,
+          32
+        ],
+        [
+          1291,
+          32
+        ],
+        [
+          121,
+          128
+        ],
+        [
+          2,
+          32
+        ],
+        [
+          1377,
+          32
+        ],
+        [
+          26,
+          128
+        ],
+        [
+          6,
+          32
+        ],
+        [
+          1416,
+          32
+        ],
+        [
+          30,
+          128
+        ],
+        [
+          9,
+          32
+        ],
+        [
+          1488,
+          32
+        ],
+        [
+          101,
+          128
+        ],
+        [
+          4,
+          32
+        ],
+        [
+          1452,
+          32
+        ],
+        [
+          50,
+          128
+        ],
+        [
+          5,
+          32
+        ],
+        [
+          1526,
+          32
+        ],
+        [
+          51,
+          128
+        ],
+        [
+          14,
+          32
+        ],
+        [
+          1577,
+          32
+        ],
+        [
+          84,
+          128
+        ],
+        [
+          7,
+          32
+        ],
+        [
+          1557,
+          32
+        ],
+        [
+          58,
+          128
+        ],
+        [
+          21,
+          32
+        ],
+        [
+          1668,
+          32
+        ],
+        [
+          111,
+          128
+        ],
+        [
+          23,
+          32
+        ],
+        [
+          1697,
+          32
+        ],
+        [
+          127,
+          128
+        ],
+        [
+          9,
+          32
+        ],
+        [
+          1734,
+          32
+        ],
+        [
+          102,
+          128
+        ],
+        [
+          20,
+          32
+        ],
+        [
+          1731,
+          32
+        ],
+        [
+          152,
+          128
+        ],
+        [
+          26,
+          32
+        ],
+        [
+          1766,
+          32
+        ],
+        [
+          170,
+          128
+        ],
+        [
+          7,
+          32
+        ],
+        [
+          1733,
+          32
+        ],
+        [
+          50,
+          128
+        ],
+        [
+          12,
+          32
+        ],
+        [
+          1852,
+          32
+        ],
+        [
+          105,
+          128
+        ],
+        [
+          17,
+          32
+        ],
+        [
+          1962,
+          32
+        ],
+        [
+          100,
+          128
+        ],
+        [
+          14,
+          32
+        ],
+        [
+          1972,
+          32
+        ],
+        [
+          171,
+          128
+        ],
+        [
+          9,
+          32
+        ],
+        [
+          1936,
+          32
+        ],
+        [
+          198,
+          128
+        ],
+        [
+          37,
+          32
+        ],
+        [
+          2153,
+          32
+        ],
+        [
+          143,
+          128
+        ],
+        [
+          20,
+          32
+        ],
+        [
+          2056,
+          32
+        ],
+        [
+          80,
+          128
+        ],
+        [
+          16,
+          32
+        ],
+        [
+          2098,
+          32
+        ],
+        [
+          109,
+          128
+        ],
+        [
+          19,
+          32
+        ],
+        [
+          2205,
+          32
+        ],
+        [
+          155,
+          128
+        ],
+        [
+          4,
+          32
+        ],
+        [
+          2228,
+          32
+        ],
+        [
+          66,
+          128
+        ],
+        [
+          35,
+          32
+        ],
+        [
+          2414,
+          32
+        ],
+        [
+          265,
+          128
+        ],
+        [
+          19,
+          32
+        ],
+        [
+          2466,
+          32
+        ],
+        [
+          199,
+          128
+        ],
+        [
+          33,
+          32
+        ],
+        [
+          2442,
+          32
+        ],
+        [
+          375,
+          128
+        ],
+        [
+          33,
+          32
+        ],
+        [
+          2384,
+          32
+        ],
+        [
+          309,
+          128
+        ],
+        [
+          8,
+          32
+        ],
+        [
+          2503,
+          32
+        ],
+        [
+          106,
+          128
+        ],
+        [
+          11,
+          32
+        ],
+        [
+          2338,
+          32
+        ],
+        [
+          239,
+          128
+        ],
+        [
+          6,
+          32
+        ],
+        [
+          2588,
+          32
+        ],
+        [
+          175,
+          128
+        ],
+        [
+          11,
+          32
+        ],
+        [
+          2748,
+          32
+        ],
+        [
+          173,
+          128
+        ],
+        [
+          14,
+          32
+        ],
+        [
+          2668,
+          32
+        ],
+        [
+          195,
+          128
+        ],
+        [
+          8,
+          32
+        ],
+        [
+          2558,
+          32
+        ],
+        [
+          241,
+          128
+        ],
+        [
+          23,
+          32
+        ],
+        [
+          2616,
+          32
+        ],
+        [
+          195,
+          128
+        ],
+        [
+          13,
+          32
+        ],
+        [
+          2596,
+          32
+        ],
+        [
+          135,
+          128
+        ],
+        [
+          25,
+          32
+        ],
+        [
+          2629,
+          32
+        ],
+        [
+          244,
+          128
+        ],
+        [
+          15,
+          32
+        ],
+        [
+          2652,
+          32
+        ],
+        [
+          226,
+          128
+        ],
+        [
+          15,
+          32
+        ],
+        [
+          2864,
+          32
+        ],
+        [
+          237,
+          128
+        ],
+        [
+          44,
+          32
+        ],
+        [
+          2952,
+          32
+        ],
+        [
+          253,
+          128
+        ],
+        [
+          19,
+          32
+        ],
+        [
+          3012,
+          32
+        ],
+        [
+          290,
+          128
+        ],
+        [
+          33,
+          32
+        ],
+        [
+          2928,
+          32
+        ],
+        [
+          204,
+          128
+        ],
+        [
+          16,
+          32
+        ],
+        [
+          3100,
+          32
+        ],
+        [
+          232,
+          128
+        ],
+        [
+          30,
+          32
+        ],
+        [
+          2945,
+          32
+        ],
+        [
+          309,
+          128
+        ],
+        [
+          32,
+          32
+        ],
+        [
+          2978,
+          32
+        ],
+        [
+          315,
+          128
+        ],
+        [
+          15,
+          32
+        ],
+        [
+          2939,
+          32
+        ],
+        [
+          322,
+          128
+        ],
+        [
+          45,
+          32
+        ],
+        [
+          3092,
+          32
+        ],
+        [
+          341,
+          128
+        ],
+        [
+          9,
+          32
+        ],
+        [
+          3114,
+          32
+        ],
+        [
+          202,
+          128
+        ],
+        [
+          34,
+          32
+        ],
+        [
+          2911,
+          32
+        ],
+        [
+          334,
+          128
+        ],
+        [
+          21,
+          32
+        ],
+        [
+          3118,
+          32
+        ],
+        [
+          345,
+          128
+        ],
+        [
+          28,
+          32
+        ],
+        [
+          3058,
+          32
+        ],
+        [
+          278,
+          128
+        ],
+        [
+          49,
+          32
+        ],
+        [
+          3116,
+          32
+        ],
+        [
+          385,
+          128
+        ],
+        [
+          45,
+          32
+        ],
+        [
+          3003,
+          32
+        ],
+        [
+          295,
+          128
+        ],
+        [
+          41,
+          32
+        ],
+        [
+          3122,
+          32
+        ],
+        [
+          333,
+          128
+        ],
+        [
+          82,
+          32
+        ],
+        [
+          3407,
+          32
+        ],
+        [
+          628,
+          128
+        ],
+        [
+          53,
+          32
+        ],
+        [
+          3456,
+          32
+        ],
+        [
+          810,
+          128
+        ],
+        [
+          49,
+          32
+        ],
+        [
+          3526,
+          32
+        ],
+        [
+          609,
+          128
+        ],
+        [
+          31,
+          32
+        ],
+        [
+          3540,
+          32
+        ],
+        [
+          526,
+          128
+        ],
+        [
+          41,
+          32
+        ],
+        [
+          3301,
+          32
+        ],
+        [
+          483,
+          128
+        ],
+        [
+          30,
+          32
+        ],
+        [
+          3510,
+          32
+        ],
+        [
+          458,
+          128
+        ],
+        [
+          22,
+          32
+        ],
+        [
+          3438,
+          32
+        ],
+        [
+          554,
+          128
+        ],
+        [
+          16,
+          32
+        ],
+        [
+          3442,
+          32
+        ],
+        [
+          259,
+          128
+        ],
+        [
+          13,
+          32
+        ],
+        [
+          3570,
+          32
+        ],
+        [
+          251,
+          128
+        ],
+        [
+          25,
+          32
+        ],
+        [
+          3706,
+          32
+        ],
+        [
+          266,
+          128
+        ],
+        [
+          16,
+          32
+        ],
+        [
+          3504,
+          32
+        ],
+        [
+          262,
+          128
+        ],
+        [
+          23,
+          32
+        ],
+        [
+          3530,
+          32
+        ],
+        [
+          295,
+          128
+        ],
+        [
+          18,
+          32
+        ],
+        [
+          3739,
+          32
+        ],
+        [
+          258,
+          128
+        ],
+        [
+          18,
+          32
+        ],
+        [
+          3465,
+          32
+        ],
+        [
+          260,
+          128
+        ],
+        [
+          17,
+          32
+        ],
+        [
+          3672,
+          32
+        ],
+        [
+          287,
+          128
+        ],
+        [
+          29,
+          32
+        ],
+        [
+          4033,
+          32
+        ],
+        [
+          319,
+          128
+        ],
+        [
+          1,
+          32
+        ],
+        [
+          3721,
+          32
+        ],
+        [
+          257,
+          128
+        ],
+        [
+          14,
+          32
+        ],
+        [
+          4068,
+          32
+        ],
+        [
+          229,
+          128
+        ],
+        [
+          24,
+          32
+        ],
+        [
+          4247,
+          32
+        ],
+        [
+          300,
+          128
+        ],
+        [
+          41,
+          32
+        ],
+        [
+          4091,
+          32
+        ],
+        [
+          355,
+          128
+        ],
+        [
+          33,
+          32
+        ],
+        [
+          4258,
+          32
+        ],
+        [
+          497,
+          128
+        ],
+        [
+          12,
+          32
+        ],
+        [
+          4326,
+          32
+        ],
+        [
+          464,
+          128
+        ],
+        [
+          33,
+          32
+        ],
+        [
+          4583,
+          32
+        ],
+        [
+          1010,
+          128
+        ],
+        [
+          54,
+          32
+        ],
+        [
+          4738,
+          32
+        ],
+        [
+          775,
+          128
+        ],
+        [
+          71,
+          32
+        ],
+        [
+          4687,
+          32
+        ],
+        [
+          592,
+          128
+        ],
+        [
+          50,
+          32
+        ],
+        [
+          4896,
+          32
+        ],
+        [
+          570,
+          128
+        ],
+        [
+          67,
+          32
+        ],
+        [
+          4393,
+          32
+        ],
+        [
+          558,
+          128
+        ],
+        [
+          27,
+          32
+        ],
+        [
+          4307,
+          32
+        ],
+        [
+          410,
+          128
+        ],
+        [
+          24,
+          32
+        ],
+        [
+          4144,
+          32
+        ],
+        [
+          340,
+          128
+        ],
+        [
+          47,
+          32
+        ],
+        [
+          4385,
+          32
+        ],
+        [
+          384,
+          128
+        ],
+        [
+          49,
+          32
+        ],
+        [
+          4766,
+          32
+        ],
+        [
+          417,
+          128
+        ],
+        [
+          35,
+          32
+        ],
+        [
+          3422,
+          32
+        ],
+        [
+          310,
+          128
+        ]
+      ],
+      "conditions": "Random seed42 initialization, BF16,no_grad; Transformer bypassed only after the measured attachment stage. This measures initial attachment residual ratios, not trained scales."
+    },
+    "interpretation": "Updated-owner residual/initial-owner norm. The v15 distribution has a larger upper tail (p99 ~1.67, max ~6.37), as expected from sum rather than mean. No extra normalization was added. Long-run learned scales not validated."
+  },
+  "validation": {
+    "core_encoding_and_number_protocol": "248 passed,16 skipped",
+    "integration_save_load_export_crystal_training": "94 passed,3 skipped",
+    "batching_config": "104 passed",
+    "after_native_dtype_change": "67 passed,3 skipped",
+    "mypy": "10 production sources passed; 3 touched sources rechecked after dtype change",
+    "ruff": "10 production sources passed",
+    "review": "Independent recursive reference agrees for mixed-depth, equal/unequal width outputs and gradients; no blocking findings"
+  },
+  "sources": {
+    "setup.py": "import ctypes,gc,json,time,sys\nfrom collections import Counter\nfrom pathlib import Path\nfrom training.config import parse_args\nfrom training.runtime import apply_mps_environment\nargs=parse_args(['--config','/tmp/autospire-gated-input-validation/baseline.yaml'])\napply_mps_environment(args)\nimport torch\nfrom training.process_memory import current_process_memory\nfrom training.preprocessing.loading import load_dataset\nfrom training.model_setup import model_config,configure_model_runtime\nfrom training.optimizers import build_optimizers\nfrom training.trainer import update\nfrom training.batching import plan_epoch\nfrom policy.scene_trace import SceneTracePolicy\nassert torch.version.git_version=='5c4886908584029761b579af026dcfb627c84070'\ntorch.set_num_threads(args.threads);torch.manual_seed(42)\nroot=Path('/tmp/autospire-gated-input-validation')\ndata=load_dataset(args.dataset)\nplan=plan_epoch(data.train,dict(enumerate(data.trace_lengths)),seed=args.seed,batch_size=args.batch_size,bucket_size=args.bucket_size,batch_tokens=args.batch_tokens,accumulation_steps=args.accumulation_steps,accumulation_tokens=args.accumulation_tokens)\nmodel=SceneTracePolicy(model_config(args,data.vocabulary)).to('mps').train();configure_model_runtime(model,args)\noptimizers=build_optimizers(model,args)\n",
+    "probe.py": "exec(open('/tmp/autospire-gated-input-validation/setup.py').read())\nfrom collections import defaultdict,Counter\nscope=['outside'];live={};calls=Counter();stats=[]\nparameter_storages={p.untyped_storage().data_ptr() for p in model.parameters()}\nclass Box:\n def __init__(self,t):\n  self.tensor=t;self.key=None\n  if t.device.type=='mps':\n   st=t.untyped_storage();k=(st.data_ptr(),st.nbytes());self.key=k\n   if k not in live:live[k]={'bytes':st.nbytes(),'refs':0,'label':scope[-1],'shape':list(t.shape),'dtype':str(t.dtype),'parameter':st.data_ptr() in parameter_storages}\n   live[k]['refs']+=1\n def __del__(self):\n  if self.key in live:\n   live[self.key]['refs']-=1\n   if not live[self.key]['refs']:del live[self.key]\ndef unpack(box):return box.tensor\n\ndef before(name):\n def f(module,args):scope.append(name);calls[name]+=1\n return f\ndef after(module,args,out):scope.pop()\nfor name,m in model.named_modules():\n if name in ('scene.fields','scene.owner_fusion','scene.attachment_gates','scene.fields.number_embedding','scene.attribute_projection','scene.subject_relations','scene.interaction','scene') or name.startswith('scene.fields.projections.') or name.startswith('scene.attachment_mappings.') or name.startswith('scene.attachment_gates.gates.'):\n  m.register_forward_pre_hook(before(name));m.register_forward_hook(after)\ndef record(name):\n torch.mps.synchronize()\n summary=defaultdict(int);shapes=defaultdict(lambda:[0,0]);parameters=0\n for v in live.values():\n  if v['parameter']:parameters+=v['bytes'];continue\n  summary[v['label']]+=v['bytes']\n  key=(v['label'],v['dtype'],tuple(v['shape'][1:]))\n  shapes[str(key)][0]+=v['bytes'];shapes[str(key)][1]+=1\n r={'stage':name,'parameter_count':sum(p.numel() for p in model.parameters()),'active':torch.mps.current_allocated_memory(),'saved_live_nonparameter_bytes':sum(summary.values()),'parameter_bytes':parameters,'by_module':dict(summary),'top_shape_groups':sorted(shapes.items(),key=lambda x:x[1][0],reverse=True)[:25]}\n stats.append(r);print(json.dumps(r),flush=True)\n (root/'result.json').write_text(json.dumps({'snapshots':stats,'module_calls':dict(calls)},indent=2))\noriginal=model.encode\ndef encode(*a,**kw):\n r=original(*a,**kw);record('encode');return r\nmodel.encode=encode\nids=plan[57][0];batch=[data.trajectories[i] for i in ids]\nprint('trajectories',ids,'steps',list(map(len,batch)),flush=True)\nwith torch.autograd.graph.saved_tensors_hooks(Box,unpack):\n with torch.autocast('mps',dtype=torch.bfloat16):result=model.supervise(model.encode(batch))\nrecord('supervise')\nloss=result.loss_sum/max(result.action_count,1)+result.value_loss_sum/max(result.value_count,1)\nloss.backward();record('backward')\ndel result,loss,batch;gc.collect();record('released')\n",
+    "baseline-updates.py": "exec(open('/tmp/autospire-gated-input-validation/setup.py').read())\nfrom encoding.array_kernels import data_jit_mode\nrecords=[]\ndef record(label,seconds=None):\n torch.mps.synchronize();gc.collect()\n r=dict(label=label,seconds=seconds,active=torch.mps.current_allocated_memory(),driver=torch.mps.driver_allocated_memory(),**current_process_memory())\n records.append(r);print(json.dumps(r),flush=True)\n (root/'baseline-updates.json').write_text(json.dumps(records,indent=2))\n if r['physical_footprint_bytes']>15*2**30:raise RuntimeError('diagnostic footprint budget exceeded')\nrecord('initial')\nfor n,number in enumerate([58,58,58]):\n with data_jit_mode(args.data_jit):batches=tuple([data.trajectories[i] for i in group] for group in plan[number-1])\n torch.mps.synchronize();start=time.perf_counter()\n details=update(model,optimizers,batches,precision=args.precision,value_loss_weight=args.value_loss_weight)\n torch.mps.synchronize();seconds=time.perf_counter()-start\n del batches\n record(f'{n}_update_{number}',seconds)\n print('loss',details['loss'],'actions',details['effective_actions'],flush=True)\n",
+    "final-updates.py": "exec(open('/tmp/autospire-gated-input-validation/setup.py').read())\nfrom encoding.array_kernels import data_jit_mode\nrecords=[]\ndef record(label,seconds=None):\n torch.mps.synchronize();gc.collect()\n r=dict(label=label,seconds=seconds,active=torch.mps.current_allocated_memory(),driver=torch.mps.driver_allocated_memory(),**current_process_memory())\n records.append(r);print(json.dumps(r),flush=True)\n (root/'final-updates.json').write_text(json.dumps(records,indent=2))\n if r['physical_footprint_bytes']>15*2**30:raise RuntimeError('diagnostic footprint budget exceeded')\nrecord('initial')\nfor n,number in enumerate([58,58,58]):\n with data_jit_mode(args.data_jit):batches=tuple([data.trajectories[i] for i in group] for group in plan[number-1])\n torch.mps.synchronize();start=time.perf_counter()\n details=update(model,optimizers,batches,precision=args.precision,value_loss_weight=args.value_loss_weight)\n torch.mps.synchronize();seconds=time.perf_counter()-start\n del batches\n record(f'{n}_update_{number}',seconds)\n print('loss',details['loss'],'actions',details['effective_actions'],flush=True)\n",
+    "norms.py": "exec(open('/tmp/autospire-gated-input-validation/setup.py').read())\nbase=[];ratios=[];numeric_rows=[];gate_rows=[]\ndef capture_base(module,inputs,output):\n base[:] = [output.detach()]\ndef capture_completed(module,inputs):\n completed=inputs[0].detach().float();original=base.pop().float()\n update=(completed-original).norm(dim=-1);denom=original.norm(dim=-1).clamp_min(1e-6)\n ratios.append(torch.stack((update,denom,update/denom),dim=1).cpu())\ndef numeric(module,inputs):numeric_rows.append(len(inputs[0].status))\ndef gate(module,inputs):gate_rows.append(list(inputs[0].shape))\nmodel.scene.main_projection.register_forward_hook(capture_base)\nmodel.scene.subject_relations.register_forward_pre_hook(capture_completed)\nmodel.scene.fields.number_embedding.register_forward_pre_hook(numeric)\nif hasattr(model.scene,'attachment_gates'):\n model.scene.attachment_gates.register_forward_pre_hook(gate)\nmodel.scene._interaction_stack=lambda tokens,valid: tokens.masked_fill(~valid[...,None],0)\nwith torch.no_grad(),torch.autocast('mps',dtype=torch.bfloat16):\n memory=model.encode([data.trajectories[i] for i in plan[57][0]])\nvalues=torch.cat(ratios);active=values[:,0]>0;relative=values[active,2]\nrecord={'objects':len(values),'updated_objects':int(active.sum()),'ratio_quantiles':dict(zip(['p50','p90','p99','max'],relative.quantile(torch.tensor([.5,.9,.99,1.])).tolist())),'numeric_calls':len(numeric_rows),'numeric_rows':numeric_rows,'unique_numeric_row_counts':len(set(numeric_rows)),'gate_shapes':gate_rows,'conditions':'Random seed42 initialization, BF16,no_grad; Transformer bypassed only after the measured attachment stage. This measures initial attachment residual ratios, not trained scales.'}\n(root/sys.argv[1]).write_text(json.dumps(record,indent=2));print(json.dumps({k:v for k,v in record.items() if k not in ('numeric_rows','gate_shapes')}))\n",
+    "precision.py": "exec(open('/tmp/autospire-gated-input-validation/setup.py').read())\nimport hashlib\nfingerprint=hashlib.sha256()\nfor value in model.parameters():fingerprint.update(value.detach().cpu().contiguous().numpy().tobytes())\nids=plan[57][0];batch=[data.trajectories[i] for i in ids]\nwith torch.autocast('mps',dtype=torch.bfloat16):\n memory=model.encode(batch);result=model.supervise(memory)\nloss=result.loss_sum/max(result.action_count,1)+result.value_loss_sum/max(result.value_count,1)\nloss.backward();torch.mps.synchronize()\ngradients={name:p.grad.detach().cpu() for name,p in model.named_parameters() if p.grad is not None}\nassert all(torch.isfinite(value).all() for value in gradients.values())\nrecord=dict(parameter_sha256=fingerprint.hexdigest(),loss=float(loss.detach().cpu()),summaries=memory.summaries.detach().cpu(),log_probs=result.choice_log_probs.detach().cpu(),gradients=gradients)\ntorch.save(record,root/sys.argv[1]);print(json.dumps(dict(loss=record['loss'],parameter_sha256=record['parameter_sha256'],gradient_tensors=len(gradients))))\n",
+    "crystal-precision.py": "import os,sys,json,hashlib\nfrom pathlib import Path\nos.environ['PYTORCH_MPS_PREFER_METAL']='1'\nimport torch\nfrom tests.policy.test_crystal_policy import crystal_step,model_for\nstep=crystal_step();model=model_for(step).to('mps').train()\nwith torch.autocast('mps',dtype=torch.bfloat16):\n memory=model.encode([[step]]);result=model.supervise(memory)\nloss=result.loss+result.value_loss\nloss.backward();torch.mps.synchronize()\nrecord=dict(loss=float(loss.detach().cpu()),summaries=memory.summaries.detach().cpu(),log_probs=result.choice_log_probs.detach().cpu(),gradients={n:p.grad.detach().cpu() for n,p in model.named_parameters() if p.grad is not None})\nassert all(torch.isfinite(g).all() for g in record['gradients'].values())\ntorch.save(record,Path('/tmp/autospire-gated-input-validation')/sys.argv[1]);print('crystal precision saved',record['loss'])\n"
+  },
+  "source_sha256": {
+    "src/game/numbers.py": "779b5ea8e8e32e8fc8006e64de30fd27903a403c74e14bc1067ac418726e893a",
+    "src/encoding/tensors.py": "3f7984e92906a76da0b8d8ca5764a106c510e1bde6a57a1b8ceb4dd2f8396d44",
+    "src/encoding/attachment_fusion.py": "2203ae0e2f31e6a4cba18ca5e344f7244e98cc79bcd8ba5ee20f50ab4d9fbe2b",
+    "src/encoding/scene_encoder.py": "ebc69ca5ad05b894901a1c40791ec0ec37c57da57256d1b0bb1fd664659d8360",
+    "src/encoding/subject_relations.py": "acdf698c3872d71a7897f4d6666a967c5f1d2e47506710d36d00e2cd765cc86c",
+    "src/policy/crystal.py": "0674241e5bfe2c35b681a25a0b8117dabe3387cf63d2172891dd7441c5c1a1dc",
+    "src/policy/scene_trace.py": "4095a584e8326bf803014b72bfb6a10bbd7f030988a62495d465e6f3976a6b88",
+    "src/training/model_graph.py": "6b490b98266c93391b142c9f97bd48d0f90ccec6dfb57acbcb12a1048d22ce06",
+    "src/training/model_overview.py": "8e533aff67909fe65925d1fce585a5da59669fbd6419569bdd9a0913d2bdbe05",
+    "src/training/trainer.py": "ea4d57391c416888f7e9f900217c2266bb907bbe97e8f536a1a0487447a3674d"
+  },
+  "baseline_source_sha256": {
+    "src/game/numbers.py": "aadf5106b44d2af778d4b08cfc23946f0ee63cf97ceb39e75527d45ed99a45db",
+    "src/encoding/tensors.py": "a6cbfa88f6c44a17a6d12498f4c1ffca5088d16719cd351e839439e744d0efb8",
+    "src/encoding/attachment_fusion.py": "f4a66fd717e8bf183bccfa7d4c2204041c6dc14a9f00acfe27d768a93a79eb4e",
+    "src/encoding/scene_encoder.py": "0bbb48a350900be28bc1aeacca73c5bc264cc0cbd32794e41220cd2900d8efbe",
+    "src/encoding/subject_relations.py": "659feb8e551be27e0ad369041fe4cd97f395858dcd9bbfea4bda22fb9c4e2986",
+    "src/policy/crystal.py": "4ca0e9c6dedf01e0bb9308168990495317553b8af4ee98b7c20bcbe66db7c772",
+    "src/policy/scene_trace.py": "90690e105e6502ee5b35892e5949888e5f00819bb769c617b3b77b58362b8094",
+    "src/training/model_graph.py": "6b490b98266c93391b142c9f97bd48d0f90ccec6dfb57acbcb12a1048d22ce06",
+    "src/training/model_overview.py": "626e60139d7c056d2f0d5a6cb6590eab40bd1601f43ed2aea5ae9b58e6d573cc",
+    "src/training/trainer.py": "f2b9fa903f318c8a9133a772ea1742fb88c15b7bf8c258b6d3ad8725a913f9d2"
+  },
+  "limits": [
+    "No formal training was started, overwritten or deleted. Checkpoint container remains v9; v14 model states are incompatible.",
+    "Stage-end allocations are not whole-step peaks or process footprint. Live saved-storage accounting excludes original parameter storage but counts autocast copies.",
+    "Two warm repeats are a bounded local throughput indication, not a long-run performance guarantee.",
+    "Flattened rows remain variable-length: v15 scalar requests span 3023..18854 rows in 94 groups, with 93 distinct row counts. No additional row padding/buckets were introduced; existing attention buckets remain.",
+    "BF16 output/gradient differences and sum magnitudes were sampled; no proof of game quality, arbitrary high-fan-in numerical precision, or long-run allocator plateau."
+  ]
+}

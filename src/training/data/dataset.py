@@ -24,7 +24,7 @@ from training.data.cache import (
     write_index,
     write_trajectory,
 )
-from training.data.splitting import partition_runs
+from training.data.splitting import partition_manifest, partition_runs
 
 
 class NoDecisionTrajectory(ValueError):
@@ -39,12 +39,14 @@ class TraceDataset:
     vocabulary: Vocabulary
     fingerprint: str
     trace_lengths: tuple[int, ...] | None = None
+    partition: dict[str, Any] | None = None
 
     @classmethod
     def prepare(cls, directory: Path, *, boundary: Callable[[dict[str, Any], int], str],
                 admission: Callable[[dict[str, Any], list[dict[str, Any]]], bytes] | None = None,
                 measurement_only: bool = False, cache_directory: Path | None = None,
-                validation_version: str | None = None) -> 'TraceDataset':
+                validation_version: str | None = None, validation_fraction: float = 0.0,
+                split_seed: int = 42) -> 'TraceDataset':
         if admission is None and not measurement_only:
             raise ValueError('source screening validator required for training')
         manifest_bytes = (directory / 'trace-manifest.json').read_bytes()
@@ -99,10 +101,11 @@ class TraceDataset:
             entries.append(prepare_entry(row))
         write_index(cache_directory, entries)
         vocabulary = merged_vocabulary(entries)
-        train, validation = partition_runs(rows)
+        train, validation = partition_runs(rows, validation_fraction=validation_fraction, seed=split_seed)
+        partition = partition_manifest(rows, train, validation,
+                                       validation_fraction=validation_fraction, seed=split_seed)
         return cls(CachedTrajectories(cache_directory, tuple(entries)),
-                   train, validation,
-                   vocabulary, digest.hexdigest())
+                   train, validation, vocabulary, digest.hexdigest(), partition=partition)
 
 
 def _validated_steps(row: dict[str, Any], records: list[dict[str, Any]],

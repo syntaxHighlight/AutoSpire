@@ -1,0 +1,423 @@
+{
+  "date": "2026-10-25",
+  "purpose": "Bounded thread prefetch versus process transfer of decoded real trajectories",
+  "conditions": {
+    "dataset": ".local/data/replay-traces-all",
+    "prefetch_factor": 2,
+    "order": "sequential fresh processes; final numba compatibility smoke",
+    "jit": "off except explicit numba smoke",
+    "consumer": "0.2 seconds sleep per batch; not model training",
+    "measurement": "excludes dataset index load; total includes iterator startup and cleanup",
+    "limitations": [
+      "Eight single-trajectory microbatches, four distinct trajectories repeated twice; warm filesystem cache.",
+      "Process startup and shutdown dominate total time; subsequent waits exclude first batch.",
+      "GC timer includes all threads of the parent process, not worker processes. RSS is parent peak, not aggregate memory.",
+      "No end-to-end MPS training throughput claim; formal training remains paused at step31."
+    ]
+  },
+  "results": {
+    "sync-serial": {
+      "backend": "process",
+      "workers": 0,
+      "indices": [
+        669,
+        329,
+        1887,
+        563,
+        669,
+        329,
+        1887,
+        563
+      ],
+      "consumer_sleep_seconds": 0.2,
+      "seconds": 2.820167541009141,
+      "wait_seconds": [
+        0.18402370900730602,
+        0.06468029200914316,
+        0.1647662500035949,
+        0.12461683299625292,
+        0.1979762499977369,
+        0.06506720799370669,
+        0.15956308398745023,
+        0.06991354198544286
+      ],
+      "wait_total": 1.0306071679806337,
+      "main_gc_seconds": 0.391308166552335,
+      "signatures": [
+        [
+          [
+            513,
+            1121
+          ]
+        ],
+        [
+          [
+            241,
+            521
+          ]
+        ],
+        [
+          [
+            368,
+            867
+          ]
+        ],
+        [
+          [
+            240,
+            498
+          ]
+        ],
+        [
+          [
+            513,
+            1121
+          ]
+        ],
+        [
+          [
+            241,
+            521
+          ]
+        ],
+        [
+          [
+            368,
+            867
+          ]
+        ],
+        [
+          [
+            240,
+            498
+          ]
+        ]
+      ],
+      "main_peak_rss": 1657569280,
+      "subsequent_wait_seconds": 0.8465834589733277
+    },
+    "process1-serial": {
+      "backend": "process",
+      "workers": 1,
+      "indices": [
+        669,
+        329,
+        1887,
+        563,
+        669,
+        329,
+        1887,
+        563
+      ],
+      "consumer_sleep_seconds": 0.2,
+      "seconds": 11.603049333003582,
+      "wait_seconds": [
+        3.096083375014132,
+        0.14334166698972695,
+        0.3149882920261007,
+        0.1463951250188984,
+        0.5810408329998609,
+        0.19927020798786543,
+        0.24039516600896604,
+        0.1439945829915814
+      ],
+      "wait_total": 4.865509249037132,
+      "main_gc_seconds": 1.1756043695786502,
+      "signatures": [
+        [
+          [
+            513,
+            1121
+          ]
+        ],
+        [
+          [
+            241,
+            521
+          ]
+        ],
+        [
+          [
+            368,
+            867
+          ]
+        ],
+        [
+          [
+            240,
+            498
+          ]
+        ],
+        [
+          [
+            513,
+            1121
+          ]
+        ],
+        [
+          [
+            241,
+            521
+          ]
+        ],
+        [
+          [
+            368,
+            867
+          ]
+        ],
+        [
+          [
+            240,
+            498
+          ]
+        ]
+      ],
+      "main_peak_rss": 1653309440,
+      "subsequent_wait_seconds": 1.7694258740229998
+    },
+    "process4-serial": {
+      "backend": "process",
+      "workers": 4,
+      "indices": [
+        669,
+        329,
+        1887,
+        563,
+        669,
+        329,
+        1887,
+        563
+      ],
+      "consumer_sleep_seconds": 0.2,
+      "seconds": 32.293476583989104,
+      "wait_seconds": [
+        9.64988074998837,
+        0.00011237498256377876,
+        0.00010183299309574068,
+        8.091700146906078e-05,
+        0.8204047079780139,
+        7.92090140748769e-05,
+        0.00013391600805334747,
+        9.258300997316837e-05
+      ],
+      "wait_total": 10.470886290975614,
+      "main_gc_seconds": 1.7975573898584116,
+      "signatures": [
+        [
+          [
+            513,
+            1121
+          ]
+        ],
+        [
+          [
+            241,
+            521
+          ]
+        ],
+        [
+          [
+            368,
+            867
+          ]
+        ],
+        [
+          [
+            240,
+            498
+          ]
+        ],
+        [
+          [
+            513,
+            1121
+          ]
+        ],
+        [
+          [
+            241,
+            521
+          ]
+        ],
+        [
+          [
+            368,
+            867
+          ]
+        ],
+        [
+          [
+            240,
+            498
+          ]
+        ]
+      ],
+      "main_peak_rss": 1654603776,
+      "subsequent_wait_seconds": 0.8210055409872439
+    },
+    "thread1-serial": {
+      "backend": "thread",
+      "workers": 1,
+      "indices": [
+        669,
+        329,
+        1887,
+        563,
+        669,
+        329,
+        1887,
+        563
+      ],
+      "consumer_sleep_seconds": 0.2,
+      "seconds": 1.9516779169789515,
+      "wait_seconds": [
+        0.1890411249769386,
+        0.030279666010756046,
+        0.0058079169830307364,
+        0.007853874994907528,
+        0.006696374999592081,
+        0.01901979200192727,
+        0.006214915978489444,
+        0.020456333993934095
+      ],
+      "wait_total": 0.2853699999395758,
+      "main_gc_seconds": 0.4786463327181991,
+      "signatures": [
+        [
+          [
+            513,
+            1121
+          ]
+        ],
+        [
+          [
+            241,
+            521
+          ]
+        ],
+        [
+          [
+            368,
+            867
+          ]
+        ],
+        [
+          [
+            240,
+            498
+          ]
+        ],
+        [
+          [
+            513,
+            1121
+          ]
+        ],
+        [
+          [
+            241,
+            521
+          ]
+        ],
+        [
+          [
+            368,
+            867
+          ]
+        ],
+        [
+          [
+            240,
+            498
+          ]
+        ]
+      ],
+      "main_peak_rss": 1657864192,
+      "subsequent_wait_seconds": 0.0963288749626372
+    },
+    "thread1-numba": {
+      "backend": "thread",
+      "workers": 1,
+      "jit": "numba",
+      "indices": [
+        669,
+        329,
+        1887,
+        563,
+        669,
+        329,
+        1887,
+        563
+      ],
+      "consumer_sleep_seconds": 0.2,
+      "seconds": 1.991152750008041,
+      "wait_seconds": [
+        0.1877309999836143,
+        0.020542917016427964,
+        0.006947542016860098,
+        0.007862499973271042,
+        0.006698208017041907,
+        0.011994583008345217,
+        0.009682124975370243,
+        0.017342167004244402
+      ],
+      "wait_total": 0.2688010419951752,
+      "main_gc_seconds": 0.47670891747111455,
+      "signatures": [
+        [
+          [
+            513,
+            1121
+          ]
+        ],
+        [
+          [
+            241,
+            521
+          ]
+        ],
+        [
+          [
+            368,
+            867
+          ]
+        ],
+        [
+          [
+            240,
+            498
+          ]
+        ],
+        [
+          [
+            513,
+            1121
+          ]
+        ],
+        [
+          [
+            241,
+            521
+          ]
+        ],
+        [
+          [
+            368,
+            867
+          ]
+        ],
+        [
+          [
+            240,
+            498
+          ]
+        ]
+      ],
+      "main_peak_rss": 1652981760,
+      "subsequent_wait_seconds": 0.08107004201156087
+    }
+  },
+  "validation": "37 relevant tests passed including exact final training weight equality; strict mypy and Ruff passed by implementation agent; YAML parsed by root",
+  "probe_source": "from __future__ import annotations\nimport argparse, gc, json, time, resource\nfrom pathlib import Path\nfrom training.preprocessing.loading import load_dataset\nfrom training.data.loading import load_microbatches\n\ndef main() -> None:\n    p=argparse.ArgumentParser();p.add_argument('--backend',default='process');p.add_argument('--workers',type=int,default=0)\n    p.add_argument('--jit',default='off');p.add_argument('--output',type=Path,required=True);a=p.parse_args()\n    data=load_dataset(Path('.local/data/replay-traces-all'))\n    indices=[669,329,1887,563,669,329,1887,563]\n    batches=[[i] for i in indices]\n    waits=[]; signatures=[]; gc_seconds=0.; starts={}\n    def callback(phase,info):\n        nonlocal gc_seconds\n        if phase=='start':starts[info['generation']]=time.perf_counter()\n        elif info['generation'] in starts:gc_seconds+=time.perf_counter()-starts.pop(info['generation'])\n    gc.callbacks.append(callback)\n    kw=dict(workers=a.workers,prefetch_factor=2,seed=42,data_jit=a.jit)\n    if a.backend!='process':kw['backend']=a.backend\n    started=time.perf_counter()\n    try:\n        with load_microbatches(data.trajectories,batches,**kw) as it:\n            for _ in batches:\n                before=time.perf_counter(); batch=next(it);waits.append(time.perf_counter()-before)\n                signatures.append([(len(t),sum(len(s.action or ()) for s in t)) for t in batch])\n                # Stand-in consumer gives producer a small, explicit overlap window.\n                time.sleep(.2)\n                del batch\n    finally:gc.callbacks.remove(callback)\n    result=dict(backend=a.backend,workers=a.workers,jit=a.jit,indices=indices,consumer_sleep_seconds=.2,seconds=time.perf_counter()-started,wait_seconds=waits,wait_total=sum(waits),main_gc_seconds=gc_seconds,signatures=signatures,main_peak_rss=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)\n    a.output.write_text(json.dumps(result,indent=2));print(json.dumps(result),flush=True)\nif __name__=='__main__':main()\n"
+}

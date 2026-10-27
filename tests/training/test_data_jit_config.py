@@ -42,9 +42,11 @@ def test_data_jit_config_and_override(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize('workers', [0, 1])
-def test_jit_mode_reaches_loader_workers_and_does_not_leak(workers: int) -> None:
+@pytest.mark.parametrize('backend', ['process', 'thread'])
+def test_jit_mode_reaches_loader_workers_and_does_not_leak(workers: int, backend: str) -> None:
     pytest.importorskip('numba')
-    with load_microbatches(_ModeTrajectories(), [[0]], workers=workers, data_jit='numba') as stream:
+    with load_microbatches(_ModeTrajectories(), [[0]], workers=workers, data_jit='numba',
+                           backend=backend) as stream:
         assert next(stream) == ['numba']
     assert _mode.get() == 'off'
 
@@ -53,3 +55,14 @@ def test_loader_rejects_unknown_jit_before_starting_workers() -> None:
     with pytest.raises(ValueError, match='unsupported data JIT mode'):
         with load_microbatches([], [], workers=1, data_jit='invalid'):
             pytest.fail('unknown mode must fail before loading')
+
+
+def test_loader_backend_config_and_override(tmp_path: Path) -> None:
+    args = parse_args(['--set', f'data.dataset={tmp_path}',
+                       '--set', 'training.loader.backend=thread'])
+    assert args.data_backend == 'thread'
+    assert resolved_config(args)['training']['loader']['backend'] == 'thread'
+    assert parse_args(['--set', f'data.dataset={tmp_path}']).data_backend == 'process'
+    with pytest.raises(SystemExit):
+        parse_args(['--set', f'data.dataset={tmp_path}',
+                    '--set', 'training.loader.backend=invalid'])

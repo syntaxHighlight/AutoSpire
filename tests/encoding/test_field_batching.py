@@ -10,7 +10,6 @@ import pytest
 import torch
 from torch import Tensor, nn
 
-from encoding.number_batching import NumberRequest, forward_many
 from encoding.scene_encoder import (
     SceneInputEncoder,
     SceneVectors,
@@ -22,11 +21,12 @@ from encoding.tensors import (
     IDENTITY_FIELDS,
     LAYOUTS,
     RATIO_FIELDS,
+    SCALES,
     EntityBatch,
     EntityEncoder,
     Vocabulary,
 )
-from game.numbers import NumberFeatures, ratio_features
+from game.numbers import NumberFeatures, ratio_features, shared_number_features
 from game.observation import Observation, ObservationAdapter, ProtocolError
 
 
@@ -37,11 +37,9 @@ def _observations(names: tuple[str, ...]) -> list[Observation]:
             for name in names]
 
 
-def _legacy_fields(model: EntityEncoder, batch: EntityBatch) -> Tensor:
-    device = model.relation_embedding.weight.device
-    dtype = (torch.get_autocast_dtype(device.type) if torch.is_autocast_enabled(device.type)
-             else model.relation_embedding.weight.dtype)
-    output = torch.zeros((*batch.mask.shape, model.dimension), device=device, dtype=dtype)
+def _legacy_fields(model: EntityEncoder, batch: EntityBatch) -> dict[str, Tensor]:
+    device = model.map_act_projection.weight.device
+    output: dict[str, Tensor] = {}
     for kind, group in batch.groups.items():
         layout = LAYOUTS[kind]
         categories = group.categories.to(device)
@@ -49,23 +47,27 @@ def _legacy_fields(model: EntityEncoder, batch: EntityBatch) -> Tensor:
             'identity' if f'{kind}:{field}' in IDENTITY_FIELDS else f'{kind}:{field}'
         ](categories[:, i]) for i, field in enumerate(layout.categories)]
         for field in layout.numbers:
-            components.append(model.number_embeddings[f'{kind}:{field}'](group.numbers[field]))
+            components.append(model.number_embedding(shared_number_features(
+                group.numbers[field].to(device), source_scale=SCALES.get(field, 10.0))))
         for numerator, denominator in RATIO_FIELDS.get(kind, ()):
             num, denom = group.numbers[numerator], group.numbers[denominator]
             assert isinstance(num, NumberFeatures) and isinstance(denom, NumberFeatures)
             components.append(ratio_features(num.to(device), denom.to(device)))
         vectors = model.projections[kind](torch.cat(components, dim=-1))
+        if kind == 'attribute':
+            vectors = torch.nn.functional.silu(vectors)
         locations = group.locations.to(device)
         if kind == 'map_node':
             context = batch.groups.get('context')
             if context is None:
                 raise ProtocolError('map coordinates require current Act context')
-            act_vectors = model.number_embeddings['context:act'](context.numbers['act'])
+            act_vectors = model.number_embedding(shared_number_features(
+                context.numbers['act'].to(device), source_scale=10.0))
             by_scene = vectors.new_zeros((batch.mask.shape[0], act_vectors.shape[-1]))
             by_scene[context.locations[:, 0].to(device)] = act_vectors.to(by_scene.dtype)
             vectors = vectors + model.map_act_projection(by_scene[locations[:, 0]])
-        output[locations[:, 0], locations[:, 1]] = vectors
-    return output * batch.mask.to(device).unsqueeze(-1)
+        output[kind] = vectors
+    return output
 
 
 def _legacy_groups(values: Tensor, groups: Sequence[Sequence[Tensor]]) -> tuple[
@@ -95,7 +97,7 @@ def test_combined_fields_and_gather_preserve_full_scene_outputs_and_gradients(
     actual_model.activation_checkpointing = checkpointing
     expected_model = deepcopy(actual_model)
     with (
-        patch.object(expected_model.fields, 'forward',
+        patch.object(expected_model.fields, 'forward_groups',
                      side_effect=lambda batch: _legacy_fields(expected_model.fields, batch)),
         patch('encoding.scene_encoder._gather_scene_row_groups', side_effect=_legacy_groups),
     ):
@@ -114,8 +116,9 @@ def test_combined_fields_and_gather_preserve_full_scene_outputs_and_gradients(
         else:
             assert parameter.grad is not None, name
             # Shared lookups and summing owner fields change floating-point
-            # reduction order; use the full Scene FP32 comparison tolerance.
-            torch.testing.assert_close(parameter.grad, reference.grad, rtol=3e-5, atol=3e-6,
+            # reduction order. The longer subject aggregation/SDPA path adds
+            # several FP32 ulps; retain a tight absolute gradient tolerance.
+            torch.testing.assert_close(parameter.grad, reference.grad, rtol=3e-5, atol=6e-6,
                                        msg=lambda message: f'{name}: {message}')
 
 
@@ -130,21 +133,23 @@ def test_identity_and_act_modules_run_once_per_scene_batch_and_do_not_cache_valu
             calls[name] += 1
         return record
 
-    act = model.fields.number_embeddings['context:act']
-    def encode_numbers(requests: Sequence[NumberRequest]) -> tuple[Tensor, ...]:
-        calls['act'] += sum(module is act for module, _ in requests)
-        return forward_many(requests)
+    def capture_numbers(_module: nn.Module, inputs: tuple[object, ...], _output: Tensor) -> None:
+        # Entity fields are concatenated into DecimalFeatures; counts and map
+        # relations keep NumberFeatures. Count only the field-level invocation.
+        from game.numbers import DecimalFeatures
+        if isinstance(inputs[0], DecimalFeatures):
+            calls['act'] += 1
 
-    handles = [model.fields.category_embeddings['identity'].register_forward_hook(capture('identity'))]
+    handles = [model.fields.category_embeddings['identity'].register_forward_hook(capture('identity')),
+               model.fields.number_embedding.register_forward_hook(capture_numbers)]
     try:
-        with patch('encoding.tensors.forward_many', side_effect=encode_numbers):
-            first = model(scenes)
-            torch.autograd.backward(_loss(first))
-            optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
-            optimizer.step()
-            optimizer.zero_grad(set_to_none=True)
-            second = model(scenes)
-            torch.autograd.backward(_loss(second))
+        first = model(scenes)
+        torch.autograd.backward(_loss(first))
+        optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+        optimizer.step()
+        optimizer.zero_grad(set_to_none=True)
+        second = model(scenes)
+        torch.autograd.backward(_loss(second))
     finally:
         for handle in handles:
             handle.remove()

@@ -51,10 +51,10 @@ uv run --project . python -m cli.train --config configs/train/scene-trace.yaml \
 它们继续使用专用操作参数。
 
 当前示例 YAML 的 Scene 宽度 d=128、摘要数 K=4，普通场景摘要拼成 D=512 的 Trace token。
-Scene 为4层、4头、repeats=4；GDN-2 Trace 为2层、8个内部头、repeats=2。FFN 派生宽度分别为344和1368。
+Scene 为2层、4头、repeats=1；GDN-2 Trace 为1层、8个内部头、repeats=4。FFN 派生宽度分别为344和1368。
 `model.scene.ffn_width`、`model.trace.ffn_width` 为 `auto` 时，程序按各自模型宽度的8/3计算中间宽度，
 再向上取8的倍数；也可以填正整数直接指定。层数、头数、loop、摘要数及资源上限都在 YAML 中。
-模型使用 scene-trace-v9、训练检查点使用 scene-trace-training-v7 格式，旧权重及优化器状态不会自动迁移。
+模型使用 scene-trace-v15、训练检查点容器仍使用 scene-trace-training-v9 格式。v15 使用单层共享数值 Linear、合批数值请求与附件自身门控求和，架构签名拒绝旧权重及优化器续训；示例输出目录带 v15 后缀，须启动新实验。
 
 `model.action_head.width`、`model.value_head.width` 分别控制动作头和价值头的内部宽度，
 默认 `auto` 表示跟随实际 Trace 宽度。例如 Trace 为512维时，可分别设为256和128；
@@ -72,7 +72,26 @@ Scene 为4层、4头、repeats=4；GDN-2 Trace 为2层、8个内部头、repeats
 embedding、归一化及输出头等其余参数由 AdamW 更新，默认学习率为0.0003。
 优化器按模块职责分组，不能把所有二维参数都交给 Muon。全部优化器参数都可在 YAML 中配置。
 
-`model.trace.width` 默认 `auto`，派生为 Scene 的 `width * summary_tokens`；显式宽度不同时经无 bias Linear，等宽时使用 Identity。完整 Action、输出头与缓存跟随实际宽度。`owner_slots` 已移除：普通 Scene 每主体一个位置，四类附件按直接归属分层聚合；附件直接动作引用不受支持。`model.scene.field_width` 默认 `auto`，表示局部字段宽度跟随 Scene 的 `width`，聚合在 Scene 宽度进行。水晶球自动从 Small 读取每格公开字段，两次 3×3 卷积按 `field_dimension → crystal_channels → crystal_channels` 生成多通道输出。每个通道将整张 11×11 棋盘展平为 121 维，通过共享线性映射和独立通道身份向量成为一个 Scene token，与公共资源 token 一起进入共享 Scene Transformer，不做区域平均。`model.scene.crystal_channels` 默认 4，可通过 `--set model.scene.crystal_channels=8` 调整。当前原生棋盘固定为 11×11，模型以此为输入契约。水晶场景最终仍生成一个 Trace 位置，公共资源目标使用 Scene 交互后的表示；实际通道和资源 token 计入 `max_entities` 和分析报告的 attention 成本。修改这些模型参数后重新创建 v9 模型，不迁移旧权重。参数由用户后续调整，本轮未扫描。
+`model.trace.width` 默认 `auto`，派生为 Scene 的 `width * summary_tokens`；显式宽度不同时经无 bias Linear，等宽时使用 Identity。完整 Action、输出头与缓存跟随实际宽度。`owner_slots` 已移除：普通 Scene 每主体一个位置，四类附件按直接归属分层聚合；附件直接动作引用不受支持。`model.scene.field_width` 默认 `auto`，表示主体字段输出宽度跟随 Scene 的 `width`。`model.scene.fields.identity_width/category_width/number_width/attribute_width` 默认分别为 8/8/8/32，控制身份、类别、共享数值和简单属性表示的宽度；均须为正整数。简单属性在自身宽度下门控求和，异宽时才投影到拥有者宽度；其他类型附件保留嵌套对象表示。水晶球自动从 Small 读取每格公开字段，两次 3×3 卷积按 `field_dimension → crystal_channels → crystal_channels` 生成多通道输出。每个通道将整张 11×11 棋盘展平为 121 维，通过共享线性映射和独立通道身份向量成为一个 Scene token，与公共资源 token 一起进入共享 Scene Transformer，不做区域平均。`model.scene.crystal_channels` 默认 4，可通过 `--set model.scene.crystal_channels=8` 调整。当前原生棋盘固定为 11×11，模型以此为输入契约。水晶场景最终仍生成一个 Trace 位置，公共资源目标使用 Scene 交互后的表示；实际通道和资源 token 计入 `max_entities` 和分析报告的 attention 成本。修改这些模型参数后重新创建 v15 模型，不迁移旧权重。参数由用户后续调整，本轮未扫描。
+
+### 剩余回报与动作加权
+
+当前示例输出到 `.local/training/scene-trace-progress`，旧实验保留在原目录。新结构和价值语义不能从旧 v8 训练检查点直接续训。
+
+`training.advantage.enabled` 开启分阶段优势加权；示例先使用 `warmup_epochs: 1` 预热，再用 `ramp_epochs: 1` 逐步增加权重影响。`temperature` 控制指数权重强度，`min_weight` / `max_weight` 限制权重范围。默认示例分别为 1.0、0.2、5.0。阶段由已完成更新对应的 epoch 进度决定，恢复时继续原阶段；它是配置调度，不代表已自动确认价值预测可靠。
+
+完整轨迹以 `0.01 × 新增层数 + 0.1 × 新击败 Boss 数 + 胜利奖励 1` 构造剩余回报。未结束或缺少可靠进度标签的轨迹仍参与普通动作模仿，不补失败标签。本轮不使用 EMA 自举。动作 CE 始终按未加权口径显示，加权策略损失另列；价值头记录回报回归误差，不再显示胜率概率或四头方差。
+
+`training.loss.value_kind` 可选 `huber`（默认，delta=1）或 `mse`（逐位置损失为半均方误差）。
+两者都按轨迹内位置取均值，再对完整轨迹等权；小误差的梯度一致，MSE 不截断大误差梯度。
+MSE 的总体最优预测是条件平均回报，Huber 则提供稳健回归，两者不能仅比较训练损失数值。
+损失种类写入恢复签名；旧检查点按 Huber 解释，不能直接改成 MSE 续训。
+独立检查点评估保留检查点的损失种类。模型权重结构与数据缓存不受该选项影响。
+
+验证的 `value_metrics` 分别记录 `scene_*`（V）与 `action_*`（Q）的均值、标准差、偏差、
+解释方差与 R²，以及 Huber、MAE、MSE。统计采用轨迹等权口径；R² 的中心是当前验证目标均值，
+并非在训练集拟合的独立基线。目标方差为零时，解释方差／R² 的分子为零返回 1，否则返回 0；
+没有价值标签时返回 0。优势加权不会根据这些指标自动开启，应先验证价值预测质量再启用。
 
 ### MPS 进程环境
 
@@ -194,6 +213,21 @@ CLI `--set 'runtime.compile_targets=[scene, action_encoder]'` 替换整个列表
 编译目标与 activation checkpointing 属于执行配置，可在续训时改变。
 它们记录在运行配置和报告中，不参与训练检查点兼容性判断。
 
+在线推理通过 `runtime.inference_cache_directory` 配置实验性的 AOT 函数磁盘缓存，
+例如 `inference_cache_directory: .local/cache/inference-aot`；相对路径与其他运行路径一样
+以项目工作目录为基准。默认 `null` 关闭，当前 `scene-trace-20m.yaml` 已启用。
+CLI 可用 `--set runtime.inference_cache_directory=null` 临时关闭，或赋予另一目录。
+该配置仅绑定当前模型，不修改进程环境；`null` 也会覆盖旧环境变量。直接通过 Python
+创建模型、未应用运行配置时，仍支持 `AUTOSPIRE_INFERENCE_CACHE_DIR` 作为兼容入口。
+它作用于已启用的推理编译入口，不改变训练编译路径；关闭时仍使用普通
+`torch.compile`。首次遇到输入会构建缓存，后续进程尝试加载已有函数，模型权重
+绑定当前实例。加载后仍检查 PyTorch guards，不匹配的形状不会强行执行旧图。
+缓存按代码、模型结构和运行环境隔离，并限制每个入口的产物数量；旧版本 PyTorch
+缺少所需 AOT API、缓存不可用或超出容量时，继续使用普通编译，不退回 eager。
+该目录保存本机生成的可执行编译产物，不是检查点；TileLang 内核不包含在其中。
+更新代码或 PyTorch 后需要重新生成对应缓存。首次填充包含编译和保存开销，收益来自
+后续进程的复用；不以 FX graph 缓存命中数代替 AOT 函数命中数。
+
 ### GDN2 内核形状桶
 
 dense参考中，MPS 上的 GDN2 按 `1、2、3、4、6、8、12…` 个 chunk 向上选择时间桶。
@@ -207,6 +241,24 @@ dense参考中，MPS 上的 GDN2 按 `1、2、3、4、6、8、12…` 个 chunk �
 时间桶会增加计算和工作区内存，`training.batching.max_padded_tokens` 不包含这部分额外补齐。
 它与组批时的长度排序窗口是两种不同设置：前者减少内核形状，后者减少微批 padding。
 更新代码后需重新启动训练进程才能使用新的分桶实现。
+
+### 模型内的容量交接
+
+长度排序仍只决定哪些轨迹同批；模型内部按各阶段的容量计划执行：
+
+- 普通 Scene 的对象输出保存在桶中，通过索引直接收集到查询桶的最终容量。
+  完整动作的对象引用也从这些桶读取，不先生成每个 Scene 的变长对象张量。
+- GDN2 输入从轨迹行直接写入 packed 容量，不再先构造 `[B, Tmax, D]` 输入再打包。
+  Trace 输出仍在一次明确的布局交接中恢复查询位置，兼容现有查询与在线接口。
+- 动作评分、交叉熵、准确率和坍缩监视共用 logits 桶。多选候选映射是一次显式二次分桶；
+  只有调用公开逐行评分接口时才裁成真实长度。
+- 价值头按轨迹数和时间容量运行，padding 不进入所选价值损失；仍先对每条有标签轨迹
+  求均值，再汇总。AWR 的停止梯度、权重范围与完整动作归一化保持不变。
+
+这些布局不包含可训练参数，不改变检查点格式、数据顺序或损失计数。
+Crystal 专用编码和公开旧式对象行仍保留适配边界；字段编码、完整动作编码和 SDPA Trace
+并非所有中间轴都固定，因此这不代表整个模型只有有限个执行图，也不保证长期内存已稳定。
+此次没有引入 LightningDataModule；现有有界线程预取继续负责 CPU 数据加载。
 
 ### Scene 组批预算
 
@@ -228,13 +280,17 @@ Scene 编码在一个训练微批内部按实际交互 token 数排序、贪心�
 
 ### 训练数据预取
 
-`Dataset` 提供按索引读取，预取由 PyTorch `DataLoader` 执行。
-`training.loader.workers` 默认0，保持同步加载；设为1可启用单个 CPU worker。
-`training.loader.prefetch_batches` 默认1，控制每个 worker 最多预取多少个微批，
-可用 `--set training.loader.workers=1 --set training.loader.prefetch_batches=1` 覆盖。预取不改变已确定的
-微批顺序、梯度累积边界和断点位置，也不把学习向量放入 worker。
-worker 使用 spawn，退出、异常或中断时会清理。预取会增加 CPU／共享内存占用，
-建议先使用1个 worker、预取1个微批；它不是额外预载整个梯度累积更新。
+`Dataset` 提供按索引读取。`training.loader.backend` 可选 `process`（默认）或
+`thread`。进程模式使用 PyTorch `DataLoader` 和 spawn；线程模式直接交接已解码的
+CPU 轨迹，避开跨进程序列化、反序列化和共享内存句柄传递。
+`training.loader.workers` 默认0，保持同步加载；大于0时指定进程或线程数。
+`training.loader.prefetch_batches` 默认1，控制每个 worker 预取的微批数；线程模式
+最多保留 `workers × prefetch_batches` 个待交付微批，另有当前训练微批。
+预取不改变已确定的微批顺序、梯度累积边界和断点位置，不提前创建 GPU 学习向量。
+退出、异常或中断时取消尚未开始的线程任务，并等待正在读取的任务结束。
+示例配置 `configs/train/scene-trace.yaml` 使用1个线程、预取2个微批。
+线程共享 Python GIL，增加线程数未必更快；预取仍会增加 CPU 内存占用。
+修改加载器配置需要下次启动训练才生效，正在运行的进程不会热更新。
 
 `data.catalog` 指定静态类别表文件。程序将静态词表与轨迹词表合并、冻结，续训时检查词表是否一致。
 遇到未知类别时程序会报错，不会截断或替换成默认类别。静态目录也可能缺少未来新增机制的类别。
@@ -254,8 +310,8 @@ worker 使用 spawn，退出、异常或中断时会清理。预取会增加 CPU
 最近一次完整保存的检查点仍然可用，其中包含模型、两类优化器、调度器、数据位置、
 全局更新步、Python／Torch／设备随机状态，以及当前阶段。
 
-每个 epoch 的训练更新完成后，程序先保存检查点，再执行自主游戏评估。
-如果评估中断且评估配置不变，续训会先完成该检查点剩余的评估，再进入下一个 epoch。
+每次训练内的自主游戏评估开始前（包括 epoch 中点和结束位置），程序先保存完整检查点。
+如果评估中断且评估配置不变，续训会先完成该检查点剩余的评估，再继续训练。
 续训可以调整评估开关、频率、局数、超时或引擎；这些设置不影响模型和优化器恢复。
 局数、难度、种子、停止预算或引擎改变时，当前轮评估使用独立结果目录重新开始，
 不混用旧配置的部分结果，也不重复该轮已完成的训练更新。关闭评估或调整频率使该轮
@@ -267,6 +323,10 @@ worker 使用 spawn，退出、异常或中断时会清理。预取会增加 CPU
 设为0可关闭按步保存。Ctrl+C和阶段切换仍会强制保存。
 `every_epoch` 控制是否额外保留独立的 epoch 文件；`keep_last` 默认3，只保留最近3份
 epoch快照，latest始终另外保留。新快照原子保存成功后才清理旧快照。
+每个训练评估点还会保留独立的 `trace-eval-epoch-0001-round-0001-step-00000050.pt`
+完整检查点，文件名记录 epoch、评估轮次和累计更新步；不受 `every_epoch` 或 `keep_last`
+控制，也不会随 latest 更新而覆盖。恢复同一评估点时复用首次保存的文件；这些评估快照
+不自动清理，磁盘占用随评估点数量增加。独立 `--evaluate` 不创建训练检查点。
 例如 `--set checkpoint.every_updates=50 --set checkpoint.every_epoch=false
 --set checkpoint.keep_last=2`。
 
@@ -289,8 +349,18 @@ uv run --project . python -m cli.train --status --set output.directory=/path/to/
 | `parameters.json` | 参数分组统计 |
 | `bootstrap-metrics.json` | 每个 epoch 的训练统计与自主游戏评估结果 |
 
-Trackio 将日志保存在配置指定的本地目录，不上传至 Hub；看板绑定127.0.0.1。
-Trackio 按原生页面组织监控：Metrics 显示动作 CE、价值 BCE、教师强制准确率、
+Trackio 将日志保存在配置指定的本地目录，不上传至 Hub。`logging.dashboard_host`
+配置监听地址，默认 `127.0.0.1`；`logging.dashboard_port` 配置端口，默认 `7860`。
+示例配置使用 `0.0.0.0` 监听所有 IPv4 接口，其他设备通过训练机器的局域网地址访问。
+独立看板和训练自动启动共用这两个设置，例如：
+
+```sh
+uv run --project . python -m cli.train --config configs/train/scene-trace.yaml --dashboard \
+  --set logging.dashboard_host=0.0.0.0 --set logging.dashboard_port=17860
+```
+
+看板不创建分享隧道；终端在监听所有接口时提供本机回环链接，并显示实际监听地址。
+Trackio 按原生页面组织监控：Metrics 显示动作 CE、所选价值损失、教师强制准确率、
 优化诊断与最终自主评估；System Metrics 显示性能、资源、批次规模与逐局评估进度；
 Media & Tables 显示完整评估的逐局明细；Alerts & Reports 显示指标说明与评估摘要。
 训练反馈随每次更新产生，评估进度随每局完成产生，不采集心跳或追加定时验证。
@@ -299,6 +369,23 @@ Media & Tables 显示完整评估的逐局明细；Alerts & Reports 显示指标
 `train/teacher_forced_action_accuracy` 要求一个完整动作内所有非强制选择均正确。
 两者复用当前更新前的训练前向及真实前缀，不额外执行前向或自由解码；
 没有适用选择时不记录准确率。这是训练批次拟合情况，不是独立验证或自主策略准确率。
+
+`collapse/source/*` 与 `collapse/target/*` 每 20 次成功更新记录一次，沿用累计成功
+更新步时钟；续训和跳过更新不会重置采样间隔。复用采样更新各 microbatch 的教师强制
+logits，在设备上停止梯度并累计分子、分母，不额外前向，也不跨 microbatch 保留计算图。
+只覆盖普通条件动作头中至少有两个合法候选的 source／target 选择，依据动作角色分类；
+不包含操作、多选与专用 Crystal 选项头。各指标按选择点数量加权，而非平均 microbatch 均值：
+
+- `count`：适用选择点数；没有适用选择时只记录此项为 0。
+- `near_flat_fraction`：合法 logits 的最大值减最小值不超过绝对容差 `1e-5` 的比例，
+  在 FP32 中统计；不把 padding 计入范围。
+- `first_argmax_fraction`：argmax 落在第一个合法候选的比例；并列时采用 PyTorch 的首项规则。
+- `accuracy_above_chance`：逐选择点的 `正确标记 - 1/N` 的均值，`N` 为该点合法候选数。
+- `normalized_entropy`：逐选择点的 `H(p)/log(N)` 均值，均匀分布为 1、确定分布接近 0。
+
+含非有限合法 logit 的行计入 `count`，并额外记录 `nonfinite_count`，但排除在其余指标
+分母之外；全部行均非有限时省略其余指标。这些统计描述采样训练批次的分数形态，
+需要结合候选数、准确率和真实游戏评估解读；它们不是表示坍缩的充分判据。
 
 Trackio 的 `performance/update_seconds`（TensorBoard 中仍为 `train/update_seconds`）
 包含本次累计更新的数据读取、前向、反向和优化器更新，
@@ -316,14 +403,23 @@ Trackio 0.25.1 与 Hub 1.33.0 存在导入兼容问题，因此项目固定使�
 ## 自主评估
 
 默认评估全部五个角色，每个角色十局，难度为 A0；`evaluation.engine_workers` 默认为4。
-示例 YAML 使用8个 worker、推理 batch 上限8，并设置 `evaluation.rounds_per_epoch: 2`，
+20m 示例 YAML 设置 `evaluation.ascensions: [0, 5, 10]`，依次运行 A0、A5、A10，
+每个难度五角色各十局，使用32个 worker、推理 batch 上限32，
+并设置 `evaluation.rounds_per_epoch: 2`，
 在选中的 epoch 中点和结束时分别评估。`every_epochs` 继续控制哪些 epoch 执行评估；
 `rounds_per_epoch` 默认1，保持原来的 epoch 末评估。每轮都使用相同种子和局数。
-可用 `--set evaluation.rounds_per_epoch=2` 覆盖。当前示例每轮50局，因此每个 epoch 共两轮、100局。
+可用 `--set evaluation.rounds_per_epoch=2` 覆盖。20m 示例每轮每个难度50局，
+三个难度共150局，因此每个 epoch 共两轮、300局。
+`evaluation.ascensions` 必须是非空、不重复、取值0到10的整数列表；布尔值不属于整数。
+旧配置 `evaluation.ascension: 0` 仍表示单难度；两字段不能同时出现，包括 YAML 与
+`--set` 的组合。列表模式的解析配置仅导出 `ascensions`，不会同时写入默认 `ascension`。
 评估点按该 epoch 的更新计划均匀分布，只在完整更新边界触发；更新边界不足时合并重复点。
 评估暂停训练、复用模型，完成后继续剩余训练；轮次和更新位置随检查点记录以支持恢复。
 每个 worker 负责一个独立引擎的 I/O，主线程将已经就绪的决策合批调用共享模型。
-`evaluation.inference_batch_size` 默认16，独立于引擎 worker 数；不等待凑满批次，不建立慢游戏屏障。
+`evaluation.inference_batch_size` 默认16，独立于引擎 worker 数。
+`evaluation.batch_wait_ms` 默认0，立即处理就绪结果；可设为非负有限毫秒数，在首批引擎结果
+就绪后，对仍在运行的请求最多追加一次有界等待，增加可合批的决策数。已有结果达到 batch
+上限时跳过等待；窗口到期即推进，不要求凑满批次。
 每局使用独立的 PolicySession：SDPA 保留 KV，GDN 保留 FP32 递归状态；不同历史长度
 可以合批，padding 不进入有效历史。模型从开局自主决策，不读取示范动作或回放私有证据。
 地图更新、动作语法、强制选择、完整历史和容量上限都沿用策略契约。
@@ -333,8 +429,14 @@ Trackio 0.25.1 与 Hub 1.33.0 存在导入兼容问题，因此项目固定使�
 例如 `--set evaluation.inference_batch_size=8 --set evaluation.precision=bf16
 --set evaluation.decision_mode=sample`。
 采样随机流绑定配置种子和游戏身份，不取决于临时 batch 行号或其他局的推进顺序。
-不同批量形状的低精度舍入可能改变临界采样动作，不承诺跨执行模式逐动作完全相同。
-`evaluation.json` 的 `execution` 记录有效精度、编译目标、批量容量和决策模式。
+精确同分的贪心动作按公开命令及候选编号稳定选择，不按随机对象引用决定；选牌时
+`finish` 排在候选之后。此规则也用于训练准确率和离线贪心验证，不改变监督概率与梯度。
+不同批量形状或对象排列的低精度舍入仍可能改变近似同分的贪心或采样动作，
+不承诺跨执行模式逐动作完全相同，也不通过舍入分数合并近似同分候选。
+`evaluation.json` 的 `execution` 记录有效精度、编译目标、批量容量、凑批窗口和决策模式。
+贪心模式额外记录 `greedy_tie_break: public-command-v1` 并将它纳入评估身份；
+旧随机引用平局规则的结果不会与修复后的评估混用。现有模型权重与预处理缓存仍可使用。
+批量容量、worker 数和凑批窗口仅影响执行调度，修改后仍可恢复同一评估的已完成游戏。
 
 Python 调用使用 `PolicySession(model, precision='bf16', seed=123)`；单局 `act` 返回
 完整动作，`sample` 返回完整动作和 log-prob。`PolicySession.act_batch(sessions,
@@ -352,8 +454,11 @@ observations, spaces, sample=True)` 返回按请求排序的动作列表和 FP32
 或引擎会形成独立评估方案；目录和 Trackio 指标都带有方案身份，
 因此新评估的日志不会被当作重复记录跳过。
 
-逐局结果保存在 `evaluations/epoch-.../evaluation.json`，分别记录胜利、死亡、预算超时和引擎错误。
-每个角色的胜率等于胜利数除以已完成尝试数，分母包含超时和引擎错误；总指标为各角色胜率的等权平均。
+每个难度继续使用独立身份及 `evaluations/epoch-.../evaluation.json`，分别记录胜利、死亡、
+预算超时和引擎错误。加入其他难度不会改变已有单难度的目录与 journal 格式；中断后逐项复用
+已完成结果。训练报告的多难度结果保留 `evaluations` 分项和带 `a0/`、`a5/`、`a10/` 前缀
+的指标；终端、Trackio 实时计数、汇总及 `--status` 按难度展示，不计算跨难度混合胜率。
+每个角色的胜率等于胜利数除以已完成尝试数，分母包含超时和引擎错误；每个难度的总指标为该难度各角色胜率的等权平均。
 默认评估曲线只有角色等权胜率、平均累计到达层数、平均击败 Boss 数。
 逐角色同类指标和局数放在评估文本汇总表中，不再展开为各角色曲线。
 文本报告与逐局表按 epoch 和轮次分别保存；跳过参数更新导致多轮共享一个更新步时，

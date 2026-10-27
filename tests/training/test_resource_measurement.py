@@ -36,6 +36,7 @@ def _inputs() -> TraceDataset:
 
 def _args(output: Path) -> argparse.Namespace:
     return parse_args(['--measure',
+        '--set', f'data.dataset={output.parent}',
         '--set', f'output.directory={output}',
         '--set', 'runtime.device=cpu',
         '--set', 'runtime.precision=fp32',
@@ -141,26 +142,38 @@ def test_mps_sampler_reports_real_gaps_and_errors_without_affecting_timing(
     assert failed['device']['sampling_errors']
 
 
+@pytest.mark.parametrize('value_loss_kind', ['mse', None])
 def test_cpu_real_updates_write_statistics_without_weights_and_separate_memory_pass(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value_loss_kind: str | None,
 ) -> None:
     output = tmp_path / 'measure'
     ui = TrainingUI(manage_signals=False)
     measured_calls = 0
+    received_kinds: list[str] = []
     def counted(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
                 microbatches: Iterable[list[tuple[PolicyStep, ...]]], *,
-                value_loss_weight: float = 1.0, precision: str = 'fp32') -> dict[str, float | int]:
+                value_loss_weight: float = 1.0, value_loss_kind: str = 'huber',
+                precision: str = 'fp32') -> dict[str, float | int]:
         nonlocal measured_calls
         measured_calls += 1
+        received_kinds.append(value_loss_kind)
         return update(model, optimizers, microbatches, value_loss_weight=value_loss_weight,
-                      precision=precision)
+                      value_loss_kind=value_loss_kind, precision=precision)
 
     monkeypatch.setattr(analysis, 'update', counted)
     monkeypatch.setattr(torch, 'save', Mock(side_effect=AssertionError('weights must not be saved')))
-    assert analysis.analyze(_args(output), _inputs(), ui, measure=True) == 0
+    args = _args(output)
+    if value_loss_kind is None:
+        del args.value_loss_kind  # Existing programmatic Namespace callers inherit Huber.
+    else:
+        args.value_loss_kind = value_loss_kind
+    expected_kind = value_loss_kind or 'huber'
+    assert analysis.analyze(args, _inputs(), ui, measure=True) == 0
     report = json.loads((output / 'resource-measurement.json').read_text())
     measured = report['measurement']
     assert measured_calls == 3  # cold/warmup + one timed + one separate diagnostic
+    assert received_kinds == [expected_kind] * 3
+    assert report['value_loss_kind'] == expected_kind
     assert report['status'] == 'complete'
     assert measured['index'] == 1 and measured['trace_tokens'] == 4
     assert measured['seconds'] == measured['timing']['seconds_median']

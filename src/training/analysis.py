@@ -141,9 +141,11 @@ def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
     configure_model_runtime(model, args)
     compile_targets = effective_compile_targets(args)
     optimizers = build_optimizers(model, args)
+    value_loss_kind = getattr(args, 'value_loss_kind', 'huber')
     report.update(parameter_report(model, optimizers))
     report.update(config=model.policy_config.to_dict(), fingerprint=inputs.fingerprint,
                   precision=args.precision, data_jit=args.data_jit,
+                  value_loss_kind=value_loss_kind,
                   compile_query_head='query_head' in compile_targets,
                   compile_targets=compile_targets,
                   vocabulary_scope='corpus_and_catalog' if inputs.train else 'protocol_and_catalog_only')
@@ -171,7 +173,8 @@ def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
 
         def run() -> dict[str, float | int]:
             details = update(model, optimizers, [[trajectory]],
-                             value_loss_weight=args.value_loss_weight, precision=args.precision)
+                             value_loss_weight=args.value_loss_weight,
+                             value_loss_kind=value_loss_kind, precision=args.precision)
             if details['updated'] != 1:
                 raise ValueError('selected trajectory produced no optimizer update')
             return details
@@ -194,7 +197,7 @@ def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
             device=args.device, precision=args.precision, threads=args.threads, seed=args.seed,
             activation_checkpointing=args.activation_checkpointing,
             compile_query_head='query_head' in compile_targets, scene_batch_size=model.scene_batch_size,
-            compile_targets=compile_targets,
+            compile_targets=compile_targets, scene_attention=args.scene_attention,
             scene_entity_slots=model.scene_entity_slots,
             scene_attention_cells=model.scene_attention_cells,
             max_trace_tokens=args.max_trace_tokens)

@@ -5,7 +5,8 @@ import torch
 from torch import Tensor
 
 from policy.gdn2 import gdn2_packed
-from policy.packed_trace import PackedTraceLayout, pack_trace
+from policy.packed_trace import PackedTraceLayout, pack_trace, pack_trace_rows
+from policy.tensor_batching import _pad_rows
 
 
 def _gradient(tensor: Tensor) -> Tensor:
@@ -41,6 +42,142 @@ def test_pack_rejects_capacity_that_would_truncate_a_trajectory() -> None:
     with pytest.raises(ValueError, match='token capacity'):
         pack_trace(torch.zeros(2, 3, 4), torch.zeros(2, 3, dtype=torch.bool),
                    chunk_size=2, token_capacity=5)
+
+
+@pytest.mark.parametrize('dtype', [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize('lengths', [(0, 0), (0, 3, 0, 5), (4, 4), (9, 5), (11, 5)])
+@pytest.mark.parametrize('explicit_capacity', [False, True])
+def test_direct_rows_match_dense_packing_layout_outputs_and_gradients(
+    dtype: torch.dtype, lengths: tuple[int, ...], explicit_capacity: bool,
+) -> None:
+    torch.manual_seed(819)
+    # Transposing makes the input rows noncontiguous without changing their
+    # public [time,dimension] shape, including empty trajectories.
+    rows = [torch.randn(3, length, dtype=dtype).T.requires_grad_() for length in lengths]
+    expected_rows = [row.detach().clone().requires_grad_() for row in rows]
+    dense = _pad_rows(expected_rows)
+    padding = torch.arange(max(lengths))[None] >= torch.tensor(lengths)[:, None]
+    token_capacity = 24 if explicit_capacity else None
+    sequence_capacity = 4 if explicit_capacity else None
+    chunk_capacity = 8 if explicit_capacity else None
+    expected, expected_layout = pack_trace(
+        dense, padding, chunk_size=4, lengths=lengths, token_capacity=token_capacity,
+        sequence_capacity=sequence_capacity, chunk_capacity=chunk_capacity)
+    actual, layout = pack_trace_rows(
+        rows, chunk_size=4, token_capacity=token_capacity, sequence_capacity=sequence_capacity,
+        chunk_capacity=chunk_capacity)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    for name in ('cu_seqlens', 'descriptors', 'valid_tokens', 'valid_sequences',
+                 'restore_indices', 'padding'):
+        torch.testing.assert_close(getattr(layout, name), getattr(expected_layout, name),
+                                   atol=0, rtol=0)
+    coefficient = torch.randn_like(actual)
+    restore_coefficient = torch.randn_like(dense)
+    for packed, mapping in ((actual, layout), (expected, expected_layout)):
+        # Repeated restores must accumulate gradients rather than overwrite
+        # them, while a loss on the whole physical bucket cannot train padding.
+        restored = mapping.restore(packed)
+        loss = (packed * coefficient).float().sum()
+        loss = loss + (restored * restore_coefficient).float().sum()
+        loss = loss + (mapping.restore(packed) * restore_coefficient).float().sum()
+        torch.autograd.backward(loss)
+    for row, expected_row in zip(rows, expected_rows, strict=True):
+        torch.testing.assert_close(row.grad, expected_row.grad, atol=0, rtol=0)
+
+
+def test_direct_rows_within_bucket_keep_physical_shapes() -> None:
+    layouts = [pack_trace_rows([torch.zeros(length, 3) for length in lengths], chunk_size=4)[1]
+               for lengths in ((9, 5), (11, 5))]
+    assert [layout.token_capacity for layout in layouts] == [16, 16]
+    assert [layout.sequence_capacity for layout in layouts] == [2, 2]
+    assert [layout.chunk_capacity for layout in layouts] == [6, 6]
+
+
+def test_direct_rows_match_first_row_dtype_and_restore_input_gradient_dtypes() -> None:
+    rows = [torch.randn(2, 3, dtype=torch.bfloat16, requires_grad=True),
+            torch.randn(3, 3, requires_grad=True)]
+    packed, _ = pack_trace_rows(rows, chunk_size=2)
+    assert packed.dtype == torch.bfloat16
+    torch.autograd.backward(packed.sum())
+    for row in rows:
+        torch.testing.assert_close(row.grad, torch.ones_like(row), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize('dtype', [torch.float32, torch.bfloat16])
+def test_direct_rows_preserve_independent_states_and_gradients(dtype: torch.dtype) -> None:
+    torch.manual_seed(820)
+    rows = [torch.randn(length, 3, dtype=dtype).requires_grad_() for length in (3, 0, 5)]
+    expected_rows = [row.detach().clone().requires_grad_() for row in rows]
+    packed, layout = pack_trace_rows(rows, chunk_size=2, sequence_capacity=4)
+    dense = _pad_rows(expected_rows)
+    padding = torch.arange(5)[None] >= torch.tensor([3, 0, 5])[:, None]
+    expected, expected_layout = pack_trace(dense, padding, chunk_size=2, sequence_capacity=4)
+    initial = torch.randn(4, 1, 3, 3, requires_grad=True)
+    expected_initial = initial.detach().clone().requires_grad_()
+    results = []
+    for inputs, mapping, state in ((packed, layout, initial),
+                                   (expected, expected_layout, expected_initial)):
+        q = inputs[:, :, None] * 0.1
+        output, final = gdn2_packed(q, q, q, -torch.ones_like(q, dtype=torch.float32) * 0.1,
+                                    q.float().sigmoid(), q.float().sigmoid(), mapping, state)
+        torch.testing.assert_close(final[1], state[1], atol=0, rtol=0)
+        assert torch.count_nonzero(final[3]) == 0
+        torch.autograd.backward(output[:, 3:].float().square().sum() + final[2].square().sum())
+        results.append((output, final))
+    for actual, reference in zip(results[0], results[1], strict=True):
+        torch.testing.assert_close(actual, reference, atol=0, rtol=0)
+    for row, expected_row in zip(rows, expected_rows, strict=True):
+        torch.testing.assert_close(row.grad, expected_row.grad, atol=0, rtol=0)
+    torch.testing.assert_close(initial.grad, expected_initial.grad, atol=0, rtol=0)
+    assert torch.count_nonzero(_gradient(rows[0])) == 0
+    assert torch.count_nonzero(_gradient(initial)[[0, 1, 3]]) == 0
+
+
+@pytest.mark.parametrize('dtype', [torch.float32, torch.bfloat16])
+def test_packed_gather_matches_dense_queries_and_accumulates_repeated_gradients(
+    dtype: torch.dtype,
+) -> None:
+    rows = [torch.randn(3, 4, dtype=dtype, requires_grad=True),
+            torch.randn(1, 4, dtype=dtype, requires_grad=True),
+            torch.empty(0, 4, dtype=dtype, requires_grad=True)]
+    packed, layout = pack_trace_rows(rows, chunk_size=2)
+    batch = torch.tensor([0, 0, 1, 1, 2])
+    positions = torch.tensor([2, 2, 0, 2, 0])
+    queries = layout.gather(packed, batch, positions)
+    torch.testing.assert_close(queries, layout.restore(packed)[batch, positions], atol=0, rtol=0)
+    torch.autograd.backward(queries.float().sum())
+    expected = torch.zeros_like(rows[0])
+    expected[2] = 2
+    torch.testing.assert_close(rows[0].grad, expected, atol=0, rtol=0)
+    torch.testing.assert_close(rows[1].grad, torch.ones_like(rows[1]), atol=0, rtol=0)
+    torch.testing.assert_close(rows[2].grad, torch.zeros_like(rows[2]), atol=0, rtol=0)
+
+
+@pytest.mark.parametrize(('capacities', 'message'), [
+    ((5, 2, 4), 'token capacity'),
+    ((6, 1, 4), 'sequence/chunk capacity'),
+    ((6, 2, 3), 'sequence/chunk capacity'),
+    ((0, 2, 4), 'positive integers'),
+    ((6, True, 4), 'positive integers'),
+])
+def test_direct_rows_reject_truncating_and_invalid_capacities(
+    capacities: tuple[int, int, int], message: str,
+) -> None:
+    token, sequence, chunk = capacities
+    with pytest.raises(ValueError, match=message):
+        pack_trace_rows([torch.zeros(3, 4), torch.zeros(3, 4)], chunk_size=2,
+                        token_capacity=token, sequence_capacity=sequence, chunk_capacity=chunk)
+
+
+def test_direct_rows_validate_batch_shape_and_chunk_size() -> None:
+    with pytest.raises(ValueError, match='at least one sequence'):
+        pack_trace_rows([], chunk_size=2)
+    with pytest.raises(ValueError, match='matching dimension'):
+        pack_trace_rows([torch.zeros(2, 3), torch.zeros(2, 4)], chunk_size=2)
+    with pytest.raises(ValueError, match='matching dimension'):
+        pack_trace_rows([torch.zeros(2, 3, 1)], chunk_size=2)
+    with pytest.raises(ValueError, match='positive integer'):
+        pack_trace_rows([torch.zeros(2, 3)], chunk_size=True)
 
 
 @pytest.mark.parametrize('dtype', [torch.float32, torch.bfloat16])
@@ -197,7 +334,7 @@ def test_fake_packed_outputs_expose_only_capacity_shaped_workspaces() -> None:
                                        torch.empty(3, dtype=torch.bool), 0.5, 4)
         assert tuple(x.shape for x in result) == (
             v.shape, initial.shape, (2, 6, 16, 16), (2, 6, 16, 16),
-            (2, 6, 16, 16), (2, 6, 16, 16), (2, 6, 2, 16, 16),
+            (2, 6, 16, 16), (2, 6, 16, 16), (2, 6, 16, 16),
         )
 
 

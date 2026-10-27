@@ -184,19 +184,21 @@ class TraceRecordStream:
         return result
 
 
-def prepare_trace_inputs(directory: Path) -> TraceDataset:
+def prepare_trace_inputs(directory: Path, *, validation_fraction: float = 0.0,
+                         split_seed: int = 42) -> TraceDataset:
     from training.preprocessing.loading import load_dataset
     from training.preprocessing.store import DATABASE_NAME
 
     if (directory / DATABASE_NAME).exists():
-        return load_dataset(directory)
+        return load_dataset(directory, validation_fraction=validation_fraction, split_seed=split_seed)
 
     from training.preprocessing.store import source_validation_version
 
     return TraceDataset.prepare(directory,
         boundary=lambda raw, ascension: boundary_projection(raw, ascension=ascension),
         admission=lambda row, records: validate_trace_admission(directory, row, records),
-        validation_version=source_validation_version())
+        validation_version=source_validation_version(),
+        validation_fraction=validation_fraction, split_seed=split_seed)
 
 
 def validated_trace_steps(row: dict[str, Any], records: list[dict[str, Any]]) -> tuple[

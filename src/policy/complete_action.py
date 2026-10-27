@@ -9,7 +9,11 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from encoding.compilation import compile_inference_function, compile_training_function
+from encoding.compilation import (
+    compile_inference_function,
+    compile_training_function,
+    inference_input,
+)
 from encoding.swiglu import swiglu
 from game.action_structure import ACTION_SYMBOLS, ActionStructure
 from game.observation import ProtocolError
@@ -17,6 +21,19 @@ from policy.tensor_batching import _pad_rows
 
 ActionRole = Literal['operation', 'source', 'target', 'selected', 'stop', 'tool', 'x', 'y']
 ROLES: tuple[ActionRole, ...] = ('operation', 'source', 'target', 'selected', 'stop', 'tool', 'x', 'y')
+
+
+def _inference_query_input(value: Tensor, axes: tuple[int, ...], *,
+                           object_axis: int | None = None) -> Tensor:
+    """Keep cheap singleton/empty query-head graphs instead of computing dummy rows.
+
+    Other variable sizes retain the shared minimal padding, including singleton
+    object/candidate axes. Empty objects can then skip read attention altogether.
+    """
+    dynamic = tuple(axis for axis in axes
+                    if not (axis == 0 and value.shape[axis] == 1)
+                    and not (axis == object_axis and value.shape[axis] == 0))
+    return inference_input(value, dynamic)
 
 
 @dataclass(frozen=True)
@@ -150,12 +167,22 @@ class ConditionalActionHead(nn.Module):
         assert weight is not None and bias is not None
         key, value = F.linear(objects, weight[dimension:], bias[dimension:]).chunk(2, dim=-1)
         shape = (len(query), raw_objects.shape[1], heads, dimension // heads)
-        return (query, table, key.reshape(shape).transpose(1, 2),
-                value.reshape(shape).transpose(1, 2), self.score_key(table))
+        # Materialize head-major K/V once here, rather than copying transposed
+        # views at every subsequent compiled read boundary.
+        return (query, table, key.reshape(shape).transpose(1, 2).contiguous(),
+                value.reshape(shape).transpose(1, 2).contiguous(), self.score_key(table))
 
     def prepare_batch(self, context: Tensor, raw_objects: Tensor) -> tuple[Tensor, ...]:
         function = (self._inference_prepare if not self.training and not torch.is_grad_enabled()
                     else None) or self._prepare_batch
+        if function is self._inference_prepare:
+            count, objects = raw_objects.shape[:2]
+            query, table, key, value, score_keys = function(
+                _inference_query_input(context, (0,)),
+                _inference_query_input(raw_objects, (0, 1), object_axis=1))
+            width = len(ACTION_SYMBOLS) + objects
+            return (query[:count], table[:count, :width], key[:count, :, :objects],
+                    value[:count, :, :objects], score_keys[:count, :width])
         return function(context, raw_objects)
 
     def _read_batch(self, query: Tensor, key: Tensor, value: Tensor,
@@ -182,6 +209,14 @@ class ConditionalActionHead(nn.Module):
                    valid: Tensor, roles: Tensor) -> Tensor:
         function = (self._inference_read if not self.training and not torch.is_grad_enabled()
                     else None) or self._read_batch
+        if function is self._inference_read:
+            count = len(query)
+            return function(
+                _inference_query_input(query, (0,)),
+                _inference_query_input(key, (0, 2), object_axis=2),
+                _inference_query_input(value, (0, 2), object_axis=2),
+                _inference_query_input(valid, (0, 1), object_axis=1),
+                _inference_query_input(roles, (0,)))[:count]
         return function(query, key, value, valid, roles)
 
     def _scores_batch(self, query: Tensor, candidate_keys: Tensor) -> Tensor:
@@ -191,11 +226,18 @@ class ConditionalActionHead(nn.Module):
     def scores_batch(self, query: Tensor, candidate_keys: Tensor) -> Tensor:
         function = (self._inference_score if not self.training and not torch.is_grad_enabled()
                     else None) or self._scores_batch
+        if function is self._inference_score:
+            count, candidates = candidate_keys.shape[:2]
+            return function(_inference_query_input(query, (0,)),
+                            _inference_query_input(candidate_keys, (0, 1)))[:count, :candidates]
         return function(query, candidate_keys)
 
     def advance_batch(self, query: Tensor, selected: Tensor) -> Tensor:
         function = (self._inference_advance if not self.training and not torch.is_grad_enabled()
                     else None) or self.advance
+        if function is self._inference_advance:
+            return function(_inference_query_input(query, (0,)),
+                            _inference_query_input(selected, (0,)))[:len(query)]
         return function(query, selected)
 
     def read_query(self, query: Tensor, objects: Tensor, role: ActionRole) -> Tensor:
@@ -463,6 +505,15 @@ class CompleteActionEncoder(nn.Module):
                 elif (not self.training and not torch.is_grad_enabled()
                       and self._compiled_inference_stack is not None):
                     stack = self._compiled_inference_stack
-                for i, result in zip(group, stack(raw, role_ids, lengths, padding).unbind(0), strict=True):
+                if stack is self._compiled_inference_stack:
+                    raw = inference_input(raw, (0, 1))
+                    role_ids = inference_input(role_ids, (0, 1))
+                    lengths = inference_input(lengths, (0,), fill=1)
+                    padding = inference_input(padding, (0, 1), fill=1)
+                    # A dummy action must have a readable row and nonzero pool
+                    # denominator. Its summary is discarded before publication.
+                    padding[len(group):, 0] = False
+                results = stack(raw, role_ids, lengths, padding)[:len(group)]
+                for i, result in zip(group, results.unbind(0), strict=True):
                     outputs[i] = result
         return torch.stack([outputs[i] for i in range(len(values))])

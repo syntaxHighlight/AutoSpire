@@ -1,4 +1,5 @@
 import json
+from collections.abc import Iterator
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -18,7 +19,7 @@ from game.observation import Entity, Number, ObservationAdapter, ProtocolError, 
 FIXTURES = Path(__file__).parents[1] / "fixtures/protocol"
 
 
-def snapshots(value):
+def snapshots(value: object) -> Iterator[dict[str, object]]:
     if isinstance(value, dict):
         if value.get("type") == "decision" and "autospire" in value:
             yield value

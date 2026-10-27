@@ -19,6 +19,7 @@ from torch import Tensor, nn
 from torch.export.graph_signature import TensorArgument
 
 from encoding.arrays import batch_arrays
+from encoding.attachment_fusion import prepare_attachment_routing
 from encoding.map_input import scene_map_input
 from encoding.owner_layout import prepare_owner_layout
 from encoding.tensors import LAYOUTS, EntityGroup
@@ -91,6 +92,7 @@ class _ModelGraph(nn.Module):
         self.width = max(layout.interaction_count for layout in self.layouts)
         self.batch = batch_arrays(arrays, model.vocabulary,
                                   max_entities=model.policy_config.max_entities)
+        self.attachment_routing = prepare_attachment_routing(self.layouts, self.batch.mask.shape[1])
         self.record_refs = tuple(layout.record_references for layout in self.layouts)
         self.map_refs = tuple(layout.map_references for layout in self.layouts)
         self.attachment_refs = tuple(layout.attachment_references for layout in self.layouts)
@@ -105,7 +107,7 @@ class _ModelGraph(nn.Module):
                 if isinstance(number, NumberFeatures):
                     self.inputs[f'{kind}__{field}__values'] = number.values
 
-    def forward(self, fields: dict[str, Tensor]) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+    def forward(self, fields: dict[str, Tensor]) -> tuple[Tensor, Tensor, Tensor]:
         groups = {}
         for kind, group in self.batch.groups.items():
             numbers: dict[str, NumberFeatures | DecimalFeatures] = {}
@@ -122,6 +124,7 @@ class _ModelGraph(nn.Module):
         batch = replace(self.batch, groups=groups)
         vectors = self.policy.scene._encode_layout(
             batch, layouts=self.layouts, width=self.width, state_ids=torch.stack([item.block_states for item in self.arrays]),
+            attachment_routing=self.attachment_routing,
             block_ids=nn.utils.rnn.pad_sequence(
                 [item.block_ids for item in self.layouts], batch_first=True),
             record_indices=[item.record_indices for item in self.layouts],
@@ -167,18 +170,16 @@ class _ModelGraph(nn.Module):
                 prefix = (*prefix, item.reference)
             if action.operation == 'select_cards':
                 break
-        value_logits = self.policy.value_head(hidden[0])
-        probabilities = value_logits.float().sigmoid()
-        return (operation_scores, torch.stack(rows), value_logits,
-                probabilities.mean(dim=-1), probabilities.var(dim=-1, correction=0))
+        returns = self.policy.value_head(hidden[0])
+        return operation_scores, torch.stack(rows), returns
 
 
 def _name_nodes(program: torch.export.ExportedProgram) -> None:
     """Make Netron search useful without changing operators or provenance."""
     output = next(node for node in program.graph.nodes if node.op == 'output')
     values = output.args[0]
-    if not isinstance(values, tuple) or len(values) != 5:
-        raise TypeError('model graph requires operation, object, value and probability summaries')
+    if not isinstance(values, tuple) or len(values) != 3:
+        raise TypeError('model graph requires operation, object and remaining-return outputs')
     original_names = tuple(value.name if isinstance(value, torch.fx.Node) else '' for value in values)
     for node in program.graph.nodes:
         if node.op != 'call_function':
@@ -192,8 +193,7 @@ def _name_nodes(program: torch.export.ExportedProgram) -> None:
     renamed = {}
     for value, original_name, name in zip(
         values, original_names, ('operation_logits', 'current_scene_object_logits',
-                                'scene_action_value_logits', 'value_probability_mean',
-                                'value_probability_variance'), strict=True,
+                                'scene_action_returns'), strict=True,
     ):
         if not isinstance(value, torch.fx.Node):
             raise TypeError('model graph outputs must be graph nodes')
@@ -240,12 +240,9 @@ def capture_model_graph(model: SceneTracePolicy, *, example: Sequence[TraceStep]
         'actions': [step.action for step in wrapper.steps],
         'inputs': {key: {'shape': list(value.shape), 'dtype': str(value.dtype)}
                    for key, value in wrapper.inputs.items()},
-        'outputs': ['operation_logits', 'current_scene_object_logits', 'scene_action_value_logits',
-                    'value_probability_mean', 'value_probability_variance'],
-        'value_outputs_per_position': 4,
-        'value_summary': 'Mean and population variance of four sigmoid probabilities; shared '
-                         'backbone and labels make outputs correlated. No calibrated uncertainty '
-                         'interpretation is established.',
+        'outputs': ['operation_logits', 'current_scene_object_logits', 'scene_action_returns'],
+        'value_outputs_per_position': 1,
+        'value_summary': 'Shared scalar expected remaining progress return per Scene/Action.',
         'symbols': SYMBOLS,
         'limitations': [
             'Crystal-sphere scenes in either history or the current decision are unsupported; '

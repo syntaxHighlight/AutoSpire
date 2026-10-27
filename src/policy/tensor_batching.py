@@ -7,6 +7,16 @@ from torch import Tensor, nn
 from torch.autograd.function import FunctionCtx
 
 
+def _pad_batch_rows(value: Tensor, capacity: int) -> Tensor:
+    """Zero-pad the batch axis without a shape-specific MPS padding graph."""
+    missing = capacity - value.shape[0]
+    if missing < 0:
+        raise ValueError('batch capacity cannot truncate rows')
+    if not missing:
+        return value
+    return torch.cat((value, value.new_zeros((missing, *value.shape[1:]))), dim=0)
+
+
 class _PadRowsContext(FunctionCtx):
     lengths: tuple[int, ...]
     dtypes: tuple[torch.dtype, ...]

@@ -14,6 +14,7 @@ from game.numbers import (
     PackedDecimal,
     PackedNumber,
     SemanticNumberEmbedding,
+    ratio_features,
 )
 from game.wire import Availability
 
@@ -83,3 +84,35 @@ def test_missing_numeric_mask_clears_nonfinite_payload_without_mutating_shared_v
     torch.testing.assert_close(storage, original, rtol=0, atol=0, equal_nan=True)
     for parameter, other in zip(module.parameters(), reference.parameters(), strict=True):
         torch.testing.assert_close(parameter.grad, other.grad, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize('length', [0, 1, 11, 37])
+def test_ratio_mask_preserves_availability_clipping_and_integer_sources(length: int) -> None:
+    numerator_values = [0, 1, -1, 50, -50, 17, 17, 0, 0, 17, 17]
+    denominator_values = [8, 2, 2, 2, 2, 0, -3, 8, 8, 0, 0]
+    numerator_status = [Availability.KNOWN] * 7 + [Availability.UNKNOWN,
+                         Availability.NOT_APPLICABLE] + [Availability.KNOWN] * 2
+    denominator_status = [Availability.KNOWN] * 9 + [Availability.UNKNOWN,
+                           Availability.NOT_APPLICABLE]
+    expected_rows = [[0., 1.], [.5, 1.], [-.5, 1.], [4., 1.], [-4., 1.],
+                     [0., 0.], [0., 0.], [0., 0.], [0., 0.], [0., 0.], [0., 0.]]
+    indices = [index % len(numerator_values) for index in range(length)]
+    codec = NumberCodec(1.)
+    numerator = codec.features(
+        [numerator_values[index] if numerator_status[index] == Availability.KNOWN else None
+         for index in indices], [numerator_status[index] for index in indices])
+    denominator = codec.features(
+        [denominator_values[index] if denominator_status[index] == Availability.KNOWN else None
+         for index in indices], [denominator_status[index] for index in indices])
+    original_numerator = numerator.values.clone()
+    original_denominator = denominator.values.clone()
+
+    actual = ratio_features(numerator, denominator)
+
+    expected = torch.tensor([expected_rows[index] for index in indices],
+                            dtype=torch.float32).reshape(length, 2)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert actual.dtype == torch.float32
+    assert numerator.values.dtype == denominator.values.dtype == torch.int64
+    torch.testing.assert_close(numerator.values, original_numerator, rtol=0, atol=0)
+    torch.testing.assert_close(denominator.values, original_denominator, rtol=0, atol=0)

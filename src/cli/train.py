@@ -20,7 +20,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         from monitoring.tracking import launch_dashboard
 
         launch_dashboard(project=args.trackio_project, directory=args.trackio_directory,
-                         port=args.dashboard_port)
+                         host=args.dashboard_host, port=args.dashboard_port)
         return 0
     apply_mps_environment(args)
     if args.inspect and not args.export_only:
@@ -35,7 +35,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.analyze, args.measure, args.evaluate, args.inspect,
         ))
         with training_dashboard(enabled=live_dashboard, project=args.trackio_project,
-                                directory=args.trackio_directory, port=args.dashboard_port,
+                                directory=args.trackio_directory, host=args.dashboard_host,
+                                port=args.dashboard_port,
                                 message=ui.log):
             try:
                 with data_jit_mode(args.data_jit):
@@ -81,7 +82,9 @@ def run(args: argparse.Namespace, ui: TrainingUI) -> int | Path:
         ui.log('尚无训练清单：使用协议和静态目录词表检查模型。')
     else:
         ui.stage('准备并校验训练轨迹')
-        inputs = prepare_trace_inputs(args.dataset)
+        inputs = (prepare_trace_inputs(args.dataset, validation_fraction=args.validation_fraction,
+                                       split_seed=args.split_seed)
+                  if args.validation_fraction else prepare_trace_inputs(args.dataset))
     if args.catalog:
         catalog = json.loads(Path(args.catalog).read_text())
         vocabulary = inputs.vocabulary.with_catalog(catalog)

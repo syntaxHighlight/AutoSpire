@@ -6,10 +6,12 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
-from encoding.arrays import ArraySceneInput
+from encoding.arrays import ArrayNumber, ArraySceneInput
 from encoding.scene_input import ATTACHMENT_RELATIONS
+from encoding.subject_relations import CONTENT_RELATIONS, SubjectRelationLayout
 from encoding.tensors import Vocabulary
 from game.observation import ProtocolError
+from game.wire import Availability
 
 ATTACHMENT_TYPES = tuple(ATTACHMENT_RELATIONS)
 _ATTACHMENT_OWNERS = {
@@ -38,7 +40,6 @@ class OwnerLayout:
     main_indices: Tensor
     levels: tuple[AttachmentLevel, ...]
     token_owners: Tensor
-    relations: Tensor
     block_ids: Tensor
     context_index: int
     record_indices: Tensor
@@ -47,6 +48,7 @@ class OwnerLayout:
     record_references: tuple[str, ...]
     map_references: tuple[str, ...]
     attachment_references: tuple[str, ...]
+    subject_relations: SubjectRelationLayout
 
     @property
     def interaction_count(self) -> int:
@@ -77,8 +79,11 @@ def prepare_owner_layout(
     owned_by = vocabulary.relations.index('owned_by')
     edges = item.relations.tolist()
     owners: dict[int, int] = {}
-    global_edges = []
+    candidates: set[int] = set()
+    content: dict[str, list[tuple[int, int]]] = {kind: [] for kind in CONTENT_RELATIONS}
+    map_edges: list[tuple[int, int]] = []
     for source, kind, target in edges:
+        relation = vocabulary.relations[kind]
         if source in attachments and kind in ownership:
             if kind != vocabulary.relations.index(ATTACHMENT_RELATIONS[kinds[source]]):
                 raise ProtocolError('attachment has an invalid typed owner')
@@ -94,8 +99,26 @@ def prepare_owner_layout(
             raise ProtocolError('non-ownership attachment cross-links are unsupported')
         elif kind in ownership:
             raise ProtocolError('ownership relation source must be an attachment')
-        elif kind != owned_by:
-            global_edges.append((source, kind, target))
+        elif kind == owned_by:
+            continue
+        elif relation == 'choice_in':
+            if kinds[source] not in {'choice', 'reward'} or kinds[target] != 'context':
+                raise ProtocolError('choice relation requires the current context')
+        elif relation == 'candidate_for':
+            if kinds[target] != 'prompt':
+                raise ProtocolError('candidate relation requires a prompt')
+            candidates.add(source)
+        elif relation in CONTENT_RELATIONS:
+            allowed_targets = {'choice', 'reward'} if relation == 'offered_by' else {'bundle'}
+            if kinds[source] != 'card' or kinds[target] not in allowed_targets:
+                raise ProtocolError('content relation requires a card and its selectable subject')
+            content[relation].append((source, target))
+        elif relation == 'map_edge':
+            if kinds[source] != 'map_node' or kinds[target] != 'map_node':
+                raise ProtocolError('map relation requires map nodes')
+            map_edges.append((source, target))
+        else:
+            raise ProtocolError('unsupported subject relation')
     if attachments != owners.keys():
         raise ProtocolError('attachment requires exactly one typed owner')
     depths: dict[int, int] = {}
@@ -115,7 +138,13 @@ def prepare_owner_layout(
         for child in reversed(chain):
             if child not in depths:
                 depths[child] = depths[owners[child]] + 1
-    mains = [index for index in range(len(item.references)) if index not in attachments]
+    # Choice/reward/bundle subjects receive completed card instances, including
+    # their effects and attributes. Keep a source row only when the full legal
+    # space can address it independently or it is itself an active candidate.
+    folded = {source for pairs in content.values() for source, _ in pairs
+              if item.references[source] not in required and source not in candidates}
+    mains = [index for index in range(len(item.references))
+             if index not in attachments and index not in folded]
     main_positions = {raw: index for index, raw in enumerate(mains)}
     contexts = [index for index in mains if kinds[index] == 'context']
     if len(contexts) != 1:
@@ -149,11 +178,32 @@ def prepare_owner_layout(
 
     records, record_refs = routed(item.record_indices)
     maps, map_refs = routed(item.map_indices)
+    coordinates: dict[int, tuple[int, int]] = {}
+    if map_edges:
+        group = item.groups['map_node']
+        row_values, columns = group.numbers['row'], group.numbers['col']
+        if not isinstance(row_values, ArrayNumber) or not isinstance(columns, ArrayNumber):
+            raise ProtocolError('map coordinates require integers')
+        for index, row, column, row_status, column_status in zip(
+            group.locations.tolist(), row_values.values.tolist(), columns.values.tolist(),
+            row_values.status.tolist(), columns.status.tolist(), strict=True,
+        ):
+            if row_status != int(Availability.KNOWN) or column_status != int(Availability.KNOWN):
+                raise ProtocolError('map topology requires known coordinates')
+            coordinates[index] = (row, column)
+    subject_relations = SubjectRelationLayout(
+        torch.tensor(sorted(candidates), dtype=torch.int64),
+        tuple(torch.tensor([source for source, _ in content[kind]], dtype=torch.int64)
+              for kind in CONTENT_RELATIONS),
+        tuple(torch.tensor([target for _, target in content[kind]], dtype=torch.int64)
+              for kind in CONTENT_RELATIONS),
+        torch.tensor([source for source, _ in map_edges], dtype=torch.int64),
+        torch.tensor([coordinates[target] for _, target in map_edges],
+                     dtype=torch.int64).reshape(-1, 2),
+    )
     return OwnerLayout(
         item.references, torch.tensor(mains, dtype=torch.int64), tuple(levels),
         torch.arange(len(mains)),
-        torch.tensor([(main_positions[source], kind, main_positions[target])
-                      for source, kind, target in global_edges], dtype=torch.int64).reshape(-1, 3),
         item.block_ids[mains], main_positions[contexts[0]], records, maps,
-        torch.empty(0, dtype=torch.int64), record_refs, map_refs, (),
+        torch.empty(0, dtype=torch.int64), record_refs, map_refs, (), subject_relations,
     )

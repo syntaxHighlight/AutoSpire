@@ -6,7 +6,7 @@ from monitoring.tracking import TrackingRun
 from training.evaluation import EvaluationReport
 
 _LEARNING = frozenset({
-    'train/action_loss', 'train/value_loss', 'train/teacher_forced_choice_accuracy',
+    'train/action_loss', 'train/value_loss', 'train/weighted_policy_loss', 'train/teacher_forced_choice_accuracy',
     'train/teacher_forced_action_accuracy',
 })
 _OPTIMIZATION = {'train/loss': 'optimization/weighted_loss',
@@ -22,7 +22,7 @@ def log_training_metrics(tracking: TrackingRun, metrics: Mapping[str, float], *,
     learning: dict[str, object] = {}
     system: dict[str, object] = {'progress/updates': step}
     for key, value in metrics.items():
-        if key in _LEARNING or key.startswith('optimizer/'):
+        if key in _LEARNING or key.startswith(('optimizer/', 'collapse/')):
             learning[key] = value
         elif key in _OPTIMIZATION:
             learning[_OPTIMIZATION[key]] = value
@@ -39,20 +39,23 @@ def log_training_metrics(tracking: TrackingRun, metrics: Mapping[str, float], *,
 
 
 def log_evaluation_progress(tracking: TrackingRun, report: EvaluationReport, *,
-                            step: int, epoch: int, round_index: int = 1) -> None:
+                            step: int, epoch: int, round_index: int = 1,
+                            ascension: int | None = None) -> None:
     """Publish game completions without inventing optimization updates."""
     metrics = report.metrics()
+    difficulty = f'a{ascension}/' if ascension is not None else ''
+    prefix = f'evaluation_progress/{difficulty}'
     progress: dict[str, object] = {
-        f'evaluation_progress/{key}': metrics[key]
+        f'{prefix}{key}': metrics[key]
         for key in ('games', 'victory', 'death', 'timeout', 'engine_error')
     }
-    progress.update({'evaluation_progress/expected_games': report.expected_games,
-                     'evaluation_progress/checkpoint_update': step,
-                     'evaluation_progress/epoch': epoch,
-                     'evaluation_progress/round': round_index})
+    progress.update({f'{prefix}expected_games': report.expected_games,
+                     f'{prefix}checkpoint_update': step,
+                     f'{prefix}epoch': epoch,
+                     f'{prefix}round': round_index})
     tracking.log_system(progress)
     if report.complete:
-        name = (f'evaluation/{report.identity[:12]}/epoch-{epoch:04d}/'
+        name = (f'evaluation/{report.identity[:12]}/{difficulty}epoch-{epoch:04d}/'
                 f'round-{round_index:04d}/games')
         tracking.log_table(name, columns=(
             'character', 'seed', 'outcome', 'actions', 'seconds', 'act_reached',
@@ -65,9 +68,22 @@ def log_evaluation_progress(tracking: TrackingRun, report: EvaluationReport, *,
 
 def log_evaluation_summary(tracking: TrackingRun, metrics: Mapping[str, float], *,
                            suite: str, step: int, epoch: int, complete: bool,
-                           round_index: int = 1) -> None:
+                           round_index: int = 1, ascension: int | None = None) -> None:
+    # Suite metrics contain only difficulty-prefixed members, never mixed rates.
+    difficulties = dict.fromkeys(key.split('/')[0] for key in metrics
+                                 if key.split('/')[0] in {f'a{i}' for i in range(11)})
+    if difficulties:
+        for difficulty in difficulties:
+            prefix = difficulty + '/'
+            log_evaluation_summary(
+                tracking, {key.removeprefix(prefix): value for key, value in metrics.items()
+                           if key.startswith(prefix)}, suite=suite, step=step, epoch=epoch,
+                complete=complete, round_index=round_index, ascension=int(difficulty[1:]))
+        return
+    difficulty = f'a{ascension}/' if ascension is not None else ''
+    label = f' · A{ascension}' if ascension is not None else ''
     if complete:
-        tracking.log({f'evaluation/{suite[:12]}/{key}': metrics[key]
+        tracking.log({f'evaluation/{suite[:12]}/{difficulty}{key}': metrics[key]
                       for key in _EVALUATION_CURVES if key in metrics}, step=step)
     rate = metrics.get('macro_win_rate')
     rate_text = f'{rate:.1%}' if rate is not None else 'unavailable'
@@ -88,9 +104,10 @@ def log_evaluation_summary(tracking: TrackingRun, metrics: Mapping[str, float], 
                      for index, value in enumerate(values)]
         games = str(int(metrics[character + '/games']))
         character_lines.append('| ' + ' | '.join([character.upper(), games, *formatted]) + ' |')
-    name = f'evaluation/{suite[:12]}/epoch-{epoch:04d}/round-{round_index:04d}/summary'
+    name = (f'evaluation/{suite[:12]}/{difficulty}epoch-{epoch:04d}/'
+            f'round-{round_index:04d}/summary')
     tracking.log_report(name, (
-        f'# Autonomous evaluation · round {round_index} · epoch {epoch}\n\n'
+        f'# Autonomous evaluation{label} · round {round_index} · epoch {epoch}\n\n'
         f'- Checkpoint update: {step}\n'
         f'- Suite: `{suite}`\n'
         f'- Complete: {complete}\n'
@@ -111,10 +128,20 @@ def log_evaluation_summary(tracking: TrackingRun, metrics: Mapping[str, float], 
 def log_monitoring_guide(tracking: TrackingRun) -> None:
     tracking.log_report('monitoring/guide', (
         '# Training dashboard\n\n'
-        '- **Metrics / train**: action CE, value BCE and batch teacher-forced accuracy.\n'
+        '- **Metrics / train**: action CE, configured value loss and batch teacher-forced accuracy.\n'
         '- **Metrics / optimization and optimizer**: weighted loss, pre-clipping '
         'gradient norm and learning rates.\n'
-        '- **Metrics / evaluation**: overall win rate, mean cumulative floor reached '
+        '- **Metrics / collapse**: source/target candidate counts, near-flat logits, '
+        'first-candidate argmax, accuracy above uniform chance and normalized entropy '
+        'every 20 successful updates, using existing teacher-forced logits. '
+        'Only ordinary conditional heads with at least two legal candidates count; '
+        'Crystal, operation and multiselect heads are excluded. Near-flat means '
+        'max(logit)-min(logit) <= 1e-5 in FP32. Nonfinite rows are counted separately '
+        'and excluded from ratios; empty roles only report count=0.\n'
+        '- **Metrics / validation**: epoch-end action CE, value errors, teacher-forced '
+        'choice accuracy and decoded action accuracy on held-out game seeds. '
+        'This diagnostic does not update model weights.\n'
+        '- **Metrics / evaluation**: per-difficulty win rate, mean cumulative floor reached '
         'and mean bosses defeated for completed autonomous evaluation suites.\n'
         '- **System Metrics**: update performance, workload, memory and live '
         'evaluation completion counts, using wall time. No heartbeat is collected.\n'
@@ -126,7 +153,7 @@ def log_monitoring_guide(tracking: TrackingRun) -> None:
         'an action is correct when all its non-forced choices are correct. '
         'This is neither held-out validation nor free-decoding accuracy. '
         'Batches with no eligible choices omit accuracy instead of reporting zero.\n\n'
-        'Action CE is averaged over effective complete actions. Value BCE is '
+        'Action CE is averaged over effective complete actions. The configured value loss is '
         'averaged over labeled trajectories after averaging their positions. '
         'Weighted loss combines the two configured objectives. Update time '
         'excludes subsequent logging, checkpoint saving and autonomous evaluation; '

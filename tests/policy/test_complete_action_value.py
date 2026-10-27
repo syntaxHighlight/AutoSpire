@@ -29,33 +29,34 @@ def test_terminal_evidence_needs_no_terminal_vocabulary_and_no_extra_history() -
     changed = model.supervise(model.encode([[step, terminal(False)]]))
     assert short.value_count == 1
     assert short.value_position_count == 2
-    assert len(short.value_logits[0]) == 2
-    assert short.value_logits[0].shape == (2, 4)
-    torch.testing.assert_close(short.value_logits[0], changed.value_logits[0])
+    assert len(short.value_predictions[0]) == 2
+    assert short.value_predictions[0].shape == (2,)
+    torch.testing.assert_close(short.value_predictions[0], changed.value_predictions[0])
     torch.testing.assert_close(short.scores.logits, changed.scores.logits)
 
 
-def test_value_bce_averages_positions_then_labelled_trajectories() -> None:
+def test_value_huber_averages_positions_then_labelled_trajectories() -> None:
     model, step = selection()
     result = model.supervise(model.encode([
         [step, terminal(True)], [step, step, step, terminal(False)], [step],
     ]))
     assert result.value_count == 2
     assert result.value_position_count == 8
-    assert tuple(len(row) for row in result.value_logits) == (2, 6)
-    assert tuple(tuple(row.shape) for row in result.value_logits) == ((2, 4), (6, 4))
-    assert result.value_targets == (1.0, 0.0)
+    assert tuple(len(row) for row in result.value_predictions) == (2, 6)
+    assert tuple(tuple(row.shape) for row in result.value_predictions) == ((2,), (6,))
+    assert tuple(row[0].item() for row in result.return_targets) == (1.0, 0.0)
     expected = torch.stack([
-        F.binary_cross_entropy_with_logits(logits, torch.full_like(logits, target))
-        for logits, target in zip(result.value_logits, result.value_targets, strict=True)
+        F.huber_loss(logits, target)
+        for logits, target in zip(result.value_predictions, result.return_targets, strict=True)
     ]).mean()
     torch.testing.assert_close(result.value_loss, expected)
 
 
 @pytest.mark.parametrize('amp', [False, True])
 @pytest.mark.parametrize('checkpointed', [False, True])
+@pytest.mark.parametrize('value_loss_kind', ['huber', 'mse'])
 def test_value_supervision_matches_separate_predictions_and_gradients(
-    amp: bool, checkpointed: bool,
+    amp: bool, checkpointed: bool, value_loss_kind: str,
 ) -> None:
     model, step = selection()
     model.train()
@@ -64,19 +65,20 @@ def test_value_supervision_matches_separate_predictions_and_gradients(
     reference.set_activation_checkpointing(checkpointed)
     rows = [[step, terminal(True)], [step, step, step, terminal(False)], [step]]
     with torch.autocast('cpu', dtype=torch.bfloat16) if amp else nullcontext():
-        result = model.supervise(model.encode(rows))
+        result = model.supervise(model.encode(rows), value_loss_kind=value_loss_kind)
         predictions = reference.predict_values(reference.encode(rows))
         expected = torch.stack([
-            F.binary_cross_entropy_with_logits(prediction.logits,
-                                               torch.full_like(prediction.logits, target))
+            (F.huber_loss(prediction.values, torch.full_like(prediction.values, target))
+             if value_loss_kind == 'huber' else
+             0.5 * F.mse_loss(prediction.values, torch.full_like(prediction.values, target)))
             for prediction, target in zip(predictions[:2], (1.0, 0.0), strict=True)
         ]).mean()
     assert result.value_count == 2
     assert result.value_position_count == 8
     atol, rtol = (0.003, 0.03) if amp else (3e-6, 3e-5)
     torch.testing.assert_close(result.value_loss, expected, atol=atol, rtol=rtol)
-    for logits, prediction in zip(result.value_logits, predictions[:2], strict=True):
-        torch.testing.assert_close(logits, prediction.logits, atol=atol, rtol=rtol)
+    for logits, prediction in zip(result.value_predictions, predictions[:2], strict=True):
+        torch.testing.assert_close(logits, prediction.values, atol=atol, rtol=rtol)
     actual_gradients = torch.autograd.grad(result.value_loss, tuple(model.parameters()),
                                           allow_unused=True)
     expected_gradients = torch.autograd.grad(expected, tuple(reference.parameters()),
@@ -91,18 +93,23 @@ def test_value_predictions_cannot_read_future_scene() -> None:
     model, step = selection()
     short = model.supervise(model.encode([[step, terminal(True)]]))
     longer = model.supervise(model.encode([[step, step, terminal(True)]]))
-    torch.testing.assert_close(short.value_logits[0], longer.value_logits[0][:2])
+    torch.testing.assert_close(short.value_predictions[0], longer.value_predictions[0][:2])
 
 
-def test_unlabelled_and_pending_history_exposes_four_probability_predictions() -> None:
+def test_supervision_rejects_unknown_value_loss_kind_without_return_labels() -> None:
+    model, step = selection()
+    with pytest.raises(ValueError, match='value loss kind'):
+        model.supervise(model.encode([[step]]), value_loss_kind='mae')
+
+
+def test_unlabelled_and_pending_history_exposes_scalar_returns() -> None:
     from dataclasses import replace
 
     model, step = selection()
     complete = model.predict_values(model.encode([[step]]))[0]
     pending = model.predict_values(model.encode([[replace(step, action=None)]]))[0]
-    assert complete.logits.shape == (2, 4)
-    assert pending.logits.shape == (1, 4)
-    torch.testing.assert_close(pending.logits, complete.logits[:1])
-    assert complete.mean.shape == complete.variance.shape == (2,)
-    assert torch.all((complete.variance >= 0) & (complete.variance <= 0.25))
-    assert torch.all((complete.mean >= 0) & (complete.mean <= 1))
+    assert complete.values.shape == (2,)
+    assert pending.values.shape == (1,)
+    torch.testing.assert_close(pending.values, complete.values[:1])
+    assert complete.values.dtype == torch.float32
+    assert torch.isfinite(complete.values).all()

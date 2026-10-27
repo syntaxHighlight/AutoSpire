@@ -62,7 +62,7 @@ def test_cli_trains_and_resumes_direct_sql_without_sources(
     assert main(args + ['--set', 'training.epochs=1']) == 0
     checkpoint = output / 'checkpoints' / 'trace-latest.pt'
     first = torch.load(checkpoint, weights_only=True, map_location='cpu')
-    assert first['version'] == 'scene-trace-training-v7'
+    assert first['version'] == 'scene-trace-training-v9'
     assert first['epoch'] == 1 and first['global_updates'] == 2
     assert first['phase'] == 'training' and first['position'] == 0
     assert len(first['optimizers']) == 2
@@ -112,7 +112,9 @@ def test_analysis_loads_prepared_dataset_and_checks_catalog(
     inputs = TraceDataset(((), ()), (0, 1), (), vocabulary, 'prepared-fixture')
     calls: list[Path] = []
 
-    def load(directory: Path) -> TraceDataset:
+    def load(directory: Path, *, validation_fraction: float = 0.0,
+             split_seed: int = 42) -> TraceDataset:
+        assert validation_fraction == 0.0 and split_seed == 42
         calls.append(directory)
         return inputs
 
@@ -133,3 +135,32 @@ def test_analysis_does_not_ignore_unfinished_preprocessing(tmp_path: Path) -> No
     (tmp_path / 'preprocessing.sqlite3').touch()
     with pytest.raises(ValueError, match='preprocessing SQL schema'):
         main(['--set', f'data.dataset={tmp_path}', '--analyze'])
+
+
+def test_prepared_cli_holdout_reaches_real_validation_and_logs_metrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cohort = make_cohort(tmp_path)
+    monkeypatch.setattr(batch, 'run_worker', cohort.replay)
+    monkeypatch.setattr(batch, '_cpu_pool', lambda workers: ThreadPool(workers))
+    batch.run(cohort.config)
+    output = tmp_path / 'holdout-training'
+    overrides = {
+        'data.dataset': str(cohort.config.output), 'output.directory': str(output),
+        'data.catalog': '', 'data.validation_fraction': 0.05, 'data.split_seed': 42,
+        'runtime.cpu_threads': 1, 'model.scene.width': 8, 'model.scene.heads': 2,
+        'model.trace.sdpa.heads': 2, 'model.scene.layers': 1, 'model.trace.layers': 1,
+        'model.scene.summary_tokens': 2, 'evaluation.enabled': False,
+        'logging.tensorboard': False, 'logging.trackio': False,
+    }
+    args = [token for key, value in overrides.items()
+            for token in ('--set', f'{key}={json.dumps(value)}')]
+    assert main(args) == 0
+    report = json.loads((output / 'bootstrap-metrics.json').read_text())
+    assert report['train_runs'] == report['validation_runs'] == 1
+    heldout = report['epochs'][0]['validation']
+    assert math.isfinite(heldout['action_loss']) and heldout['effective_actions'] > 0
+    membership = json.loads((output / 'dataset-split.json').read_text())
+    assert {row['seed_hash'] for row in membership['train']}.isdisjoint(
+        row['seed_hash'] for row in membership['validation'])
+    assert membership['validation_fraction'] == 0.05

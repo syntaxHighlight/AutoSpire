@@ -190,13 +190,18 @@ Trackio 数据保存在本地。`--status` 不加载模型，也不能单凭快�
 按一次 Ctrl+C，训练会等当前累计更新完成并保存后退出；再按一次则立即停止。续训会使用最近的完整检查点。
 如果评估中断，已完成的游戏会保留结果，未完成的游戏会按原角色和种子重跑。
 
-默认每个 epoch 后评估五角色各十局 A0，四个引擎并发；通过 `evaluation.workers` 调整并发数。
-单独评估已有检查点：
+默认每个 epoch 后评估五角色各十局 A0，四个引擎并发；通过 `evaluation.engine_workers` 调整并发数。
+20m 示例使用 `evaluation.ascensions: [0, 5, 10]`，每轮依次评估三个难度，每个难度50局，
+并分别报告胜率与进度。保留单难度 `evaluation.ascension`，两字段不能同时配置。
+
+手动评估已有第四个 epoch 的检查点，写入独立输出目录：
 
 ```sh
-uv run --project . python -m cli.train --config configs/train/scene-trace.yaml --evaluate \
-  --checkpoint .local/training/scene-trace/checkpoints/trace-epoch-0001.pt
+uv run --project . python -m cli.train --config configs/train/scene-trace-20m.yaml --evaluate \
+  --checkpoint .local/training/scene-trace-20m-v15-merged/checkpoints/trace-epoch-0004.pt \
+  --set output.directory=.local/evaluations/scene-trace-20m-v15-a0-a5-a10
 ```
 
-每局结果保存在输出目录的 `evaluations/` 中。超时和引擎错误也计入胜率的分母，因此查看胜率时需要同时查看异常数。
+评估只读取检查点权重，不更新模型；重复命令会复用相同评估的已完成游戏。
+每个难度的逐局结果分别保存在输出目录的 `evaluations/` 中。超时和引擎错误也计入胜率的分母，因此查看胜率时需要同时查看异常数。
 目前尚未验证完整训练效果或正式 50 局胜率。配置细节、资源测量、输出文件和验证范围见[训练参考](../reference/training.md)。

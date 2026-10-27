@@ -88,8 +88,10 @@ def workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     return source, output, args
 
 
+@pytest.mark.parametrize('backend', ['process', 'thread'])
 def test_low_budget_prefetch_preserves_training_weights(
     workflow: tuple[Path, Path, list[str]],
+    backend: str,
 ) -> None:
     _, output, args = workflow
     reduced = args + ['--set', 'training.epochs=1',
@@ -104,6 +106,7 @@ def test_low_budget_prefetch_preserves_training_weights(
     prefetched_output = output.with_name('prefetched')
     assert train.main(reduced + ['--set', f'output.directory={prefetched_output}',
         '--set', 'training.loader.workers=1',
+        '--set', f'training.loader.backend={backend}',
                                  '--set', 'training.loader.prefetch_batches=1']) == 0
     prefetched = torch.load(prefetched_output / 'checkpoints/trace-latest.pt', weights_only=True)
     assert baseline['global_updates'] == prefetched['global_updates'] == 2
@@ -190,7 +193,7 @@ def test_interrupted_games_resume_before_training_and_preserve_global_update_ste
     checkpoint = output / 'checkpoints' / 'trace-latest.pt'
     interrupted = torch.load(checkpoint, weights_only=True)
     assert interrupted['phase'] == 'games'
-    assert interrupted['signature']['workflow'] == 'all-trajectories-policy-value-v1'
+    assert interrupted['signature']['workflow'] == 'progress-return-advantage-v1'
     assert interrupted['epoch'] == 0
     assert interrupted['position'] == 2
     assert interrupted['global_updates'] == interrupted['updates'] == 1
@@ -322,6 +325,7 @@ def test_independent_evaluate_uses_requested_epoch_checkpoint_without_training(
     # A second independent invocation reads persisted games without launching any engine.
     assert train.main(args + ['--evaluate', '--checkpoint', str(checkpoint)]) == 0
     assert len(games.starts) == 5
+    assert not tuple((output / 'checkpoints').glob('trace-eval-*.pt'))
 
 
 def test_resume_accepts_original_v6_sdpa_checkpoint_and_keeps_optimizer_progress(
@@ -681,6 +685,9 @@ def test_mid_epoch_evaluation_resumes_before_next_update_and_records_both_rounds
     assert partial['phase'] == 'games'
     assert partial['position'] == partial['global_updates'] == 1
     assert partial['evaluation_rounds'] == []
+    snapshot = output / 'checkpoints/trace-eval-epoch-0001-round-0001-step-00000001.pt'
+    first_snapshot = snapshot.read_bytes()
+    assert first_snapshot == checkpoint.read_bytes()
     assert events == ['train', 'games:0001']
     journal, = (output / 'evaluations').glob('*/evaluation.json')
     completed = json.loads(journal.read_text())['results'][0]
@@ -700,6 +707,19 @@ def test_mid_epoch_evaluation_resumes_before_next_update_and_records_both_rounds
     assert row['autonomous_evaluation']['round'] == 2
     assert row['optimizer_updates'] == state['global_updates'] == 2
     assert len(list((output / 'evaluations').glob('*/evaluation.json'))) == 2
+    assert snapshot.read_bytes() == first_snapshot
+    assert sorted(path.name for path in (output / 'checkpoints').glob('trace-eval-*.pt')) == [
+        'trace-eval-epoch-0001-round-0001-step-00000001.pt',
+        'trace-eval-epoch-0001-round-0002-step-00000002.pt',
+    ]
+    final_snapshot = torch.load(
+        output / 'checkpoints/trace-eval-epoch-0001-round-0002-step-00000002.pt',
+        weights_only=True)
+    assert (final_snapshot['epoch'], final_snapshot['evaluation_round'],
+            final_snapshot['position'], final_snapshot['global_updates']) == (0, 2, 2, 2)
+    assert final_snapshot['phase'] == 'games'
+    for name, parameter in state['model'].items():
+        torch.testing.assert_close(parameter, final_snapshot['model'][name], rtol=0, atol=0)
 
 
 def test_completed_mid_epoch_round_is_not_repeated_after_checkpoint_resume(
@@ -858,3 +878,39 @@ def test_independent_evaluation_resumes_pending_round_after_skipped_update(
     before_resume = len(games.starts)
     assert train.main(args + ['--evaluate']) == 0
     assert len(games.starts) - before_resume == 4
+
+
+def test_heldout_partition_is_evaluated_and_persisted_without_training_on_it(
+    workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source, output, args = workflow
+    original = replay.prepare_trace_inputs(source)
+    from dataclasses import replace
+
+    partition = dict(format='autospire-seed-split-v1', fingerprint='fixed-split',
+                     train=[dict(run_hash='train', seed_hash='train-seed')],
+                     validation=[dict(run_hash='heldout', seed_hash='validation-seed')])
+    inputs = replace(original, train=(0,), validation=(1,), partition=partition)
+    monkeypatch.setattr(replay, 'prepare_trace_inputs', lambda directory: inputs)
+    evaluations: list[int] = []
+    # This fixture normally forbids validation; explicitly verify only the held-out
+    # trajectory reaches the evaluator while optimizer updates use the train side.
+    def heldout_evaluate(model: SceneTracePolicy, trajectories: Iterable[tuple[PolicyStep, ...]],
+                         **kwargs: object) -> dict[str, Any]:
+        selected = tuple(trajectories)
+        assert selected == (original.trajectories[1],)
+        model.eval()
+        evaluations.append(len(selected))
+        return dict(loss=1.0, action_loss=1.0, value_loss=0.0, value_count=0,
+                    effective_actions=1, value_metrics={}, by_scene={})
+
+    monkeypatch.setattr(trainer, 'evaluate', heldout_evaluate)
+    assert train.main(args + ['--set', 'evaluation.enabled=false']) == 0
+    report = json.loads((output / 'bootstrap-metrics.json').read_text())
+    assert report['train_runs'] == report['validation_runs'] == 1
+    assert evaluations == [1, 1]
+    assert all(epoch['optimizer_updates'] == 1 and epoch['validation']['loss'] == 1.0
+               for epoch in report['epochs'])
+    assert json.loads((output / 'dataset-split.json').read_text()) == partition
+    checkpoint = torch.load(output / 'checkpoints/trace-latest.pt', weights_only=True)
+    assert checkpoint['signature']['dataset_split'] == 'fixed-split'

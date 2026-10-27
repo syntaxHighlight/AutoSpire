@@ -10,6 +10,7 @@ from torch.nn import functional as F
 from game.observation import ProtocolError
 from policy.complete_action import ROLES, action_role
 from policy.crystal import CrystalHead, CrystalLayout
+from policy.greedy import greedy_argmax
 from policy.tensor_batching import _pad_rows
 
 if TYPE_CHECKING:
@@ -35,10 +36,11 @@ def _pad_inference_rows(rows: Sequence[Tensor], width: int, fill: float = 0.0) -
 
 
 def _choose(probabilities: Tensor, counts: Sequence[int], *, sample: bool,
-            generators: Sequence[torch.Generator | None]) -> list[int]:
+            generators: Sequence[torch.Generator | None],
+            greedy_indices: Tensor | None = None) -> list[int]:
     """Read device results once; independent CPU generators own each stream."""
     if not sample:
-        return list(probabilities.argmax(-1).tolist())
+        return list((probabilities.argmax(-1) if greedy_indices is None else greedy_indices).tolist())
     cpu = probabilities.exp().cpu()
     return [0 if count == 1 else int(torch.multinomial(row[:count], 1, generator=generator))
             for row, count, generator in zip(cpu, counts, generators, strict=True)]
@@ -221,7 +223,9 @@ def decode_actions(model: 'SceneTracePolicy', memory: 'TraceMemory', scenes: Seq
                 logits = _pad_inference_rows(score_rows, capacity, -float('inf'))
             probabilities = F.log_softmax(logits.float(), dim=-1)
             chosen = _choose(probabilities, [len(choices[row]) for row in choosing],
-                             sample=sample, generators=[generators[row] for row in choosing])
+                             sample=sample, generators=[generators[row] for row in choosing],
+                             greedy_indices=None if sample else greedy_argmax(logits, [
+                                 structures[row].greedy_ranks(cursors[row]) for row in choosing]))
             selected_probabilities = probabilities.gather(
                 1, torch.tensor(chosen, device=hidden.device)[:, None]).flatten()
             if choosing == full_rows:

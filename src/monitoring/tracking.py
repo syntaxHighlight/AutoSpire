@@ -104,11 +104,11 @@ def _local_backend(directory: Path) -> TrackioBackend:
     os.environ["TRACKIO_DIR"] = str(directory.resolve())
     for key in _REMOTE_VARIABLES:
         os.environ.pop(key, None)
-    # Trackio must not inherit a remote destination or start a public dashboard.
+    # Trackio must not inherit a remote destination or create a sharing tunnel.
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
     os.environ["GRADIO_ANALYTICS_ENABLED"] = "False"
-    os.environ.setdefault("TRACKIO_PLOT_ORDER", "train/*,evaluation/*,optimization/*,optimizer/*")
+    os.environ.setdefault("TRACKIO_PLOT_ORDER", "train/*,validation/*,evaluation/*,optimization/*,optimizer/*")
     backend = importlib.import_module("trackio")
     if not isinstance(backend, TrackioBackend):
         raise TypeError("installed Trackio does not expose init/show")
@@ -265,14 +265,30 @@ class TrackingRun:
             self._initialized = False
 
 
+def dashboard_url(host: str, port: int) -> str:
+    """Return a browser address, using loopback for wildcard listeners."""
+    if not host or any(character.isspace() for character in host):
+        raise ValueError("dashboard host must be nonempty and contain no whitespace")
+    address = host.removeprefix("[").removesuffix("]")
+    if address == "0.0.0.0":
+        address = "127.0.0.1"
+    elif address == "::":
+        address = "::1"
+    if ":" in address:
+        address = f"[{address}]"
+    return f"http://{address}:{port}"
+
+
 def launch_dashboard(*, project: str = "autospire", directory: Path | str,
-                     port: int = 7860, open_browser: bool = True,
+                     host: str = "127.0.0.1", port: int = 7860, open_browser: bool = True,
                      block_thread: bool = True, backend: TrackioBackend | None = None) -> object:
-    """Explicit, loopback-only dashboard startup; no sharing or remote service."""
+    """Start a dashboard on the configured interface, without a sharing tunnel."""
     if not 1 <= port <= 65535:
         raise ValueError("dashboard port must be between 1 and 65535")
+    dashboard_url(host, port)
     backend = backend or _local_backend(Path(directory))
-    return backend.show(project=project, host="127.0.0.1", server_port=port, share=False,
+    address = host.removeprefix("[").removesuffix("]")
+    return backend.show(project=project, host=address, server_port=port, share=False,
                         open_browser=open_browser, block_thread=block_thread, mcp_server=False)
 
 
@@ -281,10 +297,12 @@ class DashboardHandle(Protocol):
     def close(self) -> None: ...
 
 
-def _dashboard_port_available(port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+def _dashboard_port_available(host: str, port: int) -> bool:
+    address = host.removeprefix("[").removesuffix("]")
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as listener:
         try:
-            listener.bind(("127.0.0.1", port))
+            listener.bind((address, port))
         except OSError:
             return False
     return True
@@ -292,7 +310,7 @@ def _dashboard_port_available(port: int) -> bool:
 
 @contextmanager
 def training_dashboard(*, enabled: bool, directory: Path | str,
-                       project: str = "autospire", port: int = 7860,
+                       project: str = "autospire", host: str = "127.0.0.1", port: int = 7860,
                        message: Callable[[str], None],
                        backend: TrackioBackend | None = None) -> Iterator[None]:
     """Own only the nonblocking dashboard started for this training process."""
@@ -301,18 +319,19 @@ def training_dashboard(*, enabled: bool, directory: Path | str,
         return
     if not 1 <= port <= 65535:
         raise ValueError("dashboard port must be between 1 and 65535")
-    if not _dashboard_port_available(port):
-        message(f"Trackio 看板端口 {port} 不可用，跳过启动；已有服务保持运行。")
+    url = dashboard_url(host, port)
+    if not _dashboard_port_available(host, port):
+        message(f"Trackio 看板地址 {host}:{port} 不可用，跳过启动；已有服务保持运行。")
         yield
         return
     handle: DashboardHandle | None = None
     try:
-        result = launch_dashboard(project=project, directory=directory, port=port,
+        result = launch_dashboard(project=project, directory=directory, host=host, port=port,
                                   open_browser=False, block_thread=False, backend=backend)
         if not isinstance(result, tuple) or not result or not isinstance(result[0], DashboardHandle):
             raise TypeError("Trackio returned an invalid dashboard handle")
         handle = result[0]
-        message(f"Trackio 本地看板：http://127.0.0.1:{port}（随训练退出关闭）")
+        message(f"Trackio 看板：{url}（监听 {host}:{port}，随训练退出关闭）")
     except Exception as exc:
         # Monitoring must not prevent training, including when a port is claimed
         # between our availability check and the third-party server startup.

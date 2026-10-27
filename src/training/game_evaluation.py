@@ -23,10 +23,13 @@ from training.evaluation import (
 )
 
 
-def evaluation_config(args: argparse.Namespace) -> EvaluationConfig:
-    return EvaluationConfig(games_per_character=args.eval_games, ascension=args.eval_ascension,
+def evaluation_config(args: argparse.Namespace, *, ascension: int | None = None) -> EvaluationConfig:
+    """Build one difficulty; suite orchestration supplies ascension explicitly."""
+    return EvaluationConfig(games_per_character=args.eval_games,
+                            ascension=args.eval_ascension if ascension is None else ascension,
                             seed=args.eval_seed, workers=args.eval_workers,
                             batch_size=args.eval_batch_size,
+                            batch_wait_ms=args.eval_batch_wait_ms,
                             decision_mode=args.eval_decision_mode, precision=args.eval_precision,
                             max_actions=args.eval_max_actions, max_seconds=args.eval_timeout,
                             engine_timeout=args.eval_request_timeout)
@@ -52,8 +55,34 @@ def model_identity(model: SceneTracePolicy) -> str:
 def run_games(args: argparse.Namespace, model: SceneTracePolicy, ui: TrainingUI, *,
               epoch: int, engine_identity: str,
               round_index: int = 1, global_step: int | None = None,
+              on_progress: Callable[[EvaluationReport, int], None] | None = None) -> dict[str, Any]:
+    """Evaluate each difficulty independently, retaining single-difficulty journals."""
+    configured = getattr(args, 'eval_ascensions', None)
+    ascensions = configured if configured is not None else [args.eval_ascension]
+    identity = model_identity(model)
+    evaluations = []
+    for ascension in ascensions:
+        def progress(report: EvaluationReport) -> None:
+            if on_progress is not None:
+                on_progress(report, ascension)
+
+        evaluations.append(_run_games(
+            args, model, ui, config=evaluation_config(args, ascension=ascension),
+            identity=identity, epoch=epoch, engine_identity=engine_identity,
+            round_index=round_index, global_step=global_step, on_progress=progress))
+    if len(evaluations) == 1:
+        return evaluations[0]
+    suite = hashlib.sha256(json.dumps([result['suite'] for result in evaluations]).encode()).hexdigest()
+    return dict(metrics={f'a{result["ascension"]}/{key}': value
+                         for result in evaluations for key, value in result['metrics'].items()},
+                complete=all(result['complete'] for result in evaluations), suite=suite,
+                evaluations=evaluations, epoch=epoch, round=round_index, global_step=global_step)
+
+
+def _run_games(args: argparse.Namespace, model: SceneTracePolicy, ui: TrainingUI, *,
+              config: EvaluationConfig, identity: str, epoch: int, engine_identity: str,
+              round_index: int = 1, global_step: int | None = None,
               on_progress: Callable[[EvaluationReport], None] | None = None) -> dict[str, Any]:
-    config = evaluation_config(args)
     if (args.dataset / 'preprocessing.sqlite3').exists():
         from training.preprocessing.loading import read_manifest
 
@@ -72,7 +101,6 @@ def run_games(args: argparse.Namespace, model: SceneTracePolicy, ui: TrainingUI,
                     or any(character not in '0123456789abcdef' for character in value)):
                 raise ValueError(f'invalid training source {key}: expected a SHA-256 identity')
             identities.add(value)
-    identity = model_identity(model)
     effective_config = resolve_evaluation_config(config, model)
     suite = hashlib.sha256((evaluation_config_identity(effective_config)
                             + engine_identity).encode()).hexdigest()
@@ -83,12 +111,13 @@ def run_games(args: argparse.Namespace, model: SceneTracePolicy, ui: TrainingUI,
         destination = legacy_destination.with_name(
             f'epoch-{epoch:04d}-round-{round_index:04d}-step-{global_step:08d}'
             f'-{identity[:12]}-{suite[:12]}')
-    ui.stage(f'自主游玩评估 · epoch {epoch} · 第 {round_index} 轮',
+    ui.stage(f'自主游玩评估 · A{config.ascension} · epoch {epoch} · 第 {round_index} 轮',
              len(config.characters) * config.games_per_character)
 
     def progress(report: EvaluationReport) -> None:
         metrics = report.metrics()
         values: dict[str, object] = {
+            '评估难度': f'A{config.ascension}',
             '评估局数': f'{len(report.results)}/{report.expected_games}',
             '胜 / 负 / 超时 / 引擎错误': ' / '.join(str(int(metrics[key])) for key in (
                 'victory', 'death', 'timeout', 'engine_error')),
@@ -128,7 +157,7 @@ def run_games(args: argparse.Namespace, model: SceneTracePolicy, ui: TrainingUI,
         model.train(was_training)
     if report.complete:
         metrics = report.metrics()
-        ui.log('角色 | 局数 | 胜率 | 平均累计到达层数 | 平均击败 Boss 数')
+        ui.log(f'A{config.ascension} · 角色 | 局数 | 胜率 | 平均累计到达层数 | 平均击败 Boss 数')
         for character in report.characters:
             prefix = character.lower() + '/'
             formatted = []
@@ -139,4 +168,5 @@ def run_games(args: argparse.Namespace, model: SceneTracePolicy, ui: TrainingUI,
             ui.log(' | '.join((character, str(int(metrics[prefix + 'games'])), *formatted)))
     return dict(metrics=report.metrics(), complete=report.complete, suite=suite,
                 results_path=str(destination / 'evaluation.json'), identity=report.identity,
+                ascension=config.ascension,
                 epoch=epoch, round=round_index, global_step=global_step)

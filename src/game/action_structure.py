@@ -25,6 +25,20 @@ ACTION_SYMBOLS = (
 )
 
 
+def _public_command_key(value: object) -> tuple[object, ...]:
+    """Compare public JSON values structurally, including numeric indices."""
+    if value is None:
+        return ('null',)
+    if isinstance(value, dict):
+        return ('object', tuple((key, _public_command_key(item))
+                                for key, item in sorted(value.items())))
+    if isinstance(value, list):
+        return ('array', tuple(_public_command_key(item) for item in value))
+    if isinstance(value, (bool, int, float, str)):
+        return (type(value).__name__, value)
+    raise ProtocolError('invalid public command value')
+
+
 @dataclass(frozen=True)
 class DemonstrationPath:
     tokens: tuple[str, ...]
@@ -106,6 +120,41 @@ class ActionStructure:
                 options.add('finish')
             return tuple(sorted(options))
         return tuple(token for token, _ in self.nodes[cursor.node].edges)
+
+    @cached_property
+    def _greedy_node_ranks(self) -> tuple[tuple[int, ...], ...]:
+        # Keep the serialized tree and cached option/target indices unchanged.
+        # Each branch inherits its least public command, independently of refs.
+        command_order = sorted(range(len(self.commands)), key=lambda index:
+                               _public_command_key(json.loads(self.commands[index][1])))
+        command_ranks = {index: rank for rank, index in enumerate(command_order)}
+        descendants = [0] * len(self.nodes)
+        ranks: list[tuple[int, ...]] = [()] * len(self.nodes)
+        for index in reversed(range(len(self.nodes))):
+            node = self.nodes[index]
+            if node.command is not None:
+                descendants[index] = command_ranks[node.command]
+            elif node.edges:
+                values = [descendants[target] for _, target in node.edges]
+                order = sorted(range(len(values)), key=values.__getitem__)
+                positions = {slot: rank for rank, slot in enumerate(order)}
+                ranks[index] = tuple(positions[slot] for slot in range(len(values)))
+                descendants[index] = min(values)
+        return tuple(ranks)
+
+    def greedy_ranks(self, cursor: ActionCursor) -> tuple[int, ...]:
+        """Stable exact-tie ranks in the unchanged legal option order.
+
+        Ordinary branches compare their minimum public complete command. Card
+        selection compares numeric candidate indices, with finish after objects.
+        """
+        options = self.choices(cursor)
+        if self.candidates is None:
+            return self._greedy_node_ranks[cursor.node]
+        order = sorted(range(len(options)), key=lambda slot: (
+            options[slot] == 'finish', self._candidate_indices.get(options[slot], 0)))
+        positions = {slot: rank for rank, slot in enumerate(order)}
+        return tuple(positions[slot] for slot in range(len(options)))
 
     def advance(self, cursor: ActionCursor, token: str) -> ActionCursor:
         if token not in self.choices(cursor):

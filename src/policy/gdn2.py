@@ -150,7 +150,9 @@ def gdn2_execution_path(device: torch.device) -> str:
     raise ValueError('GDN-2 supports CPU reference or MPS Metal execution')
 
 
-@torch.library.custom_op('autospire::gdn2_packed_wy_forward', mutates_args=())
+# V2 retains only the incoming boundary state per packed chunk.
+# Version both custom-op ABIs so persisted AOT graphs cannot reuse V1 shapes.
+@torch.library.custom_op('autospire::gdn2_packed_wy_forward_v2', mutates_args=())
 def _packed_metal_forward(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: Tensor,
                           write: Tensor, initial: Tensor, descriptors: Tensor,
                           valid_sequences: Tensor, scale: float, chunk: int) -> ForwardResult:
@@ -173,13 +175,13 @@ def _packed_forward_fake(q: Tensor, k: Tensor, v: Tensor, decay: Tensor, erase: 
     _, c, kp, vp = tile_dimensions(q.shape[1], q.shape[-1], v.shape[-1], chunk)
     h, n = q.shape[2], descriptors.shape[0]
     shapes = ((h, n, c, kp), (h, n, c, c), (h, n, c, c),
-              (h, n, c, vp), (h, n, 2, kp, vp))
+              (h, n, c, vp), (h, n, kp, vp))
     prefix, inverse, scores, residual, boundaries = (initial.new_empty(shape) for shape in shapes)
     return (v.new_empty(v.shape, dtype=torch.float32), torch.empty_like(initial),
             prefix, inverse, scores, residual, boundaries)
 
 
-@torch.library.custom_op('autospire::gdn2_packed_wy_backward', mutates_args=())
+@torch.library.custom_op('autospire::gdn2_packed_wy_backward_v2', mutates_args=())
 def _packed_metal_backward(q: Tensor, k: Tensor, v: Tensor, erase: Tensor, write: Tensor,
                            descriptors: Tensor, valid_sequences: Tensor, prefix: Tensor,
                            inverse: Tensor, scores: Tensor, residual: Tensor, boundaries: Tensor,

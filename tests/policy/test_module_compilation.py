@@ -11,7 +11,6 @@ from torch._dynamo import config as dynamo_config
 from torch._functorch import config as aot_config
 
 from encoding.compilation import compile_training_function
-from encoding.tensors import EntityBatch
 from policy.contracts import SYMBOLS
 from policy.scene_trace import SceneTracePolicy, TraceMemory, _Query
 from tests.training.test_value_training import _case
@@ -88,8 +87,8 @@ def test_query_capacity_changes_use_bounded_dynamic_graphs(
                 actual = compiled._batch_candidate_logits(other, other_hidden, queries)
                 for target, observed in zip(expected, actual, strict=True):
                     torch.testing.assert_close(observed, target, rtol=2e-5, atol=2e-6)
-                torch.autograd.backward(torch.cat(expected).sum())
-                torch.autograd.backward(torch.cat(actual).sum())
+                torch.autograd.backward(torch.cat(list(expected)).sum())
+                torch.autograd.backward(torch.cat(list(actual)).sum())
                 torch.testing.assert_close(other_hidden.grad, hidden.grad,
                                            rtol=2e-4, atol=2e-6)
                 for observed, target in zip(copied, raw, strict=True):
@@ -255,44 +254,36 @@ def test_shared_backward_capture_restores_donation_setting(
 @pytest.mark.parametrize('checkpointing', [False, True])
 @pytest.mark.parametrize('amp', [False, True])
 def test_compiled_public_forward_backward_matches_eager(
-    monkeypatch: pytest.MonkeyPatch, aot_compilation: None,
+    aot_compilation: None,
     targets: list[str], checkpointing: bool, amp: bool,
 ) -> None:
     reference, traces = _case()
     compiled = SceneTracePolicy(reference.policy_config)
     compiled.load_state_dict(reference.state_dict())
-    for model in (reference, compiled):
-        model.set_activation_checkpointing(checkpointing)
+    compiled.set_activation_checkpointing(checkpointing)
     compiled.set_compilation_targets(targets)
     with torch.autocast('cpu', dtype=torch.bfloat16, enabled=amp):
         expected = reference.supervise(reference.encode(traces[:1]))
-    bias_shapes: set[tuple[int, ...]] = set()
-    saved_shapes: set[tuple[int, ...]] = set()
-    attention_bias = compiled.scene._attention_bias
-
-    def record_bias(batch: EntityBatch, valid: Tensor, offset: int) -> Tensor:
-        bias = attention_bias(batch, valid, offset)
-        bias_shapes.add(tuple(bias.shape))
-        return bias
-
-    def record_saved(tensor: Tensor) -> Tensor:
-        saved_shapes.add(tuple(tensor.shape))
-        return tensor
-
-    monkeypatch.setattr(compiled.scene, '_attention_bias', record_bias)
-    with (torch.autograd.graph.saved_tensors_hooks(record_saved, lambda tensor: tensor),
-          torch.autocast('cpu', dtype=torch.bfloat16, enabled=amp)):
+    with torch.autocast('cpu', dtype=torch.bfloat16, enabled=amp):
         actual = compiled.supervise(compiled.encode(traces[:1]))
-    if checkpointing:
-        # The quadratic relation bias is recreated inside the original region,
-        # never retained as an input when compiled attention runs within it.
-        assert bias_shapes and bias_shapes.isdisjoint(saved_shapes)
-    torch.testing.assert_close(actual.loss, expected.loss,
-                               rtol=0.03 if amp else 2e-5, atol=0.003 if amp else 1e-6)
-    torch.autograd.backward(expected.loss)
-    torch.autograd.backward(actual.loss)
-    assert compiled.scene.relation_bias.weight.grad is not None
-    assert compiled.scene.relation_bias.weight.grad.abs().sum() > 0
+    assert actual.scores.tokens == expected.scores.tokens
+    assert actual.action_count == expected.action_count
+    assert actual.value_count == expected.value_count
+    for observed, target in zip(actual.return_targets, expected.return_targets, strict=True):
+        torch.testing.assert_close(observed, target)
+    for observed, target in [
+        (actual.scores.logits, expected.scores.logits),
+        (actual.loss, expected.loss), (actual.value_loss, expected.value_loss),
+        *zip(actual.value_predictions, expected.value_predictions, strict=True),
+    ]:
+        torch.testing.assert_close(observed, target,
+                                   rtol=0.03 if amp else 2e-5, atol=0.003 if amp else 1e-6)
+    # Compare checkpointed compilation with the ordinary eager joint backward,
+    # including both task heads and all shared Scene/Trace parameters.
+    torch.autograd.backward(expected.loss + expected.value_loss)
+    torch.autograd.backward(actual.loss + actual.value_loss)
+    attention_gradient = compiled.scene.interaction.layers[0].self_attn.in_proj_weight.grad
+    assert attention_gradient is not None and attention_gradient.abs().sum() > 0
     assert compiled.action_encoder.input.weight.grad is not None
     for (name, parameter), (other_name, other) in zip(
         reference.named_parameters(), compiled.named_parameters(), strict=True,

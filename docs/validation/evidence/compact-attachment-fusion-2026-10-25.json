@@ -1,0 +1,600 @@
+{
+  "date": "2026-10-25",
+  "architecture": "scene-trace-v13",
+  "parameters": 14571821,
+  "formal_training": "remains stopped; old v12 checkpoint update142 retained but not used by new configuration",
+  "configuration": "# Scene/Trace 独立实验；相对路径以项目目录为基准。\n# v13 使用紧凑属性融合，须从头训练；准确参数量以启动报告为准。\ndata:\n  dataset: .local/data/replay-traces-all\n  catalog: data/catalog-24724944.json\noutput:\n  directory: .local/training/scene-trace-20m-v13\n\nmodel:\n  architecture: scene-trace\n  scene:\n    width: 128\n    field_width: auto # 跟随 Scene 宽度。\n    heads: 4\n    layers: 4 # 增加独立层容量；通过动作头健康度监控对象区分能力。\n    repeats: 2 # 重复执行整组层，复用参数。\n    summary_tokens: 4 # 拼接后的摘要宽度为 width × summary_tokens。\n    ffn_width: auto # 按宽度的 8/3 计算，向上取 8 的倍数。\n    crystal_channels: 4 # 每个 11×11 卷积通道展平后作为一个 Scene token。\n  trace:\n    backend: gdn2\n    width: 512 # 与 Scene 的 4 × 128 摘要同宽，使用 Identity。\n    layers: 4 # 原先共享一层重复四次，改为四个独立参数层。\n    repeats: 2\n    ffn_width: auto\n    sdpa:\n      heads: 8 # 仅 SDPA Trace 使用。\n    gdn2:\n      heads: 8\n      key_width: 32\n      value_width: 32\n      chunk_size: 32\n  action_head:\n    width: 128 # auto 表示跟随 Trace 宽度。\n    heads: 8 # 动作头独立配置，不随 Trace 后端切换。\n  value_head:\n    width: 128 # auto 表示跟随 Trace 宽度。\n  limits:\n    scene_entities: 4096 # 单个场景的实体容量上限。\n    action_tokens: 512 # 单个完整动作的 token 上限。\n    trace_tokens: 32768 # 单条完整历史的 token 上限，不自动截断。\n\nruntime:\n  device: mps\n  precision: bf16 # 激活与残差使用 BF16；主参数及敏感状态、统计量保留 FP32。\n  cpu_threads: 4 # PyTorch CPU 算子线程数，与数据加载及引擎进程数独立。\n  compile_targets: [scene, action_encoder, query_head] # 训练和推理分别捕获并复用计算图。\n  mps:\n    prefer_metal: true # 沿用当前训练实测更快的 Metal 矩阵路径。\n    fast_math: false # 训练与评估均关闭，继续共享模型和编译缓存。\n    fallback: false # 遇到 MPS 不支持的算子时明确报错。\n    # null 继承启动环境；环境未设置时使用 PyTorch 分配器默认值。\n    # 比例以 recommendedMaxWorkingSetSize 为基准，不是进程内存上限。\n    high_watermark_ratio: null\n    low_watermark_ratio: null\n  scene_batching:\n    max_scenes: 32 # 沿用小模型的组批上限；新模型仍受下方槽位和注意力预算限制。\n    max_entity_slots: 4096 # 每组补齐后的实体槽位预算。\n    max_attention_cells: 4194304 # 每组补齐后的注意力矩阵元素预算。\n\ntraining:\n  epochs: 4\n  seed: 42\n  activation_checkpointing: true # 重算激活以节省内存，保留完整历史和模型深度。\n  batching:\n    max_trajectories: 16 # 每个微批的轨迹数上限。\n    max_padded_tokens: 8192 # 微批补齐后的 token 预算；单条超预算轨迹独立运行。\n    length_bucket_size: 128 # 打乱轨迹后，每个排序窗口包含的轨迹数；0 关闭分桶。\n  accumulation:\n    mode: tokens # tokens 按真实 Trace token 累积；microbatches 按微批数量累积。\n    target: 8192 # 达到目标后更新参数，epoch 末不足目标也会更新。\n  loader:\n    backend: thread # 线程直接交接已解码轨迹，避免跨进程序列化和对象重建。\n    workers: 1 # 单个后台线程加载 CPU 轨迹；0 为同步加载。\n    prefetch_batches: 2 # 每个加载线程最多排队 2 个微批，另有当前训练微批。\n    jit: \"numba\"\n  loss:\n    value_weight: 1.0 # 标量剩余进度回报的 Huber 损失权重。\n  advantage:\n    enabled: true\n    warmup_epochs: 1.0 # 预热期使用等权模仿，并学习真实终局轨迹的价值。\n    ramp_epochs: 1.0 # 预热后逐步混入优势权重，未结束轨迹保持等权。\n    temperature: 1.0 # 越小越强调高于基线的示范动作。\n    min_weight: 0.2 # 权重边界包含 1，避免丢弃低权重示范。\n    max_weight: 5.0\n\noptimizer:\n  name: muon\n  muon_lr: 0.01\n  muon_momentum: 0.95\n  muon_adjust_lr_fn: original\n  adamw_lr: 0.0003\n  weight_decay: 0.01\nlr_schedule:\n  name: cosine\n  warmup_ratio: 0.05\n  min_lr_ratio: 0.1\n\nlogging:\n  tensorboard: false\n  trackio: true\n  live_dashboard: true # 随训练启动本地看板，退出时关闭。\n  trackio_project: autospire\n  trackio_directory: .local/training/trackio\n  dashboard_host: 0.0.0.0 # 监听所有 IPv4 接口；其他设备使用本机的局域网地址访问。\n  dashboard_port: 7860\ncheckpoint:\n  every_updates: 100 # 按成功的优化器更新步保存；0 关闭此周期保存。\n  keep_last: 3 # 保留的 epoch 检查点快照数。\n  every_epoch: true\n  resume: \"\"\n\nevaluation:\n  enabled: true\n  every_epochs: 1\n  rounds_per_epoch: 2 # 在 epoch 中点和结束的完整更新边界评估。\n  engine_workers: 8 # 并发游戏引擎数，尚未测定最优值。\n  inference_batch_size: 8 # 每批处理的就绪决策数上限，不等待凑满批次。\n  precision: inherit # 继承 runtime.precision；可单独设为 fp32 或 bf16。\n  decision_mode: greedy # sample 表示按策略分布采样。\n  games_per_character: 10\n  ascension: 0\n  seed: 20261018\n  engine: vendor/sts2-cli\n  dotnet: .local/runtime/dotnet/dotnet\n  max_engine_steps: 10000 # 每局原生操作预算，包含自动推进。\n  timeout_seconds: 1800.0 # 单局总耗时预算。\n  request_timeout_seconds: 30.0 # 单次引擎请求超时。\n",
+  "comparison": {
+    "encode": {
+      "active": {
+        "before": 3925106176,
+        "after": 1447824384,
+        "reduction_fraction": 0.6311375236540863
+      },
+      "saved_live_nonparameter_bytes": {
+        "before": 3607083617,
+        "after": 1249519698,
+        "reduction_fraction": 0.6535928105156538
+      }
+    },
+    "supervise": {
+      "active": {
+        "before": 4897508096,
+        "after": 2402580224,
+        "reduction_fraction": 0.5094280240266906
+      },
+      "saved_live_nonparameter_bytes": {
+        "before": 4601954993,
+        "after": 2244391074,
+        "reduction_fraction": 0.5122961703419684
+      }
+    }
+  },
+  "saved_tensor_probe": {
+    "snapshots": [
+      {
+        "stage": "encode",
+        "parameter_count": 14571821,
+        "active": 1447824384,
+        "saved_live_nonparameter_bytes": 1249519698,
+        "parameter_bytes": 109160,
+        "by_module": {
+          "scene.fields": 201994454,
+          "scene.fields.projections.attribute": 12536160,
+          "scene.fields.projections.card": 33070464,
+          "scene.fields.projections.context": 350000,
+          "scene.fields.projections.map_node": 305920,
+          "scene.fields.projections.player": 525000,
+          "scene.fields.projections.relic": 2378048,
+          "scene.fields.projections.reward": 38528,
+          "scene.fields.projections.potion": 305024,
+          "scene.fields.projections.choice": 67040,
+          "scene.fields.projections.prompt": 28160,
+          "scene.fields.projections.reward_alternative": 6048,
+          "scene.attachment_counts": 49093,
+          "outside": 526011819,
+          "scene.attachment_mappings.attribute.0": 66859520,
+          "scene.attachment_mappings.attribute.1": 66826752,
+          "scene.attachment_mappings.attribute.2": 66859520,
+          "scene.owner_fusion": 75425064,
+          "scene.subject_relations": 175154808,
+          "scene.fields.projections.enemy": 294420,
+          "scene.fields.projections.intent": 211200,
+          "scene.fields.projections.power": 980288,
+          "scene.fields.projections.orb": 121280,
+          "scene.attachment_mappings.power.0": 3921152,
+          "scene.attachment_mappings.power.1": 3888384,
+          "scene.attachment_mappings.power.2": 3921152,
+          "scene.attachment_mappings.intent.0": 1126400,
+          "scene.attachment_mappings.intent.1": 1093632,
+          "scene.attachment_mappings.intent.2": 1126400,
+          "scene.fields.projections.card_effect": 239808,
+          "scene.attachment_mappings.card_effect.0": 1278976,
+          "scene.attachment_mappings.card_effect.1": 1246208,
+          "scene.attachment_mappings.card_effect.2": 1278976
+        },
+        "top_shape_groups": [
+          [
+            "('outside', 'torch.bfloat16', (128,))",
+            [
+              297782528,
+              963
+            ]
+          ],
+          [
+            "('scene.subject_relations', 'torch.bfloat16', (128,))",
+            [
+              156353536,
+              535
+            ]
+          ],
+          [
+            "('scene.attachment_mappings.attribute.0', 'torch.bfloat16', (128,))",
+            [
+              66859520,
+              184
+            ]
+          ],
+          [
+            "('scene.attachment_mappings.attribute.2', 'torch.bfloat16', (128,))",
+            [
+              66859520,
+              184
+            ]
+          ],
+          [
+            "('scene.attachment_mappings.attribute.1', 'torch.bfloat16', (128,))",
+            [
+              66826752,
+              183
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.int64', ())",
+            [
+              56613336,
+              188
+            ]
+          ],
+          [
+            "('scene.owner_fusion', 'torch.bfloat16', (128,))",
+            [
+              48530176,
+              364
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.bfloat16', (8,))",
+            [
+              48303872,
+              1787
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.bfloat16', (14,))",
+            [
+              42212352,
+              846
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.int64', (3,))",
+            [
+              36182016,
+              846
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (92, 128))",
+            [
+              34504704,
+              44
+            ]
+          ],
+          [
+            "('scene.fields.projections.card', 'torch.bfloat16', (112,))",
+            [
+              33070464,
+              95
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (96, 128))",
+            [
+              32243712,
+              41
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (64, 128))",
+            [
+              18350080,
+              35
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (60, 128))",
+            [
+              18317312,
+              35
+            ]
+          ],
+          [
+            "('scene.owner_fusion', 'torch.float32', (2, 128))",
+            [
+              15765504,
+              180
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (128, 128))",
+            [
+              15728640,
+              15
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (124, 128))",
+            [
+              15728640,
+              15
+            ]
+          ],
+          [
+            "('outside', 'torch.int64', ())",
+            [
+              14794152,
+              1837
+            ]
+          ],
+          [
+            "('scene.fields.projections.attribute', 'torch.bfloat16', (24,))",
+            [
+              12536160,
+              95
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.float32', (2,))",
+            [
+              12060672,
+              846
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (1920,))",
+            [
+              12000000,
+              95
+            ]
+          ],
+          [
+            "('scene.subject_relations', 'torch.int64', ())",
+            [
+              9206000,
+              494
+            ]
+          ],
+          [
+            "('scene.subject_relations', 'torch.bfloat16', (14,))",
+            [
+              8505056,
+              164
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.int32', ())",
+            [
+              6030336,
+              846
+            ]
+          ]
+        ]
+      },
+      {
+        "stage": "supervise",
+        "parameter_count": 14571821,
+        "active": 2402580224,
+        "saved_live_nonparameter_bytes": 2244391074,
+        "parameter_bytes": 114792,
+        "by_module": {
+          "scene.fields": 201994454,
+          "scene.fields.projections.attribute": 12536160,
+          "scene.fields.projections.card": 33070464,
+          "scene.fields.projections.context": 350000,
+          "scene.fields.projections.map_node": 305920,
+          "scene.fields.projections.player": 525000,
+          "scene.fields.projections.relic": 2378048,
+          "scene.fields.projections.reward": 38528,
+          "scene.fields.projections.potion": 305024,
+          "scene.fields.projections.choice": 67040,
+          "scene.fields.projections.prompt": 28160,
+          "scene.fields.projections.reward_alternative": 6048,
+          "scene.attachment_counts": 49093,
+          "outside": 1520883195,
+          "scene.attachment_mappings.attribute.0": 66859520,
+          "scene.attachment_mappings.attribute.1": 66826752,
+          "scene.attachment_mappings.attribute.2": 66859520,
+          "scene.owner_fusion": 75425064,
+          "scene.subject_relations": 175154808,
+          "scene.fields.projections.enemy": 294420,
+          "scene.fields.projections.intent": 211200,
+          "scene.fields.projections.power": 980288,
+          "scene.fields.projections.orb": 121280,
+          "scene.attachment_mappings.power.0": 3921152,
+          "scene.attachment_mappings.power.1": 3888384,
+          "scene.attachment_mappings.power.2": 3921152,
+          "scene.attachment_mappings.intent.0": 1126400,
+          "scene.attachment_mappings.intent.1": 1093632,
+          "scene.attachment_mappings.intent.2": 1126400,
+          "scene.fields.projections.card_effect": 239808,
+          "scene.attachment_mappings.card_effect.0": 1278976,
+          "scene.attachment_mappings.card_effect.1": 1246208,
+          "scene.attachment_mappings.card_effect.2": 1278976
+        },
+        "top_shape_groups": [
+          [
+            "('outside', 'torch.bfloat16', (128,))",
+            [
+              416820992,
+              2840
+            ]
+          ],
+          [
+            "('scene.subject_relations', 'torch.bfloat16', (128,))",
+            [
+              156353536,
+              535
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (128, 128))",
+            [
+              119406592,
+              131
+            ]
+          ],
+          [
+            "('outside', 'torch.float32', (16, 128))",
+            [
+              103677952,
+              58
+            ]
+          ],
+          [
+            "('outside', 'torch.float32', (128, 16))",
+            [
+              103677952,
+              58
+            ]
+          ],
+          [
+            "('scene.attachment_mappings.attribute.0', 'torch.bfloat16', (128,))",
+            [
+              66859520,
+              184
+            ]
+          ],
+          [
+            "('scene.attachment_mappings.attribute.2', 'torch.bfloat16', (128,))",
+            [
+              66859520,
+              184
+            ]
+          ],
+          [
+            "('scene.attachment_mappings.attribute.1', 'torch.bfloat16', (128,))",
+            [
+              66826752,
+              183
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (147, 128))",
+            [
+              60738048,
+              59
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (64, 128))",
+            [
+              59244544,
+              89
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.int64', ())",
+            [
+              56613336,
+              188
+            ]
+          ],
+          [
+            "('scene.owner_fusion', 'torch.bfloat16', (128,))",
+            [
+              48530176,
+              364
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.bfloat16', (8,))",
+            [
+              48303872,
+              1787
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (2, 344))",
+            [
+              45837312,
+              660
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.bfloat16', (14,))",
+            [
+              42212352,
+              846
+            ]
+          ],
+          [
+            "('outside', 'torch.int64', ())",
+            [
+              41737952,
+              3279
+            ]
+          ],
+          [
+            "('outside', 'torch.float32', (16, 64))",
+            [
+              40894464,
+              27
+            ]
+          ],
+          [
+            "('outside', 'torch.float32', (64, 16))",
+            [
+              40894464,
+              27
+            ]
+          ],
+          [
+            "('scene.fields', 'torch.int64', (3,))",
+            [
+              36182016,
+              846
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (92, 128))",
+            [
+              34504704,
+              44
+            ]
+          ],
+          [
+            "('scene.fields.projections.card', 'torch.bfloat16', (112,))",
+            [
+              33070464,
+              95
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (344,))",
+            [
+              33024000,
+              375
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (256,))",
+            [
+              32407552,
+              92
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (96, 128))",
+            [
+              32243712,
+              41
+            ]
+          ],
+          [
+            "('outside', 'torch.bfloat16', (83, 128))",
+            [
+              27877376,
+              29
+            ]
+          ]
+        ]
+      },
+      {
+        "stage": "backward",
+        "parameter_count": 14571821,
+        "active": 117688576,
+        "saved_live_nonparameter_bytes": 0,
+        "parameter_bytes": 0,
+        "by_module": {},
+        "top_shape_groups": []
+      },
+      {
+        "stage": "released",
+        "parameter_count": 14571821,
+        "active": 116964864,
+        "saved_live_nonparameter_bytes": 0,
+        "parameter_bytes": 0,
+        "by_module": {},
+        "top_shape_groups": []
+      }
+    ],
+    "module_calls": {
+      "scene.fields": 94,
+      "scene.fields.projections.attribute": 94,
+      "scene.fields.projections.card": 94,
+      "scene.fields.projections.context": 94,
+      "scene.fields.projections.map_node": 94,
+      "scene.fields.projections.player": 94,
+      "scene.fields.projections.relic": 94,
+      "scene.fields.projections.reward": 44,
+      "scene.fields.projections.potion": 94,
+      "scene.fields.projections.choice": 39,
+      "scene.fields.projections.prompt": 81,
+      "scene.fields.projections.reward_alternative": 36,
+      "scene.attachment_counts": 94,
+      "scene.attachment_mappings.attribute": 183,
+      "scene.attachment_mappings.attribute.0": 183,
+      "scene.attachment_mappings.attribute.1": 183,
+      "scene.attachment_mappings.attribute.2": 183,
+      "scene.owner_fusion": 183,
+      "scene.subject_relations": 94,
+      "scene.fields.projections.enemy": 91,
+      "scene.fields.projections.intent": 91,
+      "scene.fields.projections.power": 91,
+      "scene.fields.projections.orb": 74,
+      "scene.attachment_mappings.power": 91,
+      "scene.attachment_mappings.power.0": 91,
+      "scene.attachment_mappings.power.1": 91,
+      "scene.attachment_mappings.power.2": 91,
+      "scene.attachment_mappings.intent": 91,
+      "scene.attachment_mappings.intent.0": 91,
+      "scene.attachment_mappings.intent.1": 91,
+      "scene.attachment_mappings.intent.2": 91,
+      "scene.fields.projections.card_effect": 44,
+      "scene.attachment_mappings.card_effect": 44,
+      "scene.attachment_mappings.card_effect.0": 44,
+      "scene.attachment_mappings.card_effect.1": 44,
+      "scene.attachment_mappings.card_effect.2": 44
+    }
+  },
+  "updates": [
+    {
+      "label": "initial",
+      "seconds": null,
+      "active": 58528512,
+      "driver": 92766208,
+      "current_rss_bytes": 685375488,
+      "physical_footprint_bytes": 671516016
+    },
+    {
+      "label": "0_update_58",
+      "seconds": 60.61281374999089,
+      "active": 177551872,
+      "driver": 5657264128,
+      "current_rss_bytes": 1980203008,
+      "physical_footprint_bytes": 7686378296
+    },
+    {
+      "label": "1_update_58",
+      "seconds": 38.36346120899543,
+      "active": 176634368,
+      "driver": 5724372992,
+      "current_rss_bytes": 1852473344,
+      "physical_footprint_bytes": 7834473392
+    },
+    {
+      "label": "2_update_59",
+      "seconds": 38.08933391602477,
+      "active": 177365248,
+      "driver": 5809782784,
+      "current_rss_bytes": 2130853888,
+      "physical_footprint_bytes": 9088996632
+    },
+    {
+      "label": "3_update_136",
+      "seconds": 42.94845916700433,
+      "active": 177012736,
+      "driver": 5936726016,
+      "current_rss_bytes": 2212249600,
+      "physical_footprint_bytes": 9318241848
+    }
+  ],
+  "sources": {
+    "setup.py": "import ctypes,gc,json,time,sys\nfrom collections import Counter\nfrom pathlib import Path\nfrom training.config import parse_args\nfrom training.runtime import apply_mps_environment\nargs=parse_args(['--config','configs/train/scene-trace-20m.yaml'])\napply_mps_environment(args)\nimport torch\nfrom training.process_memory import current_process_memory\nfrom training.preprocessing.loading import load_dataset\nfrom training.model_setup import model_config,configure_model_runtime\nfrom training.optimizers import build_optimizers\nfrom training.trainer import update\nfrom training.batching import plan_epoch\nfrom policy.scene_trace import SceneTracePolicy\nassert torch.version.git_version=='5c4886908584029761b579af026dcfb627c84070'\ntorch.set_num_threads(args.threads);torch.manual_seed(42)\nroot=Path('/tmp/autospire-compact-attachment-validation')\ndata=load_dataset(args.dataset)\nplan=plan_epoch(data.train,dict(enumerate(data.trace_lengths)),seed=args.seed,batch_size=args.batch_size,bucket_size=args.bucket_size,batch_tokens=args.batch_tokens,accumulation_steps=args.accumulation_steps,accumulation_tokens=args.accumulation_tokens)\nmodel=SceneTracePolicy(model_config(args,data.vocabulary)).to('mps').train();configure_model_runtime(model,args)\noptimizers=build_optimizers(model,args)\n",
+    "probe.py": "exec(open('/tmp/autospire-compact-attachment-validation/setup.py').read())\nfrom collections import defaultdict,Counter\nscope=['outside'];live={};calls=Counter();stats=[]\nparameter_storages={p.untyped_storage().data_ptr() for p in model.parameters()}\nclass Box:\n def __init__(self,t):\n  self.tensor=t;self.key=None\n  if t.device.type=='mps':\n   st=t.untyped_storage();k=(st.data_ptr(),st.nbytes());self.key=k\n   if k not in live:live[k]={'bytes':st.nbytes(),'refs':0,'label':scope[-1],'shape':list(t.shape),'dtype':str(t.dtype),'parameter':st.data_ptr() in parameter_storages}\n   live[k]['refs']+=1\n def __del__(self):\n  if self.key in live:\n   live[self.key]['refs']-=1\n   if not live[self.key]['refs']:del live[self.key]\ndef unpack(box):return box.tensor\n\ndef before(name):\n def f(module,args):scope.append(name);calls[name]+=1\n return f\ndef after(module,args,out):scope.pop()\nfor name,m in model.named_modules():\n if name in ('scene.fields','scene.owner_fusion','scene.attachment_counts','scene.subject_relations','scene.interaction','scene') or name.startswith('scene.fields.projections.') or name.startswith('scene.attachment_mappings.'):\n  m.register_forward_pre_hook(before(name));m.register_forward_hook(after)\ndef record(name):\n torch.mps.synchronize()\n summary=defaultdict(int);shapes=defaultdict(lambda:[0,0]);parameters=0\n for v in live.values():\n  if v['parameter']:parameters+=v['bytes'];continue\n  summary[v['label']]+=v['bytes']\n  key=(v['label'],v['dtype'],tuple(v['shape'][1:]))\n  shapes[str(key)][0]+=v['bytes'];shapes[str(key)][1]+=1\n r={'stage':name,'parameter_count':sum(p.numel() for p in model.parameters()),'active':torch.mps.current_allocated_memory(),'saved_live_nonparameter_bytes':sum(summary.values()),'parameter_bytes':parameters,'by_module':dict(summary),'top_shape_groups':sorted(shapes.items(),key=lambda x:x[1][0],reverse=True)[:25]}\n stats.append(r);print(json.dumps(r),flush=True)\n (root/'result.json').write_text(json.dumps({'snapshots':stats,'module_calls':dict(calls)},indent=2))\noriginal=model.encode\ndef encode(*a,**kw):\n r=original(*a,**kw);record('encode');return r\nmodel.encode=encode\nids=plan[57][0];batch=[data.trajectories[i] for i in ids]\nprint('trajectories',ids,'steps',list(map(len,batch)),flush=True)\nwith torch.autograd.graph.saved_tensors_hooks(Box,unpack):\n with torch.autocast('mps',dtype=torch.bfloat16):result=model.supervise(model.encode(batch))\nrecord('supervise')\nloss=result.loss_sum/max(result.action_count,1)+result.value_loss_sum/max(result.value_count,1)\nloss.backward();record('backward')\ndel result,loss,batch;gc.collect();record('released')\n",
+    "updates.py": "exec(open('/tmp/autospire-compact-attachment-validation/setup.py').read())\nfrom encoding.array_kernels import data_jit_mode\nrecords=[]\ndef record(label,seconds=None):\n torch.mps.synchronize();gc.collect()\n r=dict(label=label,seconds=seconds,active=torch.mps.current_allocated_memory(),driver=torch.mps.driver_allocated_memory(),**current_process_memory())\n records.append(r);print(json.dumps(r),flush=True)\n (root/'updates.json').write_text(json.dumps(records,indent=2))\n if r['physical_footprint_bytes']>15*2**30:raise RuntimeError('diagnostic footprint budget exceeded')\nrecord('initial')\nfor n,number in enumerate([58,58,59,136]):\n with data_jit_mode(args.data_jit):batches=tuple([data.trajectories[i] for i in group] for group in plan[number-1])\n torch.mps.synchronize();start=time.perf_counter()\n details=update(model,optimizers,batches,precision=args.precision,value_loss_weight=args.value_loss_weight)\n torch.mps.synchronize();seconds=time.perf_counter()-start\n del batches\n record(f'{n}_update_{number}',seconds)\n print('loss',details['loss'],'actions',details['effective_actions'],flush=True)\n"
+  },
+  "source_sha256": {
+    "src/encoding/attachment_fusion.py": "9334ec54639e28b06b562fb68ba735bb2d31ba237b5c610042c97d8abc110e72",
+    "src/encoding/scene_encoder.py": "5f8664ccee9e5ede69b515e65a62116b865150acbf4898b5f6f9f173d4ba9ec8",
+    "src/policy/scene_trace.py": "8529214625f26d1012b36c3ccf362b9b1fea449e50184b538673775a6c936951",
+    "src/training/model_graph.py": "6b490b98266c93391b142c9f97bd48d0f90ccec6dfb57acbcb12a1048d22ce06",
+    "src/training/trainer.py": "7296d52984ac0cb9f80676aded181fafc4b116611ecbfda4312a6ae415a13006"
+  },
+  "validation": {
+    "cpu_regression": "213 passed",
+    "bucket_and_export": "36 passed; 7 torch export serializer warnings, export/reload parity passed",
+    "promoted_residual_dtype": "6 attachment-fusion tests passed including newly added mixed dtype gradient regression",
+    "strict_mypy": "8 source/test files passed",
+    "ruff": "passed",
+    "review": "independent read-only review found no blocking issue"
+  },
+  "limits": [
+    "Architecture changed; old/new logits are intentionally not equal.",
+    "Resource probes use identical real batch indices and dimensions with random initialization, not a quality evaluation.",
+    "Four updates do not prove long-run allocator stability.",
+    "Update timing is not a controlled A/B throughput benchmark; old diagnostic used per-stage synchronizations and collection, new update probe did not.",
+    "Default data loader reports two previously excluded failed trajectories."
+  ]
+}

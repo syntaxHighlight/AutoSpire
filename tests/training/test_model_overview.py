@@ -30,6 +30,11 @@ def _strings(value: object) -> list[str]:
     return [str(item) for item in value]
 
 
+def _integer(value: object) -> int:
+    assert isinstance(value, int)
+    return value
+
+
 def _load(path: Path) -> dict[str, object]:
     return _record(json.loads(path.read_text()))
 
@@ -68,14 +73,13 @@ def test_hierarchy_references_shapes_and_real_shared_stack(
     nodes = _records(graph['node'])
     calls = {_operation(node): node for node in nodes if node['domain'] == 'autospire.diagram'}
     sources = {_operation(node): node for node in nodes if node['domain'] != 'autospire.diagram'}
-    assert len(nodes) == 14
     assert set(calls) == set(functions) - {'CrystalChannels'} == {
         'Scene', 'SummaryConcat', 'CompleteAction', 'HistoryAssembly',
         'Trace', 'ConditionalAction', 'SharedValue',
     }
     source_outputs = {
         'FieldTables': 'field_tables', 'BlockTables': 'block_tables',
-        'SummaryQueries': 'summary_queries', 'RelationTable': 'relation_table',
+        'SummaryQueries': 'summary_queries', 'SubjectTables': 'subject_tables',
         'OperationTable': 'operation_table', 'ActionRoles': 'action_role_table',
         'QueryRoles': 'query_role_table',
     }
@@ -138,7 +142,7 @@ def test_hierarchy_references_shapes_and_real_shared_stack(
     assert shapes['summary_queries'] == [summaries, dimension]
     assert shapes['operation_table'] == list(model.action_head.operations.weight.shape)
     assert shapes['action_role_table'] == list(model.action_encoder.roles.weight.shape)
-    assert shapes['relation_table'] == list(model.scene.fields.relation_embedding.weight.shape)
+    assert 'relation_table' not in shapes
     assert 'field_tables' not in shapes and 'block_tables' not in shapes
     for name, shape in [
         ('SummaryQueries', model.scene.summary_queries.shape),
@@ -151,7 +155,7 @@ def test_hierarchy_references_shapes_and_real_shared_stack(
 
     expected_inputs = {
         'Scene': ['category_ids', 'numeric_fields', 'block_status', 'entity_valid', 'relations',
-                  'field_tables', 'block_tables', 'summary_queries', 'relation_table'],
+                  'field_tables', 'block_tables', 'summary_queries', 'subject_tables'],
         'SummaryConcat': ['summaries'],
         'CompleteAction': ['objects', 'action_layout', 'operation_table', 'action_role_table'],
         'HistoryAssembly': ['summary_tokens', 'action_tokens'],
@@ -179,8 +183,6 @@ def test_hierarchy_references_shapes_and_real_shared_stack(
         'category_ids', 'numeric_fields', 'entity_layout', 'entity_valid', 'field_tables']
     assert scene['HeaderSummaryAssembly']['input'] == [
         'fields', 'block_status', 'entity_layout', 'entity_valid', 'block_tables', 'summary_queries']
-    assert scene['DirectionalRelationBias']['input'] == [
-        'relations', 'ordinary_valid', 'relation_table']
     assert scene['GatherSceneRows']['input'] == ['encoded_scene', 'object_layout', 'map_layout']
     assert local['CompleteAction']['GatherActionComponents']['input'] == [
         'objects', 'action_layout', 'operation_table']
@@ -195,19 +197,12 @@ def test_hierarchy_references_shapes_and_real_shared_stack(
     assert 'Strict Scene-Action alternation' in str(
         local['HistoryAssembly']['AssembleSuppliedHistory']['doc_string'])
     value_nodes = local['SharedValue']
-    assert _attributes(value_nodes['SwiGLUFourOutputs'])['outputs_per_position'] == 4
-    assert value_nodes['Sigmoid']['input'] == ['value_logits']
-    assert value_nodes['ProbabilityMean']['input'] == ['value_probabilities']
-    assert value_nodes['PopulationVariance']['input'] == ['value_probabilities']
-    assert _attributes(value_nodes['PopulationVariance'])['correction'] == 0
-    assert _strings(functions['SharedValue']['output']) == [
-        'value_logits', 'value_probability_mean', 'value_probability_variance']
+    assert _attributes(value_nodes['SwiGLUScalarReturn'])['outputs_per_position'] == 1
+    assert _strings(functions['SharedValue']['output']) == ['remaining_returns']
     output_shapes = {str(value['name']): [dim.get('dim_value', dim.get('dim_param')) for dim in
                _records(_record(_record(_record(value['type'])['tensor_type'])['shape'])['dim'])]
                for value in _records(graph['output'])}
-    assert output_shapes['value_logits'] == ['V', 4]
-    assert output_shapes['value_probability_mean'] == ['V']
-    assert output_shapes['value_probability_variance'] == ['V']
+    assert output_shapes['remaining_returns'] == ['V']
 
 
 def test_independent_head_dimensions_describe_projection_and_narrow_matching(tmp_path: Path) -> None:
@@ -224,11 +219,11 @@ def test_independent_head_dimensions_describe_projection_and_narrow_matching(tmp
     assert projection['output'] == ['action_context']
     assert _attributes(projection)['input_dimension'] == 32
     assert _attributes(projection)['output_dimension'] == 16
-    assert action['CurrentSceneRead']['input'][0] == 'action_context'
+    assert _strings(action['CurrentSceneRead']['input'])[0] == 'action_context'
     assert _attributes(action['CurrentSceneRead'])['dimension'] == 16
     assert _attributes(action['CandidateMatch'])['scale'] == 16 ** -0.5
-    assert _attributes(calls['OperationTable'])['shape'].endswith(' x 16')
-    assert _attributes(calls['QueryRoles'])['shape'].endswith(' x 16')
+    assert str(_attributes(calls['OperationTable'])['shape']).endswith(' x 16')
+    assert str(_attributes(calls['QueryRoles'])['shape']).endswith(' x 16')
     assert _attributes(calls['ConditionalAction'])['dimension'] == 16
 
     complete = {_operation(node): node for node in _records(functions['CompleteAction']['node'])}
@@ -237,11 +232,11 @@ def test_independent_head_dimensions_describe_projection_and_narrow_matching(tmp
     value = {_operation(node): node for node in _records(functions['SharedValue']['node'])}
     assert _attributes(value['InputProjection'])['input_dimension'] == 32
     assert _attributes(value['InputProjection'])['output_dimension'] == 8
-    assert value['SwiGLUFourOutputs']['input'] == ['value_features']
-    assert _attributes(value['SwiGLUFourOutputs'])['dimension'] == 8
+    assert value['SwiGLUScalarReturn']['input'] == ['value_features']
+    assert _attributes(value['SwiGLUScalarReturn'])['dimension'] == 8
     assert _attributes(calls['SharedValue'])['dimension'] == 8
-    assert sum(int(_attributes(value[name])['unique_parameters'])
-               for name in ('InputProjection', 'SwiGLUFourOutputs')) == sum(
+    assert sum(_integer(_attributes(value[name])['unique_parameters'])
+               for name in ('InputProjection', 'SwiGLUScalarReturn')) == sum(
                    parameter.numel() for parameter in model.value_head.parameters())
 
 
@@ -261,8 +256,8 @@ def test_crystal_channels_join_the_same_scene_stack_and_counts_cover_actual_para
     assert _attributes(crystal['FlattenBoardChannels'])['channel_tokens'] == 3
     assert 'crystal_channels' in _strings(scene['SelectSceneInputs']['input'])
     assert 'crystal_resources' in _strings(scene['SelectSceneInputs']['input'])
-    assert scene['SelectSceneInputs']['output'] == ['scene_tokens', 'scene_valid', 'attention_bias']
-    assert scene['SharedStack']['input'] == ['scene_tokens', 'attention_bias', 'scene_valid']
+    assert scene['SelectSceneInputs']['output'] == ['scene_tokens', 'scene_valid']
+    assert scene['SharedStack']['input'] == ['scene_tokens', 'scene_valid']
     assert not any(_operation(node) == 'SharedStack'
                    for node in _records(functions['CrystalChannels']['node']))
     metadata = {str(item['key']): str(item['value'])
@@ -278,6 +273,35 @@ def test_crystal_channels_join_the_same_scene_stack_and_counts_cover_actual_para
     assert _attributes(conditional['CrystalToolXY'])['stages'] == 3
     assert _attributes(graph_nodes['ConditionalAction'])['unique_parameters'] == sum(
         p.numel() for module in (model.action_head, model.crystal_head) for p in module.parameters())
+
+
+@pytest.mark.parametrize('backend', ['auto', 'sdpa', 'tilelang'])
+def test_subject_content_and_attention_backend_are_described_without_execution(
+    tmp_path: Path, backend: str,
+) -> None:
+    model = SceneTracePolicy(SceneTraceConfig(
+        Vocabulary.from_observations(()), dimension=8, heads=2, summary_tokens=2,
+    ))
+    model.set_scene_attention_backend(backend)
+    document = _load(export_model_overview(model, tmp_path))
+    functions = {str(func['name']): func for func in _records(document['functions'])}
+    scene = {_operation(node): node for node in _records(functions['Scene']['node'])}
+    source_nodes = {_operation(node): node
+                    for node in _records(_record(document['graph'])['node'])}
+    assert 'RelationTable' not in source_nodes
+    assert 'DirectionalRelationBias' not in scene
+    aggregation = scene['SubjectRelations']
+    assert _attributes(aggregation)['unique_parameters'] == sum(
+        parameter.numel() for parameter in model.scene.subject_relations.parameters())
+    note = str(aggregation['doc_string'])
+    for fact in ('Candidate', 'offered_by', 'offer', 'member_of', 'bundle',
+                 'outgoing', 'row/column', 'counts'):
+        assert fact in note
+    assert _attributes(scene['SharedStack'])['attention_backend'] == backend
+    assert 'invalid keys' in str(scene['SharedStack']['doc_string'])
+    inventory = {str(item['key']): str(item['value'])
+                 for item in _records(source_nodes['SubjectTables']['metadata_props'])}
+    assert 'scene.subject_relations.candidate.weight' in inventory['embedding_inventory']
 
 
 def test_gdn2_overview_describes_recurrent_gates_and_independent_state(tmp_path: Path) -> None:
@@ -362,9 +386,9 @@ def test_embedding_annotations_follow_freezing_and_exclude_numeric_projections(
     model.scene.fields.category_embeddings.requires_grad_(False)
     model.scene.block_types.requires_grad_(False)
     if bundle_state == 'frozen':
-        model.scene.fields.number_embeddings.requires_grad_(False)
+        model.scene.fields.number_embedding.requires_grad_(False)
         model.scene.block_states.requires_grad_(False)
-        model.scene.fields.relation_embedding.requires_grad_(False)
+        model.scene.subject_relations.requires_grad_(False)
         model.action_encoder.roles.requires_grad_(False)
         model.action_head.roles.requires_grad_(False)
     document = _load(export_model_overview(model, tmp_path))
@@ -375,7 +399,7 @@ def test_embedding_annotations_follow_freezing_and_exclude_numeric_projections(
         'FieldTables': bundle_state, 'BlockTables': bundle_state,
         'ActionRoles': 'frozen' if bundle_state == 'frozen' else 'trainable',
         'QueryRoles': 'frozen' if bundle_state == 'frozen' else 'trainable',
-        'RelationTable': 'frozen' if bundle_state == 'frozen' else 'trainable',
+        'SubjectTables': 'frozen' if bundle_state == 'frozen' else 'trainable',
     }.items():
         attrs = _attributes(sources[name])
         assert attrs['embeddings'] == state
@@ -386,7 +410,7 @@ def test_embedding_annotations_follow_freezing_and_exclude_numeric_projections(
     fields = sources['FieldTables']
     attrs = _attributes(fields)
     expected = sum(child.weight.numel() for parent in (
-        model.scene.fields.category_embeddings, model.scene.fields.number_embeddings)
+        model.scene.fields.category_embeddings, model.scene.fields.number_embedding)
         for child in parent.modules()
         if isinstance(child, torch.nn.Embedding) and child.weight.requires_grad)
     assert attrs['trainable_embeddings'] == expected
@@ -412,7 +436,7 @@ def test_badges_are_visible_titles_and_function_references_stay_valid(tmp_path: 
     graph = _record(document['graph'])
     scopes = [graph, *functions]
     parameter_sources = {
-        'FieldTables', 'BlockTables', 'SummaryQueries', 'RelationTable',
+        'FieldTables', 'BlockTables', 'SummaryQueries', 'SubjectTables',
         'OperationTable', 'ActionRoles', 'QueryRoles',
     }
     marked: list[str] = []
