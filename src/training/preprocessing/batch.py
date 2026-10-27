@@ -36,6 +36,7 @@ from training.data.replay import (
     validate_trace_admission,
 )
 from training.data.sql_cache import persist_staged_trajectory, register_vocabulary, stage_trajectory
+from training.data.transitions import TransitionEvidenceStream
 from training.preprocessing import store
 from training.preprocessing.config import PreprocessConfig
 from training.preprocessing.loading import index_fingerprint
@@ -61,6 +62,7 @@ class PreparedTrajectory:
     entry: CacheEntry
     verification: dict[str, Any]
     staged: bytes | None = None
+    transition_evidence: dict[str, Any] | None = None
 
 
 @dataclass
@@ -323,6 +325,7 @@ def _prepare(task: Task, stream: socket.socket, output: Path) -> PreparedTraject
     # Schema/source admission already checked these exact pinned bytes in planning.
     package = json.loads(package_bytes)
     converter = TraceRecordStream(task.item['row'], package['program'])
+    transition_evidence = TransitionEvidenceStream(package['program'])
     payload = None
     with stream, stream.makefile('rb') as messages:
         while line := messages.readline(MAX_STREAM_MESSAGE_BYTES + 1):
@@ -333,6 +336,7 @@ def _prepare(task: Task, stream: socket.socket, output: Path) -> PreparedTraject
                 raise ValueError('invalid or trailing preprocessing stream message')
             if message.get('type') == 'record' and isinstance(message.get('record'), dict):
                 converter.feed(message['record'])
+                transition_evidence.feed(message['record'])
             elif message.get('type') == 'result' and isinstance(message.get('payload'), dict):
                 payload = message['payload']
             else:
@@ -347,7 +351,7 @@ def _prepare(task: Task, stream: socket.socket, output: Path) -> PreparedTraject
         raise ValueError('independent playback ended inside an incomplete native operation')
     steps, orders = converter.finish()
     staged = stage_trajectory(task.item['identity'], task.item['run_hash'], steps, orders)
-    return PreparedTrajectory(staged.entry, verification, staged.content)
+    return PreparedTrajectory(staged.entry, verification, staged.content, transition_evidence.finish())
 
 
 def _export(job_path: Path, *, timeout: float, stopping: threading.Event,
@@ -646,6 +650,8 @@ def _run_locked(config: PreprocessConfig, *, on_progress: Callable[[dict[str, An
                     assert prepared is not None
                     task.item.update(state='succeeded', entry=prepared.entry.to_dict(), error=None)
                     task.item['provenance']['export_verification'] = prepared.verification
+                    if prepared.transition_evidence is not None:
+                        task.item['provenance']['transition_evidence'] = prepared.transition_evidence
                 else:
                     if prepared is not None and prepared.entry.storage == 'gzip':
                         (output / prepared.entry.filename).unlink(missing_ok=True)

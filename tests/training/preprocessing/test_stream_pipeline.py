@@ -47,6 +47,11 @@ def test_records_are_converted_before_producer_finishes_without_raw_files(
     monkeypatch.setattr(batch, 'run_worker', produce)
     report = batch.run(replace(cohort.config, workers=1))
     assert report['summary']['succeeded'] == 2
+    for row in report['rows']:
+        records = json.loads((cohort.inputs.directory / f'{row["run_hash"]}.records.json').read_bytes())
+        evidence = row['provenance']['transition_evidence']
+        assert evidence['final_after'] == records[-1]['after']
+        assert len(evidence['actions']) == 1
     assert not list(cohort.config.output.glob('.preprocess-work-*'))
 
 
