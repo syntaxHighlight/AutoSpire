@@ -41,6 +41,14 @@ from policy.complete_action import (
 )
 from policy.contracts import SYMBOLS, ActionScores, schema_fingerprint
 from policy.crystal import CrystalEncoder, CrystalHead, CrystalLayout, prepare_crystal
+from policy.discrete_flow import FLOW_CONTRACT, CurrentActionEncoder, FlowActionHead
+from policy.flow_policy import (
+    DecisionFeatures,
+    FlowSupervision,
+    flow_endpoint_logits,
+    flow_layouts,
+    flow_supervision,
+)
 from policy.gdn2_trace import GDN2TraceBackbone
 from policy.greedy import greedy_argmax
 from policy.packed_trace import pack_trace_rows
@@ -178,6 +186,11 @@ class SceneTraceConfig:
     gdn2_key_dimension: int = 32
     gdn2_value_dimension: int = 32
     gdn2_chunk_size: int = 32
+    action_mode: str = 'autoregressive'
+    flow_layers: int = 2
+    flow_steps: int = 16
+    flow_beam_width: int = 8
+    flow_schedule: str = 'linear'
 
     def __post_init__(self) -> None:
         positive = ('dimension', 'heads', 'scene_layers', 'trace_layers', 'summary_tokens',
@@ -210,6 +223,13 @@ class SceneTraceConfig:
             raise ProtocolError('Trace backend must be sdpa or gdn2')
         if self.trace_backend == 'sdpa' and (self.trace_dimension // self.effective_trace_heads) % 2:
             raise ProtocolError('Trace attention head dimension must be even for RoPE')
+        if self.action_mode not in ('autoregressive', 'flow'):
+            raise ProtocolError('action mode must be autoregressive or flow')
+        if any(type(value) is not int or value < 1 for value in (
+                self.flow_layers, self.flow_steps, self.flow_beam_width)):
+            raise ProtocolError('Flow layers, steps and beam width must be positive integers')
+        if self.flow_schedule != 'linear':
+            raise ProtocolError('Flow schedule must be linear')
 
     @property
     def trace_dimension(self) -> int:
@@ -521,6 +541,10 @@ class SceneTracePolicy(nn.Module):
             attribute_dimension=config.attribute_dimension)
         self.crystal_head = CrystalHead(action_d)
         self.value_head = ValueHead(config.effective_value_head_dimension, input_dimension=trace_d)
+        self.flow_head = (FlowActionHead(action_d, d, trace_d, config.effective_action_heads,
+                                         config.flow_layers) if config.action_mode == 'flow' else None)
+        self.q_action_encoder = (CurrentActionEncoder(trace_d, d)
+                                 if config.action_mode == 'flow' else None)
         self.activation_checkpointing = False
         self._compiled_query_logits: _QueryLogits | None = None
         self.inference_precision = 'fp32'
@@ -556,14 +580,18 @@ class SceneTracePolicy(nn.Module):
         remain those of the original weights. Full-graph mode surfaces compiler
         failures and recompile limits.
         """
-        self.action_head.set_inference_compilation(enabled)
-        self.crystal_head.set_inference_compilation(enabled)
         targets = set(self.compilation_targets)
         if enabled:
             targets.add('query_head')
         else:
             targets.discard('query_head')
         self.compilation_targets = tuple(sorted(targets))
+        if self.flow_head is not None:
+            self.flow_head.set_compilation(enabled)
+            self._compiled_query_logits = None
+            return
+        self.action_head.set_inference_compilation(enabled)
+        self.crystal_head.set_inference_compilation(enabled)
         if not enabled:
             self._compiled_query_logits = None
             return
@@ -589,6 +617,8 @@ class SceneTracePolicy(nn.Module):
             raise ValueError(f'unknown compilation targets: {", ".join(sorted(unknown))}')
         self.scene.set_compilation('scene' in selected)
         self.action_encoder.set_compilation('action_encoder' in selected)
+        if self.q_action_encoder is not None:
+            self.q_action_encoder.encoder.set_compilation('action_encoder' in selected)
         self.set_query_compilation('query_head' in selected)
         self.compilation_targets = tuple(sorted(selected))
 
@@ -1223,6 +1253,8 @@ class SceneTracePolicy(nn.Module):
 
     def score(self, memory: TraceMemory, prefixes: Sequence[tuple[str, ...]],
               spaces: Sequence[ActionSpace]) -> ActionScores:
+        if self.flow_head is not None:
+            raise ProtocolError('Flow uses joint endpoint scores; use flow_endpoint_logits')
         if len(prefixes) != len(memory.trajectories) or len(spaces) != len(prefixes):
             raise ProtocolError('action batch size mismatch')
         if any(s != t[-1].space for s, t in zip(spaces, memory.trajectories, strict=True)):
@@ -1235,6 +1267,8 @@ class SceneTracePolicy(nn.Module):
                   advantage_temperature: float = 1.0, advantage_min_weight: float = 0.2,
                   advantage_max_weight: float = 5.0) -> TraceSupervision:
         """Supervise returns and complete actions, with optional detached AWR weights."""
+        if self.flow_head is not None:
+            raise ProtocolError('Flow uses flow_supervision(decision_features(memory))')
         if value_loss_kind not in ('huber', 'mse'):
             raise ValueError('value loss kind must be huber or mse')
         if not math.isfinite(advantage_strength) or not 0 <= advantage_strength <= 1:
@@ -1304,7 +1338,47 @@ class SceneTracePolicy(nn.Module):
             choice_roles=tuple(action_role(q.prefix) for q in queries))
 
     def loss(self, memory: TraceMemory) -> Tensor:
+        if self.flow_head is not None:
+            return self.flow_supervision(self.decision_features(memory)).loss
         return self.supervise(memory).loss
+
+    def decision_features(self, memory: TraceMemory) -> DecisionFeatures:
+        """Reuse one causal backbone pass across Flow, Q and V losses."""
+        prefixes = tuple(() if not steps[-1].space.terminal and steps[-1].action is None
+                         else None for steps in memory.trajectories)
+        hidden, _ = self._sequence(memory, prefixes)
+        locations = tuple((batch, timestep) for batch, steps in enumerate(memory.trajectories)
+                          for timestep, step in enumerate(steps) if not step.space.terminal)
+        scenes = tuple(memory.scene_indices[batch][timestep] for batch, timestep in locations)
+        states = torch.stack([hidden[batch, timestep] for batch, timestep in locations]) if locations else (
+            hidden.reshape(-1, self.policy_config.trace_dimension)[:0])
+        return DecisionFeatures(memory, hidden, locations, scenes, states)
+
+    def flow_supervision(self, features: DecisionFeatures, *, action_weights: Tensor | None = None,
+                         generator: torch.Generator | None = None) -> FlowSupervision:
+        return flow_supervision(self, features, action_weights=action_weights, generator=generator)
+
+    def flow_endpoint_logits(self, features: DecisionFeatures,
+                             noisy_actions: Sequence[tuple[str, ...]], times: Tensor) -> tuple[Tensor, ...]:
+        return flow_endpoint_logits(self, features, noisy_actions, times)
+
+    def encode_current_actions(self, features: DecisionFeatures) -> Tensor:
+        """Trainable Q action representations, including labels without a next decision."""
+        if self.q_action_encoder is None:
+            raise ProtocolError('current-action Q encoding requires a Flow model')
+        actions = []
+        for batch, timestep in features.locations:
+            action = features.memory.trajectories[batch][timestep].action
+            if action is None:
+                raise ProtocolError('current-action Q encoding requires complete action labels')
+            actions.append(action)
+        if not actions:
+            return features.states.new_empty((0, self.policy_config.trace_dimension))
+        encoded: Tensor = self.q_action_encoder(
+            flow_layouts(features.memory, features.scenes), actions,
+            [features.memory.objects[scene] for scene in features.scenes],
+            [features.memory.references[scene] for scene in features.scenes])
+        return encoded
 
     def predict_values(self, memory: TraceMemory) -> tuple[ValuePrediction, ...]:
         """Predict one pre-action V per nonterminal decision, with or without labels."""
@@ -1340,6 +1414,8 @@ class SceneTracePolicy(nn.Module):
 
     def log_prob(self, memory: TraceMemory, actions: Sequence[tuple[str, ...]]) -> Tensor:
         """Recompute each current complete action with the same legal prefixes."""
+        if self.flow_head is not None:
+            raise ProtocolError('Flow endpoint scores are not exact complete-action log probabilities')
         if len(actions) != len(memory.trajectories):
             raise ProtocolError('action batch size mismatch')
         rows = []
@@ -1364,12 +1440,17 @@ class SceneTracePolicy(nn.Module):
     @torch.no_grad()
     def act(self, memory: TraceMemory, spaces: Sequence[ActionSpace], *,
             use_cache: bool = True) -> list[tuple[str, ...]]:
+        """Greedy legal projection; Flow still samples its internal CTMC path."""
         return self._act(memory, spaces, use_cache=use_cache, sample=False)[0]
 
     @torch.no_grad()
     def sample(self, memory: TraceMemory, spaces: Sequence[ActionSpace], *,
                use_cache: bool = True) -> tuple[list[tuple[str, ...]], Tensor]:
-        """Sample complete actions and return their summed conditional log-probabilities."""
+        """Sample complete actions and their mode-specific scores.
+
+        Autoregressive scores are action log probabilities. Flow scores are sums
+        of endpoint slot log posteriors, not action likelihoods or an NLL metric.
+        """
         actions, probabilities = self._act(memory, spaces, use_cache=use_cache, sample=True)
         return actions, torch.stack(probabilities)
 
@@ -1433,6 +1514,11 @@ class SceneTracePolicy(nn.Module):
     def _decode_complete_action(self, memory: TraceMemory, context_length: int,
                                 cache: TraceState | None, hidden: Tensor, *,
                                 sample: bool) -> tuple[tuple[str, ...], Tensor]:
+        if self.flow_head is not None:
+            from policy.flow_policy import decode_flow_actions
+            result = decode_flow_actions(self, memory, [memory.scene_indices[0][-1]], hidden[:, -1],
+                                         sample=sample, generators=[None])
+            return result.actions[0], result.endpoint_scores[0]
         step = memory.trajectories[0][-1]
         scene = memory.scene_indices[0][-1]
         structure = step.structure or step.space.structure
@@ -1538,8 +1624,11 @@ class SceneTracePolicy(nn.Module):
         path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)
         config = self.policy_config.to_dict()
-        config.update(architecture='scene-trace-v16', tensor_schema=schema_fingerprint(),
+        config.update(architecture=('scene-trace-flow-v1' if self.flow_head is not None
+                                    else 'scene-trace-v16'), tensor_schema=schema_fingerprint(),
                       trace_backbone=self.policy_config.trace_metadata())
+        if self.flow_head is not None:
+            config['flow_contract'] = FLOW_CONTRACT
         (path / 'config.json').write_text(json.dumps(config, indent=2) + '\n')
         torch.save(self.state_dict(), path / 'model.pt')
 
@@ -1552,7 +1641,12 @@ class SceneTracePolicy(nn.Module):
             key_dimension=raw.get('gdn2_key_dimension', 32),
             value_dimension=raw.get('gdn2_value_dimension', 32),
             chunk_size=raw.get('gdn2_chunk_size', 32))
-        if raw.pop('architecture', None) != 'scene-trace-v16' or (
+        architecture = raw.pop('architecture', None)
+        mode = raw.get('action_mode', 'autoregressive')
+        expected_architecture = 'scene-trace-flow-v1' if mode == 'flow' else 'scene-trace-v16'
+        if mode == 'flow' and raw.pop('flow_contract', None) != FLOW_CONTRACT:
+            raise ProtocolError('incompatible discrete Flow checkpoint contract')
+        if architecture != expected_architecture or (
             raw.pop('tensor_schema', None) != schema_fingerprint()
         ) or (
             raw.pop('trace_backbone', None) != expected_trace
@@ -1560,7 +1654,9 @@ class SceneTracePolicy(nn.Module):
             raise ProtocolError('incompatible Scene/Trace checkpoint')
         for name, default in (('trace_backend', 'sdpa'), ('gdn2_heads', 8),
                               ('gdn2_key_dimension', 32), ('gdn2_value_dimension', 32),
-                              ('gdn2_chunk_size', 32), ('action_heads', 0)):
+                              ('gdn2_chunk_size', 32), ('action_heads', 0),
+                              ('action_mode', 'autoregressive'), ('flow_layers', 2),
+                              ('flow_steps', 16), ('flow_beam_width', 8), ('flow_schedule', 'linear')):
             raw.setdefault(name, default)
         if set(raw) != {field.name for field in fields(SceneTraceConfig)}:
             raise ProtocolError('incompatible Scene/Trace configuration fields')
@@ -1580,6 +1676,7 @@ class _SessionDecision:
     action: Tensor
     value: Tensor
     map_version: MapVersion | None
+    flow_fallback: bool = False
 
 
 class PolicySession:
@@ -1599,6 +1696,7 @@ class PolicySession:
         self._previous_action: Tensor | None = None
         self._value: Tensor | None = None
         self._history: list[_SessionDecision] = []
+        self._flow_fallback_count = 0
 
     @property
     def history_length(self) -> int:
@@ -1609,6 +1707,11 @@ class PolicySession:
         """Pre-action V from the last committed decision; terminal calls retain it."""
         return self._value
 
+    @property
+    def flow_fallback_count(self) -> int:
+        """Committed deterministic grammar completions in the retained session."""
+        return self._flow_fallback_count
+
     def reset(self) -> None:
         """Start a new game without carrying over its history or pending action."""
         self._cache = None
@@ -1618,6 +1721,7 @@ class PolicySession:
         self._previous_action = None
         self._value = None
         self._history.clear()
+        self._flow_fallback_count = 0
 
     @torch.no_grad()
     def crop(self, length: int) -> None:
@@ -1639,6 +1743,7 @@ class PolicySession:
                 raise ProtocolError('stale Trace cache; policy model weights or execution settings changed')
             self._cache.crop(length)
         del self._history[length:]
+        self._flow_fallback_count = sum(step.flow_fallback for step in self._history)
         previous = self._history[-1]
         self._previous_action, self._value = previous.action, previous.value
         self._map_version = previous.map_version
@@ -1652,10 +1757,12 @@ class PolicySession:
                       for value in (*self.model.parameters(), *self.model.buffers())))
 
     def act(self, observation: Observation, space: ActionSpace) -> tuple[str, ...]:
+        """Greedy legal projection; Flow's internal path uses the owned random stream."""
         actions, _ = self.act_batch([self], [observation], [space])
         return actions[0]
 
     def sample(self, observation: Observation, space: ActionSpace) -> tuple[tuple[str, ...], Tensor]:
+        """Sample a command; Flow returns an endpoint score, never an action likelihood."""
         actions, probabilities = self.act_batch([self], [observation], [space], sample=True)
         return actions[0], probabilities[0]
 
@@ -1669,6 +1776,8 @@ class PolicySession:
         Random generators and committed histories are owned by sessions, never
         by batch rows. A failed batch restores every participant, including new
         caches and random draws consumed before a later stage failed.
+        The second return is an endpoint score in Flow mode; callers must not
+        interpret it as a complete-action log probability or report it as NLL.
         """
         if len(sessions) != len(observations) or len(sessions) != len(spaces):
             raise ProtocolError('inference batch size mismatch')
@@ -1689,7 +1798,7 @@ class PolicySession:
             raise ProtocolError('terminal policy session cannot accept another observation')
         snapshots = [(session._cache, session._weight_signature, session._map_version,
                       session._terminal, session._previous_action, session._value, len(session._history),
-                      session.generator.get_state()) for session in sessions]
+                      session.generator.get_state(), session._flow_fallback_count) for session in sessions]
         actions: list[tuple[str, ...]] = [()] * len(sessions)
         probabilities = torch.zeros(len(sessions), dtype=torch.float32, device=model.device)
         with torch.inference_mode(), torch.autocast(model.device.type, dtype=torch.bfloat16,
@@ -1730,10 +1839,18 @@ class PolicySession:
                         for cache, values in zip(caches, inputs, strict=True):
                             model._check_trace_length(cache.length + values.shape[1])
                         hidden = model.trace.incremental_batch(inputs, caches)
-                        from policy.inference_decode import decode_actions
-                        decoded, log_probs = decode_actions(
-                            model, memory, scenes, torch.cat([row[:, -1] for row in hidden]),
-                            sample=sample, generators=[sessions[index].generator for index in active])
+                        contexts = torch.cat([row[:, -1] for row in hidden])
+                        generators = [sessions[index].generator for index in active]
+                        if model.flow_head is not None:
+                            from policy.flow_policy import decode_flow_actions
+                            flow = decode_flow_actions(model, memory, scenes, contexts,
+                                                       sample=sample, generators=generators)
+                            decoded, log_probs, fallbacks = flow.actions, flow.endpoint_scores, flow.fallbacks
+                        else:
+                            from policy.inference_decode import decode_actions
+                            decoded, log_probs = decode_actions(
+                                model, memory, scenes, contexts, sample=sample, generators=generators)
+                            fallbacks = (False,) * len(active)
                         requests = [(scene, memory.trajectories[row][0], action)
                                     for row, (scene, action) in enumerate(zip(scenes, decoded, strict=True))]
                         components, roles = model._action_components_many(memory, requests)
@@ -1747,14 +1864,15 @@ class PolicySession:
                             sessions[index]._map_version = memory.map_versions[row]
                             sessions[index]._history.append(_SessionDecision(
                                 TraceStep(observations[index], spaces[index], decoded[row]),
-                                encoded[row], values[row], memory.map_versions[row]))
+                                encoded[row], values[row], memory.map_versions[row], fallbacks[row]))
+                            sessions[index]._flow_fallback_count += int(fallbacks[row])
                             sessions[index]._weight_signature = signature
                     for index, space in enumerate(spaces):
                         sessions[index]._terminal = space.terminal
             except BaseException:
                 # Cancellation must restore RNG and newly allocated caches too;
                 # the original exception is always propagated to the caller.
-                for session, (previous_cache, weight_signature, version, terminal, previous_action, value, history, random_state) in zip(
+                for session, (previous_cache, weight_signature, version, terminal, previous_action, value, history, random_state, fallback_count) in zip(
                     sessions, snapshots, strict=True,
                 ):
                     session._cache, session._weight_signature = previous_cache, weight_signature
@@ -1762,6 +1880,7 @@ class PolicySession:
                     session._previous_action, session._value = previous_action, value
                     del session._history[history:]
                     session.generator.set_state(random_state)
+                    session._flow_fallback_count = fallback_count
                 raise
         return actions, probabilities
 

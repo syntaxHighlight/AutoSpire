@@ -91,6 +91,11 @@ def decode_actions(model: 'SceneTracePolicy', memory: 'TraceMemory', scenes: Seq
         raise ProtocolError('inference decode batch size mismatch')
     if not count:
         return [], hidden.new_empty((0,), dtype=torch.float32)
+    if model.flow_head is not None:
+        from policy.flow_policy import decode_flow_actions
+        result = decode_flow_actions(model, memory, scenes, hidden,
+                                     sample=sample, generators=generators)
+        return result.actions, result.endpoint_scores
     by_scene = {scene: step for trajectory, indices in zip(
         memory.trajectories, memory.scene_indices, strict=True)
                 for step, scene in zip(trajectory, indices, strict=True)}
