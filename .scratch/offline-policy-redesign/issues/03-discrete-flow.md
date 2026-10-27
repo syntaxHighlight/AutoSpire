@@ -36,3 +36,5 @@ ready-for-agent
 checkpoint 使用独立 `scene-trace-flow-v1` 与 `FLOW_CONTRACT`，保留预处理 schema 指纹及旧 v16 模式。新增 flow_layers/flow_steps/flow_beam_width/flow_schedule 随模型保存；query_head 编译入口指向 Flow 张量前向，action_encoder 同时编译历史与 Q 动作编码。训练随机流由调用方显式 generator 管理并纳入阶段 checkpoint；会话使用既有独立 CPU generator。
 
 2026-10-27 完成：新 Flow CPU 契约／会话测试 8 项通过；与旧 PolicySession、批量会话、完整动作、历史、水晶、推理解码及 SceneTrace 组合回归 70 passed、1 skipped（11 项 MPS 过滤）。新增两项最大 11×11 晶球的 MPS BF16 SDPA/GDN2 训练反向与会话测试因当前进程 MPS 不可见跳过，交集成阶段运行；未运行正式训练或原生游戏质量验收。定向 mypy 4 源文件与 ruff、diff-check 通过。额外全 src mypy 有 12 个未改文件中的 113 个既有错误（replay/source、replay/ingestion、game/diagnostics），不扩大任务修改。CPU AOT 验证训练损失／梯度和会话采样与 eager 一致；12 次小模型更新验证 endpoint CE 可下降。保存加载后的混合多选／水晶会话保持固定种子序列和批量重排一致；随机源中断验证事务恢复。正式阶段 checkpoint、全路径 EMA、真实 native 执行及资源测量由后续集成验收。
+
+2026-10-27 集成补验：主工作区真实 MPS BF16 有界训练反向与 PolicySession 测试，SDPA/GDN2 两项均通过（2 passed，8 deselected，7.89 秒）。仅 fixture 小模型，未运行正式训练或游戏质量评估。
