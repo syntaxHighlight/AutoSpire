@@ -24,6 +24,24 @@ Duplicated Code 提示；最小修复是共享元数据资格检查，不扩大�
 
 ## 修复与复核
 
-待补最终修复提交、定向回归及资源测量结果。
+修复提交 `bab3e34`，集成提交 `fc27946`。Standards 复核确认公共
+`load_dataset_metadata` 保留正式加载的全部来源／玩家／词表身份校验，预检仍不读数组；
+新增无 blob 的四类损坏反例通过。Spec 复核确认 MC 分母先转 CPU 再 FP64 归约，
+保持原数值语义，损失与梯度仍在原设备。
+
+修复定向 CPU 检查 147 passed、2 MPS skipped；另一个受沙箱影响的 fake-engine
+子进程检查提权后通过。真实 MPS 的 MC 数值契约通过；编译 GDN2／BF16 三阶段及
+中断恢复测试通过，耗时 14.30 秒。CPU 仍逐位一致；MPS 的 CPU／Flow／设备 RNG、
+阶段、更新数、EMA 元数据严格相同，参数按 BF16 容差验收。最终通过轮 online 最大
+绝对差 2.211e-4，EMA 最大绝对差 1.222e-6；online 使用 rtol=2e-3、atol=2e-5，
+EMA 使用 rtol=atol=1e-6。恢复前的独立运行已经存在末位差异，不能称 MPS 逐位等价。
+Spec 代理复核该边界后未发现新增阻塞。最终 policy／training／两个 CLI 的 mypy
+检查覆盖 69 个源文件，全部通过；修复文件 ruff 通过。
+
+生产尺寸有界冒烟通过：真实完整 637 决策（632 TD）完成 BC／joint 更新，闭合多选夹具
+完成 MC；轨迹内最大 352 实体场景生成合法动作且无 fallback。joint 单次 14.04 秒，
+MPS driver 采样最大约 1.30 GiB。详见 [资源记录](resource-smoke/README.md)。
+仍未验证全数据场景／历史极值及 8192 决策生产累积规模；不将有界样本冒充全量峰值保证。
 
 首次审查计数：Standards 1 项（P2）；Spec 1 项（P1）及 1 项未完成验证。
+代码修复复核后：Standards 0 项未解决，Spec 0 项未解决代码缺陷；资源验证另行记录。

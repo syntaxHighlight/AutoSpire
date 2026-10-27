@@ -52,6 +52,8 @@ PYTHONPATH=src uv run --project . python -m cli.train --config configs/train/flo
 
 已完成的检查记录在各 [任务](issues/01-flow-iql-policy.md) 和最终审查记录中。
 旧生产尺寸 EMA 代理测量的增量约 17.4%，见 [测量记录](ema-benchmark/README.md)；
-它不能替代新流程的全量训练成本。小模型 MPS 编译冒烟也不能证明最大场景、最长历史及
+它不能替代新流程的全量训练成本。另已通过 [生产尺寸有界冒烟](resource-smoke/README.md)：
+637 决策、轨迹内最大 352 实体，joint 的 MPS driver 采样最大约 1.30 GiB。
+它仍不能证明全数据极值及
 生产累积批次的峰值内存可接受。没有运行正式训练、完整数据资格导出或 50 局质量评估；
 模型收益尚无实测结论。遇到资源或资格错误时应保留报错和运行目录，不通过静默删样本继续。

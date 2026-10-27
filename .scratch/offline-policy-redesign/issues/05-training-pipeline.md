@@ -73,6 +73,11 @@ PYTHONPATH=src uv run --project . python -m cli.train --config configs/train/flo
 正式入口默认训练结束后自动运行新的 A0 每角色 10 局评估；`--evaluate` 可单独恢复/重读该套评估。
 冒烟若尚无 sidecar，也会先执行正常认证准备；dry-run 不做该准备。
 
+2026-10-27 集成修复：`bab3e34`／`fc27946`。预检与正式加载共用完整元数据身份校验；
+MC 分母改为 CPU FP64 归约以兼容 MPS。真实 compiled GDN2 BF16 三阶段及恢复通过
+（14.30 秒），CPU 逐位等价；MPS RNG／计数严格相同、参数按明确 BF16 容差验收。
+详细数值与双轴复核见 [审查记录](../review.md)。
+
 有界资源复核入口：用 `/usr/bin/time -l env PYTHONPATH=src uv run --project . pytest
 tests/training/test_flow_iql_workflow.py::test_mps_bf16_three_stage_smoke_and_resume -q -s`
 记录整个 compiled tiny GDN2 测试的用时与进程 max RSS。该测试共 6 个实际训练更新
