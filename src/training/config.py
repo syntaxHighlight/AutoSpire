@@ -10,7 +10,14 @@ from typing import Any
 import yaml  # type: ignore[import-untyped]
 from yaml.nodes import MappingNode  # type: ignore[import-untyped]
 
-from training.config_schema import AUTO_DESTINATIONS, CANONICAL_PATHS, CONFIG_DEFAULTS, ENUMS
+from training.config_schema import (
+    AUTO_DESTINATIONS,
+    CANONICAL_PATHS,
+    CONFIG_DEFAULTS,
+    ENUMS,
+    FLOW_CONFIG_DESTINATIONS,
+    FLOW_UNUSED_DESTINATIONS,
+)
 from training.runtime import validate_mps_options
 
 COMPILE_TARGETS = ("scene", "action_encoder", "query_head")
@@ -31,7 +38,9 @@ LEGACY_CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
         "attribute_dimension",
         "gdn2_heads", "gdn2_key_dimension", "gdn2_value_dimension", "gdn2_chunk_size",
         "crystal_channels", "action_head_dimension", "value_head_dimension", "action_heads",
-    )} | {"trace_backend": ("trace_backend", str)},
+    )} | {"trace_backend": ("trace_backend", str), 'action_mode': ('action_mode', str),
+          'flow_layers': ('flow_layers', int), 'flow_steps': ('flow_steps', int),
+          'flow_beam_width': ('flow_beam_width', int), 'flow_schedule': ('flow_schedule', str)},
     "trace": {"architecture": ("architecture", str),
               "bucket_size": ("bucket_size", int),
               "batch_tokens": ("batch_tokens", int),
@@ -47,6 +56,11 @@ LEGACY_CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
         "min_lr_ratio": ("min_lr_ratio", float),
     },
     "training": {
+        'workflow': ('workflow', str), 'bc_epochs': ('bc_epochs', int),
+        'mc_epochs': ('mc_epochs', int), 'joint_epochs': ('joint_epochs', int),
+        'iql_tau': ('iql_tau', float), 'iql_gamma': ('iql_gamma', float),
+        'iql_ema_rate': ('iql_ema_rate', float), 'q_loss_weight': ('q_loss_weight', float),
+        'flow_loss_weight': ('flow_loss_weight', float),
         "epochs": ("epochs", int), "batch_size": ("batch_size", int),
         "data_workers": ("data_workers", int),
         "data_backend": ("data_backend", str),
@@ -70,6 +84,7 @@ LEGACY_CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
         "compile_targets": ("compile_targets", list),
     },
     "data": {"dataset": ("dataset", str), "catalog": ("catalog", str),
+             'transitions': ('transition_sidecar', str),
              "validation_fraction": ("validation_fraction", float),
              "split_seed": ("split_seed", int)},
     "checkpoint": {"every_steps": ("checkpoint_every_steps", int),
@@ -83,6 +98,7 @@ LEGACY_CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
                 "dashboard_host": ("dashboard_host", str),
                 "dashboard_port": ("dashboard_port", int)},
     "evaluation": {
+        'offline_action_limit': ('eval_action_limit', int),
         "enabled": ("eval_enabled", bool), "every_epochs": ("eval_every_epochs", int),
         "rounds_per_epoch": ("eval_rounds_per_epoch", int),
         "workers": ("eval_workers", int), "games_per_character": ("eval_games", int),
@@ -267,6 +283,10 @@ def resolved_config(args: argparse.Namespace) -> dict[str, dict[str, Any]]:
     put("runtime.inference_cache_directory", args.inference_cache_directory)
     for section, fields in LEGACY_CONFIG_FIELDS.items():
         for key, (destination, _) in fields.items():
+            if args.workflow != 'flow-iql' and destination in FLOW_CONFIG_DESTINATIONS:
+                continue
+            if args.workflow == 'flow-iql' and destination in FLOW_UNUSED_DESTINATIONS:
+                continue
             if destination in ("compile_query_head", "accumulation_tokens", "accumulation_steps"):
                 continue
             if destination == "eval_ascension" and args.eval_ascensions is not None:
@@ -322,6 +342,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     modes.add_argument("--evaluate", action="store_true", help="Evaluate a saved checkpoint in sts2cli")
     modes.add_argument("--dashboard", action="store_true", help="Open the local Trackio dashboard")
     modes.add_argument("--inspect", action="store_true", help="Export the model graph and open Netron")
+    modes.add_argument('--dry-run', action='store_true', help='Validate Flow/IQL identities without training')
+    parser.add_argument('--smoke', action='store_true',
+                        help='Run one bounded update per Flow/IQL stage in output/smoke')
     parser.add_argument("--inspect-view", choices=("combined", "modules", "operators"),
                         default="combined", help="Netron graph view (default: combined)")
     parser.add_argument("--export-only", action="store_true",
@@ -377,6 +400,21 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("data.validation_fraction must be in [0, 1)")
     if args.data_jit not in ("off", "numba"):
         parser.error("data-jit must be off or numba")
+    if args.workflow == 'flow-iql':
+        if args.action_mode != 'flow' or not args.transition_sidecar:
+            parser.error('flow-iql requires model.action_head.mode=flow and data.transitions')
+        if not (0 < args.iql_tau < 1 and 0 <= args.iql_gamma <= 1
+                and 0 < args.iql_ema_rate <= 1):
+            parser.error('invalid IQL expectile, discount or EMA rate')
+        if not (1 <= args.bc_epochs <= 4 and args.mc_epochs == 1 and 1 <= args.joint_epochs <= 4):
+            parser.error('Flow/IQL stages require BC/joint epochs in [1,4] and one MC epoch')
+        if any(not math.isfinite(value) or value < 0 for value in
+               (args.q_loss_weight, args.flow_loss_weight)):
+            parser.error('Flow and Q loss weights must be finite and nonnegative')
+    elif args.dry_run or args.smoke or args.action_mode == 'flow':
+        parser.error('Flow mode, --dry-run and --smoke require training.workflow=flow-iql')
+    if args.smoke and (args.dry_run or args.evaluate):
+        parser.error('--smoke is a training mode')
     try:
         args.compile_targets = _compile_targets(args.compile_targets)
         validate_mps_options(args)
@@ -446,6 +484,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     ):
         parser.error("Trace dimension must be divisible by trace-heads with an even head dimension")
     for key in ("eval_workers", "eval_batch_size", "eval_games", "eval_every_epochs",
+                'eval_action_limit',
                 "eval_rounds_per_epoch",
                 "eval_max_actions"):
         if getattr(args, key) < 1:

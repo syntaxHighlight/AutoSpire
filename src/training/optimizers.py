@@ -2,13 +2,16 @@
 
 import argparse
 import math
+from collections.abc import Sequence
 
 import torch
 
 from policy.scene_trace import SceneTracePolicy
 
 
-def build_optimizers(model: SceneTracePolicy, args: argparse.Namespace) -> list[torch.optim.Optimizer]:
+def build_optimizers(model: torch.nn.Module, args: argparse.Namespace, *,
+                     output_heads: Sequence[torch.nn.Module] | None = None,
+                     ) -> list[torch.optim.Optimizer]:
     """Muon handles hidden linear weights; AdamW handles embeddings and output heads."""
     parameters = [p for p in model.parameters() if p.requires_grad]
     if args.optimizer == "adamw":
@@ -16,12 +19,18 @@ def build_optimizers(model: SceneTracePolicy, args: argparse.Namespace) -> list[
     if not hasattr(torch.optim, "Muon"):
         raise RuntimeError("Muon requires a PyTorch version with torch.optim.Muon; use uv sync")
     # Select by module role, not ndim alone: embeddings are also matrices.
-    output_heads = {id(model.action_head.score_query), id(model.action_head.score_key),
-                    id(model.value_head.output)}
+    if output_heads is None:
+        if not isinstance(model, SceneTracePolicy):
+            raise TypeError('custom model requires explicit optimizer output heads')
+        output_heads = (model.action_head.score_query, model.action_head.score_key,
+                        model.value_head.output)
+        if model.flow_head is not None:
+            output_heads = (*output_heads, model.flow_head.output)
+    output_ids = {id(module) for module in output_heads}
     hidden_ids = {
         id(module.weight)
         for module in model.modules()
-        if isinstance(module, torch.nn.Linear) and id(module) not in output_heads
+        if isinstance(module, torch.nn.Linear) and id(module) not in output_ids
     }
     hidden_ids.update(id(module.in_proj_weight) for module in model.modules()
                       if isinstance(module, torch.nn.MultiheadAttention)

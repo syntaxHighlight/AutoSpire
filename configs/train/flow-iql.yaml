@@ -1,0 +1,143 @@
+# 单入口：缺失 transitions 时自动认证导出，再依次 BC→MC→联合训练→导出→原生评估。
+# --dry-run 只读元数据；--smoke 每阶段一个更新，输出到 directory/smoke，不运行原生评估。
+data:
+  dataset: .local/data/replay-traces-merged-20261026
+  transitions: .local/data/replay-traces-merged-20261026/transitions-v1.json
+  catalog: data/catalog-24724944.json
+  validation_fraction: 0.05 # 沿用既定 seed 分组，开发集不进入 MC 训练。
+  split_seed: 42
+output:
+  directory: .local/training/flow-iql-v1
+model:
+  architecture: scene-trace
+  scene:
+    width: 192
+    field_width: auto
+    fields:
+      identity_width: 8
+      category_width: 8
+      number_width: 8
+      attribute_width: 32
+    heads: 4
+    layers: 4
+    repeats: 2
+    summary_tokens: 4
+    ffn_width: auto
+    crystal_channels: 4
+  trace:
+    backend: gdn2
+    width: auto
+    layers: 1
+    repeats: 4
+    ffn_width: auto
+    sdpa:
+      heads: 8
+    gdn2:
+      heads: 8
+      key_width: 32
+      value_width: 32
+      chunk_size: 32
+  action_head:
+    mode: flow
+    width: 192
+    heads: 8
+  flow:
+    layers: 2
+    steps: 16
+    beam_width: 8
+    schedule: linear
+  value_head:
+    width: 192
+  limits:
+    scene_entities: 4096
+    action_tokens: 512
+    trace_tokens: 32768
+runtime:
+  device: mps
+  precision: bf16
+  cpu_threads: 4
+  compile_targets: [scene, action_encoder, query_head]
+  inference_cache_directory: .local/cache/inference-aot
+  mps:
+    prefer_metal: true
+    fast_math: false
+    fallback: false
+    high_watermark_ratio: null
+    low_watermark_ratio: null
+  scene_batching:
+    max_scenes: 64
+    max_entity_slots: 4096
+    max_attention_cells: 4194304
+training:
+  workflow: flow-iql
+  stages:
+    bc_epochs: 4
+    mc_epochs: 1
+    joint_epochs: 4
+  iql:
+    tau: 0.7
+    gamma: 1.0
+    ema_rate: 0.005
+  seed: 42
+  activation_checkpointing: true
+  batching:
+    max_trajectories: 16
+    max_padded_tokens: 8192
+    length_bucket_size: 128
+  accumulation:
+    mode: tokens
+    target: 8192
+  loader:
+    backend: thread
+    workers: 1
+    prefetch_batches: 2
+    jit: numba
+  loss:
+    q_weight: 1.0
+    flow_weight: 1.0
+    value_weight: 1.0 # MC 平方误差；联合阶段为 expectile，不是 Huber 或胜率。
+  advantage:
+    temperature: 1.0 # 仅联合阶段应用停止梯度的目标 minQ−V 权重。
+    min_weight: 0.2
+    max_weight: 5.0
+optimizer:
+  name: muon
+  muon_lr: 0.01
+  muon_momentum: 0.95
+  muon_adjust_lr_fn: original
+  adamw_lr: 0.0003
+  weight_decay: 0.01
+lr_schedule:
+  name: cosine
+  warmup_ratio: 0.05
+  min_lr_ratio: 0.1
+logging:
+  tensorboard: false
+  trackio: true
+  live_dashboard: true
+  trackio_project: autospire
+  trackio_directory: .local/training/trackio
+  dashboard_host: 0.0.0.0
+  dashboard_port: 7860
+checkpoint:
+  every_updates: 100
+  keep_last: 3 # 保留最近全局 epoch 快照，阶段进度也随 latest 保存。
+  every_epoch: true
+  resume: ""
+evaluation:
+  enabled: true # 训练完成后仅评估最终模型；--evaluate 可单独恢复原生评估。
+  offline_action_limit: 64 # 每阶段结束：全部开发集 CE/尺度，最多此数完整动作自由生成。
+  engine_workers: 32
+  inference_batch_size: 32
+  batch_wait_ms: 2.0
+  precision: inherit
+  # 两种模式都随机初始化/推进 Flow；greedy 仅指最后合法束投影。
+  decision_mode: greedy
+  games_per_character: 10
+  ascensions: [0]
+  seed: 20261027 # 新冻结 A0 种子，不复用旧评估集合。
+  engine: vendor/sts2-cli
+  dotnet: .local/runtime/dotnet/dotnet
+  max_engine_steps: 2000
+  timeout_seconds: 600.0
+  request_timeout_seconds: 30.0

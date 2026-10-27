@@ -14,7 +14,9 @@ from training.config import effective_compile_targets
 
 def model_config(args: argparse.Namespace, vocabulary: Vocabulary) -> SceneTraceConfig:
     return SceneTraceConfig(
-        vocabulary, dimension=args.dimension, heads=args.heads,
+        action_mode=args.action_mode, flow_layers=args.flow_layers, flow_steps=args.flow_steps,
+        flow_beam_width=args.flow_beam_width, flow_schedule=args.flow_schedule,
+        vocabulary=vocabulary, dimension=args.dimension, heads=args.heads,
         trace_width=args.trace_width, field_dimension=args.field_dimension,
         identity_embedding_dim=args.identity_embedding_dim,
         category_embedding_dim=args.category_embedding_dim,
