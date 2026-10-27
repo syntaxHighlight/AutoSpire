@@ -176,6 +176,9 @@ def _canonical_fields() -> dict[str, tuple[str, type]]:
             fields[path] = (destination, kind)
     fields["runtime.scene_attention"] = ("scene_attention", str)
     fields["runtime.inference_cache_directory"] = ("inference_cache_directory", str)
+    for destination, kind in (('memory_guard_soft_gib', float), ('memory_guard_hard_gib', float),
+                              ('memory_guard_cleanup_cooldown_updates', int)):
+        fields[CANONICAL_PATHS[destination]] = (destination, kind)
     fields["training.accumulation.mode"] = ("accumulation_mode", str)
     fields["training.accumulation.target"] = ("accumulation_target", int)
     return fields
@@ -281,6 +284,9 @@ def resolved_config(args: argparse.Namespace) -> dict[str, dict[str, Any]]:
 
     put("runtime.scene_attention", args.scene_attention)
     put("runtime.inference_cache_directory", args.inference_cache_directory)
+    for destination in ('memory_guard_soft_gib', 'memory_guard_hard_gib',
+                        'memory_guard_cleanup_cooldown_updates'):
+        put(CANONICAL_PATHS[destination], getattr(args, destination))
     for section, fields in LEGACY_CONFIG_FIELDS.items():
         for key, (destination, _) in fields.items():
             if args.workflow != 'flow-iql' and destination in FLOW_CONFIG_DESTINATIONS:
@@ -400,6 +406,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("data.validation_fraction must be in [0, 1)")
     if args.data_jit not in ("off", "numba"):
         parser.error("data-jit must be off or numba")
+    soft, hard = args.memory_guard_soft_gib, args.memory_guard_hard_gib
+    if (not all(math.isfinite(value) for value in (soft, hard))
+            or not (soft == hard == 0 or 0 < soft < hard)):
+        parser.error('memory_guard requires 0 < soft_gib < hard_gib, or both zero to disable')
+    if args.memory_guard_cleanup_cooldown_updates < 0:
+        parser.error('memory_guard.cleanup_cooldown_updates must be nonnegative')
+    if hard and args.workflow != 'flow-iql':
+        parser.error('memory_guard is supported only by training.workflow=flow-iql')
     if args.workflow == 'flow-iql':
         if args.action_mode != 'flow' or not args.transition_sidecar:
             parser.error('flow-iql requires model.action_head.mode=flow and data.transitions')

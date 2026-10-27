@@ -10,7 +10,7 @@ import hashlib
 import json
 import random
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,6 +30,7 @@ from training.data.cache import CachedTrajectories
 from training.data.dataset import TraceDataset
 from training.data.loading import load_microbatches
 from training.data.transitions import CertifiedTrajectory, load_transition_sidecar
+from training.memory_guard import MemoryGuard, MemoryGuardEvent, MemoryLimitExceeded
 from training.model_setup import configure_model_runtime, model_config
 from training.optimizers import build_optimizers, build_schedulers
 
@@ -332,7 +333,7 @@ def update(
 
 @torch.no_grad()
 def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset,
-             data: BoundData) -> dict[str, object]:
+             data: BoundData, *, check_memory: Callable[[str], None] | None = None) -> dict[str, object]:
     """All dev endpoint losses/scales and bounded full-action decoding.
 
     Histories are demonstrations; the current complete action is generated
@@ -346,6 +347,8 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
     model.eval()
     try:
         for index in inputs.validation:
+            if check_memory is not None:
+                check_memory('before_development_trajectory')
             certificate = data.certificates[index]
             batch = [inputs.trajectories[index]]
             _validate_batch(batch, (certificate,))
@@ -390,6 +393,10 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
                         row['correct'] += decoded.actions[position] == transition.action
                         row['fallback'] += decoded.fallbacks[position]
             decoded_count += count
+            # No device outputs or trajectory batch remain live when reclaiming.
+            del features, flow, q, values, numbers, decoded, batch
+            if check_memory is not None:
+                check_memory('after_development_trajectory')
         result = {}
         for label, row in groups.items():
             result[label] = dict(decisions=int(row['count']),
@@ -468,8 +475,35 @@ def _signature(args: argparse.Namespace, inputs: TraceDataset, data: BoundData,
                 device=args.device, smoke=bool(args.smoke))
 
 
+def _configured_memory_guard(args: argparse.Namespace) -> MemoryGuard:
+    return MemoryGuard(soft_gib=args.memory_guard_soft_gib, hard_gib=args.memory_guard_hard_gib,
+                       cleanup_cooldown_updates=args.memory_guard_cleanup_cooldown_updates,
+                       device=args.device)
+
+
+def _memory_guard_log(ui: TrainingUI, message: str) -> None:
+    try:
+        ui.log(message)
+    except OSError:
+        # Console/status storage may also be unavailable; protection takes priority.
+        pass
+
+
+def _record_memory_event(event: MemoryGuardEvent, output: Path, ui: TrainingUI) -> None:
+    record = json.dumps(event.to_dict(), ensure_ascii=False)
+    _memory_guard_log(ui, 'Memory guard: ' + record)
+    try:
+        output.mkdir(parents=True, exist_ok=True)
+        with (output / 'memory-guard.jsonl').open('a') as stream:
+            stream.write(record + '\n')
+    except OSError as error:
+        # Event logging is best effort; hard-stop checkpoint failures still propagate.
+        _memory_guard_log(ui, f'Memory guard event log unavailable: {error}')
+
+
 def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
-          run_hashes: Sequence[str] | None = None, stop_after_updates: int | None = None) -> int:
+          run_hashes: Sequence[str] | None = None, stop_after_updates: int | None = None,
+          memory_guard: MemoryGuard | None = None) -> int:
     """Run one identity-bound workflow; optional bounded stops save update boundaries."""
     if stop_after_updates is not None and stop_after_updates < 1:
         raise ValueError('bounded update limit must be positive')
@@ -571,6 +605,9 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
             ema = make_target(model, args)
             ema.load_state_dict(_mapping(state['ema']))
         _restore_rng(state, args.device, generator)
+        # The loaded CPU checkpoint must not keep a second parameter/optimizer copy alive.
+        state = None
+        del saved, saved_state
     output.mkdir(parents=True, exist_ok=True)
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
     atomic_json(output / 'run-config.json', resolved_config(args))
@@ -603,7 +640,17 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
         writer = SummaryWriter(str(output / 'tensorboard'))
     outcome = 'failed'
     invocation_updates = 0
+    guard = memory_guard if memory_guard is not None else _configured_memory_guard(args)
+
+    def check_memory(boundary: str) -> None:
+        event = guard.check(progress.global_updates, boundary=boundary)
+        if event is not None:
+            _record_memory_event(event, output, ui)
+            tracking.log({f'memory_guard/{name}': value for name, value in event.to_dict().items()
+                          if isinstance(value, (int, float))}, step=progress.global_updates)
+
     try:
+        check_memory('startup')
         while progress.stage_index < 3:
             stage_index = progress.stage_index
             stage = progress.stage
@@ -617,6 +664,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                 ui.stage(f'Flow/IQL · {stage} · epoch {progress.epoch + 1}',
                          len(plan), progress.update_index)
                 for update_index in range(progress.update_index, len(plan)):
+                    check_memory('before_update')
                     selected = plan[update_index]
                     with load_microbatches(inputs.trajectories, selected, workers=args.data_workers,
                                            backend=args.data_backend, prefetch_factor=args.prefetch_factor,
@@ -627,6 +675,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                     ui.defer_interrupt = True
                     details = update(model, optimizers, batches, stage=stage, args=args,
                                      generator=generator, ema=ema)
+                    del batches, loaded
                     details['seconds'] = time.perf_counter() - started
                     for scheduler in schedulers:
                         scheduler.step()
@@ -644,6 +693,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                                 'Flow endpoint loss': details['flow_loss'],
                                 'Q loss': details['q_loss'], 'V loss': details['v_loss']})
                     ui.update(completed=progress.update_index)
+                    check_memory('after_update')
                     stop = ui.stop_requested or (stop_after_updates is not None
                                                   and invocation_updates >= stop_after_updates)
                     if stop or (args.checkpoint_every_steps and
@@ -661,7 +711,8 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                                         keep_last=args.checkpoint_keep_last)
             if inputs.validation:
                 ui.stage(f'开发验证 · {stage}')
-                validation = evaluate(model, args, inputs, data)
+                check_memory('before_development')
+                validation = evaluate(model, args, inputs, data, check_memory=check_memory)
                 progress.validations.append(dict(stage=stage, **validation))
                 atomic_json(output / f'{stage}-development.json', validation)
                 for group, metrics in _mapping(validation['groups']).items():
@@ -675,6 +726,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
             progress.epoch = progress.update_index = 0
             save()
             model.policy.save_pretrained(output / 'stages' / stage)
+            check_memory('after_stage')
         # Export is independently loadable without wrapper/Q state. Evaluation
         # resumes its frozen seed journal; it never restarts completed training.
         model.policy.save_pretrained(output / 'model')
@@ -684,9 +736,16 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
         if needs_evaluation and args.eval_enabled and not args.smoke:
             from training.game_evaluation import prepare_engine, run_games
 
+            check_memory('before_game_evaluation')
+            if guard.hard_bytes:
+                _memory_guard_log(ui, 'Memory guard samples the main process at game evaluation '
+                                  'entry and persisted progress; in-game peaks and worker process '
+                                  'memory are outside these checks')
             engine_identity = prepare_engine(args)
             result = run_games(args, model.policy, ui, epoch=sum(epochs),
-                               engine_identity=engine_identity, global_step=progress.global_updates)
+                               engine_identity=engine_identity, global_step=progress.global_updates,
+                               on_progress=lambda _report, _ascension:
+                                   check_memory('game_evaluation_progress'))
             atomic_json(output / 'flow-iql-evaluation.json', result)
         atomic_json(output / 'flow-iql-report.json', dict(
             workflow=WORKFLOW_VERSION, completed_stages=progress.completed_stages,
@@ -699,6 +758,13 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
         ui.stage('Flow/IQL 完成')
         outcome = 'completed'
         return 0
+    except MemoryLimitExceeded as error:
+        save()
+        _record_memory_event(error.event, output, ui)
+        _memory_guard_log(ui, f'{error}; saved latest checkpoint, '
+                             'resume after adjusting memory usage or limits')
+        outcome = 'interrupted'
+        return 130
     finally:
         ui.defer_interrupt = False
         tracking.finish(outcome)
@@ -706,7 +772,8 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
             writer.close()
 
 
-def evaluate_checkpoint(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int:
+def evaluate_checkpoint(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
+                        memory_guard: MemoryGuard | None = None) -> int:
     from training.game_evaluation import prepare_engine, run_games
 
     path = args.checkpoint or args.output / 'checkpoints' / 'flow-iql-latest.pt'
@@ -719,7 +786,29 @@ def evaluate_checkpoint(args: argparse.Namespace, inputs: TraceDataset, ui: Trai
     model = FlowIQLModel(config).to(args.device)
     model.load_state_dict(_mapping(state['model']))
     configure_model_runtime(model.policy, args)
-    result = run_games(args, model.policy, ui, epoch=args.bc_epochs + args.mc_epochs + args.joint_epochs,
-                       engine_identity=prepare_engine(args), global_step=_integer(state['global_updates']))
+    global_updates = _integer(state['global_updates'])
+    del state
+    guard = memory_guard if memory_guard is not None else _configured_memory_guard(args)
+
+    def check_memory(boundary: str) -> None:
+        event = guard.check(global_updates, boundary=boundary)
+        if event is not None:
+            _record_memory_event(event, args.output, ui)
+
+    try:
+        check_memory('before_game_evaluation')
+        if guard.hard_bytes:
+            _memory_guard_log(ui, 'Memory guard samples the main process at game evaluation entry '
+                                 'and persisted progress; in-game peaks and worker process memory '
+                                 'are outside these checks')
+        result = run_games(args, model.policy, ui,
+                           epoch=args.bc_epochs + args.mc_epochs + args.joint_epochs,
+                           engine_identity=prepare_engine(args), global_step=global_updates,
+                           on_progress=lambda _report, _ascension:
+                               check_memory('game_evaluation_progress'))
+    except MemoryLimitExceeded as error:
+        _record_memory_event(error.event, args.output, ui)
+        _memory_guard_log(ui, f'{error}; evaluation stopped, training checkpoint preserved')
+        return 130
     atomic_json(args.output / 'flow-iql-evaluation.json', result)
     return 0
