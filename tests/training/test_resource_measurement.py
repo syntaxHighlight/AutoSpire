@@ -66,7 +66,7 @@ def test_longest_selection_uses_current_index_and_reads_only_selected_cached_tra
         return inputs.trajectories[int(entry.run_hash[-1])]
 
     monkeypatch.setattr('training.data.cache.read_trajectory', read)
-    cached = replace(inputs, trajectories=CachedTrajectories(tmp_path, entries), trace_lengths=(2, 4))
+    cached = replace(inputs, trajectories=CachedTrajectories(tmp_path, entries), trace_lengths=(1, 2))
     index, trajectory, source = analysis._longest_trajectory(cached)
     assert index == 1 and len(trajectory) == 2
     assert source == 'current_trace_length_index'
@@ -175,7 +175,7 @@ def test_cpu_real_updates_write_statistics_without_weights_and_separate_memory_p
     assert received_kinds == [expected_kind] * 3
     assert report['value_loss_kind'] == expected_kind
     assert report['status'] == 'complete'
-    assert measured['index'] == 1 and measured['trace_tokens'] == 4
+    assert measured['index'] == 1 and measured['trace_tokens'] == 2
     assert measured['seconds'] == measured['timing']['seconds_median']
     assert measured['timing']['measured_updates'] == 1
     assert measured['memory']['included_in_timing'] is False

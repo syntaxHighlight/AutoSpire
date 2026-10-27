@@ -29,19 +29,19 @@ def test_value_bucket_matches_ragged_predictions_losses_weights_and_gradients(
     reference_hidden = hidden.detach().clone().requires_grad_()
     batches = [5, 1, 6, 0, 3]
     returns = [(1.1, 0.7), (0.8, 0.3, 0.1), (0.5,) * 5, (0.2, 0.0), (1.0,)]
-    lengths = [2 * len(row) for row in returns]
+    lengths = [len(row) for row in returns]
     with torch.autocast('cpu', dtype=torch.bfloat16, enabled=amp):
         bucket = ValueBucket.evaluate(head, hidden, batches, returns)
         actual_loss = bucket.loss_sum(kind=kind)
         expected_predictions = reference_head(torch.cat([
             reference_hidden[batch, :length]
             for batch, length in zip(batches, lengths, strict=True)])).float().split(lengths)
-        expected_targets = tuple(torch.tensor(row).repeat_interleave(2) for row in returns)
+        expected_targets = tuple(torch.tensor(row) for row in returns)
         expected_loss = torch.stack([
             (F.huber_loss(prediction, target) if kind == 'huber' else
              0.5 * F.mse_loss(prediction, target)) for prediction, target in zip(
                 expected_predictions, expected_targets, strict=True)]).sum()
-    assert bucket.predictions.shape == (6, 12)
+    assert bucket.predictions.shape == (6, 6)
     predictions, targets = bucket.public_rows()
     atol, rtol = (3e-3, 3e-2) if amp else (3e-6, 3e-5)
     torch.testing.assert_close(actual_loss, expected_loss, atol=atol, rtol=rtol)
@@ -51,7 +51,7 @@ def test_value_bucket_matches_ragged_predictions_losses_weights_and_gradients(
             predictions, targets, expected_predictions, expected_targets, strict=True)):
         torch.testing.assert_close(prediction, expected_prediction, atol=atol, rtol=rtol)
         torch.testing.assert_close(target, expected_target, atol=0, rtol=0)
-        advantage = (expected_target[::2] - expected_prediction[::2].detach()) / 0.5
+        advantage = (expected_target - expected_prediction.detach()) / 0.5
         expected_weights = 1 + 0.7 * (advantage.exp().clamp(0.2, 5) - 1)
         torch.testing.assert_close(weights[index, :len(expected_weights)], expected_weights,
                                    atol=atol, rtol=rtol)
@@ -103,9 +103,9 @@ def test_value_head_keeps_both_bucket_axes_when_real_trajectory_lengths_change()
         returns = [(0.4,)] * (count - 1) + [(0.2,) * count]
         bucket = ValueBucket.evaluate(head, torch.randn(count, 2 * count, 8),
                                       list(range(count)), returns)
-        assert bucket.valid.sum().item() == 4 * count - 2
+        assert bucket.valid.sum().item() == 2 * count - 1
         assert len(bucket.public_rows()[0]) == count
-    assert head.shapes == [(6, 12, 8), (6, 12, 8)]
+    assert head.shapes == [(6, 6, 8), (6, 6, 8)]
 
 
 @pytest.mark.parametrize(('batches', 'returns', 'message'), [
@@ -113,7 +113,7 @@ def test_value_head_keeps_both_bucket_axes_when_real_trajectory_lengths_change()
     ([0], [()], 'nonempty'),
     ([0, 1], [(1.0,)], 'nonempty'),
     ([2], [(1.0,)], 'fit hidden'),
-    ([0], [(1.0, 1.0)], 'fit hidden'),
+    ([0], [(1.0, 1.0, 1.0)], 'fit hidden'),
 ])
 def test_value_bucket_rejects_inconsistent_metadata(
     batches: list[int], returns: list[tuple[float, ...]], message: str,

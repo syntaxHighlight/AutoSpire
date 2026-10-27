@@ -6,8 +6,8 @@ from typing import overload
 
 import torch
 from torch import Tensor
-from torch.nn import functional as F
 
+from policy.action_numerics import action_cross_entropy
 from policy.greedy import greedy_argmax
 
 type ScoreRow = Tensor | Callable[[], Tensor]
@@ -45,21 +45,24 @@ class QueryBucket:
                               device='cpu').to(logits.device)
         return cls(logits, indices, lengths, legal, active)
 
-    def masked_logits(self) -> Tensor:
-        """FP32 legal logits, with a finite dummy distribution in inactive rows."""
+    def _masked_distribution(self) -> tuple[Tensor, Tensor]:
         values = torch.where(self.active[:, None], self.logits.float(), 0)
         dummy = torch.tensor([[True] + [False] * (values.shape[1] - 1)],
                              dtype=torch.bool, device='cpu').to(values.device)
         legal = (self.legal & self.active[:, None]) | (~self.active[:, None] & dummy)
-        return values.masked_fill(~legal, -float('inf'))
+        return values.masked_fill(~legal, -float('inf')), legal
+
+    def masked_logits(self) -> Tensor:
+        """FP32 legal logits, with a finite dummy distribution in inactive rows."""
+        return self._masked_distribution()[0]
 
     def selected_statistics(self, targets: Sequence[int], *,
                             ranks: Sequence[Sequence[int]] | None = None,
                             ) -> tuple[Tensor, Tensor]:
         labels = torch.tensor([targets[index] if index >= 0 else 0 for index in self.indices],
                               dtype=torch.long, device='cpu').to(self.logits.device)
-        logits = self.masked_logits()
-        losses = F.cross_entropy(logits, labels, reduction='none')
+        logits, legal = self._masked_distribution()
+        losses = action_cross_entropy(logits, labels, legal)
         selected = logits.argmax(-1) if ranks is None else greedy_argmax(logits, [
             ranks[index] if index >= 0 else (0,) for index in self.indices])
         return -losses, selected.eq(labels)

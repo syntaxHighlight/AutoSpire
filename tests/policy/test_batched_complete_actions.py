@@ -280,10 +280,10 @@ def test_supervision_reduces_narrow_and_wide_candidates_in_separate_capacity_buc
     with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU],
                                 record_shapes=True) as profile:
         result = actual.supervise(memory)
-    # The public supervise call dispatches CE for capacities 2 and 128.
+    # The public supervise call normalizes capacities 2 and 128.
     # A 65-wide global table would reveal the old cross-query padding path.
     shapes = [event.input_shapes[0] for event in profile.events()
-              if event.name == 'aten::_log_softmax' and len(event.input_shapes[0]) == 2]
+              if event.name == 'aten::argmax' and len(event.input_shapes[0]) == 2]
     assert {shape[1] for shape in shapes} == {2, 128}
     assert all(shape[0] <= 128 and shape[0] & (shape[0] - 1) == 0 for shape in shapes)
     expected = reference.supervise(reference.encode(rows))
@@ -309,3 +309,25 @@ def test_policy_supervision_supports_explicit_and_autocast_precision(
     result.loss.backward()
     gradients = [parameter.grad for parameter in actual.parameters() if parameter.grad is not None]
     assert gradients and all(torch.isfinite(gradient).all() for gradient in gradients)
+
+
+@pytest.mark.parametrize('scalar', [False, True])
+def test_confident_policy_sampling_recomputation_and_supervision_agree(scalar: bool) -> None:
+    step = _examples()[0][3]  # Two operation-only commands; no object-score ambiguity.
+    models = _models([[step]])
+    model = models[int(scalar)].eval()
+    with torch.no_grad():
+        memory = model.encode([[step]])
+        scores = model.score(memory, [()], [step.space]).logits[0]
+        margin = (scores.max() - scores.min()).item()
+        model.action_head.score_key.weight.mul_(18. / margin)
+        actions, sampled = model.sample(memory, [step.space], use_cache=False)
+    selected = replace(step, action=actions[0])
+    memory = model.encode([[selected]])
+    result = model.supervise(memory)
+    assert result.loss > 0
+    assert sampled[0] < 0
+    torch.testing.assert_close(sampled, model.log_prob(memory, actions), rtol=1e-5, atol=0)
+    torch.testing.assert_close(result.loss, -sampled[0], rtol=1e-5, atol=0)
+    gradient, = torch.autograd.grad(result.loss, model.action_head.score_key.weight)
+    assert gradient.abs().max() > 0

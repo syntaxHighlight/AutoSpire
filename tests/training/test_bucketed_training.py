@@ -43,9 +43,9 @@ def training_case(tmp_path: Path) -> TrainingCase:
     observation = ObservationAdapter(game_build='24724944', ascension=0).encode(raw['before'])
     action = tuple(raw['action'])
     step = TraceStep(observation, ActionSpace.from_response(raw['before']), action)
-    # Each decision occupies one Scene and one complete Action position.
+    # Each decision occupies one fused history position.
     assert not any(entity.entity_type == 'map_node' for entity in observation.entities)
-    unit = 2
+    unit = 1
     trajectories = tuple((step,) * length for length in (1, 2, 3, 4, 5, 6, 7, 8, 13))
     inputs = TraceDataset(
         trajectories, tuple(range(len(trajectories))), (),

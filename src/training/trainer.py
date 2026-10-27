@@ -37,7 +37,7 @@ from training.optimizers import build_optimizers, build_schedulers
 from training.process_memory import current_process_memory
 
 # Bump these manually when persisted state or training semantics become incompatible.
-_CHECKPOINT_VERSION = 'scene-trace-training-v9'
+_CHECKPOINT_VERSION = 'scene-trace-training-v10'
 _WORKFLOW_VERSION = 'progress-return-advantage-v1'
 _COLLAPSE_EVERY_UPDATES = 20
 
@@ -318,13 +318,12 @@ def evaluate(model: SceneTracePolicy, trajectories: Iterable[tuple[PolicyStep, .
         lambda: dict(actions=0, correct=0, choices=0, correct_choices=0, loss_sum=0.0,
                      effective_actions=0))
     total, count, value_total, value_count, value_positions = 0.0, 0, 0.0, 0, 0
-    value_statistics = dict(scene_huber=0.0, action_huber=0.0, scene_mae=0.0,
-                            action_mae=0.0, scene_mse=0.0, action_mse=0.0)
+    value_statistics = dict(decision_huber=0.0, decision_mae=0.0, decision_mse=0.0)
     value_moment_count = 0
     value_moments = {kind: {f'{quantity}_{statistic}': 0.0
                            for quantity in ('prediction', 'target', 'residual')
                            for statistic in ('mean', 'm2')}
-                     for kind in ('scene', 'action')}
+                     for kind in ('decision',)}
     for trajectory in trajectories:
         if trajectory and all(step.space.terminal for step in trajectory):
             continue
@@ -339,26 +338,25 @@ def evaluate(model: SceneTracePolicy, trajectories: Iterable[tuple[PolicyStep, .
             prediction_statistics = []
             for predictions, targets in zip(result.value_predictions, result.return_targets, strict=True):
                 moments: list[torch.Tensor] = []
-                for offset in range(2):
-                    predicted = predictions[offset::2].float()
-                    truth = targets[offset::2].float()
-                    residual = predicted - truth
-                    prediction_variance, prediction_mean = torch.var_mean(predicted, correction=0)
-                    target_variance, target_mean = torch.var_mean(truth, correction=0)
-                    residual_variance, residual_mean = torch.var_mean(residual, correction=0)
-                    moments.extend((torch.nn.functional.smooth_l1_loss(predicted, truth),
-                                    residual.abs().mean(), residual.square().mean(),
-                                    prediction_mean, prediction_variance, target_mean, target_variance,
-                                    residual_mean, residual_variance))
+                predicted = predictions.float()
+                truth = targets.float()
+                residual = predicted - truth
+                prediction_variance, prediction_mean = torch.var_mean(predicted, correction=0)
+                target_variance, target_mean = torch.var_mean(truth, correction=0)
+                residual_variance, residual_mean = torch.var_mean(residual, correction=0)
+                moments.extend((torch.nn.functional.smooth_l1_loss(predicted, truth),
+                                residual.abs().mean(), residual.square().mean(),
+                                prediction_mean, prediction_variance, target_mean, target_variance,
+                                residual_mean, residual_variance))
                 prediction_statistics.append(torch.stack(moments))
             flattened = (torch.stack(prediction_statistics).flatten() if prediction_statistics else
                          result.value_loss_sum.new_empty((0,)))
             prediction_values = torch.cat((result.value_loss_sum.reshape(1),
                                            flattened)).cpu().tolist()
             value_total += prediction_values[0]
-            for start in range(1, len(prediction_values), 18):
+            for start in range(1, len(prediction_values), 9):
                 value_moment_count += 1
-                for offset, kind in enumerate(('scene', 'action')):
+                for offset, kind in enumerate(('decision',)):
                     moment_row = prediction_values[start + 9 * offset:start + 9 * (offset + 1)]
                     for metric, value in zip(('huber', 'mae', 'mse'), moment_row[:3], strict=True):
                         value_statistics[f'{kind}_{metric}'] += value
@@ -534,7 +532,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
         signature['dataset_split'] = inputs.partition['fingerprint']
     elif inputs.validation:
         signature['dataset_split'] = dict(train=inputs.train, validation=inputs.validation)
-    signature['model_architecture'] = 'scene-trace-v15'
+    signature['model_architecture'] = 'scene-trace-v16'
     signature['return_objective'] = dict(floor_reward=FLOOR_REWARD, boss_reward=BOSS_REWARD,
                                        victory_reward=VICTORY_REWARD, discount=1.0,
                                        loss='smooth-l1' if value_loss_kind == 'huber' else 'half-mse',
@@ -628,7 +626,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI) -> int
     total_steps = (sum(len(epoch_plan(number)) for number in range(args.epochs))
                    if args.lr_schedule != 'constant' else 0)
     schedulers = build_schedulers(optimizers, args, total_steps)
-    report: dict[str, Any] = dict(architecture='scene-trace-v15', fingerprint=inputs.fingerprint,
+    report: dict[str, Any] = dict(architecture='scene-trace-v16', fingerprint=inputs.fingerprint,
                                 config=config.to_dict(), precision=args.precision,
                                 compile_query_head='query_head' in compile_targets,
                                 compile_targets=compile_targets,

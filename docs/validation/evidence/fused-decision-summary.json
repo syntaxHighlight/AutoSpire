@@ -1,0 +1,410 @@
+{
+  "manifest_sha256": "ef4eff5207a843862b2b1eb4f9a37b929d3e5fed221443b00952a0077574fa24",
+  "arms": [
+    {
+      "arm": "alternating-v",
+      "seed": 20261026,
+      "parameters": 607457,
+      "source_python_tree_sha256": "05692be43a22cd1451f205eaded7d7db15e3769b035fc2dcd2ca478be6d27ce3",
+      "final": {
+        "train": {
+          "v_mse": 0.0015438848786288872,
+          "v_mae": 0.03462853981181979,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.00035984009446110576,
+          "constant_mae": 0.01583339856006205,
+          "unweighted_action_ce": 1.4665475881324623,
+          "choice_accuracy": 0.6712328767123288,
+          "complete_action_accuracy": 0.4481132075471698,
+          "branching_choices": 365,
+          "branching_actions": 212,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        },
+        "validation": {
+          "v_mse": 0.0018540231976658106,
+          "v_mae": 0.03690989315509796,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.0005191786767682061,
+          "constant_mae": 0.02157512493431568,
+          "unweighted_action_ce": 1.5463297226849724,
+          "choice_accuracy": 0.6469002695417789,
+          "complete_action_accuracy": 0.4068627450980392,
+          "branching_choices": 371,
+          "branching_actions": 204,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        }
+      },
+      "performance": {
+        "full_update_seconds": [
+          2.373432957974728,
+          0.6606437080190517,
+          0.5910761669510975,
+          0.6220707919565029,
+          0.47883970802649856,
+          0.4574455000110902,
+          0.5429370420170017,
+          0.47905866702785715,
+          0.5753011670312844,
+          0.4443337920238264,
+          0.534365915984381,
+          0.5465842910343781
+        ],
+        "total_update_seconds": 8.306089708057698,
+        "actions_per_second": 85.23866523054436,
+        "updates_per_second": 1.4447231395007518,
+        "trace_positions_per_pass": 472,
+        "measured_scope": "encode + policy/value loss + backward + clip + AdamW + synchronize",
+        "compilation": "torch.compile disabled; first backward kernel use included in first update",
+        "excludes": "data disk reads, evaluation and engine I/O"
+      },
+      "training_memory": {
+        "process_lifetime_peak_rss_bytes": 2429911040
+      },
+      "memory_probe": {
+        "current_rss_bytes": 2364751872,
+        "physical_footprint_bytes": 2636221776,
+        "mps_allocated_bytes": 16351232,
+        "mps_driver_bytes": 135757824,
+        "process_lifetime_peak_rss_bytes": 2429911040,
+        "sampling_interval_seconds": 0.01,
+        "scope": "one separate discarded full update after evaluation",
+        "actions": 64
+      },
+      "engine": {
+        "games": 2.0,
+        "ironclad/games": 1.0,
+        "ironclad/victory": 0.0,
+        "ironclad/death": 0.0,
+        "ironclad/timeout": 1.0,
+        "ironclad/engine_error": 0.0,
+        "ironclad/win_rate": 0.0,
+        "ironclad/mean_floor_reached": 7.0,
+        "ironclad/mean_bosses_defeated": 0.0,
+        "defect/games": 1.0,
+        "defect/victory": 0.0,
+        "defect/death": 0.0,
+        "defect/timeout": 1.0,
+        "defect/engine_error": 0.0,
+        "defect/win_rate": 0.0,
+        "defect/mean_floor_reached": 7.0,
+        "defect/mean_bosses_defeated": 0.0,
+        "macro_win_rate": 0.0,
+        "mean_floor_reached": 7.0,
+        "mean_bosses_defeated": 0.0,
+        "victory": 0.0,
+        "death": 0.0,
+        "timeout": 2.0,
+        "engine_error": 0.0
+      }
+    },
+    {
+      "arm": "alternating-v",
+      "seed": 20261027,
+      "parameters": 607457,
+      "source_python_tree_sha256": "05692be43a22cd1451f205eaded7d7db15e3769b035fc2dcd2ca478be6d27ce3",
+      "final": {
+        "train": {
+          "v_mse": 0.0011420585360610858,
+          "v_mae": 0.02774049388244748,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.00035984009446110576,
+          "constant_mae": 0.01583339856006205,
+          "unweighted_action_ce": 1.359185776620541,
+          "choice_accuracy": 0.6821917808219178,
+          "complete_action_accuracy": 0.4528301886792453,
+          "branching_choices": 365,
+          "branching_actions": 212,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        },
+        "validation": {
+          "v_mse": 0.0012583666539285332,
+          "v_mae": 0.02780254650861025,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.0005191786767682061,
+          "constant_mae": 0.02157512493431568,
+          "unweighted_action_ce": 1.4894305584477443,
+          "choice_accuracy": 0.6415094339622641,
+          "complete_action_accuracy": 0.37254901960784315,
+          "branching_choices": 371,
+          "branching_actions": 204,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        }
+      },
+      "performance": {
+        "full_update_seconds": [
+          2.0596799579798244,
+          0.6197148330393247,
+          0.5330069169867784,
+          0.5687710830243304,
+          0.5002452080370858,
+          0.4944438749807887,
+          0.4491023750160821,
+          0.4899610829888843,
+          0.5779596249922179,
+          0.448020167008508,
+          0.6936495840200223,
+          0.6394462079624645
+        ],
+        "total_update_seconds": 8.074000916036312,
+        "actions_per_second": 87.6888679308661,
+        "updates_per_second": 1.486251998828239,
+        "trace_positions_per_pass": 472,
+        "measured_scope": "encode + policy/value loss + backward + clip + AdamW + synchronize",
+        "compilation": "torch.compile disabled; first backward kernel use included in first update",
+        "excludes": "data disk reads, evaluation and engine I/O"
+      },
+      "training_memory": {
+        "process_lifetime_peak_rss_bytes": 2575892480
+      },
+      "memory_probe": {
+        "current_rss_bytes": 2027438080,
+        "physical_footprint_bytes": 2613874000,
+        "mps_allocated_bytes": 20141824,
+        "mps_driver_bytes": 135675904,
+        "process_lifetime_peak_rss_bytes": 2575892480,
+        "sampling_interval_seconds": 0.01,
+        "scope": "one separate discarded full update after evaluation",
+        "actions": 64
+      },
+      "engine": {
+        "games": 2.0,
+        "ironclad/games": 1.0,
+        "ironclad/victory": 0.0,
+        "ironclad/death": 0.0,
+        "ironclad/timeout": 1.0,
+        "ironclad/engine_error": 0.0,
+        "ironclad/win_rate": 0.0,
+        "ironclad/mean_floor_reached": 5.0,
+        "ironclad/mean_bosses_defeated": 0.0,
+        "defect/games": 1.0,
+        "defect/victory": 0.0,
+        "defect/death": 0.0,
+        "defect/timeout": 1.0,
+        "defect/engine_error": 0.0,
+        "defect/win_rate": 0.0,
+        "defect/mean_floor_reached": 9.0,
+        "defect/mean_bosses_defeated": 0.0,
+        "macro_win_rate": 0.0,
+        "mean_floor_reached": 7.0,
+        "mean_bosses_defeated": 0.0,
+        "victory": 0.0,
+        "death": 0.0,
+        "timeout": 2.0,
+        "engine_error": 0.0
+      }
+    },
+    {
+      "arm": "fused-v",
+      "seed": 20261026,
+      "parameters": 615713,
+      "source_python_tree_sha256": "9d1a7b3ccc163be5b11a90e26abd253ad56bb433800b634e6dd40b01623bc730",
+      "final": {
+        "train": {
+          "v_mse": 0.000383046550268773,
+          "v_mae": 0.01619150210171938,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.00035984009446110576,
+          "constant_mae": 0.01583339856006205,
+          "unweighted_action_ce": 1.3818444665872827,
+          "choice_accuracy": 0.6465753424657534,
+          "complete_action_accuracy": 0.41037735849056606,
+          "branching_choices": 365,
+          "branching_actions": 212,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        },
+        "validation": {
+          "v_mse": 0.0005202298270887695,
+          "v_mae": 0.021413864102214575,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.0005191786767682061,
+          "constant_mae": 0.02157512493431568,
+          "unweighted_action_ce": 1.4891893723431755,
+          "choice_accuracy": 0.6199460916442049,
+          "complete_action_accuracy": 0.35294117647058826,
+          "branching_choices": 371,
+          "branching_actions": 204,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        }
+      },
+      "performance": {
+        "full_update_seconds": [
+          2.152674708981067,
+          0.5850335840368643,
+          0.4838877500151284,
+          0.5202285419800319,
+          0.44754770799772814,
+          0.4240472500096075,
+          0.5120046670199372,
+          0.4065833750064485,
+          0.5091081660357304,
+          0.42392079200362787,
+          0.4432645000051707,
+          0.47571129200514406
+        ],
+        "total_update_seconds": 7.384012335096486,
+        "actions_per_second": 95.88283007530332,
+        "updates_per_second": 1.6251327131407343,
+        "trace_positions_per_pass": 236,
+        "measured_scope": "encode + policy/value loss + backward + clip + AdamW + synchronize",
+        "compilation": "torch.compile disabled; first backward kernel use included in first update",
+        "excludes": "data disk reads, evaluation and engine I/O"
+      },
+      "training_memory": {
+        "process_lifetime_peak_rss_bytes": 2327265280
+      },
+      "memory_probe": {
+        "current_rss_bytes": 1980596224,
+        "physical_footprint_bytes": 2625178936,
+        "mps_allocated_bytes": 17515008,
+        "mps_driver_bytes": 135675904,
+        "process_lifetime_peak_rss_bytes": 2345140224,
+        "sampling_interval_seconds": 0.01,
+        "scope": "one separate discarded full update after evaluation",
+        "actions": 64
+      },
+      "engine": {
+        "games": 2.0,
+        "ironclad/games": 1.0,
+        "ironclad/victory": 0.0,
+        "ironclad/death": 0.0,
+        "ironclad/timeout": 1.0,
+        "ironclad/engine_error": 0.0,
+        "ironclad/win_rate": 0.0,
+        "ironclad/mean_floor_reached": 7.0,
+        "ironclad/mean_bosses_defeated": 0.0,
+        "defect/games": 1.0,
+        "defect/victory": 0.0,
+        "defect/death": 0.0,
+        "defect/timeout": 1.0,
+        "defect/engine_error": 0.0,
+        "defect/win_rate": 0.0,
+        "defect/mean_floor_reached": 7.0,
+        "defect/mean_bosses_defeated": 0.0,
+        "macro_win_rate": 0.0,
+        "mean_floor_reached": 7.0,
+        "mean_bosses_defeated": 0.0,
+        "victory": 0.0,
+        "death": 0.0,
+        "timeout": 2.0,
+        "engine_error": 0.0
+      }
+    },
+    {
+      "arm": "fused-v",
+      "seed": 20261027,
+      "parameters": 615713,
+      "source_python_tree_sha256": "9d1a7b3ccc163be5b11a90e26abd253ad56bb433800b634e6dd40b01623bc730",
+      "final": {
+        "train": {
+          "v_mse": 0.0004440335324034095,
+          "v_mae": 0.017630832735449076,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.00035984009446110576,
+          "constant_mae": 0.01583339856006205,
+          "unweighted_action_ce": 1.3054835121586639,
+          "choice_accuracy": 0.6904109589041096,
+          "complete_action_accuracy": 0.4669811320754717,
+          "branching_choices": 365,
+          "branching_actions": 212,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        },
+        "validation": {
+          "v_mse": 0.0005403975810622796,
+          "v_mae": 0.02092052297666669,
+          "constant_prediction": 0.026867485254083487,
+          "constant_mse": 0.0005191786767682061,
+          "constant_mae": 0.02157512493431568,
+          "unweighted_action_ce": 1.4443497751273362,
+          "choice_accuracy": 0.6442048517520216,
+          "complete_action_accuracy": 0.37745098039215685,
+          "branching_choices": 371,
+          "branching_actions": 204,
+          "value_reduction": "equal trajectory means",
+          "action_reduction": "sum choice CE / complete actions containing a choice"
+        }
+      },
+      "performance": {
+        "full_update_seconds": [
+          2.1203950000344776,
+          0.6046796669834293,
+          0.5153869159985334,
+          0.5467172079952434,
+          0.5091170420055278,
+          0.4950107089825906,
+          0.4912609579623677,
+          0.5223366250284016,
+          0.5161714580026455,
+          0.42503904103068635,
+          0.4584457920282148,
+          0.4641342089744285
+        ],
+        "total_update_seconds": 7.668694625026546,
+        "actions_per_second": 92.32340504073066,
+        "updates_per_second": 1.5648034752666213,
+        "trace_positions_per_pass": 236,
+        "measured_scope": "encode + policy/value loss + backward + clip + AdamW + synchronize",
+        "compilation": "torch.compile disabled; first backward kernel use included in first update",
+        "excludes": "data disk reads, evaluation and engine I/O"
+      },
+      "training_memory": {
+        "process_lifetime_peak_rss_bytes": 2099445760
+      },
+      "memory_probe": {
+        "current_rss_bytes": 2033729536,
+        "physical_footprint_bytes": 2625326416,
+        "mps_allocated_bytes": 16643584,
+        "mps_driver_bytes": 127303680,
+        "process_lifetime_peak_rss_bytes": 2172633088,
+        "sampling_interval_seconds": 0.01,
+        "scope": "one separate discarded full update after evaluation",
+        "actions": 64
+      },
+      "engine": {
+        "games": 2.0,
+        "ironclad/games": 1.0,
+        "ironclad/victory": 0.0,
+        "ironclad/death": 0.0,
+        "ironclad/timeout": 1.0,
+        "ironclad/engine_error": 0.0,
+        "ironclad/win_rate": 0.0,
+        "ironclad/mean_floor_reached": 7.0,
+        "ironclad/mean_bosses_defeated": 0.0,
+        "defect/games": 1.0,
+        "defect/victory": 0.0,
+        "defect/death": 0.0,
+        "defect/timeout": 1.0,
+        "defect/engine_error": 0.0,
+        "defect/win_rate": 0.0,
+        "defect/mean_floor_reached": 9.0,
+        "defect/mean_bosses_defeated": 0.0,
+        "macro_win_rate": 0.0,
+        "mean_floor_reached": 8.0,
+        "mean_bosses_defeated": 0.0,
+        "victory": 0.0,
+        "death": 0.0,
+        "timeout": 2.0,
+        "engine_error": 0.0
+      }
+    }
+  ],
+  "paired": [
+    {
+      "seed": 20261026,
+      "full_update_throughput_ratio": 1.1248748419038446,
+      "parameter_difference": 8256
+    },
+    {
+      "seed": 20261027,
+      "full_update_throughput_ratio": 1.0528520577266254,
+      "parameter_difference": 8256
+    }
+  ],
+  "interpretation": "Small-model bounded screen; no complete game outcomes; no win-rate conclusion."
+}

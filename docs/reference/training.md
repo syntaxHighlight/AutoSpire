@@ -27,7 +27,7 @@ Scene 编码批预算位于 `runtime.scene_batching`，与 `training.batching` �
 
 ```sh
 uv run --project . python -m cli.train --help
-uv run --project . python -m cli.train --config configs/train/scene-trace.yaml \
+uv run --project . python -m cli.train --config configs/train/scene-trace-20m.yaml \
   --set runtime.precision=fp32 \
   --set training.batching.max_trajectories=4 \
   --set 'output.directory=/tmp/my experiment'
@@ -54,7 +54,7 @@ uv run --project . python -m cli.train --config configs/train/scene-trace.yaml \
 Scene 为2层、4头、repeats=1；GDN-2 Trace 为1层、8个内部头、repeats=4。FFN 派生宽度分别为344和1368。
 `model.scene.ffn_width`、`model.trace.ffn_width` 为 `auto` 时，程序按各自模型宽度的8/3计算中间宽度，
 再向上取8的倍数；也可以填正整数直接指定。层数、头数、loop、摘要数及资源上限都在 YAML 中。
-模型使用 scene-trace-v15、训练检查点容器仍使用 scene-trace-training-v9 格式。v15 使用单层共享数值 Linear、合批数值请求与附件自身门控求和，架构签名拒绝旧权重及优化器续训；示例输出目录带 v15 后缀，须启动新实验。
+模型使用 scene-trace-v16、训练检查点使用 scene-trace-training-v10 格式。当前 Scene 与上一完整动作拼接投影为每决策一个 Trace 位置，仅监督动作前 V；示例输出目录带 v16 后缀，须从头训练。共享数值 Linear、合批数值请求与附件门控求和保持不变。
 
 `model.action_head.width`、`model.value_head.width` 分别控制动作头和价值头的内部宽度，
 默认 `auto` 表示跟随实际 Trace 宽度。例如 Trace 为512维时，可分别设为256和128；
@@ -72,7 +72,7 @@ Scene 为2层、4头、repeats=1；GDN-2 Trace 为1层、8个内部头、repeats
 embedding、归一化及输出头等其余参数由 AdamW 更新，默认学习率为0.0003。
 优化器按模块职责分组，不能把所有二维参数都交给 Muon。全部优化器参数都可在 YAML 中配置。
 
-`model.trace.width` 默认 `auto`，派生为 Scene 的 `width * summary_tokens`；显式宽度不同时经无 bias Linear，等宽时使用 Identity。完整 Action、输出头与缓存跟随实际宽度。`owner_slots` 已移除：普通 Scene 每主体一个位置，四类附件按直接归属分层聚合；附件直接动作引用不受支持。`model.scene.field_width` 默认 `auto`，表示主体字段输出宽度跟随 Scene 的 `width`。`model.scene.fields.identity_width/category_width/number_width/attribute_width` 默认分别为 8/8/8/32，控制身份、类别、共享数值和简单属性表示的宽度；均须为正整数。简单属性在自身宽度下门控求和，异宽时才投影到拥有者宽度；其他类型附件保留嵌套对象表示。水晶球自动从 Small 读取每格公开字段，两次 3×3 卷积按 `field_dimension → crystal_channels → crystal_channels` 生成多通道输出。每个通道将整张 11×11 棋盘展平为 121 维，通过共享线性映射和独立通道身份向量成为一个 Scene token，与公共资源 token 一起进入共享 Scene Transformer，不做区域平均。`model.scene.crystal_channels` 默认 4，可通过 `--set model.scene.crystal_channels=8` 调整。当前原生棋盘固定为 11×11，模型以此为输入契约。水晶场景最终仍生成一个 Trace 位置，公共资源目标使用 Scene 交互后的表示；实际通道和资源 token 计入 `max_entities` 和分析报告的 attention 成本。修改这些模型参数后重新创建 v15 模型，不迁移旧权重。参数由用户后续调整，本轮未扫描。
+`model.trace.width` 默认 `auto`，派生为 Scene 的 `width * summary_tokens`；显式宽度不同时经无 bias Linear，等宽时使用 Identity。完整 Action、输出头与缓存跟随实际宽度。`owner_slots` 已移除：普通 Scene 每主体一个位置，四类附件按直接归属分层聚合；附件直接动作引用不受支持。`model.scene.field_width` 默认 `auto`，表示主体字段输出宽度跟随 Scene 的 `width`。`model.scene.fields.identity_width/category_width/number_width/attribute_width` 默认分别为 8/8/8/32，控制身份、类别、共享数值和简单属性表示的宽度；均须为正整数。简单属性在自身宽度下门控求和，异宽时才投影到拥有者宽度；其他类型附件保留嵌套对象表示。水晶球自动从 Small 读取每格公开字段，两次 3×3 卷积按 `field_dimension → crystal_channels → crystal_channels` 生成多通道输出。每个通道将整张 11×11 棋盘展平为 121 维，通过共享线性映射和独立通道身份向量成为一个 Scene token，与公共资源 token 一起进入共享 Scene Transformer，不做区域平均。`model.scene.crystal_channels` 默认 4，可通过 `--set model.scene.crystal_channels=8` 调整。当前原生棋盘固定为 11×11，模型以此为输入契约。水晶场景最终仍生成一个 Trace 位置，公共资源目标使用 Scene 交互后的表示；实际通道和资源 token 计入 `max_entities` 和分析报告的 attention 成本。修改这些模型参数后重新创建 v16 模型，不迁移旧权重。参数由用户后续调整，本轮未扫描。
 
 ### 剩余回报与动作加权
 
@@ -88,7 +88,7 @@ MSE 的总体最优预测是条件平均回报，Huber 则提供稳健回归，�
 损失种类写入恢复签名；旧检查点按 Huber 解释，不能直接改成 MSE 续训。
 独立检查点评估保留检查点的损失种类。模型权重结构与数据缓存不受该选项影响。
 
-验证的 `value_metrics` 分别记录 `scene_*`（V）与 `action_*`（Q）的均值、标准差、偏差、
+验证的 `value_metrics` 使用 `decision_*` 记录每决策 V 的均值、标准差、偏差、
 解释方差与 R²，以及 Huber、MAE、MSE。统计采用轨迹等权口径；R² 的中心是当前验证目标均值，
 并非在训练集拟合的独立基线。目标方差为零时，解释方差／R² 的分子为零返回 1，否则返回 0；
 没有价值标签时返回 0。优势加权不会根据这些指标自动开启，应先验证价值预测质量再启用。
@@ -288,7 +288,7 @@ CPU 轨迹，避开跨进程序列化、反序列化和共享内存句柄传递�
 最多保留 `workers × prefetch_batches` 个待交付微批，另有当前训练微批。
 预取不改变已确定的微批顺序、梯度累积边界和断点位置，不提前创建 GPU 学习向量。
 退出、异常或中断时取消尚未开始的线程任务，并等待正在读取的任务结束。
-示例配置 `configs/train/scene-trace.yaml` 使用1个线程、预取2个微批。
+示例配置 `configs/train/scene-trace-20m.yaml` 使用1个线程、预取2个微批。
 线程共享 Python GIL，增加线程数未必更快；预取仍会增加 CPU 内存占用。
 修改加载器配置需要下次启动训练才生效，正在运行的进程不会热更新。
 
@@ -355,7 +355,7 @@ Trackio 将日志保存在配置指定的本地目录，不上传至 Hub。`logg
 独立看板和训练自动启动共用这两个设置，例如：
 
 ```sh
-uv run --project . python -m cli.train --config configs/train/scene-trace.yaml --dashboard \
+uv run --project . python -m cli.train --config configs/train/scene-trace-20m.yaml --dashboard \
   --set logging.dashboard_host=0.0.0.0 --set logging.dashboard_port=17860
 ```
 
@@ -492,7 +492,7 @@ Scene结构与摘要1,856、Trace主干395,904、动作头及输入适配99,091�
 ## 测量资源用量
 
 ```sh
-uv run --project . python -m cli.train --config configs/train/scene-trace.yaml --measure
+uv run --project . python -m cli.train --config configs/train/scene-trace-20m.yaml --measure
 ```
 
 程序按真实 Trace token 数选择训练集中最长的一条完整轨迹，使用当前模型、精度、
@@ -511,7 +511,7 @@ MPS 当前分配、driver 内存与进程 RSS 有重叠，不能相加作为硬�
 例如，临时将 Scene 三项预算翻倍后测量，不改默认 YAML：
 
 ```sh
-uv run --project . python -m cli.train --config configs/train/scene-trace.yaml --measure \
+uv run --project . python -m cli.train --config configs/train/scene-trace-20m.yaml --measure \
   --set runtime.scene_batching.max_scenes=64 \
   --set runtime.scene_batching.max_entity_slots=16384 \
   --set runtime.scene_batching.max_attention_cells=8388608 \

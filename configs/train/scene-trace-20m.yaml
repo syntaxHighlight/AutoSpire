@@ -1,12 +1,12 @@
 # Scene/Trace 独立实验；相对路径以项目目录为基准。
-# v15 使用共享数值 Linear 与附件门控求和，须从头训练；准确参数量以启动报告为准。
+# v16 将当前 Scene 与上一完整动作融合为一个决策位置，须从头训练。
 data:
   dataset: .local/data/replay-traces-merged-20261026
   catalog: data/catalog-24724944.json
   validation_fraction: 0.05 # 按种子隔离，玩家可以跨训练/验证集。
   split_seed: 42
 output:
-  directory: .local/training/scene-trace-20m-v15-merged
+  directory: .local/training/scene-trace-20m-v16
 
 model:
   architecture: scene-trace
@@ -45,7 +45,7 @@ model:
   limits:
     scene_entities: 4096 # 单个场景的实体容量上限。
     action_tokens: 512 # 单个完整动作的 token 上限。
-    trace_tokens: 32768 # 单条完整历史的 token 上限，不自动截断。
+    trace_tokens: 32768 # 每非终局决策一个融合位置；完整历史上限，不自动截断。
 
 runtime:
   device: mps

@@ -147,7 +147,7 @@ def test_negative_batching_settings_are_rejected(path: str, tmp_path: Path) -> N
 
 def test_default_training_uses_the_current_trace_configuration() -> None:
     args = parse_args([])
-    assert args.config == Path('configs/train/scene-trace.yaml')
+    assert args.config == Path('configs/train/scene-trace-20m.yaml')
     assert args.architecture == 'scene-trace'
     assert args.dataset == Path(load_config(args.config)['dataset'])
     assert args.output == Path(load_config(args.config)['output'])

@@ -85,8 +85,8 @@ def test_export_reloads_matches_policy_and_preserves_caller(
         expected = _reference(model.eval(), _example(model))
     for original, exported in zip(expected, actual, strict=True):
         torch.testing.assert_close(original, exported)
-    assert actual[2].shape == (3,)
-    torch.testing.assert_close(actual[2], torch.full((3,), 1.25))
+    assert actual[2].shape == (2,)
+    torch.testing.assert_close(actual[2], torch.full((2,), 1.25))
 
     metadata = json.loads(destination.with_suffix('.json').read_text())
     assert metadata['unique_parameter_count'] == sum(p.numel() for p in model.parameters())
@@ -96,7 +96,7 @@ def test_export_reloads_matches_policy_and_preserves_caller(
     assert metadata['entity_kinds'] == ['context', 'map_node', 'player']
     assert 'not general inference' in metadata['purpose']
     assert metadata['outputs'] == ['operation_logits', 'current_scene_object_logits',
-                                   'scene_action_returns']
+                                   'decision_returns']
     assert metadata['value_outputs_per_position'] == 1
     assert any('Crystal-sphere scenes' in limitation for limitation in metadata['limitations'])
 
@@ -136,7 +136,7 @@ def test_graph_preserves_summary_trace_and_scene_pointer_paths(tmp_path: Path) -
     assert any(node.name.startswith('trace_layers_0_') for node in nodes)
     assert any(node.meta.get('stack_trace') for node in nodes if node.op == 'call_function')
     assert [spec.arg.name for spec in program.graph_signature.output_specs] == [
-        'operation_logits', 'current_scene_object_logits', 'scene_action_returns']
+        'operation_logits', 'current_scene_object_logits', 'decision_returns']
     pointers = next(node for node in nodes
                     if node.op == 'placeholder' and node.target == 'p_policy_action_head_score_key_weight')
 

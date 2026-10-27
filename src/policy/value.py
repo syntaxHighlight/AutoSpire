@@ -1,5 +1,6 @@
-"""Shared scalar remaining-return predictions at Scene and Action positions."""
+"""Pre-action scalar remaining returns and observed transition diagnostics."""
 
+import math
 from dataclasses import dataclass
 
 from torch import Tensor, nn
@@ -12,7 +13,7 @@ from policy.complete_action import SwiGLU
 
 @dataclass(frozen=True)
 class ValuePrediction:
-    """One unconstrained remaining-return regression per valid history position.
+    """One unconstrained remaining-return regression per nonterminal decision.
 
     Its statistical target follows the training loss: half-MSE fits the
     conditional mean, while Huber fits a robust location of observed returns.
@@ -52,3 +53,22 @@ class ValueHead(nn.Module):
     def forward(self, hidden: Tensor) -> Tensor:
         result: Tensor = self.output(self.hidden(self.input(hidden)))
         return result.squeeze(-1)
+
+
+@dataclass(frozen=True)
+class ValueTransition:
+    """Align a decision's V with actual reward and the following decision's V."""
+
+    value: Tensor
+    reward: float | None
+    next_value: Tensor | None
+    terminated: bool
+    truncated: bool
+
+    def td_error(self, gamma: float = 1.0) -> Tensor | None:
+        """Diagnostic only; unknown continuations never become terminal zeroes."""
+        if not math.isfinite(gamma) or not 0 <= gamma <= 1:
+            raise ValueError('discount must be finite and in [0, 1]')
+        if self.reward is None or self.next_value is None:
+            return None
+        return self.reward + gamma * self.next_value - self.value

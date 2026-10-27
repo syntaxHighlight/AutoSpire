@@ -59,7 +59,7 @@ def test_joint_update_is_invariant_to_microbatch_partition() -> None:
                             ([trace] for trace in traces))
     assert whole_result['effective_actions'] == 6
     assert whole_result['value_count'] == 2
-    assert whole_result['value_position_count'] == 8
+    assert whole_result['value_position_count'] == 4
     assert whole_result['value_loss'] > 0
     for key in ('action_loss', 'value_loss', 'loss', 'grad_norm'):
         assert divided_result[key] == pytest.approx(whole_result[key], rel=2e-5, abs=1e-6)
@@ -122,7 +122,7 @@ def test_sequence_uses_one_combined_backward_and_matches_streamed_gradients(
         assert actual[key] == pytest.approx(reference[key], rel=0.02 if precision == 'bf16' else 2e-5,
                                             abs=1e-6)
     assert actual['effective_actions'] == 5 and actual['value_count'] == 2
-    assert actual['value_position_count'] == 8
+    assert actual['value_position_count'] == 4
     gradients = []
     errors = []
     for parameter, expected in zip(model.parameters(), streamed.parameters(), strict=True):
@@ -173,7 +173,7 @@ def test_bounded_array_updates_reuse_bound_paths_and_recover_terminal_evidence(
     monkeypatch.setattr(ActionStructure, 'align_demonstration', forbidden_alignment)
     result = update(model, [torch.optim.SGD(model.parameters(), lr=0.01)], batches)
     assert result['effective_actions'] == 6
-    assert result['value_count'] == 2 and result['value_position_count'] == 8
+    assert result['value_count'] == 2 and result['value_position_count'] == 4
     assert result['updated'] == 1
 
 
@@ -185,11 +185,11 @@ def test_value_evaluation_matches_trajectory_means_and_model_reload(tmp_path: Pa
         expected = float((short.value_loss + long.value_loss) / 2)
     report = evaluate(model, traces)
     assert report['value_count'] == 2
-    assert report['value_position_count'] == 8
+    assert report['value_position_count'] == 4
     assert report['value_loss'] == pytest.approx(expected)
     assert report['loss'] == pytest.approx(report['action_loss'] + expected)
     assert set(report['value_metrics']) == {
-        f'{kind}_{metric}' for kind in ('scene', 'action') for metric in (
+        f'{kind}_{metric}' for kind in ('decision',) for metric in (
             'huber', 'mae', 'mse', 'prediction_mean', 'target_mean', 'prediction_std',
             'target_std', 'bias', 'explained_variance', 'r2')}
     model.save_pretrained(tmp_path / 'model')
@@ -203,7 +203,7 @@ def test_scalar_value_evaluation_reports_return_regression_errors() -> None:
         model.value_head.output.weight.zero_()
         model.value_head.output.bias.fill_(0.5)
     report = evaluate(model, traces)
-    for kind in ('scene', 'action'):
+    for kind in ('decision',):
         metrics = report['value_metrics']
         assert metrics[f'{kind}_mae'] == pytest.approx(0.5)
         assert metrics[f'{kind}_mse'] == pytest.approx(0.25)
@@ -240,11 +240,11 @@ def test_value_diagnostics_weight_unequal_trajectories_equally(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     metrics = _evaluate_regression_rows(monkeypatch,
-        ((0., 2.), (2., 4., 4., 6., 6., 8.)),
-        ((1., 3.), (3., 5., 5., 7., 7., 9.)))
+        ((0.,), (2., 4., 6.)),
+        ((1.,), (3., 5., 7.)))
     # Each trajectory has half the mass, then its own positions share that mass.
-    # Flattening positions would give Scene means (3, 4) instead of (2, 3).
-    for kind, predicted_mean, target_mean in (('scene', 2., 3.), ('action', 4., 5.)):
+    # Flattening positions would give means (3, 4) instead of (2, 3).
+    for kind, predicted_mean, target_mean in (('decision', 2., 3.),):
         assert metrics[f'{kind}_prediction_mean'] == pytest.approx(predicted_mean)
         assert metrics[f'{kind}_target_mean'] == pytest.approx(target_mean)
         assert metrics[f'{kind}_prediction_std'] == pytest.approx(math.sqrt(16 / 3))
@@ -258,31 +258,30 @@ def test_value_diagnostics_weight_unequal_trajectories_equally(
 def test_value_diagnostics_distinguish_constant_and_perfect_prediction(
     monkeypatch: pytest.MonkeyPatch, perfect: bool,
 ) -> None:
-    targets = ((0., 1.), (2., 3., 4., 5., 6., 7.))
-    predicted = targets if perfect else ((2., 2.), (2., 2., 2., 2., 2., 2.))
+    targets = ((0.,), (2., 4., 6.))
+    predicted = targets if perfect else ((2.,), (2., 2., 2.))
     metrics = _evaluate_regression_rows(monkeypatch, predicted, targets)
-    for kind in ('scene', 'action'):
+    for kind in ('decision',):
         assert metrics[f'{kind}_explained_variance'] == pytest.approx(float(perfect))
         assert metrics[f'{kind}_prediction_std'] == pytest.approx(
             math.sqrt(16 / 3) if perfect else 0.)
         assert metrics[f'{kind}_target_std'] == pytest.approx(math.sqrt(16 / 3))
-    assert metrics['scene_r2'] == pytest.approx(float(perfect), abs=1e-6)
-    assert metrics['action_r2'] == pytest.approx(1. if perfect else -3 / 16)
+    assert metrics['decision_r2'] == pytest.approx(float(perfect), abs=1e-6)
 
 
 @pytest.mark.parametrize('prediction', ['perfect', 'biased', 'varying'])
 def test_value_zero_target_variance_has_explicit_finite_diagnostics(
     monkeypatch: pytest.MonkeyPatch, prediction: str,
 ) -> None:
-    targets = ((3., 5.), (3., 5., 3., 5., 3., 5.))
+    targets = ((3.,), (3., 3., 3.))
     if prediction == 'perfect':
         predicted = targets
     elif prediction == 'biased':
-        predicted = ((4., 6.), (4., 6., 4., 6., 4., 6.))
+        predicted = ((4.,), (4., 4., 4.))
     else:
-        predicted = ((2., 4.), (4., 6., 4., 6., 4., 6.))
+        predicted = ((2.,), (4., 4., 4.))
     metrics = _evaluate_regression_rows(monkeypatch, predicted, targets)
-    for kind in ('scene', 'action'):
+    for kind in ('decision',):
         assert metrics[f'{kind}_target_std'] == 0
         assert metrics[f'{kind}_explained_variance'] == float(prediction != 'varying')
         assert metrics[f'{kind}_r2'] == float(prediction == 'perfect')
@@ -295,7 +294,7 @@ def test_value_diagnostics_without_labelled_trajectories_are_zero() -> None:
     report = evaluate(model, (traces[2],))
     assert report['value_count'] == 0
     assert all(value == 0 for value in report['value_metrics'].values())
-    assert 'scene_r2' in report['value_metrics']
+    assert 'decision_r2' in report['value_metrics']
 
 
 @pytest.mark.parametrize(('kind', 'expected'), [('huber', 2.0), ('mse', 3.25)])
@@ -312,8 +311,7 @@ def test_value_loss_kind_reaches_training_and_evaluation_without_changing_diagno
     report = evaluate(model, traces, value_loss_kind=kind)
     assert result['value_loss'] == pytest.approx(expected)
     assert report['value_loss'] == pytest.approx(expected)
-    assert report['value_metrics']['scene_huber'] == pytest.approx(2.)
-    assert report['value_metrics']['action_huber'] == pytest.approx(2.)
+    assert report['value_metrics']['decision_huber'] == pytest.approx(2.)
     for name, value in model.state_dict().items():
         torch.testing.assert_close(value, before[name], atol=0, rtol=0)
 
@@ -334,7 +332,7 @@ def test_joint_update_trains_the_shared_scalar_value_output() -> None:
     before = model.value_head.output.weight.detach().clone()
     biases = model.value_head.output.bias.detach().clone()
     result = update(model, [torch.optim.SGD(model.parameters(), lr=0.01)], [[traces[0]]])
-    assert result['value_count'] == 1 and result['value_position_count'] == 2
+    assert result['value_count'] == 1 and result['value_position_count'] == 1
     assert model.value_head.output.weight.shape[0] == 1
     assert (model.value_head.output.weight.detach() - before).abs().sum() > 0
     assert (model.value_head.output.bias.detach() - biases).abs().sum() > 0
@@ -404,7 +402,7 @@ def test_joint_training_checkpoint_resumes_both_tasks(
         for epoch in report['epochs']:
             assert epoch['effective_actions'] == 6
             assert epoch['value_count'] == 2
-            assert epoch['value_position_count'] == 8
+            assert epoch['value_position_count'] == 4
             assert epoch['action_loss'] > 0 and epoch['value_loss'] > 0
             assert 'validation' not in epoch
     restored = SceneTracePolicy.from_pretrained(tmp_path / 'resumed/model')

@@ -17,7 +17,7 @@ from training.trainer import update
 
 def test_query_compilation_is_explicit_and_config_roundtrips(tmp_path: Path) -> None:
     assert not parse_args(['--set', f'data.dataset={tmp_path}']).compile_query_head
-    assert not parse_args([]).compile_query_head
+    assert 'query_head' in effective_compile_targets(parse_args([]))
     enabled = parse_args(['--set', f'data.dataset={tmp_path}',
         '--set', 'runtime.compile_targets=[query_head]'])
     assert effective_compile_targets(enabled) == ['query_head']
@@ -159,7 +159,7 @@ def test_task_masks_and_microbatch_reduction_with_optional_compilation(
     assert whole['updated'] == partitioned['updated'] == 1
     assert whole['effective_actions'] == partitioned['effective_actions'] == 4
     assert whole['value_count'] == partitioned['value_count'] == 2
-    assert whole['value_position_count'] == partitioned['value_position_count'] == 6
+    assert whole['value_position_count'] == partitioned['value_position_count'] == 3
     tolerance = 0.02 if precision == 'bf16' else 2e-5
     for key in ('action_loss', 'value_loss', 'loss', 'grad_norm'):
         assert partitioned[key] == pytest.approx(whole[key], rel=tolerance, abs=tolerance / 10)

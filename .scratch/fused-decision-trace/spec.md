@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Implementation: completed 2026-10-26；验收与已知限制见 [任务 01](issues/01-fuse-decision-trace.md) 和 [对照报告](../../docs/validation/fused-decision-trace.md)。
+
 ## Problem Statement
 
 当前 Trace 按 Scene、完整 Action 交替更新，共享价值头在两类位置分别预测 V/Q。Q 目前没有参与候选动作选择或优势加权，却增加了监督职责。用户希望简化历史组织与价值学习，为从头重训和后续 RL 提供清楚的策略／价值接口，同时保留通过前后价值变化评价已执行动作的能力。

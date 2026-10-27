@@ -7,6 +7,7 @@ import torch
 
 from encoding.tensors import Vocabulary
 from game.observation import Number, Observation
+from game.wire import Availability
 from policy.returns import trajectory_returns
 from policy.scene_trace import TraceStep, array_trace_step
 from tests.policy.test_complete_action_distribution import selection
@@ -92,3 +93,76 @@ def test_advantage_settings_fail_at_supervision_boundary(kwargs: dict[str, float
     model, step = selection()
     with pytest.raises(ValueError, match='advantage'):
         model.supervise(model.encode([[step]]), **kwargs)
+
+
+def test_transition_diagnostics_align_rewards_values_and_real_terminal() -> None:
+    from policy.scene_trace import SceneTraceConfig, SceneTracePolicy
+
+    _, step = selection()
+    rows = [_at(step, floor=1, phase='card_select'),
+            _at(step, floor=2, phase='card_select'),
+            _at(terminal(True), floor=2, phase='game_over')]
+    vocabulary = Vocabulary.from_observations(row.observation for row in rows)
+    model = SceneTracePolicy(SceneTraceConfig(
+        vocabulary, dimension=16, heads=2, trace_heads=2,
+        scene_layers=1, trace_layers=1, scene_loops=1, trace_loops=1)).eval()
+    with torch.no_grad():
+        model.value_head.output.weight.zero_()
+        model.value_head.output.bias.fill_(0.5)
+        full = model.predict_transitions(model.encode([rows]))[0]
+        partial = model.predict_transitions(model.encode([rows[:2]]))[0]
+    assert len(full) == len(partial) == 2
+    assert [transition.reward for transition in full] == pytest.approx([0.01, 1.0])
+    assert full[0].value.item() == full[0].next_value.item() == 0.5
+    assert full[0].td_error().item() == pytest.approx(0.01)
+    assert full[1].terminated and not full[1].truncated
+    assert full[1].next_value.item() == 0
+    assert full[1].td_error().item() == pytest.approx(0.5)
+    assert partial[0].reward == pytest.approx(0.01)
+    assert not partial[1].terminated and partial[1].truncated
+    assert partial[1].reward is partial[1].next_value is partial[1].td_error() is None
+
+
+@pytest.mark.parametrize('damage', ['missing-terminal-context', 'missing-floor', 'act-gap',
+                                    'floor-regression'])
+def test_transition_rewards_preserve_known_prefix_before_unreliable_future(damage: str) -> None:
+    from policy.scene_trace import SceneTraceConfig, SceneTracePolicy
+
+    _, step = selection()
+    prefix = [_at(step, floor=1, phase='card_select'),
+              _at(step, floor=2, phase='card_select')]
+    if damage == 'missing-terminal-context':
+        final = _at(terminal(True), floor=2, phase='game_over')
+        final = replace(final, observation=replace(final.observation, entities=tuple(
+            entity for entity in final.observation.entities if entity.entity_type != 'context')))
+        rows = [*prefix, final]
+    else:
+        future = _at(step, floor=3, phase='card_select')
+        if damage == 'missing-floor':
+            future = replace(future, observation=replace(future.observation, entities=tuple(
+                replace(entity, numbers={**entity.numbers,
+                                         'floor': Number(None, Availability.UNKNOWN)})
+                if entity.entity_type == 'context' else entity
+                for entity in future.observation.entities)))
+        elif damage == 'act-gap':
+            future = _at(future, act=3, floor=3, phase='card_select')
+        else:
+            future = _at(future, floor=1, phase='card_select')
+        rows = [*prefix, future, _at(step, floor=4, phase='card_select'),
+                _at(terminal(True), floor=4, phase='game_over')]
+    vocabulary = Vocabulary.from_observations(row.observation for row in rows)
+    model = SceneTracePolicy(SceneTraceConfig(
+        vocabulary, dimension=16, heads=2, trace_heads=2,
+        scene_layers=1, trace_layers=1, scene_loops=1, trace_loops=1)).eval()
+    with torch.no_grad():
+        before = model.predict_transitions(model.encode([prefix]))[0]
+        memory = model.encode([rows])
+        after = model.predict_transitions(memory)[0]
+        supervision = model.supervise(memory)
+    assert before[0].reward == pytest.approx(0.01)
+    assert after[0].reward == pytest.approx(0.01)
+    assert all(transition.reward is None for transition in after[1:])
+    assert after[0].td_error() is not None
+    assert all(transition.td_error() is None for transition in after[1:])
+    assert trajectory_returns(rows, vocabulary) is None
+    assert supervision.value_count == supervision.value_position_count == 0

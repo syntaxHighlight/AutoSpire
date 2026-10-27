@@ -65,30 +65,16 @@ def _progress(observation: Observation | ArraySceneInput,
     return result if result.act >= 1 and result.floor >= 0 else None
 
 
-def trajectory_returns(steps: Sequence['PolicyStep'], vocabulary: Vocabulary,
-                       ) -> tuple[float, ...] | None:
-    """Return one undiscounted future reward per nonterminal complete action.
-
-    Only real victory/defeat evidence closes a return. Missing public progress
-    masks the trajectory's return supervision, rather than pretending a missing
-    floor or an interrupted suffix is zero. Floor progress uses observed per-act
-    maxima, matching evaluation; unobserved automatic intermediate floors are
-    not invented. Boss credit requires a visible live boss fight followed by a
-    reward, a new location, or victory. Remaining returns subtract progress
-    already present at each decision, so repeated decisions earn no new reward.
-    """
+def _trajectory_scores(steps: Sequence['PolicyStep'], vocabulary: Vocabulary,
+                       ) -> tuple[float, ...]:
+    """Cumulative progress for the continuous known prefix; stop at its first gap."""
     from policy.scene_trace import ArrayTraceStep
 
-    if not steps or not steps[-1].space.terminal:
-        return None
     observations = [step.array_scene if isinstance(step, ArrayTraceStep) else step.observation
                     for step in steps]
-    outcome = terminal_result(observations[-1], vocabulary)
-    if outcome is None:
-        return None
+    outcome = (terminal_result(observations[-1], vocabulary)
+               if steps and steps[-1].space.terminal else None)
     progress = [_progress(observation, vocabulary) for observation in observations]
-    if any(row is None for row in progress):
-        return None
     act_floors: dict[int, int] = {}
     defeated: set[tuple[int, int]] = set()
     boss_room: tuple[int, int] | None = None
@@ -96,11 +82,12 @@ def trajectory_returns(steps: Sequence['PolicyStep'], vocabulary: Vocabulary,
     previous_act: int | None = None
     previous_floor: int | None = None
     for index, row in enumerate(progress):
-        assert row is not None
+        if row is None:
+            break
         if previous_act is not None and (row.act < previous_act or row.act > previous_act + 1
                 or (row.act == previous_act and previous_floor is not None
                     and row.floor < previous_floor)):
-            return None
+            break
         previous_act, previous_floor = row.act, row.floor
         act_floors[row.act] = max(row.floor, act_floors.get(row.act, 0))
         position = row.act, row.floor
@@ -112,6 +99,54 @@ def trajectory_returns(steps: Sequence['PolicyStep'], vocabulary: Vocabulary,
         if row.room == 'Boss' and row.phase == 'combat_play':
             boss_room = position
         scores.append(FLOOR_REWARD * sum(act_floors.values()) + BOSS_REWARD * len(defeated))
-    final = scores[-1] + VICTORY_REWARD * outcome
-    return tuple(final - score for score, step in zip(scores, steps, strict=True)
-                 if not step.space.terminal)
+    return tuple(scores)
+
+
+def trajectory_rewards(steps: Sequence['PolicyStep'], vocabulary: Vocabulary,
+                       ) -> tuple[float | None, ...]:
+    """Observed reward after each decision; an unobserved suffix stays unknown.
+
+    Real victory/defeat closes the last transition. A timeout or a pending last
+    decision does not establish its reward or a terminal continuation value.
+    This diagnostic does not bootstrap the supervised Monte Carlo targets.
+    """
+    from policy.scene_trace import ArrayTraceStep
+
+    scores = _trajectory_scores(steps, vocabulary)
+    rewards: list[float | None] = []
+    for index, step in enumerate(steps):
+        if step.space.terminal:
+            continue
+        if index + 1 >= len(scores):
+            rewards.append(None)
+            continue
+        following = steps[index + 1]
+        observation = (following.array_scene if isinstance(following, ArrayTraceStep)
+                       else following.observation)
+        outcome = terminal_result(observation, vocabulary) if following.space.terminal else None
+        if following.space.terminal and outcome is None:
+            rewards.append(None)
+        else:
+            rewards.append(scores[index + 1] - scores[index] + VICTORY_REWARD * (outcome or 0))
+    return tuple(rewards)
+
+
+def trajectory_returns(steps: Sequence['PolicyStep'], vocabulary: Vocabulary,
+                       ) -> tuple[float, ...] | None:
+    """One undiscounted remaining progress return per nonterminal decision.
+
+    Only retained real terminal evidence closes a return. Missing public progress
+    or an interrupted suffix masks supervision, rather than inventing zero future.
+    """
+    if not steps or not steps[-1].space.terminal:
+        return None
+    rewards = trajectory_rewards(steps, vocabulary)
+    if any(reward is None for reward in rewards):
+        return None
+    total = 0.0
+    returns = []
+    for reward in reversed(rewards):
+        assert reward is not None
+        total += reward
+        returns.append(total)
+    return tuple(reversed(returns))

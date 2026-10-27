@@ -161,14 +161,14 @@ def test_compilation_targets_preserve_state_and_are_independent(
     for target, function_name in expected.items():
         model.set_compilation_targets([target])
         calls.clear()
-        model.supervise(model.encode(traces[:1]))
+        model.supervise(model.encode(traces[1:2]))
         assert set(calls) == {function_name}
         calls.clear()
         with torch.no_grad():
-            model.supervise(model.encode(traces[:1]))
+            model.supervise(model.encode(traces[1:2]))
         assert not calls
         model.eval()
-        model.supervise(model.encode(traces[:1]))
+        model.supervise(model.encode(traces[1:2]))
         assert not calls
         model.train()
 
@@ -202,7 +202,7 @@ def test_compilation_targets_preserve_state_and_are_independent(
 
     model.set_compilation_targets([])
     calls.clear()
-    model.supervise(model.encode(traces[:1]))
+    model.supervise(model.encode(traces[1:2]))
     assert not calls
     assert model.scene._compiled_interaction is None
     assert model.action_encoder._compiled_stack is None
@@ -263,9 +263,9 @@ def test_compiled_public_forward_backward_matches_eager(
     compiled.set_activation_checkpointing(checkpointing)
     compiled.set_compilation_targets(targets)
     with torch.autocast('cpu', dtype=torch.bfloat16, enabled=amp):
-        expected = reference.supervise(reference.encode(traces[:1]))
+        expected = reference.supervise(reference.encode(traces[1:2]))
     with torch.autocast('cpu', dtype=torch.bfloat16, enabled=amp):
-        actual = compiled.supervise(compiled.encode(traces[:1]))
+        actual = compiled.supervise(compiled.encode(traces[1:2]))
     assert actual.scores.tokens == expected.scores.tokens
     assert actual.action_count == expected.action_count
     assert actual.value_count == expected.value_count

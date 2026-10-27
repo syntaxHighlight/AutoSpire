@@ -102,7 +102,7 @@ def stage_trajectory(key: str, run_hash: str, steps: Sequence[TraceStep],
                        {field: values for field, values in categories.items() if values},
                        tuple(value for value in local.relations if value not in base.relations),
                        storage='sqlite', payload_format='arrays-v1',
-                       trace_tokens=trajectory_length(arrays), trace_layout='scene-action-v1')
+                       trace_tokens=trajectory_length(arrays), trace_layout='fused-decision-v1')
     return StagedTrajectory(entry, compressed)
 
 

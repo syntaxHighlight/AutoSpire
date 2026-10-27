@@ -282,9 +282,9 @@ def test_map_aware_lengths_equal_actual_supervised_model_sequences(prepared: boo
         for index, trajectory in enumerate(trajectories):
             sequence, _ = model._sequence_row(memory, index, None)
             assert trajectory_length(trajectory) == len(sequence)
-    assert trajectory_length(trajectories[0]) == 10
-    assert trajectory_length(trajectories[1]) == 10
-    assert trajectory_length(trajectories[2]) == 4
+    assert trajectory_length(trajectories[0]) == 5
+    assert trajectory_length(trajectories[1]) == 5
+    assert trajectory_length(trajectories[2]) == 2
     assert trajectory_length(trajectories[4]) == 0
 
 
