@@ -3,6 +3,7 @@
 import hashlib
 import json
 import warnings
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -142,8 +143,22 @@ def _vocabulary(data: dict[str, Any]) -> Vocabulary:
                       catalog_fingerprint=data.get('catalog_fingerprint'))
 
 
-def load_dataset(directory: Path, *, validation_fraction: float = 0.0,
-                 split_seed: int = 42) -> TraceDataset:
+@dataclass(frozen=True)
+class PreparedMetadata:
+    """Validated source/index identities without decoding trajectory arrays.
+
+    SQL metadata and rows retain the storage module's JSON boundary types.
+    """
+
+    metadata: dict[str, Any]
+    rows: list[dict[str, Any]]
+    entries: tuple[CacheEntry, ...]
+    vocabulary: Vocabulary
+    fingerprint: str
+
+
+def load_dataset_metadata(directory: Path) -> PreparedMetadata:
+    """Share finalized-source and vocabulary validation with metadata-only callers."""
     meta, items = _read(directory)
     successes = [item for item in items if item['state'] == 'succeeded']
     failures = sum(item['state'] == 'failed' for item in items)
@@ -167,9 +182,16 @@ def load_dataset(directory: Path, *, validation_fraction: float = 0.0,
         raise ValueError('trajectory model inputs use a different vocabulary; rebuild the dataset')
     fingerprint = hashlib.sha256(store.encode(dict(identity=meta['identity'],
         entries=[entry.to_dict() for entry in entries], vocabulary=meta['vocabulary'])).encode()).hexdigest()
-    lengths = _current_lengths(directory, entries, meta)
-    train, validation = partition_runs(rows, validation_fraction=validation_fraction, seed=split_seed)
-    partition = partition_manifest(rows, train, validation,
+    return PreparedMetadata(meta, rows, entries, vocabulary, fingerprint)
+
+
+def load_dataset(directory: Path, *, validation_fraction: float = 0.0,
+                 split_seed: int = 42) -> TraceDataset:
+    prepared = load_dataset_metadata(directory)
+    lengths = _current_lengths(directory, prepared.entries, prepared.metadata)
+    train, validation = partition_runs(prepared.rows, validation_fraction=validation_fraction,
+                                       seed=split_seed)
+    partition = partition_manifest(prepared.rows, train, validation,
                                    validation_fraction=validation_fraction, seed=split_seed)
-    return TraceDataset(CachedTrajectories(directory, entries), train, validation,
-                        vocabulary, fingerprint, lengths, partition)
+    return TraceDataset(CachedTrajectories(directory, prepared.entries), train, validation,
+                        prepared.vocabulary, prepared.fingerprint, lengths, partition)
