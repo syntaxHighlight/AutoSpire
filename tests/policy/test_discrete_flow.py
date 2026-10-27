@@ -10,6 +10,7 @@ import torch
 from encoding.tensors import Vocabulary
 from game.actions import ActionSpace, CardSelection
 from policy.discrete_flow import FlowLayout, bounded_transition, conditional_path, endpoint_rates
+from policy.flow_policy import decode_flow_actions
 from policy.scene_trace import PolicySession, SceneTracePolicy
 from tests.policy.test_complete_action_distribution import selection
 from tests.policy.test_complete_actions import ordinary_target_step
@@ -115,6 +116,212 @@ def test_flow_endpoint_prediction_conditions_earlier_and_later_slots_jointly() -
     changed = model.decision_features(model.encode([[replace(step, action=('play_card', second, other))]]))
     torch.testing.assert_close(features.states, changed.states)
     assert not torch.allclose(model.encode_current_actions(features), model.encode_current_actions(changed))
+
+
+def test_current_action_projects_only_the_referenced_object_rows() -> None:
+    step, _, _, _, _ = ordinary_target_step()
+    crystal = crystal_step()
+    objectless = replace(step, space=ActionSpace('forced', {
+        ('end_turn',): {'cmd': 'action', 'action': 'end_turn', 'args': {}}}),
+        action=('end_turn',))
+    model = SceneTracePolicy(replace(policy(step).policy_config, action_mode='flow',
+        vocabulary=Vocabulary.from_observations([step.observation, crystal.observation])))
+    features = model.decision_features(model.encode([[step], [crystal], [objectless], [step]]))
+    assert model.q_action_encoder is not None
+    projected_rows: list[int] = []
+
+    def count_rows(module: torch.nn.Module, inputs: tuple[object, ...]) -> None:
+        value = inputs[0]
+        assert isinstance(value, torch.Tensor)
+        projected_rows.append(value.numel() // value.shape[-1])
+
+    handle = model.q_action_encoder.objects.register_forward_pre_hook(count_rows)
+    try:
+        vectors = model.encode_current_actions(features)
+    finally:
+        handle.remove()
+    assert projected_rows == [4]  # Two source/target pairs; crystal/forced use no object rows.
+    expected = torch.cat([model.encode_current_actions(replace(features,
+        locations=(features.locations[index],), scenes=(scene,), states=features.states[index:index + 1]))
+        for index, scene in enumerate(features.scenes)])
+    torch.testing.assert_close(vectors, expected)
+    parameters = tuple(model.parameters())
+    left = torch.autograd.grad(vectors.square().sum(), parameters, retain_graph=True, allow_unused=True)
+    right = torch.autograd.grad(expected.square().sum(), parameters, allow_unused=True)
+    for actual, reference in zip(left, right, strict=True):
+        torch.testing.assert_close(actual, reference, atol=2e-5, rtol=2e-4)
+
+
+def test_endpoint_batch_projects_each_scene_bank_once_and_matches_single_decisions() -> None:
+    step, _, _, _, _ = ordinary_target_step()
+    crystal = crystal_step()
+    model = SceneTracePolicy(replace(policy(step).policy_config, action_mode='flow',
+        vocabulary=Vocabulary.from_observations([step.observation, crystal.observation])))
+    features = model.decision_features(model.encode([[step], [crystal], [step]]))
+    layouts = [FlowLayout.from_scene(item.space.structure, features.memory.crystals[scene])
+               for item, scene in zip((step, crystal, step), features.scenes, strict=True)]
+    noisy = [layout.tokens(item.action) for layout, item in zip(layouts, (step, crystal, step), strict=True)]
+    times = torch.tensor([0.2, 0.4, 0.8])
+    assert model.flow_head is not None
+    projected_rows: list[int] = []
+
+    def count_rows(module: torch.nn.Module, inputs: tuple[object, ...]) -> None:
+        value = inputs[0]
+        assert isinstance(value, torch.Tensor)
+        projected_rows.append(value.numel() // value.shape[-1])
+
+    handle = model.flow_head.objects.register_forward_pre_hook(count_rows)
+    try:
+        actual = model.flow_endpoint_logits(features, noisy, times)
+    finally:
+        handle.remove()
+    assert projected_rows == [len(layouts) * max(len(features.memory.objects[scene])
+                                                for scene in features.scenes)]
+    expected = [model.flow_endpoint_logits(replace(features, locations=(features.locations[index],),
+        scenes=(scene,), states=features.states[index:index + 1]), [noisy[index]], times[index:index + 1])[0]
+        for index, scene in enumerate(features.scenes)]
+    for left, right in zip(actual, expected, strict=True):
+        torch.testing.assert_close(left, right)
+    parameters = tuple(model.parameters())
+    left_gradient = torch.autograd.grad(sum(row[torch.isfinite(row)].square().sum() for row in actual),
+                                        parameters, retain_graph=True, allow_unused=True)
+    right_gradient = torch.autograd.grad(sum(row[torch.isfinite(row)].square().sum() for row in expected),
+                                         parameters, allow_unused=True)
+    for left, right in zip(left_gradient, right_gradient, strict=True):
+        torch.testing.assert_close(left, right, atol=2e-5, rtol=2e-4)
+
+
+def test_batched_flow_ce_preserves_per_action_slot_means_pad_and_gradients(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source, original = selection()
+    assert original.space.selection is not None
+    candidates = dict(list(original.space.selection.candidates.items())[:2])
+    refs = tuple(candidates)
+    space = ActionSpace('mixed-capacity', {}, CardSelection(candidates, 0, 2, True))
+    short = replace(original, space=space, action=('select_cards', 'finish'))
+    long = replace(short, action=('select_cards', *refs, 'finish'))
+    ordinary, _, _, _, _ = ordinary_target_step()
+    crystal = crystal_step()
+    steps = (short, ordinary, crystal, long)
+    model = SceneTracePolicy(replace(source.policy_config, action_mode='flow',
+        vocabulary=Vocabulary.from_observations([step.observation for step in steps])))
+    features = model.decision_features(model.encode([[step] for step in steps]))
+    generator = torch.Generator().manual_seed(51)
+    weights = torch.tensor([2., 0., 0.5, 1.25], requires_grad=True)
+    cross_entropy = torch.nn.functional.cross_entropy
+    calls = 0
+
+    def counted(input: torch.Tensor, target: torch.Tensor, *, reduction: str = 'mean',
+                ignore_index: int = -100) -> torch.Tensor:
+        nonlocal calls
+        calls += 1
+        return cross_entropy(input, target, reduction=reduction, ignore_index=ignore_index)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.nn.functional, 'cross_entropy', counted)
+        result = model.flow_supervision(features, action_weights=weights, generator=generator)
+    assert calls == 1
+    # Independent per-decision reference retains the previous slot-mean definition,
+    # including structural PAD, while scene-external slots never enter the mean.
+    reference_generator = torch.Generator().manual_seed(51)
+    times = torch.rand(len(steps), generator=reference_generator)
+    targets = []
+    noisy = []
+    for index, (step, scene) in enumerate(zip(steps, features.scenes, strict=True)):
+        layout = FlowLayout.from_scene(step.space.structure, features.memory.crystals[scene])
+        target = layout.target(step.action)
+        targets.append(target)
+        noise = [int(torch.randint(len(domain), (), generator=reference_generator))
+                 for domain in layout.domains]
+        use_endpoint = torch.rand(len(target), generator=reference_generator) < times[index]
+        noisy.append(tuple(domain[label if bool(use) else source] for domain, label, source, use
+                           in zip(layout.domains, target, noise, use_endpoint, strict=True)))
+    rows = model.flow_endpoint_logits(features, noisy, times)
+    expected = torch.stack([cross_entropy(row, torch.tensor(target))
+                            for row, target in zip(rows, targets, strict=True)])
+    torch.testing.assert_close(result.per_action_loss, expected)
+    torch.testing.assert_close(result.loss, (expected * weights.detach()).mean())
+    assert torch.equal(generator.get_state(), reference_generator.get_state())
+    parameters = tuple(model.parameters())
+    left = torch.autograd.grad(result.loss, (*parameters, weights), retain_graph=True,
+                               allow_unused=True)
+    right = torch.autograd.grad((expected * weights.detach()).mean(), parameters, allow_unused=True)
+    assert left[-1] is None
+    for actual, reference in zip(left[:-1], right, strict=True):
+        torch.testing.assert_close(actual, reference, atol=2e-6, rtol=2e-5)
+
+
+@pytest.mark.parametrize('sample', [False, True])
+def test_flow_batch_normalizes_once_per_step_and_preserves_slotwise_random_draws(
+    monkeypatch: pytest.MonkeyPatch, sample: bool,
+) -> None:
+    source, choice = selection()
+    ordinary, _, _, _, _ = ordinary_target_step()
+    crystal = crystal_step()
+    steps = (choice, ordinary, crystal)
+    model = SceneTracePolicy(replace(source.policy_config, action_mode='flow', flow_steps=4,
+        vocabulary=Vocabulary.from_observations([step.observation for step in steps]))).eval()
+    features = model.decision_features(model.encode([[step] for step in steps]))
+    generators = [torch.Generator().manual_seed(seed) for seed in (31, 47, 59)]
+    reference_generators = [torch.Generator().manual_seed(seed) for seed in (31, 47, 59)]
+    layouts = [FlowLayout.from_scene(step.space.structure, features.memory.crystals[scene])
+               for step, scene in zip(steps, features.scenes, strict=True)]
+    softmax, log_softmax = torch.Tensor.softmax, torch.Tensor.log_softmax
+    calls = [0, 0]
+
+    def counted_softmax(value: torch.Tensor, dim: int, *,
+                        dtype: torch.dtype | None = None) -> torch.Tensor:
+        calls[0] += 1
+        return softmax(value, dim, dtype=dtype)
+
+    def counted_log_softmax(value: torch.Tensor, dim: int, *,
+                            dtype: torch.dtype | None = None) -> torch.Tensor:
+        calls[1] += 1
+        return log_softmax(value, dim, dtype=dtype)
+
+    with monkeypatch.context() as patch, torch.no_grad():
+        patch.setattr(torch.Tensor, 'softmax', counted_softmax)
+        patch.setattr(torch.Tensor, 'log_softmax', counted_log_softmax)
+        actual = decode_flow_actions(model, features.memory, features.scenes, features.states,
+                                     sample=sample, generators=generators)
+    assert calls == [model.policy_config.flow_steps - 1, 1]
+    # Slotwise CPU reference uses each session's generator in the original order,
+    # including initial noise, every CTMC transition, and optional final Gumbels.
+    noisy = [tuple(domain[int(torch.randint(len(domain), (), generator=generator))]
+                   for domain in layout.domains)
+             for layout, generator in zip(layouts, reference_generators, strict=True)]
+    with torch.no_grad():
+        for index in range(model.policy_config.flow_steps):
+            time = index / model.policy_config.flow_steps
+            rows = model.flow_endpoint_logits(features, noisy, torch.full((len(layouts),), time))
+            if index == model.policy_config.flow_steps - 1:
+                break
+            updated = []
+            for layout, row, current, generator in zip(layouts, rows, noisy, reference_generators, strict=True):
+                probabilities = row.softmax(-1)
+                updated.append(tuple(domain[int(torch.multinomial(bounded_transition(
+                    probabilities[slot, :len(domain)], domain.index(current[slot]), time,
+                    1 / model.policy_config.flow_steps), 1, generator=generator))]
+                    for slot, domain in enumerate(layout.domains)))
+            noisy = updated
+    expected_actions = []
+    expected_scores = []
+    for layout, row, generator in zip(layouts, rows, reference_generators, strict=True):
+        posterior = row.log_softmax(-1)
+        scores = posterior
+        if sample:
+            uniform = torch.rand(row.shape, generator=generator).clamp_(1e-7, 1 - 1e-7)
+            scores = posterior - (-uniform.log()).log()
+        action, fallback = layout.decode(scores, beam_width=model.policy_config.flow_beam_width)
+        assert not fallback
+        expected_actions.append(action)
+        expected_scores.append(posterior[torch.arange(len(layout.domains)),
+                                          torch.tensor(layout.target(action))].sum())
+    assert actual.actions == expected_actions
+    torch.testing.assert_close(actual.endpoint_scores, torch.stack(expected_scores))
+    assert all(torch.equal(left.get_state(), right.get_state())
+               for left, right in zip(generators, reference_generators, strict=True))
 
 
 def test_flow_sessions_mix_crystal_selection_and_restore_checkpoint(tmp_path: Path) -> None:
