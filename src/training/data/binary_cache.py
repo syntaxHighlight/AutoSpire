@@ -357,3 +357,10 @@ def read_binary_trajectory(directory: Path, entry: 'CacheEntry') -> tuple[ArrayT
     if len(steps) != entry.steps:
         raise ValueError('binary trajectory step count mismatch')
     return steps
+
+
+def decode_binary_trajectory_with_orders(
+    raw: bytes, target_vocabulary: Vocabulary | None = None,
+) -> tuple[tuple[ArrayTraceStep, ...], tuple[int, ...]]:
+    """Expose original native positions for independently certified TD sidecars."""
+    return _decode(raw, target_vocabulary)
