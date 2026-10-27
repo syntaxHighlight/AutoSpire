@@ -3,7 +3,7 @@
 先完成[环境准备](setup.md)和[训练输入预处理](preprocessing.md)，再在项目根目录运行以下命令。
 训练可读取数据目录中已完成的 `preprocessing.sqlite3`（含压缩轨迹），也可读取显式导出的 `trace-manifest.json`。
 
-按 `data.validation_fraction` 和 `data.split_seed` 配置划分训练与验证集；玩家或种子相连的来源保持在同一侧。
+按 `data.validation_fraction` 和 `data.split_seed` 配置划分训练与验证集；同一种子的来源保持在同一侧，玩家可以跨两侧。
 当前示例保留 5% 验证集，记录离线动作损失、示范动作准确率和价值误差。启用真实游戏评估时，
 模型还会按配置运行真实对局，分别记录各难度的胜率、进度和异常数。离线拟合与自主游戏表现分开解释。
 

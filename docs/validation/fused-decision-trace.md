@@ -156,7 +156,7 @@ PYTHONPATH="$PWD/src:$PWD" .venv/bin/python -m pytest \
 
 另在当前原目录使用新的只读合并数据 `.local/data/replay-traces-merged-20261026` 运行固定预算的融合集成冒烟。[清单](evidence/fused-integration-20261027/manifest.json)与[完整结果](evidence/fused-integration-20261027/result.json)独立保存，不替换上面的历史两臂证据。实际 Python 源码树 SHA256 为 `430d92cf68d5153686971a6bc7967f48aae57d8f71a13b4737fc58869ffa8de2`，记录的导入路径为当前主目录 `src/policy/scene_trace.py`。
 
-此轮使用原报告的 615,713 参数小模型，PyTorch 2.14.1、MPS／BF16、GDN2、初始化种子 20261026、AdamW；从玩家／种子连通组划分后选 4 条训练、4 条验证完整轨迹。训练每 pass 213 个完整动作，3 passes 共 12 次完整更新；每 pass 也是 213 个 Trace 位置。验证 323 个完整动作。该数据身份及选中轨迹与历史结构对照不同，**本轮用于确认合并后的训练、价值和引擎接口可执行，不是质量或吞吐对照**。
+此轮使用原报告的 615,713 参数小模型，PyTorch 2.14.1、MPS／BF16、GDN2、初始化种子 20261026、AdamW；按种子分组划分后选 4 条训练、4 条验证完整轨迹，玩家可以跨两侧。训练每 pass 213 个完整动作，3 passes 共 12 次完整更新；每 pass 也是 213 个 Trace 位置。验证 323 个完整动作。该数据身份及选中轨迹与历史结构对照不同，**本轮用于确认合并后的训练、价值和引擎接口可执行，不是质量或吞吐对照**。
 
 | 指标 | 初始 | 3 passes 后 | 训练集常数预测在验证集的误差 |
 | --- | ---: | ---: | ---: |
