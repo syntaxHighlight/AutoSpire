@@ -60,3 +60,22 @@ PYTHONPATH=src uv run --project . python -m cli.train --config configs/train/flo
 
 正式训练前追加的 [性能审查与修正](performance-review.md) 已合入：Q 稀疏对象投影、
 Flow block 损失及采样传输批量化。运行命令与训练目标不变，未新增长期特征缓存。
+
+## 内存保护
+
+`runtime.memory_guard` 默认 `soft_gib: 16`、`hard_gib: 20`、
+`cleanup_cooldown_updates: 50`。采样主进程 physical footprint；达到软阈值后在
+完整更新／开发轨迹／评估进度边界同步设备、执行 GC 并释放空闲设备缓存。
+软清理有更新数冷却，硬阈值不受冷却限制。清理后仍达到硬阈值，先保存最新完整
+checkpoint，再以退出码 130 停止。日志写入失败不阻断硬停保存；checkpoint 写入失败
+仍会报错。事件记录在输出目录的 `memory-guard.jsonl`。
+
+关闭其他占用或调整上述资源阈值后，可用 `--resume latest` 恢复；阈值不绑定恢复身份。
+两阈值均设为 0 可关闭保护。独立 `--evaluate` 硬停保持训练 checkpoint 不变，
+再次执行同一评估命令由既有 journal 恢复。
+
+这是安全边界采样保护，不是内存硬上限：不覆盖更新／单局内瞬时峰值、子进程及系统
+总内存；初始化、保存检查点也可能产生额外分配。GC 不能释放仍被引用的内核对象，
+`empty_cache` 不能清除所有驱动状态。本实现不清内核 LRU、不重置 Dynamo；
+LRU 条目数上限不等于字节预算。TileLang 磁盘缓存也未引入，磁盘缓存减少重复编译
+成本，不负责释放驻留内存。
