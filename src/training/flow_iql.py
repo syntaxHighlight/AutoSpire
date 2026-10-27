@@ -45,6 +45,7 @@ from training.flow_iql_learning import (
     update,
 )
 from training.memory_guard import MemoryGuard, MemoryGuardEvent, MemoryLimitExceeded
+from training.memory_restart import MEMORY_RESTART_EXIT, write_retry_record
 from training.model_setup import configure_model_runtime, model_config
 from training.optimizers import build_optimizers, build_schedulers
 
@@ -364,10 +365,15 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
     except MemoryLimitExceeded as error:
         save()
         _record_memory_event(error.event, output, ui)
-        _memory_guard_log(ui, f'{error}; saved latest checkpoint, '
-                             'resume after adjusting memory usage or limits')
+        if progress.phase == 'training' and not ui.stop_requested:
+            write_retry_record(checkpoint, phase=progress.phase, stage_index=progress.stage_index,
+                               epoch=progress.epoch, update_index=progress.update_index,
+                               global_updates=progress.global_updates)
+        _memory_guard_log(ui, f'{error}; saved latest checkpoint. ' + (
+            'Memory supervisor may resume in a fresh process.' if progress.phase == 'training'
+            else 'Game evaluation is not automatically retried; resume with --evaluate.'))
         outcome = 'interrupted'
-        return 130
+        return 130 if ui.stop_requested else MEMORY_RESTART_EXIT
     finally:
         ui.defer_interrupt = False
         tracking.finish(outcome)

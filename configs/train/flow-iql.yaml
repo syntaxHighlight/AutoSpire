@@ -64,6 +64,7 @@ runtime:
     soft_gib: 16.0
     hard_gib: 20.0
     cleanup_cooldown_updates: 50
+    max_restarts: 2
   mps:
     prefer_metal: true
     fast_math: false
