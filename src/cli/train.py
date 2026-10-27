@@ -1,6 +1,8 @@
 """训练 Scene/Trace 模型，或查看已有实验结果。"""
 
 import argparse
+import os
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -22,6 +24,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         launch_dashboard(project=args.trackio_project, directory=args.trackio_directory,
                          host=args.dashboard_host, port=args.dashboard_port)
         return 0
+    from training.memory_restart import CHILD_TOKEN_ENV, supervise
+
+    if (args.workflow == 'flow-iql' and args.memory_guard_hard_gib
+            and args.memory_guard_max_restarts and CHILD_TOKEN_ENV not in os.environ
+            and not any((args.status, args.dashboard, args.analyze, args.measure,
+                         args.evaluate, args.inspect, args.dry_run, args.smoke))):
+        command = [sys.executable, '-m', 'cli.train',
+                   *(sys.argv[1:] if argv is None else argv)]
+        return supervise(command, max_restarts=args.memory_guard_max_restarts)
     apply_mps_environment(args)
     if args.inspect and not args.export_only:
         from monitoring.model_viewer import netron_backend

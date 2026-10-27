@@ -423,3 +423,45 @@ def test_status_outside_project_does_not_import_torch_or_start_an_engine(tmp_pat
     )
     subprocess.run([sys.executable, '-c', code, str(tmp_path)], cwd=tmp_path, check=True,
                    env=dict(os.environ, PYTHONPATH=str(ROOT / 'src')))
+
+
+@pytest.mark.parametrize('mode', [None, '--dry-run', '--smoke', '--evaluate', '--inspect',
+                                  '--analyze', '--measure', '--status', '--dashboard'])
+def test_memory_supervision_is_only_for_full_flow_training(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str | None,
+) -> None:
+    from training import memory_restart
+
+    supervised: list[list[str]] = []
+
+    def supervise(command: list[str], *, max_restarts: int) -> int:
+        assert max_restarts == 2
+        supervised.append(command)
+        return 0
+
+    monkeypatch.setattr(memory_restart, 'supervise', supervise)
+    monkeypatch.setattr(train, 'run', lambda _args, _ui: 0)
+    from monitoring import tracking
+    monkeypatch.setattr(tracking, 'launch_dashboard', lambda **_kwargs: None)
+    from monitoring import model_viewer
+    monkeypatch.setattr(model_viewer, 'netron_backend', lambda: None)
+    argv = ['--config', 'configs/train/flow-iql.yaml', '--set', f'output.directory={tmp_path}',
+            '--set', 'logging.trackio=false', '--set', 'runtime.device=cpu']
+    if mode is not None:
+        argv.append(mode)
+    assert train.main(argv) == 0
+    assert supervised == ([] if mode is not None else [[sys.executable, '-m', 'cli.train', *argv]])
+
+
+def test_supervised_child_never_recursively_supervises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from training import memory_restart
+
+    monkeypatch.setenv(memory_restart.CHILD_TOKEN_ENV, 'child-token')
+    monkeypatch.setattr(memory_restart, 'supervise', lambda *_args, **_kwargs:
+                        pytest.fail('child recursively supervised'))
+    monkeypatch.setattr(train, 'run', lambda _args, _ui: 0)
+    assert train.main(['--config', 'configs/train/flow-iql.yaml',
+                       '--set', f'output.directory={tmp_path}',
+                       '--set', 'logging.trackio=false', '--set', 'runtime.device=cpu']) == 0

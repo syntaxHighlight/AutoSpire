@@ -116,7 +116,7 @@ def test_memory_hard_stop_after_update_or_stage_resumes_exactly(
                         read_memory=lambda: {'physical_footprint_bytes': next(readings)},
                         cleanup=lambda: None)
     assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'),
-                 memory_guard=guard) == 130
+                 memory_guard=guard) == 75
     pending = torch.load(args.output / 'checkpoints/flow-iql-latest.pt', weights_only=True)
     assert (pending['stage'], pending['update_index'], pending['global_updates']) == (
         stage, update_index, global_updates)
@@ -147,7 +147,7 @@ def test_memory_hard_stop_in_development_replays_uncommitted_validation(tmp_path
                         read_memory=lambda: {'physical_footprint_bytes': next(readings)},
                         cleanup=lambda: None)
     assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'),
-                 memory_guard=guard) == 130
+                 memory_guard=guard) == 75
     pending = torch.load(args.output / 'checkpoints/flow-iql-latest.pt', weights_only=True)
     assert (pending['stage'], pending['epoch'], pending['global_updates']) == ('bc', 1, 1)
     assert pending['completed_stages'] == pending['validations'] == []
@@ -184,7 +184,7 @@ def test_memory_guard_log_io_failure_still_checkpoints_last_complete_update(
 
     ui = UnwritableLogUI() if fail_ui else TrainingUI()
     assert train(args, inputs, ui, run_hashes=('closed', 'unknown'),
-                 memory_guard=guard) == 130
+                 memory_guard=guard) == 75
     pending = torch.load(args.output / 'checkpoints/flow-iql-latest.pt', weights_only=True)
     assert pending['global_updates'] == pending['update_index'] == len(pending['history']) == 1
     assert pending['stage'] == 'bc' and pending['phase'] == 'training'
@@ -234,7 +234,7 @@ def test_game_progress_memory_stop_resumes_evaluation_without_repeating_training
                         read_memory=lambda: {'physical_footprint_bytes':
                                              (21 if games.pressured else 1) * GIB})
     assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'),
-                 memory_guard=guard) == 130
+                 memory_guard=guard) == 75
     path = args.output / 'checkpoints/flow-iql-latest.pt'
     pending = torch.load(path, weights_only=True)
     assert pending['phase'] == 'evaluation' and pending['stage'] == 'complete'
@@ -508,3 +508,52 @@ def test_cli_preflight_rejects_the_same_identity_damage_as_training_without_arra
             run(args, TrainingUI())
         assert not (directory / 'fused-decision-index.json').exists()
         assert not args.output.exists()
+
+
+@pytest.mark.parametrize('failure', ['checkpoint', 'cleanup'])
+def test_failed_memory_cleanup_or_checkpoint_never_publishes_retry_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    from training.flow_iql import train
+    from training.memory_guard import GIB, MemoryGuard
+    from training.memory_restart import CHILD_TOKEN_ENV, RECEIPT_ENV
+
+    args, inputs = _fixture(tmp_path)
+    receipt = tmp_path / 'receipt.json'
+    monkeypatch.setenv(CHILD_TOKEN_ENV, 'test-child')
+    monkeypatch.setenv(RECEIPT_ENV, str(receipt))
+
+    def cleanup() -> None:
+        if failure == 'cleanup':
+            raise RuntimeError('device cleanup failed')
+        # Fault the real atomic publication after trainer startup created the directory.
+        (args.output / 'checkpoints/flow-iql-latest.pt').mkdir()
+
+    guard = MemoryGuard(soft_gib=16, hard_gib=20, device='cpu', cleanup=cleanup,
+                        read_memory=lambda: {'physical_footprint_bytes': 21 * GIB})
+    with pytest.raises(OSError if failure == 'checkpoint' else RuntimeError):
+        train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'), memory_guard=guard)
+    assert not receipt.exists()
+
+
+def test_saved_guard_receipt_matches_committed_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from training.flow_iql import train
+    from training.memory_guard import GIB, MemoryGuard
+    from training.memory_restart import CHILD_TOKEN_ENV, RECEIPT_ENV
+
+    args, inputs = _fixture(tmp_path)
+    receipt = tmp_path / 'receipt.json'
+    monkeypatch.setenv(CHILD_TOKEN_ENV, 'test-child')
+    monkeypatch.setenv(RECEIPT_ENV, str(receipt))
+    readings = iter([GIB, GIB, 21 * GIB, 21 * GIB])
+    guard = MemoryGuard(soft_gib=16, hard_gib=20, device='cpu', cleanup=lambda: None,
+                        read_memory=lambda: {'physical_footprint_bytes': next(readings)})
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'),
+                 memory_guard=guard) == 75
+    record = json.loads(receipt.read_text())
+    pending = torch.load(record['checkpoint'], weights_only=True)
+    assert record['token'] == 'test-child'
+    assert record['progress'] == ['training', 0, 0, 1, 1]
+    assert pending['update_index'] == pending['global_updates'] == 1

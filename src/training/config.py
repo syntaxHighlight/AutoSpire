@@ -177,7 +177,8 @@ def _canonical_fields() -> dict[str, tuple[str, type]]:
     fields["runtime.scene_attention"] = ("scene_attention", str)
     fields["runtime.inference_cache_directory"] = ("inference_cache_directory", str)
     for destination, kind in (('memory_guard_soft_gib', float), ('memory_guard_hard_gib', float),
-                              ('memory_guard_cleanup_cooldown_updates', int)):
+                              ('memory_guard_cleanup_cooldown_updates', int),
+                              ('memory_guard_max_restarts', int)):
         fields[CANONICAL_PATHS[destination]] = (destination, kind)
     fields["training.accumulation.mode"] = ("accumulation_mode", str)
     fields["training.accumulation.target"] = ("accumulation_target", int)
@@ -285,7 +286,7 @@ def resolved_config(args: argparse.Namespace) -> dict[str, dict[str, Any]]:
     put("runtime.scene_attention", args.scene_attention)
     put("runtime.inference_cache_directory", args.inference_cache_directory)
     for destination in ('memory_guard_soft_gib', 'memory_guard_hard_gib',
-                        'memory_guard_cleanup_cooldown_updates'):
+                        'memory_guard_cleanup_cooldown_updates', 'memory_guard_max_restarts'):
         put(CANONICAL_PATHS[destination], getattr(args, destination))
     for section, fields in LEGACY_CONFIG_FIELDS.items():
         for key, (destination, _) in fields.items():
@@ -412,6 +413,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error('memory_guard requires 0 < soft_gib < hard_gib, or both zero to disable')
     if args.memory_guard_cleanup_cooldown_updates < 0:
         parser.error('memory_guard.cleanup_cooldown_updates must be nonnegative')
+    if args.memory_guard_max_restarts < 0:
+        parser.error('memory_guard.max_restarts must be nonnegative')
     if hard and args.workflow != 'flow-iql':
         parser.error('memory_guard is supported only by training.workflow=flow-iql')
     if args.workflow == 'flow-iql':
