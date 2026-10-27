@@ -236,9 +236,8 @@ class FlowActionHead(nn.Module):
 
     def candidate_embeddings(self, layout: FlowLayout, objects: Tensor,
                              references: tuple[str, ...]) -> tuple[Tensor, tuple[tuple[int, ...], ...]]:
-        """Project each scene-local category once, shared by every action slot."""
+        """Select scene-local categories from this forward's projected object bank."""
         indices = {ref: i for i, ref in enumerate(references)}
-        projected = self.objects(objects)
         tokens = tuple(dict.fromkeys(token for domain in layout.domains for token in domain))
         token_indices = {token: i for i, token in enumerate(tokens)}
         values = []
@@ -248,7 +247,7 @@ class FlowActionHead(nn.Module):
             elif token in _SPECIALS:
                 values.append(self.specials.weight[_SPECIALS.index(token)])
             elif token in indices:
-                values.append(projected[indices[token]])
+                values.append(objects[indices[token]])
             else:
                 raise ProtocolError('Flow candidate lacks a current Scene representation')
         domains = []
@@ -278,7 +277,7 @@ class FlowActionHead(nn.Module):
         values = (selected + self.roles(role_ids) + _positions(slots, width, selected)[None]
                   + self.time(time_input.to(contexts.dtype))[:, None] + self.context(contexts)[:, None])
         # Always include a state key, so objectless scenes never have all keys masked.
-        keys = torch.cat((self.context(contexts)[:, None], self.objects(objects)), 1)
+        keys = torch.cat((self.context(contexts)[:, None], objects), 1)
         valid = torch.cat((torch.ones((batch, 1), dtype=torch.bool, device=contexts.device), object_valid), 1)
         values = values + self.cross_attention(values, keys, keys, key_padding_mask=~valid,
                                                need_weights=False)[0]
@@ -304,24 +303,38 @@ class CurrentActionEncoder(nn.Module):
                 objects: Sequence[Tensor], references: Sequence[tuple[str, ...]]) -> Tensor:
         values: list[Tensor] = []
         roles: list[tuple[ActionRole, ...]] = []
+        object_rows: list[Tensor] = []
+        object_counts: list[int] = []
         for layout, action, bank, refs in zip(layouts, actions, objects, references, strict=True):
             layout.structure.complete_command(layout.structure.cursor(action), revision=layout.structure.revision)
             row = [self.operations.weight[ACTION_SYMBOLS.index(action[0])]]
             row_roles: list[ActionRole] = ['operation']
+            count = 0
             if (layout.crystal is not None and action[0] == 'choose_option'
                     and len(action) > 1 and action[1] in layout.crystal.clicks):
                 row.extend(embedding.weight[index] for embedding, index in zip(
                     (self.tool, self.x, self.y), layout.crystal.clicks[action[1]], strict=True))
                 row_roles.extend(('tool', 'x', 'y'))
             else:
-                projected = self.objects(bank)
+                indices = []
                 for position, token in enumerate(action[1:]):
                     if token == 'finish':
                         continue  # count and stop are encoded by CompleteActionEncoder.
-                    row.append(projected[refs.index(token)])
+                    indices.append(refs.index(token))
                     row_roles.append('selected' if action[0] == 'select_cards'
                                      else 'source' if position == 0 else 'target')
+                count = len(indices)
+                if indices:
+                    object_rows.append(bank[indices])
             values.append(torch.stack(row))
             roles.append(tuple(row_roles))
+            object_counts.append(count)
+        # Q needs only objects used by the current labels, not the whole Scene.
+        # Gather before the single projection; operation/crystal-only actions
+        # leave object parameters unused, including their None gradients.
+        if object_rows:
+            projected = self.objects(torch.cat(object_rows, dim=0))
+            values = [torch.cat((row, objects), dim=0) for row, objects in zip(
+                values, projected.split(object_counts), strict=True)]
         encoded: Tensor = self.encoder(values, roles)
         return encoded

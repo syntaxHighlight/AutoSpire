@@ -55,6 +55,16 @@ class FlowDecoding:
     fallbacks: tuple[bool, ...]
 
 
+@dataclass(frozen=True)
+class _EndpointBlock:
+    logits: Tensor
+    shapes: tuple[tuple[int, int], ...]
+
+    def rows(self, values: Tensor) -> tuple[Tensor, ...]:
+        return tuple(row[:slots, :categories] for row, (slots, categories)
+                     in zip(values.unbind(0), self.shapes, strict=True))
+
+
 def flow_layouts(memory: 'TraceMemory', scenes: Sequence[int]) -> list[FlowLayout]:
     steps = {scene: step for row, indices in zip(memory.trajectories, memory.scene_indices, strict=True)
              for step, scene in zip(row, indices, strict=True) if not step.space.terminal}
@@ -63,13 +73,13 @@ def flow_layouts(memory: 'TraceMemory', scenes: Sequence[int]) -> list[FlowLayou
             for scene in scenes]
 
 
-def _endpoint_batch(model: 'SceneTracePolicy', memory: 'TraceMemory', scenes: Sequence[int],
-                    contexts: Tensor, layouts: Sequence[FlowLayout],
-                    noisy: Sequence[tuple[int, ...]], times: Tensor) -> tuple[Tensor, ...]:
+def _endpoint_blocks(model: 'SceneTracePolicy', memory: 'TraceMemory', scenes: Sequence[int],
+                     contexts: Tensor, layouts: Sequence[FlowLayout],
+                     noisy: Sequence[tuple[int, ...]], times: Tensor) -> tuple[_EndpointBlock, ...]:
     head = model.flow_head
     if head is None:
         raise ProtocolError('Flow endpoint scoring requires a Flow model')
-    results: list[Tensor] = []
+    results: list[_EndpointBlock] = []
     # Bound Scene reads and slot/category tables, preserving oversized singletons.
     start = 0
     while start < len(layouts):
@@ -89,6 +99,7 @@ def _endpoint_batch(model: 'SceneTracePolicy', memory: 'TraceMemory', scenes: Se
         chosen = layouts[start:end]
         banks = [memory.objects[scene] for scene in scenes[start:end]]
         raw = _pad_rows(banks, length=largest_objects)
+        projected = head.objects(raw)
         object_valid = (torch.arange(largest_objects, device=contexts.device)[None] <
                         torch.tensor([len(bank) for bank in banks], device=contexts.device)[:, None])
         candidates = []
@@ -98,8 +109,10 @@ def _endpoint_batch(model: 'SceneTracePolicy', memory: 'TraceMemory', scenes: Se
         slot_valid = []
         local_indices = []
         local_valid = []
+        local_width = max(len(domain) for layout in chosen for domain in layout.domains)
+        shapes = []
         for index, layout in enumerate(chosen, start):
-            table, domains = head.candidate_embeddings(layout, memory.objects[scenes[index]],
+            table, domains = head.candidate_embeddings(layout, projected[index - start],
                                                         memory.references[scenes[index]])
             candidates.append(F.pad(table, (0, 0, 0, largest_categories - len(table))))
             valid = torch.zeros((largest_slots, largest_categories), dtype=torch.bool)
@@ -112,18 +125,33 @@ def _endpoint_batch(model: 'SceneTracePolicy', memory: 'TraceMemory', scenes: Se
                                *([0] * (largest_slots - len(domains)))])
             slot_valid.append([True] * len(domains) + [False] * (largest_slots - len(domains)))
             width = max(map(len, domains))
-            local_indices.append(torch.tensor([(*domain, *([0] * (width - len(domain)))) for domain in domains],
-                                               device=contexts.device))
-            local_valid.append((torch.arange(width)[None] < torch.tensor([len(domain) for domain in domains])[:, None]
-                                ).to(contexts.device))
+            shapes.append((len(domains), width))
+            local_indices.append([
+                *[(*domain, *([0] * (local_width - len(domain)))) for domain in domains],
+                *[(0,) * local_width for _ in range(largest_slots - len(domains))]])
+            # A scene-external slot gets one finite dummy category. Ignored CE
+            # targets and trimmed decoding exclude it, without all-inf softmax.
+            local_valid.append([
+                *[[True] * len(domain) + [False] * (local_width - len(domain)) for domain in domains],
+                *[[True] + [False] * (local_width - 1) for _ in range(largest_slots - len(domains))]])
+        slot_mask = torch.tensor(slot_valid, device=contexts.device)
         logits = head(
             contexts[start:end], torch.stack(candidates), torch.stack(category_valid).to(contexts.device),
-            torch.tensor(roles, device=contexts.device), torch.tensor(slot_valid, device=contexts.device),
-            torch.tensor(noise_rows, device=contexts.device), times[start:end], raw, object_valid)
-        results.extend(row[:len(layout.domains)].gather(1, indices).masked_fill(~valid, -float('inf'))
-                       for row, layout, indices, valid in zip(logits.unbind(0), chosen, local_indices, local_valid, strict=True))
+            torch.tensor(roles, device=contexts.device), slot_mask,
+            torch.tensor(noise_rows, device=contexts.device), times[start:end], projected, object_valid)
+        local = logits.gather(2, torch.tensor(local_indices, device=contexts.device))
+        local = local.masked_fill(~slot_mask[..., None], 0)
+        local = local.masked_fill(~torch.tensor(local_valid, device=contexts.device), -float('inf'))
+        results.append(_EndpointBlock(local, tuple(shapes)))
         start = end
     return tuple(results)
+
+
+def _endpoint_batch(model: 'SceneTracePolicy', memory: 'TraceMemory', scenes: Sequence[int],
+                    contexts: Tensor, layouts: Sequence[FlowLayout],
+                    noisy: Sequence[tuple[int, ...]], times: Tensor) -> tuple[Tensor, ...]:
+    return tuple(row for block in _endpoint_blocks(model, memory, scenes, contexts, layouts, noisy, times)
+                 for row in block.rows(block.logits))
 
 
 def flow_endpoint_logits(model: 'SceneTracePolicy', features: DecisionFeatures,
@@ -172,11 +200,21 @@ def flow_supervision(model: 'SceneTracePolicy', features: DecisionFeatures, *,
         use_endpoint = torch.rand(len(target), generator=generator) < times[index]
         noisy.append(tuple(label if bool(use) else source for label, source, use in zip(
             target, noise, use_endpoint, strict=True)))
-    scores = _endpoint_batch(model, features.memory, features.scenes, features.states, layouts,
-                             noisy, times.to(features.states.device))
-    losses = [F.cross_entropy(row, torch.tensor(target, device=row.device), reduction='mean')
-              for row, target in zip(scores, targets, strict=True)]
-    per_action = torch.stack(losses) if losses else features.states.sum().reshape(1)[:0]
+    blocks = _endpoint_blocks(model, features.memory, features.scenes, features.states, layouts,
+                              noisy, times.to(features.states.device))
+    losses = []
+    start = 0
+    for block in blocks:
+        end = start + len(block.shapes)
+        capacity = block.logits.shape[1]
+        labels = torch.tensor([(*target, *([-100] * (capacity - len(target))))
+                               for target in targets[start:end]], device=block.logits.device)
+        slot_losses = F.cross_entropy(block.logits.transpose(1, 2), labels,
+                                      ignore_index=-100, reduction='none')
+        losses.append(slot_losses.sum(-1) / block.logits.new_tensor(
+            [slots for slots, _ in block.shapes]))
+        start = end
+    per_action = torch.cat(losses) if losses else features.states.sum().reshape(1)[:0]
     weights = (torch.ones_like(per_action) if action_weights is None else
                action_weights.detach().to(device=per_action.device, dtype=per_action.dtype))
     return FlowSupervision(per_action, (per_action * weights).sum(), per_action.sum(), count,
@@ -202,18 +240,21 @@ def decode_flow_actions(model: 'SceneTracePolicy', memory: 'TraceMemory', scenes
                    for domain in layout.domains)
              for layout, generator in zip(layouts, generators, strict=True)]
     steps = model.policy_config.flow_steps
-    scores: tuple[Tensor, ...] = ()
+    blocks: tuple[_EndpointBlock, ...] = ()
     for step in range(steps):
         time = step / steps
-        scores = _endpoint_batch(model, memory, scenes, contexts, layouts, noisy,
-                                 contexts.new_full((len(layouts),), time, dtype=torch.float32))
+        blocks = _endpoint_blocks(model, memory, scenes, contexts, layouts, noisy,
+                                  contexts.new_full((len(layouts),), time, dtype=torch.float32))
         if step == steps - 1:
             break  # Final posterior, rather than evaluating the singular rate at t=1.
-        updated = []
-        for layout, row, current, generator in zip(layouts, scores, noisy, generators, strict=True):
-            probabilities = row.softmax(-1).cpu()
+        rows: list[Tensor] = []
+        for block in blocks:
+            probabilities = block.logits.softmax(-1).cpu()
             if not bool(torch.isfinite(probabilities).all()):
                 raise ProtocolError('Flow endpoint posterior is nonfinite')
+            rows.extend(block.rows(probabilities))
+        updated = []
+        for layout, probabilities, current, generator in zip(layouts, rows, noisy, generators, strict=True):
             categories = []
             for slot, domain in enumerate(layout.domains):
                 transition = bounded_transition(probabilities[slot, :len(domain)], current[slot], time, 1 / steps)
@@ -221,20 +262,37 @@ def decode_flow_actions(model: 'SceneTracePolicy', memory: 'TraceMemory', scenes
             updated.append(tuple(categories))
         noisy = updated
     actions = []
-    endpoint_scores = []
     fallbacks = []
-    for layout, row, generator in zip(layouts, scores, generators, strict=True):
-        probabilities = row.log_softmax(-1)
-        if not bool(torch.isfinite(probabilities.exp()).all()):
+    posteriors = []
+    rows = []
+    for block in blocks:
+        posterior = block.logits.log_softmax(-1)
+        cpu = posterior.cpu()
+        if not bool(torch.isfinite(cpu.exp()).all()):
             raise ProtocolError('Flow endpoint posterior is nonfinite')
+        posteriors.append(posterior)
+        rows.extend(block.rows(cpu))
+    targets = []
+    for layout, probabilities, generator in zip(layouts, rows, generators, strict=True):
         decode_scores = probabilities
         if sample:
-            uniform = torch.rand(row.shape, generator=generator).clamp_(1e-7, 1 - 1e-7)
-            decode_scores = probabilities - (-uniform.log()).log().to(probabilities.device)
+            uniform = torch.rand(probabilities.shape, generator=generator).clamp_(1e-7, 1 - 1e-7)
+            decode_scores = probabilities - (-uniform.log()).log()
         action, fallback = layout.decode(decode_scores, beam_width=model.policy_config.flow_beam_width)
         actions.append(action)
         fallbacks.append(fallback)
-        endpoint_scores.append(probabilities[torch.arange(len(layout.domains), device=row.device),
-                                               torch.tensor(layout.target(action), device=row.device)].sum())
-    return FlowDecoding(actions, torch.stack(endpoint_scores) if endpoint_scores else
+        targets.append(layout.target(action))
+    endpoint_scores = []
+    start = 0
+    for block, posterior in zip(blocks, posteriors, strict=True):
+        end = start + len(block.shapes)
+        capacity = posterior.shape[1]
+        indices = torch.tensor([(*target, *([0] * (capacity - len(target))))
+                                for target in targets[start:end]], device=posterior.device)
+        valid = (torch.arange(capacity, device=posterior.device)[None] <
+                 torch.tensor([slots for slots, _ in block.shapes], device=posterior.device)[:, None])
+        endpoint_scores.append(posterior.gather(2, indices[..., None]).squeeze(-1)
+                               .masked_fill(~valid, 0).sum(-1))
+        start = end
+    return FlowDecoding(actions, torch.cat(endpoint_scores) if endpoint_scores else
                          contexts.new_empty((0,), dtype=torch.float32), tuple(fallbacks))
