@@ -1,0 +1,80 @@
+{
+  "dataset_identity": "39fa397cf29fda283075a965d610f5d278ea1598f7ace15c5f4309590f85d4fb",
+  "index_fingerprint": "bd9bbf7c2c0e5e9740e392a4bd2e9df9733fbf5ecfad8804a5cf5657827c7825",
+  "vocabulary_fingerprint": "ef7375b2c83ce5d0657f05507ed0face7ddca2b77878db5f9b8ecae662ecbce7",
+  "split_seed": 61026,
+  "independent_groups": 4526,
+  "inspected": 342,
+  "max_actions": 160,
+  "selection": "shortest eligible complete trajectories after grouped split",
+  "selected": {
+    "train": [
+      {
+        "run_hash": "b42c42c5977a89fc",
+        "actions": 44,
+        "character": "IRONCLAD",
+        "seed_hash": "8bcb3037c72e527ef7da955c349de5c148af9573823501aa7b28bfd885e970cd",
+        "player_group": "c04e9532347ff30b616e14a222cbae68bdc00008b3e38ac9f1a15507cb937d68",
+        "target_fp32_sha256": "1d5b37c766ced3a0e8287aad5051e8827b17f910a621de14aae3e961e14b6b6b"
+      },
+      {
+        "run_hash": "d46e16e15b9f28ae",
+        "actions": 55,
+        "character": "DEFECT",
+        "seed_hash": "caa18e30b4f7d0107c91eca52260048d0b5ff93eeddc8dba27cc1e5f3fe3573d",
+        "player_group": "7e4fa3bbab3d931841bb76f8af6caeeab01cf80850f4893be630737624fc221d",
+        "target_fp32_sha256": "a216b76b321e7273427cb228d5c4244344736185afbb5da92b2b952612f25cda"
+      },
+      {
+        "run_hash": "09bb5131ea6f848a",
+        "actions": 57,
+        "character": "DEFECT",
+        "seed_hash": "984211d9fbc9d36c24922ebcf6796d993fa8a1a6ad2e3eb3aef918af79cb2938",
+        "player_group": "b083b9aa527aa5e9d89ded3fcac5ae225d346020863315481c2bcffad1cbe310",
+        "target_fp32_sha256": "09400b2f72720d0b6c10233271298979d3e14e45b95b927be6ad3e8c32c8780c"
+      },
+      {
+        "run_hash": "12096547585c68e1",
+        "actions": 57,
+        "character": "IRONCLAD",
+        "seed_hash": "8809cfd4e98167ee7e3062ba64ed60f8af69230642187b8a30d1b7e2ac3432bd",
+        "player_group": "9ad638debb57f9c2e40f7595ad4e63380c7d9b12a06a217bcbecd82b7fa5bfae",
+        "target_fp32_sha256": "c760600b0bac812401c9595a4daebfd9aba5dcdbb7880ed64fb53e30502073f1"
+      }
+    ],
+    "validation": [
+      {
+        "run_hash": "c65d10f886ec185c",
+        "actions": 71,
+        "character": "DEFECT",
+        "seed_hash": "58b42e68b20c7bcff4402c070b11a718f838d92d6193abfa613e6e9d676f5346",
+        "player_group": "c7bd335f71314785d0a382f70dff8dfa2f6504406485d33ef9062f2aa6fda458",
+        "target_fp32_sha256": "3cb1a256a83557c389dca5345f0668fff760a64a4db13dc4a29ffee9aaad2f11"
+      },
+      {
+        "run_hash": "fa87309eb66632b1",
+        "actions": 75,
+        "character": "SILENT",
+        "seed_hash": "7915ff65da08350cff0b86be76c00634e666e5039e9f5bdc37a3056d396bd7f8",
+        "player_group": "a6a8ae041559e07f78d60be348954397cbf30dabe016242ce978809131971065",
+        "target_fp32_sha256": "c257ec3d4d6b6b543fd77564be413d841993943398c802944d0ae7703b0b9860"
+      },
+      {
+        "run_hash": "f083c62477abdd23",
+        "actions": 86,
+        "character": "REGENT",
+        "seed_hash": "dad497be535c2238623c67d2df295b3e410987544ba69e3c984ffa8fd17e49ce",
+        "player_group": "a9fcf03a760c101936c2784d6386a8df92c9358bc31cc944a22155d361626232",
+        "target_fp32_sha256": "88b39c0278dcbb769b2da44d3a58670730ed74a022dee8c6d1074f795de40a7a"
+      },
+      {
+        "run_hash": "6f31571f6c82bc1f",
+        "actions": 91,
+        "character": "IRONCLAD",
+        "seed_hash": "eaf3565dfb571788fc1e36e4a88c1b110623f2bbb75564706e977351aae88a5d",
+        "player_group": "5f3714675b4bb795760a205226070f6c50d2c93d206db0040991c00d7d237f49",
+        "target_fp32_sha256": "94edf38b4f77e087ad43f8af8f6c9a6e1df0e0e70840b681c8396ad9c7009be5"
+      }
+    ]
+  }
+}

@@ -82,7 +82,7 @@ uv run --project . --no-sync pytest -q tests/policy/test_policy_session.py tests
 uv run --project . --no-sync pytest -q tests/policy/test_batched_policy_session.py tests/policy/test_gdn2_policy.py::test_gdn2_mps_complete_policy_optimizer_update tests/policy/test_trace_precision.py -k mps
 ```
 
-从待测源码项目根执行，`PYTHONPATH`必须指向该版本的`src`。以下是本机实际环境形式；`prepare`与`run`输出路径必须不存在。
+从待测源码项目根执行，`PYTHONPATH`必须指向该版本的`src`。以下是历史实验实际环境形式；`prepare`与`run`输出路径必须不存在。2026-10-27 集成时，历史 `.local/data/replay-traces-all` 已不在当前目录，历史清单与证据仍保留；不能用新的合并数据替代后宣称复现同一结构对照。当前可用数据上的独立集成冒烟见文末。
 
 ```sh
 UV_CACHE_DIR=/private/tmp/autospire-fused-uv \
@@ -132,3 +132,55 @@ uv run --project . --no-sync python scripts/diagnostics/fused_decision_compare.p
 短测波动不能支持精确的速度收益或回退结论。正确版本的编译算子在不同形状上也有快有慢，目前没有足够证据说明它构成整体训练的明显瓶颈，因此暂不增加 TileLang 维护成本。上述架构对照的5.3%–12.5%收益对应数值修复前版本，不与此处数字叠加。此次未运行新的完整游戏质量评估，不能声称胜率改善。
 
 完整更新沿用本页复现命令，分别使用 `e2498ff` 和 `e892586` 源码、`--arm fused-v --seed 20261026`，省略 `--engine/--dotnet`，输出到独立目录。数值回归入口为 `tests/policy/test_action_numerics.py`；实际编译候选变长回归位于 `tests/policy/test_crystal_policy.py`。逐步耗时、源码摘要、完整指标以及有效编译微基准和复现代码保存在[本次数值修复证据](evidence/fused-decision-softmax-fix-2026-10-26.json)；错误lowering版本的编译耗时未作为有效证据。
+
+
+## 2026-10-27：当前启动目录集成验收
+
+融合实现已由 `417c726` 合并到当前工作区快照 `38e4da9`，配置与回归后续为 `0bb988e`；主目录已 fast-forward 至此版本。保留后续的公开命令稳定贪心同分、Huber／半均方误差、独立验证、多难度游戏评估和凑批窗口。价值诊断改为每决策一次的 `decision_*`。当前生产 YAML 保留 Scene 192／Trace 768 宽度、Scene 4 层重复 2 次及原预算，输出为独立 `.local/training/scene-trace-20m-v16`。旧工作树、模型和实验产物未改。
+
+本次 CPU 集成检查按风险补查，组间有重叠，不合计通过数：
+
+- 核心价值、奖励、稳定贪心与损失配置组 100 通过／1 跳过。TDD red 已在基线公开 `supervise` 入口确认单决策有两个价值位置；融合后为一个。
+- 广组中断前 1,423 通过／173 跳过；沙箱阻止子进程与 Numba 缓存写入，另有 Crystal 固定随机夹具前提变化和两个 BF16 容差失败。子进程、缓存与 Crystal 定向补查在授权环境中 48 通过／1 跳过。
+- 训练、CLI、编码与监控后半组 1,347 通过／1 跳过；其中 6 处陈旧配置断言更新后，相关配置与价值／贪心回归组 169 全通过。
+- 两个 `test_query_reuse` BF16 梯度容差用例在原目录基线也复现相同用例失败（2 失败／7 通过），未扩大容差。`ruff check --no-cache src tests scripts` 通过；全仓另有历史 evidence 脚本 5 条 lint。严格 mypy 仍为未改模块的 113 条错误／12 文件。没有宣称全仓全绿。
+
+主代理在实际 MPS 上执行如下检查，**28 通过／64 未选中，31.30 秒**，覆盖 packed GDN2、完整策略和 Scene attention 的对应设备路径：
+
+```sh
+PYTHONPATH="$PWD/src:$PWD" .venv/bin/python -m pytest \
+  tests/policy/test_packed_trace.py tests/policy/test_gdn2_policy.py \
+  tests/encoding/test_scene_attention_integration.py \
+  -k 'mps or same_capacities' -q
+```
+
+另在当前原目录使用新的只读合并数据 `.local/data/replay-traces-merged-20261026` 运行固定预算的融合集成冒烟。[清单](evidence/fused-integration-20261027/manifest.json)与[完整结果](evidence/fused-integration-20261027/result.json)独立保存，不替换上面的历史两臂证据。实际 Python 源码树 SHA256 为 `430d92cf68d5153686971a6bc7967f48aae57d8f71a13b4737fc58869ffa8de2`，记录的导入路径为当前主目录 `src/policy/scene_trace.py`。
+
+此轮使用原报告的 615,713 参数小模型，PyTorch 2.14.1、MPS／BF16、GDN2、初始化种子 20261026、AdamW；从玩家／种子连通组划分后选 4 条训练、4 条验证完整轨迹。训练每 pass 213 个完整动作，3 passes 共 12 次完整更新；每 pass 也是 213 个 Trace 位置。验证 323 个完整动作。该数据身份及选中轨迹与历史结构对照不同，**本轮用于确认合并后的训练、价值和引擎接口可执行，不是质量或吞吐对照**。
+
+| 指标 | 初始 | 3 passes 后 | 训练集常数预测在验证集的误差 |
+| --- | ---: | ---: | ---: |
+| 验证未加权动作 CE | 2.16162 | 1.70663 | — |
+| 验证完整动作准确率 | 16.90% | 35.17% | — |
+| 验证 V MSE | 0.00604329 | 0.000469718 | 0.000457668 |
+| 验证 V MAE | 0.0747202 | 0.0185490 | 0.0181925 |
+
+验证 V 仍略差于训练集拟合的常数基线，不能由短程动作拟合改善推断自主质量。12 次更新计时累计 5.9170 秒，包含首次反向内核成本且关闭 `torch.compile`；完整记录中的速度与分离内存探针只描述本次运行，不和旧数据实验作配对比较。
+
+真实引擎为当前 `vendor/sts2-cli` 与 `.local/runtime/dotnet/dotnet`，IRONCLAD／DEFECT 各一局，ascension 0、greedy、2 引擎／batch 2、每局 80 次原生操作或 30 秒、单次请求 10 秒。两局均正常运行至 **80 次原生操作预算截断**，分别到第 5／7 层；引擎错误 0，胜利／死亡均 0。结果中的 timeout 表示操作预算耗尽，不是实际终局；没有完整游戏胜率结论。
+
+从当前项目根可按以下命令复现；使用新的、不存在的输出目录，实际 MPS／引擎访问须在允许设备和子进程的环境中执行：
+
+```sh
+PYTHONPATH="$PWD/src:$PWD" .venv/bin/python scripts/diagnostics/fused_decision_compare.py prepare \
+  --dataset .local/data/replay-traces-merged-20261026 \
+  --output .local/diagnostics/fused-integration-reproduce-20261027/manifest.json
+PYTHONPATH="$PWD/src:$PWD" .venv/bin/python scripts/diagnostics/fused_decision_compare.py run \
+  --dataset .local/data/replay-traces-merged-20261026 \
+  --manifest .local/diagnostics/fused-integration-reproduce-20261027/manifest.json \
+  --output .local/diagnostics/fused-integration-reproduce-20261027/fused-smoke \
+  --arm fused-v --seed 20261026 --passes 3 --device mps --precision bf16 \
+  --engine "$PWD/vendor/sts2-cli" --dotnet "$PWD/.local/runtime/dotnet/dotnet"
+```
+
+独立双轴审查覆盖 `38e4da9...0bb988e`：Standards 与 Spec 均无实质发现。随后仅补本文、任务记录、必要 JSON 证据及训练指南／配置注释澄清，待主代理最终差异核对。未开展新的配对结构实验、生产配置性能测试、CUDA、长训练或完整游戏质量评估。

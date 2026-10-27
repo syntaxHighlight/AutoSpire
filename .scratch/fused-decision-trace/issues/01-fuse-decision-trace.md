@@ -50,3 +50,6 @@ ready-for-agent
 - 两个 `test_query_reuse` 的 BF16 梯度容差用例在融合和原启动目录基线均失败，未扩大容差。
 - `ruff check --no-cache src tests scripts` 通过；全仓另有历史 evidence 脚本 5 条 lint，未改其内容。严格 mypy 仍是未改模块的 113 条错误／12 文件。
 - 生产配置及文档按当前 Scene 192／Trace 768 宽度、Scene 4 层重复 2 次保留；实际 MPS、引擎和最终双轴审查由主代理完成后补记。本次未开展长训练或声明质量提升。
+
+
+2026-10-27 集成最终检查：主目录已 fast-forward 至 `0bb988e`。实际 MPS packed／完整策略／Scene attention 定向组 28 通过／64 未选中（31.30 秒）。当前合并数据上的独立冒烟完成 4 训练／4 验证轨迹、3 passes／12 更新、每 pass 213 个完整动作及 Trace 位置；真实引擎两局均到 80 次原生操作预算截断，无 engine_error。验证 V MSE 0.000469718，略差训练常数基线的验证 MSE 0.000457668；此轮验证接口集成可执行，不作质量或吞吐对照。Standards／Spec 独立审查覆盖 `38e4da9...0bb988e`，均无实质发现。历史 `.local/data/replay-traces-all` 当前缺失，原证据保留，新的数据清单与结果另存。CPU 局限及未验证范围保持上述说明，详细命令、预算与证据见[当前集成验收](../../../docs/validation/fused-decision-trace.md#2026-10-27当前启动目录集成验收)。训练指南同步按配置划分验证、同时记录离线指标与真实对局表现；配置注释明确 Scene 宽度对齐的 Identity 不替代决策融合 Linear。最终文档差异由主代理核对后合并。
