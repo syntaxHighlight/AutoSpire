@@ -22,7 +22,9 @@ class TensorBoardWriter:
 
     def __init__(self, directory: str) -> None:
         # TensorBoard ships neither stubs nor py.typed; keep its untyped API here.
-        from tensorboard.summary.writer.event_file_writer import EventFileWriter  # type: ignore[import-untyped]
+        from tensorboard.summary.writer.event_file_writer import (  # type: ignore[import-untyped]
+            EventFileWriter,
+        )
 
         self._writer = EventFileWriter(directory)
 

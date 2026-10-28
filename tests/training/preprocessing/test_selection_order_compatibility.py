@@ -12,7 +12,7 @@ import pytest
 
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter
-from policy.scene_trace import TraceStep
+from policy.trace_input import TraceStep
 from training.data.cache import CacheEntry, merged_vocabulary
 from training.data.sql_cache import persist_staged_trajectory, register_vocabulary, stage_trajectory
 from training.preprocessing import store

@@ -10,10 +10,10 @@ import pytest
 
 from encoding.prepared import PreparedSceneInput
 from encoding.scene_input import SceneInputAdapter
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter, Relation, integer
-from policy.scene_trace import TraceStep
+from policy.trace_input import TraceStep
 from training.batching import plan_epoch, trajectory_length
 
 

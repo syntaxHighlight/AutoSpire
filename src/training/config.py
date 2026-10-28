@@ -266,6 +266,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     if args.dataset is None:
         parser.error("data.dataset is required (use --config or --set)")
     args.dataset = Path(args.dataset)
+    if not args.transition_sidecar:
+        args.transition_sidecar = str(args.dataset / 'transitions-v1.json')
     args.output = Path(args.output) if args.output is not None else args.dataset
     nonnegative = {"bucket_size", "batch_tokens", "accumulation_tokens", "data_workers"}
     signed = {"seed", "split_seed", "eval_seed", "eval_ascension", "dashboard_port",

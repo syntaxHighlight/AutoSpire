@@ -8,29 +8,47 @@ from collections.abc import Callable
 from multiprocessing.pool import ThreadPool
 from pathlib import Path
 
+import mlx.core as mx
 import pytest
-import torch
 
 from cli.train import main
 from encoding.prepared import PreparedSceneInput
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from tests.training.preprocessing.test_core import make_cohort
 from training.data.dataset import TraceDataset
 from training.preprocessing import batch
 
 
+@pytest.mark.parametrize('holdout', [0., .05])
 def test_cli_trains_and_resumes_direct_sql_without_sources(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, holdout: float,
 ) -> None:
+    from training.data.replay import prepare_trace_inputs
+    from training.data.transitions import (
+        CertifiedTrajectory,
+        CertifiedTransition,
+        write_transition_sidecar,
+    )
+    from training.flow_iql_checkpoint import CHECKPOINT_NAME, WORKFLOW_VERSION, load_checkpoint
+
     cohort = make_cohort(tmp_path)
     monkeypatch.setattr(batch, 'run_worker', cohort.replay)
     monkeypatch.setattr(batch, '_cpu_pool', lambda workers: ThreadPool(workers))
     prepared = batch.run(cohort.config)
     assert prepared['complete'] and prepared['summary']['succeeded'] == 2
-    assert len(cohort.calls) == 2
-    assert (cohort.config.output / 'preprocessing.sqlite3').is_file()
-    assert not (cohort.config.output / 'trace-manifest.json').exists()
-    assert not list(cohort.config.output.glob('*.jsonl.gz'))
+    inputs = prepare_trace_inputs(cohort.config.output)
+    # The fixture supplies certified returns; certification eligibility itself is
+    # covered at the native-transition boundary. Training consumes only arrays.
+    certificates = []
+    for entry, steps in zip(inputs.trajectories.entries, inputs.trajectories, strict=True):
+        step = steps[0]
+        assert step.action is not None
+        certificates.append(CertifiedTrajectory(entry.run_hash, 'fixture-seed', (0,), (
+            CertifiedTransition(0, 0, step.action, .5, None, True, False, True, 0,
+                                None, 'native-boundaries-v1', (0,)),
+        ), (.5,), None, {}))
+    sidecar = tmp_path / 'certified-transitions.json'
+    write_transition_sidecar(sidecar, certificates, dataset_fingerprint=inputs.fingerprint)
     shutil.rmtree(cohort.inputs.directory)
     shutil.rmtree(cohort.snapshot)
 
@@ -40,65 +58,37 @@ def test_cli_trains_and_resumes_direct_sql_without_sources(
     for name in ('open', 'GzipFile', 'compress', 'decompress'):
         monkeypatch.setattr(gzip, name, forbidden)
     monkeypatch.setattr(PreparedSceneInput, 'from_scene', forbidden)
-    monkeypatch.setattr('encoding.tensors.collate', forbidden)
-    # SceneInput.from_dict still uses the canonical adapter to validate disk inputs.
-
     output = tmp_path / 'training'
-    args = ['--set', f'data.dataset={cohort.config.output}',
-        '--set', f'output.directory={output}',
-        '--set', 'data.catalog=""',
-            '--set', 'runtime.device=cpu',
-            '--set', 'model.scene.width=8',
-            '--set', 'model.scene.heads=2',
-            '--set', 'model.trace.sdpa.heads=2',
-            '--set', 'model.scene.layers=1',
-            '--set', 'model.trace.layers=1',
-            '--set', 'model.scene.summary_tokens=2',
-            '--set', 'runtime.cpu_threads=2',
-            '--set', 'optimizer.name=muon',
-            '--set', 'lr_schedule.name=constant',
-            '--set', 'evaluation.enabled=false',
-            '--set', 'logging.tensorboard=false',
-            '--set', 'logging.trackio=false']
-    assert main(args + ['--set', 'training.epochs=1']) == 0
-    checkpoint = output / 'checkpoints' / 'trace-latest.pt'
-    first = torch.load(checkpoint, weights_only=True, map_location='cpu')
-    assert first['version'] == 'scene-trace-training-v10'
-    assert first['epoch'] == 1 and first['global_updates'] == 2
-    assert first['phase'] == 'training' and first['position'] == 0
-    assert len(first['optimizers']) == 2
-    assert all(optimizer['state'] for optimizer in first['optimizers'])
-    assert {int(state['step']) for state in first['optimizers'][1]['state'].values()} == {2}
-    report = json.loads((output / 'bootstrap-metrics.json').read_text())
-    assert report['train_runs'] == 2
-    assert 'validation_runs' not in report
-    assert report['epochs'][0]['optimizer_updates'] == 2
-    assert report['epochs'][0]['effective_actions'] > 0
-    assert math.isfinite(report['epochs'][0]['loss'])
-    assert 'validation' not in report['epochs'][0]
-
-    assert main(args + ['--set', 'training.epochs=2', '--resume', 'latest']) == 0
-    resumed = torch.load(checkpoint, weights_only=True, map_location='cpu')
-    assert resumed['epoch'] == 2 and resumed['global_updates'] == 4
-    assert resumed['phase'] == 'training' and resumed['position'] == 0
-    assert resumed['fingerprint'] == first['fingerprint']
-    assert resumed['signature'] == first['signature']
-    assert len(resumed['optimizers']) == 2
-    assert {int(state['step']) for state in resumed['optimizers'][1]['state'].values()} == {4}
-    assert any(not torch.equal(value, resumed['model'][name])
-               for name, value in first['model'].items())
-    assert all(torch.isfinite(value).all() for value in resumed['model'].values())
-    report = json.loads((output / 'bootstrap-metrics.json').read_text())
-    assert [row['epoch'] for row in report['epochs']] == [1, 2]
-    assert [row['global_updates'] for row in report['epochs']] == [2, 4]
-    assert all(row['optimizer_updates'] == 2 and row['effective_actions'] > 0
-               and math.isfinite(row['loss']) for row in report['epochs'])
-    assert all('validation' not in row for row in report['epochs'])
-    assert all(row['autonomous_evaluation'] is None for row in report['epochs'])
-    saved = torch.load(output / 'checkpoints' / 'trace-epoch-0002.pt',
-                       weights_only=True, map_location='cpu')
-    for name, value in resumed['model'].items():
-        torch.testing.assert_close(value, saved['model'][name], rtol=0, atol=0)
+    settings: dict[str, object] = {
+        'data.dataset': str(cohort.config.output), 'data.catalog': '', 'data.transitions': str(sidecar),
+        'output.directory': str(output), 'data.validation_fraction': holdout,
+        'runtime.device': 'gpu', 'runtime.precision': 'fp32',
+        'model.scene.width': 16, 'model.scene.heads': 2, 'model.scene.summary_queries': 2,
+        'model.scene.query_layers': 1, 'model.trace.width': 32, 'model.trace.layers': 1,
+        'model.trace.repeats': 1, 'model.flow.width': 16, 'model.flow.heads': 2,
+        'model.flow.layers': 1, 'model.flow.steps': 2, 'model.flow.beam_width': 2,
+        'training.stages.bc_epochs': 1, 'training.stages.mc_epochs': 1, 'training.stages.joint_epochs': 1,
+        'training.batching.max_trajectories': 1, 'training.accumulation.mode': 'microbatches',
+        'training.accumulation.target': 1, 'training.loader.workers': 0,
+        'optimizer.name': 'muon', 'lr_schedule.name': 'constant', 'evaluation.enabled': False,
+        'logging.tensorboard': False, 'logging.trackio': False,
+        'runtime.memory_guard.soft_gib': 0, 'runtime.memory_guard.hard_gib': 0,
+    }
+    args = ['--config', 'configs/train/flow-iql.yaml', *(token for key, value in settings.items()
+            for token in ('--set', f'{key}={json.dumps(value)}'))]
+    assert main(args) == 0
+    checkpoint = output / 'checkpoints' / CHECKPOINT_NAME
+    state = load_checkpoint(checkpoint)
+    assert state['version'] == WORKFLOW_VERSION and state['completed_stages'] == ['bc', 'mc', 'joint']
+    assert state['global_updates'] == (3 if holdout else 6)
+    assert len(state['optimizers']) == 1
+    assert all(bool(mx.all(mx.isfinite(value))) for value in state['model'].values())
+    report = json.loads((output / 'flow-iql-report.json').read_text())
+    assert all(math.isfinite(row['flow_loss']) for row in report['updates'])
+    assert len(report['development']) == (3 if holdout else 0)
+    saved = checkpoint.read_bytes()
+    assert main(args + ['--resume', 'latest']) == 0
+    assert checkpoint.read_bytes() == saved
     assert len(cohort.calls) == 2
 
 
@@ -137,32 +127,3 @@ def test_analysis_does_not_ignore_unfinished_preprocessing(tmp_path: Path) -> No
     (tmp_path / 'preprocessing.sqlite3').touch()
     with pytest.raises(ValueError, match='preprocessing SQL schema'):
         main(['--set', f'data.dataset={tmp_path}', '--analyze'])
-
-
-def test_prepared_cli_holdout_reaches_real_validation_and_logs_metrics(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    cohort = make_cohort(tmp_path)
-    monkeypatch.setattr(batch, 'run_worker', cohort.replay)
-    monkeypatch.setattr(batch, '_cpu_pool', lambda workers: ThreadPool(workers))
-    batch.run(cohort.config)
-    output = tmp_path / 'holdout-training'
-    overrides = {
-        'data.dataset': str(cohort.config.output), 'output.directory': str(output),
-        'data.catalog': '', 'data.validation_fraction': 0.05, 'data.split_seed': 42,
-        'runtime.cpu_threads': 1, 'model.scene.width': 8, 'model.scene.heads': 2,
-        'model.trace.sdpa.heads': 2, 'model.scene.layers': 1, 'model.trace.layers': 1,
-        'model.scene.summary_tokens': 2, 'evaluation.enabled': False,
-        'logging.tensorboard': False, 'logging.trackio': False,
-    }
-    args = [token for key, value in overrides.items()
-            for token in ('--set', f'{key}={json.dumps(value)}')]
-    assert main(args) == 0
-    report = json.loads((output / 'bootstrap-metrics.json').read_text())
-    assert report['train_runs'] == report['validation_runs'] == 1
-    heldout = report['epochs'][0]['validation']
-    assert math.isfinite(heldout['action_loss']) and heldout['effective_actions'] > 0
-    membership = json.loads((output / 'dataset-split.json').read_text())
-    assert {row['seed_hash'] for row in membership['train']}.isdisjoint(
-        row['seed_hash'] for row in membership['validation'])
-    assert membership['validation_fraction'] == 0.05

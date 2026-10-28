@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from monitoring.terminal import TrainingUI
+from training.batching import training_positions
 from training.data.cache import CachedTrajectories
 from training.data.dataset import TraceDataset
 from training.data.transitions import load_transition_sidecar
@@ -29,12 +30,13 @@ def bind_data(args: argparse.Namespace, inputs: TraceDataset, *,
     if missing:
         raise ValueError(f'transition sidecar is missing {len(missing)} required sources')
     bound = tuple(certificates[run_hash] for run_hash in run_hashes)
-    lengths = {index: len(certificate.transitions) for index, certificate in enumerate(bound)}
+    decision_counts = {index: len(certificate.transitions) for index, certificate in enumerate(bound)}
+    lengths = {index: training_positions(count) for index, count in decision_counts.items()}
     if inputs.trace_lengths is not None and any(
         inputs.trace_lengths[index] != count for index, count in lengths.items()
     ):
-        raise ValueError('transition decision counts differ from prepared Trace lengths')
-    if any(not 0 < count <= args.max_trace_tokens for count in lengths.values()):
+        raise ValueError('transition event counts differ from prepared Trace lengths')
+    if any(not 0 < count <= args.max_decisions for count in decision_counts.values()):
         raise ValueError('invalid or oversized trajectory; history was not truncated')
     if not inputs.train or not any(bound[index].mc_returns is not None for index in inputs.train):
         raise ValueError('training sources contain no certified closed MC trajectory')
@@ -44,10 +46,11 @@ def bind_data(args: argparse.Namespace, inputs: TraceDataset, *,
 
 
 def preflight(args: argparse.Namespace, inputs: TraceDataset, data: BoundData) -> dict[str, object]:
-    model_config(args, inputs.vocabulary)  # Validate structure without allocating a model.
+    model_config(args)  # Validate structure without allocating a model.
     return dict(workflow=WORKFLOW_VERSION, dataset=inputs.fingerprint, sidecar=data.sidecar_identity,
                 train_trajectories=len(inputs.train), dev_trajectories=len(inputs.validation),
-                bc_decisions=sum(data.lengths[index] for index in inputs.train),
+                bc_decisions=sum(len(data.certificates[index].transitions) for index in inputs.train),
+                trace_positions=sum(data.lengths[index] for index in inputs.train),
                 td_decisions=sum(t.td_valid for index in inputs.train
                                  for t in data.certificates[index].transitions),
                 mc_trajectories=sum(data.certificates[index].mc_returns is not None
@@ -74,7 +77,7 @@ def dry_run(args: argparse.Namespace, ui: TrainingUI) -> int:
                           vocabulary, fingerprint, partition=partition_manifest(
                               rows, train_indices, dev_indices,
                               validation_fraction=args.validation_fraction, seed=args.split_seed))
-    model_config(args, vocabulary)
+    model_config(args)
     if Path(args.transition_sidecar).exists():
         summary = preflight(args, inputs, bind_data(args, inputs))
         summary['needs_transition_preparation'] = False

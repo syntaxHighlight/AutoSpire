@@ -15,7 +15,7 @@ import pytest
 
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter
-from policy.scene_trace import ArrayTraceStep, TraceStep, array_trace_step
+from policy.trace_input import ArrayTraceStep, TraceStep, array_trace_step
 from tests.training.data.test_binary_cache import assert_scene_equal
 from tests.training.preprocessing.test_staging import _legacy_stage
 from training.data.binary_cache import _decode

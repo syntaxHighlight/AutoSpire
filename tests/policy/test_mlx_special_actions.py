@@ -16,7 +16,7 @@ from game.observation import Entity, ObservationAdapter, ProtocolError, Relation
 from policy.mlx_config import MLXPolicyConfig
 from policy.mlx_model import MLXPolicy, RawDecision
 from policy.mlx_session import PolicySession
-from training.imitation_learning import update
+from training.mlx_learning import update_bc as update
 
 
 def selection_decision(order: str = 'unknown') -> RawDecision:
@@ -74,7 +74,7 @@ def test_ordered_selection_preserves_stop_padding_roles_and_history(order: str) 
     assert not np.allclose(np.array(memory.decisions[1].state),
                            np.array(changed.decisions[1].state))
     before = {name: np.array(value) for name, value in model.parameter_arrays().items()}
-    result = update(model, [optim.SGD(learning_rate=1e-3)], [[(step, step)]], value_loss_weight=0.)
+    result = update(model, [optim.SGD(learning_rate=1e-3)], [[(step, step)]])
     assert result['updated'] and result['effective_actions'] == 2
     assert np.isfinite(result['loss'])
     assert any(not np.array_equal(np.array(value), before[name])
@@ -99,7 +99,7 @@ def test_crystal_coordinates_and_resources_share_flow_and_complete_history() -> 
     target = features.layout.target(step.action)
     potion = next(action for action in step.space.commands if action[0] == 'discard_potion')
     assert target != features.layout.target(potion)
-    result = update(model, [optim.SGD(learning_rate=1e-3)], [[(step, step)]], value_loss_weight=0.)
+    result = update(model, [optim.SGD(learning_rate=1e-3)], [[(step, step)]])
     assert result['updated'] and np.isfinite(result['loss'])
     session = PolicySession(model, seed=17)
     action, score = session.sample(step.observation, step.space)
@@ -116,7 +116,7 @@ def test_native_crystal_board_learns_without_losing_disabled_cells_or_public_res
     assert len(features.scene.crystal.clicks) == 242
     assert set(features.scene.crystal.clicks).issubset(features.scene.references)
     result = update(model, [optim.AdamW(learning_rate=1e-3, bias_correction=True)],
-                    [[(step,)]], value_loss_weight=0.)
+                    [[(step,)]])
     assert result['effective_actions'] == 1 and result['trace_positions'] == 1
     assert np.isfinite(result['loss']) and result['grad_norm'] > 0
     session = PolicySession(model, seed=5)

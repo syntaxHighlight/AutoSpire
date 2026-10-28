@@ -2,15 +2,16 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
+import mlx.core as mx
 import pytest
-import torch
 
-from encoding.tensors import EntityEncoder, Vocabulary, collate
+from encoding.mlx_fields import EntityFieldEncoder
+from encoding.vocabulary import Vocabulary
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter, ProtocolError
 
 
-def test_native_reward_choices_preserve_full_slot_and_nested_pickup_semantics():
+def test_native_reward_choices_preserve_full_slot_and_nested_pickup_semantics() -> None:
     fixture = json.loads((Path(__file__).parents[2] / "fixtures/protocol/reward-screen.json").read_text())
     adapter = ObservationAdapter(game_build="24724944", ascension=0)
     observations = []
@@ -50,4 +51,5 @@ def test_native_reward_choices_preserve_full_slot_and_nested_pickup_semantics():
     assert all(r["kind"] != "relic" for r in bundle["after"]["autospire"]["rewards"])
     assert fixture["steps"][-1]["after"]["decision"] == "map_select"
     vocabulary = Vocabulary.from_observations(observations)
-    assert torch.isfinite(EntityEncoder(vocabulary)(collate(observations, vocabulary))).all()
+    encoder = EntityFieldEncoder(vocabulary)
+    assert all(bool(mx.all(mx.isfinite(encoder(observation.entities)))) for observation in observations)

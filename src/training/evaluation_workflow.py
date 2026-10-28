@@ -10,11 +10,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import torch
-
 from monitoring.terminal import TrainingUI
 from monitoring.tracking import atomic_json
-from policy.scene_trace import SceneTracePolicy
+from policy.mlx_model import MLXPolicy
+from policy.parameters import parameter_metadata
 from training.evaluation import EvaluationReport
 from training.memory_guard import MemoryLimitExceeded
 from training.monitoring import log_evaluation_progress, log_evaluation_summary
@@ -62,7 +61,7 @@ def publish_development(session: RunSession, result: DevelopmentResult, *, step:
 
 
 def run_game_evaluation(
-    args: argparse.Namespace, policy: SceneTracePolicy, ui: TrainingUI, session: RunSession, *,
+    args: argparse.Namespace, policy: MLXPolicy, ui: TrainingUI, session: RunSession, *,
     epoch: int, global_step: int, round_index: int = 1, engine_identity: str | None = None,
     check_memory: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
@@ -97,7 +96,7 @@ def _checkpoint_evaluation_identity(
     binding = dict(checkpoint=content_hash, dataset=str(Path(args.dataset).resolve()),
                    action_limit=args.eval_action_limit, seed=args.seed, precision=args.precision,
                    device=args.device, iql_gamma=args.iql_gamma,
-                   value_loss_weight=args.value_loss_weight, value_loss_kind=args.value_loss_kind,
+                   value_loss_weight=args.value_loss_weight,
                    validation_fraction=args.validation_fraction, split_seed=args.split_seed,
                    development_binding=(dict(development_binding)
                                         if development_binding is not None else None))
@@ -105,15 +104,15 @@ def _checkpoint_evaluation_identity(
 
 
 def run_checkpoint_evaluation(
-    args: argparse.Namespace, ui: TrainingUI, *, policy: SceneTracePolicy, checkpoint: Path,
+    args: argparse.Namespace, ui: TrainingUI, *, policy: MLXPolicy, checkpoint: Path,
     global_step: int, epoch: int, development: Callable[[], DevelopmentResult] | None,
     round_index: int = 1, check_memory: Callable[[str], None] | None = None,
     development_binding: Mapping[str, object] | None = None,
     total_parameters: int | None = None,
     development_total: int | None = None,
+    parameter_details: Mapping[str, object] | None = None,
 ) -> int:
     """Evaluate one loaded checkpoint without writing any training/checkpoint state."""
-    torch.set_num_threads(args.threads)
     identity = _checkpoint_evaluation_identity(args, checkpoint, development_binding)
     output = Path(args.output)
     status: dict[str, object] = dict(identity=identity, checkpoint=str(checkpoint.resolve()),
@@ -130,7 +129,12 @@ def run_checkpoint_evaluation(
     try:
         ui.configure(experiment=output.name, device=args.device,
                      parameters=(total_parameters if total_parameters is not None else
-                                 sum(parameter.numel() for parameter in policy.parameters())))
+                                 parameter_metadata(policy)['total_parameters']))
+        if parameter_details is not None:
+            ui.configure(trainable_parameters=parameter_details.get('trainable_parameters'),
+                         target_parameters=parameter_details.get('target_parameters'),
+                         modules=parameter_details.get('modules'))
+            atomic_json(output / 'evaluation-parameters.json', parameter_details)
         save_status('running')
         with RunSession(args, ui, resume=True, preserve_training_status=True) as session:
             if development is not None:

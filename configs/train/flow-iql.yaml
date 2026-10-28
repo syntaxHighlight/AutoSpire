@@ -29,7 +29,7 @@ model:
     decisions: 32768 # 决策覆盖上限；T 个决策对应 2T−1 个 Trace 位置。
 runtime:
   device: gpu
-  precision: bf16 # 执行精度；主参数与敏感状态保持 FP32。
+  precision: bf16 # 模型权重精度；GDN 记忆与数值损失使用 FP32。
   memory_guard:
     soft_gib: 16.0
     hard_gib: 20.0

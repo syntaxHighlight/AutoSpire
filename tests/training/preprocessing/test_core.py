@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from encoding.scene_input import SceneInput
-from policy.scene_trace import ArrayTraceStep
+from policy.trace_input import ArrayTraceStep
 from replay.artifacts import read_json, write_json
 from replay.package import read_package
 from replay.playback.verification import digest
@@ -1222,7 +1222,7 @@ def test_array_reuse_rejects_malformed_source_provenance(
 @pytest.mark.parametrize('module', [
     'training/data/replay.py', 'training/data/dataset.py',
     'game/actions.py', 'game/action_structure.py', 'game/observation.py',
-    'game/wire.py', 'game/numbers.py', 'encoding/scene_input.py',
+    'game/wire.py', 'game/number_schema.py', 'encoding/scene_input.py',
     'training/preprocessing/worker.py', 'training/preprocessing/batch.py',
     'training/preprocessing/runtime.py',
 ])
