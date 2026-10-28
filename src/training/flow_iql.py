@@ -15,6 +15,8 @@ import torch
 
 from monitoring.terminal import TrainingUI
 from monitoring.tracking import atomic_json
+from policy.flow_iql import Q_MODULE_PATHS as Q_MODULE_PATHS
+from policy.flow_iql import FlowIQLModel
 from policy.iql import QTargetEMA
 from training.batching import plan_epoch
 from training.checkpoints import save_epoch_snapshot
@@ -34,9 +36,7 @@ from training.flow_iql_checkpoint import (
 )
 from training.flow_iql_data import bind_data, dry_run, preflight
 from training.flow_iql_learning import (
-    Q_MODULE_PATHS,
     BoundData,
-    FlowIQLModel,
     make_target,
     update,
 )
@@ -107,11 +107,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
     generator = torch.Generator().manual_seed(args.seed + 1)
     model = FlowIQLModel(model_config(args, inputs.vocabulary)).to(args.device)
     configure_model_runtime(model.policy, args)
-    assert model.policy.flow_head is not None
-    optimizers = build_optimizers(model, args, output_heads=(
-        model.policy.action_head.score_query, model.policy.action_head.score_key,
-        model.policy.value_head.output, model.policy.flow_head.output,
-        model.q_head.q1[-1], model.q_head.q2[-1]))
+    optimizers = build_optimizers(model, args, output_heads=model.optimizer_output_heads())
 
     def epoch_plan(stage_index: int, epoch: int) -> tuple[tuple[tuple[int, ...], ...], ...]:
         indices = tuple(index for index in cohort if stage_index != 1
