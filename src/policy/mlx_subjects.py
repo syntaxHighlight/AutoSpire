@@ -11,6 +11,7 @@ from mlx.nn.layers.linear import Linear
 
 from encoding.arrays import ArrayNumber, ArraySceneInput
 from encoding.mlx_fields import SharedNumberEmbedding
+from encoding.owner_layout import CONTENT_RELATIONS, OwnerLayout
 from encoding.scene_input import ATTACHMENT_RELATIONS, SceneInput, SceneRecord
 from game.observation import ProtocolError
 from game.wire import Availability
@@ -40,6 +41,58 @@ class SubjectEncoder(Module):
         self.content_count = Linear(8, dimension, bias=False)
         self.map_destination = Linear(16, dimension, bias=False)
         self.map_count = Linear(8, dimension, bias=False)
+
+    def encode_layout(self, scene: ArraySceneInput, fields: mx.array,
+                      layout: OwnerLayout) -> tuple[mx.array, tuple[str, ...]]:
+        """Vectorize validated ownership depths and public edges without changing sums."""
+        completed = fields
+        for level in layout.levels:
+            indices = mx.array(level.indices.astype(np.int32))
+            values = fields[indices]
+            for kind, children, owners in zip(ATTACHMENTS, level.child_indices,
+                                              level.child_owners, strict=True):
+                if len(children):
+                    messages = self.attachments[kind](completed[mx.array(children.astype(np.int32))])
+                    values = values.at[mx.array(owners.astype(np.int32))].add(messages)
+            if np.any(level.counts):
+                quantities = mx.array(level.counts.astype(np.float32))
+                counts = self.numbers(quantities, mx.zeros_like(quantities, dtype=mx.int32))
+                metadata = mx.concatenate([counts.reshape(len(level.indices), -1),
+                                           (quantities > 0).astype(mx.float32)], axis=-1)
+                values = values + self.attachment_counts(metadata) * mx.any(quantities > 0, axis=-1)[:, None]
+            completed = mx.put_along_axis(completed, indices[:, None], values, axis=0)
+        relation = layout.subject_relations
+        candidates = np.zeros(len(scene.references), dtype=np.int32)
+        candidates[relation.candidate_indices] = 1
+        subjects = completed + self.candidate(mx.array(candidates))
+        result = subjects
+        for kind, sources, targets in zip(CONTENT_RELATIONS, relation.content_sources,
+                                           relation.content_targets, strict=True):
+            if not len(sources):
+                continue
+            unique, inverse, counts = np.unique(targets, return_inverse=True, return_counts=True)
+            messages = self.content[kind](subjects[mx.array(sources.astype(np.int32))])
+            aggregate = mx.zeros((len(unique), fields.shape[-1]), dtype=messages.dtype)
+            aggregate = aggregate.at[mx.array(inverse.astype(np.int32))].add(messages)
+            quantities = mx.array(counts.astype(np.float32))
+            metadata = self.numbers(quantities, mx.zeros_like(quantities, dtype=mx.int32))
+            result = result.at[mx.array(unique.astype(np.int32))].add(aggregate + self.content_count(metadata))
+        if len(relation.map_sources):
+            unique, inverse, counts = np.unique(relation.map_sources, return_inverse=True, return_counts=True)
+            coordinates = mx.array(relation.map_coordinates.astype(np.float32))
+            numbers = self.numbers(coordinates, mx.zeros_like(coordinates, dtype=mx.int32)).reshape(len(coordinates), -1)
+            messages = self.map_destination(numbers)
+            aggregate = mx.zeros((len(unique), fields.shape[-1]), dtype=messages.dtype)
+            aggregate = aggregate.at[mx.array(inverse.astype(np.int32))].add(messages)
+            quantities = mx.array(counts.astype(np.float32))
+            metadata = self.numbers(quantities, mx.zeros_like(quantities, dtype=mx.int32))
+            result = result.at[mx.array(unique.astype(np.int32))].add(aggregate + self.map_count(metadata))
+        # Existing pointers use non-map roots followed by map roots, independent
+        # of how fields and attachments were batched above.
+        roots = np.concatenate([scene.record_indices, scene.map_indices])
+        main = set(layout.main_indices.tolist())
+        kept = [int(index) for index in roots if int(index) in main]
+        return result[mx.array(kept)], tuple(scene.references[index] for index in kept)
 
     def encode_arrays(self, scene: ArraySceneInput, fields: mx.array,
                       required_refs: Collection[str], relations: tuple[str, ...]

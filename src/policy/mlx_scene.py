@@ -1,16 +1,17 @@
 """Shallow addressable entities and small independent learned summary queries."""
 
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 
 import mlx.core as mx
-import numpy as np
 from mlx.nn.layers.base import Module
 from mlx.nn.layers.embedding import Embedding
 from mlx.nn.layers.linear import Linear
+from mlx.nn.utils import checkpoint
 
 from encoding.arrays import ArraySceneInput
 from encoding.mlx_fields import EntityFieldEncoder
+from encoding.owner_layout import prepare_owner_layout
 from encoding.scene_input import BLOCK_ORDER, SCENE_TYPES, BlockStatus, SceneInput
 from encoding.vocabulary import Vocabulary
 from game.observation import ProtocolError
@@ -61,42 +62,69 @@ class QuerySceneEncoder(Module):
     def __call__(self, scene: SceneInput, *, required_refs: Collection[str] = ()) -> EncodedScene:
         return self.encode_many([scene], [required_refs])[0]
 
-    def _subjects(self, scene: SceneInput | ArraySceneInput, required_refs: Collection[str]
-                  ) -> tuple[mx.array, tuple[str, ...]]:
-        if isinstance(scene, ArraySceneInput):
-            if scene.vocabulary_fingerprint != self.vocabulary.fingerprint():
-                raise ProtocolError('MLX Scene/vocabulary fingerprint mismatch')
-            values, refs = self.subjects.encode_arrays(scene, self.fields.encode_arrays(scene),
-                                                       required_refs, self.vocabulary.relations)
-            block_ids = np.asarray(scene.block_ids)
-            block_by_ref = {ref: int(block_ids[index]) for index, ref in enumerate(scene.references)}
-            status_ids = np.asarray(scene.block_states).tolist()
-        else:
-            if scene.protocol != self.vocabulary.protocol or scene.game_build != self.vocabulary.game_build:
-                raise ProtocolError('MLX Scene/vocabulary version mismatch')
-            values, refs = self.subjects(scene, self.fields(scene.all_entities), required_refs)
-            blocks = (*BLOCK_ORDER, 'map_node')
-            block_by_ref = {record.entity.ref: index for index, kind in enumerate(blocks)
-                            for record in scene.block(kind).records}
-            status_ids = [list(BlockStatus).index(scene.block(kind).status) for kind in blocks]
-        values = values + self.blocks(mx.array([block_by_ref[ref] for ref in refs]))
-        context = self.block_projection(self.block_status(mx.array(status_ids)).reshape(-1))
-        context = context + self.scene_types.weight[SCENE_TYPES.index(scene.scene_type)]
-        contexts = [index for index, ref in enumerate(refs) if block_by_ref[ref] == 0]
-        if len(contexts) != 1:
-            raise ProtocolError('Scene requires exactly one explicit context subject')
-        values = values.at[mx.array(contexts)].add(context[None])
-        return self.entity_norm(values), refs
-
     def encode_many(self, scenes: Sequence[SceneInput | ArraySceneInput],
                     required_refs: Sequence[Collection[str]], *, max_scenes: int = 32,
-                    entity_slots: int = 8192) -> tuple[EncodedScene, ...]:
+                    entity_slots: int = 8192, recompute: bool = False) -> tuple[EncodedScene, ...]:
         """Bound query batches by actual subjects; oversized legal scenes stay intact."""
         if len(scenes) != len(required_refs):
             raise ValueError('Scene batch/reference size mismatch')
         if max_scenes < 1 or entity_slots < 1:
             raise ValueError('Scene batch budgets must be positive')
-        subjects = [self._subjects(scene, refs) for scene, refs in zip(scenes, required_refs, strict=True)]
+        arrays = [scene if isinstance(scene, ArraySceneInput) else
+                  ArraySceneInput.from_scene(scene, self.vocabulary) for scene in scenes]
+        layouts = [prepare_owner_layout(scene, self.vocabulary, referenced_refs=refs)
+                   for scene, refs in zip(arrays, required_refs, strict=True)]
+        counts = [layout.interaction_count for layout in layouts]
+        order = sorted(range(len(arrays)), key=lambda index: counts[index])
+        result: dict[int, EncodedScene] = {}
+        offset = 0
+        while offset < len(order):
+            batch = [order[offset]]
+            offset += 1
+            while (offset < len(order) and len(batch) < max_scenes
+                   and (len(batch) + 1) * counts[order[offset]] <= entity_slots):
+                batch.append(order[offset])
+                offset += 1
+            selected = [arrays[index] for index in batch]
+            references = [required_refs[index] for index in batch]
+
+            encode = self._group_function(selected, references, max_scenes, entity_slots)
+            values = checkpoint(self, encode)() if recompute else encode()
+            # Bound the live lazy graph to one actual Scene group. Evaluation
+            # preserves autodiff; checkpoint replay reconstructs its intermediates.
+            mx.eval(values)
+            for index, (summary, objects) in zip(batch, values, strict=True):
+                layout = layouts[index]
+                refs = (*layout.record_references, *layout.map_references)
+                result[index] = EncodedScene(summary, objects, refs,
+                                              crystal_actions(arrays[index], self.vocabulary))
+        return tuple(result[index] for index in range(len(arrays)))
+
+    def _group_function(self, scenes: Sequence[ArraySceneInput],
+                        required_refs: Sequence[Collection[str]], max_scenes: int,
+                        entity_slots: int) -> Callable[[], tuple[tuple[mx.array, mx.array], ...]]:
+        def encode() -> tuple[tuple[mx.array, mx.array], ...]:
+            return tuple((scene.summary, scene.objects) for scene in
+                         self._encode_group(scenes, required_refs, max_scenes, entity_slots))
+        return encode
+
+    def _encode_group(self, scenes: Sequence[ArraySceneInput],
+                      required_refs: Sequence[Collection[str]], max_scenes: int,
+                      entity_slots: int) -> tuple[EncodedScene, ...]:
+        fields = self.fields.encode_arrays_many(scenes)
+        subjects = []
+        for scene, refs, encoded in zip(scenes, required_refs, fields, strict=True):
+            layout = prepare_owner_layout(scene, self.vocabulary, referenced_refs=refs)
+            values, references = self.subjects.encode_layout(scene, encoded, layout)
+            block_by_ref = {ref: int(scene.block_ids[index]) for index, ref in enumerate(scene.references)}
+            values = values + self.blocks(mx.array([block_by_ref[ref] for ref in references]))
+            context = self.block_projection(self.block_status(mx.array(scene.block_states)).reshape(-1))
+            context = context + self.scene_types.weight[SCENE_TYPES.index(scene.scene_type)]
+            contexts = [index for index, ref in enumerate(references) if block_by_ref[ref] == 0]
+            if len(contexts) != 1:
+                raise ProtocolError('Scene requires exactly one explicit context subject')
+            values = values.at[mx.array(contexts)].add(context[None])
+            subjects.append((self.entity_norm(values), references))
         result: list[EncodedScene | None] = [None] * len(subjects)
         order = sorted(range(len(subjects)), key=lambda index: subjects[index][0].shape[0])
         offset = 0

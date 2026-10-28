@@ -112,7 +112,7 @@ class GDNTrace(Module):
                        reset: mx.array | None, valid: mx.array | None
                        ) -> tuple[mx.array, tuple[tuple[mx.array, mx.array], ...]]:
         history = tuple(LayerState(memory, convolution) for memory, convolution in states) or None
-        output, next_states = self(events, history, reset=reset, valid=valid)
+        output, next_states = self._run(events, history, reset=reset, valid=valid)
         return output, tuple((layer.memory, layer.convolution) for layer in next_states)
 
     def __call__(self, events: mx.array, states: tuple[LayerState, ...] | None = None, *,
@@ -143,11 +143,17 @@ class GDNTrace(Module):
                         events[:, start:stop], flat, chunk_reset, chunk_valid)
                     states = tuple(LayerState(memory, convolution) for memory, convolution in next_flat)
                 else:
-                    row, states = self(events[:, start:stop], states,
-                                       reset=chunk_reset, valid=chunk_valid)
+                    row, states = self._run(events[:, start:stop], states,
+                                            reset=chunk_reset, valid=chunk_valid)
                 rows.append(row)
             assert states is not None
             return mx.concatenate(rows, axis=1), states
+        return self._run(events, states, reset=reset, valid=valid)
+
+    def _run(self, events: mx.array, states: tuple[LayerState, ...] | None = None, *,
+             reset: mx.array | None = None, valid: mx.array | None = None
+             ) -> tuple[mx.array, tuple[LayerState, ...]]:
+        """Execute an already-validated segment; checkpoint replay never reads arrays on CPU."""
         if states is not None and len(states) != self.loops * len(self.layers):
             raise ValueError('GDN state does not match layers and shared loops')
         next_states = []
