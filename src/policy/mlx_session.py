@@ -1,9 +1,13 @@
 """PolicySession for ordinary MLX decisions with one encoded Scene per Flow solve."""
 
 import math
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
 
 import mlx.core as mx
 
+from encoding.map_input import MapVersion
 from game.actions import ActionSpace
 from game.observation import Observation, ProtocolError
 from policy.mlx_gdn import LayerState
@@ -42,47 +46,148 @@ def generate(model: MLXPolicy, features: DecisionFeatures, key: mx.array, *,
     return action, endpoint_score, key
 
 
+@dataclass(frozen=True)
+class SessionDecision:
+    scene_event: mx.array
+    action_event: mx.array
+    map_version: MapVersion | None
+
+
 class PolicySession:
     def __init__(self, model: MLXPolicy, *, seed: int = 0) -> None:
         self.model = model
         self.key = mx.random.key(seed)
         self._history: tuple[LayerState, ...] | None = None
-        self._decisions = 0
-        self._version = model.weight_version
+        self._records: list[SessionDecision] = []
+        self._map_version: MapVersion | None = None
+        self._terminal = False
+        self._version = self._signature()
+
+    def _signature(self) -> tuple[object, ...]:
+        return (self.model.weight_version, self.model.policy_config,
+                tuple((name, id(value), value.dtype, value.shape)
+                      for name, value in self.model.parameter_arrays().items()))
+
+    def _check_version(self) -> None:
+        if self._version != self._signature():
+            raise ProtocolError('stale MLX session after a model update')
 
     @property
     def history_length(self) -> int:
-        return self._decisions
+        return len(self._records)
 
     @property
     def event_count(self) -> int:
-        return 2 * self._decisions
+        return 2 * self.history_length
+
+    @property
+    def map_version(self) -> MapVersion | None:
+        return self._map_version
 
     def reset(self) -> None:
+        """Clear both caches and game metadata, retaining the owned random stream."""
         self._history = None
-        self._decisions = 0
-        self._version = self.model.weight_version
+        self._records = []
+        self._map_version = None
+        self._terminal = False
+        self._version = self._signature()
+
+    def crop(self, length: int) -> None:
+        """Replay a decision prefix; recurrent state is not invertible."""
+        self._check_version()
+        if type(length) is not int or not 0 <= length <= self.history_length:
+            raise ProtocolError('MLX crop requires a retained decision prefix length')
+        if not length:
+            self.reset()
+            return
+        retained = self._records[:length]
+        events = mx.stack([event for row in retained for event in (row.scene_event, row.action_event)])
+        _, history = self.model.trace(events[None])
+        mx.eval(*(value for layer in history for value in (layer.memory, layer.convolution)))
+        self._history = history
+        self._records = retained
+        self._map_version = retained[-1].map_version
+        self._terminal = False
+
+    @contextmanager
+    def branch(self) -> Iterator['PolicySession']:
+        """Evaluate a temporary prefix extension without committing history or RNG."""
+        snapshot = (self._history, self._records, len(self._records), self._map_version,
+                    self._terminal, self._version, self.key)
+        try:
+            yield self
+        finally:
+            (self._history, self._records, length, self._map_version,
+             self._terminal, self._version, self.key) = snapshot
+            del self._records[length:]
 
     def act(self, observation: Observation, space: ActionSpace) -> tuple[str, ...]:
-        return self._act(observation, space, sample=False)[0]
+        return self.act_batch([self], [observation], [space])[0][0]
 
     def sample(self, observation: Observation, space: ActionSpace) -> tuple[tuple[str, ...], mx.array]:
-        return self._act(observation, space, sample=True)
+        actions, scores = self.act_batch([self], [observation], [space], sample=True)
+        return actions[0], scores[0]
 
-    def _act(self, observation: Observation, space: ActionSpace, *,
-             sample: bool) -> tuple[tuple[str, ...], mx.array]:
-        if self._version != self.model.weight_version:
-            raise ProtocolError('stale MLX session after a model update')
-        if self._decisions >= self.model.policy_config.max_decisions:
-            raise ProtocolError('MLX decision history budget exceeded')
-        if space.terminal:
-            return (), mx.array(0.)
-        features = self.model.decision_features(observation, space, history=self._history)
-        action, score, key = generate(self.model, features, self.key, sample=sample)
-        space.command(action, revision=space.revision)
-        history = self.model.commit_action(features, action)
-        mx.eval(score, *(value for layer in history for value in (layer.memory, layer.convolution)), key)
-        # Publish only after neural evaluation and legal command validation.
-        self.key, self._history = key, history
-        self._decisions += 1
-        return action, score
+    @staticmethod
+    def act_batch(sessions: Sequence['PolicySession'], observations: Sequence[Observation],
+                  spaces: Sequence[ActionSpace], *, sample: bool = False
+                  ) -> tuple[list[tuple[str, ...]], mx.array]:
+        """Share Scene/GDN batches and commit all participants only after evaluation."""
+        if not (len(sessions) == len(observations) == len(spaces)):
+            raise ProtocolError('MLX session batch size mismatch')
+        if not sessions:
+            return [], mx.zeros((0,))
+        if len({id(session) for session in sessions}) != len(sessions):
+            raise ProtocolError('a session can occur only once in an MLX inference batch')
+        model = sessions[0].model
+        if any(session.model is not model for session in sessions):
+            raise ProtocolError('MLX session batch requires one model')
+        for session, space in zip(sessions, spaces, strict=True):
+            session._check_version()
+            if session._terminal:
+                raise ProtocolError('terminal MLX session cannot accept another observation')
+            if not space.terminal and session.history_length >= model.policy_config.max_decisions:
+                raise ProtocolError('MLX decision history budget exceeded')
+        active = [index for index, space in enumerate(spaces) if not space.terminal]
+        actions: list[tuple[str, ...]] = [()] * len(sessions)
+        scores = [mx.array(0.) for _ in sessions]
+        if active:
+            features = model.decision_features_batch([observations[index] for index in active],
+                [spaces[index] for index in active], histories=[sessions[index]._history for index in active],
+                map_versions=[sessions[index]._map_version for index in active])
+            keys = []
+            for index, item in zip(active, features, strict=True):
+                action, score, key = generate(model, item, sessions[index].key, sample=sample)
+                spaces[index].command(action, revision=spaces[index].revision)
+                actions[index], scores[index] = action, score
+                keys.append(key)
+            histories = model.commit_actions(features, [actions[index] for index in active])
+            records = []
+            for index, item in zip(active, features, strict=True):
+                assert item.scene_event is not None
+                records.append(SessionDecision(item.scene_event, model.action_event(item.scene, actions[index]),
+                                               item.map_version))
+            mx.eval(scores, keys,
+                    *(value for history in histories for layer in history
+                      for value in (layer.memory, layer.convolution)),
+                    *(event for record in records for event in (record.scene_event, record.action_event)))
+        # Reference snapshots also cover cancellation while publishing a batch;
+        # no per-token matrix snapshots or full history copies are needed.
+        snapshots = [(session._history, session._records, len(session._records),
+                      session._map_version, session._terminal, session.key) for session in sessions]
+        try:
+            if active:
+                for row, index in enumerate(active):
+                    session = sessions[index]
+                    session.key, session._history = keys[row], histories[row]
+                    session._records.append(records[row])
+                    session._map_version = records[row].map_version
+            for session, space in zip(sessions, spaces, strict=True):
+                session._terminal = space.terminal
+        except BaseException:
+            for session, snapshot in zip(sessions, snapshots, strict=True):
+                (session._history, session._records, length, session._map_version,
+                 session._terminal, session.key) = snapshot
+                del session._records[length:]
+            raise
+        return actions, mx.stack(scores)
