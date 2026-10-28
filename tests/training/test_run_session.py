@@ -34,12 +34,12 @@ class FakeWriter:
 def test_session_owns_tracking_writer_and_guide(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import torch.utils.tensorboard as tensorboard
+    from training import run_session
 
     backend = FakeTrackio()
     writer = FakeWriter()
     monkeypatch.setattr(tracking, '_local_backend', lambda _directory: backend)
-    monkeypatch.setattr(tensorboard, 'SummaryWriter', lambda _directory: writer)
+    monkeypatch.setattr(run_session, 'TensorBoardWriter', lambda _directory: writer)
     args = session_args(tmp_path)
     args.tensorboard = True
     ui = TrainingUI()
@@ -108,12 +108,12 @@ def test_evaluation_session_preserves_failed_training_status_and_metric_identity
 def test_session_cleans_up_when_guide_fails_during_enter(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import torch.utils.tensorboard as tensorboard
+    from training import run_session
 
     backend = FakeTrackio()
     writer = FakeWriter()
     monkeypatch.setattr(tracking, '_local_backend', lambda _directory: backend)
-    monkeypatch.setattr(tensorboard, 'SummaryWriter', lambda _directory: writer)
+    monkeypatch.setattr(run_session, 'TensorBoardWriter', lambda _directory: writer)
     args = session_args(tmp_path)
     args.tensorboard = True
 
@@ -126,3 +126,28 @@ def test_session_cleans_up_when_guide_fails_during_enter(
     assert writer.closed
     assert all(run.finished for run in backend.runs.values())
     assert read_json(tmp_path / 'tracking-state.json')['status'] == 'failed'
+
+
+def test_tensorboard_scalars_round_trip_without_loading_torch(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+    script = '''
+import argparse
+import sys
+from pathlib import Path
+from monitoring.terminal import TrainingUI
+from training.run_session import RunSession
+output = Path(sys.argv[1])
+args = argparse.Namespace(output=output, trackio=False, trackio_project='fixture',
+                         trackio_directory=output/'trackio', resume=False, tensorboard=True)
+with RunSession(args, TrainingUI()) as session:
+    session.write_scalars({'train/loss': 0.75}, 7)
+assert 'torch' not in sys.modules
+'''
+    subprocess.run([sys.executable, '-c', script, str(tmp_path)], check=True)
+    events = EventAccumulator(str(tmp_path / 'tensorboard')).Reload().Scalars('train/loss')
+    assert len(events) == 1
+    assert (events[0].step, events[0].value) == (7, .75)
