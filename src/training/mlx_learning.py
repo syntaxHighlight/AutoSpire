@@ -13,6 +13,7 @@ from monitoring.set_metrics import SetMetrics
 from policy.mlx_flow import ActionLayout, training_noise
 from policy.mlx_model import MLXPolicy
 from policy.mlx_session import generate
+from training.mlx_updates import apply_update
 
 
 def _observe_endpoint(metrics: SetMetrics, layout: ActionLayout, action: tuple[str, ...],
@@ -77,6 +78,8 @@ def update_bc(model: MLXPolicy, optimizers: Sequence[object],
     if len(optimizers) != 1 or not isinstance(optimizers[0], Optimizer):
         raise ValueError('MLX BC requires one MLX optimizer with unique parameter ownership')
     optimizer = optimizers[0]
+    model.value_head.freeze()
+    model.q_action_encoder.freeze()
     key = model.training_key
     batches = []
     count = positions = trajectory_count = 0
@@ -129,8 +132,7 @@ def update_bc(model: MLXPolicy, optimizers: Sequence[object],
     if not bool(mx.isfinite(loss)) or not bool(finite):
         raise ValueError('nonfinite MLX BC loss or gradients')
     gradients = tree_map(lambda gradient: gradient * mx.minimum(1., 1. / (norm + 1e-6)), accumulated)
-    optimizer.update(model, gradients)
-    mx.eval(model.parameter_arrays(), optimizer.state)
+    apply_update(model, optimizer, gradients)
     model.commit_training_key(key)
     model.mark_updated()
     number = float(loss)

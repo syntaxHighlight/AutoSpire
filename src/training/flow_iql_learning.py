@@ -1,34 +1,32 @@
-"""Shared Flow/IQL model, optimizer updates, and development evaluation.
+"""Certified MLX BC/MC/IQL updates at the existing staged training seam.
 
-Targets run first without gradients. Each update shares online Scene/Trace
-features and normalizes tasks over the complete optimizer-update group.
+Every microbatch computes one online Scene/Trace. Additive task numerators use
+whole-update denominators; target features are evaluated independently first.
 """
 
 import argparse
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-import torch
-from torch import Tensor, nn
+import mlx.core as mx
+from mlx.nn.utils import value_and_grad
+from mlx.optimizers.optimizers import Optimizer
+from mlx.utils import tree_flatten, tree_map
 
+from game.observation import ProtocolError
+from monitoring.set_metrics import SetMetrics
 from policy.flow_iql import Q_MODULE_PATHS as Q_MODULE_PATHS
 from policy.flow_iql import FlowIQLModel as FlowIQLModel
-from policy.iql import QTargetEMA, TwinQPrediction, iql_losses, mc_losses
-from policy.scene_trace import PolicyStep
-from training.config import effective_compile_targets
+from policy.iql import QTargetEMA, TwinQPrediction, finite_many, iql_losses, mc_losses
+from policy.mlx_flow import FlowNoise, endpoint_loss, training_noise
+from policy.mlx_model import PreparedDecision
 from training.data.transitions import CertifiedTrajectory
-from training.model_setup import configure_model_runtime
+from training.mlx_learning import _observe_endpoint
+from training.mlx_updates import apply_update
 
 
 def make_target(model: FlowIQLModel, args: argparse.Namespace) -> QTargetEMA[FlowIQLModel]:
-    ema = model.make_q_target(rate=args.iql_ema_rate)
-    runtime = argparse.Namespace(**vars(args))
-    # The target has no Flow head. Compile only its Scene/history/Q-action paths,
-    # never a query closure attached to the online policy or a removed readout.
-    runtime.compile_targets = [name for name in effective_compile_targets(args) if name != 'query_head']
-    runtime.compile_query_head = False
-    configure_model_runtime(ema.target.policy, runtime)
-    return ema
+    return model.make_q_target(rate=args.iql_ema_rate)
 
 
 @dataclass(frozen=True)
@@ -38,171 +36,209 @@ class BoundData:
     lengths: dict[int, int]
 
 
-def _validate_batch(batch: Sequence[tuple[PolicyStep, ...]],
+@dataclass(frozen=True)
+class _Batch:
+    trajectories: tuple[tuple[PreparedDecision, ...], ...]
+    certificates: tuple[CertifiedTrajectory, ...]
+    noises: tuple[FlowNoise, ...]
+
+
+def _validate_batch(batch: Sequence[Sequence[object]],
                     certificates: Sequence[CertifiedTrajectory]) -> None:
     for steps, certificate in zip(batch, certificates, strict=True):
-        decisions = [step for step in steps if not step.space.terminal]
+        decisions = [step for step in steps if not getattr(getattr(step, 'space', None), 'terminal', False)]
         if (len(decisions) != len(certificate.transitions)
-                or any(step.action != transition.action for step, transition in
+                or any(getattr(step, 'action', None) != transition.action for step, transition in
                        zip(decisions, certificate.transitions, strict=True))):
             raise ValueError(f'complete-action transition binding differs: {certificate.run_hash}')
+        for index, transition in enumerate(certificate.transitions):
+            if (transition.decision_index != index or transition.next_index is not None
+                    and transition.next_index != index + 1 or transition.next_index is not None
+                    and transition.next_index >= len(decisions)):
+                raise ValueError('certified successor differs from trajectory decision positions')
+        if certificate.mc_returns is not None and len(certificate.mc_returns) != len(decisions):
+            raise ValueError('MC returns differ from certified decisions')
 
 
-def update(
-    model: FlowIQLModel, optimizers: Sequence[torch.optim.Optimizer],
-    batches: Sequence[tuple[list[tuple[PolicyStep, ...]], tuple[CertifiedTrajectory, ...]]], *,
-    stage: str, args: argparse.Namespace, generator: torch.Generator,
-    ema: QTargetEMA[FlowIQLModel] | None,
-) -> dict[str, float]:
-    """One online update over a bounded group, with independent task denominators."""
-    counts = dict(flow=0, q=0, v=0)
-    for batch, certificates in batches:
-        _validate_batch(batch, certificates)
-        counts['flow'] += sum(len(c.transitions) for c in certificates)
-        value_count = (sum(c.mc_returns is not None for c in certificates) if stage == 'mc' else
-                       sum(t.td_valid for c in certificates for t in c.transitions))
-        counts['q'] += value_count
-        counts['v'] += value_count
-    for optimizer in optimizers:
-        optimizer.zero_grad(set_to_none=True)
-    totals: dict[str, Tensor] = {}
+def update(model: FlowIQLModel, optimizers: Sequence[Optimizer],
+           batches: Sequence[tuple[Sequence[Sequence[object]], tuple[CertifiedTrajectory, ...]]], *,
+           stage: str, args: argparse.Namespace, ema: QTargetEMA[FlowIQLModel] | None,
+           generator: object | None = None) -> dict[str, float]:
+    """One bounded update; model/optimizer/EMA/RNG advance together on success."""
+    if generator is not None:
+        raise ValueError('MLX updates use the checkpointed policy training key')
+    if stage not in {'bc', 'mc', 'joint'}:
+        raise ValueError('unknown Flow/IQL stage')
+    if len(optimizers) != 1 or not isinstance(optimizers[0], Optimizer):
+        raise ValueError('MLX Flow/IQL requires one optimizer with unique parameter ownership')
+    if stage == 'joint' and ema is None:
+        raise ValueError('joint IQL requires a synchronized Q target')
+    key = model.policy.training_key
+    prepared = []
+    flow_count = value_count = trajectories_count = positions = 0
+    for raw_batch, certificates in batches:
+        _validate_batch(raw_batch, certificates)
+        rows = model.policy.prepare_trajectories(raw_batch)
+        noises = []
+        for trajectory in rows:
+            trajectories_count += 1
+            positions += 2 * len(trajectory) - 1
+            for step in trajectory:
+                if step.action is None:
+                    raise ProtocolError('Flow/IQL requires every complete action, including the tail')
+                flow_count += 1
+                if stage != 'mc':
+                    key, draw = mx.random.split(key)
+                    noises.append(training_noise(model.policy.action_layout(step), step.action, draw))
+        value_count += (sum(c.mc_returns is not None for c in certificates) if stage == 'mc'
+                        else sum(t.td_valid and (t.terminated or t.next_index is not None)
+                                 for c in certificates for t in c.transitions))
+        prepared.append(_Batch(rows, certificates, tuple(noises)))
+    if not flow_count:
+        raise ValueError('Flow/IQL update requires at least one real decision')
+    if stage == 'mc' and not value_count:
+        raise ValueError('MC update requires a certified closed trajectory')
+    model.set_stage(stage)
+    totals: dict[str, mx.array] = {}
     group_counts: dict[str, int] = {}
-    endpoint_slots = endpoint_actions = 0
+    endpoint_sets = SetMetrics()
+    accumulated = None
+    chunk_size = getattr(args, 'gdn_chunk_size', 64)
+    recompute = getattr(args, 'recompute', True)
+    for batch in prepared:
+        target_q = None
+        if stage == 'joint':
+            assert ema is not None
+            target_features = ema.target.features(batch.trajectories, chunk_size=chunk_size,
+                                                  recompute=False)
+            predicted = ema.target.predict_q(target_features)
+            target_q = TwinQPrediction(mx.stop_gradient(predicted.q1), mx.stop_gradient(predicted.q2))
+            mx.eval(target_q.q1, target_q.q2)
+            del target_features, predicted
 
-    def accumulate(name: str, value: Tensor) -> None:
-        totals[name] = totals.get(name, value.new_zeros(())) + value.detach()
-
-    for batch, certificates in batches:
-        target_q: TwinQPrediction | None = None
-        with torch.autocast(model.policy.device.type, dtype=torch.bfloat16,
-                            enabled=args.precision == 'bf16'):
-            if stage == 'joint':
-                if ema is None:
-                    raise ValueError('joint IQL requires a synchronized Q target')
-                # Release the complete target forward before constructing any
-                # online graph. Only detached Q labels survive this scope.
-                with torch.no_grad():
-                    target_features = ema.target.features(batch)
-                    target_q = ema.target.predict_q(target_features)
-                    del target_features
-            features = model.features(batch)
-            weights: Tensor | None = None
-            loss: Tensor | None = None
+        def objective(online: FlowIQLModel) -> tuple[mx.array, dict[str, mx.array]]:
+            features = online.features(batch.trajectories, chunk_size=chunk_size, recompute=recompute)
+            details: dict[str, mx.array] = {}
+            weights = None
+            loss = mx.array(0.)
             if stage != 'bc':
-                q = model.predict_q(features)
-                minimum = q.minimum.detach().float()
-                values = model.predict_v(features).float()
-                if not bool(torch.isfinite(torch.stack((q.q1.float(), q.q2.float(), values))).all()):
-                    raise ValueError('nonfinite online Q/V predictions')
-                transitions = [t for certificate in certificates for t in certificate.transitions]
-                device = values.device
+                q = online.predict_q(features)
+                values = online.predict_v(features).astype(mx.float32)
+                finite_many([('online Q1', q.q1), ('online Q2', q.q2), ('online V', values)])
+                transitions = [t for certificate in batch.certificates for t in certificate.transitions]
                 if stage == 'mc':
-                    returns = [value for certificate in certificates
-                               for value in (certificate.mc_returns or (0.,) * len(certificate.transitions))]
-                    valid = [certificate.mc_returns is not None for certificate in certificates
-                             for _ in certificate.transitions]
-                    lengths = [len(certificate.transitions) for certificate in certificates
-                               for _ in certificate.transitions]
-                    mc = mc_losses(q.q1, q.q2, values, values.new_tensor(returns),
-                                   valid=torch.tensor(valid, dtype=torch.bool, device=device),
-                                   trajectory_lengths=torch.tensor(lengths, device=device))
+                    returns = [value for certificate in batch.certificates for value in
+                               (certificate.mc_returns or (0.,) * len(certificate.transitions))]
+                    valid = [c.mc_returns is not None for c in batch.certificates for _ in c.transitions]
+                    lengths = [len(c.transitions) for c in batch.certificates for _ in c.transitions]
+                    mc = mc_losses(q.q1, q.q2, values, mx.array(returns), valid=mx.array(valid),
+                                   trajectory_lengths=mx.array(lengths))
                     q_term, v_term = mc.q, mc.v
                 else:
                     assert target_q is not None
-                    next_positions: list[int] = []
+                    indices: list[int] = []
                     offset = 0
-                    for certificate in certificates:
-                        next_positions.extend(offset + (t.next_index or 0) for t in certificate.transitions)
+                    for certificate in batch.certificates:
+                        indices.extend(offset + (t.next_index or 0) for t in certificate.transitions)
                         offset += len(certificate.transitions)
-                    iql = iql_losses(
-                        q.q1, q.q2, values,
-                        rewards=values.new_tensor([t.reward if t.reward is not None else 0. for t in transitions]),
-                        next_values=values.detach()[torch.tensor(next_positions, device=device)],
-                        target_q1=target_q.q1, target_q2=target_q.q2,
-                        td_valid=torch.tensor([t.td_valid for t in transitions], device=device),
-                        terminated=torch.tensor([t.terminated for t in transitions], device=device),
-                        has_successor=torch.tensor([t.next_index is not None for t in transitions], device=device),
-                        tau=args.iql_tau, gamma=args.iql_gamma,
-                        temperature=args.advantage_temperature,
-                        advantage_min=args.advantage_min_weight, advantage_max=args.advantage_max_weight,
-                    )
+                    iql = iql_losses(q.q1, q.q2, values,
+                        rewards=mx.array([t.reward if t.reward is not None else float('nan') for t in transitions]),
+                        next_values=values[mx.array(indices)], target_q1=target_q.q1, target_q2=target_q.q2,
+                        td_valid=mx.array([t.td_valid for t in transitions]),
+                        terminated=mx.array([t.terminated for t in transitions]),
+                        has_successor=mx.array([t.next_index is not None for t in transitions]),
+                        tau=args.iql_tau, gamma=args.iql_gamma, temperature=args.advantage_temperature,
+                        advantage_min=args.advantage_min_weight, advantage_max=args.advantage_max_weight)
                     q_term, v_term = iql.q, iql.v
                     weights = iql.advantage_weights
-                    accumulate('weight_sum', weights.sum())
-                    accumulate('unit_weight_fallback', (~iql.valid).sum())
-                    residual = minimum[iql.valid] - iql.td_targets[iql.valid]
-                    accumulate('td_squared_sum', residual.square().sum())
-                    accumulate('td_signed_sum', residual.sum())
-                loss = (args.q_loss_weight * q_term.mean(counts['q'])
-                        + args.value_loss_weight * v_term.mean(counts['v']))
-                accumulate('q_sum', q_term.loss_sum)
-                accumulate('v_sum', v_term.loss_sum)
-                # Scale/drift diagnostics use pre-update values, including rows
-                # lacking anchors; a small residual alone is not policy evidence.
-                scenes = features.memory.scene_types
-                flat = 0
-                groups: dict[str, list[int]] = {}
-                for certificate in certificates:
-                    for transition in certificate.transitions:
-                        scene = scenes[features.scenes[flat]] if scenes is not None else 'unknown'
-                        length = len(transition.action)
-                        reload = certificate.metadata.get('source_reload', 'unknown')
-                        for group in (f'scene/{scene}', f'length/{length}', f'reload/{reload}'):
-                            groups.setdefault(group, []).append(flat)
-                        flat += 1
-                for group, positions in groups.items():
-                    group_counts[group] = group_counts.get(group, 0) + len(positions)
-                    indices = torch.tensor(positions, device=device)
-                    accumulate(f'scale/{group}/q', minimum[indices].sum())
-                    accumulate(f'scale/{group}/v', values[indices].sum())
+                    details['weight_sum'] = weights.sum()
+                    details['unit_weight_fallback'] = (~iql.valid).sum()
+                    residual = mx.where(iql.valid, q.minimum.astype(mx.float32) - iql.td_targets, 0.)
+                    details['td_squared_sum'] = residual.square().sum()
+                    details['td_signed_sum'] = residual.sum()
+                loss = args.q_loss_weight * q_term.mean(value_count) + args.value_loss_weight * v_term.mean(value_count)
+                details.update(q_sum=q_term.loss_sum, v_sum=v_term.loss_sum)
+                origins = [certificate for certificate in batch.certificates
+                           for _ in certificate.transitions]
+                for position, (step, transition, certificate) in enumerate(zip(
+                        features.steps, transitions, origins, strict=True)):
+                    for group in (f'scene/{step.array_scene.scene_type}', f'length/{len(transition.action)}',
+                                  f'reload/{certificate.metadata.get("source_reload", "unknown")}'):
+                        for name, vector in (('q', q.minimum), ('v', values)):
+                            metric = f'scale/{group}/{name}'
+                            details[metric] = details.get(metric, mx.array(0.)) + vector[position]
             if stage != 'mc':
-                flow = model.policy.flow_supervision(features, action_weights=weights, generator=generator)
-                flow_loss = args.flow_loss_weight * flow.loss_sum / counts['flow']
-                loss = flow_loss if loss is None else loss + flow_loss
-                accumulate('flow_sum', flow.loss_sum)
-                accumulate('unweighted_flow_sum', flow.unweighted_loss_sum)
-                accumulate('slots', features.states.new_tensor(flow.slot_count))
-                accumulate('denoising_endpoint_correct_slots', flow.endpoint_correct_slots)
-                accumulate('denoising_endpoint_correct_actions', flow.endpoint_correct_actions)
-                endpoint_slots += flow.endpoint_slot_count
-                endpoint_actions += flow.endpoint_action_count
-            assert loss is not None
-        if not bool(torch.isfinite(loss)):
-            raise ValueError('nonfinite combined Flow/IQL loss')
-        torch.autograd.backward(loss)
-        del features, loss
-    parameters = [p for p in model.parameters() if p.requires_grad]
-    shared_norm = model.shared_gradient_norm()
-    norm = nn.utils.clip_grad_norm_(parameters, 1.0, error_if_nonfinite=True)
-    for optimizer in optimizers:
-        optimizer.step()
+                logits = online.policy.flow_endpoint_logits_batch(features.decisions,
+                    [noise.categories for noise in batch.noises], [noise.time for noise in batch.noises])
+                losses = mx.stack([endpoint_loss(row, noise.target, item.layout) for row, noise, item
+                                   in zip(logits, batch.noises, features.decisions, strict=True)])
+                weighted = losses if weights is None else losses * weights
+                details.update(flow_sum=weighted.sum(), unweighted_flow_sum=losses.sum())
+                loss = loss + args.flow_loss_weight * weighted.sum() / flow_count
+                for index, row in enumerate(logits):
+                    details[f'endpoint/{index}'] = row
+            return loss, details
+
+        (loss, details), gradients = value_and_grad(model, objective)(model)
+        accumulated = gradients if accumulated is None else tree_map(lambda a, b: a + b, accumulated, gradients)
+        mx.eval(loss, accumulated, details)
+        finite_many([('combined Flow/IQL loss', loss)])
+        steps = [step for trajectory in batch.trajectories for step in trajectory]
+        if stage != 'mc':
+            for index, (step, noise) in enumerate(zip(steps, batch.noises, strict=True)):
+                assert step.action is not None
+                row = details.pop(f'endpoint/{index}')
+                layout = model.policy.action_layout(step)
+                predicted_slots = mx.argmax(row, axis=-1) == noise.target
+                for name, value in (
+                    ('denoising_endpoint_correct_slots', predicted_slots.sum()),
+                    ('denoising_endpoint_correct_actions', mx.all(predicted_slots)),
+                    ('denoising_endpoint_slots', mx.array(len(layout.roles))),
+                ):
+                    details[name] = details.get(name, mx.array(0.)) + value
+                details['denoising_endpoint_actions'] = details.get('denoising_endpoint_actions', mx.array(0.)) + 1
+                _observe_endpoint(endpoint_sets, layout, step.action, row)
+        for name, value in details.items():
+            totals[name] = totals.get(name, mx.array(0.)) + mx.stop_gradient(value)
+        for certificate, trajectory in zip(batch.certificates, batch.trajectories, strict=True):
+            for step in trajectory:
+                for group in (f'scene/{step.array_scene.scene_type}', f'length/{len(step.action or ())}',
+                              f'reload/{certificate.metadata.get("source_reload", "unknown")}'):
+                    group_counts[group] = group_counts.get(group, 0) + 1
+    assert accumulated is not None
+    flattened: list[tuple[str, mx.array]] = []
+    tree_flatten(accumulated, destination=flattened)
+    finite_many([(f'gradient {name}', value) for name, value in flattened])
+    norm = mx.sqrt(sum((value.astype(mx.float32).square().sum() for _, value in flattened), mx.array(0.)))
+    shared = mx.sqrt(sum((value.astype(mx.float32).square().sum() for name, value in flattened
+                         if name.startswith('policy.') and not name.startswith(
+                             ('policy.flow.', 'policy.value_head.', 'policy.q_action_encoder.'))), mx.array(0.)))
+    mx.eval(norm, shared, totals)
+    finite_many([('gradient norm', norm), ('shared gradient norm', shared), *totals.items()])
+    clipped = tree_map(lambda gradient: gradient * mx.minimum(1., 1. / (norm + 1e-6)), accumulated)
+    apply_update(model, optimizers[0], clipped, ema=ema if stage == 'joint' else None)
+    model.policy.commit_training_key(key)
+    model.policy.mark_updated()
+    result = {name: float(value) for name, value in totals.items()}
+    result.update(flow_count=float(flow_count) if stage != 'mc' else 0.,
+                  q_count=float(value_count) if stage != 'bc' else 0.,
+                  v_count=float(value_count) if stage != 'bc' else 0., grad_norm=float(norm),
+                  shared_grad_norm=float(shared), trace_positions=float(positions),
+                  trajectories=float(trajectories_count), updated=1.)
+    for name in ('q', 'v', 'flow', 'unweighted_flow'):
+        denominator = result['flow_count'] if 'flow' in name else result[name + '_count']
+        result[name + '_loss'] = result.get(name + '_sum', 0.) / max(denominator, 1.)
+    for name in ('slot', 'action'):
+        denominator = result.get(f'denoising_endpoint_{name}s', 0.)
+        if denominator:
+            result[f'denoising_endpoint_{name}_accuracy'] = result[f'denoising_endpoint_correct_{name}s'] / denominator
     if stage == 'joint':
-        assert ema is not None
-        ema.update(model, optimizer_step_succeeded=True)
-    names = list(totals)
-    numbers = torch.stack([totals[name].float() for name in names]).cpu().tolist() if names else []
-    details = dict(zip(names, numbers, strict=True))
-    details.update(flow_count=float(counts['flow']) if stage != 'mc' else 0.,
-                   q_count=float(counts['q']) if stage != 'bc' else 0.,
-                   v_count=float(counts['v']) if stage != 'bc' else 0.,
-                   grad_norm=float(norm), shared_grad_norm=float(shared_norm))
-    for name in ('q', 'v'):
-        details[name + '_loss'] = details.get(name + '_sum', 0.) / max(details[name + '_count'], 1.)
-    for name in ('flow', 'unweighted_flow'):
-        details[name + '_loss'] = details.get(name + '_sum', 0.) / max(details['flow_count'], 1.)
-    if stage != 'mc':
-        details['denoising_endpoint_slots'] = float(endpoint_slots)
-        details['denoising_endpoint_actions'] = float(endpoint_actions)
-        if endpoint_slots:
-            details['denoising_endpoint_slot_accuracy'] = (
-                details['denoising_endpoint_correct_slots'] / endpoint_slots)
-        if endpoint_actions:
-            details['denoising_endpoint_action_accuracy'] = (
-                details['denoising_endpoint_correct_actions'] / endpoint_actions)
-    if stage == 'joint':
-        details['td_rmse'] = (details['td_squared_sum'] / max(details['q_count'], 1.)) ** .5
-        details['td_bias'] = details['td_signed_sum'] / max(details['q_count'], 1.)
-    for group, count in group_counts.items():
-        for name in ('q', 'v'):
-            details[f'scale/{group}/{name}'] /= count
-    return details
+        result.update(td_rmse=(result['td_squared_sum'] / max(value_count, 1)) ** .5,
+                      td_bias=result['td_signed_sum'] / max(value_count, 1))
+    if stage != 'bc':
+        for group, count in group_counts.items():
+            for name in ('q', 'v'):
+                result[f'scale/{group}/{name}'] /= count
+    result.update({name: float(value) for name, value in endpoint_sets.result(
+        'endpoint_set', include_fallback=False).items()})
+    return result
