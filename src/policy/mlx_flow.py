@@ -1,22 +1,24 @@
-"""Ordinary complete actions through scene-local discrete Flow and legal projection."""
+"""Complete actions through scene-local discrete Flow and legal projection."""
 
 import math
 from dataclasses import dataclass
 
 import mlx.core as mx
+import numpy as np
 from mlx.nn.layers.activations import silu
 from mlx.nn.layers.base import Module
 from mlx.nn.layers.embedding import Embedding
 from mlx.nn.layers.linear import Linear
 
-from game.action_structure import ACTION_SYMBOLS, ActionStructure
+from game.action_structure import ACTION_SYMBOLS, ActionCursor, ActionStructure
 from game.observation import ProtocolError
 from policy.mlx_attention import Attention, RMSNorm, TransformerBlock
 from policy.mlx_config import MLXPolicyConfig
+from policy.mlx_crystal import COORDINATE_ROLES, CrystalActions, coordinate_token, coordinate_value
 
 PAD = '<flow:pad>'
 END = '<flow:end>'
-ROLES = ('operation', 'source', 'target', 'stop')
+ROLES = ('operation', 'source', 'target', 'stop', 'selected', 'tool', 'x', 'y')
 
 
 @dataclass(frozen=True)
@@ -24,24 +26,54 @@ class ActionLayout:
     structure: ActionStructure
     roles: tuple[str, ...]
     domains: tuple[tuple[str, ...], ...]
+    crystal: CrystalActions | None = None
 
     @classmethod
-    def from_structure(cls, structure: ActionStructure) -> 'ActionLayout':
-        if structure.terminal or structure.candidates is not None:
-            raise ProtocolError('ordinary MLX Flow requires a nonterminal ordinary decision')
+    def from_structure(cls, structure: ActionStructure,
+                       crystal: CrystalActions | None = None) -> 'ActionLayout':
+        if structure.terminal:
+            raise ProtocolError('terminal scene has no MLX Flow action')
+        if structure.candidates is not None:
+            if structure.selection_order == 'unordered':
+                raise ProtocolError('unordered selection requires the set Flow layout')
+            # Maximum selections plus mandatory finish; shorter labels supervise
+            # every remaining capacity slot as PAD, independently of label length.
+            domain = (*(ref for ref, _ in structure.candidates), 'finish', PAD)
+            capacity = structure.maximum + 1
+            return cls(structure, ('operation', *('selected' for _ in range(capacity))),
+                       (('select_cards',), *(domain for _ in range(capacity))))
         roles = ['operation']
         domains = [structure.choices(structure.start())]
+        ordinary = [tokens for tokens, _ in structure.commands
+                    if not (crystal is not None and tokens[0] == 'choose_option'
+                            and len(tokens) > 1 and tokens[1] in crystal.clicks)]
         for position, role in ((1, 'source'), (2, 'target')):
-            references = tuple(sorted({tokens[position] for tokens, _ in structure.commands
+            references = tuple(sorted({tokens[position] for tokens in ordinary
                                        if len(tokens) > position}))
             if references:
                 roles.append(role)
                 domains.append((*references, PAD))
-        return cls(structure, (*roles, 'stop'), (*domains, (END,)))
+        if crystal is not None:
+            legal = {ref for tokens, _ in structure.commands if tokens[0] == 'choose_option'
+                     for ref in tokens[1:] if ref in crystal.clicks}
+            for axis, role in enumerate(COORDINATE_ROLES):
+                values = sorted({crystal.clicks[ref][axis] for ref in legal})
+                if values:
+                    roles.append(role)
+                    domains.append((*(coordinate_token(role, value) for value in values), PAD))
+        return cls(structure, (*roles, 'stop'), (*domains, (END,)), crystal)
 
     def target(self, action: tuple[str, ...]) -> tuple[int, ...]:
         self.structure.complete_command(self.structure.cursor(action), revision=self.structure.revision)
+        if self.structure.candidates is not None:
+            path = (*action, *(PAD for _ in range(len(self.roles) - len(action))))
+            return tuple(domain.index(token) for domain, token in zip(self.domains, path, strict=True))
         tokens = dict(zip(('operation', 'source', 'target'), action))
+        if (self.crystal is not None and action[0] == 'choose_option'
+                and len(action) > 1 and action[1] in self.crystal.clicks):
+            tokens.pop('source')
+            tokens.update((role, coordinate_token(role, value)) for role, value in zip(
+                COORDINATE_ROLES, self.crystal.clicks[action[1]], strict=True))
         tokens['stop'] = END
         return tuple(domain.index(tokens.get(role, PAD))
                      for role, domain in zip(self.roles, self.domains, strict=True))
@@ -52,8 +84,11 @@ class ActionLayout:
         Ordinary commands are already explicit in the grammar; this creates no
         new Cartesian product and never sends internal noisy slots to the game.
         """
-        rows = [[float(log_scores[slot, category]) for category in range(log_scores.shape[1])]
-                for slot in range(log_scores.shape[0])]
+        rows: list[list[float]] = np.asarray(log_scores, dtype=np.float32).tolist()
+        if self.structure.candidates is not None:
+            action = self._project_selection(rows)
+            target = mx.array(self.target(action))
+            return action, mx.take_along_axis(log_scores, target[:, None], axis=-1).sum()
 
         def rank(action: tuple[str, ...]) -> tuple[int, ...]:
             cursor = self.structure.start()
@@ -70,6 +105,42 @@ class ActionLayout:
         best = min(range(len(actions)), key=lambda index: (-scores[index], rank(actions[index])))
         target = mx.array(targets[best])
         return actions[best], mx.take_along_axis(log_scores, target[:, None], axis=-1).sum()
+
+    def _project_selection(self, rows: list[list[float]], *, beam_width: int = 32
+                           ) -> tuple[str, ...]:
+        """Bound search paths, never legal candidates or the complete command.
+
+        Every active prefix considers every grammar choice. Completed paths
+        include all PAD scores, so early finish competes at the same capacity.
+        This is a bounded endpoint-score search, not an action likelihood.
+        """
+        indices = [{token: index for index, token in enumerate(domain)} for domain in self.domains]
+        beams: list[tuple[tuple[str, ...], ActionCursor, float, tuple[int, ...]]] = [
+            ((), self.structure.start(), 0., ())]
+        complete: list[tuple[tuple[str, ...], float, tuple[int, ...]]] = []
+        for slot in range(len(self.roles)):
+            expanded = []
+            for prefix, cursor, partial, rank in beams:
+                options = self.structure.choices(cursor)
+                ranks = self.structure.greedy_ranks(cursor)
+                for token, tie in zip(options, ranks, strict=True):
+                    action = (*prefix, token)
+                    following = self.structure.advance(cursor, token)
+                    score = partial + rows[slot][indices[slot][token]]
+                    order = (*rank, tie)
+                    if not self.structure.choices(following):
+                        score += sum(rows[tail][indices[tail][PAD]]
+                                     for tail in range(slot + 1, len(self.roles)))
+                        complete.append((action, score, order))
+                    else:
+                        expanded.append((action, following, score, order))
+            expanded.sort(key=lambda item: (-item[2], item[3]))
+            beams = expanded[:beam_width]
+            if not beams:
+                break
+        if not complete:
+            raise ProtocolError('selection Flow grammar has no complete action')
+        return min(complete, key=lambda item: (-item[1], item[2]))[0]
 
 
 @dataclass(frozen=True)
@@ -95,6 +166,8 @@ class FlowHead(Module):
         width = config.flow_dimension
         self.operations = Embedding(len(ACTION_SYMBOLS), width)
         self.specials = Embedding(2, width)
+        self.tools = Embedding(2, width)
+        self.coordinates = Linear(3, width, bias=False)
         self.objects = Linear(config.dimension, width, bias=False)
         self.context = Linear(config.trace_dimension, width, bias=False)
         self.roles = Embedding(len(ROLES), width)
@@ -111,8 +184,8 @@ class FlowHead(Module):
         positions = {ref: index for index, ref in enumerate(references)}
         projected = self.objects(objects)
         capacity = max(map(len, layout.domains))
-        rows = []
-        valid = []
+        rows: list[mx.array] = []
+        valid: list[list[bool]] = []
         for domain in layout.domains:
             values = []
             for token in domain:
@@ -123,7 +196,15 @@ class FlowHead(Module):
                 elif token in positions:
                     values.append(projected[positions[token]])
                 else:
-                    raise ProtocolError('Flow candidate lacks an encoded current entity')
+                    role = layout.roles[len(rows)]
+                    coordinate = coordinate_value(token, role) if role in COORDINATE_ROLES else None
+                    if coordinate is None:
+                        raise ProtocolError('Flow candidate lacks an encoded current entity')
+                    if role == 'tool':
+                        values.append(self.tools.weight[coordinate])
+                    else:
+                        number = mx.array(float(coordinate))
+                        values.append(self.coordinates(mx.stack([number / 10, mx.log1p(number), (number == 0).astype(mx.float32)])))
             values.extend(mx.zeros_like(self.specials.weight[0]) for _ in range(capacity - len(domain)))
             rows.append(mx.stack(values))
             valid.append([True] * len(domain) + [False] * (capacity - len(domain)))
