@@ -6,6 +6,7 @@ from functools import cached_property
 from typing import Any
 
 from game.action_structure import ActionStructure, build_action_structure
+from game.selection_order import SelectionOrder, selection_order
 from game.wire import ProtocolError, decision_response
 
 
@@ -15,6 +16,7 @@ class CardSelection:
     minimum: int
     maximum: int
     cancelable: bool = False
+    selection_order: SelectionOrder = 'unknown'
 
     @classmethod
     def parse(cls, prompt: dict[str, Any]) -> "CardSelection":
@@ -43,7 +45,8 @@ class CardSelection:
             candidates[ref] = index
         if not 0 <= minimum <= maximum or minimum > len(candidates):
             raise ProtocolError("impossible selection bounds")
-        return cls(candidates, minimum, min(maximum, len(candidates)), cancelable)
+        return cls(candidates, minimum, min(maximum, len(candidates)), cancelable,
+                   selection_order(prompt))
 
     def options(self, prefix: tuple[str, ...]) -> tuple[str, ...]:
         # This compatibility helper historically receives a start-token slot;
@@ -66,7 +69,8 @@ class ActionSpace:
     @classmethod
     def from_structure(cls, structure: ActionStructure) -> 'ActionSpace':
         selection = None if structure.candidates is None else CardSelection(
-            dict(structure.candidates), structure.minimum, structure.maximum, structure.cancelable)
+            dict(structure.candidates), structure.minimum, structure.maximum, structure.cancelable,
+            structure.selection_order)
         result = cls(structure.revision,
                      {tokens: json.loads(command) for tokens, command in structure.commands},
                      selection, structure.terminal)
@@ -244,14 +248,20 @@ class ActionSpace:
         if any(index not in by_index for index in indices):
             raise ProtocolError("invalid selection indices")
         prefix = ("select_cards", *(by_index[index] for index in indices), "finish")
-        if command != self.command(prefix, revision=self.revision):
+        expected = self.command(prefix, revision=self.revision)
+        if self.selection.selection_order == 'unordered':
+            # Native commands may arrive in any legal permutation. Outgoing
+            # commands still use complete_command's numeric canonical order.
+            expected['args']['indices'] = args['indices']
+        if command != expected:
             raise ProtocolError("illegal decision command")
 
     def tokens(self, command: dict[str, Any], *, revision: str) -> tuple[str, ...]:
         """Resolve a concrete engine command against this decision's legal instances.
 
-        Selection order is preserved; no combinations are enumerated. Never reuse
-        references from another decision, even when model IDs are identical.
+        Only proven unordered selections are canonicalized; no combinations are
+        enumerated. Never reuse references from another decision, even when model
+        IDs are identical.
         """
         if revision != self.revision:
             raise ProtocolError("stale action revision")
@@ -260,7 +270,8 @@ class ActionSpace:
             by_index = {str(index): ref for ref, index in self.selection.candidates.items()}
             text = command["args"]["indices"]
             indices = text.split(",") if text else []
-            return ("select_cards", *(by_index[index] for index in indices), "finish")
+            selected = self.structure.canonical_selected(tuple(by_index[index] for index in indices))
+            return ("select_cards", *selected, "finish")
         matches = [tokens for tokens, candidate in self.commands.items() if candidate == command]
         if len(matches) != 1:
             raise ProtocolError("ambiguous decision command")

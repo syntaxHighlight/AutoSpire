@@ -17,6 +17,7 @@ from encoding.compilation import (
 from encoding.swiglu import swiglu
 from game.action_structure import ACTION_SYMBOLS, ActionStructure
 from game.observation import ProtocolError
+from game.selection_order import SelectionOrder
 from policy.tensor_batching import _pad_rows
 
 ActionRole = Literal['operation', 'source', 'target', 'selected', 'stop', 'tool', 'x', 'y']
@@ -48,6 +49,7 @@ class CompleteAction:
 
     operation: str
     references: tuple[ActionReference, ...] = ()
+    selection_order: SelectionOrder = 'unknown'
 
     def __post_init__(self) -> None:
         if self.operation not in ACTION_SYMBOLS:
@@ -83,11 +85,12 @@ class CompleteAction:
         structure.complete_command(structure.cursor(tokens), revision=structure.revision)
         operation = tokens[0]
         if operation == 'select_cards':
-            refs = tuple(ActionReference('selected', ref) for ref in tokens[1:-1])
+            refs = tuple(ActionReference('selected', ref)
+                         for ref in structure.canonical_selected(tokens[1:-1]))
         else:
             refs = tuple(ActionReference('source' if i == 0 else 'target', ref)
                          for i, ref in enumerate(tokens[1:]))
-        return cls(operation, refs)
+        return cls(operation, refs, structure.selection_order)
 
     def tokens(self) -> tuple[str, ...]:
         result = (self.operation, *(item.reference for item in self.references))
