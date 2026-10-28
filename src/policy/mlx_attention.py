@@ -1,0 +1,86 @@
+"""One noncausal MLX SDPA boundary for Scene queries and Flow slots."""
+
+import mlx.core as mx
+from mlx.nn.layers.activations import silu
+from mlx.nn.layers.base import Module
+from mlx.nn.layers.linear import Linear
+
+
+class RMSNorm(Module):
+    def __init__(self, dimension: int) -> None:
+        super().__init__()  # type: ignore[no-untyped-call]  # MLX Module lacks annotations.
+        self.weight = mx.ones((dimension,))
+
+    def __call__(self, value: mx.array) -> mx.array:
+        return mx.fast.rms_norm(value, self.weight, 1e-5)
+
+
+def attention(q: mx.array, k: mx.array, v: mx.array, *,
+              key_valid: mx.array | None = None,
+              query_valid: mx.array | None = None) -> mx.array:
+    """Attend [B,H,Q,D] to [B,H,K,D], with zero output for empty/masked segments."""
+    if q.shape[-2] == 0 or k.shape[-2] == 0:
+        return q * 0
+    if key_valid is None:
+        key_valid = mx.ones((k.shape[0], k.shape[-2]), dtype=mx.bool_)
+    # An explicit zero key prevents undefined all-masked softmax rows. It is
+    # enabled only when the whole real segment is empty, so normal attention
+    # probabilities retain their original denominator.
+    missing = ~mx.any(key_valid, axis=-1, keepdims=True)
+    k = mx.concatenate([k, mx.zeros_like(k[..., :1, :])], axis=-2)
+    v = mx.concatenate([v, mx.zeros_like(v[..., :1, :])], axis=-2)
+    valid = mx.concatenate([key_valid, missing], axis=-1)
+    result = mx.fast.scaled_dot_product_attention(q, k, v, scale=q.shape[-1] ** -.5,
+                                                 mask=valid[:, None, None, :])
+    if query_valid is not None:
+        result = mx.where(query_valid[:, None, :, None], result, 0)
+    return result
+
+
+class Attention(Module):
+    def __init__(self, dimension: int, heads: int) -> None:
+        super().__init__()  # type: ignore[no-untyped-call]  # MLX Module lacks annotations.
+        if dimension % heads:
+            raise ValueError('attention width must be divisible by heads')
+        self.heads = heads
+        self.query = Linear(dimension, dimension, bias=False)
+        self.key = Linear(dimension, dimension, bias=False)
+        self.value = Linear(dimension, dimension, bias=False)
+        self.output = Linear(dimension, dimension, bias=False)
+
+    def __call__(self, queries: mx.array, keys: mx.array, *,
+                 key_valid: mx.array | None = None,
+                 query_valid: mx.array | None = None) -> mx.array:
+        def split(value: mx.array) -> mx.array:
+            return value.reshape(value.shape[0], value.shape[1], self.heads, -1).transpose(0, 2, 1, 3)
+
+        result = attention(split(self.query(queries)), split(self.key(keys)), split(self.value(keys)),
+                           key_valid=key_valid, query_valid=query_valid)
+        result = result.transpose(0, 2, 1, 3).reshape(queries.shape)
+        return self.output(result)
+
+
+class SwiGLU(Module):
+    def __init__(self, dimension: int, hidden: int) -> None:
+        super().__init__()  # type: ignore[no-untyped-call]  # MLX Module lacks annotations.
+        self.gate = Linear(dimension, hidden, bias=False)
+        self.up = Linear(dimension, hidden, bias=False)
+        self.down = Linear(hidden, dimension, bias=False)
+
+    def __call__(self, value: mx.array) -> mx.array:
+        return self.down(silu(self.gate(value)) * self.up(value))
+
+
+class TransformerBlock(Module):
+    def __init__(self, dimension: int, heads: int, hidden: int) -> None:
+        super().__init__()  # type: ignore[no-untyped-call]  # MLX Module lacks annotations.
+        self.norm = RMSNorm(dimension)
+        self.attention = Attention(dimension, heads)
+        self.ffn_norm = RMSNorm(dimension)
+        self.ffn = SwiGLU(dimension, hidden)
+
+    def __call__(self, value: mx.array, *, valid: mx.array | None = None) -> mx.array:
+        normalized = self.norm(value)
+        value = value + self.attention(normalized, normalized, key_valid=valid, query_valid=valid)
+        value = value + self.ffn(self.ffn_norm(value))
+        return mx.where(valid[:, :, None], value, 0) if valid is not None else value

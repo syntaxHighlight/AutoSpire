@@ -4,10 +4,12 @@ Learning functions own graph lifetimes and supervision denominators; callers own
 scheduling, persistence and presentation.
 """
 
+from __future__ import annotations
+
 import math
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict, cast
 
 import torch
 from torch._functorch import config as aot_config
@@ -16,6 +18,11 @@ from encoding.scene_input import SceneInputAdapter
 from policy.action_diagnostics import action_head_collapse_metrics
 from policy.returns import trajectory_returns
 from policy.scene_trace import ArrayTraceStep, PolicyStep, SceneTracePolicy
+
+if TYPE_CHECKING:
+    from mlx.optimizers.optimizers import Optimizer as MLXOptimizer
+
+    from policy.mlx_model import MLXPolicy, RawDecision
 
 
 class EvaluationResult(TypedDict):
@@ -52,7 +59,44 @@ def _supervision_counts(model: SceneTracePolicy,
     return actions, values
 
 
-def update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
+def update(model: SceneTracePolicy | MLXPolicy,
+           optimizers: Sequence[torch.optim.Optimizer | MLXOptimizer],
+           microbatches: Iterable[Sequence[Sequence[PolicyStep | RawDecision]]], *,
+           value_loss_weight: float = 1.0, value_loss_kind: str = 'huber', precision: str = 'fp32',
+           stage_callback: Callable[[str], None] | None = None,
+           track_accuracy: bool = True, advantage_strength: float = 0.0,
+           advantage_temperature: float = 1.0, advantage_min_weight: float = 0.2,
+           advantage_max_weight: float = 5.0,
+           track_collapse: bool = False) -> dict[str, float | int]:
+    """Existing update seam; each runtime owns its differentiation and optimizer state."""
+    if not isinstance(model, SceneTracePolicy):
+        from policy.mlx_model import MLXPolicy
+        from training.mlx_learning import update_bc
+
+        if not isinstance(model, MLXPolicy):
+            raise TypeError('unsupported policy model for imitation update')
+        if value_loss_weight != 0 or advantage_strength != 0 or track_collapse:
+            raise ValueError('ordinary MLX BC does not yet implement V/advantage/collapse tasks')
+        if precision != 'fp32':
+            raise ValueError('ordinary MLX BC currently requires fp32 model updates')
+        return update_bc(model, optimizers, microbatches, stage_callback=stage_callback)
+    torch_optimizers = []
+    for optimizer in optimizers:
+        if not isinstance(optimizer, torch.optim.Optimizer):
+            raise TypeError('Torch policy requires Torch optimizers')
+        torch_optimizers.append(optimizer)
+    # Model type selects the existing input contract. The Torch encoder retains
+    # validation of those records; this dispatch never converts model tensors.
+    torch_batches = cast(Iterable[list[tuple[PolicyStep, ...]]], microbatches)
+    return _torch_update(
+        model, torch_optimizers, torch_batches, value_loss_weight=value_loss_weight,
+        value_loss_kind=value_loss_kind, precision=precision, stage_callback=stage_callback,
+        track_accuracy=track_accuracy, advantage_strength=advantage_strength,
+        advantage_temperature=advantage_temperature, advantage_min_weight=advantage_min_weight,
+        advantage_max_weight=advantage_max_weight, track_collapse=track_collapse)
+
+
+def _torch_update(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
            microbatches: Iterable[list[tuple[PolicyStep, ...]]], *,
            value_loss_weight: float = 1.0, value_loss_kind: str = 'huber', precision: str = 'fp32',
            stage_callback: Callable[[str], None] | None = None,
