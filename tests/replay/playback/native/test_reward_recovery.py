@@ -63,7 +63,7 @@ def test_event_screen_shake_preserves_native_effects(engine, event, option):
 
 @pytest.mark.integration
 def test_native_card_removal_reward_encodes_and_removes_selected_instance(engine):
-    from encoding.tensors import Vocabulary, collate
+    from encoding.vocabulary import Vocabulary, collate
 
     with EngineClient(engine, allow_debug=True) as client:
         client.request({"cmd": "start_run", "character": "Ironclad", "seed": "removal-reward"})

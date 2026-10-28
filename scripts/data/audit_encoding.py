@@ -6,7 +6,9 @@ import gzip
 import json
 from pathlib import Path
 
-from encoding.tensors import Vocabulary, collate
+from encoding.prepared import PreparedSceneInput
+from encoding.scene_input import SceneInputAdapter
+from encoding.vocabulary import Vocabulary
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter, ProtocolError
 
@@ -40,7 +42,7 @@ def audit_samples(samples, vocabulary):
         )
         if not problems:
             try:
-                collate([observation], vocabulary)
+                PreparedSceneInput.from_scene(SceneInputAdapter().encode(observation), vocabulary)
             except ProtocolError as error:
                 problems.add(str(error))
         # Legal-action audit is independent of categorical coverage.

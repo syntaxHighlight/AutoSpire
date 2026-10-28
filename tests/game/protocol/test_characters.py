@@ -3,7 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from encoding.tensors import Vocabulary, collate
+from encoding.arrays import ArraySceneInput
+from encoding.scene_input import SceneInputAdapter
+from encoding.vocabulary import Vocabulary
 from game.observation import CombatAdapter, ProtocolError
 
 
@@ -14,7 +16,7 @@ def samples():
 
 
 @pytest.mark.parametrize("role", ["Ironclad", "Silent", "Defect", "Regent", "Necrobinder"])
-def test_character_resources_and_visible_effects_reach_tensor_input(role):
+def test_character_resources_and_visible_effects_reach_array_input(role):
     raw = samples()[role]["before"]
     observation = CombatAdapter(game_build="24724944", ascension=10).encode(raw)
     refs = {e.ref for e in observation.entities}
@@ -27,8 +29,8 @@ def test_character_resources_and_visible_effects_reach_tensor_input(role):
     if role == "Defect":
         assert player.numbers["orb_slots"].value == raw["autospire"]["orb_slots"]
     vocabulary = Vocabulary.from_observations([observation])
-    batch = collate([observation], vocabulary)
-    assert batch.mask.sum().item() == len(observation.entities)
+    arrays = ArraySceneInput.from_scene(SceneInputAdapter().encode(observation), vocabulary)
+    assert len(arrays.references) == len(observation.entities)
 
 
 def test_changed_effect_amount_changes_numeric_input_and_keeps_owner_reference():

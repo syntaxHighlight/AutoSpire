@@ -1,9 +1,10 @@
 import json
 from pathlib import Path
 
-import torch
+import mlx.core as mx
 
-from encoding.tensors import EntityEncoder, Vocabulary, collate
+from encoding.mlx_fields import EntityFieldEncoder
+from encoding.vocabulary import Vocabulary
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter
 
@@ -28,9 +29,8 @@ def test_real_multiselect_retains_combat_context_and_card_instance_identity():
     discarded = {c["ref"] for c in after["autospire"]["cards"] if c["zone"] == "discard"}
     assert set(selected) <= discarded
     vocabulary = Vocabulary.from_observations(observations)
-    batch = collate(observations, vocabulary)
-    encoded = EntityEncoder(vocabulary)(batch)
-    assert torch.isfinite(encoded).all()
+    encoder = EntityFieldEncoder(vocabulary)
+    assert all(bool(mx.all(mx.isfinite(encoder(observation.entities)))) for observation in observations)
 
 
 def test_native_reward_reroll_then_take_then_skip_second_reward():
@@ -79,4 +79,5 @@ def test_scroll_boxes_selects_a_bundle_and_preserves_membership():
     assert members <= {c["ref"] for c in after["autospire"]["cards"] if c["zone"] == "deck"}
     observations = [observation, adapter.encode(after)]
     vocabulary = Vocabulary.from_observations(observations)
-    assert torch.isfinite(EntityEncoder(vocabulary)(collate(observations, vocabulary))).all()
+    encoder = EntityFieldEncoder(vocabulary)
+    assert all(bool(mx.all(mx.isfinite(encoder(observation.entities)))) for observation in observations)

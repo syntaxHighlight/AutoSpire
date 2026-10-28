@@ -3,15 +3,18 @@
 import json
 from dataclasses import replace
 
+import mlx.core as mx
+import mlx.nn as nn
+import numpy as np
 import pytest
-import torch
 
 from encoding.arrays import ArraySceneInput
 from encoding.owner_layout import prepare_owner_layout
-from encoding.scene_encoder import SceneInputEncoder
 from encoding.scene_input import SceneInputAdapter
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from game.observation import Observation, ObservationAdapter, Relation
+from policy.mlx_config import MLXPolicyConfig
+from policy.mlx_scene import QuerySceneEncoder
 from tests.encoding.test_scene_input import FIXTURES, snapshots
 
 
@@ -26,10 +29,10 @@ def _with_relation(kind: str) -> Observation:
     raise AssertionError(f'missing fixture relation {kind}')
 
 
-def _model(*observations: Observation) -> SceneInputEncoder:
-    torch.manual_seed(47)
-    return SceneInputEncoder(Vocabulary.from_observations(list(observations)), dimension=16,
-                             heads=2, layers=2).eval()
+def _model(*observations: Observation) -> QuerySceneEncoder:
+    mx.random.seed(47)
+    return QuerySceneEncoder(Vocabulary.from_observations(list(observations)), MLXPolicyConfig(
+        dimension=16, scene_heads=2, trace_dimension=64, query_layers=2))
 
 
 def test_choice_context_edges_are_redundant_in_learned_input() -> None:
@@ -38,10 +41,9 @@ def test_choice_context_edges_are_redundant_in_learned_input() -> None:
         edge for edge in observation.relations if edge.kind != 'choice_in'))
     model = _model(observation)
     adapter = SceneInputAdapter()
-    with torch.no_grad():
-        left, right = model([adapter.encode(observation)]), model([adapter.encode(without)])
-    torch.testing.assert_close(left.records, right.records, rtol=0, atol=0)
-    torch.testing.assert_close(left.summaries, right.summaries, rtol=0, atol=0)
+    left, right = model(adapter.encode(observation)), model(adapter.encode(without))
+    np.testing.assert_array_equal(np.asarray(left.objects), np.asarray(right.objects))
+    np.testing.assert_array_equal(np.asarray(left.summary), np.asarray(right.summary))
 
 
 def test_active_candidate_membership_affects_object_inputs() -> None:
@@ -51,11 +53,10 @@ def test_active_candidate_membership_affects_object_inputs() -> None:
         old for old in observation.relations if old != edge))
     model = _model(observation)
     adapter = SceneInputAdapter()
-    with torch.no_grad():
-        left, right = model([adapter.encode(observation)]), model([adapter.encode(without)])
-    index = left.references[0].index(edge.source)
-    assert not torch.allclose(left.records[0, index], right.records[0, index])
-    assert not torch.allclose(left.summaries, right.summaries)
+    left, right = model(adapter.encode(observation)), model(adapter.encode(without))
+    index = left.references.index(edge.source)
+    assert not mx.allclose(left.objects[index], right.objects[index])
+    assert not mx.allclose(left.summary, right.summary)
 
 
 @pytest.mark.parametrize('kind', ['offered_by', 'member_of'])
@@ -82,10 +83,9 @@ def test_content_is_folded_into_selectable_subject_and_keeps_legal_rows(kind: st
     changed = replace(observation, entities=tuple(
         replace(entity, numbers=numbers) if entity.ref == edge.source else entity
         for entity in observation.entities))
-    with torch.no_grad():
-        left, right = model([scene]), model([SceneInputAdapter().encode(changed)])
-    index = left.references[0].index(edge.target)
-    assert not torch.allclose(left.records[0, index], right.records[0, index])
+    left, right = model(scene), model(SceneInputAdapter().encode(changed))
+    index = left.references.index(edge.target)
+    assert not mx.allclose(left.objects[index], right.objects[index])
 
 
 def test_bundle_membership_distinguishes_equal_size_bundles() -> None:
@@ -98,12 +98,11 @@ def test_bundle_membership_distinguishes_equal_size_bundles() -> None:
         replace(edge, target=left.target) if edge == right else edge
         for edge in observation.relations))
     model = _model(observation)
-    with torch.no_grad():
-        original = model([SceneInputAdapter().encode(observation)])
-        swapped = model([SceneInputAdapter().encode(changed)])
+    original = model(SceneInputAdapter().encode(observation))
+    swapped = model(SceneInputAdapter().encode(changed))
     for ref in (left.target, right.target):
-        index = original.references[0].index(ref)
-        assert not torch.allclose(original.records[0, index], swapped.records[0, index])
+        index = original.references.index(ref)
+        assert not mx.allclose(original.objects[index], swapped.objects[index])
 
 
 def test_map_coordinates_alone_do_not_hide_changed_directed_topology() -> None:
@@ -114,10 +113,11 @@ def test_map_coordinates_alone_do_not_hide_changed_directed_topology() -> None:
         for old in observation.relations))
     model = _model(observation)
     adapter = SceneInputAdapter()
-    with torch.no_grad():
-        left, right = model([adapter.encode(observation)]), model([adapter.encode(changed)])
-    assert not torch.allclose(left.maps, right.maps)
-    assert not torch.allclose(left.summaries, right.summaries)
+    left, right = model(adapter.encode(observation)), model(adapter.encode(changed))
+    map_rows = [left.references.index(entity.ref) for entity in observation.entities
+                if entity.entity_type == 'map_node']
+    assert not mx.allclose(left.objects[mx.array(map_rows)], right.objects[mx.array(map_rows)])
+    assert not mx.allclose(left.summary, right.summary)
     arrays = ArraySceneInput.from_scene(adapter.encode(observation), model.vocabulary)
     layout = prepare_owner_layout(arrays, model.vocabulary)
     map_edges = [old for old in observation.relations if old.kind == 'map_edge']
@@ -138,23 +138,20 @@ def test_subject_relationship_inputs_are_invariant_to_reference_renaming() -> No
         relations=tuple(Relation(names[edge.source], edge.kind, names[edge.target])
                         for edge in reversed(observation.relations)))
     model = _model(observation)
-    with torch.no_grad():
-        left = model([SceneInputAdapter().encode(observation)])
-        right = model([SceneInputAdapter().encode(renamed)])
-    order = [right.references[0].index(names[ref]) for ref in left.references[0]]
-    torch.testing.assert_close(left.records[0], right.records[0, order], rtol=2e-5, atol=2e-6)
-    torch.testing.assert_close(left.summaries, right.summaries, rtol=2e-5, atol=2e-6)
+    left = model(SceneInputAdapter().encode(observation))
+    right = model(SceneInputAdapter().encode(renamed))
+    order = [right.references.index(names[ref]) for ref in left.references]
+    np.testing.assert_allclose(np.asarray(left.objects), np.asarray(right.objects[mx.array(order)]), rtol=2e-5, atol=2e-6)
+    np.testing.assert_allclose(np.asarray(left.summary), np.asarray(right.summary), rtol=2e-5, atol=2e-6)
 
 
 def test_content_aggregation_backpropagates_into_member_card_fields() -> None:
     observation = _with_relation('member_of')
-    model = _model(observation).train()
-    result = model([SceneInputAdapter().encode(observation)])
-    result.summaries[..., 0].square().sum().backward()
-    card_gradient = model.fields.projections['card'].get_parameter('weight').grad
-    content_gradient = next(model.subject_relations.content['member_of'].parameters()).grad
-    assert card_gradient is not None and card_gradient.abs().sum() > 0
-    assert content_gradient is not None and content_gradient.abs().sum() > 0
+    model = _model(observation)
+    scene = SceneInputAdapter().encode(observation)
+    _, gradients = nn.value_and_grad(model, lambda m: m(scene).summary[0].square())(model)
+    assert bool(mx.any(gradients['fields']['projections']['card']['weight'] != 0))
+    assert bool(mx.any(gradients['subjects']['content']['member_of']['input']['weight'] != 0))
 
 
 @pytest.mark.parametrize('kind', ['offered_by', 'member_of'])
@@ -172,7 +169,6 @@ def test_folded_card_attachments_reach_the_selectable_subject(kind: str) -> None
         if old.ref == attribute.source else old for old in observation.entities))
     model = _model(observation)
     adapter = SceneInputAdapter()
-    with torch.no_grad():
-        left, right = model([adapter.encode(observation)]), model([adapter.encode(changed)])
-    index = left.references[0].index(content.target)
-    assert not torch.allclose(left.records[0, index], right.records[0, index])
+    left, right = model(adapter.encode(observation)), model(adapter.encode(changed))
+    index = left.references.index(content.target)
+    assert not mx.allclose(left.objects[index], right.objects[index])

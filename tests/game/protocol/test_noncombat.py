@@ -2,10 +2,11 @@ import copy
 import json
 from pathlib import Path
 
+import mlx.core as mx
 import pytest
-import torch
 
-from encoding.tensors import EntityEncoder, Vocabulary, collate
+from encoding.mlx_fields import EntityFieldEncoder
+from encoding.vocabulary import Vocabulary
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter, ProtocolError
 
@@ -52,8 +53,8 @@ def test_visible_options_encode_and_hidden_raw_event_fields_have_no_effect():
     states = [step["before"] for step in steps()]
     observations = [adapter.encode(state) for state in states]
     vocabulary = Vocabulary.from_observations(observations)
-    vectors = EntityEncoder(vocabulary)(collate(observations, vocabulary))
-    assert torch.isfinite(vectors).all()
+    encoder = EntityFieldEncoder(vocabulary)
+    assert all(bool(mx.all(mx.isfinite(encoder(observation.entities)))) for observation in observations)
     event = next(s for s in states if s["decision"] == "event_choice")
     altered = copy.deepcopy(event)
     altered["future_outcome"] = {"rng": 999, "reward": "secret"}

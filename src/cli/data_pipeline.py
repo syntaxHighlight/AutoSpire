@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from monitoring.replay_ir_progress import ProgressCallback
 from replay import artifacts, runtime
 from replay.config import load_config as load_replay_config
