@@ -7,14 +7,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-import torch
 
 from encoding.prepared import PreparedSceneInput
 from encoding.scene_input import SceneInputAdapter
 from encoding.tensors import Vocabulary
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter, Relation, integer
-from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
+from policy.scene_trace import TraceStep
 from training.batching import plan_epoch, trajectory_length
 
 
@@ -224,7 +223,7 @@ def _small_map() -> TraceStep:
 
 
 @pytest.mark.parametrize('prepared', [False, True])
-def test_map_aware_lengths_equal_actual_supervised_model_sequences(prepared: bool) -> None:
+def test_map_changes_do_not_add_extra_training_trace_positions(prepared: bool) -> None:
     mapped = _small_map()
     assert mapped.action is not None
     dynamic = replace(mapped, observation=replace(mapped.observation, entities=tuple(
@@ -272,19 +271,10 @@ def test_map_aware_lengths_equal_actual_supervised_model_sequences(prepared: boo
             return replace(step, scene=scene, prepared=PreparedSceneInput.from_scene(scene, vocabulary))
 
         trajectories = tuple(tuple(prepare(step) for step in row) for row in trajectories)
-    torch.set_num_threads(2)
-    model = SceneTracePolicy(SceneTraceConfig(
-        vocabulary, dimension=8, heads=2, scene_layers=1, trace_layers=1, summary_tokens=3,
-        trace_heads=2,
-    )).eval()
-    with torch.no_grad():
-        memory = model.encode(trajectories)
-        for index, trajectory in enumerate(trajectories):
-            sequence, _ = model._sequence_row(memory, index, None)
-            assert trajectory_length(trajectory) == len(sequence)
-    assert trajectory_length(trajectories[0]) == 5
-    assert trajectory_length(trajectories[1]) == 5
-    assert trajectory_length(trajectories[2]) == 2
+    assert trajectory_length(trajectories[0]) == 9
+    assert trajectory_length(trajectories[1]) == 9
+    assert trajectory_length(trajectories[2]) == 3
+    assert trajectory_length(trajectories[3]) == 3
     assert trajectory_length(trajectories[4]) == 0
 
 

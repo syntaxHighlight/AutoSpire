@@ -162,8 +162,11 @@ class CacheEntry:
         payload_format = data.get('payload_format', 'jsonl')
         trace_tokens = data.get('trace_tokens')
         trace_layout = data.get('trace_layout')
-        if trace_layout not in (None, 'scene-action-v1', 'fused-decision-v1'):
+        if trace_layout not in (None, 'scene-action-v1', 'fused-decision-v1', 'interleaved-training-v1'):
             raise ValueError('invalid cached Trace layout')
+        if (trace_layout == 'interleaved-training-v1' and trace_tokens is not None
+                and (type(trace_tokens) is not int or trace_tokens < 1 or trace_tokens % 2 != 1)):
+            raise ValueError('invalid interleaved training position count')
         if payload_format not in ('jsonl', 'arrays-v1'):
             raise ValueError('unsupported trajectory payload format')
         if trace_tokens is not None and (type(trace_tokens) is not int or trace_tokens < 1):

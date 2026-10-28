@@ -2,12 +2,23 @@
 
 import random
 from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING
 
-from policy.scene_trace import PolicyStep
+if TYPE_CHECKING:
+    from policy.trace_input import PolicyStep
+
+TRACE_LAYOUT = 'interleaved-training-v1'
 
 
-def trajectory_length(steps: Sequence[PolicyStep]) -> int:
-    """Count one fused input per nonterminal decision.
+def training_positions(decisions: int) -> int:
+    """Scene/action events when the final action has no subsequent readout."""
+    if type(decisions) is not int or decisions < 0:
+        raise ValueError('decision count must be a nonnegative integer')
+    return max(0, 2 * decisions - 1)
+
+
+def trajectory_length(steps: Sequence['PolicyStep']) -> int:
+    """Count interleaved training inputs, omitting the final Action event.
 
     Real terminal evidence only supplies a label and consumes no model positions.
     """
@@ -20,7 +31,7 @@ def trajectory_length(steps: Sequence[PolicyStep]) -> int:
             raise ValueError('supervision requires an action')
         else:
             length += 1
-    return length
+    return training_positions(length)
 
 
 def plan_epoch(indices: Sequence[int], lengths: Mapping[int, int], *, seed: int,

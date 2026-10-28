@@ -18,7 +18,7 @@ from pathlib import Path
 from encoding.prepared import PreparedSceneInput
 from encoding.tensors import LAYOUTS, Vocabulary
 from policy.scene_trace import TraceStep, array_trace_step
-from training.batching import trajectory_length
+from training.batching import TRACE_LAYOUT, trajectory_length
 from training.data.binary_cache import encode_binary_trajectory
 from training.data.cache import (
     CacheEntry,
@@ -102,7 +102,7 @@ def stage_trajectory(key: str, run_hash: str, steps: Sequence[TraceStep],
                        {field: values for field, values in categories.items() if values},
                        tuple(value for value in local.relations if value not in base.relations),
                        storage='sqlite', payload_format='arrays-v1',
-                       trace_tokens=trajectory_length(arrays), trace_layout='fused-decision-v1')
+                       trace_tokens=trajectory_length(arrays), trace_layout=TRACE_LAYOUT)
     return StagedTrajectory(entry, compressed)
 
 

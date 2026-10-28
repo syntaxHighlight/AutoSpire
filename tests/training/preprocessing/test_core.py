@@ -1279,7 +1279,7 @@ def test_legacy_conversion_reuses_lengths_and_preserves_validator_provenance(
     first = load_dataset(cohort.config.output)
     assert database.read_bytes() == before
     assert first.trace_lengths == (1, 1)
-    sidecar = cohort.config.output / 'fused-decision-index.json'
+    sidecar = cohort.config.output / 'interleaved-training-index.json'
     provenance = sidecar.read_bytes()
     original_version = store.source_validation_version()
 
@@ -1339,7 +1339,7 @@ def test_legacy_conversion_rejects_corrupt_sidecar(cohort: Cohort, damage: str) 
         versions.pop('source_validation')
         store.set_metadata(connection, dict(versions=versions))
     load_dataset(cohort.config.output)
-    path = cohort.config.output / 'fused-decision-index.json'
+    path = cohort.config.output / 'interleaved-training-index.json'
     payload = json.loads(path.read_bytes())
     payload.pop('sha256')
     if damage in ('format', 'trace_layout'):
@@ -1358,7 +1358,7 @@ def test_legacy_conversion_rejects_corrupt_sidecar(cohort: Cohort, damage: str) 
     path.write_bytes(cache._json(dict(payload, sha256='0' * 64 if damage == 'checksum' else checksum)))
     damaged = path.read_bytes()
     for reader in (load_dataset, read_manifest):
-        with pytest.raises(ValueError, match='invalid fused-decision conversion index'):
+        with pytest.raises(ValueError, match='invalid interleaved-training conversion index'):
             reader(cohort.config.output)
     assert path.read_bytes() == damaged
 
@@ -1380,3 +1380,30 @@ def test_derived_only_uses_finalized_arrays_without_sources(cohort: Cohort) -> N
     assert len(cohort.calls) == 2
     assert all(step.cached_map is not None for trajectory in load_dataset(config.output).trajectories
                for step in trajectory if isinstance(step, ArrayTraceStep))
+
+
+def test_interleaved_resource_index_preserves_old_sidecar_and_sql(cohort: Cohort) -> None:
+    from training.preprocessing.loading import index_fingerprint
+
+    batch.run(cohort.config)
+    with store.connect(cohort.config.output, readonly=False) as connection:
+        for item in store.records(connection):
+            entry = item['entry']
+            if entry is not None:
+                entry['trace_layout'] = 'fused-decision-v1'
+                entry['trace_tokens'] = 1
+                connection.execute('UPDATE trajectories SET entry=? WHERE run_hash=?',
+                                   (store.encode(entry), item['run_hash']))
+        store.set_metadata(connection, dict(
+            index_fingerprint=index_fingerprint(store.records(connection))))
+    old = cohort.config.output / 'fused-decision-index.json'
+    old.write_text('historical index preserved verbatim\n')
+    database = cohort.config.output / store.DATABASE_NAME
+    before = database.read_bytes()
+    result = load_dataset(cohort.config.output)
+    assert result.trace_lengths == (1, 1)
+    assert database.read_bytes() == before
+    assert old.read_text() == 'historical index preserved verbatim\n'
+    new = json.loads((cohort.config.output / 'interleaved-training-index.json').read_bytes())
+    assert new['trace_layout'] == 'interleaved-training-v1'
+    assert load_dataset(cohort.config.output).trace_lengths == result.trace_lengths

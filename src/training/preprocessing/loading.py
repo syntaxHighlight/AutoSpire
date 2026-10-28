@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from encoding.tensors import Vocabulary
-from training.batching import trajectory_length
+from training.batching import TRACE_LAYOUT, training_positions, trajectory_length
 from training.data.binary_cache import read_binary_trace_length
 from training.data.cache import CachedTrajectories, CacheEntry, _json, _publish, read_trajectory
 from training.data.dataset import TraceDataset
@@ -33,9 +33,9 @@ def _compatible_versions(saved: object, current: dict[str, Any]) -> bool:
     return store.compatible_versions(saved, current)
 
 
-_CONVERSION_INDEX = 'fused-decision-index.json'
-_CONVERSION_SCHEMA = 'autospire-fused-decision-index-v1'
-_TRACE_LAYOUT = 'fused-decision-v1'
+_CONVERSION_INDEX = 'interleaved-training-index.json'
+_CONVERSION_SCHEMA = 'autospire-interleaved-training-index-v1'
+_TRACE_LAYOUT = TRACE_LAYOUT
 
 
 def _converted_lengths(directory: Path, meta: dict[str, Any],
@@ -62,11 +62,11 @@ def _converted_lengths(directory: Path, meta: dict[str, Any],
             raise ValueError('invalid conversion source fingerprint')
         values = payload['lengths']
         if (not isinstance(values, list) or len(values) != count or
-                any(type(value) is not int or value < 1 for value in values)):
+                any(type(value) is not int or value < 1 or value % 2 != 1 for value in values)):
             raise ValueError('invalid converted Trace lengths')
         return tuple(values)
     except (OSError, KeyError, TypeError, ValueError) as error:
-        raise ValueError(f'invalid fused-decision conversion index: {error}') from error
+        raise ValueError(f'invalid interleaved-training conversion index: {error}') from error
 
 
 def _current_lengths(directory: Path, entries: tuple[CacheEntry, ...], meta: dict[str, Any], *,
@@ -82,11 +82,13 @@ def _current_lengths(directory: Path, entries: tuple[CacheEntry, ...], meta: dic
     for completed, entry in enumerate(entries, start=1):
         if entry.trace_layout == _TRACE_LAYOUT and entry.trace_tokens is not None:
             lengths.append(entry.trace_tokens)
+        elif entry.trace_layout == 'fused-decision-v1' and entry.trace_tokens is not None:
+            lengths.append(training_positions(entry.trace_tokens))
         elif entry.trace_layout == 'scene-action-v1' and entry.trace_tokens is not None:
             # Only resource metadata changes; retain the reusable array payloads.
             if entry.trace_tokens % 2:
                 raise ValueError('invalid alternating Trace length')
-            lengths.append(entry.trace_tokens // 2)
+            lengths.append(training_positions(entry.trace_tokens // 2))
         elif entry.payload_format == 'arrays-v1':
             lengths.append(read_binary_trace_length(directory, entry))
         else:

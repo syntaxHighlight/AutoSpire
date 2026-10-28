@@ -312,6 +312,7 @@ def decode_binary_trajectory(raw: bytes, target_vocabulary: Vocabulary | None = 
 
 def read_binary_trace_length(directory: Path, entry: 'CacheEntry') -> int:
     """Convert an old length index using metadata, without reading tensor pools."""
+    from training.batching import training_positions
     from training.data.sql_cache import _load_sql_entry
 
     raw, _ = _load_sql_entry(directory, entry)
@@ -339,7 +340,7 @@ def read_binary_trace_length(directory: Path, entry: 'CacheEntry') -> int:
                 if record['action'] is None:
                     raise ValueError('supervision requires an action')
                 length += 1
-        return length
+        return training_positions(length)
     except (BadZipFile, OSError, EOFError, KeyError, TypeError, ValueError) as error:
         raise ValueError(f'invalid binary trajectory length: {error}') from error
 
