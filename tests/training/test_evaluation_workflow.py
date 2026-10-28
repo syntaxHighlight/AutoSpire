@@ -4,14 +4,15 @@ import argparse
 from collections.abc import Callable
 from pathlib import Path
 
+import mlx.core as mx
 import pytest
-import torch
 
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from monitoring import tracking
 from monitoring.terminal import TrainingUI
 from monitoring.tracking import read_json
-from policy.scene_trace import SceneTraceConfig, SceneTracePolicy
+from policy.mlx_config import MLXPolicyConfig
+from policy.mlx_model import MLXPolicy
 from tests.monitoring.test_tracking import FakeTrackio
 from tests.training.test_run_session import FakeWriter, session_args
 from training import game_evaluation
@@ -32,7 +33,7 @@ class JournaledGames:
         self.closed = 0
 
     def run(
-        self, args: argparse.Namespace, model: SceneTracePolicy, ui: TrainingUI, *,
+        self, args: argparse.Namespace, model: MLXPolicy, ui: TrainingUI, *,
         epoch: int, engine_identity: str, round_index: int = 1, global_step: int | None = None,
         on_progress: Callable[[EvaluationReport, int], None] | None = None,
     ) -> dict[str, object]:
@@ -54,20 +55,20 @@ class JournaledGames:
 
 def setup_evaluation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> tuple[argparse.Namespace, SceneTracePolicy, Path, FakeTrackio]:
+) -> tuple[argparse.Namespace, MLXPolicy, Path, FakeTrackio]:
     args = session_args(tmp_path / 'output')
     args.dataset = tmp_path
     args.seed, args.precision = 79, 'fp32'
     args.eval_action_limit = 64
     args.validation_fraction, args.split_seed = .1, 42
-    args.threads, args.device = 1, 'cpu'
-    args.iql_gamma, args.value_loss_weight, args.value_loss_kind = 1., 1., 'huber'
+    args.device = 'cpu'
+    args.iql_gamma, args.value_loss_weight = 1., 1.
     args.trackio_directory = tmp_path / 'trackio'
-    policy = SceneTracePolicy(SceneTraceConfig(
-        Vocabulary.from_observations(()), dimension=8, heads=2, scene_layers=1,
-        trace_layers=1, summary_tokens=2, trace_heads=2, scene_loops=1, trace_loops=1))
-    checkpoint = tmp_path / 'fixture.pt'
-    torch.save(policy.state_dict(), checkpoint)
+    policy = MLXPolicy(Vocabulary.from_observations(()), MLXPolicyConfig(
+        dimension=8, scene_heads=2, summary_queries=2, query_layers=1,
+        trace_dimension=16, trace_layers=1, trace_loops=1, flow_dimension=8, flow_heads=2))
+    checkpoint = tmp_path / 'fixture.safetensors'
+    mx.save_safetensors(checkpoint, policy.parameter_arrays())
     backend = FakeTrackio()
     monkeypatch.setattr(tracking, '_local_backend', lambda _directory: backend)
     monkeypatch.setattr(game_evaluation, 'prepare_engine', lambda _args: 'fixture-engine')
@@ -172,8 +173,8 @@ def test_checkpoint_identity_is_stable_and_changes_with_decoding_limit(
 
 
 @pytest.mark.parametrize(('field', 'changed_value'), [
-    ('iql_gamma', .5), ('value_loss_weight', 2.), ('value_loss_kind', 'mse'),
-    ('device', 'cuda'), ('dataset', 'changed-fingerprint'), ('validation', (1, 2)),
+    ('iql_gamma', .5), ('value_loss_weight', 2.), ('precision', 'bf16'),
+    ('device', 'gpu'), ('dataset', 'changed-fingerprint'), ('validation', (1, 2)),
     ('sidecar', 'changed-sidecar-hash'),
 ])
 def test_diagnostic_configuration_and_source_binding_get_independent_reports(

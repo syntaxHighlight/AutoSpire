@@ -34,7 +34,7 @@ def test_export_only_does_not_launch_netron(
 ) -> None:
     def export(args: argparse.Namespace, ui: TrainingUI) -> Path:
         assert args.inspect and args.export_only
-        return tmp_path / 'model.pt2'
+        return tmp_path / 'model.onnx.json'
 
     monkeypatch.setattr(train, 'run', export)
     assert train.main(['--inspect', '--export-only']) == 0
@@ -50,7 +50,7 @@ def test_training_entry_applies_overrides_without_mutating_process_argv(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = tmp_path / 'experiment.yaml'
-    config.write_text('data:\n  dataset: data/source\ntraining:\n  device: mps\n')
+    config.write_text('data:\n  dataset: data/source\nruntime:\n  device: gpu\n')
     calls: list[argparse.Namespace] = []
 
     def run(args: argparse.Namespace, ui: TrainingUI) -> int:
@@ -78,7 +78,7 @@ def test_explicit_dataset_uses_parser_defaults(tmp_path: Path) -> None:
     assert args.eval_enabled
     assert resolved_config(args)['data'] == {
         'dataset': str(tmp_path), 'catalog': 'data/catalog-24724944.json',
-        'validation_fraction': 0.0, 'split_seed': 42,
+        'validation_fraction': 0.0, 'split_seed': 42, 'transitions': str(tmp_path / 'transitions-v1.json'),
     }
     assert args.validation_fraction == 0.0
     assert args.split_seed == 42
@@ -86,22 +86,14 @@ def test_explicit_dataset_uses_parser_defaults(tmp_path: Path) -> None:
         '--set', 'evaluation.enabled=false']).eval_enabled
 
 
-def test_scene_field_widths_configure_model_and_resolve(tmp_path: Path) -> None:
-    from encoding.tensors import Vocabulary
+def test_scene_query_dimensions_configure_model_and_resolve(tmp_path: Path) -> None:
     from training.model_setup import model_config
 
-    config_path = tmp_path / 'field-widths.yaml'
-    config_path.write_text('model:\n  scene:\n    fields:\n'
-                           '      identity_width: 5\n      category_width: 7\n'
-                           '      number_width: 6\n      attribute_width: 11\n')
-    args = parse_args(['--config', str(config_path), '--set', f'data.dataset={tmp_path}',
-                       '--set', 'model.scene.fields.number_width=9'])
-    config = model_config(args, Vocabulary.from_observations(()))
-    assert (config.identity_embedding_dim, config.category_embedding_dim,
-            config.number_embedding_dim, config.attribute_dimension) == (5, 7, 9, 11)
-    assert resolved_config(args)['model']['scene']['fields'] == {
-        'identity_width': 5, 'category_width': 7, 'number_width': 9, 'attribute_width': 11,
-    }
+    args = parse_args(['--set', f'data.dataset={tmp_path}', '--set', 'model.scene.width=32',
+                       '--set', 'model.scene.summary_queries=3', '--set', 'model.scene.query_layers=2'])
+    config = model_config(args)
+    assert (config.dimension, config.summary_queries, config.query_layers) == (32, 3, 2)
+    assert resolved_config(args)['model']['scene']['summary_queries'] == 3
 
 
 @pytest.mark.parametrize('field', [
@@ -133,9 +125,9 @@ def test_split_options_use_canonical_yaml_and_overrides(
 
 def test_trace_batching_yaml_and_cli_overrides(tmp_path: Path) -> None:
     config = tmp_path / 'batching.yaml'
-    config.write_text('data:\n  dataset: data/source\ntrace:\n  bucket_size: 128\n'
-                      '  batch_tokens: 4096\n  accumulation_tokens: 16384\n'
-                      'training:\n  batch_size: 8\n')
+    config.write_text('data:\n  dataset: data/source\ntraining:\n  batching:\n    length_bucket_size: 128\n'
+                      '    max_padded_tokens: 4096\n    max_trajectories: 8\n'
+                      '  accumulation:\n    mode: tokens\n    target: 16384\n')
     args = parse_args(['--config', str(config), '--set', 'training.batching.max_padded_tokens=2048',
                        '--set', 'training.accumulation.mode=microbatches',
                        '--set', 'training.accumulation.target=3'])
@@ -151,31 +143,27 @@ def test_negative_batching_settings_are_rejected(path: str, tmp_path: Path) -> N
 
 def test_default_training_uses_the_current_trace_configuration() -> None:
     args = parse_args([])
-    assert args.config == Path('configs/train/scene-trace-20m.yaml')
-    assert args.architecture == 'scene-trace'
+    assert args.config == Path('configs/train/flow-iql.yaml')
     assert args.dataset == Path(load_config(args.config)['dataset'])
     assert args.output == Path(load_config(args.config)['output'])
     configured = load_config(args.config)
     assert (args.bucket_size, args.batch_tokens, args.batch_size) == (
         configured['bucket_size'], configured['batch_tokens'], configured['batch_size'])
     assert args.accumulation_tokens == configured['accumulation_tokens']
-    assert (args.scene_batch_size, args.scene_entity_slots, args.scene_attention_cells) == (
-        configured['scene_batch_size'], configured['scene_entity_slots'],
-        configured['scene_attention_cells'])
-    assert resolved_config(args)['runtime']['scene_batching']['max_attention_cells'] == 4194304
+    assert (args.scene_batch_size, args.scene_entity_slots) == (
+        configured['scene_batch_size'], configured['scene_entity_slots'])
+    assert args.flow_beam_width == 32
     assert args.checkpoint_every_steps == 100
     assert args.checkpoint_keep_last == 3
 
 
 def test_scene_batching_config_and_cli_overrides(tmp_path: Path) -> None:
     config = tmp_path / 'scene-batching.yaml'
-    config.write_text('data:\n  dataset: data/source\ntraining:\n'
-                      '  scene_batch_size: 7\n  scene_entity_slots: 1234\n'
-                      '  scene_attention_cells: 56789\n')
+    config.write_text('data:\n  dataset: data/source\nruntime:\n  scene_batching:\n'
+                      '    max_scenes: 7\n    max_entity_slots: 1234\n')
     args = parse_args(['--config', str(config), '--set', 'runtime.scene_batching.max_scenes=5'])
-    assert (args.scene_batch_size, args.scene_entity_slots, args.scene_attention_cells) == (
-        5, 1234, 56789)
-    assert load_config(config)['scene_attention_cells'] == 56789
+    assert (args.scene_batch_size, args.scene_entity_slots) == (5, 1234)
+    assert load_config(config)['scene_entity_slots'] == 1234
 
 
 def test_data_loader_config_defaults_and_cli_overrides(tmp_path: Path) -> None:
@@ -183,8 +171,8 @@ def test_data_loader_config_defaults_and_cli_overrides(tmp_path: Path) -> None:
     assert defaults.data_workers == 0
     assert defaults.prefetch_factor == 1
     config = tmp_path / 'loader.yaml'
-    config.write_text('data:\n  dataset: data/source\ntraining:\n'
-                      '  data_workers: 2\n  prefetch_factor: 3\n')
+    config.write_text('data:\n  dataset: data/source\ntraining:\n  loader:\n'
+                      '    workers: 2\n    prefetch_batches: 3\n')
     args = parse_args(['--config', str(config),
         '--set', 'training.loader.workers=1',
         '--set', 'training.loader.prefetch_batches=4'])
@@ -204,7 +192,6 @@ def test_invalid_data_loader_settings_are_rejected(
 
 @pytest.mark.parametrize('path', [
     'runtime.scene_batching.max_scenes', 'runtime.scene_batching.max_entity_slots',
-    'runtime.scene_batching.max_attention_cells',
 ])
 def test_scene_batching_budgets_must_be_positive(path: str, tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
@@ -212,11 +199,11 @@ def test_scene_batching_budgets_must_be_positive(path: str, tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize('field', [
-    'scene_batch_size', 'scene_entity_slots', 'scene_attention_cells',
+    'max_scenes', 'max_entity_slots',
 ])
 def test_nonpositive_scene_batching_yaml_is_rejected(field: str, tmp_path: Path) -> None:
     config = tmp_path / 'invalid-scene-batching.yaml'
-    config.write_text(f'data:\n  dataset: data/source\ntraining:\n  {field}: -1\n')
+    config.write_text(f'data:\n  dataset: data/source\nruntime:\n  scene_batching:\n    {field}: -1\n')
     with pytest.raises(SystemExit):
         parse_args(['--config', str(config)])
 
@@ -224,7 +211,7 @@ def test_nonpositive_scene_batching_yaml_is_rejected(field: str, tmp_path: Path)
 def test_checkpoint_frequency_and_retention_config_override(tmp_path: Path) -> None:
     config = tmp_path / 'checkpoint-config.yaml'
     config.write_text('data:\n  dataset: data/source\ncheckpoint:\n'
-                      '  every_steps: 0\n  keep_last: 5\n')
+                      '  every_updates: 0\n  keep_last: 5\n')
     args = parse_args(['--config', str(config), '--set', 'checkpoint.every_updates=17',
                        '--set', 'checkpoint.keep_last=2'])
     assert (args.checkpoint_every_steps, args.checkpoint_keep_last) == (17, 2)
@@ -419,7 +406,7 @@ def test_status_outside_project_does_not_import_torch_or_start_an_engine(tmp_pat
     code = (
         "import sys; from cli.train import main; "
         "assert main(['--status', '--set', f'output.directory={sys.argv[1]}']) == 0; "
-        "assert 'torch' not in sys.modules; assert 'game.engine' not in sys.modules"
+        "assert 'torch' not in sys.modules; assert 'mlx.core' not in sys.modules; assert 'game.engine' not in sys.modules"
     )
     subprocess.run([sys.executable, '-c', code, str(tmp_path)], cwd=tmp_path, check=True,
                    env=dict(os.environ, PYTHONPATH=str(ROOT / 'src')))
@@ -465,3 +452,20 @@ def test_supervised_child_never_recursively_supervises(
     assert train.main(['--config', 'configs/train/flow-iql.yaml',
                        '--set', f'output.directory={tmp_path}',
                        '--set', 'logging.trackio=false', '--set', 'runtime.device=cpu']) == 0
+
+
+def test_status_reads_committed_mlx_progress_without_loading_the_checkpoint(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = tmp_path / 'checkpoints' / 'flow-iql-latest.safetensors'
+    path.parent.mkdir()
+    path.write_bytes(b'status does not load this native checkpoint')
+    (tmp_path / 'flow-iql-progress.json').write_text(json.dumps(dict(
+        stage='joint', phase='training', global_updates=17,
+        latest_update=dict(flow_loss=.25, q_loss=.1, v_loss=.05, decisions=20, trace_positions=39))))
+    before = {p: p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()}
+    assert train.main(['--status', '--set', f'output.directory={tmp_path}']) == 0
+    result = capsys.readouterr().out
+    assert '训练阶段：joint' in result and '已提交更新：17' in result
+    assert 'flow-iql-latest.safetensors' in result and 'Flow loss：0.2500' in result
+    assert {p: p.read_bytes() for p in tmp_path.rglob('*') if p.is_file()} == before

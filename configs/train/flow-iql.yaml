@@ -1,82 +1,50 @@
-# 单入口：缺失 transitions 时自动认证导出，再依次 BC→MC→联合训练→导出→原生评估。
-# --dry-run 只读元数据；--smoke 每阶段一个更新，输出到 directory/smoke，不运行原生评估。
+# 单一 MLX 模型：query Scene → 交替 Scene/Action GDN → Flow；固定原生 16×128 GDN。
+# 缺失 transitions 时自动认证导出，依次 BC→MC→联合训练→导出→原生评估。
+# 新结构从头训练；不迁移旧 Torch 模型或优化器。
 data:
   dataset: .local/data/replay-traces-merged-20261026
   transitions: .local/data/replay-traces-merged-20261026/transitions-v1.json
   catalog: data/catalog-24724944.json
-  validation_fraction: 0.05 # 沿用既定 seed 分组，开发集不进入 MC 训练。
+  validation_fraction: 0.05
   split_seed: 42
 output:
-  directory: .local/training/flow-iql-v1
+  directory: .local/training/query-scene-interleaved-flow-mlx-v1
 model:
-  architecture: scene-trace
   scene:
     width: 192
-    field_width: auto
-    fields:
-      identity_width: 8
-      category_width: 8
-      number_width: 8
-      attribute_width: 32
-    heads: 4
-    layers: 4
-    repeats: 2
-    summary_tokens: 4
-    ffn_width: auto
-    crystal_channels: 4
+    heads: 8
+    summary_queries: 4
+    query_layers: 2
   trace:
-    backend: gdn2
-    width: auto
+    width: 768
     layers: 1
     repeats: 4
-    ffn_width: auto
-    sdpa:
-      heads: 8
-    gdn2:
-      heads: 8
-      key_width: 32
-      value_width: 32
-      chunk_size: 32
-  action_head:
-    mode: flow
+  flow:
     width: 192
     heads: 8
-  flow:
     layers: 2
     steps: 16
-    beam_width: 8
-    schedule: linear
-  value_head:
-    width: 192
+    beam_width: 32
   limits:
-    scene_entities: 4096
-    action_tokens: 512
-    trace_tokens: 32768
+    decisions: 32768 # 决策覆盖上限；T 个决策对应 2T−1 个 Trace 位置。
 runtime:
-  device: mps
-  precision: bf16
-  cpu_threads: 4
-  compile_targets: [scene, action_encoder, query_head]
-  inference_cache_directory: .local/cache/inference-aot
+  device: gpu
+  precision: bf16 # 模型权重精度；GDN 记忆与数值损失使用 FP32。
   memory_guard:
-    # 主进程 physical footprint；完整更新/开发轨迹/评估进度边界清理，不限制步内瞬时峰值。
-    # 硬阈值清理后仍超限则保存 latest 并停止；resume 时可调整，0/0 关闭。
     soft_gib: 16.0
     hard_gib: 20.0
     cleanup_cooldown_updates: 50
     max_restarts: 2
-  mps:
-    prefer_metal: true
-    fast_math: false
-    fallback: false
-    high_watermark_ratio: null
-    low_watermark_ratio: null
   scene_batching:
-    max_scenes: 64
-    max_entity_slots: 4096
-    max_attention_cells: 4194304
+    max_scenes: 32
+    max_entity_slots: 8192
+  compile:
+    # 仅允许显式 mx.compile 变换；不表示模型已编译，不提供旧 AOT 磁盘缓存。
+    enabled: true
+  gdn:
+    chunk_size: 64 # 与 MLX 轨迹更新默认一致；只分块，不截断历史。
+  recompute: true
 training:
-  workflow: flow-iql
   stages:
     bc_epochs: 4
     mc_epochs: 1
@@ -86,14 +54,13 @@ training:
     gamma: 1.0
     ema_rate: 0.005
   seed: 42
-  activation_checkpointing: true
   batching:
     max_trajectories: 16
-    max_padded_tokens: 8192
+    max_padded_tokens: 8192 # 按交替 Trace 位置计数，不能用决策数替代。
     length_bucket_size: 128
   accumulation:
     mode: tokens
-    target: 8192
+    target: 8192 # tokens 按真实 2T−1 Trace 位置累积。
   loader:
     backend: thread
     workers: 1
@@ -102,9 +69,9 @@ training:
   loss:
     q_weight: 1.0
     flow_weight: 1.0
-    value_weight: 1.0 # MC 平方误差；联合阶段为 expectile，不是 Huber 或胜率。
+    value_weight: 1.0
   advantage:
-    temperature: 1.0 # 仅联合阶段应用停止梯度的目标 minQ−V 权重。
+    temperature: 1.0
     min_weight: 0.2
     max_weight: 5.0
 optimizer:
@@ -128,21 +95,21 @@ logging:
   dashboard_port: 7860
 checkpoint:
   every_updates: 100
-  keep_last: 3 # 保留最近全局 epoch 快照，阶段进度也随 latest 保存。
+  keep_last: 3
   every_epoch: true
-  resume: ""
+  resume: ''
 evaluation:
-  enabled: true # 训练完成后仅评估最终模型；--evaluate 可单独恢复原生评估。
-  offline_action_limit: 64 # 每阶段结束：全部开发集 CE/尺度，最多此数完整动作自由生成。
+  enabled: true
+  offline_action_limit: 64
   engine_workers: 32
   inference_batch_size: 32
   batch_wait_ms: 2.0
   precision: inherit
-  # 两种模式都随机初始化/推进 Flow；greedy 仅指最后合法束投影。
   decision_mode: greedy
   games_per_character: 10
-  ascensions: [0]
-  seed: 20261027 # 新冻结 A0 种子，不复用旧评估集合。
+  ascensions:
+  - 0
+  seed: 20261027
   engine: vendor/sts2-cli
   dotnet: .local/runtime/dotnet/dotnet
   max_engine_steps: 2000

@@ -10,138 +10,14 @@ from typing import Any
 import yaml  # type: ignore[import-untyped]
 from yaml.nodes import MappingNode  # type: ignore[import-untyped]
 
-from training.config_schema import (
-    AUTO_DESTINATIONS,
-    CANONICAL_PATHS,
-    CONFIG_DEFAULTS,
-    ENUMS,
-    FLOW_CONFIG_DESTINATIONS,
-    FLOW_UNUSED_DESTINATIONS,
-)
-from training.runtime import validate_mps_options
+from training.config_schema import CANONICAL_FIELDS, CONFIG_DEFAULTS, ENUMS
 
-COMPILE_TARGETS = ("scene", "action_encoder", "query_head")
-
-LEGACY_CONFIG_FIELDS: dict[str, dict[str, tuple[str, type]]] = {
-    "mps": {
-        "prefer_metal": ("mps_prefer_metal", bool),
-        "fast_math": ("mps_fast_math", bool),
-        "fallback": ("mps_fallback", bool),
-        "high_watermark_ratio": ("mps_high_watermark_ratio", float),
-        "low_watermark_ratio": ("mps_low_watermark_ratio", float),
-    },
-    "model": {key: (key, int) for key in (
-        "dimension", "scene_layers", "trace_layers", "heads", "max_entities",
-        "max_action_tokens", "summary_tokens", "max_trace_tokens", "scene_loops", "trace_loops",
-        "trace_heads", "scene_ffn_dimension", "trace_ffn_dimension", "trace_width", "field_dimension",
-        "identity_embedding_dim", "category_embedding_dim", "number_embedding_dim",
-        "attribute_dimension",
-        "gdn2_heads", "gdn2_key_dimension", "gdn2_value_dimension", "gdn2_chunk_size",
-        "crystal_channels", "action_head_dimension", "value_head_dimension", "action_heads",
-    )} | {"trace_backend": ("trace_backend", str), 'action_mode': ('action_mode', str),
-          'flow_layers': ('flow_layers', int), 'flow_steps': ('flow_steps', int),
-          'flow_beam_width': ('flow_beam_width', int), 'flow_schedule': ('flow_schedule', str)},
-    "trace": {"architecture": ("architecture", str),
-              "bucket_size": ("bucket_size", int),
-              "batch_tokens": ("batch_tokens", int),
-              "accumulation_tokens": ("accumulation_tokens", int),
-              "accumulation_steps": ("accumulation_steps", int)},
-    "optimizer": {
-        "name": ("optimizer", str), "adamw_lr": ("lr", float),
-        "muon_lr": ("muon_lr", float), "muon_momentum": ("muon_momentum", float),
-        "muon_adjust_lr_fn": ("muon_adjust_lr_fn", str), "weight_decay": ("weight_decay", float),
-    },
-    "schedule": {
-        "name": ("lr_schedule", str), "warmup_ratio": ("warmup_ratio", float),
-        "min_lr_ratio": ("min_lr_ratio", float),
-    },
-    "training": {
-        'workflow': ('workflow', str), 'bc_epochs': ('bc_epochs', int),
-        'mc_epochs': ('mc_epochs', int), 'joint_epochs': ('joint_epochs', int),
-        'iql_tau': ('iql_tau', float), 'iql_gamma': ('iql_gamma', float),
-        'iql_ema_rate': ('iql_ema_rate', float), 'q_loss_weight': ('q_loss_weight', float),
-        'flow_loss_weight': ('flow_loss_weight', float),
-        "epochs": ("epochs", int), "batch_size": ("batch_size", int),
-        "data_workers": ("data_workers", int),
-        "data_backend": ("data_backend", str),
-        "data_jit": ("data_jit", str),
-        "prefetch_factor": ("prefetch_factor", int),
-        "scene_batch_size": ("scene_batch_size", int),
-        "scene_entity_slots": ("scene_entity_slots", int),
-        "scene_attention_cells": ("scene_attention_cells", int),
-        "seed": ("seed", int), "device": ("device", str), "threads": ("threads", int),
-        "value_loss_weight": ("value_loss_weight", float),
-        "value_loss_kind": ("value_loss_kind", str),
-        "advantage_enabled": ("advantage_enabled", bool),
-        "advantage_warmup_epochs": ("advantage_warmup_epochs", float),
-        "advantage_ramp_epochs": ("advantage_ramp_epochs", float),
-        "advantage_temperature": ("advantage_temperature", float),
-        "advantage_min_weight": ("advantage_min_weight", float),
-        "advantage_max_weight": ("advantage_max_weight", float),
-        "activation_checkpointing": ("activation_checkpointing", bool),
-        "precision": ("precision", str),
-        "compile_query_head": ("compile_query_head", bool),
-        "compile_targets": ("compile_targets", list),
-    },
-    "data": {"dataset": ("dataset", str), "catalog": ("catalog", str),
-             'transitions': ('transition_sidecar', str),
-             "validation_fraction": ("validation_fraction", float),
-             "split_seed": ("split_seed", int)},
-    "checkpoint": {"every_steps": ("checkpoint_every_steps", int),
-                   "keep_last": ("checkpoint_keep_last", int),
-                   "every_epoch": ("checkpoint_every_epoch", bool), "resume": ("resume", str)},
-    "output": {"directory": ("output", str)},
-    "logging": {"tensorboard": ("tensorboard", bool), "trackio": ("trackio", bool),
-                "live_dashboard": ("live_dashboard", bool),
-                "trackio_project": ("trackio_project", str),
-                "trackio_directory": ("trackio_directory", str),
-                "dashboard_host": ("dashboard_host", str),
-                "dashboard_port": ("dashboard_port", int)},
-    "evaluation": {
-        'offline_action_limit': ('eval_action_limit', int),
-        "enabled": ("eval_enabled", bool), "every_epochs": ("eval_every_epochs", int),
-        "rounds_per_epoch": ("eval_rounds_per_epoch", int),
-        "workers": ("eval_workers", int), "games_per_character": ("eval_games", int),
-        "batch_size": ("eval_batch_size", int),
-        "batch_wait_ms": ("eval_batch_wait_ms", float),
-        "decision_mode": ("eval_decision_mode", str),
-        "precision": ("eval_precision", str),
-        "ascension": ("eval_ascension", int), "ascensions": ("eval_ascensions", list),
-        "seed": ("eval_seed", int),
-        "engine": ("eval_engine", str), "dotnet": ("eval_dotnet", str),
-        "max_actions": ("eval_max_actions", int),
-        "timeout_seconds": ("eval_timeout", float),
-        "request_timeout_seconds": ("eval_request_timeout", float),
-    },
-}
-
-
-DEFAULT_CONFIG = Path("configs/train/scene-trace-20m.yaml")
-
-
-def _compile_targets(value: object) -> list[str]:
-    """Validate the external list before imposing a stable execution order."""
-    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
-        raise ValueError("compile_targets must be a list of strings")
-    if any(item not in COMPILE_TARGETS for item in value):
-        raise ValueError(f"compile_targets must contain only {', '.join(COMPILE_TARGETS)}")
-    if len(value) != len(set(value)):
-        raise ValueError("compile_targets must not contain duplicates")
-    return [target for target in COMPILE_TARGETS if target in value]
-
-
-def effective_compile_targets(args: argparse.Namespace) -> list[str]:
-    """Merge the legacy query switch with the explicit module list."""
-    targets = _compile_targets(args.compile_targets)
-    if args.compile_query_head and "query_head" not in targets:
-        targets.append("query_head")
-    return targets
+DEFAULT_CONFIG = Path("configs/train/flow-iql.yaml")
 
 
 def compilation_signature(args: argparse.Namespace) -> dict[str, object]:
-    """Record canonical runtime compilation metadata, outside compatibility checks."""
-    targets = effective_compile_targets(args)
-    return {"compile_query_head": "query_head" in targets, "compile_targets": targets}
+    """MLX compilation permission does not imply a model graph was captured."""
+    return {"compile_enabled": args.compile_enabled}
 
 
 # PyYAML has no bundled annotations; only this inheritance boundary is untyped.
@@ -162,41 +38,8 @@ def unique_mapping(loader: ConfigLoader, node: MappingNode) -> dict[str, object]
 ConfigLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, unique_mapping)
 
 
-def _canonical_fields() -> dict[str, tuple[str, type]]:
-    fields: dict[str, tuple[str, type]] = {}
-    for section, values in LEGACY_CONFIG_FIELDS.items():
-        for key, (destination, kind) in values.items():
-            if destination in ("accumulation_tokens", "accumulation_steps", "compile_query_head"):
-                continue
-            path = CANONICAL_PATHS.get(destination, f"{section}.{key}")
-            if section == "mps":
-                path = f"runtime.mps.{key}"
-            elif section == "schedule":
-                path = f"lr_schedule.{key}"
-            fields[path] = (destination, kind)
-    fields["runtime.scene_attention"] = ("scene_attention", str)
-    fields["runtime.inference_cache_directory"] = ("inference_cache_directory", str)
-    for destination, kind in (('memory_guard_soft_gib', float), ('memory_guard_hard_gib', float),
-                              ('memory_guard_cleanup_cooldown_updates', int),
-                              ('memory_guard_max_restarts', int)):
-        fields[CANONICAL_PATHS[destination]] = (destination, kind)
-    fields["training.accumulation.mode"] = ("accumulation_mode", str)
-    fields["training.accumulation.target"] = ("accumulation_target", int)
-    return fields
-
-
-CANONICAL_FIELDS = _canonical_fields()
-FIELD_PATHS = {f"{section}.{key}": spec
-               for section, values in LEGACY_CONFIG_FIELDS.items()
-               for key, spec in values.items()} | CANONICAL_FIELDS
-
-
 def _validate_field(field: str, value: object, destination: str, kind: type) -> object:
     """Validate typed YAML and CLI values at their shared input boundary."""
-    if destination == "inference_cache_directory":
-        if value is None or isinstance(value, str) and value.strip():
-            return value
-        raise ValueError(f"Invalid value for {field}: expected a nonempty string or null")
     if destination == "eval_ascensions":
         if (not isinstance(value, list) or not value
                 or any(type(item) is not int or not 0 <= item <= 10 for item in value)):
@@ -204,18 +47,12 @@ def _validate_field(field: str, value: object, destination: str, kind: type) -> 
         if len(value) != len(set(value)):
             raise ValueError(f"Invalid value for {field}: ascensions must not contain duplicates")
         return value
-    if destination == "compile_targets":
-        return _compile_targets(value)
-    if destination in AUTO_DESTINATIONS and value == "auto":
-        value = 0
     valid = type(value) is kind
     if kind is float:
         valid = (type(value) in (int, float) and isinstance(value, (int, float))
                  and math.isfinite(value))
-    if value is None and destination.startswith("mps_"):
-        valid = True
     if not valid:
-        expected = kind.__name__ + (" or auto" if destination in AUTO_DESTINATIONS else "")
+        expected = kind.__name__
         raise ValueError(f"Invalid type for {field}: expected {expected}")
     if destination in ENUMS and value not in ENUMS[destination]:
         raise ValueError(f"Invalid value for {field}: expected "
@@ -233,17 +70,14 @@ def load_config(path: Path) -> dict[str, Any]:
     def read_mapping(mapping: dict[str, object], prefix: str = "") -> None:
         for key, value in mapping.items():
             field = f"{prefix}.{key}" if prefix else key
-            if field not in FIELD_PATHS:
-                if any(path.startswith(field + ".") for path in FIELD_PATHS):
+            if field not in CANONICAL_FIELDS:
+                if any(path.startswith(field + ".") for path in CANONICAL_FIELDS):
                     if not isinstance(value, dict):
                         raise ValueError(f"Invalid mapping for {field}")
                     read_mapping(value, field)
                     continue
-                if field == "evaluation.fast_math":
-                    raise ValueError("Unknown configuration field: evaluation.fast_math; "
-                                     "move it to runtime.mps.fast_math")
                 raise ValueError(f"Unknown configuration field: {field}")
-            destination, kind = FIELD_PATHS[field]
+            destination, kind = CANONICAL_FIELDS[field]
             if destination in sources:
                 raise ValueError(f"Duplicate configuration aliases: {sources[destination]} "
                                  f"and {field}")
@@ -254,9 +88,6 @@ def load_config(path: Path) -> dict[str, Any]:
     _validate_ascension_fields(defaults)
     accumulation = ("accumulation_mode", "accumulation_target")
     if any(key in defaults for key in accumulation):
-        if any(key in defaults for key in ("accumulation_tokens", "accumulation_steps")):
-            raise ValueError("Duplicate configuration aliases: training.accumulation and "
-                             "legacy trace.accumulation_tokens/accumulation_steps")
         if not all(key in defaults for key in accumulation):
             raise ValueError("training.accumulation requires both mode and target")
         mode, target = (defaults.pop(key) for key in accumulation)
@@ -273,7 +104,7 @@ def _validate_ascension_fields(values: dict[str, Any]) -> None:
 
 
 def resolved_config(args: argparse.Namespace) -> dict[str, dict[str, Any]]:
-    """Export only the canonical hierarchy, retaining automatic derived widths."""
+    """Export the exact canonical configuration accepted by YAML and --set."""
     result: dict[str, dict[str, Any]] = {}
 
     def put(path: str, value: object) -> None:
@@ -283,34 +114,14 @@ def resolved_config(args: argparse.Namespace) -> dict[str, dict[str, Any]]:
             section = section.setdefault(part, {})
         section[parts[-1]] = str(value) if isinstance(value, Path) else value
 
-    put("runtime.scene_attention", args.scene_attention)
-    put("runtime.inference_cache_directory", args.inference_cache_directory)
-    for destination in ('memory_guard_soft_gib', 'memory_guard_hard_gib',
-                        'memory_guard_cleanup_cooldown_updates', 'memory_guard_max_restarts'):
-        put(CANONICAL_PATHS[destination], getattr(args, destination))
-    for section, fields in LEGACY_CONFIG_FIELDS.items():
-        for key, (destination, _) in fields.items():
-            if args.workflow != 'flow-iql' and destination in FLOW_CONFIG_DESTINATIONS:
-                continue
-            if args.workflow == 'flow-iql' and destination in FLOW_UNUSED_DESTINATIONS:
-                continue
-            if destination in ("compile_query_head", "accumulation_tokens", "accumulation_steps"):
-                continue
-            if destination == "eval_ascension" and args.eval_ascensions is not None:
-                continue
-            if destination == "eval_ascensions" and args.eval_ascensions is None:
-                continue
-            path = CANONICAL_PATHS.get(destination, f"{section}.{key}")
-            if section == "mps":
-                path = f"runtime.mps.{key}"
-            elif section == "schedule":
-                path = f"lr_schedule.{key}"
-            value = getattr(args, destination)
-            if destination == "compile_targets":
-                value = effective_compile_targets(args)
-            elif destination in AUTO_DESTINATIONS and value == 0:
-                value = "auto"
-            put(path, value)
+    for path, (destination, _) in CANONICAL_FIELDS.items():
+        if destination.startswith("accumulation_"):
+            continue
+        if destination == "eval_ascension" and args.eval_ascensions is not None:
+            continue
+        if destination == "eval_ascensions" and args.eval_ascensions is None:
+            continue
+        put(path, getattr(args, destination))
     tokens = args.accumulation_tokens
     put("training.accumulation.mode", "tokens" if tokens else "microbatches")
     put("training.accumulation.target", tokens or args.accumulation_steps)
@@ -395,8 +206,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             defaults["accumulation_tokens"] = target if mode == "tokens" else 0
             defaults["accumulation_steps"] = target if mode == "microbatches" else 1
         defaults.update(overrides)
-        if "compile_targets" in overrides:
-            defaults["compile_query_head"] = False
         if resume is not None:
             defaults["resume"] = resume
         for destination, value in defaults.items():
@@ -415,28 +224,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error('memory_guard.cleanup_cooldown_updates must be nonnegative')
     if args.memory_guard_max_restarts < 0:
         parser.error('memory_guard.max_restarts must be nonnegative')
-    if hard and args.workflow != 'flow-iql':
-        parser.error('memory_guard is supported only by training.workflow=flow-iql')
-    if args.workflow == 'flow-iql':
-        if args.action_mode != 'flow' or not args.transition_sidecar:
-            parser.error('flow-iql requires model.action_head.mode=flow and data.transitions')
-        if not (0 < args.iql_tau < 1 and 0 <= args.iql_gamma <= 1
-                and 0 < args.iql_ema_rate <= 1):
-            parser.error('invalid IQL expectile, discount or EMA rate')
-        if not (1 <= args.bc_epochs <= 4 and args.mc_epochs == 1 and 1 <= args.joint_epochs <= 4):
-            parser.error('Flow/IQL stages require BC/joint epochs in [1,4] and one MC epoch')
-        if any(not math.isfinite(value) or value < 0 for value in
-               (args.q_loss_weight, args.flow_loss_weight)):
-            parser.error('Flow and Q loss weights must be finite and nonnegative')
-    elif args.dry_run or args.smoke or args.action_mode == 'flow':
-        parser.error('Flow mode, --dry-run and --smoke require training.workflow=flow-iql')
+    if not (0 < args.iql_tau < 1 and 0 <= args.iql_gamma <= 1
+            and 0 < args.iql_ema_rate <= 1):
+        parser.error('invalid IQL expectile, discount or EMA rate')
+    if not (1 <= args.bc_epochs <= 4 and args.mc_epochs == 1 and 1 <= args.joint_epochs <= 4):
+        parser.error('Flow/IQL stages require BC/joint epochs in [1,4] and one MC epoch')
+    if any(not math.isfinite(value) or value < 0 for value in
+           (args.q_loss_weight, args.flow_loss_weight)):
+        parser.error('Flow and Q loss weights must be finite and nonnegative')
     if args.smoke and (args.dry_run or args.evaluate):
         parser.error('--smoke is a training mode')
-    try:
-        args.compile_targets = _compile_targets(args.compile_targets)
-        validate_mps_options(args)
-    except ValueError as error:
-        parser.error(str(error))
     if args.measure_warmup < 0:
         parser.error("measure-warmup must be nonnegative")
     if args.measure_steps < 1:
@@ -469,40 +266,26 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     if args.dataset is None:
         parser.error("data.dataset is required (use --config or --set)")
     args.dataset = Path(args.dataset)
+    if not args.transition_sidecar:
+        args.transition_sidecar = str(args.dataset / 'transitions-v1.json')
     args.output = Path(args.output) if args.output is not None else args.dataset
-    for section in ("model", "training", "trace"):
-        for destination, kind in LEGACY_CONFIG_FIELDS[section].values():
-            if destination in ("bucket_size", "batch_tokens", "accumulation_tokens"):
-                if getattr(args, destination) < 0:
-                    parser.error(f"{destination.replace('_', '-')} must be nonnegative")
-                continue
-            if destination == "data_workers":
-                if args.data_workers < 0:
-                    parser.error("data-workers must be nonnegative")
-                continue
-            if destination in ("scene_ffn_dimension", "trace_ffn_dimension", "field_dimension",
-                               "action_head_dimension", "value_head_dimension", "trace_width",
-                               "action_heads"):
-                if getattr(args, destination) < 0:
-                    parser.error(f"{destination} must be nonnegative (0 selects automatic value)")
-                continue
-            if kind is int and destination != "seed" and getattr(args, destination) < 1:
-                parser.error(f"{destination.replace('_', '-')} must be positive")
-    trace_dimension = args.trace_width or args.dimension * args.summary_tokens
-    if (args.action_head_dimension or trace_dimension) % (args.action_heads or args.trace_heads):
-        parser.error("Action head dimension must be divisible by action-heads "
-                     "(or inherited trace-heads)")
-    if args.dimension % args.heads:
-        parser.error("Scene dimension must be divisible by heads")
-    if args.trace_backend not in ("sdpa", "gdn2"):
-        parser.error("Trace backend must be sdpa or gdn2")
-    if args.trace_backend == "sdpa" and (
-        trace_dimension % args.trace_heads or (trace_dimension // args.trace_heads) % 2
-    ):
-        parser.error("Trace dimension must be divisible by trace-heads with an even head dimension")
-    for key in ("eval_workers", "eval_batch_size", "eval_games", "eval_every_epochs",
-                'eval_action_limit',
-                "eval_rounds_per_epoch",
+    nonnegative = {"bucket_size", "batch_tokens", "accumulation_tokens", "data_workers"}
+    signed = {"seed", "split_seed", "eval_seed", "eval_ascension", "dashboard_port",
+              "checkpoint_every_steps", "memory_guard_cleanup_cooldown_updates",
+              "memory_guard_max_restarts"}
+    for destination, kind in CANONICAL_FIELDS.values():
+        if kind is not int or destination in signed or destination.startswith("accumulation_"):
+            continue
+        value = getattr(args, destination)
+        if value < (0 if destination in nonnegative else 1):
+            parser.error(f"{destination} must be {'nonnegative' if destination in nonnegative else 'positive'}")
+    if args.accumulation_steps < 1 or args.accumulation_tokens < 0:
+        parser.error("invalid accumulation budget")
+    if args.dimension % args.heads or args.flow_dimension % args.flow_heads:
+        parser.error("MLX attention widths must be divisible by heads")
+    if not 0 <= args.split_seed < 2**32:
+        parser.error("split seed must be in [0, 2**32)")
+    for key in ("eval_workers", "eval_batch_size", "eval_games", 'eval_action_limit',
                 "eval_max_actions"):
         if getattr(args, key) < 1:
             parser.error(f"{key} must be positive")
@@ -516,11 +299,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("evaluation timeouts must be finite and positive")
     if not math.isfinite(args.eval_batch_wait_ms) or args.eval_batch_wait_ms < 0:
         parser.error("evaluation batch_wait_ms must be finite and nonnegative")
-    if args.architecture != "scene-trace":
-        parser.error("only scene-trace architecture is supported")
     if args.precision not in ("fp32", "bf16"):
         parser.error("precision must be fp32 or bf16")
-    if args.optimizer not in ("adamw", "muon") or args.device not in ("cpu", "mps", "cuda"):
+    if args.optimizer not in ("adamw", "muon") or args.device not in ("cpu", "gpu"):
         parser.error("invalid optimizer or device")
     if not 0 <= args.seed < 2**32:
         parser.error("seed must be in [0, 2**32)")
@@ -532,11 +313,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("learning rates must be finite and positive")
     if not math.isfinite(args.value_loss_weight) or args.value_loss_weight < 0:
         parser.error("value-loss-weight must be finite and nonnegative")
-    if args.value_loss_kind not in ("huber", "mse"):
-        parser.error("value-loss-kind must be huber or mse")
-    if any(not math.isfinite(value) or value < 0 for value in (
-            args.advantage_warmup_epochs, args.advantage_ramp_epochs)):
-        parser.error("advantage warmup/ramp epochs must be finite and nonnegative")
     if not math.isfinite(args.advantage_temperature) or args.advantage_temperature <= 0:
         parser.error("advantage temperature must be finite and positive")
     if (not all(math.isfinite(value) for value in (

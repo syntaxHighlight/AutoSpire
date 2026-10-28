@@ -11,7 +11,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-import torch
+import mlx.core as mx
 
 from monitoring.terminal import TrainingUI
 from monitoring.tracking import atomic_json
@@ -25,6 +25,7 @@ from training.data.dataset import TraceDataset
 from training.data.loading import load_microbatches
 from training.evaluation_workflow import publish_development, run_game_evaluation
 from training.flow_iql_checkpoint import (
+    CHECKPOINT_NAME,
     STAGES,
     WORKFLOW_VERSION,
     Progress,
@@ -44,11 +45,12 @@ from training.flow_iql_validation import development_result, evaluate, evaluate_
 from training.memory_guard import MemoryGuard, MemoryLimitExceeded
 from training.memory_protection import MemoryProtection
 from training.memory_restart import MEMORY_RESTART_EXIT, write_retry_record
-from training.model_setup import configure_model_runtime, model_config
+from training.model_setup import configure_model_runtime, model_config, parameter_report
 from training.monitoring import log_flow_monitoring_guide
-from training.optimizers import build_optimizers, build_schedulers
+from training.optimizers import build_optimizers, build_schedulers, optimizer_groups
 from training.resources import resource_metrics
 from training.run_session import RunSession
+from training.runtime import initialize_runtime
 
 # Keep the workflow's original public imports while implementation lives in its
 # learning and checkpoint modules.
@@ -90,7 +92,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
         cohort = tuple(dict.fromkeys((closed, *cohort)))[:2]
     epochs = (1, 1, 1) if args.smoke else (args.bc_epochs, args.mc_epochs, args.joint_epochs)
     output = args.output / 'smoke' if args.smoke else args.output
-    checkpoint = output / 'checkpoints' / 'flow-iql-latest.pt'
+    checkpoint = output / 'checkpoints' / CHECKPOINT_NAME
     signature = _signature(args, inputs, data, cohort)
     state: dict[str, object] | None = None
     if args.resume:
@@ -101,12 +103,10 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
             return 0
     elif any((output / name).exists() for name in ('model', 'checkpoints', 'flow-iql-report.json')):
         raise ValueError('output already contains training artifacts; choose resume or a new output')
-    torch.set_num_threads(args.threads)
-    torch.manual_seed(args.seed)
+    runtime = initialize_runtime(args)
     random.seed(args.seed)
-    generator = torch.Generator().manual_seed(args.seed + 1)
-    model = FlowIQLModel(model_config(args, inputs.vocabulary)).to(args.device)
-    configure_model_runtime(model.policy, args)
+    model = FlowIQLModel(inputs.vocabulary, model_config(args), seed=args.seed + 1)
+    configure_model_runtime(model, args)
     optimizers = build_optimizers(model, args, output_heads=model.optimizer_output_heads())
 
     def epoch_plan(stage_index: int, epoch: int) -> tuple[tuple[tuple[int, ...], ...], ...]:
@@ -125,7 +125,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
     ema: QTargetEMA[FlowIQLModel] | None = None
     if state is not None:
         progress, ema = restore_training_state(
-            state, model, optimizers, schedulers, args=args, generator=generator)
+            state, model, optimizers, schedulers, args=args)
         # Release the loaded CPU parameter/optimizer copy before running updates.
         state = None
     output.mkdir(parents=True, exist_ok=True)
@@ -133,15 +133,20 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
     atomic_json(output / 'run-config.json', resolved_config(args))
     atomic_json(output / 'preflight.json', summary)
     ui.configure(output=output, experiment=output.name, device=args.device,
-                 parameters=sum(parameter.numel() for parameter in model.parameters()))
+                 parameters=parameter_report(model, optimizers)['total_parameters'])
 
     def save() -> None:
         save_training_state(checkpoint, signature, progress, model, optimizers, schedulers,
-                            ema=ema, device=args.device, generator=generator)
+                            ema=ema)
+        atomic_json(output / 'flow-iql-progress.json', dict(
+            workflow=WORKFLOW_VERSION, stage=progress.stage, phase=progress.phase,
+            epoch=progress.epoch, update_index=progress.update_index,
+            global_updates=progress.global_updates, completed_stages=progress.completed_stages,
+            latest_update=progress.history[-1] if progress.history else None))
 
     with RunSession(
         args, ui, output=output,
-        config={'configuration': resolved_config(args), 'preflight': summary},
+        config={'configuration': resolved_config(args), 'preflight': summary, 'runtime': runtime},
         guide=log_flow_monitoring_guide,
     ) as session:
         tracking = session.tracking
@@ -157,13 +162,17 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                 stage_index = progress.stage_index
                 stage = progress.stage
                 model.set_stage(stage)
+                counts = parameter_report(model, optimizers, target=None if ema is None else ema.target)
+                atomic_json(output / 'parameter-report.json', counts)
+                ui.configure(parameters=counts['total_parameters'], trainable_parameters=counts['trainable_parameters'],
+                             target_parameters=counts['target_parameters'])
                 if progress.epoch > epochs[stage_index]:
                     raise ValueError('checkpoint epoch exceeds configured stage')
                 while progress.epoch < epochs[stage_index]:
                     plan = epoch_plan(stage_index, progress.epoch)
                     if progress.update_index > len(plan):
                         raise ValueError('checkpoint update position exceeds epoch plan')
-                    ui.stage(f'Flow/IQL · {stage} · epoch {progress.epoch + 1}',
+                    ui.stage(f'Flow/IQL · {stage} · epoch {progress.epoch + 1} · 更新',
                              len(plan), progress.update_index)
                     for update_index in range(progress.update_index, len(plan)):
                         check_memory('before_update')
@@ -173,28 +182,30 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                                                seed=args.seed + progress.global_updates, data_jit=args.data_jit) as loaded:
                             batches = [(batch, tuple(data.certificates[index] for index in indices))
                                        for batch, indices in zip(loaded, selected, strict=True)]
+                        mx.synchronize()
                         started = time.perf_counter()
                         ui.defer_interrupt = True
                         details = update(model, optimizers, batches, stage=stage, args=args,
-                                         generator=generator, ema=ema)
-                        del batches, loaded
-                        details['seconds'] = time.perf_counter() - started
-                        learning_rates = {f'optimizer/{type(optimizer).__name__}/lr':
-                                          optimizer.param_groups[0]['lr'] for optimizer in optimizers}
-                        for scheduler in schedulers:
-                            scheduler.step()
+                                         ema=ema)
                         progress.global_updates += 1
                         invocation_updates += 1
                         progress.update_index = update_index + 1
+                        mx.synchronize()
+                        del batches, loaded
+                        details['seconds'] = time.perf_counter() - started
                         progress.history.append(dict(stage=stage, epoch=progress.epoch,
                                                      update=progress.global_updates, **details))
-                        training_metrics = {f'{stage}/{name}': value for name, value in details.items()
+                        training_metrics: dict[str, float] = {f'{stage}/{name}': value for name, value in details.items()
                                             if not name.startswith('denoising_endpoint_')
                                             or name.endswith('_accuracy')}
                         if stage == 'bc':
                             for name in ('q_sum', 'v_sum', 'q_count', 'v_count', 'q_loss', 'v_loss'):
                                 training_metrics.pop(f'{stage}/{name}', None)
-                        training_metrics.update(learning_rates)
+                        for group in optimizer_groups(model, optimizers):
+                            group_name, group_rate = group['name'], group['learning_rate']
+                            if not isinstance(group_name, str) or not isinstance(group_rate, float):
+                                raise ValueError('invalid optimizer monitoring group')
+                            training_metrics[f'optimizer/{group_name}/lr'] = group_rate
                         tracking.log(training_metrics, step=progress.global_updates)
                         session.write_scalars(training_metrics, progress.global_updates)
                         tracking.log_system({
@@ -203,12 +214,20 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                             'performance/update_seconds': details['seconds'],
                             'performance/effective_actions_per_second':
                                 (details['flow_count'] if stage != 'mc' else
-                                 sum(data.lengths[index] for microbatch in selected for index in microbatch))
+                                 sum(len(data.certificates[index].transitions) for microbatch in selected for index in microbatch))
                                 / max(details['seconds'], 1e-9),
+                            'data/decisions': sum(len(data.certificates[index].transitions)
+                                                  for microbatch in selected for index in microbatch),
+                            'data/trace_positions': details['trace_positions'],
+                            'data/trajectories': details['trajectories'],
                             **resource_metrics(args.device),
                         })
                         summary_metrics: dict[str, object] = {
-                            '阶段': stage, '更新步': progress.global_updates}
+                            '阶段': stage, '更新步': progress.global_updates,
+                            '决策数': sum(len(data.certificates[index].transitions)
+                                          for microbatch in selected for index in microbatch),
+                            'Trace 位置': details['trace_positions'],
+                            '轨迹数': details['trajectories']}
                         if stage != 'mc':
                             summary_metrics['Flow endpoint loss'] = details['flow_loss']
                         if stage != 'bc':
@@ -245,6 +264,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                 progress.completed_stages.append(stage)
                 if stage == 'mc':
                     ema = make_target(model, args)
+                    configure_model_runtime(ema.target, args)
                 progress.stage_index += 1
                 progress.epoch = progress.update_index = 0
                 save()
@@ -283,3 +303,10 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                 else 'Game evaluation is not automatically retried; resume with --evaluate.'))
             session.outcome = 'interrupted'
             return 130 if ui.stop_requested else MEMORY_RESTART_EXIT
+        except (KeyboardInterrupt, Exception):
+            # Update commits are transactional; counters advance before logging.
+            # Preserve the most recent successful boundary on every failure.
+            save()
+            raise
+        finally:
+            ui.defer_interrupt = False
