@@ -7,10 +7,10 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
-from encoding.arrays import ArrayDecimal, ArrayGroup, ArrayNumber, ArraySceneInput, batch_arrays
+from encoding.arrays import ArrayDecimal, ArrayGroup, ArrayNumber, ArraySceneInput
 from encoding.compilation import compile_inference_function
 from encoding.scene_encoder import SceneInputEncoder
-from encoding.tensors import Vocabulary
+from encoding.tensors import Vocabulary, batch_arrays
 from game.actions import ActionSpace
 from policy.action_numerics import action_log_softmax
 

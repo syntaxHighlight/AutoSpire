@@ -15,22 +15,20 @@ from typing import TYPE_CHECKING
 from zipfile import BadZipFile
 
 import numpy as np
-import torch
 from numpy.typing import NDArray
-from torch import Tensor
 
 from encoding.arrays import ArrayDecimal, ArrayGroup, ArrayNumber, ArraySceneInput
 from encoding.scene_input import BLOCK_ORDER
-from encoding.tensors import LAYOUTS, Vocabulary
+from encoding.vocabulary import LAYOUTS, Vocabulary
 from game.action_structure import ActionStructure
 from game.actions import ActionSpace
-from policy.scene_trace import ArrayTraceStep, prepare_array_trajectory
+from policy.trace_input import ArrayTraceStep, prepare_array_trajectory
 
 if TYPE_CHECKING:
     from training.data.cache import CacheEntry
 
 BINARY_SCHEMA = 'arrays-v1'
-_ARRAY_DTYPES = {torch.int64, torch.int32, torch.uint8}
+_ARRAY_DTYPES = {np.dtype('int64'), np.dtype('int32'), np.dtype('uint8')}
 
 
 def _object(value: object) -> dict[str, object]:
@@ -79,10 +77,10 @@ class _Pools:
         self.parts: dict[str, list[NDArray[np.generic]]] = {}
         self.sizes: dict[str, int] = {}
 
-    def add(self, tensor: Tensor) -> dict[str, object]:
-        if tensor.device.type != 'cpu' or tensor.dtype not in _ARRAY_DTYPES:
+    def add(self, tensor: NDArray[np.generic]) -> dict[str, object]:
+        if not isinstance(tensor, np.ndarray) or tensor.dtype not in _ARRAY_DTYPES:
             raise ValueError('binary trajectory requires exact CPU array dtypes')
-        array = tensor.detach().contiguous().numpy().reshape(-1)
+        array = np.ascontiguousarray(tensor).reshape(-1)
         dtype = array.dtype.name
         offset = self.sizes.get(dtype, 0)
         self.parts.setdefault(dtype, []).append(array)
@@ -95,7 +93,7 @@ class _Pools:
 
 def encode_binary_trajectory(steps: Sequence[ArrayTraceStep], orders: Sequence[int],
                              local_vocabulary: Vocabulary) -> bytes:
-    """Encode exact CPU tensors, retaining source positions and local vocabulary."""
+    """Encode exact CPU arrays, retaining source positions and local vocabulary."""
     if not steps or len(steps) != len(orders):
         raise ValueError('binary trajectory requires nonempty, paired steps and record positions')
     if any(type(order) is not int or order < 0 for order in orders):
@@ -129,7 +127,7 @@ def encode_binary_trajectory(steps: Sequence[ArrayTraceStep], orders: Sequence[i
                             terminal_outcome=step.terminal_outcome))
     metadata = dict(schema=BINARY_SCHEMA, vocabulary=asdict(local_vocabulary),
                     references=list(reference_ids), steps=records,
-                    orders=pools.add(torch.tensor(orders, dtype=torch.int64)))
+                    orders=pools.add(np.array(orders, dtype=np.int64)))
     raw_metadata = json.dumps(metadata, sort_keys=True, separators=(',', ':'),
                               allow_nan=False).encode()
     with BytesIO() as stream:
@@ -139,12 +137,12 @@ def encode_binary_trajectory(steps: Sequence[ArrayTraceStep], orders: Sequence[i
 
 
 class _Reader:
-    def __init__(self, arrays: dict[str, Tensor], references: tuple[str, ...]) -> None:
+    def __init__(self, arrays: dict[str, NDArray[np.generic]], references: tuple[str, ...]) -> None:
         self.arrays = arrays
         self.references = references
 
-    def tensor(self, value: object, dtype: torch.dtype,
-               shape: tuple[int, ...] | None = None) -> Tensor:
+    def tensor(self, value: object, dtype: np.typing.DTypeLike,
+               shape: tuple[int, ...] | None = None) -> NDArray[np.generic]:
         data = _object(value)
         pool = self.arrays[_string(data['pool'])]
         offset = _integer(data['offset'])
@@ -154,45 +152,39 @@ class _Reader:
             if dimension < 0:
                 raise ValueError('invalid binary tensor shape')
             size *= dimension
-        if (pool.dtype != dtype or offset < 0 or offset + size > pool.numel() or
+        if (pool.dtype != dtype or offset < 0 or offset + size > pool.size or
                 (shape is not None and shape != dimensions)):
             raise ValueError('invalid binary tensor dtype, shape or offset')
-        strides = []
-        stride = 1
-        for dimension in reversed(dimensions):
-            strides.append(stride)
-            stride *= max(dimension, 1)
-        # One view operation per column; retain the pool's shared Tensor
-        # storage so explicit DataLoader workers can still transfer it once.
-        return pool.as_strided(dimensions, tuple(reversed(strides)), offset)
+        # A reshape over a contiguous pool slice preserves shared storage.
+        return pool[offset:offset + size].reshape(dimensions)
 
     def refs(self, value: object) -> tuple[str, ...]:
         return tuple(self.references[_integer(item)] for item in _list(value))
 
 
-def _mappings(local: Vocabulary, target: Vocabulary) -> tuple[dict[str, Tensor], Tensor]:
+def _mappings(local: Vocabulary, target: Vocabulary) -> tuple[dict[str, NDArray[np.generic]], NDArray[np.generic]]:
     if (local.protocol, local.game_build) != (target.protocol, target.game_build):
         raise ValueError('binary vocabulary version mismatch')
-    categories = {}
+    categories: dict[str, NDArray[np.generic]] = {}
     for field, indices in local.category_indices.items():
         destination = target.category_indices.get(field, {})
         if any(value not in destination for value in indices):
             raise ValueError(f'target vocabulary is missing binary category: {field}')
         # Semantic IDs share one table across fields; a field's IDs can be sparse.
-        mapping = torch.full((max(indices.values(), default=-1) + 1,), -1, dtype=torch.int64)
+        mapping = np.full((max(indices.values(), default=-1) + 1,), -1, dtype=np.int64)
         if indices:
-            mapping[torch.tensor(list(indices.values()))] = torch.tensor(
+            mapping[np.array(list(indices.values()))] = np.array(
                 [destination[value] for value in indices])
         categories[field] = mapping
     relations = {value: index for index, value in enumerate(target.relations)}
     if any(value not in relations for value in local.relations):
         raise ValueError('target vocabulary is missing binary relation')
-    return categories, torch.tensor([relations[value] for value in local.relations],
-                                    dtype=torch.int64)
+    return categories, np.array([relations[value] for value in local.relations],
+                                    dtype=np.int64)
 
 
-def _scene(value: object, reader: _Reader, categories: dict[str, Tensor],
-           relations: Tensor, fingerprint: str) -> ArraySceneInput:
+def _scene(value: object, reader: _Reader, categories: dict[str, NDArray[np.generic]],
+           relations: NDArray[np.generic], fingerprint: str) -> ArraySceneInput:
     data = _object(value)
     references = reader.refs(data['references'])
     count = len(references)
@@ -200,36 +192,36 @@ def _scene(value: object, reader: _Reader, categories: dict[str, Tensor],
     for kind, value in _object(data['groups']).items():
         layout = LAYOUTS[kind]
         group = _object(value)
-        locations = reader.tensor(group['locations'], torch.int64)
+        locations = reader.tensor(group['locations'], np.int64)
         if locations.ndim != 1:
             raise ValueError('invalid binary group locations')
         rows = len(locations)
-        ids = reader.tensor(group['categories'], torch.int64, (rows, len(layout.categories)))
-        ids = torch.stack([categories[f'{kind}:{field}'][ids[:, i]]
-                           for i, field in enumerate(layout.categories)], dim=1) if (
+        ids = reader.tensor(group['categories'], np.int64, (rows, len(layout.categories)))
+        ids = np.stack([categories[f'{kind}:{field}'][ids[:, i]]
+                           for i, field in enumerate(layout.categories)], axis=1) if (
                                layout.categories) else ids
         numeric = _object(group['numbers'])
         numbers: dict[str, ArrayNumber | ArrayDecimal] = {}
         for field in layout.numbers:
             number = _object(numeric[field])
-            status = reader.tensor(number['status'], torch.uint8, (rows,))
+            status = reader.tensor(number['status'], np.uint8, (rows,))
             if field == 'amount':
-                coefficient = reader.tensor(number['coefficient'], torch.int64, (rows, 2))
-                sign = reader.tensor(number['sign'], torch.uint8, (rows,))
-                scale = reader.tensor(number['scale'], torch.uint8, (rows,))
+                coefficient = reader.tensor(number['coefficient'], np.int64, (rows, 2))
+                sign = reader.tensor(number['sign'], np.uint8, (rows,))
+                scale = reader.tensor(number['scale'], np.uint8, (rows,))
                 numbers[field] = ArrayDecimal(coefficient, sign, scale, status)
             else:
-                values = reader.tensor(number['values'], torch.int32, (rows,))
+                values = reader.tensor(number['values'], np.int32, (rows,))
                 numbers[field] = ArrayNumber(values, status)
         groups[kind] = ArrayGroup(locations, ids, numbers)
-    edges = reader.tensor(data['relations'], torch.int64)
+    edges = reader.tensor(data['relations'], np.int64)
     if edges.ndim != 2 or edges.shape[1] != 3:
         raise ValueError('invalid binary relation shape')
-    edges = edges.clone()
+    edges = edges.copy()
     edges[:, 1] = relations[edges[:, 1]]
-    states = reader.tensor(data['block_states'], torch.int64, (len(BLOCK_ORDER) + 1,))
-    block_ids = reader.tensor(data['block_ids'], torch.int64, (count,))
-    outputs = [reader.tensor(data[name], torch.int64) for name in (
+    states = reader.tensor(data['block_states'], np.int64, (len(BLOCK_ORDER) + 1,))
+    block_ids = reader.tensor(data['block_ids'], np.int64, (count,))
+    outputs = [reader.tensor(data[name], np.int64) for name in (
         'record_indices', 'map_indices', 'attachment_indices')]
     for output in outputs:
         if output.ndim != 1:
@@ -255,7 +247,7 @@ def _decode(raw: bytes, target_vocabulary: Vocabulary | None
                 array = archive[name]
                 if array.ndim != 1 or array.dtype.name != name:
                     raise ValueError('invalid binary dtype pool')
-                tensor = torch.from_numpy(array)
+                tensor = array
                 if tensor.dtype not in _ARRAY_DTYPES:
                     raise ValueError('invalid binary pool dtype')
                 arrays[name] = tensor
@@ -264,7 +256,7 @@ def _decode(raw: bytes, target_vocabulary: Vocabulary | None
         categories, relations = _mappings(local, target)
         reader = _Reader(arrays, _strings(metadata['references']))
         records = _list(metadata['steps'])
-        orders = reader.tensor(metadata['orders'], torch.int64, (len(records),))
+        orders = reader.tensor(metadata['orders'], np.int64, (len(records),))
         fingerprint = target.fingerprint()
         steps = []
         for raw_record in records:

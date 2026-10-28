@@ -1,23 +1,24 @@
 """Bounded ordered prefetch for already planned trajectory microbatches."""
 
+import multiprocessing
+import random
 import signal
 from collections import deque
 from collections.abc import Generator, Iterator, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import contextmanager
 from multiprocessing.reduction import ForkingPickler
 from types import MappingProxyType
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, TypeVar, cast
 
-import torch
-from torch.utils.data import DataLoader, Dataset
+import numpy as np
 
 from encoding.array_kernels import data_jit_mode, validate_data_jit
 
 T = TypeVar('T')
 
 
-class _TrajectorySequence(Dataset[T]):
+class _TrajectorySequence[T]:
     def __init__(self, trajectories: Sequence[T], data_jit: str) -> None:
         self.trajectories = trajectories
         self.data_jit = data_jit
@@ -30,9 +31,23 @@ class _TrajectorySequence(Dataset[T]):
             return self.trajectories[index]
 
 
-def _worker_init(_: int) -> None:
-    torch.set_num_threads(1)
+_process_dataset: _TrajectorySequence[object] | None = None
+
+
+def _worker_init(trajectories: Sequence[object], data_jit: str) -> None:
+    global _process_dataset
+    _process_dataset = _TrajectorySequence(trajectories, data_jit)
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
+def _process_read(indices: Sequence[int], seed: int) -> list[object]:
+    # A task-local seed makes a planned batch independent of which worker reads
+    # it and of process scheduling. Main-process training RNGs remain untouched.
+    random.seed(seed)
+    np.random.seed(seed % (2**32))
+    if _process_dataset is None:
+        raise RuntimeError('trajectory loader worker is not initialized')
+    return [_process_dataset[index] for index in indices]
 
 
 def _restore_mapping_proxy(values: dict[object, object]) -> MappingProxyType[object, object]:
@@ -51,27 +66,36 @@ def _reduce_mapping_proxy(
 ForkingPickler.register(type(MappingProxyType({})), _reduce_mapping_proxy)
 
 
-def _keep_microbatch(items: list[T]) -> list[T]:
-    return items
-
-
-def _thread_microbatches(
+def _prefetched_microbatches(
     dataset: _TrajectorySequence[T], microbatches: Sequence[Sequence[int]], *,
-    workers: int, prefetch_factor: int,
+    workers: int, prefetch_factor: int, backend: str, seed: int,
 ) -> Generator[list[T], None, None]:
-    """Keep decoded objects in this process and bound queued/running batches."""
-    executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix='trace-loader')
+    """Bound queued/running batches and deliver them in the requested order."""
+    executor: ThreadPoolExecutor | ProcessPoolExecutor
+    if backend == 'thread':
+        executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix='trace-loader')
+    else:
+        executor = ProcessPoolExecutor(
+            max_workers=workers, mp_context=multiprocessing.get_context('spawn'),
+            initializer=_worker_init, initargs=(dataset.trajectories, dataset.data_jit),
+        )
     pending: deque[Future[list[T]]] = deque()
-    batches = iter(microbatches)
+    batches = iter(enumerate(microbatches))
 
     def read(indices: Sequence[int]) -> list[T]:
         return [dataset[index] for index in indices]
 
     def submit() -> bool:
-        indices = next(batches, None)
-        if indices is None:
+        planned = next(batches, None)
+        if planned is None:
             return False
-        pending.append(executor.submit(read, indices))
+        index, indices = planned
+        if isinstance(executor, ThreadPoolExecutor):
+            pending.append(executor.submit(read, indices))
+        else:
+            # The initializer binds this exact Sequence[T]; serialization keeps
+            # its element type although the process-global slot erases T.
+            pending.append(cast(Future[list[T]], executor.submit(_process_read, indices, seed + index)))
         return True
 
     try:
@@ -86,8 +110,7 @@ def _thread_microbatches(
     finally:
         for future in pending:
             future.cancel()
-        # Running reads own CPU objects until they finish; do not leave loader
-        # threads alive after training exits or propagates a read failure.
+        # Do not leave running reads alive after context exit or a read failure.
         executor.shutdown(wait=True, cancel_futures=True)
 
 
@@ -99,9 +122,9 @@ def load_microbatches(
 ) -> Iterator[Iterator[list[T]]]:
     """Load predetermined batches with bounded worker prefetch and explicit cleanup.
 
-    Process workers use PyTorch's DataLoader. Thread workers retain decoded
-    objects in this process, avoiding serialization and shared-memory handles.
-    Closing the stream cleans up either backend on exit or a read failure.
+    Spawned process workers isolate decoding; threads retain objects locally.
+    No tensor framework is imported. Closing the stream cancels queued work and
+    joins running reads on exit or a read failure.
     """
     if type(workers) is not int or workers < 0:
         raise ValueError('workers must be a nonnegative integer')
@@ -113,45 +136,13 @@ def load_microbatches(
         raise ValueError('loader backend must be process or thread')
     validate_data_jit(data_jit)
     dataset = _TrajectorySequence(trajectories, data_jit)
-    if workers and backend == 'thread':
-        batches = _thread_microbatches(dataset, microbatches, workers=workers,
-                                      prefetch_factor=prefetch_factor)
-        try:
-            yield batches
-        finally:
-            batches.close()
-        return
-    generator = torch.Generator()
-    generator.manual_seed(seed)
-    batch_sampler = [list(indices) for indices in microbatches]
     if workers:
-        loader: DataLoader[T] = DataLoader(
-            dataset, batch_sampler=batch_sampler, collate_fn=_keep_microbatch,
-            num_workers=workers, prefetch_factor=prefetch_factor,
-            multiprocessing_context='spawn', worker_init_fn=_worker_init,
-            pin_memory=False, persistent_workers=False, generator=generator,
+        batches = _prefetched_microbatches(
+            dataset, microbatches, workers=workers, prefetch_factor=prefetch_factor,
+            backend=backend, seed=seed,
         )
     else:
-        loader = DataLoader(
-            dataset, batch_sampler=batch_sampler, collate_fn=_keep_microbatch,
-            num_workers=0, pin_memory=False, persistent_workers=False,
-            generator=generator,
-        )
-
-    def stream() -> Generator[list[T], None, None]:
-        iterator = iter(loader)
-        try:
-            yield from iterator
-        finally:
-            # PyTorch exposes no public close method. Explicitly invoke its
-            # iterator shutdown hook so an exception traceback retaining this
-            # frame cannot keep worker processes alive after context exit.
-            shutdown = getattr(iterator, '_shutdown_workers', None)
-            if callable(shutdown):
-                shutdown()
-            del iterator
-
-    batches = stream()
+        batches = ([dataset[index] for index in indices] for indices in microbatches)
     try:
         yield batches
     finally:

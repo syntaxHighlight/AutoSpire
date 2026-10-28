@@ -7,15 +7,14 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 import pytest
-import torch
 
 from encoding.array_kernels import data_jit_mode
 from encoding.arrays import ArrayDecimal, ArrayNumber, ArraySceneInput
 from encoding.map_input import cache_map_input, prepare_cached_map_input, scene_map_input
-from encoding.scene_encoder import SceneInputEncoder
 from encoding.scene_input import BLOCK_ORDER, BlockStatus, SceneInputAdapter
-from encoding.tensors import EntityEncoder, Vocabulary, collate
+from encoding.vocabulary import Vocabulary
 from game.observation import Entity, Number, Observation, ObservationAdapter, Relation
 from game.wire import Availability
 
@@ -44,10 +43,6 @@ def test_repeated_map_keeps_current_and_legal_destinations_in_the_scene() -> Non
         current, destination)
     assert repeated.block_states[len(BLOCK_ORDER)].item() == list(BlockStatus).index(
         BlockStatus.NO_UPDATE)
-    model = SceneInputEncoder(vocabulary, dimension=16, heads=2)
-    vectors = model.forward_arrays([first, repeated])
-    assert vectors.map_references[1] == (current, destination)
-    assert torch.isfinite(vectors.summaries).all()
 
 
 def test_static_updates_and_act_changes_repeat_map_but_dynamic_changes_and_refs_do_not() -> None:
@@ -93,12 +88,15 @@ def test_map_coordinates_include_act_and_unknown_position_is_not_zero() -> None:
         replace(entity, numbers={**entity.numbers, 'row': Number(None, Availability.UNKNOWN)})
         if entity.entity_type == 'map_node' else entity for entity in observation.entities))
     vocabulary = Vocabulary.from_observations([observation])
-    encoder = EntityEncoder(vocabulary, dimension=16)
-    vectors = encoder(collate([observation, next_act, unknown], vocabulary))
-    node = next(i for i, entity in enumerate(observation.entities)
-                if entity.entity_type == 'map_node')
-    assert not torch.allclose(vectors[0, node], vectors[1, node])
-    assert not torch.allclose(vectors[0, node], vectors[2, node])
+    inputs = [ArraySceneInput.from_scene(SceneInputAdapter().encode(source), vocabulary)
+              for source in (observation, next_act, unknown)]
+    acts = [item.groups['context'].numbers['act'] for item in inputs]
+    assert isinstance(acts[0], ArrayNumber) and isinstance(acts[1], ArrayNumber)
+    assert acts[0].values.tolist() == [1] and acts[1].values.tolist() == [2]
+    rows = inputs[2].groups['map_node'].numbers['row']
+    assert isinstance(rows, ArrayNumber)
+    assert set(rows.status.tolist()) == {int(Availability.UNKNOWN)}
+    assert set(rows.values.tolist()) == {0}
 
 
 def test_invisible_map_is_distinct_and_local_subtrees_keep_exact_relations() -> None:
@@ -127,10 +125,6 @@ def test_invisible_map_is_distinct_and_local_subtrees_keep_exact_relations() -> 
              for source, kind, target in local.relations.tolist()]
     assert (detail.ref, 'attribute_of', destination) in edges
     assert all(source in local.references and target in local.references for source, _, target in edges)
-    model = SceneInputEncoder(vocabulary, dimension=16, heads=2)
-    vectors = model.forward_arrays([unseen, local])
-    assert vectors.map_references[0] == ()
-    assert destination in vectors.map_references[1]
 
 
 def _assert_array_scene(actual: ArraySceneInput, expected: ArraySceneInput) -> None:
@@ -139,24 +133,24 @@ def _assert_array_scene(actual: ArraySceneInput, expected: ArraySceneInput) -> N
     assert actual.scene_type == expected.scene_type
     for field in ('relations', 'block_states', 'block_ids', 'record_indices',
                   'map_indices', 'attachment_indices'):
-        assert torch.equal(getattr(actual, field), getattr(expected, field))
+        assert np.array_equal(getattr(actual, field), getattr(expected, field))
     assert actual.groups.keys() == expected.groups.keys()
     for kind, group in actual.groups.items():
         reference = expected.groups[kind]
-        assert torch.equal(group.locations, reference.locations)
-        assert torch.equal(group.categories, reference.categories)
+        assert np.array_equal(group.locations, reference.locations)
+        assert np.array_equal(group.categories, reference.categories)
         assert group.numbers.keys() == reference.numbers.keys()
         for field, number in group.numbers.items():
             original = reference.numbers[field]
-            assert torch.equal(number.status, original.status)
+            assert np.array_equal(number.status, original.status)
             if isinstance(number, ArrayNumber):
                 assert isinstance(original, ArrayNumber)
-                assert torch.equal(number.values, original.values)
+                assert np.array_equal(number.values, original.values)
             else:
                 assert isinstance(original, ArrayDecimal)
-                assert torch.equal(number.coefficient, original.coefficient)
-                assert torch.equal(number.sign, original.sign)
-                assert torch.equal(number.scale, original.scale)
+                assert np.array_equal(number.coefficient, original.coefficient)
+                assert np.array_equal(number.sign, original.sign)
+                assert np.array_equal(number.scale, original.scale)
 
 
 @pytest.mark.parametrize('backend', [
@@ -210,5 +204,5 @@ def test_legal_map_attachment_keeps_its_root_and_exact_decimal_fields() -> None:
     source = arrays.groups['attribute'].numbers['amount']
     assert isinstance(field, ArrayDecimal) and isinstance(source, ArrayDecimal)
     for name in ('coefficient', 'sign', 'scale', 'status'):
-        assert torch.equal(getattr(field, name), getattr(source, name))
+        assert np.array_equal(getattr(field, name), getattr(source, name))
     assert local.groups['context'] is arrays.groups['context']

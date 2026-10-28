@@ -14,11 +14,11 @@ from encoding.map_input import (
 )
 from encoding.prepared import PreparedSceneInput
 from encoding.scene_input import SceneInput, SceneInputAdapter, SceneRecord
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
+from game.action_structure import ACTION_SYMBOLS as SYMBOLS
 from game.action_structure import ActionStructure, DemonstrationPath
 from game.actions import ActionSpace
 from game.observation import Observation, ProtocolError
-from policy.contracts import SYMBOLS
 
 
 def scene_reference_table(scene: SceneInput) -> tuple[str, ...]:
@@ -126,8 +126,11 @@ def array_trace_step(step: TraceStep, vocabulary: Vocabulary) -> ArrayTraceStep:
         raise ProtocolError('prepared model input requires its scene')
     scene = step.scene if step.scene is not None else SceneInputAdapter().encode(step.observation)
     bound = _prepare_trace_step(step, scene)
+    if step.prepared is not None:
+        step.prepared.validate_scene(scene)
     if (step.prepared is not None and
             step.prepared.vocabulary_fingerprint == vocabulary.fingerprint()):
+        step.prepared.validate_vocabulary(vocabulary)
         arrays = ArraySceneInput.from_prepared(scene, step.prepared)
     else:
         arrays = ArraySceneInput.from_scene(scene, vocabulary)

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from policy.scene_trace import TraceStep
+from policy.trace_input import TraceStep
 from replay.artifacts import content_hash
 from replay.package import read_package
 from replay.playback.projection import boundary_projection
