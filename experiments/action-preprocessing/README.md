@@ -1,5 +1,7 @@
 # 动作预处理资源对照
 
+2026-10-28：以下模型测量命令是历史记录；旧 Torch 模型脚本已退役。当前 MLX 模型使用 `python -m cli.train --measure`。独立的数据和回放工具仍保留。
+
 这些脚本测量完整原生保留路径，不保存训练模型，不把固定回归路径当作泛化验证集。
 
 `export_measurement.py` 接收多个 `--package`、`--engine` 和一个尚不存在的 `--output` 目录，先按既有 `retained_positions` 取得保留 IR，再由原生引擎完整执行，导出观察记录。清单明确标记 `training_eligible: false`；仅供 `measurement_only` 使用。失败导出不会发布完整清单。
