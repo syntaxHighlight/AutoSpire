@@ -135,12 +135,21 @@ def test_mlx_sampler_reports_real_gaps_and_errors_without_affecting_timing(
     assert failed['device']['sample_count'] == 0 and failed['device']['sampling_errors']
 
 
-def test_real_mlx_updates_write_statistics_without_weights_and_separate_memory_pass(tmp_path: Path) -> None:
+@pytest.mark.parametrize('optimizer', ['adamw', 'muon'])
+def test_real_mlx_updates_write_statistics_without_weights_and_separate_memory_pass(
+    tmp_path: Path, optimizer: str,
+) -> None:
     output = tmp_path / 'measure'
-    assert analysis.analyze(_args(output), _inputs(), TrainingUI(manage_signals=False), measure=True) == 0
+    args = _args(output)
+    args.optimizer = optimizer
+    assert analysis.analyze(args, _inputs(), TrainingUI(manage_signals=False), measure=True) == 0
     report = json.loads((output / 'resource-measurement.json').read_text())
     measured = report['measurement']
     assert report['status'] == 'complete'
+    assert report['parameter_scope'] == 'full_online_flow_iql'
+    assert report['measured_policy_parameters'] < report['full_online_parameters'] == report['total_parameters']
+    assert report['optimizer_parameter_scope'] == 'online.policy'
+    assert sum(group['parameters'] for group in report['optimizers']) == report['trainable_parameters']
     assert report['backend'] == 'mlx' and report['compile']['graph_captured'] is False
     assert measured['index'] == 1 and measured['trace_tokens'] == measured['trace_positions'] == 3
     assert measured['decisions'] == measured['effective_actions'] == 2
@@ -239,3 +248,20 @@ def test_scene_checkpoint_groups_match_independent_scenes_and_parameter_gradient
     assert [name for name, _ in actual_leaves] == [name for name, _ in expected_leaves]
     for (_, left), (_, right) in zip(actual_leaves, expected_leaves, strict=True):
         np.testing.assert_allclose(np.asarray(left), np.asarray(right), atol=5e-5, rtol=5e-4)
+
+
+def test_public_analysis_counts_the_same_full_online_model_as_training(tmp_path: Path) -> None:
+    from policy.flow_iql import FlowIQLModel
+    from policy.parameters import parameter_metadata
+    from training.model_setup import model_config
+
+    args = _args(tmp_path / 'analyze')
+    inputs = _inputs()
+    expected = parameter_metadata(FlowIQLModel(inputs.vocabulary, model_config(args)))
+    assert analysis.analyze(args, inputs, TrainingUI(manage_signals=False)) == 0
+    report = json.loads((args.output / 'parameters.json').read_text())
+    assert report['parameter_scope'] == 'full_online_flow_iql'
+    assert report['total_parameters'] == report['full_online_parameters'] == expected['total_parameters']
+    assert report['modules'] == expected['modules']
+    assert report['optimizer_parameter_scope'] == 'full_online_flow_iql'
+    assert sum(group['parameters'] for group in report['optimizers']) == report['trainable_parameters']

@@ -18,7 +18,9 @@ def test_value_is_pre_action_q_reads_tail_and_target_covers_full_history() -> No
     alternative = next(action for action in step.space.commands if action != step.action)
     features = model.features([(step, step)])
     changed = model.features([(replace(step, action=alternative), replace(step, action=alternative))])
-    np.testing.assert_array_equal(np.array(model.predict_v(features)[0]), np.array(model.predict_v(changed)[0]))
+    # Independent batched Scene reductions may differ by FP32 rounding.
+    np.testing.assert_allclose(np.array(model.predict_v(features)[0]),
+                               np.array(model.predict_v(changed)[0]), atol=2e-6, rtol=2e-6)
     assert not np.allclose(np.array(model.predict_q(features).q1[0]), np.array(model.predict_q(changed).q1[0]))
     assert not np.allclose(np.array(model.predict_v(features)[1]), np.array(model.predict_v(changed)[1]))
     assert model.predict_q(features).q1.shape == (2,)
@@ -87,7 +89,8 @@ def test_ordered_unknown_and_crystal_q_keep_complete_action_identity() -> None:
         reverse = (step.action[0], *reversed(step.action[1:-1]), 'finish')
         expected = model.features([(step,)])
         changed = model.features([(replace(step, action=reverse),)])
-        np.testing.assert_array_equal(np.array(model.predict_v(expected)), np.array(model.predict_v(changed)))
+        np.testing.assert_allclose(np.array(model.predict_v(expected)),
+                                   np.array(model.predict_v(changed)), atol=2e-6, rtol=2e-6)
         assert not np.allclose(np.array(model.predict_q(expected).q1), np.array(model.predict_q(changed).q1))
     step = native_crystal_decision()
     base = special_model((step,))
@@ -95,5 +98,6 @@ def test_ordered_unknown_and_crystal_q_keep_complete_action_identity() -> None:
     alternative = next(action for action in step.space.commands if action != step.action)
     expected = model.features([(step,)])
     changed = model.features([(replace(step, action=alternative),)])
-    np.testing.assert_array_equal(np.array(model.predict_v(expected)), np.array(model.predict_v(changed)))
+    np.testing.assert_allclose(np.array(model.predict_v(expected)),
+                                   np.array(model.predict_v(changed)), atol=2e-6, rtol=2e-6)
     assert not np.allclose(np.array(model.predict_q(expected).q1), np.array(model.predict_q(changed).q1))

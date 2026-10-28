@@ -115,7 +115,7 @@ def test_default_preset_selects_one_native_model_and_preserves_training_controls
     assert args.config == Path('configs/train/flow-iql.yaml')
     assert (args.device, args.precision, args.optimizer) == ('gpu', 'bf16', 'muon')
     assert (args.bc_epochs, args.mc_epochs, args.joint_epochs) == (4, 1, 4)
-    assert (args.batch_tokens, args.accumulation_tokens, args.max_decisions) == (8192, 8192, 32768)
+    assert (args.batch_tokens, args.accumulation_tokens, args.max_decisions) == (2048, 8192, 32768)
     assert (args.trace_width, args.heads, args.summary_queries, args.query_layers) == (768, 8, 4, 2)
     assert args.flow_beam_width == 32
     assert args.transition_sidecar.endswith('transitions-v1.json')
