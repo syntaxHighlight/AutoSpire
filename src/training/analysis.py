@@ -8,6 +8,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+import mlx.core as mx
+
 from encoding.array_kernels import data_jit_mode
 from encoding.owner_layout import prepare_owner_layout
 from monitoring.terminal import TrainingUI
@@ -164,6 +166,11 @@ def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
         ui.summary({f'优化器/{group["name"]}':
                     f'{group["parameters"]:,} 参数；lr={group["learning_rate"]}'})
     if measure:
+        # Q/V is frozen during this BC probe, so its lazy parameters would
+        # otherwise remain unallocated. Include the full online model in the
+        # reported memory scope, outside cold/warm update timing.
+        mx.eval(model.parameter_arrays())
+        report['parameter_allocation_scope'] = 'full_online_materialized_before_timing'
         report['phase'] = 'selection'
         if inputs.trace_lengths is None:
             ui.stage('资源测量 · 筛选最长轨迹', len(inputs.train))

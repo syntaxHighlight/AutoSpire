@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
+import mlx.core as mx
 import pytest
 
 from cli import train
@@ -145,7 +146,11 @@ def test_cli_preparation_displays_source_totals(
 
     monkeypatch.setattr('training.analysis.analyze', analyze)
     ui = ProgressUI()
-    assert train.run(args, ui) == 0
+    previous = mx.default_device()
+    try:
+        assert train.run(args, ui) == 0
+    finally:
+        mx.set_default_device(previous)
     assert ui.records == [
         ('准备并校验训练轨迹 · 轨迹', None, 0),
         ('准备并校验训练轨迹 · 轨迹', 2, 0),

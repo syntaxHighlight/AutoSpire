@@ -4,7 +4,7 @@ import gzip
 import json
 import math
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from multiprocessing.pool import ThreadPool
 from pathlib import Path
 
@@ -17,6 +17,16 @@ from encoding.vocabulary import Vocabulary
 from tests.training.preprocessing.test_core import make_cohort
 from training.data.dataset import TraceDataset
 from training.preprocessing import batch
+
+
+@pytest.fixture(autouse=True)
+def preserve_mlx_device() -> Iterator[None]:
+    """CLI entrypoints select their runtime; each test restores its caller's device."""
+    previous = mx.default_device()
+    try:
+        yield
+    finally:
+        mx.set_default_device(previous)
 
 
 @pytest.mark.parametrize('holdout', [0., .05])

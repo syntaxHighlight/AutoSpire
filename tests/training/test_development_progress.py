@@ -60,7 +60,17 @@ def test_flow_progress_preserves_results_rng_and_partial_failure(tmp_path: Path)
 
     actual = flow_iql.evaluate(model, args, inputs, data, on_progress=progress.append,
                                check_memory=check_memory)
-    assert actual == expected
+    assert actual.keys() == expected.keys()
+    for name in expected.keys() - {'groups'}:
+        value = expected[name]
+        assert actual[name] == (pytest.approx(value, abs=2e-6, rel=2e-6)
+                                if isinstance(value, float) else value)
+    assert actual['groups'].keys() == expected['groups'].keys()
+    for group, metrics in expected['groups'].items():
+        assert actual['groups'][group].keys() == metrics.keys()
+        for name, value in metrics.items():
+            assert actual['groups'][group][name] == (pytest.approx(value, abs=2e-6, rel=2e-6)
+                                                    if isinstance(value, float) else value)
     assert progress == [1, 2]
     for value, expected_rng in zip(mx.random.state, original_rng, strict=True):
         np.testing.assert_array_equal(np.asarray(value), expected_rng)

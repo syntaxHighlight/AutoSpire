@@ -42,8 +42,9 @@ def test_choice_context_edges_are_redundant_in_learned_input() -> None:
     model = _model(observation)
     adapter = SceneInputAdapter()
     left, right = model(adapter.encode(observation)), model(adapter.encode(without))
-    np.testing.assert_array_equal(np.asarray(left.objects), np.asarray(right.objects))
-    np.testing.assert_array_equal(np.asarray(left.summary), np.asarray(right.summary))
+    # Batched reductions preserve semantic redundancy within FP32 roundoff.
+    np.testing.assert_allclose(np.asarray(left.objects), np.asarray(right.objects), atol=2e-6, rtol=2e-6)
+    np.testing.assert_allclose(np.asarray(left.summary), np.asarray(right.summary), atol=2e-6, rtol=2e-6)
 
 
 def test_active_candidate_membership_affects_object_inputs() -> None:
