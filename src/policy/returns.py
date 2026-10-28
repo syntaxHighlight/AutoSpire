@@ -5,13 +5,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from encoding.arrays import ArrayNumber, ArraySceneInput
-from encoding.tensors import LAYOUTS, Vocabulary
+from encoding.vocabulary import LAYOUTS, Vocabulary
 from game.observation import Observation
 from game.wire import Availability
-from policy.value import terminal_result
+from policy.terminal import terminal_result
 
 if TYPE_CHECKING:
-    from policy.scene_trace import PolicyStep
+    from policy.trace_input import PolicyStep
 
 FLOOR_REWARD = 0.01
 BOSS_REWARD = 0.1
@@ -68,7 +68,7 @@ def _progress(observation: Observation | ArraySceneInput,
 def _trajectory_scores(steps: Sequence['PolicyStep'], vocabulary: Vocabulary,
                        ) -> tuple[float, ...]:
     """Cumulative progress for the continuous known prefix; stop at its first gap."""
-    from policy.scene_trace import ArrayTraceStep
+    from policy.trace_input import ArrayTraceStep
 
     observations = [step.array_scene if isinstance(step, ArrayTraceStep) else step.observation
                     for step in steps]
@@ -110,7 +110,7 @@ def trajectory_rewards(steps: Sequence['PolicyStep'], vocabulary: Vocabulary,
     decision does not establish its reward or a terminal continuation value.
     This diagnostic does not bootstrap the supervised Monte Carlo targets.
     """
-    from policy.scene_trace import ArrayTraceStep
+    from policy.trace_input import ArrayTraceStep
 
     scores = _trajectory_scores(steps, vocabulary)
     rewards: list[float | None] = []
