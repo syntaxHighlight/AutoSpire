@@ -35,3 +35,15 @@ Derived 身份升级为 `autospire-training-derived-v3` / `autospire-training-in
 原生 .NET 9 Rebuild 成功（17 个既有警告，无错误）；三个新增原生场景均通过。
 原生完整游戏回归和正式模型训练未运行，符合本轮有界协议验证范围；这不表示整局质量验收完成。
 合并当时 integration 最新提交后复验：445 passed / 4 skipped，strict mypy 与 ruff 继续通过。
+
+2026-10-28 补充修复：原先 finalized SQL 读取入口仍会因版本向量中的动作 v1/v2 差异
+拒绝数据，即使 payload reader 已支持旧结构。现仅明确允许 `actions` v1→v2；其余版本、
+未来动作版本、索引指纹与 blob 校验保持原规则。新增 finalized SQL 回归实际存储 v1 数组，
+验证 unknown 分类、逆序示范保留、SQL 逐字节不变，以及旧 derived 文件不被读取或覆盖。
+冻结 worker 的源码清单同时补入 `game/selection_order.py`，避免新快照缺少该依赖。
+
+验证：204 项兼容性、预处理、SQL／derived 与冻结运行时回归全部通过；3 个改动 Python
+文件 strict mypy、ruff 和 diff check 通过。原生引擎／整局训练不涉及本修复。
+真实目录 `replay-traces-merged-20261026` 只读加载成功来源 4551 条（沿用既有 6 条失败排除），
+抽取来源 `071f5a8ad86f4d37` 的 100 步中 6 次选择均为 unknown。
+真实 SQL 为 7655739392 字节，只读核实前后大小和 mtime 不变；未重建 SQL、索引或派生文件。
