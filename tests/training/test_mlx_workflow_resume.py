@@ -1,0 +1,285 @@
+"""Resume real staged MLX updates through the existing workflow entrypoint."""
+
+import argparse
+import json
+import random
+from dataclasses import replace
+from pathlib import Path
+
+import mlx.core as mx
+import numpy as np
+import pytest
+
+from encoding.vocabulary import Vocabulary
+from game.actions import ActionSpace
+from game.observation import ObservationAdapter
+from monitoring.terminal import TrainingUI
+from policy.mlx_model import RawDecision
+from training.config import parse_args
+from training.data.dataset import TraceDataset
+from training.data.transitions import (
+    CertifiedTrajectory,
+    CertifiedTransition,
+    write_transition_sidecar,
+)
+from training.flow_iql import evaluate, train
+from training.flow_iql_checkpoint import load_checkpoint
+
+
+def fixture(directory: Path) -> tuple[argparse.Namespace, TraceDataset]:
+    raw = json.loads((Path(__file__).parents[1] / 'fixtures/protocol/characters.json').read_text())['characters']['Silent']
+    observation = ObservationAdapter(game_build='24724944', ascension=10).encode(raw['before'])
+    step = RawDecision(observation, ActionSpace.from_response(raw['before']), tuple(raw['action']))
+    assert step.action is not None
+    inputs = TraceDataset(((step, step), (step,)), (0, 1), (),
+                          Vocabulary.from_observations([observation]), 'workflow-fixture')
+    certificates = (
+        CertifiedTrajectory('closed', 'seed1', (0, 1), (
+            CertifiedTransition(0, 0, step.action, .01, 1, False, False, True, 0, None, 'native-boundaries-v1', (0,)),
+            CertifiedTransition(1, 1, step.action, 1., None, True, False, True, 0, None, 'native-boundaries-v1', (1,)),
+        ), (1.01, 1.), None, {'source_reload': 0}),
+        CertifiedTrajectory('unknown', 'seed2', (0,), (
+            CertifiedTransition(0, 0, step.action, None, None, False, True, False, 0,
+                                'unknown_successor', 'native-boundaries-v1', (0,)),
+        ), None, None, {'source_reload': 1}),
+    )
+    sidecar = directory / 'transitions.json'
+    write_transition_sidecar(sidecar, certificates, dataset_fingerprint=inputs.fingerprint)
+    settings = {
+        'data.dataset': str(directory), 'data.catalog': '""', 'data.transitions': str(sidecar),
+        'output.directory': str(directory / 'baseline'), 'runtime.device': 'gpu',
+        'runtime.precision': 'fp32', 'runtime.compile.enabled': 'true',
+        'model.scene.width': '16', 'model.scene.heads': '2', 'model.scene.summary_queries': '2',
+        'model.scene.query_layers': '1', 'model.trace.width': '32', 'model.trace.layers': '1',
+        'model.trace.repeats': '1', 'model.flow.width': '16', 'model.flow.heads': '2',
+        'model.flow.layers': '1', 'model.flow.steps': '2', 'model.flow.beam_width': '2',
+        'training.stages.bc_epochs': '1', 'training.stages.mc_epochs': '1',
+        'training.stages.joint_epochs': '1', 'training.batching.max_trajectories': '1',
+        'training.batching.max_padded_tokens': '0', 'training.batching.length_bucket_size': '0',
+        'training.accumulation.mode': 'microbatches', 'training.accumulation.target': '1',
+        'training.loader.workers': '0', 'training.loader.jit': 'off', 'optimizer.name': 'adamw',
+        'lr_schedule.name': 'cosine', 'logging.trackio': 'false', 'logging.tensorboard': 'false',
+        'evaluation.enabled': 'false', 'checkpoint.every_updates': '1',
+        'runtime.memory_guard.soft_gib': '0', 'runtime.memory_guard.hard_gib': '0',
+    }
+    arguments = ['--config', 'configs/train/flow-iql.yaml']
+    for key, value in settings.items():
+        arguments.extend(('--set', f'{key}={value}'))
+    return parse_args(arguments), inputs
+
+
+def equal(left: object, right: object) -> None:
+    if isinstance(left, mx.array) and isinstance(right, mx.array):
+        assert left.dtype == right.dtype
+        if mx.issubdtype(left.dtype, mx.floating):
+            np.testing.assert_allclose(np.asarray(left.astype(mx.float32)), np.asarray(right.astype(mx.float32)),
+                                       rtol=2e-4, atol=3e-6)
+        else:
+            np.testing.assert_array_equal(np.asarray(left), np.asarray(right))
+    elif isinstance(left, dict) and isinstance(right, dict):
+        assert left.keys() == right.keys()
+        for key in left:
+            equal(left[key], right[key])
+    elif isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        assert type(left) is type(right) and len(left) == len(right)
+        for a, b in zip(left, right, strict=True):
+            equal(a, b)
+    else:
+        assert left == right
+
+
+@pytest.mark.parametrize('boundary', [1, 2, 3, 4])
+def test_three_stage_resume_matches_uninterrupted_next_updates(tmp_path: Path, boundary: int) -> None:
+    args, inputs = fixture(tmp_path)
+    args.optimizer = 'muon' if boundary == 3 else 'adamw'
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
+    baseline = load_checkpoint(args.output / 'checkpoints/flow-iql-latest.safetensors')
+    assert baseline['global_updates'] == 5
+    assert baseline['completed_stages'] == ['bc', 'mc', 'joint']
+    args.output = tmp_path / 'resumed'
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'), stop_after_updates=boundary) == 130
+    pending = load_checkpoint(args.output / 'checkpoints/flow-iql-latest.safetensors')
+    assert pending['global_updates'] == boundary
+    args.resume = 'latest'
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
+    actual = load_checkpoint(args.output / 'checkpoints/flow-iql-latest.safetensors')
+    for name in ('model', 'optimizers', 'schedulers', 'ema', 'rng', 'python_rng', 'flow_rng',
+                 'global_updates', 'completed_stages', 'signature', 'weight_version'):
+        equal(baseline[name], actual[name])
+
+
+def test_development_uses_private_streams_and_semantic_complete_action_counts(tmp_path: Path) -> None:
+    from policy.flow_iql import FlowIQLModel
+    from training.flow_iql import bind_data
+    from training.model_setup import configure_model_runtime, model_config
+    from training.runtime import initialize_runtime
+
+    args, inputs = fixture(tmp_path)
+    inputs = replace(inputs, train=(0,), validation=(1,))
+    initialize_runtime(args)
+    model = FlowIQLModel(inputs.vocabulary, model_config(args), seed=args.seed + 1)
+    configure_model_runtime(model, args)
+    data = bind_data(args, inputs, run_hashes=('closed', 'unknown'))
+    key, global_rng, python_rng = mx.array(model.policy.training_key), mx.array(mx.random.state[0]), random.getstate()
+    first = evaluate(model, args, inputs, data)
+    assert first == evaluate(model, args, inputs, data)
+    equal(key, model.policy.training_key)
+    equal(global_rng, mx.random.state[0])
+    assert random.getstate() == python_rng
+    groups = first['groups']
+    assert isinstance(groups, dict)
+    assert groups['all']['decisions'] == groups['all']['decoded_actions'] == 1
+    assert groups['all']['td_count'] == 0
+    assert first['trace_positions'] == 1
+
+
+def test_resource_stop_keeps_committed_update_and_resumes(tmp_path: Path) -> None:
+    from training.memory_guard import GIB, MemoryGuard
+
+    args, inputs = fixture(tmp_path)
+    readings = iter([GIB, GIB, 21 * GIB, 21 * GIB])
+    guard = MemoryGuard(soft_gib=16, hard_gib=20, device='gpu', cleanup=lambda: None,
+                        read_memory=lambda: {'physical_footprint_bytes': next(readings)})
+    ui = TrainingUI()
+    assert train(args, inputs, ui, run_hashes=('closed', 'unknown'), memory_guard=guard) == 75
+    assert not ui.defer_interrupt
+    state = load_checkpoint(args.output / 'checkpoints/flow-iql-latest.safetensors')
+    assert state['global_updates'] == state['update_index'] == 1
+    from cli.status import report
+
+    status = report(args.output)
+    assert '训练阶段：bc' in status and '已提交更新：1' in status
+    assert 'flow-iql-latest.safetensors' in status
+    args.resume = 'latest'
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
+    assert load_checkpoint(args.output / 'checkpoints/flow-iql-latest.safetensors')['global_updates'] == 5
+
+
+def test_reporting_exception_saves_successful_update_before_reraising(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from monitoring.tracking import TrackingRun
+
+    args, inputs = fixture(tmp_path)
+    original = TrackingRun.log
+
+    def broken(self: TrackingRun, metrics: object, *, step: int) -> bool:
+        raise RuntimeError('monitoring unavailable')
+
+    monkeypatch.setattr(TrackingRun, 'log', broken)
+    ui = TrainingUI()
+    with pytest.raises(RuntimeError, match='monitoring unavailable'):
+        train(args, inputs, ui, run_hashes=('closed', 'unknown'))
+    assert not ui.defer_interrupt
+    state = load_checkpoint(args.output / 'checkpoints/flow-iql-latest.safetensors')
+    assert state['global_updates'] == state['update_index'] == state['weight_version'] == 1
+    monkeypatch.setattr(TrackingRun, 'log', original)
+    args.resume = 'latest'
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
+
+
+def test_bf16_three_stage_restore_is_finite_and_preserves_precision(tmp_path: Path) -> None:
+    args, inputs = fixture(tmp_path)
+    args.precision = 'bf16'
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'), stop_after_updates=3) == 130
+    args.resume = 'latest'
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
+    state = load_checkpoint(args.output / 'checkpoints/flow-iql-latest.safetensors')
+    assert state['global_updates'] == 5
+    model, target = state['model'], state['ema']
+    assert isinstance(model, dict) and isinstance(target, dict)
+    arrays = list(model.values()) + list(target['parameters'].values())
+    assert all(isinstance(value, mx.array) and value.dtype == mx.bfloat16
+               and bool(mx.all(mx.isfinite(value))) for value in arrays)
+
+
+def test_changed_data_identity_and_old_checkpoint_are_rejected_without_overwrite(tmp_path: Path) -> None:
+    args, inputs = fixture(tmp_path)
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'), stop_after_updates=1) == 130
+    path = args.output / 'checkpoints/flow-iql-latest.safetensors'
+    content = path.read_bytes()
+    args.resume = 'latest'
+    with pytest.raises(ValueError, match='dataset identity mismatch'):
+        train(args, replace(inputs, fingerprint='changed'), TrainingUI(), run_hashes=('closed', 'unknown'))
+    assert path.read_bytes() == content
+    old = tmp_path / 'old.pt'
+    old.write_bytes(b'old Torch checkpoint')
+    with pytest.raises(ValueError, match='MLX checkpoint'):
+        load_checkpoint(old)
+    assert old.read_bytes() == b'old Torch checkpoint'
+
+
+@pytest.mark.parametrize('stage', ['bc', 'mc', 'joint'])
+def test_restored_state_reproduces_the_live_models_next_update(tmp_path: Path, stage: str) -> None:
+    from policy.flow_iql import FlowIQLModel
+    from training.flow_iql import bind_data, update
+    from training.flow_iql_checkpoint import (
+        Progress,
+        _signature,
+        restore_training_state,
+        save_training_state,
+    )
+    from training.model_setup import configure_model_runtime, model_config
+    from training.optimizers import build_optimizers, build_schedulers
+    from training.runtime import initialize_runtime
+
+    args, inputs = fixture(tmp_path)
+    initialize_runtime(args)
+    model = FlowIQLModel(inputs.vocabulary, model_config(args), seed=args.seed + 1)
+    configure_model_runtime(model, args)
+    optimizers = build_optimizers(model, args, output_heads=model.optimizer_output_heads())
+    schedules = build_schedulers(optimizers, args, 5)
+    data = bind_data(args, inputs, run_hashes=('closed', 'unknown'))
+    batches = [([inputs.trajectories[0]], data.certificates[:1])]
+    target = model.make_q_target(rate=args.iql_ema_rate) if stage == 'joint' else None
+    update(model, optimizers, batches, stage=stage, args=args, ema=target)
+    position = ('bc', 'mc', 'joint').index(stage)
+    progress = Progress(stage_index=position, global_updates=1, update_index=1,
+                        completed_stages=list(('bc', 'mc', 'joint')[:position]))
+    path = tmp_path / 'next-update.safetensors'
+    save_training_state(path, _signature(args, inputs, data, inputs.train), progress, model,
+                        optimizers, schedules, ema=target)
+    expected_metrics = update(model, optimizers, batches, stage=stage, args=args, ema=target)
+    restored = FlowIQLModel(inputs.vocabulary, model_config(args), seed=args.seed + 1)
+    configure_model_runtime(restored, args)
+    restored_optimizers = build_optimizers(restored, args, output_heads=restored.optimizer_output_heads())
+    restored_schedules = build_schedulers(restored_optimizers, args, 5)
+    _, restored_target = restore_training_state(load_checkpoint(path), restored, restored_optimizers,
+                                               restored_schedules, args=args)
+    actual_metrics = update(restored, restored_optimizers, batches, stage=stage, args=args, ema=restored_target)
+    for name in ('flow_loss', 'q_loss', 'v_loss', 'grad_norm'):
+        assert actual_metrics[name] == pytest.approx(expected_metrics[name], rel=2e-4, abs=3e-6)
+    equal(model.parameter_arrays(), restored.parameter_arrays())
+    equal(optimizers[0].state, restored_optimizers[0].state)
+    equal(model.policy.training_key, restored.policy.training_key)
+    if target is not None and restored_target is not None:
+        equal(target.parameter_arrays(), restored_target.parameter_arrays())
+        assert target.metadata() == restored_target.metadata()
+
+
+def test_independent_checkpoint_evaluation_preserves_training_and_counts_full_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.training.test_evaluation_workflow import JournaledGames
+    from training import game_evaluation
+    from training.flow_iql import evaluate_checkpoint
+
+    args, inputs = fixture(tmp_path)
+    inputs = replace(inputs, train=(0,), validation=(1,))
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
+    checkpoint = args.output / 'checkpoints/flow-iql-latest.safetensors'
+    saved = checkpoint.read_bytes()
+    status = (args.output / 'training-status.json').read_bytes()
+    monkeypatch.setattr(game_evaluation, 'prepare_engine', lambda _args: 'fixture-engine')
+    games = JournaledGames([])
+    monkeypatch.setattr(game_evaluation, 'run_games', games.run)
+    ui = TrainingUI()
+    args.checkpoint = Path('latest')
+    assert evaluate_checkpoint(args, inputs, ui, run_hashes=('closed', 'unknown')) == 0
+    assert checkpoint.read_bytes() == saved
+    assert (args.output / 'training-status.json').read_bytes() == status
+    training = json.loads((args.output / 'parameter-report.json').read_text())
+    evaluation = json.loads((args.output / 'evaluation-parameters.json').read_text())
+    for name in ('total_parameters', 'trainable_parameters', 'target_parameters', 'modules'):
+        assert training[name] == evaluation[name]
+    assert evaluation['target_parameters'] > 0
+    assert ui.metadata['parameters'] == evaluation['total_parameters']
+    result = json.loads((args.output / 'checkpoint-evaluation.json').read_text())
+    development = json.loads(Path(result['development']).read_text())
+    assert development['metrics']['decisions'] == development['metrics']['decoded_actions'] == 1

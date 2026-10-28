@@ -5,12 +5,12 @@ import re
 import shutil
 import stat
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
-import torch
+from training.mlx_checkpoint_storage import save
 
-_EPOCH_NAME = re.compile(r'^trace-epoch-(\d{4,})\.pt$')
+_EPOCH_NAME = re.compile(r'^trace-epoch-(\d{4,})\.safetensors$')
 
 
 def _temporary_file(directory: Path, name: str) -> tuple[int, Path]:
@@ -18,22 +18,9 @@ def _temporary_file(directory: Path, name: str) -> tuple[int, Path]:
     return descriptor, Path(filename)
 
 
-def _publish_torch_save(path: Path, state: Any) -> None:
-    descriptor, temporary = _temporary_file(path.parent, path.name)
-    try:
-        with os.fdopen(descriptor, 'wb') as stream:
-            torch.save(state, stream)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
-
-
-def atomic_save_checkpoint(path: Path, state: Any) -> None:
-    """Write one checkpoint and atomically replace its destination."""
-    _publish_torch_save(path, state)
+def atomic_save_checkpoint(path: Path, state: Mapping[str, object]) -> None:
+    """Write one native MLX checkpoint and atomically replace its destination."""
+    save(path, state)
 
 
 def _atomic_copy(source: Path, destination: Path) -> None:
@@ -83,7 +70,7 @@ def save_epoch_snapshot(latest_path: Path, epoch: int, *, keep_last: int = 3) ->
         raise ValueError('epoch must be a positive integer')
     if type(keep_last) is not int or keep_last < 1:
         raise ValueError('keep_last must be a positive integer')
-    destination = latest_path.parent / f'trace-epoch-{epoch:04d}.pt'
+    destination = latest_path.parent / f'trace-epoch-{epoch:04d}.safetensors'
     _atomic_copy(latest_path, destination)
     _prune_epoch_snapshots(latest_path.parent, keep_last)
     return destination
@@ -97,7 +84,7 @@ def save_evaluation_snapshot(latest_path: Path, *, epoch: int, round_index: int,
         if type(value) is not int or value < minimum:
             raise ValueError(f'{name} must be an integer >= {minimum}')
     destination = latest_path.parent / (
-        f'trace-eval-epoch-{epoch:04d}-round-{round_index:04d}-step-{global_step:08d}.pt')
+        f'trace-eval-epoch-{epoch:04d}-round-{round_index:04d}-step-{global_step:08d}.safetensors')
     try:
         existing = destination.lstat()
     except FileNotFoundError:

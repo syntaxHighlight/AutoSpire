@@ -1,4 +1,4 @@
-"""Read-only training summaries, without loading Torch, models, or game engines."""
+"""Read-only training summaries, without loading model runtimes or game engines."""
 
 from pathlib import Path
 
@@ -18,9 +18,29 @@ def report(output: Path) -> str:
     latest = epochs[-1] if isinstance(epochs, list) and epochs else {}
     if not isinstance(latest, dict):
         latest = {}
-    checkpoint_path = output / "checkpoints" / "trace-latest.pt"
+    native_checkpoint = output / 'checkpoints' / 'flow-iql-latest.safetensors'
+    checkpoint_path = native_checkpoint if native_checkpoint.is_file() else output / 'checkpoints' / 'trace-latest.pt'
     checkpoint = str(checkpoint_path) if checkpoint_path.is_file() else "未记录"
     lines = [f"训练目录：{output}"]
+    progress = read_json(output / 'flow-iql-progress.json')
+    flow = read_json(output / 'flow-iql-report.json')
+    if progress or flow:
+        lines.extend([f"训练阶段：{progress.get('stage', 'complete' if flow else '未记录')}",
+                      f"工作流状态：{progress.get('phase', 'complete' if flow else '未记录')}",
+                      f"已提交更新：{progress.get('global_updates', flow.get('global_updates', 0))}"])
+        latest_update = progress.get('latest_update')
+        if not isinstance(latest_update, dict):
+            updates = flow.get('updates')
+            latest_update = updates[-1] if isinstance(updates, list) and updates else {}
+        if isinstance(latest_update, dict):
+            for key, label in (('flow_loss', 'Flow loss'), ('q_loss', 'Q loss'), ('v_loss', 'V loss'),
+                               ('decisions', '决策数'), ('trace_positions', 'Trace 位置'),
+                               ('trajectories', '轨迹数'), ('candidate_states', '候选状态数')):
+                if key in latest_update:
+                    lines.append(f"{label}：{_metric(latest_update[key])}")
+        game_evaluation = read_json(output / 'flow-iql-evaluation.json')
+        if game_evaluation:
+            epochs = [dict(epoch=game_evaluation.get('epoch'), autonomous_evaluation=game_evaluation)]
     if status:
         lines.extend([f"最后记录阶段：{status.get('stage', '未记录')}",
                       f"状态更新时间：{status.get('updated_at', '未记录')}",
