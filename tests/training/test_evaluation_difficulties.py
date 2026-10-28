@@ -5,15 +5,15 @@ import random
 from collections.abc import Callable
 from pathlib import Path
 
+import mlx.core as mx
 import pytest
-import torch
 
 import training.game_evaluation as game_evaluation
 from cli.status import report as status_report
 from monitoring.terminal import TrainingUI
-from policy.scene_trace import SceneTracePolicy
+from policy.mlx_model import MLXPolicy
+from tests.training.test_autonomous_evaluation import mlx_global_key, mlx_policy
 from tests.training.test_autonomous_metrics import RecordingTracking, metric_report
-from tests.training.test_value_training import _case
 from training.config import parse_args, resolved_config
 from training.evaluation import EvaluationConfig, EvaluationReport, GameResult
 from training.monitoring import log_evaluation_progress, log_evaluation_summary
@@ -70,12 +70,12 @@ def test_suite_reuses_individual_destinations_and_reports_separate_metrics(
     (tmp_path / 'trace-manifest.json').write_text(json.dumps({'runs': []}))
     args = parse_args(['--set', f'data.dataset={tmp_path}',
                        '--set', f'output.directory={tmp_path}'])
-    model, _ = _case()
+    model = mlx_policy()
     paths: dict[int, Path] = {}
     visits: list[int] = []
     progress_difficulties: list[int] = []
 
-    def fake_evaluate(model: SceneTracePolicy, config: EvaluationConfig, *, engine: Path,
+    def fake_evaluate(model: MLXPolicy, config: EvaluationConfig, *, engine: Path,
                       output_dir: Path, checkpoint_identity: str,
                       training_seed_hashes: frozenset[str], training_player_groups: frozenset[str],
                       engine_identity: str | None = None,
@@ -122,16 +122,17 @@ def test_interrupted_difficulty_restores_training_randomness_and_mode(
     args = parse_args(['--set', f'data.dataset={tmp_path}',
                        '--set', f'output.directory={tmp_path}',
                        '--set', 'evaluation.ascensions=[0,5,10]'])
-    model, _ = _case()
+    model = mlx_policy()
     model.train()
-    python_rng, torch_rng = random.getstate(), torch.get_rng_state()
+    python_rng = random.getstate()
+    mlx_rng = mlx_global_key()
     visited: list[int] = []
 
-    def interrupted(model: SceneTracePolicy, config: EvaluationConfig,
+    def interrupted(model: MLXPolicy, config: EvaluationConfig,
                     **kwargs: object) -> EvaluationReport:
         visited.append(config.ascension)
         random.random()
-        torch.rand(1)
+        mx.eval(mx.random.uniform())
         model.eval()
         if config.ascension == 5:
             raise KeyboardInterrupt
@@ -143,7 +144,24 @@ def test_interrupted_difficulty_restores_training_randomness_and_mode(
                                   epoch=1, engine_identity='native')
     assert visited == [0, 5]
     assert model.training
-    assert random.getstate() == python_rng and torch.equal(torch.get_rng_state(), torch_rng)
+    assert random.getstate() == python_rng
+    assert bool(mx.array_equal(mlx_global_key(), mlx_rng))
+
+
+@pytest.mark.parametrize('dtype', [mx.float32, mx.bfloat16])
+def test_model_identity_binds_parameter_bytes_and_excludes_random_streams(dtype: mx.Dtype) -> None:
+    model = mlx_policy()
+    model.set_dtype(dtype)
+    identity = game_evaluation.model_identity(model)
+    model.commit_training_key(mx.random.key(8271))
+    mx.eval(mx.random.uniform())
+    random.random()
+    assert game_evaluation.model_identity(model) == identity
+    weights = model.parameter_arrays()
+    name = next(iter(weights))
+    model.load_weights([(key, value + 1 if key == name else value)
+                        for key, value in weights.items()])
+    assert game_evaluation.model_identity(model) != identity
 
 
 def test_monitoring_and_status_keep_difficulties_separate(tmp_path: Path) -> None:

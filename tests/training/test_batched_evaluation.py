@@ -9,6 +9,7 @@ from concurrent.futures import wait as wait_for_futures
 from dataclasses import asdict, replace
 from pathlib import Path
 
+import mlx.core as mx
 import pytest
 
 import training.evaluation as evaluation
@@ -16,9 +17,10 @@ import training.game_evaluation as game_evaluation
 from game.actions import ActionSpace
 from game.observation import Observation
 from monitoring.terminal import TrainingUI
-from policy.scene_trace import PolicySession, SceneTracePolicy
-from tests.training.test_autonomous_evaluation import Engines, Model
-from tests.training.test_value_training import _case
+from policy.greedy import GREEDY_TIE_BREAK_VERSION
+from policy.mlx_model import MLXPolicy
+from policy.mlx_session import PolicySession
+from tests.training.test_autonomous_evaluation import Engines, Model, mlx_policy
 from training.config import parse_args, resolved_config
 from training.evaluation import (
     EvaluationConfig,
@@ -259,7 +261,7 @@ def test_ready_decisions_are_batched_and_commands_return_to_their_games(
         'batch_wait_ms': 0.0,
         'decision_mode': config.decision_mode,
         'sampling_seed_policy': 'sha256-config-seed-game-key-v1',
-        **({'greedy_tie_break': evaluation.GREEDY_TIE_BREAK_VERSION} if not sample else {}),
+        **({'greedy_tie_break': GREEDY_TIE_BREAK_VERSION} if not sample else {}),
     }
 
 
@@ -297,18 +299,19 @@ def test_native_evaluation_uses_batch_sessions_inherited_precision_and_stable_se
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sample: bool,
 ) -> None:
     created: list[PolicySession] = []
+    seeds: list[int] = []
 
     class RecordingSession(PolicySession):
-        def __init__(self, model: SceneTracePolicy, *, precision: str | None = None,
-                     seed: int = 0) -> None:
-            super().__init__(model, precision=precision, seed=seed)
+        def __init__(self, model: MLXPolicy, *, seed: int = 0) -> None:
+            super().__init__(model, seed=seed)
             created.append(self)
+            seeds.append(seed)
 
     monkeypatch.setattr(evaluation, 'PolicySession', RecordingSession)
     monkeypatch.setattr(evaluation, 'wait', _all_ready)
     engines = Engines(barrier=threading.Barrier(2))
-    model, _ = _case()
-    model.inference_precision = 'bf16'
+    model = mlx_policy()
+    model.set_dtype(mx.bfloat16)
     config = EvaluationConfig(characters=('IRONCLAD',), games_per_character=2, workers=2,
                               decision_mode='sample' if sample else 'greedy')
     report = evaluate_games(model, config, engine=Path('fake'), output_dir=tmp_path,
@@ -317,8 +320,8 @@ def test_native_evaluation_uses_batch_sessions_inherited_precision_and_stable_se
                             engine_factory=engines.create)
     assert report.complete
     assert len(created) == 2
-    assert all(session.precision == 'bf16' and session.history_length > 0 for session in created)
-    assert [session.generator.initial_seed() for session in created] == [
+    assert all(session.history_length == 2 and session.event_count == 4 for session in created)
+    assert seeds == [
         evaluation_session_seed(config, job) for job in evaluation_games(config)]
     saved = json.loads((tmp_path / 'evaluation.json').read_text())
     assert saved['execution']['precision'] == 'bf16'
@@ -326,6 +329,29 @@ def test_native_evaluation_uses_batch_sessions_inherited_precision_and_stable_se
         assert 'greedy_tie_break' not in saved['execution']
     else:
         assert saved['execution']['greedy_tie_break'] == 'public-command-v1'
+
+
+@pytest.mark.parametrize('sample', [False, True])
+def test_mlx_game_actions_are_stable_across_worker_and_batch_settings(
+    tmp_path: Path, sample: bool,
+) -> None:
+    model = mlx_policy()
+    config = EvaluationConfig(characters=('IRONCLAD',), games_per_character=2,
+                              decision_mode='sample' if sample else 'greedy', workers=1,
+                              batch_size=1)
+    serial, concurrent = Engines(), Engines(barrier=threading.Barrier(2))
+    for name, engines, settings in (
+        ('serial', serial, config),
+        ('concurrent', concurrent, replace(config, workers=2, batch_size=2, batch_wait_ms=2.)),
+    ):
+        report = evaluate_games(
+            model, settings, engine=Path('fake'), output_dir=tmp_path / name,
+            checkpoint_identity='checkpoint', engine_identity='fixture',
+            training_seed_hashes=frozenset(), training_player_groups=frozenset(),
+            engine_factory=engines.create)
+        assert report.complete and all(result.actions == 2 for result in report.results)
+    assert {client.seed: client.commands for client in serial.clients} == {
+        client.seed: client.commands for client in concurrent.clients}
 
 
 def test_resume_accepts_new_batch_capacity_and_keeps_completed_games(tmp_path: Path) -> None:
@@ -360,8 +386,8 @@ def test_resume_accepts_new_batch_capacity_and_keeps_completed_games(tmp_path: P
 
 
 def test_resume_normalizes_inherited_and_explicit_effective_precision(tmp_path: Path) -> None:
-    model, _ = _case()
-    model.inference_precision = 'bf16'
+    model = mlx_policy()
+    model.set_dtype(mx.bfloat16)
     engines = Engines()
     inherited = EvaluationConfig(characters=('IRONCLAD',), games_per_character=2)
 
@@ -393,11 +419,11 @@ def test_game_evaluation_destination_uses_resolved_precision(
     (tmp_path / 'trace-manifest.json').write_text(json.dumps({'runs': []}))
     args = parse_args(['--set', f'data.dataset={tmp_path}',
         '--set', f'output.directory={tmp_path}'])
-    model, _ = _case()
-    model.inference_precision = 'bf16'
+    model = mlx_policy()
+    model.set_dtype(mx.bfloat16)
     requested: list[str] = []
 
-    def fake_evaluate(model: SceneTracePolicy, config: EvaluationConfig, *, engine: Path,
+    def fake_evaluate(model: MLXPolicy, config: EvaluationConfig, *, engine: Path,
                       output_dir: Path, checkpoint_identity: str,
                       training_seed_hashes: frozenset[str], training_player_groups: frozenset[str],
                       engine_identity: str | None = None,
@@ -414,7 +440,7 @@ def test_game_evaluation_destination_uses_resolved_precision(
     assert explicit['suite'] == inherited['suite']
     assert explicit['results_path'] == inherited['results_path']
     args.eval_precision = 'inherit'
-    model.inference_precision = 'fp32'
+    model.set_dtype(mx.float32)
     changed = game_evaluation.run_games(args, model, ui, epoch=1, engine_identity='native')
     assert changed['suite'] != inherited['suite']
     assert changed['results_path'] != inherited['results_path']

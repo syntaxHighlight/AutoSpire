@@ -10,6 +10,7 @@ import fcntl
 import hashlib
 import json
 import os
+import random
 import shutil
 import threading
 import time
@@ -22,7 +23,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterator, Literal, Protocol
 
-import torch
+import mlx.core as mx
 
 from game.actions import ActionSpace
 from game.automatic import MAX_AUTOMATIC_STEPS, AdvanceResult, advance, automatic_command
@@ -31,7 +32,8 @@ from game.observation import Observation, ObservationAdapter
 from game.runtime import RUNTIME_MANIFEST_VERSION, runtime_files
 from game.wire import ProtocolError, decision_response
 from policy.greedy import GREEDY_TIE_BREAK_VERSION
-from policy.scene_trace import PolicySession, SceneTracePolicy
+from policy.mlx_model import MLXPolicy
+from policy.mlx_session import PolicySession
 
 CHARACTERS = ('IRONCLAD', 'SILENT', 'REGENT', 'NECROBINDER', 'DEFECT')
 _EVALUATION_VERSION = 'autospire-autonomous-evaluation-v3'
@@ -94,7 +96,8 @@ BatchDecision = Callable[
 
 
 class EvaluationPolicy(Protocol):
-    training: bool
+    @property
+    def training(self) -> bool: ...
 
     def eval(self) -> object: ...
     def train(self, mode: bool = True) -> object: ...
@@ -224,12 +227,58 @@ def resolve_evaluation_config(config: EvaluationConfig, model: EvaluationPolicy)
     """Resolve inherited policy settings before fingerprinting an evaluation."""
     precision: str = config.precision
     if precision == 'inherit':
-        precision = model.inference_precision if isinstance(model, SceneTracePolicy) else 'fp32'
+        precision = 'fp32'
+        if isinstance(model, MLXPolicy):
+            dtypes = {value.dtype for value in model.parameter_arrays().values()
+                      if mx.issubdtype(value.dtype, mx.floating)}
+            if dtypes == {mx.bfloat16}:
+                precision = 'bf16'
+            elif dtypes != {mx.float32}:
+                raise ValueError('inherited evaluation weights must be uniformly fp32 or bf16')
     if precision == 'fp32':
         return replace(config, precision='fp32')
     if precision == 'bf16':
         return replace(config, precision='bf16')
     raise ValueError('effective evaluation precision must be fp32 or bf16')
+
+
+@contextmanager
+def evaluation_context(model: EvaluationPolicy, *, precision: str | None = None) -> Iterator[None]:
+    """Pause training mode and isolate evaluation's precision and random streams.
+
+    Explicit precision temporarily replaces MLX arrays while the coordinating
+    thread owns the paused model. Restore the original arrays, rather than cast
+    back, so BF16 rounding cannot change a training checkpoint or stale sessions.
+    """
+    python_rng = random.getstate()
+    # MLX annotates its read-only random-state sentinel as object. Validate
+    # its one-key boundary rather than shadowing the sentinel during restore.
+    raw_key: object = getattr(mx.random.state, '__getitem__')(0)
+    if not isinstance(raw_key, mx.array) or raw_key.shape != (2,) or raw_key.dtype != mx.uint32:
+        raise RuntimeError('unsupported MLX global random state')
+    global_key = mx.array(raw_key)
+    mx.eval(global_key)
+    was_training = model.training
+    weights = model.parameter_arrays() if isinstance(model, MLXPolicy) else None
+    try:
+        if isinstance(model, MLXPolicy) and weights is not None and precision is not None:
+            dtype = mx.bfloat16 if precision == 'bf16' else mx.float32
+            model.load_weights([(name, value.astype(dtype) if mx.issubdtype(value.dtype, mx.floating)
+                                 and value.dtype != dtype else value)
+                                for name, value in weights.items()])
+        model.eval()
+        yield
+    finally:
+        try:
+            if isinstance(model, MLXPolicy) and weights is not None:
+                model.load_weights(list(weights.items()))
+            model.train(was_training)
+        finally:
+            random.setstate(python_rng)
+            high, low = global_key[0].item(), global_key[1].item()
+            if not isinstance(high, int) or not isinstance(low, int):
+                raise RuntimeError('invalid MLX global random key')
+            mx.random.seed((high << 32) | low)
 
 
 def evaluation_session_seed(config: EvaluationConfig, game: EvaluationGame) -> int:
@@ -434,8 +483,8 @@ def _native_engine(engine: Path, timeout: float) -> EvaluationEngine:
 
 
 def _native_session(model: EvaluationPolicy) -> OnlineSession:
-    if not isinstance(model, SceneTracePolicy):
-        raise TypeError('autonomous evaluation requires a SceneTracePolicy')
+    if not isinstance(model, MLXPolicy):
+        raise TypeError('autonomous evaluation requires an MLXPolicy')
     return PolicySession(model)
 
 
@@ -495,21 +544,46 @@ def evaluate_games(
     seeds. All in-flight engines are closed before interruption propagates. The
     caller's training/evaluation mode is restored even on failure.
     """
+    effective_config = resolve_evaluation_config(config, model)
+    with evaluation_context(model, precision=effective_config.precision):
+        return _evaluate_games(
+            model, config, engine=engine, output_dir=output_dir,
+            checkpoint_identity=checkpoint_identity, training_seed_hashes=training_seed_hashes,
+            training_player_groups=training_player_groups, on_progress=on_progress,
+            engine_identity=engine_identity, engine_factory=engine_factory,
+            session_factory=session_factory, batch_decision=batch_decision)
+
+
+def _evaluate_games(
+    model: EvaluationPolicy,
+    config: EvaluationConfig,
+    *,
+    engine: Path,
+    output_dir: Path,
+    checkpoint_identity: str,
+    training_seed_hashes: frozenset[str],
+    training_player_groups: frozenset[str],
+    on_progress: Callable[[EvaluationReport], None] | None,
+    engine_identity: str | None,
+    engine_factory: Callable[[Path, float], EvaluationEngine],
+    session_factory: Callable[[EvaluationPolicy], OnlineSession],
+    batch_decision: BatchDecision | None,
+) -> EvaluationReport:
     if not checkpoint_identity:
         raise ValueError('evaluation requires a frozen checkpoint identity')
     effective_config = resolve_evaluation_config(config, model)
     precision = effective_config.precision
-    execution = {
+    execution: dict[str, object] = {
         'precision': precision,
-        'compile_targets': list(model.compilation_targets)
-        if isinstance(model, SceneTracePolicy) else [],
+        'compile_targets': [],
         'batch_size': config.batch_size,
         'batch_wait_ms': config.batch_wait_ms,
         'decision_mode': config.decision_mode,
         'sampling_seed_policy': 'sha256-config-seed-game-key-v1',
     }
-    if isinstance(model, SceneTracePolicy):
-        execution['scene_attention'] = model.scene.attention_backend
+    if isinstance(model, MLXPolicy):
+        execution['scene_attention'] = 'mlx-sdpa'
+        execution['runtime'] = 'mlx'
     if config.decision_mode == 'greedy':
         execution['greedy_tie_break'] = GREEDY_TIE_BREAK_VERSION
     decide = batch_decision or (_native_batch if session_factory is _native_session
@@ -554,8 +628,6 @@ def evaluate_games(
         registry = _Engines()
         executor = ThreadPoolExecutor(max_workers=config.workers, thread_name_prefix='evaluation')
         futures: dict[Future[_Boundary], _RunningGame] = {}
-        was_training = model.training
-        model.eval()
 
         def launch(game: _RunningGame) -> _Boundary:
             client = engine_factory(engine, config.engine_timeout)
@@ -567,10 +639,9 @@ def evaluate_games(
 
         def session(job: EvaluationGame) -> OnlineSession:
             if session_factory is _native_session:
-                if not isinstance(model, SceneTracePolicy):
-                    raise TypeError('autonomous evaluation requires a SceneTracePolicy')
-                return PolicySession(model, precision=precision,
-                                     seed=evaluation_session_seed(config, job))
+                if not isinstance(model, MLXPolicy):
+                    raise TypeError('autonomous evaluation requires an MLXPolicy')
+                return PolicySession(model, seed=evaluation_session_seed(config, job))
             return session_factory(model)
 
         def finish(game: _RunningGame, outcome: Outcome, error: str | None = None) -> None:
@@ -581,117 +652,113 @@ def evaluate_games(
             publish()
 
         try:
-            with torch.inference_mode():
-                while pending or futures:
-                    while pending and len(futures) < config.workers:
-                        job = pending.popleft()
-                        game = _RunningGame(job, session(job))
-                        futures[executor.submit(launch, game)] = game
-                    done, waiting = wait(futures, timeout=0.1, return_when=FIRST_COMPLETED)
-                    if (done and waiting and config.batch_wait_ms > 0
-                            and len(done) < config.batch_size):
-                        # Give other in-flight engines one bounded opportunity to
-                        # join this wave; never wait for a full inference batch.
-                        additional, _ = wait(waiting, timeout=config.batch_wait_ms / 1000,
-                                             return_when=ALL_COMPLETED)
-                        done |= additional
-                    ready: list[tuple[_RunningGame, Observation, ActionSpace]] = []
-                    for future in sorted(done, key=lambda item: futures[item].job.key):
-                        game = futures.pop(future)
-                        try:
-                            boundary = future.result()
-                        except EngineError as error:
-                            outcome: Outcome = ('timeout' if 'timed out' in str(error).lower()
-                                                else 'engine_error')
-                            detail = (game.timeout_error('engine_request_timeout', config, str(error))
-                                      if outcome == 'timeout' else str(error))
-                            finish(game, outcome, detail)
+            while pending or futures:
+                while pending and len(futures) < config.workers:
+                    job = pending.popleft()
+                    game = _RunningGame(job, session(job))
+                    futures[executor.submit(launch, game)] = game
+                done, waiting = wait(futures, timeout=0.1, return_when=FIRST_COMPLETED)
+                if (done and waiting and config.batch_wait_ms > 0
+                        and len(done) < config.batch_size):
+                    # Give other in-flight engines one bounded opportunity to
+                    # join this wave; never wait for a full inference batch.
+                    additional, _ = wait(waiting, timeout=config.batch_wait_ms / 1000,
+                                         return_when=ALL_COMPLETED)
+                    done |= additional
+                ready: list[tuple[_RunningGame, Observation, ActionSpace]] = []
+                for future in sorted(done, key=lambda item: futures[item].job.key):
+                    game = futures.pop(future)
+                    try:
+                        boundary = future.result()
+                    except EngineError as error:
+                        outcome: Outcome = ('timeout' if 'timed out' in str(error).lower()
+                                            else 'engine_error')
+                        detail = (game.timeout_error('engine_request_timeout', config, str(error))
+                                  if outcome == 'timeout' else str(error))
+                        finish(game, outcome, detail)
+                        continue
+                    except (OSError, ProtocolError, ValueError) as error:
+                        finish(game, 'engine_error', str(error))
+                        continue
+                    if boundary.automatic is not None:
+                        # The collector omits automatic origins from policy
+                        # history. Keep every native transition for progress
+                        # statistics while exposing only external decisions
+                        # to the online policy session.
+                        for step in boundary.automatic.steps:
+                            game.observe(step.before)
+                            game.record_command(step.command, source='automatic')
+                            game.observe(step.after)
+                        game.native_actions += len(boundary.automatic.steps)
+                        if (boundary.automatic.stop == 'no_progress'
+                                or not boundary.automatic.steps
+                                and boundary.automatic.stop != 'pending'):
+                            finish(game, 'engine_error', 'automatic advance made no progress')
                             continue
-                        except (OSError, ProtocolError, ValueError) as error:
-                            finish(game, 'engine_error', str(error))
+                    raw = boundary.state
+                    game.observe(raw)
+                    if raw.get('decision') == 'game_over':
+                        if type(raw.get('victory')) is not bool:
+                            finish(game, 'engine_error', 'terminal observation lacks victory')
+                        else:
+                            finish(game, 'victory' if raw['victory'] else 'death')
+                        continue
+                    if game.native_actions >= config.max_actions:
+                        finish(game, 'timeout', game.timeout_error('action_budget', config))
+                        continue
+                    if time.monotonic() - game.started >= config.max_seconds:
+                        finish(game, 'timeout', game.timeout_error('time_budget', config))
+                        continue
+                    client = game.engine
+                    assert client is not None
+                    try:
+                        automatic = automatic_command(raw)
+                    except (ProtocolError, ValueError) as error:
+                        finish(game, 'engine_error', str(error))
+                        continue
+                    if automatic is not None:
+                        if (boundary.automatic is not None
+                                and boundary.automatic.stop == 'pending'):
+                            # A pending native operation can legitimately
+                            # prevent advance from executing its sole public
+                            # confirmation. Submit that confirmation through
+                            # the ordinary action channel; it remains absent
+                            # from retained policy history, like collection.
+                            game.native_actions += 1
+                            game.record_command(automatic, source='automatic')
+                            futures[executor.submit(_request, client, automatic)] = game
                             continue
-                        if boundary.automatic is not None:
-                            # The collector omits automatic origins from policy
-                            # history. Keep every native transition for progress
-                            # statistics while exposing only external decisions
-                            # to the online policy session.
-                            for step in boundary.automatic.steps:
-                                game.observe(step.before)
-                                game.record_command(step.command, source='automatic')
-                                game.observe(step.after)
-                            game.native_actions += len(boundary.automatic.steps)
-                            if (boundary.automatic.stop == 'no_progress'
-                                    or not boundary.automatic.steps
-                                    and boundary.automatic.stop != 'pending'):
-                                finish(game, 'engine_error', 'automatic advance made no progress')
-                                continue
-                        raw = boundary.state
-                        game.observe(raw)
-                        if raw.get('decision') == 'game_over':
-                            if type(raw.get('victory')) is not bool:
-                                finish(game, 'engine_error', 'terminal observation lacks victory')
-                            else:
-                                finish(game, 'victory' if raw['victory'] else 'death')
-                            continue
-                        if game.native_actions >= config.max_actions:
-                            finish(game, 'timeout', game.timeout_error('action_budget', config))
-                            continue
-                        if time.monotonic() - game.started >= config.max_seconds:
-                            finish(game, 'timeout', game.timeout_error('time_budget', config))
-                            continue
+                        budget = min(MAX_AUTOMATIC_STEPS,
+                                     config.max_actions - game.native_actions)
+                        futures[executor.submit(_advance, client, raw, budget)] = game
+                        continue
+                    # The real observation and this game's generated actions are
+                    # the only history. There is no demonstration/teacher path.
+                    observation = ObservationAdapter(game_build='24724944',
+                                                     ascension=config.ascension).encode(raw)
+                    space = ActionSpace.from_response(raw)
+                    ready.append((game, observation, space))
+                for offset in range(0, len(ready), config.batch_size):
+                    batch = ready[offset:offset + config.batch_size]
+                    actions = decide([game.session for game, _, _ in batch],
+                                     [observation for _, observation, _ in batch],
+                                     [space for _, _, space in batch],
+                                     config.decision_mode == 'sample')
+                    if len(actions) != len(batch):
+                        raise ProtocolError('batch policy result count mismatch')
+                    for (game, _, space), tokens in zip(batch, actions, strict=True):
                         client = game.engine
                         assert client is not None
-                        try:
-                            automatic = automatic_command(raw)
-                        except (ProtocolError, ValueError) as error:
-                            finish(game, 'engine_error', str(error))
-                            continue
-                        if automatic is not None:
-                            if (boundary.automatic is not None
-                                    and boundary.automatic.stop == 'pending'):
-                                # A pending native operation can legitimately
-                                # prevent advance from executing its sole public
-                                # confirmation. Submit that confirmation through
-                                # the ordinary action channel; it remains absent
-                                # from retained policy history, like collection.
-                                game.native_actions += 1
-                                game.record_command(automatic, source='automatic')
-                                futures[executor.submit(_request, client, automatic)] = game
-                                continue
-                            budget = min(MAX_AUTOMATIC_STEPS,
-                                         config.max_actions - game.native_actions)
-                            futures[executor.submit(_advance, client, raw, budget)] = game
-                            continue
-                        # The real observation and this game's generated actions are
-                        # the only history. There is no demonstration/teacher path.
-                        observation = ObservationAdapter(game_build='24724944',
-                                                         ascension=config.ascension).encode(raw)
-                        space = ActionSpace.from_response(raw)
-                        ready.append((game, observation, space))
-                    for offset in range(0, len(ready), config.batch_size):
-                        batch = ready[offset:offset + config.batch_size]
-                        actions = decide([game.session for game, _, _ in batch],
-                                         [observation for _, observation, _ in batch],
-                                         [space for _, _, space in batch],
-                                         config.decision_mode == 'sample')
-                        if len(actions) != len(batch):
-                            raise ProtocolError('batch policy result count mismatch')
-                        for (game, _, space), tokens in zip(batch, actions, strict=True):
-                            client = game.engine
-                            assert client is not None
-                            command = space.command(tokens, revision=space.revision)
-                            game.actions += 1
-                            game.native_actions += 1
-                            game.record_command(command, source='policy')
-                            futures[executor.submit(_request, client, command)] = game
+                        command = space.command(tokens, revision=space.revision)
+                        game.actions += 1
+                        game.native_actions += 1
+                        game.record_command(command, source='policy')
+                        futures[executor.submit(_request, client, command)] = game
         finally:
             # Closing pipes wakes transport receivers; a client still in its
             # constructor registers into a stopped registry and closes itself.
             try:
                 registry.close()
             finally:
-                try:
-                    executor.shutdown(wait=True, cancel_futures=True)
-                finally:
-                    model.train(was_training)
+                executor.shutdown(wait=True, cancel_futures=True)
         return report()
