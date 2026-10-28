@@ -1,6 +1,6 @@
 """CPU array layout kernels with an explicitly selected optional Numba backend.
 
-Only numerical arrays cross the compilation boundary. Torch tensors, references,
+Only numerical arrays cross the compilation boundary. References,
 vocabulary objects and scene dictionaries stay in their normal Python callers.
 """
 

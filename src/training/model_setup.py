@@ -24,7 +24,7 @@ def model_config(args: argparse.Namespace) -> MLXPolicyConfig:
 
 
 def configure_model_runtime(model: Module, args: argparse.Namespace) -> None:
-    """Apply precision to the full online/target model and Scene batching budgets.
+    """Keep FP32 masters and select online/target backbone compute precision.
 
     Invoke before creating optimizer state or restoring a checkpoint. This does
     not seed RNGs, capture a compiled graph, or change saved model dimensions.
@@ -39,7 +39,8 @@ def configure_model_runtime(model: Module, args: argparse.Namespace) -> None:
         if type(value) is not int or not isinstance(value, int) or value < 1:
             raise ValueError(f'{name} must be a positive integer')
         setattr(policy, name, value)
-    model.set_dtype(mx.float32 if args.precision == 'fp32' else mx.bfloat16)
+    model.set_dtype(mx.float32)
+    policy.set_compute_dtype(mx.float32 if args.precision == 'fp32' else mx.bfloat16)
 
 
 def parameter_report(model: Module, optimizers: list[Optimizer], *,

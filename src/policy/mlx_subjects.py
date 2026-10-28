@@ -15,6 +15,7 @@ from encoding.owner_layout import CONTENT_RELATIONS, OwnerLayout
 from encoding.scene_input import ATTACHMENT_RELATIONS, SceneInput, SceneRecord
 from game.observation import ProtocolError
 from game.wire import Availability
+from policy.mlx_precision import embedding_weight
 
 ATTACHMENTS = tuple(ATTACHMENT_RELATIONS)
 _OWNERS = {'power': {'player', 'enemy', 'pet'}, 'card_effect': {'card'}, 'intent': {'enemy'}}
@@ -48,7 +49,9 @@ class SubjectEncoder(Module):
         completed = fields
         for level in layout.levels:
             indices = mx.array(level.indices.astype(np.int32))
-            values = fields[indices]
+            # Repeated owners require additive scatter. Accumulate messages in
+            # FP32 so BF16 atomic ordering does not change the rounded entity.
+            values = fields[indices].astype(mx.float32)
             for kind, children, owners in zip(ATTACHMENTS, level.child_indices,
                                               level.child_owners, strict=True):
                 if len(children):
@@ -65,14 +68,14 @@ class SubjectEncoder(Module):
         candidates = np.zeros(len(scene.references), dtype=np.int32)
         candidates[relation.candidate_indices] = 1
         subjects = completed + self.candidate(mx.array(candidates))
-        result = subjects
+        result = subjects.astype(mx.float32)
         for kind, sources, targets in zip(CONTENT_RELATIONS, relation.content_sources,
                                            relation.content_targets, strict=True):
             if not len(sources):
                 continue
             unique, inverse, counts = np.unique(targets, return_inverse=True, return_counts=True)
             messages = self.content[kind](subjects[mx.array(sources.astype(np.int32))])
-            aggregate = mx.zeros((len(unique), fields.shape[-1]), dtype=messages.dtype)
+            aggregate = mx.zeros((len(unique), fields.shape[-1]), dtype=mx.float32)
             aggregate = aggregate.at[mx.array(inverse.astype(np.int32))].add(messages)
             quantities = mx.array(counts.astype(np.float32))
             metadata = self.numbers(quantities, mx.zeros_like(quantities, dtype=mx.int32))
@@ -82,7 +85,7 @@ class SubjectEncoder(Module):
             coordinates = mx.array(relation.map_coordinates.astype(np.float32))
             numbers = self.numbers(coordinates, mx.zeros_like(coordinates, dtype=mx.int32)).reshape(len(coordinates), -1)
             messages = self.map_destination(numbers)
-            aggregate = mx.zeros((len(unique), fields.shape[-1]), dtype=messages.dtype)
+            aggregate = mx.zeros((len(unique), fields.shape[-1]), dtype=mx.float32)
             aggregate = aggregate.at[mx.array(inverse.astype(np.int32))].add(messages)
             quantities = mx.array(counts.astype(np.float32))
             metadata = self.numbers(quantities, mx.zeros_like(quantities, dtype=mx.int32))
@@ -92,7 +95,7 @@ class SubjectEncoder(Module):
         roots = np.concatenate([scene.record_indices, scene.map_indices])
         main = set(layout.main_indices.tolist())
         kept = [int(index) for index in roots if int(index) in main]
-        return result[mx.array(kept)], tuple(scene.references[index] for index in kept)
+        return result[mx.array(kept)].astype(fields.dtype), tuple(scene.references[index] for index in kept)
 
     def encode_arrays(self, scene: ArraySceneInput, fields: mx.array,
                       required_refs: Collection[str], relations: tuple[str, ...]
@@ -172,7 +175,7 @@ class SubjectEncoder(Module):
             return value
 
         roots = np.concatenate([np.asarray(scene.record_indices), np.asarray(scene.map_indices)]).tolist()
-        subjects = {index: complete(index) + self.candidate.weight[int(index in candidates)]
+        subjects = {index: complete(index) + embedding_weight(self.candidate)[int(index in candidates)]
                     for index in roots}
         result = dict(subjects)
         for kind, edges in content.items():
@@ -252,7 +255,7 @@ class SubjectEncoder(Module):
 
         roots = (*scene.records, *scene.map_block.records)
         completed = {record.entity.ref: complete(record) for record in roots}
-        subjects = {ref: value + self.candidate.weight[int(ref in candidates)]
+        subjects = {ref: value + embedding_weight(self.candidate)[int(ref in candidates)]
                     for ref, value in completed.items()}
         result = dict(subjects)
         for kind, edges in content.items():

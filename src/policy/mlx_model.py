@@ -29,6 +29,7 @@ from policy.mlx_config import MODEL_VERSION, MLXPolicyConfig
 from policy.mlx_crystal import COORDINATE_ROLES, crystal_actions
 from policy.mlx_flow import ActionLayout, FlowHead, FlowNoise, endpoint_loss
 from policy.mlx_gdn import GDNTrace, LayerState
+from policy.mlx_precision import configure_compute_layers, embedding_weight
 from policy.mlx_scene import EncodedScene, QuerySceneEncoder
 
 
@@ -123,7 +124,7 @@ class CompleteActionEncoder(Module):
         lengths = []
         offset = 0
         for action, scene, semantic in zip(actions, scenes, meanings, strict=True):
-            values = [self.operations.weight[ACTION_SYMBOLS.index(semantic.operation)]]
+            values = [embedding_weight(self.operations)[ACTION_SYMBOLS.index(semantic.operation)]]
             for _ in semantic.references:
                 assert projected is not None
                 values.append(projected[offset])
@@ -132,24 +133,25 @@ class CompleteActionEncoder(Module):
             if (scene.crystal is not None and action[0] == 'choose_option'
                     and len(action) > 1 and action[1] in scene.crystal.clicks):
                 tool, x, y = scene.crystal.clicks[action[1]]
-                values.append(self.tools.weight[tool])
+                values.append(embedding_weight(self.tools)[tool])
                 numbers = mx.array([float(x), float(y)])
                 coordinates = self.coordinates(mx.stack([
                     numbers / 10, mx.log1p(numbers), (numbers == 0).astype(mx.float32)], axis=-1))
                 values.extend((coordinates[0], coordinates[1]))
                 roles.extend(COORDINATE_ROLES)
             if semantic.unordered:
-                values.append(self.selection_modes.weight[int(semantic.cancelled)])
+                values.append(embedding_weight(self.selection_modes)[int(semantic.cancelled)])
                 roles.append('selection_mode')
             elif semantic.operation == 'select_cards':
-                values.append(self.operations.weight[ACTION_SYMBOLS.index('finish')])
+                values.append(embedding_weight(self.operations)[ACTION_SYMBOLS.index('finish')])
                 roles.append('stop')
             rows = mx.stack(values) + self.roles(mx.array([ROLES.index(role) for role in roles]))
             if semantic.operation == 'select_cards' and not semantic.unordered:
                 width = rows.shape[-1]
                 frequencies = mx.exp(-math.log(10000.) * mx.arange(0, width, 2) / width)
                 angles = mx.arange(len(values))[:, None] * frequencies[None]
-                rows = rows + mx.stack([mx.sin(angles), mx.cos(angles)], axis=-1).reshape(len(values), -1)[:, :width]
+                order = mx.stack([mx.sin(angles), mx.cos(angles)], axis=-1).reshape(len(values), -1)[:, :width]
+                rows = rows + order.astype(rows.dtype)
             components.append(rows)
             lengths.append(len(rows))
         # Component rows are packed: no action's cardinality introduces PAD
@@ -187,6 +189,27 @@ class MLXPolicy(Module):
         self._training_key = mx.random.key(seed)
         self.scene_batch_size = 32
         self.scene_entity_slots = 8192
+        self.set_compute_dtype(mx.float32)
+
+    @property
+    def compute_dtype(self) -> mx.Dtype:
+        return self._compute_dtype
+
+    def set_compute_dtype(self, dtype: mx.Dtype) -> None:
+        """Keep FP32 masters and value readouts while selecting backbone arithmetic."""
+        if dtype not in (mx.float32, mx.bfloat16):
+            raise ValueError('policy compute precision must be float32 or bfloat16')
+        self._compute_dtype = dtype
+        configure_compute_layers(self, dtype)
+        # The EMA model retains only the complete Q path, so V/Flow may have
+        # been pruned before runtime configuration.
+        for name in ('value_head', 'q_action_encoder'):
+            module = self.get(name)
+            if isinstance(module, Module):
+                configure_compute_layers(module, mx.float32)
+        for layer in self.trace.layers:
+            configure_compute_layers(layer.decay, mx.float32)
+            configure_compute_layers(layer.beta, mx.float32)
 
     @property
     def training_key(self) -> mx.array:
@@ -219,7 +242,8 @@ class MLXPolicy(Module):
         path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)
         metadata = dict(model_version=MODEL_VERSION, config=asdict(self.policy_config),
-                        vocabulary=asdict(self.vocabulary))
+                        vocabulary=asdict(self.vocabulary),
+                        compute_precision='bf16' if self.compute_dtype == mx.bfloat16 else 'fp32')
         (path / 'config.json').write_text(json.dumps(metadata, sort_keys=True, indent=2) + '\n')
         mx.save_safetensors(path / 'model.safetensors', self.parameter_arrays())
 
@@ -229,6 +253,9 @@ class MLXPolicy(Module):
         raw = json.loads((path / 'config.json').read_text())
         if not isinstance(raw, dict) or raw.get('model_version') != MODEL_VERSION:
             raise ProtocolError('incompatible MLX model identity; train this architecture from scratch')
+        precision = raw.get('compute_precision', 'fp32')
+        if precision not in ('fp32', 'bf16'):
+            raise ProtocolError('invalid saved MLX compute precision')
         config = raw.get('config')
         if (not isinstance(config, dict) or set(config) != {field.name for field in fields(MLXPolicyConfig)}
                 or any(type(value) is not int for value in config.values())):
@@ -254,6 +281,8 @@ class MLXPolicy(Module):
                               tuple(relations), protocol, build, catalog)
         model = cls(restored, MLXPolicyConfig(**dimensions))
         model.load_weights(str(path / 'model.safetensors'), strict=True)
+        model.set_dtype(mx.float32)
+        model.set_compute_dtype(mx.bfloat16 if precision == 'bf16' else mx.float32)
         return model
 
     def decision_features(self, observation: Observation, space: ActionSpace, *,
@@ -292,7 +321,8 @@ class MLXPolicy(Module):
         for scene, space in zip(scenes, spaces, strict=True):
             if any(ref not in scene.references for ref in space.structure.references):
                 raise ProtocolError('legal MLX command references an unencoded entity')
-        events = mx.stack([self.scene_input(scene.summary) + self.event_types.weight[0] for scene in scenes])
+        events = mx.stack([self.scene_input(scene.summary) + embedding_weight(self.event_types)[0]
+                           for scene in scenes])
         hidden, states = self.trace(events[:, None], self._merge_histories(histories))
         return tuple(DecisionFeatures(scene, hidden[row, 0],
                                        tuple(LayerState(layer.memory[row:row + 1], layer.convolution[row:row + 1])
@@ -379,7 +409,7 @@ class MLXPolicy(Module):
             actions.append(action)
         encoded_actions = self.action_input(self.action_features_batch(
             [scenes[index] for index in action_indices], actions,
-            [layouts[index] for index in action_indices])) + self.event_types.weight[1]
+            [layouts[index] for index in action_indices])) + embedding_weight(self.event_types)[1]
         action_events = {index: encoded_actions[row] for row, index in enumerate(action_indices)}
         events: list[mx.array] = []
         resets = []
@@ -393,7 +423,7 @@ class MLXPolicy(Module):
             for index, step in enumerate(trajectory):
                 scene = scenes[offset]
                 scene_positions.append(len(events))
-                events.append(self.scene_input(scene.summary) + self.event_types.weight[0])
+                events.append(self.scene_input(scene.summary) + embedding_weight(self.event_types)[0])
                 resets.append(index == 0)
                 successors.append(offset + 1 if index + 1 < len(trajectory) else None)
                 if index + 1 < len(trajectory) or include_last_action:
@@ -428,7 +458,7 @@ class MLXPolicy(Module):
 
     def action_event(self, scene: EncodedScene, action: tuple[str, ...],
                      layout: ActionLayout) -> mx.array:
-        return self.action_input(self.action_features(scene, action, layout)) + self.event_types.weight[1]
+        return self.action_input(self.action_features(scene, action, layout)) + embedding_weight(self.event_types)[1]
 
     def commit_action(self, features: DecisionFeatures, action: tuple[str, ...]
                       ) -> tuple[LayerState, ...]:
@@ -443,7 +473,7 @@ class MLXPolicy(Module):
             if item.history is None:
                 raise ProtocolError('offline trajectory features cannot be committed to an online session')
         events = self.action_input(self.action_features_batch([item.scene for item in features], actions,
-            [item.layout for item in features])) + self.event_types.weight[1]
+            [item.layout for item in features])) + embedding_weight(self.event_types)[1]
         _, states = self.trace(events[:, None], self._merge_histories([item.history for item in features]))
         return tuple(tuple(LayerState(layer.memory[row:row + 1], layer.convolution[row:row + 1])
                            for layer in states) for row in range(len(features)))

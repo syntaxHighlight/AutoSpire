@@ -75,11 +75,10 @@ def update_bc(model: MLXPolicy, optimizers: Sequence[object],
               microbatches: Iterable[Sequence[Sequence[object]]], *,
               stage_callback: Callable[[str], None] | None = None,
               chunk_size: int | None = 64, recompute: bool = True) -> dict[str, float | int]:
+    # Stage ownership and native optimizer state are prepared by the caller.
     if len(optimizers) != 1 or not isinstance(optimizers[0], Optimizer):
         raise ValueError('MLX BC requires one MLX optimizer with unique parameter ownership')
     optimizer = optimizers[0]
-    model.value_head.freeze()
-    model.q_action_encoder.freeze()
     key = model.training_key
     batches = []
     count = positions = trajectory_count = 0
@@ -112,7 +111,7 @@ def update_bc(model: MLXPolicy, optimizers: Sequence[object],
             trajectories, batch_noises, chunk_size=chunk_size, recompute=recompute))(model)
         if stage_callback is not None:
             stage_callback('backward')
-        weighted = tree_map(lambda gradient: gradient * (size / count), gradients)
+        weighted = tree_map(lambda gradient: gradient.astype(mx.float32) * (size / count), gradients)
         accumulated = weighted if accumulated is None else tree_map(lambda a, b: a + b, accumulated, weighted)
         loss_sum = loss_sum + loss * size
         # Commit each microbatch's arrays so later forward graphs do not retain
@@ -125,11 +124,10 @@ def update_bc(model: MLXPolicy, optimizers: Sequence[object],
     flat: list[tuple[str, mx.array]] = []
     tree_flatten(accumulated, destination=flat)
     leaves = [gradient for _, gradient in flat]
-    finite = mx.all(mx.stack([mx.all(mx.isfinite(gradient)) for gradient in leaves]))
     norm = mx.sqrt(mx.sum(mx.stack([mx.sum(gradient.astype(mx.float32).square()) for gradient in leaves])))
     loss = loss_sum / count
-    mx.eval(loss, finite, norm)
-    if not bool(mx.isfinite(loss)) or not bool(finite):
+    mx.eval(loss, norm)
+    if not bool(mx.isfinite(loss) & mx.isfinite(norm)):
         raise ValueError('nonfinite MLX BC loss or gradients')
     gradients = tree_map(lambda gradient: gradient * mx.minimum(1., 1. / (norm + 1e-6)), accumulated)
     apply_update(model, optimizer, gradients)

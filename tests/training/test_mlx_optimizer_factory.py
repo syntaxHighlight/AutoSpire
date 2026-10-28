@@ -9,9 +9,8 @@ import pytest
 from mlx.nn.layers.base import Module
 from mlx.nn.layers.embedding import Embedding
 from mlx.nn.layers.linear import Linear
-from mlx.optimizers.optimizers import MultiOptimizer
+from mlx.optimizers.optimizers import AdamW, MultiOptimizer, Muon
 
-from training.mlx_optimizers import DecoupledMuon, PerParameterAdamW
 from training.optimizers import build_optimizers
 
 
@@ -26,7 +25,7 @@ class RoleModel(Module):
 
 def options(**changes: object) -> argparse.Namespace:
     values: dict[str, object] = dict(optimizer='muon', lr=.01, muon_lr=.03,
-                                  muon_momentum=.9, muon_adjust_lr_fn='original',
+                                  muon_momentum=.9,
                                   weight_decay=.2, lr_schedule='cosine',
                                   warmup_ratio=.25, min_lr_ratio=.1)
     values.update(changes)
@@ -39,8 +38,10 @@ def test_aggregate_updates_each_role_once_and_keeps_roles_after_array_replacemen
     assert len(optimizers) == 1
     optimizer = optimizers[0]
     assert isinstance(optimizer, MultiOptimizer)
-    expected_muon = DecoupledMuon(.03, momentum=.9, weight_decay=.2)
-    expected_adamw = PerParameterAdamW(.01, weight_decay=.2)
+    assert type(optimizer.optimizers[0]) is Muon
+    assert type(optimizer.optimizers[1]) is AdamW
+    expected_muon = Muon(.03, momentum=.9, weight_decay=.2)
+    expected_adamw = AdamW(.01, weight_decay=.2)
     for _ in range(2):
         hidden = model.hidden.weight
         output = model.output.weight
@@ -71,7 +72,7 @@ def test_native_schedule_preserves_warmup_cosine_boundaries_and_distinct_rates()
     from training.optimizers import LearningRateSchedule, build_schedulers
 
     model = RoleModel()
-    optimizers = build_optimizers(model, options(), output_heads=[model.output])
+    optimizers = build_optimizers(model, options(), output_heads=[model.output], total_steps=4)
     schedules = build_schedulers(optimizers, options(), total_steps=4)
     assert len(schedules) == 2
     # Previous scheduler: warmup=ceil(4*.25)=1; first update uses half peak.
@@ -97,14 +98,14 @@ def test_schedule_without_warmup_reaches_floor_and_constant_ignores_warmup() -> 
     model = RoleModel()
     for schedule_name in ['cosine', 'constant']:
         args = options(optimizer='adamw', lr_schedule=schedule_name, warmup_ratio=0.)
-        optimizers = build_optimizers(model, args)
+        optimizers = build_optimizers(model, args, total_steps=1)
         schedule = build_schedulers(optimizers, args, total_steps=1)[0]
         assert float(schedule(mx.array(0))) == pytest.approx(.01)
         expected = .001 if schedule_name == 'cosine' else .01
         assert float(schedule(mx.array(1))) == pytest.approx(expected)
         assert float(schedule(mx.array(10))) == pytest.approx(expected)
     args = options(optimizer='adamw', lr_schedule='constant', warmup_ratio=1.)
-    schedule = build_schedulers(build_optimizers(model, args), args, total_steps=4)[0]
+    schedule = build_schedulers(build_optimizers(model, args, total_steps=4), args, total_steps=4)[0]
     assert float(schedule(mx.array(0))) == pytest.approx(.01)
 
 
@@ -130,9 +131,10 @@ def test_restored_aggregate_next_update_matches_after_sparse_stages(tmp_path: Pa
 
     model = RoleModel()
     args = options()
-    optimizers = build_optimizers(model, args, output_heads=[model.output])
+    optimizers = build_optimizers(model, args, output_heads=[model.output], total_steps=8)
     build_schedulers(optimizers, args, total_steps=8)
     optimizer = optimizers[0]
+    optimizer.init(model.trainable_parameters())  # type: ignore[no-untyped-call]
     optimizer.update(model, {'hidden': {'weight': mx.ones((2, 2))}})
     for _ in range(2):
         optimizer.update(model, {'output': {'weight': mx.full((2, 2), .1)}})
@@ -140,7 +142,8 @@ def test_restored_aggregate_next_update_matches_after_sparse_stages(tmp_path: Pa
     mx.savez(str(state_path), **dict(tree_flatten(optimizer.state)))
     restored_model = RoleModel()
     restored_model.update(model.parameters())  # type: ignore[no-untyped-call]
-    restored = build_optimizers(restored_model, args, output_heads=[restored_model.output])
+    restored = build_optimizers(restored_model, args, output_heads=[restored_model.output],
+                                total_steps=8)
     build_schedulers(restored, args, total_steps=8)
     saved = mx.load(str(state_path))
     assert isinstance(saved, dict)
@@ -164,8 +167,7 @@ def test_restored_aggregate_next_update_matches_after_sparse_stages(tmp_path: Pa
     np.testing.assert_array_equal(np.asarray(model.output.weight), frozen_output)
     assert int(optimizer.state['states'][0]['step']) == 4
     assert int(optimizer.state['states'][1]['step']) == 4
-    assert int(optimizer.state['states'][1]['output']['weight']['updates']) == 2
-    assert int(optimizer.state['states'][1]['embedding']['weight']['updates']) == 1
+    assert set(optimizer.state['states'][1]['output']['weight']) == {'m', 'v'}
 
 
 def test_real_policy_embeddings_and_explicit_flow_output_are_adamw_owned() -> None:
@@ -204,7 +206,7 @@ def test_model_output_head_provider_is_used_when_heads_are_omitted() -> None:
 
 @pytest.mark.parametrize('change', [dict(optimizer='sgd'), dict(lr=-1.), dict(lr=float('nan')),
                                     dict(weight_decay=-.1), dict(muon_lr=-.1),
-                                    dict(muon_momentum=1.), dict(muon_adjust_lr_fn='unknown')])
+                                    dict(muon_momentum=1.)])
 def test_invalid_optimizer_options_fail_explicitly(change: dict[str, object]) -> None:
     model = RoleModel()
     with pytest.raises(ValueError):
@@ -242,12 +244,14 @@ def test_custom_muon_model_requires_its_actual_output_linear_and_rejects_shared_
             build_optimizers(model, options(optimizer=algorithm), output_heads=[model.output])
 
 
-def test_attach_schedule_after_updates_is_rejected_instead_of_resetting_learning_rate() -> None:
+def test_schedule_metadata_does_not_reset_saved_native_progress() -> None:
     from training.optimizers import build_schedulers
 
     model = RoleModel()
     args = options(optimizer='adamw')
-    optimizer = build_optimizers(model, args)
+    optimizer = build_optimizers(model, args, total_steps=4)
     optimizer[0].update(model, {'other_matrix': mx.ones((2, 2))})
-    with pytest.raises(ValueError, match='before updates'):
-        build_schedulers(optimizer, args, total_steps=4)
+    before = float(optimizer[0].learning_rate)
+    build_schedulers(optimizer, args, total_steps=4)
+    assert int(optimizer[0].step) == 1
+    assert float(optimizer[0].learning_rate) == before

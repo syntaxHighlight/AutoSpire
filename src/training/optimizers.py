@@ -13,11 +13,9 @@ from dataclasses import dataclass
 import mlx.core as mx
 from mlx.nn.layers.base import Module
 from mlx.nn.layers.linear import Linear
-from mlx.optimizers.optimizers import MultiOptimizer, Optimizer
+from mlx.optimizers.optimizers import AdamW, MultiOptimizer, Muon, Optimizer
 from mlx.optimizers.schedulers import cosine_decay, join_schedules, linear_schedule
 from mlx.utils import tree_flatten
-
-from training.mlx_optimizers import DecoupledMuon, PerParameterAdamW
 
 
 def _number(args: argparse.Namespace, name: str) -> float:
@@ -44,7 +42,8 @@ def _parameters(model: Module, *, trainable: bool = False) -> list[tuple[str, mx
 
 
 def build_optimizers(model: Module, args: argparse.Namespace, *,
-                     output_heads: Sequence[Module] | None = None) -> list[Optimizer]:
+                     output_heads: Sequence[Module] | None = None,
+                     total_steps: int | None = None) -> list[Optimizer]:
     """Own each parameter once; only hidden Linear weights use Muon.
 
     Muon requires explicit output Linear modules, or a model-provided
@@ -56,8 +55,10 @@ def build_optimizers(model: Module, args: argparse.Namespace, *,
     learning_rate, decay = _number(args, 'lr'), _number(args, 'weight_decay')
     if learning_rate < 0 or decay < 0:
         raise ValueError('learning rate and weight decay must be nonnegative')
+    schedules = _schedule_specs(args, total_steps) if total_steps is not None else None
+    adam_rate = learning_rate if schedules is None else schedules[-1]
     if args.optimizer == 'adamw':
-        return [PerParameterAdamW(learning_rate, weight_decay=decay)]
+        return [AdamW(adam_rate, weight_decay=decay)]
     if args.optimizer != 'muon':
         raise ValueError(f'unsupported optimizer: {args.optimizer!r}')
     if output_heads is None:
@@ -77,9 +78,12 @@ def build_optimizers(model: Module, args: argparse.Namespace, *,
         f'{name}.weight' if name else 'weight'
         for name, module in modules if isinstance(module, Linear) and id(module) not in output_ids
     }
-    muon = DecoupledMuon(_number(args, 'muon_lr'), momentum=_number(args, 'muon_momentum'),
-                         weight_decay=decay, adjust_lr_fn=args.muon_adjust_lr_fn)
-    adamw = PerParameterAdamW(learning_rate, weight_decay=decay)
+    muon_lr, momentum = _number(args, 'muon_lr'), _number(args, 'muon_momentum')
+    if muon_lr < 0 or not 0 <= momentum < 1:
+        raise ValueError('Muon learning rate must be nonnegative and momentum in [0, 1)')
+    muon = Muon(muon_lr if schedules is None else schedules[0], momentum=momentum,
+                weight_decay=decay)
+    adamw = AdamW(adam_rate, weight_decay=decay)
     return [MultiOptimizer([muon, adamw], [lambda path, _: path in hidden_paths])]
 
 
@@ -135,21 +139,12 @@ def _children(optimizers: list[Optimizer]) -> list[Optimizer]:
         children: list[Optimizer] = optimizer.optimizers
     else:
         children = [optimizer]
-    if any(not isinstance(child, (DecoupledMuon, PerParameterAdamW)) for child in children):
-        raise TypeError('expected MLX Muon/AdamW optimizer adapters')
+    if any(not isinstance(child, (Muon, AdamW)) for child in children):
+        raise TypeError('expected native MLX Muon/AdamW optimizers')
     return children
 
 
-def build_schedulers(optimizers: list[Optimizer], args: argparse.Namespace,
-                     total_steps: int) -> list[LearningRateSchedule]:
-    """Attach native automatic schedules once, before updates or state restore.
-
-    The returned objects are serializable schedule specifications, with no
-    ``step()`` method. Callers must not advance schedules separately. Each child
-    optimizer evaluates its callable with its saved global step at update time,
-    including during stages where that child has no active gradient leaves.
-    Recreate this configuration before assigning the saved optimizer state.
-    """
+def _schedule_specs(args: argparse.Namespace, total_steps: int) -> list[LearningRateSchedule]:
     if type(total_steps) is not int or total_steps < 1:
         raise ValueError('total_steps must be a positive integer')
     ratio, minimum = _number(args, 'warmup_ratio'), _number(args, 'min_lr_ratio')
@@ -159,17 +154,25 @@ def build_schedulers(optimizers: list[Optimizer], args: argparse.Namespace,
         raise ValueError('min_lr_ratio must be in [0, 1]')
     if args.lr_schedule not in {'constant', 'cosine'}:
         raise ValueError(f'unsupported learning-rate schedule: {args.lr_schedule!r}')
+    names = ('muon_lr', 'lr') if args.optimizer == 'muon' else ('lr',)
+    return [LearningRateSchedule(_number(args, name), total_steps,
+                min(math.ceil(total_steps * ratio), total_steps - 1), minimum,
+                args.lr_schedule) for name in names]
+
+
+def build_schedulers(optimizers: list[Optimizer], args: argparse.Namespace,
+                     total_steps: int) -> list[LearningRateSchedule]:
+    """Describe schedules passed to native constructors by ``build_optimizers``.
+
+    Construct optimizers with ``total_steps`` before assigning saved state. No
+    separate schedule step or private scheduler mutation is required: each child
+    advances its callable from its checkpointed global update step, including
+    updates where that child's gradient tree is empty.
+    """
     children = _children(optimizers)
-    if any(int(child.step) != 0 for child in children):
-        raise ValueError('attach schedules before updates or restoring optimizer state')
-    schedules = [LearningRateSchedule(
-        _number(args, 'muon_lr' if isinstance(child, DecoupledMuon) else 'lr'),
-        total_steps, min(math.ceil(total_steps * ratio), total_steps - 1), minimum,
-        args.lr_schedule) for child in children]
-    for child, schedule in zip(children, schedules, strict=True):
-        # Native MLX exposes callable registration through this helper, whereas
-        # the public learning_rate setter only accepts a scalar/array.
-        child._maybe_schedule('learning_rate', schedule)
+    schedules = _schedule_specs(args, total_steps)
+    if len(children) != len(schedules):
+        raise ValueError('schedule optimizer ownership differs')
     return schedules
 
 
@@ -195,7 +198,7 @@ def optimizer_groups(model: Module, optimizers: list[Optimizer]) -> list[dict[st
                 raise ValueError(f'parameter has no optimizer owner: {name}')
         else:
             groups[0].append((name, value))
-    return [dict(name='muon' if isinstance(child, DecoupledMuon) else 'adamw',
+    return [dict(name='muon' if isinstance(child, Muon) else 'adamw',
                  parameters=sum(value.size for _, value in group), tensors=len(group),
                  learning_rate=float(child.learning_rate),
                  parameter_names=tuple(name for name, _ in group))

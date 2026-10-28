@@ -11,8 +11,6 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-import mlx.core as mx
-
 from monitoring.terminal import TrainingUI
 from monitoring.tracking import atomic_json
 from policy.flow_iql import Q_MODULE_PATHS as Q_MODULE_PATHS
@@ -87,10 +85,10 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
         ui.log(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0
     cohort = inputs.train
-    if args.smoke:
+    if args.smoke and args.mc_epochs:
         closed = next(index for index in cohort if data.certificates[index].mc_returns is not None)
         cohort = tuple(dict.fromkeys((closed, *cohort)))[:2]
-    epochs = (1, 1, 1) if args.smoke else (args.bc_epochs, args.mc_epochs, args.joint_epochs)
+    epochs = (1, min(args.mc_epochs, 1), 1) if args.smoke else (args.bc_epochs, args.mc_epochs, args.joint_epochs)
     output = args.output / 'smoke' if args.smoke else args.output
     checkpoint = output / 'checkpoints' / CHECKPOINT_NAME
     signature = _signature(args, inputs, data, cohort)
@@ -107,7 +105,6 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
     random.seed(args.seed)
     model = FlowIQLModel(inputs.vocabulary, model_config(args), seed=args.seed + 1)
     configure_model_runtime(model, args)
-    optimizers = build_optimizers(model, args, output_heads=model.optimizer_output_heads())
 
     def epoch_plan(stage_index: int, epoch: int) -> tuple[tuple[tuple[int, ...], ...], ...]:
         indices = tuple(index for index in cohort if stage_index != 1
@@ -120,6 +117,8 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
 
     total_steps = sum(len(epoch_plan(stage_index, epoch)) for stage_index in range(3)
                       for epoch in range(epochs[stage_index]))
+    optimizers = build_optimizers(model, args, output_heads=model.optimizer_output_heads(),
+                                  total_steps=total_steps)
     schedulers = build_schedulers(optimizers, args, total_steps)
     progress = Progress()
     ema: QTargetEMA[FlowIQLModel] | None = None
@@ -151,17 +150,23 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
     ) as session:
         tracking = session.tracking
         invocation_updates = 0
+        update_in_progress = False
         protection = MemoryProtection(args, ui, output, guard=memory_guard)
 
         def check_memory(boundary: str) -> None:
             protection.check(progress.global_updates, boundary, tracking=tracking)
 
         try:
+            if not checkpoint.exists():
+                save()
             check_memory('startup')
             while progress.stage_index < 3:
                 stage_index = progress.stage_index
                 stage = progress.stage
                 model.set_stage(stage)
+                if epochs[stage_index]:
+                    for optimizer in optimizers:
+                        optimizer.init(model.trainable_parameters())  # type: ignore[no-untyped-call]  # Native MLX tree API.
                 counts = parameter_report(model, optimizers, target=None if ema is None else ema.target)
                 atomic_json(output / 'parameter-report.json', counts)
                 ui.configure(parameters=counts['total_parameters'], trainable_parameters=counts['trainable_parameters'],
@@ -182,15 +187,15 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                                                seed=args.seed + progress.global_updates, data_jit=args.data_jit) as loaded:
                             batches = [(batch, tuple(data.certificates[index] for index in indices))
                                        for batch, indices in zip(loaded, selected, strict=True)]
-                        mx.synchronize()
                         started = time.perf_counter()
                         ui.defer_interrupt = True
+                        update_in_progress = True
                         details = update(model, optimizers, batches, stage=stage, args=args,
                                          ema=ema)
                         progress.global_updates += 1
                         invocation_updates += 1
                         progress.update_index = update_index + 1
-                        mx.synchronize()
+                        update_in_progress = False
                         del batches, loaded
                         details['seconds'] = time.perf_counter() - started
                         progress.history.append(dict(stage=stage, epoch=progress.epoch,
@@ -250,7 +255,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                         save()
                         save_epoch_snapshot(checkpoint, sum(epochs[:stage_index]) + progress.epoch,
                                             keep_last=args.checkpoint_keep_last)
-                if inputs.validation:
+                if inputs.validation and epochs[stage_index]:
                     ui.stage(f'开发验证 · {stage} · 轨迹', len(inputs.validation))
                     check_memory('before_development')
                     validation = evaluate(model, args, inputs, data, check_memory=check_memory,
@@ -261,12 +266,14 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                         session, development_result(validation, trained_values=stage != 'bc'),
                         step=progress.global_updates, epoch=sum(epochs[:stage_index + 1]),
                         identity=f'flow-{stage}-step-{progress.global_updates}', output=output)
-                progress.completed_stages.append(stage)
+                update_in_progress = True
                 if stage == 'mc':
                     ema = make_target(model, args)
                     configure_model_runtime(ema.target, args)
+                progress.completed_stages.append(stage)
                 progress.stage_index += 1
                 progress.epoch = progress.update_index = 0
+                update_in_progress = False
                 save()
                 model.policy.save_pretrained(output / 'stages' / stage)
                 check_memory('after_stage')
@@ -293,20 +300,26 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
             session.outcome = 'completed'
             return 0
         except MemoryLimitExceeded as error:
-            save()
-            if progress.phase == 'training' and not ui.stop_requested:
+            if not update_in_progress:
+                save()
+            if progress.phase == 'training' and not ui.stop_requested and not update_in_progress:
                 write_retry_record(checkpoint, phase=progress.phase, stage_index=progress.stage_index,
                                    epoch=progress.epoch, update_index=progress.update_index,
                                    global_updates=progress.global_updates)
-            protection.log(f'{error}; saved latest checkpoint. ' + (
-                'Memory supervisor may resume in a fresh process.' if progress.phase == 'training'
-                else 'Game evaluation is not automatically retried; resume with --evaluate.'))
+            if update_in_progress:
+                recovery = 'Update failed; resume from the last complete checkpoint.'
+            elif progress.phase == 'training':
+                recovery = 'Memory supervisor may resume in a fresh process.'
+            else:
+                recovery = 'Game evaluation is not automatically retried; resume with --evaluate.'
+            protection.log(f'{error}; retained complete checkpoint. {recovery}')
             session.outcome = 'interrupted'
             return 130 if ui.stop_requested else MEMORY_RESTART_EXIT
         except (KeyboardInterrupt, Exception):
-            # Update commits are transactional; counters advance before logging.
-            # Preserve the most recent successful boundary on every failure.
-            save()
+            # A failed native update may have mutated optimizer or model state.
+            # Keep the last complete disk checkpoint rather than saving it.
+            if not update_in_progress:
+                save()
             raise
         finally:
             ui.defer_interrupt = False

@@ -311,7 +311,7 @@ def test_native_evaluation_uses_batch_sessions_inherited_precision_and_stable_se
     monkeypatch.setattr(evaluation, 'wait', _all_ready)
     engines = Engines(barrier=threading.Barrier(2))
     model = mlx_policy()
-    model.set_dtype(mx.bfloat16)
+    model.set_compute_dtype(mx.bfloat16)
     config = EvaluationConfig(characters=('IRONCLAD',), games_per_character=2, workers=2,
                               decision_mode='sample' if sample else 'greedy')
     report = evaluate_games(model, config, engine=Path('fake'), output_dir=tmp_path,
@@ -387,7 +387,7 @@ def test_resume_accepts_new_batch_capacity_and_keeps_completed_games(tmp_path: P
 
 def test_resume_normalizes_inherited_and_explicit_effective_precision(tmp_path: Path) -> None:
     model = mlx_policy()
-    model.set_dtype(mx.bfloat16)
+    model.set_compute_dtype(mx.bfloat16)
     engines = Engines()
     inherited = EvaluationConfig(characters=('IRONCLAD',), games_per_character=2)
 
@@ -420,7 +420,7 @@ def test_game_evaluation_destination_uses_resolved_precision(
     args = parse_args(['--set', f'data.dataset={tmp_path}',
         '--set', f'output.directory={tmp_path}'])
     model = mlx_policy()
-    model.set_dtype(mx.bfloat16)
+    model.set_compute_dtype(mx.bfloat16)
     requested: list[str] = []
 
     def fake_evaluate(model: MLXPolicy, config: EvaluationConfig, *, engine: Path,
@@ -440,7 +440,7 @@ def test_game_evaluation_destination_uses_resolved_precision(
     assert explicit['suite'] == inherited['suite']
     assert explicit['results_path'] == inherited['results_path']
     args.eval_precision = 'inherit'
-    model.set_dtype(mx.float32)
+    model.set_compute_dtype(mx.float32)
     changed = game_evaluation.run_games(args, model, ui, epoch=1, engine_identity='native')
     assert changed['suite'] != inherited['suite']
     assert changed['results_path'] != inherited['results_path']

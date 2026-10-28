@@ -12,7 +12,9 @@ class RMSNorm(Module):
         self.weight = mx.ones((dimension,))
 
     def __call__(self, value: mx.array) -> mx.array:
-        return mx.fast.rms_norm(value, self.weight, 1e-5)
+        # The native kernel accumulates normalization in FP32 and returns the
+        # activation dtype; the FP32 master scale must not promote that output.
+        return mx.fast.rms_norm(value, self.weight.astype(value.dtype), 1e-5)
 
 
 def attention(q: mx.array, k: mx.array, v: mx.array, *,

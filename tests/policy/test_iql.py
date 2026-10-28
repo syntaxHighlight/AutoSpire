@@ -4,7 +4,7 @@ import mlx.core as mx
 import numpy as np
 import pytest
 
-from policy.iql import iql_losses, mc_losses
+from policy.iql import finite_many, iql_losses, mc_losses
 
 
 def example(q: mx.array, v: mx.array, rewards: mx.array, next_values: mx.array,
@@ -64,7 +64,7 @@ def test_mc_is_trajectory_balanced_and_microbatch_gradients_are_additive() -> No
         return sum((term.q.mean(count) + term.v.mean(count) for term in terms), mx.array(0.))
     q = mx.zeros(5)
     full = mc_losses(q, q, q, returns, valid=valid, trajectory_lengths=lengths)
-    assert full.valid_count == 4 and abs(full.q.count - 2.) < 1e-12
+    assert full.valid_count == 4 and abs(float(full.q.count) - 2.) < 1e-6
     assert float(full.q.mean()) == 4. and float(full.v.mean()) == 2.
     expected = mx.grad(lambda prediction, target: objective(prediction, target, False), argnums=(0, 1))(q, returns)
     actual = mx.grad(lambda prediction, target: objective(prediction, target, True), argnums=(0, 1))(q, returns)
@@ -92,15 +92,17 @@ def test_iql_clipping_empty_masks_and_nonfinite_active_inputs() -> None:
         tensors = {name: mx.zeros(1) for name in
                    ('q1', 'q2', 'values', 'rewards', 'next_values', 'target_q1', 'target_q2')}
         tensors[field] = bad
-        with pytest.raises(ValueError, match='nonfinite'):
-            iql_losses(tensors['q1'], tensors['q2'], tensors['values'], rewards=tensors['rewards'],
+        losses = iql_losses(tensors['q1'], tensors['q2'], tensors['values'], rewards=tensors['rewards'],
                        next_values=tensors['next_values'], target_q1=tensors['target_q1'],
                        target_q2=tensors['target_q2'], td_valid=mx.array([True]), terminated=mx.array([False]),
                        has_successor=mx.array([True]))
+        with pytest.raises(ValueError, match='nonfinite'):
+            finite_many([('Q loss', losses.q.loss_sum), ('V loss', losses.v.loss_sum)])
     with pytest.raises(ValueError, match='nonfinite Q loss'):
-        iql_losses(mx.array([1e30]), mx.zeros(1), mx.zeros(1), rewards=mx.zeros(1),
+        losses = iql_losses(mx.array([1e30]), mx.zeros(1), mx.zeros(1), rewards=mx.zeros(1),
             next_values=mx.zeros(1), target_q1=mx.zeros(1), target_q2=mx.zeros(1),
             td_valid=mx.array([True]), terminated=mx.array([True]), has_successor=mx.array([False]))
+        finite_many([('Q loss', losses.q.loss_sum)])
 
 
 def test_iql_microbatch_gradients_and_advantage_weights_stop_all_label_gradients() -> None:
@@ -141,3 +143,10 @@ def test_both_q_readouts_backpropagate_through_state_and_complete_tail_action() 
                             argnums=(0, 1))(states, actions)
         for gradient in gradients:
             assert bool(mx.all(mx.sum(mx.abs(gradient), axis=-1) > 0))
+
+
+def test_mc_fractional_trajectory_mass_is_not_rounded_up() -> None:
+    loss = mc_losses(mx.zeros(1), mx.zeros(1), mx.zeros(1), mx.array([2.]),
+        valid=mx.array([True]), trajectory_lengths=mx.array([3]))
+    assert float(loss.q.mean()) == pytest.approx(8.)
+    assert float(loss.v.mean()) == pytest.approx(4.)

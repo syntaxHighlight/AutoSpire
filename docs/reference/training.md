@@ -23,12 +23,12 @@ uv run --project . python -m cli.train --config configs/train/flow-iql.yaml \
 | `model.trace` | Trace 宽度、独立层数与共享循环次数；内部 GDN 固定 16×128 |
 | `model.flow` | Flow 宽度、层数、heads、采样步数与有序合法投影 beam 宽度 |
 | `model.limits.decisions` | 完整历史决策覆盖上限；超出明确失败，不截短 |
-| `runtime.device` / `precision` | MLX cpu/gpu 与 fp32/bf16；原生 GDN 使用 gpu |
+| `runtime.device` / `precision` | MLX cpu/gpu 与主体计算 fp32/bf16；主权重及长期累积为 FP32，原生 GDN 使用 gpu |
 | `runtime.scene_batching` | 单次 Scene 编码场景数和实体槽预算 |
 | `runtime.gdn.chunk_size` / `recompute` | GDN 分块与重算；不改变历史语义 |
 | `runtime.compile.enabled` | 允许显式 MLX compile 变换，不自动编译整个模型 |
 | `runtime.memory_guard` | 进程内存软／硬阈值、清理间隔与恢复次数 |
-| `training.stages` | BC、MC、joint 各自 epoch 数 |
+| `training.stages` | BC/joint 为 1–4 轮，MC 为 0 或 1 轮；0 表示跳过 |
 | `training.iql` | expectile tau、gamma 与完整目标 Q 的 EMA 速率 |
 | `training.batching` | 完整轨迹微批数、事件预算与长度分桶窗口 |
 | `training.accumulation` | 按微批数或真实事件数累积更新 |
@@ -45,6 +45,10 @@ T 次决策训练有 2T−1 个 Scene/Action 事件，终局标签不占位置�
 ## 检查点
 
 新模型身份是 `query-scene-interleaved-flow-mlx-v1`，检查点为经验证的 MLX safetensors 与类型化元数据。权重、优化器、完整 EMA、训练随机流、阶段、epoch 与更新位置一起恢复；失败更新不推进已提交计数。PyTorch pickle、旧模型和不匹配数据身份明确拒绝，不自动转换旧权重。
+
+训练检查点版本为 `query-interleaved-flow-iql-mlx-training-v2`，绑定原生优化器、FP32 主权重／计算精度策略、调度与异常恢复规则，不静默续训 v1 优化器状态。Muon's weight decay 按原生 L2 语义执行，AdamW 使用 MLX 默认不做偏置校正；这不是旧优化器的数值等价重构。阶段入口补齐新解冻参数状态，保留原有动量，学习率沿全局更新数推进。
+
+失败更新不回滚内存，也不覆盖磁盘检查点；重启恢复最近完整保存点。默认检查合成损失和全局梯度范数，不逐步扫描所有参数、矩状态及 EMA，因而不承诺捕获所有静默的优化器数值异常。细粒度数值与性能诊断在有界验收中执行。
 
 预处理数组可复用，来源、词表、格式和认证证据仍须一致。新的交替训练索引独立标识事件布局；旧 fused 索引、原始 SQL 和历史日志保留。
 

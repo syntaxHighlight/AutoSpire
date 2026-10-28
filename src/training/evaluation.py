@@ -229,12 +229,7 @@ def resolve_evaluation_config(config: EvaluationConfig, model: EvaluationPolicy)
     if precision == 'inherit':
         precision = 'fp32'
         if isinstance(model, MLXPolicy):
-            dtypes = {value.dtype for value in model.parameter_arrays().values()
-                      if mx.issubdtype(value.dtype, mx.floating)}
-            if dtypes == {mx.bfloat16}:
-                precision = 'bf16'
-            elif dtypes != {mx.float32}:
-                raise ValueError('inherited evaluation weights must be uniformly fp32 or bf16')
+            precision = 'bf16' if model.compute_dtype == mx.bfloat16 else 'fp32'
     if precision == 'fp32':
         return replace(config, precision='fp32')
     if precision == 'bf16':
@@ -246,9 +241,7 @@ def resolve_evaluation_config(config: EvaluationConfig, model: EvaluationPolicy)
 def evaluation_context(model: EvaluationPolicy, *, precision: str | None = None) -> Iterator[None]:
     """Pause training mode and isolate evaluation's precision and random streams.
 
-    Explicit precision temporarily replaces MLX arrays while the coordinating
-    thread owns the paused model. Restore the original arrays, rather than cast
-    back, so BF16 rounding cannot change a training checkpoint or stale sessions.
+    Only computation precision changes; FP32 master weights remain untouched.
     """
     python_rng = random.getstate()
     # MLX annotates its read-only random-state sentinel as object. Validate
@@ -259,19 +252,18 @@ def evaluation_context(model: EvaluationPolicy, *, precision: str | None = None)
     global_key = mx.array(raw_key)
     mx.eval(global_key)
     was_training = model.training
-    weights = model.parameter_arrays() if isinstance(model, MLXPolicy) else None
+    compute_dtype = model.compute_dtype if isinstance(model, MLXPolicy) else None
     try:
-        if isinstance(model, MLXPolicy) and weights is not None and precision is not None:
-            dtype = mx.bfloat16 if precision == 'bf16' else mx.float32
-            model.load_weights([(name, value.astype(dtype) if mx.issubdtype(value.dtype, mx.floating)
-                                 and value.dtype != dtype else value)
-                                for name, value in weights.items()])
+        if isinstance(model, MLXPolicy) and precision is not None:
+            if precision not in ('bf16', 'fp32'):
+                raise ValueError('evaluation computation precision must be bf16 or fp32')
+            model.set_compute_dtype(mx.bfloat16 if precision == 'bf16' else mx.float32)
         model.eval()
         yield
     finally:
         try:
-            if isinstance(model, MLXPolicy) and weights is not None:
-                model.load_weights(list(weights.items()))
+            if isinstance(model, MLXPolicy) and compute_dtype is not None:
+                model.set_compute_dtype(compute_dtype)
             model.train(was_training)
         finally:
             random.setstate(python_rng)

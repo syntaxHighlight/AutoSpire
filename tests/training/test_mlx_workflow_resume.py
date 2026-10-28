@@ -26,7 +26,7 @@ from training.flow_iql import evaluate, train
 from training.flow_iql_checkpoint import load_checkpoint
 
 
-def fixture(directory: Path) -> tuple[argparse.Namespace, TraceDataset]:
+def fixture(directory: Path, *, mc_epochs: int = 1) -> tuple[argparse.Namespace, TraceDataset]:
     raw = json.loads((Path(__file__).parents[1] / 'fixtures/protocol/characters.json').read_text())['characters']['Silent']
     observation = ObservationAdapter(game_build='24724944', ascension=10).encode(raw['before'])
     step = RawDecision(observation, ActionSpace.from_response(raw['before']), tuple(raw['action']))
@@ -53,7 +53,7 @@ def fixture(directory: Path) -> tuple[argparse.Namespace, TraceDataset]:
         'model.scene.query_layers': '1', 'model.trace.width': '32', 'model.trace.layers': '1',
         'model.trace.repeats': '1', 'model.flow.width': '16', 'model.flow.heads': '2',
         'model.flow.layers': '1', 'model.flow.steps': '2', 'model.flow.beam_width': '2',
-        'training.stages.bc_epochs': '1', 'training.stages.mc_epochs': '1',
+        'training.stages.bc_epochs': '1', 'training.stages.mc_epochs': str(mc_epochs),
         'training.stages.joint_epochs': '1', 'training.batching.max_trajectories': '1',
         'training.batching.max_padded_tokens': '0', 'training.batching.length_bucket_size': '0',
         'training.accumulation.mode': 'microbatches', 'training.accumulation.target': '1',
@@ -66,6 +66,49 @@ def fixture(directory: Path) -> tuple[argparse.Namespace, TraceDataset]:
     for key, value in settings.items():
         arguments.extend(('--set', f'{key}={value}'))
     return parse_args(arguments), inputs
+
+
+def test_skipped_mc_resumes_with_target_and_no_value_warmup_updates(tmp_path: Path) -> None:
+    args, inputs = fixture(tmp_path, mc_epochs=0)
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
+    baseline = load_checkpoint(args.output / 'checkpoints/flow-iql-latest.safetensors')
+    assert baseline['global_updates'] == 4
+    assert {row['stage'] for row in baseline['history']} == {'bc', 'joint'}
+    assert baseline['ema'] is not None
+    args.output = tmp_path / 'resumed'
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'),
+                 stop_after_updates=3) == 130
+    args.resume = 'latest'
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
+    actual = load_checkpoint(args.output / 'checkpoints/flow-iql-latest.safetensors')
+    for name in ('model', 'optimizers', 'ema', 'flow_rng', 'global_updates'):
+        equal(baseline[name], actual[name])
+
+
+def test_failed_optimizer_update_does_not_overwrite_last_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mlx.optimizers import AdamW
+
+    args, inputs = fixture(tmp_path)
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'),
+                 stop_after_updates=1) == 130
+    checkpoint = args.output / 'checkpoints/flow-iql-latest.safetensors'
+    saved = checkpoint.read_bytes()
+    original = AdamW.apply_gradients
+
+    def fail_after_state_mutation(self: AdamW, gradients: dict[str, object],
+                                  parameters: dict[str, object]) -> dict[str, object]:
+        original(self, gradients, parameters)
+        raise RuntimeError('injected optimizer failure')
+
+    monkeypatch.setattr(AdamW, 'apply_gradients', fail_after_state_mutation)
+    args.resume = 'latest'
+    with pytest.raises(RuntimeError, match='injected optimizer failure'):
+        train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'))
+    assert checkpoint.read_bytes() == saved
+    monkeypatch.setattr(AdamW, 'apply_gradients', original)
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
 
 
 def equal(left: object, right: object) -> None:
@@ -84,6 +127,8 @@ def equal(left: object, right: object) -> None:
         assert type(left) is type(right) and len(left) == len(right)
         for a, b in zip(left, right, strict=True):
             equal(a, b)
+    elif isinstance(left, float) and isinstance(right, float):
+        assert left == pytest.approx(right, rel=2e-6, abs=1e-7)
     else:
         assert left == right
 
@@ -122,7 +167,7 @@ def test_development_uses_private_streams_and_semantic_complete_action_counts(tm
     data = bind_data(args, inputs, run_hashes=('closed', 'unknown'))
     key, global_rng, python_rng = mx.array(model.policy.training_key), mx.array(mx.random.state[0]), random.getstate()
     first = evaluate(model, args, inputs, data)
-    assert first == evaluate(model, args, inputs, data)
+    equal(first, evaluate(model, args, inputs, data))
     equal(key, model.policy.training_key)
     equal(global_rng, mx.random.state[0])
     assert random.getstate() == python_rng
@@ -187,7 +232,7 @@ def test_bf16_three_stage_restore_is_finite_and_preserves_precision(tmp_path: Pa
     model, target = state['model'], state['ema']
     assert isinstance(model, dict) and isinstance(target, dict)
     arrays = list(model.values()) + list(target['parameters'].values())
-    assert all(isinstance(value, mx.array) and value.dtype == mx.bfloat16
+    assert all(isinstance(value, mx.array) and value.dtype == mx.float32
                and bool(mx.all(mx.isfinite(value))) for value in arrays)
 
 
@@ -225,11 +270,13 @@ def test_restored_state_reproduces_the_live_models_next_update(tmp_path: Path, s
     initialize_runtime(args)
     model = FlowIQLModel(inputs.vocabulary, model_config(args), seed=args.seed + 1)
     configure_model_runtime(model, args)
-    optimizers = build_optimizers(model, args, output_heads=model.optimizer_output_heads())
+    optimizers = build_optimizers(model, args, output_heads=model.optimizer_output_heads(), total_steps=5)
     schedules = build_schedulers(optimizers, args, 5)
     data = bind_data(args, inputs, run_hashes=('closed', 'unknown'))
     batches = [([inputs.trajectories[0]], data.certificates[:1])]
     target = model.make_q_target(rate=args.iql_ema_rate) if stage == 'joint' else None
+    model.set_stage(stage)
+    optimizers[0].init(model.trainable_parameters())
     update(model, optimizers, batches, stage=stage, args=args, ema=target)
     position = ('bc', 'mc', 'joint').index(stage)
     progress = Progress(stage_index=position, global_updates=1, update_index=1,
@@ -240,10 +287,12 @@ def test_restored_state_reproduces_the_live_models_next_update(tmp_path: Path, s
     expected_metrics = update(model, optimizers, batches, stage=stage, args=args, ema=target)
     restored = FlowIQLModel(inputs.vocabulary, model_config(args), seed=args.seed + 1)
     configure_model_runtime(restored, args)
-    restored_optimizers = build_optimizers(restored, args, output_heads=restored.optimizer_output_heads())
+    restored_optimizers = build_optimizers(restored, args, output_heads=restored.optimizer_output_heads(), total_steps=5)
     restored_schedules = build_schedulers(restored_optimizers, args, 5)
     _, restored_target = restore_training_state(load_checkpoint(path), restored, restored_optimizers,
                                                restored_schedules, args=args)
+    restored.set_stage(stage)
+    restored_optimizers[0].init(restored.trainable_parameters())
     actual_metrics = update(restored, restored_optimizers, batches, stage=stage, args=args, ema=restored_target)
     for name in ('flow_loss', 'q_loss', 'v_loss', 'grad_norm'):
         assert actual_metrics[name] == pytest.approx(expected_metrics[name], rel=2e-4, abs=3e-6)

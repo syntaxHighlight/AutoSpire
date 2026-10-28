@@ -57,7 +57,7 @@ def test_q_and_history_use_the_same_unordered_action_semantics() -> None:
     assert bool(mx.all(mx.isfinite(model.predict_q(changed).q2)))
 
 
-def test_nonfinite_ema_source_leaves_all_target_features_and_count_unchanged() -> None:
+def test_nonfinite_ema_synchronization_leaves_target_and_count_unchanged() -> None:
     import pytest
 
     step = decision()
@@ -68,7 +68,7 @@ def test_nonfinite_ema_source_leaves_all_target_features_and_count_unchanged() -
     model.policy.scene_input.weight = model.policy.scene_input.weight + .1
     model.q_head.q2.output.weight = mx.full(model.q_head.q2.output.weight.shape, float('nan'))
     with pytest.raises(ValueError, match='nonfinite'):
-        ema.update(model, optimizer_step_succeeded=True)
+        ema.synchronize(model)
     assert ema.update_count == 0
     for name, value in ema.parameter_arrays().items():
         np.testing.assert_array_equal(np.array(value), before[name])

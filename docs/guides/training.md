@@ -11,7 +11,7 @@ uv run --project . python -m cli.train --config configs/train/flow-iql.yaml --an
 uv run --project . python -m cli.train --config configs/train/flow-iql.yaml --dry-run
 # 启动 BC → MC → IQL
 uv run --project . python -m cli.train --config configs/train/flow-iql.yaml
-# 从最近成功提交的更新继续
+# 从最近完整磁盘检查点继续
 uv run --project . python -m cli.train --config configs/train/flow-iql.yaml --resume latest
 # 同一检查点执行开发集与原生游戏验证
 uv run --project . python -m cli.train --config configs/train/flow-iql.yaml --evaluate --checkpoint latest
@@ -28,7 +28,11 @@ uv run --project . python -m cli.train --config configs/train/flow-iql.yaml --me
 初始微批设为最多 4 条轨迹、2048 个事件位置；8192 位置尚未在 24 GiB 设备上验收。
 `training.batching` 控制完整轨迹组批，`training.accumulation` 控制每次更新的数据量；`runtime.scene_batching` 控制一次场景编码的场景数和实体槽。减小微批不能保证最长单条轨迹也能容纳。实际资源限制与已测范围见[MLX 资源验收](../validation/mlx-resources.md)。
 
-`runtime.precision` 可选 FP32 或 BF16，模型参数随设置转换。GDN 记忆保持 FP32；不要将 BF16 理解为保留一份 FP32 主权重的 autocast。`runtime.recompute` 与 GDN chunk 大小控制重算／分块。`runtime.compile.enabled` 只允许显式 `mx.compile`，不表示整个训练器已被编译。
+`runtime.precision` 选择主体计算的 FP32 或 BF16，权重、优化器状态与 EMA 均保留 FP32。BF16 模式使用可微转换执行主要矩阵计算，Q/V 读出、GDN 记忆与门控、损失和梯度累积使用 FP32；它不是通用 autocast，也没有独立的失效缓存。`runtime.recompute` 与 GDN chunk 大小控制重算／分块。`runtime.compile.enabled` 只允许显式 `mx.compile`，不表示整个训练器已被编译。
+
+使用 `--set training.stages.mc_epochs=0` 可以跳过 MC；此时只要求认证 TD 转移，不要求完整 MC 回报轨迹。默认仍保留一轮 MC，短对照不足以证明其游戏质量收益。
+
+更新失败时终止并保留最近完整磁盘检查点，不保存可能部分修改的内存状态。恢复会重跑上次保存后的更新；保存间隔由 `checkpoint.every_updates` 决定。正常安全边界上的中断、内存保护和更新后的日志失败仍可保存已完成进展。
 
 ## 指标、保存与两种验证
 

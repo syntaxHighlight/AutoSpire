@@ -29,7 +29,7 @@ model:
     decisions: 32768 # 决策覆盖上限；T 个决策对应 2T−1 个 Trace 位置。
 runtime:
   device: gpu
-  precision: bf16 # 模型权重精度；GDN 记忆与数值损失使用 FP32。
+  precision: bf16 # 主体计算精度；主权重、优化器、EMA 与数值累积使用 FP32。
   memory_guard:
     soft_gib: 16.0
     hard_gib: 20.0
@@ -47,7 +47,7 @@ runtime:
 training:
   stages:
     bc_epochs: 4
-    mc_epochs: 1
+    mc_epochs: 1 # 可设为 0 跳过 MC；保留认证 TD 数据资格。
     joint_epochs: 4
   iql:
     tau: 0.7

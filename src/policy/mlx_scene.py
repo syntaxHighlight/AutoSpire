@@ -18,6 +18,7 @@ from game.observation import ProtocolError
 from policy.mlx_attention import Attention, RMSNorm, TransformerBlock
 from policy.mlx_config import MLXPolicyConfig
 from policy.mlx_crystal import CrystalActions, crystal_actions
+from policy.mlx_precision import embedding_weight
 from policy.mlx_subjects import SubjectEncoder
 
 
@@ -119,7 +120,7 @@ class QuerySceneEncoder(Module):
             block_by_ref = {ref: int(scene.block_ids[index]) for index, ref in enumerate(scene.references)}
             values = values + self.blocks(mx.array([block_by_ref[ref] for ref in references]))
             context = self.block_projection(self.block_status(mx.array(scene.block_states)).reshape(-1))
-            context = context + self.scene_types.weight[SCENE_TYPES.index(scene.scene_type)]
+            context = context + embedding_weight(self.scene_types)[SCENE_TYPES.index(scene.scene_type)]
             contexts = [index for index, ref in enumerate(references) if block_by_ref[ref] == 0]
             if len(contexts) != 1:
                 raise ProtocolError('Scene requires exactly one explicit context subject')
@@ -139,7 +140,8 @@ class QuerySceneEncoder(Module):
             entities = mx.stack([mx.pad(subjects[index][0], [(0, largest - subjects[index][0].shape[0]), (0, 0)])
                                  for index in batch])
             valid = mx.arange(largest)[None] < mx.array([subjects[index][0].shape[0] for index in batch])[:, None]
-            queries = mx.broadcast_to(self.queries[None], (len(batch), *self.queries.shape))
+            queries = mx.broadcast_to(self.queries.astype(entities.dtype)[None],
+                                      (len(batch), *self.queries.shape))
             for layer in self.layers:
                 queries = layer(queries, entities, valid)
             summaries = self.output(queries.reshape(len(batch), -1))

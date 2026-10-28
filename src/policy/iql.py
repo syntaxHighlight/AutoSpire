@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from typing import Generic, TypeVar
 
 import mlx.core as mx
-import numpy as np
 from mlx.nn.layers.base import Module
 from mlx.nn.layers.linear import Linear
 from mlx.utils import tree_flatten
@@ -33,7 +32,7 @@ class ValueHead(Module):
         self.output = Linear(hidden, 1)
 
     def __call__(self, states: mx.array) -> mx.array:
-        return self.output(self.hidden(self.input(states))).squeeze(-1)
+        return self.output(self.hidden(self.input(states.astype(mx.float32)))).squeeze(-1)
 
 
 class TwinQHead(Module):
@@ -60,17 +59,15 @@ class TwinQHead(Module):
 @dataclass(frozen=True)
 class LossTerm:
     loss_sum: mx.array
-    count: float
+    count: float | mx.array
 
-    def mean(self, global_count: float | None = None) -> mx.array:
+    def mean(self, global_count: float | mx.array | None = None) -> mx.array:
         count = self.count if global_count is None else global_count
-        if not math.isfinite(count) or count < 0:
-            raise ValueError('loss denominator must be finite and nonnegative')
-        if count == 0:
-            if self.count:
-                raise ValueError('nonempty loss cannot have a zero denominator')
-            return self.loss_sum
-        return self.loss_sum / count
+        if isinstance(count, (float, int)):
+            if not math.isfinite(count) or count < 0:
+                raise ValueError('loss denominator must be finite and nonnegative')
+            return self.loss_sum / (count if count else 1.)
+        return self.loss_sum / mx.where(count > 0, count, 1.)
 
 
 @dataclass(frozen=True)
@@ -87,7 +84,7 @@ class IQLLosses:
 class MCLosses:
     q: LossTerm
     v: LossTerm
-    valid_count: int
+    valid_count: int | mx.array
 
 
 def _vectors(reference: mx.array, **vectors: mx.array) -> None:
@@ -118,33 +115,27 @@ def _active(value: mx.array, valid: mx.array) -> mx.array:
 
 
 def mc_losses(q1: mx.array, q2: mx.array, values: mx.array, returns: mx.array, *,
-              valid: mx.array, trajectory_lengths: mx.array) -> MCLosses:
+              valid: mx.array, trajectory_lengths: mx.array,
+              count: float | None = None, valid_count: int | None = None) -> MCLosses:
     """Average decisions within each certified closed trajectory, then trajectories."""
     _vectors(q1, q2=q2, values=values, returns=returns)
     _mask(q1, 'valid', valid)
     if trajectory_lengths.shape != q1.shape or trajectory_lengths.dtype not in (mx.int32, mx.int64):
         raise ValueError('trajectory lengths must be matching integer vectors')
-    if bool(mx.any(valid & (trajectory_lengths <= 0))):
-        raise ValueError('valid MC decisions need positive trajectory lengths')
     predictions = [_active(value, valid) for value in (q1, q2, values, returns)]
-    finite_many(list(zip(('Q1 predictions', 'Q2 predictions', 'V predictions', 'MC return'), predictions, strict=True)))
     first, second, baseline, target = predictions
     target = mx.stop_gradient(target)
     weights = mx.where(valid, 1. / mx.maximum(trajectory_lengths, 1), 0.)
     q_sum = (((first - target).square() + (second - target).square()) * weights).sum()
     v_sum = ((baseline - target).square() * weights).sum()
-    finite_many([('MC Q loss', q_sum), ('MC V loss', v_sum)])
-    # Host FP64 preserves additive mass (1/3 + 1/3 + 1/3) across microbatches.
-    host_lengths = np.asarray(trajectory_lengths)[np.asarray(valid)]
-    count = float(np.sum(1. / host_lengths.astype(np.float64)))
-    return MCLosses(LossTerm(q_sum, count), LossTerm(v_sum, count), len(host_lengths))
+    mass = weights.sum() if count is None else count
+    active_count = valid.sum() if valid_count is None else valid_count
+    return MCLosses(LossTerm(q_sum, mass), LossTerm(v_sum, mass), active_count)
 
 
-def iql_losses(q1: mx.array, q2: mx.array, values: mx.array, *, rewards: mx.array,
-               next_values: mx.array, target_q1: mx.array, target_q2: mx.array,
-               td_valid: mx.array, terminated: mx.array, has_successor: mx.array,
-               tau: float = .7, gamma: float = 1., temperature: float = 1.,
-               advantage_min: float = .2, advantage_max: float = 5.) -> IQLLosses:
+def validate_iql_options(*, tau: float, gamma: float, temperature: float,
+                         advantage_min: float, advantage_max: float) -> None:
+    """Validate static objective settings before preparing differentiated work."""
     if not math.isfinite(tau) or not 0 < tau < 1:
         raise ValueError('expectile tau must be finite and in (0, 1)')
     if not math.isfinite(gamma) or not 0 <= gamma <= 1:
@@ -153,6 +144,14 @@ def iql_losses(q1: mx.array, q2: mx.array, values: mx.array, *, rewards: mx.arra
         raise ValueError('advantage temperature must be finite and positive')
     if not (math.isfinite(advantage_min) and math.isfinite(advantage_max) and 0 < advantage_min <= advantage_max):
         raise ValueError('advantage bounds must be finite, positive and ordered')
+
+
+def iql_losses(q1: mx.array, q2: mx.array, values: mx.array, *, rewards: mx.array,
+               next_values: mx.array, target_q1: mx.array, target_q2: mx.array,
+               td_valid: mx.array, terminated: mx.array, has_successor: mx.array,
+               tau: float = .7, gamma: float = 1., temperature: float = 1.,
+               advantage_min: float = .2, advantage_max: float = 5.,
+               count: float | None = None) -> IQLLosses:
     _vectors(q1, q2=q2, values=values, rewards=rewards, next_values=next_values,
              target_q1=target_q1, target_q2=target_q2)
     for name, mask in (('td_valid', td_valid), ('terminated', terminated), ('has_successor', has_successor)):
@@ -162,9 +161,6 @@ def iql_losses(q1: mx.array, q2: mx.array, values: mx.array, *, rewards: mx.arra
     first, second, baseline, reward, target1, target2 = [
         _active(value, valid) for value in (q1, q2, values, rewards, target_q1, target_q2)]
     successor = _active(next_values, bootstrap)
-    finite_many(list(zip(('Q1 predictions', 'Q2 predictions', 'V predictions', 'reward',
-                         'target Q1', 'target Q2', 'next V'),
-                        (first, second, baseline, reward, target1, target2, successor), strict=True)))
     td_targets = mx.stop_gradient(reward + gamma * successor)
     value_targets = mx.stop_gradient(mx.minimum(target1, target2))
     weights = mx.exp(mx.clip((value_targets - baseline) / temperature,
@@ -173,9 +169,8 @@ def iql_losses(q1: mx.array, q2: mx.array, values: mx.array, *, rewards: mx.arra
     q_sum = ((first - td_targets).square() + (second - td_targets).square()).sum()
     residual = value_targets - baseline
     v_sum = (mx.where(residual >= 0, tau, 1 - tau) * residual.square()).sum()
-    finite_many([('TD target', td_targets), ('Q loss', q_sum), ('V loss', v_sum)])
-    count = float(mx.sum(valid))
-    return IQLLosses(LossTerm(q_sum, count), LossTerm(v_sum, count), td_targets,
+    mass = valid.sum() if count is None else count
+    return IQLLosses(LossTerm(q_sum, mass), LossTerm(v_sum, mass), td_targets,
                      value_targets, advantage_weights, valid)
 
 
@@ -239,10 +234,13 @@ class QTargetEMA(Generic[ModelT]):
         result = {}
         for name, target in self.parameter_arrays().items():
             source = sources.get(name)
-            if source is None or source.shape != target.shape or not synchronize and source.dtype != target.dtype:
+            if source is None or source.shape != target.shape:
                 raise ValueError(f'EMA source state differs for {name}')
-            result[name] = mx.stop_gradient(source if synchronize else target * (1 - self.rate) + source * self.rate)
-        finite_many([(f'EMA update {name}', value) for name, value in result.items()])
+            source = source.astype(mx.float32)
+            result[name] = mx.stop_gradient(source if synchronize else
+                target.astype(mx.float32) * (1 - self.rate) + source * self.rate)
+        if synchronize:
+            finite_many([(f'EMA initialization {name}', value) for name, value in result.items()])
         return result
 
     def commit(self, candidates: dict[str, mx.array], *, advance: bool) -> None:

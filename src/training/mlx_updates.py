@@ -1,50 +1,32 @@
-"""One transactional optimizer commit shared by BC and Flow/IQL."""
+"""Native optimizer commit shared by BC and Flow/IQL.
+
+Failures stop training. The workflow keeps the last complete checkpoint rather
+than attempting an in-memory transaction across optimizer and EMA updates.
+"""
 
 from typing import TypeVar
 
 import mlx.core as mx
 from mlx.nn.layers.base import Module
 from mlx.optimizers.optimizers import Optimizer
-from mlx.utils import tree_flatten, tree_map
 
-from policy.iql import QTargetEMA, finite_many
+from policy.iql import QTargetEMA
 
 ModelT = TypeVar('ModelT', bound=Module)
 
 
 def apply_update(model: ModelT, optimizer: Optimizer, gradients: dict[str, object], *,
                  ema: QTargetEMA[ModelT] | None = None) -> None:
-    """Roll back all mutable arrays when lazy evaluation or an optimizer fails.
+    """Apply FP32 gradients without snapshots or repeated full-state scans.
 
-    MLX arrays are immutable; copying the container tree preserves exact old
-    arrays without another model allocation. Keys and weight versions are
-    committed by the caller only after this transaction returns successfully.
+    Loss and global gradient norm are checked by the caller. Optimizer output
+    and internal state are not exhaustively checked at every update. Static
+    configuration, initialization and precision checks belong to stage entry.
     """
     parameters = model.parameters()  # type: ignore[no-untyped-call]
-    state = tree_map(lambda value: value, optimizer.state)
-    old_target = None if ema is None else ema.parameter_arrays()
-    old_count = None if ema is None else ema.update_count
-    try:
-        candidates = optimizer.apply_gradients(gradients, parameters)
-        # Clipping and optimizer scalar arithmetic can promote a BF16 leaf.
-        # Preserve the model precision contract at the parameter commit seam;
-        # optimizer moments retain their own native arithmetic precision.
-        candidates = tree_map(lambda value, parameter: value.astype(parameter.dtype),
-                              candidates, parameters)
-        flattened: list[tuple[str, mx.array]] = []
-        tree_flatten(optimizer.state, destination=flattened)
-        candidate_arrays: list[tuple[str, mx.array]] = []
-        tree_flatten(candidates, destination=candidate_arrays)
-        mx.eval(candidates, optimizer.state)
-        finite_many([(f'updated parameter {name}', value) for name, value in candidate_arrays]
-                    + [(f'optimizer state {name}', value) for name, value in flattened])
-        model.update(candidates)
-        if ema is not None:
-            ema.update(model, optimizer_step_succeeded=True)
-    except BaseException:
-        model.update(parameters)
-        optimizer.state = state
-        if ema is not None and old_target is not None and old_count is not None:
-            ema.commit(old_target, advance=False)
-            ema.update_count = old_count
-        raise
+    candidates = optimizer.apply_gradients(gradients, parameters)
+    mx.eval(candidates, optimizer.state)
+    model.update(candidates)
+    if ema is not None:
+        ema.update(model, optimizer_step_succeeded=True)
+        mx.eval(ema.target.parameters())  # type: ignore[no-untyped-call]

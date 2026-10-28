@@ -18,8 +18,8 @@ def initialize_runtime(args: argparse.Namespace) -> RuntimeInfo:
     """Select MLX's device and random stream without constructing a model.
 
     ``compile_enabled`` controls explicit ``mx.compile`` transforms through MLX's
-    native global switch. It does not capture the model, provide AOT disk caching,
-    or imply parity with any other framework's compiler. CPU remains available
+    native global switch. It does not capture the model or provide AOT disk caching.
+    CPU remains available
     for diagnostics; the production native GDN kernel itself requires Metal GPU.
     Precision is model execution metadata, not a global MLX default dtype.
     """

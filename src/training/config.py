@@ -227,8 +227,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     if not (0 < args.iql_tau < 1 and 0 <= args.iql_gamma <= 1
             and 0 < args.iql_ema_rate <= 1):
         parser.error('invalid IQL expectile, discount or EMA rate')
-    if not (1 <= args.bc_epochs <= 4 and args.mc_epochs == 1 and 1 <= args.joint_epochs <= 4):
-        parser.error('Flow/IQL stages require BC/joint epochs in [1,4] and one MC epoch')
+    if not (1 <= args.bc_epochs <= 4 and args.mc_epochs in (0, 1) and 1 <= args.joint_epochs <= 4):
+        parser.error('Flow/IQL stages require BC/joint epochs in [1,4] and MC epochs in [0,1]')
     if any(not math.isfinite(value) or value < 0 for value in
            (args.q_loss_weight, args.flow_loss_weight)):
         parser.error('Flow and Q loss weights must be finite and nonnegative')
@@ -269,7 +269,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     if not args.transition_sidecar:
         args.transition_sidecar = str(args.dataset / 'transitions-v1.json')
     args.output = Path(args.output) if args.output is not None else args.dataset
-    nonnegative = {"bucket_size", "batch_tokens", "accumulation_tokens", "data_workers"}
+    nonnegative = {"bucket_size", "batch_tokens", "accumulation_tokens", "data_workers", "mc_epochs"}
     signed = {"seed", "split_seed", "eval_seed", "eval_ascension", "dashboard_port",
               "checkpoint_every_steps", "memory_guard_cleanup_cooldown_updates",
               "memory_guard_max_restarts"}

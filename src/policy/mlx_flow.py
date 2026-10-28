@@ -17,6 +17,7 @@ from policy.mlx_actions import ROLES, ActionSemantics
 from policy.mlx_attention import Attention, RMSNorm, TransformerBlock
 from policy.mlx_config import MLXPolicyConfig
 from policy.mlx_crystal import COORDINATE_ROLES, CrystalActions, coordinate_token, coordinate_value
+from policy.mlx_precision import embedding_weight
 
 PAD = '<flow:pad>'
 END = '<flow:end>'
@@ -248,12 +249,12 @@ class FlowHead(Module):
         projected = self.objects(objects)
         capacity = max(map(len, layout.domains))
         if layout.unordered:
-            mode = self.operations.weight[ACTION_SYMBOLS.index('select_cards')]
-            set_rows = [mx.stack([mode + self.selection_modes.weight[index]
+            mode = embedding_weight(self.operations)[ACTION_SYMBOLS.index('select_cards')]
+            set_rows = [mx.stack([mode + embedding_weight(self.selection_modes)[index]
                               for index in range(len(layout.domains[0]))])]
             if len(layout.domains[0]) < capacity:
                 set_rows[0] = mx.pad(set_rows[0], [(0, capacity - len(layout.domains[0])), (0, 0)])
-            set_rows.extend(projected[positions[ref]][None] + self.binary.weight
+            set_rows.extend(projected[positions[ref]][None] + embedding_weight(self.binary)
                         for ref in layout.candidate_references)
             set_valid = [[True] * len(domain) + [False] * (capacity - len(domain))
                      for domain in layout.domains]
@@ -264,9 +265,9 @@ class FlowHead(Module):
             values = []
             for token in domain:
                 if token in ACTION_SYMBOLS:
-                    values.append(self.operations.weight[ACTION_SYMBOLS.index(token)])
+                    values.append(embedding_weight(self.operations)[ACTION_SYMBOLS.index(token)])
                 elif token in (PAD, END):
-                    values.append(self.specials.weight[(PAD, END).index(token)])
+                    values.append(embedding_weight(self.specials)[(PAD, END).index(token)])
                 elif token in positions:
                     values.append(projected[positions[token]])
                 else:
@@ -275,11 +276,12 @@ class FlowHead(Module):
                     if coordinate is None:
                         raise ProtocolError('Flow candidate lacks an encoded current entity')
                     if role == 'tool':
-                        values.append(self.tools.weight[coordinate])
+                        values.append(embedding_weight(self.tools)[coordinate])
                     else:
                         number = mx.array(float(coordinate))
                         values.append(self.coordinates(mx.stack([number / 10, mx.log1p(number), (number == 0).astype(mx.float32)])))
-            values.extend(mx.zeros_like(self.specials.weight[0]) for _ in range(capacity - len(domain)))
+            values.extend(mx.zeros_like(embedding_weight(self.specials)[0])
+                          for _ in range(capacity - len(domain)))
             rows.append(mx.stack(values))
             valid.append([True] * len(domain) + [False] * (capacity - len(domain)))
         return mx.stack(rows), mx.array(valid)
@@ -322,7 +324,8 @@ class FlowHead(Module):
             role_ids = mx.array([ROLES.index(role) for role in layout.roles])
             time_input = mx.stack([time, mx.sin(math.pi * time), mx.cos(math.pi * time)])
             context = self.context(state)
-            values = (selected + self.roles(role_ids) + (0 if layout.unordered else order[:length])
+            values = (selected + self.roles(role_ids)
+                      + (0 if layout.unordered else order[:length].astype(selected.dtype))
                       + self.time_output(silu(self.time_input(time_input))) + context)
             inputs.append(mx.pad(values, [(0, slots - length), (0, 0)]))
             candidate_rows.append(mx.pad(candidates, [(0, slots - length),

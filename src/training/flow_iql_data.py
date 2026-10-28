@@ -38,7 +38,9 @@ def bind_data(args: argparse.Namespace, inputs: TraceDataset, *,
         raise ValueError('transition event counts differ from prepared Trace lengths')
     if any(not 0 < count <= args.max_decisions for count in decision_counts.values()):
         raise ValueError('invalid or oversized trajectory; history was not truncated')
-    if not inputs.train or not any(bound[index].mc_returns is not None for index in inputs.train):
+    if not inputs.train:
+        raise ValueError('training sources are empty')
+    if args.mc_epochs and not any(bound[index].mc_returns is not None for index in inputs.train):
         raise ValueError('training sources contain no certified closed MC trajectory')
     if not any(transition.td_valid for index in inputs.train for transition in bound[index].transitions):
         raise ValueError('training sources contain no certified TD transitions')
@@ -86,7 +88,8 @@ def dry_run(args: argparse.Namespace, ui: TrainingUI) -> int:
                        train_trajectories=len(train_indices), dev_trajectories=len(dev_indices),
                        needs_transition_preparation=True, certified_td_decisions=None,
                        certified_mc_trajectories=None,
-                       planned_stages=['transition_certification', 'bc', 'mc', 'joint', 'export', 'evaluation'],
+                       planned_stages=['transition_certification', 'bc',
+                                       *(['mc'] if args.mc_epochs else []), 'joint', 'export', 'evaluation'],
                        note='TD/MC counts remain unknown until the normal entry point certifies transitions')
     ui.log(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0

@@ -143,6 +143,8 @@ def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
         # The BC probe uses policy-relative optimizer filters. Account against
         # that same owner; wrapper-prefixed names would change Muon grouping.
         optimizers = build_optimizers(policy, args)
+        for optimizer in optimizers:
+            optimizer.init(policy.trainable_parameters())  # type: ignore[no-untyped-call]  # Native MLX tree API.
         report.update(parameter_metadata(model), optimizers=optimizer_groups(policy, optimizers),
                       measured_policy_parameters=parameter_metadata(policy)['total_parameters'],
                       optimizer_parameter_scope='online.policy')

@@ -21,7 +21,7 @@ from training.mlx_checkpoint_storage import load, save
 from training.model_setup import configure_model_runtime, model_config
 from training.optimizers import LearningRateSchedule
 
-WORKFLOW_VERSION = 'query-interleaved-flow-iql-mlx-training-v1'
+WORKFLOW_VERSION = 'query-interleaved-flow-iql-mlx-training-v2'
 CHECKPOINT_NAME = 'flow-iql-latest.safetensors'
 STAGES = ('bc', 'mc', 'joint')
 
@@ -96,6 +96,9 @@ def _signature(args: argparse.Namespace, inputs: TraceDataset, data: BoundData,
                 split=inputs.partition, schema=schema_fingerprint(),
                 training=configuration['training'], optimizer=configuration['optimizer'],
                 lr_schedule=configuration['lr_schedule'], precision=args.precision,
+                precision_policy='fp32-master-bf16-compute-v1',
+                optimizer_semantics='native-mlx-v1',
+                failure_policy='retain-last-complete-checkpoint',
                 evaluation=configuration['evaluation'], device=args.device, smoke=bool(args.smoke))
 
 

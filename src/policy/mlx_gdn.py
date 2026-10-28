@@ -76,20 +76,27 @@ class GDNBlock(Module):
         windows = [mx.where((input_segments[:, lag:lag + length] == segments)[..., None],
                             conv_input[:, lag:lag + length], 0)
                    for lag in range(4)]
-        local = silu(sum(window * self.convolution[:, lag, 0]
+        kernel = self.convolution.astype(normalized.dtype)
+        local = silu(sum(window * kernel[:, lag, 0]
                          for lag, window in enumerate(windows)))
         q, k, v = mx.split(self.qkv(local).reshape(batch, length, 3, GDN_HEADS, GDN_DIMENSION), 3, axis=2)
         q, k, v = (part.squeeze(2) for part in (q, k, v))
-        q = q * mx.rsqrt(mx.maximum(mx.sum(q.square(), axis=-1, keepdims=True), 1e-6))
-        k = k * mx.rsqrt(mx.maximum(mx.sum(k.square(), axis=-1, keepdims=True), 1e-6))
-        gamma = mx.exp(-mx.exp(self.log_decay) * softplus(self.decay(local) + self.decay_bias))
-        beta = mx.sigmoid(self.beta(local))
+        # Native RMSNorm performs the reduction in FP32. Convert back only at
+        # the recurrent kernel boundary; its long-term memory remains FP32.
+        q = (mx.fast.rms_norm(q.astype(mx.float32), None, 1e-6)
+             / GDN_DIMENSION ** .5).astype(v.dtype)
+        k = (mx.fast.rms_norm(k.astype(mx.float32), None, 1e-6)
+             / GDN_DIMENSION ** .5).astype(v.dtype)
+        gamma = mx.exp(-mx.exp(self.log_decay.astype(mx.float32))
+                       * softplus(self.decay(local).astype(mx.float32) + self.decay_bias.astype(mx.float32)))
+        beta = mx.sigmoid(self.beta(local).astype(mx.float32))
         gamma = mx.where(valid[..., None], mx.where(reset[..., None], 0, gamma), 1)
         beta = mx.where(valid[..., None], beta, 0)
         q = mx.where(valid[..., None, None], q, 0)
         recurrent, memory = gated_delta(q / GDN_DIMENSION ** .5, k, v, gamma, beta,
                                         None if state is None else state.memory)
-        gated = self.output_norm(recurrent) * silu(self.gate(normalized)).reshape(recurrent.shape)
+        gated = (self.output_norm(recurrent).astype(mx.float32)
+                 * silu(self.gate(normalized).astype(mx.float32)).reshape(recurrent.shape)).astype(value.dtype)
         value = value + self.output(gated.reshape(batch, length, -1))
         value = value + self.ffn(self.ffn_norm(value))
         count = mx.sum(valid.astype(mx.int32), axis=1)
