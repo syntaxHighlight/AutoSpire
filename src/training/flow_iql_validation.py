@@ -40,7 +40,7 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
     key = mx.random.key(args.seed + 1000000)
     groups: dict[str, dict[str, float]] = {}
     endpoint_sets, decoded_sets = SetMetrics(), SetMetrics()
-    decoded_count = positions = candidates = 0
+    decoded_count = positions = candidates = candidate_entities = 0
     was_training = model.training
     try:
         with evaluation_context(model.policy):
@@ -69,7 +69,8 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
                 positions += features.physical_positions
                 for position, (transition, step, decision, endpoint, noise) in enumerate(zip(
                         certificate.transitions, features.steps, features.decisions, endpoints, noises, strict=True)):
-                    candidates += len(decision.layout.candidate_references)
+                    candidates += sum(map(len, decision.layout.domains))
+                    candidate_entities += len(decision.layout.candidate_references)
                     _observe_endpoint(endpoint_sets, decision.layout, transition.action, endpoint)
                     generated = None
                     if decoded_count < args.eval_action_limit:
@@ -129,6 +130,8 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
                 denoising_endpoint_action_accuracy=row['endpoint_correct_actions'] / row['endpoint_actions'])
         return dict(groups=result, decoded_action_limit=args.eval_action_limit,
                     trace_positions=positions, trajectories=len(inputs.validation), candidate_states=candidates,
+                    candidate_entities=candidate_entities, scenes=sum(len(data.certificates[index].transitions)
+                        for index in inputs.validation),
                     **endpoint_sets.result('endpoint_set', include_fallback=False),
                     **decoded_sets.result('decoded_set'),
                     conditioning='demonstrated history; generated complete current action')

@@ -38,7 +38,10 @@ def report(output: Path) -> str:
                                ('trajectories', '轨迹数'), ('candidate_states', '候选状态数')):
                 if key in latest_update:
                     lines.append(f"{label}：{_metric(latest_update[key])}")
-        game_evaluation = read_json(output / 'flow-iql-evaluation.json')
+        independent = read_json(output / 'checkpoint-evaluation.json')
+        game_evaluation = independent.get('games') if independent else None
+        if not isinstance(game_evaluation, dict):
+            game_evaluation = read_json(output / 'flow-iql-evaluation.json')
         if game_evaluation:
             epochs = [dict(epoch=game_evaluation.get('epoch'), autonomous_evaluation=game_evaluation)]
     if status:
@@ -54,9 +57,10 @@ def report(output: Path) -> str:
         latest_metrics = status.get("metrics")
         if isinstance(latest_metrics, dict):
             lines.extend(f"{key}：{value}" for key, value in latest_metrics.items())
-    lines.append(
-            f"已完成 epoch：{latest.get('epoch', '暂无结果')}\n"
-            f"训练损失：{_metric(latest.get('loss'))}")
+    if not (progress or flow):
+        lines.append(
+                f"已完成 epoch：{latest.get('epoch', '暂无结果')}\n"
+                f"训练损失：{_metric(latest.get('loss'))}")
     # An evaluation cadence may leave the latest completed epoch without games.
     for row in reversed(epochs if isinstance(epochs, list) else []):
         if not isinstance(row, dict):
