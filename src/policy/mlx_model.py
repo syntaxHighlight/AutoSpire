@@ -1,6 +1,7 @@
 """Pure MLX ordinary-decision Scene/GDN/Flow model on public observations."""
 
 import json
+import math
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
@@ -15,6 +16,7 @@ from mlx.utils import tree_flatten
 
 from encoding.arrays import ArraySceneInput
 from encoding.map_input import CachedMapInput, MapVersion, prepare_cached_map_input, scene_map_input
+from encoding.mlx_fields import SharedNumberEmbedding
 from encoding.scene_input import SceneInputAdapter
 from encoding.vocabulary import Vocabulary
 from game.action_structure import ACTION_SYMBOLS
@@ -22,7 +24,8 @@ from game.actions import ActionSpace
 from game.observation import Observation, ProtocolError
 from policy.mlx_attention import RMSNorm
 from policy.mlx_config import MODEL_VERSION, MLXPolicyConfig
-from policy.mlx_flow import ActionLayout, FlowHead, FlowNoise, endpoint_loss
+from policy.mlx_crystal import COORDINATE_ROLES, crystal_actions
+from policy.mlx_flow import ROLES, ActionLayout, FlowHead, FlowNoise, endpoint_loss
 from policy.mlx_gdn import GDNTrace, LayerState
 from policy.mlx_scene import EncodedScene, QuerySceneEncoder
 
@@ -84,22 +87,46 @@ class CompleteActionEncoder(Module):
         width = config.trace_dimension
         self.operations = Embedding(len(ACTION_SYMBOLS), width)
         self.objects = Linear(config.dimension, width, bias=False)
-        self.roles = Embedding(3, width)
-        self.count = Embedding(3, width)
+        self.tools = Embedding(2, width)
+        self.coordinates = Linear(3, width, bias=False)
+        self.roles = Embedding(len(ROLES), width)
+        self.numbers = SharedNumberEmbedding(8)
+        self.count = Linear(8, width, bias=False)
         self.input = Linear(width, width, bias=False)
         self.output = Linear(width, width, bias=False)
         self.norm = RMSNorm(width)
 
     def __call__(self, action: tuple[str, ...], scene: EncodedScene) -> mx.array:
         values = [self.operations.weight[ACTION_SYMBOLS.index(action[0])]]
-        for token in action[1:]:
+        selected = action[0] == 'select_cards'
+        references = action[1:-1] if selected else action[1:]
+        roles = ['operation']
+        for index, token in enumerate(references):
             try:
                 values.append(self.objects(scene.objects[scene.references.index(token)]))
             except ValueError as error:
                 raise ProtocolError('historical action reference lacks its original entity') from error
-        rows = mx.stack(values) + self.roles(mx.arange(len(values)))
+            roles.append('selected' if selected else ('source', 'target')[index])
+        if (scene.crystal is not None and action[0] == 'choose_option'
+                and len(action) > 1 and action[1] in scene.crystal.clicks):
+            tool, x, y = scene.crystal.clicks[action[1]]
+            values.append(self.tools.weight[tool])
+            for coordinate in (x, y):
+                number = mx.array(float(coordinate))
+                values.append(self.coordinates(mx.stack([number / 10, mx.log1p(number), (number == 0).astype(mx.float32)])))
+            roles.extend(COORDINATE_ROLES)
+        if selected:
+            values.append(self.operations.weight[ACTION_SYMBOLS.index('finish')])
+            roles.append('stop')
+        rows = mx.stack(values) + self.roles(mx.array([ROLES.index(role) for role in roles]))
+        if selected:
+            width = rows.shape[-1]
+            frequencies = mx.exp(-math.log(10000.) * mx.arange(0, width, 2) / width)
+            angles = mx.arange(len(values))[:, None] * frequencies[None]
+            rows = rows + mx.stack([mx.sin(angles), mx.cos(angles)], axis=-1).reshape(len(values), -1)[:, :width]
         # Nonlinearity before pooling keeps source and target roles distinct.
-        pooled = silu(self.input(rows)).mean(axis=0) + self.count.weight[len(action) - 1]
+        count = self.numbers(mx.array([len(references)], dtype=mx.float32), mx.array([0]))[0]
+        pooled = silu(self.input(rows)).mean(axis=0) + self.count(count)
         return self.output(self.norm(pooled))
 
 
@@ -222,7 +249,7 @@ class MLXPolicy(Module):
         return tuple(DecisionFeatures(scene, hidden[row, 0],
                                        tuple(LayerState(layer.memory[row:row + 1], layer.convolution[row:row + 1])
                                              for layer in states),
-                                       ActionLayout.from_structure(space.structure), prepared[row][0].map_version,
+                                       ActionLayout.from_structure(space.structure, scene.crystal), prepared[row][0].map_version,
                                        events[row])
                      for row, (scene, space) in enumerate(zip(scenes, spaces, strict=True)))
 
@@ -271,6 +298,10 @@ class MLXPolicy(Module):
             result.append(tuple(rows))
         return tuple(result)
 
+    def action_layout(self, step: PreparedDecision) -> ActionLayout:
+        return ActionLayout.from_structure(step.space.structure,
+                                            crystal_actions(step.array_scene, self.vocabulary))
+
     def trajectory_features(self, trajectories: Sequence[Sequence[object]], *,
                             chunk_size: int | None = None, padding: int = 0,
                             include_last_action: bool = False,
@@ -301,7 +332,7 @@ class MLXPolicy(Module):
                 if index + 1 < len(trajectory) or include_last_action:
                     if step.action is None:
                         raise ProtocolError('complete MLX history requires each previous action')
-                    ActionLayout.from_structure(step.space.structure).target(step.action)
+                    ActionLayout.from_structure(step.space.structure, scene.crystal).target(step.action)
                     action_positions.append(len(events))
                     events.append(self.action_event(scene, step.action))
                     resets.append(False)
@@ -315,7 +346,7 @@ class MLXPolicy(Module):
         hidden, history = self.trace(values, reset=reset, valid=valid, chunk_size=chunk_size,
                                      recompute=recompute)
         decisions = tuple(DecisionFeatures(scene, hidden[0, position], None,
-                                           ActionLayout.from_structure(step.space.structure), step.map_version)
+                                           ActionLayout.from_structure(step.space.structure, scene.crystal), step.map_version)
                           for scene, step, position in zip(scenes, steps, scene_positions, strict=True))
         return TrajectoryFeatures(decisions, steps, tuple(scene_positions), tuple(action_positions),
                                    tuple(successors), tuple(slices), count, count + padding, history)

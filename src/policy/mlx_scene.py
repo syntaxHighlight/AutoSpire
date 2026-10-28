@@ -16,6 +16,7 @@ from encoding.vocabulary import Vocabulary
 from game.observation import ProtocolError
 from policy.mlx_attention import Attention, RMSNorm, TransformerBlock
 from policy.mlx_config import MLXPolicyConfig
+from policy.mlx_crystal import CrystalActions, crystal_actions
 from policy.mlx_subjects import SubjectEncoder
 
 
@@ -24,6 +25,7 @@ class EncodedScene:
     summary: mx.array
     objects: mx.array
     references: tuple[str, ...]
+    crystal: CrystalActions | None = None
 
 
 class QueryBlock(Module):
@@ -115,5 +117,6 @@ class QuerySceneEncoder(Module):
             summaries = self.output(queries.reshape(len(batch), -1))
             for row, index in enumerate(batch):
                 values, refs = subjects[index]
-                result[index] = EncodedScene(summaries[row], values, refs)
+                result[index] = EncodedScene(summaries[row], values, refs,
+                                              crystal_actions(scenes[index], self.vocabulary))
         return tuple(scene for scene in result if scene is not None)

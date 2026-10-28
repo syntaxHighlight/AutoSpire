@@ -8,7 +8,7 @@ from mlx.optimizers.optimizers import Optimizer
 from mlx.utils import tree_flatten, tree_map
 
 from game.observation import ProtocolError
-from policy.mlx_flow import ActionLayout, training_noise
+from policy.mlx_flow import training_noise
 from policy.mlx_model import MLXPolicy
 
 
@@ -35,7 +35,7 @@ def update_bc(model: MLXPolicy, optimizers: Sequence[object],
                 if step.action is None:
                     raise ProtocolError('MLX BC requires a complete action label, including the tail')
                 key, draw = mx.random.split(key)
-                noises.append(training_noise(ActionLayout.from_structure(step.space.structure), step.action, draw))
+                noises.append(training_noise(model.action_layout(step), step.action, draw))
                 size += 1
         batches.append((trajectories, tuple(noises), size))
         count += size
