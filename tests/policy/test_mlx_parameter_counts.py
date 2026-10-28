@@ -1,5 +1,6 @@
 """Train/eval and shared passes use the same physical parameter accounting."""
 
+import argparse
 from dataclasses import replace
 
 import mlx.core as mx
@@ -9,6 +10,8 @@ from game.observation import Entity, Number, Observation
 from policy.mlx_config import MLXPolicyConfig
 from policy.mlx_model import MLXPolicy
 from policy.parameters import parameter_metadata
+from training.model_setup import configure_model_runtime, parameter_report
+from training.optimizers import build_optimizers
 
 
 def test_shared_passes_mode_freezing_and_target_counts_are_separate() -> None:
@@ -31,7 +34,10 @@ def test_shared_passes_mode_freezing_and_target_counts_are_separate() -> None:
     assert frozen['total_parameters'] == report['total_parameters']
     assert frozen['trainable_parameters'] < report['trainable_parameters']
     assert frozen['target_parameters'] == report['total_parameters']
-    model.set_dtype(mx.bfloat16)
-    reduced = parameter_metadata(model)
+    args = argparse.Namespace(precision='bf16', scene_batch_size=2, scene_entity_slots=64,
+                              optimizer='adamw', lr=.001, weight_decay=.01)
+    configure_model_runtime(model, args)
+    reduced = parameter_report(model, build_optimizers(model, args))
+    assert all(value.dtype == mx.bfloat16 for value in model.parameter_arrays().values())
     assert reduced['total_parameters'] == report['total_parameters']
     assert reduced['parameter_bytes'] * 2 == report['parameter_bytes']
