@@ -56,7 +56,7 @@ def _legacy_config_identity(config: EvaluationConfig) -> str:
 
 def test_evaluation_batch_settings_roundtrip_and_cli_override(tmp_path: Path) -> None:
     source = tmp_path / 'config.yaml'
-    source.write_text('evaluation:\n  batch_size: 3\n  batch_wait_ms: 2.5\n'
+    source.write_text('evaluation:\n  inference_batch_size: 3\n  batch_wait_ms: 2.5\n'
                       '  decision_mode: sample\n  precision: bf16\n')
     args = parse_args(['--set', f'data.dataset={tmp_path}', '--config', str(source)])
     config = evaluation_config(args)

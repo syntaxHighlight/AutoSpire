@@ -14,14 +14,14 @@ def _sets(*assignments: str) -> list[str]:
 
 def test_overrides_follow_yaml_and_resume_follows_overrides(tmp_path: Path) -> None:
     source = tmp_path / "train.yaml"
-    source.write_text("training:\n  epochs: 2\ncheckpoint:\n  resume: from-yaml\n")
+    source.write_text("training:\n  stages:\n    bc_epochs: 2\ncheckpoint:\n  resume: from-yaml\n")
     args = parse_args([
         "--config", str(source),
-        *_sets(f"data.dataset={tmp_path}", "training.epochs=3", "training.epochs=4",
+        *_sets(f"data.dataset={tmp_path}", "training.stages.bc_epochs=3", "training.stages.bc_epochs=4",
                "checkpoint.resume=from-set"),
         "--resume", "from-operation",
     ])
-    assert args.epochs == 4
+    assert args.bc_epochs == 4
     assert args.resume == "from-operation"
     assert args.dataset == tmp_path
 
@@ -54,29 +54,30 @@ def test_typed_overrides_and_literal_string_values(tmp_path: Path) -> None:
     dataset = tmp_path / "dataset with spaces=one"
     args = parse_args(_sets(
         f"data.dataset={dataset}", "training.loader.jit=off",
-        "training.activation_checkpointing=false", "optimizer.adamw_lr=0.002",
-        "model.scene.field_width=auto", "runtime.mps.fast_math=null",
-        "runtime.compile_targets=[query_head, scene]",
+        "runtime.recompute=false", "optimizer.adamw_lr=0.002",
+        "model.scene.summary_queries=3", "runtime.device=gpu",
+        "runtime.compile.enabled=false", "evaluation.ascensions=[0, 1]",
         'logging.trackio_project="null"', 'data.catalog=""',
     ))
     assert args.dataset == dataset
     assert args.data_jit == "off"
-    assert args.activation_checkpointing is False
+    assert args.recompute is False
     assert args.lr == 0.002
-    assert args.field_dimension == 0
-    assert args.mps_fast_math is None
-    assert args.compile_targets == ["scene", "query_head"]
+    assert args.summary_queries == 3
+    assert args.device == 'gpu'
+    assert args.compile_enabled is False
+    assert args.eval_ascensions == [0, 1]
     assert args.trackio_project == "null"
     assert args.catalog == ""
 
 
 @pytest.mark.parametrize("assignment", [
-    "training.epochs", "training.epochs=1.5", "training.epochs=true",
-    "training.epochs=null", "training.epochs=auto", "training.epochs=0",
+    "training.stages.bc_epochs", "training.stages.bc_epochs=1.5", "training.stages.bc_epochs=true",
+    "training.stages.bc_epochs=null", "training.stages.bc_epochs=auto", "training.stages.bc_epochs=0",
     "training.accumulation.target=0", "training.accumulation.mode=steps",
-    "runtime.device=tpu", "runtime.compile_targets=scene",
-    "runtime.compile_targets=[scene, scene]", "runtime.compile_targets=[missing]",
-    "runtime.mps.fast_math=1", "optimizer.adamw_lr=.inf",
+    "runtime.device=tpu", "runtime.compile.enabled=scene", "runtime.compile.enabled=[true]",
+    "runtime.recompute=1", "evaluation.ascensions=[0, 0]", "evaluation.ascensions=[missing]",
+    "model.scene.summary_queries=auto", "model.scene.summary_queries=1.5", "optimizer.adamw_lr=.inf",
     "model.dimension=128", "training.compile_query_head=true", "mps.fast_math=true",
     "trace.accumulation_tokens=8", "model.scene={width: 128}", "unknown.field=1",
 ])
@@ -92,7 +93,7 @@ def test_dataset_and_status_output_skip_daily_yaml(
     monkeypatch.setattr(config, "DEFAULT_CONFIG", tmp_path / "does-not-exist.yaml")
     args = parse_args(_sets(f"data.dataset={tmp_path}"))
     assert args.config is None
-    assert args.epochs == 1
+    assert (args.bc_epochs, args.mc_epochs, args.joint_epochs) == (4, 1, 4)
     assert args.device == "cpu"
     status = parse_args(["--status", *_sets(f"output.directory={tmp_path}")])
     assert status.config is None
@@ -103,11 +104,11 @@ def test_other_overrides_still_load_daily_yaml(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = tmp_path / "daily.yaml"
-    source.write_text(f"data:\n  dataset: {tmp_path}\ntraining:\n  epochs: 8\n")
+    source.write_text(f"data:\n  dataset: {tmp_path}\ntraining:\n  stages:\n    bc_epochs: 3\n")
     monkeypatch.setattr(config, "DEFAULT_CONFIG", source)
     args = parse_args(_sets("runtime.device=cpu"))
     assert args.config == source
-    assert args.epochs == 8
+    assert args.bc_epochs == 3
 
 
 @pytest.mark.parametrize("option", [

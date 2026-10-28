@@ -67,17 +67,21 @@ def test_run_selection_rejects_missing_and_escaping_ids(tmp_path, run_id):
         resolve_run(tmp_path, run_id)
 
 
-def test_resume_preserves_finished_rows_and_original_metadata(tmp_path, monkeypatch):
+def test_resume_preserves_finished_rows_and_original_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runtime_engine: Path,
+) -> None:
     from replay.jobs import batch
 
     output = tmp_path / 'run'
     output.mkdir()
-    config = dict(output=str(output), engine=str(tmp_path/'engine'), dotnet='dotnet',
+    config = dict(output=str(output), engine=str(runtime_engine), dotnet='dotnet',
         workers=1, worker_timeout=30, search_limit=1, reload_limit=1, backtrack_limit=1,
         recovery='off', initialization='off', initialization_history='off')
     inputs = dict(source_count=1, manifests={'fixed': {'runs': [{'run_hash': 'finished'}]}})
     versions = dict(engine='fixed')
-    metadata = dict(format=batch.RUN_FORMAT, config=config, inputs=inputs, identities=versions)
+    snapshot = prepare_snapshot(tmp_path / 'shared', runtime_engine)
+    metadata = dict(format=batch.RUN_FORMAT, config=config, inputs=inputs, identities=versions,
+                    snapshot=str(snapshot))
     write_json(output / 'run.json', metadata)
     row = dict(run_hash='finished', compile_status='failed', verification_status='not_run',
                replay_status='not_run', error='source_insufficient')
@@ -85,7 +89,8 @@ def test_resume_preserves_finished_rows_and_original_metadata(tmp_path, monkeypa
     original = read_bytes(output / 'run.json')
     monkeypatch.setattr(batch, 'check_batch', lambda *args: inputs)
     monkeypatch.setattr(batch, 'identities', lambda *args, **kwargs: versions)
-    monkeypatch.setattr(batch, 'prepare_snapshot', lambda *args: tmp_path/'snapshot')
+    monkeypatch.setattr(batch, 'prepare_snapshot', lambda *args: pytest.fail(
+        'resume must reuse the original frozen snapshot'))
     report = batch.run_batch(config, tmp_path, resume=True)
     assert report['rows'] == [row]
     assert report['elapsed_seconds'] >= 20
