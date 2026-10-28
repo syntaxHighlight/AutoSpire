@@ -37,7 +37,7 @@ CODE = dict(
     executor=("replay/playback/execution.py", "replay/playback/host.py", "replay/package.py", "replay/playback/package.py", "replay/playback/isolated.py",
               "replay/runtime.py", "replay/snapshot.py", "replay/artifacts.py",
               "game/actions.py", "game/action_structure.py", "game/engine.py", "game/wire.py", "game/diagnostics.py", "game/runtime.py",
-              "game/replay_wire.py"),
+              "game/replay_wire.py", "game/selection_order.py"),
     policy=("replay/ir.py", "replay/playback/verification.py"),
     worker=("replay/jobs/report.py", "replay/jobs/worker.py", "replay/jobs/lane.py"),
 )

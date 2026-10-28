@@ -33,3 +33,10 @@ Purity 三条公开选择链路通过，含重复拒绝和真实逆序弃牌结�
 
 集成复验：合并当时 codex/mlx-integration 最新提交后，445 passed / 4 skipped；strict mypy、
 ruff、git diff --check 通过，主仓库与原生子模块工作树干净。
+
+2026-10-28 补充修复：finalized 数据入口的版本向量原先拒绝动作 v1，现仅为 v1→v2 增加
+明确读取兼容；未来动作版本、其他输入版本和数据校验不放宽。真实旧 finalized 夹具确认
+unknown 和逆序示范保留，旧 derived 文件回退不覆盖。冻结快照补入新增 selection_order 模块，
+修复真实冻结子进程 ModuleNotFoundError。204 项相关回归、strict mypy、ruff、diff check 通过。
+真实 7.65GB SQL 只读加载 4551 条成功来源；100 步样本含 6 次 unknown 选择，大小与 mtime
+不变，未重建或写入用户数据。详见关联契约文档。
