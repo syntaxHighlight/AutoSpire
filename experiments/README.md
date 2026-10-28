@@ -4,6 +4,6 @@
 
 日常使用的工具放在 `scripts/`：`data/` 维护数据，`diagnostics/` 检查环境，`benchmarks/` 测量当前回放实现。训练和回放入口分别是 `scripts/train.py`、`scripts/replay.py`。
 
-从仓库根目录通过 `uv run --project . python <脚本路径>` 运行。模型实验通过 `model-architecture/samples.py` 读取 `tests/fixtures/protocol/` 中的观察样例，拟合结果写入 `.local/experiments/model-architecture/`。它们衡量样例拟合和历史信息的使用情况，不能用来判断游戏水平。
+旧 Torch 模型拟合、Scene Transformer 消融和模型更新测量脚本已在 MLX 迁移时退役；历史实现可从 Git 查询。数据读取、回放实验和既有测量证据保留。当前模型测量使用统一训练入口的 `--measure`。
 
 历史实验的证据说明保留在 `.scratch/`，大型输入、冻结环境和运行输出留在 `.local/` 或原证据目录。不要用新结果覆盖已记录的基线。

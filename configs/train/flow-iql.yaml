@@ -55,8 +55,8 @@ training:
     ema_rate: 0.005
   seed: 42
   batching:
-    max_trajectories: 16
-    max_padded_tokens: 8192 # 按交替 Trace 位置计数，不能用决策数替代。
+    max_trajectories: 4
+    max_padded_tokens: 2048 # 保守起点；超预算单轨迹仍完整执行，不截断。
     length_bucket_size: 128
   accumulation:
     mode: tokens
