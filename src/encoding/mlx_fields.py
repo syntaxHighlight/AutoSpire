@@ -1,10 +1,11 @@
 """Shallow observable field encoding with shared identity and numeric meaning."""
 
-import math
 from collections.abc import Sequence
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 import mlx.core as mx
+import numpy as np
 from mlx.nn.layers.base import Module
 from mlx.nn.layers.embedding import Embedding
 from mlx.nn.layers.linear import Linear
@@ -17,6 +18,9 @@ from game.number_schema import (
 )
 from game.observation import Entity, Number, ProtocolError
 from game.wire import Availability
+
+if TYPE_CHECKING:
+    from encoding.arrays import ArraySceneInput
 
 
 def _number(number: Number, field: str) -> float:
@@ -95,9 +99,42 @@ class EntityFieldEncoder(Module):
         }
         self.map_act_projection = Linear(8, dimension, bias=False)
 
+    def _encode_group(self, kind: str, categories: mx.array, values: mx.array,
+                      statuses: mx.array, act: tuple[mx.array, mx.array] | None) -> mx.array:
+        layout = LAYOUTS[kind]
+        parts: list[mx.array] = []
+        for index, field in enumerate(layout.categories):
+            key = f'{kind}:{field}'
+            embedding = self.identity if key in IDENTITY_FIELDS else self.categories[key]
+            parts.append(embedding(categories[:, index]))
+        if layout.numbers:
+            parts.append(self.numbers(values, statuses).reshape(values.shape[0], -1))
+        for numerator, denominator in RATIO_FIELDS.get(kind, ()):
+            ni, di = layout.numbers.index(numerator), layout.numbers.index(denominator)
+            valid = (statuses[:, ni] == int(Availability.KNOWN)) & (
+                statuses[:, di] == int(Availability.KNOWN)) & (values[:, di] > 0)
+            ratio = mx.where(valid, values[:, ni] / mx.maximum(values[:, di], 1), 0)
+            parts.append(mx.stack([mx.clip(ratio, -4, 4), valid.astype(mx.float32)], axis=-1))
+        encoded = self.projections[kind](mx.concatenate(parts, axis=-1))
+        if kind == 'map_node':
+            if act is None:
+                raise ProtocolError('map coordinates require one current Act context')
+            encoded = encoded + self.map_act_projection(self.numbers(*act))
+        return encoded
+
+    @staticmethod
+    def _restore(rows: list[mx.array], locations: list[int], count: int,
+                 dimension: int) -> mx.array:
+        if not rows:
+            return mx.zeros((0, dimension))
+        if sorted(locations) != list(range(count)):
+            raise ProtocolError('entity field groups do not partition references')
+        inverse = [0] * count
+        for grouped, original in enumerate(locations):
+            inverse[original] = grouped
+        return mx.concatenate(rows, axis=0)[mx.array(inverse)]
+
     def __call__(self, entities: Sequence[Entity]) -> mx.array:
-        if not entities:
-            return mx.zeros((0, self.dimension))
         groups: dict[str, list[int]] = {}
         for index, entity in enumerate(entities):
             layout = LAYOUTS.get(entity.entity_type)
@@ -107,51 +144,78 @@ class EntityFieldEncoder(Module):
                     layout.numbers):
                 raise ProtocolError('entity fields do not match layout')
             groups.setdefault(entity.entity_type, []).append(index)
+        act = None
+        contexts = groups.get('context', [])
+        if len(contexts) == 1:
+            number = entities[contexts[0]].numbers['act']
+            act = (mx.array([_number(number, 'act')]), mx.array([int(number.status)]))
         rows: list[mx.array] = []
         locations: list[int] = []
         for kind, indices in groups.items():
             selected = [entities[index] for index in indices]
             layout = LAYOUTS[kind]
-            parts: list[mx.array] = []
-            for field in layout.categories:
-                key = f'{kind}:{field}'
-                vocabulary = self._vocabulary.category_indices.get(key, {})
-                if any(entity.categories[field] not in vocabulary for entity in selected):
-                    raise ProtocolError(f'unknown category in {key}')
-                ids = mx.array([vocabulary[entity.categories[field]] for entity in selected])
-                embedding = self.identity if key in IDENTITY_FIELDS else self.categories[key]
-                parts.append(embedding(ids))
-            raw = [[_number(entity.numbers[field], field) for field in layout.numbers]
-                   for entity in selected]
-            if layout.numbers:
-                statuses = mx.array([[int(entity.numbers[field].status) for field in layout.numbers]
-                                     for entity in selected])
-                values = mx.array(raw, dtype=mx.float32)
-                parts.append(self.numbers(values, statuses).reshape(len(selected), -1))
-            for numerator, denominator in RATIO_FIELDS.get(kind, ()):
-                ratios = []
-                for entity in selected:
-                    num, den = entity.numbers[numerator], entity.numbers[denominator]
-                    valid = (num.status == den.status == Availability.KNOWN
-                             and den.value is not None and den.value > 0)
-                    ratio = float(num.value) / float(den.value) if (
-                        valid and num.value is not None and den.value is not None) else 0.0
-                    ratios.append((max(-4.0, min(4.0, ratio)), float(valid)))
-                parts.append(mx.array(ratios))
-            encoded = self.projections[kind](mx.concatenate(parts, axis=-1))
-            if kind == 'map_node':
-                contexts = groups.get('context', [])
-                if len(contexts) != 1:
-                    raise ProtocolError('map coordinates require one current Act context')
-                act = entities[contexts[0]].numbers['act']
-                value = _number(act, 'act')
-                if not math.isfinite(value):
-                    raise ProtocolError('nonfinite map Act')
-                act_vector = self.numbers(mx.array([value]), mx.array([int(act.status)]))
-                encoded = encoded + self.map_act_projection(act_vector)
-            rows.append(encoded)
+            categories: list[list[int]] = []
+            for entity in selected:
+                ids = []
+                for field in layout.categories:
+                    key = f'{kind}:{field}'
+                    vocabulary = self._vocabulary.category_indices.get(key, {})
+                    if entity.categories[field] not in vocabulary:
+                        raise ProtocolError(f'unknown category in {key}')
+                    ids.append(vocabulary[entity.categories[field]])
+                categories.append(ids)
+            values = [[_number(entity.numbers[field], field) for field in layout.numbers]
+                      for entity in selected]
+            statuses = [[int(entity.numbers[field].status) for field in layout.numbers]
+                        for entity in selected]
+            rows.append(self._encode_group(
+                kind, mx.array(categories, dtype=mx.int32), mx.array(values, dtype=mx.float32),
+                mx.array(statuses, dtype=mx.int32), act))
             locations.extend(indices)
-        inverse = [0] * len(entities)
-        for grouped, original in enumerate(locations):
-            inverse[original] = grouped
-        return mx.concatenate(rows, axis=0)[mx.array(inverse)]
+        return self._restore(rows, locations, len(entities), self.dimension)
+
+    def encode_arrays(self, scene: 'ArraySceneInput') -> mx.array:
+        """Read validated archive arrays directly, without rebuilding entity trees.
+
+        CPU transport arrays are converted at this boundary. The temporary old
+        archive reader's CPU tensors also implement NumPy's array protocol;
+        neither Torch operations nor a foreign autodiff graph enter encoding.
+        """
+        from encoding.arrays import ArrayDecimal
+
+        if scene.vocabulary_fingerprint != self._vocabulary.fingerprint():
+            raise ProtocolError('array vocabulary does not match MLX fields')
+        prepared: dict[str, tuple[mx.array, mx.array, mx.array]] = {}
+        for kind, group in scene.groups.items():
+            layout = LAYOUTS[kind]
+            values, statuses = [], []
+            for field in layout.numbers:
+                number = group.numbers[field]
+                statuses.append(np.asarray(number.status))
+                if isinstance(number, ArrayDecimal):
+                    limbs = np.asarray(number.coefficient).astype(np.float64)
+                    magnitude = (limbs[:, 0] + limbs[:, 1] * 10**15) * np.power(
+                        10.0, -np.asarray(number.scale).astype(np.float64))
+                    magnitude *= np.asarray(number.sign).astype(np.float64) - 1
+                else:
+                    magnitude = np.asarray(number.values).astype(np.float64)
+                values.append(magnitude)
+            count = len(group.locations)
+            prepared[kind] = (
+                mx.array(np.asarray(group.categories).astype(np.int32)),
+                mx.array(np.stack(values, axis=-1).astype(np.float32)) if values else
+                mx.zeros((count, 0)),
+                mx.array(np.stack(statuses, axis=-1).astype(np.int32)) if statuses else
+                mx.zeros((count, 0), dtype=mx.int32))
+        act = None
+        if 'context' in prepared:
+            _, context_values, context_statuses = prepared['context']
+            if context_values.shape[0] == 1:
+                index = LAYOUTS['context'].numbers.index('act')
+                act = (context_values[:, index], context_statuses[:, index])
+        rows: list[mx.array] = []
+        locations: list[int] = []
+        for kind, group in scene.groups.items():
+            rows.append(self._encode_group(kind, *prepared[kind], act))
+            locations.extend(int(index) for index in np.asarray(group.locations))
+        return self._restore(rows, locations, len(scene.references), self.dimension)

@@ -1,6 +1,8 @@
 """Observable field preservation at the MLX entity encoder boundary."""
 
+import json
 from dataclasses import replace
+from pathlib import Path
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -52,3 +54,25 @@ def test_unknown_fields_fail_closed_and_field_gradient_reaches_parameters() -> N
     leaves = [value for _, value in tree_flatten(grads)]
     assert all(bool(mx.all(mx.isfinite(value))) for value in leaves)
     assert any(bool(mx.any(value != 0)) for value in leaves)
+
+
+def test_archived_arrays_preserve_field_outputs_and_gradients() -> None:
+    from encoding.arrays import ArraySceneInput
+    from encoding.scene_input import SceneInputAdapter
+    from game.observation import ObservationAdapter
+
+    raw = json.loads((Path(__file__).parents[1] / 'fixtures/protocol/characters.json').read_text())
+    sample = next(iter(raw['characters'].values()))
+    observation = ObservationAdapter(game_build='24724944', ascension=0).encode(sample['before'])
+    vocabulary = Vocabulary.from_observations((observation,))
+    scene = SceneInputAdapter().encode(observation)
+    arrays = ArraySceneInput.from_scene(scene, vocabulary)
+    model = EntityFieldEncoder(vocabulary, dimension=16)
+    expected = model(scene.all_entities)
+    actual = model.encode_arrays(arrays)
+    np.testing.assert_allclose(np.array(actual), np.array(expected), atol=2e-6, rtol=2e-6)
+    _, direct = nn.value_and_grad(model, lambda m: mx.sum(m(scene.all_entities).square()))(model)
+    _, archived = nn.value_and_grad(model, lambda m: mx.sum(m.encode_arrays(arrays).square()))(model)
+    for (name, left), (other, right) in zip(tree_flatten(direct), tree_flatten(archived), strict=True):
+        assert name == other
+        np.testing.assert_allclose(np.array(left), np.array(right), rtol=2e-5, atol=2e-5)
