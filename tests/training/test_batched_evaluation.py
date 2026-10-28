@@ -14,10 +14,10 @@ import pytest
 
 import training.evaluation as evaluation
 import training.game_evaluation as game_evaluation
+from game.action_structure import GREEDY_TIE_BREAK_VERSION
 from game.actions import ActionSpace
 from game.observation import Observation
 from monitoring.terminal import TrainingUI
-from policy.greedy import GREEDY_TIE_BREAK_VERSION
 from policy.mlx_model import MLXPolicy
 from policy.mlx_session import PolicySession
 from tests.training.test_autonomous_evaluation import Engines, Model, mlx_policy

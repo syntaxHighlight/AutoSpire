@@ -25,13 +25,13 @@ from typing import Any, Iterator, Literal, Protocol
 
 import mlx.core as mx
 
+from game.action_structure import GREEDY_TIE_BREAK_VERSION
 from game.actions import ActionSpace
 from game.automatic import MAX_AUTOMATIC_STEPS, AdvanceResult, advance, automatic_command
 from game.engine import EngineClient, EngineError
 from game.observation import Observation, ObservationAdapter
 from game.runtime import RUNTIME_MANIFEST_VERSION, runtime_files
 from game.wire import ProtocolError, decision_response
-from policy.greedy import GREEDY_TIE_BREAK_VERSION
 from policy.mlx_model import MLXPolicy
 from policy.mlx_session import PolicySession
 

@@ -3,6 +3,8 @@
 import hashlib
 import json
 import random
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -61,6 +63,12 @@ class Model:
 
     def eval(self) -> 'Model':
         return self.train(False)
+
+
+def test_public_evaluation_imports_do_not_load_torch() -> None:
+    subprocess.run([sys.executable, '-c',
+                    'import sys; import training.evaluation; import training.game_evaluation; '
+                    'assert "torch" not in sys.modules'], check=True)
 
 
 class Session:
