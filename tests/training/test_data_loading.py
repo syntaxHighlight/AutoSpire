@@ -1,4 +1,4 @@
-"""Bounded DataLoader prefetch preserves planned trajectory batch order."""
+"""Bounded ordered prefetch preserves planned trajectory batch order."""
 
 import json
 import multiprocessing
@@ -13,13 +13,13 @@ from dataclasses import replace
 from pathlib import Path
 from typing import overload
 
+import numpy as np
 import pytest
-import torch
 
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter
-from policy.scene_trace import TraceStep
+from policy.trace_input import TraceStep
 from training.data.cache import CachedTrajectories
 from training.data.loading import load_microbatches
 from training.data.sql_cache import (
@@ -71,13 +71,13 @@ def test_workers_zero_and_one_preserve_exact_planned_batches() -> None:
 
 
 @pytest.mark.parametrize('workers', [0, 1])
-def test_loader_seed_does_not_advance_training_torch_rng(workers: int) -> None:
-    torch.manual_seed(811)
-    expected = torch.rand(4)
-    torch.manual_seed(811)
+def test_loader_seed_does_not_advance_training_numpy_rng(workers: int) -> None:
+    np.random.seed(811)
+    expected = np.random.random(4)
+    np.random.seed(811)
     with load_microbatches([(1,), (2,)], [[0], [1]], workers=workers, seed=991) as stream:
         list(stream)
-    torch.testing.assert_close(torch.rand(4), expected, rtol=0, atol=0)
+    np.testing.assert_array_equal(np.random.random(4), expected)
 
 
 def test_early_context_exit_stops_spawned_worker() -> None:
@@ -155,14 +155,14 @@ def test_thread_loader_preserves_order_rng_and_unpicklable_objects(workers: int)
     # Lambdas cannot cross the process queue; threads should preserve identity.
     trajectories = [lambda: 1, lambda: 2, lambda: 3]
     planned = [[2, 0], [1]]
-    torch.manual_seed(811)
-    expected_rng = torch.rand(4)
-    torch.manual_seed(811)
+    np.random.seed(811)
+    expected_rng = np.random.random(4)
+    np.random.seed(811)
     with load_microbatches(trajectories, planned, workers=workers, backend='thread',
                            prefetch_factor=2) as stream:
         batches = list(stream)
     assert batches == [[trajectories[2], trajectories[0]], [trajectories[1]]]
-    torch.testing.assert_close(torch.rand(4), expected_rng, rtol=0, atol=0)
+    np.testing.assert_array_equal(np.random.random(4), expected_rng)
 
 
 class _ThreadReads(Sequence[int]):
@@ -239,3 +239,42 @@ def test_loader_rejects_unknown_backend_before_loading() -> None:
     with pytest.raises(ValueError, match='loader backend'):
         with load_microbatches([], [], backend='invalid'):
             pytest.fail('invalid backend must fail before entering the context')
+
+
+def test_loader_import_does_not_load_a_model_framework() -> None:
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, '-c',
+         'import training.data.loading, training.data.binary_cache, '
+         'training.data.derived_cache, training.data.dataset, encoding.owner_layout; '
+         'import sys; assert "torch" not in sys.modules; assert "mlx" not in sys.modules'],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+class _RandomTrajectories(Sequence[float]):
+    def __len__(self) -> int:
+        return 3
+
+    @overload
+    def __getitem__(self, index: int) -> float: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[float]: ...
+
+    def __getitem__(self, index: int | slice) -> float | Sequence[float]:
+        if isinstance(index, slice):
+            raise ValueError('test fixture does not support slicing')
+        return float(np.random.random())
+
+
+def test_spawned_prefetch_seed_is_repeatable_across_worker_schedules() -> None:
+    results = []
+    for workers in (1, 2):
+        with load_microbatches(_RandomTrajectories(), [[2, 0], [1]], workers=workers,
+                               prefetch_factor=2, seed=17) as batches:
+            results.append(list(batches))
+    assert results[0] == results[1]

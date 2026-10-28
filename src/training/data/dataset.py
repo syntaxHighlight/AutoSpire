@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from encoding.scene_input import SceneInputAdapter
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter
-from policy.scene_trace import PolicyStep, TraceStep, scene_reference_table
+from policy.trace_input import PolicyStep, TraceStep, scene_reference_table
 from training.data.cache import (
     CachedTrajectories,
     CacheEntry,

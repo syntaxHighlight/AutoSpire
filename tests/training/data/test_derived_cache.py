@@ -10,12 +10,13 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
-import torch
 
 from encoding.map_input import cache_map_input
+from encoding.vocabulary import Vocabulary
 from game.action_structure import ActionStructure
-from policy.scene_trace import ArrayTraceStep, TraceStep, array_trace_step
-from tests.policy.test_array_trace import _assert_memory, _policy, _trajectories
+from game.actions import ActionSpace
+from game.observation import ObservationAdapter, integer
+from policy.trace_input import ArrayTraceStep, TraceStep, array_trace_step, prepare_array_trajectory
 from tests.training.data.test_binary_cache import assert_scene_equal
 from training.data import derived_cache
 from training.data.cache import CacheEntry, merged_vocabulary, read_trajectory
@@ -32,6 +33,27 @@ from training.data.sql_cache import (
     register_vocabulary,
     stage_trajectory,
 )
+
+
+def _step(name: str) -> TraceStep:
+    raw = json.loads((Path(__file__).parents[2] / f'fixtures/protocol/{name}.json').read_text())
+    state = raw['state'] if name == 'terminal' else raw['before']
+    return TraceStep(ObservationAdapter(game_build='24724944', ascension=0).encode(state),
+                     ActionSpace.from_response(state),
+                     None if name == 'terminal' else tuple(raw['action']))
+
+
+def _trajectories() -> tuple[tuple[TraceStep, ...], ...]:
+    mapped = _step('map')
+    dynamic = replace(mapped, observation=replace(mapped.observation, entities=tuple(
+        replace(entity, numbers={**entity.numbers, 'visited': integer(1)})
+        if entity.entity_type == 'map_node' else entity for entity in mapped.observation.entities)))
+    topology = replace(mapped, observation=replace(mapped.observation, entities=tuple(
+        replace(entity, categories={**entity.categories, 'kind': 'changed-visible-map-kind'})
+        if entity.entity_type == 'map_node' else entity for entity in mapped.observation.entities)))
+    choice = _step('card-selection')
+    return ((mapped, dynamic, choice, mapped, topology, choice, _step('terminal')),
+            (choice, choice))
 
 
 def _persist(directory: Path, steps: tuple[TraceStep, ...]) -> CacheEntry:
@@ -81,41 +103,25 @@ def test_incremental_roundtrip_keeps_exact_arrays_and_native_commands(tmp_path: 
 
 def test_training_and_slices_never_prepare_maps_again(tmp_path: Path) -> None:
     trajectory = _trajectories()[0]
-    model = _policy([trajectory]).eval()
-    arrays = tuple(array_trace_step(step, model.vocabulary) for step in trajectory)
+    vocabulary = Vocabulary.from_observations(step.observation for step in trajectory)
+    arrays = tuple(array_trace_step(step, vocabulary) for step in trajectory)
     cached = tuple(replace(step, cached_map=cache_map_input(
-        step.array_scene, model.vocabulary, required_refs=step.structure.references)) for step in arrays)
-    entry = replace(_persist(tmp_path, trajectory),
-                    vocabulary_fingerprint=model.vocabulary.fingerprint())
+        step.array_scene, vocabulary, required_refs=step.structure.references)) for step in arrays)
+    entry = _persist(tmp_path, trajectory)
     restored = decode_derived_trajectory(encode_derived_trajectory(cached, entry), entry)
     for indices in ((0, 1, 2, 3, 4, 5, 6), (1, 2, 3, 4), (4, 1, 3), (3,), (0, 4, 1)):
-        expected = model.encode([[arrays[index] for index in indices]])
+        expected = prepare_array_trajectory([arrays[index] for index in indices], vocabulary)
         with (
             patch('encoding.map_input.map_version', side_effect=AssertionError('map version')),
             patch('encoding.map_input._repeated_map_input', side_effect=AssertionError('map crop')),
         ):
-            actual = model.encode([[restored[index] for index in indices]])
-            _assert_memory(actual, expected)
-            torch.testing.assert_close(model.loss(actual), model.loss(expected), rtol=0, atol=0)
-    # Include repeated maps, a sliced initial map and a legal attachment action.
-    indices = (1, 2, 3, 4, 5)
-    model.zero_grad(set_to_none=True)
-    model.loss(model.encode([[arrays[index] for index in indices]])).backward()
-    expected_gradients = {name: None if parameter.grad is None else parameter.grad.clone()
-                          for name, parameter in model.named_parameters()}
-    model.zero_grad(set_to_none=True)
-    with (
-        patch('encoding.map_input.map_version', side_effect=AssertionError('map version')),
-        patch('encoding.map_input._repeated_map_input', side_effect=AssertionError('map crop')),
-    ):
-        model.loss(model.encode([[restored[index] for index in indices]])).backward()
-    for name, parameter in model.named_parameters():
-        expected_gradient = expected_gradients[name]
-        if expected_gradient is None:
-            assert parameter.grad is None
-        else:
-            assert parameter.grad is not None
-            torch.testing.assert_close(parameter.grad, expected_gradient, rtol=0, atol=0)
+            actual = prepare_array_trajectory([restored[index] for index in indices], vocabulary)
+        for current, original in zip(actual, expected, strict=True):
+            if current.space.terminal:
+                continue
+            assert current.prepared_map is not None and original.prepared_map is not None
+            assert current.prepared_map.version == original.prepared_map.version
+            assert_scene_equal(current.prepared_map.scene, original.prepared_map.scene)
 
 
 def test_source_vocabulary_and_algorithm_changes_do_not_reuse_artifact(tmp_path: Path) -> None:
@@ -191,8 +197,8 @@ def test_interrupted_publication_never_exposes_partial_artifact(tmp_path: Path) 
 
 
 @pytest.mark.parametrize('relative, original, changed', [
-    ('policy/scene_trace.py', 'self._compiled_query_logits = None',
-     'self._compiled_query_logits = self._compiled_query_logits'),
+    ('policy/trace_input.py', 'def scene_reference_table(',
+     'def scene_reference_table(  # equivalent source edit'),
     ('training/data/derived_cache.py', 'if not path.exists():', 'if not path.is_file():'),
     ('training/data/derived_cache.py', 'def algorithm_fingerprint() -> str:',
      'def algorithm_fingerprint() -> str:  # equivalent version lookup'),

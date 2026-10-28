@@ -5,16 +5,15 @@ pair. Archive readers must preserve the documented shapes and dtypes; neither
 batching nor encoding reconstructs observations, scene trees or scene hashes.
 """
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 
-import torch
-from torch import Tensor
+import numpy as np
+from numpy.typing import NDArray
 
 from encoding.prepared import PreparedNumber, PreparedSceneInput
 from encoding.scene_input import BLOCK_ORDER, BlockStatus, SceneInput
-from encoding.tensors import LAYOUTS, SCALES, EntityBatch, EntityGroup, Vocabulary
-from game.numbers import DecimalFeatures, NumberFeatures, decimal_components
+from encoding.vocabulary import LAYOUTS, Vocabulary
+from game.number_schema import decimal_components
 from game.observation import ProtocolError
 
 DECIMAL_BASE = 10**15
@@ -24,8 +23,8 @@ DECIMAL_BASE = 10**15
 class ArrayNumber:
     """Exact int32 values [N] and uint8 availability [N]; unavailable values are 0."""
 
-    values: Tensor
-    status: Tensor
+    values: NDArray[np.generic]
+    status: NDArray[np.generic]
 
 
 @dataclass(frozen=True)
@@ -33,43 +32,43 @@ class ArrayDecimal:
     """96-bit coefficient as int64 [N,2] base-10**15 limbs, low limb first.
 
     Sign (negative=0, zero=1, positive=2), scale and availability are uint8 [N].
-    Coefficients follow DecimalCodec normalization, including zero's source scale.
+    Coefficients follow exact source normalization, including zero's source scale.
     """
 
-    coefficient: Tensor
-    sign: Tensor
-    scale: Tensor
-    status: Tensor
+    coefficient: NDArray[np.generic]
+    sign: NDArray[np.generic]
+    scale: NDArray[np.generic]
+    status: NDArray[np.generic]
 
 
 @dataclass(frozen=True)
 class ArrayGroup:
     """Local int64 locations [N], category IDs [N,C], and exact numeric columns."""
 
-    locations: Tensor
-    categories: Tensor
+    locations: NDArray[np.generic]
+    categories: NDArray[np.generic]
     numbers: dict[str, ArrayNumber | ArrayDecimal]
 
 
 def _number_arrays(number: PreparedNumber, *, field: str) -> ArrayNumber | ArrayDecimal:
-    status = torch.tensor(number.status, dtype=torch.uint8)
+    status = np.array(number.status, dtype=np.uint8)
     if field != 'amount':
-        return ArrayNumber(torch.tensor(
-            [0 if value is None else value for value in number.values], dtype=torch.int32,
+        return ArrayNumber(np.array(
+            [0 if value is None else value for value in number.values], dtype=np.int32,
         ), status)
     components = [decimal_components(0 if value is None else value) for value in number.values]
     return ArrayDecimal(
-        torch.tensor([(coefficient % DECIMAL_BASE, coefficient // DECIMAL_BASE)
-                      for coefficient, _, _ in components], dtype=torch.int64).reshape(-1, 2),
-        torch.tensor([sign for _, sign, _ in components], dtype=torch.uint8),
-        torch.tensor([scale for _, _, scale in components], dtype=torch.uint8),
+        np.array([(coefficient % DECIMAL_BASE, coefficient // DECIMAL_BASE)
+                  for coefficient, _, _ in components], dtype=np.int64).reshape(-1, 2),
+        np.array([sign for _, sign, _ in components], dtype=np.uint8),
+        np.array([scale for _, _, scale in components], dtype=np.uint8),
         status,
     )
 
 
 @dataclass(frozen=True)
 class ArraySceneInput:
-    """Standalone scene layout; all tensors are contiguous and live on CPU.
+    """Standalone scene layout; all arrays are contiguous NumPy CPU arrays.
 
     References and indices use canonical SceneInput.all_entities order. Block
     states follow (*BLOCK_ORDER, 'map_node'); each entity inherits its root's
@@ -81,12 +80,12 @@ class ArraySceneInput:
     vocabulary_fingerprint: str
     references: tuple[str, ...]
     groups: dict[str, ArrayGroup]
-    relations: Tensor
-    block_states: Tensor
-    block_ids: Tensor
-    record_indices: Tensor
-    map_indices: Tensor
-    attachment_indices: Tensor
+    relations: NDArray[np.generic]
+    block_states: NDArray[np.generic]
+    block_ids: NDArray[np.generic]
+    record_indices: NDArray[np.generic]
+    map_indices: NDArray[np.generic]
+    attachment_indices: NDArray[np.generic]
     scene_type: str
 
     @classmethod
@@ -125,9 +124,9 @@ class ArraySceneInput:
                     ids.append(indices[entity.categories[field]])
                 categories.append(ids)
             groups[kind] = ArrayGroup(
-                torch.tensor(locations, dtype=torch.int64),
-                torch.tensor(categories, dtype=torch.int64).reshape(len(locations),
-                                                                   len(layout.categories)),
+                np.array(locations, dtype=np.int64),
+                np.array(categories, dtype=np.int64).reshape(len(locations),
+                                                              len(layout.categories)),
                 {field: _number_arrays(PreparedNumber.from_numbers(
                     [entities[index].numbers[field] for index in locations], field=field,
                 ), field=field) for field in layout.numbers},
@@ -142,27 +141,27 @@ class ArraySceneInput:
                 raise ProtocolError('unknown relation')
             relations.append((positions[edge.source], relation_ids[edge.kind], positions[edge.target]))
         return cls._with_layout(scene, vocabulary.fingerprint(), references, groups,
-                                torch.tensor(relations, dtype=torch.int64).reshape(-1, 3))
+                                np.array(relations, dtype=np.int64).reshape(-1, 3))
 
     @classmethod
     def from_prepared(cls, scene: SceneInput, prepared: PreparedSceneInput) -> 'ArraySceneInput':
         """Convert a validated matching pair; do not revalidate or hash either input."""
         groups = {
             kind: ArrayGroup(
-                torch.tensor(group.locations, dtype=torch.int64),
-                torch.tensor(group.categories, dtype=torch.int64).reshape(
+                np.array(group.locations, dtype=np.int64),
+                np.array(group.categories, dtype=np.int64).reshape(
                     len(group.locations), len(LAYOUTS[kind].categories)),
                 {field: _number_arrays(number, field=field)
                  for field, number in group.numbers.items()},
             ) for kind, group in prepared.groups.items()
         }
         return cls._with_layout(scene, prepared.vocabulary_fingerprint, prepared.references,
-                                groups, torch.tensor(prepared.relations,
-                                                     dtype=torch.int64).reshape(-1, 3))
+                                groups, np.array(prepared.relations,
+                                                 dtype=np.int64).reshape(-1, 3))
 
     @classmethod
     def _with_layout(cls, scene: SceneInput, fingerprint: str, references: tuple[str, ...],
-                     groups: dict[str, ArrayGroup], relations: Tensor) -> 'ArraySceneInput':
+                     groups: dict[str, ArrayGroup], relations: NDArray[np.generic]) -> 'ArraySceneInput':
         block_ids: list[int] = []
         records = []
         maps = []
@@ -182,101 +181,8 @@ class ArraySceneInput:
                     records.append(start)
                     attachments.extend(range(start + 1, start + count))
         return cls(fingerprint, references, groups, relations,
-                   torch.tensor(states, dtype=torch.int64),
-                   torch.tensor(block_ids, dtype=torch.int64),
-                   torch.tensor(records, dtype=torch.int64),
-                   torch.tensor(maps, dtype=torch.int64),
-                   torch.tensor(attachments, dtype=torch.int64), scene.scene_type)
-
-
-def _pack_numbers(numbers: Sequence[ArrayNumber | ArrayDecimal], *,
-                  field: str) -> NumberFeatures | DecimalFeatures:
-    """Generate field features in bulk; no Number/Decimal objects in this path."""
-    status = torch.cat([number.status for number in numbers]).to(torch.int64)
-    scale = SCALES.get(field, 10.0)
-    if field == 'amount':
-        decimals = [number for number in numbers if isinstance(number, ArrayDecimal)]
-        if len(decimals) != len(numbers):
-            raise ProtocolError('array decimal field requires decimal columns')
-        coefficient = torch.cat([number.coefficient for number in decimals])
-        sign = torch.cat([number.sign for number in decimals])
-        scales = torch.cat([number.scale for number in decimals])
-        # Parsing scientific notation rounds the exact rational to binary64 just
-        # as float(Decimal) does. Converting limbs separately through float64 can
-        # double-round, changing float32 features at rounding boundaries.
-        magnitudes = [
-            float(f'{"-" if direction == 0 else ""}{high * DECIMAL_BASE + low}e-{places}')
-            / scale
-            for (low, high), direction, places in zip(
-                coefficient.tolist(), sign.tolist(), scales.tolist(), strict=True)
-        ]
-        magnitude = torch.tensor(magnitudes, dtype=torch.float32)
-        return DecimalFeatures(status,
-                               torch.stack((magnitude, magnitude.sign() * magnitude.abs().log1p()), -1))
-    integers = [number for number in numbers if isinstance(number, ArrayNumber)]
-    if len(integers) != len(numbers):
-        raise ProtocolError('array integer field requires integer columns')
-    values = torch.cat([number.values for number in integers]).to(torch.int64)
-    magnitude = values.to(torch.float32) / scale
-    return NumberFeatures(values, status,
-                          torch.stack((magnitude, magnitude.sign() * magnitude.abs().log1p()), -1))
-
-
-def batch_arrays(inputs: Sequence[ArraySceneInput], vocabulary: Vocabulary, *,
-                 max_entities: int = 4096) -> EntityBatch:
-    """Batch trusted CPU arrays, checking vocabulary identity and resource limits."""
-    if not inputs:
-        raise ProtocolError('empty array scene batch')
-    fingerprint = vocabulary.fingerprint()
-    largest = max(len(item.references) for item in inputs)
-    if largest > max_entities:
-        raise ProtocolError('entity resource limit exceeded')
-    rows: dict[str, list[tuple[int, ArrayGroup]]] = {}
-    edges = []
-    for b, item in enumerate(inputs):
-        if item.vocabulary_fingerprint != fingerprint:
-            raise ProtocolError('array vocabulary fingerprint mismatch')
-        for kind, group in item.groups.items():
-            if kind not in LAYOUTS:
-                raise ProtocolError('unknown array entity type')
-            # Empty archived groups are equivalent to absent kinds. Passing an
-            # empty projection through autograd would create zero parameter
-            # gradients instead of None, changing optimizer weight decay.
-            if not len(group.locations):
-                continue
-            rows.setdefault(kind, []).append((b, group))
-        edges.append(torch.cat((torch.full((len(item.relations), 1), b, dtype=torch.int64),
-                                item.relations), dim=1))
-    # Pack each numeric field once across kinds, retaining contiguous kind views.
-    numeric_rows: dict[str, list[tuple[str, ArrayNumber | ArrayDecimal]]] = {}
-    for kind, entries in rows.items():
-        for field in LAYOUTS[kind].numbers:
-            numeric_rows.setdefault(field, []).extend(
-                (kind, group.numbers[field]) for _, group in entries)
-    by_kind: dict[str, dict[str, NumberFeatures | DecimalFeatures]] = {kind: {} for kind in rows}
-    for field, numeric_entries in numeric_rows.items():
-        packed = _pack_numbers([number for _, number in numeric_entries], field=field)
-        counts: dict[str, int] = {}
-        for kind, number in numeric_entries:
-            counts[kind] = counts.get(kind, 0) + len(number.status)
-        offset = 0
-        for kind, count in counts.items():
-            part = slice(offset, offset + count)
-            if isinstance(packed, NumberFeatures):
-                by_kind[kind][field] = NumberFeatures(
-                    packed.values[part], packed.status[part], packed.quantity[part])
-            else:
-                by_kind[kind][field] = DecimalFeatures(
-                    packed.status[part], packed.quantity[part])
-            offset += count
-    groups = {
-        kind: EntityGroup(
-            torch.cat([torch.stack((torch.full_like(group.locations, b), group.locations), dim=1)
-                       for b, group in entries]),
-            torch.cat([group.categories for _, group in entries]), by_kind[kind],
-        ) for kind, entries in rows.items()
-    }
-    lengths = torch.tensor([len(item.references) for item in inputs])
-    mask = torch.arange(largest)[None] < lengths[:, None]
-    return EntityBatch(groups, mask, torch.cat(edges), tuple(item.references for item in inputs),
-                       fingerprint)
+                   np.array(states, dtype=np.int64),
+                   np.array(block_ids, dtype=np.int64),
+                   np.array(records, dtype=np.int64),
+                   np.array(maps, dtype=np.int64),
+                   np.array(attachments, dtype=np.int64), scene.scene_type)

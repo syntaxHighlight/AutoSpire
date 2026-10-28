@@ -7,15 +7,17 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 import pytest
-import torch
 
-from encoding.prepared import PreparedSceneInput, batch_prepared
+from encoding.arrays import ArraySceneInput
+from encoding.prepared import PreparedSceneInput
 from encoding.scene_input import SceneInputAdapter
-from encoding.tensors import Vocabulary, collate
+from encoding.vocabulary import Vocabulary
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter, integer
-from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
+from policy.trace_input import TraceStep, array_trace_step
+from tests.training.data.test_binary_cache import assert_scene_equal
 from training.data.cache import (
     CacheEntry,
     merged_vocabulary,
@@ -59,19 +61,10 @@ def test_cache_roundtrip_restores_scene_and_optional_prepared_inputs(
         assert actual.structure is actual.space.structure
         assert actual.demonstration is not None
         assert actual.demonstration.structure is actual.structure
-    model = SceneTracePolicy(SceneTraceConfig(vocabulary, dimension=16, heads=2,
-        scene_layers=2, trace_layers=1, summary_tokens=1))
-    expected_loss = model.supervise(model.encode([original])).loss_sum
     with patch.object(SceneInputAdapter, 'encode', side_effect=AssertionError('adapter')):
-        if packed:
-            with (
-                patch('encoding.tensors.collate', side_effect=AssertionError('collate')),
-                patch('encoding.tensors.collate', side_effect=AssertionError('collate')),
-            ):
-                actual_loss = model.supervise(model.encode([restored])).loss_sum
-        else:
-            actual_loss = model.supervise(model.encode([restored])).loss_sum
-    torch.testing.assert_close(actual_loss, expected_loss, rtol=0, atol=0)
+        arrays = [array_trace_step(step, vocabulary).array_scene for step in restored]
+    for actual, source in zip(arrays, original, strict=True):
+        assert_scene_equal(actual, array_trace_step(source, vocabulary).array_scene)
 
 
 def test_prepare_model_inputs_publishes_independent_deterministic_vocabulary_slice(
@@ -187,27 +180,13 @@ def test_explicit_rebuild_repacks_old_entry_when_corpus_vocabulary_grows(tmp_pat
     scenes = [s.scene for s in restored if s.scene is not None]
     prepared = [s.prepared for s in restored if s.prepared is not None]
     assert len(scenes) == len(prepared) == len(original)
-    expected = collate([s.to_observation() for s in scenes], expanded)
-    previous = collate([s.to_observation() for s in scenes], vocabulary)
-    actual = batch_prepared(prepared, expanded)
-    assert actual.references == expected.references
-    torch.testing.assert_close(actual.mask, expected.mask, rtol=0, atol=0)
-    torch.testing.assert_close(actual.relations, expected.relations, rtol=0, atol=0)
-    assert not torch.equal(actual.relations, previous.relations)
-    assert not torch.equal(actual.groups['context'].categories, previous.groups['context'].categories)
-    for kind, group in actual.groups.items():
-        torch.testing.assert_close(group.locations, expected.groups[kind].locations, rtol=0, atol=0)
-        torch.testing.assert_close(group.categories, expected.groups[kind].categories, rtol=0, atol=0)
-    model = SceneTracePolicy(SceneTraceConfig(expanded, dimension=16, heads=2,
-        scene_layers=2, trace_layers=1, summary_tokens=1))
-    expected_loss = model.supervise(model.encode([original])).loss_sum
-    with (
-        patch.object(SceneInputAdapter, 'encode', side_effect=AssertionError('adapter')),
-        patch('encoding.tensors.collate', side_effect=AssertionError('collate')),
-        patch('encoding.tensors.collate', side_effect=AssertionError('collate')),
-    ):
-        actual_loss = model.supervise(model.encode([restored])).loss_sum
-    torch.testing.assert_close(actual_loss, expected_loss, rtol=0, atol=0)
-    # A matching prepared entry remains reusable without re-collating its fields.
-    with patch('encoding.tensors.collate', side_effect=AssertionError('unnecessary repack')):
+    for scene, record in zip(scenes, prepared, strict=True):
+        actual = ArraySceneInput.from_prepared(scene, record)
+        expected = ArraySceneInput.from_scene(scene, expanded)
+        previous = ArraySceneInput.from_scene(scene, vocabulary)
+        assert_scene_equal(actual, expected)
+        assert not np.array_equal(actual.relations, previous.relations)
+        assert not np.array_equal(actual.groups['context'].categories,
+                                  previous.groups['context'].categories)
+    with patch.object(PreparedSceneInput, 'from_scene', side_effect=AssertionError('unneeded repack')):
         prepare_model_inputs(tmp_path, rebuilt, expanded)

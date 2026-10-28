@@ -13,7 +13,7 @@ from torch import Tensor, nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
-from encoding.arrays import ArraySceneInput, batch_arrays
+from encoding.arrays import ArraySceneInput
 from encoding.attachment_fusion import (
     AttachmentGates,
     AttachmentRouting,
@@ -31,7 +31,7 @@ from encoding.scene_attention import AttentionBackend, scene_attention
 from encoding.scene_input import BLOCK_ORDER, BlockStatus, SceneInput
 from encoding.subject_relations import SubjectRelationEncoder
 from encoding.swiglu import swiglu
-from encoding.tensors import EntityBatch, EntityEncoder, Vocabulary
+from encoding.tensors import EntityBatch, EntityEncoder, Vocabulary, batch_arrays
 from game.observation import ProtocolError
 
 

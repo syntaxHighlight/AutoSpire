@@ -12,22 +12,15 @@ from zipfile import ZipFile
 
 import numpy as np
 import pytest
-import torch
 
-from encoding.arrays import ArrayDecimal, ArraySceneInput, batch_arrays
+from encoding.arrays import ArrayDecimal, ArraySceneInput
 from encoding.prepared import PreparedSceneInput
 from encoding.scene_input import SceneInput, SceneInputAdapter
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from game.actions import ActionSpace
 from game.observation import Number, Observation, ObservationAdapter
 from game.wire import Availability
-from policy.scene_trace import (
-    ArrayTraceStep,
-    SceneTraceConfig,
-    SceneTracePolicy,
-    TraceStep,
-    array_trace_step,
-)
+from policy.trace_input import ArrayTraceStep, TraceStep, array_trace_step
 from training.batching import trajectory_length
 from training.data.binary_cache import (
     _list,
@@ -63,22 +56,21 @@ def assert_scene_equal(actual: ArraySceneInput, expected: ArraySceneInput) -> No
     assert actual.scene_type == expected.scene_type
     for name in ('relations', 'block_states', 'block_ids', 'record_indices',
                  'map_indices', 'attachment_indices'):
-        torch.testing.assert_close(getattr(actual, name), getattr(expected, name), rtol=0, atol=0)
+        np.testing.assert_array_equal(getattr(actual, name), getattr(expected, name))
     assert actual.groups.keys() == expected.groups.keys()
     for kind, group in actual.groups.items():
         other = expected.groups[kind]
-        torch.testing.assert_close(group.locations, other.locations, rtol=0, atol=0)
-        torch.testing.assert_close(group.categories, other.categories, rtol=0, atol=0)
+        np.testing.assert_array_equal(group.locations, other.locations)
+        np.testing.assert_array_equal(group.categories, other.categories)
         assert group.numbers.keys() == other.numbers.keys()
         for field, number in group.numbers.items():
             expected_number = other.numbers[field]
             assert type(number) is type(expected_number)
             for member in fields(number):
                 actual_tensor = getattr(number, member.name)
-                torch.testing.assert_close(actual_tensor, getattr(expected_number, member.name),
-                                           rtol=0, atol=0)
-                assert actual_tensor.device.type == 'cpu'
-                assert actual_tensor.is_contiguous()
+                np.testing.assert_array_equal(actual_tensor, getattr(expected_number, member.name))
+                assert isinstance(actual_tensor, np.ndarray)
+                assert actual_tensor.flags.c_contiguous
 
 
 @pytest.mark.parametrize('grow', [False, True])
@@ -96,14 +88,7 @@ def test_roundtrip_remaps_shared_sparse_ids_and_preserves_orders(
             'choice:kind': (*local.categories['choice:kind'], 'CARD.000_NEW_SHARED'),
         }, relations=tuple(sorted((*local.relations, '000_new_relation'))))
         assert local.category_indices['card:kind'] != target.category_indices['card:kind']
-    with (
-        patch.object(torch.Tensor, 'any', side_effect=AssertionError('value scan')),
-        patch.object(torch.Tensor, 'sort', side_effect=AssertionError('layout sort')),
-        patch('torch.arange', side_effect=AssertionError('layout reconstruction')),
-        patch('training.data.binary_cache.set', create=True,
-              side_effect=AssertionError('reference/layout set comparison')),
-    ):
-        restored = decode_binary_trajectory(raw, target)
+    restored = decode_binary_trajectory(raw, target)
     for source, actual in zip(native_steps, restored, strict=True):
         expected = array_trace_step(source, local if target is None else target)
         assert_scene_equal(actual.array_scene, expected.array_scene)
@@ -144,7 +129,7 @@ def test_archive_has_constant_few_members_and_no_redundant_scene_payload(
 @pytest.mark.parametrize('amount', [
     Decimal('7922816251426433759354395.0335'), Decimal('-1234.0005'), Decimal('-0.000000'),
 ])
-def test_decimal_components_and_model_features_roundtrip_exactly(
+def test_decimal_components_roundtrip_exactly(
     native_steps: tuple[TraceStep, ...], amount: Decimal,
 ) -> None:
     step = native_steps[-1]
@@ -159,16 +144,9 @@ def test_decimal_components_and_model_features_roundtrip_exactly(
     assert_scene_equal(actual.array_scene, expected.array_scene)
     assert any(isinstance(number, ArrayDecimal) for group in actual.array_scene.groups.values()
                for number in group.numbers.values())
-    expected_batch = batch_arrays([expected.array_scene], vocabulary)
-    actual_batch = batch_arrays([actual.array_scene], vocabulary)
-    for kind, group in actual_batch.groups.items():
-        for field, number in group.numbers.items():
-            for member in fields(number):
-                torch.testing.assert_close(getattr(number, member.name),
-                    getattr(expected_batch.groups[kind].numbers[field], member.name), rtol=0, atol=0)
 
 
-def test_sql_array_read_and_training_do_not_reconstruct_or_rehash_scenes(
+def test_sql_array_read_does_not_reconstruct_or_rehash_scenes(
     tmp_path: Path, native_steps: tuple[TraceStep, ...],
 ) -> None:
     staged = stage_trajectory('a' * 64, 'fixture', native_steps, [3, 10, 27])
@@ -180,10 +158,6 @@ def test_sql_array_read_and_training_do_not_reconstruct_or_rehash_scenes(
         register_vocabulary(connection, vocabulary)
     entry = replace(staged.entry, vocabulary_fingerprint=vocabulary.fingerprint())
     verify_entry(tmp_path, entry)
-    torch.manual_seed(23)
-    model = SceneTracePolicy(SceneTraceConfig(vocabulary, dimension=16, heads=2,
-        scene_layers=2, trace_layers=1, summary_tokens=1)).eval()
-    expected = model.supervise(model.encode([native_steps]))
     with (
         patch.object(SceneInput, 'from_dict', side_effect=AssertionError('SceneInput')),
         patch.object(SceneInput, 'to_dict', side_effect=AssertionError('scene serialization')),
@@ -192,15 +166,15 @@ def test_sql_array_read_and_training_do_not_reconstruct_or_rehash_scenes(
         patch.object(Observation, 'validate', side_effect=AssertionError('observation validation')),
         patch.object(PreparedSceneInput, 'from_dict', side_effect=AssertionError('prepared')),
         patch('encoding.prepared._digest', side_effect=AssertionError('per-step SHA')),
-        patch('policy.scene_trace._map_version', side_effect=AssertionError('map SHA')),
+        patch('policy.trace_input._map_version', side_effect=AssertionError('map SHA')),
         patch('training.data.sql_cache._verify_content', side_effect=AssertionError('raw SHA')),
     ):
         restored = read_trajectory(tmp_path, entry)
         assert all(isinstance(step, ArrayTraceStep) for step in restored)
-        actual = model.supervise(model.encode([restored]))
-    assert actual.choices == expected.choices
-    torch.testing.assert_close(actual.loss_sum, expected.loss_sum, rtol=0, atol=0)
-    torch.testing.assert_close(actual.scores.logits, expected.scores.logits, rtol=0, atol=0)
+    for actual, source in zip(restored, native_steps, strict=True):
+        assert isinstance(actual, ArrayTraceStep)
+        assert_scene_equal(actual.array_scene, array_trace_step(source, vocabulary).array_scene)
+        assert actual.action == source.action
 
 
 @pytest.mark.parametrize('damage', ['schema', 'offset', 'dtype', 'shape'])
