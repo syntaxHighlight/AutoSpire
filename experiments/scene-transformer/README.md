@@ -1,5 +1,7 @@
 # 统一 Scene Transformer 消融
 
+2026-10-28：以下模型测量命令是历史记录；旧 Torch 模型脚本已退役。当前 MLX 模型使用 `python -m cli.train --measure`。独立的数据和回放工具仍保留。
+
 `ablate.py` 用一次加载、完成连续性检查的真实原生观察，对动作头及统一 Scene 做单变量对照。`verify.py` 对完整已加载轨迹运行一次公开 `update` / `evaluate`，检查有限梯度、完整动作合法性及 v4 保存重载。
 
 生产已采用去重复适配路径；脚本的 `canonical` 显式保留原先重新适配和比较的基线，`no_repeat_adapter` 调用当前生产编码器。校验保留在观察适配和缓存反序列化入口，历史 JSON 不因这次代码整理而改写。

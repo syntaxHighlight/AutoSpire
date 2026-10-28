@@ -25,6 +25,7 @@ uv run --project . python -m cli.train --config configs/train/flow-iql.yaml --me
 
 默认实体／Flow 宽 192，Trace 宽 768，4 个摘要 query，GDN 一层共享执行四次。历史预算按事件计数：T 个决策对应 2T−1 个训练位置，单轨迹超过微批预算仍保持完整。`model.limits.decisions` 限制决策数，不能拿 token 预算代替。
 
+初始微批设为最多 4 条轨迹、2048 个事件位置；8192 位置尚未在 24 GiB 设备上验收。
 `training.batching` 控制完整轨迹组批，`training.accumulation` 控制每次更新的数据量；`runtime.scene_batching` 控制一次场景编码的场景数和实体槽。减小微批不能保证最长单条轨迹也能容纳。实际资源限制与已测范围见[MLX 资源验收](../validation/mlx-resources.md)。
 
 `runtime.precision` 可选 FP32 或 BF16，模型参数随设置转换。GDN 记忆保持 FP32；不要将 BF16 理解为保留一份 FP32 主权重的 autocast。`runtime.recompute` 与 GDN chunk 大小控制重算／分块。`runtime.compile.enabled` 只允许显式 `mx.compile`，不表示整个训练器已被编译。
