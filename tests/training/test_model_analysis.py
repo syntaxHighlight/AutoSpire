@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+import mlx.core as mx
 import pytest
 
 from encoding.vocabulary import Vocabulary
@@ -44,8 +45,12 @@ def test_analysis_uses_catalog_without_a_dataset_and_never_saves_model(tmp_path:
 
     source = tmp_path / 'missing'
     output = tmp_path / 'report'
-    assert main(['--set', f'data.dataset={source}',
-        '--set', f'output.directory={output}', '--analyze']) == 0
+    previous = mx.default_device()
+    try:
+        assert main(['--set', f'data.dataset={source}',
+            '--set', f'output.directory={output}', '--analyze']) == 0
+    finally:
+        mx.set_default_device(previous)
     report = json.loads((output / 'parameters.json').read_text())
     assert report['vocabulary_scope'] == 'protocol_and_catalog_only' and report['backend'] == 'mlx'
     assert report['total_parameters'] > 0

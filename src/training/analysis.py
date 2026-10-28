@@ -179,7 +179,7 @@ def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
         memory = measure_memory(run, device=args.device, interval_ms=args.measure_memory_interval_ms)
         ui.update(completed=1)
         elapsed = timing['seconds_median']
-        measured = dict(index=index, scenes=len(trajectory), seconds=elapsed, decisions=decisions,
+        measured = dict(index=index, scenes=decisions, records=len(trajectory), seconds=elapsed, decisions=decisions,
                         trace_tokens=trace_tokens, decisions_per_second=decisions / elapsed,
                         trace_tokens_per_second=trace_tokens / elapsed, selection=selection,
                         timing=timing, memory=memory, scene_batches=grouping, **details)

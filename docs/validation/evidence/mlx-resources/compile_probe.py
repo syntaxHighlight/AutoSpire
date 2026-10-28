@@ -1,5 +1,5 @@
+import argparse
 import json
-import sys
 import time
 from pathlib import Path
 
@@ -7,6 +7,12 @@ import mlx.core as mx
 import numpy as np
 
 from policy.mlx_gdn import GDNTrace
+
+parser = argparse.ArgumentParser(description="Bounded production GDN compile/precision probe")
+parser.add_argument("output", type=Path)
+output = parser.parse_args().output
+if output.exists():
+    raise ValueError("compile probe output already exists; choose a fresh path")
 
 mx.set_memory_limit(8 * 1024**3)
 mx.set_cache_limit(256 * 1024**2)
@@ -39,6 +45,8 @@ for name, dtype in [("fp32", mx.float32), ("bf16", mx.bfloat16)]:
     loss_error = abs(float(eager[0]) - float(warm[0]))
     a = np.asarray(eager[1].astype(mx.float32))
     b = np.asarray(warm[1].astype(mx.float32))
+    assert np.isfinite(a).all() and np.isfinite(b).all()
+    np.testing.assert_allclose(float(eager[0]), float(warm[0]), atol=1e-6, rtol=1e-4)
     np.testing.assert_allclose(
         a, b, atol=2e-5 if name == "fp32" else 3e-4, rtol=2e-4 if name == "fp32" else 0.03
     )
@@ -58,12 +66,11 @@ for name, dtype in [("fp32", mx.float32), ("bf16", mx.bfloat16)]:
         row["fp32_gradient_relative_l2_error"] = float(
             np.linalg.norm(a - reference[1]) / np.linalg.norm(reference[1])
         )
+        assert row["fp32_loss_absolute_error"] < 1e-3
+        assert row["fp32_gradient_relative_l2_error"] < 0.05
     report[name] = row
     print(name, row, flush=True)
 report["scope"] = (
     "Actual mx.compile of production 768-wide, four-loop native GDN 17-event scalar objective and input gradient; model parameters captured immutable within each precision transform. No full Scene/Flow update compilation claim."
 )
-output = Path(sys.argv[1])
-if output.exists():
-    raise ValueError("compile probe output already exists; choose a fresh path")
 output.write_text(json.dumps(report, indent=2) + "\n")
