@@ -105,19 +105,21 @@ class ActionLayout:
         return tuple(domain.index(tokens.get(role, PAD))
                      for role, domain in zip(self.roles, self.domains, strict=True))
 
-    def project(self, log_scores: mx.array) -> tuple[tuple[str, ...], mx.array]:
+    def project(self, log_scores: mx.array, *, beam_width: int = 32) -> tuple[tuple[str, ...], mx.array]:
         """Score only enumerated legal commands, including each scene-capacity PAD.
 
         Ordinary commands are already explicit in the grammar; this creates no
         new Cartesian product and never sends internal noisy slots to the game.
         """
+        if type(beam_width) is not int or beam_width < 1:
+            raise ValueError('Flow projection beam width must be positive')
         rows: list[list[float]] = np.asarray(log_scores, dtype=np.float32).tolist()
         if self.unordered:
             action = self._project_set(rows)
             target = mx.array(self.target(action))
             return action, mx.take_along_axis(log_scores, target[:, None], axis=-1).sum()
         if self.structure.candidates is not None:
-            action = self._project_selection(rows)
+            action = self._project_selection(rows, beam_width=beam_width)
             target = mx.array(self.target(action))
             return action, mx.take_along_axis(log_scores, target[:, None], axis=-1).sum()
 

@@ -45,7 +45,7 @@ def generate(model: MLXPolicy, features: DecisionFeatures, key: mx.array, *,
         key, draw = mx.random.split(key)
         uniform = mx.random.uniform(low=1e-7, high=1 - 1e-7, shape=scores.shape, key=draw)
         scores = scores - mx.log(-mx.log(uniform))
-    action, _ = layout.project(scores)
+    action, _ = layout.project(scores, beam_width=model.policy_config.flow_beam_width)
     target = mx.array(layout.target(action))
     endpoint_score = mx.take_along_axis(log_scores, target[:, None], axis=-1).sum()
     return action, endpoint_score, key
