@@ -5,8 +5,8 @@ import os
 import sys
 from unittest.mock import patch
 
+import mlx.core as mx
 import pytest
-import torch
 
 from training import process_memory, resources
 
@@ -73,18 +73,20 @@ def test_training_metrics_and_summary_keep_memory_accounts_separate(
     monkeypatch.setattr(resources, 'current_process_memory', lambda: {
         'current_rss_bytes': 3 * 2**30, 'physical_footprint_bytes': 5 * 2**30,
     })
-    with patch.object(torch.mps, 'current_allocated_memory', return_value=2**30), \
-            patch.object(torch.mps, 'driver_allocated_memory', return_value=4 * 2**30):
-        metrics = resources.resource_metrics('mps')
+    with patch.object(mx, 'get_active_memory', return_value=2**30), \
+            patch.object(mx, 'get_cache_memory', return_value=4 * 2**30), \
+            patch.object(mx, 'get_peak_memory', return_value=6 * 2**30):
+        metrics = resources.resource_metrics('gpu')
     assert metrics['resources/process_peak_rss_bytes'] > 0
     assert metrics['resources/process_current_rss_bytes'] == 3 * 2**30
     assert metrics['resources/process_physical_footprint_bytes'] == 5 * 2**30
     summary = resources.resource_summary(metrics)
     assert summary['主进程当前 RSS GiB'] == '3.00'
     assert summary['主进程 footprint GiB'] == '5.00'
-    assert summary['MPS 张量分配 GiB'] == '1.00'
-    assert summary['MPS 驱动分配 GiB'] == '4.00'
-    assert len(summary) == 5
+    assert summary['MLX 活跃分配 GiB'] == '1.00'
+    assert summary['MLX 缓存 GiB'] == '4.00'
+    assert summary['MLX 活跃分配峰值 GiB'] == '6.00'
+    assert len(summary) == 6
 
 
 def test_training_summary_omits_unavailable_current_memory(monkeypatch: pytest.MonkeyPatch) -> None:
