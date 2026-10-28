@@ -4,7 +4,7 @@ import json
 import math
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack
-from dataclasses import asdict, dataclass, field, fields, replace
+from dataclasses import dataclass, fields, replace
 from functools import cached_property, partial
 from pathlib import Path
 from typing import Any
@@ -14,20 +14,17 @@ from torch import Tensor, nn
 
 from encoding.arrays import ArraySceneInput
 from encoding.compilation import compile_training_function
+from encoding.inference_cache import configure_inference_cache
 from encoding.map_input import (
-    CachedMapInput,
     MapVersion,
-    PreparedMapInput,
     prepare_cached_map_input,
-    prepare_map_input,
     scene_map_input,
 )
 from encoding.owner_layout import prepare_owner_layout
 from encoding.prepared import PreparedSceneInput
 from encoding.scene_encoder import SceneInputEncoder, SceneVectors, scene_entity_width
-from encoding.scene_input import SceneInput, SceneInputAdapter, SceneRecord
+from encoding.scene_input import SceneInput, SceneInputAdapter
 from encoding.tensors import Vocabulary
-from game.action_structure import ActionStructure, DemonstrationPath
 from game.actions import ActionSpace
 from game.observation import Observation, ProtocolError
 from policy.action_diagnostics import action_head_collapse_counts
@@ -39,6 +36,7 @@ from policy.complete_action import (
     ConditionalActionHead,
     action_role,
 )
+from policy.config import SceneTraceConfig as SceneTraceConfig
 from policy.contracts import SYMBOLS, ActionScores, schema_fingerprint
 from policy.crystal import CrystalEncoder, CrystalHead, CrystalLayout, prepare_crystal
 from policy.discrete_flow import FLOW_CONTRACT, CurrentActionEncoder, FlowActionHead
@@ -57,6 +55,28 @@ from policy.returns import trajectory_returns, trajectory_rewards
 from policy.scene_banks import SceneObjectBank
 from policy.tensor_batching import _pad_batch_rows, _pad_rows
 from policy.trace_backbone import TraceBackbone, TraceState, trace_backbone_config
+from policy.trace_input import (
+    ArrayTraceStep as ArrayTraceStep,
+)
+from policy.trace_input import (
+    PolicyStep as PolicyStep,
+)
+from policy.trace_input import (
+    TraceStep as TraceStep,
+)
+from policy.trace_input import (
+    _map_version,
+    _prepare_trace_step,
+)
+from policy.trace_input import (
+    array_trace_step as array_trace_step,
+)
+from policy.trace_input import (
+    prepare_array_trajectory as prepare_array_trajectory,
+)
+from policy.trace_input import (
+    scene_reference_table as scene_reference_table,
+)
 from policy.value import ValueHead, ValuePrediction, ValueTransition, terminal_result
 from policy.value_buckets import ValueBucket
 
@@ -71,24 +91,6 @@ _SCENE_BATCH_ATTENTION_CELLS = 4194304
 
 type _QueryLogits = Callable[[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor,
                              Tensor, Tensor, tuple[bool, bool]], Tensor]
-
-
-def scene_reference_table(scene: SceneInput) -> tuple[str, ...]:
-    """Scene's observation-local pointer layout, before any batch padding."""
-    attached: list[str] = []
-
-    def collect(record: SceneRecord) -> None:
-        for child in record.attachments:
-            attached.append(child.entity.ref)
-            collect(child)
-
-    for record in scene.records:
-        collect(record)
-    refs = tuple(record.entity.ref for record in (*scene.records, *scene.map_block.records))
-    result = refs + tuple(attached)
-    if len(result) != len(set(result)) or set(result) & set(SYMBOLS):
-        raise ProtocolError('scene reference conflicts with action token identity')
-    return result
 
 
 def _scene_batch_width(entities: int, size: int, *, summary_tokens: int, heads: int,
@@ -153,212 +155,6 @@ class _EncodedScene:
     object_bank: SceneObjectBank
     object_index: int
     references: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class SceneTraceConfig:
-    vocabulary: Vocabulary
-    dimension: int = 128
-    heads: int = 4
-    scene_layers: int = 2
-    trace_layers: int = 4
-    summary_tokens: int = 2
-    max_entities: int = 4096
-    max_action_tokens: int = 512
-    max_trace_tokens: int = 32768
-    scene_loops: int = 1
-    trace_loops: int = 2
-    trace_heads: int | None = 8
-    trace_width: int = 0
-    field_dimension: int = 0
-    identity_embedding_dim: int = 8
-    category_embedding_dim: int = 8
-    number_embedding_dim: int = 8
-    attribute_dimension: int = 32
-    crystal_channels: int = 4
-    scene_ffn_dimension: int = 0
-    trace_ffn_dimension: int = 0
-    action_head_dimension: int = 0
-    action_heads: int = 0
-    value_head_dimension: int = 0
-    trace_backend: str = 'sdpa'
-    gdn2_heads: int = 8
-    gdn2_key_dimension: int = 32
-    gdn2_value_dimension: int = 32
-    gdn2_chunk_size: int = 32
-    action_mode: str = 'autoregressive'
-    flow_layers: int = 2
-    flow_steps: int = 16
-    flow_beam_width: int = 8
-    flow_schedule: str = 'linear'
-
-    def __post_init__(self) -> None:
-        positive = ('dimension', 'heads', 'scene_layers', 'trace_layers', 'summary_tokens',
-                    'max_entities', 'max_action_tokens', 'max_trace_tokens', 'scene_loops',
-                    'trace_loops', 'crystal_channels', 'gdn2_heads', 'gdn2_key_dimension',
-                    'gdn2_value_dimension', 'gdn2_chunk_size', 'identity_embedding_dim',
-                    'category_embedding_dim', 'number_embedding_dim', 'attribute_dimension')
-        if any(type(getattr(self, k)) is not int or getattr(self, k) < 1 for k in positive):
-            raise ProtocolError('positive integer Scene/Trace configuration required')
-        if self.trace_heads is not None and (type(self.trace_heads) is not int or self.trace_heads < 1):
-            raise ProtocolError('positive integer Trace heads required')
-        if any(type(v) is not int or v < 0 for v in (
-            self.scene_ffn_dimension, self.trace_ffn_dimension,
-        )):
-            raise ProtocolError('nonnegative integer FFN dimensions required')
-        if type(self.trace_width) is not int or self.trace_width < 0:
-            raise ProtocolError('trace_width must be a nonnegative integer')
-        if type(self.field_dimension) is not int or self.field_dimension < 0:
-            raise ProtocolError('field_dimension must be nonnegative')
-        for name in ('action_head_dimension', 'value_head_dimension', 'action_heads'):
-            if type(getattr(self, name)) is not int or getattr(self, name) < 0:
-                raise ProtocolError(f'{name} must be a nonnegative integer')
-        if self.dimension % self.heads:
-            raise ProtocolError('dimension must be divisible by heads')
-        if self.trace_backend == 'sdpa' and self.trace_dimension % self.effective_trace_heads:
-            raise ProtocolError('Trace dimension must be divisible by Trace heads')
-        if self.effective_action_head_dimension % self.effective_action_heads:
-            raise ProtocolError('Action head dimension must be divisible by Action heads')
-        if self.trace_backend not in ('sdpa', 'gdn2'):
-            raise ProtocolError('Trace backend must be sdpa or gdn2')
-        if self.trace_backend == 'sdpa' and (self.trace_dimension // self.effective_trace_heads) % 2:
-            raise ProtocolError('Trace attention head dimension must be even for RoPE')
-        if self.action_mode not in ('autoregressive', 'flow'):
-            raise ProtocolError('action mode must be autoregressive or flow')
-        if any(type(value) is not int or value < 1 for value in (
-                self.flow_layers, self.flow_steps, self.flow_beam_width)):
-            raise ProtocolError('Flow layers, steps and beam width must be positive integers')
-        if self.flow_schedule != 'linear':
-            raise ProtocolError('Flow schedule must be linear')
-
-    @property
-    def trace_dimension(self) -> int:
-        return self.trace_width or self.dimension * self.summary_tokens
-
-    @property
-    def effective_trace_heads(self) -> int:
-        return self.heads if self.trace_heads is None else self.trace_heads
-
-    @property
-    def effective_action_head_dimension(self) -> int:
-        return self.action_head_dimension or self.trace_dimension
-
-    @property
-    def effective_action_heads(self) -> int:
-        return self.action_heads or self.effective_trace_heads
-
-    @property
-    def effective_value_head_dimension(self) -> int:
-        return self.value_head_dimension or self.trace_dimension
-
-    def trace_metadata(self) -> dict[str, str | int | float | bool]:
-        return trace_backbone_config(
-            self.trace_backend, heads=self.gdn2_heads, key_dimension=self.gdn2_key_dimension,
-            value_dimension=self.gdn2_value_dimension, chunk_size=self.gdn2_chunk_size)
-
-    def to_dict(self) -> dict[str, Any]:
-        result = asdict(self)
-        # Preserve the identity of models saved before query heads were independent.
-        if self.effective_action_heads == self.effective_trace_heads:
-            result.pop('action_heads')
-        return result
-
-
-@dataclass(frozen=True)
-class TraceStep:
-    observation: Observation
-    space: ActionSpace
-    action: tuple[str, ...] | None = None
-    structure: ActionStructure | None = None
-    demonstration: DemonstrationPath | None = None
-    reference_table: tuple[str, ...] | None = None
-    scene: SceneInput | None = None
-    prepared: PreparedSceneInput | None = None
-    terminal_outcome: float | None = None
-
-
-@dataclass(frozen=True)
-class ArrayTraceStep:
-    """Validated training input, independent of Observation and scene trees."""
-
-    space: ActionSpace
-    action: tuple[str, ...] | None
-    structure: ActionStructure
-    demonstration: DemonstrationPath | None
-    reference_table: tuple[str, ...]
-    array_scene: ArraySceneInput
-    map_version: str | None
-    terminal_outcome: float | None = None
-    prepared_map: PreparedMapInput | None = field(default=None, compare=False, repr=False)
-    cached_map: CachedMapInput | None = field(default=None, compare=False, repr=False)
-
-
-PolicyStep = TraceStep | ArrayTraceStep
-
-
-def prepare_array_trajectory(steps: Sequence[ArrayTraceStep], vocabulary: Vocabulary
-                             ) -> tuple[ArrayTraceStep, ...]:
-    """Prepare deterministic map layouts at the input boundary, before autograd.
-
-    Keep original arrays so sliced/reordered trajectories and online prefixes can
-    safely choose a different preceding map. No learned tensor is cached here.
-    """
-    previous: MapVersion | None = None
-    result = []
-    for step in steps:
-        if step.space.terminal:
-            result.append(step)
-            continue
-        prepared = (prepare_cached_map_input(step.cached_map, previous)
-                    if step.cached_map is not None else
-                    prepare_map_input(step.array_scene, vocabulary, previous,
-                                      required_refs=step.structure.references))
-        result.append(replace(step, prepared_map=prepared))
-        previous = prepared.version
-    return tuple(result)
-
-
-def _prepare_trace_step(step: TraceStep, scene: SceneInput) -> TraceStep:
-    """Bind legacy inputs once, preserving their existing validation boundary."""
-    structure = step.space.structure
-    if step.structure is not None:
-        if step.structure != structure:
-            raise ProtocolError('preprocessed action structure does not match observation')
-        structure = step.structure
-    refs = scene_reference_table(scene)
-    if step.reference_table is not None and step.reference_table != refs:
-        raise ProtocolError('preprocessed reference table does not match scene layout')
-    available_refs = set(refs)
-    if any(ref not in available_refs for ref in structure.references):
-        raise ProtocolError('legal option lacks an encoded entity')
-    demonstration = None
-    if step.action is not None and not step.space.terminal:
-        if (step.demonstration is not None and
-                step.demonstration.structure is structure and
-                step.demonstration.tokens == step.action):
-            demonstration = step.demonstration
-        else:
-            demonstration = structure.align_demonstration(step.action)
-    if step.demonstration is not None and step.demonstration != demonstration:
-        raise ProtocolError('preprocessed demonstration does not match action')
-    return replace(step, structure=structure, demonstration=demonstration,
-                   reference_table=refs, scene=scene)
-
-
-def array_trace_step(step: TraceStep, vocabulary: Vocabulary) -> ArrayTraceStep:
-    """Bind arrays to the requested vocabulary, reusing prepared IDs only if matching."""
-    if step.prepared is not None and step.scene is None:
-        raise ProtocolError('prepared model input requires its scene')
-    scene = step.scene if step.scene is not None else SceneInputAdapter().encode(step.observation)
-    bound = _prepare_trace_step(step, scene)
-    if (step.prepared is not None and
-            step.prepared.vocabulary_fingerprint == vocabulary.fingerprint()):
-        arrays = ArraySceneInput.from_prepared(scene, step.prepared)
-    else:
-        arrays = ArraySceneInput.from_scene(scene, vocabulary)
-    assert bound.structure is not None and bound.reference_table is not None
-    return ArrayTraceStep(bound.space, bound.action, bound.structure, bound.demonstration,
-                          bound.reference_table, arrays, _map_version(step.observation), step.terminal_outcome)
 
 
 @dataclass(frozen=True)
@@ -552,6 +348,16 @@ class SceneTracePolicy(nn.Module):
         self.scene_batch_size = _SCENE_BATCH_SIZE
         self.scene_entity_slots = _SCENE_BATCH_ENTITY_SLOTS
         self.scene_attention_cells = _SCENE_BATCH_ATTENTION_CELLS
+
+    def optimizer_output_heads(self) -> tuple[nn.Module, ...]:
+        """Readouts kept out of hidden-matrix optimizer groups."""
+        heads = (self.action_head.score_query, self.action_head.score_key, self.value_head.output)
+        return (*heads, self.flow_head.output) if self.flow_head is not None else heads
+
+    def set_inference_cache_directory(self, directory: str | None) -> None:
+        """Configure caches only for components with deterministic inference preparation."""
+        for owner in (self.scene, self.action_encoder, self.action_head):
+            configure_inference_cache(owner, directory)
 
     def set_scene_attention_backend(self, backend: str) -> None:
         """Select an execution backend without changing saved model weights."""
@@ -1883,20 +1689,3 @@ class PolicySession:
                     session._flow_fallback_count = fallback_count
                 raise
         return actions, probabilities
-
-
-def _map_version(observation: Observation) -> str | None:
-    """Compare public topology by coordinates, excluding dynamic visit flags and refs."""
-    nodes = [e for e in observation.entities if e.entity_type == 'map_node']
-    if not nodes:
-        return None
-    names = {e.ref: (str(e.numbers['row'].value), str(e.numbers['col'].value)) for e in nodes}
-    context = next(e for e in observation.entities if e.entity_type == 'context')
-    payload = (
-        str(context.numbers['act'].value),
-        sorted((names[e.ref], e.categories, {k: asdict(v) for k, v in e.numbers.items()
-                                          if k not in {'visited', 'current'}}) for e in nodes),
-        sorted((names[r.source], names[r.target]) for r in observation.relations
-               if r.kind == 'map_edge'),
-    )
-    return json.dumps(payload, sort_keys=True, default=str)

@@ -5,9 +5,9 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import torch
-from torch import Tensor
 
 from monitoring.terminal import TrainingUI
+from policy.flow_iql import FlowIQLModel
 from policy.flow_policy import decode_flow_actions
 from training.data.dataset import TraceDataset
 from training.evaluation_workflow import DevelopmentResult, run_checkpoint_evaluation
@@ -19,7 +19,7 @@ from training.flow_iql_checkpoint import (
     load_checkpoint,
 )
 from training.flow_iql_data import bind_data
-from training.flow_iql_learning import BoundData, FlowIQLModel, _validate_batch
+from training.flow_iql_learning import BoundData, _validate_batch
 from training.memory_guard import MemoryGuard
 from training.model_setup import configure_model_runtime, model_config
 
@@ -52,7 +52,7 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
                 features = model.features(batch)
                 flow = model.policy.flow_supervision(features, generator=generator)
                 q = model.predict_q(features)
-                values: Tensor = model.policy.value_head(features.states).float()
+                values = model.predict_v(features).float()
                 count = max(0, min(len(features.locations), args.eval_action_limit - decoded_count))
                 decoded = decode_flow_actions(
                     model.policy, features.memory, features.scenes[:count], features.states[:count],
