@@ -16,8 +16,8 @@ from io import BytesIO
 from pathlib import Path
 
 from encoding.prepared import PreparedSceneInput
-from encoding.tensors import LAYOUTS, Vocabulary
-from policy.scene_trace import TraceStep, array_trace_step
+from encoding.vocabulary import LAYOUTS, Vocabulary
+from policy.trace_input import TraceStep, array_trace_step
 from training.batching import TRACE_LAYOUT, trajectory_length
 from training.data.binary_cache import encode_binary_trajectory
 from training.data.cache import (

@@ -1,7 +1,6 @@
 """Vocabulary-bound IDs, exact raw numbers and scene-local indices.
 
-Preparation never builds tensors or numerical features. Batching packs each
-numeric field once across scenes and entity kinds, then restores group views.
+Preparation preserves source records without building learned numerical features.
 """
 
 import hashlib
@@ -11,17 +10,9 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from decimal import Decimal
 
-import torch
-
 from encoding.scene_input import SceneInput
-from encoding.tensors import LAYOUTS, SCALES, EntityBatch, EntityGroup, Vocabulary
-from game.numbers import (
-    DecimalCodec,
-    DecimalFeatures,
-    NumberCodec,
-    NumberFeatures,
-    decimal_components,
-)
+from encoding.vocabulary import LAYOUTS, Vocabulary
+from game.number_schema import decimal_components
 from game.observation import Number, ProtocolError
 from game.wire import Availability
 
@@ -269,6 +260,20 @@ class PreparedSceneInput:
         except (KeyError, TypeError, ValueError, OverflowError) as error:
             raise ProtocolError(f'invalid prepared scene input: {error}') from error
 
+    def validate_vocabulary(self, vocabulary: Vocabulary, *, max_entities: int = 4096) -> None:
+        """Validate untrusted prepared IDs once at the input preparation boundary."""
+        if self.vocabulary_fingerprint != vocabulary.fingerprint():
+            raise ProtocolError('prepared vocabulary fingerprint mismatch')
+        if len(self.references) > max_entities:
+            raise ProtocolError('entity resource limit exceeded')
+        for kind, group in self.groups.items():
+            for index, field in enumerate(LAYOUTS[kind].categories):
+                valid_ids = set(vocabulary.category_indices.get(f'{kind}:{field}', {}).values())
+                if any(row[index] not in valid_ids for row in group.categories):
+                    raise ProtocolError('prepared category outside vocabulary')
+        if any(not 0 <= edge[1] < len(vocabulary.relations) for edge in self.relations):
+            raise ProtocolError('prepared relation outside vocabulary')
+
     def validate_scene(self, scene: SceneInput) -> None:
         if scene is self._scene:
             return
@@ -278,76 +283,3 @@ class PreparedSceneInput:
                 any(entities[i].entity_type != kind for kind, group in self.groups.items()
                     for i in group.locations)):
             raise ProtocolError('prepared input does not match scene')
-
-
-def batch_prepared(inputs: Sequence[PreparedSceneInput], vocabulary: Vocabulary, *,
-                   max_entities: int = 4096) -> EntityBatch:
-    """Pack raw numbers once per field across all scenes and entity kinds."""
-    if not inputs:
-        raise ProtocolError('empty prepared scene batch')
-    fingerprint = vocabulary.fingerprint()
-    largest = max(len(item.references) for item in inputs)
-    if largest > max_entities:
-        raise ProtocolError('entity resource limit exceeded')
-    rows: dict[str, list[tuple[int, PreparedGroup]]] = {}
-    edges = []
-    for b, item in enumerate(inputs):
-        if item.vocabulary_fingerprint != fingerprint:
-            raise ProtocolError('prepared vocabulary fingerprint mismatch')
-        for kind, group in item.groups.items():
-            for i, field in enumerate(LAYOUTS[kind].categories):
-                key = f'{kind}:{field}'
-                valid_ids = set(vocabulary.category_indices.get(key, {}).values())
-                if any(row[i] not in valid_ids for row in group.categories):
-                    raise ProtocolError('prepared category outside vocabulary')
-            rows.setdefault(kind, []).append((b, group))
-        for source, relation, target in item.relations:
-            if not 0 <= relation < len(vocabulary.relations):
-                raise ProtocolError('prepared relation outside vocabulary')
-            edges.append((b, source, relation, target))
-    # A field has a fixed codec/scale independent of entity kind. Keep its rows
-    # contiguous by kind so each EntityGroup can use views of the packed tensors.
-    numeric_rows: dict[str, list[tuple[str, PreparedNumber]]] = {}
-    for kind, values in rows.items():
-        for field in LAYOUTS[kind].numbers:
-            numeric_rows.setdefault(field, []).extend(
-                (kind, group.numbers[field]) for _, group in values)
-    numbers_by_kind: dict[str, dict[str, NumberFeatures | DecimalFeatures]] = {
-        kind: {} for kind in rows
-    }
-    for field, entries in numeric_rows.items():
-        statuses = [status for _, number in entries for status in number.status]
-        raw = [value for _, number in entries for value in number.values]
-        packed: NumberFeatures | DecimalFeatures
-        if field == 'amount':
-            packed = DecimalCodec(SCALES.get(field, 10.0)).features(raw, statuses)
-        else:
-            integers: list[int | None] = []
-            for value in raw:
-                if value is not None and type(value) is not int:
-                    raise ProtocolError('non-integer in prepared integer field')
-                integers.append(value)
-            packed = NumberCodec(SCALES.get(field, 10.0)).features(integers, statuses)
-        offset = 0
-        counts: dict[str, int] = {}
-        for kind, number in entries:
-            counts[kind] = counts.get(kind, 0) + len(number.status)
-        for kind, count in counts.items():
-            part = slice(offset, offset + count)
-            if isinstance(packed, NumberFeatures):
-                numbers_by_kind[kind][field] = NumberFeatures(
-                    packed.values[part], packed.status[part], packed.quantity[part])
-            else:
-                numbers_by_kind[kind][field] = DecimalFeatures(
-                    packed.status[part], packed.quantity[part])
-            offset += count
-    groups = {
-        kind: EntityGroup(
-            torch.tensor([(b, i) for b, group in values for i in group.locations], dtype=torch.int64),
-            torch.tensor([row for _, group in values for row in group.categories], dtype=torch.int64),
-            numbers_by_kind[kind],
-        ) for kind, values in rows.items()
-    }
-    mask = torch.arange(largest)[None] < torch.tensor([len(i.references) for i in inputs])[:, None]
-    return EntityBatch(groups, mask, torch.tensor(edges, dtype=torch.int64).reshape(-1, 4),
-                       tuple(i.references for i in inputs), fingerprint)

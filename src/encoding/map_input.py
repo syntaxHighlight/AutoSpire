@@ -8,13 +8,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
-import torch
-from torch import Tensor
+from numpy.typing import NDArray
 
 from encoding.array_kernels import map_selection
 from encoding.arrays import ArrayDecimal, ArrayGroup, ArrayNumber, ArraySceneInput
 from encoding.scene_input import BLOCK_ORDER, BlockStatus
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from game.observation import ProtocolError
 from game.wire import Availability
 
@@ -121,7 +120,7 @@ def prepare_cached_map_input(cached: CachedMapInput,
     return PreparedMapInput(cached.source, previous, cached.required_refs, scene, version)
 
 
-def _select_number(number: ArrayNumber | ArrayDecimal, rows: Tensor
+def _select_number(number: ArrayNumber | ArrayDecimal, rows: NDArray[np.generic]
                    ) -> ArrayNumber | ArrayDecimal:
     if isinstance(number, ArrayNumber):
         return ArrayNumber(number.values[rows], number.status[rows])
@@ -154,27 +153,28 @@ def _repeated_map_input(item: ArraySceneInput, required_refs: Sequence[str]) -> 
     required = set(required_refs)
     retained = np.fromiter((ref in required for ref in item.references), dtype=np.bool_,
                            count=len(item.references))
-    retained[group.locations.numpy()] |= (
-        (current.status.numpy() == int(Availability.KNOWN)) & (current.values.numpy() == 1))
+    retained[group.locations] |= (
+        (current.status == int(Availability.KNOWN)) & (current.values == 1))
     keep_array, selected_array, positions_array, edges_array = map_selection(
-        item.block_ids.numpy(), item.map_indices.numpy(), retained, item.relations.numpy(),
+        np.asarray(item.block_ids, dtype=np.int64), np.asarray(item.map_indices, dtype=np.int64),
+        retained, np.asarray(item.relations, dtype=np.int64),
         len(BLOCK_ORDER))
-    keep = torch.from_numpy(keep_array)
-    selected = torch.from_numpy(selected_array)
-    positions = torch.from_numpy(positions_array)
+    keep = keep_array
+    selected = selected_array
+    positions = positions_array
     groups = {}
     for kind, source in item.groups.items():
         # Map pruning usually leaves every non-map group and its positions
         # intact. Preserve those exact columns instead of indexing each field.
-        if torch.equal(positions[source.locations], source.locations):
+        if np.array_equal(positions[source.locations], source.locations):
             groups[kind] = source
             continue
         rows = keep[source.locations]
         groups[kind] = ArrayGroup(positions[source.locations[rows]], source.categories[rows],
                                   {field: _select_number(number, rows)
                                    for field, number in source.numbers.items()})
-    edges = torch.from_numpy(edges_array)
-    states = item.block_states.clone()
+    edges = edges_array
+    states = item.block_states.copy()
     states[len(BLOCK_ORDER)] = list(BlockStatus).index(BlockStatus.NO_UPDATE)
     return replace(
         item, references=tuple(item.references[index] for index in selected.tolist()), groups=groups,

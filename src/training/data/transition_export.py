@@ -5,7 +5,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from policy.scene_trace import PolicyStep
+from policy.trace_input import PolicyStep
 from replay.artifacts import read_bytes
 from replay.package import read_package
 from replay.source.storage import read_source

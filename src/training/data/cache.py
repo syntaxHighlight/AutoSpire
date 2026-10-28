@@ -12,11 +12,11 @@ from typing import Any, overload
 
 from encoding.prepared import PREPARED_INPUT_SCHEMA, PreparedSceneInput
 from encoding.scene_input import SCENE_INPUT_SCHEMA, SceneInput, SceneInputAdapter
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from game.action_structure import ACTION_STRUCTURE_SCHEMA, ActionStructure, DemonstrationPath
 from game.actions import ActionSpace
 from game.observation import Number, Observation
-from policy.scene_trace import PolicyStep, TraceStep, scene_reference_table
+from policy.trace_input import PolicyStep, TraceStep, scene_reference_table
 
 CACHE_SCHEMA = 'autospire-preprocessed-trajectories-v2'
 PREPROCESSING_VERSION = 'continuous-retained-actions-automatic-origin-v1'

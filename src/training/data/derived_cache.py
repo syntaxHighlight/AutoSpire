@@ -1,4 +1,4 @@
-"""Vocabulary-bound, pickle-free inputs with batched tensor view reconstruction.
+"""Vocabulary-bound, pickle-free inputs with batched NumPy view reconstruction.
 
 Authoritative arrays remain immutable. Only preprocessing builds these per-source
 artifacts; training reads one on demand, without action validation or map pruning.
@@ -18,17 +18,15 @@ from typing import TYPE_CHECKING
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 import numpy as np
-import torch
 from numpy.typing import NDArray
-from torch import Tensor
 
 from encoding.arrays import ArrayDecimal, ArrayGroup, ArrayNumber, ArraySceneInput
 from encoding.map_input import CachedMapInput, MapNode, MapVersion
-from encoding.tensors import LAYOUTS, Vocabulary
+from encoding.vocabulary import LAYOUTS, Vocabulary
 from game.action_structure import ActionStructure, DemonstrationPath, _Node
 from game.actions import ActionSpace, CardSelection
 from game.selection_order import SELECTION_ORDER_SCHEMA, selection_order
-from policy.scene_trace import ArrayTraceStep
+from policy.trace_input import ArrayTraceStep
 
 if TYPE_CHECKING:
     from training.data.cache import CacheEntry
@@ -95,38 +93,38 @@ def _dict(value: object) -> dict[str, object]:
     return value
 
 
-class _TensorPools:
+class _ArrayPools:
     def __init__(self) -> None:
-        self.tensors: list[Tensor] = []
+        self.tensors: list[NDArray[np.generic]] = []
         self.ids: dict[int, int] = {}
 
-    def add(self, tensor: Tensor) -> int:
+    def add(self, tensor: NDArray[np.generic]) -> int:
         identity = id(tensor)
         if identity not in self.ids:
-            if tensor.device.type != 'cpu' or tensor.dtype not in (
-                torch.int64, torch.int32, torch.uint8,
+            if not isinstance(tensor, np.ndarray) or tensor.dtype not in (
+                np.dtype('int64'), np.dtype('int32'), np.dtype('uint8'),
             ):
-                raise ValueError('derived inputs require exact CPU tensor dtypes')
+                raise ValueError('derived inputs require exact CPU array dtypes')
             self.ids[identity] = len(self.tensors)
             self.tensors.append(tensor)
         return self.ids[identity]
 
     def arrays(self) -> tuple[list[object], dict[str, NDArray[np.generic]]]:
-        buckets: dict[tuple[str, tuple[int, ...]], list[tuple[int, Tensor]]] = {}
+        buckets: dict[tuple[str, tuple[int, ...]], list[tuple[int, NDArray[np.generic]]]] = {}
         for index, tensor in enumerate(self.tensors):
-            key = (tensor.numpy().dtype.name, tuple(tensor.shape))
+            key = (tensor.dtype.name, tuple(tensor.shape))
             buckets.setdefault(key, []).append((index, tensor))
         descriptors: list[object] = []
         arrays: dict[str, NDArray[np.generic]] = {}
         for index, ((dtype, shape), items) in enumerate(buckets.items()):
             name = f'pool_{index}'
-            arrays[name] = np.stack([tensor.numpy() for _, tensor in items])
+            arrays[name] = np.stack([tensor for _, tensor in items])
             descriptors.append([name, dtype, list(shape), [index for index, _ in items]])
         return descriptors, arrays
 
 
 class _Scenes:
-    def __init__(self, pools: _TensorPools) -> None:
+    def __init__(self, pools: _ArrayPools) -> None:
         self.pools = pools
         self.records: list[object] = []
         self.ids: dict[int, int] = {}
@@ -169,7 +167,7 @@ def _structure_record(structure: ActionStructure) -> list[object]:
 def encode_derived_trajectory(steps: Sequence[ArrayTraceStep], entry: CacheEntry) -> bytes:
     if len(steps) != entry.steps:
         raise ValueError('derived step count mismatch')
-    pools = _TensorPools()
+    pools = _ArrayPools()
     scenes = _Scenes(pools)
     versions: dict[MapVersion, int] = {}
     records: list[object] = []
@@ -199,7 +197,7 @@ def encode_derived_trajectory(steps: Sequence[ArrayTraceStep], entry: CacheEntry
         return stream.getvalue()
 
 
-def _read_group(value: object, tensors: list[Tensor | None]) -> ArrayGroup:
+def _read_group(value: object, tensors: list[NDArray[np.generic] | None]) -> ArrayGroup:
     raw_kind, raw = _list(value)
     name = _string(raw_kind)
     columns = []
@@ -219,7 +217,7 @@ def _read_group(value: object, tensors: list[Tensor | None]) -> ArrayGroup:
     return ArrayGroup(columns[0], columns[1], numbers)
 
 
-def _read_scene(value: object, tensors: list[Tensor | None], groups: list[ArrayGroup],
+def _read_scene(value: object, tensors: list[NDArray[np.generic] | None], groups: list[ArrayGroup],
                 fingerprint: str) -> ArraySceneInput:
     refs, raw_groups, raw_columns, kind = _list(value)
     selected_groups = {name: groups[_int(index)] for name, index in _dict(raw_groups).items()}
@@ -280,7 +278,7 @@ def decode_derived_trajectory(raw: bytes, entry: CacheEntry) -> tuple[ArrayTrace
             metadata = _dict(json.loads(encoded.tobytes()))
             if metadata['binding'] != _binding(entry):
                 raise ValueError('derived source, vocabulary or algorithm binding mismatch')
-            tensors: list[Tensor | None] = [None] * _int(metadata['tensors'])
+            tensors: list[NDArray[np.generic] | None] = [None] * _int(metadata['tensors'])
             for descriptor in _list(metadata['buckets']):
                 name, dtype, shape, indices = _list(descriptor)
                 if not isinstance(name, str) or dtype not in ('int64', 'int32', 'uint8'):
@@ -290,7 +288,7 @@ def decode_derived_trajectory(raw: bytes, entry: CacheEntry) -> tuple[ArrayTrace
                 array = archive[name]
                 if array.dtype.name != dtype or array.shape != (len(ids), *dimensions):
                     raise ValueError('invalid derived tensor pool shape or dtype')
-                views = torch.from_numpy(array).unbind(0)
+                views = tuple(array[index] for index in range(len(ids)))
                 for index, view in zip(ids, views, strict=True):
                     if index >= len(tensors) or tensors[index] is not None:
                         raise ValueError('invalid duplicate derived tensor index')

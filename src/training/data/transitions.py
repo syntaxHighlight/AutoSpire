@@ -14,10 +14,10 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from game.observation import ObservationAdapter
 from policy.returns import BOSS_REWARD, FLOOR_REWARD, VICTORY_REWARD, _Progress, _progress
-from policy.scene_trace import ArrayTraceStep, PolicyStep
+from policy.trace_input import ArrayTraceStep, PolicyStep
 from replay.playback.projection import boundary_projection
 from training.data.replay import _abandoned_intervals, validate_trace_records
 
@@ -165,7 +165,7 @@ def certify_records(row: dict[str, Any], program: dict[str, Any],
     # Encode automatic frames as real observations without making them labels.
     adapter = ObservationAdapter(game_build='24724944', ascension=row['ascension'])
     from game.actions import ActionSpace
-    from policy.scene_trace import TraceStep
+    from policy.trace_input import TraceStep
 
     def raw_step(raw: dict[str, Any]) -> TraceStep:
         outcome = float(raw['victory']) if raw.get('decision') == 'game_over' else None

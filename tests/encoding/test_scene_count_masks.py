@@ -4,12 +4,12 @@ import pytest
 import torch
 from torch import Tensor, nn
 
-from encoding.arrays import ArraySceneInput, batch_arrays
+from encoding.arrays import ArraySceneInput
 from encoding.attachment_fusion import prepare_attachment_routing
 from encoding.owner_layout import prepare_owner_layout
 from encoding.scene_encoder import SceneInputEncoder
 from encoding.scene_input import SceneInputAdapter
-from encoding.tensors import Vocabulary
+from encoding.tensors import Vocabulary, batch_arrays
 from game.numbers import SHARED_NUMBER_SCALE, DecimalFeatures
 from tests.encoding.test_subject_relations import _with_relation
 
