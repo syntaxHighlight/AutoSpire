@@ -71,12 +71,12 @@ AutoSpire 从《杀戮尖塔 2》的玩家观察和示范动作训练游戏策�
 来源预处理集中解释回执归属；编译阶段负责有界搜索，执行器只消费确定的 IR。
 原生引擎执行游戏规则和存档恢复；来源期望值不由 Python 游戏规则推算。
 战斗身份映射归战斗模块，观察语义投影归独立模块；新管线不依赖已删除的旧转换器。
-训练的 `data/` 负责轨迹准备，`trainer.py` 负责训练循环，`optimizers.py` 负责优化器和调度。
+训练的 `data/` 负责轨迹准备，`flow_iql.py` 负责 BC、MC、IQL 训练循环，`optimizers.py` 负责优化器和调度。
 `scripts/train.py` 和 `scripts/replay.py` 是便于直接执行的薄入口，数据工具、诊断和基准分别位于 `scripts/data/`、`scripts/diagnostics/`、`scripts/benchmarks/`。
 
 ## 本地文件组织
 
-`configs/train/scene-trace-20m.yaml` 是维护中的模仿训练入口；配置说明见[训练指南](docs/guides/training.md)。
+`configs/train/flow-iql.yaml` 是唯一维护的 MLX 训练入口；配置说明见[训练指南](docs/guides/training.md)。
 后续变体配置放在 `.local/experiments/`，每个变体指定独立输出目录。
 已运行实验的实际参数以各输出目录内的 `resolved-config` 为准。
 
@@ -126,7 +126,7 @@ Trackio 数据及三份本地实验配置归档至 `.local/archive/2026-10-06-be
 原始来源的胜利标签不等于原生回放胜利，隐藏证据不进入玩家观察。
 详细限制和后续问题由 [05](.scratch/replay-rewrite/issues/05-victory-regression.md) 跟踪。
 
-词表由协议固定类别/关系、训练观察与 `data/catalog-24724944.json` 的静态目录合并并冻结，随模型保存。目录包含注册模型、古代事件选项声明、事件页面和可见属性名称等；同一模型或事件选项在实体、候选和提示来源中[共享身份索引及 embedding](docs/validation/vocabulary.md)。未知类别或关系仍明确报错，训练默认不再过滤未覆盖类别。共享身份已更新 tensor schema，模型按当前架构保存和加载，不提供旧模型迁移。代表性验证不等于穷举所有机制。模型采用 PyTorch 与 Transformers 层栈，CPU/MPS 均支持；历史极小模型 batch=4 的本机实测 CPU 更快。
+词表由协议固定类别/关系、训练观察与 `data/catalog-24724944.json` 的静态目录合并并冻结，随模型保存。目录包含注册模型、古代事件选项声明、事件页面和可见属性名称等；同一模型或事件选项在实体、候选和提示来源中[共享身份索引及 embedding](docs/validation/vocabulary.md)。未知类别或关系仍明确报错，训练默认不再过滤未覆盖类别。共享身份已更新 tensor schema，模型按当前架构保存和加载，不提供旧模型迁移。代表性验证不等于穷举所有机制。模型采用 MLX 原生 GDN 与 SDPA，在 Apple Silicon GPU 上训练；CPU 用于数据处理和不执行 GDN 的诊断。
 
 
 ## 开始训练
@@ -134,11 +134,11 @@ Trackio 数据及三份本地实验配置归档至 `.local/archive/2026-10-06-be
 按[训练指南](docs/guides/training.md)准备数据并设置输出目录后，运行：
 
 ```sh
-uv run --project . python -m cli.train --config configs/train/scene-trace-20m.yaml
+uv run --project . python -m cli.train --config configs/train/flow-iql.yaml
 ```
 
 同一入口支持参数分析、断点续训、状态查看、本地 Trackio 看板和自主评估。参数集中在 YAML 中，命令行参数可覆盖配置。
 
-在 MPS 上选择 GDN-2 时，使用 `uv sync --extra gdn2` 安装 TileLang，并在运行命令中
-保留 `--extra gdn2`。完整开发回归使用 `uv run --project . --extra gdn2 pytest`，
-包含真实 Metal 算子测试；安装与数值限制见 [TileLang 验收](docs/validation/gdn2-tilelang.md)。
+当前固定 MLX 0.32.4；GDN-2 与 MFA 留待后续独立评估。完整开发回归使用
+`uv run --project . pytest`，原生 Metal 检查需要 Apple Silicon GPU。
+本轮资源与覆盖范围见 [MLX 验收](docs/validation/mlx-resources.md)。

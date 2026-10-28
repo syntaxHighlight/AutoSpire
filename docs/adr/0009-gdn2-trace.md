@@ -1,5 +1,7 @@
 # 可选 GDN-2 Trace 与分块 Metal 训练
 
+2026-10-28：生产模型相关约定已由 [ADR 0016](0016-mlx-query-interleaved-flow.md) 取代或更新；本文保留历史决策依据。
+
 2026-10-26 更新：[ADR 0014](0014-fused-decision-trace.md) 取代 Scene／Action 交替位置与 V/Q 双位置监督的相关约定；以下保留原决定的历史记录。
 
 2026-10-21。已实现的可选后端；不切换默认 SDPA。功能范围见
