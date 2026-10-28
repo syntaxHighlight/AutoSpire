@@ -14,11 +14,12 @@ import torch
 from torch import Tensor
 
 from policy.contracts import schema_fingerprint
+from policy.flow_iql import FlowIQLModel
 from policy.iql import QTargetEMA
 from training.checkpoints import atomic_save_checkpoint
 from training.config import resolved_config
 from training.data.dataset import TraceDataset
-from training.flow_iql_learning import BoundData, FlowIQLModel, make_target
+from training.flow_iql_learning import BoundData, make_target
 from training.model_setup import model_config
 
 # The workflow identity is also part of its signature. V2 binds the independent

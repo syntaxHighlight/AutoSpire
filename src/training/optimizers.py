@@ -22,10 +22,7 @@ def build_optimizers(model: torch.nn.Module, args: argparse.Namespace, *,
     if output_heads is None:
         if not isinstance(model, SceneTracePolicy):
             raise TypeError('custom model requires explicit optimizer output heads')
-        output_heads = (model.action_head.score_query, model.action_head.score_key,
-                        model.value_head.output)
-        if model.flow_head is not None:
-            output_heads = (*output_heads, model.flow_head.output)
+        output_heads = model.optimizer_output_heads()
     output_ids = {id(module) for module in output_heads}
     hidden_ids = {
         id(module.weight)

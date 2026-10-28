@@ -11,60 +11,17 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor, nn
 
-from policy.flow_policy import DecisionFeatures
-from policy.iql import QTargetEMA, TwinQHead, TwinQPrediction, iql_losses, mc_losses
-from policy.scene_trace import PolicyStep, SceneTraceConfig, SceneTracePolicy
+from policy.flow_iql import Q_MODULE_PATHS as Q_MODULE_PATHS
+from policy.flow_iql import FlowIQLModel as FlowIQLModel
+from policy.iql import QTargetEMA, TwinQPrediction, iql_losses, mc_losses
+from policy.scene_trace import PolicyStep
 from training.config import effective_compile_targets
 from training.data.transitions import CertifiedTrajectory
 from training.model_setup import configure_model_runtime
 
-Q_MODULE_PATHS = (
-    'policy.scene', 'policy.scene_to_trace', 'policy.trace', 'policy.action_encoder',
-    'policy.decision_fusion', 'policy.crystal_encoder', 'policy.action_head.operations',
-    'policy.action_head.objects', 'policy.crystal_head.tools', 'policy.crystal_head.roles',
-    'policy.crystal_head.coordinate', 'policy.q_action_encoder', 'q_head',
-)
-
-
-class FlowIQLModel(nn.Module):
-    """One trainable policy backbone, with independent complete-action twin Q."""
-
-    def __init__(self, config: SceneTraceConfig) -> None:
-        super().__init__()
-        if config.action_mode != 'flow':
-            raise ValueError('Flow/IQL requires a Flow policy')
-        self.policy = SceneTracePolicy(config)
-        self.q_head = TwinQHead(config.trace_dimension, config.trace_dimension,
-                               hidden_dimension=config.effective_value_head_dimension)
-
-    def features(self, batch: Sequence[tuple[PolicyStep, ...]]) -> DecisionFeatures:
-        return self.policy.decision_features(self.policy.encode(batch))
-
-    def predict_q(self, features: DecisionFeatures) -> TwinQPrediction:
-        result: TwinQPrediction = self.q_head(features.states, self.policy.encode_current_actions(features))
-        return result
-
-    def set_stage(self, stage: str) -> None:
-        self.requires_grad_(stage != 'mc')
-        if stage == 'mc':
-            self.q_head.requires_grad_(True)
-            self.policy.value_head.requires_grad_(True)
-            assert self.policy.q_action_encoder is not None
-            self.policy.q_action_encoder.requires_grad_(True)
-        elif stage == 'bc':
-            self.q_head.requires_grad_(False)
-            self.policy.value_head.requires_grad_(False)
-            assert self.policy.q_action_encoder is not None
-            self.policy.q_action_encoder.requires_grad_(False)
-        elif stage != 'joint':
-            raise ValueError('unknown Flow/IQL stage')
-        self.train()
-
 
 def make_target(model: FlowIQLModel, args: argparse.Namespace) -> QTargetEMA[FlowIQLModel]:
-    ema = QTargetEMA(model, factory=lambda: FlowIQLModel(model.policy.policy_config),
-                     module_paths=Q_MODULE_PATHS, parameter_names=('policy.start_action',),
-                     rate=args.iql_ema_rate)
+    ema = model.make_q_target(rate=args.iql_ema_rate)
     runtime = argparse.Namespace(**vars(args))
     # The target has no Flow head. Compile only its Scene/history/Q-action paths,
     # never a query closure attached to the online policy or a removed readout.
@@ -134,7 +91,7 @@ def update(
             if stage != 'bc':
                 q = model.predict_q(features)
                 minimum = q.minimum.detach().float()
-                values: Tensor = model.policy.value_head(features.states).float()
+                values = model.predict_v(features).float()
                 if not bool(torch.isfinite(torch.stack((q.q1.float(), q.q2.float(), values))).all()):
                     raise ValueError('nonfinite online Q/V predictions')
                 transitions = [t for certificate in certificates for t in certificate.transitions]
@@ -215,9 +172,7 @@ def update(
         torch.autograd.backward(loss)
         del features, loss
     parameters = [p for p in model.parameters() if p.requires_grad]
-    shared = [p.grad.detach().float().norm() for name, p in model.policy.named_parameters()
-              if p.grad is not None and not name.startswith(('flow_head.', 'value_head.', 'q_action_encoder.'))]
-    shared_norm = torch.stack(shared).norm() if shared else torch.zeros(())
+    shared_norm = model.shared_gradient_norm()
     norm = nn.utils.clip_grad_norm_(parameters, 1.0, error_if_nonfinite=True)
     for optimizer in optimizers:
         optimizer.step()
