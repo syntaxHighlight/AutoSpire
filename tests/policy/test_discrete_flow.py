@@ -86,6 +86,10 @@ def test_short_and_long_selection_both_supervise_scene_capacity_pad() -> None:
     torch.testing.assert_close(result.per_action_loss, expected.expand(2))
     torch.testing.assert_close(result.loss, expected * 1.25)
     assert result.slot_count == 8
+    assert result.endpoint_slot_count == 6  # Fixed operation does not count.
+    assert result.endpoint_action_count == 2
+    assert result.endpoint_correct_slots.item() == 1
+    assert result.endpoint_correct_actions.item() == 0
     result.loss.backward()
     assert weights.grad is None
 
@@ -202,13 +206,16 @@ def test_batched_flow_ce_preserves_per_action_slot_means_pad_and_gradients(
     short = replace(original, space=space, action=('select_cards', 'finish'))
     long = replace(short, action=('select_cards', *refs, 'finish'))
     ordinary, _, _, _, _ = ordinary_target_step()
+    forced = replace(ordinary, space=ActionSpace('forced', {
+        ('end_turn',): {'cmd': 'action', 'action': 'end_turn', 'args': {}}}),
+        action=('end_turn',))
     crystal = crystal_step()
-    steps = (short, ordinary, crystal, long)
+    steps = (short, ordinary, crystal, long, forced)
     model = SceneTracePolicy(replace(source.policy_config, action_mode='flow',
         vocabulary=Vocabulary.from_observations([step.observation for step in steps])))
     features = model.decision_features(model.encode([[step] for step in steps]))
     generator = torch.Generator().manual_seed(51)
-    weights = torch.tensor([2., 0., 0.5, 1.25], requires_grad=True)
+    weights = torch.tensor([2., 0., 0.5, 1.25, 1.], requires_grad=True)
     cross_entropy = torch.nn.functional.cross_entropy
     calls = 0
 
@@ -240,6 +247,21 @@ def test_batched_flow_ce_preserves_per_action_slot_means_pad_and_gradients(
     rows = model.flow_endpoint_logits(features, noisy, times)
     expected = torch.stack([cross_entropy(row, torch.tensor(target))
                             for row, target in zip(rows, targets, strict=True)])
+    correct_slots = correct_actions = eligible_slots = eligible_actions = 0
+    for step, row, target, scene in zip(steps, rows, targets, features.scenes, strict=True):
+        layout = FlowLayout.from_scene(step.space.structure, features.memory.crystals[scene])
+        choices = [slot for slot, domain in enumerate(layout.domains) if len(domain) > 1]
+        matches = [int(row[slot].argmax()) == target[slot] for slot in choices]
+        correct_slots += sum(matches)
+        correct_actions += bool(matches) and all(matches)
+        eligible_slots += len(matches)
+        eligible_actions += bool(matches)
+    assert result.endpoint_slot_count == eligible_slots
+    assert result.endpoint_action_count == eligible_actions == len(steps) - 1
+    assert result.endpoint_correct_slots.item() == correct_slots
+    assert result.endpoint_correct_actions.item() == correct_actions
+    assert not result.endpoint_correct_slots.requires_grad
+    assert not result.endpoint_correct_actions.requires_grad
     torch.testing.assert_close(result.per_action_loss, expected)
     torch.testing.assert_close(result.loss, (expected * weights.detach()).mean())
     assert torch.equal(generator.get_state(), reference_generator.get_state())

@@ -2,7 +2,7 @@
 
 import argparse
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
@@ -10,6 +10,7 @@ import torch
 
 from encoding.tensors import Vocabulary
 from monitoring.terminal import TrainingUI
+from monitoring.tracking import TrackingRun
 from policy.scene_trace import SceneTracePolicy
 from training.config import parse_args
 from training.data.dataset import TraceDataset
@@ -197,23 +198,27 @@ class _JournaledGames:
         self.pressured = False
         self.starts = 0
         self.closed = 0
+        self.epochs: list[int] = []
 
     def run(
         self, args: argparse.Namespace, model: SceneTracePolicy, ui: TrainingUI, *,
         epoch: int, engine_identity: str, round_index: int = 1, global_step: int | None = None,
         on_progress: Callable[[EvaluationReport, int], None] | None = None,
     ) -> dict[str, object]:
+        self.epochs.append(epoch)
         journal = args.output / 'fake-game-journal.json'
         if not journal.exists():
             self.starts += 1
             journal.write_text('{"completed_games": 1}')
         self.pressured = True
         try:
+            report = EvaluationReport('fixture', (
+                GameResult('IRONCLAD', 'fixture', 'victory', 1, .1, 1, 1, 0),
+            ), 1, ('IRONCLAD',))
             if on_progress is not None:
-                on_progress(EvaluationReport('fixture', (
-                    GameResult('IRONCLAD', 'fixture', 'victory', 1, .1, 1, 1, 0),
-                ), 1, ('IRONCLAD',)), 0)
-            return {'complete': True, 'global_step': global_step}
+                on_progress(report, 0)
+            return {'complete': True, 'global_step': global_step,
+                    'metrics': report.metrics(), 'suite': 'fixture', 'ascension': 0}
         finally:
             self.closed += 1
 
@@ -335,6 +340,81 @@ def test_qualification_counts_exclude_unknown_tail_and_keep_behaviour(tmp_path: 
     assert sum(row['q_count'] for row in joint) == 2
     assert sum(row.get('unit_weight_fallback', 0) for row in joint) == 1
     assert sum(row['flow_count'] for row in joint) == 3
+
+
+@pytest.mark.parametrize('forced_only', [False, True])
+def test_endpoint_accuracy_uses_counts_across_microbatches_and_omits_empty_ratios(
+    tmp_path: Path, forced_only: bool,
+) -> None:
+    from dataclasses import replace
+
+    from game.actions import ActionSpace, CardSelection
+    from training.flow_iql import FlowIQLModel, bind_data, update
+
+    args, inputs = _fixture(tmp_path)
+    data = bind_data(args, inputs, run_hashes=('closed', 'unknown'))
+    original = inputs.trajectories[0][0]
+    commands = {('end_turn',): {'cmd': 'action', 'action': 'end_turn', 'args': {}}}
+    if not forced_only:
+        commands[('leave_room',)] = {'cmd': 'action', 'action': 'leave_room', 'args': {}}
+    first = replace(original, space=ActionSpace('operation-choice', commands), action=('end_turn',))
+    second = first
+    if not forced_only:
+        assert original.space.selection is not None
+        candidates = dict(list(original.space.selection.candidates.items())[:2])
+        second = replace(original, space=ActionSpace('selection', {}, CardSelection(candidates, 0, 2)),
+                         action=('select_cards', *candidates, 'finish'))
+    certificates = tuple(replace(certificate, transitions=tuple(
+        replace(transition, action=step.action) for transition in certificate.transitions))
+        for certificate, step in zip(data.certificates, (first, second), strict=True))
+    model = FlowIQLModel(model_config(args, inputs.vocabulary))
+    model.set_stage('bc')
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.zero_()
+    details = update(model, [torch.optim.AdamW(model.parameters(), lr=args.lr)], [
+        ([(first, first)], (certificates[0],)), ([(second,)], (certificates[1],)),
+    ], stage='bc', args=args, generator=torch.Generator().manual_seed(19), ema=None)
+    if forced_only:
+        assert details['denoising_endpoint_slots'] == details['denoising_endpoint_actions'] == 0
+        assert 'denoising_endpoint_slot_accuracy' not in details
+        assert 'denoising_endpoint_action_accuracy' not in details
+    else:
+        # First microbatch: two correct one-slot actions. Second: one correct
+        # slot out of three, so averaging the two microbatch ratios is wrong.
+        assert details['denoising_endpoint_slots'] == 5
+        assert details['denoising_endpoint_actions'] == 3
+        assert details['denoising_endpoint_slot_accuracy'] == pytest.approx(3 / 5)
+        assert details['denoising_endpoint_action_accuracy'] == pytest.approx(2 / 3)
+
+
+def test_bc_logs_only_endpoint_ratios_and_active_losses_with_update_learning_rate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from training.flow_iql import train
+
+    observations: list[tuple[int, dict[str, object]]] = []
+
+    def record(self: TrackingRun, metrics: Mapping[str, object], *, step: int) -> bool:
+        observations.append((step, dict(metrics)))
+        return True
+
+    monkeypatch.setattr(TrackingRun, 'log', record)
+    args, inputs = _fixture(tmp_path)
+    args.lr_schedule, args.warmup_ratio = 'cosine', .2
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'),
+                 stop_after_updates=1) == 130
+    step, metrics = observations[-1]
+    assert step == 1
+    assert {'bc/flow_loss', 'bc/grad_norm', 'bc/shared_grad_norm',
+            'bc/denoising_endpoint_slot_accuracy', 'bc/denoising_endpoint_action_accuracy'} <= metrics.keys()
+    assert not any(key.startswith(('bc/q_', 'bc/v_')) for key in metrics)
+    assert {key for key in metrics if 'denoising_endpoint' in key} == {
+        'bc/denoising_endpoint_slot_accuracy', 'bc/denoising_endpoint_action_accuracy'}
+    assert metrics['optimizer/AdamW/lr'] == pytest.approx(args.lr / 2)
+    checkpoint = torch.load(args.output / 'checkpoints/flow-iql-latest.pt', weights_only=True)
+    assert checkpoint['optimizers'][0]['param_groups'][0]['lr'] == pytest.approx(args.lr)
+    assert checkpoint['history'][0]['q_loss'] == checkpoint['history'][0]['v_loss'] == 0
 
 
 def test_changed_sidecar_is_rejected_before_resuming(tmp_path: Path) -> None:
@@ -557,3 +637,47 @@ def test_saved_guard_receipt_matches_committed_checkpoint(
     assert record['token'] == 'test-child'
     assert record['progress'] == ['training', 0, 0, 1, 1]
     assert pending['update_index'] == pending['global_updates'] == 1
+
+
+@pytest.mark.parametrize('epoch,trained_values', [(1, False), (2, True)])
+def test_independent_evaluation_uses_snapshot_progress_and_full_development(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, epoch: int, trained_values: bool,
+) -> None:
+    from dataclasses import replace
+
+    from training import game_evaluation
+    from training.flow_iql import evaluate_checkpoint, train
+
+    args, inputs = _fixture(tmp_path)
+    inputs = replace(inputs, train=(0,), validation=(1,))
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
+    args.checkpoint = args.output / f'checkpoints/trace-epoch-{epoch:04d}.pt'
+    saved = args.checkpoint.read_bytes()
+    latest = (args.output / 'checkpoints/flow-iql-latest.pt').read_bytes()
+    training_status = (args.output / 'training-status.json').read_bytes()
+    games = _JournaledGames()
+    monkeypatch.setattr(game_evaluation, 'prepare_engine', lambda _args: 'fixture-engine')
+    monkeypatch.setattr(game_evaluation, 'run_games', games.run)
+    metrics: list[dict[str, object]] = []
+
+    def record(self: TrackingRun, values: Mapping[str, object], step: int) -> bool:
+        metrics.append(dict(values))
+        return True
+
+    monkeypatch.setattr(TrackingRun, 'log', record)
+    evaluation_ui = TrainingUI()
+    assert evaluate_checkpoint(args, inputs, evaluation_ui, run_hashes=('closed', 'unknown')) == 0
+    from training.flow_iql import FlowIQLModel
+
+    expected_model = FlowIQLModel(model_config(args, inputs.vocabulary))
+    assert evaluation_ui.metadata['parameters'] == sum(p.numel() for p in expected_model.parameters())
+    result = json.loads((args.output / 'checkpoint-evaluation.json').read_text())
+    development = json.loads(Path(result['development']).read_text())
+    assert result['epoch'] == games.epochs[0] == epoch
+    assert development['metrics']['decoded_actions'] == development['metrics']['decisions'] == 1
+    assert ('q_mean' in development['metrics']) == trained_values
+    assert development['report']['decoded_action_limit'] == 1  # Full held-out set, not limit 64.
+    assert any('validation/decoded_action_accuracy' in row for row in metrics)
+    assert args.checkpoint.read_bytes() == saved
+    assert (args.output / 'checkpoints/flow-iql-latest.pt').read_bytes() == latest
+    assert (args.output / 'training-status.json').read_bytes() == training_status

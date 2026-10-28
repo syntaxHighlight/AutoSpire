@@ -3,6 +3,7 @@
 import hashlib
 import json
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -68,13 +69,17 @@ def _converted_lengths(directory: Path, meta: dict[str, Any],
         raise ValueError(f'invalid fused-decision conversion index: {error}') from error
 
 
-def _current_lengths(directory: Path, entries: tuple[CacheEntry, ...], meta: dict[str, Any]
-                     ) -> tuple[int, ...]:
+def _current_lengths(directory: Path, entries: tuple[CacheEntry, ...], meta: dict[str, Any], *,
+                     on_progress: Callable[[int, int], None] | None = None) -> tuple[int, ...]:
+    if on_progress is not None:
+        on_progress(0, len(entries))
     converted = _converted_lengths(directory, meta, len(entries))
     if converted is not None:
+        if on_progress is not None:
+            on_progress(len(entries), len(entries))
         return converted
     lengths = []
-    for entry in entries:
+    for completed, entry in enumerate(entries, start=1):
         if entry.trace_layout == _TRACE_LAYOUT and entry.trace_tokens is not None:
             lengths.append(entry.trace_tokens)
         elif entry.trace_layout == 'scene-action-v1' and entry.trace_tokens is not None:
@@ -88,6 +93,8 @@ def _current_lengths(directory: Path, entries: tuple[CacheEntry, ...], meta: dic
             # Legacy JSON scenes retain terminal evidence and demonstrations;
             # this is a deterministic input conversion, never native replay.
             lengths.append(trajectory_length(read_trajectory(directory, entry)))
+        if on_progress is not None:
+            on_progress(completed, len(entries))
     if ('source_validation' not in meta['versions'] or
             any(entry.trace_layout != _TRACE_LAYOUT for entry in entries)):
         # Record the implementation used for the one-time legacy conversion.
@@ -186,9 +193,11 @@ def load_dataset_metadata(directory: Path) -> PreparedMetadata:
 
 
 def load_dataset(directory: Path, *, validation_fraction: float = 0.0,
-                 split_seed: int = 42) -> TraceDataset:
+                 split_seed: int = 42,
+                 on_progress: Callable[[int, int], None] | None = None) -> TraceDataset:
     prepared = load_dataset_metadata(directory)
-    lengths = _current_lengths(directory, prepared.entries, prepared.metadata)
+    lengths = _current_lengths(directory, prepared.entries, prepared.metadata,
+                              on_progress=on_progress)
     train, validation = partition_runs(prepared.rows, validation_fraction=validation_fraction,
                                        seed=split_seed)
     partition = partition_manifest(prepared.rows, train, validation,

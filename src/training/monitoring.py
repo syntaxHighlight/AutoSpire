@@ -125,6 +125,30 @@ def log_evaluation_summary(tracking: TrackingRun, metrics: Mapping[str, float], 
           'Per-game results are in Media & Tables.\n'), step=step)
 
 
+def log_flow_monitoring_guide(tracking: TrackingRun) -> None:
+    tracking.log_report('monitoring/flow_guide', (
+        '# Flow/IQL dashboard\n\n'
+        'Metrics use cumulative successful optimizer updates. BC and joint stages '
+        'report Flow endpoint CE, gradient norms and optimizer learning rates; '
+        'learning rates are those used by that update before scheduler advancement. '
+        'MC and joint stages report the active Q/V objectives.\n\n'
+        '`denoising_endpoint_slot_accuracy` is the unweighted argmax accuracy of '
+        'endpoint logits from the existing pre-update training forward, conditioned '
+        'on sampled time and a noisy complete action, whose slots can already '
+        'contain true endpoint labels. Only scene-defined slots with '
+        'multiple candidates count, including variable-length PAD choices. '
+        '`denoising_endpoint_action_accuracy` requires all those slots to match '
+        'together. Actions with no such slots are excluded. Counts are summed '
+        'across microbatches before division; zero denominators omit accuracy.\n\n'
+        'These training diagnostics do not run CTMC generation or constrained '
+        'projection, and cannot be directly compared with autoregressive '
+        'teacher-forced accuracy or full decoding accuracy. Development '
+        '`complete_action_match` compares the generated '
+        'complete current action against the demonstration, conditioned on '
+        'demonstrated history, under the configured decoding limit. Neither '
+        'diagnostic establishes autonomous game quality.\n'), step=0)
+
+
 def log_monitoring_guide(tracking: TrackingRun) -> None:
     tracking.log_report('monitoring/guide', (
         '# Training dashboard\n\n'

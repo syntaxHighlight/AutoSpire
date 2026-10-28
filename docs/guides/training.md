@@ -203,6 +203,18 @@ uv run --project . python -m cli.train --config configs/train/scene-trace-20m.ya
   --set output.directory=.local/evaluations/scene-trace-20m-v16-a0-a5-a10
 ```
 
+独立 `--evaluate` 对两种训练方式都先运行完整开发集验证，再运行真实游戏对局。
+Flow 训练期间的 `evaluation.offline_action_limit` 只控制阶段内抽测，独立验证会解码整个开发集。
+例如，验证 Flow/IQL 最近保存的模型：
+
+```sh
+uv run --project . python -m cli.train --config configs/train/flow-iql.yaml --evaluate
+```
+
 评估只读取检查点权重，不更新模型；重复命令会复用相同评估的已完成游戏。
+开发集结果保存在 `development/`，两项评估汇总在 `checkpoint-evaluation.json`，
+执行状态在 `evaluation-status.json`；评估不会把原训练的失败或中断状态改成训练完成。
+Trackio 的 `validation/decoded_action_accuracy` 使用完整开发集的完整动作分母；
+训练期间有限样本的结果使用 `validation/sampled_decoded_action_accuracy`，两者不混用。
 每个难度的逐局结果分别保存在输出目录的 `evaluations/` 中。超时和引擎错误也计入胜率的分母，因此查看胜率时需要同时查看异常数。
 目前尚未验证完整训练效果或正式 50 局胜率。配置细节、资源测量、输出文件和验证范围见[训练参考](../reference/training.md)。

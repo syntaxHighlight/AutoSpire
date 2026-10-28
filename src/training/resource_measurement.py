@@ -23,7 +23,8 @@ def synchronize(device: str) -> None:
 
 
 def time_updates(run: Callable[[], UpdateDetails], *, device: str, warmup: int,
-                 steps: int) -> tuple[dict[str, Any], UpdateDetails]:
+                 steps: int, on_progress: Callable[[int], None] | None = None
+                 ) -> tuple[dict[str, Any], UpdateDetails]:
     """Cold is the first warmup, or the first formal sample when warmup is zero."""
     if type(warmup) is not int or warmup < 0 or type(steps) is not int or steps < 1:
         raise ValueError('measurement needs nonnegative warmup and positive steps')
@@ -36,15 +37,24 @@ def time_updates(run: Callable[[], UpdateDetails], *, device: str, warmup: int,
         return time.perf_counter() - started, details
 
     cold, details = timed()
+    completed = 1
+    if on_progress is not None:
+        on_progress(completed)
     for _ in range(max(0, warmup - 1)):
         run()
         synchronize(device)
+        completed += 1
+        if on_progress is not None:
+            on_progress(completed)
     samples = [cold] if warmup == 0 else []
     steady: list[float] = []
     while len(samples) < steps:
         elapsed, details = timed()
         steady.append(elapsed)
         samples.append(elapsed)
+        completed += 1
+        if on_progress is not None:
+            on_progress(completed)
     return dict(cold_seconds=cold, warmup_updates=warmup, measured_updates=steps,
                 cold_in_measured_samples=warmup == 0, samples_seconds=samples,
                 seconds_median=statistics.median(samples), seconds_min=min(samples),

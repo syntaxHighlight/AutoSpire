@@ -4,6 +4,7 @@ import gzip
 import json
 import math
 import shutil
+from collections.abc import Callable
 from multiprocessing.pool import ThreadPool
 from pathlib import Path
 
@@ -113,7 +114,8 @@ def test_analysis_loads_prepared_dataset_and_checks_catalog(
     calls: list[Path] = []
 
     def load(directory: Path, *, validation_fraction: float = 0.0,
-             split_seed: int = 42) -> TraceDataset:
+             split_seed: int = 42,
+             on_progress: Callable[[int, int], None] | None = None) -> TraceDataset:
         assert validation_fraction == 0.0 and split_seed == 42
         calls.append(directory)
         return inputs

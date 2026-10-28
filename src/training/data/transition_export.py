@@ -1,7 +1,7 @@
 """Export certificates from existing prepared SQL arrays without engine replay."""
 
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +18,9 @@ from training.preprocessing.loading import _read
 
 
 def export_prepared_transitions(directory: Path, output: Path, *,
-                                run_hashes: Sequence[str] | None = None) -> dict[str, Any]:
+                                run_hashes: Sequence[str] | None = None,
+                                on_progress: Callable[[int, int], None] | None = None
+                                ) -> dict[str, Any]:
     """Read a finalized corpus and pinned native packages; publish only the sidecar.
 
     Selection is explicit for bounded audits. A selected sidecar remains bound to
@@ -33,6 +35,9 @@ def export_prepared_transitions(directory: Path, output: Path, *,
     known = {item['run_hash'] for item in successes}
     if selected is not None and (not selected or not selected <= known):
         raise ValueError('selected source is absent from successful prepared trajectories')
+    total = len(successes) if selected is None else len(selected)
+    if on_progress is not None:
+        on_progress(0, total)
     certificates = []
     for item, entry in zip(successes, entries, strict=True):
         if selected is not None and item['run_hash'] not in selected:
@@ -69,6 +74,8 @@ def export_prepared_transitions(directory: Path, output: Path, *,
         # features or a reward; failure to read it does not change TD eligibility.
         _source_diagnostics(certificate.metadata, row)
         certificates.append(certificate)
+        if on_progress is not None:
+            on_progress(len(certificates), total)
     write_transition_sidecar(output, certificates, dataset_fingerprint=fingerprint)
     transitions = [t for certificate in certificates for t in certificate.transitions]
     return dict(format='autospire-transition-export-report-v1', output=str(output),

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -185,12 +186,14 @@ class TraceRecordStream:
 
 
 def prepare_trace_inputs(directory: Path, *, validation_fraction: float = 0.0,
-                         split_seed: int = 42) -> TraceDataset:
+                         split_seed: int = 42,
+                         on_progress: Callable[[int, int], None] | None = None) -> TraceDataset:
     from training.preprocessing.loading import load_dataset
     from training.preprocessing.store import DATABASE_NAME
 
     if (directory / DATABASE_NAME).exists():
-        return load_dataset(directory, validation_fraction=validation_fraction, split_seed=split_seed)
+        return load_dataset(directory, validation_fraction=validation_fraction, split_seed=split_seed,
+                            on_progress=on_progress)
 
     from training.preprocessing.store import source_validation_version
 
@@ -198,7 +201,7 @@ def prepare_trace_inputs(directory: Path, *, validation_fraction: float = 0.0,
         boundary=lambda raw, ascension: boundary_projection(raw, ascension=ascension),
         admission=lambda row, records: validate_trace_admission(directory, row, records),
         validation_version=source_validation_version(),
-        validation_fraction=validation_fraction, split_seed=split_seed)
+        validation_fraction=validation_fraction, split_seed=split_seed, on_progress=on_progress)
 
 
 def validated_trace_steps(row: dict[str, Any], records: list[dict[str, Any]]) -> tuple[

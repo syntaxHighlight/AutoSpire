@@ -336,7 +336,9 @@ def test_training_and_evaluation_release_previous_data_before_requesting_more(tm
 
     result = update(model, [torch.optim.SGD(model.parameters(), lr=0.01)], batches())
     assert result['effective_actions'] == 4
-    assert evaluate(model, trajectories())['effective_actions'] == 4
+    progress: list[int] = []
+    assert evaluate(model, trajectories(), on_progress=progress.append)['effective_actions'] == 4
+    assert progress == [1, 2]
 
 
 @pytest.mark.parametrize(('stop_after_update', 'batch_size'), [(False, 1), (True, 1), (True, 2)])

@@ -3,6 +3,7 @@
 import argparse
 import statistics
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +33,8 @@ from training.resource_measurement import measure_memory, time_updates
 from training.trainer import update
 
 
-def _longest_trajectory(inputs: TraceDataset) -> tuple[int, tuple[PolicyStep, ...], str]:
+def _longest_trajectory(inputs: TraceDataset, *, on_progress: Callable[[int], None] | None = None
+                        ) -> tuple[int, tuple[PolicyStep, ...], str]:
     """Retain only scalar lengths while scanning an unindexed corpus."""
     if not inputs.train:
         raise ValueError('resource measurement requires a training trajectory')
@@ -43,7 +45,17 @@ def _longest_trajectory(inputs: TraceDataset) -> tuple[int, tuple[PolicyStep, ..
         index = max(inputs.train, key=lambda i: lengths[i])
         source = 'current_trace_length_index'
     else:
-        index = max(inputs.train, key=lambda i: trajectory_length(inputs.trajectories[i]))
+        completed = 0
+
+        def length(index: int) -> int:
+            nonlocal completed
+            result = trajectory_length(inputs.trajectories[index])
+            completed += 1
+            if on_progress is not None:
+                on_progress(completed)
+            return result
+
+        index = max(inputs.train, key=length)
         source = 'bounded_streaming_trace_length_scan'
     trajectory = inputs.trajectories[index]
     actual = trajectory_length(trajectory)
@@ -158,14 +170,17 @@ def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                     f'{group["parameters"]:,} 参数；lr={group["learning_rates"]}'})
     if measure:
         report['phase'] = 'selection'
-        index, trajectory, selection = _longest_trajectory(inputs)
+        if inputs.trace_lengths is None:
+            ui.stage('资源测量 · 筛选最长轨迹', len(inputs.train))
+        index, trajectory, selection = _longest_trajectory(inputs, on_progress=ui.update)
         trace_tokens = trajectory_length(trajectory)
         if trace_tokens > args.max_trace_tokens:
             raise ValueError(f'selected Trace has {trace_tokens} tokens, exceeding '
                              f'max_trace_tokens={args.max_trace_tokens}')
         report['phase'] = 'scene_layout'
         grouping = _scene_batch_report(model, trajectory)
-        ui.stage(f'完整轨迹资源测量 · {len(trajectory)} 场景')
+        ui.stage(f'完整轨迹资源测量 · {len(trajectory)} 场景 · 更新次数（含预热）',
+                 args.measure_warmup + args.measure_steps)
         decisions = sum(not step.space.terminal for step in trajectory)
         ui.summary({'测量/Trace tokens': trace_tokens,
                     '测量/Scene 组': f'{grouping["group_count"]}；组大小分布 '
@@ -181,10 +196,11 @@ def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
 
         report['phase'] = 'timing'
         timing, details = time_updates(run, device=args.device, warmup=args.measure_warmup,
-                                       steps=args.measure_steps)
-        ui.stage('独立内存诊断 · 一次完整更新')
+                                       steps=args.measure_steps, on_progress=ui.update)
+        ui.stage('独立内存诊断 · 一次完整更新', 1)
         report['phase'] = 'memory'
         memory = measure_memory(run, device=args.device, interval_ms=args.measure_memory_interval_ms)
+        ui.update(completed=1)
         elapsed = timing['seconds_median']
         report['measurement'] = dict(index=index, scenes=len(trajectory),
                                      seconds=elapsed, decisions=decisions,

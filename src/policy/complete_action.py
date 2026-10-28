@@ -505,7 +505,11 @@ class CompleteActionEncoder(nn.Module):
                 elif (not self.training and not torch.is_grad_enabled()
                       and self._compiled_inference_stack is not None):
                     stack = self._compiled_inference_stack
-                if stack is self._compiled_inference_stack:
+                if stack is self._compiled_stack or stack is self._compiled_inference_stack:
+                    # Training changes parameter/input gradients between BC,
+                    # frozen-history MC, and joint IQL. Reuse inference's tensor
+                    # boundary normalization so singleton B/L sizes do not
+                    # multiply those necessary graph families as well.
                     raw = inference_input(raw, (0, 1))
                     role_ids = inference_input(role_ids, (0, 1))
                     lengths = inference_input(lengths, (0,), fill=1)

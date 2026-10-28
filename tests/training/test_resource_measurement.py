@@ -73,9 +73,12 @@ def test_longest_selection_uses_current_index_and_reads_only_selected_cached_tra
     assert requested == ['run-1']
     # Without a valid current index, ignore entry.steps and legacy entry.trace_tokens.
     requested.clear()
-    index, _, source = analysis._longest_trajectory(replace(cached, trace_lengths=None))
+    progress: list[int] = []
+    index, _, source = analysis._longest_trajectory(
+        replace(cached, trace_lengths=None), on_progress=progress.append)
     assert index == 1 and source == 'bounded_streaming_trace_length_scan'
     assert requested == ['run-0', 'run-1', 'run-1']
+    assert progress == [1, 2]
 
 
 @pytest.mark.parametrize(('warmup', 'steps', 'expected_calls', 'samples', 'steady'), [
@@ -92,8 +95,11 @@ def test_cold_warmup_and_formal_timing_semantics(
     monkeypatch.setattr(time, 'perf_counter', lambda: next(clock))
     monkeypatch.setattr(resource_measurement, 'synchronize', lambda device: None)
     run = Mock(return_value={'updated': 1})
-    timing, details = resource_measurement.time_updates(run, device='cpu', warmup=warmup, steps=steps)
+    progress: list[int] = []
+    timing, details = resource_measurement.time_updates(
+        run, device='cpu', warmup=warmup, steps=steps, on_progress=progress.append)
     assert run.call_count == expected_calls and details == {'updated': 1}
+    assert progress == list(range(1, warmup + steps + 1))
     assert timing['cold_seconds'] == 1.
     assert timing['samples_seconds'] == samples
     assert timing['steady_samples_seconds'] == steady
@@ -148,6 +154,15 @@ def test_cpu_real_updates_write_statistics_without_weights_and_separate_memory_p
 ) -> None:
     output = tmp_path / 'measure'
     ui = TrainingUI(manage_signals=False)
+    progress: list[tuple[float, float | None]] = []
+    original_update = ui.update
+
+    def record_progress(completed: float | None = None, *, advance: float | None = None) -> None:
+        original_update(completed, advance=advance)
+        task = ui.progress.tasks[ui.task]
+        progress.append((task.completed, task.total))
+
+    monkeypatch.setattr(ui, 'update', record_progress)
     measured_calls = 0
     received_kinds: list[str] = []
     def counted(model: SceneTracePolicy, optimizers: list[torch.optim.Optimizer],
@@ -172,6 +187,7 @@ def test_cpu_real_updates_write_statistics_without_weights_and_separate_memory_p
     report = json.loads((output / 'resource-measurement.json').read_text())
     measured = report['measurement']
     assert measured_calls == 3  # cold/warmup + one timed + one separate diagnostic
+    assert progress == [(1, 2), (2, 2), (1, 2), (2, 2), (1, 1)]
     assert received_kinds == [expected_kind] * 3
     assert report['value_loss_kind'] == expected_kind
     assert report['status'] == 'complete'

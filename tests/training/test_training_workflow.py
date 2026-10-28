@@ -52,7 +52,8 @@ def workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     else:
         (source / 'trace-manifest.json').write_text(json.dumps(manifest))
 
-    def prepared(directory: Path) -> TraceDataset:
+    def prepared(directory: Path, *,
+                 on_progress: Callable[[int, int], None] | None = None) -> TraceDataset:
         assert directory == source
         return inputs
 
@@ -891,7 +892,7 @@ def test_heldout_partition_is_evaluated_and_persisted_without_training_on_it(
                      train=[dict(run_hash='train', seed_hash='train-seed')],
                      validation=[dict(run_hash='heldout', seed_hash='validation-seed')])
     inputs = replace(original, train=(0,), validation=(1,), partition=partition)
-    monkeypatch.setattr(replay, 'prepare_trace_inputs', lambda directory: inputs)
+    monkeypatch.setattr(replay, 'prepare_trace_inputs', lambda directory, **kwargs: inputs)
     evaluations: list[int] = []
     # This fixture normally forbids validation; explicitly verify only the held-out
     # trajectory reaches the evaluator while optimizer updates use the train side.
@@ -914,3 +915,48 @@ def test_heldout_partition_is_evaluated_and_persisted_without_training_on_it(
     assert json.loads((output / 'dataset-split.json').read_text()) == partition
     checkpoint = torch.load(output / 'checkpoints/trace-latest.pt', weights_only=True)
     assert checkpoint['signature']['dataset_split'] == 'fixed-split'
+
+
+def test_independent_evaluation_publishes_full_development_before_games(
+    workflow: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    from training.imitation_learning import EvaluationResult
+
+    source, output, args = workflow
+    original = replay.prepare_trace_inputs(source)
+    inputs = replace(original, train=(0,), validation=(1,))
+    monkeypatch.setattr(replay, 'prepare_trace_inputs', lambda directory, **kwargs: inputs)
+    events: list[str] = []
+
+    def held_out(model: SceneTracePolicy, trajectories: Iterable[tuple[PolicyStep, ...]],
+                 **kwargs: object) -> EvaluationResult:
+        assert tuple(trajectories) == (original.trajectories[1],)
+        events.append('development')
+        return EvaluationResult(
+            loss=1., action_loss=1., value_loss=0., value_count=0, value_position_count=0,
+            effective_actions=1, value_metrics={}, by_scene={
+                'card_selection': dict(actions=4, correct=3, choices=2, correct_choices=1,
+                                       loss_sum=1., effective_actions=1)})
+
+    monkeypatch.setattr(trainer, 'evaluate', held_out)
+    assert train.main(args + ['--set', 'evaluation.enabled=false',
+                              '--set', 'training.epochs=1']) == 0
+    checkpoint = output / 'checkpoints' / 'trace-latest.pt'
+    preserved = {path: path.read_bytes() for path in (
+        checkpoint, output / 'bootstrap-metrics.json', output / 'training-status.json')}
+    events.clear()
+    games = NativeGames(events)
+    monkeypatch.setattr(game_evaluation, 'evaluate_games', games.evaluate)
+    assert train.main(args + ['--evaluate']) == 0
+    assert events == ['development', 'games:0001']
+    assert all(path.read_bytes() == content for path, content in preserved.items())
+    evaluation_report = json.loads((output / 'checkpoint-evaluation.json').read_text())
+    published = json.loads(Path(evaluation_report['development']).read_text())
+    assert published['metrics']['decoded_action_accuracy'] == .75
+    assert published['metrics']['decoded_actions'] == published['metrics']['decisions'] == 4
+    assert published['metrics']['correct_actions'] == 3
+    assert published['metrics']['effective_actions'] == 1
+    assert published['metrics']['teacher_forced_choice_accuracy'] == .5
+    assert published['report']['by_scene']['card_selection']['actions'] == 4

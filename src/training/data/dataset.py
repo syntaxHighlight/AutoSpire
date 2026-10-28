@@ -46,7 +46,8 @@ class TraceDataset:
                 admission: Callable[[dict[str, Any], list[dict[str, Any]]], bytes] | None = None,
                 measurement_only: bool = False, cache_directory: Path | None = None,
                 validation_version: str | None = None, validation_fraction: float = 0.0,
-                split_seed: int = 42) -> 'TraceDataset':
+                split_seed: int = 42,
+                on_progress: Callable[[int, int], None] | None = None) -> 'TraceDataset':
         if admission is None and not measurement_only:
             raise ValueError('source screening validator required for training')
         manifest_bytes = (directory / 'trace-manifest.json').read_bytes()
@@ -97,8 +98,12 @@ class TraceDataset:
                 verify_entry(cache_directory, entry)
             return entry
 
-        for row in rows:
+        if on_progress is not None:
+            on_progress(0, len(rows))
+        for completed, row in enumerate(rows, start=1):
             entries.append(prepare_entry(row))
+            if on_progress is not None:
+                on_progress(completed, len(rows))
         write_index(cache_directory, entries)
         vocabulary = merged_vocabulary(entries)
         train, validation = partition_runs(rows, validation_fraction=validation_fraction, seed=split_seed)

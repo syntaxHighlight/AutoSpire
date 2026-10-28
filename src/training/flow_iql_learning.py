@@ -5,17 +5,16 @@ features and normalizes tasks over the complete optimizer-update group.
 """
 
 import argparse
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import torch
 from torch import Tensor, nn
 
-from policy.flow_policy import DecisionFeatures, decode_flow_actions
+from policy.flow_policy import DecisionFeatures
 from policy.iql import QTargetEMA, TwinQHead, TwinQPrediction, iql_losses, mc_losses
 from policy.scene_trace import PolicyStep, SceneTraceConfig, SceneTracePolicy
 from training.config import effective_compile_targets
-from training.data.dataset import TraceDataset
 from training.data.transitions import CertifiedTrajectory
 from training.model_setup import configure_model_runtime
 
@@ -111,6 +110,7 @@ def update(
         optimizer.zero_grad(set_to_none=True)
     totals: dict[str, Tensor] = {}
     group_counts: dict[str, int] = {}
+    endpoint_slots = endpoint_actions = 0
 
     def accumulate(name: str, value: Tensor) -> None:
         totals[name] = totals.get(name, value.new_zeros(())) + value.detach()
@@ -205,6 +205,10 @@ def update(
                 accumulate('flow_sum', flow.loss_sum)
                 accumulate('unweighted_flow_sum', flow.unweighted_loss_sum)
                 accumulate('slots', features.states.new_tensor(flow.slot_count))
+                accumulate('denoising_endpoint_correct_slots', flow.endpoint_correct_slots)
+                accumulate('denoising_endpoint_correct_actions', flow.endpoint_correct_actions)
+                endpoint_slots += flow.endpoint_slot_count
+                endpoint_actions += flow.endpoint_action_count
             assert loss is not None
         if not bool(torch.isfinite(loss)):
             raise ValueError('nonfinite combined Flow/IQL loss')
@@ -231,6 +235,15 @@ def update(
         details[name + '_loss'] = details.get(name + '_sum', 0.) / max(details[name + '_count'], 1.)
     for name in ('flow', 'unweighted_flow'):
         details[name + '_loss'] = details.get(name + '_sum', 0.) / max(details['flow_count'], 1.)
+    if stage != 'mc':
+        details['denoising_endpoint_slots'] = float(endpoint_slots)
+        details['denoising_endpoint_actions'] = float(endpoint_actions)
+        if endpoint_slots:
+            details['denoising_endpoint_slot_accuracy'] = (
+                details['denoising_endpoint_correct_slots'] / endpoint_slots)
+        if endpoint_actions:
+            details['denoising_endpoint_action_accuracy'] = (
+                details['denoising_endpoint_correct_actions'] / endpoint_actions)
     if stage == 'joint':
         details['td_rmse'] = (details['td_squared_sum'] / max(details['q_count'], 1.)) ** .5
         details['td_bias'] = details['td_signed_sum'] / max(details['q_count'], 1.)
@@ -238,87 +251,3 @@ def update(
         for name in ('q', 'v'):
             details[f'scale/{group}/{name}'] /= count
     return details
-
-
-@torch.no_grad()
-def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset,
-             data: BoundData, *, check_memory: Callable[[str], None] | None = None) -> dict[str, object]:
-    """All dev endpoint losses/scales and bounded full-action decoding.
-
-    Histories are demonstrations; the current complete action is generated
-    without its label. A private CPU stream fixes noise across evaluations and
-    leaves training CPU/device/Flow random streams unchanged.
-    """
-    generator = torch.Generator().manual_seed(args.seed + 1000000)
-    was_training = model.training
-    groups: dict[str, dict[str, float]] = {}
-    decoded_count = 0
-    model.eval()
-    try:
-        for index in inputs.validation:
-            if check_memory is not None:
-                check_memory('before_development_trajectory')
-            certificate = data.certificates[index]
-            batch = [inputs.trajectories[index]]
-            _validate_batch(batch, (certificate,))
-            with torch.autocast(model.policy.device.type, dtype=torch.bfloat16,
-                                enabled=args.precision == 'bf16'):
-                features = model.features(batch)
-                flow = model.policy.flow_supervision(features, generator=generator)
-                q = model.predict_q(features)
-                values: Tensor = model.policy.value_head(features.states).float()
-                count = max(0, min(len(features.locations), args.eval_action_limit - decoded_count))
-                decoded = decode_flow_actions(
-                    model.policy, features.memory, features.scenes[:count], features.states[:count],
-                    sample=False, generators=[generator] * count) if count else None
-            numbers = torch.stack((flow.per_action_loss.float(), q.minimum.float(), values)).cpu()
-            if not bool(torch.isfinite(numbers).all()):
-                raise ValueError('nonfinite development Flow/Q/V values')
-            losses, qs, vs = numbers.tolist()
-            scene_types = features.memory.scene_types
-            for position, transition in enumerate(certificate.transitions):
-                scene = scene_types[features.scenes[position]] if scene_types is not None else 'unknown'
-                labels = ('all', f'scene/{scene}', f'length/{len(transition.action)}',
-                          f'reload/{certificate.metadata.get("source_reload", "unknown")}')
-                for label in labels:
-                    row = groups.setdefault(label, dict(count=0., flow_sum=0., q_sum=0., v_sum=0.,
-                        decoded=0., correct=0., fallback=0., td_count=0., td_sum=0., td_squared_sum=0.))
-                    row['count'] += 1
-                    row['flow_sum'] += losses[position]
-                    row['q_sum'] += qs[position]
-                    row['v_sum'] += vs[position]
-                    if transition.td_valid:
-                        assert transition.reward is not None
-                        bootstrap = (0. if transition.terminated else
-                                     vs[transition.next_index] if transition.next_index is not None else None)
-                        if bootstrap is None:
-                            raise ValueError('qualified development transition lacks a successor')
-                        residual = qs[position] - transition.reward - args.iql_gamma * bootstrap
-                        row['td_count'] += 1
-                        row['td_sum'] += residual
-                        row['td_squared_sum'] += residual * residual
-                    if decoded is not None and position < count:
-                        row['decoded'] += 1
-                        row['correct'] += decoded.actions[position] == transition.action
-                        row['fallback'] += decoded.fallbacks[position]
-            decoded_count += count
-            # No device outputs or trajectory batch remain live when reclaiming.
-            del features, flow, q, values, numbers, decoded, batch
-            if check_memory is not None:
-                check_memory('after_development_trajectory')
-        result = {}
-        for label, row in groups.items():
-            result[label] = dict(decisions=int(row['count']),
-                unweighted_flow_loss=row['flow_sum'] / row['count'],
-                q_mean=row['q_sum'] / row['count'], v_mean=row['v_sum'] / row['count'],
-                decoded_actions=int(row['decoded']), correct_actions=int(row['correct']),
-                complete_action_match=(row['correct'] / row['decoded'] if row['decoded'] else None),
-                fallback_count=int(row['fallback']), td_count=int(row['td_count']),
-                td_rmse=((row['td_squared_sum'] / row['td_count']) ** .5 if row['td_count'] else None),
-                td_bias=(row['td_sum'] / row['td_count'] if row['td_count'] else None))
-        return dict(groups=result, decoded_action_limit=args.eval_action_limit,
-                    conditioning='demonstrated history; generated complete current action')
-    finally:
-        model.train(was_training)
-
-

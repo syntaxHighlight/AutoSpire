@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 import torch
 
-from training import process_memory, trainer
+from training import process_memory, resources
 
 
 def test_unsupported_platform_omits_current_memory(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -70,16 +70,16 @@ def test_real_darwin_process_memory_is_positive() -> None:
 def test_training_metrics_and_summary_keep_memory_accounts_separate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(trainer, 'current_process_memory', lambda: {
+    monkeypatch.setattr(resources, 'current_process_memory', lambda: {
         'current_rss_bytes': 3 * 2**30, 'physical_footprint_bytes': 5 * 2**30,
     })
     with patch.object(torch.mps, 'current_allocated_memory', return_value=2**30), \
             patch.object(torch.mps, 'driver_allocated_memory', return_value=4 * 2**30):
-        metrics = trainer._resources('mps')
+        metrics = resources.resource_metrics('mps')
     assert metrics['resources/process_peak_rss_bytes'] > 0
     assert metrics['resources/process_current_rss_bytes'] == 3 * 2**30
     assert metrics['resources/process_physical_footprint_bytes'] == 5 * 2**30
-    summary = trainer._resource_summary(metrics)
+    summary = resources.resource_summary(metrics)
     assert summary['主进程当前 RSS GiB'] == '3.00'
     assert summary['主进程 footprint GiB'] == '5.00'
     assert summary['MPS 张量分配 GiB'] == '1.00'
@@ -88,10 +88,10 @@ def test_training_metrics_and_summary_keep_memory_accounts_separate(
 
 
 def test_training_summary_omits_unavailable_current_memory(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(trainer, 'current_process_memory', lambda: {})
-    metrics = trainer._resources('cpu')
+    monkeypatch.setattr(resources, 'current_process_memory', lambda: {})
+    metrics = resources.resource_metrics('cpu')
     assert set(metrics) == {'resources/process_peak_rss_bytes'}
-    summary = trainer._resource_summary(metrics)
+    summary = resources.resource_summary(metrics)
     assert summary['主进程当前 RSS GiB'] == '不可用'
     assert summary['主进程 footprint GiB'] == '不可用'
     assert set(summary) == {'主进程峰值 RSS GiB', '主进程当前 RSS GiB', '主进程 footprint GiB'}

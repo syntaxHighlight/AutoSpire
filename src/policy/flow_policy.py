@@ -41,6 +41,10 @@ class FlowSupervision:
     action_count: int
     slot_count: int
     locations: tuple[tuple[int, int], ...]
+    endpoint_correct_slots: Tensor
+    endpoint_slot_count: int
+    endpoint_correct_actions: Tensor
+    endpoint_action_count: int
 
     @property
     def loss(self) -> Tensor:
@@ -203,6 +207,9 @@ def flow_supervision(model: 'SceneTracePolicy', features: DecisionFeatures, *,
     blocks = _endpoint_blocks(model, features.memory, features.scenes, features.states, layouts,
                               noisy, times.to(features.states.device))
     losses = []
+    correct_slots = features.states.new_zeros((), dtype=torch.long)
+    correct_actions = features.states.new_zeros((), dtype=torch.long)
+    eligible_slots = eligible_actions = 0
     start = 0
     for block in blocks:
         end = start + len(block.shapes)
@@ -213,12 +220,24 @@ def flow_supervision(model: 'SceneTracePolicy', features: DecisionFeatures, *,
                                       ignore_index=-100, reduction='none')
         losses.append(slot_losses.sum(-1) / block.logits.new_tensor(
             [slots for slots, _ in block.shapes]))
+        # Observe the same sampled denoising forward without retaining its graph.
+        # Constant domains and scene-external padding are not prediction choices.
+        eligible = [[len(domain) > 1 for domain in layout.domains]
+                    for layout in layouts[start:end]]
+        eligible_slots += sum(sum(row) for row in eligible)
+        eligible_actions += sum(any(row) for row in eligible)
+        mask = torch.tensor([row + [False] * (capacity - len(row)) for row in eligible],
+                            device=block.logits.device)
+        correct = block.logits.detach().argmax(-1) == labels
+        correct_slots = correct_slots + (correct & mask).sum()
+        correct_actions = correct_actions + ((correct | ~mask).all(-1) & mask.any(-1)).sum()
         start = end
     per_action = torch.cat(losses) if losses else features.states.sum().reshape(1)[:0]
     weights = (torch.ones_like(per_action) if action_weights is None else
                action_weights.detach().to(device=per_action.device, dtype=per_action.dtype))
     return FlowSupervision(per_action, (per_action * weights).sum(), per_action.sum(), count,
-                           sum(len(layout.domains) for layout in layouts), features.locations)
+                           sum(len(layout.domains) for layout in layouts), features.locations,
+                           correct_slots, eligible_slots, correct_actions, eligible_actions)
 
 
 def decode_flow_actions(model: 'SceneTracePolicy', memory: 'TraceMemory', scenes: Sequence[int],

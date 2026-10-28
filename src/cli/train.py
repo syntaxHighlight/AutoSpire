@@ -96,10 +96,19 @@ def run(args: argparse.Namespace, ui: TrainingUI) -> int | Path:
         inputs = TraceDataset((), (), (), vocabulary, vocabulary.fingerprint())
         ui.log('尚无训练清单：使用协议和静态目录词表检查模型。')
     else:
-        ui.stage('准备并校验训练轨迹')
+        label = '准备并校验训练轨迹 · 轨迹'
+        ui.stage(label)
+
+        def preparation_progress(completed: int, total: int) -> None:
+            if completed == 0:
+                ui.stage(label, total)
+            else:
+                ui.update(completed=completed)
+
         inputs = (prepare_trace_inputs(args.dataset, validation_fraction=args.validation_fraction,
-                                       split_seed=args.split_seed)
-                  if args.validation_fraction else prepare_trace_inputs(args.dataset))
+                                       split_seed=args.split_seed, on_progress=preparation_progress)
+                  if args.validation_fraction else prepare_trace_inputs(
+                      args.dataset, on_progress=preparation_progress))
     if args.catalog:
         catalog = json.loads(Path(args.catalog).read_text())
         vocabulary = inputs.vocabulary.with_catalog(catalog)
