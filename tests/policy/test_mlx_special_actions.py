@@ -203,5 +203,5 @@ def test_selection_history_resolves_repeated_references_in_the_original_scene() 
     np.testing.assert_allclose(np.array(packed.decisions[1].state), np.array(current.state),
                                atol=2e-5, rtol=2e-4)
     # Same refs still address different public fields at the next decision.
-    assert not np.allclose(np.array(model.action_event(first.scene, step.action)),
-                           np.array(model.action_event(current.scene, step.action)))
+    assert not np.allclose(np.array(model.action_event(first.scene, step.action, first.layout)),
+                           np.array(model.action_event(current.scene, step.action, current.layout)))

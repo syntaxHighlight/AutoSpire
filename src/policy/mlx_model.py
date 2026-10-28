@@ -22,10 +22,11 @@ from encoding.vocabulary import Vocabulary
 from game.action_structure import ACTION_SYMBOLS
 from game.actions import ActionSpace
 from game.observation import Observation, ProtocolError
+from policy.mlx_actions import ROLES
 from policy.mlx_attention import RMSNorm
 from policy.mlx_config import MODEL_VERSION, MLXPolicyConfig
 from policy.mlx_crystal import COORDINATE_ROLES, crystal_actions
-from policy.mlx_flow import ROLES, ActionLayout, FlowHead, FlowNoise, endpoint_loss
+from policy.mlx_flow import ActionLayout, FlowHead, FlowNoise, endpoint_loss
 from policy.mlx_gdn import GDNTrace, LayerState
 from policy.mlx_scene import EncodedScene, QuerySceneEncoder
 
@@ -90,44 +91,77 @@ class CompleteActionEncoder(Module):
         self.tools = Embedding(2, width)
         self.coordinates = Linear(3, width, bias=False)
         self.roles = Embedding(len(ROLES), width)
+        self.selection_modes = Embedding(2, width)
         self.numbers = SharedNumberEmbedding(8)
         self.count = Linear(8, width, bias=False)
         self.input = Linear(width, width, bias=False)
         self.output = Linear(width, width, bias=False)
         self.norm = RMSNorm(width)
 
-    def __call__(self, action: tuple[str, ...], scene: EncodedScene) -> mx.array:
-        values = [self.operations.weight[ACTION_SYMBOLS.index(action[0])]]
-        selected = action[0] == 'select_cards'
-        references = action[1:-1] if selected else action[1:]
-        roles = ['operation']
-        for index, token in enumerate(references):
-            try:
-                values.append(self.objects(scene.objects[scene.references.index(token)]))
-            except ValueError as error:
-                raise ProtocolError('historical action reference lacks its original entity') from error
-            roles.append('selected' if selected else ('source', 'target')[index])
-        if (scene.crystal is not None and action[0] == 'choose_option'
-                and len(action) > 1 and action[1] in scene.crystal.clicks):
-            tool, x, y = scene.crystal.clicks[action[1]]
-            values.append(self.tools.weight[tool])
-            for coordinate in (x, y):
-                number = mx.array(float(coordinate))
-                values.append(self.coordinates(mx.stack([number / 10, mx.log1p(number), (number == 0).astype(mx.float32)])))
-            roles.extend(COORDINATE_ROLES)
-        if selected:
-            values.append(self.operations.weight[ACTION_SYMBOLS.index('finish')])
-            roles.append('stop')
-        rows = mx.stack(values) + self.roles(mx.array([ROLES.index(role) for role in roles]))
-        if selected:
-            width = rows.shape[-1]
-            frequencies = mx.exp(-math.log(10000.) * mx.arange(0, width, 2) / width)
-            angles = mx.arange(len(values))[:, None] * frequencies[None]
-            rows = rows + mx.stack([mx.sin(angles), mx.cos(angles)], axis=-1).reshape(len(values), -1)[:, :width]
-        # Nonlinearity before pooling keeps source and target roles distinct.
-        count = self.numbers(mx.array([len(references)], dtype=mx.float32), mx.array([0]))[0]
-        pooled = silu(self.input(rows)).mean(axis=0) + self.count(count)
-        return self.output(self.norm(pooled))
+    def __call__(self, action: tuple[str, ...], scene: EncodedScene,
+                 layout: ActionLayout) -> mx.array:
+        return self.encode_many([action], [scene], [layout])[0]
+
+    def encode_many(self, actions: Sequence[tuple[str, ...]], scenes: Sequence[EncodedScene],
+                    layouts: Sequence[ActionLayout]) -> mx.array:
+        """Batch object, component and output projections without permutation padding."""
+        if not (len(actions) == len(scenes) == len(layouts)):
+            raise ValueError('complete action encoding batch size mismatch')
+        if not actions:
+            return mx.zeros((0, self.roles.weight.shape[-1]))
+        meanings = [layout.semantics(action) for layout, action in zip(layouts, actions, strict=True)]
+        objects = []
+        for semantic, scene in zip(meanings, scenes, strict=True):
+            for ref in semantic.references:
+                try:
+                    objects.append(scene.objects[scene.references.index(ref)])
+                except ValueError as error:
+                    raise ProtocolError('historical action reference lacks its original entity') from error
+        projected = self.objects(mx.stack(objects)) if objects else None
+        components = []
+        lengths = []
+        offset = 0
+        for action, scene, semantic in zip(actions, scenes, meanings, strict=True):
+            values = [self.operations.weight[ACTION_SYMBOLS.index(semantic.operation)]]
+            for _ in semantic.references:
+                assert projected is not None
+                values.append(projected[offset])
+                offset += 1
+            roles = ['operation', *semantic.roles]
+            if (scene.crystal is not None and action[0] == 'choose_option'
+                    and len(action) > 1 and action[1] in scene.crystal.clicks):
+                tool, x, y = scene.crystal.clicks[action[1]]
+                values.append(self.tools.weight[tool])
+                numbers = mx.array([float(x), float(y)])
+                coordinates = self.coordinates(mx.stack([
+                    numbers / 10, mx.log1p(numbers), (numbers == 0).astype(mx.float32)], axis=-1))
+                values.extend((coordinates[0], coordinates[1]))
+                roles.extend(COORDINATE_ROLES)
+            if semantic.unordered:
+                values.append(self.selection_modes.weight[int(semantic.cancelled)])
+                roles.append('selection_mode')
+            elif semantic.operation == 'select_cards':
+                values.append(self.operations.weight[ACTION_SYMBOLS.index('finish')])
+                roles.append('stop')
+            rows = mx.stack(values) + self.roles(mx.array([ROLES.index(role) for role in roles]))
+            if semantic.operation == 'select_cards' and not semantic.unordered:
+                width = rows.shape[-1]
+                frequencies = mx.exp(-math.log(10000.) * mx.arange(0, width, 2) / width)
+                angles = mx.arange(len(values))[:, None] * frequencies[None]
+                rows = rows + mx.stack([mx.sin(angles), mx.cos(angles)], axis=-1).reshape(len(values), -1)[:, :width]
+            components.append(rows)
+            lengths.append(len(rows))
+        # Component rows are packed: no action's cardinality introduces PAD
+        # states or changes another action's pooling denominator.
+        transformed = silu(self.input(mx.concatenate(components)))
+        pooled = []
+        offset = 0
+        for length in lengths:
+            pooled.append(transformed[offset:offset + length].mean(axis=0))
+            offset += length
+        counts = self.numbers(mx.array([len(semantic.references) for semantic in meanings],
+                                       dtype=mx.float32), mx.zeros((len(meanings),), dtype=mx.int32))
+        return self.output(self.norm(mx.stack(pooled) + self.count(counts)))
 
 
 class MLXPolicy(Module):
@@ -314,6 +348,23 @@ class MLXPolicy(Module):
             raise ValueError('MLX history requires a nonempty trajectory batch')
         scenes = self.scene.encode_many([step.array_scene for step in steps],
                                         [step.space.structure.references for step in steps])
+        layouts = [ActionLayout.from_structure(step.space.structure, scene.crystal)
+                   for step, scene in zip(steps, scenes, strict=True)]
+        action_indices: list[int] = []
+        offset = 0
+        for trajectory in prepared:
+            action_indices.extend(range(offset, offset + len(trajectory) - int(not include_last_action)))
+            offset += len(trajectory)
+        actions = []
+        for index in action_indices:
+            action = steps[index].action
+            if action is None:
+                raise ProtocolError('complete MLX history requires each previous action')
+            actions.append(action)
+        encoded_actions = self.action_input(self.action_features_batch(
+            [scenes[index] for index in action_indices], actions,
+            [layouts[index] for index in action_indices])) + self.event_types.weight[1]
+        action_events = {index: encoded_actions[row] for row, index in enumerate(action_indices)}
         events: list[mx.array] = []
         resets = []
         scene_positions = []
@@ -332,9 +383,8 @@ class MLXPolicy(Module):
                 if index + 1 < len(trajectory) or include_last_action:
                     if step.action is None:
                         raise ProtocolError('complete MLX history requires each previous action')
-                    ActionLayout.from_structure(step.space.structure, scene.crystal).target(step.action)
                     action_positions.append(len(events))
-                    events.append(self.action_event(scene, step.action))
+                    events.append(action_events[offset])
                     resets.append(False)
                 else:
                     action_positions.append(None)
@@ -351,8 +401,18 @@ class MLXPolicy(Module):
         return TrajectoryFeatures(decisions, steps, tuple(scene_positions), tuple(action_positions),
                                    tuple(successors), tuple(slices), count, count + padding, history)
 
-    def action_event(self, scene: EncodedScene, action: tuple[str, ...]) -> mx.array:
-        return self.action_input(self.action_encoder(action, scene)) + self.event_types.weight[1]
+    def action_features(self, scene: EncodedScene, action: tuple[str, ...],
+                        layout: ActionLayout) -> mx.array:
+        """Encode the same validated complete-action meaning for history and Q."""
+        return self.action_encoder(action, scene, layout)
+
+    def action_features_batch(self, scenes: Sequence[EncodedScene], actions: Sequence[tuple[str, ...]],
+                              layouts: Sequence[ActionLayout]) -> mx.array:
+        return self.action_encoder.encode_many(actions, scenes, layouts)
+
+    def action_event(self, scene: EncodedScene, action: tuple[str, ...],
+                     layout: ActionLayout) -> mx.array:
+        return self.action_input(self.action_features(scene, action, layout)) + self.event_types.weight[1]
 
     def commit_action(self, features: DecisionFeatures, action: tuple[str, ...]
                       ) -> tuple[LayerState, ...]:
@@ -366,8 +426,8 @@ class MLXPolicy(Module):
             item.layout.target(action)
             if item.history is None:
                 raise ProtocolError('offline trajectory features cannot be committed to an online session')
-        events = mx.stack([self.action_event(item.scene, action)
-                           for item, action in zip(features, actions, strict=True)])
+        events = self.action_input(self.action_features_batch([item.scene for item in features], actions,
+            [item.layout for item in features])) + self.event_types.weight[1]
         _, states = self.trace(events[:, None], self._merge_histories([item.history for item in features]))
         return tuple(tuple(LayerState(layer.memory[row:row + 1], layer.convolution[row:row + 1])
                            for layer in states) for row in range(len(features)))
@@ -377,21 +437,59 @@ class MLXPolicy(Module):
         return self.flow(features.state, features.scene.objects, features.scene.references,
                          features.layout, noisy, time)
 
+    def flow_endpoint_logits_batch(self, features: Sequence[DecisionFeatures],
+                                   noisy: Sequence[mx.array], times: Sequence[mx.array], *,
+                                   padding: int = 0) -> tuple[mx.array, ...]:
+        """Group endpoint SDPA by shape and bounded padded work, preserving every candidate."""
+        if not (len(features) == len(noisy) == len(times)):
+            raise ValueError('Flow endpoint feature/noise batch size mismatch')
+        groups: dict[tuple[int, int, int], list[int]] = {}
+        for index, item in enumerate(features):
+            shape = (len(item.layout.roles), max(map(len, item.layout.domains)),
+                     len(item.scene.objects) + 1)
+            bucket = (1 << (shape[0] - 1).bit_length(), 1 << (shape[1] - 1).bit_length(),
+                      1 << (shape[2] - 1).bit_length())
+            groups.setdefault(bucket, []).append(index)
+        results: dict[int, mx.array] = {}
+        for (slots, categories, keys), indices in groups.items():
+            limit = max(1, min(32, 8192 // (slots * categories),
+                               262144 // (slots * (slots + keys))))
+            for start in range(0, len(indices), limit):
+                group = indices[start:start + limit]
+                rows = [features[index] for index in group]
+                logits = self.flow.forward_batch([item.state for item in rows],
+                    [item.scene.objects for item in rows], [item.scene.references for item in rows],
+                    [item.layout for item in rows], [noisy[index] for index in group],
+                    [times[index] for index in group], padding=padding)
+                for row, index in enumerate(group):
+                    layout = features[index].layout
+                    results[index] = logits[row, :len(layout.roles), :max(map(len, layout.domains))]
+        return tuple(results[index] for index in range(len(features)))
+
     def bc_trajectory_loss(self, trajectories: Sequence[Sequence[object]], noises: Sequence[FlowNoise], *,
                            chunk_size: int | None = None, recompute: bool = False) -> mx.array:
+        return self.bc_trajectory_objective(trajectories, noises, chunk_size=chunk_size,
+                                             recompute=recompute)[0]
+
+    def bc_trajectory_objective(self, trajectories: Sequence[Sequence[object]],
+                                noises: Sequence[FlowNoise], *, chunk_size: int | None = None,
+                                recompute: bool = False) -> tuple[mx.array, tuple[mx.array, ...]]:
+        """Differentiate the scalar loss and return endpoint diagnostics as auxiliary arrays."""
         memory = self.trajectory_features(trajectories, chunk_size=chunk_size, recompute=recompute)
         if len(memory.decisions) != len(noises):
             raise ValueError('BC requires a nonempty decision/noise batch')
         losses = []
-        for step, features, noise in zip(memory.steps, memory.decisions, noises, strict=True):
+        logits_batch = self.flow_endpoint_logits_batch(memory.decisions,
+            [noise.categories for noise in noises], [noise.time for noise in noises])
+        for step, features, noise, logits in zip(memory.steps, memory.decisions, noises,
+                                                logits_batch, strict=True):
             if step.action is None:
                 raise ProtocolError('MLX BC requires a complete action label')
             if noise.target.shape != (len(features.layout.roles),) or not bool(mx.all(
                     noise.target == mx.array(features.layout.target(step.action)))):
                 raise ProtocolError('Flow noise target is bound to a different action')
-            logits = self.flow_endpoint_logits(features, noise.categories, noise.time)
-            losses.append(endpoint_loss(logits, noise.target))
-        return mx.stack(losses).mean()
+            losses.append(endpoint_loss(logits, noise.target, features.layout))
+        return mx.stack(losses).mean(), logits_batch
 
     def bc_loss(self, decisions: Sequence[DecisionInput], noises: Sequence[FlowNoise]) -> mx.array:
         return self.bc_trajectory_loss([(step,) for step in decisions], noises)
