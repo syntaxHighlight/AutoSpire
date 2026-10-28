@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from training.batching import TRACE_LAYOUT, training_positions, trajectory_length
 from training.data.binary_cache import read_binary_trace_length
 from training.data.cache import CachedTrajectories, CacheEntry, _json, _publish, read_trajectory

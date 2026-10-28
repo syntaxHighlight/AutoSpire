@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from tests.training.preprocessing.test_core import make_cohort, sql_blobs
 from training.data.cache import CacheEntry
 from training.preprocessing import batch, store

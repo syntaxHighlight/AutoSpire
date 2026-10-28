@@ -79,7 +79,7 @@ def test_trajectory_update_keeps_tail_actions_and_microbatch_denominator() -> No
     from encoding.scene_input import SceneInputAdapter
     from policy.trace_input import ArrayTraceStep
     from tests.policy.test_mlx_policy import decision, model_for
-    from training.imitation_learning import update
+    from training.mlx_learning import update_bc as update
 
     step = decision()
     first = model_for(step)
@@ -89,8 +89,8 @@ def test_trajectory_update_keeps_tail_actions_and_microbatch_denominator() -> No
     archived = ArrayTraceStep(step.space, step.action, step.space.structure, None,
                               arrays.references, arrays, None)
     with patch.object(SceneInputAdapter, 'encode', side_effect=AssertionError('reconstructed scene tree')):
-        together = update(first, [optim.SGD(learning_rate=1e-3)], [[(archived, archived), (archived,)]], value_loss_weight=0.)
-        separate = update(second, [optim.SGD(learning_rate=1e-3)], [[(archived, archived)], [(archived,)]], value_loss_weight=0.)
+        together = update(first, [optim.SGD(learning_rate=1e-3)], [[(archived, archived), (archived,)]])
+        separate = update(second, [optim.SGD(learning_rate=1e-3)], [[(archived, archived)], [(archived,)]])
     assert together['effective_actions'] == 3 and separate['effective_actions'] == 3
     assert together['trace_positions'] == 4 and together['trajectories'] == 2
     np.testing.assert_allclose(together['loss'], separate['loss'], atol=2e-5, rtol=2e-4)

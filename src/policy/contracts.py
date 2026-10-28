@@ -1,10 +1,8 @@
-"""Action scores and the serialization contract of the Scene/Trace policy."""
+"""Runtime-independent encoding and action semantics bound into MLX checkpoints."""
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass
-
-from torch import Tensor
+from dataclasses import asdict
 
 from encoding.scene_input import (
     ATTACHMENT_RELATIONS,
@@ -21,17 +19,12 @@ from encoding.vocabulary import (
     RATIO_FIELDS,
     SCALES,
 )
-from game.action_structure import ACTION_SYMBOLS
-from game.number_schema import SCALAR_BUCKET_BOUNDARIES
-from policy.trace_backbone import trace_backbone_config
+from game.action_structure import ACTION_STRUCTURE_SCHEMA, ACTION_SYMBOLS
+from game.number_schema import SCALAR_BUCKET_BOUNDARIES, SHARED_NUMBER_SCALE
+from game.selection_order import SELECTION_ORDER_SCHEMA
+from policy.mlx_config import MODEL_VERSION
 
 SYMBOLS = ACTION_SYMBOLS
-
-
-@dataclass(frozen=True)
-class ActionScores:
-    logits: Tensor
-    tokens: tuple[tuple[str, ...], ...]
 
 
 def schema_fingerprint() -> str:
@@ -49,21 +42,25 @@ def schema_fingerprint() -> str:
             "states": tuple(BlockStatus),
             "attachments": ATTACHMENT_RELATIONS,
         },
-        "scene_encoder": "owner-attribute-and-crystal-channel-shared-scene-transformer-v4",
-        "summary": "shared-scene-queries-concatenated-v4",
-        "trace": trace_backbone_config(),
-        "history": "current-scene-original-scene-previous-complete-action-concat-linear-start-v1",
-        "action_head": "fixed-stage-and-crystal-tool-x-y-conditional-v3",
-        "complete_action": "role-ordered-objects-count-sinusoidal-bidirectional-128x2x4-v1",
+        "model": MODEL_VERSION,
+        "scene_encoder": "shallow-subject-query-summary-v1",
+        "summary": "query-concatenation-projection-v1",
+        "trace": "mlx-native-gdn-conv4-no-position-v1",
+        "history": "alternating-scene-complete-action-v1",
+        "action_head": "structured-discrete-flow-roles-ordered-unordered-v1",
+        "complete_action": "shared-roles-ordered-unknown-unordered-selection-v1",
         "map_input": "static-update-current-legal-scene-entities-shared-act-row-col-v1",
-        "value": "remaining-progress-decision-scalar-huber-trajectory-mean-detached-awr-v1",
+        "value": "remaining-progress-pre-action-v-complete-action-twin-q-iql-v1",
         "layouts": {kind: asdict(layout) for kind, layout in LAYOUTS.items()},
         "scales": SCALES,
         "symbols": SYMBOLS,
-        "integers": "int32-sign-digits10-v1",
-        "decimals": "dotnet96-sign-digits29-scale28-v1",
+        "action_structure": ACTION_STRUCTURE_SCHEMA,
+        "selection_order": SELECTION_ORDER_SCHEMA,
+        "integers": "exact-int32-array-int64-shared-scalar-v1",
+        "decimals": "dotnet96-exact-coefficient-scale28-array-v1",
         "numeric_embedding": {
-            "version": "semantic-buckets-continuous-silu-v1",
+            "version": "shared-multiscale-scalar-v1",
+            "scale": SHARED_NUMBER_SCALE,
             "discrete_limits": DISCRETE_NUMBER_LIMITS,
             "scalar_boundaries": SCALAR_BUCKET_BOUNDARIES,
             "ratios": RATIO_FIELDS,

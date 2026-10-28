@@ -5,10 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter
-from policy.scene_trace import TraceStep, array_trace_step
+from policy.trace_input import TraceStep, array_trace_step
 from training.batching import trajectory_length
 from training.data.binary_cache import decode_binary_trajectory, encode_binary_trajectory
 

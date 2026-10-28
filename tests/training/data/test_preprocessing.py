@@ -5,13 +5,11 @@ import gzip
 import hashlib
 import json
 import weakref
-from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, overload
+from typing import Any
 
 import pytest
-import torch
 
 from game.actions import ActionSpace
 from training.data.dataset import TraceDataset
@@ -201,8 +199,15 @@ def test_unpublished_temporary_files_are_not_considered_complete(tmp_path: Path)
 
 
 def test_online_and_disk_preprocessing_preserve_loss_gradients_and_evaluation(tmp_path: Path) -> None:
-    from policy.scene_trace import SceneTraceConfig, SceneTracePolicy
-    from training.trainer import evaluate
+    import mlx.core as mx
+    import mlx.nn as nn
+    import numpy as np
+    from mlx.utils import tree_flatten
+
+    from policy.mlx_config import MLXPolicyConfig
+    from policy.mlx_flow import training_noise
+    from policy.mlx_model import MLXPolicy
+    from training.mlx_learning import evaluate_bc
 
     source = tmp_path / 'source'
     corpus(source)
@@ -212,23 +217,20 @@ def test_online_and_disk_preprocessing_preserve_loss_gradients_and_evaluation(tm
                                   validation_version='fixture-v1')
     reference = [tuple(replace(step, structure=None, demonstration=None, reference_table=None)
                        for step in trajectory) for trajectory in cached.trajectories]
-    torch.set_num_threads(2)
-    torch.manual_seed(19)
-    model = SceneTracePolicy(SceneTraceConfig(cached.vocabulary, dimension=16, heads=2,
-                             scene_layers=1, trace_layers=1, summary_tokens=1))
-    online = model.supervise(model.encode(reference))
-    torch.autograd.backward(online.loss_sum)
-    gradients = {name: parameter.grad.clone() for name, parameter in model.named_parameters()
-                 if parameter.grad is not None}
-    model.zero_grad(set_to_none=True)
-    disk = model.supervise(model.encode(cached.trajectories))
-    torch.autograd.backward(disk.loss_sum)
-    assert disk.action_count == online.action_count
-    torch.testing.assert_close(disk.loss_sum, online.loss_sum)
-    for name, parameter in model.named_parameters():
-        if parameter.grad is not None:
-            torch.testing.assert_close(parameter.grad, gradients[name])
-    assert evaluate(model, reference) == evaluate(model, cached.trajectories)
+    mx.random.seed(19)
+    model = MLXPolicy(cached.vocabulary, MLXPolicyConfig(
+        dimension=16, scene_heads=2, trace_dimension=64, trace_loops=1,
+        flow_dimension=16, flow_heads=2, flow_layers=1, flow_steps=2))
+    memory = model.trajectory_features(reference)
+    noises = [training_noise(features.layout, step.action, mx.random.key(index))
+              for index, (step, features) in enumerate(zip(memory.steps, memory.decisions, strict=True))]
+    online_loss, online = nn.value_and_grad(model, lambda m: m.bc_trajectory_loss(reference, noises))(model)
+    disk_loss, disk = nn.value_and_grad(model, lambda m: m.bc_trajectory_loss(cached.trajectories, noises))(model)
+    np.testing.assert_allclose(np.asarray(disk_loss), np.asarray(online_loss), atol=2e-6, rtol=2e-6)
+    for (name, gradient), (other, expected) in zip(tree_flatten(disk), tree_flatten(online), strict=True):
+        assert name == other
+        np.testing.assert_allclose(np.asarray(gradient), np.asarray(expected), atol=2e-6, rtol=2e-5)
+    assert evaluate_bc(model, reference) == evaluate_bc(model, cached.trajectories)
 
 
 def test_preprocessing_schema_and_admission_evidence_invalidate_cache(
@@ -304,146 +306,3 @@ def test_loaded_trajectories_are_released_when_the_caller_releases_them(tmp_path
     assert step() is None
     # Repeated reads remain complete and independent of earlier object lifetimes.
     assert [len(trajectory) for trajectory in prepared.trajectories] == [2, 2]
-
-
-def test_training_and_evaluation_release_previous_data_before_requesting_more(tmp_path: Path) -> None:
-    from policy.scene_trace import SceneTraceConfig, SceneTracePolicy, TraceStep
-    from training.trainer import evaluate, update
-
-    source = tmp_path / 'source'
-    corpus(source)
-    prepared = TraceDataset.prepare(source, boundary=boundary, measurement_only=True)
-    model = SceneTracePolicy(SceneTraceConfig(prepared.vocabulary, dimension=16, heads=2,
-                             scene_layers=1, trace_layers=1, summary_tokens=1))
-
-    def batches() -> Iterator[list[tuple[TraceStep, ...]]]:
-        for index in range(2):
-            trajectory = prepared.trajectories[index]
-            reference = weakref.ref(trajectory[-1])
-            yield [trajectory]
-            del trajectory
-            gc.collect()
-            assert reference() is None, 'previous training microbatch is still retained'
-
-    def trajectories() -> Iterator[tuple[TraceStep, ...]]:
-        for index in range(2):
-            trajectory = prepared.trajectories[index]
-            reference = weakref.ref(trajectory[-1])
-            yield trajectory
-            del trajectory
-            gc.collect()
-            assert reference() is None, 'previous validation trajectory is still retained'
-
-    result = update(model, [torch.optim.SGD(model.parameters(), lr=0.01)], batches())
-    assert result['effective_actions'] == 4
-    progress: list[int] = []
-    assert evaluate(model, trajectories(), on_progress=progress.append)['effective_actions'] == 4
-    assert progress == [1, 2]
-
-
-@pytest.mark.parametrize(('stop_after_update', 'batch_size'), [(False, 1), (True, 1), (True, 2)])
-def test_training_entry_streams_accumulation_and_resumes_identically(
-    tmp_path: Path, stop_after_update: bool, batch_size: int,
-) -> None:
-    import random
-
-    from monitoring.terminal import TrainingUI
-    from policy.scene_trace import SceneTracePolicy, TraceStep
-    from training.config import parse_args
-    from training.trainer import train
-
-    source = tmp_path / 'source'
-    corpus(source, count=7)
-    prepared = TraceDataset.prepare(source, boundary=boundary, measurement_only=True)
-    assert prepared.train == tuple(range(7))
-    assert prepared.validation == ()
-    accumulation_steps = 2
-
-    class CheckedTrajectories(Sequence[tuple[TraceStep, ...]]):
-        def __init__(self) -> None:
-            self.loaded: list[weakref.ReferenceType[TraceStep]] = []
-            self.seen: list[int] = []
-
-        def __len__(self) -> int:
-            return len(prepared.trajectories)
-
-        @overload
-        def __getitem__(self, index: int) -> tuple[TraceStep, ...]: ...
-
-        @overload
-        def __getitem__(self, index: slice) -> tuple[tuple[TraceStep, ...], ...]: ...
-
-        def __getitem__(self, index: int | slice) -> tuple[TraceStep, ...] | tuple[tuple[TraceStep, ...], ...]:
-            if isinstance(index, slice):
-                return tuple(self[i] for i in range(len(self))[index])
-            self.loaded = [reference for reference in self.loaded if reference() is not None]
-            assert len(self.loaded) < batch_size * accumulation_steps, (
-                'training retained CPU inputs beyond the current optimizer update')
-            trajectory = prepared.trajectories[index]
-            self.loaded.append(weakref.ref(trajectory[-1]))
-            self.seen.append(index)
-            return trajectory
-
-    checked = CheckedTrajectories()
-    inputs = replace(prepared, trajectories=checked)
-
-    class CheckUpdateLifetime(TrainingUI):
-        def update(self, completed: float | None = None, *, advance: float | None = None) -> None:
-            super().update(completed=completed, advance=advance)
-            assert all(reference() is None for reference in checked.loaded), (
-                'completed optimizer update retained CPU inputs')
-
-    class StopAfterUpdate(CheckUpdateLifetime):
-        def update(self, completed: float | None = None, *, advance: float | None = None) -> None:
-            super().update(completed=completed, advance=advance)
-            self.stop_requested = True
-
-    def run(output: Path, epochs: int, *, resume: bool = False, stop: bool = False) -> None:
-        options = ['--set', f'data.dataset={source}',
-            '--set', f'output.directory={output}',
-            '--set', 'model.scene.width=16',
-                   '--set', 'model.scene.heads=2',
-                   '--set', 'model.scene.layers=1',
-                   '--set', 'model.trace.layers=1',
-                   '--set', 'model.scene.summary_tokens=1',
-                   '--set', f'training.batching.max_trajectories={batch_size}',
-                   '--set', 'training.accumulation.mode=microbatches',
-                   '--set', f'training.accumulation.target={accumulation_steps}',
-                   '--set', f'training.epochs={epochs}',
-                   '--set', 'runtime.cpu_threads=2',
-                   '--set', 'evaluation.enabled=false',
-                   '--set', 'logging.tensorboard=false', '--set', 'logging.trackio=false']
-        if resume:
-            options += ['--resume', 'latest']
-        ui = StopAfterUpdate(manage_signals=False) if stop else CheckUpdateLifetime(manage_signals=False)
-        assert train(parse_args(options), inputs, ui) == (130 if stop else 0)
-        assert all(reference() is None for reference in checked.loaded)
-
-    uninterrupted, resumed = tmp_path / 'uninterrupted', tmp_path / 'resumed'
-    run(uninterrupted, 2)
-    expected = []
-    for epoch in range(2):
-        order = list(prepared.train)
-        random.Random(42 + epoch).shuffle(order)
-        expected.extend(order)
-    assert checked.seen == expected
-    checked.seen.clear()
-    run(resumed, 1, stop=stop_after_update)
-    if stop_after_update:
-        checkpoint = torch.load(resumed / 'checkpoints' / 'trace-latest.pt', weights_only=True)
-        assert checkpoint['epoch'] == 0
-        assert checkpoint['position'] == batch_size * 2
-        assert len(checked.seen) == batch_size * 2
-    run(resumed, 2, resume=True)
-    assert checked.seen == expected
-    continuous_state = SceneTracePolicy.from_pretrained(uninterrupted / 'model').state_dict()
-    resumed_state = SceneTracePolicy.from_pretrained(resumed / 'model').state_dict()
-    for name, value in continuous_state.items():
-        torch.testing.assert_close(value, resumed_state[name], rtol=0, atol=0)
-    continuous_report = json.loads((uninterrupted / 'bootstrap-metrics.json').read_bytes())
-    resumed_report = json.loads((resumed / 'bootstrap-metrics.json').read_bytes())
-    for continuous_epoch, resumed_epoch in zip(
-        continuous_report['epochs'], resumed_report['epochs'], strict=True,
-    ):
-        for key in ('epoch', 'loss', 'effective_actions', 'optimizer_updates'):
-            assert continuous_epoch[key] == resumed_epoch[key]

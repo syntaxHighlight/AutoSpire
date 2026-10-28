@@ -1,23 +1,20 @@
 """Development progress observes completed trajectories without changing evaluation."""
 
-from collections.abc import Iterator
 from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 
+import mlx.core as mx
+import numpy as np
 import pytest
-import torch
 from rich.console import Console
 
 from monitoring.terminal import TrainingUI
-from policy.scene_trace import PolicyStep, TraceMemory
-from tests.training.test_evaluation_metrics import metric_examples, metric_policy
 from tests.training.test_evaluation_workflow import setup_evaluation
 from tests.training.test_flow_iql_workflow import _fixture, _JournaledGames
-from training import flow_iql, game_evaluation, trainer
+from training import flow_iql, game_evaluation
 from training.evaluation_workflow import DevelopmentResult, run_checkpoint_evaluation
 from training.flow_iql_learning import FlowIQLModel
-from training.imitation_learning import evaluate as evaluate_imitation
 from training.model_setup import model_config
 
 
@@ -42,57 +39,16 @@ class ProgressUI(TrainingUI):
         return [record for record in self.records if '验证' in record[0]]
 
 
-def test_imitation_progress_is_streamed_and_preserves_results_and_rng() -> None:
-    steps = metric_examples()
-    model = metric_policy(steps)
-    trajectories = ((steps[0], steps[-1]), (steps[1],), (steps[-1],))
-    expected = evaluate_imitation(model, iter(trajectories))
-    original_rng = torch.get_rng_state().clone()
-    progress: list[int] = []
-
-    def stream() -> Iterator[tuple[PolicyStep, ...]]:
-        for index, trajectory in enumerate(trajectories):
-            assert progress == list(range(1, index + 1))
-            yield trajectory
-
-    actual = evaluate_imitation(model, stream(), on_progress=progress.append)
-    assert actual == expected
-    assert progress == [1, 2, 3]  # The terminal-only trajectory is fully processed too.
-    torch.testing.assert_close(torch.get_rng_state(), original_rng, rtol=0, atol=0)
-    progress.clear()
-    evaluate_imitation(model, (), on_progress=progress.append)
-    assert progress == []
 
 
-def test_imitation_failure_does_not_advance_unfinished_trajectory(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    steps = metric_examples()
-    model = metric_policy(steps)
-    encode = model.encode
-    calls = 0
-
-    def failing_encode(trajectories: list[tuple[PolicyStep, ...]]) -> TraceMemory:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise RuntimeError('second trajectory failed')
-        return encode(trajectories)
-
-    monkeypatch.setattr(model, 'encode', failing_encode)
-    progress: list[int] = []
-    with pytest.raises(RuntimeError, match='second trajectory failed'):
-        evaluate_imitation(model, ((steps[0],), (steps[1],)), on_progress=progress.append)
-    assert progress == [1]
 
 
 def test_flow_progress_preserves_results_rng_and_partial_failure(tmp_path: Path) -> None:
     args, inputs = _fixture(tmp_path)
     data = flow_iql.bind_data(args, inputs, run_hashes=('closed', 'unknown'))
     inputs = replace(inputs, train=(), validation=(0, 1))
-    torch.set_num_threads(1)
-    model = FlowIQLModel(model_config(args, inputs.vocabulary))
-    original_rng = torch.get_rng_state().clone()
+    model = FlowIQLModel(inputs.vocabulary, model_config(args), seed=args.seed)
+    original_rng = [np.asarray(value).copy() for value in mx.random.state]
     expected = flow_iql.evaluate(model, args, inputs, data)
     progress: list[int] = []
     boundaries: list[str] = []
@@ -106,7 +62,8 @@ def test_flow_progress_preserves_results_rng_and_partial_failure(tmp_path: Path)
                                check_memory=check_memory)
     assert actual == expected
     assert progress == [1, 2]
-    torch.testing.assert_close(torch.get_rng_state(), original_rng, rtol=0, atol=0)
+    for value, expected_rng in zip(mx.random.state, original_rng, strict=True):
+        np.testing.assert_array_equal(np.asarray(value), expected_rng)
     assert model.training
     progress.clear()
     flow_iql.evaluate(model, args, replace(inputs, validation=()), data, on_progress=progress.append)
@@ -123,38 +80,29 @@ def test_flow_progress_preserves_results_rng_and_partial_failure(tmp_path: Path)
     assert model.training
 
 
-@pytest.mark.parametrize('algorithm', ['flow', 'imitation'])
 def test_training_and_checkpoint_entrypoints_publish_completed_trajectory_counts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, algorithm: str,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     args, inputs = _fixture(tmp_path)
     inputs = replace(inputs, train=(0,), validation=(1,))
     training_ui = ProgressUI()
-    if algorithm == 'flow':
-        assert flow_iql.train(args, inputs, training_ui, run_hashes=('closed', 'unknown')) == 0
-    else:
-        args.action_mode, args.workflow, args.epochs = 'autoregressive', 'imitation', 1
-        assert trainer.train(args, inputs, training_ui) == 0
+    assert flow_iql.train(args, inputs, training_ui, run_hashes=('closed', 'unknown')) == 0
     records = training_ui.development_records()
-    expected_stages = 3 if algorithm == 'flow' else 1
+    expected_stages = 3
     assert len(records) == expected_stages * 2
     for initial, completed in zip(records[::2], records[1::2], strict=True):
         assert initial[1:] == (1, 0)
         assert completed == (initial[0], 1, 1)
         assert '轨迹' in initial[0]
 
-    checkpoint = args.output / 'checkpoints' / (
-        'flow-iql-latest.pt' if algorithm == 'flow' else 'trace-latest.pt')
+    checkpoint = args.output / 'checkpoints' / 'flow-iql-latest.safetensors'
     saved = checkpoint.read_bytes()
     saved_status = (args.output / 'training-status.json').read_bytes()
     monkeypatch.setattr(game_evaluation, 'prepare_engine', lambda _args: 'fixture-engine')
     monkeypatch.setattr(game_evaluation, 'run_games', _JournaledGames().run)
     evaluation_ui = ProgressUI()
-    if algorithm == 'flow':
-        assert flow_iql.evaluate_checkpoint(args, inputs, evaluation_ui,
-                                            run_hashes=('closed', 'unknown')) == 0
-    else:
-        assert trainer.evaluate_checkpoint(args, inputs, evaluation_ui) == 0
+    assert flow_iql.evaluate_checkpoint(args, inputs, evaluation_ui,
+                                        run_hashes=('closed', 'unknown')) == 0
     assert evaluation_ui.development_records() == [
         ('开发验证 · 轨迹', 1, 0), ('开发验证 · 轨迹', 1, 1)]
     assert checkpoint.read_bytes() == saved

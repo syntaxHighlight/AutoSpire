@@ -10,11 +10,11 @@ from unittest.mock import patch
 import pytest
 
 from encoding.scene_input import SceneInputAdapter
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from game.action_structure import ActionStructure
 from game.actions import ActionSpace
 from game.observation import Entity, Observation, ProtocolError, Relation
-from policy.scene_trace import TraceStep, scene_reference_table
+from policy.trace_input import TraceStep, scene_reference_table
 from training.data.cache import (
     prepare_model_inputs,
     preprocessing_version,

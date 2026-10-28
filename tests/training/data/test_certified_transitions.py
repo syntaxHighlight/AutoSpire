@@ -80,7 +80,7 @@ def test_last_nonterminal_after_is_retained_without_inventing_successor() -> Non
 
 
 def test_published_ir_certifies_existing_arrays_without_raw_frames() -> None:
-    from encoding.tensors import Vocabulary
+    from encoding.vocabulary import Vocabulary
     from training.data.transitions import certify_prepared
 
     row, records, program = examples()
@@ -129,7 +129,7 @@ def test_sidecar_roundtrip_rejects_changed_dataset_and_tampered_payload(tmp_path
 
 
 def test_restore_boundary_stays_masked_even_when_public_frames_match() -> None:
-    from encoding.tensors import Vocabulary
+    from encoding.vocabulary import Vocabulary
     from training.data.transitions import certify_prepared
 
     row, records, _ = examples()
@@ -162,8 +162,8 @@ def test_restore_boundary_stays_masked_even_when_public_frames_match() -> None:
 
 
 def test_original_positions_survive_binary_array_loading() -> None:
-    from encoding.tensors import Vocabulary
-    from policy.scene_trace import array_trace_step
+    from encoding.vocabulary import Vocabulary
+    from policy.trace_input import array_trace_step
     from training.data.binary_cache import (
         decode_binary_trajectory_with_orders,
         encode_binary_trajectory,
@@ -197,7 +197,7 @@ def test_stream_evidence_preserves_automatic_boundaries_and_final_after() -> Non
 
 
 def test_new_preprocessing_evidence_checks_automatic_boundary_and_preserves_tail() -> None:
-    from encoding.tensors import Vocabulary
+    from encoding.vocabulary import Vocabulary
     from training.data.transitions import TransitionEvidenceStream, certify_prepared
 
     row, records, program = examples()
