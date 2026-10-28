@@ -1,64 +1,80 @@
-"""Parameter roles and logical shared-stack accounting owned by the policy model."""
+"""One physical-parameter accounting contract for training and evaluation."""
 
 from collections import defaultdict
-from typing import TYPE_CHECKING, Any
 
-if TYPE_CHECKING:
-    from policy.scene_trace import SceneTracePolicy
+import mlx.core as mx
+from mlx.nn.layers.base import Module
+from mlx.utils import tree_flatten
+
+from policy.mlx_gdn import GDN_DIMENSION, GDN_HEADS
+from policy.mlx_model import MLXPolicy
 
 
-def parameter_metadata(model: 'SceneTracePolicy') -> dict[str, Any]:
-    """Count physical and unfolded parameters without optimizer or activation state."""
+def _arrays(model: Module, *, trainable: bool = False) -> dict[str, mx.array]:
+    # MLX 0.32.4 leaves these Module traversal methods unannotated.
+    tree = model.trainable_parameters() if trainable else model.parameters()  # type: ignore[no-untyped-call]
+    rows: list[tuple[str, mx.array]] = []
+    tree_flatten(tree, destination=rows)
+    # Recurrent passes refer to one registered layer. An inspection wrapper
+    # may give an array several names; physical accounting still counts it once.
+    seen: set[int] = set()
+    result = {}
+    for name, value in rows:
+        if id(value) not in seen:
+            result[name] = value
+            seen.add(id(value))
+    return result
+
+
+def _group(name: str) -> str:
+    name = name.removeprefix('policy.')
+    if name.startswith('scene.fields.'):
+        return 'scene_fields'
+    if name.startswith('scene.'):
+        return 'scene_queries_and_structure'
+    if name.startswith('trace.'):
+        return 'trace_gdn'
+    if name.startswith('action_encoder.'):
+        return 'complete_action_encoder'
+    if name.startswith('flow.'):
+        return 'flow_head'
+    if name.startswith('value_head.'):
+        return 'value_head'
+    if name.startswith(('q_head.', 'q_action_encoder.')):
+        return 'q_heads_and_action_projection'
+    return 'history_input_adapters'
+
+
+def parameter_metadata(model: Module, *, target: Module | None = None) -> dict[str, object]:
+    """Report the full online model, active gradients and optional target separately."""
+    policy = model if isinstance(model, MLXPolicy) else getattr(model, 'policy', None)
+    if not isinstance(policy, MLXPolicy):
+        raise TypeError('parameter accounting requires the MLX policy or its shared Q/V model')
+    arrays = _arrays(model)
     groups: dict[str, int] = defaultdict(int)
-    parameters = dict(model.named_parameters())
-    for name, value in parameters.items():
-        if name.startswith('scene.fields.'):
-            group = 'scene_fields'
-        elif name.startswith('scene.interaction.'):
-            group = 'scene_transformer'
-        elif name.startswith('scene.'):
-            group = 'scene_structure_and_summaries'
-        elif name == 'start_action' or name.startswith('decision_fusion.'):
-            group = 'decision_input'
-        elif name.startswith('trace.'):
-            group = 'trace_transformer'
-        elif name.startswith('action_encoder.'):
-            group = 'complete_action_encoder'
-        elif name.startswith('action_head.'):
-            group = 'conditional_action_head'
-        elif name.startswith('value_head.'):
-            group = 'value_head'
-        else:
-            group = 'action_heads_and_input_adapters'
-        groups[group] += value.numel()
-    config = model.policy_config
-    parameter_bytes = sum(p.numel() * p.element_size() for p in parameters.values())
-    actual = sum(p.numel() for p in parameters.values())
-    scene_stack = sum(p.numel() for p in model.scene.interaction.layers.parameters())
-    trace_stack = sum(p.numel() for p in model.trace.layers.parameters())
-    logical = (actual + (config.scene_loops - 1) * scene_stack
-               + (config.trace_loops - 1) * trace_stack)
-    return dict(total_parameters=actual,
-                unfolded_logical_parameters=logical,
-                trainable_parameters=sum(p.numel() for p in parameters.values() if p.requires_grad),
-                modules=dict(groups),
-                parameter_bytes=parameter_bytes,
-                gradient_bytes_if_dense=parameter_bytes,
-                scene_dimension=config.dimension,
-                field_dimension=model.scene.field_dimension,
-                identity_embedding_dim=config.identity_embedding_dim,
-                category_embedding_dim=config.category_embedding_dim,
-                number_embedding_dim=config.number_embedding_dim,
-                attribute_dimension=config.attribute_dimension,
-                crystal_channels=config.crystal_channels,
-                trace_dimension=config.trace_dimension,
-                action_head_dimension=config.effective_action_head_dimension,
-                value_head_dimension=config.effective_value_head_dimension,
-                scene_ffn_dimension=model.scene.ffn_dimension,
-                trace_ffn_dimension=model.trace.config.intermediate_size,
-                scene_effective_layers=config.scene_layers * config.scene_loops,
-                trace_effective_layers=config.trace_layers * config.trace_loops,
-                notes=['Parameter and gradient bytes exclude optimizer state, activations, '
-                       'attention masks, KV caches, input data and allocator overhead.',
-                       'Unfolded logical parameters replace each shared Scene/Trace pass '
-                       'with independent stack parameters; this is not a performance estimate.'])
+    for name, value in arrays.items():
+        groups[_group(name)] += value.size
+    actual = sum(value.size for value in arrays.values())
+    parameter_bytes = sum(value.nbytes for value in arrays.values())
+    trace_stack = sum(value.size for name, value in _arrays(policy.trace).items()
+                      if name.startswith('layers.'))
+    target_arrays = {} if target is None else _arrays(target)
+    config = policy.policy_config
+    return dict(
+        total_parameters=actual,
+        trainable_parameters=sum(value.size for value in _arrays(model, trainable=True).values()),
+        target_parameters=sum(value.size for value in target_arrays.values()),
+        target_parameter_bytes=sum(value.nbytes for value in target_arrays.values()),
+        modules=dict(groups), parameter_bytes=parameter_bytes,
+        gradient_bytes_if_dense=sum(value.nbytes for value in _arrays(model, trainable=True).values()),
+        unfolded_logical_parameters=actual + (config.trace_loops - 1) * trace_stack,
+        scene_dimension=config.dimension, scene_queries=config.summary_queries,
+        scene_query_layers=config.query_layers, trace_dimension=config.trace_dimension,
+        trace_independent_layers=config.trace_layers,
+        trace_effective_layers=config.trace_layers * config.trace_loops,
+        gdn_heads=GDN_HEADS, gdn_key_dimension=GDN_DIMENSION,
+        gdn_value_dimension=GDN_DIMENSION, flow_dimension=config.flow_dimension,
+        notes=['Online and EMA target parameters are separate; shared recurrent passes '
+               'do not create additional physical parameters.',
+               'Byte counts exclude optimizer state, activations, recurrent caches, '
+               'input arrays and allocator overhead. Unfolded counts are not a speed estimate.'])

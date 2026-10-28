@@ -4,20 +4,22 @@ import argparse
 import hashlib
 import json
 import os
-import random
 from collections.abc import Callable
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-import torch
+import mlx.core as mx
+import numpy as np
 
 from monitoring.terminal import TrainingUI
-from policy.scene_trace import SceneTracePolicy
+from policy.mlx_model import MLXPolicy
 from training.evaluation import (
     EvaluationConfig,
     EvaluationReport,
     evaluate_games,
     evaluation_config_identity,
+    evaluation_context,
     evaluation_engine_identity,
     resolve_evaluation_config,
 )
@@ -42,17 +44,21 @@ def prepare_engine(args: argparse.Namespace) -> str:
     return evaluation_engine_identity(Path(args.eval_engine))
 
 
-def model_identity(model: SceneTracePolicy) -> str:
-    digest = hashlib.sha256(json.dumps(model.policy_config.to_dict(), sort_keys=True).encode())
-    for name, tensor in model.state_dict().items():
+def model_identity(model: MLXPolicy) -> str:
+    """Bind parameter bytes and model semantics, excluding random-stream state."""
+    metadata = dict(model_version=model.model_version, config=asdict(model.policy_config),
+                    vocabulary=asdict(model.vocabulary))
+    digest = hashlib.sha256(json.dumps(metadata, sort_keys=True).encode())
+    for name, tensor in sorted(model.parameter_arrays().items()):
         digest.update(name.encode())
         digest.update(str(tensor.dtype).encode())
         digest.update(str(tuple(tensor.shape)).encode())
-        digest.update(tensor.detach().cpu().contiguous().numpy().tobytes())
+        # View bytes before NumPy conversion: NumPy has no native BF16 dtype.
+        digest.update(np.asarray(tensor.view(mx.uint8)).tobytes())
     return digest.hexdigest()
 
 
-def run_games(args: argparse.Namespace, model: SceneTracePolicy, ui: TrainingUI, *,
+def run_games(args: argparse.Namespace, model: MLXPolicy, ui: TrainingUI, *,
               epoch: int, engine_identity: str,
               round_index: int = 1, global_step: int | None = None,
               on_progress: Callable[[EvaluationReport, int], None] | None = None) -> dict[str, Any]:
@@ -79,7 +85,7 @@ def run_games(args: argparse.Namespace, model: SceneTracePolicy, ui: TrainingUI,
                 evaluations=evaluations, epoch=epoch, round=round_index, global_step=global_step)
 
 
-def _run_games(args: argparse.Namespace, model: SceneTracePolicy, ui: TrainingUI, *,
+def _run_games(args: argparse.Namespace, model: MLXPolicy, ui: TrainingUI, *,
               config: EvaluationConfig, identity: str, epoch: int, engine_identity: str,
               round_index: int = 1, global_step: int | None = None,
               on_progress: Callable[[EvaluationReport], None] | None = None) -> dict[str, Any]:
@@ -137,24 +143,12 @@ def _run_games(args: argparse.Namespace, model: SceneTracePolicy, ui: TrainingUI
             on_progress(report)
 
     # Evaluation shares the paused training model but owns no training randomness.
-    python_rng, rng = random.getstate(), torch.get_rng_state()
-    device_rng = (torch.mps.get_rng_state() if model.device.type == 'mps' else None)
-    cuda_rng = torch.cuda.get_rng_state_all() if model.device.type == 'cuda' else None
-    was_training = model.training
-    try:
+    with evaluation_context(model):
         report = evaluate_games(model, config, engine=Path(args.eval_engine),
                                 output_dir=destination, checkpoint_identity=identity,
                                 training_seed_hashes=frozenset(seeds),
                                 training_player_groups=frozenset(players),
                                 engine_identity=engine_identity, on_progress=progress)
-    finally:
-        random.setstate(python_rng)
-        torch.set_rng_state(rng)
-        if device_rng is not None:
-            torch.mps.set_rng_state(device_rng)
-        if cuda_rng is not None:
-            torch.cuda.set_rng_state_all(cuda_rng)
-        model.train(was_training)
     if report.complete:
         metrics = report.metrics()
         ui.log(f'A{config.ascension} · 角色 | 局数 | 胜率 | 平均累计到达层数 | 平均击败 Boss 数')

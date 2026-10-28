@@ -18,6 +18,7 @@ class MLXPolicyConfig:
     flow_heads: int = 8
     flow_layers: int = 2
     flow_steps: int = 16
+    flow_beam_width: int = 32
     max_decisions: int = 32768
 
     def __post_init__(self) -> None:

@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from game.actions import ActionSpace
 
 ACTION_STRUCTURE_SCHEMA = 'autospire-action-structure-v2'
+GREEDY_TIE_BREAK_VERSION = 'public-command-v1'
 ACTION_SYMBOLS = (
     'buy_card', 'buy_potion', 'buy_relic', 'choose_option', 'discard_potion',
     'end_turn', 'finish', 'leave_room', 'leave_rewards', 'take_reward', 'skip_reward',

@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 
 import mlx.core as mx
@@ -76,3 +77,20 @@ def test_archived_arrays_preserve_field_outputs_and_gradients() -> None:
     for (name, left), (other, right) in zip(tree_flatten(direct), tree_flatten(archived), strict=True):
         assert name == other
         np.testing.assert_allclose(np.array(left), np.array(right), rtol=2e-5, atol=2e-5)
+
+
+def test_exact_decimal_rounding_matches_raw_and_archived_fields() -> None:
+    from encoding.arrays import ArraySceneInput
+    from encoding.scene_input import SceneInputAdapter
+    from tests.encoding.test_array_inputs import decimal_observation
+
+    observation = decimal_observation()
+    entities = tuple(replace(entity, numbers={'amount': Number(Decimal('0.49902345240116119384765625'))})
+                     if entity.entity_type == 'attribute' else entity for entity in observation.entities)
+    observation = replace(observation, entities=entities)
+    vocabulary = Vocabulary.from_observations((observation,))
+    scene = SceneInputAdapter().encode(observation)
+    model = EntityFieldEncoder(vocabulary, dimension=16)
+    arrays = ArraySceneInput.from_scene(scene, vocabulary)
+    np.testing.assert_array_equal(np.asarray(model.encode_arrays(arrays)),
+                                  np.asarray(model(scene.all_entities)))

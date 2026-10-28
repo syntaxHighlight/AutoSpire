@@ -3,13 +3,71 @@
 from collections.abc import Callable, Iterable, Sequence
 
 import mlx.core as mx
+import numpy as np
 from mlx.nn.utils import value_and_grad
 from mlx.optimizers.optimizers import Optimizer
 from mlx.utils import tree_flatten, tree_map
 
 from game.observation import ProtocolError
+from monitoring.set_metrics import SetMetrics
 from policy.mlx_flow import ActionLayout, training_noise
 from policy.mlx_model import MLXPolicy
+from policy.mlx_session import generate
+
+
+def _observe_endpoint(metrics: SetMetrics, layout: ActionLayout, action: tuple[str, ...],
+                      logits: mx.array) -> None:
+    if not layout.unordered:
+        return
+    target = layout.semantics(action)
+    states = [int(value) for value in np.asarray(mx.argmax(logits, axis=-1))]
+    metrics.add(frozenset(target.references), frozenset(ref for ref, selected in zip(
+        layout.candidate_references, states[1:], strict=True) if selected),
+        expected_cancelled=target.cancelled, predicted_cancelled=states[0] == 1)
+
+
+def evaluate_bc(model: MLXPolicy, trajectories: Sequence[Sequence[object]], *,
+                decoded_action_limit: int = 128, seed: int = 0) -> dict[str, float | int]:
+    """Report noisy endpoints and bounded complete CTMC generation with separate counts."""
+    if type(decoded_action_limit) is not int or decoded_action_limit < 0:
+        raise ValueError('decoded action limit must be nonnegative')
+    memory = model.trajectory_features(trajectories)
+    key = mx.random.key(seed)
+    noises = []
+    for step, features in zip(memory.steps, memory.decisions, strict=True):
+        if step.action is None:
+            raise ProtocolError('MLX BC evaluation requires complete labels')
+        key, draw = mx.random.split(key)
+        noises.append(training_noise(features.layout, step.action, draw))
+    logits = model.flow_endpoint_logits_batch(memory.decisions,
+        [noise.categories for noise in noises], [noise.time for noise in noises])
+    endpoint_sets, decoded_sets = SetMetrics(), SetMetrics()
+    decoded = correct = 0
+    for index, (step, features, endpoint) in enumerate(zip(memory.steps, memory.decisions, logits, strict=True)):
+        assert step.action is not None
+        _observe_endpoint(endpoint_sets, features.layout, step.action, endpoint)
+        if index >= decoded_action_limit:
+            continue
+        action, _, key = generate(model, features, key, sample=False)
+        step.space.command(action, revision=step.space.revision)
+        target = features.layout.semantics(step.action)
+        prediction = features.layout.semantics(action)
+        correct += int(target == prediction)
+        decoded += 1
+        if features.layout.unordered:
+            decoded_sets.add(frozenset(target.references), frozenset(prediction.references),
+                expected_cancelled=target.cancelled, predicted_cancelled=prediction.cancelled)
+    result: dict[str, float | int] = dict(decisions=len(memory.steps), decoded_actions=decoded)
+    result.update(endpoint_sets.result('endpoint_set', include_fallback=False))
+    result.update(decoded_sets.result('decoded_set'))
+    # Every measured set solve uses exact cardinality projection and then the
+    # public grammar. It has no fallback branch: errors propagate, and zero
+    # fallback is not a count of repaired independent binary argmax outputs.
+    result['decoded_set_exact_projection_count'] = decoded_sets.count
+    if decoded:
+        prefix = '' if decoded == len(memory.steps) else 'sampled_'
+        result[f'{prefix}decoded_action_accuracy'] = correct / decoded
+    return result
 
 
 def update_bc(model: MLXPolicy, optimizers: Sequence[object],
@@ -35,7 +93,7 @@ def update_bc(model: MLXPolicy, optimizers: Sequence[object],
                 if step.action is None:
                     raise ProtocolError('MLX BC requires a complete action label, including the tail')
                 key, draw = mx.random.split(key)
-                noises.append(training_noise(ActionLayout.from_structure(step.space.structure), step.action, draw))
+                noises.append(training_noise(model.action_layout(step), step.action, draw))
                 size += 1
         batches.append((trajectories, tuple(noises), size))
         count += size
@@ -43,10 +101,11 @@ def update_bc(model: MLXPolicy, optimizers: Sequence[object],
         raise ValueError('MLX BC update requires at least one real decision')
     accumulated = None
     loss_sum = mx.array(0.)
+    endpoint_sets = SetMetrics()
     for trajectories, batch_noises, size in batches:
         if stage_callback is not None:
             stage_callback('forward')
-        loss, gradients = value_and_grad(model, lambda online: online.bc_trajectory_loss(
+        (loss, endpoints), gradients = value_and_grad(model, lambda online: online.bc_trajectory_objective(
             trajectories, batch_noises, chunk_size=chunk_size, recompute=recompute))(model)
         if stage_callback is not None:
             stage_callback('backward')
@@ -55,7 +114,10 @@ def update_bc(model: MLXPolicy, optimizers: Sequence[object],
         loss_sum = loss_sum + loss * size
         # Commit each microbatch's arrays so later forward graphs do not retain
         # its activations. No state or gradient is detached inside a trajectory.
-        mx.eval(loss_sum, accumulated)
+        mx.eval(loss_sum, accumulated, endpoints)
+        for step, endpoint in zip((step for rows in trajectories for step in rows), endpoints, strict=True):
+            assert step.action is not None
+            _observe_endpoint(endpoint_sets, model.action_layout(step), step.action, endpoint)
     assert accumulated is not None
     flat: list[tuple[str, mx.array]] = []
     tree_flatten(accumulated, destination=flat)
@@ -72,8 +134,12 @@ def update_bc(model: MLXPolicy, optimizers: Sequence[object],
     model.commit_training_key(key)
     model.mark_updated()
     number = float(loss)
-    return dict(loss=number, action_loss=number, loss_sum=float(loss_sum),
+    result: dict[str, float | int] = dict(loss=number, action_loss=number, loss_sum=float(loss_sum),
                 weighted_loss_sum=float(loss_sum), action_weight_sum=count,
                 effective_actions=count, trace_positions=positions, trajectories=trajectory_count,
                 updated=1, grad_norm=float(norm), value_loss=0., value_loss_sum=0.,
                 value_count=0, value_position_count=0)
+    result.update(endpoint_sets.result('endpoint_set', include_fallback=False))
+    # Update endpoints do not claim an unmeasured complete generation score.
+    result.update(SetMetrics().result('decoded_set'))
+    return result

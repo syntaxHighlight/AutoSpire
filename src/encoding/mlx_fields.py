@@ -177,9 +177,8 @@ class EntityFieldEncoder(Module):
     def encode_arrays(self, scene: 'ArraySceneInput') -> mx.array:
         """Read validated archive arrays directly, without rebuilding entity trees.
 
-        CPU transport arrays are converted at this boundary. The temporary old
-        archive reader's CPU tensors also implement NumPy's array protocol;
-        neither Torch operations nor a foreign autodiff graph enter encoding.
+        Exact CPU transport arrays are converted at this boundary; no foreign
+        autodiff graph enters encoding.
         """
         from encoding.arrays import ArrayDecimal
 
@@ -193,10 +192,14 @@ class EntityFieldEncoder(Module):
                 number = group.numbers[field]
                 statuses.append(np.asarray(number.status))
                 if isinstance(number, ArrayDecimal):
-                    limbs = np.asarray(number.coefficient).astype(np.float64)
-                    magnitude = (limbs[:, 0] + limbs[:, 1] * 10**15) * np.power(
-                        10.0, -np.asarray(number.scale).astype(np.float64))
-                    magnitude *= np.asarray(number.sign).astype(np.float64) - 1
+                    # Round the exact decimal once, as float(Decimal) does on
+                    # raw observations. Floating limb arithmetic can round to
+                    # the opposite side of a float32 midpoint.
+                    magnitude = np.array([
+                        float(f'{"-" if sign == 0 else ""}{int(high) * 10**15 + int(low)}e-{int(scale)}')
+                        for (low, high), sign, scale in zip(number.coefficient, number.sign,
+                                                          number.scale, strict=True)
+                    ], dtype=np.float64)
                 else:
                     magnitude = np.asarray(number.values).astype(np.float64)
                 values.append(magnitude)

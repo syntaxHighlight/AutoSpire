@@ -1,7 +1,7 @@
 """PolicySession for ordinary MLX decisions with one encoded Scene per Flow solve."""
 
 import math
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -15,11 +15,14 @@ from policy.mlx_model import DecisionFeatures, MLXPolicy
 
 
 def generate(model: MLXPolicy, features: DecisionFeatures, key: mx.array, *,
-             sample: bool) -> tuple[tuple[str, ...], mx.array, mx.array]:
+             sample: bool, on_iteration: Callable[[mx.array], None] | None = None
+             ) -> tuple[tuple[str, ...], mx.array, mx.array]:
     layout = features.layout
     key, source = mx.random.split(key)
     counts = mx.array([len(domain) for domain in layout.domains])
     current = mx.floor(mx.random.uniform(shape=counts.shape, key=source) * counts).astype(mx.int32)
+    if on_iteration is not None:
+        on_iteration(current)
     steps = model.policy_config.flow_steps
     for index in range(steps):
         time = index / steps
@@ -32,6 +35,8 @@ def generate(model: MLXPolicy, features: DecisionFeatures, key: mx.array, *,
         probabilities = posterior * (1 - retained) + own * retained
         key, draw = mx.random.split(key)
         current = mx.random.categorical(mx.log(probabilities), key=draw)
+        if on_iteration is not None:
+            on_iteration(current)
     log_scores = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
     if not bool(mx.all(mx.isfinite(mx.exp(log_scores)))):
         raise ProtocolError('MLX Flow endpoint posterior is nonfinite')
@@ -40,7 +45,7 @@ def generate(model: MLXPolicy, features: DecisionFeatures, key: mx.array, *,
         key, draw = mx.random.split(key)
         uniform = mx.random.uniform(low=1e-7, high=1 - 1e-7, shape=scores.shape, key=draw)
         scores = scores - mx.log(-mx.log(uniform))
-    action, _ = layout.project(scores)
+    action, _ = layout.project(scores, beam_width=model.policy_config.flow_beam_width)
     target = mx.array(layout.target(action))
     endpoint_score = mx.take_along_axis(log_scores, target[:, None], axis=-1).sum()
     return action, endpoint_score, key
@@ -165,7 +170,7 @@ class PolicySession:
             records = []
             for index, item in zip(active, features, strict=True):
                 assert item.scene_event is not None
-                records.append(SessionDecision(item.scene_event, model.action_event(item.scene, actions[index]),
+                records.append(SessionDecision(item.scene_event, model.action_event(item.scene, actions[index], item.layout),
                                                item.map_version))
             mx.eval(scores, keys,
                     *(value for history in histories for layer in history

@@ -2,6 +2,9 @@
 
 import hashlib
 import json
+import random
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -10,12 +13,15 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import mlx.core as mx
 import pytest
-import torch
 
+from encoding.vocabulary import Vocabulary
 from game.actions import ActionSpace
 from game.engine import EngineError
-from game.observation import Observation
+from game.observation import Observation, ObservationAdapter
+from policy.mlx_config import MLXPolicyConfig
+from policy.mlx_model import MLXPolicy
 from training.evaluation import (
     EvaluationConfig,
     EvaluationEngine,
@@ -31,8 +37,38 @@ from training.evaluation import (
 _FIXTURE = Path(__file__).parents[1] / 'fixtures/protocol/card-selection.json'
 
 
-class Model(torch.nn.Module):
-    pass
+def mlx_policy() -> MLXPolicy:
+    raw = json.loads(_FIXTURE.read_text())['before']
+    observation = ObservationAdapter(game_build='24724944', ascension=0).encode(raw)
+    return MLXPolicy(Vocabulary.from_observations([observation]), MLXPolicyConfig(
+        dimension=16, scene_heads=2, trace_dimension=16, trace_loops=1,
+        flow_dimension=16, flow_heads=2, flow_layers=1, flow_steps=2))
+
+
+def mlx_global_key() -> mx.array:
+    key: object = getattr(mx.random.state, '__getitem__')(0)
+    assert isinstance(key, mx.array)
+    snapshot = mx.array(key)
+    mx.eval(snapshot)
+    return snapshot
+
+
+class Model:
+    def __init__(self) -> None:
+        self.training = True
+
+    def train(self, mode: bool = True) -> 'Model':
+        self.training = mode
+        return self
+
+    def eval(self) -> 'Model':
+        return self.train(False)
+
+
+def test_public_evaluation_imports_do_not_load_torch() -> None:
+    subprocess.run([sys.executable, '-c',
+                    'import sys; import training.evaluation; import training.game_evaluation; '
+                    'assert "torch" not in sys.modules'], check=True)
 
 
 class Session:
@@ -84,6 +120,7 @@ class Client:
         self.closed = False
         self.character = ''
         self.seed = ''
+        self.commands: list[dict[str, Any]] = []
 
     def request(self, command: dict[str, Any]) -> dict[str, Any]:
         with self.owner.lock:
@@ -98,6 +135,7 @@ class Client:
                 if self.owner.failure is not None:
                     raise EngineError(self.owner.failure)
             else:
+                self.commands.append(deepcopy(command))
                 self.steps += 1
                 if self.steps == 2:
                     return dict(decision='game_over', victory=self.character == 'IRONCLAD',
@@ -145,6 +183,67 @@ def test_concurrent_engines_share_central_model_and_isolated_generated_history(t
     resumed = run(tmp_path, engines, config)
     assert resumed == report
     assert engines.starts == starts
+
+
+def test_mlx_policy_evaluates_fixture_games_without_changing_training_state(tmp_path: Path) -> None:
+    model = mlx_policy()
+    model.train()
+    before = model.parameter_arrays()
+    key = model.training_key
+    global_key = mlx_global_key()
+    engines = Engines()
+    report = evaluate_games(
+        model, EvaluationConfig(characters=('IRONCLAD',), games_per_character=1, workers=1),
+        engine=Path('fake'), output_dir=tmp_path, checkpoint_identity='mlx-checkpoint',
+        engine_identity='fixture', training_seed_hashes=frozenset(),
+        training_player_groups=frozenset(), engine_factory=engines.create)
+    assert report.complete and report.results[0].actions == 2
+    assert report.results[0].outcome == 'victory'
+    assert model.training and model.weight_version == 0
+    assert model.training_key is key
+    assert all(value is before[name] for name, value in model.parameter_arrays().items())
+    assert bool(mx.array_equal(mlx_global_key(), global_key))
+    assert all(client.closed for client in engines.clients)
+
+
+@pytest.mark.parametrize('precision', ['fp32', 'bf16'])
+def test_mlx_evaluation_precision_and_interruption_preserve_training_checkpoint(
+    tmp_path: Path, precision: str,
+) -> None:
+    model = mlx_policy()
+    # Cover casts in both directions, including restoring BF16 byte identity.
+    model.set_dtype(mx.float32 if precision == 'bf16' else mx.bfloat16)
+    model.mark_updated()
+    before = model.parameter_arrays()
+    training_key = model.training_key
+    python_rng = random.getstate()
+    global_key = mlx_global_key()
+    observed_dtypes: set[mx.Dtype] = set()
+
+    def interrupt(report: EvaluationReport) -> None:
+        random.random()
+        mx.eval(mx.random.uniform())
+        observed_dtypes.update(value.dtype for value in model.parameter_arrays().values())
+        if report.results:
+            assert report.results[0].actions == 2
+            raise KeyboardInterrupt
+
+    engines = Engines()
+    config = EvaluationConfig(characters=('IRONCLAD',), games_per_character=1,
+                              precision='bf16' if precision == 'bf16' else 'fp32', workers=1)
+    with pytest.raises(KeyboardInterrupt):
+        evaluate_games(
+            model, config, engine=Path('fake'), output_dir=tmp_path,
+            checkpoint_identity='checkpoint', engine_identity='fixture',
+            training_seed_hashes=frozenset(), training_player_groups=frozenset(),
+            engine_factory=engines.create, on_progress=interrupt)
+    assert observed_dtypes == {mx.bfloat16 if precision == 'bf16' else mx.float32}
+    assert model.training and model.weight_version == 1
+    assert model.training_key is training_key
+    assert all(value is before[name] for name, value in model.parameter_arrays().items())
+    assert random.getstate() == python_rng
+    assert bool(mx.array_equal(mlx_global_key(), global_key))
+    assert all(client.closed for client in engines.clients)
 
 
 def test_interrupt_persists_completed_games_and_restarts_unfinished_seeds(tmp_path: Path) -> None:

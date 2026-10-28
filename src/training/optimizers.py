@@ -1,70 +1,202 @@
-"""Parameter ownership and schedules for imitation optimizer updates."""
+"""MLX parameter-role ownership and schedules counted by committed updates.
+
+``build_optimizers`` returns one optimizer, including when Muon and AdamW are
+combined. Call its ``update`` once after each successful accumulated gradient.
+Omit frozen leaves from gradients; retain this optimizer across stage changes.
+"""
 
 import argparse
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 
-import torch
+import mlx.core as mx
+from mlx.nn.layers.base import Module
+from mlx.nn.layers.linear import Linear
+from mlx.optimizers.optimizers import MultiOptimizer, Optimizer
+from mlx.optimizers.schedulers import cosine_decay, join_schedules, linear_schedule
+from mlx.utils import tree_flatten
 
-from policy.scene_trace import SceneTracePolicy
+from training.mlx_optimizers import DecoupledMuon, PerParameterAdamW
 
 
-def build_optimizers(model: torch.nn.Module, args: argparse.Namespace, *,
-                     output_heads: Sequence[torch.nn.Module] | None = None,
-                     ) -> list[torch.optim.Optimizer]:
-    """Muon handles hidden linear weights; AdamW handles embeddings and output heads."""
-    parameters = [p for p in model.parameters() if p.requires_grad]
-    if args.optimizer == "adamw":
-        return [torch.optim.AdamW(parameters, lr=args.lr, weight_decay=args.weight_decay)]
-    if not hasattr(torch.optim, "Muon"):
-        raise RuntimeError("Muon requires a PyTorch version with torch.optim.Muon; use uv sync")
-    # Select by module role, not ndim alone: embeddings are also matrices.
+def _number(args: argparse.Namespace, name: str) -> float:
+    value: object = getattr(args, name)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f'{name} must be a finite number')
+    if not math.isfinite(value):
+        raise ValueError(f'{name} must be a finite number')
+    return float(value)
+
+
+def _parameters(model: Module, *, trainable: bool = False) -> list[tuple[str, mx.array]]:
+    leaves: list[tuple[str, mx.array]] = []
+    # MLX returns array trees but does not annotate these methods.
+    tree = (model.trainable_parameters() if trainable else model.parameters())  # type: ignore[no-untyped-call]
+    tree_flatten(tree, destination=leaves)
+    seen: dict[int, str] = {}
+    for name, value in leaves:
+        previous = seen.get(id(value))
+        if previous is not None:
+            raise ValueError(f'shared parameter has duplicate paths: {previous}, {name}')
+        seen[id(value)] = name
+    return leaves
+
+
+def build_optimizers(model: Module, args: argparse.Namespace, *,
+                     output_heads: Sequence[Module] | None = None) -> list[Optimizer]:
+    """Own each parameter once; only hidden Linear weights use Muon.
+
+    Muon requires explicit output Linear modules, or a model-provided
+    ``optimizer_output_heads()``. Ownership includes currently frozen parameters
+    so unfreezing does not require rebuilding the optimizer or losing history.
+    Shared arrays under multiple paths are rejected instead of updated twice.
+    """
+    _parameters(model)
+    learning_rate, decay = _number(args, 'lr'), _number(args, 'weight_decay')
+    if learning_rate < 0 or decay < 0:
+        raise ValueError('learning rate and weight decay must be nonnegative')
+    if args.optimizer == 'adamw':
+        return [PerParameterAdamW(learning_rate, weight_decay=decay)]
+    if args.optimizer != 'muon':
+        raise ValueError(f'unsupported optimizer: {args.optimizer!r}')
     if output_heads is None:
-        if not isinstance(model, SceneTracePolicy):
+        provider = getattr(model, 'optimizer_output_heads', None)
+        if not callable(provider):
             raise TypeError('custom model requires explicit optimizer output heads')
-        output_heads = model.optimizer_output_heads()
-    output_ids = {id(module) for module in output_heads}
-    hidden_ids = {
-        id(module.weight)
-        for module in model.modules()
-        if isinstance(module, torch.nn.Linear) and id(module) not in output_ids
+        output_heads = provider()
+    if not isinstance(output_heads, Sequence) or any(
+            not isinstance(head, Linear) for head in output_heads):
+        raise TypeError('optimizer output heads must be a sequence of Linear modules')
+    modules: list[tuple[str, Module]] = model.named_modules()  # type: ignore[no-untyped-call]
+    module_ids = {id(module) for _, module in modules}
+    output_ids = {id(head) for head in output_heads}
+    if not output_ids <= module_ids:
+        raise ValueError('optimizer output heads must belong to the model')
+    hidden_paths = {
+        f'{name}.weight' if name else 'weight'
+        for name, module in modules if isinstance(module, Linear) and id(module) not in output_ids
     }
-    hidden_ids.update(id(module.in_proj_weight) for module in model.modules()
-                      if isinstance(module, torch.nn.MultiheadAttention)
-                      and module.in_proj_weight is not None)
-    hidden = [p for p in parameters if id(p) in hidden_ids]
-    other = [p for p in parameters if id(p) not in hidden_ids]
-    return [
-        torch.optim.Muon(
-            hidden, lr=args.muon_lr, momentum=args.muon_momentum,
-            weight_decay=args.weight_decay, adjust_lr_fn=args.muon_adjust_lr_fn,
-        ),
-        torch.optim.AdamW(other, lr=args.lr, weight_decay=args.weight_decay),
-    ]
+    muon = DecoupledMuon(_number(args, 'muon_lr'), momentum=_number(args, 'muon_momentum'),
+                         weight_decay=decay, adjust_lr_fn=args.muon_adjust_lr_fn)
+    adamw = PerParameterAdamW(learning_rate, weight_decay=decay)
+    return [MultiOptimizer([muon, adamw], [lambda path, _: path in hidden_paths])]
 
 
-def build_schedulers(optimizers: list[torch.optim.Optimizer], args: argparse.Namespace,
-                     total_steps: int) -> list[torch.optim.lr_scheduler.LRScheduler]:
-    """Native PyTorch schedules, advanced once per completed optimizer update."""
-    if args.lr_schedule == "constant":
-        return []
-    warmup_steps = min(math.ceil(total_steps * args.warmup_ratio), total_steps - 1)
-    schedulers: list[torch.optim.lr_scheduler.LRScheduler] = []
-    for optimizer in optimizers:
-        peak_lr = optimizer.param_groups[0]["lr"]
-        cosine = torch.optim.lr_scheduler.CosineAnnealingLR(
-            optimizer, T_max=total_steps - warmup_steps,
-            eta_min=peak_lr * args.min_lr_ratio,
-        )
-        if warmup_steps:
-            warmup = torch.optim.lr_scheduler.LinearLR(
-                optimizer, start_factor=1 / (warmup_steps + 1),
-                end_factor=1.0, total_iters=warmup_steps,
-            )
-            scheduler: torch.optim.lr_scheduler.LRScheduler = torch.optim.lr_scheduler.SequentialLR(
-                optimizer, schedulers=[warmup, cosine], milestones=[warmup_steps],
-            )
+@dataclass(frozen=True)
+class LearningRateSchedule:
+    """Serializable configuration; ``step`` is the number of completed updates.
+
+    The first update uses step zero. Warmup starts at peak/(warmup+1), reaches
+    peak at ``warmup_steps``, and cosine reaches the floor at ``total_steps``.
+    Native schedules clamp beyond that boundary. Serialize with ``asdict``;
+    optimizer state separately holds the current learning rate and global step.
+    """
+
+    peak: float
+    total_steps: int
+    warmup_steps: int
+    min_lr_ratio: float
+    kind: str = 'cosine'
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.peak) or self.peak < 0:
+            raise ValueError('schedule peak must be finite and nonnegative')
+        if type(self.total_steps) is not int or self.total_steps < 1:
+            raise ValueError('total_steps must be a positive integer')
+        if type(self.warmup_steps) is not int or not 0 <= self.warmup_steps < self.total_steps:
+            raise ValueError('warmup_steps must be in [0, total_steps)')
+        if not math.isfinite(self.min_lr_ratio) or not 0 <= self.min_lr_ratio <= 1:
+            raise ValueError('min_lr_ratio must be in [0, 1]')
+        if self.kind not in {'constant', 'cosine'}:
+            raise ValueError(f'unsupported learning-rate schedule: {self.kind!r}')
+
+    def __call__(self, step: mx.array) -> mx.array:
+        if self.kind == 'constant':
+            return mx.array(self.peak)
+        # Native functions reproduce the former LinearLR/SequentialLR boundary
+        # convention and clamp at the floor instead of restarting the cosine.
+        cosine = cosine_decay(self.peak, self.total_steps - self.warmup_steps,
+                              end=self.peak * self.min_lr_ratio)
+        if not self.warmup_steps:
+            result: mx.array = cosine(step)
+            return result
+        warmup = linear_schedule(self.peak / (self.warmup_steps + 1), self.peak,
+                                 self.warmup_steps)
+        result = join_schedules([warmup, cosine], [self.warmup_steps])(step)
+        return result
+
+
+def _children(optimizers: list[Optimizer]) -> list[Optimizer]:
+    if len(optimizers) != 1:
+        raise ValueError('expected one aggregate optimizer')
+    optimizer = optimizers[0]
+    if isinstance(optimizer, MultiOptimizer):
+        children: list[Optimizer] = optimizer.optimizers
+    else:
+        children = [optimizer]
+    if any(not isinstance(child, (DecoupledMuon, PerParameterAdamW)) for child in children):
+        raise TypeError('expected MLX Muon/AdamW optimizer adapters')
+    return children
+
+
+def build_schedulers(optimizers: list[Optimizer], args: argparse.Namespace,
+                     total_steps: int) -> list[LearningRateSchedule]:
+    """Attach native automatic schedules once, before updates or state restore.
+
+    The returned objects are serializable schedule specifications, with no
+    ``step()`` method. Callers must not advance schedules separately. Each child
+    optimizer evaluates its callable with its saved global step at update time,
+    including during stages where that child has no active gradient leaves.
+    Recreate this configuration before assigning the saved optimizer state.
+    """
+    if type(total_steps) is not int or total_steps < 1:
+        raise ValueError('total_steps must be a positive integer')
+    ratio, minimum = _number(args, 'warmup_ratio'), _number(args, 'min_lr_ratio')
+    if not 0 <= ratio <= 1:
+        raise ValueError('warmup_ratio must be in [0, 1]')
+    if not 0 <= minimum <= 1:
+        raise ValueError('min_lr_ratio must be in [0, 1]')
+    if args.lr_schedule not in {'constant', 'cosine'}:
+        raise ValueError(f'unsupported learning-rate schedule: {args.lr_schedule!r}')
+    children = _children(optimizers)
+    if any(int(child.step) != 0 for child in children):
+        raise ValueError('attach schedules before updates or restoring optimizer state')
+    schedules = [LearningRateSchedule(
+        _number(args, 'muon_lr' if isinstance(child, DecoupledMuon) else 'lr'),
+        total_steps, min(math.ceil(total_steps * ratio), total_steps - 1), minimum,
+        args.lr_schedule) for child in children]
+    for child, schedule in zip(children, schedules, strict=True):
+        # Native MLX exposes callable registration through this helper, whereas
+        # the public learning_rate setter only accepts a scalar/array.
+        child._maybe_schedule('learning_rate', schedule)
+    return schedules
+
+
+def optimizer_groups(model: Module, optimizers: list[Optimizer]) -> list[dict[str, object]]:
+    """Report actual trainable ownership without allocating optimizer leaf state.
+
+    ``parameters`` counts scalar parameters; ``tensors`` counts leaves. Each
+    active leaf belongs to exactly one group. Learning rates are those stored in
+    native optimizer state (the last applied rate after an update).
+    """
+    _parameters(model)
+    leaves = _parameters(model, trainable=True)
+    children = _children(optimizers)
+    groups: list[list[tuple[str, mx.array]]] = [[] for _ in children]
+    optimizer = optimizers[0]
+    for name, value in leaves:
+        if isinstance(optimizer, MultiOptimizer):
+            for index, predicate in enumerate(optimizer.filters):
+                if predicate(name, value):
+                    groups[index].append((name, value))
+                    break
+            else:
+                raise ValueError(f'parameter has no optimizer owner: {name}')
         else:
-            scheduler = cosine
-        schedulers.append(scheduler)
-    return schedulers
+            groups[0].append((name, value))
+    return [dict(name='muon' if isinstance(child, DecoupledMuon) else 'adamw',
+                 parameters=sum(value.size for _, value in group), tensors=len(group),
+                 learning_rate=float(child.learning_rate),
+                 parameter_names=tuple(name for name, _ in group))
+            for child, group in zip(children, groups, strict=True)]
