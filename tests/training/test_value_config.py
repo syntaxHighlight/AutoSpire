@@ -1,6 +1,5 @@
-"""The joint objective exposes validated value-loss kinds and weights."""
+"""Shared MC/IQL loss weights and advantage bounds retain their public configuration."""
 
-import json
 from pathlib import Path
 
 import pytest
@@ -8,60 +7,28 @@ import pytest
 from training.config import parse_args, resolved_config
 
 
-def test_value_weight_defaults_to_one_and_roundtrips_yaml(tmp_path: Path) -> None:
-    assert parse_args(['--set', f'data.dataset={tmp_path}']).value_loss_weight == 1.0
-    config = tmp_path / 'training.yaml'
-    config.write_text('training:\n  value_loss_weight: 0.25\n')
-    args = parse_args(['--config', str(config), '--set', f'data.dataset={tmp_path}'])
-    assert args.value_loss_weight == 0.25
-    assert resolved_config(args)['training']['loss']['value_weight'] == 0.25
-    assert parse_args(['--config', str(config), '--set', f'data.dataset={tmp_path}',
-                       '--set', 'training.loss.value_weight=0']).value_loss_weight == 0
+def test_loss_weights_and_advantage_settings_roundtrip(tmp_path: Path) -> None:
+    args = parse_args(['--set', f'data.dataset={tmp_path}',
+                       '--set', 'training.loss.value_weight=0.25',
+                       '--set', 'training.loss.q_weight=0.5',
+                       '--set', 'training.loss.flow_weight=0',
+                       '--set', 'training.advantage.temperature=2',
+                       '--set', 'training.advantage.min_weight=0.1',
+                       '--set', 'training.advantage.max_weight=8'])
+    assert resolved_config(args)['training']['loss'] == {
+        'value_weight': .25, 'q_weight': .5, 'flow_weight': 0}
+    assert resolved_config(args)['training']['advantage'] == {
+        'temperature': 2, 'min_weight': .1, 'max_weight': 8}
 
 
-@pytest.mark.parametrize('weight', ['-1', 'nan', 'inf'])
-def test_invalid_value_weight_is_rejected(tmp_path: Path, weight: str) -> None:
-    with pytest.raises(SystemExit):
-        parse_args(['--set', f'data.dataset={tmp_path}',
-            '--set', f'training.loss.value_weight={weight}'])
-
-
-def test_value_loss_kind_defaults_to_huber(tmp_path: Path) -> None:
-    args = parse_args(['--set', f'data.dataset={tmp_path}'])
-    assert args.value_loss_kind == 'huber'
-    assert resolved_config(args)['training']['loss']['value_kind'] == 'huber'
-
-
-@pytest.mark.parametrize('document', [
-    'training:\n  loss:\n    value_kind: mse\n',
-    'training:\n  value_loss_kind: mse\n',
+@pytest.mark.parametrize('assignment', [
+    'training.loss.value_weight=-1', 'training.loss.value_weight=.nan',
+    'training.loss.q_weight=.inf', 'training.loss.flow_weight=-1',
+    'training.advantage.temperature=0', 'training.advantage.min_weight=0',
+    'training.advantage.min_weight=2', 'training.advantage.max_weight=0.5',
+    'training.loss.value_kind=huber', 'training.advantage.enabled=true',
+    'training.advantage.warmup_epochs=1', 'training.advantage.ramp_epochs=1',
 ])
-def test_value_loss_kind_roundtrips_yaml_and_cli_overrides(
-    tmp_path: Path, document: str,
-) -> None:
-    config = tmp_path / 'value-kind.yaml'
-    config.write_text(document)
-    args = parse_args(['--config', str(config), '--set', f'data.dataset={tmp_path}'])
-    assert args.value_loss_kind == 'mse'
-    exported = resolved_config(args)
-    assert exported['training']['loss']['value_kind'] == 'mse'
-    config.write_text(json.dumps(exported))
-    assert resolved_config(parse_args(['--config', str(config)])) == exported
-    args = parse_args(['--config', str(config), '--set', 'training.loss.value_kind=huber'])
-    assert args.value_loss_kind == 'huber'
-
-
-@pytest.mark.parametrize('kind', ['mae', 'MSE', 'false', '1', 'null', '[]'])
-@pytest.mark.parametrize('source', ['yaml', 'cli'])
-def test_invalid_value_loss_kind_is_rejected(
-    tmp_path: Path, kind: str, source: str,
-) -> None:
-    options = ['--set', f'data.dataset={tmp_path}']
-    if source == 'yaml':
-        config = tmp_path / 'invalid-value-kind.yaml'
-        config.write_text(f'training:\n  loss:\n    value_kind: {kind}\n')
-        options.extend(['--config', str(config)])
-    else:
-        options.extend(['--set', f'training.loss.value_kind={kind}'])
+def test_invalid_or_obsolete_value_settings_rejected(tmp_path: Path, assignment: str) -> None:
     with pytest.raises(SystemExit):
-        parse_args(options)
+        parse_args(['--set', f'data.dataset={tmp_path}', '--set', assignment])
