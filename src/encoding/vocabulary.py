@@ -305,5 +305,3 @@ class Vocabulary:
             {key: tuple(sorted(values)) for key, values in sorted(categories.items())},
             tuple(sorted(relations)),
         )
-
-
