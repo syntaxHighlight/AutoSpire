@@ -13,7 +13,7 @@ type UpdateDetails = dict[str, float | int]
 
 
 def synchronize(device: str) -> None:
-    if device not in {'cpu', 'gpu', 'mps'}:
+    if device not in {'cpu', 'gpu'}:
         raise ValueError(f'unsupported MLX device: {device}')
     import mlx.core as mx
 
@@ -135,7 +135,7 @@ def measure_memory(run: Callable[[], UpdateDetails], *, device: str,
     synchronize(device)
     rss_before = _rss()
     result: dict[str, Any] = dict(status='complete', diagnostic_updates=1, included_in_timing=False)
-    if device in {'gpu', 'mps'}:
+    if device in {'gpu'}:
         import mlx.core as mx
 
         mx.reset_peak_memory()

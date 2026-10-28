@@ -363,7 +363,7 @@ class MLXPolicy(Module):
         scenes = self.scene.encode_many([step.array_scene for step in steps],
                                         [step.space.structure.references for step in steps],
                                         max_scenes=self.scene_batch_size,
-                                        entity_slots=self.scene_entity_slots)
+                                        entity_slots=self.scene_entity_slots, recompute=recompute)
         layouts = [ActionLayout.from_structure(step.space.structure, scene.crystal)
                    for step, scene in zip(steps, scenes, strict=True)]
         action_indices: list[int] = []

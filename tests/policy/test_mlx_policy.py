@@ -112,9 +112,11 @@ def test_nested_attachments_update_only_their_subject_and_never_become_action_ob
     assert not np.allclose(np.array(first.objects[first.references.index(player)]),
                            np.array(second.objects[second.references.index(player)]))
     card = next(entity.ref for entity in observation.entities if entity.entity_type == 'card')
-    np.testing.assert_array_equal(np.array(first.objects[first.references.index(card)]),
-                                  np.array(second.objects[second.references.index(card)]))
+    # Batched floating-point reductions can differ below 1e-6 without adding
+    # a dependency from another subject's changed attachment.
+    np.testing.assert_allclose(np.array(first.objects[first.references.index(card)]),
+                               np.array(second.objects[second.references.index(card)]), atol=2e-6, rtol=2e-6)
     without_ownership = replace(observation, relations=tuple(
         edge for edge in observation.relations if edge.kind != 'owned_by'))
     third = model.decision_features(without_ownership, step.space).scene
-    np.testing.assert_array_equal(np.array(first.summary), np.array(third.summary))
+    np.testing.assert_allclose(np.array(first.summary), np.array(third.summary), atol=2e-6, rtol=2e-6)

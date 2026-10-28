@@ -180,45 +180,66 @@ class EntityFieldEncoder(Module):
         Exact CPU transport arrays are converted at this boundary; no foreign
         autodiff graph enters encoding.
         """
-        from encoding.arrays import ArrayDecimal
+        return self.encode_arrays_many([scene])[0]
 
-        if scene.vocabulary_fingerprint != self._vocabulary.fingerprint():
-            raise ProtocolError('array vocabulary does not match MLX fields')
-        prepared: dict[str, tuple[mx.array, mx.array, mx.array]] = {}
-        for kind, group in scene.groups.items():
-            layout = LAYOUTS[kind]
-            values, statuses = [], []
-            for field in layout.numbers:
-                number = group.numbers[field]
-                statuses.append(np.asarray(number.status))
-                if isinstance(number, ArrayDecimal):
-                    # Round the exact decimal once, as float(Decimal) does on
-                    # raw observations. Floating limb arithmetic can round to
-                    # the opposite side of a float32 midpoint.
-                    magnitude = np.array([
-                        float(f'{"-" if sign == 0 else ""}{int(high) * 10**15 + int(low)}e-{int(scale)}')
-                        for (low, high), sign, scale in zip(number.coefficient, number.sign,
-                                                          number.scale, strict=True)
-                    ], dtype=np.float64)
-                else:
-                    magnitude = np.asarray(number.values).astype(np.float64)
-                values.append(magnitude)
-            count = len(group.locations)
-            prepared[kind] = (
-                mx.array(np.asarray(group.categories).astype(np.int32)),
-                mx.array(np.stack(values, axis=-1).astype(np.float32)) if values else
-                mx.zeros((count, 0)),
-                mx.array(np.stack(statuses, axis=-1).astype(np.int32)) if statuses else
-                mx.zeros((count, 0), dtype=mx.int32))
-        act = None
-        if 'context' in prepared:
-            _, context_values, context_statuses = prepared['context']
-            if context_values.shape[0] == 1:
-                index = LAYOUTS['context'].numbers.index('act')
-                act = (context_values[:, index], context_statuses[:, index])
+    def encode_arrays_many(self, scenes: Sequence['ArraySceneInput']) -> tuple[mx.array, ...]:
+        """Batch each typed field across scenes, preserving every original row and Act."""
+        from encoding.arrays import ArrayDecimal, ArrayGroup, ArrayNumber
+
+        offsets: list[int] = []
+        count = 0
+        for scene in scenes:
+            if scene.vocabulary_fingerprint != self._vocabulary.fingerprint():
+                raise ProtocolError('array vocabulary does not match MLX fields')
+            offsets.append(count)
+            count += len(scene.references)
+        groups: dict[str, list[tuple[int, ArrayGroup]]] = {}
+        for index, scene in enumerate(scenes):
+            for kind, group in scene.groups.items():
+                groups.setdefault(kind, []).append((index, group))
         rows: list[mx.array] = []
         locations: list[int] = []
-        for kind, group in scene.groups.items():
-            rows.append(self._encode_group(kind, *prepared[kind], act))
-            locations.extend(int(index) for index in np.asarray(group.locations))
-        return self._restore(rows, locations, len(scene.references), self.dimension)
+        for kind, selected in groups.items():
+            layout = LAYOUTS[kind]
+            categories = np.concatenate([group.categories for _, group in selected]).astype(np.int32)
+            values, statuses = [], []
+            for field in layout.numbers:
+                field_values, field_statuses = [], []
+                for _, group in selected:
+                    number = group.numbers[field]
+                    field_statuses.append(np.asarray(number.status))
+                    if isinstance(number, ArrayDecimal):
+                        # Match float(Decimal) before the single float32 rounding;
+                        # separate limb arithmetic can cross a rounding midpoint.
+                        field_values.append(np.array([
+                            float(f'{"-" if sign == 0 else ""}{int(high) * 10**15 + int(low)}e-{int(scale)}')
+                            for (low, high), sign, scale in zip(number.coefficient, number.sign,
+                                                              number.scale, strict=True)
+                        ], dtype=np.float64))
+                    else:
+                        field_values.append(np.asarray(number.values).astype(np.float64))
+                values.append(np.concatenate(field_values))
+                statuses.append(np.concatenate(field_statuses))
+            size = len(categories)
+            act = None
+            if kind == 'map_node':
+                act_values, act_statuses = [], []
+                for index, group in selected:
+                    context = scenes[index].groups.get('context')
+                    if context is None or len(context.locations) != 1:
+                        raise ProtocolError('map coordinates require one current Act context')
+                    number = context.numbers['act']
+                    if not isinstance(number, ArrayNumber):
+                        raise ProtocolError('map Act must be an integer')
+                    act_values.extend([int(number.values[0])] * len(group.locations))
+                    act_statuses.extend([int(number.status[0])] * len(group.locations))
+                act = mx.array(act_values, dtype=mx.float32), mx.array(act_statuses, dtype=mx.int32)
+            rows.append(self._encode_group(kind, mx.array(categories),
+                mx.array(np.stack(values, axis=-1).astype(np.float32)) if values else mx.zeros((size, 0)),
+                mx.array(np.stack(statuses, axis=-1).astype(np.int32)) if statuses else
+                mx.zeros((size, 0), dtype=mx.int32), act))
+            locations.extend(offsets[index] + int(location) for index, group in selected
+                             for location in group.locations)
+        restored = self._restore(rows, locations, count, self.dimension)
+        return tuple(restored[offset:offset + len(scene.references)]
+                     for offset, scene in zip(offsets, scenes, strict=True))

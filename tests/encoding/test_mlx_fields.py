@@ -94,3 +94,29 @@ def test_exact_decimal_rounding_matches_raw_and_archived_fields() -> None:
     arrays = ArraySceneInput.from_scene(scene, vocabulary)
     np.testing.assert_array_equal(np.asarray(model.encode_arrays(arrays)),
                                   np.asarray(model(scene.all_entities)))
+
+
+def test_batched_archives_preserve_separate_act_context_and_field_gradients() -> None:
+    from encoding.arrays import ArraySceneInput
+    from encoding.scene_input import SceneInputAdapter
+    from tests.encoding.test_array_inputs import observation
+
+    first = observation('map')
+    second = replace(first, entities=tuple(
+        replace(entity, numbers={**entity.numbers, 'act': Number(3)})
+        if entity.entity_type == 'context' else entity for entity in first.entities))
+    vocabulary = Vocabulary.from_observations((first, second))
+    scenes = [SceneInputAdapter().encode(item) for item in (first, second)]
+    arrays = [ArraySceneInput.from_scene(scene, vocabulary) for scene in scenes]
+    model = EntityFieldEncoder(vocabulary, dimension=16)
+    expected = [model(scene.all_entities) for scene in scenes]
+    actual = model.encode_arrays_many(arrays)
+    for left, right in zip(actual, expected, strict=True):
+        np.testing.assert_allclose(np.asarray(left), np.asarray(right), atol=2e-6, rtol=2e-6)
+    _, direct = nn.value_and_grad(model, lambda m: sum((m(scene.all_entities).square().sum()
+        for scene in scenes), mx.array(0.)))(model)
+    _, batched = nn.value_and_grad(model, lambda m: sum((value.square().sum()
+        for value in m.encode_arrays_many(arrays)), mx.array(0.)))(model)
+    for (name, left), (other, right) in zip(tree_flatten(direct), tree_flatten(batched), strict=True):
+        assert name == other
+        np.testing.assert_allclose(np.asarray(left), np.asarray(right), atol=3e-5, rtol=3e-5)
