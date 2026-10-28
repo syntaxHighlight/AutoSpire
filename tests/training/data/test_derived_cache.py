@@ -230,3 +230,22 @@ def test_explicit_format_or_algorithm_bump_invalidates_existing_inputs(
     with pytest.raises(ValueError, match='binding mismatch'):
         decode_derived_trajectory(content, entry)
     assert path.read_bytes() == content
+
+
+def test_selection_semantics_roundtrip_through_raw_and_derived_inputs(tmp_path: Path) -> None:
+    trajectory = _trajectories()[1][1:]
+    step = trajectory[0]
+    assert step.space.selection is not None
+    selection = replace(step.space.selection, selection_order='unordered')
+    space = replace(step.space, selection=selection)
+    trajectory = (replace(step, space=space),)
+    entry = _persist(tmp_path, trajectory)
+    raw = read_trajectory(tmp_path, entry)
+    assert raw[0].structure.selection_order == 'unordered'
+    assert prepare_derived_trajectory(tmp_path, entry)
+    restored = read_trajectory(tmp_path, entry)
+    assert restored[0].structure.selection_order == 'unordered'
+    assert restored[0].space.selection == selection
+    assert restored[0].action is not None
+    assert restored[0].space.command(restored[0].action, revision=space.revision) == (
+        raw[0].space.command(raw[0].action, revision=space.revision))

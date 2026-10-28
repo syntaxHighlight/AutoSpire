@@ -155,3 +155,17 @@ def test_all_protocol_fixture_legal_commands_roundtrip_even_without_demonstratio
     for path in (Path(__file__).parents[2] / "fixtures").rglob("*.json"):
         visit(json.loads(path.read_text()))
     assert checked > 100
+
+
+def test_unordered_native_input_is_accepted_and_normalized_without_weakening_legality() -> None:
+    from game.actions import CardSelection
+
+    space = ActionSpace('set', {}, CardSelection(
+        {'a': 10, 'z': 2}, 2, 2, True, selection_order='unordered'))
+    command = {'cmd': 'action', 'action': 'select_cards', 'args': {'indices': '10,2'}}
+    assert space.tokens(command, revision='set') == ('select_cards', 'z', 'a', 'finish')
+    for indices in ('10,10', '10', '99,2'):
+        with pytest.raises(ProtocolError):
+            space.tokens({**command, 'args': {'indices': indices}}, revision='set')
+    assert space.tokens({**command, 'args': {'indices': ''}}, revision='set') == (
+        'select_cards', 'finish')

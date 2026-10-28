@@ -27,6 +27,7 @@ from encoding.map_input import CachedMapInput, MapNode, MapVersion
 from encoding.tensors import LAYOUTS, Vocabulary
 from game.action_structure import ActionStructure, DemonstrationPath, _Node
 from game.actions import ActionSpace, CardSelection
+from game.selection_order import SELECTION_ORDER_SCHEMA, selection_order
 from policy.scene_trace import ArrayTraceStep
 
 if TYPE_CHECKING:
@@ -36,8 +37,8 @@ if TYPE_CHECKING:
 # algorithm version when deterministic input semantics change (ID remapping,
 # demonstrations, map versions or retained layouts). Model execution and cache
 # I/O refactors do not change these inputs and require no version bump.
-DERIVED_SCHEMA = 'autospire-training-derived-v2'
-DERIVED_ALGORITHM_VERSION = 'autospire-training-inputs-v1'
+DERIVED_SCHEMA = 'autospire-training-derived-v3'
+DERIVED_ALGORITHM_VERSION = 'autospire-training-inputs-v2-selection-order'
 
 
 def algorithm_fingerprint() -> str:
@@ -162,7 +163,7 @@ class _Scenes:
 def _structure_record(structure: ActionStructure) -> list[object]:
     return [structure.revision, [[node.edges, node.command] for node in structure.nodes],
             structure.commands, structure.terminal, structure.candidates,
-            structure.minimum, structure.maximum, structure.cancelable]
+            structure.minimum, structure.maximum, structure.cancelable, structure.selection_order]
 
 
 def encode_derived_trajectory(steps: Sequence[ArrayTraceStep], entry: CacheEntry) -> bytes:
@@ -236,7 +237,8 @@ def _read_scene(value: object, tensors: list[Tensor | None], groups: list[ArrayG
 
 
 def _read_structure(value: object) -> ActionStructure:
-    revision, raw_nodes, raw_commands, terminal, candidates, minimum, maximum, cancelable = _list(value)
+    (revision, raw_nodes, raw_commands, terminal, candidates, minimum, maximum,
+     cancelable, order) = _list(value)
     if type(terminal) is not bool or type(cancelable) is not bool:
         raise ValueError('invalid derived action flags')
     nodes = []
@@ -249,7 +251,9 @@ def _read_structure(value: object) -> ActionStructure:
     selection = None if candidates is None else tuple((_string(ref), _int(index))
         for ref, index in (_list(item) for item in _list(candidates)))
     return ActionStructure(_string(revision), tuple(nodes), commands, terminal,
-                           selection, _int(minimum), _int(maximum), cancelable)
+                           selection, _int(minimum), _int(maximum), cancelable,
+                           selection_order({'selection_order_schema': SELECTION_ORDER_SCHEMA,
+                                            'selection_order': order}))
 
 
 def _read_version(value: object) -> MapVersion:
@@ -306,7 +310,8 @@ def decode_derived_trajectory(raw: bytes, entry: CacheEntry) -> tuple[ArrayTrace
             scene = scenes[_int(scene_id)]
             structure = _read_structure(raw_structure)
             selection = None if structure.candidates is None else CardSelection(
-                dict(structure.candidates), structure.minimum, structure.maximum, structure.cancelable)
+                dict(structure.candidates), structure.minimum, structure.maximum, structure.cancelable,
+                structure.selection_order)
             commands = {_strings(tokens): _dict(command) for tokens, command in (
                 _list(item) for item in _list(raw_commands))}
             space = ActionSpace(structure.revision, commands, selection, structure.terminal)

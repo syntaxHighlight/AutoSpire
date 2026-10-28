@@ -134,3 +134,19 @@ def test_supervised_update_learns_source_dependent_targets_and_action_history() 
                        for i, source in enumerate((first, second))]
     assert [scores.tokens[0][int(scores.logits[0].argmax())] for scores in conditioned] == [
         target, other_target]
+
+
+def test_complete_action_binds_public_selection_order_without_learning_wire_permutations() -> None:
+    from game.actions import ActionSpace, CardSelection
+    from policy.complete_action import CompleteAction
+
+    unordered = ActionSpace('set', {}, CardSelection(
+        {'a': 10, 'z': 2}, 0, 2, selection_order='unordered')).structure
+    left = CompleteAction.from_tokens(('select_cards', 'a', 'z', 'finish'), unordered)
+    right = CompleteAction.from_tokens(('select_cards', 'z', 'a', 'finish'), unordered)
+    assert left == right
+    assert left.selection_order == 'unordered'
+    assert left.selected == ('z', 'a')
+    unknown = ActionSpace('sequence', {}, CardSelection({'a': 10, 'z': 2}, 0, 2)).structure
+    assert CompleteAction.from_tokens(('select_cards', 'a', 'z', 'finish'), unknown) != (
+        CompleteAction.from_tokens(('select_cards', 'z', 'a', 'finish'), unknown))

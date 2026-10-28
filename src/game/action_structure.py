@@ -11,12 +11,13 @@ from functools import cached_property
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+from game.selection_order import SELECTION_ORDER_SCHEMA, SelectionOrder
 from game.wire import ProtocolError
 
 if TYPE_CHECKING:
     from game.actions import ActionSpace
 
-ACTION_STRUCTURE_SCHEMA = 'autospire-action-structure-v1'
+ACTION_STRUCTURE_SCHEMA = 'autospire-action-structure-v2'
 ACTION_SYMBOLS = (
     'buy_card', 'buy_potion', 'buy_relic', 'choose_option', 'discard_potion',
     'end_turn', 'finish', 'leave_room', 'leave_rewards', 'take_reward', 'skip_reward',
@@ -72,6 +73,7 @@ class ActionStructure:
     minimum: int = 0
     maximum: int = 0
     cancelable: bool = False
+    selection_order: SelectionOrder = 'unknown'
 
     @cached_property
     def references(self) -> tuple[str, ...]:
@@ -191,12 +193,19 @@ class ActionStructure:
                 raise ProtocolError('incomplete action prefix')
             indices = dict(self.candidates)
             return {'cmd': 'action', 'action': 'select_cards',
-                    'args': {'indices': ','.join(str(indices[ref]) for ref in cursor.selected)}}
+                    'args': {'indices': ','.join(
+                        str(indices[ref]) for ref in self.canonical_selected(cursor.selected))}}
         command = self.nodes[cursor.node].command
         if command is None:
             raise ProtocolError('incomplete action prefix')
         result: dict[str, Any] = json.loads(self.commands[command][1])
         return result
+
+    def canonical_selected(self, selected: tuple[str, ...]) -> tuple[str, ...]:
+        """Use native indices only as the wire order for a proven unordered set."""
+        if self.selection_order == 'unordered':
+            return tuple(sorted(selected, key=self._candidate_indices.__getitem__))
+        return selected
 
     def align_demonstration(self, action: tuple[str, ...]) -> DemonstrationPath:
         cursor = self.start()
@@ -228,20 +237,27 @@ class ActionStructure:
                 'selection': None if self.candidates is None else {
                     'candidates': [{'ref': ref, 'index': index} for ref, index in self.candidates],
                     'min_select': self.minimum, 'max_select': self.maximum,
-                    'cancelable': self.cancelable}}
+                    'cancelable': self.cancelable,
+                    'selection_order_schema': SELECTION_ORDER_SCHEMA,
+                    'selection_order': self.selection_order}}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> 'ActionStructure':
         from game.actions import CardSelection
 
         try:
-            if data['schema'] != ACTION_STRUCTURE_SCHEMA:
+            legacy = data['schema'] == 'autospire-action-structure-v1'
+            if data['schema'] != ACTION_STRUCTURE_SCHEMA and not legacy:
                 raise ProtocolError('unsupported action structure schema')
             entries = data['commands']
             commands = {tuple(entry['tokens']): entry['command'] for entry in entries}
             if len(commands) != len(entries):
                 raise ProtocolError('duplicate action sequence')
-            selection = None if data['selection'] is None else CardSelection.parse(data['selection'])
+            raw_selection = data['selection']
+            if legacy and raw_selection is not None:
+                raw_selection = {key: value for key, value in raw_selection.items()
+                                 if key not in {'selection_order', 'selection_order_schema'}}
+            selection = None if raw_selection is None else CardSelection.parse(raw_selection)
             revision, terminal = data['revision'], data['terminal']
             if not isinstance(revision, str) or not revision or type(terminal) is not bool:
                 raise ProtocolError('invalid action structure identity')
@@ -265,9 +281,16 @@ class ActionStructure:
                 None if selection is None else tuple(sorted(selection.candidates.items())),
                 0 if selection is None else selection.minimum,
                 0 if selection is None else selection.maximum,
-                False if selection is None else selection.cancelable)
+                False if selection is None else selection.cancelable,
+                'unknown' if selection is None else selection.selection_order)
             result._validate_loaded()
-            if result.to_dict() != data:
+            canonical = result.to_dict()
+            if legacy:
+                canonical['schema'] = data['schema']
+                if canonical['selection'] is not None:
+                    canonical['selection'].pop('selection_order')
+                    canonical['selection'].pop('selection_order_schema')
+            if canonical != data:
                 raise ProtocolError('action structure is not canonical')
             return result
         except (KeyError, TypeError, ValueError, AttributeError) as error:
@@ -339,12 +362,14 @@ def build_action_structure(space: 'ActionSpace') -> ActionStructure:
                            for ref, index in selection.candidates.items()],
             'min_select': selection.minimum, 'max_select': selection.maximum,
             'cancelable': selection.cancelable,
+            'selection_order_schema': SELECTION_ORDER_SCHEMA,
+            'selection_order': selection.selection_order,
         })
         if any(ref in ACTION_SYMBOLS for ref in checked.candidates):
             raise ProtocolError('selection candidate conflicts with action symbol')
         return ActionStructure(space.revision, (), (), candidates=tuple(sorted(
             checked.candidates.items())), minimum=checked.minimum, maximum=checked.maximum,
-            cancelable=checked.cancelable)
+            cancelable=checked.cancelable, selection_order=checked.selection_order)
     edges: list[dict[str, int]] = [{}]
     endings: dict[int, int] = {}
     commands: list[tuple[tuple[str, ...], str]] = []

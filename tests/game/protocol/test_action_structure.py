@@ -139,3 +139,62 @@ def test_demonstration_alignment_reports_the_action_position(
         'cmd': 'action', 'action': 'play_card', 'args': {'card_index': 0}}}))
     with pytest.raises(ProtocolError, match=rf'{reason}.*action position {position}'):
         structure.align_demonstration(action)
+
+
+def test_explicit_unordered_selection_uses_native_indices_and_survives_serialization() -> None:
+    from game.selection_order import SELECTION_ORDER_SCHEMA
+
+    raw = fixture()['before']
+    raw['decision'] = 'card_select'
+    raw['autospire']['legal_actions'] = []
+    raw['autospire']['prompt'] = {
+        'kind': 'card_select', 'min_select': 0, 'max_select': 2,
+        'selection_order': 'unordered', 'selection_order_schema': SELECTION_ORDER_SCHEMA,
+        'candidates': [{'ref': 'a', 'index': 10}, {'ref': 'z', 'index': 2}],
+    }
+    space = ActionSpace.from_response(raw)
+    command = space.command(('select_cards', 'a', 'z', 'finish'), revision=space.revision)
+    assert command['args'] == {'indices': '2,10'}
+    assert space.tokens(command, revision=space.revision) == ('select_cards', 'z', 'a', 'finish')
+    assert space.structure.selection_order == 'unordered'
+    raw['autospire']['prompt']['candidates'].reverse()
+    reordered = ActionSpace.from_response(raw)
+    assert reordered.command(('select_cards', 'z', 'a', 'finish'), revision=space.revision) == command
+    restored = ActionSpace.from_structure(ActionStructure.from_dict(space.structure.to_dict()))
+    assert restored.selection is not None and restored.selection.selection_order == 'unordered'
+    assert restored.command(('select_cards', 'z', 'a', 'finish'), revision=space.revision) == command
+
+
+@pytest.mark.parametrize('order', ['ordered', 'unknown'])
+def test_sequence_selection_preserves_demonstration_order_and_legacy_is_unknown(order: str) -> None:
+    from game.selection_order import SELECTION_ORDER_SCHEMA
+
+    raw = fixture()['before']
+    raw['decision'] = 'card_select'
+    raw['autospire']['legal_actions'] = []
+    raw['autospire']['prompt'] = {
+        'kind': 'card_select', 'min_select': 2, 'max_select': 2,
+        'selection_order': order, 'selection_order_schema': SELECTION_ORDER_SCHEMA,
+        'candidates': [{'ref': 'a', 'index': 10}, {'ref': 'z', 'index': 2}],
+    }
+    space = ActionSpace.from_response(raw)
+    assert space.command(('select_cards', 'a', 'z', 'finish'), revision=space.revision)[
+        'args'] == {'indices': '10,2'}
+    legacy = space.structure.to_dict()
+    legacy['schema'] = 'autospire-action-structure-v1'
+    legacy['selection'].pop('selection_order')
+    legacy['selection'].pop('selection_order_schema')
+    assert ActionStructure.from_dict(legacy).selection_order == 'unknown'
+
+
+@pytest.mark.parametrize('metadata', [
+    {'selection_order_schema': None, 'selection_order': None},
+    {'selection_order': 'unordered'},
+    {'selection_order_schema': 'future', 'selection_order': 'unordered'},
+    {'selection_order_schema': 'autospire-selection-order-v1', 'selection_order': 'guess'},
+])
+def test_selection_rejects_unversioned_or_invalid_semantics(metadata: dict[str, object]) -> None:
+    from game.actions import CardSelection
+
+    with pytest.raises(ProtocolError, match='selection order'):
+        CardSelection.parse({'candidates': [], 'min_select': 0, 'max_select': 0, **metadata})
