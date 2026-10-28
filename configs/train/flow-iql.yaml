@@ -24,8 +24,7 @@ model:
     heads: 8
     layers: 2
     steps: 16
-    beam_width: 8
-    schedule: linear
+    beam_width: 32
   limits:
     decisions: 32768 # 决策覆盖上限；T 个决策对应 2T−1 个 Trace 位置。
 runtime:

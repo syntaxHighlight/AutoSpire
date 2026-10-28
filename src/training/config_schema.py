@@ -9,7 +9,6 @@ CANONICAL_FIELDS: dict[str, tuple[str, type]] = {
     'model.flow.layers': ('flow_layers', int),
     'model.flow.steps': ('flow_steps', int),
     'model.flow.beam_width': ('flow_beam_width', int),
-    'model.flow.schedule': ('flow_schedule', str),
     'data.transitions': ('transition_sidecar', str),
     'training.stages.bc_epochs': ('bc_epochs', int),
     'training.stages.mc_epochs': ('mc_epochs', int),
@@ -100,8 +99,7 @@ CANONICAL_FIELDS: dict[str, tuple[str, type]] = {
 CONFIG_DEFAULTS: dict[str, object] = {
     'flow_layers': MODEL_DEFAULTS.flow_layers,
     'flow_steps': MODEL_DEFAULTS.flow_steps,
-    'flow_beam_width': 8,
-    'flow_schedule': 'linear',
+    'flow_beam_width': MODEL_DEFAULTS.flow_beam_width,
     'transition_sidecar': '',
     'bc_epochs': 4,
     'mc_epochs': 1,
@@ -190,7 +188,6 @@ CONFIG_DEFAULTS: dict[str, object] = {
 }
 
 ENUMS = {
-    'flow_schedule': ('linear',),
     'optimizer': ('adamw', 'muon'),
     'muon_adjust_lr_fn': ('original', 'match_rms_adamw'),
     'lr_schedule': ('constant', 'cosine'),

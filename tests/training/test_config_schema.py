@@ -18,6 +18,7 @@ def test_defaults_match_the_shared_mlx_model_and_native_execution(tmp_path: Path
         model.trace_dimension, model.trace_layers, model.trace_loops, model.max_decisions)
     assert (args.flow_dimension, args.flow_heads, args.flow_layers, args.flow_steps) == (
         model.flow_dimension, model.flow_heads, model.flow_layers, model.flow_steps)
+    assert args.flow_beam_width == model.flow_beam_width
     assert (args.gdn_chunk_size, args.recompute) == (64, True)
     assert (args.scene_batch_size, args.scene_entity_slots) == (32, 8192)
     exported = resolved_config(args)
@@ -41,12 +42,20 @@ def test_defaults_match_the_shared_mlx_model_and_native_execution(tmp_path: Path
     'training.epochs=4', 'runtime.scene_attention=tilelang',
     'runtime.mps.fast_math=false', 'runtime.cpu_threads=4',
     'runtime.compile_targets=[scene]', 'runtime.inference_cache_directory=cache',
+    'model.flow.schedule=linear',
 ])
 def test_obsolete_architecture_and_framework_settings_are_rejected(
     tmp_path: Path, assignment: str,
 ) -> None:
     with pytest.raises(SystemExit):
         parse_args(['--set', f'data.dataset={tmp_path}', '--set', assignment])
+
+
+def test_fixed_flow_schedule_is_rejected_in_yaml(tmp_path: Path) -> None:
+    path = tmp_path / 'obsolete.yaml'
+    path.write_text('model:\n  flow:\n    schedule: linear\n')
+    with pytest.raises(ValueError, match='Unknown configuration field: model.flow.schedule'):
+        load_config(path)
 
 
 @pytest.mark.parametrize('document', [
@@ -108,5 +117,6 @@ def test_default_preset_selects_one_native_model_and_preserves_training_controls
     assert (args.bc_epochs, args.mc_epochs, args.joint_epochs) == (4, 1, 4)
     assert (args.batch_tokens, args.accumulation_tokens, args.max_decisions) == (8192, 8192, 32768)
     assert (args.trace_width, args.heads, args.summary_queries, args.query_layers) == (768, 8, 4, 2)
+    assert args.flow_beam_width == 32
     assert args.transition_sidecar.endswith('transitions-v1.json')
     assert args.validation_fraction == .05 and args.eval_workers == 32
