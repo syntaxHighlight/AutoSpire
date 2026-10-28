@@ -36,5 +36,3 @@ def decimal_components(value: int | Decimal) -> tuple[int, int, int]:
     if not 0 <= -exponent <= 28 or coefficient >= 2**96:
         raise ValueError("decimal outside source range")
     return coefficient, 1 if coefficient == 0 else 0 if sign else 2, -exponent
-
-
