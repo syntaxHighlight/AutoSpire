@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
+import mlx.core as mx
 import pytest
 import torch
 
@@ -107,7 +108,7 @@ def test_cold_warmup_and_formal_timing_semantics(
     assert timing['seconds_median'] == sum(samples) / len(samples)
 
 
-def test_mps_sampler_reports_real_gaps_and_errors_without_affecting_timing(
+def test_mlx_sampler_reports_real_gaps_and_errors_without_affecting_timing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(resource_measurement, 'synchronize', lambda device: None)
@@ -121,28 +122,30 @@ def test_mps_sampler_reports_real_gaps_and_errors_without_affecting_timing(
             sampled.set()
         return allocations * 10
 
-    monkeypatch.setattr(torch.mps, 'current_allocated_memory', allocated)
-    monkeypatch.setattr(torch.mps, 'driver_allocated_memory', lambda: 100)
+    monkeypatch.setattr(mx, 'get_active_memory', allocated)
+    monkeypatch.setattr(mx, 'get_cache_memory', lambda: 100)
+    monkeypatch.setattr(mx, 'get_peak_memory', lambda: 1000)
 
     def run() -> dict[str, float | int]:
         assert sampled.wait(timeout=1)
         return {'updated': 1}
 
-    report = resource_measurement.measure_memory(run, device='mps', interval_ms=1.5)
+    report = resource_measurement.measure_memory(run, device='gpu', interval_ms=1.5)
     device = report['device']
     assert report['included_in_timing'] is False and report['diagnostic_updates'] == 1
     assert device['sample_count'] >= 3 and device['actual_gap_seconds']['count'] >= 2
     assert device['actual_gap_seconds']['maximum'] >= device['actual_gap_seconds']['minimum'] > 0
-    assert device['initial']['allocated_bytes'] == 10
-    assert device['final']['allocated_bytes'] >= 30
-    assert device['sampled_max_bytes']['allocated_bytes'] == device['final']['allocated_bytes']
+    assert device['initial']['active_bytes'] == 10
+    assert device['final']['active_bytes'] >= 30
+    assert device['sampled_max_bytes']['active_bytes'] == device['final']['active_bytes']
+    assert device['peak_active_bytes'] == 1000
     assert device['peak_is_lower_bound'] and report['status'] == 'complete'
 
     def broken() -> int:
         raise RuntimeError('allocator unavailable')
 
-    monkeypatch.setattr(torch.mps, 'current_allocated_memory', broken)
-    failed = resource_measurement.measure_memory(lambda: {'updated': 1}, device='mps', interval_ms=10.)
+    monkeypatch.setattr(mx, 'get_active_memory', broken)
+    failed = resource_measurement.measure_memory(lambda: {'updated': 1}, device='gpu', interval_ms=10.)
     assert failed['status'] == 'sampling_error'
     assert failed['device']['sample_count'] == 0
     assert failed['device']['sampling_errors']
