@@ -127,5 +127,3 @@ def test_analysis_does_not_ignore_unfinished_preprocessing(tmp_path: Path) -> No
     (tmp_path / 'preprocessing.sqlite3').touch()
     with pytest.raises(ValueError, match='preprocessing SQL schema'):
         main(['--set', f'data.dataset={tmp_path}', '--analyze'])
-
-

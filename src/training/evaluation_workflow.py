@@ -96,7 +96,7 @@ def _checkpoint_evaluation_identity(
     binding = dict(checkpoint=content_hash, dataset=str(Path(args.dataset).resolve()),
                    action_limit=args.eval_action_limit, seed=args.seed, precision=args.precision,
                    device=args.device, iql_gamma=args.iql_gamma,
-                   value_loss_weight=args.value_loss_weight, 
+                   value_loss_weight=args.value_loss_weight,
                    validation_fraction=args.validation_fraction, split_seed=args.split_seed,
                    development_binding=(dict(development_binding)
                                         if development_binding is not None else None))
