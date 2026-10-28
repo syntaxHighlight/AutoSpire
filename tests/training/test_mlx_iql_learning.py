@@ -53,6 +53,9 @@ def test_real_bc_mc_and_joint_updates_freeze_then_unfreeze_one_shared_backbone()
     before = arrays(model)
     bc = update(model, [optimizer], batches, stage='bc', args=settings(), ema=None)
     assert bc['flow_count'] == 3 and bc['q_count'] == 0 and bc['shared_grad_norm'] > 0
+    assert bc['decisions'] == bc['scenes'] == 3
+    assert bc['trace_positions'] == 4 and bc['trajectories'] == 2
+    assert bc['candidate_states'] > 3
     after_bc = arrays(model)
     changed = {name for name in before if not np.array_equal(before[name], after_bc[name])}
     assert any(name.startswith('policy.scene.') for name in changed)
