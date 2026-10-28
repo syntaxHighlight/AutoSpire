@@ -18,8 +18,8 @@ from policy.mlx_flow import ActionLayout, FlowNoise, endpoint_loss, training_noi
 from policy.mlx_model import MLXPolicy, RawDecision
 from policy.mlx_session import PolicySession, generate
 from tests.policy.test_mlx_special_actions import selection_decision, special_model
-from training.imitation_learning import update
 from training.mlx_learning import evaluate_bc
+from training.mlx_learning import update_bc as update
 
 
 def unordered_decision() -> RawDecision:
@@ -59,7 +59,7 @@ def test_unordered_complete_action_learns_and_keeps_permutation_invariant_histor
     changed = model.trajectory_features([(replace(step, action=reverse), step)])
     np.testing.assert_allclose(np.array(original.decisions[1].state),
                                np.array(changed.decisions[1].state), atol=2e-5, rtol=2e-4)
-    result = update(model, [optim.SGD(learning_rate=1e-3)], [[(step, step)]], value_loss_weight=0.)
+    result = update(model, [optim.SGD(learning_rate=1e-3)], [[(step, step)]])
     assert result['effective_actions'] == 2 and np.isfinite(result['loss'])
     session = PolicySession(model, seed=13)
     action, score = session.sample(step.observation, step.space)
@@ -220,7 +220,7 @@ def test_native_single_selection_fixture_learns_and_commits_the_unordered_protoc
     step = RawDecision(observation, space, tuple(fixture['action']))
     model = special_model((step,))
     result = update(model, [optim.AdamW(learning_rate=1e-3, bias_correction=True)],
-                     [[(step,)]], value_loss_weight=0.)
+                     [[(step,)]])
     assert result['updated'] == 1 and result['grad_norm'] > 0
     assert result['endpoint_set_count'] == 1 and result['decoded_set_count'] == 0
     assert 'decoded_set_exact_match' not in result
@@ -247,7 +247,7 @@ def test_large_set_uses_all_candidate_noise_states_and_keeps_numeric_wire_order(
     scores = scores.at[mx.arange(161), mx.array(target)].add(200.)
     action, _ = features.layout.project(scores)
     assert step.space.command(action, revision=step.space.revision)['args']['indices'] == '0,159'
-    result = update(model, [optim.SGD(learning_rate=1e-3)], [[(step,)]], value_loss_weight=0.)
+    result = update(model, [optim.SGD(learning_rate=1e-3)], [[(step,)]])
     assert result['updated'] == 1 and np.isfinite(result['loss'])
 
 

@@ -1,80 +1,25 @@
+"""Frozen vocabulary coverage and shared identity survive the MLX boundary."""
+
 import json
 from dataclasses import replace
 from pathlib import Path
 
+import mlx.core as mx
+import mlx.nn as nn
+import mlx.optimizers as optim
+import numpy as np
 import pytest
-import torch
 
-from encoding.tensors import EntityEncoder, Vocabulary, collate
-from game.observation import CombatAdapter, ProtocolError
-
-
-def test_mixed_length_batch_projects_fields_and_backpropagates():
-    fixture = json.loads((Path(__file__).parents[1] / "fixtures/protocol/combat-extended.json").read_text())
-    adapter = CombatAdapter(game_build="24724944", ascension=0)
-    observations = [adapter.encode(fixture[k]) for k in ("before", "after")]
-    vocab = Vocabulary.from_observations(observations)
-    batch = collate(observations, vocab)
-    encoder = EntityEncoder(vocab, dimension=32)
-    vectors = encoder(batch)
-    assert vectors.shape == (2, max(len(o.entities) for o in observations), 32)
-    assert torch.isfinite(vectors).all()
-    assert torch.count_nonzero(vectors[~batch.mask]) == 0
-    assert batch.mask.sum(dim=1).tolist() == [len(o.entities) for o in observations]
-    assert batch.relations.shape[1] == 4  # batch, source, relation kind, target
-    vectors.square().sum().backward()
-    assert all(torch.isfinite(p.grad).all() for p in encoder.parameters() if p.grad is not None)
-    with pytest.raises(ProtocolError, match="limit"):
-        collate(observations, vocab, max_entities=1)
-
-
-def test_player_ratios_reach_entity_projection_without_changing_observation_fields():
-    from game.observation import Entity, Number, Observation
-
-    player = Entity("player", "player", {"kind": "CHARACTER.IRONCLAD"}, {
-        "hp": Number(40), "max_hp": Number(80), "block": Number(0), "gold": Number(100),
-        "energy": Number(2), "max_energy": Number(3), "stars": Number(0),
-        "orb_slots": Number(0), "player_turn": Number(1),
-    })
-    obs = Observation("24724944", "autospire-v1", (player,), ())
-    vocab = Vocabulary.from_observations([obs])
-    encoder = EntityEncoder(vocab, dimension=32)
-    inputs = []
-    handle = encoder.projections["player"].register_forward_pre_hook(
-        lambda module, args: inputs.append(args[0].detach())
-    )
-    try:
-        vectors = encoder(collate([obs], vocab))
-    finally:
-        handle.remove()
-    torch.testing.assert_close(inputs[0][0, -4:], torch.tensor([.5, 1., 2/3, 1.]))
-    assert vectors.shape == (1, 1, 32)
-
-
-def test_entity_reordering_is_equivariant_and_unknown_categories_fail_closed():
-    fixture = json.loads((Path(__file__).parents[1] / "fixtures/protocol/combat-extended.json").read_text())
-    original = CombatAdapter(game_build="24724944", ascension=0).encode(fixture["before"])
-    vocabulary = Vocabulary.from_observations([original])
-    reordered = replace(original, entities=tuple(reversed(original.entities)))
-    encoder = EntityEncoder(vocabulary, dimension=32).eval()
-    a = encoder(collate([original], vocabulary))
-    b = encoder(collate([reordered], vocabulary))
-    torch.testing.assert_close(a, b.flip(1))
-    entity = original.entities[0]
-    categories = dict(entity.categories)
-    categories[next(iter(categories))] = "UNSUPPORTED_NEW_VALUE"
-    unsupported = replace(
-        original, entities=(replace(entity, categories=categories), *original.entities[1:])
-    )
-    with pytest.raises(ProtocolError, match="unknown category"):
-        collate([unsupported], vocabulary)
+from encoding.mlx_fields import EntityFieldEncoder
+from encoding.vocabulary import Vocabulary
+from game.observation import CombatAdapter
 
 
 @pytest.mark.parametrize(
     "entity_type,field,value",
     [("card", "retain_this_turn", "true"), ("context", "boss", "VANTOM_BOSS")],
 )
-def test_catalog_covers_legal_values_absent_from_training(entity_type, field, value):
+def test_catalog_covers_legal_values_absent_from_training(entity_type: str, field: str, value: str) -> None:
     fixture = json.loads((Path(__file__).parents[1] / "fixtures/protocol/combat-extended.json").read_text())
     original = CombatAdapter(game_build="24724944", ascension=0).encode(fixture["before"])
     original = replace(
@@ -89,13 +34,13 @@ def test_catalog_covers_legal_values_absent_from_training(entity_type, field, va
     observation = replace(
         original, entities=tuple(unseen if e.ref == entity.ref else e for e in original.entities)
     )
-    collate([observation], vocabulary)
+    EntityFieldEncoder(vocabulary, dimension=16)(observation.entities)
 
 
 @pytest.mark.parametrize(
     "identity", ["RELIC.PRECISE_SCISSORS", "DARV.pages.INITIAL.options.EMPTY_CAGE"]
 )
-def test_identity_learned_as_choice_transfers_to_prompt(identity):
+def test_identity_learned_as_choice_transfers_to_prompt(identity: str) -> None:
     from game.observation import Entity, Number, Observation
 
     choice = Observation(
@@ -125,24 +70,19 @@ def test_identity_learned_as_choice_transfers_to_prompt(identity):
         (),
     )
     vocabulary = Vocabulary.from_observations([choice])
-    choice_batch, prompt_batch = collate([choice], vocabulary), collate([prompt], vocabulary)
-    assert (
-        choice_batch.groups["choice"].categories[0, 0]
-        == prompt_batch.groups["prompt"].categories[0, 1]
-    )
-    encoder = EntityEncoder(vocabulary, dimension=16)
-    shared = encoder.category_embeddings["identity"]
-    optimizer = torch.optim.SGD(shared.parameters(), lr=0.1)
-    before = encoder(prompt_batch).detach().clone()
-    encoder(choice_batch).square().sum().backward()
-    optimizer.step()
-    assert not torch.allclose(before, encoder(prompt_batch))
-    assert "choice:kind" not in encoder.category_embeddings
-    assert "prompt:source" not in encoder.category_embeddings
+    encoder = EntityFieldEncoder(vocabulary, dimension=16)
+    encoder.freeze()
+    encoder.identity.unfreeze()
+    optimizer = optim.SGD(learning_rate=0.1)
+    before = np.asarray(encoder(prompt.entities)).copy()
+    loss, gradients = nn.value_and_grad(encoder, lambda m: mx.sum(m(choice.entities).square()))(encoder)
+    optimizer.update(encoder, gradients)
+    mx.eval(encoder.parameters(), optimizer.state, loss)
+    assert not np.allclose(before, np.asarray(encoder(prompt.entities)))
     assert identity not in vocabulary.categories.get("card:kind", ())
 
 
-def test_role_local_labels_are_not_shared_and_all_unknowns_are_reported():
+def test_role_local_labels_are_not_shared_and_all_unknowns_are_reported() -> None:
     from game.observation import Entity, Observation
 
     vocabulary = Vocabulary({"choice:kind": ("unknown",), "prompt:source": ("unknown",)}, ())
@@ -169,7 +109,7 @@ def test_role_local_labels_are_not_shared_and_all_unknowns_are_reported():
     )
 
 
-def test_static_catalog_covers_event_declarations_without_demonstrations():
+def test_static_catalog_covers_event_declarations_without_demonstrations() -> None:
     catalog = json.loads((Path(__file__).parents[2] / "data/catalog-24724944.json").read_text())
     vocabulary = Vocabulary.from_observations([]).with_catalog(catalog)
     expected = {
@@ -208,12 +148,12 @@ def test_hand_preview_attributes_encode_without_preview_demonstrations() -> None
     assert preview.categories['kind'] == 'damage'
     assert preview.numbers['amount'].value == 8
     assert any(r.source == preview.ref and r.kind == 'attribute_of' for r in current.relations)
-    encoder = EntityEncoder(vocabulary, dimension=16)
-    vectors = encoder(collate([current], vocabulary))
+    encoder = EntityFieldEncoder(vocabulary, dimension=16)
     row = next(i for i, entity in enumerate(current.entities) if entity.ref == preview.ref)
-    assert torch.isfinite(vectors[0, row]).all()
-    vectors[0, row].square().sum().backward()
-    gradient = encoder.category_embeddings['attribute:source'].weight.grad
-    assert gradient is not None
-    assert torch.count_nonzero(gradient[vocabulary.category_indices['attribute:source']['preview']]) > 0
+    vectors = encoder(current.entities)
+    assert bool(mx.all(mx.isfinite(vectors[row])))
+    _, gradients = nn.value_and_grad(encoder, lambda m: mx.sum(m(current.entities)[row].square()))(encoder)
+    index = vocabulary.category_indices['attribute:source']['preview']
+    gradient = gradients['categories']['attribute:source']['weight'][index]
+    assert bool(mx.any(gradient != 0))
     assert vocabulary.fingerprint() == frozen_identity

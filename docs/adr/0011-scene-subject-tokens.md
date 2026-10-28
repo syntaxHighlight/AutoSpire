@@ -1,5 +1,7 @@
 # Scene 主体位置与内部附件聚合
 
+2026-10-28：生产模型相关约定已由 [ADR 0016](0016-mlx-query-interleaved-flow.md) 取代或更新；本文保留历史决策依据。
+
 2026-10-24 更新：[ADR 0012](0012-scene-relations-and-attention.md) 取代剩余主体关系 bias 与全局位置的相关条款。
 
 已接受，2026-10-24。实施范围与验收见[规格](../../.scratch/scene-token-simplification/spec.md)。本决定更新 ADR 0006、0007、0010 的附件位置、区块头和摘要宽度约定。

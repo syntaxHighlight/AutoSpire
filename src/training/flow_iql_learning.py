@@ -75,7 +75,7 @@ def update(model: FlowIQLModel, optimizers: Sequence[Optimizer],
         raise ValueError('joint IQL requires a synchronized Q target')
     key = model.policy.training_key
     prepared = []
-    flow_count = value_count = trajectories_count = positions = 0
+    flow_count = value_count = trajectories_count = positions = candidate_states = 0
     for raw_batch, certificates in batches:
         _validate_batch(raw_batch, certificates)
         rows = model.policy.prepare_trajectories(raw_batch)
@@ -87,6 +87,7 @@ def update(model: FlowIQLModel, optimizers: Sequence[Optimizer],
                 if step.action is None:
                     raise ProtocolError('Flow/IQL requires every complete action, including the tail')
                 flow_count += 1
+                candidate_states += sum(map(len, model.policy.action_layout(step).domains))
                 if stage != 'mc':
                     key, draw = mx.random.split(key)
                     noises.append(training_noise(model.policy.action_layout(step), step.action, draw))
@@ -224,7 +225,8 @@ def update(model: FlowIQLModel, optimizers: Sequence[Optimizer],
                   q_count=float(value_count) if stage != 'bc' else 0.,
                   v_count=float(value_count) if stage != 'bc' else 0., grad_norm=float(norm),
                   shared_grad_norm=float(shared), trace_positions=float(positions),
-                  trajectories=float(trajectories_count), updated=1.)
+                  trajectories=float(trajectories_count), scenes=float(flow_count),
+                  decisions=float(flow_count), candidate_states=float(candidate_states), updated=1.)
     for name in ('q', 'v', 'flow', 'unweighted_flow'):
         denominator = result['flow_count'] if 'flow' in name else result[name + '_count']
         result[name + '_loss'] = result.get(name + '_sum', 0.) / max(denominator, 1.)

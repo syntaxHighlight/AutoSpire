@@ -16,11 +16,11 @@ import pytest
 from encoding.arrays import ArraySceneInput
 from encoding.prepared import PreparedGroup, PreparedNumber, PreparedSceneInput
 from encoding.scene_input import SceneInput, SceneInputAdapter
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from game.action_structure import ActionStructure
 from game.actions import ActionSpace
 from game.observation import Observation, ObservationAdapter
-from policy.scene_trace import ArrayTraceStep, TraceStep, array_trace_step
+from policy.trace_input import ArrayTraceStep, TraceStep, array_trace_step
 from tests.training.data.test_binary_cache import assert_scene_equal
 from training.data import sql_cache as staging
 from training.data.binary_cache import _decode

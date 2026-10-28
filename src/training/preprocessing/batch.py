@@ -23,7 +23,7 @@ from multiprocessing.pool import AsyncResult, Pool
 from pathlib import Path
 from typing import Any
 
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from replay.artifacts import DATABASE_NAME as REPLAY_DATABASE
 from replay.package import read_package
 from replay.runtime import verification_identity

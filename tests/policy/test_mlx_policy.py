@@ -16,7 +16,7 @@ from game.wire import Availability, ProtocolError
 from policy.mlx_config import MLXPolicyConfig
 from policy.mlx_model import MLXPolicy, RawDecision
 from policy.mlx_session import PolicySession
-from training.imitation_learning import update
+from training.mlx_learning import update_bc as update
 
 
 def decision() -> RawDecision:
@@ -39,7 +39,7 @@ def test_real_ordinary_bc_update_and_session_commit_a_legal_complete_action() ->
     model = model_for(step)
     before = {name: np.array(value) for name, value in model.parameter_arrays().items()}
     optimizer = optim.AdamW(learning_rate=1e-3, bias_correction=True)
-    result = update(model, [optimizer], [[(step,)]], value_loss_weight=0.)
+    result = update(model, [optimizer], [[(step,)]])
     assert result['updated'] and result['effective_actions'] == 1
     assert np.isfinite(result['loss']) and result['loss'] > 0
     changed = {name for name, value in model.parameter_arrays().items()
