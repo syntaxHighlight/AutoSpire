@@ -144,6 +144,10 @@ def test_session_batch_crop_branch_failure_and_weight_version_are_atomic() -> No
         right.crop(1)
     right.reset()
     right.act(step.observation, step.space)
+    model.set_compute_dtype(mx.bfloat16)
+    with pytest.raises(ProtocolError, match='stale'):
+        right.crop(1)
+    model.set_compute_dtype(mx.float32)
     with pytest.raises(ProtocolError, match='once'):
         PolicySession.act_batch([right, right], [step.observation] * 2, [step.space] * 2)
     limited = model_for(step)
@@ -172,7 +176,11 @@ def test_recomputed_chunks_preserve_parameter_and_cross_chunk_gradients() -> Non
     expected, expected_gradients = value_and_grad(trace, plain)(trace)
     actual, gradients = value_and_grad(trace, recomputed)(trace)
     np.testing.assert_allclose(np.array(actual), np.array(expected), atol=2e-5, rtol=2e-4)
-    for (name, gradient), (_, expected_gradient) in zip(tree_flatten(gradients), tree_flatten(expected_gradients), strict=True):
+    leaves: list[tuple[str, mx.array]] = []
+    expected_leaves: list[tuple[str, mx.array]] = []
+    tree_flatten(gradients, destination=leaves)
+    tree_flatten(expected_gradients, destination=expected_leaves)
+    for (name, gradient), (_, expected_gradient) in zip(leaves, expected_leaves, strict=True):
         assert bool(mx.all(mx.isfinite(gradient))), name
         np.testing.assert_allclose(np.array(gradient), np.array(expected_gradient), atol=5e-5, rtol=1e-3, err_msg=name)
     input_gradient = mx.grad(lambda values: trace(values, chunk_size=3, recompute=True)[0][:, -1, 0].sum())(events)

@@ -70,7 +70,6 @@ CANONICAL_FIELDS: dict[str, tuple[str, type]] = {
     'data.split_seed': ('split_seed', int),
     'optimizer.muon_lr': ('muon_lr', float),
     'optimizer.muon_momentum': ('muon_momentum', float),
-    'optimizer.muon_adjust_lr_fn': ('muon_adjust_lr_fn', str),
     'optimizer.weight_decay': ('weight_decay', float),
     'training.seed': ('seed', int),
     'logging.tensorboard': ('tensorboard', bool),
@@ -139,7 +138,6 @@ CONFIG_DEFAULTS: dict[str, object] = {
     'lr': 0.0003,
     'muon_lr': 0.02,
     'muon_momentum': 0.95,
-    'muon_adjust_lr_fn': 'original',
     'value_loss_weight': 1.0,
     'weight_decay': 0.01,
     'advantage_temperature': 1.0,
@@ -189,7 +187,6 @@ CONFIG_DEFAULTS: dict[str, object] = {
 
 ENUMS = {
     'optimizer': ('adamw', 'muon'),
-    'muon_adjust_lr_fn': ('original', 'match_rms_adamw'),
     'lr_schedule': ('constant', 'cosine'),
     'data_jit': ('off', 'numba'),
     'data_backend': ('process', 'thread'),

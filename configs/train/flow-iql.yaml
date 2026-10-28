@@ -78,7 +78,6 @@ optimizer:
   name: muon
   muon_lr: 0.01
   muon_momentum: 0.95
-  muon_adjust_lr_fn: original
   adamw_lr: 0.0003
   weight_decay: 0.01
 lr_schedule:

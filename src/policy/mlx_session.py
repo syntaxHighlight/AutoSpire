@@ -69,7 +69,7 @@ class PolicySession:
         self._version = self._signature()
 
     def _signature(self) -> tuple[object, ...]:
-        return (self.model.weight_version, self.model.policy_config,
+        return (self.model.weight_version, self.model.policy_config, self.model.compute_dtype,
                 tuple((name, id(value), value.dtype, value.shape)
                       for name, value in self.model.parameter_arrays().items()))
 

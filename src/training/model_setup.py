@@ -5,6 +5,7 @@ import argparse
 import mlx.core as mx
 from mlx.nn.layers.base import Module
 from mlx.optimizers.optimizers import Optimizer
+from mlx.utils import tree_flatten
 
 from policy.mlx_config import MLXPolicyConfig
 from policy.mlx_model import MLXPolicy
@@ -46,4 +47,20 @@ def configure_model_runtime(model: Module, args: argparse.Namespace) -> None:
 def parameter_report(model: Module, optimizers: list[Optimizer], *,
                      target: Module | None = None) -> dict[str, object]:
     """Count online/target separately and report only actual trainable ownership."""
-    return dict(parameter_metadata(model, target=target), optimizers=optimizer_groups(model, optimizers))
+    policy = model if isinstance(model, MLXPolicy) else getattr(model, 'policy', None)
+    parameter_leaves: list[tuple[str, mx.array]] = []
+    state_leaves: list[tuple[str, mx.array]] = []
+    tree_flatten(model.parameters(), destination=parameter_leaves)  # type: ignore[no-untyped-call]
+    for optimizer in optimizers:
+        tree_flatten(optimizer.state, destination=state_leaves)
+    precision = dict(
+        parameter_dtypes=sorted({str(value.dtype) for _, value in parameter_leaves}),
+        optimizer_float_dtypes=sorted({str(value.dtype) for _, value in state_leaves
+                                      if mx.issubdtype(value.dtype, mx.floating)}),
+        backbone_compute=str(policy.compute_dtype) if isinstance(policy, MLXPolicy) else 'unknown',
+        value_readouts='float32', gradient_accumulation='float32',
+        recurrent_memory='float32', ema_accumulation='float32',
+        weight_casts='differentiable_graph_local_no_cache',
+    )
+    return dict(parameter_metadata(model, target=target),
+                optimizers=optimizer_groups(model, optimizers), precision_policy=precision)

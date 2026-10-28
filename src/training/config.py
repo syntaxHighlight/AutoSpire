@@ -321,8 +321,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("advantage weights must satisfy 0 < min_weight <= 1 <= max_weight")
     if not math.isfinite(args.weight_decay) or args.weight_decay < 0:
         parser.error("weight-decay must be finite and nonnegative")
-    if args.muon_adjust_lr_fn not in ("original", "match_rms_adamw"):
-        parser.error("invalid muon-adjust-lr-fn")
     if args.lr_schedule not in ("constant", "cosine"):
         parser.error("invalid lr-schedule")
     if not 0 <= args.warmup_ratio < 1 or not 0 <= args.min_lr_ratio <= 1:

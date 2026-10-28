@@ -77,6 +77,7 @@ def test_duplicate_yaml_fields_remain_errors(tmp_path: Path, document: str) -> N
     'training.loader.workers=-1', 'training.loader.backend=invalid',
     'training.iql.tau=1', 'training.iql.gamma=-1', 'training.iql.ema_rate=0',
     'training.stages.mc_epochs=2', 'training.loss.q_weight=-1',
+    'optimizer.muon_adjust_lr_fn=match_rms_adamw',
     'evaluation.batch_wait_ms=.nan', 'evaluation.ascensions=[true]',
     'evaluation.unknown=4', 'model.scene=3',
 ])

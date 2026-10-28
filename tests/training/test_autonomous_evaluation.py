@@ -211,8 +211,9 @@ def test_mlx_evaluation_precision_and_interruption_preserve_training_checkpoint(
     tmp_path: Path, precision: str,
 ) -> None:
     model = mlx_policy()
-    # Cover casts in both directions, including restoring BF16 byte identity.
-    model.set_dtype(mx.float32 if precision == 'bf16' else mx.bfloat16)
+    # Switch compute precision in both directions while preserving FP32 masters.
+    original_precision = mx.float32 if precision == 'bf16' else mx.bfloat16
+    model.set_compute_dtype(original_precision)
     model.mark_updated()
     before = model.parameter_arrays()
     training_key = model.training_key
@@ -223,7 +224,8 @@ def test_mlx_evaluation_precision_and_interruption_preserve_training_checkpoint(
     def interrupt(report: EvaluationReport) -> None:
         random.random()
         mx.eval(mx.random.uniform())
-        observed_dtypes.update(value.dtype for value in model.parameter_arrays().values())
+        observed_dtypes.add(model.compute_dtype)
+        assert all(value.dtype == mx.float32 for value in model.parameter_arrays().values())
         if report.results:
             assert report.results[0].actions == 2
             raise KeyboardInterrupt
@@ -238,6 +240,7 @@ def test_mlx_evaluation_precision_and_interruption_preserve_training_checkpoint(
             training_seed_hashes=frozenset(), training_player_groups=frozenset(),
             engine_factory=engines.create, on_progress=interrupt)
     assert observed_dtypes == {mx.bfloat16 if precision == 'bf16' else mx.float32}
+    assert model.compute_dtype == original_precision
     assert model.training and model.weight_version == 1
     assert model.training_key is training_key
     assert all(value is before[name] for name, value in model.parameter_arrays().items())

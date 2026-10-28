@@ -57,3 +57,5 @@ T 次决策训练有 2T−1 个 Scene/Action 事件，终局标签不占位置�
 `--measure` 对最长完整轨迹执行实际更新并同步 MLX，不保存训练模型。报告输入供给、完整更新耗时、有效决策/秒、事件数、MLX 分配与进程内存。准备、编译预热和稳态不能合并解释；详细已测范围见[资源验收](../validation/mlx-resources.md)。
 
 参数 bytes、MLX active/cache/peak 和进程 footprint 是不同口径。旧 Torch/MPS 测量保留作历史记录，不代表新模型或当前版本的速度。正式训练和完整游戏质量评估须单独启动。
+
+原生优化器与混合精度的短／长 BC、joint 实测，以及可选 MC 的有界对照，见[原生训练验收](../validation/mlx-native-training.md)。MLX 的 `set_memory_limit` 是求值指导值，不能当作峰值硬上限；更新边界上的进程内存检查也不能保证捕获更新内部瞬时峰值。

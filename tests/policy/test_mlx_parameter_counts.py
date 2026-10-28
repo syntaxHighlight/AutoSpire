@@ -26,18 +26,27 @@ def test_shared_passes_mode_freezing_and_target_counts_are_separate() -> None:
     report = parameter_metadata(model)
     shared = parameter_metadata(repeated)
     assert report['total_parameters'] == shared['total_parameters']
+    assert isinstance(shared['unfolded_logical_parameters'], int)
+    assert isinstance(report['unfolded_logical_parameters'], int)
     assert shared['unfolded_logical_parameters'] > report['unfolded_logical_parameters']
     model.eval()
     assert parameter_metadata(model) == report
     model.scene.freeze()
     frozen = parameter_metadata(model, target=repeated)
     assert frozen['total_parameters'] == report['total_parameters']
+    assert isinstance(frozen['trainable_parameters'], int)
+    assert isinstance(report['trainable_parameters'], int)
     assert frozen['trainable_parameters'] < report['trainable_parameters']
     assert frozen['target_parameters'] == report['total_parameters']
     args = argparse.Namespace(precision='bf16', scene_batch_size=2, scene_entity_slots=64,
                               optimizer='adamw', lr=.001, weight_decay=.01)
     configure_model_runtime(model, args)
     reduced = parameter_report(model, build_optimizers(model, args))
-    assert all(value.dtype == mx.bfloat16 for value in model.parameter_arrays().values())
+    assert all(value.dtype == mx.float32 for value in model.parameter_arrays().values())
+    assert model.compute_dtype == mx.bfloat16
     assert reduced['total_parameters'] == report['total_parameters']
-    assert reduced['parameter_bytes'] * 2 == report['parameter_bytes']
+    assert reduced['parameter_bytes'] == report['parameter_bytes']
+    precision = reduced['precision_policy']
+    assert isinstance(precision, dict)
+    assert precision['parameter_dtypes'] == ['mlx.core.float32']
+    assert precision['backbone_compute'] == 'mlx.core.bfloat16'

@@ -103,9 +103,15 @@ def test_real_bc_mc_and_joint_updates_freeze_then_unfreeze_one_shared_backbone()
 
 
 @pytest.mark.parametrize('stage', ['bc', 'mc', 'joint'])
-def test_microbatch_losses_and_parameter_updates_match_unsplit(stage: str) -> None:
+@pytest.mark.parametrize('precision', [mx.float32, mx.bfloat16], ids=['fp32', 'bf16'])
+def test_microbatch_losses_and_parameter_updates_match_unsplit(
+    stage: str, precision: mx.Dtype,
+) -> None:
     first, step, certificates = setup()
     second, _, _ = setup()
+    first.policy.set_compute_dtype(precision)
+    second.policy.set_compute_dtype(precision)
+    before = arrays(first)
     first_ema = first.make_q_target(rate=.2) if stage == 'joint' else None
     second_ema = second.make_q_target(rate=.2) if stage == 'joint' else None
     together = update(first, [SGD(1e-3)], [([(step, step), (step,)], certificates)],
@@ -114,10 +120,22 @@ def test_microbatch_losses_and_parameter_updates_match_unsplit(stage: str) -> No
         [([(step, step)], certificates[:1]), ([(step,)], certificates[1:])],
         stage=stage, args=settings(), ema=second_ema)
     for name in ('flow_loss', 'q_loss', 'v_loss', 'grad_norm', 'shared_grad_norm'):
-        np.testing.assert_allclose(together[name], split[name], atol=3e-6, rtol=5e-5, err_msg=name)
+        # BF16 batched matmuls can round differently when the microbatch shape changes.
+        relative_tolerance = 2e-3 if precision == mx.bfloat16 else 5e-5
+        np.testing.assert_allclose(together[name], split[name], atol=3e-6,
+                                   rtol=relative_tolerance, err_msg=name)
     expected = arrays(first)
     for name, value in arrays(second).items():
-        np.testing.assert_allclose(value, expected[name], atol=3e-6, rtol=2e-4, err_msg=name)
+        if precision == mx.bfloat16:
+            # Compare the actual update, not weights whose large initial values could
+            # hide a missing update. Allow 2% relative L2 error plus one FP32
+            # rounding interval per stored weight (subtraction exposes that rounding).
+            delta = expected[name] - before[name]
+            error = (value - before[name]) - delta
+            rounding = np.linalg.norm(np.spacing(before[name]))
+            assert np.linalg.norm(error) <= .02 * np.linalg.norm(delta) + rounding, name
+        else:
+            np.testing.assert_allclose(value, expected[name], atol=3e-6, rtol=2e-4, err_msg=name)
 
 
 def test_optimizer_failure_stops_before_rng_version_or_target_commit() -> None:
@@ -151,7 +169,7 @@ def test_standalone_bc_stops_before_rng_and_version_commit_on_failure() -> None:
 
 def test_bf16_update_keeps_independent_target_precision_and_finite_critic_losses() -> None:
     model, step, certificates = setup()
-    model.set_dtype(mx.bfloat16)
+    model.policy.set_compute_dtype(mx.bfloat16)
     ema = model.make_q_target(rate=.2)
     assert {value.dtype for value in ema.parameter_arrays().values()} == {mx.float32}
     result = update(model, [AdamW(1e-3)], [([(step, step), (step,)], certificates)],
