@@ -63,7 +63,7 @@ def dataset(path):
 
 
 
-def test_training_entry_rejects_a_gap_in_native_history(tmp_path):
+def test_training_entry_rejects_a_gap_in_native_history(tmp_path: Path) -> None:
 
     source = tmp_path / 'data'
     rows = dataset(source)
@@ -77,7 +77,7 @@ def test_training_entry_rejects_a_gap_in_native_history(tmp_path):
         prepare_trace_inputs(source)
 
 
-def test_automatic_controls_preserve_history_without_becoming_labels(tmp_path):
+def test_automatic_controls_preserve_history_without_becoming_labels(tmp_path: Path) -> None:
     from training.data.replay import prepare_trace_inputs
 
     source = tmp_path / 'data'
@@ -99,7 +99,7 @@ def test_automatic_controls_preserve_history_without_becoming_labels(tmp_path):
     assert [len(t) for t in prepared.trajectories] == [2, 2]
 
 
-def test_training_rejects_unscreened_or_midrun_histories(tmp_path):
+def test_training_rejects_unscreened_or_midrun_histories(tmp_path: Path) -> None:
 
     source = tmp_path / 'data'
     rows = dataset(source)
@@ -118,7 +118,7 @@ def test_training_rejects_unscreened_or_midrun_histories(tmp_path):
         prepare_trace_inputs(source)
 
 
-def test_native_package_does_not_override_source_admission(tmp_path):
+def test_native_package_does_not_override_source_admission(tmp_path: Path) -> None:
 
     source = tmp_path / 'data'
     rows = dataset(source)

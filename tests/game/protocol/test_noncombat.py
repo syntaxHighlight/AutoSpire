@@ -15,7 +15,7 @@ def steps():
     return json.loads((Path(__file__).parents[2] / "fixtures/protocol/noncombat.json").read_text())["steps"]
 
 
-def test_native_shop_purchases_charge_displayed_price_and_removal_is_used_once():
+def test_native_shop_purchases_charge_displayed_price_and_removal_is_used_once() -> None:
     for step in steps():
         before, after, action = step["before"], step["after"], step["action"]
         if action[0].startswith("buy_"):
@@ -32,7 +32,7 @@ def test_native_shop_purchases_charge_displayed_price_and_removal_is_used_once()
             )
 
 
-def test_smith_and_event_transform_resume_after_native_selection_effects_finish():
+def test_smith_and_event_transform_resume_after_native_selection_effects_finish() -> None:
     for step in steps():
         before, after, action = step["before"], step["after"], step["action"]
         if action[0] != "select_cards":
@@ -48,7 +48,7 @@ def test_smith_and_event_transform_resume_after_native_selection_effects_finish(
             assert after["player"]["gold"] == 0
 
 
-def test_visible_options_encode_and_hidden_raw_event_fields_have_no_effect():
+def test_visible_options_encode_and_hidden_raw_event_fields_have_no_effect() -> None:
     adapter = ObservationAdapter(game_build="24724944", ascension=0)
     states = [step["before"] for step in steps()]
     observations = [adapter.encode(state) for state in states]

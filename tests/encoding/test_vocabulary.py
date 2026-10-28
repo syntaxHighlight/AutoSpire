@@ -19,7 +19,7 @@ from game.observation import CombatAdapter
     "entity_type,field,value",
     [("card", "retain_this_turn", "true"), ("context", "boss", "VANTOM_BOSS")],
 )
-def test_catalog_covers_legal_values_absent_from_training(entity_type, field, value):
+def test_catalog_covers_legal_values_absent_from_training(entity_type: str, field: str, value: str) -> None:
     fixture = json.loads((Path(__file__).parents[1] / "fixtures/protocol/combat-extended.json").read_text())
     original = CombatAdapter(game_build="24724944", ascension=0).encode(fixture["before"])
     original = replace(
@@ -40,7 +40,7 @@ def test_catalog_covers_legal_values_absent_from_training(entity_type, field, va
 @pytest.mark.parametrize(
     "identity", ["RELIC.PRECISE_SCISSORS", "DARV.pages.INITIAL.options.EMPTY_CAGE"]
 )
-def test_identity_learned_as_choice_transfers_to_prompt(identity):
+def test_identity_learned_as_choice_transfers_to_prompt(identity: str) -> None:
     from game.observation import Entity, Number, Observation
 
     choice = Observation(
@@ -71,6 +71,8 @@ def test_identity_learned_as_choice_transfers_to_prompt(identity):
     )
     vocabulary = Vocabulary.from_observations([choice])
     encoder = EntityFieldEncoder(vocabulary, dimension=16)
+    encoder.freeze()
+    encoder.identity.unfreeze()
     optimizer = optim.SGD(learning_rate=0.1)
     before = np.asarray(encoder(prompt.entities)).copy()
     loss, gradients = nn.value_and_grad(encoder, lambda m: mx.sum(m(choice.entities).square()))(encoder)
@@ -80,8 +82,7 @@ def test_identity_learned_as_choice_transfers_to_prompt(identity):
     assert identity not in vocabulary.categories.get("card:kind", ())
 
 
-
-def test_role_local_labels_are_not_shared_and_all_unknowns_are_reported():
+def test_role_local_labels_are_not_shared_and_all_unknowns_are_reported() -> None:
     from game.observation import Entity, Observation
 
     vocabulary = Vocabulary({"choice:kind": ("unknown",), "prompt:source": ("unknown",)}, ())
@@ -108,7 +109,7 @@ def test_role_local_labels_are_not_shared_and_all_unknowns_are_reported():
     )
 
 
-def test_static_catalog_covers_event_declarations_without_demonstrations():
+def test_static_catalog_covers_event_declarations_without_demonstrations() -> None:
     catalog = json.loads((Path(__file__).parents[2] / "data/catalog-24724944.json").read_text())
     vocabulary = Vocabulary.from_observations([]).with_catalog(catalog)
     expected = {

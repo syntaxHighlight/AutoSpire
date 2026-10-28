@@ -16,7 +16,7 @@ def samples():
 
 
 @pytest.mark.parametrize("role", ["Ironclad", "Silent", "Defect", "Regent", "Necrobinder"])
-def test_character_resources_and_visible_effects_reach_array_input(role):
+def test_character_resources_and_visible_effects_reach_array_input(role: str) -> None:
     raw = samples()[role]["before"]
     observation = CombatAdapter(game_build="24724944", ascension=10).encode(raw)
     refs = {e.ref for e in observation.entities}
@@ -33,7 +33,7 @@ def test_character_resources_and_visible_effects_reach_array_input(role):
     assert len(arrays.references) == len(observation.entities)
 
 
-def test_changed_effect_amount_changes_numeric_input_and_keeps_owner_reference():
+def test_changed_effect_amount_changes_numeric_input_and_keeps_owner_reference() -> None:
     raw = samples()["Necrobinder"]["before"]
     effect = raw["autospire"]["effects"][0]
     before = CombatAdapter(game_build="24724944", ascension=10).encode(raw)
@@ -45,7 +45,7 @@ def test_changed_effect_amount_changes_numeric_input_and_keeps_owner_reference()
     assert any(r.source == effect["ref"] and r.target == effect["owner"] for r in after.relations)
 
 
-def test_real_neutralize_adds_visible_enemy_effect():
+def test_real_neutralize_adds_visible_enemy_effect() -> None:
     rows = samples()["Silent"]
     adapter = CombatAdapter(game_build="24724944", ascension=10)
     before = adapter.encode(rows["before"])
@@ -59,7 +59,7 @@ def test_real_neutralize_adds_visible_enemy_effect():
     assert not any(e.ref == weak.ref for e in expired.entities)
 
 
-def test_card_attachment_contract_and_incomplete_mechanisms_fail_closed():
+def test_card_attachment_contract_and_incomplete_mechanisms_fail_closed() -> None:
     # Synthetic attachment on a real observation tests the encoding contract only.
     raw = samples()["Ironclad"]["before"]
     card = next(c for c in raw["autospire"]["cards"] if c["zone"] == "hand")

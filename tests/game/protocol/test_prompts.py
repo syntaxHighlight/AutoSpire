@@ -9,7 +9,7 @@ from game.actions import ActionSpace
 from game.observation import ObservationAdapter
 
 
-def test_real_multiselect_retains_combat_context_and_card_instance_identity():
+def test_real_multiselect_retains_combat_context_and_card_instance_identity() -> None:
     fixture = json.loads((Path(__file__).parents[2] / "fixtures/protocol/card-selection.json").read_text())
     before, after = fixture["before"], fixture["after"]
     adapter = ObservationAdapter(game_build="24724944", ascension=0)
@@ -33,7 +33,7 @@ def test_real_multiselect_retains_combat_context_and_card_instance_identity():
     assert all(bool(mx.all(mx.isfinite(encoder(observation.entities)))) for observation in observations)
 
 
-def test_native_reward_reroll_then_take_then_skip_second_reward():
+def test_native_reward_reroll_then_take_then_skip_second_reward() -> None:
     fixture = json.loads((Path(__file__).parents[2] / "fixtures/protocol/card-rewards.json").read_text())
     reroll, take, skip = [s for s in fixture["steps"] if s["before"]["decision"] == "card_reward"]
     adapter = ObservationAdapter(game_build="24724944", ascension=0)
@@ -61,7 +61,7 @@ def test_native_reward_reroll_then_take_then_skip_second_reward():
     )
 
 
-def test_scroll_boxes_selects_a_bundle_and_preserves_membership():
+def test_scroll_boxes_selects_a_bundle_and_preserves_membership() -> None:
     fixture = json.loads((Path(__file__).parents[2] / "fixtures/protocol/card-bundles.json").read_text())
     adapter = ObservationAdapter(game_build="24724944", ascension=0)
     before, after = fixture["before"], fixture["after"]
