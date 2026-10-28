@@ -31,6 +31,12 @@ REPLAY_ALLOWED = {
 # The dataset adapter reads admitted sources, packages and observation projections.
 TRAINING_REPLAY_READS = {"replay.source.admission", "replay.source.storage", "replay.package",
                          "replay.artifacts.content_hash", "replay.playback.projection"}
+# Certified transitions read the same frozen execution artifacts; no compiler access.
+TRANSITION_REPLAY_READS = {
+    "training/data/transition_export.py": {"replay.artifacts.read_bytes", "replay.package.read_package",
+                                          "replay.source.storage.read_source"},
+    "training/data/transitions.py": {"replay.playback.projection.boundary_projection"},
+}
 # The offline exporter reads pinned publications and invokes frozen playback;
 # it must never depend on the compiler or mutate acquisition state.
 PREPROCESSING_REPLAY_READS = {"replay.artifacts", "replay.package", "replay.snapshot",
@@ -75,6 +81,8 @@ def test_package_dependencies_follow_the_declared_direction() -> None:
                     and any(name == module or name.startswith(module + ".")
                             for module in TRAINING_REPLAY_READS)):
                 continue
+            if name in TRANSITION_REPLAY_READS.get(relative.as_posix(), set()):
+                continue
             if (relative.parts[:2] == ('training', 'preprocessing')
                     and any(name == module or name.startswith(module + '.')
                             for module in PREPROCESSING_REPLAY_READS)):
@@ -96,3 +104,11 @@ def test_replay_dependencies_keep_loading_and_playback_separate_from_compilation
             if parts[0] == "replay" and len(parts) > 1 and parts[1] not in REPLAY_ALLOWED[owner]:
                 violations.append(f"replay/{relative}:{line}: {owner} -> {name}")
     assert not violations, "\n".join(violations)
+
+
+def test_production_model_has_no_retired_framework_dependency() -> None:
+    retired = {'torch', 'transformers', 'tilelang'}
+    violations = [f'{path.relative_to(SOURCE)}:{line}: {name}'
+                  for path in SOURCE.rglob('*.py') for name, line in imports(path)
+                  if name.split('.')[0] in retired]
+    assert not violations, '\n'.join(violations)
