@@ -47,7 +47,7 @@ class MemoryLimitExceeded(RuntimeError):
 
 def cleanup_device_memory(device: str) -> None:
     """Synchronize outstanding work and release unreachable Python/device cache memory."""
-    if device not in {'cpu', 'gpu', 'mps'}:
+    if device not in {'cpu', 'gpu'}:
         raise ValueError(f'unsupported MLX device: {device}')
     if device != 'cpu':
         import mlx.core as mx

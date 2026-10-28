@@ -9,7 +9,7 @@ from training.process_memory import current_process_memory
 def resource_metrics(device: str) -> dict[str, float]:
     import sys
 
-    if device not in {'cpu', 'gpu', 'mps'}:
+    if device not in {'cpu', 'gpu'}:
         raise ValueError(f'unsupported MLX device: {device}')
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     values = {'resources/process_peak_rss_bytes': float(rss if sys.platform == 'darwin' else rss*1024)}
