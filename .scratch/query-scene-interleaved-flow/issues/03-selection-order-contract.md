@@ -30,3 +30,6 @@ CardSelection、ActionStructure v2、完整动作语义、原始与 derived v3 �
 验证：444 Python 回归通过、4 条件跳过；追加输入边界检查后 45 项相关定向通过；strict mypy
 改动源码 5 文件、ruff、git diff --check 通过；原生引擎构建成功，Survivor / GamblingChip /
 Purity 三条公开选择链路通过，含重复拒绝和真实逆序弃牌结果。不含正式训练或整局质量评估。
+
+集成复验：合并当时 codex/mlx-integration 最新提交后，445 passed / 4 skipped；strict mypy、
+ruff、git diff --check 通过，主仓库与原生子模块工作树干净。

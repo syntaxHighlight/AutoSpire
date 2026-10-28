@@ -34,3 +34,4 @@ Derived 身份升级为 `autospire-training-derived-v3` / `autospire-training-in
 改动源码的 strict mypy（5 文件）、ruff 和两层 `git diff --check` 通过。
 原生 .NET 9 Rebuild 成功（17 个既有警告，无错误）；三个新增原生场景均通过。
 原生完整游戏回归和正式模型训练未运行，符合本轮有界协议验证范围；这不表示整局质量验收完成。
+合并当时 integration 最新提交后复验：445 passed / 4 skipped，strict mypy 与 ruff 继续通过。
