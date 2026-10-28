@@ -1,6 +1,7 @@
 """Own monitoring resources without owning an algorithm's training state."""
 
 import argparse
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from types import TracebackType
@@ -14,6 +15,28 @@ class ScalarWriter(Protocol):
     def add_scalar(self, tag: str, scalar_value: float, global_step: int) -> None: ...
 
     def close(self) -> None: ...
+
+
+class TensorBoardWriter:
+    """Write scalar events with TensorBoard's own writer, without a model runtime."""
+
+    def __init__(self, directory: str) -> None:
+        # TensorBoard ships neither stubs nor py.typed; keep its untyped API here.
+        from tensorboard.summary.writer.event_file_writer import EventFileWriter  # type: ignore[import-untyped]
+
+        self._writer = EventFileWriter(directory)
+
+    def add_scalar(self, tag: str, scalar_value: float, global_step: int) -> None:
+        # Generated TensorBoard protobuf modules also lack type metadata.
+        from tensorboard.compat.proto.event_pb2 import Event  # type: ignore[import-untyped]
+        from tensorboard.compat.proto.summary_pb2 import Summary  # type: ignore[import-untyped]
+
+        self._writer.add_event(Event(wall_time=time.time(), step=global_step,
+                                     summary=Summary(value=[Summary.Value(tag=tag,
+                                                                         simple_value=scalar_value)])))
+
+    def close(self) -> None:
+        self._writer.close()
 
 
 class RunSession:
@@ -59,9 +82,7 @@ class RunSession:
             config=self.config, resume=self.resume, warning=self.ui.log)
         try:
             if self.args.tensorboard:
-                from torch.utils.tensorboard import SummaryWriter
-
-                self.writer = SummaryWriter(str(self.output / 'tensorboard'))
+                self.writer = TensorBoardWriter(str(self.output / 'tensorboard'))
             if self.guide is not None:
                 self.guide(self.tracking)
         except BaseException as error:

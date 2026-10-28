@@ -9,17 +9,15 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-import torch
-
 type UpdateDetails = dict[str, float | int]
 
 
 def synchronize(device: str) -> None:
-    target = torch.device(device)
-    if target.type == 'mps':
-        torch.mps.synchronize()
-    elif target.type == 'cuda':
-        torch.cuda.synchronize(target)
+    if device not in {'cpu', 'gpu', 'mps'}:
+        raise ValueError(f'unsupported MLX device: {device}')
+    import mlx.core as mx
+
+    mx.synchronize()
 
 
 def time_updates(run: Callable[[], UpdateDetails], *, device: str, warmup: int,
@@ -71,13 +69,13 @@ def _rss() -> int:
     return int(value if sys.platform == 'darwin' else value * 1024)
 
 
-class _MpsSampler:
+class _MlxSampler:
     """Keep aggregate samples only; sampling never synchronizes the accelerator."""
 
     def __init__(self, interval_ms: float) -> None:
         self.interval = interval_ms / 1000
         self.stop = threading.Event()
-        self.thread = threading.Thread(target=self._loop, name='mps-memory-sampler', daemon=True)
+        self.thread = threading.Thread(target=self._loop, name='mlx-memory-sampler', daemon=True)
         self.count = 0
         self.last_time: float | None = None
         self.gaps_count = 0
@@ -97,8 +95,9 @@ class _MpsSampler:
             self.gaps_max = gap if self.gaps_max is None else max(self.gaps_max, gap)
         self.last_time = now
         try:
-            values = dict(allocated_bytes=torch.mps.current_allocated_memory(),
-                          driver_bytes=torch.mps.driver_allocated_memory())
+            import mlx.core as mx
+
+            values = dict(active_bytes=mx.get_active_memory(), cache_bytes=mx.get_cache_memory())
         except (RuntimeError, OSError) as error:
             message = f'{type(error).__name__}: {error}'
             if message not in self.errors and len(self.errors) >= 8:
@@ -117,7 +116,7 @@ class _MpsSampler:
     def report(self, initial: dict[str, int] | None,
                final: dict[str, int] | None) -> dict[str, Any]:
         return dict(status='sampling_error' if self.errors else 'complete',
-                    method='periodic_mps_allocator_sampling', requested_interval_ms=self.interval * 1000,
+                    method='periodic_mlx_allocator_sampling', requested_interval_ms=self.interval * 1000,
                     sample_count=self.count, sampling_errors=self.errors, initial=initial, final=final,
                     sampled_max_bytes=self.maximum, peak_is_lower_bound=True,
                     actual_gap_seconds=dict(count=self.gaps_count, minimum=self.gaps_min,
@@ -135,10 +134,12 @@ def measure_memory(run: Callable[[], UpdateDetails], *, device: str,
         raise ValueError('memory sampling interval must be finite and positive')
     synchronize(device)
     rss_before = _rss()
-    target = torch.device(device)
     result: dict[str, Any] = dict(status='complete', diagnostic_updates=1, included_in_timing=False)
-    if target.type == 'mps':
-        sampler = _MpsSampler(interval_ms)
+    if device in {'gpu', 'mps'}:
+        import mlx.core as mx
+
+        mx.reset_peak_memory()
+        sampler = _MlxSampler(interval_ms)
         initial = sampler.sample()
         sampler.thread.start()
         try:
@@ -149,20 +150,11 @@ def measure_memory(run: Callable[[], UpdateDetails], *, device: str,
             sampler.thread.join()
         final = sampler.sample()
         result['device'] = sampler.report(initial, final)
+        result['device']['peak_active_bytes'] = mx.get_peak_memory()
+        result['device']['peak_scope'] = ('MLX active allocator peak since diagnostic reset; '
+                                          'includes already-live model and optimizer arrays, '
+                                          'excludes allocator cache and other process memory.')
         result['status'] = result['device']['status']
-    elif target.type == 'cuda':
-        torch.cuda.reset_peak_memory_stats(target)
-        initial = dict(allocated_bytes=torch.cuda.memory_allocated(target),
-                       reserved_bytes=torch.cuda.memory_reserved(target))
-        run()
-        synchronize(device)
-        result['device'] = dict(method='cuda_allocator_peak_stats', initial=initial,
-                                final=dict(allocated_bytes=torch.cuda.memory_allocated(target),
-                                           reserved_bytes=torch.cuda.memory_reserved(target)),
-                                peak_allocated_bytes=torch.cuda.max_memory_allocated(target),
-                                peak_reserved_bytes=torch.cuda.max_memory_reserved(target),
-                                notes='Allocator peaks include already-live model/optimizer state; '
-                                      'they exclude memory outside the PyTorch CUDA allocator.')
     else:
         run()
         result['device'] = dict(method='no_device_allocator_peak')

@@ -13,6 +13,8 @@ from mlx.nn.layers.embedding import Embedding
 from mlx.nn.layers.linear import Linear
 from mlx.utils import tree_flatten
 
+from encoding.arrays import ArraySceneInput
+from encoding.map_input import CachedMapInput, MapVersion, prepare_cached_map_input, scene_map_input
 from encoding.scene_input import SceneInputAdapter
 from encoding.vocabulary import Vocabulary
 from game.action_structure import ACTION_SYMBOLS
@@ -45,8 +47,35 @@ class RawDecision:
 class DecisionFeatures:
     scene: EncodedScene
     state: mx.array
-    history: tuple[LayerState, ...]
+    history: tuple[LayerState, ...] | None
     layout: ActionLayout
+    map_version: MapVersion | None = None
+    scene_event: mx.array | None = None
+
+
+@dataclass(frozen=True)
+class PreparedDecision:
+    array_scene: ArraySceneInput
+    space: ActionSpace
+    action: tuple[str, ...] | None
+    map_version: MapVersion | None
+
+
+@dataclass(frozen=True)
+class TrajectoryFeatures:
+    decisions: tuple[DecisionFeatures, ...]
+    steps: tuple[PreparedDecision, ...]
+    scene_positions: tuple[int, ...]
+    action_positions: tuple[int | None, ...]
+    successors: tuple[int | None, ...]
+    trajectory_slices: tuple[tuple[int, int], ...]
+    event_count: int
+    physical_positions: int
+    history: tuple[LayerState, ...]
+
+    @property
+    def decision_count(self) -> int:
+        return len(self.decisions)
 
 
 class CompleteActionEncoder(Module):
@@ -155,35 +184,175 @@ class MLXPolicy(Module):
         return model
 
     def decision_features(self, observation: Observation, space: ActionSpace, *,
-                          history: tuple[LayerState, ...] | None = None) -> DecisionFeatures:
-        layout = ActionLayout.from_structure(space.structure)
-        scene = self.scene(SceneInputAdapter().encode(observation), required_refs=space.structure.references)
-        if any(ref not in scene.references for ref in space.structure.references):
-            raise ProtocolError('legal MLX command references an unencoded entity')
-        event = self.scene_input(scene.summary) + self.event_types.weight[0]
-        hidden, next_history = self.trace(event[None, None], history)
-        return DecisionFeatures(scene, hidden[0, 0], next_history, layout)
+                          history: tuple[LayerState, ...] | None = None,
+                          map_version: MapVersion | None = None) -> DecisionFeatures:
+        return self.decision_features_batch([observation], [space], histories=[history],
+                                             map_versions=[map_version])[0]
+
+    def _merge_histories(self, histories: Sequence[tuple[LayerState, ...] | None]
+                         ) -> tuple[LayerState, ...] | None:
+        example = next((history for history in histories if history is not None), None)
+        if example is None:
+            return None
+        if any(history is not None and len(history) != len(example) for history in histories):
+            raise ProtocolError('MLX batched histories have incompatible layer counts')
+        return tuple(LayerState(
+            mx.concatenate([mx.zeros_like(layer.memory) if history is None else history[index].memory
+                            for history in histories]),
+            mx.concatenate([mx.zeros_like(layer.convolution) if history is None else history[index].convolution
+                            for history in histories])) for index, layer in enumerate(example))
+
+    def decision_features_batch(self, observations: Sequence[Observation], spaces: Sequence[ActionSpace], *,
+                                histories: Sequence[tuple[LayerState, ...] | None],
+                                map_versions: Sequence[MapVersion | None]) -> tuple[DecisionFeatures, ...]:
+        if not (len(observations) == len(spaces) == len(histories) == len(map_versions)):
+            raise ValueError('MLX decision batch size mismatch')
+        if not observations:
+            return ()
+        prepared = self.prepare_trajectories([(RawDecision(observation, space),)
+                                             for observation, space in zip(observations, spaces, strict=True)],
+                                            map_versions=map_versions)
+        scenes = self.scene.encode_many([rows[0].array_scene for rows in prepared],
+                                        [space.structure.references for space in spaces])
+        for scene, space in zip(scenes, spaces, strict=True):
+            if any(ref not in scene.references for ref in space.structure.references):
+                raise ProtocolError('legal MLX command references an unencoded entity')
+        events = mx.stack([self.scene_input(scene.summary) + self.event_types.weight[0] for scene in scenes])
+        hidden, states = self.trace(events[:, None], self._merge_histories(histories))
+        return tuple(DecisionFeatures(scene, hidden[row, 0],
+                                       tuple(LayerState(layer.memory[row:row + 1], layer.convolution[row:row + 1])
+                                             for layer in states),
+                                       ActionLayout.from_structure(space.structure), prepared[row][0].map_version,
+                                       events[row])
+                     for row, (scene, space) in enumerate(zip(scenes, spaces, strict=True)))
+
+    def prepare_trajectories(self, trajectories: Sequence[Sequence[object]], *,
+                             map_versions: Sequence[MapVersion | None] | None = None
+                             ) -> tuple[tuple[PreparedDecision, ...], ...]:
+        """Select immutable array layouts before differentiation; archives stay arrays."""
+        if map_versions is not None and len(map_versions) != len(trajectories):
+            raise ValueError('trajectory/map version size mismatch')
+        result = []
+        for index, trajectory in enumerate(trajectories):
+            previous = None if map_versions is None else map_versions[index]
+            rows = []
+            terminal = False
+            for step in trajectory:
+                space = getattr(step, 'space', None)
+                action = getattr(step, 'action', None)
+                if not isinstance(space, ActionSpace) or terminal:
+                    raise ProtocolError('MLX trajectory requires ordered public decisions')
+                if space.terminal:
+                    terminal = True
+                    continue
+                if action is not None and (not isinstance(action, tuple)
+                                          or any(not isinstance(token, str) for token in action)):
+                    raise ProtocolError('MLX trajectory requires a complete action label')
+                arrays = getattr(step, 'array_scene', None)
+                if not isinstance(arrays, ArraySceneInput):
+                    observation = getattr(step, 'observation', None)
+                    if not isinstance(observation, Observation):
+                        raise ProtocolError('MLX decision requires an array scene or public observation')
+                    arrays = ArraySceneInput.from_scene(SceneInputAdapter().encode(observation), self.vocabulary)
+                cached = getattr(step, 'cached_map', None)
+                if isinstance(cached, CachedMapInput) and cached.source is arrays:
+                    prepared = prepare_cached_map_input(cached, previous)
+                    arrays, previous = prepared.scene, prepared.version
+                elif isinstance(step, PreparedDecision):
+                    previous = step.map_version
+                else:
+                    arrays, previous = scene_map_input(arrays, self.vocabulary, previous,
+                                                       required_refs=space.structure.references)
+                rows.append(PreparedDecision(arrays, space, action, previous))
+            if not rows:
+                raise ValueError('MLX trajectories require at least one nonterminal decision')
+            if len(rows) > self.policy_config.max_decisions:
+                raise ProtocolError('MLX decision history budget exceeded; trajectory was not truncated')
+            result.append(tuple(rows))
+        return tuple(result)
+
+    def trajectory_features(self, trajectories: Sequence[Sequence[object]], *,
+                            chunk_size: int | None = None, padding: int = 0,
+                            include_last_action: bool = False,
+                            recompute: bool = False) -> TrajectoryFeatures:
+        if type(padding) is not int or padding < 0:
+            raise ValueError('MLX trajectory padding must be nonnegative')
+        prepared = self.prepare_trajectories(trajectories)
+        steps = tuple(step for trajectory in prepared for step in trajectory)
+        if not steps:
+            raise ValueError('MLX history requires a nonempty trajectory batch')
+        scenes = self.scene.encode_many([step.array_scene for step in steps],
+                                        [step.space.structure.references for step in steps])
+        events: list[mx.array] = []
+        resets = []
+        scene_positions = []
+        action_positions: list[int | None] = []
+        successors: list[int | None] = []
+        slices = []
+        offset = 0
+        for trajectory in prepared:
+            slices.append((offset, offset + len(trajectory)))
+            for index, step in enumerate(trajectory):
+                scene = scenes[offset]
+                scene_positions.append(len(events))
+                events.append(self.scene_input(scene.summary) + self.event_types.weight[0])
+                resets.append(index == 0)
+                successors.append(offset + 1 if index + 1 < len(trajectory) else None)
+                if index + 1 < len(trajectory) or include_last_action:
+                    if step.action is None:
+                        raise ProtocolError('complete MLX history requires each previous action')
+                    ActionLayout.from_structure(step.space.structure).target(step.action)
+                    action_positions.append(len(events))
+                    events.append(self.action_event(scene, step.action))
+                    resets.append(False)
+                else:
+                    action_positions.append(None)
+                offset += 1
+        count = len(events)
+        values = mx.pad(mx.stack(events)[None], [(0, 0), (0, padding), (0, 0)])
+        reset = mx.array([resets + [False] * padding])
+        valid = mx.arange(count + padding)[None] < count
+        hidden, history = self.trace(values, reset=reset, valid=valid, chunk_size=chunk_size,
+                                     recompute=recompute)
+        decisions = tuple(DecisionFeatures(scene, hidden[0, position], None,
+                                           ActionLayout.from_structure(step.space.structure), step.map_version)
+                          for scene, step, position in zip(scenes, steps, scene_positions, strict=True))
+        return TrajectoryFeatures(decisions, steps, tuple(scene_positions), tuple(action_positions),
+                                   tuple(successors), tuple(slices), count, count + padding, history)
+
+    def action_event(self, scene: EncodedScene, action: tuple[str, ...]) -> mx.array:
+        return self.action_input(self.action_encoder(action, scene)) + self.event_types.weight[1]
 
     def commit_action(self, features: DecisionFeatures, action: tuple[str, ...]
                       ) -> tuple[LayerState, ...]:
-        features.layout.target(action)
-        event = self.action_input(self.action_encoder(action, features.scene)) + self.event_types.weight[1]
-        _, history = self.trace(event[None, None], features.history)
-        return history
+        return self.commit_actions([features], [action])[0]
+
+    def commit_actions(self, features: Sequence[DecisionFeatures], actions: Sequence[tuple[str, ...]]
+                       ) -> tuple[tuple[LayerState, ...], ...]:
+        if len(features) != len(actions) or not features:
+            raise ValueError('MLX action commit requires a nonempty matching batch')
+        for item, action in zip(features, actions, strict=True):
+            item.layout.target(action)
+            if item.history is None:
+                raise ProtocolError('offline trajectory features cannot be committed to an online session')
+        events = mx.stack([self.action_event(item.scene, action)
+                           for item, action in zip(features, actions, strict=True)])
+        _, states = self.trace(events[:, None], self._merge_histories([item.history for item in features]))
+        return tuple(tuple(LayerState(layer.memory[row:row + 1], layer.convolution[row:row + 1])
+                           for layer in states) for row in range(len(features)))
 
     def flow_endpoint_logits(self, features: DecisionFeatures, noisy: mx.array,
                              time: mx.array) -> mx.array:
         return self.flow(features.state, features.scene.objects, features.scene.references,
                          features.layout, noisy, time)
 
-    def bc_loss(self, decisions: Sequence[DecisionInput], noises: Sequence[FlowNoise]) -> mx.array:
-        if not decisions or len(decisions) != len(noises):
+    def bc_trajectory_loss(self, trajectories: Sequence[Sequence[object]], noises: Sequence[FlowNoise], *,
+                           chunk_size: int | None = None, recompute: bool = False) -> mx.array:
+        memory = self.trajectory_features(trajectories, chunk_size=chunk_size, recompute=recompute)
+        if len(memory.decisions) != len(noises):
             raise ValueError('BC requires a nonempty decision/noise batch')
         losses = []
-        for step, noise in zip(decisions, noises, strict=True):
-            # Ticket 04's samples are independent real decisions. Full causal
-            # trajectories and certified transition mapping enter in ticket 05.
-            features = self.decision_features(step.observation, step.space)
+        for step, features, noise in zip(memory.steps, memory.decisions, noises, strict=True):
             if step.action is None:
                 raise ProtocolError('MLX BC requires a complete action label')
             if noise.target.shape != (len(features.layout.roles),) or not bool(mx.all(
@@ -192,3 +361,6 @@ class MLXPolicy(Module):
             logits = self.flow_endpoint_logits(features, noise.categories, noise.time)
             losses.append(endpoint_loss(logits, noise.target))
         return mx.stack(losses).mean()
+
+    def bc_loss(self, decisions: Sequence[DecisionInput], noises: Sequence[FlowNoise]) -> mx.array:
+        return self.bc_trajectory_loss([(step,) for step in decisions], noises)

@@ -6,6 +6,7 @@ import mlx.core as mx
 from mlx.nn.layers.activations import silu, softplus
 from mlx.nn.layers.base import Module
 from mlx.nn.layers.linear import Linear
+from mlx.nn.utils import checkpoint
 
 from policy.mlx_attention import RMSNorm, SwiGLU
 
@@ -52,26 +53,52 @@ class GDNBlock(Module):
         self.ffn_norm = RMSNorm(dimension)
         self.ffn = SwiGLU(dimension, hidden)
 
-    def __call__(self, value: mx.array, state: LayerState | None = None
+    def __call__(self, value: mx.array, state: LayerState | None = None, *,
+                 reset: mx.array | None = None, valid: mx.array | None = None
                  ) -> tuple[mx.array, LayerState]:
         batch, length, dimension = value.shape
         normalized = self.norm(value)
         previous = (mx.zeros((batch, 3, dimension), dtype=value.dtype)
                     if state is None else state.convolution)
+        if valid is None:
+            valid = mx.ones((batch, length), dtype=mx.bool_)
+        if reset is None:
+            reset = mx.zeros((batch, length), dtype=mx.bool_)
+        # Checkpoint receives masks as array inputs; these describe layout, not
+        # learnable quantities. In particular gather indices must have no VJP.
+        valid, reset = mx.stop_gradient(valid), mx.stop_gradient(reset)
+        normalized = mx.where(valid[..., None], normalized, 0)
         conv_input = mx.concatenate([previous, normalized], axis=1)
-        local = silu(mx.conv1d(conv_input, self.convolution, groups=dimension))
+        # A packed trajectory starts a new segment for BOTH caches. Padding is
+        # trailing and leaves the last real convolution window intact.
+        segments = mx.cumsum((reset & valid).astype(mx.int32), axis=1)
+        input_segments = mx.concatenate([mx.zeros((batch, 3), dtype=mx.int32), segments], axis=1)
+        windows = [mx.where((input_segments[:, lag:lag + length] == segments)[..., None],
+                            conv_input[:, lag:lag + length], 0)
+                   for lag in range(4)]
+        local = silu(sum(window * self.convolution[:, lag, 0]
+                         for lag, window in enumerate(windows)))
         q, k, v = mx.split(self.qkv(local).reshape(batch, length, 3, GDN_HEADS, GDN_DIMENSION), 3, axis=2)
         q, k, v = (part.squeeze(2) for part in (q, k, v))
         q = q * mx.rsqrt(mx.maximum(mx.sum(q.square(), axis=-1, keepdims=True), 1e-6))
         k = k * mx.rsqrt(mx.maximum(mx.sum(k.square(), axis=-1, keepdims=True), 1e-6))
         gamma = mx.exp(-mx.exp(self.log_decay) * softplus(self.decay(local) + self.decay_bias))
         beta = mx.sigmoid(self.beta(local))
+        gamma = mx.where(valid[..., None], mx.where(reset[..., None], 0, gamma), 1)
+        beta = mx.where(valid[..., None], beta, 0)
+        q = mx.where(valid[..., None, None], q, 0)
         recurrent, memory = gated_delta(q / GDN_DIMENSION ** .5, k, v, gamma, beta,
                                         None if state is None else state.memory)
         gated = self.output_norm(recurrent) * silu(self.gate(normalized)).reshape(recurrent.shape)
         value = value + self.output(gated.reshape(batch, length, -1))
         value = value + self.ffn(self.ffn_norm(value))
-        return value, LayerState(memory, conv_input[:, -3:])
+        count = mx.sum(valid.astype(mx.int32), axis=1)
+        indices = count[:, None] + mx.arange(3)[None]
+        convolution = mx.take_along_axis(conv_input, indices[..., None], axis=1)
+        last_segments = mx.take_along_axis(input_segments, indices, axis=1)
+        final_segment = input_segments[mx.arange(batch), count + 2]
+        convolution = mx.where((last_segments == final_segment[:, None])[..., None], convolution, 0)
+        return mx.where(valid[..., None], value, 0), LayerState(memory, convolution)
 
 
 class GDNTrace(Module):
@@ -81,14 +108,53 @@ class GDNTrace(Module):
         self.loops = loops
         self.norm = RMSNorm(dimension)
 
-    def __call__(self, events: mx.array, states: tuple[LayerState, ...] | None = None
+    def _checkpointed(self, events: mx.array, states: tuple[tuple[mx.array, mx.array], ...],
+                       reset: mx.array | None, valid: mx.array | None
+                       ) -> tuple[mx.array, tuple[tuple[mx.array, mx.array], ...]]:
+        history = tuple(LayerState(memory, convolution) for memory, convolution in states) or None
+        output, next_states = self(events, history, reset=reset, valid=valid)
+        return output, tuple((layer.memory, layer.convolution) for layer in next_states)
+
+    def __call__(self, events: mx.array, states: tuple[LayerState, ...] | None = None, *,
+                 reset: mx.array | None = None, valid: mx.array | None = None,
+                 chunk_size: int | None = None, recompute: bool = False
                  ) -> tuple[mx.array, tuple[LayerState, ...]]:
+        if events.ndim != 3 or events.shape[1] < 1:
+            raise ValueError('GDN requires a nonempty [batch, events, width] input')
+        for mask in (reset, valid):
+            if mask is not None and mask.shape != events.shape[:2]:
+                raise ValueError('GDN reset/padding shape must match event positions')
+        if valid is not None and bool(mx.any(~valid[:, :-1] & valid[:, 1:])):
+            raise ValueError('GDN padding must follow the last real event in each batch row')
+        if recompute and chunk_size is None:
+            chunk_size = events.shape[1]
+        if chunk_size is not None:
+            if type(chunk_size) is not int or chunk_size < 1:
+                raise ValueError('GDN chunk size must be positive')
+            rows = []
+            for start in range(0, events.shape[1], chunk_size):
+                stop = start + chunk_size
+                chunk_reset = None if reset is None else reset[:, start:stop]
+                chunk_valid = None if valid is None else valid[:, start:stop]
+                if recompute:
+                    flat = () if states is None else tuple((layer.memory, layer.convolution) for layer in states)
+                    # Explicit array arguments keep both cache VJPs connected.
+                    row, next_flat = checkpoint(self, self._checkpointed)(
+                        events[:, start:stop], flat, chunk_reset, chunk_valid)
+                    states = tuple(LayerState(memory, convolution) for memory, convolution in next_flat)
+                else:
+                    row, states = self(events[:, start:stop], states,
+                                       reset=chunk_reset, valid=chunk_valid)
+                rows.append(row)
+            assert states is not None
+            return mx.concatenate(rows, axis=1), states
         if states is not None and len(states) != self.loops * len(self.layers):
             raise ValueError('GDN state does not match layers and shared loops')
         next_states = []
         for loop in range(self.loops):
             for index, layer in enumerate(self.layers):
                 offset = loop * len(self.layers) + index
-                events, state = layer(events, None if states is None else states[offset])
+                events, state = layer(events, None if states is None else states[offset],
+                                      reset=reset, valid=valid)
                 next_states.append(state)
         return self.norm(events), tuple(next_states)
