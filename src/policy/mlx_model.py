@@ -1,4 +1,4 @@
-"""Pure MLX ordinary-decision Scene/GDN/Flow model on public observations."""
+"""Pure MLX shared Scene/GDN/Flow/value model on public observations."""
 
 import json
 import math
@@ -22,6 +22,7 @@ from encoding.vocabulary import Vocabulary
 from game.action_structure import ACTION_SYMBOLS
 from game.actions import ActionSpace
 from game.observation import Observation, ProtocolError
+from policy.iql import ValueHead
 from policy.mlx_actions import ROLES
 from policy.mlx_attention import RMSNorm
 from policy.mlx_config import MODEL_VERSION, MLXPolicyConfig
@@ -180,8 +181,12 @@ class MLXPolicy(Module):
         self.action_encoder = CompleteActionEncoder(config)
         self.trace = GDNTrace(config.trace_dimension, config.trace_layers, config.trace_loops)
         self.flow = FlowHead(config)
+        self.value_head = ValueHead(config.trace_dimension)
+        self.q_action_encoder = Linear(config.trace_dimension, config.trace_dimension, bias=False)
         self._weight_version = 0
         self._training_key = mx.random.key(seed)
+        self.scene_batch_size = 32
+        self.scene_entity_slots = 8192
 
     @property
     def training_key(self) -> mx.array:
@@ -196,6 +201,13 @@ class MLXPolicy(Module):
 
     def mark_updated(self) -> None:
         self._weight_version += 1
+
+    def optimizer_output_heads(self) -> tuple[Module, ...]:
+        return (self.flow.output, self.value_head.output)
+
+    def predict_v(self, features: Sequence[DecisionFeatures]) -> mx.array:
+        """Read action-before values at the explicitly mapped Scene positions."""
+        return self.value_head(mx.stack([item.state for item in features]))
 
     def parameter_arrays(self) -> dict[str, mx.array]:
         result: list[tuple[str, mx.array]] = []
@@ -274,7 +286,9 @@ class MLXPolicy(Module):
                                              for observation, space in zip(observations, spaces, strict=True)],
                                             map_versions=map_versions)
         scenes = self.scene.encode_many([rows[0].array_scene for rows in prepared],
-                                        [space.structure.references for space in spaces])
+                                        [space.structure.references for space in spaces],
+                                        max_scenes=self.scene_batch_size,
+                                        entity_slots=self.scene_entity_slots)
         for scene, space in zip(scenes, spaces, strict=True):
             if any(ref not in scene.references for ref in space.structure.references):
                 raise ProtocolError('legal MLX command references an unencoded entity')
@@ -347,7 +361,9 @@ class MLXPolicy(Module):
         if not steps:
             raise ValueError('MLX history requires a nonempty trajectory batch')
         scenes = self.scene.encode_many([step.array_scene for step in steps],
-                                        [step.space.structure.references for step in steps])
+                                        [step.space.structure.references for step in steps],
+                                        max_scenes=self.scene_batch_size,
+                                        entity_slots=self.scene_entity_slots)
         layouts = [ActionLayout.from_structure(step.space.structure, scene.crystal)
                    for step, scene in zip(steps, scenes, strict=True)]
         action_indices: list[int] = []
