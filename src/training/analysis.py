@@ -12,15 +12,17 @@ from encoding.array_kernels import data_jit_mode
 from encoding.owner_layout import prepare_owner_layout
 from monitoring.terminal import TrainingUI
 from monitoring.tracking import atomic_json
+from policy.flow_iql import FlowIQLModel
 from policy.mlx_crystal import crystal_actions
 from policy.mlx_model import MLXPolicy
+from policy.parameters import parameter_metadata
 from policy.trace_input import PolicyStep
 from training.batching import trajectory_length
 from training.data.cache import CachedTrajectories
 from training.data.dataset import TraceDataset
 from training.mlx_learning import update_bc
 from training.model_setup import configure_model_runtime, model_config, parameter_report
-from training.optimizers import build_optimizers
+from training.optimizers import build_optimizers, optimizer_groups
 from training.resource_measurement import measure_memory, time_updates
 from training.runtime import initialize_runtime
 
@@ -131,15 +133,24 @@ def analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
 def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
              measure: bool, report: dict[str, Any], destination: Path) -> int:
     runtime = initialize_runtime(args)
-    model = MLXPolicy(inputs.vocabulary, model_config(args), seed=args.seed)
+    model = FlowIQLModel(inputs.vocabulary, model_config(args), seed=args.seed)
     configure_model_runtime(model, args)
+    policy = model.policy
     if measure:
-        # Resource updates use exactly the active BC leaves, not unused critics.
-        model.value_head.freeze()
-        model.q_action_encoder.freeze()
-    optimizers = build_optimizers(model, args)
-    report.update(parameter_report(model, optimizers))
-    report.update(config=asdict(model.policy_config), fingerprint=inputs.fingerprint,
+        model.set_stage('bc')
+        # The BC probe uses policy-relative optimizer filters. Account against
+        # that same owner; wrapper-prefixed names would change Muon grouping.
+        optimizers = build_optimizers(policy, args)
+        report.update(parameter_metadata(model), optimizers=optimizer_groups(policy, optimizers),
+                      measured_policy_parameters=parameter_metadata(policy)['total_parameters'],
+                      optimizer_parameter_scope='online.policy')
+    else:
+        optimizers = build_optimizers(model, args)
+        report.update(parameter_report(model, optimizers),
+                      optimizer_parameter_scope='full_online_flow_iql')
+    report.update(parameter_scope='full_online_flow_iql',
+                  full_online_parameters=report['total_parameters'])
+    report.update(config=asdict(policy.policy_config), fingerprint=inputs.fingerprint,
                   backend='mlx', runtime=runtime, precision=args.precision, data_jit=args.data_jit,
                   compile=dict(enabled=args.compile_enabled, graph_captured=False,
                                scope='No mx.compile transform in this resource entrypoint; native '
@@ -147,7 +158,7 @@ def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                   vocabulary_scope='corpus_and_catalog' if inputs.train else 'protocol_and_catalog_only')
     ui.configure(experiment=args.output.name, device=args.device,
                  parameters=report['total_parameters'], scene_width=args.dimension,
-                 trace_width=model.policy_config.trace_dimension)
+                 trace_width=policy.policy_config.trace_dimension)
     ui.summary({f'参数/{key}': f'{value:,}' for key, value in report['modules'].items()})
     for group in report['optimizers']:
         ui.summary({f'优化器/{group["name"]}':
@@ -163,12 +174,12 @@ def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                              f'max_decisions={args.max_decisions}; trajectory was not truncated')
         trace_tokens = trajectory_length(trajectory)
         report['phase'] = 'scene_layout'
-        grouping = _scene_batch_report(model, trajectory)
+        grouping = _scene_batch_report(policy, trajectory)
         ui.stage(f'完整轨迹资源测量 · {decisions} 决策 · 更新次数（含预热）',
                  args.measure_warmup + args.measure_steps)
 
         def run() -> dict[str, float | int]:
-            return update_bc(model, optimizers, [[trajectory]],
+            return update_bc(policy, optimizers, [[trajectory]],
                              chunk_size=args.gdn_chunk_size, recompute=args.recompute)
 
         report['phase'] = 'timing'
@@ -187,8 +198,8 @@ def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
         measured['runtime'] = dict(device=args.device, precision=args.precision, seed=args.seed,
                                   gdn_chunk_size=args.gdn_chunk_size, recompute=args.recompute,
                                   compile_enabled=args.compile_enabled, graph_captured=False,
-                                  scene_batch_size=model.scene_batch_size,
-                                  scene_entity_slots=model.scene_entity_slots,
+                                  scene_batch_size=policy.scene_batch_size,
+                                  scene_entity_slots=policy.scene_entity_slots,
                                   max_decisions=args.max_decisions,
                                   gdn_kernel=runtime['gdn_kernel'])
         if isinstance(inputs.trajectories, CachedTrajectories):
@@ -206,7 +217,10 @@ def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
             'One whole training trajectory selected by current physical interleaved Trace length, '
             'including every nonterminal action label. The final Action event has no subsequent '
             'readout, so physical positions are 2*decisions-1. Cold/warmup/timed BC updates use a '
-            'temporary MLX model; an additional update diagnoses memory. Corpus loading and layout '
+            'temporary full Flow/IQL online model with frozen Q/V; only online.policy is optimized. '
+            'Memory includes full online parameter allocation; measured_policy_parameters '
+            'separately identifies the BC policy. An additional update diagnoses memory. '
+            'Corpus loading and layout '
             'accounting are outside update timing; deterministic preparation inside update is included. '
             'No weights are saved. This is not a bound on other trajectories, accumulated batches '
             'or learning quality. RSS is a process lifetime high-water mark.')

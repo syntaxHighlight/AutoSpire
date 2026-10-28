@@ -24,6 +24,8 @@ Apple M4 Pro，24 GiB 统一内存，MLX 0.32.4，Python 3.12.9。GDN 实际使�
 
 共享循环不复制物理参数；MLXPolicy 展开逻辑计数为 61,962,685。完整 `parameter_metadata`、模型配置、设备信息、来源身份和逐阶段数值保存在 [results.json](evidence/mlx-resources/results.json)。构造时的全在线参数、BC 冻结状态和 EMA 副本不能混作同一个计数。
 
+`--analyze` 使用完整 FlowIQLModel，和训练、评估统计同一在线模型。当前 `--measure` 也构造完整在线模型并冻结 Q/V，仅优化 `online.policy`；报告分别列出 `full_online_parameters`、`measured_policy_parameters` 和优化器参数范围。下表既有 BC 测量来自显式独立 MLXPolicy 的证据脚本，保留其原始 24,125,917 参数及内存口径，没有改写成完整在线模型测量。
+
 ## 完整更新与内存
 
 使用 AdamW、seed 42、BF16 参数。更新包含确定性准备、Scene、完整动作、交替 Trace、Flow endpoint 损失、反向、梯度有限性检查与裁剪、优化器实际提交。每种轨迹仅执行一次冷启动、一次独立稳态样本和一次额外内存诊断，共 3 次更新。计时前后同步 MLX；内存诊断不进入计时样本。
