@@ -3,11 +3,13 @@
 from collections.abc import Collection
 
 import mlx.core as mx
+import numpy as np
 from mlx.nn.layers.activations import silu
 from mlx.nn.layers.base import Module
 from mlx.nn.layers.embedding import Embedding
 from mlx.nn.layers.linear import Linear
 
+from encoding.arrays import ArrayNumber, ArraySceneInput
 from encoding.mlx_fields import SharedNumberEmbedding
 from encoding.scene_input import ATTACHMENT_RELATIONS, SceneInput, SceneRecord
 from game.observation import ProtocolError
@@ -38,6 +40,104 @@ class SubjectEncoder(Module):
         self.content_count = Linear(8, dimension, bias=False)
         self.map_destination = Linear(16, dimension, bias=False)
         self.map_count = Linear(8, dimension, bias=False)
+
+    def encode_arrays(self, scene: ArraySceneInput, fields: mx.array,
+                      required_refs: Collection[str], relations: tuple[str, ...]
+                      ) -> tuple[mx.array, tuple[str, ...]]:
+        """Fold archived ownership directly; never rebuild observation records."""
+        kinds = [''] * len(scene.references)
+        local_rows: dict[int, tuple[str, int]] = {}
+        for kind, group in scene.groups.items():
+            for row, location in enumerate(np.asarray(group.locations).tolist()):
+                kinds[location] = kind
+                local_rows[location] = (kind, row)
+        attachment_indices = {index for index, kind in enumerate(kinds) if kind in ATTACHMENTS}
+        positions = {ref: index for index, ref in enumerate(scene.references)}
+        if any(ref not in positions for ref in required_refs):
+            raise ProtocolError('legal MLX command references an unencoded entity')
+        required = {positions[ref] for ref in required_refs}
+        if required & attachment_indices:
+            raise ProtocolError('direct attachment action references are unsupported')
+        children: dict[int, list[int]] = {}
+        candidates: set[int] = set()
+        content: dict[str, list[tuple[int, int]]] = {kind: [] for kind in self.content}
+        maps: dict[int, list[tuple[int, int]]] = {}
+        for source, relation, target in np.asarray(scene.relations).tolist():
+            edge = relations[relation]
+            source_kind, target_kind = kinds[source], kinds[target]
+            if source in attachment_indices:
+                if (edge != ATTACHMENT_RELATIONS[source_kind]
+                        or source_kind in _OWNERS and target_kind not in _OWNERS[source_kind]):
+                    raise ProtocolError('unsupported attachment owner or cross-link')
+                children.setdefault(target, []).append(source)
+            elif target in attachment_indices or edge in ATTACHMENT_RELATIONS.values():
+                raise ProtocolError('non-ownership attachment cross-links are unsupported')
+            elif edge == 'owned_by':
+                continue
+            elif edge == 'choice_in':
+                if source_kind not in {'choice', 'reward'} or target_kind != 'context':
+                    raise ProtocolError('choice relation requires the current context')
+            elif edge == 'candidate_for':
+                if target_kind != 'prompt':
+                    raise ProtocolError('candidate relation requires a prompt')
+                candidates.add(source)
+            elif edge in content:
+                allowed = {'choice', 'reward'} if edge == 'offered_by' else {'bundle'}
+                if source_kind != 'card' or target_kind not in allowed:
+                    raise ProtocolError('content relation requires a card and its selectable subject')
+                content[edge].append((source, target))
+            elif edge == 'map_edge':
+                if source_kind != 'map_node' or target_kind != 'map_node':
+                    raise ProtocolError('map relation requires map nodes')
+                kind, row = local_rows[target]
+                columns = scene.groups[kind].numbers
+                destination = []
+                for name in ('row', 'col'):
+                    number = columns[name]
+                    if not isinstance(number, ArrayNumber) or int(np.asarray(number.status)[row]) != 0:
+                        raise ProtocolError('map topology requires known integer coordinates')
+                    destination.append(int(np.asarray(number.values)[row]))
+                maps.setdefault(source, []).append((destination[0], destination[1]))
+            else:
+                raise ProtocolError('unsupported subject relation')
+
+        active: set[int] = set()
+        def complete(index: int) -> mx.array:
+            if index in active:
+                raise ProtocolError('cyclic attachment ownership')
+            active.add(index)
+            value = fields[index]
+            owned = children.get(index, [])
+            if owned:
+                counts = [sum(kinds[child] == kind for child in owned) for kind in ATTACHMENTS]
+                quantities = mx.array(counts, dtype=mx.float32)
+                count_vectors = self.numbers(quantities, mx.zeros_like(quantities, dtype=mx.int32))
+                metadata = mx.concatenate([count_vectors.reshape(-1), (quantities > 0).astype(mx.float32)])
+                value = value + mx.stack([self.attachments[kinds[child]](complete(child))
+                                         for child in owned]).sum(axis=0) + self.attachment_counts(metadata)
+            active.remove(index)
+            return value
+
+        roots = np.concatenate([np.asarray(scene.record_indices), np.asarray(scene.map_indices)]).tolist()
+        subjects = {index: complete(index) + self.candidate.weight[int(index in candidates)]
+                    for index in roots}
+        result = dict(subjects)
+        for kind, edges in content.items():
+            by_owner: dict[int, list[mx.array]] = {}
+            for source, target in edges:
+                by_owner.setdefault(target, []).append(self.content[kind](subjects[source]))
+            for owner, updates in by_owner.items():
+                count = self.numbers(mx.array([len(updates)], dtype=mx.float32), mx.array([0]))[0]
+                result[owner] = result[owner] + mx.stack(updates).sum(axis=0) + self.content_count(count)
+        for owner, coordinates in maps.items():
+            values = mx.array(coordinates, dtype=mx.float32)
+            numbers = self.numbers(values, mx.zeros_like(values, dtype=mx.int32)).reshape(len(coordinates), -1)
+            count = self.numbers(mx.array([len(coordinates)], dtype=mx.float32), mx.array([0]))[0]
+            result[owner] = result[owner] + self.map_destination(numbers).sum(axis=0) + self.map_count(count)
+        folded = {source for edges in content.values() for source, _ in edges
+                  if source not in required and source not in candidates}
+        indices = [index for index in roots if index not in folded]
+        return mx.stack([result[index] for index in indices]), tuple(scene.references[index] for index in indices)
 
     def __call__(self, scene: SceneInput, fields: mx.array, required_refs: Collection[str]
                  ) -> tuple[mx.array, tuple[str, ...]]:
