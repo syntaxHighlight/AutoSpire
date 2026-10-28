@@ -1,0 +1,1444 @@
+{
+  "action": [
+    "select_cards",
+    "07c0180ed19e4d23898539db4a6973fc",
+    "finish"
+  ],
+  "before": {
+    "autospire": {
+      "cards": [
+        {
+          "affliction": null,
+          "can_play": null,
+          "card_type": "Skill",
+          "cost": 1,
+          "cost_kind": "fixed",
+          "enchantment": null,
+          "exhaust_on_next_play": false,
+          "index": null,
+          "keywords": [],
+          "kind": "CARD.SURVIVOR",
+          "rarity": "Basic",
+          "ref": "5f5f0a4687474ca292aec3f12ee37b6d",
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "star_cost": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "8"
+          },
+          "target_type": "Self",
+          "upgrade": 0,
+          "zone": "deck"
+        },
+        {
+          "affliction": null,
+          "can_play": null,
+          "card_type": "Attack",
+          "cost": 1,
+          "cost_kind": "fixed",
+          "enchantment": null,
+          "exhaust_on_next_play": false,
+          "index": null,
+          "keywords": [],
+          "kind": "CARD.STRIKE_SILENT",
+          "rarity": "Basic",
+          "ref": "12df4580492e40ce84e142ef9203d3ce",
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "star_cost": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "target_type": "AnyEnemy",
+          "upgrade": 0,
+          "zone": "deck"
+        },
+        {
+          "affliction": null,
+          "can_play": null,
+          "card_type": "Skill",
+          "cost": 1,
+          "cost_kind": "fixed",
+          "enchantment": null,
+          "exhaust_on_next_play": false,
+          "index": null,
+          "keywords": [],
+          "kind": "CARD.DEFEND_SILENT",
+          "rarity": "Basic",
+          "ref": "fbb3ef8c10ab4fe89c8744d1b9ddb005",
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "star_cost": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "target_type": "Self",
+          "upgrade": 0,
+          "zone": "deck"
+        },
+        {
+          "affliction": null,
+          "can_play": null,
+          "card_type": "Curse",
+          "cost": null,
+          "cost_kind": "unplayable",
+          "enchantment": null,
+          "exhaust_on_next_play": false,
+          "index": null,
+          "keywords": [
+            "Unplayable"
+          ],
+          "kind": "CARD.INJURY",
+          "rarity": "Curse",
+          "ref": "670613b5b95745488ceae7c1cc0a2e43",
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "star_cost": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {},
+          "target_type": "None",
+          "upgrade": 0,
+          "zone": "deck"
+        },
+        {
+          "affliction": null,
+          "can_play": null,
+          "card_type": "Status",
+          "cost": null,
+          "cost_kind": "unplayable",
+          "enchantment": null,
+          "exhaust_on_next_play": false,
+          "index": null,
+          "keywords": [
+            "Unplayable"
+          ],
+          "kind": "CARD.WOUND",
+          "rarity": "Status",
+          "ref": "a39bde11c87b485a8e157b06738e8881",
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "star_cost": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {},
+          "target_type": "None",
+          "upgrade": 0,
+          "zone": "deck"
+        },
+        {
+          "affliction": null,
+          "can_play": true,
+          "card_type": "Skill",
+          "cost": 1,
+          "cost_kind": "fixed",
+          "enchantment": null,
+          "exhaust_on_next_play": false,
+          "index": 0,
+          "keywords": [],
+          "kind": "CARD.DEFEND_SILENT",
+          "rarity": "Basic",
+          "ref": "07c0180ed19e4d23898539db4a6973fc",
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "star_cost": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "5"
+          },
+          "target_type": "Self",
+          "upgrade": 0,
+          "zone": "hand"
+        },
+        {
+          "affliction": null,
+          "can_play": true,
+          "card_type": "Attack",
+          "cost": 1,
+          "cost_kind": "fixed",
+          "enchantment": null,
+          "exhaust_on_next_play": false,
+          "index": 1,
+          "keywords": [],
+          "kind": "CARD.STRIKE_SILENT",
+          "rarity": "Basic",
+          "ref": "2d26d5cdf24d442c99b37c06104ad70d",
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "star_cost": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "damage": "6"
+          },
+          "target_type": "AnyEnemy",
+          "upgrade": 0,
+          "zone": "hand"
+        },
+        {
+          "affliction": null,
+          "can_play": false,
+          "card_type": "Status",
+          "cost": null,
+          "cost_kind": "unplayable",
+          "enchantment": null,
+          "exhaust_on_next_play": false,
+          "index": 2,
+          "keywords": [
+            "Unplayable"
+          ],
+          "kind": "CARD.WOUND",
+          "rarity": "Status",
+          "ref": "f7eeefe1ce68463b989b857ae4f51e03",
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "star_cost": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {},
+          "target_type": "None",
+          "upgrade": 0,
+          "zone": "hand"
+        },
+        {
+          "affliction": null,
+          "can_play": false,
+          "card_type": "Curse",
+          "cost": null,
+          "cost_kind": "unplayable",
+          "enchantment": null,
+          "exhaust_on_next_play": false,
+          "index": 3,
+          "keywords": [
+            "Unplayable"
+          ],
+          "kind": "CARD.INJURY",
+          "rarity": "Curse",
+          "ref": "f44b14bbea394d9f839a95c603b0ff7a",
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "star_cost": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {},
+          "target_type": "None",
+          "upgrade": 0,
+          "zone": "hand"
+        },
+        {
+          "affliction": null,
+          "can_play": null,
+          "card_type": "Skill",
+          "cost": 1,
+          "cost_kind": "fixed",
+          "enchantment": null,
+          "exhaust_on_next_play": false,
+          "index": null,
+          "keywords": [],
+          "kind": "CARD.SURVIVOR",
+          "rarity": "Basic",
+          "ref": "47fef54a91614e409876dc4553a570bc",
+          "retain_this_turn": false,
+          "sly_this_turn": false,
+          "star_cost": null,
+          "star_cost_kind": "not_applicable",
+          "stats": {
+            "block": "8"
+          },
+          "target_type": "Self",
+          "upgrade": 0,
+          "zone": "play"
+        }
+      ],
+      "character": "CHARACTER.SILENT",
+      "effects": [],
+      "enemies": [
+        {
+          "index": 0,
+          "kind": "MONSTER.FUZZY_WURM_CRAWLER",
+          "ref": "4bebca978c6e4962a7b1427907292ac2",
+          "slot": null
+        }
+      ],
+      "legal_actions": [],
+      "map": [
+        {
+          "children": [
+            "map:0:2:0"
+          ],
+          "col": 0,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:1:0",
+          "row": 1,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:3:0"
+          ],
+          "col": 0,
+          "current": false,
+          "kind": "Unknown",
+          "ref": "map:0:2:0",
+          "row": 2,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:4:0",
+            "map:0:4:1"
+          ],
+          "col": 0,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:3:0",
+          "row": 3,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:5:0"
+          ],
+          "col": 0,
+          "current": false,
+          "kind": "Unknown",
+          "ref": "map:0:4:0",
+          "row": 4,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:6:1",
+            "map:0:6:0"
+          ],
+          "col": 0,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:5:0",
+          "row": 5,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:7:0"
+          ],
+          "col": 0,
+          "current": false,
+          "kind": "Unknown",
+          "ref": "map:0:6:0",
+          "row": 6,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:8:0"
+          ],
+          "col": 0,
+          "current": false,
+          "kind": "Shop",
+          "ref": "map:0:7:0",
+          "row": 7,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:9:1"
+          ],
+          "col": 0,
+          "current": false,
+          "kind": "RestSite",
+          "ref": "map:0:8:0",
+          "row": 8,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:11:0"
+          ],
+          "col": 0,
+          "current": false,
+          "kind": "Unknown",
+          "ref": "map:0:10:0",
+          "row": 10,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:12:0"
+          ],
+          "col": 0,
+          "current": false,
+          "kind": "Elite",
+          "ref": "map:0:11:0",
+          "row": 11,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:13:0"
+          ],
+          "col": 0,
+          "current": false,
+          "kind": "RestSite",
+          "ref": "map:0:12:0",
+          "row": 12,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:14:0"
+          ],
+          "col": 0,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:13:0",
+          "row": 13,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:15:0"
+          ],
+          "col": 0,
+          "current": false,
+          "kind": "Elite",
+          "ref": "map:0:14:0",
+          "row": 14,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:16:3"
+          ],
+          "col": 0,
+          "current": false,
+          "kind": "RestSite",
+          "ref": "map:0:15:0",
+          "row": 15,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:3:0"
+          ],
+          "col": 1,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:2:1",
+          "row": 2,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:5:0"
+          ],
+          "col": 1,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:4:1",
+          "row": 4,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:7:2",
+            "map:0:7:1"
+          ],
+          "col": 1,
+          "current": false,
+          "kind": "RestSite",
+          "ref": "map:0:6:1",
+          "row": 6,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:8:0"
+          ],
+          "col": 1,
+          "current": false,
+          "kind": "Unknown",
+          "ref": "map:0:7:1",
+          "row": 7,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:10:2",
+            "map:0:10:0"
+          ],
+          "col": 1,
+          "current": false,
+          "kind": "Treasure",
+          "ref": "map:0:9:1",
+          "row": 9,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:12:0"
+          ],
+          "col": 1,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:11:1",
+          "row": 11,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:2:1",
+            "map:0:2:3"
+          ],
+          "col": 2,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:1:2",
+          "row": 1,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:8:2"
+          ],
+          "col": 2,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:7:2",
+          "row": 7,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:9:1"
+          ],
+          "col": 2,
+          "current": false,
+          "kind": "Unknown",
+          "ref": "map:0:8:2",
+          "row": 8,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:11:1",
+            "map:0:11:3"
+          ],
+          "col": 2,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:10:2",
+          "row": 10,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:14:2"
+          ],
+          "col": 2,
+          "current": false,
+          "kind": "Shop",
+          "ref": "map:0:13:2",
+          "row": 13,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:15:3"
+          ],
+          "col": 2,
+          "current": false,
+          "kind": "Elite",
+          "ref": "map:0:14:2",
+          "row": 14,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:3:3"
+          ],
+          "col": 3,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:2:3",
+          "row": 2,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:4:3",
+            "map:0:4:4"
+          ],
+          "col": 3,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:3:3",
+          "row": 3,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:5:4"
+          ],
+          "col": 3,
+          "current": false,
+          "kind": "Unknown",
+          "ref": "map:0:4:3",
+          "row": 4,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:12:3"
+          ],
+          "col": 3,
+          "current": false,
+          "kind": "RestSite",
+          "ref": "map:0:11:3",
+          "row": 11,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:13:2"
+          ],
+          "col": 3,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:12:3",
+          "row": 12,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:16:3"
+          ],
+          "col": 3,
+          "current": false,
+          "kind": "RestSite",
+          "ref": "map:0:15:3",
+          "row": 15,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:2:4"
+          ],
+          "col": 4,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:1:4",
+          "row": 1,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:3:3"
+          ],
+          "col": 4,
+          "current": false,
+          "kind": "Shop",
+          "ref": "map:0:2:4",
+          "row": 2,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:5:4"
+          ],
+          "col": 4,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:4:4",
+          "row": 4,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:6:5"
+          ],
+          "col": 4,
+          "current": false,
+          "kind": "Unknown",
+          "ref": "map:0:5:4",
+          "row": 5,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:7:6"
+          ],
+          "col": 5,
+          "current": false,
+          "kind": "RestSite",
+          "ref": "map:0:6:5",
+          "row": 6,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:11:6"
+          ],
+          "col": 5,
+          "current": false,
+          "kind": "RestSite",
+          "ref": "map:0:10:5",
+          "row": 10,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:15:6"
+          ],
+          "col": 5,
+          "current": false,
+          "kind": "Elite",
+          "ref": "map:0:14:5",
+          "row": 14,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:2:6"
+          ],
+          "col": 6,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:1:6",
+          "row": 1,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:3:6"
+          ],
+          "col": 6,
+          "current": false,
+          "kind": "Unknown",
+          "ref": "map:0:2:6",
+          "row": 2,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:4:6"
+          ],
+          "col": 6,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:3:6",
+          "row": 3,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:5:6"
+          ],
+          "col": 6,
+          "current": false,
+          "kind": "Unknown",
+          "ref": "map:0:4:6",
+          "row": 4,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:6:6"
+          ],
+          "col": 6,
+          "current": false,
+          "kind": "Unknown",
+          "ref": "map:0:5:6",
+          "row": 5,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:7:6"
+          ],
+          "col": 6,
+          "current": false,
+          "kind": "Unknown",
+          "ref": "map:0:6:6",
+          "row": 6,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:8:6"
+          ],
+          "col": 6,
+          "current": false,
+          "kind": "Elite",
+          "ref": "map:0:7:6",
+          "row": 7,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:9:6"
+          ],
+          "col": 6,
+          "current": false,
+          "kind": "RestSite",
+          "ref": "map:0:8:6",
+          "row": 8,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:10:6",
+            "map:0:10:5"
+          ],
+          "col": 6,
+          "current": false,
+          "kind": "Treasure",
+          "ref": "map:0:9:6",
+          "row": 9,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:11:6"
+          ],
+          "col": 6,
+          "current": false,
+          "kind": "Unknown",
+          "ref": "map:0:10:6",
+          "row": 10,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:12:6"
+          ],
+          "col": 6,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:11:6",
+          "row": 11,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:13:6"
+          ],
+          "col": 6,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:12:6",
+          "row": 12,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:14:5",
+            "map:0:14:6"
+          ],
+          "col": 6,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:13:6",
+          "row": 13,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:15:6"
+          ],
+          "col": 6,
+          "current": false,
+          "kind": "Monster",
+          "ref": "map:0:14:6",
+          "row": 14,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:16:3"
+          ],
+          "col": 6,
+          "current": false,
+          "kind": "RestSite",
+          "ref": "map:0:15:6",
+          "row": 15,
+          "visited": false
+        },
+        {
+          "children": [
+            "map:0:1:0",
+            "map:0:1:2",
+            "map:0:1:4",
+            "map:0:1:6"
+          ],
+          "col": 3,
+          "current": true,
+          "kind": "Ancient",
+          "ref": "map:0:0:3",
+          "row": 0,
+          "visited": true
+        },
+        {
+          "children": [],
+          "col": 3,
+          "current": false,
+          "kind": "Boss",
+          "ref": "map:0:16:3",
+          "row": 16,
+          "visited": false
+        }
+      ],
+      "orb_slots": 0,
+      "orbs": [],
+      "pets": [],
+      "player_turn": 1,
+      "potions": [],
+      "prompt": {
+        "cancelable": false,
+        "candidates": [
+          {
+            "index": 0,
+            "ref": "07c0180ed19e4d23898539db4a6973fc"
+          },
+          {
+            "index": 1,
+            "ref": "2d26d5cdf24d442c99b37c06104ad70d"
+          },
+          {
+            "index": 2,
+            "ref": "f7eeefe1ce68463b989b857ae4f51e03"
+          },
+          {
+            "index": 3,
+            "ref": "f44b14bbea394d9f839a95c603b0ff7a"
+          }
+        ],
+        "kind": "card_select",
+        "max_select": 1,
+        "min_select": 1,
+        "selection_order": "unordered",
+        "selection_order_schema": "autospire-selection-order-v1",
+        "source": "CARD.SURVIVOR"
+      },
+      "relics": [
+        {
+          "counter": null,
+          "kind": "RELIC.RING_OF_THE_SNAKE",
+          "ref": "01faf7fc85fe414d9b355da6ec3d3793",
+          "stack_count": 1,
+          "stats": {
+            "cards": "2"
+          },
+          "status": "Normal"
+        }
+      ],
+      "revision": "4c2a7e87778d43648ba8999a5b09b8a9",
+      "schema": "autospire-observation-v2",
+      "stars": null,
+      "state": {
+        "context": {
+          "act": 1,
+          "act_name": "Overgrowth",
+          "boss": {
+            "id": "VANTOM_BOSS",
+            "name": "Vantom"
+          },
+          "floor": 1,
+          "room_type": "Monster"
+        },
+        "decision": "card_select",
+        "enemies": [
+          {
+            "block": 0,
+            "hp": 55,
+            "index": 0,
+            "intends_attack": true,
+            "intents": [
+              {
+                "damage": 4,
+                "type": "Attack"
+              }
+            ],
+            "max_hp": 55,
+            "name": "Fuzzy Wurm Crawler",
+            "powers": null
+          }
+        ],
+        "energy": 2,
+        "hand": [
+          {
+            "can_play": true,
+            "cost": 1,
+            "description": "Gain {Block:diff()} Block.",
+            "id": "CARD.DEFEND_SILENT",
+            "index": 0,
+            "name": "Defend",
+            "rarity": "Basic",
+            "stats": {
+              "block": 5
+            },
+            "target_type": "Self",
+            "type": "Skill"
+          },
+          {
+            "can_play": true,
+            "cost": 1,
+            "damage_by_target": [
+              {
+                "damage": 6,
+                "name": "Fuzzy Wurm Crawler",
+                "target_index": 0
+              }
+            ],
+            "description": "Deal {Damage:diff()} damage.",
+            "id": "CARD.STRIKE_SILENT",
+            "index": 1,
+            "name": "Strike",
+            "rarity": "Basic",
+            "stats": {
+              "damage": 6
+            },
+            "target_type": "AnyEnemy",
+            "type": "Attack"
+          },
+          {
+            "can_play": false,
+            "cost": 0,
+            "description": "",
+            "id": "CARD.WOUND",
+            "index": 2,
+            "keywords": [
+              "Unplayable"
+            ],
+            "name": "Wound",
+            "rarity": "Status",
+            "stats": null,
+            "target_type": "None",
+            "type": "Status"
+          },
+          {
+            "can_play": false,
+            "cost": 0,
+            "description": "",
+            "id": "CARD.INJURY",
+            "index": 3,
+            "keywords": [
+              "Unplayable"
+            ],
+            "name": "Injury",
+            "rarity": "Curse",
+            "stats": null,
+            "target_type": "None",
+            "type": "Curse"
+          }
+        ],
+        "max_energy": 3,
+        "player": {
+          "block": 8,
+          "deck": [
+            {
+              "after_upgrade": {
+                "added_keywords": null,
+                "cost": 1,
+                "description": "Gain {Block:diff()} Block.\nDiscard 1 card.",
+                "removed_keywords": null,
+                "stats": {
+                  "block": 11
+                }
+              },
+              "cost": 1,
+              "description": "Gain {Block:diff()} Block.\nDiscard 1 card.",
+              "id": "CARD.SURVIVOR",
+              "keywords": null,
+              "name": "Survivor",
+              "stats": {
+                "block": 8
+              },
+              "type": "Skill",
+              "upgraded": false
+            },
+            {
+              "after_upgrade": {
+                "added_keywords": null,
+                "cost": 1,
+                "description": "Deal {Damage:diff()} damage.",
+                "removed_keywords": null,
+                "stats": {
+                  "damage": 9
+                }
+              },
+              "cost": 1,
+              "description": "Deal {Damage:diff()} damage.",
+              "id": "CARD.STRIKE_SILENT",
+              "keywords": null,
+              "name": "Strike",
+              "stats": {
+                "damage": 6
+              },
+              "type": "Attack",
+              "upgraded": false
+            },
+            {
+              "after_upgrade": {
+                "added_keywords": null,
+                "cost": 1,
+                "description": "Gain {Block:diff()} Block.",
+                "removed_keywords": null,
+                "stats": {
+                  "block": 8
+                }
+              },
+              "cost": 1,
+              "description": "Gain {Block:diff()} Block.",
+              "id": "CARD.DEFEND_SILENT",
+              "keywords": null,
+              "name": "Defend",
+              "stats": {
+                "block": 5
+              },
+              "type": "Skill",
+              "upgraded": false
+            },
+            {
+              "after_upgrade": null,
+              "cost": 0,
+              "description": "",
+              "id": "CARD.INJURY",
+              "keywords": [
+                "Unplayable"
+              ],
+              "name": "Injury",
+              "stats": null,
+              "type": "Curse",
+              "upgraded": false
+            },
+            {
+              "after_upgrade": null,
+              "cost": 0,
+              "description": "",
+              "id": "CARD.WOUND",
+              "keywords": [
+                "Unplayable"
+              ],
+              "name": "Wound",
+              "stats": null,
+              "type": "Status",
+              "upgraded": false
+            }
+          ],
+          "deck_size": 5,
+          "gold": 99,
+          "hp": 70,
+          "max_hp": 70,
+          "name": "The Silent",
+          "potions": [],
+          "relics": [
+            {
+              "description": "At the start of each combat, draw {Cards} additional {Cards:plural:card|cards}.",
+              "name": "Ring of the Snake",
+              "vars": {
+                "Cards": 2
+              }
+            }
+          ]
+        },
+        "round": 1,
+        "type": "decision"
+      }
+    },
+    "cards": [
+      {
+        "after_upgrade": {
+          "added_keywords": null,
+          "cost": 1,
+          "description": "Gain {Block:diff()} Block.",
+          "removed_keywords": null,
+          "stats": {
+            "block": 8
+          }
+        },
+        "cost": 1,
+        "description": "Gain {Block:diff()} Block.",
+        "id": "CARD.DEFEND_SILENT",
+        "index": 0,
+        "keywords": null,
+        "name": "Defend",
+        "rarity": "Basic",
+        "stats": {
+          "block": 5
+        },
+        "type": "Skill",
+        "upgraded": false
+      },
+      {
+        "after_upgrade": {
+          "added_keywords": null,
+          "cost": 1,
+          "description": "Deal {Damage:diff()} damage.",
+          "removed_keywords": null,
+          "stats": {
+            "damage": 9
+          }
+        },
+        "cost": 1,
+        "description": "Deal {Damage:diff()} damage.",
+        "id": "CARD.STRIKE_SILENT",
+        "index": 1,
+        "keywords": null,
+        "name": "Strike",
+        "rarity": "Basic",
+        "stats": {
+          "damage": 6
+        },
+        "type": "Attack",
+        "upgraded": false
+      },
+      {
+        "after_upgrade": null,
+        "cost": 0,
+        "description": "",
+        "id": "CARD.WOUND",
+        "index": 2,
+        "keywords": [
+          "Unplayable"
+        ],
+        "name": "Wound",
+        "rarity": "Status",
+        "stats": null,
+        "type": "Status",
+        "upgraded": false
+      },
+      {
+        "after_upgrade": null,
+        "cost": 0,
+        "description": "",
+        "id": "CARD.INJURY",
+        "index": 3,
+        "keywords": [
+          "Unplayable"
+        ],
+        "name": "Injury",
+        "rarity": "Curse",
+        "stats": null,
+        "type": "Curse",
+        "upgraded": false
+      }
+    ],
+    "context": {
+      "act": 1,
+      "act_name": "Overgrowth",
+      "boss": {
+        "id": "VANTOM_BOSS",
+        "name": "Vantom"
+      },
+      "floor": 1,
+      "room_type": "Monster"
+    },
+    "decision": "card_select",
+    "enemies": [
+      {
+        "block": 0,
+        "hp": 55,
+        "index": 0,
+        "intends_attack": true,
+        "intents": [
+          {
+            "damage": 4,
+            "type": "Attack"
+          }
+        ],
+        "max_hp": 55,
+        "name": "Fuzzy Wurm Crawler",
+        "powers": null
+      }
+    ],
+    "energy": 2,
+    "hand": [
+      {
+        "can_play": true,
+        "cost": 1,
+        "description": "Gain {Block:diff()} Block.",
+        "id": "CARD.DEFEND_SILENT",
+        "index": 0,
+        "name": "Defend",
+        "rarity": "Basic",
+        "stats": {
+          "block": 5
+        },
+        "target_type": "Self",
+        "type": "Skill"
+      },
+      {
+        "can_play": true,
+        "cost": 1,
+        "damage_by_target": [
+          {
+            "damage": 6,
+            "name": "Fuzzy Wurm Crawler",
+            "target_index": 0
+          }
+        ],
+        "description": "Deal {Damage:diff()} damage.",
+        "id": "CARD.STRIKE_SILENT",
+        "index": 1,
+        "name": "Strike",
+        "rarity": "Basic",
+        "stats": {
+          "damage": 6
+        },
+        "target_type": "AnyEnemy",
+        "type": "Attack"
+      },
+      {
+        "can_play": false,
+        "cost": 0,
+        "description": "",
+        "id": "CARD.WOUND",
+        "index": 2,
+        "keywords": [
+          "Unplayable"
+        ],
+        "name": "Wound",
+        "rarity": "Status",
+        "stats": null,
+        "target_type": "None",
+        "type": "Status"
+      },
+      {
+        "can_play": false,
+        "cost": 0,
+        "description": "",
+        "id": "CARD.INJURY",
+        "index": 3,
+        "keywords": [
+          "Unplayable"
+        ],
+        "name": "Injury",
+        "rarity": "Curse",
+        "stats": null,
+        "target_type": "None",
+        "type": "Curse"
+      }
+    ],
+    "max_energy": 3,
+    "max_select": 1,
+    "min_select": 1,
+    "player": {
+      "block": 8,
+      "deck": [
+        {
+          "after_upgrade": {
+            "added_keywords": null,
+            "cost": 1,
+            "description": "Gain {Block:diff()} Block.\nDiscard 1 card.",
+            "removed_keywords": null,
+            "stats": {
+              "block": 11
+            }
+          },
+          "cost": 1,
+          "description": "Gain {Block:diff()} Block.\nDiscard 1 card.",
+          "id": "CARD.SURVIVOR",
+          "keywords": null,
+          "name": "Survivor",
+          "stats": {
+            "block": 8
+          },
+          "type": "Skill",
+          "upgraded": false
+        },
+        {
+          "after_upgrade": {
+            "added_keywords": null,
+            "cost": 1,
+            "description": "Deal {Damage:diff()} damage.",
+            "removed_keywords": null,
+            "stats": {
+              "damage": 9
+            }
+          },
+          "cost": 1,
+          "description": "Deal {Damage:diff()} damage.",
+          "id": "CARD.STRIKE_SILENT",
+          "keywords": null,
+          "name": "Strike",
+          "stats": {
+            "damage": 6
+          },
+          "type": "Attack",
+          "upgraded": false
+        },
+        {
+          "after_upgrade": {
+            "added_keywords": null,
+            "cost": 1,
+            "description": "Gain {Block:diff()} Block.",
+            "removed_keywords": null,
+            "stats": {
+              "block": 8
+            }
+          },
+          "cost": 1,
+          "description": "Gain {Block:diff()} Block.",
+          "id": "CARD.DEFEND_SILENT",
+          "keywords": null,
+          "name": "Defend",
+          "stats": {
+            "block": 5
+          },
+          "type": "Skill",
+          "upgraded": false
+        },
+        {
+          "after_upgrade": null,
+          "cost": 0,
+          "description": "",
+          "id": "CARD.INJURY",
+          "keywords": [
+            "Unplayable"
+          ],
+          "name": "Injury",
+          "stats": null,
+          "type": "Curse",
+          "upgraded": false
+        },
+        {
+          "after_upgrade": null,
+          "cost": 0,
+          "description": "",
+          "id": "CARD.WOUND",
+          "keywords": [
+            "Unplayable"
+          ],
+          "name": "Wound",
+          "stats": null,
+          "type": "Status",
+          "upgraded": false
+        }
+      ],
+      "deck_size": 5,
+      "gold": 99,
+      "hp": 70,
+      "max_hp": 70,
+      "name": "The Silent",
+      "potions": [],
+      "relics": [
+        {
+          "description": "At the start of each combat, draw {Cards} additional {Cards:plural:card|cards}.",
+          "name": "Ring of the Snake",
+          "vars": {
+            "Cards": 2
+          }
+        }
+      ]
+    },
+    "round": 1,
+    "type": "decision"
+  },
+  "provenance": {
+    "engine_sha256": "4470c4e282e2ca8cbf232a28586e66bda56fdd5e3a43abda0f5f8ca35f7fb17f",
+    "game_build": "24724944",
+    "meaning": "Single-item native unordered classification only; no multi-item consumer claim",
+    "scenario": "Survivor native single-selection",
+    "seed": "selection-order-contract"
+  }
+}

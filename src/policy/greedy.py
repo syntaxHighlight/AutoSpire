@@ -5,7 +5,7 @@ from collections.abc import Sequence
 import torch
 from torch import Tensor
 
-GREEDY_TIE_BREAK_VERSION = 'public-command-v1'
+from game.action_structure import GREEDY_TIE_BREAK_VERSION as GREEDY_TIE_BREAK_VERSION
 
 
 def greedy_argmax(logits: Tensor, ranks: Sequence[Sequence[int]]) -> Tensor:
