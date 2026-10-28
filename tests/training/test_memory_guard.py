@@ -4,8 +4,8 @@ import gc
 import random
 from collections.abc import Iterator
 
+import mlx.core as mx
 import pytest
-import torch
 
 from training.memory_guard import MemoryGuard, MemoryLimitExceeded, cleanup_device_memory
 
@@ -60,24 +60,22 @@ def test_below_soft_limit_needs_no_cleanup_and_cpu_cleanup_preserves_rng() -> No
                         read_memory=lambda: {'physical_footprint_bytes': 15 * GIB},
                         cleanup=lambda: pytest.fail('below-threshold cleanup'))
     assert guard.check(0, boundary='startup') is None
-    rng = torch.get_rng_state().clone()
+    rng = mx.random.state[0]
     python_rng = random.getstate()
     cleanup_device_memory('cpu')
-    torch.testing.assert_close(torch.get_rng_state(), rng, rtol=0, atol=0)
+    assert bool(mx.array_equal(mx.random.state[0], rng))
     assert random.getstate() == python_rng
 
 
-def test_mps_cleanup_synchronizes_collects_then_releases_cache_without_device_work(
+def test_mlx_cleanup_synchronizes_collects_then_releases_cache_without_device_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[str] = []
-    monkeypatch.setattr(torch.backends.mps, 'is_available', lambda: True)
-    monkeypatch.setattr(torch.mps, 'synchronize', lambda: calls.append('synchronize'))
+    monkeypatch.setattr(mx, 'synchronize', lambda: calls.append('synchronize'))
     monkeypatch.setattr(gc, 'collect', lambda: calls.append('collect'))
-    monkeypatch.setattr(torch.mps, 'empty_cache', lambda: calls.append('empty_cache'))
-    cleanup_device_memory('mps')
+    monkeypatch.setattr(mx, 'clear_cache', lambda: calls.append('empty_cache'))
+    cleanup_device_memory('gpu')
     assert calls == ['synchronize', 'collect', 'empty_cache']
     calls.clear()
-    monkeypatch.setattr(torch.backends.mps, 'is_available', lambda: False)
-    cleanup_device_memory('mps')
+    cleanup_device_memory('cpu')
     assert calls == ['collect']

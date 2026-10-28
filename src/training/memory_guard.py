@@ -1,15 +1,13 @@
 """Best-effort process footprint protection at graph-free workflow boundaries.
 
 This samples the main process, not system memory, child processes or transient
-peaks inside an update. Cleanup does not evict compiled artifacts or reset Dynamo.
+peaks inside an update. Cleanup preserves model and optimizer state.
 """
 
 import gc
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
-
-import torch
 
 from training.process_memory import current_process_memory
 
@@ -49,15 +47,15 @@ class MemoryLimitExceeded(RuntimeError):
 
 def cleanup_device_memory(device: str) -> None:
     """Synchronize outstanding work and release unreachable Python/device cache memory."""
-    if device == 'mps' and torch.backends.mps.is_available():
-        torch.mps.synchronize()
-    elif device == 'cuda' and torch.cuda.is_available():
-        torch.cuda.synchronize()
+    if device not in {'cpu', 'gpu', 'mps'}:
+        raise ValueError(f'unsupported MLX device: {device}')
+    if device != 'cpu':
+        import mlx.core as mx
+
+        mx.synchronize()
     gc.collect()
-    if device == 'mps' and torch.backends.mps.is_available():
-        torch.mps.empty_cache()
-    elif device == 'cuda' and torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    if device != 'cpu':
+        mx.clear_cache()
 
 
 class MemoryGuard:
