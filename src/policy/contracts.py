@@ -13,7 +13,7 @@ from encoding.scene_input import (
     SCENE_TYPES,
     BlockStatus,
 )
-from encoding.tensors import (
+from encoding.vocabulary import (
     DISCRETE_NUMBER_LIMITS,
     IDENTITY_FIELDS,
     IDENTITY_SCHEMA,
@@ -22,7 +22,7 @@ from encoding.tensors import (
     SCALES,
 )
 from game.action_structure import ACTION_SYMBOLS
-from game.numbers import SCALAR_BUCKET_BOUNDARIES
+from game.number_schema import SCALAR_BUCKET_BOUNDARIES
 from policy.trace_backbone import trace_backbone_config
 
 SYMBOLS = ACTION_SYMBOLS

@@ -18,11 +18,10 @@ import torch
 from torch import Tensor, nn
 from torch.export.graph_signature import TensorArgument
 
-from encoding.arrays import batch_arrays
 from encoding.attachment_fusion import prepare_attachment_routing
 from encoding.map_input import scene_map_input
 from encoding.owner_layout import prepare_owner_layout
-from encoding.tensors import LAYOUTS, EntityGroup
+from encoding.tensors import LAYOUTS, EntityGroup, batch_arrays
 from game.actions import ActionSpace
 from game.numbers import DecimalFeatures, NumberFeatures
 from game.observation import Entity, Observation, ProtocolError, integer

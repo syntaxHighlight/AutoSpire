@@ -3,15 +3,28 @@
 from collections.abc import Collection
 from dataclasses import dataclass
 
-import torch
-from torch import Tensor
+import numpy as np
+from numpy.typing import NDArray
 
 from encoding.arrays import ArrayNumber, ArraySceneInput
 from encoding.scene_input import ATTACHMENT_RELATIONS
-from encoding.subject_relations import CONTENT_RELATIONS, SubjectRelationLayout
-from encoding.tensors import Vocabulary
+from encoding.vocabulary import Vocabulary
 from game.observation import ProtocolError
 from game.wire import Availability
+
+CONTENT_RELATIONS = ('offered_by', 'member_of')
+
+
+@dataclass(frozen=True)
+class SubjectRelationLayout:
+    """Raw entity indices and exact public destination coordinates."""
+
+    candidate_indices: NDArray[np.generic]
+    content_sources: tuple[NDArray[np.generic], ...]
+    content_targets: tuple[NDArray[np.generic], ...]
+    map_sources: NDArray[np.generic]
+    map_coordinates: NDArray[np.generic]
+
 
 ATTACHMENT_TYPES = tuple(ATTACHMENT_RELATIONS)
 _ATTACHMENT_OWNERS = {
@@ -25,11 +38,11 @@ _ATTACHMENT_OWNERS = {
 class AttachmentLevel:
     """One depth of owners and their already-completed immediate children."""
 
-    indices: Tensor
-    child_indices: tuple[Tensor, ...]
-    child_owners: tuple[Tensor, ...]
-    counts: Tensor
-    applicable: Tensor
+    indices: NDArray[np.generic]
+    child_indices: tuple[NDArray[np.generic], ...]
+    child_owners: tuple[NDArray[np.generic], ...]
+    counts: NDArray[np.generic]
+    applicable: NDArray[np.generic]
 
 
 @dataclass(frozen=True)
@@ -37,14 +50,14 @@ class OwnerLayout:
     """CPU metadata: one global interaction position per real subject."""
 
     references: tuple[str, ...]
-    main_indices: Tensor
+    main_indices: NDArray[np.generic]
     levels: tuple[AttachmentLevel, ...]
-    token_owners: Tensor
-    block_ids: Tensor
+    token_owners: NDArray[np.generic]
+    block_ids: NDArray[np.generic]
     context_index: int
-    record_indices: Tensor
-    map_indices: Tensor
-    attachment_indices: Tensor
+    record_indices: NDArray[np.generic]
+    map_indices: NDArray[np.generic]
+    attachment_indices: NDArray[np.generic]
     record_references: tuple[str, ...]
     map_references: tuple[str, ...]
     attachment_references: tuple[str, ...]
@@ -156,24 +169,24 @@ def prepare_owner_layout(
         child_indices = []
         child_owners = []
         counts = [[0] * len(ATTACHMENT_TYPES) for _ in indices]
-        applicable = torch.tensor([
+        applicable = np.array([
             [kind == 'attribute' or kinds[index] in _ATTACHMENT_OWNERS[kind]
-             for kind in ATTACHMENT_TYPES] for index in indices], dtype=torch.bool)
+             for kind in ATTACHMENT_TYPES] for index in indices], dtype=np.bool_)
         for type_index, kind in enumerate(ATTACHMENT_TYPES):
             children = [child for child, parent in owners.items()
                         if parent in rows and kinds[child] == kind]
             targets = [rows[owners[child]] for child in children]
-            child_indices.append(torch.tensor(children, dtype=torch.int64))
-            child_owners.append(torch.tensor(targets, dtype=torch.int64))
+            child_indices.append(np.array(children, dtype=np.int64))
+            child_owners.append(np.array(targets, dtype=np.int64))
             for target in targets:
                 counts[target][type_index] += 1
-        levels.append(AttachmentLevel(torch.tensor(indices, dtype=torch.int64),
+        levels.append(AttachmentLevel(np.array(indices, dtype=np.int64),
                                       tuple(child_indices), tuple(child_owners),
-                                      torch.tensor(counts, dtype=torch.int64), applicable))
+                                      np.array(counts, dtype=np.int64), applicable))
 
-    def routed(indices: Tensor) -> tuple[Tensor, tuple[str, ...]]:
+    def routed(indices: NDArray[np.generic]) -> tuple[NDArray[np.generic], tuple[str, ...]]:
         kept = [index for index in indices.tolist() if index in main_positions]
-        return (torch.tensor([main_positions[index] for index in kept], dtype=torch.int64),
+        return (np.array([main_positions[index] for index in kept], dtype=np.int64),
                 tuple(item.references[index] for index in kept))
 
     records, record_refs = routed(item.record_indices)
@@ -192,18 +205,18 @@ def prepare_owner_layout(
                 raise ProtocolError('map topology requires known coordinates')
             coordinates[index] = (row, column)
     subject_relations = SubjectRelationLayout(
-        torch.tensor(sorted(candidates), dtype=torch.int64),
-        tuple(torch.tensor([source for source, _ in content[kind]], dtype=torch.int64)
+        np.array(sorted(candidates), dtype=np.int64),
+        tuple(np.array([source for source, _ in content[kind]], dtype=np.int64)
               for kind in CONTENT_RELATIONS),
-        tuple(torch.tensor([target for _, target in content[kind]], dtype=torch.int64)
+        tuple(np.array([target for _, target in content[kind]], dtype=np.int64)
               for kind in CONTENT_RELATIONS),
-        torch.tensor([source for source, _ in map_edges], dtype=torch.int64),
-        torch.tensor([coordinates[target] for _, target in map_edges],
-                     dtype=torch.int64).reshape(-1, 2),
+        np.array([source for source, _ in map_edges], dtype=np.int64),
+        np.array([coordinates[target] for _, target in map_edges],
+                     dtype=np.int64).reshape(-1, 2),
     )
     return OwnerLayout(
-        item.references, torch.tensor(mains, dtype=torch.int64), tuple(levels),
-        torch.arange(len(mains)),
+        item.references, np.array(mains, dtype=np.int64), tuple(levels),
+        np.arange(len(mains)),
         item.block_ids[mains], main_positions[contexts[0]], records, maps,
-        torch.empty(0, dtype=torch.int64), record_refs, map_refs, (), subject_relations,
+        np.empty(0, dtype=np.int64), record_refs, map_refs, (), subject_relations,
     )

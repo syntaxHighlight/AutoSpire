@@ -1,8 +1,10 @@
 """Frozen categorical vocabulary, variable-size collation and entity projections."""
 
+from __future__ import annotations
+
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import torch
 from torch import Tensor, nn
@@ -29,6 +31,10 @@ from game.numbers import (
 )
 from game.observation import Observation, ProtocolError
 from game.wire import Availability
+
+if TYPE_CHECKING:
+    from encoding.arrays import ArrayDecimal, ArrayGroup, ArrayNumber, ArraySceneInput
+    from encoding.prepared import PreparedGroup, PreparedNumber, PreparedSceneInput
 
 
 @dataclass(frozen=True)
@@ -330,3 +336,172 @@ class EntityEncoder(nn.Module):
             locations = batch.groups[kind].locations.to(device)
             output[locations[:, 0], locations[:, 1]] = vectors
         return output * batch.mask.to(device).unsqueeze(-1)
+
+
+
+
+def _array_pack_numbers(numbers: Sequence[ArrayNumber | ArrayDecimal], *,
+                  field: str) -> NumberFeatures | DecimalFeatures:
+    """Temporary old-model adapter, removed with the Torch production model."""
+    from encoding.arrays import DECIMAL_BASE, ArrayDecimal, ArrayNumber
+    status = torch.cat([torch.as_tensor(number.status) for number in numbers]).to(torch.int64)
+    scale = SCALES.get(field, 10.0)
+    if field == 'amount':
+        decimals = [number for number in numbers if isinstance(number, ArrayDecimal)]
+        if len(decimals) != len(numbers):
+            raise ProtocolError('array decimal field requires decimal columns')
+        coefficient = torch.cat([torch.as_tensor(number.coefficient) for number in decimals])
+        sign = torch.cat([torch.as_tensor(number.sign) for number in decimals])
+        scales = torch.cat([torch.as_tensor(number.scale) for number in decimals])
+        # Parsing scientific notation rounds the exact rational to binary64 just
+        # as float(Decimal) does. Converting limbs separately through float64 can
+        # double-round, changing float32 features at rounding boundaries.
+        magnitudes = [
+            float(f'{"-" if direction == 0 else ""}{high * DECIMAL_BASE + low}e-{places}')
+            / scale
+            for (low, high), direction, places in zip(
+                coefficient.tolist(), sign.tolist(), scales.tolist(), strict=True)
+        ]
+        magnitude = torch.tensor(magnitudes, dtype=torch.float32)
+        return DecimalFeatures(status,
+                               torch.stack((magnitude, magnitude.sign() * magnitude.abs().log1p()), -1))
+    integers = [number for number in numbers if isinstance(number, ArrayNumber)]
+    if len(integers) != len(numbers):
+        raise ProtocolError('array integer field requires integer columns')
+    values = torch.cat([torch.as_tensor(number.values) for number in integers]).to(torch.int64)
+    magnitude = values.to(torch.float32) / scale
+    return NumberFeatures(values, status,
+                          torch.stack((magnitude, magnitude.sign() * magnitude.abs().log1p()), -1))
+
+
+def batch_arrays(inputs: Sequence[ArraySceneInput], vocabulary: Vocabulary, *,
+                 max_entities: int = 4096) -> EntityBatch:
+    """Temporary old-model batching, removed with the Torch production model."""
+    if not inputs:
+        raise ProtocolError('empty array scene batch')
+    fingerprint = vocabulary.fingerprint()
+    largest = max(len(item.references) for item in inputs)
+    if largest > max_entities:
+        raise ProtocolError('entity resource limit exceeded')
+    rows: dict[str, list[tuple[int, ArrayGroup]]] = {}
+    edges = []
+    for b, item in enumerate(inputs):
+        if item.vocabulary_fingerprint != fingerprint:
+            raise ProtocolError('array vocabulary fingerprint mismatch')
+        for kind, group in item.groups.items():
+            if kind not in LAYOUTS:
+                raise ProtocolError('unknown array entity type')
+            # Empty archived groups are equivalent to absent kinds. Passing an
+            # empty projection through autograd would create zero parameter
+            # gradients instead of None, changing optimizer weight decay.
+            if not len(group.locations):
+                continue
+            rows.setdefault(kind, []).append((b, group))
+        edges.append(torch.cat((torch.full((len(item.relations), 1), b, dtype=torch.int64),
+                                torch.as_tensor(item.relations)), dim=1))
+    # Pack each numeric field once across kinds, retaining contiguous kind views.
+    numeric_rows: dict[str, list[tuple[str, ArrayNumber | ArrayDecimal]]] = {}
+    for kind, entries in rows.items():
+        for field in LAYOUTS[kind].numbers:
+            numeric_rows.setdefault(field, []).extend(
+                (kind, group.numbers[field]) for _, group in entries)
+    by_kind: dict[str, dict[str, NumberFeatures | DecimalFeatures]] = {kind: {} for kind in rows}
+    for field, numeric_entries in numeric_rows.items():
+        packed = _array_pack_numbers([number for _, number in numeric_entries], field=field)
+        counts: dict[str, int] = {}
+        for kind, number in numeric_entries:
+            counts[kind] = counts.get(kind, 0) + len(number.status)
+        offset = 0
+        for kind, count in counts.items():
+            part = slice(offset, offset + count)
+            if isinstance(packed, NumberFeatures):
+                by_kind[kind][field] = NumberFeatures(
+                    packed.values[part], packed.status[part], packed.quantity[part])
+            else:
+                by_kind[kind][field] = DecimalFeatures(
+                    packed.status[part], packed.quantity[part])
+            offset += count
+    groups = {
+        kind: EntityGroup(
+            torch.cat([torch.stack((torch.full_like(torch.as_tensor(group.locations), b), torch.as_tensor(group.locations)), dim=1)
+                       for b, group in entries]),
+            torch.cat([torch.as_tensor(group.categories) for _, group in entries]), by_kind[kind],
+        ) for kind, entries in rows.items()
+    }
+    lengths = torch.tensor([len(item.references) for item in inputs])
+    mask = torch.arange(largest)[None] < lengths[:, None]
+    return EntityBatch(groups, mask, torch.cat(edges), tuple(item.references for item in inputs),
+                       fingerprint)
+
+
+def batch_prepared(inputs: Sequence[PreparedSceneInput], vocabulary: Vocabulary, *,
+                   max_entities: int = 4096) -> EntityBatch:
+    """Temporary old-model batching, removed with the Torch production model."""
+    if not inputs:
+        raise ProtocolError('empty prepared scene batch')
+    fingerprint = vocabulary.fingerprint()
+    largest = max(len(item.references) for item in inputs)
+    if largest > max_entities:
+        raise ProtocolError('entity resource limit exceeded')
+    rows: dict[str, list[tuple[int, PreparedGroup]]] = {}
+    edges = []
+    for b, item in enumerate(inputs):
+        if item.vocabulary_fingerprint != fingerprint:
+            raise ProtocolError('prepared vocabulary fingerprint mismatch')
+        for kind, group in item.groups.items():
+            for i, field in enumerate(LAYOUTS[kind].categories):
+                key = f'{kind}:{field}'
+                valid_ids = set(vocabulary.category_indices.get(key, {}).values())
+                if any(row[i] not in valid_ids for row in group.categories):
+                    raise ProtocolError('prepared category outside vocabulary')
+            rows.setdefault(kind, []).append((b, group))
+        for source, relation, target in item.relations:
+            if not 0 <= relation < len(vocabulary.relations):
+                raise ProtocolError('prepared relation outside vocabulary')
+            edges.append((b, source, relation, target))
+    # A field has a fixed codec/scale independent of entity kind. Keep its rows
+    # contiguous by kind so each EntityGroup can use views of the packed tensors.
+    numeric_rows: dict[str, list[tuple[str, PreparedNumber]]] = {}
+    for kind, values in rows.items():
+        for field in LAYOUTS[kind].numbers:
+            numeric_rows.setdefault(field, []).extend(
+                (kind, group.numbers[field]) for _, group in values)
+    numbers_by_kind: dict[str, dict[str, NumberFeatures | DecimalFeatures]] = {
+        kind: {} for kind in rows
+    }
+    for field, entries in numeric_rows.items():
+        statuses = [status for _, number in entries for status in number.status]
+        raw = [value for _, number in entries for value in number.values]
+        packed: NumberFeatures | DecimalFeatures
+        if field == 'amount':
+            packed = DecimalCodec(SCALES.get(field, 10.0)).features(raw, statuses)
+        else:
+            integers: list[int | None] = []
+            for value in raw:
+                if value is not None and type(value) is not int:
+                    raise ProtocolError('non-integer in prepared integer field')
+                integers.append(value)
+            packed = NumberCodec(SCALES.get(field, 10.0)).features(integers, statuses)
+        offset = 0
+        counts: dict[str, int] = {}
+        for kind, number in entries:
+            counts[kind] = counts.get(kind, 0) + len(number.status)
+        for kind, count in counts.items():
+            part = slice(offset, offset + count)
+            if isinstance(packed, NumberFeatures):
+                numbers_by_kind[kind][field] = NumberFeatures(
+                    packed.values[part], packed.status[part], packed.quantity[part])
+            else:
+                numbers_by_kind[kind][field] = DecimalFeatures(
+                    packed.status[part], packed.quantity[part])
+            offset += count
+    groups = {
+        kind: EntityGroup(
+            torch.tensor([(b, i) for b, group in values for i in group.locations], dtype=torch.int64),
+            torch.tensor([row for _, group in values for row in group.categories], dtype=torch.int64),
+            numbers_by_kind[kind],
+        ) for kind, values in rows.items()
+    }
+    mask = torch.arange(largest)[None] < torch.tensor([len(i.references) for i in inputs])[:, None]
+    return EntityBatch(groups, mask, torch.tensor(edges, dtype=torch.int64).reshape(-1, 4),
+                       tuple(i.references for i in inputs), fingerprint)
