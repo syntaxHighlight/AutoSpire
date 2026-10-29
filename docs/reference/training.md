@@ -33,7 +33,7 @@ uv run --project . python -m cli.train --config configs/train/flow-iql.yaml \
 | `training.iql` | expectile tau、gamma 与完整目标 Q 的 EMA 速率 |
 | `training.batching` | 完整轨迹微批数、事件预算与长度分桶窗口 |
 | `training.accumulation` | 按微批数或真实事件数累积更新 |
-| `training.loader` | 有界加载、预取与可选 NumPy/Numba 数据处理 |
+| `training.loader` | `workers=0` 同步准备；正数启用有界保序线程预取，`prefetch_batches` 为每线程窗口；`jit` 选择 NumPy/Numba 数据处理 |
 | `optimizer` / `lr_schedule` | MLX Muon＋AdamW 或 AdamW，warmup/cosine 等调度 |
 | `evaluation` | 完整动作验证样本数、游戏模式、并发、难度、种子与时间预算 |
 
@@ -62,3 +62,7 @@ T 次决策训练有 2T−1 个 Scene/Action 事件，终局标签不占位置�
 参数 bytes、MLX active/cache/peak 和进程 footprint 是不同口径。旧 Torch/MPS 测量保留作历史记录，不代表新模型或当前版本的速度。正式训练和完整游戏质量评估须单独启动。
 
 原生优化器与混合精度的短／长 BC、joint 实测，以及可选 MC 的有界对照，见[原生训练验收](../validation/mlx-native-training.md)。MLX 的 `set_memory_limit` 是求值指导值，不能当作峰值硬上限；更新边界上的进程内存检查也不能保证捕获更新内部瞬时峰值。
+
+数据准备输出模型无关的 Host 数组批次与独立元数据，消费时统一转换为 MLX 数组。每个 epoch 按既定采样计划预取，退出时取消未开始的任务并等待已开始的准备完成；检查点只记录成功提交的更新，不保存队列。
+
+旧配置中的 `training.loader.backend` 已删除，迁移时删除该字段。恢复匹配忽略加载线程数、预取窗口及旧 backend 字段，保留 JIT、数据和训练语义身份。`seconds` 包含等待当前更新输入的时间；`data_wait_seconds` 是消费等待，`host_prepare_seconds` 是相关批次的 CPU 准备耗时之和，可能与计算重叠，不能再加到总耗时上。
