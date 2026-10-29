@@ -17,7 +17,7 @@ from encoding.packed_layout import PackedOwnerLayout, pack_owner_layouts
 from encoding.scene_input import ATTACHMENT_RELATIONS, SceneInput, SceneRecord
 from game.observation import ProtocolError
 from game.wire import Availability
-from policy.mlx_precision import embedding_lookup, embedding_weight
+from policy.mlx_precision import embedding_weight
 from policy.mlx_scene_inputs import SubjectArrayInputs, prepare_subject_inputs
 
 ATTACHMENTS = tuple(ATTACHMENT_RELATIONS)
@@ -59,12 +59,9 @@ class SubjectEncoder(Module):
         padded = mx.pad(fields, [(0, entities + 1 - fields.shape[0]), (0, 0)])
         return self.forward_prepared(padded, inputs)[:len(layout.main_indices)]
 
-    def candidate_values(self, candidates: mx.array) -> mx.array:
-        return embedding_lookup(self.candidate, candidates)
-
     def attachment_metadata(self, quantities: mx.array) -> mx.array:
         counts = self.numbers(quantities, mx.zeros_like(quantities, dtype=mx.int32))
-        metadata = mx.concatenate([counts.reshape(-1, 8 * len(ATTACHMENTS)),
+        metadata = mx.concatenate([counts.reshape(quantities.shape[0], -1),
                                    (quantities > 0).astype(mx.float32)], axis=-1)
         return self.attachment_counts(metadata) * mx.any(quantities > 0, axis=-1)[:, None]
 
@@ -74,7 +71,7 @@ class SubjectEncoder(Module):
 
     def map_messages(self, coordinates: mx.array) -> mx.array:
         numbers = self.numbers(coordinates, mx.zeros_like(coordinates, dtype=mx.int32))
-        return self.map_destination(numbers.reshape(-1, 16)).astype(mx.float32)
+        return self.map_destination(numbers.reshape(coordinates.shape[0], -1)).astype(mx.float32)
 
     def map_metadata(self, quantities: mx.array) -> mx.array:
         metadata = self.numbers(quantities, mx.zeros_like(quantities, dtype=mx.int32))
@@ -107,7 +104,7 @@ class SubjectEncoder(Module):
                 values = self.add_messages(values, messages, owners, valid)
             values = values + self.attachment_metadata(quantities)
             completed = self.replace_level(completed, indices, values)
-        subjects: mx.array = completed + self.candidate_values(candidates)
+        subjects: mx.array = completed + self.candidate(candidates)
         result = subjects.astype(mx.float32)
         for kind, (sources, owners, valid, targets, quantities) in zip(
             CONTENT_RELATIONS, content, strict=True,

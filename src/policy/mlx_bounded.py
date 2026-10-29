@@ -15,14 +15,11 @@ import mlx.core as mx
 from mlx.nn.layers.base import Module
 from mlx.utils import tree_flatten, tree_unflatten
 
-from encoding.owner_layout import CONTENT_RELATIONS
-from encoding.vocabulary import LAYOUTS
 from policy.mlx_execution import ArrayTree, Compilation, execution_for
 from policy.mlx_flow_inputs import FlowLayoutArrays
 from policy.mlx_gdn import GDN_DIMENSION, GDN_HEADS
 from policy.mlx_precision import embedding_weight
 from policy.mlx_scene_inputs import SceneArrayInputs
-from policy.mlx_subjects import ATTACHMENTS
 from policy.mlx_trajectory_inputs import FlowGroupInputs
 
 if TYPE_CHECKING:
@@ -114,8 +111,6 @@ class _Node:
     name: str
     function: Numerical
     parameter_names: tuple[str, ...]
-    parameter_paths: tuple[str, ...] | None
-    shapeless_vjp: bool
 
 
 class Tape:
@@ -130,25 +125,16 @@ class Tape:
 
     def call(self, function: Numerical, *inputs: Variable | ArrayTree,
              module: Module | None = None, prefix: str = '', scope: str = '',
-             name: str = '', compile: bool = True, shapeless: bool = False,
-             shapeless_vjp: bool = False,
-             parameter_paths: tuple[str, ...] | None = None) -> Variable:
+             name: str = '', compile: bool = True) -> Variable:
         arguments = tuple(value.value if isinstance(value, Variable) else value for value in inputs)
-
-        def selected(values: dict[str, mx.array]) -> dict[str, mx.array]:
-            if parameter_paths is None:
-                return values
-            return {key: value for key, value in values.items()
-                    if any(key == path or key.startswith(path + '.') for path in parameter_paths)}
-
-        parameters = cast(ArrayTree, {} if module is None else selected(_parameters(module)))
-        names = tuple(selected(_trainable(module))) if self.training and module is not None else ()
+        parameters = cast(ArrayTree, {} if module is None else _parameters(module))
+        names = tuple(_trainable(module)) if self.training and module is not None else ()
 
         def forward(weights: ArrayTree, values: ArrayTree) -> ArrayTree:
             return _bind(module, function, weights, values)
 
         output = Variable(self._execute(module, scope, name + '/forward', forward,
-            (parameters, arguments), compile=compile, shapeless=shapeless),
+            (parameters, arguments), compile=compile),
             self.training and (bool(names) or any(isinstance(value, Variable) and value.requires_grad
                                                   for value in inputs)))
         if module is not None:
@@ -161,17 +147,15 @@ class Tape:
                 mx.eval(output.value)
         if output.requires_grad:
             self.nodes.append(_Node(output, inputs, module, prefix, scope,
-                                    name if compile else '', function, names,
-                                    parameter_paths, shapeless_vjp))
+                                    name if compile else '', function, names))
         return output
 
     def _execute(self, module: Module | None, scope: str, name: str, function: Numerical,
-                 arguments: tuple[ArrayTree, ...], *, compile: bool = True,
-                 shapeless: bool = False) -> ArrayTree:
+                 arguments: tuple[ArrayTree, ...], *, compile: bool = True) -> ArrayTree:
         execution: Compilation | None = self.execution
         if module is None or not compile or execution is None:
             return function(*arguments)
-        return execution.numerical(module, scope, name, function, arguments, shapeless=shapeless)
+        return execution.numerical(module, scope, name, function, arguments)
 
     @staticmethod
     def unpack(value: Variable) -> tuple[Variable, ...]:
@@ -202,10 +186,6 @@ class Tape:
                                            if mx.issubdtype(array.dtype, mx.floating))
                 offset += len(arrays)
             weights = {} if node.module is None else _parameters(node.module)
-            if node.parameter_paths is not None:
-                weights = {key: value for key, value in weights.items()
-                           if any(key == path or key.startswith(path + '.')
-                                  for path in node.parameter_paths)}
             names, positions = node.parameter_names, tuple(input_positions)
 
             # Bind loop variables into this callable: the compiled cache retains
@@ -235,8 +215,7 @@ class Tape:
 
             backward = make_backward(node.module, node.function, names, positions)
             result = self._execute(node.module, node.scope, node.name + '/vjp', backward,
-                (cast(ArrayTree, weights), arguments, tuple(cotangents)), compile=bool(node.name),
-                shapeless=node.shapeless_vjp)
+                (cast(ArrayTree, weights), arguments, tuple(cotangents)), compile=bool(node.name))
             gradients = _leaves(result)
             for name, gradient in zip(names, gradients[:len(names)], strict=True):
                 key = node.prefix + name
@@ -265,92 +244,20 @@ class Tape:
 
 def scene(tape: Tape, encoder: 'QuerySceneEncoder', inputs: SceneArrayInputs, *,
           prefix: str = '') -> Variable:
-    """Schedule independent typed rows, bottom-up messages and regular queries.
+    """Keep sparse shapes out of compilation without retaining every routing row.
 
-    Only fixed-rank message/metadata maps are shapeless. Typed fields retain
-    local row-capacity specializations: native column Slice/Take cannot infer
-    their changing row axis safely. Native concat VJPs also retain local shapes.
-    Gather/scatter routing stays uncompiled; query capacities are independent.
-    Each trainable map has its own transformed VJP, so an outer Scene backward
-    cannot reintroduce the Cartesian product of sparse input dimensions.
+    A joint native VJP recomputes typed fields and bottom-up relations within
+    each bounded Scene group. Only completed subjects cross into the compiled
+    regular network. Splitting every scatter/message into its own Tape node
+    retains full-width intermediate tables through the recurrent backward pass.
     """
-    (field_inputs, subject_inputs, block_ids, block_states, scene_types, context_indices,
+    (fields, subjects, block_ids, block_states, scene_types, context_indices,
      scene_valid, query_indices, query_valid) = inputs
-    groups, field_valid = field_inputs
-    fields = Variable(mx.zeros((field_valid.shape[0], encoder.fields.dimension),
-                               dtype=mx.float32), False)
-
-    def scatter(values: mx.array, updates: mx.array, locations: mx.array,
-                valid: mx.array) -> mx.array:
-        return values.at[locations].add(updates.astype(mx.float32) * valid[:, None])
-
-    for kind, group in zip(LAYOUTS, groups, strict=True):
-        categories, numbers, statuses, act_values, act_statuses, locations, mask = group
-
-        def typed_group(categories: mx.array, values: mx.array, statuses: mx.array,
-                        act_values: mx.array, act_statuses: mx.array,
-                        kind: str = kind) -> mx.array:
-            return encoder.fields._encode_group(kind, categories, values, statuses,
-                                                 (act_values, act_statuses))
-
-        encoded = tape.call(typed_group, categories, numbers, statuses, act_values, act_statuses,
-            module=encoder.fields, prefix=prefix + 'fields.', scope='scene',
-            name='fields/' + kind,
-            parameter_paths=encoder.fields.parameter_paths(kind))
-        fields = tape.call(scatter, fields, encoded, locations, mask)
-    dtype = cast(mx.array, encoded.value).dtype
-    fields = tape.call(lambda values, valid: values.astype(dtype) * valid[:, None], fields, field_valid)
-    subjects = encoder.subjects
-    levels, candidates, content, maps, main_indices, main_valid = subject_inputs
-    completed = fields
-
-    def gather(values: mx.array, indices: mx.array) -> mx.array:
-        return values[indices]
-
-    def add(first: mx.array, second: mx.array) -> mx.array:
-        return first + second
-
-    for indices, children, quantities in levels:
-        values = tape.call(lambda values, indices: values[indices].astype(mx.float32), fields, indices)
-        for kind, (sources, owners, valid) in zip(ATTACHMENTS, children, strict=True):
-            message = subjects.attachments[kind]
-            messages = tape.call(message, tape.call(gather, completed, sources), module=message,
-                prefix=prefix + 'subjects.attachments.' + kind + '.', scope='scene',
-                name='message', shapeless=True, shapeless_vjp=True)
-            values = tape.call(subjects.add_messages, values, messages, owners, valid)
-        metadata = tape.call(subjects.attachment_metadata, quantities, module=subjects,
-            prefix=prefix + 'subjects.', scope='scene', name='attachment_metadata', shapeless=True,
-            parameter_paths=('numbers', 'attachment_counts'))
-        values = tape.call(add, values, metadata)
-        completed = tape.call(subjects.replace_level, completed, indices, values)
-    candidate = tape.call(subjects.candidate_values, candidates, module=subjects.candidate,
-        prefix=prefix + 'subjects.candidate.', scope='scene', name='candidate', shapeless=True)
-    encoded_subjects = tape.call(add, completed, candidate)
-    result = tape.call(lambda values: values.astype(mx.float32), encoded_subjects)
-    for kind, (sources, owners, valid, targets, quantities) in zip(CONTENT_RELATIONS, content, strict=True):
-        message = subjects.content[kind]
-        messages = tape.call(message, tape.call(gather, encoded_subjects, sources), module=message,
-            prefix=prefix + 'subjects.content.' + kind + '.', scope='scene', name='message',
-            shapeless=True, shapeless_vjp=True)
-        metadata = tape.call(subjects.content_metadata, quantities, module=subjects,
-            prefix=prefix + 'subjects.', scope='scene', name='content_metadata', shapeless=True,
-            parameter_paths=('numbers', 'content_count'))
-        result = tape.call(subjects.add_relation, result, messages, owners, valid, targets, metadata)
-    coordinates, owners, valid, targets, quantities = maps
-    messages = tape.call(subjects.map_messages, coordinates, module=subjects,
-        prefix=prefix + 'subjects.', scope='scene', name='map_messages', shapeless=True,
-        parameter_paths=('numbers', 'map_destination'))
-    metadata = tape.call(subjects.map_metadata, quantities, module=subjects,
-        prefix=prefix + 'subjects.', scope='scene', name='map_metadata', shapeless=True,
-        parameter_paths=('numbers', 'map_count'))
-    result = tape.call(subjects.add_relation, result, messages, owners, valid, targets, metadata)
-    values = tape.call(lambda values, indices, valid: values[indices].astype(dtype) * valid[:, None],
-                       result, main_indices, main_valid)
-    return tape.call(encoder.forward_entities, values, main_valid, block_ids, block_states,
+    values = tape.call(encoder.forward_subjects, fields, subjects, module=encoder,
+                       prefix=prefix, compile=False)
+    return tape.call(encoder.forward_entities, values, subjects[-1], block_ids, block_states,
         scene_types, context_indices, scene_valid, query_indices, query_valid,
-        module=encoder, prefix=prefix, scope='scene', name='scene_core',
-        parameter_paths=('blocks', 'block_status', 'scene_types', 'entity_norm',
-                         'block_projection', 'queries', 'layers', 'output'))
+        module=encoder, prefix=prefix, scope='scene', name='scene_core')
 
 
 @dataclass

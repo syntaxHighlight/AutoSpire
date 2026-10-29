@@ -12,6 +12,7 @@ from mlx.nn.utils import checkpoint
 from mlx.utils import tree_map
 
 from encoding.arrays import ArraySceneInput
+from encoding.mlx_field_inputs import FieldArrayInputs
 from encoding.mlx_fields import EntityFieldEncoder
 from encoding.scene_input import BLOCK_ORDER, SCENE_TYPES, BlockStatus, SceneInput
 from encoding.vocabulary import Vocabulary
@@ -24,6 +25,7 @@ from policy.mlx_scene_inputs import (
     PreparedSceneGroup,
     SceneArrayInputs,
     SceneArrayOutputs,
+    SubjectArrayInputs,
     consume_scene_group,
 )
 from policy.mlx_subjects import SubjectEncoder
@@ -85,10 +87,14 @@ class QuerySceneEncoder(Module):
         inputs = cast(SceneArrayInputs, tree_map(mx.stop_gradient, inputs))
         (fields, subjects, block_ids, block_states, scene_types, context_indices,
          scene_valid, query_indices, query_valid) = inputs
-        values = self.subjects.forward_prepared(self.fields.forward_prepared(fields), subjects)
+        values = self.forward_subjects(fields, subjects)
         return self.forward_entities(values, subjects[-1], block_ids, block_states,
                                      scene_types, context_indices, scene_valid, query_indices,
                                      query_valid)
+
+    def forward_subjects(self, fields: FieldArrayInputs, subjects: SubjectArrayInputs) -> mx.array:
+        """Complete local sparse encoding before the regular Scene network."""
+        return self.subjects.forward_prepared(self.fields.forward_prepared(fields), subjects)
 
     def forward_entities(self, values: mx.array, valid: mx.array, block_ids: mx.array,
                          block_states: mx.array, scene_types: mx.array,
