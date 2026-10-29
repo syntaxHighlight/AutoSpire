@@ -15,11 +15,13 @@ from monitoring.terminal import TrainingUI
 from monitoring.tracking import atomic_json
 from policy.flow_iql import Q_MODULE_PATHS as Q_MODULE_PATHS
 from policy.flow_iql import FlowIQLModel
+from policy.host_preparation import HostBatchPreparer, HostPreparationConfig
 from policy.iql import QTargetEMA
 from training.batching import plan_epoch
 from training.checkpoints import save_epoch_snapshot
 from training.config import resolved_config
 from training.data.dataset import TraceDataset
+from training.data.host_batch import HostTrainingBatch, prepare_host_batch
 from training.data.loading import load_microbatches
 from training.evaluation_workflow import publish_development, run_game_evaluation
 from training.flow_iql_checkpoint import (
@@ -143,11 +145,34 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
             global_updates=progress.global_updates, completed_stages=progress.completed_stages,
             latest_update=progress.history[-1] if progress.history else None))
 
+    remaining = tuple(microbatch
+        for stage_index in range(progress.stage_index, 3)
+        for epoch in range(progress.epoch if stage_index == progress.stage_index else 0,
+                           epochs[stage_index])
+        for selected in epoch_plan(stage_index, epoch)[
+            progress.update_index if (stage_index, epoch) ==
+            (progress.stage_index, progress.epoch) else 0:]
+        for microbatch in selected)
+    preparer = HostBatchPreparer(inputs.vocabulary, HostPreparationConfig(
+        max_decisions=args.max_decisions, scene_batch_size=args.scene_batch_size,
+        scene_entity_slots=args.scene_entity_slots))
+
+    def prepare_batch(indices: list[int]) -> HostTrainingBatch:
+        started = time.perf_counter()
+        batch = prepare_host_batch(preparer, [inputs.trajectories[index] for index in indices],
+                                   tuple(data.certificates[index] for index in indices))
+        return HostTrainingBatch(batch.trajectory, batch.certificates,
+                                 time.perf_counter() - started)
+
     with RunSession(
         args, ui, output=output,
         config={'configuration': resolved_config(args), 'preflight': summary, 'runtime': runtime},
         guide=log_flow_monitoring_guide,
-    ) as session:
+    ) as session, load_microbatches(
+        range(len(inputs.trajectories)), remaining, prepare=prepare_batch,
+        workers=args.data_workers, prefetch_factor=args.prefetch_factor,
+        data_jit=args.data_jit,
+    ) as loaded:
         tracking = session.tracking
         invocation_updates = 0
         update_in_progress = False
@@ -182,12 +207,9 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                     for update_index in range(progress.update_index, len(plan)):
                         check_memory('before_update')
                         selected = plan[update_index]
-                        with load_microbatches(inputs.trajectories, selected, workers=args.data_workers,
-                                               backend=args.data_backend, prefetch_factor=args.prefetch_factor,
-                                               seed=args.seed + progress.global_updates, data_jit=args.data_jit) as loaded:
-                            batches = [(batch, tuple(data.certificates[index] for index in indices))
-                                       for batch, indices in zip(loaded, selected, strict=True)]
                         started = time.perf_counter()
+                        batches = [next(loaded) for _ in selected]
+                        waited = time.perf_counter() - started
                         ui.defer_interrupt = True
                         update_in_progress = True
                         details = update(model, optimizers, batches, stage=stage, args=args,
@@ -196,8 +218,10 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                         invocation_updates += 1
                         progress.update_index = update_index + 1
                         update_in_progress = False
-                        del batches, loaded
                         details['seconds'] = time.perf_counter() - started
+                        details['data_wait_seconds'] = waited
+                        details['host_prepare_seconds'] = sum(batch.preparation_seconds for batch in batches)
+                        del batches
                         progress.history.append(dict(stage=stage, epoch=progress.epoch,
                                                      update=progress.global_updates, **details))
                         training_metrics: dict[str, float] = {f'{stage}/{name}': value for name, value in details.items()

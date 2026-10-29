@@ -63,7 +63,6 @@ training:
     mode: tokens
     target: 8192 # tokens 按真实 2T−1 Trace 位置累积。
   loader:
-    backend: thread
     workers: 1
     prefetch_batches: 2
     jit: numba
