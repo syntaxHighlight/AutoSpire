@@ -1,6 +1,6 @@
 """Model-independent CPU preparation shared by online decisions and data loaders.
 
-Only ``inputs`` crosses the numerical boundary. Metadata retains public action
+Only ``inputs`` and ``flow_inputs`` cross the numerical boundary. Metadata retains public action
 semantics, original map versions and trajectory order for restore/display. No
 weights, embeddings, Flow noise or GPU random state are read or cached here.
 """

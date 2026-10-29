@@ -40,8 +40,22 @@ def test_host_trajectory_has_only_numpy_inputs_and_explicit_history_metadata() -
     np.testing.assert_array_equal(batch.inputs[3][0], [0, 3, 1, 2, 0, 0])
     np.testing.assert_array_equal(batch.inputs[3][2], [[True, False, False, True, False, False]])
     np.testing.assert_array_equal(batch.inputs[3][3], [[True, True, True, True, False, False]])
-    completed = subprocess.run([sys.executable, '-c',
-        'import policy.host_preparation; import sys; assert "mlx.core" not in sys.modules'],
+    cpu_program = '''
+import json
+import sys
+from pathlib import Path
+from encoding.vocabulary import Vocabulary
+from game.actions import ActionSpace
+from game.observation import ObservationAdapter
+from policy.host_preparation import HostBatchPreparer, RawDecision
+raw = json.loads(Path(sys.argv[1]).read_text())['characters']['Silent']
+observed = ObservationAdapter(game_build='24724944', ascension=10).encode(raw['before'])
+step = RawDecision(observed, ActionSpace.from_response(raw['before']), tuple(raw['action']))
+HostBatchPreparer(Vocabulary.from_observations([observed])).prepare_array_trajectory([(step, step)])
+assert not any(name == 'mlx' or name.startswith('mlx.') for name in sys.modules)
+'''
+    completed = subprocess.run([sys.executable, '-c', cpu_program,
+        str(Path(__file__).parents[1] / 'fixtures/protocol/characters.json')],
         check=False, capture_output=True, text=True)
     assert completed.returncode == 0, completed.stderr
 
@@ -100,3 +114,38 @@ def test_rebuilt_scene_cache_and_direct_host_preparation_have_identical_inputs()
     equal(direct.inputs, rebuilt.inputs)
     equal(direct.flow_inputs, rebuilt.flow_inputs)
     assert direct.metadata.references == rebuilt.metadata.references
+
+
+def test_prepared_features_preserve_eager_readouts_and_parameter_gradients() -> None:
+    import mlx.core as mx
+    from mlx.nn.utils import value_and_grad
+    from mlx.utils import tree_flatten
+
+    from policy.flow_iql import FlowIQLModel
+    from tests.policy.test_mlx_policy import decision, model_for
+
+    step = decision()
+    base = model_for(step)
+    model = FlowIQLModel(base.vocabulary, base.policy_config)
+    batch = [(step, step), (step,)]
+    prepared = model.policy.consume_host_trajectory(model.policy.host_preparer().prepare_array_trajectory(
+        batch, include_last_action=True, padding=2))
+    actual = model.features_prepared(prepared, recompute=False)
+    expected = model.policy.trajectory_features(batch, include_last_action=True, padding=2)
+    assert actual.physical_positions == expected.physical_positions == 8
+    assert actual.action_positions == expected.action_positions == (1, 3, 5)
+    np.testing.assert_allclose(np.array(model.predict_q(actual).q1),
+                               np.array(model.predict_q(expected).q1), atol=2e-5, rtol=2e-4)
+    np.testing.assert_allclose(np.array(model.predict_v(actual)),
+                               np.array(model.predict_v(expected)), atol=2e-5, rtol=2e-4)
+
+    def objective(online: FlowIQLModel, use_prepared: bool) -> mx.array:
+        features = (online.features_prepared(prepared, recompute=False) if use_prepared else
+                    online.policy.trajectory_features(batch, include_last_action=True, padding=2))
+        return online.predict_q(features).q1.sum() + online.predict_v(features).sum()
+
+    _, direct = value_and_grad(model, lambda online: objective(online, False))(model)
+    _, consumed = value_and_grad(model, lambda online: objective(online, True))(model)
+    for (name, left), (other, right) in zip(tree_flatten(direct), tree_flatten(consumed), strict=True):
+        assert name == other
+        np.testing.assert_allclose(np.array(left), np.array(right), atol=3e-5, rtol=3e-4, err_msg=name)

@@ -396,10 +396,20 @@ class MLXPolicy(PolicyArrayCore):
                             recompute: bool = False) -> TrajectoryFeatures:
         if type(padding) is not int or padding < 0:
             raise ValueError('MLX trajectory padding must be nonnegative')
-        self.set_graph_options(chunk_size, recompute)
-        execution = execution_for(self)
         prepared = self.prepare_array_trajectory(trajectories,
             include_last_action=include_last_action, padding=padding)
+        return self.trajectory_features_prepared(prepared, chunk_size=chunk_size, recompute=recompute)
+
+    def trajectory_features_prepared(self, prepared: PreparedArrayTrajectory, *,
+                                     chunk_size: int | None = None,
+                                     recompute: bool = False) -> TrajectoryFeatures:
+        """Consume numerical inputs directly, preserving eager/compiled execution.
+
+        Padding and final Action positions were fixed by the CPU preparer. This
+        entry does not parse observations, rebuild layouts or create new batches.
+        """
+        self.set_graph_options(chunk_size, recompute)
+        execution = execution_for(self)
         if execution is not None and execution.mode == 'global':
             from policy.mlx_bounded import Tape, trajectory
 
@@ -428,7 +438,7 @@ class MLXPolicy(PolicyArrayCore):
             prepared.layouts[index], step.map_version) for index, step in enumerate(prepared.steps))
         return TrajectoryFeatures(decisions, prepared.steps, prepared.scene_positions,
             prepared.action_positions, prepared.successors, prepared.slices, prepared.event_count,
-            prepared.event_count + padding,
+            prepared.inputs[3][3].shape[1],
             tuple(LayerState(memory, convolution) for memory, convolution in states),
             encoded[:len(prepared.steps)])
 
