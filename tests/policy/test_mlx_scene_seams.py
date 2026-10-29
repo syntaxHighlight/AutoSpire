@@ -76,13 +76,20 @@ def _field_padding(inputs: SceneArrayInputs, kinds: tuple[str, ...]) -> SceneArr
             valid, queries, query_valid)
 
 
-def test_independent_field_padding_reuses_forward_and_local_vjp_graphs() -> None:
+def test_independent_field_padding_preserves_outputs_and_regular_graphs() -> None:
     vocabulary, arrays, _, refs = _inputs()
     encoder = QuerySceneEncoder(vocabulary, MLXPolicyConfig(
         dimension=16, scene_heads=2, trace_dimension=64, query_layers=1))
     inputs = encoder.prepare_many([arrays[2]], [refs[2]])[0].inputs
     execution = configure_execution(encoder, 'global')
     expected = encoder.forward_prepared(inputs)
+
+    def objective(model: QuerySceneEncoder) -> mx.array:
+        summaries, objects = model.forward_prepared(inputs)
+        return summaries.square().mean() + objects.square().mean()
+
+    _, expected_gradients = value_and_grad(encoder, objective)(encoder)
+    expected_parameters = dict(tree_flatten(expected_gradients))
     for kinds in ((), ('card',), ('enemy',), ('card', 'enemy')):
         tape = Tape(encoder)
         encoded = scene(tape, encoder, _field_padding(inputs, kinds))
@@ -91,18 +98,15 @@ def test_independent_field_padding_reuses_forward_and_local_vjp_graphs() -> None
                          summaries, objects)
         gradients = tape.backward(loss)
         mx.eval(gradients)
+        actual_parameters = dict(tree_flatten(gradients))
+        assert actual_parameters.keys() == expected_parameters.keys()
+        for name, reference in expected_parameters.items():
+            _assert_arrays(actual_parameters[name], reference, mx.float32, gradients=True)
         assert isinstance(encoded.value, tuple)
         for actual, reference in zip(encoded.value, expected, strict=True):
             assert isinstance(actual, mx.array)
             _assert_arrays(actual, reference, mx.float32)
     kernels = execution.report()['kernels']
     assert isinstance(kernels, list)
-    for kernel in kernels:
-        method = kernel['method']
-        if method == 'scene_core/forward' or method == 'scene_core/vjp':
-            assert kernel['traces'] == 1
-        elif method in {'fields/card/forward', 'fields/card/vjp',
-                        'fields/enemy/forward', 'fields/enemy/vjp'}:
-            assert kernel['traces'] == 2
-        elif kernel['shapeless']:
-            assert kernel['traces'] == 1
+    assert {kernel['method'] for kernel in kernels} == {'scene_core/forward', 'scene_core/vjp'}
+    assert all(kernel['traces'] == 1 for kernel in kernels)
