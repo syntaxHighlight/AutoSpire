@@ -101,12 +101,14 @@ def test_skipped_mc_resumes_with_target_and_no_value_warmup_updates(tmp_path: Pa
         equal(baseline[name], actual[name])
 
 
+@pytest.mark.parametrize('workers', [0, 2])
 def test_failed_optimizer_update_does_not_overwrite_last_checkpoint(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int,
 ) -> None:
     from mlx.optimizers import AdamW
 
     args, inputs = fixture(tmp_path)
+    args.data_workers, args.prefetch_factor = workers, 2
     assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'),
                  stop_after_updates=1) == 130
     checkpoint = args.output / 'checkpoints/flow-iql-latest.safetensors'
@@ -149,13 +151,16 @@ def equal(left: object, right: object) -> None:
         assert left == right
 
 
-@pytest.mark.parametrize('boundary', [1, 2, 3, 4])
-def test_three_stage_resume_matches_uninterrupted_next_updates(tmp_path: Path, boundary: int) -> None:
+@pytest.mark.parametrize(('boundary', 'bc_epochs'), [(1, 1), (2, 1), (3, 1), (4, 1), (3, 2)])
+def test_three_stage_resume_matches_uninterrupted_next_updates(
+    tmp_path: Path, boundary: int, bc_epochs: int,
+) -> None:
     args, inputs = fixture(tmp_path)
+    args.bc_epochs = bc_epochs
     args.optimizer = 'muon' if boundary == 3 else 'adamw'
     assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
     baseline = load_checkpoint(args.output / 'checkpoints/flow-iql-latest.safetensors')
-    assert baseline['global_updates'] == 5
+    assert baseline['global_updates'] == 2 * bc_epochs + 3
     assert baseline['completed_stages'] == ['bc', 'mc', 'joint']
     args.output = tmp_path / 'resumed'
     args.data_workers = 2
@@ -195,10 +200,12 @@ def test_development_uses_private_streams_and_semantic_complete_action_counts(tm
     assert first['trace_positions'] == 1
 
 
-def test_resource_stop_keeps_committed_update_and_resumes(tmp_path: Path) -> None:
+@pytest.mark.parametrize('workers', [0, 2])
+def test_resource_stop_keeps_committed_update_and_resumes(tmp_path: Path, workers: int) -> None:
     from training.memory_guard import GIB, MemoryGuard
 
     args, inputs = fixture(tmp_path)
+    args.data_workers, args.prefetch_factor = workers, 2
     readings = iter([GIB, GIB, 21 * GIB, 21 * GIB])
     guard = MemoryGuard(soft_gib=16, hard_gib=20, device='gpu', cleanup=lambda: None,
                         read_memory=lambda: {'physical_footprint_bytes': next(readings)})
