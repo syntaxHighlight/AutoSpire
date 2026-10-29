@@ -3,13 +3,79 @@
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from encoding.vocabulary import Vocabulary
 from game.actions import ActionSpace
 from game.observation import ObservationAdapter
+
+
+def _assert_numpy_tree(left: object, right: object) -> None:
+    if isinstance(left, tuple):
+        assert isinstance(right, tuple)
+        for a, b in zip(left, right, strict=True):
+            _assert_numpy_tree(a, b)
+    else:
+        assert isinstance(left, np.ndarray) and isinstance(right, np.ndarray)
+        np.testing.assert_array_equal(left, right)
+
+
+def test_host_reuses_matching_prepared_map_without_repacking_stable_scene() -> None:
+    from policy.host_preparation import HostBatchPreparer
+    from policy.trace_input import TraceStep, array_trace_step, prepare_array_trajectory
+
+    raw = json.loads((Path(__file__).parents[1] / 'fixtures/protocol/map.json').read_text())
+    observation = ObservationAdapter(game_build='24724944', ascension=0).encode(raw['before'])
+    vocabulary = Vocabulary.from_observations([observation])
+    source = array_trace_step(TraceStep(observation, ActionSpace.from_response(raw['before']),
+                                       tuple(raw['action'])), vocabulary)
+    cached = prepare_array_trajectory((source, source), vocabulary)
+    prepared = HostBatchPreparer(vocabulary).prepare_trajectories((cached,))[0]
+    assert cached[1].prepared_map is not None
+    assert prepared[1].array_scene is cached[1].prepared_map.scene
+    assert prepared[1].map_version is cached[1].prepared_map.version
+    preparer = HostBatchPreparer(vocabulary)
+    actual = preparer.prepare_array_trajectory((cached,))
+    direct = preparer.prepare_array_trajectory(((source, source),))
+    _assert_numpy_tree(actual.inputs, direct.inputs)
+    _assert_numpy_tree(actual.flow_inputs, direct.flow_inputs)
+
+
+@pytest.mark.parametrize('mismatch', ['history', 'source', 'required_refs'])
+def test_host_prepared_map_rechecks_source_legal_references_and_actual_history(mismatch: str) -> None:
+    from policy.host_preparation import HostBatchPreparer
+    from policy.trace_input import ArrayTraceStep, TraceStep, array_trace_step, prepare_array_trajectory
+
+    raw = json.loads((Path(__file__).parents[1] / 'fixtures/protocol/map.json').read_text())
+    observation = ObservationAdapter(game_build='24724944', ascension=0).encode(raw['before'])
+    vocabulary = Vocabulary.from_observations([observation])
+    source = array_trace_step(TraceStep(observation, ActionSpace.from_response(raw['before']),
+                                       tuple(raw['action'])), vocabulary)
+    cached = prepare_array_trajectory((source, source), vocabulary)
+    second = cached[1]
+    assert second.prepared_map is not None
+    stale: tuple[ArrayTraceStep, ...]
+    direct: tuple[ArrayTraceStep, ...]
+    if mismatch == 'history':
+        stale = (second,)
+        direct = (source,)
+    else:
+        proposed = (replace(second.prepared_map, source=replace(source.array_scene))
+                    if mismatch == 'source' else replace(second.prepared_map, required_refs=()))
+        stale = (cached[0], replace(second, prepared_map=proposed))
+        direct = (source, source)
+    preparer = HostBatchPreparer(vocabulary)
+    actual = preparer.prepare_array_trajectory((stale,))
+    expected = preparer.prepare_array_trajectory((direct,))
+
+    _assert_numpy_tree(actual.inputs, expected.inputs)
+    _assert_numpy_tree(actual.flow_inputs, expected.flow_inputs)
+    assert actual.metadata.references == expected.metadata.references
+    assert actual.metadata.steps[-1].map_version == expected.metadata.steps[-1].map_version
 
 
 def test_host_trajectory_has_only_numpy_inputs_and_explicit_history_metadata() -> None:

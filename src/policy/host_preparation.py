@@ -13,7 +13,13 @@ import numpy as np
 
 from encoding.arrays import ArraySceneInput
 from encoding.host_field_inputs import HostArray
-from encoding.map_input import CachedMapInput, MapVersion, prepare_cached_map_input, scene_map_input
+from encoding.map_input import (
+    CachedMapInput,
+    MapVersion,
+    PreparedMapInput,
+    prepare_cached_map_input,
+    scene_map_input,
+)
 from encoding.scene_input import SceneInputAdapter
 from encoding.vocabulary import Vocabulary
 from game.actions import ActionSpace
@@ -127,9 +133,14 @@ class HostBatchPreparer:
                         raise ProtocolError('MLX decision requires an array scene or public observation')
                     arrays = ArraySceneInput.from_scene(SceneInputAdapter().encode(observation), self.vocabulary)
                 cached = getattr(step, 'cached_map', None)
+                proposed = getattr(step, 'prepared_map', None)
                 if isinstance(cached, CachedMapInput) and cached.source is arrays:
                     prepared = prepare_cached_map_input(cached, previous)
                     arrays, previous = prepared.scene, prepared.version
+                elif (isinstance(proposed, PreparedMapInput) and proposed.source is arrays
+                      and proposed.required_refs == tuple(space.structure.references)
+                      and proposed.previous == previous):
+                    arrays, previous = proposed.scene, proposed.version
                 elif isinstance(step, PreparedDecision):
                     previous = step.map_version
                 else:
