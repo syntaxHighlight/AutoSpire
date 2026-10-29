@@ -13,6 +13,8 @@ from yaml.nodes import MappingNode  # type: ignore[import-untyped]
 from training.config_schema import CANONICAL_FIELDS, CONFIG_DEFAULTS, ENUMS
 
 DEFAULT_CONFIG = Path("configs/train/flow-iql.yaml")
+LOADER_BACKEND_MIGRATION = ('remove training.loader.backend; CPU preparation uses threads '
+                            '(training.loader.workers=0 disables prefetch)')
 
 
 def compilation_signature(args: argparse.Namespace) -> dict[str, object]:
@@ -77,6 +79,8 @@ def load_config(path: Path) -> dict[str, Any]:
     def read_mapping(mapping: dict[str, object], prefix: str = "") -> None:
         for key, value in mapping.items():
             field = f"{prefix}.{key}" if prefix else key
+            if field == 'training.loader.backend':
+                raise ValueError(LOADER_BACKEND_MIGRATION)
             if field not in CANONICAL_FIELDS:
                 if any(path.startswith(field + ".") for path in CANONICAL_FIELDS):
                     if not isinstance(value, dict):
@@ -142,12 +146,14 @@ def _set_overrides(assignments: Sequence[str]) -> dict[str, object]:
         field, separator, text = assignment.partition("=")
         if not separator:
             raise ValueError("--set requires canonical.path=YAML-value")
+        if field == 'training.loader.backend':
+            raise ValueError(LOADER_BACKEND_MIGRATION)
         if field not in CANONICAL_FIELDS:
             raise ValueError(f"Unknown canonical configuration field: {field}")
         destination, kind = CANONICAL_FIELDS[field]
         value: object = yaml.load(text, Loader=ConfigLoader)
         # YAML 1.1 treats these ordinary strings as booleans. String fields
-        # retain their literal spelling, including the loader backend 'off'.
+        # retain their literal spelling, including the data JIT mode 'off'.
         if kind is str and text.lower() in ("on", "off", "yes", "no"):
             value = text
         overrides[destination] = _validate_field(field, value, destination, kind)

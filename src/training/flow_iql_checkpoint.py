@@ -159,8 +159,22 @@ def load_checkpoint(path: Path) -> dict[str, object]:
     return load(path)
 
 
+def _resume_identity(value: object) -> dict[str, object]:
+    identity = _mapping(value)
+    training = _mapping(identity.get('training'))
+    loader = _mapping(training.get('loader'))
+    # Scheduling neither samples data nor draws Flow noise. Keep JIT and every
+    # other training option in the identity, including unknown future fields.
+    for option in ('backend', 'workers', 'prefetch_batches'):
+        loader.pop(option, None)
+    training['loader'] = loader
+    identity['training'] = training
+    return identity
+
+
 def validate_resume(state: Mapping[str, object], signature: dict[str, object], output: Path) -> None:
-    if state.get('version') != WORKFLOW_VERSION or state.get('signature') != signature:
+    if (state.get('version') != WORKFLOW_VERSION
+            or _resume_identity(state.get('signature')) != _resume_identity(signature)):
         raise ValueError('incompatible Flow/IQL checkpoint or changed data/configuration')
     if state.get('phase') == 'complete':
         if state.get('stage') != 'complete' or state.get('completed_stages') != list(STAGES):

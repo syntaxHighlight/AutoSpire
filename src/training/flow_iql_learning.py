@@ -29,7 +29,8 @@ from policy.iql import (
 )
 from policy.mlx_execution import execution_for
 from policy.mlx_flow import FlowNoise, endpoint_loss, training_noise
-from policy.mlx_model import PreparedDecision
+from policy.mlx_model import PreparedArrayTrajectory
+from training.data.host_batch import HostTrainingBatch, prepare_host_batch
 from training.data.transitions import CertifiedTrajectory
 from training.mlx_learning import _observe_endpoint
 from training.mlx_updates import apply_update
@@ -48,7 +49,7 @@ class BoundData:
 
 @dataclass(frozen=True)
 class _Batch:
-    trajectories: tuple[tuple[PreparedDecision, ...], ...]
+    prepared: PreparedArrayTrajectory
     noises: tuple[FlowNoise, ...]
     rewards: mx.array
     next_indices: mx.array
@@ -68,7 +69,7 @@ def _bounded_batch_gradient(model: FlowIQLModel, batch: _Batch, *, stage: str,
                             flow_count: int, value_count: int
                             ) -> tuple[tuple[mx.array, dict[str, mx.array]], dict[str, object]]:
     """Prepare transport arrays, run one full forward/backward, then decode diagnostics."""
-    prepared = model.policy.prepare_array_trajectory(batch.trajectories)
+    prepared = batch.prepared
     groups = () if stage == 'mc' else model.policy.prepare_array_flow(prepared, batch.noises)
     size = prepared.inputs[3][4].shape[0]
 
@@ -118,25 +119,9 @@ def _bounded_batch_gradient(model: FlowIQLModel, batch: _Batch, *, stage: str,
     return (loss, details), gradients
 
 
-def _validate_batch(batch: Sequence[Sequence[object]],
-                    certificates: Sequence[CertifiedTrajectory]) -> None:
-    for steps, certificate in zip(batch, certificates, strict=True):
-        decisions = [step for step in steps if not getattr(getattr(step, 'space', None), 'terminal', False)]
-        if (len(decisions) != len(certificate.transitions)
-                or any(getattr(step, 'action', None) != transition.action for step, transition in
-                       zip(decisions, certificate.transitions, strict=True))):
-            raise ValueError(f'complete-action transition binding differs: {certificate.run_hash}')
-        for index, transition in enumerate(certificate.transitions):
-            if (transition.decision_index != index or transition.next_index is not None
-                    and transition.next_index != index + 1 or transition.next_index is not None
-                    and transition.next_index >= len(decisions)):
-                raise ValueError('certified successor differs from trajectory decision positions')
-        if certificate.mc_returns is not None and len(certificate.mc_returns) != len(decisions):
-            raise ValueError('MC returns differ from certified decisions')
-
-
 def update(model: FlowIQLModel, optimizers: Sequence[Optimizer],
-           batches: Sequence[tuple[Sequence[Sequence[object]], tuple[CertifiedTrajectory, ...]]], *,
+           batches: Sequence[HostTrainingBatch | tuple[Sequence[Sequence[object]],
+                                                       tuple[CertifiedTrajectory, ...]]], *,
            stage: str, args: argparse.Namespace, ema: QTargetEMA[FlowIQLModel] | None,
            generator: object | None = None) -> dict[str, float]:
     """One update after stage preparation; failures require checkpoint recovery."""
@@ -154,21 +139,23 @@ def update(model: FlowIQLModel, optimizers: Sequence[Optimizer],
     key = model.policy.training_key
     prepared = []
     flow_count = value_count = trajectories_count = positions = candidate_states = 0
-    for raw_batch, certificates in batches:
-        _validate_batch(raw_batch, certificates)
-        rows = model.policy.prepare_trajectories(raw_batch)
+    for source in batches:
+        host = (source if isinstance(source, HostTrainingBatch) else
+                prepare_host_batch(model.policy.host_preparer(), source[0], source[1]))
+        certificates = host.certificates
+        arrays = model.policy.consume_host_trajectory(host.trajectory)
+        rows = tuple(arrays.steps[start:stop] for start, stop in arrays.slices)
         noises = []
-        for trajectory in rows:
-            trajectories_count += 1
-            positions += 2 * len(trajectory) - 1
-            for step in trajectory:
-                if step.action is None:
-                    raise ProtocolError('Flow/IQL requires every complete action, including the tail')
-                flow_count += 1
-                candidate_states += sum(map(len, model.policy.action_layout(step).domains))
-                if stage != 'mc':
-                    key, draw = mx.random.split(key)
-                    noises.append(training_noise(model.policy.action_layout(step), step.action, draw))
+        trajectories_count += len(rows)
+        positions += arrays.event_count
+        for step, layout in zip(arrays.steps, arrays.layouts, strict=True):
+            if step.action is None:
+                raise ProtocolError('Flow/IQL requires every complete action, including the tail')
+            flow_count += 1
+            candidate_states += sum(map(len, layout.domains))
+            if stage != 'mc':
+                key, draw = mx.random.split(key)
+                noises.append(training_noise(layout, step.action, draw))
         batch_count = (sum(c.mc_returns is not None for c in certificates) if stage == 'mc'
                        else sum(t.td_valid and (t.terminated or t.next_index is not None)
                                 for c in certificates for t in c.transitions))
@@ -184,7 +171,7 @@ def update(model: FlowIQLModel, optimizers: Sequence[Optimizer],
                               f'reload/{certificate.metadata.get("source_reload", "unknown")}'):
                     groups.setdefault(group, []).append(index)
             offset += len(certificate.transitions)
-        prepared.append(_Batch(rows, tuple(noises),
+        prepared.append(_Batch(arrays, tuple(noises),
             mx.array([t.reward if t.reward is not None else float('nan') for t in transitions]),
             mx.array(next_indices), mx.array([t.td_valid for t in transitions]),
             mx.array([t.terminated for t in transitions]),
@@ -217,15 +204,15 @@ def update(model: FlowIQLModel, optimizers: Sequence[Optimizer],
             target_q = None
             if stage == 'joint':
                 assert ema is not None
-                target_features = ema.target.features(batch.trajectories, chunk_size=chunk_size,
-                                                      recompute=False)
+                target_features = ema.target.features_prepared(batch.prepared, chunk_size=chunk_size,
+                                                               recompute=False)
                 predicted = ema.target.predict_q(target_features)
                 target_q = TwinQPrediction(mx.stop_gradient(predicted.q1), mx.stop_gradient(predicted.q2))
                 mx.eval(target_q.q1, target_q.q2)
                 del target_features, predicted
 
             def objective(online: FlowIQLModel) -> tuple[mx.array, dict[str, mx.array]]:
-                features = online.features(batch.trajectories, chunk_size=chunk_size, recompute=recompute)
+                features = online.features_prepared(batch.prepared, chunk_size=chunk_size, recompute=recompute)
                 details: dict[str, mx.array] = {}
                 weights = None
                 loss = mx.array(0.)
@@ -276,12 +263,12 @@ def update(model: FlowIQLModel, optimizers: Sequence[Optimizer],
         accumulated = gradients if accumulated is None else tree_map(lambda a, b: a + b, accumulated, gradients)
         total_loss = total_loss + mx.stop_gradient(loss)
         mx.eval(loss, accumulated, details)
-        steps = [step for trajectory in batch.trajectories for step in trajectory]
+        steps = batch.prepared.steps
         if stage != 'mc':
             for index, (step, noise) in enumerate(zip(steps, batch.noises, strict=True)):
                 assert step.action is not None
                 row = details.pop(f'endpoint/{index}')
-                layout = model.policy.action_layout(step)
+                layout = batch.prepared.layouts[index]
                 predicted_slots = mx.argmax(row, axis=-1) == noise.target
                 for name, value in (
                     ('denoising_endpoint_correct_slots', predicted_slots.sum()),

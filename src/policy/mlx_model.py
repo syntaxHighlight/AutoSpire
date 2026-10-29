@@ -7,22 +7,31 @@ from pathlib import Path
 from typing import Protocol, cast
 
 import mlx.core as mx
-import numpy as np
 from mlx.nn.layers.base import Module
 from mlx.nn.layers.embedding import Embedding
 from mlx.nn.layers.linear import Linear
 from mlx.nn.utils import checkpoint
 from mlx.utils import tree_flatten
 
-from encoding.arrays import ArraySceneInput
-from encoding.map_input import CachedMapInput, MapVersion, prepare_cached_map_input, scene_map_input
-from encoding.scene_input import SceneInputAdapter
+from encoding.map_input import MapVersion
+from encoding.mlx_field_inputs import consume_arrays
 from encoding.vocabulary import Vocabulary
 from game.actions import ActionSpace
 from game.observation import Observation, ProtocolError
+from policy.host_preparation import (
+    HostArrayTrajectory,
+    HostBatchPreparer,
+    HostPreparationConfig,
+)
+from policy.host_preparation import (
+    PreparedDecision as PreparedDecision,
+)
+from policy.host_preparation import (
+    RawDecision as RawDecision,
+)
+from policy.host_trajectory_inputs import FlowGroupMetadata
 from policy.iql import ValueHead
 from policy.mlx_config import MODEL_VERSION, MLXPolicyConfig
-from policy.mlx_crystal import crystal_actions
 from policy.mlx_execution import execute, execution_for
 from policy.mlx_flow import ActionLayout, FlowHead, FlowNoise, PreparedFlow, endpoint_loss
 from policy.mlx_flow_inputs import flow_capacity
@@ -38,10 +47,10 @@ from policy.mlx_precision import configure_compute_layers, embedding_weight
 from policy.mlx_scene import EncodedScene, QuerySceneEncoder
 from policy.mlx_scene_inputs import PreparedSceneGroup
 from policy.mlx_trajectory_inputs import (
-    HistoryArrayInputs,
+    FlowTemplateInputs,
     PreparedFlowGroup,
+    attach_flow_noise,
     prepare_action_inputs,
-    prepare_flow_groups,
 )
 
 
@@ -55,13 +64,6 @@ class DecisionInput(Protocol):
 
 
 @dataclass(frozen=True)
-class RawDecision:
-    observation: Observation
-    space: ActionSpace
-    action: tuple[str, ...] | None = None
-
-
-@dataclass(frozen=True)
 class DecisionFeatures:
     scene: EncodedScene
     state: mx.array
@@ -69,14 +71,6 @@ class DecisionFeatures:
     layout: ActionLayout
     map_version: MapVersion | None = None
     scene_event: mx.array | None = None
-
-
-@dataclass(frozen=True)
-class PreparedDecision:
-    array_scene: ArraySceneInput
-    space: ActionSpace
-    action: tuple[str, ...] | None
-    map_version: MapVersion | None
 
 
 @dataclass(frozen=True)
@@ -111,6 +105,8 @@ class PreparedArrayTrajectory:
     successors: tuple[int | None, ...]
     slices: tuple[tuple[int, int], ...]
     event_count: int
+    flow_templates: tuple[FlowTemplateInputs, ...]
+    flow_metadata: tuple[FlowGroupMetadata, ...]
 
 
 class MLXPolicy(PolicyArrayCore):
@@ -294,124 +290,38 @@ class MLXPolicy(PolicyArrayCore):
                                        events[row])
                      for row, (scene, space) in enumerate(zip(scenes, spaces, strict=True)))
 
+    def host_preparer(self) -> HostBatchPreparer:
+        """Snapshot CPU-only preparation settings for a loader or online caller."""
+        return HostBatchPreparer(self.vocabulary, HostPreparationConfig(
+            self.policy_config.max_decisions, self.scene_batch_size, self.scene_entity_slots))
+
     def prepare_trajectories(self, trajectories: Sequence[Sequence[object]], *,
                              map_versions: Sequence[MapVersion | None] | None = None
                              ) -> tuple[tuple[PreparedDecision, ...], ...]:
-        """Select immutable array layouts before differentiation; archives stay arrays."""
-        if map_versions is not None and len(map_versions) != len(trajectories):
-            raise ValueError('trajectory/map version size mismatch')
-        result = []
-        for index, trajectory in enumerate(trajectories):
-            previous = None if map_versions is None else map_versions[index]
-            rows = []
-            terminal = False
-            for step in trajectory:
-                space = getattr(step, 'space', None)
-                action = getattr(step, 'action', None)
-                if not isinstance(space, ActionSpace) or terminal:
-                    raise ProtocolError('MLX trajectory requires ordered public decisions')
-                if space.terminal:
-                    terminal = True
-                    continue
-                if action is not None and (not isinstance(action, tuple)
-                                          or any(not isinstance(token, str) for token in action)):
-                    raise ProtocolError('MLX trajectory requires a complete action label')
-                arrays = getattr(step, 'array_scene', None)
-                if not isinstance(arrays, ArraySceneInput):
-                    observation = getattr(step, 'observation', None)
-                    if not isinstance(observation, Observation):
-                        raise ProtocolError('MLX decision requires an array scene or public observation')
-                    arrays = ArraySceneInput.from_scene(SceneInputAdapter().encode(observation), self.vocabulary)
-                cached = getattr(step, 'cached_map', None)
-                if isinstance(cached, CachedMapInput) and cached.source is arrays:
-                    prepared = prepare_cached_map_input(cached, previous)
-                    arrays, previous = prepared.scene, prepared.version
-                elif isinstance(step, PreparedDecision):
-                    previous = step.map_version
-                else:
-                    arrays, previous = scene_map_input(arrays, self.vocabulary, previous,
-                                                       required_refs=space.structure.references)
-                rows.append(PreparedDecision(arrays, space, action, previous))
-            if not rows:
-                raise ValueError('MLX trajectories require at least one nonterminal decision')
-            if len(rows) > self.policy_config.max_decisions:
-                raise ProtocolError('MLX decision history budget exceeded; trajectory was not truncated')
-            result.append(tuple(rows))
-        return tuple(result)
+        return self.host_preparer().prepare_trajectories(trajectories, map_versions=map_versions)
 
     def action_layout(self, step: PreparedDecision) -> ActionLayout:
-        return ActionLayout.from_structure(step.space.structure,
-                                            crystal_actions(step.array_scene, self.vocabulary))
+        return self.host_preparer().action_layout(step)
+
+    @staticmethod
+    def consume_host_trajectory(host: HostArrayTrajectory) -> PreparedArrayTrajectory:
+        """Convert only the NumPy input tree; retain metadata outside computation."""
+        # consume_arrays preserves the declared tuple structure and converts leaves.
+        inputs = cast(TrajectoryArrayInputs, consume_arrays(host.inputs))
+        meta = host.metadata
+        groups = tuple(PreparedSceneGroup(group, info.scene_indices, info.object_offsets,
+                                          info.references, info.crystals)
+                       for group, info in zip(inputs[0], meta.groups, strict=True))
+        return PreparedArrayTrajectory(inputs, groups, meta.steps, meta.layouts, meta.references,
+            meta.object_offsets, meta.object_sentinel, meta.scene_positions, meta.action_positions,
+            meta.successors, meta.slices, meta.event_count,
+            cast(tuple[FlowTemplateInputs, ...], consume_arrays(host.flow_inputs)), meta.flow_groups)
 
     def prepare_array_trajectory(self, trajectories: Sequence[Sequence[object]], *,
                                  include_last_action: bool = False, padding: int = 0
                                  ) -> PreparedArrayTrajectory:
-        """Resolve CPU scene/action/history layouts once, before a numerical call."""
-        if type(padding) is not int or padding < 0:
-            raise ValueError('MLX trajectory padding must be nonnegative')
-        prepared = self.prepare_trajectories(trajectories)
-        steps = tuple(step for trajectory in prepared for step in trajectory)
-        if not steps:
-            raise ValueError('MLX history requires a nonempty trajectory batch')
-        groups = self.scene.prepare_many([step.array_scene for step in steps],
-            [step.space.structure.references for step in steps], max_scenes=self.scene_batch_size,
-            entity_slots=self.scene_entity_slots)
-        size = len(steps)
-        references: list[tuple[str, ...]] = [()] * len(steps)
-        layouts: list[ActionLayout | None] = [None] * len(steps)
-        object_offsets = [0] * len(steps)
-        summary_indices = np.zeros(size, dtype=np.int32)
-        object_offset = summary_offset = 0
-        for group in groups:
-            for row, index in enumerate(group.scene_indices):
-                references[index] = group.references[row]
-                layouts[index] = ActionLayout.from_structure(steps[index].space.structure,
-                                                              group.crystals[row])
-                object_offsets[index] = object_offset + group.object_offsets[row]
-                summary_indices[index] = summary_offset + row
-            object_offset += group.inputs[1][-1].shape[0]
-            summary_offset += group.inputs[-3].shape[0]
-        resolved_layouts = tuple(layout for layout in layouts if layout is not None)
-        if len(resolved_layouts) != len(steps):
-            raise ValueError('Scene preparation omitted a trajectory decision')
-        action_inputs = prepare_action_inputs([step.action for step in steps], references,
-            resolved_layouts, object_offsets, capacity=size)
-        event_indices: list[int] = []
-        resets: list[bool] = []
-        scene_positions = []
-        action_positions: list[int | None] = []
-        successors: list[int | None] = []
-        slices = []
-        offset = 0
-        for trajectory in prepared:
-            slices.append((offset, offset + len(trajectory)))
-            for index, step in enumerate(trajectory):
-                scene_positions.append(len(event_indices))
-                event_indices.append(offset)
-                resets.append(index == 0)
-                successors.append(offset + 1 if index + 1 < len(trajectory) else None)
-                if index + 1 < len(trajectory) or include_last_action:
-                    if step.action is None:
-                        raise ProtocolError('complete MLX history requires each previous action')
-                    action_positions.append(len(event_indices))
-                    event_indices.append(size + offset)
-                    resets.append(False)
-                else:
-                    action_positions.append(None)
-                offset += 1
-        count = len(event_indices)
-        positions = count + padding
-        event_indices.extend([0] * (positions - count))
-        resets.extend([False] * (positions - count))
-        scene_gather = np.zeros(size, dtype=np.int32)
-        scene_gather[:len(steps)] = scene_positions
-        history_inputs: HistoryArrayInputs = (mx.array(event_indices), mx.array(scene_gather),
-            mx.array([resets]), mx.array(np.arange(positions)[None] < count),
-            mx.array(np.arange(size) < len(steps)), mx.array(count))
-        return PreparedArrayTrajectory((tuple(group.inputs for group in groups),
-            mx.array(summary_indices), action_inputs, history_inputs), groups, steps,
-            resolved_layouts, tuple(references), tuple(object_offsets), object_offset,
-            tuple(scene_positions), tuple(action_positions), tuple(successors), tuple(slices), count)
+        return self.consume_host_trajectory(self.host_preparer().prepare_array_trajectory(
+            trajectories, include_last_action=include_last_action, padding=padding))
 
     def generate_online_batch(self, observations: Sequence[Observation], spaces: Sequence[ActionSpace], *,
                                histories: Sequence[tuple[LayerState, ...] | None],
@@ -426,8 +336,8 @@ class MLXPolicy(PolicyArrayCore):
         noises = tuple(FlowNoise(mx.zeros((len(layout.roles),), dtype=mx.int32), mx.array(0.),
                                   mx.zeros((len(layout.roles),), dtype=mx.int32))
                        for layout in prepared.layouts)
-        groups = prepare_flow_groups(prepared.references, prepared.layouts, prepared.object_offsets,
-                                     prepared.object_sentinel, noises)
+        groups = attach_flow_noise(prepared.flow_templates, prepared.flow_metadata, noises,
+                                   validate_targets=False)
         merged = self._merge_histories(histories)
         size = prepared.inputs[1].shape[0]
         extra = size - len(rows)
@@ -466,14 +376,9 @@ class MLXPolicy(PolicyArrayCore):
 
     def prepare_array_flow(self, prepared: PreparedArrayTrajectory,
                            noises: Sequence[FlowNoise]) -> tuple[PreparedFlowGroup, ...]:
-        for step, layout, noise in zip(prepared.steps, prepared.layouts, noises, strict=True):
-            if step.action is None:
-                raise ProtocolError('Flow training requires every complete action label')
-            if noise.target.shape != (len(layout.roles),) or not bool(mx.all(
-                    noise.target == mx.array(layout.target(step.action)))):
-                raise ProtocolError('Flow noise target is bound to a different action')
-        return prepare_flow_groups(prepared.references, prepared.layouts, prepared.object_offsets,
-                                   prepared.object_sentinel, noises)
+        if any(step.action is None for step in prepared.steps):
+            raise ProtocolError('Flow training requires every complete action label')
+        return attach_flow_noise(prepared.flow_templates, prepared.flow_metadata, noises)
 
     @staticmethod
     def unpack_flow_arrays(groups: Sequence[PreparedFlowGroup], logits: Sequence[mx.array],
@@ -491,10 +396,20 @@ class MLXPolicy(PolicyArrayCore):
                             recompute: bool = False) -> TrajectoryFeatures:
         if type(padding) is not int or padding < 0:
             raise ValueError('MLX trajectory padding must be nonnegative')
-        self.set_graph_options(chunk_size, recompute)
-        execution = execution_for(self)
         prepared = self.prepare_array_trajectory(trajectories,
             include_last_action=include_last_action, padding=padding)
+        return self.trajectory_features_prepared(prepared, chunk_size=chunk_size, recompute=recompute)
+
+    def trajectory_features_prepared(self, prepared: PreparedArrayTrajectory, *,
+                                     chunk_size: int | None = None,
+                                     recompute: bool = False) -> TrajectoryFeatures:
+        """Consume numerical inputs directly, preserving eager/compiled execution.
+
+        Padding and final Action positions were fixed by the CPU preparer. This
+        entry does not parse observations, rebuild layouts or create new batches.
+        """
+        self.set_graph_options(chunk_size, recompute)
+        execution = execution_for(self)
         if execution is not None and execution.mode == 'global':
             from policy.mlx_bounded import Tape, trajectory
 
@@ -523,7 +438,7 @@ class MLXPolicy(PolicyArrayCore):
             prepared.layouts[index], step.map_version) for index, step in enumerate(prepared.steps))
         return TrajectoryFeatures(decisions, prepared.steps, prepared.scene_positions,
             prepared.action_positions, prepared.successors, prepared.slices, prepared.event_count,
-            prepared.event_count + padding,
+            prepared.inputs[3][3].shape[1],
             tuple(LayerState(memory, convolution) for memory, convolution in states),
             encoded[:len(prepared.steps)])
 

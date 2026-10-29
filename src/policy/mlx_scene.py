@@ -13,10 +13,9 @@ from mlx.utils import tree_map
 
 from encoding.arrays import ArraySceneInput
 from encoding.mlx_fields import EntityFieldEncoder
-from encoding.owner_layout import prepare_owner_layout
-from encoding.packed_layout import pack_owner_layouts
 from encoding.scene_input import BLOCK_ORDER, SCENE_TYPES, BlockStatus, SceneInput
 from encoding.vocabulary import Vocabulary
+from policy.host_scene_inputs import prepare_scene_groups
 from policy.mlx_attention import Attention, RMSNorm, TransformerBlock
 from policy.mlx_config import MLXPolicyConfig
 from policy.mlx_crystal import CrystalActions
@@ -25,7 +24,7 @@ from policy.mlx_scene_inputs import (
     PreparedSceneGroup,
     SceneArrayInputs,
     SceneArrayOutputs,
-    prepare_scene_group,
+    consume_scene_group,
 )
 from policy.mlx_subjects import SubjectEncoder
 
@@ -74,30 +73,9 @@ class QuerySceneEncoder(Module):
     def prepare_many(self, scenes: Sequence[SceneInput | ArraySceneInput],
                      required_refs: Sequence[Collection[str]], *, max_scenes: int = 32,
                      entity_slots: int = 8192) -> tuple[PreparedSceneGroup, ...]:
-        """Validate and bucket CPU transport/layouts before numerical execution."""
-        if len(scenes) != len(required_refs):
-            raise ValueError('Scene batch/reference size mismatch')
-        if max_scenes < 1 or entity_slots < 1:
-            raise ValueError('Scene batch budgets must be positive')
-        arrays = [scene if isinstance(scene, ArraySceneInput) else
-                  ArraySceneInput.from_scene(scene, self.vocabulary) for scene in scenes]
-        layouts = [prepare_owner_layout(scene, self.vocabulary, referenced_refs=refs)
-                   for scene, refs in zip(arrays, required_refs, strict=True)]
-        counts = [layout.interaction_count for layout in layouts]
-        order = sorted(range(len(arrays)), key=lambda index: counts[index])
-        result = []
-        offset = 0
-        while offset < len(order):
-            batch = [order[offset]]
-            offset += 1
-            while (offset < len(order) and len(batch) < max_scenes
-                   and (len(batch) + 1) * counts[order[offset]] <= entity_slots):
-                batch.append(order[offset])
-                offset += 1
-            selected = [arrays[index] for index in batch]
-            packed = pack_owner_layouts([layouts[index] for index in batch])
-            result.append(prepare_scene_group(selected, packed, self.vocabulary, batch))
-        return tuple(result)
+        return tuple(consume_scene_group(group.inputs, group.metadata)
+                     for group in prepare_scene_groups(scenes, required_refs, self.vocabulary,
+                        max_scenes=max_scenes, entity_slots=entity_slots))
 
     def forward_prepared(self, inputs: SceneArrayInputs) -> SceneArrayOutputs:
         """Pure numerical Scene core, shared by eager, module and global compile."""
