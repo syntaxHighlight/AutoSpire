@@ -29,6 +29,7 @@ from policy.host_preparation import (
 from policy.host_preparation import (
     RawDecision as RawDecision,
 )
+from policy.host_trajectory_inputs import FlowGroupMetadata
 from policy.iql import ValueHead
 from policy.mlx_config import MODEL_VERSION, MLXPolicyConfig
 from policy.mlx_execution import execute, execution_for
@@ -46,9 +47,10 @@ from policy.mlx_precision import configure_compute_layers, embedding_weight
 from policy.mlx_scene import EncodedScene, QuerySceneEncoder
 from policy.mlx_scene_inputs import PreparedSceneGroup
 from policy.mlx_trajectory_inputs import (
+    FlowTemplateInputs,
     PreparedFlowGroup,
+    attach_flow_noise,
     prepare_action_inputs,
-    prepare_flow_groups,
 )
 
 
@@ -103,6 +105,8 @@ class PreparedArrayTrajectory:
     successors: tuple[int | None, ...]
     slices: tuple[tuple[int, int], ...]
     event_count: int
+    flow_templates: tuple[FlowTemplateInputs, ...]
+    flow_metadata: tuple[FlowGroupMetadata, ...]
 
 
 class MLXPolicy(PolicyArrayCore):
@@ -296,7 +300,6 @@ class MLXPolicy(PolicyArrayCore):
                              ) -> tuple[tuple[PreparedDecision, ...], ...]:
         return self.host_preparer().prepare_trajectories(trajectories, map_versions=map_versions)
 
-
     def action_layout(self, step: PreparedDecision) -> ActionLayout:
         return self.host_preparer().action_layout(step)
 
@@ -311,14 +314,14 @@ class MLXPolicy(PolicyArrayCore):
                        for group, info in zip(inputs[0], meta.groups, strict=True))
         return PreparedArrayTrajectory(inputs, groups, meta.steps, meta.layouts, meta.references,
             meta.object_offsets, meta.object_sentinel, meta.scene_positions, meta.action_positions,
-            meta.successors, meta.slices, meta.event_count)
+            meta.successors, meta.slices, meta.event_count,
+            cast(tuple[FlowTemplateInputs, ...], consume_arrays(host.flow_inputs)), meta.flow_groups)
 
     def prepare_array_trajectory(self, trajectories: Sequence[Sequence[object]], *,
                                  include_last_action: bool = False, padding: int = 0
                                  ) -> PreparedArrayTrajectory:
         return self.consume_host_trajectory(self.host_preparer().prepare_array_trajectory(
             trajectories, include_last_action=include_last_action, padding=padding))
-
 
     def generate_online_batch(self, observations: Sequence[Observation], spaces: Sequence[ActionSpace], *,
                                histories: Sequence[tuple[LayerState, ...] | None],
@@ -333,8 +336,8 @@ class MLXPolicy(PolicyArrayCore):
         noises = tuple(FlowNoise(mx.zeros((len(layout.roles),), dtype=mx.int32), mx.array(0.),
                                   mx.zeros((len(layout.roles),), dtype=mx.int32))
                        for layout in prepared.layouts)
-        groups = prepare_flow_groups(prepared.references, prepared.layouts, prepared.object_offsets,
-                                     prepared.object_sentinel, noises)
+        groups = attach_flow_noise(prepared.flow_templates, prepared.flow_metadata, noises,
+                                   validate_targets=False)
         merged = self._merge_histories(histories)
         size = prepared.inputs[1].shape[0]
         extra = size - len(rows)
@@ -373,14 +376,9 @@ class MLXPolicy(PolicyArrayCore):
 
     def prepare_array_flow(self, prepared: PreparedArrayTrajectory,
                            noises: Sequence[FlowNoise]) -> tuple[PreparedFlowGroup, ...]:
-        for step, layout, noise in zip(prepared.steps, prepared.layouts, noises, strict=True):
-            if step.action is None:
-                raise ProtocolError('Flow training requires every complete action label')
-            if noise.target.shape != (len(layout.roles),) or not bool(mx.all(
-                    noise.target == mx.array(layout.target(step.action)))):
-                raise ProtocolError('Flow noise target is bound to a different action')
-        return prepare_flow_groups(prepared.references, prepared.layouts, prepared.object_offsets,
-                                   prepared.object_sentinel, noises)
+        if any(step.action is None for step in prepared.steps):
+            raise ProtocolError('Flow training requires every complete action label')
+        return attach_flow_noise(prepared.flow_templates, prepared.flow_metadata, noises)
 
     @staticmethod
     def unpack_flow_arrays(groups: Sequence[PreparedFlowGroup], logits: Sequence[mx.array],

@@ -8,48 +8,30 @@ from typing import TYPE_CHECKING, TypeAlias, cast
 import mlx.core as mx
 
 from encoding.mlx_field_inputs import consume_arrays
-from game.action_structure import ACTION_SYMBOLS
 from game.observation import ProtocolError
+from policy.host_flow_inputs import BINARY_OFFSET as BINARY_OFFSET
+from policy.host_flow_inputs import CANCEL as CANCEL
+from policy.host_flow_inputs import END as END
+from policy.host_flow_inputs import FLOW_CAPACITIES as FLOW_CAPACITIES
+from policy.host_flow_inputs import MODE_OFFSET as MODE_OFFSET
+from policy.host_flow_inputs import OBJECT_OFFSET as OBJECT_OFFSET
+from policy.host_flow_inputs import OPERATION_OFFSET as OPERATION_OFFSET
+from policy.host_flow_inputs import PAD as PAD
+from policy.host_flow_inputs import SELECTED as SELECTED
+from policy.host_flow_inputs import SPECIAL_OFFSET as SPECIAL_OFFSET
+from policy.host_flow_inputs import SUBMIT as SUBMIT
+from policy.host_flow_inputs import TOOL_OFFSET as TOOL_OFFSET
+from policy.host_flow_inputs import UNSELECTED as UNSELECTED
+from policy.host_flow_inputs import flow_capacity as flow_capacity
 from policy.host_flow_inputs import prepare_flow_layout as prepare_host_flow_layout
 
 if TYPE_CHECKING:
     from policy.mlx_flow import ActionLayout
 
-PAD = '<flow:pad>'
-END = '<flow:end>'
-UNSELECTED = '<set:unselected>'
-SELECTED = '<set:selected>'
-SUBMIT = '<set:submit>'
-CANCEL = '<set:cancel>'
-
 FlowLayoutArrays: TypeAlias = tuple[mx.array, mx.array, mx.array, mx.array,
                                    mx.array, mx.array, mx.array, mx.array]
 FlowConditionArrays: TypeAlias = tuple[mx.array, mx.array, mx.array, mx.array, mx.array,
                                       mx.array, mx.array, mx.array, mx.array, mx.array]
-
-# These capacities form a finite shape vocabulary. Values are masked, never
-# truncated; oversized public layouts fail before entering a compiled graph.
-FLOW_CAPACITIES = tuple(1 << power for power in range(17))
-
-# The bank is zero, operations, specials, binary states, selection modes, tools,
-# projected entities, and numeric coordinate embeddings, in that order.
-OPERATION_OFFSET = 1
-SPECIAL_OFFSET = OPERATION_OFFSET + len(ACTION_SYMBOLS)
-BINARY_OFFSET = SPECIAL_OFFSET + 2
-MODE_OFFSET = BINARY_OFFSET + 2
-TOOL_OFFSET = MODE_OFFSET + 2
-OBJECT_OFFSET = TOOL_OFFSET + 2
-
-
-def flow_capacity(count: int) -> int:
-    """Select a bounded power-of-two capacity without losing a real element."""
-    if type(count) is not int or count < 0:
-        raise ValueError('Flow capacity requires a nonnegative integer')
-    for capacity in FLOW_CAPACITIES:
-        if count <= capacity:
-            return capacity
-    raise ProtocolError(f'Flow layout exceeds supported capacity {FLOW_CAPACITIES[-1]}')
-
 
 def prepare_flow_layout(references: Sequence[tuple[str, ...]], layouts: Sequence[ActionLayout], *,
                         padding: int = 0, entity_capacity: int | None = None) -> FlowLayoutArrays:

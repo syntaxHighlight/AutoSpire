@@ -7,23 +7,15 @@ import mlx.core as mx
 import numpy as np
 
 from encoding.arrays import ArraySceneInput
+from encoding.host_field_inputs import capacity as capacity
 from encoding.host_field_inputs import prepare_fields_many as prepare_host_fields_many
+from encoding.host_field_inputs import row_capacity as row_capacity
 from encoding.vocabulary import Vocabulary
 
 # categories, numbers, availability, Act value/status, destination row, valid row.
 FieldGroupInputs: TypeAlias = tuple[mx.array, mx.array, mx.array, mx.array, mx.array,
                                   mx.array, mx.array]
 FieldArrayInputs: TypeAlias = tuple[tuple[FieldGroupInputs, ...], mx.array]
-
-
-def capacity(count: int) -> int:
-    """Capacity, rather than the exact entity/edge count, defines a graph shape."""
-    return 1 << (max(1, count) - 1).bit_length()
-
-
-def row_capacity(count: int) -> int:
-    """Keep masked empty/singleton rows in the same vector primitive family."""
-    return max(2, capacity(count))
 
 
 def prepare_fields_many(scenes: Sequence[ArraySceneInput], vocabulary: Vocabulary,
