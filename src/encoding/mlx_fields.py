@@ -9,6 +9,7 @@ from mlx.nn.layers.base import Module
 from mlx.nn.layers.embedding import Embedding
 from mlx.nn.layers.linear import Linear
 
+from encoding.mlx_embedding import embedding_lookup
 from encoding.mlx_field_inputs import FieldArrayInputs, prepare_fields_many
 from encoding.vocabulary import IDENTITY_FIELDS, LAYOUTS, RATIO_FIELDS, Vocabulary
 from game.number_schema import (
@@ -57,6 +58,8 @@ class SharedNumberEmbedding(Module):
         self.projection = Linear(15, dimension)
 
     def __call__(self, values: mx.array, statuses: mx.array) -> mx.array:
+        shape = values.shape
+        values, statuses = values.reshape(-1), statuses.reshape(-1)
         known = statuses == int(Availability.KNOWN)
         magnitude = mx.where(known, values / SHARED_NUMBER_SCALE, 0.0)
         # Left insertion matches the original scalar bucket contract.
@@ -65,9 +68,15 @@ class SharedNumberEmbedding(Module):
         features = mx.stack([mx.clip(magnitude * 16, -4, 4),
                              mx.clip(magnitude, -4, 4),
                              mx.sign(magnitude) * mx.log1p(mx.abs(magnitude)) / 4], axis=-1)
-        inputs = mx.concatenate([self.status(statuses),
-                                 self.buckets(indices) * known[..., None], features], axis=-1)
-        return self.projection(inputs)
+        inputs = mx.concatenate([embedding_lookup(self.status, statuses),
+                                 embedding_lookup(self.buckets, indices) * known[..., None],
+                                 features], axis=-1)
+        # addmm flattens higher-rank batches using their traced shape. Keep its
+        # matrix input rank two and infer the changing leading row on restore.
+        dimension = self.projection.weight.shape[0]
+        projected = self.projection(inputs.reshape(-1, 15))
+        output_shape = (-1, *shape[1:], dimension) if shape else (dimension,)
+        return projected.reshape(output_shape)
 
 
 class EntityFieldEncoder(Module):
@@ -108,7 +117,7 @@ class EntityFieldEncoder(Module):
             embedding = self.identity if key in IDENTITY_FIELDS else self.categories[key]
             parts.append(embedding(categories[:, index]))
         if layout.numbers:
-            parts.append(self.numbers(values, statuses).reshape(values.shape[0], -1))
+            parts.append(self.numbers(values, statuses).reshape(-1, 8 * len(layout.numbers)))
         for numerator, denominator in RATIO_FIELDS.get(kind, ()):
             ni, di = layout.numbers.index(numerator), layout.numbers.index(denominator)
             valid = (statuses[:, ni] == int(Availability.KNOWN)) & (
@@ -121,6 +130,18 @@ class EntityFieldEncoder(Module):
                 raise ProtocolError('map coordinates require one current Act context')
             encoded = encoded + self.map_act_projection(self.numbers(*act))
         return encoded
+
+    @staticmethod
+    def parameter_paths(kind: str) -> tuple[str, ...]:
+        """Parameter roots used by one typed field graph, including shared tables."""
+        layout = LAYOUTS[kind]
+        categories = tuple(f'categories.{kind}:{field}' for field in layout.categories
+                           if f'{kind}:{field}' not in IDENTITY_FIELDS)
+        shared = (('identity',) if any(f'{kind}:{field}' in IDENTITY_FIELDS
+                                      for field in layout.categories) else ())
+        numbers = ('numbers',) if layout.numbers or kind == 'map_node' else ()
+        act = ('map_act_projection',) if kind == 'map_node' else ()
+        return (*shared, *categories, *numbers, f'projections.{kind}', *act)
 
     @staticmethod
     def _restore(rows: list[mx.array], locations: list[int], count: int,

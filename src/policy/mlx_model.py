@@ -329,7 +329,7 @@ class MLXPolicy(PolicyArrayCore):
                                sample: bool
                                ) -> tuple[tuple[DecisionFeatures, ...], list[tuple[str, ...]],
                                           list[mx.array], list[mx.array]]:
-        """CPU transport and legal projection around the complete online array graph."""
+        """Prepare and encode Scenes before the online history/Flow numerical graph."""
         rows = self.prepare_trajectories([(RawDecision(observation, space),)
             for observation, space in zip(observations, spaces, strict=True)], map_versions=map_versions)
         prepared = self.prepare_array_trajectory(rows)
@@ -347,8 +347,9 @@ class MLXPolicy(PolicyArrayCore):
             for layer in merged)
         indices = prepared.inputs[1]
         key_array = mx.pad(mx.stack(list(keys)), [(0, extra), (0, 0)])
+        scene_outputs = tuple(self.scene.execute_prepared(group.inputs) for group in prepared.groups)
         result = cast(OnlineArrayOutputs, execute(self, 'global', 'online_arrays',
-            tuple(group.inputs for group in prepared.groups), indices, history_arrays,
+            scene_outputs, indices, history_arrays,
             tuple(group.inputs for group in groups), key_array,
             mx.arange(self.policy_config.flow_steps, dtype=mx.float32) / self.policy_config.flow_steps,
             mx.array(sample)))

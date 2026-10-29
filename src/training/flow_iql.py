@@ -145,14 +145,6 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
             global_updates=progress.global_updates, completed_stages=progress.completed_stages,
             latest_update=progress.history[-1] if progress.history else None))
 
-    remaining = tuple(microbatch
-        for stage_index in range(progress.stage_index, 3)
-        for epoch in range(progress.epoch if stage_index == progress.stage_index else 0,
-                           epochs[stage_index])
-        for selected in epoch_plan(stage_index, epoch)[
-            progress.update_index if (stage_index, epoch) ==
-            (progress.stage_index, progress.epoch) else 0:]
-        for microbatch in selected)
     preparer = HostBatchPreparer(inputs.vocabulary, HostPreparationConfig(
         max_decisions=args.max_decisions, scene_batch_size=args.scene_batch_size,
         scene_entity_slots=args.scene_entity_slots))
@@ -168,11 +160,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
         args, ui, output=output,
         config={'configuration': resolved_config(args), 'preflight': summary, 'runtime': runtime},
         guide=log_flow_monitoring_guide,
-    ) as session, load_microbatches(
-        range(len(inputs.trajectories)), remaining, prepare=prepare_batch,
-        workers=args.data_workers, prefetch_factor=args.prefetch_factor,
-        data_jit=args.data_jit,
-    ) as loaded:
+    ) as session:
         tracking = session.tracking
         invocation_updates = 0
         update_in_progress = False
@@ -204,75 +192,84 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                         raise ValueError('checkpoint update position exceeds epoch plan')
                     ui.stage(f'Flow/IQL · {stage} · epoch {progress.epoch + 1} · 更新',
                              len(plan), progress.update_index)
-                    for update_index in range(progress.update_index, len(plan)):
-                        check_memory('before_update')
-                        selected = plan[update_index]
-                        started = time.perf_counter()
-                        batches = [next(loaded) for _ in selected]
-                        waited = time.perf_counter() - started
-                        ui.defer_interrupt = True
-                        update_in_progress = True
-                        details = update(model, optimizers, batches, stage=stage, args=args,
-                                         ema=ema)
-                        progress.global_updates += 1
-                        invocation_updates += 1
-                        progress.update_index = update_index + 1
-                        update_in_progress = False
-                        details['seconds'] = time.perf_counter() - started
-                        details['data_wait_seconds'] = waited
-                        details['host_prepare_seconds'] = sum(batch.preparation_seconds for batch in batches)
-                        del batches
-                        progress.history.append(dict(stage=stage, epoch=progress.epoch,
-                                                     update=progress.global_updates, **details))
-                        training_metrics: dict[str, float] = {f'{stage}/{name}': value for name, value in details.items()
-                                            if not name.startswith('denoising_endpoint_')
-                                            or name.endswith('_accuracy')}
-                        if stage == 'bc':
-                            for name in ('q_sum', 'v_sum', 'q_count', 'v_count', 'q_loss', 'v_loss'):
-                                training_metrics.pop(f'{stage}/{name}', None)
-                        for group in optimizer_groups(model, optimizers):
-                            group_name, group_rate = group['name'], group['learning_rate']
-                            if not isinstance(group_name, str) or not isinstance(group_rate, float):
-                                raise ValueError('invalid optimizer monitoring group')
-                            training_metrics[f'optimizer/{group_name}/lr'] = group_rate
-                        tracking.log(training_metrics, step=progress.global_updates)
-                        session.write_scalars(training_metrics, progress.global_updates)
-                        tracking.log_system({
-                            'progress/updates': progress.global_updates,
-                            'progress/epoch': sum(epochs[:stage_index]) + progress.epoch + 1,
-                            'performance/update_seconds': details['seconds'],
-                            'performance/effective_actions_per_second':
-                                (details['flow_count'] if stage != 'mc' else
-                                 sum(len(data.certificates[index].transitions) for microbatch in selected for index in microbatch))
-                                / max(details['seconds'], 1e-9),
-                            'data/decisions': sum(len(data.certificates[index].transitions)
-                                                  for microbatch in selected for index in microbatch),
-                            'data/trace_positions': details['trace_positions'],
-                            'data/trajectories': details['trajectories'],
-                            **resource_metrics(args.device),
-                        })
-                        summary_metrics: dict[str, object] = {
-                            '阶段': stage, '更新步': progress.global_updates,
-                            '决策数': sum(len(data.certificates[index].transitions)
-                                          for microbatch in selected for index in microbatch),
-                            'Trace 位置': details['trace_positions'],
-                            '轨迹数': details['trajectories']}
-                        if stage != 'mc':
-                            summary_metrics['Flow endpoint loss'] = details['flow_loss']
-                        if stage != 'bc':
-                            summary_metrics.update({'Q loss': details['q_loss'], 'V loss': details['v_loss']})
-                        ui.summary(summary_metrics)
-                        ui.update(completed=progress.update_index)
-                        check_memory('after_update')
-                        stop = ui.stop_requested or (stop_after_updates is not None
-                                                      and invocation_updates >= stop_after_updates)
-                        if stop or (args.checkpoint_every_steps and
-                                    progress.global_updates % args.checkpoint_every_steps == 0):
-                            save()
-                        ui.defer_interrupt = False
-                        if stop:
-                            session.outcome = 'interrupted'
-                            return 130
+                    # Capture the resume position once; later commits mutate progress.
+                    # Retain only this epoch's plan, with prefetch spanning its updates.
+                    remaining = tuple(microbatch for selected in plan[progress.update_index:]
+                                      for microbatch in selected)
+                    with load_microbatches(
+                        range(len(inputs.trajectories)), remaining, prepare=prepare_batch,
+                        workers=args.data_workers, prefetch_factor=args.prefetch_factor,
+                        data_jit=args.data_jit,
+                    ) as loaded:
+                        for update_index in range(progress.update_index, len(plan)):
+                            check_memory('before_update')
+                            selected = plan[update_index]
+                            started = time.perf_counter()
+                            batches = [next(loaded) for _ in selected]
+                            waited = time.perf_counter() - started
+                            ui.defer_interrupt = True
+                            update_in_progress = True
+                            details = update(model, optimizers, batches, stage=stage, args=args,
+                                             ema=ema)
+                            progress.global_updates += 1
+                            invocation_updates += 1
+                            progress.update_index = update_index + 1
+                            update_in_progress = False
+                            details['seconds'] = time.perf_counter() - started
+                            details['data_wait_seconds'] = waited
+                            details['host_prepare_seconds'] = sum(batch.preparation_seconds for batch in batches)
+                            del batches
+                            progress.history.append(dict(stage=stage, epoch=progress.epoch,
+                                                         update=progress.global_updates, **details))
+                            training_metrics: dict[str, float] = {f'{stage}/{name}': value for name, value in details.items()
+                                                if not name.startswith('denoising_endpoint_')
+                                                or name.endswith('_accuracy')}
+                            if stage == 'bc':
+                                for name in ('q_sum', 'v_sum', 'q_count', 'v_count', 'q_loss', 'v_loss'):
+                                    training_metrics.pop(f'{stage}/{name}', None)
+                            for group in optimizer_groups(model, optimizers):
+                                group_name, group_rate = group['name'], group['learning_rate']
+                                if not isinstance(group_name, str) or not isinstance(group_rate, float):
+                                    raise ValueError('invalid optimizer monitoring group')
+                                training_metrics[f'optimizer/{group_name}/lr'] = group_rate
+                            tracking.log(training_metrics, step=progress.global_updates)
+                            session.write_scalars(training_metrics, progress.global_updates)
+                            tracking.log_system({
+                                'progress/updates': progress.global_updates,
+                                'progress/epoch': sum(epochs[:stage_index]) + progress.epoch + 1,
+                                'performance/update_seconds': details['seconds'],
+                                'performance/effective_actions_per_second':
+                                    (details['flow_count'] if stage != 'mc' else
+                                     sum(len(data.certificates[index].transitions) for microbatch in selected for index in microbatch))
+                                    / max(details['seconds'], 1e-9),
+                                'data/decisions': sum(len(data.certificates[index].transitions)
+                                                      for microbatch in selected for index in microbatch),
+                                'data/trace_positions': details['trace_positions'],
+                                'data/trajectories': details['trajectories'],
+                                **resource_metrics(args.device),
+                            })
+                            summary_metrics: dict[str, object] = {
+                                '阶段': stage, '更新步': progress.global_updates,
+                                '决策数': sum(len(data.certificates[index].transitions)
+                                              for microbatch in selected for index in microbatch),
+                                'Trace 位置': details['trace_positions'],
+                                '轨迹数': details['trajectories']}
+                            if stage != 'mc':
+                                summary_metrics['Flow endpoint loss'] = details['flow_loss']
+                            if stage != 'bc':
+                                summary_metrics.update({'Q loss': details['q_loss'], 'V loss': details['v_loss']})
+                            ui.summary(summary_metrics)
+                            ui.update(completed=progress.update_index)
+                            check_memory('after_update')
+                            stop = ui.stop_requested or (stop_after_updates is not None
+                                                          and invocation_updates >= stop_after_updates)
+                            if stop or (args.checkpoint_every_steps and
+                                        progress.global_updates % args.checkpoint_every_steps == 0):
+                                save()
+                            ui.defer_interrupt = False
+                            if stop:
+                                session.outcome = 'interrupted'
+                                return 130
                     progress.epoch += 1
                     progress.update_index = 0
                     if args.checkpoint_every_epoch:

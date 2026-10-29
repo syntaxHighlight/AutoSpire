@@ -6,10 +6,12 @@ from pathlib import Path
 import mlx.core as mx
 import mlx.optimizers as optim
 import numpy as np
+from mlx.nn.layers.embedding import Embedding
 from mlx.nn.utils import value_and_grad
 
 from policy.flow_iql import FlowIQLModel
 from policy.mlx_model import MLXPolicy
+from policy.mlx_precision import ComputeEmbedding
 from tests.policy.test_mlx_policy import decision, model_for
 from training.model_setup import configure_model_runtime
 
@@ -75,3 +77,22 @@ def test_export_restores_compute_precision_with_fp32_master_weights(tmp_path: Pa
     actual = restored.flow_endpoint_logits(
         restored.decision_features(step.observation, step.space), noisy, mx.array(.5))
     np.testing.assert_array_equal(np.asarray(actual), np.asarray(expected))
+
+
+def test_compute_embedding_shapeless_lookup_keeps_multidimensional_indices_and_gradients() -> None:
+    source = Embedding(5, 3)
+    source.weight = mx.arange(15, dtype=mx.float32).reshape(5, 3)
+    embedding = ComputeEmbedding(source, mx.bfloat16)
+    mx.eval(embedding.parameters())
+    lookup = mx.compile(embedding, inputs=embedding.state, shapeless=True)
+    for indices in (mx.array([1, 3]), mx.array([[1, 3], [0, 1]]),
+                    mx.array([[1, 3], [0, 1], [4, 2]])):
+        actual = lookup(indices)
+        assert actual.dtype == mx.bfloat16
+        expected = np.arange(15, dtype=np.float32).reshape(5, 3)[np.asarray(indices)]
+        np.testing.assert_array_equal(np.asarray(actual.astype(mx.float32)), expected)
+        _, gradients = value_and_grad(embedding, lambda model:
+            model(indices).astype(mx.float32).sum())(embedding)
+        counts = np.bincount(np.asarray(indices).reshape(-1), minlength=5)
+        np.testing.assert_array_equal(np.asarray(gradients['weight']),
+                                      np.broadcast_to(counts[:, None], (5, 3)))

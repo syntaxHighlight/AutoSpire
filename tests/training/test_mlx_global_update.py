@@ -53,8 +53,11 @@ def batches(step: RawDecision, certificates: tuple[CertifiedTrajectory, ...]) ->
 
 
 def global_traces(execution: Compilation) -> dict[str, int]:
-    return {method: kernel.traces for (_, _, method), kernel in execution._kernels.items()
-            if method.startswith('bounded_')}
+    traces: dict[str, int] = {}
+    for (_, scope, method), kernel in execution._kernels.items():
+        key = f'{scope}/{method}'
+        traces[key] = traces.get(key, 0) + kernel.traces
+    return traces
 
 
 def assert_metrics(expected: Mapping[str, float], actual: Mapping[str, float], *,
@@ -115,11 +118,14 @@ def test_global_updates_match_off_and_reuse_graph_for_changed_payloads(
         assert compiled.policy.weight_version == index + 1
         assert int(compiled_optimizer.step) == index + 1
         traces = global_traces(execution)
-        expected_regions = {'bounded_scene/forward', 'bounded_chunk/forward'}
+        expected_regions = {'trace/bounded_chunk/forward'}
         if stage != 'mc':
-            expected_regions |= {'bounded_scene/vjp', 'bounded_chunk/vjp',
-                                 'bounded_flow/forward', 'bounded_flow/vjp'}
-        assert set(traces) == expected_regions
+            expected_regions |= {'trace/bounded_chunk/vjp',
+                                 'flow/bounded_flow/forward', 'flow/bounded_flow/vjp'}
+        assert {name for name in traces if not name.startswith('scene/')} == expected_regions
+        assert 'scene/scene_core/forward' in traces
+        assert any(name.startswith('scene/fields/') for name in traces)
+        assert ('scene/scene_core/vjp' in traces) == (stage != 'mc')
         if initial_traces is None:
             initial_traces = traces
         else:
@@ -135,7 +141,9 @@ def test_global_updates_match_off_and_reuse_graph_for_changed_payloads(
             target_execution = execution_for(compiled_target.target)
             assert target_execution is not None
             current_target_traces = global_traces(target_execution)
-            assert set(current_target_traces) == {'bounded_scene/forward', 'bounded_chunk/forward'}
+            assert 'scene/scene_core/forward' in current_target_traces
+            assert 'trace/bounded_chunk/forward' in current_target_traces
+            assert all(name.endswith('/forward') for name in current_target_traces)
             if target_traces is None:
                 target_traces = current_target_traces
             else:
@@ -244,7 +252,7 @@ def test_global_checkpoint_restore_reproduces_next_update_with_a_warm_cache(
     warm_target = restored.make_q_target(rate=args.iql_ema_rate) if stage == 'joint' else None
     update(restored, restored_optimizers, batch, stage=stage, args=args, ema=warm_target)
     execution = execution_for(restored)
-    assert execution is not None and 'bounded_chunk/forward' in global_traces(execution)
+    assert execution is not None and 'trace/bounded_chunk/forward' in global_traces(execution)
     saved = load_checkpoint(path)
     resumed, restored_target = restore_training_state(saved, restored, restored_optimizers,
                                                       restored_schedules, args=args)

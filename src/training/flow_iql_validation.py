@@ -16,6 +16,7 @@ from policy.mlx_flow import endpoint_loss, training_noise
 from policy.mlx_session import generate
 from policy.parameters import parameter_metadata
 from training.data.dataset import TraceDataset
+from training.data.host_batch import validate_batch
 from training.evaluation import evaluation_context
 from training.evaluation_workflow import DevelopmentResult, run_checkpoint_evaluation
 from training.flow_iql_checkpoint import (
@@ -28,7 +29,7 @@ from training.flow_iql_checkpoint import (
     model_weights,
 )
 from training.flow_iql_data import bind_data
-from training.flow_iql_learning import BoundData, _validate_batch, make_target
+from training.flow_iql_learning import BoundData, make_target
 from training.memory_guard import MemoryGuard
 from training.mlx_learning import _observe_endpoint
 from training.model_setup import configure_model_runtime, model_config
@@ -52,7 +53,7 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
                     check_memory('before_development_trajectory')
                 certificate = data.certificates[index]
                 batch = [inputs.trajectories[index]]
-                _validate_batch(batch, (certificate,))
+                validate_batch(batch, (certificate,))
                 features = model.features(batch, chunk_size=args.gdn_chunk_size, recompute=False)
                 noises = []
                 for step, decision in zip(features.steps, features.decisions, strict=True):

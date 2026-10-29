@@ -61,6 +61,7 @@ def test_global_forward_backward_uses_dynamic_scene_noise_action_and_weights(dty
     for name in expected_gradients:
         np.testing.assert_allclose(np.array(actual_gradients[name]), np.array(expected_gradients[name]),
                                    atol=tolerance, rtol=tolerance, err_msg=name)
+    initial_traces = tuple(kernel['traces'] for kernel in runtime.report()['kernels'])
     first_loss = float(actual[0][0])
     changed = compute((_changed(step), step), seed=17, compiled=True)
     expected_changed = compute((_changed(step), step), seed=17, compiled=False)
@@ -82,9 +83,11 @@ def test_global_forward_backward_uses_dynamic_scene_noise_action_and_weights(dty
                                atol=tolerance, rtol=tolerance)
     assert abs(float(live_weights[0][0]) - first_loss) > 1e-5
     kernels = runtime.report()['kernels']
-    assert isinstance(kernels, list) and len(kernels) == 6
+    assert isinstance(kernels, list)
+    assert {kernel['scope'] for kernel in kernels} == {'scene', 'trace', 'flow'}
     # Ordinary card choices, changing fields, noise and weights reuse a bucket.
-    assert all(kernel['calls'] >= 4 and kernel['traces'] == 1 for kernel in kernels)
+    assert all(kernel['calls'] >= 4 for kernel in kernels)
+    assert tuple(kernel['traces'] for kernel in kernels) == initial_traces
 
 
 @pytest.mark.parametrize('sample', [False, True])
@@ -118,8 +121,9 @@ def test_global_session_batches_history_projection_rng_and_branch_rollback(sampl
     np.testing.assert_allclose(np.array(compiled_score), np.array(score), atol=2e-5, rtol=2e-5)
     kernels = runtime.report()['kernels']
     assert isinstance(kernels, list)
-    assert {kernel['method'] for kernel in kernels} >= {'online_arrays', 'commit_actions_arrays'}
-    assert all(kernel['scope'] == 'global' for kernel in kernels)
+    assert {kernel['method'] for kernel in kernels} >= {
+        'scene_core/forward', 'online_arrays', 'commit_actions_arrays'}
+    assert {kernel['scope'] for kernel in kernels} == {'scene', 'global'}
 
 
 def test_global_history_indices_reset_and_padding_are_dynamic_within_one_bucket() -> None:
@@ -142,8 +146,10 @@ def test_global_history_indices_reset_and_padding_are_dynamic_within_one_bucket(
             np.testing.assert_allclose(np.array(actual_layer.convolution), np.array(expected_layer.convolution),
                                        atol=2e-5, rtol=2e-5)
     kernels = runtime.report()['kernels']
-    assert isinstance(kernels, list) and len(kernels) == 2
+    assert isinstance(kernels, list)
+    assert {kernel['scope'] for kernel in kernels} == {'scene', 'trace'}
     by_name = {kernel['method']: kernel for kernel in kernels}
-    assert by_name['bounded_scene/forward']['calls'] == 3
+    assert by_name['scene_core/forward']['calls'] == 3
     assert by_name['bounded_chunk/forward']['calls'] == 6
-    assert all(kernel['traces'] == 1 for kernel in kernels)
+    assert by_name['scene_core/forward']['traces'] == 1
+    assert by_name['bounded_chunk/forward']['traces'] == 1
