@@ -54,7 +54,8 @@ CANONICAL_FIELDS: dict[str, tuple[str, type]] = {
     'model.limits.decisions': ('max_decisions', int),
     'runtime.gdn.chunk_size': ('gdn_chunk_size', int),
     'runtime.recompute': ('recompute', bool),
-    'runtime.compile.enabled': ('compile_enabled', bool),
+    'runtime.compile.mode': ('compile_mode', str),
+    'runtime.compile.modules': ('compile_modules', str),
     'lr_schedule.name': ('lr_schedule', str),
     'lr_schedule.warmup_ratio': ('warmup_ratio', float),
     'lr_schedule.min_lr_ratio': ('min_lr_ratio', float),
@@ -182,10 +183,12 @@ CONFIG_DEFAULTS: dict[str, object] = {
     'max_decisions': MODEL_DEFAULTS.max_decisions,
     'gdn_chunk_size': 64,
     'recompute': True,
-    'compile_enabled': True,
+    'compile_mode': 'off',
+    'compile_modules': 'scene,trace,flow',
 }
 
 ENUMS = {
+    'compile_mode': ('off', 'modules', 'global'),
     'optimizer': ('adamw', 'muon'),
     'lr_schedule': ('constant', 'cosine'),
     'data_jit': ('off', 'numba'),

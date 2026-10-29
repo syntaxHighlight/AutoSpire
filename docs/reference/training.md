@@ -25,8 +25,9 @@ uv run --project . python -m cli.train --config configs/train/flow-iql.yaml \
 | `model.limits.decisions` | 完整历史决策覆盖上限；超出明确失败，不截短 |
 | `runtime.device` / `precision` | MLX cpu/gpu 与主体计算 fp32/bf16；主权重及长期累积为 FP32，原生 GDN 使用 gpu |
 | `runtime.scene_batching` | 单次 Scene 编码场景数和实体槽预算 |
-| `runtime.gdn.chunk_size` / `recompute` | GDN 分块与重算；不改变历史语义 |
-| `runtime.compile.enabled` | 允许显式 MLX compile 变换，不自动编译整个模型 |
+| `runtime.gdn.chunk_size` / `recompute` | GDN 事件块大小；`recompute` 控制关闭编译时的 checkpoint，编译训练始终按块重算；不截断历史梯度 |
+| `runtime.compile.mode` | `off`、`modules`、`global`；默认关闭，执行模式独立于模型权重 |
+| `runtime.compile.modules` | 模块模式选择 `scene,trace,flow` 的逗号分隔子集；全局模式训练时启用各有界计算块的编译 |
 | `runtime.memory_guard` | 进程内存软／硬阈值、清理间隔与恢复次数 |
 | `training.stages` | BC/joint 为 1–4 轮，MC 为 0 或 1 轮；0 表示跳过 |
 | `training.iql` | expectile tau、gamma 与完整目标 Q 的 EMA 速率 |
@@ -40,11 +41,13 @@ uv run --project . python -m cli.train --config configs/train/flow-iql.yaml \
 
 T 次决策训练有 2T−1 个 Scene/Action 事件，终局标签不占位置。批次和累积预算按事件计数，进度同时记录决策、场景、候选状态、轨迹与事件数。超预算的单条轨迹保持完整，单独执行；这不保证它一定适合当前设备。
 
+数据加载的长度分组用于组织批次，不要求将完整轨迹补到固定长度。编译训练按固定事件块调度 GDN，仅尾块补齐并掩码；轨迹长度改变调用次数。反向逐块传递全部记忆与卷积状态梯度，保持完整 BPTT，最后统一裁剪和更新。
+
 改变批次、累积和划分会改变更新边界与学习率日程。恢复会检查身份和必要训练约束，不能将不兼容计划静默当作同一次实验。运行配置随产物保存。
 
 ## 检查点
 
-新模型身份是 `query-scene-interleaved-flow-mlx-v1`，检查点为经验证的 MLX safetensors 与类型化元数据。权重、优化器、完整 EMA、训练随机流、阶段、epoch 与更新位置一起恢复；失败更新不推进已提交计数。PyTorch pickle、旧模型和不匹配数据身份明确拒绝，不自动转换旧权重。
+新模型身份是 `query-scene-interleaved-flow-mlx-v2`，检查点为经验证的 MLX safetensors 与类型化元数据。v2 将 Q/V 改为 256 维 SiLU MLP，旧 v1 宽 SwiGLU 权重不能直接恢复。权重、优化器、完整 EMA、训练随机流、阶段、epoch 与更新位置一起恢复；失败更新不推进已提交计数。PyTorch pickle、旧模型和不匹配数据身份明确拒绝，不自动转换旧权重。
 
 训练检查点版本为 `query-interleaved-flow-iql-mlx-training-v2`，绑定原生优化器、FP32 主权重／计算精度策略、调度与异常恢复规则，不静默续训 v1 优化器状态。Muon's weight decay 按原生 L2 语义执行，AdamW 使用 MLX 默认不做偏置校正；这不是旧优化器的数值等价重构。阶段入口补齐新解冻参数状态，保留原有动量，学习率沿全局更新数推进。
 

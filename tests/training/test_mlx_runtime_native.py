@@ -9,19 +9,19 @@ from training.runtime import initialize_runtime
 
 
 @pytest.mark.parametrize('device', ['cpu', 'gpu'])
-@pytest.mark.parametrize('enabled', [False, True])
+@pytest.mark.parametrize('mode', ['off', 'modules', 'global'])
 def test_native_device_seed_and_explicit_compile(
-    tmp_path: Path, device: str, enabled: bool,
+    tmp_path: Path, device: str, mode: str,
 ) -> None:
     args = parse_args(['--set', f'data.dataset={tmp_path}', '--set', f'runtime.device={device}',
                        '--set', 'runtime.precision=bf16',
-                       '--set', f'runtime.compile.enabled={str(enabled).lower()}'])
+                       '--set', f'runtime.compile.mode={mode}'])
     info = initialize_runtime(args)
     import mlx.core as mx
 
     assert mx.default_device().type == (mx.cpu if device == 'cpu' else mx.gpu)
     assert info == {'backend': 'mlx', 'version': '0.32.4', 'device': device,
-                    'precision': 'bf16', 'compile_enabled': enabled,
+                    'precision': 'bf16', 'compile_mode': mode, 'compile_modules': ['scene', 'trace', 'flow'],
                     'gdn_kernel': 'mlx.core.fast.gated_delta_update[16x128]'}
     first = mx.random.uniform(shape=(8,))
     mx.eval(first)

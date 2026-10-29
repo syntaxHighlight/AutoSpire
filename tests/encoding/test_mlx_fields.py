@@ -12,7 +12,7 @@ import pytest
 from mlx.utils import tree_flatten
 
 from encoding.mlx_fields import EntityFieldEncoder
-from encoding.vocabulary import Vocabulary
+from encoding.vocabulary import LAYOUTS, Vocabulary
 from game.observation import Entity, Number, Observation, ProtocolError
 from game.wire import Availability
 
@@ -92,8 +92,15 @@ def test_exact_decimal_rounding_matches_raw_and_archived_fields() -> None:
     scene = SceneInputAdapter().encode(observation)
     model = EntityFieldEncoder(vocabulary, dimension=16)
     arrays = ArraySceneInput.from_scene(scene, vocabulary)
-    np.testing.assert_array_equal(np.asarray(model.encode_arrays(arrays)),
-                                  np.asarray(model(scene.all_entities)))
+    groups, _ = model.prepare_many([arrays])
+    attributes = groups[tuple(LAYOUTS).index('attribute')]
+    amounts = np.asarray(attributes[1])[np.asarray(attributes[-1]),
+                                        LAYOUTS['attribute'].numbers.index('amount')]
+    np.testing.assert_array_equal(amounts, np.float32(float(
+        Decimal('0.49902345240116119384765625'))))
+    # The exact transport rounding precedes shape-dependent native matrix kernels.
+    np.testing.assert_allclose(np.asarray(model.encode_arrays(arrays)),
+                               np.asarray(model(scene.all_entities)), atol=2e-6, rtol=2e-6)
 
 
 def test_batched_archives_preserve_separate_act_context_and_field_gradients() -> None:

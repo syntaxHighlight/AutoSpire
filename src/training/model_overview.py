@@ -77,9 +77,11 @@ def model_overview_document(model: FlowIQLModel) -> dict[str, object]:
         _node('FlowEndpoint', ['scene_states', 'entities', 'noisy_action', 'time'], ['endpoint_logits'],
               network='Bidirectional SDPA / cross attention + SwiGLU', width=config.flow_dimension,
               layers=config.flow_layers, sampling_steps=config.flow_steps),
-        _node('Value', ['scene_states'], ['v'], network='MLP scalar readout'),
+        _node('Value', ['scene_states'], ['v'], network='Linear + SiLU + Linear',
+              hidden_width=model.policy.value_head.input.weight.shape[0]),
         _node('TwinQ', ['scene_states', 'action_vectors'], ['q1', 'q2'],
-              network='Complete-action projection + two independent MLP readouts'),
+              network='Complete-action projection + two independent Linear/SiLU/Linear readouts',
+              hidden_width=model.q_head.q1.input.weight.shape[0]),
     ]
     return dict(ir_version=10, producer_name='AutoSpire MLX schematic',
                 opset_import=_IMPORTS, functions=[], doc_string=_NOTICE,

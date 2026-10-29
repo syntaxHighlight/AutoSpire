@@ -10,6 +10,7 @@ import mlx.core as mx
 from encoding.map_input import MapVersion
 from game.actions import ActionSpace
 from game.observation import Observation, ProtocolError
+from policy.mlx_execution import execution_for
 from policy.mlx_gdn import LayerState
 from policy.mlx_model import DecisionFeatures, MLXPolicy
 
@@ -23,10 +24,11 @@ def generate(model: MLXPolicy, features: DecisionFeatures, key: mx.array, *,
     current = mx.floor(mx.random.uniform(shape=counts.shape, key=source) * counts).astype(mx.int32)
     if on_iteration is not None:
         on_iteration(current)
+    prepared = model.prepare_flow(features)
     steps = model.policy_config.flow_steps
     for index in range(steps):
         time = index / steps
-        logits = model.flow_endpoint_logits(features, current, mx.array(time))
+        logits = model.flow_endpoint_logits_prepared(prepared, current, mx.array(time))
         posterior = mx.softmax(logits, axis=-1)
         if index == steps - 1:
             break
@@ -157,15 +159,26 @@ class PolicySession:
         actions: list[tuple[str, ...]] = [()] * len(sessions)
         scores = [mx.array(0.) for _ in sessions]
         if active:
-            features = model.decision_features_batch([observations[index] for index in active],
-                [spaces[index] for index in active], histories=[sessions[index]._history for index in active],
-                map_versions=[sessions[index]._map_version for index in active])
-            keys = []
-            for index, item in zip(active, features, strict=True):
-                action, score, key = generate(model, item, sessions[index].key, sample=sample)
+            execution = execution_for(model)
+            if execution is not None and execution.mode == 'global':
+                features, generated, generated_scores, keys = model.generate_online_batch(
+                    [observations[index] for index in active], [spaces[index] for index in active],
+                    histories=[sessions[index]._history for index in active],
+                    map_versions=[sessions[index]._map_version for index in active],
+                    keys=[sessions[index].key for index in active], sample=sample)
+            else:
+                features = model.decision_features_batch([observations[index] for index in active],
+                    [spaces[index] for index in active], histories=[sessions[index]._history for index in active],
+                    map_versions=[sessions[index]._map_version for index in active])
+                generated, generated_scores, keys = [], [], []
+                for index, item in zip(active, features, strict=True):
+                    action, score, key = generate(model, item, sessions[index].key, sample=sample)
+                    generated.append(action)
+                    generated_scores.append(score)
+                    keys.append(key)
+            for index, action, score in zip(active, generated, generated_scores, strict=True):
                 spaces[index].command(action, revision=spaces[index].revision)
                 actions[index], scores[index] = action, score
-                keys.append(key)
             histories = model.commit_actions(features, [actions[index] for index in active])
             records = []
             for index, item in zip(active, features, strict=True):

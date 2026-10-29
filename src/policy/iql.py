@@ -6,11 +6,10 @@ from dataclasses import dataclass
 from typing import Generic, TypeVar
 
 import mlx.core as mx
+from mlx.nn.layers.activations import silu
 from mlx.nn.layers.base import Module
 from mlx.nn.layers.linear import Linear
 from mlx.utils import tree_flatten
-
-from policy.mlx_attention import SwiGLU
 
 
 @dataclass(frozen=True)
@@ -24,15 +23,17 @@ class TwinQPrediction:
 
 
 class ValueHead(Module):
+    """FP32 scalar readout with one compact nonlinear hidden layer."""
     def __init__(self, dimension: int, hidden: int | None = None) -> None:
         super().__init__()  # type: ignore[no-untyped-call]  # Native Module lacks annotations.
-        hidden = dimension if hidden is None else hidden
+        hidden = 256 if hidden is None else hidden
+        if min(dimension, hidden) <= 0:
+            raise ValueError('value head dimensions must be positive')
         self.input = Linear(dimension, hidden)
-        self.hidden = SwiGLU(hidden, 2 * hidden)
         self.output = Linear(hidden, 1)
 
     def __call__(self, states: mx.array) -> mx.array:
-        return self.output(self.hidden(self.input(states.astype(mx.float32)))).squeeze(-1)
+        return self.output(silu(self.input(states.astype(mx.float32)))).squeeze(-1)
 
 
 class TwinQHead(Module):
@@ -40,7 +41,7 @@ class TwinQHead(Module):
     def __init__(self, state_dimension: int, action_dimension: int,
                  hidden_dimension: int | None = None) -> None:
         super().__init__()  # type: ignore[no-untyped-call]  # Native Module lacks annotations.
-        hidden = state_dimension if hidden_dimension is None else hidden_dimension
+        hidden = 256 if hidden_dimension is None else hidden_dimension
         if min(state_dimension, action_dimension, hidden) <= 0:
             raise ValueError('Q head dimensions must be positive')
         self.state_dimension = state_dimension
@@ -116,7 +117,7 @@ def _active(value: mx.array, valid: mx.array) -> mx.array:
 
 def mc_losses(q1: mx.array, q2: mx.array, values: mx.array, returns: mx.array, *,
               valid: mx.array, trajectory_lengths: mx.array,
-              count: float | None = None, valid_count: int | None = None) -> MCLosses:
+              count: float | mx.array | None = None, valid_count: int | None = None) -> MCLosses:
     """Average decisions within each certified closed trajectory, then trajectories."""
     _vectors(q1, q2=q2, values=values, returns=returns)
     _mask(q1, 'valid', valid)
@@ -149,9 +150,10 @@ def validate_iql_options(*, tau: float, gamma: float, temperature: float,
 def iql_losses(q1: mx.array, q2: mx.array, values: mx.array, *, rewards: mx.array,
                next_values: mx.array, target_q1: mx.array, target_q2: mx.array,
                td_valid: mx.array, terminated: mx.array, has_successor: mx.array,
-               tau: float = .7, gamma: float = 1., temperature: float = 1.,
-               advantage_min: float = .2, advantage_max: float = 5.,
-               count: float | None = None) -> IQLLosses:
+               tau: float | mx.array = .7, gamma: float | mx.array = 1.,
+               temperature: float | mx.array = 1., advantage_min: float | mx.array = .2,
+               advantage_max: float | mx.array = 5.,
+               count: float | mx.array | None = None) -> IQLLosses:
     _vectors(q1, q2=q2, values=values, rewards=rewards, next_values=next_values,
              target_q1=target_q1, target_q2=target_q2)
     for name, mask in (('td_valid', td_valid), ('terminated', terminated), ('has_successor', has_successor)):
@@ -163,8 +165,11 @@ def iql_losses(q1: mx.array, q2: mx.array, values: mx.array, *, rewards: mx.arra
     successor = _active(next_values, bootstrap)
     td_targets = mx.stop_gradient(reward + gamma * successor)
     value_targets = mx.stop_gradient(mx.minimum(target1, target2))
-    weights = mx.exp(mx.clip((value_targets - baseline) / temperature,
-                             math.log(advantage_min), math.log(advantage_max)))
+    # Array-valued options belong to compiled runtime inputs; validation stays
+    # at the caller's configuration boundary and never reads a tracer on CPU.
+    log_min = math.log(advantage_min) if isinstance(advantage_min, (float, int)) else mx.log(advantage_min)
+    log_max = math.log(advantage_max) if isinstance(advantage_max, (float, int)) else mx.log(advantage_max)
+    weights = mx.exp(mx.clip((value_targets - baseline) / temperature, log_min, log_max))
     advantage_weights = mx.stop_gradient(mx.where(valid, weights, 1.))
     q_sum = ((first - td_targets).square() + (second - td_targets).square()).sum()
     residual = value_targets - baseline

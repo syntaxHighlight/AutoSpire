@@ -10,12 +10,15 @@ from mlx.nn.layers.embedding import Embedding
 from mlx.nn.layers.linear import Linear
 
 from encoding.arrays import ArrayNumber, ArraySceneInput
+from encoding.mlx_field_inputs import capacity
 from encoding.mlx_fields import SharedNumberEmbedding
 from encoding.owner_layout import CONTENT_RELATIONS, OwnerLayout
+from encoding.packed_layout import PackedOwnerLayout, pack_owner_layouts
 from encoding.scene_input import ATTACHMENT_RELATIONS, SceneInput, SceneRecord
 from game.observation import ProtocolError
 from game.wire import Availability
 from policy.mlx_precision import embedding_weight
+from policy.mlx_scene_inputs import SubjectArrayInputs, prepare_subject_inputs
 
 ATTACHMENTS = tuple(ATTACHMENT_RELATIONS)
 _OWNERS = {'power': {'player', 'enemy', 'pet'}, 'card_effect': {'card'}, 'intent': {'enemy'}}
@@ -45,57 +48,51 @@ class SubjectEncoder(Module):
 
     def encode_layout(self, scene: ArraySceneInput, fields: mx.array,
                       layout: OwnerLayout) -> tuple[mx.array, tuple[str, ...]]:
-        """Vectorize validated ownership depths and public edges without changing sums."""
+        """Use the same packed reductions for a single scene and a Scene batch."""
+        packed = pack_owner_layouts([layout])
+        return self.encode_packed(fields, packed), packed.references[0]
+
+    def encode_packed(self, fields: mx.array, layout: PackedOwnerLayout) -> mx.array:
+        """Prepare CPU routing once, then use the same array-only numerical core."""
+        entities, subjects = capacity(fields.shape[0]), capacity(len(layout.main_indices))
+        inputs = prepare_subject_inputs(layout, entity_capacity=entities, subject_capacity=subjects)
+        padded = mx.pad(fields, [(0, entities + 1 - fields.shape[0]), (0, 0)])
+        return self.forward_prepared(padded, inputs)[:len(layout.main_indices)]
+
+    def forward_prepared(self, fields: mx.array, inputs: SubjectArrayInputs) -> mx.array:
+        """Reduce explicit masked routing arrays with FP32 scatter accumulation."""
+        levels, candidates, content, maps, main_indices, main_valid = inputs
         completed = fields
-        for level in layout.levels:
-            indices = mx.array(level.indices.astype(np.int32))
-            # Repeated owners require additive scatter. Accumulate messages in
-            # FP32 so BF16 atomic ordering does not change the rounded entity.
+        for indices, children, quantities in levels:
             values = fields[indices].astype(mx.float32)
-            for kind, children, owners in zip(ATTACHMENTS, level.child_indices,
-                                              level.child_owners, strict=True):
-                if len(children):
-                    messages = self.attachments[kind](completed[mx.array(children.astype(np.int32))])
-                    values = values.at[mx.array(owners.astype(np.int32))].add(messages)
-            if np.any(level.counts):
-                quantities = mx.array(level.counts.astype(np.float32))
-                counts = self.numbers(quantities, mx.zeros_like(quantities, dtype=mx.int32))
-                metadata = mx.concatenate([counts.reshape(len(level.indices), -1),
-                                           (quantities > 0).astype(mx.float32)], axis=-1)
-                values = values + self.attachment_counts(metadata) * mx.any(quantities > 0, axis=-1)[:, None]
-            completed = mx.put_along_axis(completed, indices[:, None], values, axis=0)
-        relation = layout.subject_relations
-        candidates = np.zeros(len(scene.references), dtype=np.int32)
-        candidates[relation.candidate_indices] = 1
-        subjects = completed + self.candidate(mx.array(candidates))
+            for kind, (sources, owners, valid) in zip(ATTACHMENTS, children, strict=True):
+                messages = self.attachments[kind](completed[sources]).astype(mx.float32)
+                values = values.at[owners].add(messages * valid[:, None])
+            counts = self.numbers(quantities, mx.zeros_like(quantities, dtype=mx.int32))
+            metadata = mx.concatenate([counts.reshape(indices.shape[0], -1),
+                                       (quantities > 0).astype(mx.float32)], axis=-1)
+            values = values + self.attachment_counts(metadata) * mx.any(quantities > 0, axis=-1)[:, None]
+            completed = mx.put_along_axis(completed, indices[:, None], values.astype(fields.dtype), axis=0)
+        subjects: mx.array = completed + self.candidate(candidates)
         result = subjects.astype(mx.float32)
-        for kind, sources, targets in zip(CONTENT_RELATIONS, relation.content_sources,
-                                           relation.content_targets, strict=True):
-            if not len(sources):
-                continue
-            unique, inverse, counts = np.unique(targets, return_inverse=True, return_counts=True)
-            messages = self.content[kind](subjects[mx.array(sources.astype(np.int32))])
-            aggregate = mx.zeros((len(unique), fields.shape[-1]), dtype=mx.float32)
-            aggregate = aggregate.at[mx.array(inverse.astype(np.int32))].add(messages)
-            quantities = mx.array(counts.astype(np.float32))
+        for kind, (sources, owners, valid, targets, quantities) in zip(
+            CONTENT_RELATIONS, content, strict=True,
+        ):
+            messages = self.content[kind](subjects[sources]).astype(mx.float32)
+            aggregate = mx.zeros((targets.shape[0], fields.shape[-1]), dtype=mx.float32)
+            aggregate = aggregate.at[owners].add(messages * valid[:, None])
             metadata = self.numbers(quantities, mx.zeros_like(quantities, dtype=mx.int32))
-            result = result.at[mx.array(unique.astype(np.int32))].add(aggregate + self.content_count(metadata))
-        if len(relation.map_sources):
-            unique, inverse, counts = np.unique(relation.map_sources, return_inverse=True, return_counts=True)
-            coordinates = mx.array(relation.map_coordinates.astype(np.float32))
-            numbers = self.numbers(coordinates, mx.zeros_like(coordinates, dtype=mx.int32)).reshape(len(coordinates), -1)
-            messages = self.map_destination(numbers)
-            aggregate = mx.zeros((len(unique), fields.shape[-1]), dtype=mx.float32)
-            aggregate = aggregate.at[mx.array(inverse.astype(np.int32))].add(messages)
-            quantities = mx.array(counts.astype(np.float32))
-            metadata = self.numbers(quantities, mx.zeros_like(quantities, dtype=mx.int32))
-            result = result.at[mx.array(unique.astype(np.int32))].add(aggregate + self.map_count(metadata))
-        # Existing pointers use non-map roots followed by map roots, independent
-        # of how fields and attachments were batched above.
-        roots = np.concatenate([scene.record_indices, scene.map_indices])
-        main = set(layout.main_indices.tolist())
-        kept = [int(index) for index in roots if int(index) in main]
-        return result[mx.array(kept)].astype(fields.dtype), tuple(scene.references[index] for index in kept)
+            updates = aggregate + self.content_count(metadata) * (quantities > 0)[:, None]
+            result = result.at[targets].add(updates)
+        coordinates, owners, valid, targets, quantities = maps
+        numbers = self.numbers(coordinates, mx.zeros_like(coordinates, dtype=mx.int32))
+        messages = self.map_destination(numbers.reshape(coordinates.shape[0], -1)).astype(mx.float32)
+        aggregate = mx.zeros((targets.shape[0], fields.shape[-1]), dtype=mx.float32)
+        aggregate = aggregate.at[owners].add(messages * valid[:, None])
+        metadata = self.numbers(quantities, mx.zeros_like(quantities, dtype=mx.int32))
+        updates = aggregate + self.map_count(metadata) * (quantities > 0)[:, None]
+        result = result.at[targets].add(updates)
+        return result[main_indices].astype(fields.dtype) * main_valid[:, None]
 
     def encode_arrays(self, scene: ArraySceneInput, fields: mx.array,
                       required_refs: Collection[str], relations: tuple[str, ...]

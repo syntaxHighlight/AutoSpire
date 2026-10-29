@@ -66,7 +66,7 @@ def test_model_roundtrip_preserves_endpoint_scores_and_rejects_old_identity(tmp_
                                            noise, mx.array(.5))
     np.testing.assert_allclose(np.array(actual), np.array(expected), atol=1e-6, rtol=1e-6)
     config = json.loads((tmp_path / 'config.json').read_text())
-    config['model_version'] = 'scene-trace-v16'
+    config['model_version'] = 'query-scene-interleaved-flow-mlx-v1'
     (tmp_path / 'config.json').write_text(json.dumps(config))
     with pytest.raises(ProtocolError, match='model identity'):
         MLXPolicy.from_pretrained(tmp_path)

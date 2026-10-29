@@ -56,7 +56,7 @@ def test_typed_overrides_and_literal_string_values(tmp_path: Path) -> None:
         f"data.dataset={dataset}", "training.loader.jit=off",
         "runtime.recompute=false", "optimizer.adamw_lr=0.002",
         "model.scene.summary_queries=3", "runtime.device=gpu",
-        "runtime.compile.enabled=false", "evaluation.ascensions=[0, 1]",
+        "runtime.compile.mode=off", "evaluation.ascensions=[0, 1]",
         'logging.trackio_project="null"', 'data.catalog=""',
     ))
     assert args.dataset == dataset
@@ -65,7 +65,7 @@ def test_typed_overrides_and_literal_string_values(tmp_path: Path) -> None:
     assert args.lr == 0.002
     assert args.summary_queries == 3
     assert args.device == 'gpu'
-    assert args.compile_enabled is False
+    assert args.compile_mode == 'off'
     assert args.eval_ascensions == [0, 1]
     assert args.trackio_project == "null"
     assert args.catalog == ""

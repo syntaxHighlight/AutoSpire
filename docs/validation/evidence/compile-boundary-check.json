@@ -1,0 +1,579 @@
+{
+  "status": "complete",
+  "mlx_version": "0.32.4",
+  "device": {
+    "device_name": "Apple M4 Pro",
+    "max_recommended_working_set_size": 19069665280,
+    "memory_size": 25769803776,
+    "architecture": "applegpu_g16s",
+    "max_buffer_length": 14302248960,
+    "resource_limit": 499000
+  },
+  "scope": "Fixed shapes and identical FP32 values/weights; five synchronized calls per control; no optimizer, no production changes; callback counts are Python graph tracing, not Metal compile counts.",
+  "results": [
+    {
+      "name": "compiled_forward",
+      "calls": 5,
+      "body_callback_delta": [
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "body_callback_total": 1,
+      "outer_compiled_grad_callback_total": 0,
+      "max_output_or_loss_abs_error": 0.0,
+      "max_gradient_abs_error": null,
+      "seconds": [
+        0.23857304100056353,
+        0.0018149999996239785,
+        0.0003869159991154447,
+        0.0003974999999627471,
+        0.0017027089998009615
+      ],
+      "executor": {
+        "mode": "modules",
+        "modules": [
+          "scene"
+        ],
+        "cache": "process-local MLX compiled callables; no disk cache",
+        "kernels": [
+          {
+            "scope": "scene",
+            "method": "forward_arrays",
+            "calls": 5,
+            "traces": 1,
+            "trace_seconds": 1.2333000995568e-05
+          }
+        ],
+        "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+      }
+    },
+    {
+      "name": "fixed_nn_grad",
+      "calls": 5,
+      "body_callback_delta": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "body_callback_total": 5,
+      "outer_compiled_grad_callback_total": 0,
+      "max_output_or_loss_abs_error": 0.0,
+      "max_gradient_abs_error": 0.0,
+      "seconds": [
+        0.0012509159987530438,
+        0.0007567499997094274,
+        0.000629083000603714,
+        0.0007769160001771525,
+        0.0021661250011675293
+      ],
+      "executor": {
+        "mode": "modules",
+        "modules": [
+          "scene"
+        ],
+        "cache": "process-local MLX compiled callables; no disk cache",
+        "kernels": [
+          {
+            "scope": "scene",
+            "method": "forward_arrays",
+            "calls": 5,
+            "traces": 5,
+            "trace_seconds": 3.641700095613487e-05
+          }
+        ],
+        "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+      }
+    },
+    {
+      "name": "fresh_nn_grad",
+      "calls": 5,
+      "body_callback_delta": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "body_callback_total": 5,
+      "outer_compiled_grad_callback_total": 0,
+      "max_output_or_loss_abs_error": 0.0,
+      "max_gradient_abs_error": 0.0,
+      "seconds": [
+        0.0005748749990743818,
+        0.0005796660007035825,
+        0.0005588340009126114,
+        0.0005605419992207317,
+        0.0005387080000218702
+      ],
+      "executor": {
+        "mode": "modules",
+        "modules": [
+          "scene"
+        ],
+        "cache": "process-local MLX compiled callables; no disk cache",
+        "kernels": [
+          {
+            "scope": "scene",
+            "method": "forward_arrays",
+            "calls": 5,
+            "traces": 5,
+            "trace_seconds": 1.974899714696221e-05
+          }
+        ],
+        "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+      }
+    },
+    {
+      "name": "compiled_fixed_nn_grad",
+      "calls": 5,
+      "body_callback_delta": [
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "body_callback_total": 1,
+      "outer_compiled_grad_callback_total": 1,
+      "max_output_or_loss_abs_error": 0.0,
+      "max_gradient_abs_error": 0.0,
+      "seconds": [
+        0.36355066599935526,
+        0.0006449589982366888,
+        0.000631124999927124,
+        0.0006534170006489148,
+        0.0006557910000992706
+      ],
+      "executor": {
+        "mode": "modules",
+        "modules": [
+          "scene"
+        ],
+        "cache": "process-local MLX compiled callables; no disk cache",
+        "kernels": [
+          {
+            "scope": "scene",
+            "method": "forward_arrays",
+            "calls": 1,
+            "traces": 1,
+            "trace_seconds": 7.124999683583155e-06
+          }
+        ],
+        "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+      }
+    },
+    {
+      "name": "checkpoint_fixed_nn_grad",
+      "calls": 5,
+      "body_callback_delta": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "body_callback_total": 10,
+      "outer_compiled_grad_callback_total": 0,
+      "max_output_or_loss_abs_error": 0.0,
+      "max_gradient_abs_error": 0.0,
+      "seconds": [
+        0.0012504579990491038,
+        0.0018188750000263099,
+        0.0006351669999276055,
+        0.00223470800119685,
+        0.0018966669995279517
+      ],
+      "executor": {
+        "mode": "modules",
+        "modules": [
+          "scene"
+        ],
+        "cache": "process-local MLX compiled callables; no disk cache",
+        "kernels": [
+          {
+            "scope": "scene",
+            "method": "forward_arrays",
+            "calls": 10,
+            "traces": 10,
+            "trace_seconds": 4.558299951895606e-05
+          }
+        ],
+        "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+      }
+    },
+    {
+      "name": "compiled_checkpoint_nn_grad",
+      "calls": 5,
+      "body_callback_delta": [
+        2,
+        0,
+        0,
+        0,
+        0
+      ],
+      "body_callback_total": 2,
+      "outer_compiled_grad_callback_total": 1,
+      "max_output_or_loss_abs_error": 0.0,
+      "max_gradient_abs_error": 0.0,
+      "seconds": [
+        0.18874841700016987,
+        0.0005822080001962604,
+        0.0005414170009316877,
+        0.0005962499999441206,
+        0.0006639999992330559
+      ],
+      "executor": {
+        "mode": "modules",
+        "modules": [
+          "scene"
+        ],
+        "cache": "process-local MLX compiled callables; no disk cache",
+        "kernels": [
+          {
+            "scope": "scene",
+            "method": "forward_arrays",
+            "calls": 2,
+            "traces": 2,
+            "trace_seconds": 7.333999747061171e-06
+          }
+        ],
+        "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+      }
+    },
+    {
+      "name": "array_forward",
+      "calls": 5,
+      "body_callback_delta": [
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "body_callback_total": 1,
+      "outer_compiled_grad_callback_total": 0,
+      "max_numeric_abs_error": 0.0
+    },
+    {
+      "name": "fixed_mx_grad",
+      "calls": 5,
+      "body_callback_delta": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "body_callback_total": 5,
+      "outer_compiled_grad_callback_total": 0,
+      "max_numeric_abs_error": 0.0
+    },
+    {
+      "name": "fresh_mx_grad",
+      "calls": 5,
+      "body_callback_delta": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "body_callback_total": 5,
+      "outer_compiled_grad_callback_total": 0,
+      "max_numeric_abs_error": 0.0
+    },
+    {
+      "name": "compiled_mx_grad",
+      "calls": 5,
+      "body_callback_delta": [
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "body_callback_total": 1,
+      "outer_compiled_grad_callback_total": 1,
+      "max_numeric_abs_error": 0.0
+    }
+  ],
+  "fusion": [
+    {
+      "checkpoint": false,
+      "dot_bytes": 2037,
+      "labels": {
+        "Sin": 3,
+        "Cos": 3,
+        "CompiledMultiplyBroadcastMultiplyAdd": 3,
+        "Sum": 1,
+        "Squeeze": 1,
+        "ExpandDims": 1,
+        "CompiledBroadcastBroadcastBroadcastBroadcastMultiplyBroadcastMultiplyNegativeMultiplyAddBroadcastMultiplyMultiplyAddMultiplyMultiplyNegativeMultiplyAddMultiplyMultiplyAddMultiplyMultiplyNegativeMultiplyAddMultiplyMultiplyAdd": 1
+      },
+      "compiled_labels": [
+        "CompiledMultiplyBroadcastMultiplyAdd",
+        "CompiledMultiplyBroadcastMultiplyAdd",
+        "CompiledMultiplyBroadcastMultiplyAdd",
+        "CompiledBroadcastBroadcastBroadcastBroadcastMultiplyBroadcastMultiplyNegativeMultiplyAddBroadcastMultiplyMultiplyAddMultiplyMultiplyNegativeMultiplyAddMultiplyMultiplyAddMultiplyMultiplyNegativeMultiplyAddMultiplyMultiplyAdd"
+      ],
+      "checkpoint_labels": [],
+      "loss_abs_error": 0.0,
+      "gradient_max_abs_error": 0.0,
+      "python_block_callbacks_including_reference": 6,
+      "reference_block_calls": 3,
+      "compiled_graph_block_calls": 3,
+      "backward_fused_kernel_label": "CompiledBroadcastBroadcastBroadcastBroadcastMultiplyBroadcastMultiplyNegativeMultiplyAddBroadcastMultiplyMultiplyAddMultiplyMultiplyNegativeMultiplyAddMultiplyMultiplyAddMultiplyMultiplyNegativeMultiplyAddMultiplyMultiplyAdd",
+      "backward_rematerialized_sin_ops": 0,
+      "backward_rematerialized_cos_ops": 0
+    },
+    {
+      "checkpoint": true,
+      "dot_bytes": 2064,
+      "labels": {
+        "CompiledSinCosMultiplyBroadcastMultiplyAdd": 3,
+        "CustomTransforms": 3,
+        "Sum": 1,
+        "Squeeze": 1,
+        "ExpandDims": 1,
+        "Depends": 3,
+        "CompiledBroadcastBroadcastBroadcastBroadcastMultiplySinBroadcastMultiplyNegativeMultiplyAddCosBroadcastMultiplyMultiplyAddMultiplySinMultiplyNegativeMultiplyAddCosMultiplyMultiplyAddMultiplySinMultiplyNegativeMultiplyAddCosMultiplyMultiplyAdd": 1
+      },
+      "compiled_labels": [
+        "CompiledSinCosMultiplyBroadcastMultiplyAdd",
+        "CompiledSinCosMultiplyBroadcastMultiplyAdd",
+        "CompiledSinCosMultiplyBroadcastMultiplyAdd",
+        "CompiledBroadcastBroadcastBroadcastBroadcastMultiplySinBroadcastMultiplyNegativeMultiplyAddCosBroadcastMultiplyMultiplyAddMultiplySinMultiplyNegativeMultiplyAddCosMultiplyMultiplyAddMultiplySinMultiplyNegativeMultiplyAddCosMultiplyMultiplyAdd"
+      ],
+      "checkpoint_labels": [
+        "CustomTransforms",
+        "CustomTransforms",
+        "CustomTransforms",
+        "Depends",
+        "Depends",
+        "Depends"
+      ],
+      "loss_abs_error": 0.0,
+      "gradient_max_abs_error": 0.0,
+      "python_block_callbacks_including_reference": 9,
+      "reference_block_calls": 3,
+      "compiled_graph_block_calls": 6,
+      "backward_fused_kernel_label": "CompiledBroadcastBroadcastBroadcastBroadcastMultiplySinBroadcastMultiplyNegativeMultiplyAddCosBroadcastMultiplyMultiplyAddMultiplySinMultiplyNegativeMultiplyAddCosMultiplyMultiplyAddMultiplySinMultiplyNegativeMultiplyAddCosMultiplyMultiplyAdd",
+      "backward_rematerialized_sin_ops": 3,
+      "backward_rematerialized_cos_ops": 3
+    }
+  ],
+  "local_nn_utils": ".venv/lib/python3.12/site-packages/mlx/nn/utils.py",
+  "local_compile_stubs": ".venv/lib/python3.12/site-packages/mlx/core/__init__.pyi",
+  "observations": [
+    "Five fixed nn.value_and_grad calls and five freshly constructed wrappers each entered the compiled module Python body five times; wrapper reconstruction is not necessary for the bypass.",
+    "The same behavior occurs with array-only mx.value_and_grad; Module mutation and the repository executor are not required.",
+    "Compiling the stable outer gradient function traces once and reuses the complete forward/backward graph.",
+    "Native checkpoint leaves forward CustomTransforms/Depends nodes, but the outer compiler fuses rematerialized backward operations from all three checkpointed blocks into one Compiled kernel. It does not guarantee a bounded two-direction compilation boundary."
+  ],
+  "sources": [
+    {
+      "path": ".venv/lib/python3.12/site-packages/mlx/nn/utils.py",
+      "lines": "12-38,41-76",
+      "finding": "nn wrapper transforms inner_fn once; each invocation still calls value_grad_fn with trainable parameters; checkpoint binds parameters explicitly."
+    },
+    {
+      "url": "https://raw.githubusercontent.com/ml-explore/mlx/v0.32.4/mlx/compile.cpp",
+      "lines": "1064-1068;143-155",
+      "provided_by_parent": true,
+      "finding": "Inputs that are tracers bypass compiled cache and call fun(inputs); Compiled vjp/jvp throw. Consistent with measured controls."
+    },
+    {
+      "path": ".venv/lib/python3.12/site-packages/mlx/core/__init__.pyi",
+      "lines": "4467-4615",
+      "finding": "custom_function supports supplied VJPs, but captured arrays are constants and receive no gradients; parameter arrays must be explicit inputs."
+    }
+  ],
+  "unproven": [
+    "The toy callback counter is not a Metal compilation counter.",
+    "Custom_function/custom VJP by itself has not been tested here as a bidirectional opaque boundary; native interface documentation does not promise such a fusion barrier.",
+    "The initial compile/checkpoint experiment alone does not validate segmented VJP scheduling; the subsequent chunk_bptt toy validates first-order scheduling only. Production architecture performance, higher-order gradients, and long-sequence memory remain unvalidated."
+  ],
+  "scope_note": "The fusion callback total originally also included the three raw reference calls; the summary now states those separately. DOT label parsing was repaired for Graphviz spacing using the preserved raw graphs, without rerunning the numerical experiment.",
+  "chunk_bptt": {
+    "status": "complete",
+    "scope": "Pure-array first-order BPTT, fixed K4 and variable complete sequence lengths. Compiled chunk forward and compiled native mx.vjp are called from an eager Python schedule; no outer compile over the trajectory, no stop_gradient, no CPU roundtrip, no handwritten model derivative. Every interchunk dh cotangent is passed backward. Boundary materialization bounds live chunk graphs; full sequence completion precedes one SGD commit. This does not prove production GDN/checkpoint integration, memory bounds for large saved boundary states, or higher-order gradients.",
+    "rows": [
+      {
+        "length": 8,
+        "chunks": 2,
+        "chunk_shape": [
+          4,
+          2,
+          8
+        ],
+        "new_forward_traces": 1,
+        "new_vjp_traces": 1,
+        "total_traces": {
+          "forward": 1,
+          "vjp": 1
+        },
+        "errors": {
+          "loss_abs": 0.0,
+          "dw_max_abs": 5.960464477539063e-08,
+          "dx_max_abs": 0.0,
+          "dh0_max_abs": 0.0,
+          "updated_w_max_abs": 0.0
+        },
+        "dh0_l2": 0.8451739549636841,
+        "first_x_l2": 1.2171225547790527,
+        "optimizer_step": 1,
+        "seconds": 0.5983059999998659
+      },
+      {
+        "length": 16,
+        "chunks": 4,
+        "chunk_shape": [
+          4,
+          2,
+          8
+        ],
+        "new_forward_traces": 0,
+        "new_vjp_traces": 0,
+        "total_traces": {
+          "forward": 1,
+          "vjp": 1
+        },
+        "errors": {
+          "loss_abs": 1.1920928955078125e-07,
+          "dw_max_abs": 1.1920928955078125e-07,
+          "dx_max_abs": 0.0,
+          "dh0_max_abs": 0.0,
+          "updated_w_max_abs": 0.0
+        },
+        "dh0_l2": 0.9235481023788452,
+        "first_x_l2": 1.322846531867981,
+        "optimizer_step": 1,
+        "seconds": 0.0021743340003013145
+      },
+      {
+        "length": 12,
+        "chunks": 3,
+        "chunk_shape": [
+          4,
+          2,
+          8
+        ],
+        "new_forward_traces": 0,
+        "new_vjp_traces": 0,
+        "total_traces": {
+          "forward": 1,
+          "vjp": 1
+        },
+        "errors": {
+          "loss_abs": 0.0,
+          "dw_max_abs": 1.1920928955078125e-07,
+          "dx_max_abs": 0.0,
+          "dh0_max_abs": 0.0,
+          "updated_w_max_abs": 0.0
+        },
+        "dh0_l2": 0.9228106141090393,
+        "first_x_l2": 1.32197904586792,
+        "optimizer_step": 1,
+        "seconds": 0.0016097500010801014
+      },
+      {
+        "length": 20,
+        "chunks": 5,
+        "chunk_shape": [
+          4,
+          2,
+          8
+        ],
+        "new_forward_traces": 0,
+        "new_vjp_traces": 0,
+        "total_traces": {
+          "forward": 1,
+          "vjp": 1
+        },
+        "errors": {
+          "loss_abs": 2.384185791015625e-07,
+          "dw_max_abs": 1.1920928955078125e-07,
+          "dx_max_abs": 0.0,
+          "dh0_max_abs": 0.0,
+          "updated_w_max_abs": 0.0
+        },
+        "dh0_l2": 0.9182667136192322,
+        "first_x_l2": 1.3158525228500366,
+        "optimizer_step": 1,
+        "seconds": 0.003039042001546477
+      },
+      {
+        "length": 8,
+        "chunks": 2,
+        "chunk_shape": [
+          4,
+          2,
+          8
+        ],
+        "new_forward_traces": 0,
+        "new_vjp_traces": 0,
+        "total_traces": {
+          "forward": 1,
+          "vjp": 1
+        },
+        "errors": {
+          "loss_abs": 0.0,
+          "dw_max_abs": 5.960464477539063e-08,
+          "dx_max_abs": 0.0,
+          "dh0_max_abs": 0.0,
+          "updated_w_max_abs": 0.0
+        },
+        "dh0_l2": 0.8451739549636841,
+        "first_x_l2": 1.2171225547790527,
+        "optimizer_step": 1,
+        "seconds": 0.0010483339992788387
+      }
+    ],
+    "final_callbacks": {
+      "forward": 1,
+      "vjp": 1
+    },
+    "device": {
+      "device_name": "Apple M4 Pro",
+      "max_recommended_working_set_size": 19069665280,
+      "memory_size": 25769803776,
+      "architecture": "applegpu_g16s",
+      "max_buffer_length": 14302248960,
+      "resource_limit": 499000
+    },
+    "watchdog_seconds": 45
+  },
+  "date": "2026-10-29",
+  "production_modified": false,
+  "official_patterns": [
+    {
+      "url": "https://github.com/ml-explore/mlx/blob/v0.32.4/docs/src/usage/compile.rst",
+      "finding": "Compile the transformed value_and_grad function to compile backward; compilation inside an outer transform is insufficient."
+    },
+    {
+      "url": "https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/tuner/trainer.py",
+      "finding": "Stable compiled training step, explicit state capture, microbatch accumulation with outer Python scheduling; main inspected 2026-10-29, not pinned to immutable revision."
+    },
+    {
+      "url": "https://ml-explore.github.io/mlx/build/html/python/_autosummary/mlx.core.vjp.html",
+      "finding": "Native vector-Jacobian product supplies automatic derivatives for explicit chunk boundary cotangents."
+    },
+    {
+      "url": "https://github.com/ml-explore/mlx/blob/v0.32.4/mlx/backend/metal/compiled.cpp#L231-L237",
+      "finding": "Generated fused Metal kernel rejects more than 31 bound buffers; the prior production long-trajectory failure triggers this backend guard."
+    }
+  ],
+  "reproduction_scripts": {
+    "chunk_bptt.py": "\"\"\"Exact first-order staged BPTT using native VJP; no handwritten derivative.\"\"\"\nimport json,time\nfrom pathlib import Path\nimport mlx.core as mx\nfrom mlx.optimizers import SGD\nbase=Path('/private/tmp/autospire-compile-boundary-20261029');mx.set_default_device(mx.gpu);mx.enable_compile();mx.set_memory_limit(512*2**20);mx.set_cache_limit(32*2**20)\nK=4;D=8;B=2;counts={'forward':0,'vjp':0}\ndef chunk_math(w,x,h):\n ys=[]\n for index in range(K):h=mx.tanh(h*w+x[index]);ys.append(h)\n return mx.stack(ys),h\ndef forward(w,x,h):counts['forward']+=1;return chunk_math(w,x,h)\ndef backward(w,x,h,dy,dh_last):\n counts['vjp']+=1\n _,grads=mx.vjp(chunk_math,[w,x,h],[dy,dh_last]);return tuple(grads)\nfwd=mx.compile(forward);vjp=mx.compile(backward)\ndef local_loss(y):return mx.sum(y.square())\ndy_fn=mx.grad(local_loss)\ndef whole_loss(w,x,h):\n total=mx.array(0.,dtype=mx.float32)\n for index in range(x.shape[0]):h=mx.tanh(h*w+x[index]);total=total+mx.sum(h.square())\n return total\nw=.65+.1*mx.sin(mx.arange(D,dtype=mx.float32));h0=mx.broadcast_to(.07*mx.cos(mx.arange(D,dtype=mx.float32)),(B,D));mx.eval(w,h0)\nrows=[]\nfor length in (8,16,12,20,8):\n x=.05*mx.sin(mx.arange(length*B*D,dtype=mx.float32).reshape(length,B,D)*.017);mx.eval(x);before=dict(counts);started=time.perf_counter();h=h0;states=[];loss=mx.array(0.,dtype=mx.float32)\n for start in range(0,length,K):\n  part=x[start:start+K];boundary=h;y,h=fwd(w,part,boundary);mx.eval(y,h);states.append((part,boundary,y));loss=loss+local_loss(y)\n # Evaluated states remain primals; adjoints are propagated explicitly below.\n dh=mx.zeros_like(h);dw=mx.zeros_like(w);dx=[]\n for part,boundary,y in reversed(states):\n  dy=dy_fn(y);gw,gx,dh=vjp(w,part,boundary,dy,dh);dw=dw+gw;mx.eval(dw,gx,dh);dx.append(gx)\n gx_all=mx.concatenate(list(reversed(dx)),axis=0)\n # One native optimizer commit after the complete reverse sweep.\n optimizer=SGD(learning_rate=.01);updated=optimizer.apply_gradients({'w':dw},{'w':w})['w'];mx.eval(loss,dw,gx_all,dh,updated,optimizer.state);mx.synchronize();elapsed=time.perf_counter()-started\n reference_loss,reference_grads=mx.value_and_grad(whole_loss,argnums=(0,1,2))(w,x,h0);rw,rx,rh=reference_grads;reference_updated=w-.01*rw;mx.eval(reference_loss,reference_grads,reference_updated)\n errors=dict(loss_abs=float(mx.abs(loss-reference_loss)),dw_max_abs=float(mx.max(mx.abs(dw-rw))),dx_max_abs=float(mx.max(mx.abs(gx_all-rx))),dh0_max_abs=float(mx.max(mx.abs(dh-rh))),updated_w_max_abs=float(mx.max(mx.abs(updated-reference_updated))))\n assert all(v<=1e-5 for v in errors.values()),errors\n row=dict(length=length,chunks=length//K,chunk_shape=[K,B,D],new_forward_traces=counts['forward']-before['forward'],new_vjp_traces=counts['vjp']-before['vjp'],total_traces=dict(counts),errors=errors,dh0_l2=float(mx.linalg.norm(dh)),first_x_l2=float(mx.linalg.norm(gx_all[0])),optimizer_step=int(optimizer.step),seconds=elapsed);rows.append(row);print(json.dumps(row),flush=True)\nassert counts=={'forward':1,'vjp':1},counts\nreport=dict(status='complete',scope='Pure-array first-order BPTT, fixed K4 and variable complete sequence lengths. Compiled chunk forward and compiled native mx.vjp are called from an eager Python schedule; no outer compile over the trajectory, no stop_gradient, no CPU roundtrip, no handwritten model derivative. Every interchunk dh cotangent is passed backward. Boundary materialization bounds live chunk graphs; full sequence completion precedes one SGD commit. This does not prove production GDN/checkpoint integration, memory bounds for large saved boundary states, or higher-order gradients.',rows=rows,final_callbacks=counts,device=mx.device_info(),watchdog_seconds=45)\n(base/'chunk-bptt.json').write_text(json.dumps(report,indent=2));main=base/'results.json';data=json.loads(main.read_text());data['chunk_bptt']=report;main.write_text(json.dumps(data,indent=2))\n",
+    "probe.py": "\"\"\"Bounded MLX 0.32.4 transform/cache and checkpoint-fusion controls.\"\"\"\nimport collections,json,re,time,traceback\nfrom pathlib import Path\nimport mlx.core as mx\nfrom mlx.nn.layers.base import Module\nfrom mlx.nn.utils import value_and_grad as nn_value_and_grad\nfrom mlx.nn.utils import checkpoint as nn_checkpoint\nfrom mlx.utils import tree_flatten\nfrom policy.mlx_execution import configure_execution,execute\nbase=Path('/private/tmp/autospire-compile-boundary-20261029');mx.set_default_device(mx.gpu);mx.enable_compile();mx.set_memory_limit(2*2**30);mx.set_cache_limit(256*2**20)\nx=mx.arange(64,dtype=mx.float32).reshape(4,16)/64\nw=mx.arange(256,dtype=mx.float32).reshape(16,16)/512-.25\nb=mx.arange(16,dtype=mx.float32)/128\nmx.eval(x,w,b)\ndef raw(x,w,b):return mx.tanh(x@w+b)+.1*mx.sin(x)\ndef raw_loss(x,w,b):return raw(x,w,b).square().mean()\nreference_y=raw(x,w,b);reference_loss,reference_grads=mx.value_and_grad(raw_loss,argnums=(1,2))(x,w,b);mx.eval(reference_y,reference_loss,reference_grads)\nclass Toy(Module):\n def __init__(self):\n  super().__init__();self.weight=w;self.bias=b;object.__setattr__(self,'callbacks',0)\n def forward_arrays(self,value):\n  object.__setattr__(self,'callbacks',self.callbacks+1);return raw(value,self.weight,self.bias)\nresults=[]\nfor name in ('compiled_forward','fixed_nn_grad','fresh_nn_grad','compiled_fixed_nn_grad','checkpoint_fixed_nn_grad','compiled_checkpoint_nn_grad'):\n model=Toy();execution=configure_execution(model,'modules',('scene',))\n def numerical(value):return execute(model,'scene','forward_arrays',value)\n block=nn_checkpoint(model,numerical) if 'checkpoint' in name else numerical\n def loss(value):return block(value).square().mean()\n fixed=nn_value_and_grad(model,loss)\n outer_calls={'n':0}\n def grad_body(value):outer_calls['n']+=1;return fixed(value)\n compiled=mx.compile(grad_body,inputs=model.state,outputs=model.state) if name.startswith('compiled_') and name!='compiled_forward' else None\n counts=[];times=[];loss_errors=[];gradient_errors=[]\n for index in range(5):\n  parameters=model.parameters();before=model.callbacks;mx.synchronize();started=time.perf_counter()\n  if name=='compiled_forward':out=numerical(x);mx.eval(out);loss_errors.append(float(mx.max(mx.abs(out-reference_y))))\n  else:\n   fn=nn_value_and_grad(model,loss) if name=='fresh_nn_grad' else fixed\n   value,grads=(compiled(x) if compiled is not None else fn(x));mx.eval(value,grads)\n   loss_errors.append(float(mx.abs(value-reference_loss)));gradient_errors.append(max(float(mx.max(mx.abs(grads['weight']-reference_grads[0]))),float(mx.max(mx.abs(grads['bias']-reference_grads[1])))))\n  mx.synchronize();times.append(time.perf_counter()-started);counts.append(model.callbacks-before);model.update(parameters)\n results.append(dict(name=name,calls=5,body_callback_delta=counts,body_callback_total=model.callbacks,outer_compiled_grad_callback_total=outer_calls['n'],max_output_or_loss_abs_error=max(loss_errors),max_gradient_abs_error=max(gradient_errors,default=None),seconds=times,executor=execution.report()))\n# Array-only controls remove Module update/state and nn wrapper implementation.\nfor name in ('array_forward','fixed_mx_grad','fresh_mx_grad','compiled_mx_grad'):\n count={'n':0};outer={'n':0}\n def forward(value,weight,bias):count['n']+=1;return raw(value,weight,bias)\n compiled_forward=mx.compile(forward)\n def loss(value,weight,bias):return compiled_forward(value,weight,bias).square().mean()\n fixed=mx.value_and_grad(loss,argnums=(1,2))\n def grad_body(value,weight,bias):outer['n']+=1;return fixed(value,weight,bias)\n compiled=mx.compile(grad_body) if name=='compiled_mx_grad' else None\n deltas=[];errors=[]\n for index in range(5):\n  before=count['n']\n  if name=='array_forward':out=compiled_forward(x,w,b);mx.eval(out);errors.append(float(mx.max(mx.abs(out-reference_y))))\n  else:\n   fn=mx.value_and_grad(loss,argnums=(1,2)) if name=='fresh_mx_grad' else fixed\n   value,grads=compiled(x,w,b) if compiled is not None else fn(x,w,b);mx.eval(value,grads)\n   errors.append(max(float(mx.abs(value-reference_loss)),float(mx.max(mx.abs(grads[0]-reference_grads[0]))),float(mx.max(mx.abs(grads[1]-reference_grads[1])))))\n  deltas.append(count['n']-before)\n results.append(dict(name=name,calls=5,body_callback_delta=deltas,body_callback_total=count['n'],outer_compiled_grad_callback_total=outer['n'],max_numeric_abs_error=max(errors)))\n# Small elementwise graph makes a hypothetical checkpoint boundary visible.\nfusion=[]\nfor enabled in (False,True):\n counter={'n':0}\n def block(value):counter['n']+=1;return mx.sin(value)*mx.cos(value)+.03*value\n run=mx.checkpoint(block) if enabled else block\n def loss(value):return mx.sum(run(run(run(value))))\n compiled=mx.compile(mx.value_and_grad(loss))\n value,gradient=compiled(x);dot=base/('checkpoint-on.dot' if enabled else 'checkpoint-off.dot');mx.export_to_dot(str(dot),value,gradient)\n text=dot.read_text();labels=re.findall(r'label\\s*=\\s*\"([^\"]*)\"',text);ops=collections.Counter(label for label in labels if 'shape' not in label and not re.fullmatch(r'[A-Z]+',label));mx.eval(value,gradient)\n refvalue,refgradient=mx.value_and_grad(lambda z:mx.sum(block(block(block(z)))))(x);mx.eval(refvalue,refgradient)\n fusion.append(dict(checkpoint=enabled,python_block_callbacks=counter['n'],dot_bytes=len(text.encode()),labels=dict(ops),compiled_labels=[label for label in labels if 'Compiled' in label],checkpoint_labels=[label for label in labels if 'Checkpoint' in label or 'Custom' in label],loss_abs_error=float(mx.abs(value-refvalue)),gradient_max_abs_error=float(mx.max(mx.abs(gradient-refgradient)))))\nreport=dict(status='complete',mlx_version=__import__('importlib.metadata',fromlist=['version']).version('mlx'),device=mx.device_info(),scope='Fixed shapes and identical FP32 values/weights; five synchronized calls per control; no optimizer, no production changes; callback counts are Python graph tracing, not Metal compile counts.',results=results,fusion=fusion,local_nn_utils='.venv/lib/python3.12/site-packages/mlx/nn/utils.py',local_compile_stubs='.venv/lib/python3.12/site-packages/mlx/core/__init__.pyi')\n(base/'results.json').write_text(json.dumps(report,indent=2));print(json.dumps(report),flush=True)\n"
+  },
+  "checkpoint_dot_graphs": {
+    "checkpoint-off.dot": "digraph {\n{ rank=source; \"A\"; }\n{ 516149975256 [label =\"Sin\", shape=rectangle]; }\n\"A\" -> 516149975256\n{ \"B\"; }\n516149975256 -> \"B\"\n{ 516153370536 [label =\"Cos\", shape=rectangle]; }\n\"A\" -> 516153370536\n{ \"C\"; }\n516153370536 -> \"C\"\n{ rank=source; \"D\"; }\n{ 516148065560 [label =\"CompiledMultiplyBroadcastMultiplyAdd\", shape=rectangle]; }\n\"B\" -> 516148065560\n\"C\" -> 516148065560\n\"A\" -> 516148065560\n\"D\" -> 516148065560\n{ \"E\"; }\n516148065560 -> \"E\"\n{ 516149975544 [label =\"Sin\", shape=rectangle]; }\n\"E\" -> 516149975544\n{ \"F\"; }\n516149975544 -> \"F\"\n{ 516153370872 [label =\"Cos\", shape=rectangle]; }\n\"E\" -> 516153370872\n{ \"G\"; }\n516153370872 -> \"G\"\n{ 516148066072 [label =\"CompiledMultiplyBroadcastMultiplyAdd\", shape=rectangle]; }\n\"F\" -> 516148066072\n\"G\" -> 516148066072\n\"E\" -> 516148066072\n\"D\" -> 516148066072\n{ \"H\"; }\n516148066072 -> \"H\"\n{ 516149975448 [label =\"Sin\", shape=rectangle]; }\n\"H\" -> 516149975448\n{ \"I\"; }\n516149975448 -> \"I\"\n{ 516153372024 [label =\"Cos\", shape=rectangle]; }\n\"H\" -> 516153372024\n{ \"J\"; }\n516153372024 -> \"J\"\n{ 516148064536 [label =\"CompiledMultiplyBroadcastMultiplyAdd\", shape=rectangle]; }\n\"I\" -> 516148064536\n\"J\" -> 516148064536\n\"H\" -> 516148064536\n\"D\" -> 516148064536\n{ \"K\"; }\n516148064536 -> \"K\"\n{ 516139158760 [label =\"Sum\", shape=rectangle]; }\n\"K\" -> 516139158760\n{ \"L\"; }\n516139158760 -> \"L\"\n{ 516146978008 [label =\"Squeeze\", shape=rectangle]; }\n\"L\" -> 516146978008\n{ rank=sink; \"M\"; }\n516146978008 -> \"M\"\n{ rank=source; \"N\"; }\n{ 516150074344 [label =\"ExpandDims\", shape=rectangle]; }\n\"N\" -> 516150074344\n{ \"O\"; }\n516150074344 -> \"O\"\n{ 516148065816 [label =\"CompiledBroadcastBroadcastBroadcastBroadcastMultiplyBroadcastMultiplyNegativeMultiplyAddBroadcastMultiplyMultiplyAddMultiplyMultiplyNegativeMultiplyAddMultiplyMultiplyAddMultiplyMultiplyNegativeMultiplyAddMultiplyMultiplyAdd\", shape=rectangle]; }\n\"D\" -> 516148065816\n\"O\" -> 516148065816\n\"I\" -> 516148065816\n\"J\" -> 516148065816\n\"F\" -> 516148065816\n\"G\" -> 516148065816\n\"B\" -> 516148065816\n\"C\" -> 516148065816\n{ rank=sink; \"P\"; }\n516148065816 -> \"P\"\n}",
+    "checkpoint-on.dot": "digraph {\n{ rank=source; \"A\"; }\n{ rank=source; \"B\"; }\n{ 516148065816 [label =\"CompiledSinCosMultiplyBroadcastMultiplyAdd\", shape=rectangle]; }\n\"A\" -> 516148065816\n\"B\" -> 516148065816\n{ \"C\"; }\n516148065816 -> \"C\"\n{ 516150115192 [label =\"CustomTransforms\", shape=rectangle]; }\n\"A\" -> 516150115192\n\"C\" -> 516150115192\n{ \"D\"; }\n516150115192 -> \"D\"\n{ 516148065560 [label =\"CompiledSinCosMultiplyBroadcastMultiplyAdd\", shape=rectangle]; }\n\"D\" -> 516148065560\n\"B\" -> 516148065560\n{ \"E\"; }\n516148065560 -> \"E\"\n{ 516150115352 [label =\"CustomTransforms\", shape=rectangle]; }\n\"D\" -> 516150115352\n\"E\" -> 516150115352\n{ \"F\"; }\n516150115352 -> \"F\"\n{ 516148066072 [label =\"CompiledSinCosMultiplyBroadcastMultiplyAdd\", shape=rectangle]; }\n\"F\" -> 516148066072\n\"B\" -> 516148066072\n{ \"G\"; }\n516148066072 -> \"G\"\n{ 516150115512 [label =\"CustomTransforms\", shape=rectangle]; }\n\"F\" -> 516150115512\n\"G\" -> 516150115512\n{ \"H\"; }\n516150115512 -> \"H\"\n{ 516139158760 [label =\"Sum\", shape=rectangle]; }\n\"H\" -> 516139158760\n{ \"I\"; }\n516139158760 -> \"I\"\n{ 516146980808 [label =\"Squeeze\", shape=rectangle]; }\n\"I\" -> 516146980808\n{ rank=sink; \"J\"; }\n516146980808 -> \"J\"\n{ rank=source; \"K\"; }\n{ 516150074344 [label =\"ExpandDims\", shape=rectangle]; }\n\"K\" -> 516150074344\n{ \"L\"; }\n516150074344 -> \"L\"\n{ 516153373512 [label =\"Depends\", shape=rectangle]; }\n\"F\" -> 516153373512\n\"H\" -> 516153373512\n{ \"M\"; }\n516153373512 -> \"M\"\n{ 516153371592 [label =\"Depends\", shape=rectangle]; }\n\"D\" -> 516153371592\n\"F\" -> 516153371592\n{ \"N\"; }\n516153371592 -> \"N\"\n{ 516153371208 [label =\"Depends\", shape=rectangle]; }\n\"A\" -> 516153371208\n\"D\" -> 516153371208\n{ \"O\"; }\n516153371208 -> \"O\"\n{ 516148064536 [label =\"CompiledBroadcastBroadcastBroadcastBroadcastMultiplySinBroadcastMultiplyNegativeMultiplyAddCosBroadcastMultiplyMultiplyAddMultiplySinMultiplyNegativeMultiplyAddCosMultiplyMultiplyAddMultiplySinMultiplyNegativeMultiplyAddCosMultiplyMultiplyAdd\", shape=rectangle]; }\n\"B\" -> 516148064536\n\"L\" -> 516148064536\n\"M\" -> 516148064536\n\"N\" -> 516148064536\n\"O\" -> 516148064536\n{ rank=sink; \"P\"; }\n516148064536 -> \"P\"\n}"
+  }
+}

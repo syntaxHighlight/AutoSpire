@@ -1,6 +1,7 @@
 """Native MLX gated-delta history with local causal convolution and explicit state."""
 
 from dataclasses import dataclass
+from typing import cast
 
 import mlx.core as mx
 from mlx.nn.layers.activations import silu, softplus
@@ -9,6 +10,7 @@ from mlx.nn.layers.linear import Linear
 from mlx.nn.utils import checkpoint
 
 from policy.mlx_attention import RMSNorm, SwiGLU
+from policy.mlx_execution import execute
 
 GDN_HEADS = 16
 GDN_DIMENSION = 128
@@ -116,8 +118,15 @@ class GDNTrace(Module):
         self.norm = RMSNorm(dimension)
 
     def _checkpointed(self, events: mx.array, states: tuple[tuple[mx.array, mx.array], ...],
-                       reset: mx.array | None, valid: mx.array | None
+                       reset: mx.array, valid: mx.array
                        ) -> tuple[mx.array, tuple[tuple[mx.array, mx.array], ...]]:
+        return cast(tuple[mx.array, tuple[tuple[mx.array, mx.array], ...]],
+                    execute(self, 'trace', 'forward_arrays', events, states, reset, valid))
+
+    def forward_arrays(self, events: mx.array, states: tuple[tuple[mx.array, mx.array], ...],
+                       reset: mx.array, valid: mx.array
+                       ) -> tuple[mx.array, tuple[tuple[mx.array, mx.array], ...]]:
+        """Array-only block boundary; masks and recurrent state are runtime inputs."""
         history = tuple(LayerState(memory, convolution) for memory, convolution in states) or None
         output, next_states = self._run(events, history, reset=reset, valid=valid)
         return output, tuple((layer.memory, layer.convolution) for layer in next_states)
@@ -133,6 +142,10 @@ class GDNTrace(Module):
                 raise ValueError('GDN reset/padding shape must match event positions')
         if valid is not None and bool(mx.any(~valid[:, :-1] & valid[:, 1:])):
             raise ValueError('GDN padding must follow the last real event in each batch row')
+        if reset is None:
+            reset = mx.zeros(events.shape[:2], dtype=mx.bool_)
+        if valid is None:
+            valid = mx.ones(events.shape[:2], dtype=mx.bool_)
         if recompute and chunk_size is None:
             chunk_size = events.shape[1]
         if chunk_size is not None:
@@ -141,21 +154,24 @@ class GDNTrace(Module):
             rows = []
             for start in range(0, events.shape[1], chunk_size):
                 stop = start + chunk_size
-                chunk_reset = None if reset is None else reset[:, start:stop]
-                chunk_valid = None if valid is None else valid[:, start:stop]
+                chunk_reset = reset[:, start:stop]
+                chunk_valid = valid[:, start:stop]
+                flat = () if states is None else tuple((layer.memory, layer.convolution) for layer in states)
                 if recompute:
-                    flat = () if states is None else tuple((layer.memory, layer.convolution) for layer in states)
                     # Explicit array arguments keep both cache VJPs connected.
                     row, next_flat = checkpoint(self, self._checkpointed)(
                         events[:, start:stop], flat, chunk_reset, chunk_valid)
                     states = tuple(LayerState(memory, convolution) for memory, convolution in next_flat)
                 else:
-                    row, states = self._run(events[:, start:stop], states,
-                                            reset=chunk_reset, valid=chunk_valid)
+                    row, next_flat = self._checkpointed(events[:, start:stop], flat,
+                                                        chunk_reset, chunk_valid)
+                    states = tuple(LayerState(memory, convolution) for memory, convolution in next_flat)
                 rows.append(row)
             assert states is not None
             return mx.concatenate(rows, axis=1), states
-        return self._run(events, states, reset=reset, valid=valid)
+        flat = () if states is None else tuple((layer.memory, layer.convolution) for layer in states)
+        output, next_flat = self._checkpointed(events, flat, reset, valid)
+        return output, tuple(LayerState(memory, convolution) for memory, convolution in next_flat)
 
     def _run(self, events: mx.array, states: tuple[LayerState, ...] | None = None, *,
              reset: mx.array | None = None, valid: mx.array | None = None

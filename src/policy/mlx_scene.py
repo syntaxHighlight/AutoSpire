@@ -1,24 +1,32 @@
 """Shallow addressable entities and small independent learned summary queries."""
 
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from typing import cast
 
 import mlx.core as mx
 from mlx.nn.layers.base import Module
 from mlx.nn.layers.embedding import Embedding
 from mlx.nn.layers.linear import Linear
 from mlx.nn.utils import checkpoint
+from mlx.utils import tree_map
 
 from encoding.arrays import ArraySceneInput
 from encoding.mlx_fields import EntityFieldEncoder
 from encoding.owner_layout import prepare_owner_layout
+from encoding.packed_layout import pack_owner_layouts
 from encoding.scene_input import BLOCK_ORDER, SCENE_TYPES, BlockStatus, SceneInput
 from encoding.vocabulary import Vocabulary
-from game.observation import ProtocolError
 from policy.mlx_attention import Attention, RMSNorm, TransformerBlock
 from policy.mlx_config import MLXPolicyConfig
-from policy.mlx_crystal import CrystalActions, crystal_actions
-from policy.mlx_precision import embedding_weight
+from policy.mlx_crystal import CrystalActions
+from policy.mlx_execution import execute
+from policy.mlx_scene_inputs import (
+    PreparedSceneGroup,
+    SceneArrayInputs,
+    SceneArrayOutputs,
+    prepare_scene_group,
+)
 from policy.mlx_subjects import SubjectEncoder
 
 
@@ -63,10 +71,10 @@ class QuerySceneEncoder(Module):
     def __call__(self, scene: SceneInput, *, required_refs: Collection[str] = ()) -> EncodedScene:
         return self.encode_many([scene], [required_refs])[0]
 
-    def encode_many(self, scenes: Sequence[SceneInput | ArraySceneInput],
-                    required_refs: Sequence[Collection[str]], *, max_scenes: int = 32,
-                    entity_slots: int = 8192, recompute: bool = False) -> tuple[EncodedScene, ...]:
-        """Bound query batches by actual subjects; oversized legal scenes stay intact."""
+    def prepare_many(self, scenes: Sequence[SceneInput | ArraySceneInput],
+                     required_refs: Sequence[Collection[str]], *, max_scenes: int = 32,
+                     entity_slots: int = 8192) -> tuple[PreparedSceneGroup, ...]:
+        """Validate and bucket CPU transport/layouts before numerical execution."""
         if len(scenes) != len(required_refs):
             raise ValueError('Scene batch/reference size mismatch')
         if max_scenes < 1 or entity_slots < 1:
@@ -77,7 +85,7 @@ class QuerySceneEncoder(Module):
                    for scene, refs in zip(arrays, required_refs, strict=True)]
         counts = [layout.interaction_count for layout in layouts]
         order = sorted(range(len(arrays)), key=lambda index: counts[index])
-        result: dict[int, EncodedScene] = {}
+        result = []
         offset = 0
         while offset < len(order):
             batch = [order[offset]]
@@ -87,66 +95,56 @@ class QuerySceneEncoder(Module):
                 batch.append(order[offset])
                 offset += 1
             selected = [arrays[index] for index in batch]
-            references = [required_refs[index] for index in batch]
+            packed = pack_owner_layouts([layouts[index] for index in batch])
+            result.append(prepare_scene_group(selected, packed, self.vocabulary, batch))
+        return tuple(result)
 
-            encode = self._group_function(selected, references, max_scenes, entity_slots)
-            values = checkpoint(self, encode)() if recompute else encode()
-            # Bound the live lazy graph to one actual Scene group. Evaluation
-            # preserves autodiff; checkpoint replay reconstructs its intermediates.
+    def forward_prepared(self, inputs: SceneArrayInputs) -> SceneArrayOutputs:
+        """Pure numerical Scene core, shared by eager, module and global compile."""
+        # Observations and routing are fixed data. MLX checkpoint requests VJPs
+        # for its explicit arguments, including integer gather indices, unless
+        # these nontrainable inputs are stopped inside the checkpointed graph.
+        inputs = cast(SceneArrayInputs, tree_map(mx.stop_gradient, inputs))
+        (fields, subjects, block_ids, block_states, scene_types, context_indices,
+         scene_valid, query_indices, query_valid) = inputs
+        values = self.subjects.forward_prepared(self.fields.forward_prepared(fields), subjects)
+        values = (values + self.blocks(block_ids)) * subjects[-1][:, None]
+        statuses = self.block_status(block_states)
+        contexts = self.block_projection(statuses.reshape(block_states.shape[0], -1))
+        contexts = (contexts + self.scene_types(scene_types)) * scene_valid[:, None]
+        values = values.at[context_indices].add(contexts)
+        values = self.entity_norm(values)
+        entities = values[query_indices]
+        queries = mx.broadcast_to(self.queries.astype(entities.dtype)[None],
+                                  (query_indices.shape[0], *self.queries.shape))
+        for layer in self.layers:
+            queries = layer(queries, entities, query_valid)
+        summaries = self.output(queries.reshape(query_indices.shape[0], -1))
+        return summaries * scene_valid[:, None], values
+
+    def execute_prepared(self, inputs: SceneArrayInputs) -> SceneArrayOutputs:
+        # The stable named method returns exactly two arrays; execute preserves
+        # this tree while capturing live module weights through module.state.
+        return cast(SceneArrayOutputs, execute(self, 'scene', 'forward_prepared', inputs))
+
+    @staticmethod
+    def wrap_prepared(group: PreparedSceneGroup, values: SceneArrayOutputs
+                      ) -> tuple[EncodedScene, ...]:
+        summaries, objects = values
+        return tuple(EncodedScene(summaries[row], objects[start:stop], refs, crystal)
+                     for row, (start, stop, refs, crystal) in enumerate(zip(
+                         group.object_offsets[:-1], group.object_offsets[1:],
+                         group.references, group.crystals, strict=True)))
+
+    def encode_many(self, scenes: Sequence[SceneInput | ArraySceneInput],
+                    required_refs: Sequence[Collection[str]], *, max_scenes: int = 32,
+                    entity_slots: int = 8192, recompute: bool = False) -> tuple[EncodedScene, ...]:
+        result: dict[int, EncodedScene] = {}
+        for group in self.prepare_many(scenes, required_refs, max_scenes=max_scenes,
+                                       entity_slots=entity_slots):
+            values = (checkpoint(self, self.execute_prepared)(group.inputs) if recompute else
+                      self.execute_prepared(group.inputs))
+            # Keep lazy graph growth bounded at the graph-external group boundary.
             mx.eval(values)
-            for index, (summary, objects) in zip(batch, values, strict=True):
-                layout = layouts[index]
-                refs = (*layout.record_references, *layout.map_references)
-                result[index] = EncodedScene(summary, objects, refs,
-                                              crystal_actions(arrays[index], self.vocabulary))
-        return tuple(result[index] for index in range(len(arrays)))
-
-    def _group_function(self, scenes: Sequence[ArraySceneInput],
-                        required_refs: Sequence[Collection[str]], max_scenes: int,
-                        entity_slots: int) -> Callable[[], tuple[tuple[mx.array, mx.array], ...]]:
-        def encode() -> tuple[tuple[mx.array, mx.array], ...]:
-            return tuple((scene.summary, scene.objects) for scene in
-                         self._encode_group(scenes, required_refs, max_scenes, entity_slots))
-        return encode
-
-    def _encode_group(self, scenes: Sequence[ArraySceneInput],
-                      required_refs: Sequence[Collection[str]], max_scenes: int,
-                      entity_slots: int) -> tuple[EncodedScene, ...]:
-        fields = self.fields.encode_arrays_many(scenes)
-        subjects = []
-        for scene, refs, encoded in zip(scenes, required_refs, fields, strict=True):
-            layout = prepare_owner_layout(scene, self.vocabulary, referenced_refs=refs)
-            values, references = self.subjects.encode_layout(scene, encoded, layout)
-            block_by_ref = {ref: int(scene.block_ids[index]) for index, ref in enumerate(scene.references)}
-            values = values + self.blocks(mx.array([block_by_ref[ref] for ref in references]))
-            context = self.block_projection(self.block_status(mx.array(scene.block_states)).reshape(-1))
-            context = context + embedding_weight(self.scene_types)[SCENE_TYPES.index(scene.scene_type)]
-            contexts = [index for index, ref in enumerate(references) if block_by_ref[ref] == 0]
-            if len(contexts) != 1:
-                raise ProtocolError('Scene requires exactly one explicit context subject')
-            values = values.at[mx.array(contexts)].add(context[None])
-            subjects.append((self.entity_norm(values), references))
-        result: list[EncodedScene | None] = [None] * len(subjects)
-        order = sorted(range(len(subjects)), key=lambda index: subjects[index][0].shape[0])
-        offset = 0
-        while offset < len(order):
-            batch = [order[offset]]
-            offset += 1
-            while (offset < len(order) and len(batch) < max_scenes
-                   and (len(batch) + 1) * subjects[order[offset]][0].shape[0] <= entity_slots):
-                batch.append(order[offset])
-                offset += 1
-            largest = max(subjects[index][0].shape[0] for index in batch)
-            entities = mx.stack([mx.pad(subjects[index][0], [(0, largest - subjects[index][0].shape[0]), (0, 0)])
-                                 for index in batch])
-            valid = mx.arange(largest)[None] < mx.array([subjects[index][0].shape[0] for index in batch])[:, None]
-            queries = mx.broadcast_to(self.queries.astype(entities.dtype)[None],
-                                      (len(batch), *self.queries.shape))
-            for layer in self.layers:
-                queries = layer(queries, entities, valid)
-            summaries = self.output(queries.reshape(len(batch), -1))
-            for row, index in enumerate(batch):
-                values, refs = subjects[index]
-                result[index] = EncodedScene(summaries[row], values, refs,
-                                              crystal_actions(scenes[index], self.vocabulary))
-        return tuple(scene for scene in result if scene is not None)
+            result.update(zip(group.scene_indices, self.wrap_prepared(group, values), strict=True))
+        return tuple(result[index] for index in range(len(scenes)))

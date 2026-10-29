@@ -8,6 +8,7 @@ from mlx.optimizers.optimizers import Optimizer
 from mlx.utils import tree_flatten
 
 from policy.mlx_config import MLXPolicyConfig
+from policy.mlx_execution import configure_execution
 from policy.mlx_model import MLXPolicy
 from policy.parameters import parameter_metadata
 from training.optimizers import optimizer_groups
@@ -42,6 +43,9 @@ def configure_model_runtime(model: Module, args: argparse.Namespace) -> None:
         setattr(policy, name, value)
     model.set_dtype(mx.float32)
     policy.set_compute_dtype(mx.float32 if args.precision == 'fp32' else mx.bfloat16)
+    policy.set_graph_options(getattr(args, 'gdn_chunk_size', 64), getattr(args, 'recompute', True))
+    configure_execution(model, getattr(args, 'compile_mode', 'off'),
+                        getattr(args, 'compile_modules', 'scene,trace,flow').split(','))
 
 
 def parameter_report(model: Module, optimizers: list[Optimizer], *,

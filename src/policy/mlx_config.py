@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-MODEL_VERSION = 'query-scene-interleaved-flow-mlx-v1'
+MODEL_VERSION = 'query-scene-interleaved-flow-mlx-v2'
 
 
 @dataclass(frozen=True)
@@ -17,7 +17,7 @@ class MLXPolicyConfig:
     flow_dimension: int = 192
     flow_heads: int = 8
     flow_layers: int = 2
-    flow_steps: int = 16
+    flow_steps: int = 8
     flow_beam_width: int = 32
     max_decisions: int = 32768
 

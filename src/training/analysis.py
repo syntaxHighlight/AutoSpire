@@ -16,6 +16,7 @@ from monitoring.terminal import TrainingUI
 from monitoring.tracking import atomic_json
 from policy.flow_iql import FlowIQLModel
 from policy.mlx_crystal import crystal_actions
+from policy.mlx_execution import execution_for
 from policy.mlx_model import MLXPolicy
 from policy.parameters import parameter_metadata
 from policy.trace_input import PolicyStep
@@ -156,9 +157,8 @@ def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                   full_online_parameters=report['total_parameters'])
     report.update(config=asdict(policy.policy_config), fingerprint=inputs.fingerprint,
                   backend='mlx', runtime=runtime, precision=args.precision, data_jit=args.data_jit,
-                  compile=dict(enabled=args.compile_enabled, graph_captured=False,
-                               scope='No mx.compile transform in this resource entrypoint; native '
-                                     'MLX primitive dispatch and first-use kernels still warm up.'),
+                  compile=dict(mode=args.compile_mode, modules=args.compile_modules.split(','),
+                               scope='Selected array computation boundaries; optimizer commit outside graph.'),
                   vocabulary_scope='corpus_and_catalog' if inputs.train else 'protocol_and_catalog_only')
     ui.configure(experiment=args.output.name, device=args.device,
                  parameters=report['total_parameters'], scene_width=args.dimension,
@@ -204,9 +204,13 @@ def _analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                         trace_tokens_per_second=trace_tokens / elapsed, selection=selection,
                         timing=timing, memory=memory, scene_batches=grouping, **details)
         report['measurement'] = measured
+        execution = execution_for(policy)
+        if execution is not None:
+            report['compile'] = execution.report()
         measured['runtime'] = dict(device=args.device, precision=args.precision, seed=args.seed,
                                   gdn_chunk_size=args.gdn_chunk_size, recompute=args.recompute,
-                                  compile_enabled=args.compile_enabled, graph_captured=False,
+                                  compile_mode=args.compile_mode,
+                                  compile_modules=args.compile_modules.split(','),
                                   scene_batch_size=policy.scene_batch_size,
                                   scene_entity_slots=policy.scene_entity_slots,
                                   max_decisions=args.max_decisions,

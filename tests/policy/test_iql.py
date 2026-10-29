@@ -4,7 +4,7 @@ import mlx.core as mx
 import numpy as np
 import pytest
 
-from policy.iql import finite_many, iql_losses, mc_losses
+from policy.iql import TwinQHead, ValueHead, finite_many, iql_losses, mc_losses, parameter_arrays
 
 
 def example(q: mx.array, v: mx.array, rewards: mx.array, next_values: mx.array,
@@ -131,8 +131,6 @@ def test_iql_microbatch_gradients_and_advantage_weights_stop_all_label_gradients
 
 
 def test_both_q_readouts_backpropagate_through_state_and_complete_tail_action() -> None:
-    from policy.iql import TwinQHead
-
     mx.random.seed(4)
     critic = TwinQHead(4, 3, hidden_dimension=8)
     states, actions = mx.random.normal((2, 4)), mx.random.normal((2, 3))
@@ -143,6 +141,38 @@ def test_both_q_readouts_backpropagate_through_state_and_complete_tail_action() 
                             argnums=(0, 1))(states, actions)
         for gradient in gradients:
             assert bool(mx.all(mx.sum(mx.abs(gradient), axis=-1) > 0))
+
+
+def test_default_critics_have_independent_256_wide_fp32_readouts() -> None:
+    value = ValueHead(768)
+    critic = TwinQHead(768, 768)
+    expected_shapes = {
+        'input.weight': (256, 768), 'input.bias': (256,),
+        'output.weight': (1, 256), 'output.bias': (1,),
+    }
+    assert {name: array.shape for name, array in parameter_arrays(value).items()} == expected_shapes
+    expected_shapes['input.weight'] = (256, 1536)
+    assert {name: array.shape for name, array in parameter_arrays(critic.q1).items()} == expected_shapes
+    assert {name: array.shape for name, array in parameter_arrays(critic.q2).items()} == expected_shapes
+    assert all(parameter_arrays(critic.q1)[name] is not array
+               for name, array in parameter_arrays(critic.q2).items())
+    states = mx.ones((2, 768), dtype=mx.bfloat16)
+    predicted = critic(states, states)
+    assert predicted.q1.shape == predicted.q2.shape == value(states).shape == (2,)
+    assert predicted.q1.dtype == predicted.q2.dtype == value(states).dtype == mx.float32
+
+
+def test_value_readout_is_linear_silu_linear_with_unbounded_scalar_output() -> None:
+    value = ValueHead(3, hidden=2)
+    value.input.weight = mx.array([[1., 2., 3.], [-1., -2., -3.]])
+    value.input.bias = mx.array([.5, -.5])
+    value.output.weight = mx.array([[2., -1.]])
+    value.output.bias = mx.array([-10.])
+    states = mx.array([[1., 0., 0.], [0., 1., 0.]], dtype=mx.bfloat16)
+    projected = np.array([[1.5, -1.5], [2.5, -2.5]])
+    expected = (projected / (1 + np.exp(-projected))) @ np.array([2., -1.]) - 10
+    np.testing.assert_allclose(np.array(value(states)), expected, atol=1e-6)
+    assert bool(mx.all(value(states) < 0))
 
 
 def test_mc_fractional_trajectory_mass_is_not_rounded_up() -> None:

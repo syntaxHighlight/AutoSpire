@@ -10,6 +10,8 @@ from mlx.utils import tree_flatten, tree_map
 
 from game.observation import ProtocolError
 from monitoring.set_metrics import SetMetrics
+from policy.mlx_bounded import bc_gradient
+from policy.mlx_execution import execution_for
 from policy.mlx_flow import ActionLayout, training_noise
 from policy.mlx_model import MLXPolicy
 from policy.mlx_session import generate
@@ -104,11 +106,21 @@ def update_bc(model: MLXPolicy, optimizers: Sequence[object],
     accumulated = None
     loss_sum = mx.array(0.)
     endpoint_sets = SetMetrics()
+    execution = execution_for(model)
+    bounded_graph = execution is not None and execution.mode != 'off'
+    model.set_graph_options(chunk_size, recompute)
     for trajectories, batch_noises, size in batches:
         if stage_callback is not None:
             stage_callback('forward')
-        (loss, endpoints), gradients = value_and_grad(model, lambda online: online.bc_trajectory_objective(
-            trajectories, batch_noises, chunk_size=chunk_size, recompute=recompute))(model)
+        if bounded_graph:
+            prepared = model.prepare_array_trajectory(trajectories)
+            groups = model.prepare_array_flow(prepared, batch_noises)
+            (loss, packed_endpoints), gradients = bc_gradient(model, prepared,
+                tuple(group.inputs for group in groups), mx.array(size, dtype=mx.float32))
+            endpoints = model.unpack_flow_arrays(groups, packed_endpoints, size)
+        else:
+            (loss, endpoints), gradients = value_and_grad(model, lambda online: online.bc_trajectory_objective(
+                trajectories, batch_noises, chunk_size=chunk_size, recompute=recompute))(model)
         if stage_callback is not None:
             stage_callback('backward')
         weighted = tree_map(lambda gradient: gradient.astype(mx.float32) * (size / count), gradients)

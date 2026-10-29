@@ -245,6 +245,9 @@ def test_missing_and_unreferenced_arrays_are_rejected(tmp_path: Path) -> None:
     arrays, metadata = loaded
     assert isinstance(arrays, dict)
     assert isinstance(metadata, dict)
+    # mx.load is lazy. Retain real array values before overwriting their backing
+    # file while constructing the intentionally inconsistent containers below.
+    mx.eval(arrays)
     mx.save_safetensors(checkpoint, {}, metadata)
     with pytest.raises(ValueError):
         load(checkpoint)

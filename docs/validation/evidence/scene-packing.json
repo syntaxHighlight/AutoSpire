@@ -1,0 +1,188 @@
+{
+  "source": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+  "cohort": [
+    [
+      3205,
+      8
+    ],
+    [
+      1289,
+      16
+    ],
+    [
+      3735,
+      8
+    ]
+  ],
+  "scenes": 32,
+  "raw_records": [
+    90,
+    31,
+    57,
+    56,
+    55,
+    54,
+    59,
+    58,
+    92,
+    36,
+    68,
+    67,
+    66,
+    67,
+    66,
+    66,
+    65,
+    64,
+    63,
+    66,
+    65,
+    64,
+    63,
+    69,
+    96,
+    32,
+    56,
+    57,
+    56,
+    55,
+    58,
+    57
+  ],
+  "parameters": {
+    "total_parameters": 20980191,
+    "trainable_parameters": 20980191,
+    "target_parameters": 0,
+    "target_parameter_bytes": 0,
+    "modules": {
+      "scene_fields": 162740,
+      "scene_queries_and_structure": 2787972,
+      "history_input_adapters": 1181184,
+      "complete_action_encoder": 1361220,
+      "trace_gdn": 12613024,
+      "flow_head": 1299648,
+      "value_head": 197121,
+      "q_heads_and_action_projection": 1377282
+    },
+    "parameter_bytes": 83920764,
+    "gradient_bytes_if_dense": 83920764,
+    "unfolded_logical_parameters": 58816959,
+    "scene_dimension": 192,
+    "scene_queries": 4,
+    "scene_query_layers": 2,
+    "trace_dimension": 768,
+    "trace_independent_layers": 1,
+    "trace_effective_layers": 4,
+    "gdn_heads": 16,
+    "gdn_key_dimension": 128,
+    "gdn_value_dimension": 128,
+    "flow_dimension": 192,
+    "notes": [
+      "Online and EMA target parameters are separate; shared recurrent passes do not create additional physical parameters.",
+      "Byte counts exclude optimizer state, activations, recurrent caches, input arrays and allocator overhead. Unfolded counts are not a speed estimate."
+    ]
+  },
+  "scope": "Scene forward + scalar objective backward; excludes Trace/Flow/QV, optimizer and data I/O; no checkpoint recompute; 2 warmups + 5 timed calls per implementation/precision.",
+  "cases": {
+    "fp32": {
+      "results": {
+        "old": {
+          "loss": 1.1105430126190186,
+          "warmup_seconds": [
+            0.06284154194872826,
+            0.04177187499590218
+          ],
+          "samples_seconds": [
+            0.04258479201234877,
+            0.04227783402893692,
+            0.04097404098138213,
+            0.03896966698812321,
+            0.04005862498888746
+          ],
+          "median_seconds": 0.04097404098138213
+        },
+        "new": {
+          "loss": 1.1105430126190186,
+          "warmup_seconds": [
+            0.018059458991046995,
+            0.016522124991752207
+          ],
+          "samples_seconds": [
+            0.015509542019572109,
+            0.01578458398580551,
+            0.015062874997965991,
+            0.016028208017814904,
+            0.017562000022735447
+          ],
+          "median_seconds": 0.01578458398580551
+        }
+      },
+      "max_output_absolute_error": 7.152557373046875e-07,
+      "gradient_relative_l2": 1.880975469067596e-07
+    },
+    "bf16": {
+      "results": {
+        "old": {
+          "loss": 1.1104540824890137,
+          "warmup_seconds": [
+            0.06254708400228992,
+            0.04894949996378273
+          ],
+          "samples_seconds": [
+            0.0499612910207361,
+            0.05035508400760591,
+            0.050589874968864024,
+            0.04962245898786932,
+            0.05012587504461408
+          ],
+          "median_seconds": 0.05012587504461408
+        },
+        "new": {
+          "loss": 1.1104655265808105,
+          "warmup_seconds": [
+            0.01912670797901228,
+            0.018262040975969285
+          ],
+          "samples_seconds": [
+            0.018561416014563292,
+            0.01898024999536574,
+            0.018731542048044503,
+            0.016941750014666468,
+            0.018042750016320497
+          ],
+          "median_seconds": 0.018561416014563292
+        }
+      },
+      "max_output_absolute_error": 0.015625,
+      "gradient_relative_l2": 0.0021973060890912864
+    }
+  },
+  "date": "2026-10-28",
+  "hardware": "Apple M4 Pro, 24 GiB",
+  "mlx": "0.32.4",
+  "baseline_scene_commit": "1d5d1e6",
+  "current_model": "query-scene-interleaved-flow-mlx-v2",
+  "initialization_seed": 39,
+  "source_directory": ".local/data/replay-traces-merged-20261026",
+  "scene_width": 192,
+  "trace_width": 768,
+  "summary_queries": 4,
+  "scene_query_layers": 2,
+  "reference_method": "Baseline QuerySceneEncoder and SubjectEncoder source from the baseline commit; baseline loads identical current Scene parameters. Unchanged field encoder and attention primitives are shared.",
+  "objective": "Mean over scenes of mean(summary^2) + mean(objects^2), computed in FP32.",
+  "limitations": [
+    "32 selected scenes, sequential old/new groups; uncontrolled thermal/filesystem state.",
+    "Only Scene forward/backward, not full training or game quality.",
+    "2 warmups and 5 timed calls per implementation/precision; no optimizer update.",
+    "FP32 output tolerance atol=2e-5 rtol=2e-4; BF16 atol=.025 rtol=.05. Gradient relative L2 thresholds .0005/.05.",
+    "Existing dataset metadata excludes 6 previously failed trajectories; no source rebuild."
+  ],
+  "validation": {
+    "full_suite": "2875 passed, 616 skipped",
+    "final_targeted_tests": "25 packed/identity/resume + 2 inspection tests passed",
+    "production_mypy": "93 source files passed (--follow-imports=silent)",
+    "ruff": "src and tests passed",
+    "test_mypy_limitation": "Expanded workflow test checking reports 6 pre-existing errors, reproduced against HEAD source.",
+    "review": "Independent read-only review found no blocking issue."
+  }
+}

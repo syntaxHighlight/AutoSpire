@@ -16,8 +16,8 @@ DEFAULT_CONFIG = Path("configs/train/flow-iql.yaml")
 
 
 def compilation_signature(args: argparse.Namespace) -> dict[str, object]:
-    """MLX compilation permission does not imply a model graph was captured."""
-    return {"compile_enabled": args.compile_enabled}
+    """Execution policy, independent of model weights and saved optimizer state."""
+    return {"mode": args.compile_mode, "modules": args.compile_modules.split(',')}
 
 
 # PyYAML has no bundled annotations; only this inheritance boundary is untyped.
@@ -57,6 +57,13 @@ def _validate_field(field: str, value: object, destination: str, kind: type) -> 
     if destination in ENUMS and value not in ENUMS[destination]:
         raise ValueError(f"Invalid value for {field}: expected "
                          f"{', '.join(ENUMS[destination])}")
+    if destination == 'compile_modules':
+        assert isinstance(value, str)
+        names = [name.strip() for name in value.split(',')]
+        if (not names or any(name not in {'scene', 'trace', 'flow'} for name in names)
+                or len(set(names)) != len(names)):
+            raise ValueError('runtime.compile.modules requires unique scene, trace, flow names')
+        return ','.join(names)
     return value
 
 

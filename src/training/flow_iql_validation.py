@@ -9,7 +9,9 @@ import mlx.core as mx
 
 from monitoring.set_metrics import SetMetrics
 from monitoring.terminal import TrainingUI
+from policy.contracts import schema_fingerprint
 from policy.flow_iql import FlowIQLModel
+from policy.mlx_config import MODEL_VERSION
 from policy.mlx_flow import endpoint_loss, training_noise
 from policy.mlx_session import generate
 from policy.parameters import parameter_metadata
@@ -181,6 +183,8 @@ def evaluate_checkpoint(args: argparse.Namespace, inputs: TraceDataset, ui: Trai
     signature = _mapping(state.get('signature'))
     config = model_config(args)
     if (state.get('version') != WORKFLOW_VERSION or signature.get('dataset') != inputs.fingerprint
+            or signature.get('model_version') != MODEL_VERSION
+            or signature.get('schema') != schema_fingerprint()
             or signature.get('model') != asdict(config)
             or signature.get('vocabulary') != inputs.vocabulary.fingerprint()):
         raise ValueError('incompatible Flow/IQL evaluation checkpoint or data/model identity')

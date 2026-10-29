@@ -1,0 +1,1255 @@
+{
+  "date": "2026-10-28",
+  "purpose": "Bounded diagnostic before tickets 13/14. No production modifications or formal training.",
+  "configuration": {
+    "parameters": 20980191,
+    "compute": "bf16",
+    "master": "fp32",
+    "device": "Apple M4 Pro 24 GiB",
+    "trace_loops": 4,
+    "flow_steps": 8,
+    "scene_batch_size": 32,
+    "entity_slots": 8192,
+    "trajectory_index": 1289,
+    "trajectory_id": "48f30ab8014c1539",
+    "decisions": 1394,
+    "trace_positions": 2787,
+    "baseline_gdn_chunk": 64,
+    "recompute": true,
+    "optimizer": "native Muon",
+    "dataset": ".local/data/replay-traces-merged-20261026"
+  },
+  "source_sha256": {
+    "src/policy/mlx_model.py": "5f06c39e7c337be422427967619c63e2ad760f6eac548d14bcff51a08c070493",
+    "src/policy/mlx_scene.py": "0df562f6d2d37666dfe2ecdbd62f9601415a192e5c89b5440c36da51ea854839",
+    "src/policy/mlx_flow.py": "2d19bb1ae6362da20966713f78f41c45475feab98b25374dbb1695dbf5d1d6af",
+    "src/policy/mlx_gdn.py": "7fa8ca2ff09b25f876a42ca09192458019ade2297fb83f492bbe46693c09efc0",
+    "src/policy/mlx_session.py": "3ef3f5d458b5ff8e0db9905a7bb46b9454c3285f292fd956abaa42711d67a357",
+    "src/training/flow_iql_learning.py": "35ebeb0349312a6f6a273b91f18f1f1923e7061a552cd6c163a548a55d2901d9",
+    "configs/train/flow-iql.yaml": "9cf4f0d74891722ed2cd494beae4212b3570e5a8f8f680e95b76e4e44bafe703"
+  },
+  "training": {
+    "bc": {
+      "metadata_load_seconds": 4.295466125011444,
+      "sidecar_read_validate_seconds": 12.177512458001729,
+      "source": {
+        "dataset": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "vocabulary": "ef7375b2c83ce5d0657f05507ed0face7ddca2b77878db5f9b8ecae662ecbce7",
+        "sidecar_sha256": "7ce5ba7a699487d3d9ecb5c06638d900b4fc8e670bc6c1bbcfd5cd9942d14266",
+        "trajectories": 4551,
+        "closed_mc_trajectories": 1337,
+        "decisions": 1614145,
+        "closed_mc_decisions": 444079,
+        "td_valid": 1606540
+      },
+      "cold_seconds": 7.232796583964955,
+      "baseline_seconds": 6.739227874961216,
+      "profile_seconds": 7.432960584003013,
+      "stage": "bc",
+      "decisions": 1394.0,
+      "eval_sites": {
+        "mlx_scene.py:95:encode_many": [
+          44,
+          0.3698056221473962
+        ],
+        "flow_iql_learning.py:213:update": [
+          1,
+          3.8561022079666145
+        ],
+        "flow_iql_learning.py:240:update": [
+          1,
+          0.05379237502347678
+        ],
+        "mlx_updates.py:28:apply_update": [
+          1,
+          0.0958404999691993
+        ]
+      },
+      "note": "cProfile adds Python overhead; eval timings are materialization/wait wall time, not per-kernel GPU times. Baseline is separate uninstrumented complete update."
+    },
+    "joint": {
+      "metadata_load_seconds": 4.219437832944095,
+      "sidecar_read_validate_seconds": 12.013390208012424,
+      "source": {
+        "dataset": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "vocabulary": "ef7375b2c83ce5d0657f05507ed0face7ddca2b77878db5f9b8ecae662ecbce7",
+        "sidecar_sha256": "7ce5ba7a699487d3d9ecb5c06638d900b4fc8e670bc6c1bbcfd5cd9942d14266",
+        "trajectories": 4551,
+        "closed_mc_trajectories": 1337,
+        "decisions": 1614145,
+        "closed_mc_decisions": 444079,
+        "td_valid": 1606540
+      },
+      "cold_seconds": 8.686363749962766,
+      "baseline_seconds": 8.637691541982349,
+      "profile_seconds": 9.577841291029472,
+      "stage": "joint",
+      "decisions": 1394.0,
+      "eval_sites": {
+        "mlx_scene.py:95:encode_many": [
+          88,
+          0.5725872072507627
+        ],
+        "flow_iql_learning.py:159:update": [
+          1,
+          0.36298887501470745
+        ],
+        "flow_iql_learning.py:213:update": [
+          1,
+          4.433961583010387
+        ],
+        "flow_iql_learning.py:240:update": [
+          1,
+          0.046583208022639155
+        ],
+        "mlx_updates.py:28:apply_update": [
+          1,
+          0.09971991699421778
+        ],
+        "mlx_updates.py:32:apply_update": [
+          1,
+          0.012052499980200082
+        ]
+      },
+      "note": "cProfile adds Python overhead; eval timings are materialization/wait wall time, not per-kernel GPU times. Baseline is separate uninstrumented complete update."
+    }
+  },
+  "isolated_components": {
+    "scope": "Independent parameter gradients, actual 1394-scene cohort; Scene uses surrogate squared-output loss, Flow uses endpoint loss with detached prepared feature values. Excludes upstream input gradients for Flow; not additive full-update timings.",
+    "results": {
+      "scene/forward": {
+        "samples": [
+          0.719714583014138,
+          0.7430287090246566
+        ],
+        "median": 0.7313716460193973
+      },
+      "scene/forward_backward": {
+        "samples": [
+          1.87953308300348,
+          1.842728084011469
+        ],
+        "median": 1.8611305835074745
+      },
+      "flow/forward": {
+        "samples": [
+          0.57290195801761,
+          0.546053416968789
+        ],
+        "median": 0.5594776874931995
+      },
+      "flow/forward_backward": {
+        "samples": [
+          1.7335868750233203,
+          1.7329336249968037
+        ],
+        "median": 1.733260250010062
+      }
+    }
+  },
+  "isolated_trace": {
+    "scope": "Isolated Trace with synthetic BF16 events, real length 2787 and full dimensions/4 loops. Loss on Scene positions. Parameter gradients; not additive full-update attribution.",
+    "results": {
+      "64/forward": {
+        "samples": [
+          0.17644354101503268,
+          0.17769108299398795
+        ],
+        "median": 0.1770673120045103
+      },
+      "64/forward_backward": {
+        "samples": [
+          1.073395207989961,
+          1.0848742499947548
+        ],
+        "median": 1.0791347289923579
+      },
+      "128/forward": {
+        "samples": [
+          0.11815795802976936,
+          0.12144650000846013
+        ],
+        "median": 0.11980222901911475
+      },
+      "128/forward_backward": {
+        "samples": [
+          0.7955832909792662,
+          0.7902593339676969
+        ],
+        "median": 0.7929213124734815
+      },
+      "256/forward": {
+        "samples": [
+          0.0928004999877885,
+          0.09326212498126552
+        ],
+        "median": 0.093031312484527
+      },
+      "256/forward_backward": {
+        "samples": [
+          0.64283320895629,
+          0.6442379170330241
+        ],
+        "median": 0.6435355629946571
+      }
+    }
+  },
+  "full_bc_chunk_comparison": {
+    "scope": "Full real-trajectory optimizer updates; sequential changing weights. First 64 and first256 warmup. Bracketed 64/256 comparison; diagnostic not model-quality comparison.",
+    "results": [
+      {
+        "chunk": 64,
+        "seconds": 7.439782832982019,
+        "decisions": 1394.0,
+        "loss": 0.9770264372421987
+      },
+      {
+        "chunk": 64,
+        "seconds": 6.817654124984983,
+        "decisions": 1394.0,
+        "loss": 0.9141930644447185
+      },
+      {
+        "chunk": 256,
+        "seconds": 6.505158209009096,
+        "decisions": 1394.0,
+        "loss": 0.8622803434921987
+      },
+      {
+        "chunk": 256,
+        "seconds": 6.285592500003986,
+        "decisions": 1394.0,
+        "loss": 0.8297984316154053
+      },
+      {
+        "chunk": 64,
+        "seconds": 7.029497042007279,
+        "decisions": 1394.0,
+        "loss": 0.8014073638697095
+      },
+      {
+        "chunk": 256,
+        "seconds": 6.331048249965534,
+        "decisions": 1394.0,
+        "loss": 0.7969236880156025
+      }
+    ],
+    "steady_summary": {
+      "chunk64_mean_seconds": 6.923575583496131,
+      "chunk256_mean_seconds": 6.30832037498476,
+      "elapsed_reduction_fraction": 0.0888637960388513,
+      "throughput_ratio": 1.097530748588979,
+      "note": "Two samples each; same continuing run, changing weights; no paired numerical-equivalence or peak-memory acceptance."
+    }
+  },
+  "inference": {
+    "scope": "Public PolicySession.sample batch1, reset empty history each decision, five protocol combat fixtures, random full-size model; excludes parsing, initialization, engine; not trained checkpoint or natural trajectories.",
+    "runtime": {
+      "backend": "mlx",
+      "version": "0.32.4",
+      "device": "gpu",
+      "precision": "bf16",
+      "compile_enabled": true,
+      "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+    },
+    "device": {
+      "device_name": "Apple M4 Pro",
+      "max_recommended_working_set_size": 19069665280,
+      "memory_size": 25769803776,
+      "architecture": "applegpu_g16s",
+      "max_buffer_length": 14302248960,
+      "resource_limit": 499000
+    },
+    "parameters": 20980191,
+    "flow_steps": 8,
+    "measurement_notes": "Boundary spans force lazy returned arrays and synchronize. Call intervals include Python construction and any internal forced execution; neither column is GPU kernel time. Nested inclusive spans overlap. Boundary sum is not a decomposition of uninstrumented wall time.",
+    "baseline_before": {
+      "all": {
+        "count": 50,
+        "mean_ms": 14.331816578051075,
+        "median_ms": 13.969583524158224,
+        "min_ms": 12.81525002559647,
+        "max_ms": 19.003541965503246
+      },
+      "by_fixture": {
+        "Ironclad": {
+          "count": 10,
+          "mean_ms": 13.505616510519758,
+          "median_ms": 13.354750000871718,
+          "min_ms": 12.81525002559647,
+          "max_ms": 14.306916040368378
+        },
+        "Silent": {
+          "count": 10,
+          "mean_ms": 13.53621649905108,
+          "median_ms": 13.367936975555494,
+          "min_ms": 12.984625005628914,
+          "max_ms": 14.719625003635883
+        },
+        "Defect": {
+          "count": 10,
+          "mean_ms": 14.233099989360198,
+          "median_ms": 14.195478986948729,
+          "min_ms": 13.44254199648276,
+          "max_ms": 14.976124977692962
+        },
+        "Regent": {
+          "count": 10,
+          "mean_ms": 13.899949885671958,
+          "median_ms": 13.677562470547855,
+          "min_ms": 13.316207972820848,
+          "max_ms": 14.985250018071383
+        },
+        "Necrobinder": {
+          "count": 10,
+          "mean_ms": 16.484200005652383,
+          "median_ms": 15.43708352255635,
+          "min_ms": 14.588457997888327,
+          "max_ms": 19.003541965503246
+        }
+      }
+    },
+    "reuse_record_event": {
+      "all": {
+        "count": 50,
+        "mean_ms": 13.882096639135852,
+        "median_ms": 13.936895469669253,
+        "min_ms": 12.398791033774614,
+        "max_ms": 15.148875012528151
+      },
+      "by_fixture": {
+        "Ironclad": {
+          "count": 10,
+          "mean_ms": 13.850941607961431,
+          "median_ms": 14.017103996593505,
+          "min_ms": 12.398791033774614,
+          "max_ms": 15.002667030785233
+        },
+        "Silent": {
+          "count": 10,
+          "mean_ms": 13.736983080161735,
+          "median_ms": 13.633645488880575,
+          "min_ms": 12.801416974980384,
+          "max_ms": 14.74716595839709
+        },
+        "Defect": {
+          "count": 10,
+          "mean_ms": 13.968362705782056,
+          "median_ms": 14.070687990169972,
+          "min_ms": 12.777208001352847,
+          "max_ms": 15.148875012528151
+        },
+        "Regent": {
+          "count": 10,
+          "mean_ms": 13.645729096606374,
+          "median_ms": 13.632416492328048,
+          "min_ms": 13.025749998632818,
+          "max_ms": 14.245583035517484
+        },
+        "Necrobinder": {
+          "count": 10,
+          "mean_ms": 14.208466705167666,
+          "median_ms": 14.430895971599966,
+          "min_ms": 13.421375013422221,
+          "max_ms": 14.784166996832937
+        }
+      },
+      "same_actions_and_scores": true
+    },
+    "skip_version_check": {
+      "all": {
+        "count": 50,
+        "mean_ms": 13.65434158127755,
+        "median_ms": 13.65522900596261,
+        "min_ms": 12.548916973173618,
+        "max_ms": 15.222957998048514
+      },
+      "by_fixture": {
+        "Ironclad": {
+          "count": 10,
+          "mean_ms": 13.4650458174292,
+          "median_ms": 13.502937537850812,
+          "min_ms": 12.800917029380798,
+          "max_ms": 13.953624991700053
+        },
+        "Silent": {
+          "count": 10,
+          "mean_ms": 13.186649890849367,
+          "median_ms": 13.078478979878128,
+          "min_ms": 12.548916973173618,
+          "max_ms": 14.122874999884516
+        },
+        "Defect": {
+          "count": 10,
+          "mean_ms": 13.770945800933987,
+          "median_ms": 13.657854491611943,
+          "min_ms": 12.83274998422712,
+          "max_ms": 14.721708022989333
+        },
+        "Regent": {
+          "count": 10,
+          "mean_ms": 13.549908198183402,
+          "median_ms": 13.614666473586112,
+          "min_ms": 13.067167019471526,
+          "max_ms": 14.489875000435859
+        },
+        "Necrobinder": {
+          "count": 10,
+          "mean_ms": 14.29915819899179,
+          "median_ms": 14.158791513182223,
+          "min_ms": 13.701500021852553,
+          "max_ms": 15.222957998048514
+        }
+      },
+      "same_actions_and_scores": true
+    },
+    "cache_target_per_layout": {
+      "all": {
+        "count": 50,
+        "mean_ms": 14.316459919791669,
+        "median_ms": 13.80760403117165,
+        "min_ms": 12.362958048470318,
+        "max_ms": 21.357916004490107
+      },
+      "by_fixture": {
+        "Ironclad": {
+          "count": 10,
+          "mean_ms": 13.259204011410475,
+          "median_ms": 13.098333001835272,
+          "min_ms": 12.362958048470318,
+          "max_ms": 14.271625026594847
+        },
+        "Silent": {
+          "count": 10,
+          "mean_ms": 13.606024999171495,
+          "median_ms": 13.680104457307607,
+          "min_ms": 13.231208024080843,
+          "max_ms": 14.03112499974668
+        },
+        "Defect": {
+          "count": 10,
+          "mean_ms": 13.602558296406642,
+          "median_ms": 13.669770996784791,
+          "min_ms": 12.914708000607789,
+          "max_ms": 14.417541970033199
+        },
+        "Regent": {
+          "count": 10,
+          "mean_ms": 16.250324889551848,
+          "median_ms": 14.926770469173789,
+          "min_ms": 13.280874991323799,
+          "max_ms": 21.357916004490107
+        },
+        "Necrobinder": {
+          "count": 10,
+          "mean_ms": 14.864187402417883,
+          "median_ms": 14.746124972589314,
+          "min_ms": 14.14441701490432,
+          "max_ms": 16.258916992228478
+        }
+      },
+      "same_actions_and_scores": true
+    },
+    "synchronized_boundaries": {
+      "all": {
+        "count": 20,
+        "mean_ms": 19.190887550939806,
+        "median_ms": 19.150479492964223,
+        "min_ms": 17.76900002732873,
+        "max_ms": 20.538875018246472
+      },
+      "by_fixture": {
+        "Ironclad": {
+          "count": 4,
+          "mean_ms": 19.38210424850695,
+          "median_ms": 19.516729487804696,
+          "min_ms": 18.282375007402152,
+          "max_ms": 20.21258301101625
+        },
+        "Silent": {
+          "count": 4,
+          "mean_ms": 18.514562500058673,
+          "median_ms": 18.300937488675117,
+          "min_ms": 17.76900002732873,
+          "max_ms": 19.68737499555573
+        },
+        "Defect": {
+          "count": 4,
+          "mean_ms": 18.65914599329699,
+          "median_ms": 18.673499987926334,
+          "min_ms": 18.410874996334314,
+          "max_ms": 18.87870900100097
+        },
+        "Regent": {
+          "count": 4,
+          "mean_ms": 19.072073002462275,
+          "median_ms": 19.150479492964223,
+          "min_ms": 18.75099999597296,
+          "max_ms": 19.236333027947694
+        },
+        "Necrobinder": {
+          "count": 4,
+          "mean_ms": 20.326552010374144,
+          "median_ms": 20.451083517400548,
+          "min_ms": 19.865165988449007,
+          "max_ms": 20.538875018246472
+        }
+      }
+    },
+    "boundary_spans": {
+      "version_check": {
+        "call_inclusive": {
+          "count": 20,
+          "mean_ms": 0.2876999496947974,
+          "median_ms": 0.2804580144584179,
+          "min_ms": 0.24770799791440368,
+          "max_ms": 0.35012501757591963
+        },
+        "forced_eval_and_sync": {
+          "count": 20,
+          "mean_ms": 0.0267812458332628,
+          "median_ms": 0.024562468752264977,
+          "min_ms": 0.015583005733788013,
+          "max_ms": 0.05829095607623458
+        },
+        "total_inclusive": {
+          "count": 20,
+          "mean_ms": 0.3144811955280602,
+          "median_ms": 0.3058540169149637,
+          "min_ms": 0.2632910036481917,
+          "max_ms": 0.4084159736521542
+        }
+      },
+      "input_preparation": {
+        "call_inclusive": {
+          "count": 20,
+          "mean_ms": 0.47473124286625534,
+          "median_ms": 0.47187498421408236,
+          "min_ms": 0.3899160074070096,
+          "max_ms": 0.6803329451940954
+        },
+        "forced_eval_and_sync": {
+          "count": 20,
+          "mean_ms": 0.026868650456890464,
+          "median_ms": 0.025937013560906053,
+          "min_ms": 0.017749960534274578,
+          "max_ms": 0.04083302337676287
+        },
+        "total_inclusive": {
+          "count": 20,
+          "mean_ms": 0.5015998933231458,
+          "median_ms": 0.49641699297353625,
+          "min_ms": 0.41262502782046795,
+          "max_ms": 0.7211659685708582
+        }
+      },
+      "scene_encode": {
+        "call_inclusive": {
+          "count": 20,
+          "mean_ms": 3.0951896507758647,
+          "median_ms": 3.1456875149160624,
+          "min_ms": 2.5187500286847353,
+          "max_ms": 3.5662499722093344
+        },
+        "forced_eval_and_sync": {
+          "count": 20,
+          "mean_ms": 0.043377047404646873,
+          "median_ms": 0.04047900438308716,
+          "min_ms": 0.03266701241955161,
+          "max_ms": 0.07933296728879213
+        },
+        "total_inclusive": {
+          "count": 20,
+          "mean_ms": 3.1385666981805116,
+          "median_ms": 3.187541995430365,
+          "min_ms": 2.551875018980354,
+          "max_ms": 3.6074169911444187
+        }
+      },
+      "gdn_scene_and_action": {
+        "call_inclusive": {
+          "count": 40,
+          "mean_ms": 0.38137807277962565,
+          "median_ms": 0.3628539852797985,
+          "min_ms": 0.30929199419915676,
+          "max_ms": 0.5459579988382757
+        },
+        "forced_eval_and_sync": {
+          "count": 40,
+          "mean_ms": 2.466650100541301,
+          "median_ms": 2.4013750080484897,
+          "min_ms": 2.136333961971104,
+          "max_ms": 3.2515000202693045
+        },
+        "total_inclusive": {
+          "count": 40,
+          "mean_ms": 2.8480281733209267,
+          "median_ms": 2.7867704920936376,
+          "min_ms": 2.4723339593037963,
+          "max_ms": 3.664957999717444
+        }
+      },
+      "features_scene_plus_gdn": {
+        "call_inclusive": {
+          "count": 20,
+          "mean_ms": 6.634339559241198,
+          "median_ms": 6.538687506690621,
+          "min_ms": 5.942207993939519,
+          "max_ms": 7.927707978524268
+        },
+        "forced_eval_and_sync": {
+          "count": 20,
+          "mean_ms": 0.208929245127365,
+          "median_ms": 0.1844374928623438,
+          "min_ms": 0.14412502059713006,
+          "max_ms": 0.5651670508086681
+        },
+        "total_inclusive": {
+          "count": 20,
+          "mean_ms": 6.843268804368563,
+          "median_ms": 6.708103988785297,
+          "min_ms": 6.135833042208105,
+          "max_ms": 8.118207973893732
+        }
+      },
+      "flow_static_prepare": {
+        "call_inclusive": {
+          "count": 20,
+          "mean_ms": 0.1428479969035834,
+          "median_ms": 0.13781298184767365,
+          "min_ms": 0.10900001507252455,
+          "max_ms": 0.21429097978398204
+        },
+        "forced_eval_and_sync": {
+          "count": 20,
+          "mean_ms": 0.37174579920247197,
+          "median_ms": 0.35839551128447056,
+          "min_ms": 0.3137500025331974,
+          "max_ms": 0.5262920167297125
+        },
+        "total_inclusive": {
+          "count": 20,
+          "mean_ms": 0.5145937961060554,
+          "median_ms": 0.4939794889651239,
+          "min_ms": 0.4349580267444253,
+          "max_ms": 0.6762089906260371
+        }
+      },
+      "flow_dynamic_endpoint": {
+        "call_inclusive": {
+          "count": 160,
+          "mean_ms": 0.12626460629689973,
+          "median_ms": 0.12139600585214794,
+          "min_ms": 0.08441600948572159,
+          "max_ms": 0.20337500609457493
+        },
+        "forced_eval_and_sync": {
+          "count": 160,
+          "mean_ms": 0.6578952972631669,
+          "median_ms": 0.6191869906615466,
+          "min_ms": 0.4675840027630329,
+          "max_ms": 1.5728329890407622
+        },
+        "total_inclusive": {
+          "count": 160,
+          "mean_ms": 0.7841599035600666,
+          "median_ms": 0.739708513719961,
+          "min_ms": 0.5613340181298554,
+          "max_ms": 1.7175419488921762
+        }
+      },
+      "legal_projection": {
+        "call_inclusive": {
+          "count": 20,
+          "mean_ms": 0.3039521543541923,
+          "median_ms": 0.3022504679393023,
+          "min_ms": 0.2530419733375311,
+          "max_ms": 0.3632080042734742
+        },
+        "forced_eval_and_sync": {
+          "count": 20,
+          "mean_ms": 0.15067064086906612,
+          "median_ms": 0.14779146295040846,
+          "min_ms": 0.11025002459064126,
+          "max_ms": 0.23883295943960547
+        },
+        "total_inclusive": {
+          "count": 20,
+          "mean_ms": 0.45462279522325844,
+          "median_ms": 0.4598124942276627,
+          "min_ms": 0.3874580143019557,
+          "max_ms": 0.5837079952470958
+        }
+      },
+      "generate_inclusive": {
+        "call_inclusive": {
+          "count": 20,
+          "mean_ms": 8.021456198184751,
+          "median_ms": 8.117624995065853,
+          "min_ms": 7.395749969873577,
+          "max_ms": 8.881666988600045
+        },
+        "forced_eval_and_sync": {
+          "count": 20,
+          "mean_ms": 0.15553755511064082,
+          "median_ms": 0.1415835286024958,
+          "min_ms": 0.10895798914134502,
+          "max_ms": 0.2636670251376927
+        },
+        "total_inclusive": {
+          "count": 20,
+          "mean_ms": 8.176993753295392,
+          "median_ms": 8.285937015898526,
+          "min_ms": 7.527125009801239,
+          "max_ms": 9.009749977849424
+        }
+      },
+      "command_validation": {
+        "call_inclusive": {
+          "count": 20,
+          "mean_ms": 0.015010300558060408,
+          "median_ms": 0.015562516637146473,
+          "min_ms": 0.006415997631847858,
+          "max_ms": 0.0314170029014349
+        },
+        "forced_eval_and_sync": {
+          "count": 20,
+          "mean_ms": 0.022720961715094745,
+          "median_ms": 0.020854524336755276,
+          "min_ms": 0.013834040146321058,
+          "max_ms": 0.048708985559642315
+        },
+        "total_inclusive": {
+          "count": 20,
+          "mean_ms": 0.03773126227315515,
+          "median_ms": 0.03460451262071729,
+          "min_ms": 0.020332983694970608,
+          "max_ms": 0.06770802428945899
+        }
+      },
+      "action_commit_inclusive": {
+        "call_inclusive": {
+          "count": 20,
+          "mean_ms": 3.0311542010167614,
+          "median_ms": 3.0067710031289607,
+          "min_ms": 2.7151249814778566,
+          "max_ms": 3.6905829911120236
+        },
+        "forced_eval_and_sync": {
+          "count": 20,
+          "mean_ms": 0.03675825719255954,
+          "median_ms": 0.03356250817887485,
+          "min_ms": 0.027333968318998814,
+          "max_ms": 0.054750009439885616
+        },
+        "total_inclusive": {
+          "count": 20,
+          "mean_ms": 3.067912458209321,
+          "median_ms": 3.049437509616837,
+          "min_ms": 2.746666024904698,
+          "max_ms": 3.745333000551909
+        }
+      },
+      "record_duplicate_action_event": {
+        "call_inclusive": {
+          "count": 20,
+          "mean_ms": 0.12776245712302625,
+          "median_ms": 0.12518750736489892,
+          "min_ms": 0.0909580267034471,
+          "max_ms": 0.17570803174749017
+        },
+        "forced_eval_and_sync": {
+          "count": 20,
+          "mean_ms": 0.41041259828489274,
+          "median_ms": 0.38487499114125967,
+          "min_ms": 0.34987495746463537,
+          "max_ms": 0.6244169780984521
+        },
+        "total_inclusive": {
+          "count": 20,
+          "mean_ms": 0.538175055407919,
+          "median_ms": 0.5250834801699966,
+          "min_ms": 0.4457500181160867,
+          "max_ms": 0.7683750009164214
+        }
+      }
+    },
+    "profiled": {
+      "all": {
+        "count": 15,
+        "mean_ms": 16.25950006612887,
+        "median_ms": 16.07116701779887,
+        "min_ms": 14.525790989864618,
+        "max_ms": 17.25587499095127
+      },
+      "by_fixture": {
+        "Ironclad": {
+          "count": 3,
+          "mean_ms": 16.904389020055532,
+          "median_ms": 16.91775000654161,
+          "min_ms": 16.598459042143077,
+          "max_ms": 17.19695801148191
+        },
+        "Silent": {
+          "count": 3,
+          "mean_ms": 15.507138993901512,
+          "median_ms": 15.93308401061222,
+          "min_ms": 14.525790989864618,
+          "max_ms": 16.062541981227696
+        },
+        "Defect": {
+          "count": 3,
+          "mean_ms": 15.864597323040169,
+          "median_ms": 15.986582962796092,
+          "min_ms": 15.53604198852554,
+          "max_ms": 16.07116701779887
+        },
+        "Regent": {
+          "count": 3,
+          "mean_ms": 16.50945832564806,
+          "median_ms": 16.826208971906453,
+          "min_ms": 15.54329099599272,
+          "max_ms": 17.158875009045005
+        },
+        "Necrobinder": {
+          "count": 3,
+          "mean_ms": 16.511916667999078,
+          "median_ms": 16.530915978364646,
+          "min_ms": 15.74895903468132,
+          "max_ms": 17.25587499095127
+        }
+      }
+    },
+    "cprofile_top35_cumulative": [
+      {
+        "file": "/private/tmp/autospire-diagnosis-inference.py",
+        "line": 118,
+        "function": "run_samples",
+        "primitive_calls": 1,
+        "total_calls": 1,
+        "self_ms": 4.197874,
+        "cumulative_ms": 524.208125
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_session.py",
+        "line": 133,
+        "function": "sample",
+        "primitive_calls": 30,
+        "total_calls": 30,
+        "self_ms": 0.6732870000000001,
+        "cumulative_ms": 488.901287
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_session.py",
+        "line": 137,
+        "function": "act_batch",
+        "primitive_calls": 30,
+        "total_calls": 30,
+        "self_ms": 74.490042,
+        "cumulative_ms": 488.22800000000007
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_session.py",
+        "line": 17,
+        "function": "generate",
+        "primitive_calls": 30,
+        "total_calls": 30,
+        "self_ms": 177.09765000000002,
+        "cumulative_ms": 224.29100200000002
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_model.py",
+        "line": 307,
+        "function": "decision_features_batch",
+        "primitive_calls": 30,
+        "total_calls": 30,
+        "self_ms": 1.216706,
+        "cumulative_ms": 144.01487500000002
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_scene.py",
+        "line": 66,
+        "function": "encode_many",
+        "primitive_calls": 30,
+        "total_calls": 30,
+        "self_ms": 60.837431,
+        "cumulative_ms": 97.61220900000001
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_session.py",
+        "line": 72,
+        "function": "_signature",
+        "primitive_calls": 65,
+        "total_calls": 65,
+        "self_ms": 1.011921,
+        "cumulative_ms": 54.370961
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_model.py",
+        "line": 235,
+        "function": "parameter_arrays",
+        "primitive_calls": 65,
+        "total_calls": 65,
+        "self_ms": 1.214617,
+        "cumulative_ms": 49.492079000000004
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_model.py",
+        "line": 334,
+        "function": "prepare_trajectories",
+        "primitive_calls": 30,
+        "total_calls": 30,
+        "self_ms": 0.456048,
+        "cumulative_ms": 31.369794
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/.venv/lib/python3.12/site-packages/mlx/nn/layers/base.py",
+        "line": 281,
+        "function": "parameters",
+        "primitive_calls": 65,
+        "total_calls": 65,
+        "self_ms": 0.07516800000000001,
+        "cumulative_ms": 29.103208000000002
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/.venv/lib/python3.12/site-packages/mlx/nn/layers/base.py",
+        "line": 246,
+        "function": "filter_and_map",
+        "primitive_calls": 65,
+        "total_calls": 65,
+        "self_ms": 0.289807,
+        "cumulative_ms": 29.02804
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/.venv/lib/python3.12/site-packages/mlx/nn/layers/base.py",
+        "line": 680,
+        "function": "_unwrap",
+        "primitive_calls": 585,
+        "total_calls": 27820,
+        "self_ms": 14.416377,
+        "cumulative_ms": 28.418488000000004
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_model.py",
+        "line": 491,
+        "function": "flow_endpoint_logits_prepared",
+        "primitive_calls": 240,
+        "total_calls": 240,
+        "self_ms": 0.409795,
+        "cumulative_ms": 27.984468000000003
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_scene.py",
+        "line": 106,
+        "function": "encode",
+        "primitive_calls": 30,
+        "total_calls": 30,
+        "self_ms": 0.059334000000000005,
+        "cumulative_ms": 27.549751
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_flow.py",
+        "line": 366,
+        "function": "forward_prepared",
+        "primitive_calls": 240,
+        "total_calls": 240,
+        "self_ms": 4.928984,
+        "cumulative_ms": 27.53051
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_scene.py",
+        "line": 111,
+        "function": "_encode_group",
+        "primitive_calls": 30,
+        "total_calls": 30,
+        "self_ms": 1.1261610000000002,
+        "cumulative_ms": 27.483666
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_session.py",
+        "line": 93,
+        "function": "reset",
+        "primitive_calls": 30,
+        "total_calls": 30,
+        "self_ms": 0.745337,
+        "cumulative_ms": 26.463587
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_session.py",
+        "line": 77,
+        "function": "_check_version",
+        "primitive_calls": 30,
+        "total_calls": 30,
+        "self_ms": 0.70354,
+        "cumulative_ms": 25.189667000000004
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_gdn.py",
+        "line": 125,
+        "function": "__call__",
+        "primitive_calls": 60,
+        "total_calls": 60,
+        "self_ms": 0.119999,
+        "cumulative_ms": 24.697541
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_gdn.py",
+        "line": 160,
+        "function": "_run",
+        "primitive_calls": 60,
+        "total_calls": 60,
+        "self_ms": 0.653034,
+        "cumulative_ms": 24.577542
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_gdn.py",
+        "line": 56,
+        "function": "__call__",
+        "primitive_calls": 240,
+        "total_calls": 240,
+        "self_ms": 15.895385000000001,
+        "cumulative_ms": 23.699238
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/encoding/arrays.py",
+        "line": 91,
+        "function": "from_scene",
+        "primitive_calls": 30,
+        "total_calls": 30,
+        "self_ms": 6.053916,
+        "cumulative_ms": 21.484333000000003
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/.venv/lib/python3.12/site-packages/mlx/utils.py",
+        "line": 119,
+        "function": "tree_flatten",
+        "primitive_calls": 65,
+        "total_calls": 27885,
+        "self_ms": 13.673799,
+        "cumulative_ms": 19.174254
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_attention.py",
+        "line": 94,
+        "function": "__call__",
+        "primitive_calls": 540,
+        "total_calls": 540,
+        "self_ms": 1.966633,
+        "cumulative_ms": 18.524336
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/encoding/mlx_fields.py",
+        "line": 185,
+        "function": "encode_arrays_many",
+        "primitive_calls": 30,
+        "total_calls": 30,
+        "self_ms": 4.7156139999999995,
+        "cumulative_ms": 18.153667000000002
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_model.py",
+        "line": 467,
+        "function": "commit_actions",
+        "primitive_calls": 30,
+        "total_calls": 30,
+        "self_ms": 0.364663,
+        "cumulative_ms": 17.153288000000003
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_attention.py",
+        "line": 66,
+        "function": "attend",
+        "primitive_calls": 840,
+        "total_calls": 840,
+        "self_ms": 1.6207820000000002,
+        "cumulative_ms": 14.800817
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_flow.py",
+        "line": 109,
+        "function": "project",
+        "primitive_calls": 30,
+        "total_calls": 30,
+        "self_ms": 0.9872910000000001,
+        "cumulative_ms": 14.206336000000002
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_attention.py",
+        "line": 53,
+        "function": "__call__",
+        "primitive_calls": 600,
+        "total_calls": 600,
+        "self_ms": 0.343579,
+        "cumulative_ms": 13.813694000000002
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_precision.py",
+        "line": 22,
+        "function": "__call__",
+        "primitive_calls": 8342,
+        "total_calls": 8342,
+        "self_ms": 10.446095000000001,
+        "cumulative_ms": 12.039317
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/policy/mlx_attention.py",
+        "line": 20,
+        "function": "attention",
+        "primitive_calls": 840,
+        "total_calls": 840,
+        "self_ms": 10.230215000000001,
+        "cumulative_ms": 10.230215000000001
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/encoding/mlx_fields.py",
+        "line": 102,
+        "function": "_encode_group",
+        "primitive_calls": 228,
+        "total_calls": 228,
+        "self_ms": 2.9738470000000006,
+        "cumulative_ms": 9.929505
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/src/encoding/scene_input.py",
+        "line": 168,
+        "function": "encode",
+        "primitive_calls": 30,
+        "total_calls": 30,
+        "self_ms": 3.392575,
+        "cumulative_ms": 9.254667000000001
+      },
+      {
+        "file": "~",
+        "line": 0,
+        "function": "<built-in method builtins.isinstance>",
+        "primitive_calls": 187800,
+        "total_calls": 187800,
+        "self_ms": 8.700543,
+        "cumulative_ms": 8.718126000000002
+      },
+      {
+        "file": "/Users/unlikely/projects/AutoSpire/.venv/lib/python3.12/site-packages/mlx/nn/layers/base.py",
+        "line": 235,
+        "function": "valid_parameter_filter",
+        "primitive_calls": 27885,
+        "total_calls": 27885,
+        "self_ms": 4.822699000000001,
+        "cumulative_ms": 8.433124
+      }
+    ],
+    "baseline_after": {
+      "all": {
+        "count": 50,
+        "mean_ms": 13.936220922041684,
+        "median_ms": 13.592146016890183,
+        "min_ms": 13.006334018427879,
+        "max_ms": 17.641665996052325
+      },
+      "by_fixture": {
+        "Ironclad": {
+          "count": 10,
+          "mean_ms": 13.654054293874651,
+          "median_ms": 13.412895990768448,
+          "min_ms": 13.006334018427879,
+          "max_ms": 14.632375037763268
+        },
+        "Silent": {
+          "count": 10,
+          "mean_ms": 13.380229310132563,
+          "median_ms": 13.412479514954612,
+          "min_ms": 13.019624981097877,
+          "max_ms": 13.820084044709802
+        },
+        "Defect": {
+          "count": 10,
+          "mean_ms": 13.532445795135573,
+          "median_ms": 13.418499991530553,
+          "min_ms": 13.009625021368265,
+          "max_ms": 14.688707946334034
+        },
+        "Regent": {
+          "count": 10,
+          "mean_ms": 14.10950839635916,
+          "median_ms": 14.019249996636063,
+          "min_ms": 13.131208019331098,
+          "max_ms": 14.921333000529557
+        },
+        "Necrobinder": {
+          "count": 10,
+          "mean_ms": 15.004866814706475,
+          "median_ms": 14.625292009441182,
+          "min_ms": 13.040417048614472,
+          "max_ms": 17.641665996052325
+        }
+      }
+    },
+    "boundary_perturbation": {
+      "baseline_before_mean_ms": 14.331816578051075,
+      "baseline_after_mean_ms": 13.936220922041684,
+      "sync_mean_ms": 19.190887550939806,
+      "sync_minus_baseline_before_ms": 4.8590709728887305,
+      "sync_over_baseline_before": 1.339040828943507
+    }
+  },
+  "interpretation": [
+    "cProfile wall time at mx.eval includes graph execution and waiting, not a GPU-kernel attribution. Profiling adds overhead.",
+    "Separate module parameter-gradient probes use different loss/input boundaries and must not be added or interpreted as precise end-to-end percentages.",
+    "Input preparation/field encoding and Flow candidate graph construction are meaningful host-side work; whole-module runtime cannot establish SDPA as bottleneck.",
+    "Chunk256 gives about 9% shorter BC update in this bounded run; do not change default until gradient/isolation equivalence, joint update and memory are checked.",
+    "Inference tiny bypass gains are comparable to baseline drift; insufficient evidence to remove version protection.",
+    "No changes to tickets 13/14 adoption decisions; no GDN-2/MFA implementation."
+  ],
+  "compile_feasibility": {
+    "python_scalar": {
+      "trace_calls": 4,
+      "invocations": 5
+    },
+    "array_scalar": {
+      "trace_calls": 1,
+      "invocations": 5
+    },
+    "gdn_compiled_value_and_grad": {
+      "status": "complete",
+      "records": [
+        {
+          "length": 64,
+          "new_traces": 1,
+          "seconds": 5.761080999975093,
+          "loss": 1.0000361204147339,
+          "reference_loss": 1.0000361204147339,
+          "abs_loss_error": 0.0
+        },
+        {
+          "length": 64,
+          "new_traces": 0,
+          "seconds": 0.013768416014499962,
+          "loss": 0.9999853372573853,
+          "reference_loss": 0.9999853372573853,
+          "abs_loss_error": 0.0
+        },
+        {
+          "length": 128,
+          "new_traces": 1,
+          "seconds": 0.03637208300642669,
+          "loss": 0.9999663233757019,
+          "reference_loss": 0.9999663233757019,
+          "abs_loss_error": 0.0
+        },
+        {
+          "length": 64,
+          "new_traces": 0,
+          "seconds": 0.014796125004068017,
+          "loss": 1.0000181198120117,
+          "reference_loss": 1.0000181198120117,
+          "abs_loss_error": 0.0
+        }
+      ]
+    },
+    "whole_model_capture": {
+      "status": "failed",
+      "error": "ValueError: [eval] Attempting to eval an array during function transformations like compile or vmap is not allowed.,",
+      "note": "Current entry point, 2 real decisions, full dimensions."
+    },
+    "scope": "MLX 0.32.4, M4 Pro. Scalar test with 4 distinct times/5 calls. Full-size GDN 4 loops, BF16 inputs, parameter value_and_grad compile; new_traces counts Python tracing, not Metal compilation. Reference scalar loss equal, gradients materialized but not numerically compared. Whole-model attempt on 2 real decisions failed at eval; not a production implementation or speedup benchmark."
+  }
+}

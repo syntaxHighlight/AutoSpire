@@ -3,6 +3,7 @@
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import cast
 
 import mlx.core as mx
 import numpy as np
@@ -16,15 +17,22 @@ from game.observation import ProtocolError
 from policy.mlx_actions import ROLES, ActionSemantics
 from policy.mlx_attention import Attention, RMSNorm, TransformerBlock
 from policy.mlx_config import MLXPolicyConfig
-from policy.mlx_crystal import COORDINATE_ROLES, CrystalActions, coordinate_token, coordinate_value
+from policy.mlx_crystal import COORDINATE_ROLES, CrystalActions, coordinate_token
+from policy.mlx_execution import execute
+from policy.mlx_flow_inputs import CANCEL as CANCEL
+from policy.mlx_flow_inputs import END as END
+from policy.mlx_flow_inputs import PAD as PAD
+from policy.mlx_flow_inputs import SELECTED as SELECTED
+from policy.mlx_flow_inputs import SUBMIT as SUBMIT
+from policy.mlx_flow_inputs import UNSELECTED as UNSELECTED
+from policy.mlx_flow_inputs import (
+    FlowConditionArrays,
+    FlowLayoutArrays,
+    pack_flow_noise,
+    pack_flow_objects,
+    prepare_flow_layout,
+)
 from policy.mlx_precision import embedding_weight
-
-PAD = '<flow:pad>'
-END = '<flow:end>'
-UNSELECTED = '<set:unselected>'
-SELECTED = '<set:selected>'
-SUBMIT = '<set:submit>'
-CANCEL = '<set:cancel>'
 
 
 @dataclass(frozen=True)
@@ -212,6 +220,28 @@ class FlowNoise:
     target: mx.array
 
 
+@dataclass(frozen=True)
+class PreparedFlow:
+    """Graph-local conditions for one solve or training forward; never model state."""
+
+    lengths: tuple[int, ...]
+    candidates: mx.array
+    category_valid: mx.array
+    roles: mx.array
+    positions: mx.array
+    contexts: mx.array
+    cross_kv: tuple[mx.array, mx.array]
+    key_valid: mx.array
+    slot_valid: mx.array
+    slot_counts: mx.array
+    output_shape: tuple[int, int]
+
+    @property
+    def arrays(self) -> FlowConditionArrays:
+        return (self.candidates, self.category_valid, self.roles, self.positions, self.contexts,
+                *self.cross_kv, self.key_valid, self.slot_valid, self.slot_counts)
+
+
 def training_noise(layout: ActionLayout, action: tuple[str, ...], key: mx.array) -> FlowNoise:
     source_key, time_key, mixture_key = mx.random.split(key, 3)
     counts = mx.array([len(domain) for domain in layout.domains])
@@ -245,46 +275,32 @@ class FlowHead(Module):
 
     def candidates(self, layout: ActionLayout, objects: mx.array,
                    references: tuple[str, ...]) -> tuple[mx.array, mx.array]:
-        positions = {ref: index for index, ref in enumerate(references)}
-        projected = self.objects(objects)
-        capacity = max(map(len, layout.domains))
-        if layout.unordered:
-            mode = embedding_weight(self.operations)[ACTION_SYMBOLS.index('select_cards')]
-            set_rows = [mx.stack([mode + embedding_weight(self.selection_modes)[index]
-                              for index in range(len(layout.domains[0]))])]
-            if len(layout.domains[0]) < capacity:
-                set_rows[0] = mx.pad(set_rows[0], [(0, capacity - len(layout.domains[0])), (0, 0)])
-            set_rows.extend(projected[positions[ref]][None] + embedding_weight(self.binary)
-                        for ref in layout.candidate_references)
-            set_valid = [[True] * len(domain) + [False] * (capacity - len(domain))
-                     for domain in layout.domains]
-            return mx.stack(set_rows), mx.array(set_valid)
-        rows: list[mx.array] = []
-        valid: list[list[bool]] = []
-        for domain in layout.domains:
-            values = []
-            for token in domain:
-                if token in ACTION_SYMBOLS:
-                    values.append(embedding_weight(self.operations)[ACTION_SYMBOLS.index(token)])
-                elif token in (PAD, END):
-                    values.append(embedding_weight(self.specials)[(PAD, END).index(token)])
-                elif token in positions:
-                    values.append(projected[positions[token]])
-                else:
-                    role = layout.roles[len(rows)]
-                    coordinate = coordinate_value(token, role) if role in COORDINATE_ROLES else None
-                    if coordinate is None:
-                        raise ProtocolError('Flow candidate lacks an encoded current entity')
-                    if role == 'tool':
-                        values.append(embedding_weight(self.tools)[coordinate])
-                    else:
-                        number = mx.array(float(coordinate))
-                        values.append(self.coordinates(mx.stack([number / 10, mx.log1p(number), (number == 0).astype(mx.float32)])))
-            values.extend(mx.zeros_like(embedding_weight(self.specials)[0])
-                          for _ in range(capacity - len(domain)))
-            rows.append(mx.stack(values))
-            valid.append([True] * len(domain) + [False] * (capacity - len(domain)))
-        return mx.stack(rows), mx.array(valid)
+        inputs = prepare_flow_layout([references], [layout])
+        projected = self.objects(pack_flow_objects([objects], inputs[5].shape[1]))
+        candidates, valid = self._candidates(projected, inputs)
+        length, categories = len(layout.roles), max(map(len, layout.domains))
+        return candidates[0, :length, :categories], valid[0, :length, :categories]
+
+    def _candidates(self, projected: mx.array, inputs: FlowLayoutArrays
+                    ) -> tuple[mx.array, mx.array]:
+        """Gather runtime IDs from one differentiable bank, with no layout data."""
+        source, addition, valid, _, _, _, numbers, _ = inputs
+        batch, slots, categories = source.shape
+        width = projected.shape[-1]
+        tables = mx.concatenate([mx.zeros((1, width), dtype=projected.dtype),
+            embedding_weight(self.operations), embedding_weight(self.specials),
+            embedding_weight(self.binary), embedding_weight(self.selection_modes),
+            embedding_weight(self.tools)])
+        coordinates = self.coordinates(mx.stack([
+            numbers / 10, mx.log1p(numbers), (numbers == 0).astype(mx.float32)], axis=-1))
+        bank = mx.concatenate([mx.broadcast_to(tables[None], (batch, *tables.shape)),
+                               projected, coordinates], axis=1)
+
+        def gather(indices: mx.array) -> mx.array:
+            values = mx.take_along_axis(bank, indices.reshape(batch, -1, 1), axis=1)
+            return values.reshape(batch, slots, categories, width)
+
+        return gather(source) + gather(addition), valid
 
     def __call__(self, state: mx.array, objects: mx.array, references: tuple[str, ...],
                  layout: ActionLayout, noisy: mx.array, time: mx.array) -> mx.array:
@@ -294,56 +310,78 @@ class FlowHead(Module):
                       references: Sequence[tuple[str, ...]], layouts: Sequence[ActionLayout],
                       noisy: Sequence[mx.array], times: Sequence[mx.array], *, padding: int = 0
                       ) -> mx.array:
-        """One masked SDPA batch; candidate padding is never an action category."""
-        if not layouts or not (len(states) == len(objects) == len(references)
-                               == len(layouts) == len(noisy) == len(times)):
-            raise ValueError('Flow forward requires a nonempty matching batch')
-        if type(padding) is not int or padding < 0:
-            raise ValueError('Flow padding must be nonnegative')
-        slots = max(len(layout.roles) for layout in layouts) + padding
-        categories = max(max(map(len, layout.domains)) for layout in layouts)
-        keys_length = max(len(row) for row in objects) + 1 + padding
-        width = self.roles.weight.shape[-1]
-        candidate_rows = []
-        category_masks = []
-        inputs = []
-        key_rows = []
-        key_masks = []
-        slot_masks = []
+        """Training and ordinary inference share the prepared endpoint core."""
+        prepared = self.prepare_batch(states, objects, references, layouts, padding=padding)
+        return self.forward_prepared(prepared, noisy, times)
+
+    def prepare_batch(self, states: Sequence[mx.array], objects: Sequence[mx.array],
+                      references: Sequence[tuple[str, ...]], layouts: Sequence[ActionLayout], *,
+                      padding: int = 0) -> PreparedFlow:
+        """Lower CPU layout first, then project static conditions in an array core."""
+        if not layouts or not (len(states) == len(objects) == len(references) == len(layouts)):
+            raise ValueError('Flow preparation requires a nonempty matching batch')
+        if any(entities.shape[0] != len(refs)
+               for entities, refs in zip(objects, references, strict=True)):
+            raise ProtocolError('Flow current entity tensor does not match its references')
+        inputs = prepare_flow_layout(references, layouts, padding=padding)
+        conditions = cast(FlowConditionArrays, execute(self, 'flow', 'prepare_arrays',
+            mx.stack(list(states)), pack_flow_objects(objects, inputs[5].shape[1]), inputs))
+        output_shape = (max(len(layout.roles) for layout in layouts) + padding,
+                        max(max(map(len, layout.domains)) for layout in layouts))
+        return PreparedFlow(tuple(len(layout.roles) for layout in layouts), *conditions[:5],
+                            (conditions[5], conditions[6]), *conditions[7:], output_shape)
+
+    def prepare_arrays(self, states: mx.array, objects: mx.array, inputs: FlowLayoutArrays
+                       ) -> FlowConditionArrays:
+        """Pure array static conditioning, also called inside the global model graph."""
+        _, _, _, role_ids, slot_valid, entity_valid, _, ordered = inputs
+        projected = self.objects(objects)
+        candidates, category_valid = self._candidates(projected, inputs)
+        slots, width = candidates.shape[1], candidates.shape[-1]
         positions = mx.arange(slots)[:, None]
         frequencies = mx.exp(-math.log(10000.) * mx.arange(0, width, 2) / width)
         angles = positions * frequencies[None]
         order = mx.stack([mx.sin(angles), mx.cos(angles)], axis=-1).reshape(slots, -1)[:, :width]
-        for state, entities, refs, layout, current, time in zip(
-                states, objects, references, layouts, noisy, times, strict=True):
-            candidates, valid = self.candidates(layout, entities, refs)
-            length, capacity = candidates.shape[:2]
-            if current.shape != (length,):
-                raise ProtocolError('Flow noise does not match its complete action layout')
-            selected = mx.take_along_axis(candidates, current[:, None, None], axis=1).squeeze(1)
-            role_ids = mx.array([ROLES.index(role) for role in layout.roles])
-            time_input = mx.stack([time, mx.sin(math.pi * time), mx.cos(math.pi * time)])
-            context = self.context(state)
-            values = (selected + self.roles(role_ids)
-                      + (0 if layout.unordered else order[:length].astype(selected.dtype))
-                      + self.time_output(silu(self.time_input(time_input))) + context)
-            inputs.append(mx.pad(values, [(0, slots - length), (0, 0)]))
-            candidate_rows.append(mx.pad(candidates, [(0, slots - length),
-                                                     (0, categories - capacity), (0, 0)]))
-            category_masks.append(mx.pad(valid, [(0, slots - length), (0, categories - capacity)]))
-            keys = mx.concatenate([context[None], self.objects(entities)], axis=0)
-            key_rows.append(mx.pad(keys, [(0, keys_length - len(keys)), (0, 0)]))
-            key_masks.append(mx.arange(keys_length) < len(keys))
-            slot_masks.append(mx.arange(slots) < length)
-        values = mx.stack(inputs)
-        slot_valid = mx.stack(slot_masks)
-        values = values + self.cross(values, mx.stack(key_rows), key_valid=mx.stack(key_masks),
-                                     query_valid=slot_valid)
+        position_rows = mx.where(ordered[:, None, None], order[None], 0).astype(candidates.dtype)
+        contexts = self.context(states)
+        keys = mx.concatenate([contexts[:, None], projected], axis=1)
+        cross_key, cross_value = self.cross.project_kv(keys)
+        key_valid = mx.concatenate([mx.ones((states.shape[0], 1), dtype=mx.bool_), entity_valid],
+                                   axis=1)
+        return (candidates, category_valid, self.roles(role_ids), position_rows, contexts,
+                cross_key, cross_value, key_valid, slot_valid, mx.sum(slot_valid, axis=-1))
+
+    def forward_arrays(self, states: mx.array, objects: mx.array, inputs: FlowLayoutArrays,
+                       noisy: mx.array, times: mx.array) -> mx.array:
+        """Pure array complete Flow forward for outer compiled training methods."""
+        return self.endpoint_arrays(self.prepare_arrays(states, objects, inputs), noisy, times)
+
+    def forward_prepared(self, prepared: PreparedFlow, noisy: Sequence[mx.array],
+                         times: Sequence[mx.array]) -> mx.array:
+        """Evaluate only changing slot states and time against prepared conditions."""
+        current, time = pack_flow_noise(noisy, times, prepared.lengths,
+                                        prepared.candidates.shape[1])
+        logits = cast(mx.array, execute(self, 'flow', 'endpoint_arrays', prepared.arrays,
+                                       current, time))
+        return logits[:, :prepared.output_shape[0], :prepared.output_shape[1]]
+
+    def endpoint_arrays(self, prepared: FlowConditionArrays, noisy: mx.array,
+                        times: mx.array) -> mx.array:
+        """Pure array dynamic endpoint; all sample content is an explicit argument."""
+        (candidates, category_valid, roles, positions, contexts, cross_key, cross_value,
+         key_valid, slot_valid, _) = prepared
+        time_input = mx.stack([times, mx.sin(math.pi * times), mx.cos(math.pi * times)], axis=-1)
+        time_rows = self.time_output(silu(self.time_input(time_input)))
+        selected = mx.take_along_axis(candidates, noisy[:, :, None, None], axis=2).squeeze(2)
+        values = selected + roles + positions + time_rows[:, None] + contexts[:, None]
+        values = mx.where(slot_valid[:, :, None], values, 0)
+        values = values + self.cross.attend(values, (cross_key, cross_value), key_valid=key_valid,
+                                            query_valid=slot_valid)
         for layer in self.layers:
             values = layer(values, valid=slot_valid)
-        logits = mx.sum(self.output(self.norm(values))[:, :, None, :]
-                        * mx.stack(candidate_rows), axis=-1) / width ** .5
-        return mx.where(mx.stack(category_masks), logits.astype(mx.float32), -float('inf'))
+        logits = mx.sum(self.output(self.norm(values))[:, :, None, :] * candidates,
+                        axis=-1) / candidates.shape[-1] ** .5
+        return mx.where(category_valid, logits.astype(mx.float32), -float('inf'))
 
 
 def endpoint_loss(logits: mx.array, target: mx.array, layout: ActionLayout | None = None) -> mx.array:

@@ -53,10 +53,20 @@ class Attention(Module):
     def __call__(self, queries: mx.array, keys: mx.array, *,
                  key_valid: mx.array | None = None,
                  query_valid: mx.array | None = None) -> mx.array:
-        def split(value: mx.array) -> mx.array:
-            return value.reshape(value.shape[0], value.shape[1], self.heads, -1).transpose(0, 2, 1, 3)
+        return self.attend(queries, self.project_kv(keys), key_valid=key_valid,
+                           query_valid=query_valid)
 
-        result = attention(split(self.query(queries)), split(self.key(keys)), split(self.value(keys)),
+    def _split(self, value: mx.array) -> mx.array:
+        return value.reshape(value.shape[0], value.shape[1], self.heads, -1).transpose(0, 2, 1, 3)
+
+    def project_kv(self, keys: mx.array) -> tuple[mx.array, mx.array]:
+        """Project static keys once, retaining their differentiable graph."""
+        return self._split(self.key(keys)), self._split(self.value(keys))
+
+    def attend(self, queries: mx.array, kv: tuple[mx.array, mx.array], *,
+               key_valid: mx.array | None = None,
+               query_valid: mx.array | None = None) -> mx.array:
+        result = attention(self._split(self.query(queries)), *kv,
                            key_valid=key_valid, query_valid=query_valid)
         result = result.transpose(0, 2, 1, 3).reshape(queries.shape)
         return self.output(result)

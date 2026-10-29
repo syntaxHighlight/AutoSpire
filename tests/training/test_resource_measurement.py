@@ -150,7 +150,8 @@ def test_real_mlx_updates_write_statistics_without_weights_and_separate_memory_p
     assert report['measured_policy_parameters'] < report['full_online_parameters'] == report['total_parameters']
     assert report['optimizer_parameter_scope'] == 'online.policy'
     assert sum(group['parameters'] for group in report['optimizers']) == report['trainable_parameters']
-    assert report['backend'] == 'mlx' and report['compile']['graph_captured'] is False
+    assert report['backend'] == 'mlx' and report['compile']['mode'] == 'off'
+    assert report['compile']['kernels'] == []
     assert measured['index'] == 1 and measured['trace_tokens'] == measured['trace_positions'] == 3
     assert measured['decisions'] == measured['effective_actions'] == 2
     assert measured['seconds'] == measured['timing']['seconds_median']

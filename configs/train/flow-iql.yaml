@@ -8,7 +8,7 @@ data:
   validation_fraction: 0.05
   split_seed: 42
 output:
-  directory: .local/training/query-scene-interleaved-flow-mlx-v1
+  directory: .local/training/query-scene-interleaved-flow-mlx-v2
 model:
   scene:
     width: 192
@@ -23,7 +23,7 @@ model:
     width: 192
     heads: 8
     layers: 2
-    steps: 16
+    steps: 8
     beam_width: 32
   limits:
     decisions: 32768 # 决策覆盖上限；T 个决策对应 2T−1 个 Trace 位置。
@@ -39,8 +39,9 @@ runtime:
     max_scenes: 32
     max_entity_slots: 8192
   compile:
-    # 仅允许显式 mx.compile 变换；不表示模型已编译，不提供旧 AOT 磁盘缓存。
-    enabled: true
+    # off / modules / global；global 统一编译模型数值图，状态提交留在图外。
+    mode: 'off'
+    modules: scene,trace,flow # 仅 modules 模式使用；复用进程内编译缓存。
   gdn:
     chunk_size: 64 # 与 MLX 轨迹更新默认一致；只分块，不截断历史。
   recompute: true

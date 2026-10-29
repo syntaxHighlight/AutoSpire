@@ -3,7 +3,7 @@
 import argparse
 import json
 import random
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import mlx.core as mx
@@ -48,7 +48,7 @@ def fixture(directory: Path, *, mc_epochs: int = 1) -> tuple[argparse.Namespace,
     settings = {
         'data.dataset': str(directory), 'data.catalog': '""', 'data.transitions': str(sidecar),
         'output.directory': str(directory / 'baseline'), 'runtime.device': 'gpu',
-        'runtime.precision': 'fp32', 'runtime.compile.enabled': 'true',
+        'runtime.precision': 'fp32', 'runtime.compile.mode': 'off',
         'model.scene.width': '16', 'model.scene.heads': '2', 'model.scene.summary_queries': '2',
         'model.scene.query_layers': '1', 'model.trace.width': '32', 'model.trace.layers': '1',
         'model.trace.repeats': '1', 'model.flow.width': '16', 'model.flow.heads': '2',
@@ -250,6 +250,36 @@ def test_changed_data_identity_and_old_checkpoint_are_rejected_without_overwrite
     with pytest.raises(ValueError, match='MLX checkpoint'):
         load_checkpoint(old)
     assert old.read_bytes() == b'old Torch checkpoint'
+
+
+@pytest.mark.parametrize('identity', ['model_version', 'schema'])
+def test_evaluation_rejects_old_model_identity_before_runtime_initialization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, identity: str,
+) -> None:
+    import training.flow_iql_validation as validation
+    from policy.contracts import schema_fingerprint
+    from policy.mlx_config import MODEL_VERSION
+    from training.flow_iql_checkpoint import WORKFLOW_VERSION
+    from training.model_setup import model_config
+
+    args, inputs = fixture(tmp_path)
+    signature: dict[str, object] = dict(
+        dataset=inputs.fingerprint, model=asdict(model_config(args)),
+        vocabulary=inputs.vocabulary.fingerprint(), model_version=MODEL_VERSION,
+        schema=schema_fingerprint(),
+    )
+    signature[identity] = 'query-scene-interleaved-flow-mlx-v1' if identity == 'model_version' else 'old-schema'
+
+    def old_checkpoint(path: Path) -> dict[str, object]:
+        return dict(version=WORKFLOW_VERSION, signature=signature)
+
+    def unexpected_runtime(options: argparse.Namespace) -> None:
+        pytest.fail('incompatible identity must be rejected before GPU/model initialization')
+
+    monkeypatch.setattr(validation, 'load_checkpoint', old_checkpoint)
+    monkeypatch.setattr(validation, 'initialize_runtime', unexpected_runtime)
+    with pytest.raises(ValueError, match='data/model identity'):
+        validation.evaluate_checkpoint(args, inputs, TrainingUI())
 
 
 @pytest.mark.parametrize('stage', ['bc', 'mc', 'joint'])

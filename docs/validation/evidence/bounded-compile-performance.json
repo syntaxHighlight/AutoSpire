@@ -1,0 +1,4484 @@
+{
+  "date": "2026-10-29",
+  "scope": "Synchronized full optimizer updates on repeated real short/long trajectories, random initialization, BF16; no formal training or game-quality claim. One cold, three warm timed updates, separate fifth memory diagnostic update per fresh process. All cases serialized.",
+  "source_note": "Hashes captured after matrix; dead unused whole-trajectory methods and unused bucketed parameter removed during matrix; executed numerical routines unchanged.",
+  "sources": [
+    "https://github.com/ml-explore/mlx/blob/v0.32.4/docs/src/usage/compile.rst",
+    "https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/tuner/trainer.py"
+  ],
+  "source_sha256": {
+    "src/policy/mlx_bounded.py": "7eec6b3f664eaf12124fe1a2a6573623191e2f67af27543792167ba6e7de0993",
+    "src/policy/mlx_execution.py": "b6a5614eb12e5fd3bc5924ce973d23dfadca826f99c256fe5fe7b5a9e4e99528",
+    "src/policy/mlx_policy_arrays.py": "29868bed3e3470a367f1634d9d3780d692c3ff4fa958a439589155f2535c1f55",
+    "src/policy/mlx_model.py": "1931b21dc069a0d34b952efa18602cd3c638eaa98165841cb1e136b37bd59169",
+    "src/policy/flow_iql.py": "ba705bdc9e8881977378ea530bdd211aedb0c7ce769215c3be34fa0d0d6181f3",
+    "src/training/mlx_learning.py": "42efd8eae5fbefa552a4d322e78906465fed30b8a58103354ae4f1628429a2de",
+    "src/training/flow_iql_learning.py": "0fa51cd067e0618f49aca098eef9943808f6f79a5f97646553b16a56c616717b",
+    "tests/policy/test_mlx_bounded.py": "67285b0ec813389374ae98ba38c87eb0193fed4f5e40aecdd2b00375d607cd70",
+    "tests/training/test_mlx_global_update.py": "e5fa1eca1207eeed14a052b87b2b13586081a29abc5e21255f6da8160d752d4c"
+  },
+  "selection": {
+    "dataset": "/Users/unlikely/projects/AutoSpire/.local/data/replay-traces-merged-20261026",
+    "fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+    "vocabulary": "ef7375b2c83ce5d0657f05507ed0face7ddca2b77878db5f9b8ecae662ecbce7",
+    "sidecar_sha256": "7ce5ba7a699487d3d9ecb5c06638d900b4fc8e670bc6c1bbcfd5cd9942d14266",
+    "cohorts": [
+      {
+        "label": "short",
+        "index": 3205,
+        "run_hash": "b42c42c5977a89fc",
+        "entry_identity": "da28faca92e46dfcfb5e239c70c747b95e728f5ed8f4a9a66ff836c870498b0c",
+        "entry_sha256": "6880e56530f4edce0102fff5e520f3b6be3eac465eab4c2c4408449e91f15cc7",
+        "decisions": 44,
+        "records": 45,
+        "td_valid": 44,
+        "mc_closed": true,
+        "scene_types": [
+          "card_reward",
+          "combat_play",
+          "event_choice",
+          "map_select",
+          "reward_screen"
+        ],
+        "bundle_sha256": "3c2af63b2a673fd35558bef0a7aaf04abb279d8a38343c9e6d68d57fa504217e",
+        "bundle_bytes": 1375271,
+        "source_row": {
+          "ascension": 0,
+          "build_id": "v0.111.0",
+          "character": "IRONCLAD",
+          "package": "/Users/unlikely/projects/AutoSpire/.local/data/replay/sql-incremental-20261026/packages/b42c42c5977a89fc/3f7a5edd37dd2d3a68e731e0637718598610c758fabb137e504cd9e93b42481c.json",
+          "player_group": "c04e9532347ff30b616e14a222cbae68bdc00008b3e38ac9f1a15507cb937d68",
+          "run_hash": "b42c42c5977a89fc",
+          "seed": "ZQWYZPK87PF5",
+          "seed_hash": "8bcb3037c72e527ef7da955c349de5c148af9573823501aa7b28bfd885e970cd",
+          "source": {
+            "ascension": 0,
+            "build_id": "v0.111.0",
+            "build_id_full": "v0.111.0+41cef1ea",
+            "character": "IRONCLAD",
+            "floors_reached": 4,
+            "game_mode": "standard",
+            "modifiers": [],
+            "mods": [
+              {
+                "affects_gameplay": false,
+                "id": "BaseLib",
+                "source": "steamworkshop",
+                "version": "v3.4.7"
+              },
+              {
+                "affects_gameplay": false,
+                "id": "SpireCodex",
+                "source": "steamworkshop",
+                "version": "v1.2.1"
+              }
+            ],
+            "path": "/Users/unlikely/projects/AutoSpire/.local/data/replays-v7/acquisition.sqlite3",
+            "player_token": "6d7a3bd11d252f6a",
+            "replay_version": 7,
+            "run_hash": "b42c42c5977a89fc",
+            "sha256": "2ea2375faf308e91e44d50e74e7b7ac9876ea2cb19941ed195e9b8359f8aa414",
+            "storage": "sqlite",
+            "submitted_at": "2026-10-24T11:22:31.425000",
+            "was_abandoned": 0,
+            "win": 0
+          }
+        }
+      },
+      {
+        "label": "long",
+        "index": 1289,
+        "run_hash": "48f30ab8014c1539",
+        "entry_identity": "388055c11fc47b9dfdd2d1828b58e4951ec79c375cd809989d85789e80b7e7c2",
+        "entry_sha256": "d4955ac9f3341408a18300e4812232be3588c747439bd19f70a4046c18ea5d98",
+        "decisions": 1394,
+        "records": 1395,
+        "td_valid": 1394,
+        "mc_closed": true,
+        "scene_types": [
+          "card_reward",
+          "card_select",
+          "combat_play",
+          "event_choice",
+          "map_select",
+          "rest_site",
+          "reward_screen",
+          "shop"
+        ],
+        "bundle_sha256": "ee016176ce2e1d18fd25965837c63b31547aa92b67df5bb40704993e10857601",
+        "bundle_bytes": 59678871,
+        "source_row": {
+          "ascension": 10,
+          "build_id": "v0.111.0",
+          "character": "REGENT",
+          "package": "/Users/unlikely/projects/AutoSpire/.local/data/replay/sql-incremental-20261026/packages/48f30ab8014c1539/d76bcdcf46dce424fae29f834c56dba00ae034bb263743a196fbe1d40ddf5f48.json",
+          "player_group": "862559b2f9e4eb88fb6bbcd0d15f88902aaf5f35c28281f9c39bb38ec89c8964",
+          "run_hash": "48f30ab8014c1539",
+          "seed": "AMWSTKZAHXWB",
+          "seed_hash": "01bffaec653af1807e8fcba287ed47cd7ddff3b5255b8a1de89b244cf6aa510c",
+          "source": {
+            "ascension": 10,
+            "build_id": "v0.111.0",
+            "build_id_full": "v0.111.0+41cef1ea",
+            "character": "REGENT",
+            "floors_reached": 49,
+            "game_mode": "standard",
+            "modifiers": [],
+            "mods": [
+              {
+                "affects_gameplay": false,
+                "id": "BetterSpire2Lite",
+                "source": "steamworkshop",
+                "version": "v1.83.10"
+              },
+              {
+                "affects_gameplay": false,
+                "id": "UnifiedSavePath",
+                "source": "modsdirectory",
+                "version": "1.0.1"
+              },
+              {
+                "affects_gameplay": false,
+                "id": "BaseLib",
+                "source": "steamworkshop",
+                "version": "v3.4.7"
+              },
+              {
+                "affects_gameplay": false,
+                "id": "intentgraph2",
+                "source": "steamworkshop",
+                "version": "1.6.0"
+              },
+              {
+                "affects_gameplay": false,
+                "id": "MintySpire2",
+                "source": "steamworkshop",
+                "version": "v1.2.0"
+              },
+              {
+                "affects_gameplay": false,
+                "id": "SpireCodex",
+                "source": "steamworkshop",
+                "version": "v1.2.1"
+              },
+              {
+                "affects_gameplay": false,
+                "id": "DeckStats",
+                "source": "steamworkshop",
+                "version": "v1.1.0"
+              },
+              {
+                "affects_gameplay": false,
+                "id": "WinrateTracker",
+                "source": "steamworkshop",
+                "version": "v1.6.0"
+              },
+              {
+                "affects_gameplay": false,
+                "id": "PathingPlus",
+                "source": "steamworkshop",
+                "version": "v1.7.0"
+              },
+              {
+                "affects_gameplay": false,
+                "id": "Booba-Necrobinder-Mod",
+                "source": "steamworkshop",
+                "version": "v1.0.7"
+              },
+              {
+                "affects_gameplay": false,
+                "id": "NecrobinderFix",
+                "source": "steamworkshop",
+                "version": "v1.0.0"
+              }
+            ],
+            "path": "/Users/unlikely/projects/AutoSpire/.local/data/replays-v7/acquisition.sqlite3",
+            "player_token": "a0c3730de6b3cdeb",
+            "replay_version": 7,
+            "run_hash": "48f30ab8014c1539",
+            "sha256": "9fe90334e21182d373fe647dcd670ead791fc4e1ea90396bceb074df059280da",
+            "storage": "sqlite",
+            "submitted_at": "2026-10-24T14:14:44.703000",
+            "was_abandoned": 0,
+            "win": 1
+          }
+        }
+      }
+    ]
+  },
+  "cases": {
+    "final-long-bc-off": {
+      "result": {
+        "name": "final-long-bc-off",
+        "kind": "update",
+        "mode": "off",
+        "modules": "scene,trace,flow",
+        "stage": "bc",
+        "cohort": "long",
+        "status": "complete",
+        "pid": 56376,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "off",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 1289,
+        "run_hash": "48f30ab8014c1539",
+        "decisions": 1394,
+        "records": 1395,
+        "real_trace_positions": 2787,
+        "numerical_trace_positions": 2787,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 7.840577791999749,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            6.363967625000441,
+            6.2707790000004024,
+            6.017885875000502
+          ],
+          "seconds_median": 6.2707790000004024,
+          "seconds_min": 6.017885875000502,
+          "seconds_max": 6.363967625000441,
+          "steady_samples_seconds": [
+            6.363967625000441,
+            6.2707790000004024,
+            6.017885875000502
+          ],
+          "steady_seconds_median": 6.2707790000004024,
+          "steady_seconds_min": 6.017885875000502,
+          "steady_seconds_max": 6.363967625000441,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "flow_sum": 1151.896484375,
+          "unweighted_flow_sum": 1151.896484375,
+          "denoising_endpoint_correct_slots": 3408.0,
+          "denoising_endpoint_correct_actions": 505.0,
+          "denoising_endpoint_slots": 4775.0,
+          "denoising_endpoint_actions": 1394.0,
+          "flow_count": 1394.0,
+          "q_count": 0.0,
+          "v_count": 0.0,
+          "grad_norm": 1.2327967882156372,
+          "shared_grad_norm": 1.0860906839370728,
+          "trace_positions": 2787.0,
+          "trajectories": 1.0,
+          "scenes": 1394.0,
+          "decisions": 1394.0,
+          "candidate_states": 17063.0,
+          "updated": 1.0,
+          "q_loss": 0.0,
+          "v_loss": 0.0,
+          "flow_loss": 0.826324594243185,
+          "unweighted_flow_loss": 0.826324594243185,
+          "denoising_endpoint_slot_accuracy": 0.7137172774869109,
+          "denoising_endpoint_action_accuracy": 0.36226685796269725,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "off",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": null,
+        "memory": {
+          "resources/process_peak_rss_bytes": 1168211968.0,
+          "resources/process_current_rss_bytes": 1067827200.0,
+          "resources/process_physical_footprint_bytes": 3563934856.0,
+          "resources/mlx_active_bytes": 162564484.0,
+          "resources/mlx_cache_bytes": 2147741890.0,
+          "resources/mlx_peak_active_bytes": 12143368384.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 33.43239695900047,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 1168031744,
+          "sampled_peak_footprint_bytes": 13456725824,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-long-bc-off",
+            "--cohort",
+            "long",
+            "--mode",
+            "off",
+            "--stage",
+            "bc",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      },
+      "supervisor": {
+        "name": "final-long-bc-off",
+        "kind": "update",
+        "mode": "off",
+        "modules": "scene,trace,flow",
+        "stage": "bc",
+        "cohort": "long",
+        "status": "complete",
+        "pid": 56376,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "off",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 1289,
+        "run_hash": "48f30ab8014c1539",
+        "decisions": 1394,
+        "records": 1395,
+        "real_trace_positions": 2787,
+        "numerical_trace_positions": 2787,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 7.840577791999749,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            6.363967625000441,
+            6.2707790000004024,
+            6.017885875000502
+          ],
+          "seconds_median": 6.2707790000004024,
+          "seconds_min": 6.017885875000502,
+          "seconds_max": 6.363967625000441,
+          "steady_samples_seconds": [
+            6.363967625000441,
+            6.2707790000004024,
+            6.017885875000502
+          ],
+          "steady_seconds_median": 6.2707790000004024,
+          "steady_seconds_min": 6.017885875000502,
+          "steady_seconds_max": 6.363967625000441,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "flow_sum": 1151.896484375,
+          "unweighted_flow_sum": 1151.896484375,
+          "denoising_endpoint_correct_slots": 3408.0,
+          "denoising_endpoint_correct_actions": 505.0,
+          "denoising_endpoint_slots": 4775.0,
+          "denoising_endpoint_actions": 1394.0,
+          "flow_count": 1394.0,
+          "q_count": 0.0,
+          "v_count": 0.0,
+          "grad_norm": 1.2327967882156372,
+          "shared_grad_norm": 1.0860906839370728,
+          "trace_positions": 2787.0,
+          "trajectories": 1.0,
+          "scenes": 1394.0,
+          "decisions": 1394.0,
+          "candidate_states": 17063.0,
+          "updated": 1.0,
+          "q_loss": 0.0,
+          "v_loss": 0.0,
+          "flow_loss": 0.826324594243185,
+          "unweighted_flow_loss": 0.826324594243185,
+          "denoising_endpoint_slot_accuracy": 0.7137172774869109,
+          "denoising_endpoint_action_accuracy": 0.36226685796269725,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "off",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": null,
+        "memory": {
+          "resources/process_peak_rss_bytes": 1168211968.0,
+          "resources/process_current_rss_bytes": 1067827200.0,
+          "resources/process_physical_footprint_bytes": 3563934856.0,
+          "resources/mlx_active_bytes": 162564484.0,
+          "resources/mlx_cache_bytes": 2147741890.0,
+          "resources/mlx_peak_active_bytes": 12143368384.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 33.43239695900047,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 1168031744,
+          "sampled_peak_footprint_bytes": 13456725824,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-long-bc-off",
+            "--cohort",
+            "long",
+            "--mode",
+            "off",
+            "--stage",
+            "bc",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      }
+    },
+    "final-long-bc-global": {
+      "result": {
+        "name": "final-long-bc-global",
+        "kind": "update",
+        "mode": "global",
+        "modules": "scene,trace,flow",
+        "stage": "bc",
+        "cohort": "long",
+        "status": "complete",
+        "pid": 56565,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "global",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 1289,
+        "run_hash": "48f30ab8014c1539",
+        "decisions": 1394,
+        "records": 1395,
+        "real_trace_positions": 2787,
+        "numerical_trace_positions": 2787,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 4.587217624999539,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            3.598741333000362,
+            3.3263627080013976,
+            3.4333645410006284
+          ],
+          "seconds_median": 3.4333645410006284,
+          "seconds_min": 3.3263627080013976,
+          "seconds_max": 3.598741333000362,
+          "steady_samples_seconds": [
+            3.598741333000362,
+            3.3263627080013976,
+            3.4333645410006284
+          ],
+          "steady_seconds_median": 3.4333645410006284,
+          "steady_seconds_min": 3.3263627080013976,
+          "steady_seconds_max": 3.598741333000362,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "flow_sum": 1152.001220703125,
+          "unweighted_flow_sum": 1152.001220703125,
+          "denoising_endpoint_correct_slots": 3406.0,
+          "denoising_endpoint_correct_actions": 502.0,
+          "denoising_endpoint_slots": 4775.0,
+          "denoising_endpoint_actions": 1394.0,
+          "flow_count": 1394.0,
+          "q_count": 0.0,
+          "v_count": 0.0,
+          "grad_norm": 1.2323085069656372,
+          "shared_grad_norm": 1.0853872299194336,
+          "trace_positions": 2787.0,
+          "trajectories": 1.0,
+          "scenes": 1394.0,
+          "decisions": 1394.0,
+          "candidate_states": 17063.0,
+          "updated": 1.0,
+          "q_loss": 0.0,
+          "v_loss": 0.0,
+          "flow_loss": 0.8263997279075502,
+          "unweighted_flow_loss": 0.8263997279075502,
+          "denoising_endpoint_slot_accuracy": 0.7132984293193717,
+          "denoising_endpoint_action_accuracy": 0.3601147776183644,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 176,
+              "traces": 44,
+              "trace_seconds": 0.08136487299816508
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 176,
+              "traces": 1,
+              "trace_seconds": 0.0006739999989804346
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/forward",
+              "calls": 228,
+              "traces": 25,
+              "trace_seconds": 0.009615002005375572
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/vjp",
+              "calls": 228,
+              "traces": 25,
+              "trace_seconds": 0.01572158000089985
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/vjp",
+              "calls": 176,
+              "traces": 1,
+              "trace_seconds": 0.0012610410012712236
+            },
+            {
+              "scope": "scene",
+              "method": "bounded_scene/vjp",
+              "calls": 176,
+              "traces": 44,
+              "trace_seconds": 0.1554139159998158
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": null,
+        "memory": {
+          "resources/process_peak_rss_bytes": 923926528.0,
+          "resources/process_current_rss_bytes": 807550976.0,
+          "resources/process_physical_footprint_bytes": 3051521848.0,
+          "resources/mlx_active_bytes": 162633373.0,
+          "resources/mlx_cache_bytes": 2160336150.0,
+          "resources/mlx_peak_active_bytes": 1407289251.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 20.1426836669998,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 923664384,
+          "sampled_peak_footprint_bytes": 3585312664,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-long-bc-global",
+            "--cohort",
+            "long",
+            "--mode",
+            "global",
+            "--stage",
+            "bc",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      },
+      "supervisor": {
+        "name": "final-long-bc-global",
+        "kind": "update",
+        "mode": "global",
+        "modules": "scene,trace,flow",
+        "stage": "bc",
+        "cohort": "long",
+        "status": "complete",
+        "pid": 56565,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "global",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 1289,
+        "run_hash": "48f30ab8014c1539",
+        "decisions": 1394,
+        "records": 1395,
+        "real_trace_positions": 2787,
+        "numerical_trace_positions": 2787,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 4.587217624999539,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            3.598741333000362,
+            3.3263627080013976,
+            3.4333645410006284
+          ],
+          "seconds_median": 3.4333645410006284,
+          "seconds_min": 3.3263627080013976,
+          "seconds_max": 3.598741333000362,
+          "steady_samples_seconds": [
+            3.598741333000362,
+            3.3263627080013976,
+            3.4333645410006284
+          ],
+          "steady_seconds_median": 3.4333645410006284,
+          "steady_seconds_min": 3.3263627080013976,
+          "steady_seconds_max": 3.598741333000362,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "flow_sum": 1152.001220703125,
+          "unweighted_flow_sum": 1152.001220703125,
+          "denoising_endpoint_correct_slots": 3406.0,
+          "denoising_endpoint_correct_actions": 502.0,
+          "denoising_endpoint_slots": 4775.0,
+          "denoising_endpoint_actions": 1394.0,
+          "flow_count": 1394.0,
+          "q_count": 0.0,
+          "v_count": 0.0,
+          "grad_norm": 1.2323085069656372,
+          "shared_grad_norm": 1.0853872299194336,
+          "trace_positions": 2787.0,
+          "trajectories": 1.0,
+          "scenes": 1394.0,
+          "decisions": 1394.0,
+          "candidate_states": 17063.0,
+          "updated": 1.0,
+          "q_loss": 0.0,
+          "v_loss": 0.0,
+          "flow_loss": 0.8263997279075502,
+          "unweighted_flow_loss": 0.8263997279075502,
+          "denoising_endpoint_slot_accuracy": 0.7132984293193717,
+          "denoising_endpoint_action_accuracy": 0.3601147776183644,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 176,
+              "traces": 44,
+              "trace_seconds": 0.08136487299816508
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 176,
+              "traces": 1,
+              "trace_seconds": 0.0006739999989804346
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/forward",
+              "calls": 228,
+              "traces": 25,
+              "trace_seconds": 0.009615002005375572
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/vjp",
+              "calls": 228,
+              "traces": 25,
+              "trace_seconds": 0.01572158000089985
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/vjp",
+              "calls": 176,
+              "traces": 1,
+              "trace_seconds": 0.0012610410012712236
+            },
+            {
+              "scope": "scene",
+              "method": "bounded_scene/vjp",
+              "calls": 176,
+              "traces": 44,
+              "trace_seconds": 0.1554139159998158
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": null,
+        "memory": {
+          "resources/process_peak_rss_bytes": 923926528.0,
+          "resources/process_current_rss_bytes": 807550976.0,
+          "resources/process_physical_footprint_bytes": 3051521848.0,
+          "resources/mlx_active_bytes": 162633373.0,
+          "resources/mlx_cache_bytes": 2160336150.0,
+          "resources/mlx_peak_active_bytes": 1407289251.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 20.1426836669998,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 923664384,
+          "sampled_peak_footprint_bytes": 3585312664,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-long-bc-global",
+            "--cohort",
+            "long",
+            "--mode",
+            "global",
+            "--stage",
+            "bc",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      }
+    },
+    "final-long-joint-off": {
+      "result": {
+        "name": "final-long-joint-off",
+        "kind": "update",
+        "mode": "off",
+        "modules": "scene,trace,flow",
+        "stage": "joint",
+        "cohort": "long",
+        "status": "complete",
+        "pid": 56712,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "off",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 1289,
+        "run_hash": "48f30ab8014c1539",
+        "decisions": 1394,
+        "records": 1395,
+        "real_trace_positions": 2787,
+        "numerical_trace_positions": 2787,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 7.22563616700063,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            6.563047292000192,
+            6.383499125000526,
+            7.402832875000968
+          ],
+          "seconds_median": 6.563047292000192,
+          "seconds_min": 6.383499125000526,
+          "seconds_max": 7.402832875000968,
+          "steady_samples_seconds": [
+            6.563047292000192,
+            6.383499125000526,
+            7.402832875000968
+          ],
+          "steady_seconds_median": 6.563047292000192,
+          "steady_seconds_min": 6.383499125000526,
+          "steady_seconds_max": 7.402832875000968,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "weight_sum": 897.2330322265625,
+          "unit_weight_fallback": 0.0,
+          "td_squared_sum": 321.2325134277344,
+          "td_signed_sum": -662.7777099609375,
+          "q_sum": 343.3741455078125,
+          "v_sum": 82.68783569335938,
+          "scale/scene/event_choice/q": -0.1764728758070204,
+          "scale/scene/event_choice/v": 0.2743568420410156,
+          "scale/length/2/q": -0.17395842249491617,
+          "scale/length/2/v": 0.29791948741492363,
+          "scale/reload/0/q": -0.1717897850266488,
+          "scale/reload/0/v": 0.30230870513697095,
+          "scale/scene/map_select/q": -0.17404149926227072,
+          "scale/scene/map_select/v": 0.28439266785331396,
+          "scale/scene/combat_play/q": -0.1717719921167346,
+          "scale/scene/combat_play/v": 0.30038838409571256,
+          "scale/length/3/q": -0.16397061190762363,
+          "scale/length/3/v": 0.3002230130709135,
+          "scale/length/1/q": -0.18219703468116555,
+          "scale/length/1/v": 0.325212406467747,
+          "scale/scene/reward_screen/q": -0.18138528171973892,
+          "scale/scene/reward_screen/v": 0.30464128904704807,
+          "scale/scene/card_reward/q": -0.18715473810831706,
+          "scale/scene/card_reward/v": 0.30727945963541664,
+          "scale/scene/card_select/q": -0.1644705817812965,
+          "scale/scene/card_select/v": 0.31915565773292826,
+          "scale/scene/shop/q": -0.160363064871894,
+          "scale/scene/shop/v": 0.2606327798631456,
+          "scale/scene/rest_site/q": -0.20265201727549234,
+          "scale/scene/rest_site/v": 0.30192402998606366,
+          "scale/length/6/q": -0.17117071151733398,
+          "scale/length/6/v": 0.3192242681980133,
+          "flow_sum": 765.020751953125,
+          "unweighted_flow_sum": 1190.15869140625,
+          "denoising_endpoint_correct_slots": 3263.0,
+          "denoising_endpoint_correct_actions": 207.0,
+          "denoising_endpoint_slots": 4775.0,
+          "denoising_endpoint_actions": 1394.0,
+          "flow_count": 1394.0,
+          "q_count": 1394.0,
+          "v_count": 1394.0,
+          "grad_norm": 18.492111206054688,
+          "shared_grad_norm": 15.881397247314453,
+          "trace_positions": 2787.0,
+          "trajectories": 1.0,
+          "scenes": 1394.0,
+          "decisions": 1394.0,
+          "candidate_states": 17063.0,
+          "updated": 1.0,
+          "q_loss": 0.24632291643315102,
+          "v_loss": 0.05931695530370113,
+          "flow_loss": 0.5487953744283537,
+          "unweighted_flow_loss": 0.8537723754707676,
+          "denoising_endpoint_slot_accuracy": 0.6833507853403141,
+          "denoising_endpoint_action_accuracy": 0.148493543758967,
+          "td_rmse": 0.48004103231163725,
+          "td_bias": -0.4754502940896252,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "off",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": {
+          "mode": "off",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "memory": {
+          "resources/process_peak_rss_bytes": 1224441856.0,
+          "resources/process_current_rss_bytes": 1055080448.0,
+          "resources/process_physical_footprint_bytes": 3675410128.0,
+          "resources/mlx_active_bytes": 246941140.0,
+          "resources/mlx_cache_bytes": 2147499999.0,
+          "resources/mlx_peak_active_bytes": 12222223525.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 36.42641112500132,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 1200586752,
+          "sampled_peak_footprint_bytes": 14019564128,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-long-joint-off",
+            "--cohort",
+            "long",
+            "--mode",
+            "off",
+            "--stage",
+            "joint",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      },
+      "supervisor": {
+        "name": "final-long-joint-off",
+        "kind": "update",
+        "mode": "off",
+        "modules": "scene,trace,flow",
+        "stage": "joint",
+        "cohort": "long",
+        "status": "complete",
+        "pid": 56712,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "off",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 1289,
+        "run_hash": "48f30ab8014c1539",
+        "decisions": 1394,
+        "records": 1395,
+        "real_trace_positions": 2787,
+        "numerical_trace_positions": 2787,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 7.22563616700063,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            6.563047292000192,
+            6.383499125000526,
+            7.402832875000968
+          ],
+          "seconds_median": 6.563047292000192,
+          "seconds_min": 6.383499125000526,
+          "seconds_max": 7.402832875000968,
+          "steady_samples_seconds": [
+            6.563047292000192,
+            6.383499125000526,
+            7.402832875000968
+          ],
+          "steady_seconds_median": 6.563047292000192,
+          "steady_seconds_min": 6.383499125000526,
+          "steady_seconds_max": 7.402832875000968,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "weight_sum": 897.2330322265625,
+          "unit_weight_fallback": 0.0,
+          "td_squared_sum": 321.2325134277344,
+          "td_signed_sum": -662.7777099609375,
+          "q_sum": 343.3741455078125,
+          "v_sum": 82.68783569335938,
+          "scale/scene/event_choice/q": -0.1764728758070204,
+          "scale/scene/event_choice/v": 0.2743568420410156,
+          "scale/length/2/q": -0.17395842249491617,
+          "scale/length/2/v": 0.29791948741492363,
+          "scale/reload/0/q": -0.1717897850266488,
+          "scale/reload/0/v": 0.30230870513697095,
+          "scale/scene/map_select/q": -0.17404149926227072,
+          "scale/scene/map_select/v": 0.28439266785331396,
+          "scale/scene/combat_play/q": -0.1717719921167346,
+          "scale/scene/combat_play/v": 0.30038838409571256,
+          "scale/length/3/q": -0.16397061190762363,
+          "scale/length/3/v": 0.3002230130709135,
+          "scale/length/1/q": -0.18219703468116555,
+          "scale/length/1/v": 0.325212406467747,
+          "scale/scene/reward_screen/q": -0.18138528171973892,
+          "scale/scene/reward_screen/v": 0.30464128904704807,
+          "scale/scene/card_reward/q": -0.18715473810831706,
+          "scale/scene/card_reward/v": 0.30727945963541664,
+          "scale/scene/card_select/q": -0.1644705817812965,
+          "scale/scene/card_select/v": 0.31915565773292826,
+          "scale/scene/shop/q": -0.160363064871894,
+          "scale/scene/shop/v": 0.2606327798631456,
+          "scale/scene/rest_site/q": -0.20265201727549234,
+          "scale/scene/rest_site/v": 0.30192402998606366,
+          "scale/length/6/q": -0.17117071151733398,
+          "scale/length/6/v": 0.3192242681980133,
+          "flow_sum": 765.020751953125,
+          "unweighted_flow_sum": 1190.15869140625,
+          "denoising_endpoint_correct_slots": 3263.0,
+          "denoising_endpoint_correct_actions": 207.0,
+          "denoising_endpoint_slots": 4775.0,
+          "denoising_endpoint_actions": 1394.0,
+          "flow_count": 1394.0,
+          "q_count": 1394.0,
+          "v_count": 1394.0,
+          "grad_norm": 18.492111206054688,
+          "shared_grad_norm": 15.881397247314453,
+          "trace_positions": 2787.0,
+          "trajectories": 1.0,
+          "scenes": 1394.0,
+          "decisions": 1394.0,
+          "candidate_states": 17063.0,
+          "updated": 1.0,
+          "q_loss": 0.24632291643315102,
+          "v_loss": 0.05931695530370113,
+          "flow_loss": 0.5487953744283537,
+          "unweighted_flow_loss": 0.8537723754707676,
+          "denoising_endpoint_slot_accuracy": 0.6833507853403141,
+          "denoising_endpoint_action_accuracy": 0.148493543758967,
+          "td_rmse": 0.48004103231163725,
+          "td_bias": -0.4754502940896252,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "off",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": {
+          "mode": "off",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "memory": {
+          "resources/process_peak_rss_bytes": 1224441856.0,
+          "resources/process_current_rss_bytes": 1055080448.0,
+          "resources/process_physical_footprint_bytes": 3675410128.0,
+          "resources/mlx_active_bytes": 246941140.0,
+          "resources/mlx_cache_bytes": 2147499999.0,
+          "resources/mlx_peak_active_bytes": 12222223525.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 36.42641112500132,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 1200586752,
+          "sampled_peak_footprint_bytes": 14019564128,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-long-joint-off",
+            "--cohort",
+            "long",
+            "--mode",
+            "off",
+            "--stage",
+            "joint",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      }
+    },
+    "final-long-joint-global": {
+      "result": {
+        "name": "final-long-joint-global",
+        "kind": "update",
+        "mode": "global",
+        "modules": "scene,trace,flow",
+        "stage": "joint",
+        "cohort": "long",
+        "status": "complete",
+        "pid": 56995,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "global",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 1289,
+        "run_hash": "48f30ab8014c1539",
+        "decisions": 1394,
+        "records": 1395,
+        "real_trace_positions": 2787,
+        "numerical_trace_positions": 2787,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 5.408468375000666,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            3.6926322500003153,
+            3.7855080000008456,
+            3.846479083000304
+          ],
+          "seconds_median": 3.7855080000008456,
+          "seconds_min": 3.6926322500003153,
+          "seconds_max": 3.846479083000304,
+          "steady_samples_seconds": [
+            3.6926322500003153,
+            3.7855080000008456,
+            3.846479083000304
+          ],
+          "steady_seconds_median": 3.7855080000008456,
+          "steady_seconds_min": 3.6926322500003153,
+          "steady_seconds_max": 3.846479083000304,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "q_sum": 328.957275390625,
+          "v_sum": 81.70361328125,
+          "scale/scene/event_choice/q": -0.16751118501027426,
+          "scale/scene/event_choice/v": 0.2714264392852783,
+          "scale/length/2/q": -0.16470642900403593,
+          "scale/length/2/v": 0.2954842819477299,
+          "scale/reload/0/q": -0.16247560782959336,
+          "scale/reload/0/v": 0.29980650454374774,
+          "scale/scene/map_select/q": -0.16538492493007495,
+          "scale/scene/map_select/v": 0.28261775555817975,
+          "scale/scene/combat_play/q": -0.1624410583201238,
+          "scale/scene/combat_play/v": 0.29785869801102055,
+          "scale/length/3/q": -0.15457601023244333,
+          "scale/length/3/v": 0.2976803287044986,
+          "scale/length/1/q": -0.17282319971033044,
+          "scale/length/1/v": 0.3225363035459776,
+          "scale/scene/reward_screen/q": -0.1720643586750272,
+          "scale/scene/reward_screen/v": 0.302032011973707,
+          "scale/scene/card_reward/q": -0.1779603322347005,
+          "scale/scene/card_reward/v": 0.3046187082926432,
+          "scale/scene/card_select/q": -0.15498054342925863,
+          "scale/scene/card_select/v": 0.31666623473798156,
+          "scale/scene/shop/q": -0.15227395958370632,
+          "scale/scene/shop/v": 0.2577860090467665,
+          "scale/scene/rest_site/q": -0.1937419573465983,
+          "scale/scene/rest_site/v": 0.30028967062632245,
+          "scale/length/6/q": -0.16267180442810059,
+          "scale/length/6/v": 0.31683629751205444,
+          "weight_sum": 899.642333984375,
+          "unit_weight_fallback": 0.0,
+          "td_squared_sum": 305.76214599609375,
+          "td_signed_sum": -646.3082275390625,
+          "flow_sum": 767.1077880859375,
+          "unweighted_flow_sum": 1190.2088623046875,
+          "denoising_endpoint_correct_slots": 3259.0,
+          "denoising_endpoint_correct_actions": 205.0,
+          "denoising_endpoint_slots": 4775.0,
+          "denoising_endpoint_actions": 1394.0,
+          "flow_count": 1394.0,
+          "q_count": 1394.0,
+          "v_count": 1394.0,
+          "grad_norm": 18.126728057861328,
+          "shared_grad_norm": 15.57672119140625,
+          "trace_positions": 2787.0,
+          "trajectories": 1.0,
+          "scenes": 1394.0,
+          "decisions": 1394.0,
+          "candidate_states": 17063.0,
+          "updated": 1.0,
+          "q_loss": 0.23598082883115137,
+          "v_loss": 0.05861091340118364,
+          "flow_loss": 0.550292530908133,
+          "unweighted_flow_loss": 0.8538083660722292,
+          "denoising_endpoint_slot_accuracy": 0.6825130890052356,
+          "denoising_endpoint_action_accuracy": 0.14705882352941177,
+          "td_rmse": 0.46833915931342823,
+          "td_bias": -0.46363574428914095,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 176,
+              "traces": 44,
+              "trace_seconds": 0.08551046600405243
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 176,
+              "traces": 1,
+              "trace_seconds": 0.000763833000746672
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/forward",
+              "calls": 228,
+              "traces": 25,
+              "trace_seconds": 0.010169457997108111
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/vjp",
+              "calls": 228,
+              "traces": 25,
+              "trace_seconds": 0.016204747000301722
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/vjp",
+              "calls": 176,
+              "traces": 1,
+              "trace_seconds": 0.001063041998349945
+            },
+            {
+              "scope": "scene",
+              "method": "bounded_scene/vjp",
+              "calls": 176,
+              "traces": 44,
+              "trace_seconds": 0.13605029300561
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": {
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 176,
+              "traces": 44,
+              "trace_seconds": 0.08782516699830012
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 176,
+              "traces": 1,
+              "trace_seconds": 0.0008062919987423811
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "memory": {
+          "resources/process_peak_rss_bytes": 1009041408.0,
+          "resources/process_current_rss_bytes": 888733696.0,
+          "resources/process_physical_footprint_bytes": 3228436448.0,
+          "resources/mlx_active_bytes": 247315712.0,
+          "resources/mlx_cache_bytes": 2160258696.0,
+          "resources/mlx_peak_active_bytes": 1502591190.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 22.162712458999522,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 984023040,
+          "sampled_peak_footprint_bytes": 3724625888,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-long-joint-global",
+            "--cohort",
+            "long",
+            "--mode",
+            "global",
+            "--stage",
+            "joint",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      },
+      "supervisor": {
+        "name": "final-long-joint-global",
+        "kind": "update",
+        "mode": "global",
+        "modules": "scene,trace,flow",
+        "stage": "joint",
+        "cohort": "long",
+        "status": "complete",
+        "pid": 56995,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "global",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 1289,
+        "run_hash": "48f30ab8014c1539",
+        "decisions": 1394,
+        "records": 1395,
+        "real_trace_positions": 2787,
+        "numerical_trace_positions": 2787,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 5.408468375000666,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            3.6926322500003153,
+            3.7855080000008456,
+            3.846479083000304
+          ],
+          "seconds_median": 3.7855080000008456,
+          "seconds_min": 3.6926322500003153,
+          "seconds_max": 3.846479083000304,
+          "steady_samples_seconds": [
+            3.6926322500003153,
+            3.7855080000008456,
+            3.846479083000304
+          ],
+          "steady_seconds_median": 3.7855080000008456,
+          "steady_seconds_min": 3.6926322500003153,
+          "steady_seconds_max": 3.846479083000304,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "q_sum": 328.957275390625,
+          "v_sum": 81.70361328125,
+          "scale/scene/event_choice/q": -0.16751118501027426,
+          "scale/scene/event_choice/v": 0.2714264392852783,
+          "scale/length/2/q": -0.16470642900403593,
+          "scale/length/2/v": 0.2954842819477299,
+          "scale/reload/0/q": -0.16247560782959336,
+          "scale/reload/0/v": 0.29980650454374774,
+          "scale/scene/map_select/q": -0.16538492493007495,
+          "scale/scene/map_select/v": 0.28261775555817975,
+          "scale/scene/combat_play/q": -0.1624410583201238,
+          "scale/scene/combat_play/v": 0.29785869801102055,
+          "scale/length/3/q": -0.15457601023244333,
+          "scale/length/3/v": 0.2976803287044986,
+          "scale/length/1/q": -0.17282319971033044,
+          "scale/length/1/v": 0.3225363035459776,
+          "scale/scene/reward_screen/q": -0.1720643586750272,
+          "scale/scene/reward_screen/v": 0.302032011973707,
+          "scale/scene/card_reward/q": -0.1779603322347005,
+          "scale/scene/card_reward/v": 0.3046187082926432,
+          "scale/scene/card_select/q": -0.15498054342925863,
+          "scale/scene/card_select/v": 0.31666623473798156,
+          "scale/scene/shop/q": -0.15227395958370632,
+          "scale/scene/shop/v": 0.2577860090467665,
+          "scale/scene/rest_site/q": -0.1937419573465983,
+          "scale/scene/rest_site/v": 0.30028967062632245,
+          "scale/length/6/q": -0.16267180442810059,
+          "scale/length/6/v": 0.31683629751205444,
+          "weight_sum": 899.642333984375,
+          "unit_weight_fallback": 0.0,
+          "td_squared_sum": 305.76214599609375,
+          "td_signed_sum": -646.3082275390625,
+          "flow_sum": 767.1077880859375,
+          "unweighted_flow_sum": 1190.2088623046875,
+          "denoising_endpoint_correct_slots": 3259.0,
+          "denoising_endpoint_correct_actions": 205.0,
+          "denoising_endpoint_slots": 4775.0,
+          "denoising_endpoint_actions": 1394.0,
+          "flow_count": 1394.0,
+          "q_count": 1394.0,
+          "v_count": 1394.0,
+          "grad_norm": 18.126728057861328,
+          "shared_grad_norm": 15.57672119140625,
+          "trace_positions": 2787.0,
+          "trajectories": 1.0,
+          "scenes": 1394.0,
+          "decisions": 1394.0,
+          "candidate_states": 17063.0,
+          "updated": 1.0,
+          "q_loss": 0.23598082883115137,
+          "v_loss": 0.05861091340118364,
+          "flow_loss": 0.550292530908133,
+          "unweighted_flow_loss": 0.8538083660722292,
+          "denoising_endpoint_slot_accuracy": 0.6825130890052356,
+          "denoising_endpoint_action_accuracy": 0.14705882352941177,
+          "td_rmse": 0.46833915931342823,
+          "td_bias": -0.46363574428914095,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 176,
+              "traces": 44,
+              "trace_seconds": 0.08551046600405243
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 176,
+              "traces": 1,
+              "trace_seconds": 0.000763833000746672
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/forward",
+              "calls": 228,
+              "traces": 25,
+              "trace_seconds": 0.010169457997108111
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/vjp",
+              "calls": 228,
+              "traces": 25,
+              "trace_seconds": 0.016204747000301722
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/vjp",
+              "calls": 176,
+              "traces": 1,
+              "trace_seconds": 0.001063041998349945
+            },
+            {
+              "scope": "scene",
+              "method": "bounded_scene/vjp",
+              "calls": 176,
+              "traces": 44,
+              "trace_seconds": 0.13605029300561
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": {
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 176,
+              "traces": 44,
+              "trace_seconds": 0.08782516699830012
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 176,
+              "traces": 1,
+              "trace_seconds": 0.0008062919987423811
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "memory": {
+          "resources/process_peak_rss_bytes": 1009041408.0,
+          "resources/process_current_rss_bytes": 888733696.0,
+          "resources/process_physical_footprint_bytes": 3228436448.0,
+          "resources/mlx_active_bytes": 247315712.0,
+          "resources/mlx_cache_bytes": 2160258696.0,
+          "resources/mlx_peak_active_bytes": 1502591190.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 22.162712458999522,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 984023040,
+          "sampled_peak_footprint_bytes": 3724625888,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-long-joint-global",
+            "--cohort",
+            "long",
+            "--mode",
+            "global",
+            "--stage",
+            "joint",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      }
+    },
+    "final-short-bc-off": {
+      "result": {
+        "name": "final-short-bc-off",
+        "kind": "update",
+        "mode": "off",
+        "modules": "scene,trace,flow",
+        "stage": "bc",
+        "cohort": "short",
+        "status": "complete",
+        "pid": 57139,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "off",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 3205,
+        "run_hash": "b42c42c5977a89fc",
+        "decisions": 44,
+        "records": 45,
+        "real_trace_positions": 87,
+        "numerical_trace_positions": 87,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 0.3370905829997355,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            0.2745772920006857,
+            0.2540439999993396,
+            0.24196775000018533
+          ],
+          "seconds_median": 0.2540439999993396,
+          "seconds_min": 0.24196775000018533,
+          "seconds_max": 0.2745772920006857,
+          "steady_samples_seconds": [
+            0.2745772920006857,
+            0.2540439999993396,
+            0.24196775000018533
+          ],
+          "steady_seconds_median": 0.2540439999993396,
+          "steady_seconds_min": 0.24196775000018533,
+          "steady_seconds_max": 0.2745772920006857,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "flow_sum": 18.359262466430664,
+          "unweighted_flow_sum": 18.359262466430664,
+          "denoising_endpoint_correct_slots": 128.0,
+          "denoising_endpoint_correct_actions": 30.0,
+          "denoising_endpoint_slots": 144.0,
+          "denoising_endpoint_actions": 44.0,
+          "flow_count": 44.0,
+          "q_count": 0.0,
+          "v_count": 0.0,
+          "grad_norm": 0.42358025908470154,
+          "shared_grad_norm": 0.353212833404541,
+          "trace_positions": 87.0,
+          "trajectories": 1.0,
+          "scenes": 44.0,
+          "decisions": 44.0,
+          "candidate_states": 349.0,
+          "updated": 1.0,
+          "q_loss": 0.0,
+          "v_loss": 0.0,
+          "flow_loss": 0.41725596514615143,
+          "unweighted_flow_loss": 0.41725596514615143,
+          "denoising_endpoint_slot_accuracy": 0.8888888888888888,
+          "denoising_endpoint_action_accuracy": 0.6818181818181818,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "off",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": null,
+        "memory": {
+          "resources/process_peak_rss_bytes": 459079680.0,
+          "resources/process_current_rss_bytes": 316555264.0,
+          "resources/process_physical_footprint_bytes": 2351990152.0,
+          "resources/mlx_active_bytes": 162579156.0,
+          "resources/mlx_cache_bytes": 1968256102.0,
+          "resources/mlx_peak_active_bytes": 1333602040.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 2.018008416000157,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 315506688,
+          "sampled_peak_footprint_bytes": 2348533104,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-short-bc-off",
+            "--cohort",
+            "short",
+            "--mode",
+            "off",
+            "--stage",
+            "bc",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      },
+      "supervisor": {
+        "name": "final-short-bc-off",
+        "kind": "update",
+        "mode": "off",
+        "modules": "scene,trace,flow",
+        "stage": "bc",
+        "cohort": "short",
+        "status": "complete",
+        "pid": 57139,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "off",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 3205,
+        "run_hash": "b42c42c5977a89fc",
+        "decisions": 44,
+        "records": 45,
+        "real_trace_positions": 87,
+        "numerical_trace_positions": 87,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 0.3370905829997355,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            0.2745772920006857,
+            0.2540439999993396,
+            0.24196775000018533
+          ],
+          "seconds_median": 0.2540439999993396,
+          "seconds_min": 0.24196775000018533,
+          "seconds_max": 0.2745772920006857,
+          "steady_samples_seconds": [
+            0.2745772920006857,
+            0.2540439999993396,
+            0.24196775000018533
+          ],
+          "steady_seconds_median": 0.2540439999993396,
+          "steady_seconds_min": 0.24196775000018533,
+          "steady_seconds_max": 0.2745772920006857,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "flow_sum": 18.359262466430664,
+          "unweighted_flow_sum": 18.359262466430664,
+          "denoising_endpoint_correct_slots": 128.0,
+          "denoising_endpoint_correct_actions": 30.0,
+          "denoising_endpoint_slots": 144.0,
+          "denoising_endpoint_actions": 44.0,
+          "flow_count": 44.0,
+          "q_count": 0.0,
+          "v_count": 0.0,
+          "grad_norm": 0.42358025908470154,
+          "shared_grad_norm": 0.353212833404541,
+          "trace_positions": 87.0,
+          "trajectories": 1.0,
+          "scenes": 44.0,
+          "decisions": 44.0,
+          "candidate_states": 349.0,
+          "updated": 1.0,
+          "q_loss": 0.0,
+          "v_loss": 0.0,
+          "flow_loss": 0.41725596514615143,
+          "unweighted_flow_loss": 0.41725596514615143,
+          "denoising_endpoint_slot_accuracy": 0.8888888888888888,
+          "denoising_endpoint_action_accuracy": 0.6818181818181818,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "off",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": null,
+        "memory": {
+          "resources/process_peak_rss_bytes": 459079680.0,
+          "resources/process_current_rss_bytes": 316555264.0,
+          "resources/process_physical_footprint_bytes": 2351990152.0,
+          "resources/mlx_active_bytes": 162579156.0,
+          "resources/mlx_cache_bytes": 1968256102.0,
+          "resources/mlx_peak_active_bytes": 1333602040.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 2.018008416000157,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 315506688,
+          "sampled_peak_footprint_bytes": 2348533104,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-short-bc-off",
+            "--cohort",
+            "short",
+            "--mode",
+            "off",
+            "--stage",
+            "bc",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      }
+    },
+    "final-short-bc-modules": {
+      "result": {
+        "name": "final-short-bc-modules",
+        "kind": "update",
+        "mode": "modules",
+        "modules": "scene,trace,flow",
+        "stage": "bc",
+        "cohort": "short",
+        "status": "complete",
+        "pid": 57171,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "modules",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 3205,
+        "run_hash": "b42c42c5977a89fc",
+        "decisions": 44,
+        "records": 45,
+        "real_trace_positions": 87,
+        "numerical_trace_positions": 87,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 0.42507620800097357,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            0.2228472499991767,
+            0.2384432500002731,
+            0.22170004200052063
+          ],
+          "seconds_median": 0.2228472499991767,
+          "seconds_min": 0.22170004200052063,
+          "seconds_max": 0.2384432500002731,
+          "steady_samples_seconds": [
+            0.2228472499991767,
+            0.2384432500002731,
+            0.22170004200052063
+          ],
+          "steady_seconds_median": 0.2228472499991767,
+          "steady_seconds_min": 0.22170004200052063,
+          "steady_seconds_max": 0.2384432500002731,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "flow_sum": 18.36035919189453,
+          "unweighted_flow_sum": 18.36035919189453,
+          "denoising_endpoint_correct_slots": 128.0,
+          "denoising_endpoint_correct_actions": 30.0,
+          "denoising_endpoint_slots": 144.0,
+          "denoising_endpoint_actions": 44.0,
+          "flow_count": 44.0,
+          "q_count": 0.0,
+          "v_count": 0.0,
+          "grad_norm": 0.4227980375289917,
+          "shared_grad_norm": 0.3522306978702545,
+          "trace_positions": 87.0,
+          "trajectories": 1.0,
+          "scenes": 44.0,
+          "decisions": 44.0,
+          "candidate_states": 349.0,
+          "updated": 1.0,
+          "q_loss": 0.0,
+          "v_loss": 0.0,
+          "flow_loss": 0.41728089072487573,
+          "unweighted_flow_loss": 0.41728089072487573,
+          "denoising_endpoint_slot_accuracy": 0.8888888888888888,
+          "denoising_endpoint_action_accuracy": 0.6818181818181818,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "modules",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.0034314169988647336
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.0006058750004740432
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/forward",
+              "calls": 20,
+              "traces": 5,
+              "trace_seconds": 0.0017824580008891644
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/vjp",
+              "calls": 20,
+              "traces": 5,
+              "trace_seconds": 0.0029359589989326196
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/vjp",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.0011403329990571365
+            },
+            {
+              "scope": "scene",
+              "method": "bounded_scene/vjp",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.006557082999279373
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": null,
+        "memory": {
+          "resources/process_peak_rss_bytes": 488718336.0,
+          "resources/process_current_rss_bytes": 488718336.0,
+          "resources/process_physical_footprint_bytes": 2518418992.0,
+          "resources/mlx_active_bytes": 162376340.0,
+          "resources/mlx_cache_bytes": 1934425674.0,
+          "resources/mlx_peak_active_bytes": 1367703070.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 2.0112012079989654,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 487964672,
+          "sampled_peak_footprint_bytes": 2499364376,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-short-bc-modules",
+            "--cohort",
+            "short",
+            "--mode",
+            "modules",
+            "--stage",
+            "bc",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      },
+      "supervisor": {
+        "name": "final-short-bc-modules",
+        "kind": "update",
+        "mode": "modules",
+        "modules": "scene,trace,flow",
+        "stage": "bc",
+        "cohort": "short",
+        "status": "complete",
+        "pid": 57171,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "modules",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 3205,
+        "run_hash": "b42c42c5977a89fc",
+        "decisions": 44,
+        "records": 45,
+        "real_trace_positions": 87,
+        "numerical_trace_positions": 87,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 0.42507620800097357,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            0.2228472499991767,
+            0.2384432500002731,
+            0.22170004200052063
+          ],
+          "seconds_median": 0.2228472499991767,
+          "seconds_min": 0.22170004200052063,
+          "seconds_max": 0.2384432500002731,
+          "steady_samples_seconds": [
+            0.2228472499991767,
+            0.2384432500002731,
+            0.22170004200052063
+          ],
+          "steady_seconds_median": 0.2228472499991767,
+          "steady_seconds_min": 0.22170004200052063,
+          "steady_seconds_max": 0.2384432500002731,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "flow_sum": 18.36035919189453,
+          "unweighted_flow_sum": 18.36035919189453,
+          "denoising_endpoint_correct_slots": 128.0,
+          "denoising_endpoint_correct_actions": 30.0,
+          "denoising_endpoint_slots": 144.0,
+          "denoising_endpoint_actions": 44.0,
+          "flow_count": 44.0,
+          "q_count": 0.0,
+          "v_count": 0.0,
+          "grad_norm": 0.4227980375289917,
+          "shared_grad_norm": 0.3522306978702545,
+          "trace_positions": 87.0,
+          "trajectories": 1.0,
+          "scenes": 44.0,
+          "decisions": 44.0,
+          "candidate_states": 349.0,
+          "updated": 1.0,
+          "q_loss": 0.0,
+          "v_loss": 0.0,
+          "flow_loss": 0.41728089072487573,
+          "unweighted_flow_loss": 0.41728089072487573,
+          "denoising_endpoint_slot_accuracy": 0.8888888888888888,
+          "denoising_endpoint_action_accuracy": 0.6818181818181818,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "modules",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.0034314169988647336
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.0006058750004740432
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/forward",
+              "calls": 20,
+              "traces": 5,
+              "trace_seconds": 0.0017824580008891644
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/vjp",
+              "calls": 20,
+              "traces": 5,
+              "trace_seconds": 0.0029359589989326196
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/vjp",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.0011403329990571365
+            },
+            {
+              "scope": "scene",
+              "method": "bounded_scene/vjp",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.006557082999279373
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": null,
+        "memory": {
+          "resources/process_peak_rss_bytes": 488718336.0,
+          "resources/process_current_rss_bytes": 488718336.0,
+          "resources/process_physical_footprint_bytes": 2518418992.0,
+          "resources/mlx_active_bytes": 162376340.0,
+          "resources/mlx_cache_bytes": 1934425674.0,
+          "resources/mlx_peak_active_bytes": 1367703070.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 2.0112012079989654,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 487964672,
+          "sampled_peak_footprint_bytes": 2499364376,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-short-bc-modules",
+            "--cohort",
+            "short",
+            "--mode",
+            "modules",
+            "--stage",
+            "bc",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      }
+    },
+    "final-short-bc-global": {
+      "result": {
+        "name": "final-short-bc-global",
+        "kind": "update",
+        "mode": "global",
+        "modules": "scene,trace,flow",
+        "stage": "bc",
+        "cohort": "short",
+        "status": "complete",
+        "pid": 57197,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "global",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 3205,
+        "run_hash": "b42c42c5977a89fc",
+        "decisions": 44,
+        "records": 45,
+        "real_trace_positions": 87,
+        "numerical_trace_positions": 87,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 0.4384667920003267,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            0.2356458329995803,
+            0.2447662920003495,
+            0.21553854199919442
+          ],
+          "seconds_median": 0.2356458329995803,
+          "seconds_min": 0.21553854199919442,
+          "seconds_max": 0.2447662920003495,
+          "steady_samples_seconds": [
+            0.2356458329995803,
+            0.2447662920003495,
+            0.21553854199919442
+          ],
+          "steady_seconds_median": 0.2356458329995803,
+          "steady_seconds_min": 0.21553854199919442,
+          "steady_seconds_max": 0.2447662920003495,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "flow_sum": 18.354846954345703,
+          "unweighted_flow_sum": 18.354846954345703,
+          "denoising_endpoint_correct_slots": 129.0,
+          "denoising_endpoint_correct_actions": 31.0,
+          "denoising_endpoint_slots": 144.0,
+          "denoising_endpoint_actions": 44.0,
+          "flow_count": 44.0,
+          "q_count": 0.0,
+          "v_count": 0.0,
+          "grad_norm": 0.4243268668651581,
+          "shared_grad_norm": 0.35364821553230286,
+          "trace_positions": 87.0,
+          "trajectories": 1.0,
+          "scenes": 44.0,
+          "decisions": 44.0,
+          "candidate_states": 349.0,
+          "updated": 1.0,
+          "q_loss": 0.0,
+          "v_loss": 0.0,
+          "flow_loss": 0.417155612598766,
+          "unweighted_flow_loss": 0.417155612598766,
+          "denoising_endpoint_slot_accuracy": 0.8958333333333334,
+          "denoising_endpoint_action_accuracy": 0.7045454545454546,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.0034447920006641652
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.0005692909999197582
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/forward",
+              "calls": 20,
+              "traces": 5,
+              "trace_seconds": 0.001827164998758235
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/vjp",
+              "calls": 20,
+              "traces": 5,
+              "trace_seconds": 0.003224666996175074
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/vjp",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.0011006250006175833
+            },
+            {
+              "scope": "scene",
+              "method": "bounded_scene/vjp",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.005389707999711391
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": null,
+        "memory": {
+          "resources/process_peak_rss_bytes": 491634688.0,
+          "resources/process_current_rss_bytes": 491634688.0,
+          "resources/process_physical_footprint_bytes": 2676377160.0,
+          "resources/mlx_active_bytes": 162491867.0,
+          "resources/mlx_cache_bytes": 2089619981.0,
+          "resources/mlx_peak_active_bytes": 1474898267.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 2.016511874999196,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 490979328,
+          "sampled_peak_footprint_bytes": 2662794824,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-short-bc-global",
+            "--cohort",
+            "short",
+            "--mode",
+            "global",
+            "--stage",
+            "bc",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      },
+      "supervisor": {
+        "name": "final-short-bc-global",
+        "kind": "update",
+        "mode": "global",
+        "modules": "scene,trace,flow",
+        "stage": "bc",
+        "cohort": "short",
+        "status": "complete",
+        "pid": 57197,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "global",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 3205,
+        "run_hash": "b42c42c5977a89fc",
+        "decisions": 44,
+        "records": 45,
+        "real_trace_positions": 87,
+        "numerical_trace_positions": 87,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 0.4384667920003267,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            0.2356458329995803,
+            0.2447662920003495,
+            0.21553854199919442
+          ],
+          "seconds_median": 0.2356458329995803,
+          "seconds_min": 0.21553854199919442,
+          "seconds_max": 0.2447662920003495,
+          "steady_samples_seconds": [
+            0.2356458329995803,
+            0.2447662920003495,
+            0.21553854199919442
+          ],
+          "steady_seconds_median": 0.2356458329995803,
+          "steady_seconds_min": 0.21553854199919442,
+          "steady_seconds_max": 0.2447662920003495,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "flow_sum": 18.354846954345703,
+          "unweighted_flow_sum": 18.354846954345703,
+          "denoising_endpoint_correct_slots": 129.0,
+          "denoising_endpoint_correct_actions": 31.0,
+          "denoising_endpoint_slots": 144.0,
+          "denoising_endpoint_actions": 44.0,
+          "flow_count": 44.0,
+          "q_count": 0.0,
+          "v_count": 0.0,
+          "grad_norm": 0.4243268668651581,
+          "shared_grad_norm": 0.35364821553230286,
+          "trace_positions": 87.0,
+          "trajectories": 1.0,
+          "scenes": 44.0,
+          "decisions": 44.0,
+          "candidate_states": 349.0,
+          "updated": 1.0,
+          "q_loss": 0.0,
+          "v_loss": 0.0,
+          "flow_loss": 0.417155612598766,
+          "unweighted_flow_loss": 0.417155612598766,
+          "denoising_endpoint_slot_accuracy": 0.8958333333333334,
+          "denoising_endpoint_action_accuracy": 0.7045454545454546,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.0034447920006641652
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.0005692909999197582
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/forward",
+              "calls": 20,
+              "traces": 5,
+              "trace_seconds": 0.001827164998758235
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/vjp",
+              "calls": 20,
+              "traces": 5,
+              "trace_seconds": 0.003224666996175074
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/vjp",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.0011006250006175833
+            },
+            {
+              "scope": "scene",
+              "method": "bounded_scene/vjp",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.005389707999711391
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": null,
+        "memory": {
+          "resources/process_peak_rss_bytes": 491634688.0,
+          "resources/process_current_rss_bytes": 491634688.0,
+          "resources/process_physical_footprint_bytes": 2676377160.0,
+          "resources/mlx_active_bytes": 162491867.0,
+          "resources/mlx_cache_bytes": 2089619981.0,
+          "resources/mlx_peak_active_bytes": 1474898267.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 2.016511874999196,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 490979328,
+          "sampled_peak_footprint_bytes": 2662794824,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-short-bc-global",
+            "--cohort",
+            "short",
+            "--mode",
+            "global",
+            "--stage",
+            "bc",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      }
+    },
+    "final-short-joint-off": {
+      "result": {
+        "name": "final-short-joint-off",
+        "kind": "update",
+        "mode": "off",
+        "modules": "scene,trace,flow",
+        "stage": "joint",
+        "cohort": "short",
+        "status": "complete",
+        "pid": 57205,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "off",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 3205,
+        "run_hash": "b42c42c5977a89fc",
+        "decisions": 44,
+        "records": 45,
+        "real_trace_positions": 87,
+        "numerical_trace_positions": 87,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 0.3666596250004659,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            0.28401279200079443,
+            0.26968291599951044,
+            0.2668721669997467
+          ],
+          "seconds_median": 0.26968291599951044,
+          "seconds_min": 0.2668721669997467,
+          "seconds_max": 0.28401279200079443,
+          "steady_samples_seconds": [
+            0.28401279200079443,
+            0.26968291599951044,
+            0.2668721669997467
+          ],
+          "steady_seconds_median": 0.26968291599951044,
+          "steady_seconds_min": 0.2668721669997467,
+          "steady_seconds_max": 0.28401279200079443,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "weight_sum": 41.50376892089844,
+          "unit_weight_fallback": 0.0,
+          "td_squared_sum": 3.587296724319458,
+          "td_signed_sum": 11.739828109741211,
+          "q_sum": 8.923338890075684,
+          "v_sum": 0.08186246454715729,
+          "scale/scene/event_choice/q": 0.16655048302241734,
+          "scale/scene/event_choice/v": -0.05784029620034354,
+          "scale/length/2/q": 0.18272744455645162,
+          "scale/length/2/v": -0.0700547541341474,
+          "scale/reload/0/q": 0.19164553555575284,
+          "scale/reload/0/v": -0.06821320273659447,
+          "scale/scene/map_select/q": 0.13869017362594604,
+          "scale/scene/map_select/v": -0.04075707495212555,
+          "scale/scene/combat_play/q": 0.21517857638272372,
+          "scale/scene/combat_play/v": -0.07399131493134932,
+          "scale/length/3/q": 0.21198882375444686,
+          "scale/length/3/v": -0.06810190422194344,
+          "scale/length/1/q": 0.21398836374282837,
+          "scale/length/1/v": -0.058828338980674744,
+          "scale/scene/reward_screen/q": 0.19043998420238495,
+          "scale/scene/reward_screen/v": -0.08322285115718842,
+          "scale/scene/card_reward/q": 0.18893714249134064,
+          "scale/scene/card_reward/v": -0.10864494740962982,
+          "flow_sum": 19.800561904907227,
+          "unweighted_flow_sum": 20.938928604125977,
+          "denoising_endpoint_correct_slots": 127.0,
+          "denoising_endpoint_correct_actions": 29.0,
+          "denoising_endpoint_slots": 144.0,
+          "denoising_endpoint_actions": 44.0,
+          "flow_count": 44.0,
+          "q_count": 44.0,
+          "v_count": 44.0,
+          "grad_norm": 12.591107368469238,
+          "shared_grad_norm": 9.75777816772461,
+          "trace_positions": 87.0,
+          "trajectories": 1.0,
+          "scenes": 44.0,
+          "decisions": 44.0,
+          "candidate_states": 349.0,
+          "updated": 1.0,
+          "q_loss": 0.20280315659262918,
+          "v_loss": 0.0018605105578899384,
+          "flow_loss": 0.4500127705660733,
+          "unweighted_flow_loss": 0.4758847410028631,
+          "denoising_endpoint_slot_accuracy": 0.8819444444444444,
+          "denoising_endpoint_action_accuracy": 0.6590909090909091,
+          "td_rmse": 0.2855336600249792,
+          "td_bias": 0.2668142752213912,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "off",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": {
+          "mode": "off",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "memory": {
+          "resources/process_peak_rss_bytes": 458620928.0,
+          "resources/process_current_rss_bytes": 315899904.0,
+          "resources/process_physical_footprint_bytes": 2323383784.0,
+          "resources/mlx_active_bytes": 246951954.0,
+          "resources/mlx_cache_bytes": 1854385726.0,
+          "resources/mlx_peak_active_bytes": 1185185996.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 2.019262042000264,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 314900480,
+          "sampled_peak_footprint_bytes": 2322073040,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-short-joint-off",
+            "--cohort",
+            "short",
+            "--mode",
+            "off",
+            "--stage",
+            "joint",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      },
+      "supervisor": {
+        "name": "final-short-joint-off",
+        "kind": "update",
+        "mode": "off",
+        "modules": "scene,trace,flow",
+        "stage": "joint",
+        "cohort": "short",
+        "status": "complete",
+        "pid": 57205,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "off",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 3205,
+        "run_hash": "b42c42c5977a89fc",
+        "decisions": 44,
+        "records": 45,
+        "real_trace_positions": 87,
+        "numerical_trace_positions": 87,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 0.3666596250004659,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            0.28401279200079443,
+            0.26968291599951044,
+            0.2668721669997467
+          ],
+          "seconds_median": 0.26968291599951044,
+          "seconds_min": 0.2668721669997467,
+          "seconds_max": 0.28401279200079443,
+          "steady_samples_seconds": [
+            0.28401279200079443,
+            0.26968291599951044,
+            0.2668721669997467
+          ],
+          "steady_seconds_median": 0.26968291599951044,
+          "steady_seconds_min": 0.2668721669997467,
+          "steady_seconds_max": 0.28401279200079443,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "weight_sum": 41.50376892089844,
+          "unit_weight_fallback": 0.0,
+          "td_squared_sum": 3.587296724319458,
+          "td_signed_sum": 11.739828109741211,
+          "q_sum": 8.923338890075684,
+          "v_sum": 0.08186246454715729,
+          "scale/scene/event_choice/q": 0.16655048302241734,
+          "scale/scene/event_choice/v": -0.05784029620034354,
+          "scale/length/2/q": 0.18272744455645162,
+          "scale/length/2/v": -0.0700547541341474,
+          "scale/reload/0/q": 0.19164553555575284,
+          "scale/reload/0/v": -0.06821320273659447,
+          "scale/scene/map_select/q": 0.13869017362594604,
+          "scale/scene/map_select/v": -0.04075707495212555,
+          "scale/scene/combat_play/q": 0.21517857638272372,
+          "scale/scene/combat_play/v": -0.07399131493134932,
+          "scale/length/3/q": 0.21198882375444686,
+          "scale/length/3/v": -0.06810190422194344,
+          "scale/length/1/q": 0.21398836374282837,
+          "scale/length/1/v": -0.058828338980674744,
+          "scale/scene/reward_screen/q": 0.19043998420238495,
+          "scale/scene/reward_screen/v": -0.08322285115718842,
+          "scale/scene/card_reward/q": 0.18893714249134064,
+          "scale/scene/card_reward/v": -0.10864494740962982,
+          "flow_sum": 19.800561904907227,
+          "unweighted_flow_sum": 20.938928604125977,
+          "denoising_endpoint_correct_slots": 127.0,
+          "denoising_endpoint_correct_actions": 29.0,
+          "denoising_endpoint_slots": 144.0,
+          "denoising_endpoint_actions": 44.0,
+          "flow_count": 44.0,
+          "q_count": 44.0,
+          "v_count": 44.0,
+          "grad_norm": 12.591107368469238,
+          "shared_grad_norm": 9.75777816772461,
+          "trace_positions": 87.0,
+          "trajectories": 1.0,
+          "scenes": 44.0,
+          "decisions": 44.0,
+          "candidate_states": 349.0,
+          "updated": 1.0,
+          "q_loss": 0.20280315659262918,
+          "v_loss": 0.0018605105578899384,
+          "flow_loss": 0.4500127705660733,
+          "unweighted_flow_loss": 0.4758847410028631,
+          "denoising_endpoint_slot_accuracy": 0.8819444444444444,
+          "denoising_endpoint_action_accuracy": 0.6590909090909091,
+          "td_rmse": 0.2855336600249792,
+          "td_bias": 0.2668142752213912,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "off",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": {
+          "mode": "off",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "memory": {
+          "resources/process_peak_rss_bytes": 458620928.0,
+          "resources/process_current_rss_bytes": 315899904.0,
+          "resources/process_physical_footprint_bytes": 2323383784.0,
+          "resources/mlx_active_bytes": 246951954.0,
+          "resources/mlx_cache_bytes": 1854385726.0,
+          "resources/mlx_peak_active_bytes": 1185185996.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 2.019262042000264,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 314900480,
+          "sampled_peak_footprint_bytes": 2322073040,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-short-joint-off",
+            "--cohort",
+            "short",
+            "--mode",
+            "off",
+            "--stage",
+            "joint",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      }
+    },
+    "final-short-joint-modules": {
+      "result": {
+        "name": "final-short-joint-modules",
+        "kind": "update",
+        "mode": "modules",
+        "modules": "scene,trace,flow",
+        "stage": "joint",
+        "cohort": "short",
+        "status": "complete",
+        "pid": 57212,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "modules",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 3205,
+        "run_hash": "b42c42c5977a89fc",
+        "decisions": 44,
+        "records": 45,
+        "real_trace_positions": 87,
+        "numerical_trace_positions": 87,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 0.45124787500026287,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            0.2616301670004759,
+            0.251267875000849,
+            0.24787470800038136
+          ],
+          "seconds_median": 0.251267875000849,
+          "seconds_min": 0.24787470800038136,
+          "seconds_max": 0.2616301670004759,
+          "steady_samples_seconds": [
+            0.2616301670004759,
+            0.251267875000849,
+            0.24787470800038136
+          ],
+          "steady_seconds_median": 0.251267875000849,
+          "steady_seconds_min": 0.24787470800038136,
+          "steady_seconds_max": 0.2616301670004759,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "q_sum": 7.228659629821777,
+          "v_sum": 0.13425792753696442,
+          "scale/scene/event_choice/q": 0.16168250356401717,
+          "scale/scene/event_choice/v": -0.03164673277309963,
+          "scale/length/2/q": 0.1784408938500189,
+          "scale/length/2/v": -0.042066681769586375,
+          "scale/reload/0/q": 0.1875360445542769,
+          "scale/reload/0/v": -0.039124014702710236,
+          "scale/scene/map_select/q": 0.13462318976720175,
+          "scale/scene/map_select/v": -0.018909626950820286,
+          "scale/scene/combat_play/q": 0.21172367442737927,
+          "scale/scene/combat_play/v": -0.042478859424591064,
+          "scale/length/3/q": 0.20849479947771346,
+          "scale/length/3/v": -0.036312290600367954,
+          "scale/length/1/q": 0.21007575591405234,
+          "scale/length/1/v": -0.027200554807980854,
+          "scale/scene/reward_screen/q": 0.18544892966747284,
+          "scale/scene/reward_screen/v": -0.05185449868440628,
+          "scale/scene/card_reward/q": 0.18444505333900452,
+          "scale/scene/card_reward/v": -0.07972052693367004,
+          "weight_sum": 40.292701721191406,
+          "unit_weight_fallback": 0.0,
+          "td_squared_sum": 2.809603214263916,
+          "td_signed_sum": 10.270800590515137,
+          "flow_sum": 19.19597625732422,
+          "unweighted_flow_sum": 20.915260314941406,
+          "denoising_endpoint_correct_slots": 128.0,
+          "denoising_endpoint_correct_actions": 30.0,
+          "denoising_endpoint_slots": 144.0,
+          "denoising_endpoint_actions": 44.0,
+          "flow_count": 44.0,
+          "q_count": 44.0,
+          "v_count": 44.0,
+          "grad_norm": 11.343428611755371,
+          "shared_grad_norm": 8.804834365844727,
+          "trace_positions": 87.0,
+          "trajectories": 1.0,
+          "scenes": 44.0,
+          "decisions": 44.0,
+          "candidate_states": 349.0,
+          "updated": 1.0,
+          "q_loss": 0.16428771885958585,
+          "v_loss": 0.0030513165349310093,
+          "flow_loss": 0.43627218766645953,
+          "unweighted_flow_loss": 0.4753468253395774,
+          "denoising_endpoint_slot_accuracy": 0.8888888888888888,
+          "denoising_endpoint_action_accuracy": 0.6818181818181818,
+          "td_rmse": 0.25269471404443367,
+          "td_bias": 0.2334272861480713,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "modules",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.003463834000285715
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.0004468339993763948
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/forward",
+              "calls": 20,
+              "traces": 5,
+              "trace_seconds": 0.0017187909998028772
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/vjp",
+              "calls": 20,
+              "traces": 5,
+              "trace_seconds": 0.0028054579961462878
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/vjp",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.0011396669997338904
+            },
+            {
+              "scope": "scene",
+              "method": "bounded_scene/vjp",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.005591625998931704
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": {
+          "mode": "modules",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.003354833001139923
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.0006192500004544854
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "memory": {
+          "resources/process_peak_rss_bytes": 495697920.0,
+          "resources/process_current_rss_bytes": 495697920.0,
+          "resources/process_physical_footprint_bytes": 2734409384.0,
+          "resources/mlx_active_bytes": 247172525.0,
+          "resources/mlx_cache_bytes": 2059225942.0,
+          "resources/mlx_peak_active_bytes": 1519153738.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 2.019686375000674,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 494911488,
+          "sampled_peak_footprint_bytes": 2709521992,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-short-joint-modules",
+            "--cohort",
+            "short",
+            "--mode",
+            "modules",
+            "--stage",
+            "joint",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      },
+      "supervisor": {
+        "name": "final-short-joint-modules",
+        "kind": "update",
+        "mode": "modules",
+        "modules": "scene,trace,flow",
+        "stage": "joint",
+        "cohort": "short",
+        "status": "complete",
+        "pid": 57212,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "modules",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 3205,
+        "run_hash": "b42c42c5977a89fc",
+        "decisions": 44,
+        "records": 45,
+        "real_trace_positions": 87,
+        "numerical_trace_positions": 87,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 0.45124787500026287,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            0.2616301670004759,
+            0.251267875000849,
+            0.24787470800038136
+          ],
+          "seconds_median": 0.251267875000849,
+          "seconds_min": 0.24787470800038136,
+          "seconds_max": 0.2616301670004759,
+          "steady_samples_seconds": [
+            0.2616301670004759,
+            0.251267875000849,
+            0.24787470800038136
+          ],
+          "steady_seconds_median": 0.251267875000849,
+          "steady_seconds_min": 0.24787470800038136,
+          "steady_seconds_max": 0.2616301670004759,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "q_sum": 7.228659629821777,
+          "v_sum": 0.13425792753696442,
+          "scale/scene/event_choice/q": 0.16168250356401717,
+          "scale/scene/event_choice/v": -0.03164673277309963,
+          "scale/length/2/q": 0.1784408938500189,
+          "scale/length/2/v": -0.042066681769586375,
+          "scale/reload/0/q": 0.1875360445542769,
+          "scale/reload/0/v": -0.039124014702710236,
+          "scale/scene/map_select/q": 0.13462318976720175,
+          "scale/scene/map_select/v": -0.018909626950820286,
+          "scale/scene/combat_play/q": 0.21172367442737927,
+          "scale/scene/combat_play/v": -0.042478859424591064,
+          "scale/length/3/q": 0.20849479947771346,
+          "scale/length/3/v": -0.036312290600367954,
+          "scale/length/1/q": 0.21007575591405234,
+          "scale/length/1/v": -0.027200554807980854,
+          "scale/scene/reward_screen/q": 0.18544892966747284,
+          "scale/scene/reward_screen/v": -0.05185449868440628,
+          "scale/scene/card_reward/q": 0.18444505333900452,
+          "scale/scene/card_reward/v": -0.07972052693367004,
+          "weight_sum": 40.292701721191406,
+          "unit_weight_fallback": 0.0,
+          "td_squared_sum": 2.809603214263916,
+          "td_signed_sum": 10.270800590515137,
+          "flow_sum": 19.19597625732422,
+          "unweighted_flow_sum": 20.915260314941406,
+          "denoising_endpoint_correct_slots": 128.0,
+          "denoising_endpoint_correct_actions": 30.0,
+          "denoising_endpoint_slots": 144.0,
+          "denoising_endpoint_actions": 44.0,
+          "flow_count": 44.0,
+          "q_count": 44.0,
+          "v_count": 44.0,
+          "grad_norm": 11.343428611755371,
+          "shared_grad_norm": 8.804834365844727,
+          "trace_positions": 87.0,
+          "trajectories": 1.0,
+          "scenes": 44.0,
+          "decisions": 44.0,
+          "candidate_states": 349.0,
+          "updated": 1.0,
+          "q_loss": 0.16428771885958585,
+          "v_loss": 0.0030513165349310093,
+          "flow_loss": 0.43627218766645953,
+          "unweighted_flow_loss": 0.4753468253395774,
+          "denoising_endpoint_slot_accuracy": 0.8888888888888888,
+          "denoising_endpoint_action_accuracy": 0.6818181818181818,
+          "td_rmse": 0.25269471404443367,
+          "td_bias": 0.2334272861480713,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "modules",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.003463834000285715
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.0004468339993763948
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/forward",
+              "calls": 20,
+              "traces": 5,
+              "trace_seconds": 0.0017187909998028772
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/vjp",
+              "calls": 20,
+              "traces": 5,
+              "trace_seconds": 0.0028054579961462878
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/vjp",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.0011396669997338904
+            },
+            {
+              "scope": "scene",
+              "method": "bounded_scene/vjp",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.005591625998931704
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": {
+          "mode": "modules",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.003354833001139923
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.0006192500004544854
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "memory": {
+          "resources/process_peak_rss_bytes": 495697920.0,
+          "resources/process_current_rss_bytes": 495697920.0,
+          "resources/process_physical_footprint_bytes": 2734409384.0,
+          "resources/mlx_active_bytes": 247172525.0,
+          "resources/mlx_cache_bytes": 2059225942.0,
+          "resources/mlx_peak_active_bytes": 1519153738.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 2.019686375000674,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 494911488,
+          "sampled_peak_footprint_bytes": 2709521992,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-short-joint-modules",
+            "--cohort",
+            "short",
+            "--mode",
+            "modules",
+            "--stage",
+            "joint",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      }
+    },
+    "final-short-joint-global": {
+      "result": {
+        "name": "final-short-joint-global",
+        "kind": "update",
+        "mode": "global",
+        "modules": "scene,trace,flow",
+        "stage": "joint",
+        "cohort": "short",
+        "status": "complete",
+        "pid": 57221,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "global",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 3205,
+        "run_hash": "b42c42c5977a89fc",
+        "decisions": 44,
+        "records": 45,
+        "real_trace_positions": 87,
+        "numerical_trace_positions": 87,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 0.4523407500000758,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            0.2644390839996049,
+            0.24328891599907365,
+            0.23731808299999102
+          ],
+          "seconds_median": 0.24328891599907365,
+          "seconds_min": 0.23731808299999102,
+          "seconds_max": 0.2644390839996049,
+          "steady_samples_seconds": [
+            0.2644390839996049,
+            0.24328891599907365,
+            0.23731808299999102
+          ],
+          "steady_seconds_median": 0.24328891599907365,
+          "steady_seconds_min": 0.23731808299999102,
+          "steady_seconds_max": 0.2644390839996049,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "q_sum": 7.509483337402344,
+          "v_sum": 0.1232299655675888,
+          "scale/scene/event_choice/q": 0.16065265451158797,
+          "scale/scene/event_choice/v": -0.0357075354882649,
+          "scale/length/2/q": 0.1774920340507261,
+          "scale/length/2/v": -0.04781756862517326,
+          "scale/reload/0/q": 0.18667075850746848,
+          "scale/reload/0/v": -0.04508434642444958,
+          "scale/scene/map_select/q": 0.1334317127863566,
+          "scale/scene/map_select/v": -0.02511774996916453,
+          "scale/scene/combat_play/q": 0.21111603216691452,
+          "scale/scene/combat_play/v": -0.04945609244433316,
+          "scale/length/3/q": 0.2079813310078212,
+          "scale/length/3/v": -0.042544381959097724,
+          "scale/length/1/q": 0.20923185348510742,
+          "scale/length/1/v": -0.03392597287893295,
+          "scale/scene/reward_screen/q": 0.18418219685554504,
+          "scale/scene/reward_screen/v": -0.05841393023729324,
+          "scale/scene/card_reward/q": 0.1828000396490097,
+          "scale/scene/card_reward/v": -0.08676274120807648,
+          "weight_sum": 40.53816223144531,
+          "unit_weight_fallback": 0.0,
+          "td_squared_sum": 2.923013210296631,
+          "td_signed_sum": 10.507537841796875,
+          "flow_sum": 19.313196182250977,
+          "unweighted_flow_sum": 20.909875869750977,
+          "denoising_endpoint_correct_slots": 128.0,
+          "denoising_endpoint_correct_actions": 30.0,
+          "denoising_endpoint_slots": 144.0,
+          "denoising_endpoint_actions": 44.0,
+          "flow_count": 44.0,
+          "q_count": 44.0,
+          "v_count": 44.0,
+          "grad_norm": 11.556168556213379,
+          "shared_grad_norm": 8.965009689331055,
+          "trace_positions": 87.0,
+          "trajectories": 1.0,
+          "scenes": 44.0,
+          "decisions": 44.0,
+          "candidate_states": 349.0,
+          "updated": 1.0,
+          "q_loss": 0.17067007585005325,
+          "v_loss": 0.0028006810356270184,
+          "flow_loss": 0.4389362768693404,
+          "unweighted_flow_loss": 0.47522445158524945,
+          "denoising_endpoint_slot_accuracy": 0.8888888888888888,
+          "denoising_endpoint_action_accuracy": 0.6818181818181818,
+          "td_rmse": 0.2577442888132199,
+          "td_bias": 0.23880767822265625,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.0031610419991920935
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.00047216599887178745
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/forward",
+              "calls": 20,
+              "traces": 5,
+              "trace_seconds": 0.0017402920002496103
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/vjp",
+              "calls": 20,
+              "traces": 5,
+              "trace_seconds": 0.0028828330014221137
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/vjp",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.000999459000013303
+            },
+            {
+              "scope": "scene",
+              "method": "bounded_scene/vjp",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.005509833999894909
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": {
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.003365874999872176
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.000653791999866371
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "memory": {
+          "resources/process_peak_rss_bytes": 495992832.0,
+          "resources/process_current_rss_bytes": 495992832.0,
+          "resources/process_physical_footprint_bytes": 2440169080.0,
+          "resources/mlx_active_bytes": 247003975.0,
+          "resources/mlx_cache_bytes": 1764841176.0,
+          "resources/mlx_peak_active_bytes": 1244840074.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 2.0145152080003754,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 495026176,
+          "sampled_peak_footprint_bytes": 2419656240,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-short-joint-global",
+            "--cohort",
+            "short",
+            "--mode",
+            "global",
+            "--stage",
+            "joint",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      },
+      "supervisor": {
+        "name": "final-short-joint-global",
+        "kind": "update",
+        "mode": "global",
+        "modules": "scene,trace,flow",
+        "stage": "joint",
+        "cohort": "short",
+        "status": "complete",
+        "pid": 57221,
+        "runtime": {
+          "backend": "mlx",
+          "version": "0.32.4",
+          "device": "gpu",
+          "precision": "bf16",
+          "compile_mode": "global",
+          "compile_modules": [
+            "scene",
+            "trace",
+            "flow"
+          ],
+          "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]"
+        },
+        "config": {
+          "dimension": 192,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "query_layers": 2,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "flow_beam_width": 32,
+          "max_decisions": 32768
+        },
+        "parameters": 20980191,
+        "seed": 42,
+        "training_key": [
+          0,
+          43
+        ],
+        "initial_parameters_sha256": "098da3648956792c3db5cae3e3b13dcd968a6335d56b4cf2abf8d58bc887ec57",
+        "dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+        "index": 3205,
+        "run_hash": "b42c42c5977a89fc",
+        "decisions": 44,
+        "records": 45,
+        "real_trace_positions": 87,
+        "numerical_trace_positions": 87,
+        "data_jit": "numba",
+        "limits": {
+          "mlx_active_gib": 16,
+          "mlx_cache_gib": 2,
+          "rss_gib": 18
+        },
+        "random_initialization": true,
+        "weights_saved": false,
+        "timing": {
+          "cold_seconds": 0.4523407500000758,
+          "warmup_updates": 1,
+          "measured_updates": 3,
+          "cold_in_measured_samples": false,
+          "samples_seconds": [
+            0.2644390839996049,
+            0.24328891599907365,
+            0.23731808299999102
+          ],
+          "seconds_median": 0.24328891599907365,
+          "seconds_min": 0.23731808299999102,
+          "seconds_max": 0.2644390839996049,
+          "steady_samples_seconds": [
+            0.2644390839996049,
+            0.24328891599907365,
+            0.23731808299999102
+          ],
+          "steady_seconds_median": 0.24328891599907365,
+          "steady_seconds_min": 0.23731808299999102,
+          "steady_seconds_max": 0.2644390839996049,
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update."
+        },
+        "details": {
+          "q_sum": 7.509483337402344,
+          "v_sum": 0.1232299655675888,
+          "scale/scene/event_choice/q": 0.16065265451158797,
+          "scale/scene/event_choice/v": -0.0357075354882649,
+          "scale/length/2/q": 0.1774920340507261,
+          "scale/length/2/v": -0.04781756862517326,
+          "scale/reload/0/q": 0.18667075850746848,
+          "scale/reload/0/v": -0.04508434642444958,
+          "scale/scene/map_select/q": 0.1334317127863566,
+          "scale/scene/map_select/v": -0.02511774996916453,
+          "scale/scene/combat_play/q": 0.21111603216691452,
+          "scale/scene/combat_play/v": -0.04945609244433316,
+          "scale/length/3/q": 0.2079813310078212,
+          "scale/length/3/v": -0.042544381959097724,
+          "scale/length/1/q": 0.20923185348510742,
+          "scale/length/1/v": -0.03392597287893295,
+          "scale/scene/reward_screen/q": 0.18418219685554504,
+          "scale/scene/reward_screen/v": -0.05841393023729324,
+          "scale/scene/card_reward/q": 0.1828000396490097,
+          "scale/scene/card_reward/v": -0.08676274120807648,
+          "weight_sum": 40.53816223144531,
+          "unit_weight_fallback": 0.0,
+          "td_squared_sum": 2.923013210296631,
+          "td_signed_sum": 10.507537841796875,
+          "flow_sum": 19.313196182250977,
+          "unweighted_flow_sum": 20.909875869750977,
+          "denoising_endpoint_correct_slots": 128.0,
+          "denoising_endpoint_correct_actions": 30.0,
+          "denoising_endpoint_slots": 144.0,
+          "denoising_endpoint_actions": 44.0,
+          "flow_count": 44.0,
+          "q_count": 44.0,
+          "v_count": 44.0,
+          "grad_norm": 11.556168556213379,
+          "shared_grad_norm": 8.965009689331055,
+          "trace_positions": 87.0,
+          "trajectories": 1.0,
+          "scenes": 44.0,
+          "decisions": 44.0,
+          "candidate_states": 349.0,
+          "updated": 1.0,
+          "q_loss": 0.17067007585005325,
+          "v_loss": 0.0028006810356270184,
+          "flow_loss": 0.4389362768693404,
+          "unweighted_flow_loss": 0.47522445158524945,
+          "denoising_endpoint_slot_accuracy": 0.8888888888888888,
+          "denoising_endpoint_action_accuracy": 0.6818181818181818,
+          "td_rmse": 0.2577442888132199,
+          "td_bias": 0.23880767822265625,
+          "endpoint_set_count": 0.0,
+          "endpoint_set_precision_count": 0.0,
+          "endpoint_set_recall_count": 0.0,
+          "endpoint_set_f1_count": 0.0
+        },
+        "compile": {
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.0031610419991920935
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.00047216599887178745
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/forward",
+              "calls": 20,
+              "traces": 5,
+              "trace_seconds": 0.0017402920002496103
+            },
+            {
+              "scope": "flow",
+              "method": "bounded_flow/vjp",
+              "calls": 20,
+              "traces": 5,
+              "trace_seconds": 0.0028828330014221137
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/vjp",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.000999459000013303
+            },
+            {
+              "scope": "scene",
+              "method": "bounded_scene/vjp",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.005509833999894909
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "target_compile": {
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "scope": "scene",
+              "method": "bounded_scene/forward",
+              "calls": 8,
+              "traces": 2,
+              "trace_seconds": 0.003365874999872176
+            },
+            {
+              "scope": "trace",
+              "method": "bounded_chunk/forward",
+              "calls": 8,
+              "traces": 1,
+              "trace_seconds": 0.000653791999866371
+            }
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "memory": {
+          "resources/process_peak_rss_bytes": 495992832.0,
+          "resources/process_current_rss_bytes": 495992832.0,
+          "resources/process_physical_footprint_bytes": 2440169080.0,
+          "resources/mlx_active_bytes": 247003975.0,
+          "resources/mlx_cache_bytes": 1764841176.0,
+          "resources/mlx_peak_active_bytes": 1244840074.0,
+          "scope": "Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler"
+        },
+        "optimizer_steps": [
+          5,
+          5
+        ],
+        "weight_version": 5,
+        "supervisor": {
+          "elapsed_seconds": 2.0145152080003754,
+          "exit_code": 0,
+          "sampled_peak_rss_bytes": 495026176,
+          "sampled_peak_footprint_bytes": 2419656240,
+          "guard_reason": null,
+          "sample_interval_seconds": 1,
+          "command": [
+            "/Users/unlikely/projects/AutoSpire/.venv/bin/python",
+            "/private/tmp/autospire-compile-perf-20261029/worker.py",
+            "--name",
+            "final-short-joint-global",
+            "--cohort",
+            "short",
+            "--mode",
+            "global",
+            "--stage",
+            "joint",
+            "--modules",
+            "scene,trace,flow",
+            "--kind",
+            "update"
+          ]
+        }
+      }
+    }
+  },
+  "harness_sources": {
+    "prepare.py": "import hashlib,json,time\nfrom dataclasses import asdict\nfrom pathlib import Path\nfrom multiprocessing.reduction import ForkingPickler\nimport training.data.loading\nfrom training.preprocessing.loading import load_dataset_metadata\nfrom training.data.cache import CachedTrajectories\nfrom training.data.transitions import load_transition_sidecar\n\nroot=Path('/Users/unlikely/projects/AutoSpire')\nout=Path('/private/tmp/autospire-compile-perf-20261029')\ndata=root/'.local/data/replay-traces-merged-20261026'\nt=time.perf_counter();prepared=load_dataset_metadata(data)\nprint('metadata',round(time.perf_counter()-t,3),prepared.fingerprint,flush=True)\nt=time.perf_counter();sidecar=data/'transitions-v1.json'\ncerts=load_transition_sidecar(sidecar,dataset_fingerprint=prepared.fingerprint)\nprint('sidecar',round(time.perf_counter()-t,3),len(certs),flush=True)\nchoices=[(abs(len(certs[e.run_hash].transitions)-32),i,len(certs[e.run_hash].transitions)) for i,e in enumerate(prepared.entries) if 16<=len(certs[e.run_hash].transitions)<=64 and certs[e.run_hash].mc_returns is not None]\nif not choices: raise ValueError('no complete short trajectory')\nshort=sorted(choices)[0][1]\nrows=[]\nfor label,index in [('short',short),('long',1289)]:\n e=prepared.entries[index]; cert=certs[e.run_hash]\n trajectory=CachedTrajectories(data,(e,))[0]\n count=sum(not x.space.terminal for x in trajectory)\n assert count==len(cert.transitions)\n bundle=dict(trajectory=trajectory,certificate=cert,vocabulary=prepared.vocabulary,index=index,entry=e,row=prepared.rows[index],dataset_fingerprint=prepared.fingerprint)\n blob=bytes(ForkingPickler.dumps(bundle));(out/(label+'.pickle')).write_bytes(blob)\n row=dict(label=label,index=index,run_hash=e.run_hash,entry_identity=e.identity,entry_sha256=e.sha256,decisions=count,records=len(trajectory),td_valid=sum(x.td_valid for x in cert.transitions),mc_closed=cert.mc_returns is not None,scene_types=sorted({x.array_scene.scene_type for x in trajectory if not x.space.terminal}),bundle_sha256=hashlib.sha256(blob).hexdigest(),bundle_bytes=len(blob),source_row=prepared.rows[index])\n rows.append(row); print(json.dumps(row),flush=True)\n(out/'selection.json').write_text(json.dumps(dict(dataset=str(data),fingerprint=prepared.fingerprint,vocabulary=prepared.vocabulary.fingerprint(),sidecar_sha256=hashlib.sha256(sidecar.read_bytes()).hexdigest(),cohorts=rows),indent=2))\n",
+    "worker.py": "import argparse,hashlib,json,os,pickle,resource,statistics,time,traceback\nfrom dataclasses import asdict\nfrom pathlib import Path\n\np=argparse.ArgumentParser();p.add_argument('--cohort',choices=('short','long'),required=True);p.add_argument('--mode',choices=('off','modules','global'),required=True);p.add_argument('--stage',choices=('bc','joint'),default='bc');p.add_argument('--modules',default='scene,trace,flow');p.add_argument('--kind',default='update');p.add_argument('--name',required=True)\nopt=p.parse_args();base=Path('/private/tmp/autospire-compile-perf-20261029');result_path=base/(opt.name+'.json');status_path=base/(opt.name+'.status.json')\nrecord=dict(name=opt.name,kind=opt.kind,mode=opt.mode,modules=opt.modules,stage=opt.stage,cohort=opt.cohort,status='starting',pid=os.getpid())\ndef status(phase,**values):\n value=dict(phase=phase,phase_started_monotonic=time.monotonic(),**values);status_path.write_text(json.dumps(value));print(json.dumps(dict(name=opt.name,**value)),flush=True)\ntry:\n import mlx.core as mx\n from encoding.array_kernels import data_jit_mode\n from policy.flow_iql import FlowIQLModel\n from policy.mlx_execution import execution_for\n from policy.parameters import parameter_metadata\n from training.config import parse_args\n from training.flow_iql_learning import update\n from training.model_setup import configure_model_runtime,model_config\n from training.optimizers import build_optimizers\n from training.resources import resource_metrics\n from training.resource_measurement import time_updates\n from training.runtime import initialize_runtime\n status('load_bundle')\n bundle=pickle.loads((base/(opt.cohort+'.pickle')).read_bytes())\n args=parse_args(['--config','configs/train/flow-iql.yaml']);args.compile_mode=opt.mode;args.compile_modules=opt.modules\n runtime=initialize_runtime(args);mx.set_memory_limit(16*2**30);mx.set_cache_limit(2*2**30)\n vocabulary=bundle['vocabulary'];catalog=json.loads(Path(args.catalog).read_bytes());assert vocabulary.with_catalog(catalog).fingerprint()==vocabulary.fingerprint()\n status('initialize_model')\n model=FlowIQLModel(vocabulary,model_config(args),seed=args.seed+1);configure_model_runtime(model,args)\n optimizers=build_optimizers(model,args,output_heads=model.optimizer_output_heads());model.set_stage(opt.stage)\n for optimizer in optimizers:optimizer.init(model.trainable_parameters())\n ema=model.make_q_target(rate=args.iql_ema_rate) if opt.stage=='joint' else None\n mx.eval(model.parameters(),[x.state for x in optimizers],{} if ema is None else ema.target.parameters());mx.synchronize()\n param=parameter_metadata(model);decisions=len(bundle['certificate'].transitions)\n init_hash=hashlib.sha256(b''.join(bytes(memoryview(__import__('numpy').asarray(v))) for _,v in sorted(model.parameter_arrays().items()))).hexdigest()\n record.update(runtime=runtime,config=asdict(model.policy.policy_config),parameters=param['total_parameters'],seed=args.seed,training_key=model.policy.training_key.tolist(),initial_parameters_sha256=init_hash,dataset_fingerprint=bundle['dataset_fingerprint'],index=bundle['index'],run_hash=bundle['entry'].run_hash,decisions=decisions,records=len(bundle['trajectory']),real_trace_positions=2*decisions-1,numerical_trace_positions=2*decisions-1,data_jit=args.data_jit,limits=dict(mlx_active_gib=16,mlx_cache_gib=2,rss_gib=18),random_initialization=True,weights_saved=False)\n batch=[([bundle['trajectory']],(bundle['certificate'],))]\n def run():return update(model,optimizers,batch,stage=opt.stage,args=args,ema=ema)\n def progress(completed):status('warm' if completed<4 else 'timing_complete',completed=completed)\n with data_jit_mode(args.data_jit):\n  status('cold',completed=0)\n  timing,details=time_updates(run,device='gpu',warmup=1,steps=3,on_progress=progress)\n  record.update(timing=timing,details=details,compile=execution_for(model).report(),target_compile=None if ema is None else execution_for(ema.target).report())\n  result_path.write_text(json.dumps(record,indent=2))\n  status('memory_diagnostic',completed=4)\n  mx.synchronize();mx.reset_peak_memory();run();mx.synchronize()\n  record['memory']=dict(resource_metrics('gpu'),scope='Separate fifth complete update; MLX allocator peak reset after timing, process RSS lifetime peak; no periodic in-process sampler')\n record.update(status='complete',optimizer_steps=[int(child.step) for child in getattr(optimizers[0],'optimizers',optimizers)],weight_version=model.policy.weight_version)\n status('complete',completed=5)\nexcept BaseException as exc:\n record.update(status='failed',error=f'{type(exc).__name__}: {exc}',traceback=traceback.format_exc(limit=12));print(record['traceback'],flush=True)\nfinally:\n result_path.write_text(json.dumps(record,indent=2))\n",
+    "supervise.py": "import argparse,ctypes,json,os,signal,subprocess,sys,time\nfrom training.process_memory import _RUsageInfoV0,_darwin_query\nfrom pathlib import Path\np=argparse.ArgumentParser();p.add_argument('name');p.add_argument('--cohort',required=True);p.add_argument('--mode',required=True);p.add_argument('--stage',default='bc');p.add_argument('--modules',default='scene,trace,flow');p.add_argument('--kind',default='update');opt=p.parse_args()\nbase=Path('/private/tmp/autospire-compile-perf-20261029');result=base/(opt.name+'.json');log=base/(opt.name+'.log');status=base/(opt.name+'.status.json')\ncmd=[sys.executable,str(base/({'update':'worker.py','session':'session_worker.py','greedy':'session_worker.py','control':'online_control.py','cache':'cache_probe.py','fixed':'fixed_endpoint.py'}[opt.kind])),'--name',opt.name,'--cohort',opt.cohort,'--mode',opt.mode,'--stage',opt.stage,'--modules',opt.modules,'--kind',opt.kind]\nenv=dict(os.environ,PYTHONPATH='src:.',PYTHONDONTWRITEBYTECODE='1',NUMBA_CACHE_DIR=str(base/'numba-cache'))\nresult.unlink(missing_ok=True);status.unlink(missing_ok=True)\nstarted=time.monotonic();peak=0;footprint_peak=0;reason=None\nquery=_darwin_query()\nwith log.open('w') as output:\n child=subprocess.Popen(cmd,stdout=output,stderr=subprocess.STDOUT,env=env,start_new_session=True)\n while child.poll() is None:\n  elapsed=time.monotonic()-started\n  try:\n   raw=subprocess.check_output(['ps','-o','rss=','-p',str(child.pid)],text=True).strip();rss=int(raw)*1024 if raw else 0;peak=max(peak,rss)\n  except (subprocess.CalledProcessError,ValueError):rss=0\n  usage=_RUsageInfoV0();footprint=0\n  if query is not None and query(child.pid,0,ctypes.c_void_p(ctypes.addressof(usage)))==0:footprint=usage.ri_phys_footprint;footprint_peak=max(footprint_peak,footprint)\n  phase=json.loads(status.read_text()) if status.exists() else {}\n  phase_seconds=time.monotonic()-phase.get('phase_started_monotonic',started)\n  if max(rss,footprint)>18*2**30:reason='rss_or_footprint_guard_18gib'\n  elif phase_seconds>90 and phase.get('phase') in ('cold','warm','memory_diagnostic'):reason='update_wall_guard_90s'\n  elif elapsed>(180 if opt.cohort=='short' else 240):reason='group_wall_guard'\n  if reason:\n   os.killpg(child.pid,signal.SIGTERM)\n   try:child.wait(timeout=2)\n   except subprocess.TimeoutExpired:os.killpg(child.pid,signal.SIGKILL);child.wait()\n   break\n  time.sleep(1)\n data=json.loads(result.read_text()) if result.exists() else dict(name=opt.name,mode=opt.mode,cohort=opt.cohort,stage=opt.stage)\n data['supervisor']=dict(elapsed_seconds=time.monotonic()-started,exit_code=child.returncode,sampled_peak_rss_bytes=peak,sampled_peak_footprint_bytes=footprint_peak,guard_reason=reason,sample_interval_seconds=1,command=cmd)\n if reason:data.update(status='terminated',error=reason,last_phase=json.loads(status.read_text()) if status.exists() else None)\n elif child.returncode and data.get('status')!='failed':data.update(status='failed',error='child_exit_'+str(child.returncode))\n result.write_text(json.dumps(data,indent=2));print(json.dumps(data),flush=True)\n",
+    "final_matrix.py": "import json,subprocess,sys\nfrom pathlib import Path\nbase=Path('/private/tmp/autospire-compile-perf-20261029')\ncases=[('long',stage,mode) for stage in ('bc','joint') for mode in ('off','global')]\ncases += [('short',stage,mode) for stage in ('bc','joint') for mode in ('off','modules','global')]\nfor cohort,stage,mode in cases:\n name=f'final-{cohort}-{stage}-{mode}'\n with (base/(name+'.supervisor.json')).open('w') as output:\n  subprocess.run([sys.executable,str(base/'supervise.py'),name,'--cohort',cohort,'--mode',mode,'--stage',stage],stdout=output,check=True)\n data=json.loads((base/(name+'.json')).read_text());timing=data.get('timing',{})\n print(json.dumps(dict(name=name,status=data['status'],cold=timing.get('cold_seconds'),warm=timing.get('seconds_median'),peak=data.get('memory',{}).get('resources/mlx_peak_active_bytes'),error=data.get('error'))),flush=True)\n"
+  },
+  "boundary_gradient_probe_log": "{\"dtype\": \"mlx.core.float32\", \"length\": 7, \"boundaries\": [{\"reference_l2\": 2070.674072265625, \"error_l2\": 0.0004540985682979226, \"relative_l2\": 2.192998764895295e-07, \"max_abs\": 1.52587890625e-05}, {\"reference_l2\": 53.466278076171875, \"error_l2\": 4.765185440191999e-05, \"relative_l2\": 8.912506371592157e-07, \"max_abs\": 3.24249267578125e-05}, {\"reference_l2\": 318.2457580566406, \"error_l2\": 6.180373748065904e-05, \"relative_l2\": 1.9420129229078163e-07, \"max_abs\": 2.86102294921875e-06}, {\"reference_l2\": 13.155659675598145, \"error_l2\": 6.1996543081477284e-06, \"relative_l2\": 4.712537767792211e-07, \"max_abs\": 2.86102294921875e-06}, {\"reference_l2\": 158.61143493652344, \"error_l2\": 1.4216865565686021e-05, \"relative_l2\": 8.963329517430843e-08, \"max_abs\": 1.430511474609375e-06}, {\"reference_l2\": 4.368460655212402, \"error_l2\": 8.368403427994053e-07, \"relative_l2\": 1.915641249511761e-07, \"max_abs\": 4.76837158203125e-07}, {\"reference_l2\": 113.00874328613281, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 4.0321269035339355, \"error_l2\": 1.7209308680321556e-06, \"relative_l2\": 4.268047383438887e-07, \"max_abs\": 1.1920928955078125e-06}], \"traces\": {\"bounded_test_chunk/forward\": 1, \"bounded_test_chunk/vjp\": 1}}\n{\"dtype\": \"mlx.core.float32\", \"length\": 11, \"boundaries\": [{\"reference_l2\": 2070.674072265625, \"error_l2\": 0.0004166724975220859, \"relative_l2\": 2.0122553476809814e-07, \"max_abs\": 3.0517578125e-05}, {\"reference_l2\": 53.46627426147461, \"error_l2\": 2.9763732527499087e-05, \"relative_l2\": 5.566823747983781e-07, \"max_abs\": 1.2874603271484375e-05}, {\"reference_l2\": 318.24578857421875, \"error_l2\": 4.6091226977296174e-05, \"relative_l2\": 1.448290240816404e-07, \"max_abs\": 1.9073486328125e-06}, {\"reference_l2\": 13.155664443969727, \"error_l2\": 4.906664344161982e-06, \"relative_l2\": 3.7296970936432564e-07, \"max_abs\": 3.814697265625e-06}, {\"reference_l2\": 158.61141967773438, \"error_l2\": 1.5779261957504787e-05, \"relative_l2\": 9.948376976616808e-08, \"max_abs\": 1.430511474609375e-06}, {\"reference_l2\": 4.368460655212402, \"error_l2\": 1.4830843610980082e-06, \"relative_l2\": 3.394981615156376e-07, \"max_abs\": 1.1920928955078125e-06}, {\"reference_l2\": 113.00874328613281, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 4.032126426696777, \"error_l2\": 7.548104008492373e-07, \"relative_l2\": 1.8719909074567327e-07, \"max_abs\": 3.5762786865234375e-07}], \"traces\": {\"bounded_test_chunk/forward\": 1, \"bounded_test_chunk/vjp\": 1}}\n{\"dtype\": \"mlx.core.float32\", \"length\": 13, \"boundaries\": [{\"reference_l2\": 2070.673583984375, \"error_l2\": 0.00037337138201110065, \"relative_l2\": 1.8031397362623527e-07, \"max_abs\": 2.288818359375e-05}, {\"reference_l2\": 53.46626281738281, \"error_l2\": 2.918832797149662e-05, \"relative_l2\": 5.459204820653181e-07, \"max_abs\": 2.09808349609375e-05}, {\"reference_l2\": 318.2457580566406, \"error_l2\": 5.462905755848624e-05, \"relative_l2\": 1.7165682864738606e-07, \"max_abs\": 1.9073486328125e-06}, {\"reference_l2\": 13.155661582946777, \"error_l2\": 2.170518655475462e-06, \"relative_l2\": 1.6498741943081213e-07, \"max_abs\": 1.430511474609375e-06}, {\"reference_l2\": 158.61141967773438, \"error_l2\": 1.808737579267472e-05, \"relative_l2\": 1.1403577264124191e-07, \"max_abs\": 9.5367431640625e-07}, {\"reference_l2\": 4.368461608886719, \"error_l2\": 1.9618828446255066e-06, \"relative_l2\": 4.4910154197863783e-07, \"max_abs\": 9.238719940185547e-07}, {\"reference_l2\": 113.00874328613281, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 4.032125949859619, \"error_l2\": 1.0926410141109955e-06, \"relative_l2\": 2.709838501322203e-07, \"max_abs\": 9.5367431640625e-07}], \"traces\": {\"bounded_test_chunk/forward\": 1, \"bounded_test_chunk/vjp\": 1}}\n{\"dtype\": \"mlx.core.float32\", \"length\": 7, \"boundaries\": [{\"reference_l2\": 2070.674072265625, \"error_l2\": 0.0004895158344879746, \"relative_l2\": 2.3640409712204084e-07, \"max_abs\": 3.0517578125e-05}, {\"reference_l2\": 53.46628952026367, \"error_l2\": 3.070518505410291e-05, \"relative_l2\": 5.742905544710687e-07, \"max_abs\": 1.52587890625e-05}, {\"reference_l2\": 318.24578857421875, \"error_l2\": 6.0045236750738695e-05, \"relative_l2\": 1.8867566801040456e-07, \"max_abs\": 3.814697265625e-06}, {\"reference_l2\": 13.155661582946777, \"error_l2\": 3.855506292893551e-06, \"relative_l2\": 2.9306821770873984e-07, \"max_abs\": 2.384185791015625e-06}, {\"reference_l2\": 158.61143493652344, \"error_l2\": 1.7589243725524284e-05, \"relative_l2\": 1.1089518061899842e-07, \"max_abs\": 9.5367431640625e-07}, {\"reference_l2\": 4.368460655212402, \"error_l2\": 1.584261781317764e-06, \"relative_l2\": 3.626590477420093e-07, \"max_abs\": 9.5367431640625e-07}, {\"reference_l2\": 113.00874328613281, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 4.032127380371094, \"error_l2\": 9.506572951067938e-07, \"relative_l2\": 2.3577065043498223e-07, \"max_abs\": 4.76837158203125e-07}], \"traces\": {\"bounded_test_chunk/forward\": 1, \"bounded_test_chunk/vjp\": 1}}\n.{\"dtype\": \"mlx.core.bfloat16\", \"length\": 7, \"boundaries\": [{\"reference_l2\": 2166.71875, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 54.543907165527344, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 333.3160095214844, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 13.559911727905273, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 163.30917358398438, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 4.367334365844727, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 115.26321411132812, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 4.007983207702637, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}], \"traces\": {\"bounded_test_chunk/forward\": 1, \"bounded_test_chunk/vjp\": 1}}\n{\"dtype\": \"mlx.core.bfloat16\", \"length\": 11, \"boundaries\": [{\"reference_l2\": 2166.71875, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 54.543907165527344, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 333.3160095214844, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 13.559911727905273, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 163.30917358398438, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 4.367334365844727, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 115.26321411132812, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 4.007983207702637, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}], \"traces\": {\"bounded_test_chunk/forward\": 1, \"bounded_test_chunk/vjp\": 1}}\n{\"dtype\": \"mlx.core.bfloat16\", \"length\": 13, \"boundaries\": [{\"reference_l2\": 2166.71875, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 54.543907165527344, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 333.3160095214844, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 13.559911727905273, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 163.30917358398438, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 4.367334365844727, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 115.26321411132812, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 4.007983207702637, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}], \"traces\": {\"bounded_test_chunk/forward\": 1, \"bounded_test_chunk/vjp\": 1}}\n{\"dtype\": \"mlx.core.bfloat16\", \"length\": 7, \"boundaries\": [{\"reference_l2\": 2166.71875, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 54.543907165527344, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 333.3160095214844, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 13.559911727905273, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 163.30917358398438, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 4.367334365844727, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 115.26321411132812, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}, {\"reference_l2\": 4.007983207702637, \"error_l2\": 0.0, \"relative_l2\": 0.0, \"max_abs\": 0.0}], \"traces\": {\"bounded_test_chunk/forward\": 1, \"bounded_test_chunk/vjp\": 1}}\n....\n5 passed in 2.56s\n",
+  "verification": {
+    "pytest_command": "uv run --project . pytest -m 'not integration' -q",
+    "pytest_result": "2921 passed, 2 skipped, 614 deselected in 87.79s (0:01:27)",
+    "ruff": "ruff check src tests: passed",
+    "mypy": "mypy --follow-imports=silent src/encoding src/policy src/training src/monitoring src/cli: passed 100 source files",
+    "diff_check": "git diff --check: passed",
+    "independent_review": "Static review: no remaining definite gradient/stage/target/normalization/RNG/EMA correctness findings. Structural repeated-gradient routing and retained consumed cotangents fixed. GPU verification performed by implementer."
+  }
+}

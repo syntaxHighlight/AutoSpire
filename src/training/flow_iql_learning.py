@@ -5,6 +5,7 @@ whole-update denominators; target features are evaluated independently first.
 """
 
 import argparse
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -17,6 +18,7 @@ from game.observation import ProtocolError
 from monitoring.set_metrics import SetMetrics
 from policy.flow_iql import Q_MODULE_PATHS as Q_MODULE_PATHS
 from policy.flow_iql import FlowIQLModel as FlowIQLModel
+from policy.flow_iql import SupervisionArrays
 from policy.iql import (
     QTargetEMA,
     TwinQPrediction,
@@ -25,6 +27,7 @@ from policy.iql import (
     mc_losses,
     validate_iql_options,
 )
+from policy.mlx_execution import execution_for
 from policy.mlx_flow import FlowNoise, endpoint_loss, training_noise
 from policy.mlx_model import PreparedDecision
 from training.data.transitions import CertifiedTrajectory
@@ -58,6 +61,61 @@ class _Batch:
     value_count: int
     mc_valid_count: int
     metric_indices: dict[str, mx.array]
+
+
+def _bounded_batch_gradient(model: FlowIQLModel, batch: _Batch, *, stage: str,
+                            args: argparse.Namespace, ema: QTargetEMA[FlowIQLModel] | None,
+                            flow_count: int, value_count: int
+                            ) -> tuple[tuple[mx.array, dict[str, mx.array]], dict[str, object]]:
+    """Prepare transport arrays, run one full forward/backward, then decode diagnostics."""
+    prepared = model.policy.prepare_array_trajectory(batch.trajectories)
+    groups = () if stage == 'mc' else model.policy.prepare_array_flow(prepared, batch.noises)
+    size = prepared.inputs[3][4].shape[0]
+
+    def padded(value: mx.array, *, fill: int = 0) -> mx.array:
+        return mx.pad(value, [(0, size - value.shape[0])], constant_values=fill)
+
+    target1 = target2 = mx.zeros((size,), dtype=mx.float32)
+    if stage == 'joint':
+        assert ema is not None
+        ema.target.policy.set_graph_options(model.policy.graph_chunk_size, False)
+        target1, target2 = ema.target.bounded_target_q(prepared)
+        mx.eval(target1, target2)
+    options = mx.array([args.iql_tau, args.iql_gamma, args.advantage_temperature,
+        args.advantage_min_weight, args.advantage_max_weight,
+        args.q_loss_weight, args.value_loss_weight, args.flow_loss_weight], dtype=mx.float32)
+    supervision: SupervisionArrays = (padded(batch.rewards), padded(batch.next_indices),
+        padded(batch.td_valid), padded(batch.terminated), padded(batch.has_successor),
+        padded(batch.returns), padded(batch.mc_valid), padded(batch.lengths, fill=1),
+        target1, target2, mx.array([flow_count, value_count], dtype=mx.float32), options,
+        mx.array({'bc': 0, 'mc': 1, 'joint': 2}[stage]))
+    (loss, auxiliary), gradients = model.bounded_gradient(prepared,
+        tuple(group.inputs for group in groups), supervision, stage=stage)
+    statistics = auxiliary[:8]
+    values = (auxiliary[8:8 + size], auxiliary[8 + size:8 + 2 * size])
+    packed = []
+    offset = 8 + 2 * size
+    for flow_group in groups:
+        shape = flow_group.inputs[2][2].shape
+        count = math.prod(shape)
+        packed.append(auxiliary[offset:offset + count].reshape(shape))
+        offset += count
+    packed_logits = tuple(packed)
+    details: dict[str, mx.array] = {}
+    if stage != 'bc':
+        details.update(q_sum=statistics[0], v_sum=statistics[1])
+        q, v = values
+        for group, indices in batch.metric_indices.items():
+            details[f'scale/{group}/q'] = q[indices].sum()
+            details[f'scale/{group}/v'] = v[indices].sum()
+    if stage == 'joint':
+        details.update(weight_sum=statistics[4], unit_weight_fallback=statistics[5],
+                       td_squared_sum=statistics[6], td_signed_sum=statistics[7])
+    if stage != 'mc':
+        details.update(flow_sum=statistics[2], unweighted_flow_sum=statistics[3])
+        logits = model.policy.unpack_flow_arrays(groups, packed_logits, len(prepared.steps))
+        details.update((f'endpoint/{index}', row) for index, row in enumerate(logits))
+    return (loss, details), gradients
 
 
 def _validate_batch(batch: Sequence[Sequence[object]],
@@ -148,65 +206,72 @@ def update(model: FlowIQLModel, optimizers: Sequence[Optimizer],
     total_loss = mx.array(0., dtype=mx.float32)
     chunk_size = getattr(args, 'gdn_chunk_size', 64)
     recompute = getattr(args, 'recompute', True)
+    model.policy.set_graph_options(chunk_size, recompute)
+    execution = execution_for(model)
+    bounded_graph = execution is not None and execution.mode != 'off'
     for batch in prepared:
-        target_q = None
-        if stage == 'joint':
-            assert ema is not None
-            target_features = ema.target.features(batch.trajectories, chunk_size=chunk_size,
-                                                  recompute=False)
-            predicted = ema.target.predict_q(target_features)
-            target_q = TwinQPrediction(mx.stop_gradient(predicted.q1), mx.stop_gradient(predicted.q2))
-            mx.eval(target_q.q1, target_q.q2)
-            del target_features, predicted
+        if bounded_graph:
+            (loss, details), gradients = _bounded_batch_gradient(model, batch, stage=stage,
+                args=args, ema=ema, flow_count=flow_count, value_count=value_count)
+        else:
+            target_q = None
+            if stage == 'joint':
+                assert ema is not None
+                target_features = ema.target.features(batch.trajectories, chunk_size=chunk_size,
+                                                      recompute=False)
+                predicted = ema.target.predict_q(target_features)
+                target_q = TwinQPrediction(mx.stop_gradient(predicted.q1), mx.stop_gradient(predicted.q2))
+                mx.eval(target_q.q1, target_q.q2)
+                del target_features, predicted
 
-        def objective(online: FlowIQLModel) -> tuple[mx.array, dict[str, mx.array]]:
-            features = online.features(batch.trajectories, chunk_size=chunk_size, recompute=recompute)
-            details: dict[str, mx.array] = {}
-            weights = None
-            loss = mx.array(0.)
-            if stage != 'bc':
-                q = online.predict_q(features)
-                values = online.predict_v(features).astype(mx.float32)
-                if stage == 'mc':
-                    mc = mc_losses(q.q1, q.q2, values, batch.returns, valid=batch.mc_valid,
-                                   trajectory_lengths=batch.lengths, count=float(batch.value_count),
-                                   valid_count=batch.mc_valid_count)
-                    q_term, v_term = mc.q, mc.v
-                else:
-                    assert target_q is not None
-                    iql = iql_losses(q.q1, q.q2, values,
-                        rewards=batch.rewards, next_values=values[batch.next_indices],
-                        target_q1=target_q.q1, target_q2=target_q.q2,
-                        td_valid=batch.td_valid, terminated=batch.terminated,
-                        has_successor=batch.has_successor,
-                        tau=args.iql_tau, gamma=args.iql_gamma, temperature=args.advantage_temperature,
-                        advantage_min=args.advantage_min_weight, advantage_max=args.advantage_max_weight,
-                        count=float(batch.value_count))
-                    q_term, v_term = iql.q, iql.v
-                    weights = iql.advantage_weights
-                    details['weight_sum'] = weights.sum()
-                    details['unit_weight_fallback'] = (~iql.valid).sum()
-                    residual = mx.where(iql.valid, q.minimum.astype(mx.float32) - iql.td_targets, 0.)
-                    details['td_squared_sum'] = residual.square().sum()
-                    details['td_signed_sum'] = residual.sum()
-                loss = args.q_loss_weight * q_term.mean(value_count) + args.value_loss_weight * v_term.mean(value_count)
-                details.update(q_sum=q_term.loss_sum, v_sum=v_term.loss_sum)
-                for group, indices in batch.metric_indices.items():
-                    details[f'scale/{group}/q'] = q.minimum[indices].sum()
-                    details[f'scale/{group}/v'] = values[indices].sum()
-            if stage != 'mc':
-                logits = online.policy.flow_endpoint_logits_batch(features.decisions,
-                    [noise.categories for noise in batch.noises], [noise.time for noise in batch.noises])
-                losses = mx.stack([endpoint_loss(row, noise.target, item.layout) for row, noise, item
-                                   in zip(logits, batch.noises, features.decisions, strict=True)])
-                weighted = losses if weights is None else losses * weights
-                details.update(flow_sum=weighted.sum(), unweighted_flow_sum=losses.sum())
-                loss = loss + args.flow_loss_weight * weighted.sum() / flow_count
-                for index, row in enumerate(logits):
-                    details[f'endpoint/{index}'] = row
-            return loss, details
+            def objective(online: FlowIQLModel) -> tuple[mx.array, dict[str, mx.array]]:
+                features = online.features(batch.trajectories, chunk_size=chunk_size, recompute=recompute)
+                details: dict[str, mx.array] = {}
+                weights = None
+                loss = mx.array(0.)
+                if stage != 'bc':
+                    q = online.predict_q(features)
+                    values = online.predict_v(features).astype(mx.float32)
+                    if stage == 'mc':
+                        mc = mc_losses(q.q1, q.q2, values, batch.returns, valid=batch.mc_valid,
+                                       trajectory_lengths=batch.lengths, count=float(batch.value_count),
+                                       valid_count=batch.mc_valid_count)
+                        q_term, v_term = mc.q, mc.v
+                    else:
+                        assert target_q is not None
+                        iql = iql_losses(q.q1, q.q2, values,
+                            rewards=batch.rewards, next_values=values[batch.next_indices],
+                            target_q1=target_q.q1, target_q2=target_q.q2,
+                            td_valid=batch.td_valid, terminated=batch.terminated,
+                            has_successor=batch.has_successor,
+                            tau=args.iql_tau, gamma=args.iql_gamma, temperature=args.advantage_temperature,
+                            advantage_min=args.advantage_min_weight, advantage_max=args.advantage_max_weight,
+                            count=float(batch.value_count))
+                        q_term, v_term = iql.q, iql.v
+                        weights = iql.advantage_weights
+                        details['weight_sum'] = weights.sum()
+                        details['unit_weight_fallback'] = (~iql.valid).sum()
+                        residual = mx.where(iql.valid, q.minimum.astype(mx.float32) - iql.td_targets, 0.)
+                        details['td_squared_sum'] = residual.square().sum()
+                        details['td_signed_sum'] = residual.sum()
+                    loss = args.q_loss_weight * q_term.mean(value_count) + args.value_loss_weight * v_term.mean(value_count)
+                    details.update(q_sum=q_term.loss_sum, v_sum=v_term.loss_sum)
+                    for group, indices in batch.metric_indices.items():
+                        details[f'scale/{group}/q'] = q.minimum[indices].sum()
+                        details[f'scale/{group}/v'] = values[indices].sum()
+                if stage != 'mc':
+                    logits = online.policy.flow_endpoint_logits_batch(features.decisions,
+                        [noise.categories for noise in batch.noises], [noise.time for noise in batch.noises])
+                    losses = mx.stack([endpoint_loss(row, noise.target, item.layout) for row, noise, item
+                                       in zip(logits, batch.noises, features.decisions, strict=True)])
+                    weighted = losses if weights is None else losses * weights
+                    details.update(flow_sum=weighted.sum(), unweighted_flow_sum=losses.sum())
+                    loss = loss + args.flow_loss_weight * weighted.sum() / flow_count
+                    for index, row in enumerate(logits):
+                        details[f'endpoint/{index}'] = row
+                return loss, details
 
-        (loss, details), gradients = value_and_grad(model, objective)(model)
+            (loss, details), gradients = value_and_grad(model, objective)(model)
         gradients = tree_map(lambda gradient: gradient.astype(mx.float32), gradients)
         accumulated = gradients if accumulated is None else tree_map(lambda a, b: a + b, accumulated, gradients)
         total_loss = total_loss + mx.stop_gradient(loss)

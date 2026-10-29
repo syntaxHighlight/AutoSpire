@@ -5,11 +5,11 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 
 import mlx.core as mx
-import numpy as np
 from mlx.nn.layers.base import Module
 from mlx.nn.layers.embedding import Embedding
 from mlx.nn.layers.linear import Linear
 
+from encoding.mlx_field_inputs import FieldArrayInputs, prepare_fields_many
 from encoding.vocabulary import IDENTITY_FIELDS, LAYOUTS, RATIO_FIELDS, Vocabulary
 from game.number_schema import (
     SCALAR_BUCKET_BOUNDARIES,
@@ -182,64 +182,29 @@ class EntityFieldEncoder(Module):
         """
         return self.encode_arrays_many([scene])[0]
 
-    def encode_arrays_many(self, scenes: Sequence['ArraySceneInput']) -> tuple[mx.array, ...]:
-        """Batch each typed field across scenes, preserving every original row and Act."""
-        from encoding.arrays import ArrayDecimal, ArrayGroup, ArrayNumber
+    def prepare_many(self, scenes: Sequence['ArraySceneInput'], *,
+                     entity_capacity: int | None = None) -> FieldArrayInputs:
+        return prepare_fields_many(scenes, self._vocabulary, entity_capacity=entity_capacity)
 
-        offsets: list[int] = []
-        count = 0
+    def forward_prepared(self, inputs: FieldArrayInputs) -> mx.array:
+        """Encode fixed typed groups; all values and routing are explicit arrays."""
+        groups, valid = inputs
+        result = mx.zeros((valid.shape[0], self.dimension), dtype=mx.float32)
+        for kind, group in zip(LAYOUTS, groups, strict=True):
+            categories, values, statuses, act_values, act_statuses, locations, mask = group
+            encoded = self._encode_group(kind, categories, values, statuses,
+                                         (act_values, act_statuses))
+            updates = encoded.astype(mx.float32) * mask[:, None]
+            result = result.at[locations].add(updates)
+        return result.astype(encoded.dtype) * valid[:, None]
+
+    def encode_arrays_many(self, scenes: Sequence['ArraySceneInput']) -> tuple[mx.array, ...]:
+        """Prepare transport arrays outside the shared numerical implementation."""
+        if not scenes:
+            return ()
+        restored = self.forward_prepared(self.prepare_many(scenes))
+        offsets = [0]
         for scene in scenes:
-            if scene.vocabulary_fingerprint != self._vocabulary.fingerprint():
-                raise ProtocolError('array vocabulary does not match MLX fields')
-            offsets.append(count)
-            count += len(scene.references)
-        groups: dict[str, list[tuple[int, ArrayGroup]]] = {}
-        for index, scene in enumerate(scenes):
-            for kind, group in scene.groups.items():
-                groups.setdefault(kind, []).append((index, group))
-        rows: list[mx.array] = []
-        locations: list[int] = []
-        for kind, selected in groups.items():
-            layout = LAYOUTS[kind]
-            categories = np.concatenate([group.categories for _, group in selected]).astype(np.int32)
-            values, statuses = [], []
-            for field in layout.numbers:
-                field_values, field_statuses = [], []
-                for _, group in selected:
-                    number = group.numbers[field]
-                    field_statuses.append(np.asarray(number.status))
-                    if isinstance(number, ArrayDecimal):
-                        # Match float(Decimal) before the single float32 rounding;
-                        # separate limb arithmetic can cross a rounding midpoint.
-                        field_values.append(np.array([
-                            float(f'{"-" if sign == 0 else ""}{int(high) * 10**15 + int(low)}e-{int(scale)}')
-                            for (low, high), sign, scale in zip(number.coefficient, number.sign,
-                                                              number.scale, strict=True)
-                        ], dtype=np.float64))
-                    else:
-                        field_values.append(np.asarray(number.values).astype(np.float64))
-                values.append(np.concatenate(field_values))
-                statuses.append(np.concatenate(field_statuses))
-            size = len(categories)
-            act = None
-            if kind == 'map_node':
-                act_values, act_statuses = [], []
-                for index, group in selected:
-                    context = scenes[index].groups.get('context')
-                    if context is None or len(context.locations) != 1:
-                        raise ProtocolError('map coordinates require one current Act context')
-                    number = context.numbers['act']
-                    if not isinstance(number, ArrayNumber):
-                        raise ProtocolError('map Act must be an integer')
-                    act_values.extend([int(number.values[0])] * len(group.locations))
-                    act_statuses.extend([int(number.status[0])] * len(group.locations))
-                act = mx.array(act_values, dtype=mx.float32), mx.array(act_statuses, dtype=mx.int32)
-            rows.append(self._encode_group(kind, mx.array(categories),
-                mx.array(np.stack(values, axis=-1).astype(np.float32)) if values else mx.zeros((size, 0)),
-                mx.array(np.stack(statuses, axis=-1).astype(np.int32)) if statuses else
-                mx.zeros((size, 0), dtype=mx.int32), act))
-            locations.extend(offsets[index] + int(location) for index, group in selected
-                             for location in group.locations)
-        restored = self._restore(rows, locations, count, self.dimension)
-        return tuple(restored[offset:offset + len(scene.references)]
-                     for offset, scene in zip(offsets, scenes, strict=True))
+            offsets.append(offsets[-1] + len(scene.references))
+        return tuple(restored[start:stop] for start, stop in zip(offsets[:-1], offsets[1:],
+                                                                 strict=True))
