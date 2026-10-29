@@ -15,3 +15,5 @@
 ## Comments
 
 2026-10-29：用户授权 implement-spec；本票尚未完成。
+
+2026-10-29 实施中：已建立无模型 HostBatchPreparer/HostPreparationConfig、NumPy Scene/字段/完整动作/历史与静态 Flow 契约，并接入 MLXPolicy 消费边界。39 项现有 GPU 回归通过，覆盖 Scene FP32/BF16 输出与参数梯度、完整历史、PolicySession、BC 及特殊动作；CPU 独立导入、数组 dtype/连续性/边界元数据及缓存重建契约通过。旧 ActionLayout 类迁移与最终 Flow 静态模板消费接线待主代理集成；本票保持未完成，集成后再执行 strict mypy、Ruff 与最终 GPU 验收。
