@@ -124,7 +124,7 @@ def test_global_updates_match_off_and_reuse_graph_for_changed_payloads(
                                  'flow/bounded_flow/forward', 'flow/bounded_flow/vjp'}
         assert {name for name in traces if not name.startswith('scene/')} == expected_regions
         assert 'scene/scene_core/forward' in traces
-        assert any(name.startswith('scene/fields/') for name in traces)
+        assert not any(name.startswith('scene/fields/') for name in traces)
         assert ('scene/scene_core/vjp' in traces) == (stage != 'mc')
         if initial_traces is None:
             initial_traces = traces

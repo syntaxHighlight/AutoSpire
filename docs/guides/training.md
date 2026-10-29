@@ -28,9 +28,9 @@ uv run --project . python -m cli.train --config configs/train/flow-iql.yaml --me
 初始微批设为最多 4 条轨迹、2048 个事件位置；8192 位置尚未在 24 GiB 设备上验收。
 `training.batching` 控制完整轨迹组批，`training.accumulation` 控制每次更新的数据量；`runtime.scene_batching` 控制一次场景编码的场景数和实体槽。减小微批不能保证最长单条轨迹也能容纳。实际资源限制与已测范围见[MLX 资源验收](../validation/mlx-resources.md)。
 
-`runtime.precision` 选择主体计算的 FP32 或 BF16，权重、优化器状态与 EMA 均保留 FP32。BF16 模式使用可微转换执行主要矩阵计算，Q/V 读出、GDN 记忆与门控、损失和梯度累积使用 FP32；它不是通用 autocast，也没有独立的失效缓存。`runtime.recompute` 与 GDN chunk 大小控制重算／分块。`runtime.compile.mode` 选择 `off`、`modules` 或 `global`，默认 `off`。模块模式通过 `runtime.compile.modules` 指定 `scene,trace,flow` 的子集。训练时，编译边界覆盖有界计算块及其原生自动微分，外层 Python 调度 Scene／Flow 分组和 GDN 事件块；`global` 启用全部这些边界，不把完整长轨迹展开为一张编译图。输入整理、指标读取与优化器／EMA 提交在图外。在线 `global` 仍编译一次完整决策的数值计算。编译函数复用 MLX 进程内缓存，不承诺重启后免编译。
+`runtime.precision` 选择主体计算的 FP32 或 BF16，权重、优化器状态与 EMA 均保留 FP32。BF16 模式使用可微转换执行主要矩阵计算，Q/V 读出、GDN 记忆与门控、损失和梯度累积使用 FP32；它不是通用 autocast，也没有独立的失效缓存。`runtime.recompute` 与 GDN chunk 大小控制重算／分块。`runtime.compile.mode` 选择 `off`、`modules` 或 `global`，默认 `off`。模块模式通过 `runtime.compile.modules` 指定 `scene,trace,flow` 的子集。训练时，编译边界覆盖有界计算块及其原生自动微分，外层 Python 调度 Scene／Flow 分组和 GDN 事件块；`global` 启用全部这些边界，不把完整长轨迹展开为一张编译图。输入整理、指标读取与优化器／EMA 提交在图外。在线 `global` 先完成 Scene 编码，再编译历史与 Flow 的数值计算。编译函数复用 MLX 进程内缓存，不承诺重启后免编译。
 
-Scene／Flow 的局部输入按形状分组，字段值、索引、掩码和噪声作为数组传入；局部形状或数据类型变化仍可能生成新图。完整轨迹不因编译而补到 2 的幂次，GDN 仅补齐尾块。同一局部形状下增加组数或事件块数，复用对应调用。反向按事件块倒序传递记忆与卷积状态梯度，保留完整历史学习；MC 冻结主干时跳过该部分反向。阶段切换或修改计算精度、GDN 分块／重算设置会清除当前模型的编译入口。资源测量报告中的 `traces` 是 Python 图追踪次数，`trace_seconds` 不包含 Metal 编译和执行时间。
+Scene 的字段与关系使用一个原生 VJP 边界，复用 MLX 算子，仅将规则实体表示、query 与掩码送入 Scene 核心编译；稀疏字段长度的组合不进入编译缓存。Flow 的局部输入仍按形状分组，索引、掩码和噪声作为数组传入；局部形状或数据类型变化仍可能生成新图。完整轨迹不因编译而补到 2 的幂次，GDN 仅补齐尾块。同一局部形状下增加组数或事件块数，复用对应调用。反向按事件块倒序传递记忆与卷积状态梯度，保留完整历史学习；MC 冻结主干时跳过该部分反向。阶段切换或修改计算精度、GDN 分块／重算设置会清除当前模型的编译入口。资源测量报告中的 `traces` 是 Python 图追踪次数，`trace_seconds` 不包含 Metal 编译和执行时间。
 
 编译训练保留块边界输入，反向用原生 VJP 重算块内运算；`recompute=false` 仅关闭 `off` 路径的 checkpoint 重算，不取消编译训练的块内重算。拼接、索引路由及损失汇总留在编译块之外，不依赖整条轨迹长度的编译缓存。
 
