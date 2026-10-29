@@ -48,7 +48,12 @@ def test_host_reuses_matching_prepared_map_without_repacking_stable_scene() -> N
 @pytest.mark.parametrize('mismatch', ['history', 'source', 'required_refs'])
 def test_host_prepared_map_rechecks_source_legal_references_and_actual_history(mismatch: str) -> None:
     from policy.host_preparation import HostBatchPreparer
-    from policy.trace_input import ArrayTraceStep, TraceStep, array_trace_step, prepare_array_trajectory
+    from policy.trace_input import (
+        ArrayTraceStep,
+        TraceStep,
+        array_trace_step,
+        prepare_array_trajectory,
+    )
 
     raw = json.loads((Path(__file__).parents[1] / 'fixtures/protocol/map.json').read_text())
     observation = ObservationAdapter(game_build='24724944', ascension=0).encode(raw['before'])
