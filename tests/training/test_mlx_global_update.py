@@ -252,7 +252,7 @@ def test_global_checkpoint_restore_reproduces_next_update_with_a_warm_cache(
     warm_target = restored.make_q_target(rate=args.iql_ema_rate) if stage == 'joint' else None
     update(restored, restored_optimizers, batch, stage=stage, args=args, ema=warm_target)
     execution = execution_for(restored)
-    assert execution is not None and 'bounded_chunk/forward' in global_traces(execution)
+    assert execution is not None and 'trace/bounded_chunk/forward' in global_traces(execution)
     saved = load_checkpoint(path)
     resumed, restored_target = restore_training_state(saved, restored, restored_optimizers,
                                                       restored_schedules, args=args)
