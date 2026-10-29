@@ -47,6 +47,12 @@ class FlowIQLModel(Module):
                  recompute: bool = True) -> TrajectoryFeatures:
         return self.policy.trajectory_features(batch, chunk_size=chunk_size, recompute=recompute)
 
+    def features_prepared(self, prepared: PreparedArrayTrajectory, *, chunk_size: int | None = 64,
+                          recompute: bool = True) -> TrajectoryFeatures:
+        """Consume a prefetched batch through the configured eager/compiled path."""
+        return self.policy.trajectory_features_prepared(prepared, chunk_size=chunk_size,
+                                                         recompute=recompute)
+
     def predict_q(self, features: TrajectoryFeatures) -> TwinQPrediction:
         actions = []
         for step in features.steps:

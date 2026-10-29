@@ -59,7 +59,10 @@ def attach_flow_noise(templates: Sequence[FlowTemplateInputs], metadata: Sequenc
             noise = noises[index]
             if noise.target.shape != (length,) or noise.categories.shape != (length,):
                 raise ProtocolError('Flow target does not match its complete action layout')
-            if validate_targets and not bool(mx.all(noise.target == clean[row, :length])):
+            # Padded rows repeat the first valid decision, whose target has
+            # already been checked. Keep one host synchronization per decision.
+            if (validate_targets and row < len(info.indices)
+                    and not bool(mx.all(noise.target == clean[row, :length]))):
                 raise ProtocolError('Flow noise target is bound to a different action')
             noisy.append(mx.pad(noise.categories, [(0, slots - length)]))
             targets.append(mx.pad(noise.target, [(0, slots - length)]))
