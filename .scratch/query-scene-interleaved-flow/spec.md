@@ -353,3 +353,5 @@
 - 本轮依据 64 条真实轨迹的调查：稀疏行至少补两行后，Scene 标量／向量输入组合由 197 降到 3，但完整形状签名仍为 726；这不是 Metal 内核计数，也不是长期增长已解决的证据。见[编译增长证据](../../docs/validation/evidence/compile-growth.json)。
 - [MLX Data](https://github.com/ml-explore/mlx-data)提供框架无关的数据加载；[官方保序预取说明](https://ml-explore.github.io/mlx-data/build/html/buffers_streams_samples.html)区分普通 Stream 预取与 ordered_prefetch；[MLX 编译文档](https://github.com/ml-explore/mlx/blob/v0.32.4/docs/src/usage/compile.rst)说明 shapeless 的限制。
 - 本补充更新任务 12 中“未采用 MLX Data”的后续方向，不改写已完成任务的历史结果。待拆票时将本阶段排在现有 GDN-2 与 MFA 之前；二者当前仍不得启动。
+
+2026-10-29 实施授权：用户调用 implement-spec。补充阶段拆为任务 13–16，GDN-2 与 MFA 顺延为 17、18；此前仅发布、不拆票的表述为历史权限记录。当前执行范围是本补充阶段，后续内核评估不包含在本轮。
