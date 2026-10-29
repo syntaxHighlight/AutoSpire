@@ -24,6 +24,7 @@ uv run --project . python -m cli.train --config configs/train/flow-iql.yaml \
 | `model.flow` | Flow 宽度、层数、heads、采样步数与有序合法投影 beam 宽度 |
 | `model.limits.decisions` | 完整历史决策覆盖上限；超出明确失败，不截短 |
 | `runtime.device` / `precision` | MLX cpu/gpu 与主体计算 fp32/bf16；主权重及长期累积为 FP32，原生 GDN 使用 gpu |
+| `runtime.cache_limit_gib` | GPU 分配器空闲缓存预算，默认 2 GiB；有限非负数，0 禁用空闲缓存；CPU 不应用 |
 | `runtime.scene_batching` | 单次 Scene 编码场景数和实体槽预算 |
 | `runtime.gdn.chunk_size` / `recompute` | GDN 事件块大小；`recompute` 控制关闭编译时的 checkpoint，编译训练始终按块重算；不截断历史梯度 |
 | `runtime.compile.mode` | `off`、`modules`、`global`；默认关闭，执行模式独立于模型权重 |
@@ -60,6 +61,8 @@ T 次决策训练有 2T−1 个 Scene/Action 事件，终局标签不占位置�
 `--measure` 对最长完整轨迹执行实际更新并同步 MLX，不保存训练模型。报告输入供给、完整更新耗时、有效决策/秒、事件数、MLX 分配与进程内存。准备、编译预热和稳态不能合并解释；详细已测范围见[资源验收](../validation/mlx-resources.md)。
 
 参数 bytes、MLX active/cache/peak 和进程 footprint 是不同口径。旧 Torch/MPS 测量保留作历史记录，不代表新模型或当前版本的速度。正式训练和完整游戏质量评估须单独启动。
+
+GPU 初始化通过 `mx.set_cache_limit` 设置 `runtime.cache_limit_gib`，运行时元数据的 `cache_limit_bytes` 记录实际配置的字节预算（CPU 为 `null`）。超出预算的空闲缓存由 MLX 在后续分配时回收；它不限制活跃数组、进程内存或 Metal 编译缓存，也不会逐更新清空缓存。预算是执行资源设置，不参与检查点恢复身份；可在恢复时调整，旧检查点无需补充字段。
 
 原生优化器与混合精度的短／长 BC、joint 实测，以及可选 MC 的有界对照，见[原生训练验收](../validation/mlx-native-training.md)。MLX 的 `set_memory_limit` 是求值指导值，不能当作峰值硬上限；更新边界上的进程内存检查也不能保证捕获更新内部瞬时峰值。
 

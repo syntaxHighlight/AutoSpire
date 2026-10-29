@@ -22,7 +22,8 @@ def test_native_device_seed_and_explicit_compile(
     assert mx.default_device().type == (mx.cpu if device == 'cpu' else mx.gpu)
     assert info == {'backend': 'mlx', 'version': '0.32.4', 'device': device,
                     'precision': 'bf16', 'compile_mode': mode, 'compile_modules': ['scene', 'trace', 'flow'],
-                    'gdn_kernel': 'mlx.core.fast.gated_delta_update[16x128]'}
+                    'gdn_kernel': 'mlx.core.fast.gated_delta_update[16x128]',
+                    'cache_limit_bytes': 2 * 1024**3 if device == 'gpu' else None}
     first = mx.random.uniform(shape=(8,))
     mx.eval(first)
     initialize_runtime(args)

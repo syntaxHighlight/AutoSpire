@@ -82,6 +82,23 @@ def fixture(directory: Path, *, mc_epochs: int = 1) -> tuple[argparse.Namespace,
     return parse_args(arguments), inputs
 
 
+def test_resume_identity_excludes_cache_budget_and_accepts_legacy_signature(tmp_path: Path) -> None:
+    from training.flow_iql_checkpoint import WORKFLOW_VERSION, _signature, validate_resume
+    from training.flow_iql_learning import BoundData
+
+    args, inputs = fixture(tmp_path)
+    data = BoundData((), 'sidecar', {})
+    legacy_signature = _signature(args, inputs, data, inputs.train)
+    assert 'cache_limit_gib' not in legacy_signature
+    assert 'runtime' not in legacy_signature
+    state = {'version': WORKFLOW_VERSION, 'signature': legacy_signature, 'phase': 'training'}
+    for budget in (0.0, 0.5, 4.0):
+        args.cache_limit_gib = budget
+        current = _signature(args, inputs, data, inputs.train)
+        assert current == legacy_signature
+        validate_resume(state, current, tmp_path)
+
+
 def test_skipped_mc_resumes_with_target_and_no_value_warmup_updates(tmp_path: Path) -> None:
     args, inputs = fixture(tmp_path, mc_epochs=0)
     assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0

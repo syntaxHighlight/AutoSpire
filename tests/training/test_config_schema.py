@@ -21,6 +21,7 @@ def test_defaults_match_the_shared_mlx_model_and_native_execution(tmp_path: Path
     assert args.flow_beam_width == model.flow_beam_width
     assert (args.gdn_chunk_size, args.recompute) == (64, True)
     assert (args.scene_batch_size, args.scene_entity_slots) == (32, 8192)
+    assert args.cache_limit_gib == 2.0
     exported = resolved_config(args)
     assert 'architecture' not in exported['model']
     assert 'backend' not in exported['model']['trace']
@@ -119,5 +120,6 @@ def test_default_preset_selects_one_native_model_and_preserves_training_controls
     assert (args.batch_tokens, args.accumulation_tokens, args.max_decisions) == (2048, 8192, 32768)
     assert (args.trace_width, args.heads, args.summary_queries, args.query_layers) == (768, 8, 4, 2)
     assert args.flow_beam_width == 32
+    assert args.cache_limit_gib == 2.0
     assert args.transition_sidecar.endswith('transitions-v1.json')
     assert args.validation_fraction == .05 and args.eval_workers == 32

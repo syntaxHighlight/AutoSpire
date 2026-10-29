@@ -1,8 +1,12 @@
 """Organize training observations using Trackio's native pages and clocks."""
 
 from collections.abc import Mapping
+from typing import TypedDict, cast
+
+from mlx.nn.layers.base import Module
 
 from monitoring.tracking import TrackingRun
+from policy.mlx_execution import execution_for
 from training.evaluation import EvaluationReport
 
 _LEARNING = frozenset({
@@ -14,6 +18,48 @@ _OPTIMIZATION = {'train/loss': 'optimization/weighted_loss',
 _PERFORMANCE = frozenset({'effective_actions_per_second', 'update_seconds'})
 _PROGRESS = frozenset({'epoch', 'skipped_updates'})
 _EVALUATION_CURVES = ('macro_win_rate', 'mean_floor_reached', 'mean_bosses_defeated')
+_COMPILE_SCOPES = ('scene', 'trace', 'flow', 'global')
+
+
+class _CompilationKernel(TypedDict):
+    scope: str
+    traces: int
+    trace_seconds: float
+
+
+class _CompilationReport(TypedDict):
+    kernels: list[_CompilationKernel]
+
+
+def compilation_metrics(model: Module, *, target: Module | None = None,
+                        previous: Mapping[str, float] | None = None) -> dict[str, float]:
+    """Read host-only trace counters for current online and target callables.
+
+    Totals reset when execution entries are invalidated. Call before and after
+    each update, after stage preparation, to exclude development/evaluation work
+    from the update delta. No arrays or device execution are inspected.
+    """
+    metrics = {f'compile/{scope}/{name}': 0.
+               for scope in _COMPILE_SCOPES
+               for name in ('python_traces', 'python_trace_seconds')}
+    for module in (model, target):
+        execution = None if module is None else execution_for(module)
+        if execution is None:
+            continue
+        # Compilation.report is an internal producer with this fixed schema;
+        # narrow its general report type once without validating each hot-path row.
+        report = cast(_CompilationReport, execution.report())
+        for kernel in report['kernels']:
+            scope = kernel['scope']
+            metrics[f'compile/{scope}/python_traces'] += kernel['traces']
+            metrics[f'compile/{scope}/python_trace_seconds'] += kernel['trace_seconds']
+    for name in ('python_traces', 'python_trace_seconds'):
+        metrics[f'compile/{name}'] = sum(metrics[f'compile/{scope}/{name}']
+                                        for scope in _COMPILE_SCOPES)
+    if previous is not None:
+        for key, value in tuple(metrics.items()):
+            metrics[key.replace('/python_', '/new_python_')] = max(0., value - previous[key])
+    return metrics
 
 
 def log_training_metrics(tracking: TrackingRun, metrics: Mapping[str, float], *,
@@ -132,6 +178,16 @@ def log_flow_monitoring_guide(tracking: TrackingRun) -> None:
         'report Flow endpoint CE, gradient norms and optimizer learning rates; '
         'learning rates are those used by that update before scheduler advancement. '
         'MC and joint stages report the active Q/V objectives.\n\n'
+        'System Metrics `compile/` counters combine the online model and EMA '
+        'target, with totals and fixed scene/trace/flow/global scopes. '
+        '`python_traces` and `python_trace_seconds` cover currently retained '
+        'compilation entries, and can decrease after stage/runtime invalidation '
+        'or process restart. `new_python_traces` and '
+        '`new_python_trace_seconds` measure only the current update. '
+        'Timing covers Python tracing, excluding Metal compilation and execution; '
+        'counts are not Metal libraries or pipelines. These counters read only '
+        'host metadata. `resources/mlx_cache_bytes` is allocator buffer cache, '
+        'not compiled kernel cache.\n\n'
         '`denoising_endpoint_slot_accuracy` is the unweighted argmax accuracy of '
         'endpoint logits from the existing pre-update training forward, conditioned '
         'on sampled time and a noisy complete action, whose slots can already '

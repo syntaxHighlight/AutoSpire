@@ -30,6 +30,7 @@ model:
 runtime:
   device: gpu
   precision: bf16 # 主体计算精度；主权重、优化器、EMA 与数值累积使用 FP32。
+  cache_limit_gib: 2.0 # GPU 分配器空闲缓存预算；0 禁用缓存，CPU 不应用。
   memory_guard:
     soft_gib: 16.0
     hard_gib: 20.0

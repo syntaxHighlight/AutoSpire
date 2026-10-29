@@ -46,7 +46,7 @@ from training.memory_guard import MemoryGuard, MemoryLimitExceeded
 from training.memory_protection import MemoryProtection
 from training.memory_restart import MEMORY_RESTART_EXIT, write_retry_record
 from training.model_setup import configure_model_runtime, model_config, parameter_report
-from training.monitoring import log_flow_monitoring_guide
+from training.monitoring import compilation_metrics, log_flow_monitoring_guide
 from training.optimizers import build_optimizers, build_schedulers, optimizer_groups
 from training.resources import resource_metrics
 from training.run_session import RunSession
@@ -209,6 +209,8 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                             waited = time.perf_counter() - started
                             ui.defer_interrupt = True
                             update_in_progress = True
+                            compile_before = compilation_metrics(
+                                model, target=None if ema is None else ema.target)
                             details = update(model, optimizers, batches, stage=stage, args=args,
                                              ema=ema)
                             progress.global_updates += 1
@@ -246,6 +248,9 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                                                       for microbatch in selected for index in microbatch),
                                 'data/trace_positions': details['trace_positions'],
                                 'data/trajectories': details['trajectories'],
+                                **compilation_metrics(
+                                    model, target=None if ema is None else ema.target,
+                                    previous=compile_before),
                                 **resource_metrics(args.device),
                             })
                             summary_metrics: dict[str, object] = {

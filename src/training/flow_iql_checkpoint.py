@@ -89,6 +89,8 @@ def model_weights(state: object, model: FlowIQLModel) -> list[tuple[str, mx.arra
 def _signature(args: argparse.Namespace, inputs: TraceDataset, data: BoundData,
                cohort: tuple[int, ...]) -> dict[str, object]:
     configuration = resolved_config(args)
+    # Runtime resource budgets, including the allocator cache limit, do not
+    # affect model or optimizer semantics and stay outside checkpoint identity.
     return dict(workflow=WORKFLOW_VERSION, model=asdict(model_config(args)),
                 model_version=MODEL_VERSION, mlx_version=version('mlx'),
                 vocabulary=inputs.vocabulary.fingerprint(), dataset=inputs.fingerprint,
