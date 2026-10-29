@@ -14,8 +14,8 @@ class HostTrainingBatch:
     preparation_seconds: float = 0.
 
 
-def prepare_host_batch(preparer: HostBatchPreparer, trajectories: Sequence[Sequence[object]],
-                       certificates: tuple[CertifiedTrajectory, ...]) -> HostTrainingBatch:
+def validate_batch(trajectories: Sequence[Sequence[object]],
+                   certificates: tuple[CertifiedTrajectory, ...]) -> None:
     """Reject mismatched complete-action evidence at the CPU preparation boundary."""
     for steps, certificate in zip(trajectories, certificates, strict=True):
         decisions = [step for step in steps if not getattr(getattr(step, 'space', None), 'terminal', False)]
@@ -30,4 +30,9 @@ def prepare_host_batch(preparer: HostBatchPreparer, trajectories: Sequence[Seque
                 raise ValueError('certified successor differs from trajectory decision positions')
         if certificate.mc_returns is not None and len(certificate.mc_returns) != len(decisions):
             raise ValueError('MC returns differ from certified decisions')
+
+
+def prepare_host_batch(preparer: HostBatchPreparer, trajectories: Sequence[Sequence[object]],
+                       certificates: tuple[CertifiedTrajectory, ...]) -> HostTrainingBatch:
+    validate_batch(trajectories, certificates)
     return HostTrainingBatch(preparer.prepare_array_trajectory(trajectories), certificates)
