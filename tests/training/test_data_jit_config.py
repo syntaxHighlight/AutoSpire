@@ -42,27 +42,25 @@ def test_data_jit_config_and_override(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize('workers', [0, 1])
-@pytest.mark.parametrize('backend', ['process', 'thread'])
-def test_jit_mode_reaches_loader_workers_and_does_not_leak(workers: int, backend: str) -> None:
+def test_jit_mode_reaches_loader_workers_and_does_not_leak(workers: int) -> None:
     pytest.importorskip('numba')
-    with load_microbatches(_ModeTrajectories(), [[0]], workers=workers, data_jit='numba',
-                           backend=backend) as stream:
+    with load_microbatches(_ModeTrajectories(), [[0]], prepare=lambda rows: rows,
+                           workers=workers, data_jit='numba') as stream:
         assert next(stream) == ['numba']
     assert _mode.get() == 'off'
 
 
 def test_loader_rejects_unknown_jit_before_starting_workers() -> None:
     with pytest.raises(ValueError, match='unsupported data JIT mode'):
-        with load_microbatches([], [], workers=1, data_jit='invalid'):
+        with load_microbatches([], [], prepare=lambda rows: rows, workers=1, data_jit='invalid'):
             pytest.fail('unknown mode must fail before loading')
 
 
-def test_loader_backend_config_and_override(tmp_path: Path) -> None:
-    args = parse_args(['--set', f'data.dataset={tmp_path}',
-                       '--set', 'training.loader.backend=thread'])
-    assert args.data_backend == 'thread'
-    assert resolved_config(args)['training']['loader']['backend'] == 'thread'
-    assert parse_args(['--set', f'data.dataset={tmp_path}']).data_backend == 'process'
+@pytest.mark.parametrize('backend', ['process', 'thread'])
+def test_retired_loader_backend_has_an_explicit_migration_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], backend: str,
+) -> None:
     with pytest.raises(SystemExit):
         parse_args(['--set', f'data.dataset={tmp_path}',
-                    '--set', 'training.loader.backend=invalid'])
+                    '--set', f'training.loader.backend={backend}'])
+    assert 'remove training.loader.backend' in capsys.readouterr().err

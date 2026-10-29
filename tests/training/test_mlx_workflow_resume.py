@@ -26,6 +26,20 @@ from training.flow_iql import evaluate, train
 from training.flow_iql_checkpoint import load_checkpoint
 
 
+def test_resume_identity_ignores_loader_scheduling_and_preserves_jit(tmp_path: Path) -> None:
+    from training.flow_iql_checkpoint import WORKFLOW_VERSION, validate_resume
+
+    old = {'training': {'loader': {'backend': 'process', 'workers': 2,
+                                  'prefetch_batches': 4, 'jit': 'off'}}}
+    current = {'training': {'loader': {'workers': 0, 'prefetch_batches': 1, 'jit': 'off'}}}
+    state = {'version': WORKFLOW_VERSION, 'signature': old, 'phase': 'training'}
+    validate_resume(state, current, tmp_path)
+    assert old['training']['loader']['backend'] == 'process'
+    changed = {'training': {'loader': {'jit': 'numba'}}}
+    with pytest.raises(ValueError, match='incompatible'):
+        validate_resume(state, changed, tmp_path)
+
+
 def fixture(directory: Path, *, mc_epochs: int = 1) -> tuple[argparse.Namespace, TraceDataset]:
     raw = json.loads((Path(__file__).parents[1] / 'fixtures/protocol/characters.json').read_text())['characters']['Silent']
     observation = ObservationAdapter(game_build='24724944', ascension=10).encode(raw['before'])
@@ -76,6 +90,8 @@ def test_skipped_mc_resumes_with_target_and_no_value_warmup_updates(tmp_path: Pa
     assert {row['stage'] for row in baseline['history']} == {'bc', 'joint'}
     assert baseline['ema'] is not None
     args.output = tmp_path / 'resumed'
+    args.data_workers = 2
+    args.prefetch_factor = 2
     assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'),
                  stop_after_updates=3) == 130
     args.resume = 'latest'
@@ -142,6 +158,7 @@ def test_three_stage_resume_matches_uninterrupted_next_updates(tmp_path: Path, b
     assert baseline['global_updates'] == 5
     assert baseline['completed_stages'] == ['bc', 'mc', 'joint']
     args.output = tmp_path / 'resumed'
+    args.data_workers = 2
     assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'), stop_after_updates=boundary) == 130
     pending = load_checkpoint(args.output / 'checkpoints/flow-iql-latest.safetensors')
     assert pending['global_updates'] == boundary
@@ -149,7 +166,7 @@ def test_three_stage_resume_matches_uninterrupted_next_updates(tmp_path: Path, b
     assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
     actual = load_checkpoint(args.output / 'checkpoints/flow-iql-latest.safetensors')
     for name in ('model', 'optimizers', 'schedulers', 'ema', 'rng', 'python_rng', 'flow_rng',
-                 'global_updates', 'completed_stages', 'signature', 'weight_version'):
+                 'global_updates', 'completed_stages', 'weight_version'):
         equal(baseline[name], actual[name])
 
 
