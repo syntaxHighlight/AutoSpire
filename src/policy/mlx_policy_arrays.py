@@ -189,12 +189,11 @@ class PolicyArrayCore(Module):
         losses = self.flow_losses_arrays(logits, groups, states)
         return losses.sum() / mx.maximum(denominator, 1.), logits
 
-    def online_arrays(self, scene_inputs: tuple[SceneArrayInputs, ...], summary_indices: mx.array,
+    def online_arrays(self, outputs: tuple[SceneArrayOutputs, ...], summary_indices: mx.array,
                        histories: tuple[tuple[mx.array, mx.array], ...],
                        groups: tuple[FlowGroupInputs, ...], keys: mx.array,
                        times: mx.array, sample: mx.array) -> OnlineArrayOutputs:
-        """Whole online numerical decision: Scene, recurrent read and every Flow step."""
-        outputs = tuple(self.scene.forward_prepared(group) for group in scene_inputs)
+        """Recurrent read and every Flow step, after independent Scene execution."""
         summaries = mx.concatenate([group[0] for group in outputs])[summary_indices]
         objects = mx.concatenate([group[1] for group in outputs])
         objects = mx.concatenate([objects, mx.zeros((1, objects.shape[-1]), dtype=objects.dtype)])

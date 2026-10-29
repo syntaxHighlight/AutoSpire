@@ -9,6 +9,7 @@ from mlx.nn.layers.base import Module
 from mlx.nn.layers.embedding import Embedding
 from mlx.nn.layers.linear import Linear
 
+from encoding.mlx_embedding import embedding_lookup
 from encoding.mlx_field_inputs import FieldArrayInputs, prepare_fields_many
 from encoding.vocabulary import IDENTITY_FIELDS, LAYOUTS, RATIO_FIELDS, Vocabulary
 from game.number_schema import (
@@ -18,7 +19,6 @@ from game.number_schema import (
 )
 from game.observation import Entity, Number, ProtocolError
 from game.wire import Availability
-from policy.mlx_precision import embedding_lookup
 
 if TYPE_CHECKING:
     from encoding.arrays import ArraySceneInput

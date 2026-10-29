@@ -121,8 +121,9 @@ def test_global_session_batches_history_projection_rng_and_branch_rollback(sampl
     np.testing.assert_allclose(np.array(compiled_score), np.array(score), atol=2e-5, rtol=2e-5)
     kernels = runtime.report()['kernels']
     assert isinstance(kernels, list)
-    assert {kernel['method'] for kernel in kernels} >= {'online_arrays', 'commit_actions_arrays'}
-    assert all(kernel['scope'] == 'global' for kernel in kernels)
+    assert {kernel['method'] for kernel in kernels} >= {
+        'scene_core/forward', 'online_arrays', 'commit_actions_arrays'}
+    assert {kernel['scope'] for kernel in kernels} == {'scene', 'global'}
 
 
 def test_global_history_indices_reset_and_padding_are_dynamic_within_one_bucket() -> None:

@@ -10,7 +10,8 @@ from mlx.nn.utils import value_and_grad
 from mlx.utils import tree_flatten
 from numpy.typing import NDArray
 
-import encoding.mlx_field_inputs as field_inputs
+import encoding.host_field_inputs as field_inputs
+import policy.host_scene_inputs as host_scene_inputs
 import policy.mlx_scene_inputs as scene_inputs
 from encoding.owner_layout import AttachmentLevel
 from encoding.packed_layout import PackedOwnerLayout, pack_owner_layouts
@@ -77,7 +78,7 @@ def test_small_relation_rows_preserve_parameter_and_field_gradients(
     actual = scene_inputs.prepare_subject_inputs(packed, entity_capacity=entities,
                                                  subject_capacity=subjects)
     with monkeypatch.context() as legacy:
-        legacy.setattr(scene_inputs, 'row_capacity', field_inputs.capacity)
+        legacy.setattr(host_scene_inputs, 'row_capacity', field_inputs.capacity)
         expected = scene_inputs.prepare_subject_inputs(packed, entity_capacity=entities,
                                                        subject_capacity=subjects)
     assert len(actual[0]) == len(expected[0]) == field_inputs.capacity(len(packed.levels))
@@ -121,7 +122,7 @@ def test_small_field_rows_preserve_complete_scene_outputs_and_gradients(
     actual = encoder.prepare_many(arrays, references, max_scenes=1)
     with monkeypatch.context() as legacy:
         legacy.setattr(field_inputs, 'row_capacity', field_inputs.capacity)
-        legacy.setattr(scene_inputs, 'row_capacity', field_inputs.capacity)
+        legacy.setattr(host_scene_inputs, 'row_capacity', field_inputs.capacity)
         expected = encoder.prepare_many(arrays, references, max_scenes=1)
     assert len(actual) == len(expected)
     actual_outputs, expected_outputs = [], []
