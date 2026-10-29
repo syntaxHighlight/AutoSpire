@@ -20,7 +20,7 @@ from encoding.vocabulary import Vocabulary
 from policy.mlx_attention import Attention, RMSNorm, TransformerBlock
 from policy.mlx_config import MLXPolicyConfig
 from policy.mlx_crystal import CrystalActions
-from policy.mlx_execution import execute
+from policy.mlx_execution import execution_for
 from policy.mlx_scene_inputs import (
     PreparedSceneGroup,
     SceneArrayInputs,
@@ -108,7 +108,16 @@ class QuerySceneEncoder(Module):
         (fields, subjects, block_ids, block_states, scene_types, context_indices,
          scene_valid, query_indices, query_valid) = inputs
         values = self.subjects.forward_prepared(self.fields.forward_prepared(fields), subjects)
-        values = (values + self.blocks(block_ids)) * subjects[-1][:, None]
+        return self.forward_entities(values, subjects[-1], block_ids, block_states,
+                                     scene_types, context_indices, scene_valid, query_indices,
+                                     query_valid)
+
+    def forward_entities(self, values: mx.array, valid: mx.array, block_ids: mx.array,
+                         block_states: mx.array, scene_types: mx.array,
+                         context_indices: mx.array, scene_valid: mx.array,
+                         query_indices: mx.array, query_valid: mx.array) -> SceneArrayOutputs:
+        """Regular Scene network; no typed fields or sparse relation dimensions."""
+        values = (values + self.blocks(block_ids)) * valid[:, None]
         statuses = self.block_status(block_states)
         contexts = self.block_projection(statuses.reshape(block_states.shape[0], -1))
         contexts = (contexts + self.scene_types(scene_types)) * scene_valid[:, None]
@@ -123,9 +132,16 @@ class QuerySceneEncoder(Module):
         return summaries * scene_valid[:, None], values
 
     def execute_prepared(self, inputs: SceneArrayInputs) -> SceneArrayOutputs:
-        # The stable named method returns exactly two arrays; execute preserves
-        # this tree while capturing live module weights through module.state.
-        return cast(SceneArrayOutputs, execute(self, 'scene', 'forward_prepared', inputs))
+        execution = execution_for(self)
+        if execution is None or (execution.mode != 'global' and not execution.enabled('scene')):
+            return self.forward_prepared(inputs)
+        # The scheduler stays outside compilation, including when differentiated
+        # by public value_and_grad/checkpoint callers. Training uses this same
+        # schedule with an explicit Tape and separately compiled native VJPs.
+        from policy.mlx_bounded import Tape, scene
+
+        inputs = cast(SceneArrayInputs, tree_map(mx.stop_gradient, inputs))
+        return cast(SceneArrayOutputs, scene(Tape(self, training=False), self, inputs).value)
 
     @staticmethod
     def wrap_prepared(group: PreparedSceneGroup, values: SceneArrayOutputs

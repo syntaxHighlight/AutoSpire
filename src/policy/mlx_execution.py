@@ -23,6 +23,7 @@ class _Kernel:
     calls: int = 0
     traces: int = 0
     trace_seconds: float = 0.
+    shapeless: bool = False
 
 
 @dataclass
@@ -76,13 +77,14 @@ class Compilation:
         return dict(mode=self.mode, modules=sorted(self.modules),
                     cache='process-local MLX compiled callables; no disk cache',
                     kernels=[dict(scope=scope, method=method, calls=kernel.calls,
-                                  traces=kernel.traces, trace_seconds=kernel.trace_seconds)
+                                  traces=kernel.traces, trace_seconds=kernel.trace_seconds,
+                                  shapeless=kernel.shapeless)
                              for (_, scope, method), kernel in self._kernels.items()],
                     timing_scope='Python tracing only; excludes Metal compilation and execution')
 
     def numerical(self, module: Module, scope: str, name: str,
-                  function: Callable[..., ArrayTree], arguments: tuple[ArrayTree, ...]
-                  ) -> ArrayTree:
+                  function: Callable[..., ArrayTree], arguments: tuple[ArrayTree, ...],
+                  *, shapeless: bool = False) -> ArrayTree:
         """Cache a bounded transformed block with explicit parameter inputs.
 
         Unlike ``call``, this never captures mutable Module state. The caller
@@ -93,7 +95,7 @@ class Compilation:
         key = (id(module), scope, name)
         kernel = self._kernels.get(key)
         if kernel is None:
-            kernel = _Kernel(function)
+            kernel = _Kernel(function, shapeless=shapeless)
 
             def traced(*inputs: ArrayTree) -> ArrayTree:
                 assert kernel is not None
@@ -104,7 +106,7 @@ class Compilation:
                 finally:
                     kernel.trace_seconds += time.perf_counter() - started
 
-            kernel.function = mx.compile(traced)
+            kernel.function = mx.compile(traced, shapeless=shapeless)
             self._kernels[key] = kernel
         kernel.calls += 1
         return kernel.function(*arguments)

@@ -34,7 +34,13 @@ class ComputeEmbedding(Embedding):
         self.compute_dtype = dtype
 
     def __call__(self, indices: mx.array) -> mx.array:
-        return self.weight[indices].astype(self.compute_dtype)
+        return embedding_lookup(self, indices)
+
+
+def embedding_lookup(module: Embedding, indices: mx.array) -> mx.array:
+    """Native gather with output casts, retaining FP32 master-table adjoints."""
+    dtype = module.compute_dtype if isinstance(module, ComputeEmbedding) else module.weight.dtype
+    return mx.take(module.weight, indices, axis=0).astype(dtype)
 
 
 def embedding_weight(module: Embedding) -> mx.array:
