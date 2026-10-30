@@ -1,0 +1,127 @@
+{
+  "format": "autospire-ticket17-action-ir-inventory-v1",
+  "dataset": "/Users/unlikely/projects/AutoSpire/.local/data/replay-traces-merged-20261026",
+  "states": {
+    "succeeded": 4551,
+    "unpublished": 177,
+    "excluded": 33,
+    "failed": 6
+  },
+  "admitted_source_batches": {
+    "/Users/unlikely/projects/AutoSpire/.local/data/replay/sql-infer": 2957,
+    "/Users/unlikely/projects/AutoSpire/.local/data/replay/sql-incremental-20261026": 1594
+  },
+  "prepared_files": [
+    {
+      "path": "/Users/unlikely/projects/AutoSpire/.local/data/replay-traces-merged-20261026/fused-decision-index.json",
+      "bytes": 17796
+    },
+    {
+      "path": "/Users/unlikely/projects/AutoSpire/.local/data/replay-traces-merged-20261026/interleaved-training-index.json",
+      "bytes": 19197
+    },
+    {
+      "path": "/Users/unlikely/projects/AutoSpire/.local/data/replay-traces-merged-20261026/preprocessing.sqlite3",
+      "bytes": 7655739392
+    },
+    {
+      "path": "/Users/unlikely/projects/AutoSpire/.local/data/replay-traces-merged-20261026/scene-action-index.json",
+      "bytes": 19193
+    },
+    {
+      "path": "/Users/unlikely/projects/AutoSpire/.local/data/replay-traces-merged-20261026/transitions-v1.json",
+      "bytes": 452099137
+    }
+  ],
+  "derived": {
+    "files": 4551,
+    "bytes": 9064268252,
+    "schema": "autospire-training-derived-v2",
+    "algorithm": "autospire-training-inputs-v1",
+    "disposition": "rewrite metadata and rebind v4; preserve every numerical NPY member"
+  },
+  "upstream_replay": [
+    {
+      "database": "/Users/unlikely/projects/AutoSpire/.local/data/replay/sql-expanded-20261026/replay.sqlite3",
+      "bytes": 54788096,
+      "artifacts": {
+        "run.json": 1,
+        "status.json": 1,
+        "packages": 452
+      },
+      "ir_schemas": {
+        "autospire-replay-ir-v5": 452
+      },
+      "native_command_instructions": 156537,
+      "public_action_ir_payloads": 0,
+      "admitted_packages_sha_verified": 0,
+      "disposition": "preserved; native replay command IR unchanged"
+    },
+    {
+      "database": "/Users/unlikely/projects/AutoSpire/.local/data/replay/sql-incremental-20261026/replay.sqlite3",
+      "bytes": 200142848,
+      "artifacts": {
+        "run.json": 1,
+        "packages": 1604,
+        "status.json": 1
+      },
+      "ir_schemas": {
+        "autospire-replay-ir-v5": 1604
+      },
+      "native_command_instructions": 555916,
+      "public_action_ir_payloads": 0,
+      "admitted_packages_sha_verified": 1594,
+      "disposition": "preserved; native replay command IR unchanged"
+    },
+    {
+      "database": "/Users/unlikely/projects/AutoSpire/.local/data/replay/sql-infer/replay.sqlite3",
+      "bytes": 394289152,
+      "artifacts": {
+        "run.json": 1,
+        "status.json": 1,
+        "packages": 2986
+      },
+      "ir_schemas": {
+        "autospire-replay-ir-v5": 2986
+      },
+      "native_command_instructions": 1080663,
+      "public_action_ir_payloads": 0,
+      "admitted_packages_sha_verified": 2957,
+      "disposition": "preserved; native replay command IR unchanged"
+    }
+  ],
+  "excluded_from_mutation": [
+    {
+      "path": "/Users/unlikely/projects/AutoSpire/.local/data/replays-v7/acquisition.sqlite3",
+      "reason": "original source journals; preserve source identities"
+    },
+    {
+      "path": "/Users/unlikely/projects/AutoSpire/.local/data/replay/probe-cache/initialization-results-v1.sqlite3",
+      "reason": "initialization evidence cache; no action IR"
+    },
+    {
+      "path": "/Users/unlikely/projects/AutoSpire/.local/cache",
+      "reason": "historical framework compilation cache; not consumed by current MLX action loader"
+    },
+    {
+      "path": "replay/*/snapshots/**",
+      "reason": "frozen historical runtime inputs; source and replay identity evidence remain unchanged"
+    }
+  ],
+  "cache_identity_updates": [
+    "entry identity, full raw SHA and compressed/uncompressed bytes",
+    "derived v4 binding/path and action parameters",
+    "prepared versions, dataset identity, index fingerprint",
+    "all three length sidecar source_index and checksum",
+    "transition dataset fingerprint, per-entry SHA, checksum"
+  ],
+  "preserved": [
+    "run/source/seed/player identities and provenance",
+    "all source and terminal record orders",
+    "all action token sequences and native command dictionaries",
+    "unknown selection order; empty and cancellation semantics",
+    "exact Crystal small/big and integer x/y via original attachments",
+    "all numerical NPY members and unchanged raw/derived scene metadata",
+    "reward/MC/TD/terminal and split membership"
+  ]
+}

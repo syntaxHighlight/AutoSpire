@@ -34,7 +34,6 @@ from policy.host_trajectory_inputs import (
     prepare_action_inputs,
     prepare_flow_templates,
 )
-from policy.mlx_crystal import crystal_actions
 
 HostTrajectoryInputs: TypeAlias = tuple[tuple[HostSceneArrayInputs, ...], HostArray,
                                         HostActionArrayInputs, HostHistoryArrayInputs]
@@ -155,8 +154,7 @@ class HostBatchPreparer:
         return tuple(result)
 
     def action_layout(self, step: PreparedDecision) -> ActionLayout:
-        return ActionLayout.from_structure(step.space.structure,
-                                            crystal_actions(step.array_scene, self.vocabulary))
+        return ActionLayout.from_structure(step.space.structure)
 
     def prepare_array_trajectory(self, trajectories: Sequence[Sequence[object]], *,
                                  include_last_action: bool = False, padding: int = 0
@@ -180,8 +178,7 @@ class HostBatchPreparer:
         for group in groups:
             for row, index in enumerate(group.metadata.scene_indices):
                 references[index] = group.metadata.references[row]
-                layouts[index] = ActionLayout.from_structure(steps[index].space.structure,
-                                                              group.metadata.crystals[row])
+                layouts[index] = ActionLayout.from_structure(steps[index].space.structure)
                 object_offsets[index] = object_offset + group.metadata.object_offsets[row]
                 summary_indices[index] = summary_offset + row
             object_offset += group.inputs[1][-1].shape[0]

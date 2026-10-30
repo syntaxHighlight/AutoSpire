@@ -351,6 +351,7 @@
       ]
     },
     "autospire": {
+      "action_ir_schema": "autospire-action-ir-v1",
       "schema": "autospire-observation-v1",
       "character": "CHARACTER.IRONCLAD",
       "cards": [
@@ -747,6 +748,7 @@
       "potions": [],
       "legal_actions": [
         {
+          "parameters": [{"role":"bundle","ref":"77bc0dff2996419483b56b4526427b8c"}],
           "tokens": [
             "select_bundle",
             "77bc0dff2996419483b56b4526427b8c"
@@ -760,6 +762,7 @@
           }
         },
         {
+          "parameters": [{"role":"bundle","ref":"47a796b7256b459d9d3e1a4f02bde782"}],
           "tokens": [
             "select_bundle",
             "47a796b7256b459d9d3e1a4f02bde782"
@@ -1910,6 +1913,7 @@
     "act_name": "Overgrowth",
     "floor": 1,
     "autospire": {
+      "action_ir_schema": "autospire-action-ir-v1",
       "schema": "autospire-observation-v1",
       "character": "CHARACTER.IRONCLAD",
       "cards": [
@@ -2233,6 +2237,7 @@
       "potions": [],
       "legal_actions": [
         {
+          "parameters": [{"role":"map_node","ref":"map:0:1:1"}],
           "tokens": [
             "select_map_node",
             "map:0:1:1"
@@ -2247,6 +2252,7 @@
           }
         },
         {
+          "parameters": [{"role":"map_node","ref":"map:0:1:3"}],
           "tokens": [
             "select_map_node",
             "map:0:1:3"
@@ -2261,6 +2267,7 @@
           }
         },
         {
+          "parameters": [{"role":"map_node","ref":"map:0:1:4"}],
           "tokens": [
             "select_map_node",
             "map:0:1:4"
@@ -2275,6 +2282,7 @@
           }
         },
         {
+          "parameters": [{"role":"map_node","ref":"map:0:1:6"}],
           "tokens": [
             "select_map_node",
             "map:0:1:6"

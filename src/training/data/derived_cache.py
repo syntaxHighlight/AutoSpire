@@ -23,6 +23,7 @@ from numpy.typing import NDArray
 from encoding.arrays import ArrayDecimal, ArrayGroup, ArrayNumber, ArraySceneInput
 from encoding.map_input import CachedMapInput, MapNode, MapVersion
 from encoding.vocabulary import LAYOUTS, Vocabulary
+from game.action_ir import ActionParameter
 from game.action_structure import ActionStructure, DemonstrationPath, _Node
 from game.actions import ActionSpace, CardSelection
 from game.selection_order import SELECTION_ORDER_SCHEMA, selection_order
@@ -35,8 +36,8 @@ if TYPE_CHECKING:
 # algorithm version when deterministic input semantics change (ID remapping,
 # demonstrations, map versions or retained layouts). Model execution and cache
 # I/O refactors do not change these inputs and require no version bump.
-DERIVED_SCHEMA = 'autospire-training-derived-v3'
-DERIVED_ALGORITHM_VERSION = 'autospire-training-inputs-v2-selection-order'
+DERIVED_SCHEMA = 'autospire-training-derived-v4'
+DERIVED_ALGORITHM_VERSION = 'autospire-training-inputs-v3-action-ir'
 
 
 def algorithm_fingerprint() -> str:
@@ -161,7 +162,9 @@ class _Scenes:
 def _structure_record(structure: ActionStructure) -> list[object]:
     return [structure.revision, [[node.edges, node.command] for node in structure.nodes],
             structure.commands, structure.terminal, structure.candidates,
-            structure.minimum, structure.maximum, structure.cancelable, structure.selection_order]
+            structure.minimum, structure.maximum, structure.cancelable, structure.selection_order,
+            [[parameter.to_dict() for parameter in parameters]
+             for parameters in structure.parameters]]
 
 
 def encode_derived_trajectory(steps: Sequence[ArrayTraceStep], entry: CacheEntry) -> bytes:
@@ -236,7 +239,7 @@ def _read_scene(value: object, tensors: list[NDArray[np.generic] | None], groups
 
 def _read_structure(value: object) -> ActionStructure:
     (revision, raw_nodes, raw_commands, terminal, candidates, minimum, maximum,
-     cancelable, order) = _list(value)
+     cancelable, order, raw_parameters) = _list(value)
     if type(terminal) is not bool or type(cancelable) is not bool:
         raise ValueError('invalid derived action flags')
     nodes = []
@@ -251,7 +254,9 @@ def _read_structure(value: object) -> ActionStructure:
     return ActionStructure(_string(revision), tuple(nodes), commands, terminal,
                            selection, _int(minimum), _int(maximum), cancelable,
                            selection_order({'selection_order_schema': SELECTION_ORDER_SCHEMA,
-                                            'selection_order': order}))
+                                            'selection_order': order}),
+                           tuple(tuple(ActionParameter.from_dict(item) for item in _list(parameters))
+                                 for parameters in _list(raw_parameters)))
 
 
 def _read_version(value: object) -> MapVersion:
@@ -312,7 +317,9 @@ def decode_derived_trajectory(raw: bytes, entry: CacheEntry) -> tuple[ArrayTrace
                 structure.selection_order)
             commands = {_strings(tokens): _dict(command) for tokens, command in (
                 _list(item) for item in _list(raw_commands))}
-            space = ActionSpace(structure.revision, commands, selection, structure.terminal)
+            parameters = {tokens: values for (tokens, _), values in zip(
+                structure.commands, structure.parameters, strict=True)}
+            space = ActionSpace(structure.revision, commands, selection, structure.terminal, parameters)
             space.__dict__['structure'] = structure
             tokens = None if action is None else _strings(action)
             demonstration = None

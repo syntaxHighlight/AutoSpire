@@ -1,0 +1,48 @@
+{
+  "format": "autospire-ticket17-action-ir-readback-v1",
+  "source": "/Users/unlikely/projects/AutoSpire/.local/data/replay-traces-merged-20261026",
+  "destination": "/Users/unlikely/projects/AutoSpire/.local/data/replay-traces-merged-20261026-action-ir-v3-staging",
+  "counts": {
+    "decisions": 1614145,
+    "terminals": 2734,
+    "trajectories": 4551
+  },
+  "operations": {
+    "choose_option": 44584,
+    "play_card": 925916,
+    "end_turn": 214823,
+    "take_reward": 121983,
+    "select_card_reward": 38070,
+    "select_map_node": 90081,
+    "buy_card": 6989,
+    "leave_room": 7515,
+    "select_cards": 84720,
+    "leave_rewards": 39430,
+    "use_potion": 19086,
+    "skip_reward": 11132,
+    "buy_potion": 1423,
+    "remove_card": 3045,
+    "buy_relic": 3149,
+    "discard_potion": 2052,
+    "select_bundle": 147
+  },
+  "split": {
+    "train": 4324,
+    "validation": 227,
+    "membership_sha256": "8e4c5799121c20d07c4325e309ee3d2dc804828ce375dfc8f2f384ba5c17794e"
+  },
+  "dataset_fingerprint": "98a03628844902f4e815794373f557a469582039faac11f0845a730c68bb9963",
+  "transition_checksum": "367243947bf38cd694a4ffb7e16b5ed3077bc83125deac4bad18155b9e24626c",
+  "checks": [
+    "full destination SQL source/admission identities and order",
+    "full raw metadata equality except action IR additions",
+    "full derived metadata equality except new binding and action IR additions",
+    "every derived action structure equals authoritative migrated raw IR",
+    "every certificate and action/reward/terminal/MC/order unchanged except entry SHA",
+    "source and destination certificate content checksums",
+    "all three length sidecars preserved and rebound with valid checksums",
+    "normal production load_dataset_metadata entry point"
+  ],
+  "seconds": 1496.1410858750023,
+  "failures": []
+}

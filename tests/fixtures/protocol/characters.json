@@ -392,6 +392,7 @@
         "draw_pile_count": 6,
         "discard_pile_count": 0,
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -940,6 +941,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"source","ref":"69e27d1d606b4ca18e6dbaa00aa64f73"}],
               "tokens": [
                 "play_card",
                 "69e27d1d606b4ca18e6dbaa00aa64f73"
@@ -953,6 +955,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"9dd79595bc49479e8d122f858786b729"},{"role":"target","ref":"26e2e04b3a4d49c69fc6f6cf76aa0c77"}],
               "tokens": [
                 "play_card",
                 "9dd79595bc49479e8d122f858786b729",
@@ -968,6 +971,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"684647d073ec4385a3e3a94032fcff56"},{"role":"target","ref":"26e2e04b3a4d49c69fc6f6cf76aa0c77"}],
               "tokens": [
                 "play_card",
                 "684647d073ec4385a3e3a94032fcff56",
@@ -983,6 +987,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"1e1d8f35ae4548f5a2677e39ebae6870"},{"role":"target","ref":"26e2e04b3a4d49c69fc6f6cf76aa0c77"}],
               "tokens": [
                 "play_card",
                 "1e1d8f35ae4548f5a2677e39ebae6870",
@@ -998,6 +1003,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"70df9a7a826c4ef9a3cd1a4a1117c3ae"},{"role":"target","ref":"26e2e04b3a4d49c69fc6f6cf76aa0c77"}],
               "tokens": [
                 "play_card",
                 "70df9a7a826c4ef9a3cd1a4a1117c3ae",
@@ -1013,6 +1019,7 @@
               }
             },
             {
+              "parameters": [],
               "tokens": [
                 "end_turn"
               ],
@@ -1417,6 +1424,7 @@
         "draw_pile_count": 6,
         "discard_pile_count": 1,
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -1965,6 +1973,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"source","ref":"9dd79595bc49479e8d122f858786b729"},{"role":"target","ref":"26e2e04b3a4d49c69fc6f6cf76aa0c77"}],
               "tokens": [
                 "play_card",
                 "9dd79595bc49479e8d122f858786b729",
@@ -1980,6 +1989,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"684647d073ec4385a3e3a94032fcff56"},{"role":"target","ref":"26e2e04b3a4d49c69fc6f6cf76aa0c77"}],
               "tokens": [
                 "play_card",
                 "684647d073ec4385a3e3a94032fcff56",
@@ -1995,6 +2005,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"1e1d8f35ae4548f5a2677e39ebae6870"},{"role":"target","ref":"26e2e04b3a4d49c69fc6f6cf76aa0c77"}],
               "tokens": [
                 "play_card",
                 "1e1d8f35ae4548f5a2677e39ebae6870",
@@ -2010,6 +2021,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"70df9a7a826c4ef9a3cd1a4a1117c3ae"},{"role":"target","ref":"26e2e04b3a4d49c69fc6f6cf76aa0c77"}],
               "tokens": [
                 "play_card",
                 "70df9a7a826c4ef9a3cd1a4a1117c3ae",
@@ -2025,6 +2037,7 @@
               }
             },
             {
+              "parameters": [],
               "tokens": [
                 "end_turn"
               ],
@@ -2512,6 +2525,7 @@
         "draw_pile_count": 6,
         "discard_pile_count": 0,
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.SILENT",
           "cards": [
@@ -3156,6 +3170,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"source","ref":"7519ab7ca58442268626647302b06d12"}],
               "tokens": [
                 "play_card",
                 "7519ab7ca58442268626647302b06d12"
@@ -3169,6 +3184,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"65944848292a4d40a48092dadde9a9d1"},{"role":"target","ref":"bd31d0b3a08e4e8e8a8c810305683254"}],
               "tokens": [
                 "play_card",
                 "65944848292a4d40a48092dadde9a9d1",
@@ -3184,6 +3200,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"bb20576815ee4afcbde2620954d89c1e"},{"role":"target","ref":"bd31d0b3a08e4e8e8a8c810305683254"}],
               "tokens": [
                 "play_card",
                 "bb20576815ee4afcbde2620954d89c1e",
@@ -3199,6 +3216,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"9d3132e83bec43db8cbdeeff02c6d5bf"},{"role":"target","ref":"bd31d0b3a08e4e8e8a8c810305683254"}],
               "tokens": [
                 "play_card",
                 "9d3132e83bec43db8cbdeeff02c6d5bf",
@@ -3214,6 +3232,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"a9b7fbf709a44562920221ccd8e7323b"}],
               "tokens": [
                 "play_card",
                 "a9b7fbf709a44562920221ccd8e7323b"
@@ -3227,6 +3246,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"002fbd743dd243cc8ef80aa68f8394c4"}],
               "tokens": [
                 "play_card",
                 "002fbd743dd243cc8ef80aa68f8394c4"
@@ -3240,6 +3260,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"b57bd1d1d84b4306ac3da8acd8cac770"},{"role":"target","ref":"bd31d0b3a08e4e8e8a8c810305683254"}],
               "tokens": [
                 "play_card",
                 "b57bd1d1d84b4306ac3da8acd8cac770",
@@ -3255,6 +3276,7 @@
               }
             },
             {
+              "parameters": [],
               "tokens": [
                 "end_turn"
               ],
@@ -3729,6 +3751,7 @@
         "draw_pile_count": 6,
         "discard_pile_count": 1,
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.SILENT",
           "cards": [
@@ -4373,6 +4396,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"source","ref":"7519ab7ca58442268626647302b06d12"}],
               "tokens": [
                 "play_card",
                 "7519ab7ca58442268626647302b06d12"
@@ -4386,6 +4410,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"bb20576815ee4afcbde2620954d89c1e"},{"role":"target","ref":"bd31d0b3a08e4e8e8a8c810305683254"}],
               "tokens": [
                 "play_card",
                 "bb20576815ee4afcbde2620954d89c1e",
@@ -4401,6 +4426,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"9d3132e83bec43db8cbdeeff02c6d5bf"},{"role":"target","ref":"bd31d0b3a08e4e8e8a8c810305683254"}],
               "tokens": [
                 "play_card",
                 "9d3132e83bec43db8cbdeeff02c6d5bf",
@@ -4416,6 +4442,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"a9b7fbf709a44562920221ccd8e7323b"}],
               "tokens": [
                 "play_card",
                 "a9b7fbf709a44562920221ccd8e7323b"
@@ -4429,6 +4456,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"002fbd743dd243cc8ef80aa68f8394c4"}],
               "tokens": [
                 "play_card",
                 "002fbd743dd243cc8ef80aa68f8394c4"
@@ -4442,6 +4470,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"b57bd1d1d84b4306ac3da8acd8cac770"},{"role":"target","ref":"bd31d0b3a08e4e8e8a8c810305683254"}],
               "tokens": [
                 "play_card",
                 "b57bd1d1d84b4306ac3da8acd8cac770",
@@ -4457,6 +4486,7 @@
               }
             },
             {
+              "parameters": [],
               "tokens": [
                 "end_turn"
               ],
@@ -4921,6 +4951,7 @@
         "draw_pile_count": 1,
         "discard_pile_count": 7,
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.SILENT",
           "cards": [
@@ -5565,6 +5596,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"source","ref":"0bb6558b373a431d9987b538a496ea21"}],
               "tokens": [
                 "play_card",
                 "0bb6558b373a431d9987b538a496ea21"
@@ -5578,6 +5610,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"10828aa72c8541d3afc35d8aed85bf45"},{"role":"target","ref":"bd31d0b3a08e4e8e8a8c810305683254"}],
               "tokens": [
                 "play_card",
                 "10828aa72c8541d3afc35d8aed85bf45",
@@ -5593,6 +5626,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"72464f8bf27642029e508debbccc3f1c"},{"role":"target","ref":"bd31d0b3a08e4e8e8a8c810305683254"}],
               "tokens": [
                 "play_card",
                 "72464f8bf27642029e508debbccc3f1c",
@@ -5608,6 +5642,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"6e53b6d744254e50951e083cc9b1d467"}],
               "tokens": [
                 "play_card",
                 "6e53b6d744254e50951e083cc9b1d467"
@@ -5621,6 +5656,7 @@
               }
             },
             {
+              "parameters": [],
               "tokens": [
                 "end_turn"
               ],
@@ -6043,6 +6079,7 @@
         ],
         "orb_slots": 3,
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.DEFECT",
           "cards": [
@@ -6581,6 +6618,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"source","ref":"4eb1ec36de5e481b810144c2ec8dbc28"}],
               "tokens": [
                 "play_card",
                 "4eb1ec36de5e481b810144c2ec8dbc28"
@@ -6594,6 +6632,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"88b40bd34569491cb75257577374baa0"},{"role":"target","ref":"e4d305c9e05d474ba18f33ff9011529a"}],
               "tokens": [
                 "play_card",
                 "88b40bd34569491cb75257577374baa0",
@@ -6609,6 +6648,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"1479a4531a78443dabeaa562a632e054"}],
               "tokens": [
                 "play_card",
                 "1479a4531a78443dabeaa562a632e054"
@@ -6622,6 +6662,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"4a90f83d53be4151ba7daea56785e6ed"},{"role":"target","ref":"e4d305c9e05d474ba18f33ff9011529a"}],
               "tokens": [
                 "play_card",
                 "4a90f83d53be4151ba7daea56785e6ed",
@@ -6637,6 +6678,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"84738bb405434e1a88296cdb0b0bd180"},{"role":"target","ref":"e4d305c9e05d474ba18f33ff9011529a"}],
               "tokens": [
                 "play_card",
                 "84738bb405434e1a88296cdb0b0bd180",
@@ -6652,6 +6694,7 @@
               }
             },
             {
+              "parameters": [],
               "tokens": [
                 "end_turn"
               ],
@@ -7057,6 +7100,7 @@
         ],
         "orb_slots": 3,
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.DEFECT",
           "cards": [
@@ -7595,6 +7639,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"source","ref":"88b40bd34569491cb75257577374baa0"},{"role":"target","ref":"e4d305c9e05d474ba18f33ff9011529a"}],
               "tokens": [
                 "play_card",
                 "88b40bd34569491cb75257577374baa0",
@@ -7610,6 +7655,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"1479a4531a78443dabeaa562a632e054"}],
               "tokens": [
                 "play_card",
                 "1479a4531a78443dabeaa562a632e054"
@@ -7623,6 +7669,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"4a90f83d53be4151ba7daea56785e6ed"},{"role":"target","ref":"e4d305c9e05d474ba18f33ff9011529a"}],
               "tokens": [
                 "play_card",
                 "4a90f83d53be4151ba7daea56785e6ed",
@@ -7638,6 +7685,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"84738bb405434e1a88296cdb0b0bd180"},{"role":"target","ref":"e4d305c9e05d474ba18f33ff9011529a"}],
               "tokens": [
                 "play_card",
                 "84738bb405434e1a88296cdb0b0bd180",
@@ -7653,6 +7701,7 @@
               }
             },
             {
+              "parameters": [],
               "tokens": [
                 "end_turn"
               ],
@@ -8073,6 +8122,7 @@
         "discard_pile_count": 0,
         "stars": 3,
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.REGENT",
           "cards": [
@@ -8623,6 +8673,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"source","ref":"b556ead124b8490abdc0c29a0680a49a"}],
               "tokens": [
                 "play_card",
                 "b556ead124b8490abdc0c29a0680a49a"
@@ -8636,6 +8687,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"a52bae0e6765478aaa3490ba709c0961"},{"role":"target","ref":"58a27ad2d51844029baf368afc9e857a"}],
               "tokens": [
                 "play_card",
                 "a52bae0e6765478aaa3490ba709c0961",
@@ -8651,6 +8703,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"07add0290aa8496ebf8dfd11eb0011ba"}],
               "tokens": [
                 "play_card",
                 "07add0290aa8496ebf8dfd11eb0011ba"
@@ -8664,6 +8717,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"69d86879901c4bc1a90cc30e9f403367"},{"role":"target","ref":"58a27ad2d51844029baf368afc9e857a"}],
               "tokens": [
                 "play_card",
                 "69d86879901c4bc1a90cc30e9f403367",
@@ -8679,6 +8733,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"c60940ab16a44d0b8ded8b4a7c2a0655"},{"role":"target","ref":"58a27ad2d51844029baf368afc9e857a"}],
               "tokens": [
                 "play_card",
                 "c60940ab16a44d0b8ded8b4a7c2a0655",
@@ -8694,6 +8749,7 @@
               }
             },
             {
+              "parameters": [],
               "tokens": [
                 "end_turn"
               ],
@@ -9094,6 +9150,7 @@
         "discard_pile_count": 1,
         "stars": 3,
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.REGENT",
           "cards": [
@@ -9644,6 +9701,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"source","ref":"a52bae0e6765478aaa3490ba709c0961"},{"role":"target","ref":"58a27ad2d51844029baf368afc9e857a"}],
               "tokens": [
                 "play_card",
                 "a52bae0e6765478aaa3490ba709c0961",
@@ -9659,6 +9717,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"07add0290aa8496ebf8dfd11eb0011ba"}],
               "tokens": [
                 "play_card",
                 "07add0290aa8496ebf8dfd11eb0011ba"
@@ -9672,6 +9731,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"69d86879901c4bc1a90cc30e9f403367"},{"role":"target","ref":"58a27ad2d51844029baf368afc9e857a"}],
               "tokens": [
                 "play_card",
                 "69d86879901c4bc1a90cc30e9f403367",
@@ -9687,6 +9747,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"c60940ab16a44d0b8ded8b4a7c2a0655"},{"role":"target","ref":"58a27ad2d51844029baf368afc9e857a"}],
               "tokens": [
                 "play_card",
                 "c60940ab16a44d0b8ded8b4a7c2a0655",
@@ -9702,6 +9763,7 @@
               }
             },
             {
+              "parameters": [],
               "tokens": [
                 "end_turn"
               ],
@@ -10120,6 +10182,7 @@
           "alive": true
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.NECROBINDER",
           "cards": [
@@ -10670,6 +10733,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"source","ref":"132abebfaf234ab3911b8a59aa645498"}],
               "tokens": [
                 "play_card",
                 "132abebfaf234ab3911b8a59aa645498"
@@ -10683,6 +10747,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"88f5a8a3397f4673bfec10e2583c5df0"},{"role":"target","ref":"e88c23ce6dac43389619613d7d050e12"}],
               "tokens": [
                 "play_card",
                 "88f5a8a3397f4673bfec10e2583c5df0",
@@ -10698,6 +10763,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"3adb5f49851048dd933b33b58c2d4857"}],
               "tokens": [
                 "play_card",
                 "3adb5f49851048dd933b33b58c2d4857"
@@ -10711,6 +10777,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"bb9ba6a42a3345e69b7a1791cc893da4"},{"role":"target","ref":"e88c23ce6dac43389619613d7d050e12"}],
               "tokens": [
                 "play_card",
                 "bb9ba6a42a3345e69b7a1791cc893da4",
@@ -10726,6 +10793,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"f9c0baf6fa934dcabfb5f3961564dac5"},{"role":"target","ref":"e88c23ce6dac43389619613d7d050e12"}],
               "tokens": [
                 "play_card",
                 "f9c0baf6fa934dcabfb5f3961564dac5",
@@ -10741,6 +10809,7 @@
               }
             },
             {
+              "parameters": [],
               "tokens": [
                 "end_turn"
               ],
@@ -11165,6 +11234,7 @@
           "alive": true
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.NECROBINDER",
           "cards": [
@@ -11715,6 +11785,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"source","ref":"88f5a8a3397f4673bfec10e2583c5df0"},{"role":"target","ref":"e88c23ce6dac43389619613d7d050e12"}],
               "tokens": [
                 "play_card",
                 "88f5a8a3397f4673bfec10e2583c5df0",
@@ -11730,6 +11801,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"3adb5f49851048dd933b33b58c2d4857"}],
               "tokens": [
                 "play_card",
                 "3adb5f49851048dd933b33b58c2d4857"
@@ -11743,6 +11815,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"bb9ba6a42a3345e69b7a1791cc893da4"},{"role":"target","ref":"e88c23ce6dac43389619613d7d050e12"}],
               "tokens": [
                 "play_card",
                 "bb9ba6a42a3345e69b7a1791cc893da4",
@@ -11758,6 +11831,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"f9c0baf6fa934dcabfb5f3961564dac5"},{"role":"target","ref":"e88c23ce6dac43389619613d7d050e12"}],
               "tokens": [
                 "play_card",
                 "f9c0baf6fa934dcabfb5f3961564dac5",
@@ -11773,6 +11847,7 @@
               }
             },
             {
+              "parameters": [],
               "tokens": [
                 "end_turn"
               ],

@@ -282,6 +282,7 @@
     "act_name": "Overgrowth",
     "floor": 1,
     "autospire": {
+      "action_ir_schema": "autospire-action-ir-v1",
       "schema": "autospire-observation-v1",
       "character": "CHARACTER.IRONCLAD",
       "cards": [
@@ -531,6 +532,7 @@
       "potions": [],
       "legal_actions": [
         {
+          "parameters": [{"role":"map_node","ref":"map:0:1:1"}],
           "tokens": [
             "select_map_node",
             "map:0:1:1"
@@ -545,6 +547,7 @@
           }
         },
         {
+          "parameters": [{"role":"map_node","ref":"map:0:1:3"}],
           "tokens": [
             "select_map_node",
             "map:0:1:3"
@@ -559,6 +562,7 @@
           }
         },
         {
+          "parameters": [{"role":"map_node","ref":"map:0:1:4"}],
           "tokens": [
             "select_map_node",
             "map:0:1:4"
@@ -573,6 +577,7 @@
           }
         },
         {
+          "parameters": [{"role":"map_node","ref":"map:0:1:6"}],
           "tokens": [
             "select_map_node",
             "map:0:1:6"
@@ -1769,6 +1774,7 @@
     "draw_pile_count": 5,
     "discard_pile_count": 0,
     "autospire": {
+      "action_ir_schema": "autospire-action-ir-v1",
       "schema": "autospire-observation-v1",
       "character": "CHARACTER.IRONCLAD",
       "cards": [
@@ -2275,6 +2281,7 @@
       "potions": [],
       "legal_actions": [
         {
+          "parameters": [{"role":"source","ref":"7229209e4fbb4e23bb01205f2f380731"},{"role":"target","ref":"71c06c9b4c834b8799d43fb0ce31dc77"}],
           "tokens": [
             "play_card",
             "7229209e4fbb4e23bb01205f2f380731",
@@ -2290,6 +2297,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"7229209e4fbb4e23bb01205f2f380731"},{"role":"target","ref":"d2cd0cb054fa4733bb8d8a694c17212f"}],
           "tokens": [
             "play_card",
             "7229209e4fbb4e23bb01205f2f380731",
@@ -2305,6 +2313,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"7229209e4fbb4e23bb01205f2f380731"},{"role":"target","ref":"939c1055befb4d61bab17f8d82c99cf4"}],
           "tokens": [
             "play_card",
             "7229209e4fbb4e23bb01205f2f380731",
@@ -2320,6 +2329,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"ad235c9a443a4582b0ba1c3d5aaf22f6"},{"role":"target","ref":"71c06c9b4c834b8799d43fb0ce31dc77"}],
           "tokens": [
             "play_card",
             "ad235c9a443a4582b0ba1c3d5aaf22f6",
@@ -2335,6 +2345,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"ad235c9a443a4582b0ba1c3d5aaf22f6"},{"role":"target","ref":"d2cd0cb054fa4733bb8d8a694c17212f"}],
           "tokens": [
             "play_card",
             "ad235c9a443a4582b0ba1c3d5aaf22f6",
@@ -2350,6 +2361,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"ad235c9a443a4582b0ba1c3d5aaf22f6"},{"role":"target","ref":"939c1055befb4d61bab17f8d82c99cf4"}],
           "tokens": [
             "play_card",
             "ad235c9a443a4582b0ba1c3d5aaf22f6",
@@ -2365,6 +2377,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"9bc55e68270e4e239383d5533e7a3b48"},{"role":"target","ref":"71c06c9b4c834b8799d43fb0ce31dc77"}],
           "tokens": [
             "play_card",
             "9bc55e68270e4e239383d5533e7a3b48",
@@ -2380,6 +2393,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"9bc55e68270e4e239383d5533e7a3b48"},{"role":"target","ref":"d2cd0cb054fa4733bb8d8a694c17212f"}],
           "tokens": [
             "play_card",
             "9bc55e68270e4e239383d5533e7a3b48",
@@ -2395,6 +2409,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"9bc55e68270e4e239383d5533e7a3b48"},{"role":"target","ref":"939c1055befb4d61bab17f8d82c99cf4"}],
           "tokens": [
             "play_card",
             "9bc55e68270e4e239383d5533e7a3b48",
@@ -2410,6 +2425,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"9c368139ced14e0fa1e3ef4e3007abf6"}],
           "tokens": [
             "play_card",
             "9c368139ced14e0fa1e3ef4e3007abf6"
@@ -2423,6 +2439,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"dca55dc74f7b4090aa9bac8f31dc5e4e"}],
           "tokens": [
             "play_card",
             "dca55dc74f7b4090aa9bac8f31dc5e4e"
@@ -2436,6 +2453,7 @@
           }
         },
         {
+          "parameters": [],
           "tokens": [
             "end_turn"
           ],

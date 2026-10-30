@@ -477,6 +477,7 @@
     "max_energy": 3,
     "round": 1,
     "autospire": {
+      "action_ir_schema": "autospire-action-ir-v1",
       "schema": "autospire-observation-v1",
       "character": "CHARACTER.IRONCLAD",
       "cards": [
@@ -1589,6 +1590,7 @@
         }
       ],
       "prompt": {
+        "parameter_role": "selected",
         "kind": "card_select",
         "source": "POTION.GAMBLERS_BREW",
         "min_select": 0,
@@ -1993,6 +1995,7 @@
     "draw_pile_count": 3,
     "discard_pile_count": 2,
     "autospire": {
+      "action_ir_schema": "autospire-action-ir-v1",
       "schema": "autospire-observation-v1",
       "character": "CHARACTER.IRONCLAD",
       "cards": [
@@ -2489,6 +2492,7 @@
       "potions": [],
       "legal_actions": [
         {
+          "parameters": [{"role":"source","ref":"656721c9caca4812a3901658bef2c4d7"},{"role":"target","ref":"cfe6cf3c745a4b278cd5fea4f22f0523"}],
           "tokens": [
             "play_card",
             "656721c9caca4812a3901658bef2c4d7",
@@ -2504,6 +2508,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"c8e72f0101dc477db972708e2d1ec105"}],
           "tokens": [
             "play_card",
             "c8e72f0101dc477db972708e2d1ec105"
@@ -2517,6 +2522,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"529a2013288e413a961613eafb47338a"},{"role":"target","ref":"cfe6cf3c745a4b278cd5fea4f22f0523"}],
           "tokens": [
             "play_card",
             "529a2013288e413a961613eafb47338a",
@@ -2532,6 +2538,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"0f2fc04d20094007aa75b26dd4081f26"},{"role":"target","ref":"cfe6cf3c745a4b278cd5fea4f22f0523"}],
           "tokens": [
             "play_card",
             "0f2fc04d20094007aa75b26dd4081f26",
@@ -2547,6 +2554,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"663357da31c64dcd8d4e1df17e0f160e"},{"role":"target","ref":"cfe6cf3c745a4b278cd5fea4f22f0523"}],
           "tokens": [
             "play_card",
             "663357da31c64dcd8d4e1df17e0f160e",
@@ -2562,6 +2570,7 @@
           }
         },
         {
+          "parameters": [],
           "tokens": [
             "end_turn"
           ],

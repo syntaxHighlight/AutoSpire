@@ -48,6 +48,15 @@ UV_CACHE_DIR=.local/cache/uv uv run --project . python scripts/diagnostics/probe
 
 `autospire-observation-v2` 的 `state` 是 Python 观察与动作解析的共同决策快照。v2 缺失快照时明确失败，不回退混用 CLI 顶层字段；v1 历史夹具仍可读取。`AutoSpireOperations.cs` 统一等待决策、挂起操作、选择后续执行及错误传播，奖励、事件、商店通过原生游戏操作执行。
 
+公开动作携带 `action_ir_schema: autospire-action-ir-v1`。每个合法动作的 `parameters`
+明确引用角色；水晶球选项额外提供 `tool`（`small`／`big`）、`x`、`y`，与该选项的
+原生命令一一对应。选牌约束使用 `parameter_role: selected` 并保留数量、取消条件和
+顺序语义。模型使用这些结构参数，不再从场景附件中反推动作含义；场景中的可见属性
+仍用于理解游戏状态。引擎 IR 不包含模型词表、PAD 或去噪位置。
+
+动作语义与转换的职责见 [ADR 0017](adr/0017-public-action-ir.md)。旧训练数据通过
+一次性离线迁移切换，生产加载不提供双格式兼容或专门的旧格式拒绝逻辑。
+
 无头兼容层只补齐实际需要的方法签名和表现层调用，不重新实现游戏规则。已修复的 `Node.GetIndex(bool)`、`Callable.From<T>(Func<T>)` 行为由子仓库 `tests/GodotStubs.Smoke` 和主仓库 `tests/game/engine/test_godot_compatibility.py` 约束。特殊卡牌奖励使用原生领取流程；读取私有 `_card` 字段的适配边界需要在升级游戏版本时重新验证。
 
 `Headless/HeadlessAdapters.cs` 统一安装表现、交互与游戏耦合适配。纯显示和显示等待可省略；玩家选择仍经现有 selector 与 `AutoSpireOperations` 挂起/恢复；节点判定或回调中的游戏效果必须单独核实，不能统一返回成功。Godot stubs 不承载商店、事件等游戏规则。

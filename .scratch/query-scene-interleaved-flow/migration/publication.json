@@ -1,0 +1,40 @@
+{
+  "format": "autospire-ticket17-action-ir-publication-v1",
+  "published_at": "2026-10-30T09:09:04.684898+00:00",
+  "formal": "/Users/unlikely/projects/AutoSpire/.local/data/replay-traces-merged-20261026",
+  "original_backup": "/Users/unlikely/projects/AutoSpire/.local/data/replay-traces-merged-20261026-before-action-ir-v3-20261030",
+  "dataset_fingerprint": "98a03628844902f4e815794373f557a469582039faac11f0845a730c68bb9963",
+  "index_fingerprint": "67bdd82d65b147ada0195f4ae64b7ddb57c31bfba77f019c344b37f99a9eb051",
+  "trajectories": 4551,
+  "decisions": 1614145,
+  "terminals": 2734,
+  "split": {
+    "train": 4324,
+    "validation": 227,
+    "membership_sha256": "8e4c5799121c20d07c4325e309ee3d2dc804828ce375dfc8f2f384ba5c17794e"
+  },
+  "derived_files": 4551,
+  "normal_loader_sample": {
+    "run_hash": "000bf73ab3f5796c",
+    "steps": 638
+  },
+  "original_database": {
+    "inode": 647735755,
+    "bytes": 7655739392,
+    "mtime_ns": 1793013287721145095
+  },
+  "reports_sha256": {
+    "inventory.json": "57d3466eb3d7ff5d320ee8ff64c3a273c9e79589031b61b0e9720e5a557a9387",
+    "full-migration.json": "0b32d0d238c69911b59cd01ae118a977c7f806adffe0ef894a1f4c3237a11940",
+    "full-readback.json": "830d6e947e433a2adb43c43f5e6103b9d2954f099acb47e06a8e5e5654bf1a74"
+  },
+  "checks": [
+    "full migration and independent readback reports agree",
+    "all source dataset metadata preserved except declared identity/version additions",
+    "all authoritative SQL blob metadata and byte lengths match published entries",
+    "exact derived-file coverage, no missing or orphan artifacts",
+    "normal production metadata and trajectory loaders after directory switch",
+    "original database inode, byte length and modification time unchanged by rename"
+  ],
+  "failures": []
+}

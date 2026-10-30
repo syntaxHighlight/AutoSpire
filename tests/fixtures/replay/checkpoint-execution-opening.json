@@ -2546,6 +2546,7 @@
       }
     },
     "autospire": {
+      "action_ir_schema": "autospire-action-ir-v1",
       "schema": "autospire-observation-v2",
       "state": {
         "type": "decision",
@@ -3356,6 +3357,7 @@
       "potions": [],
       "legal_actions": [
         {
+          "parameters": [{"role":"source","ref":"c05f527a47974bca9da36728da017dc1"}],
           "tokens": [
             "play_card",
             "c05f527a47974bca9da36728da017dc1"
@@ -3369,6 +3371,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"696bc0b2eebf438c8a89e82ffe33ddd0"},{"role":"target","ref":"73c9b0ea7b234abc801526af41e8b9ad"}],
           "tokens": [
             "play_card",
             "696bc0b2eebf438c8a89e82ffe33ddd0",
@@ -3384,6 +3387,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"f38116429f3343f0bad89b1d31a56dde"},{"role":"target","ref":"73c9b0ea7b234abc801526af41e8b9ad"}],
           "tokens": [
             "play_card",
             "f38116429f3343f0bad89b1d31a56dde",
@@ -3399,6 +3403,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"b1ec2db2804a4a35bfc9cc2e38a80fea"},{"role":"target","ref":"73c9b0ea7b234abc801526af41e8b9ad"}],
           "tokens": [
             "play_card",
             "b1ec2db2804a4a35bfc9cc2e38a80fea",
@@ -3414,6 +3419,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"b076353978cc481a887fdbef995c4fdb"},{"role":"target","ref":"73c9b0ea7b234abc801526af41e8b9ad"}],
           "tokens": [
             "play_card",
             "b076353978cc481a887fdbef995c4fdb",
@@ -3429,6 +3435,7 @@
           }
         },
         {
+          "parameters": [],
           "tokens": [
             "end_turn"
           ],
@@ -6660,6 +6667,7 @@
       "checkpoint": null
     },
     "autospire": {
+      "action_ir_schema": "autospire-action-ir-v1",
       "schema": "autospire-observation-v2",
       "state": {
         "type": "decision",
@@ -7470,6 +7478,7 @@
       "potions": [],
       "legal_actions": [
         {
+          "parameters": [{"role":"source","ref":"b9c9420b655f409ab694c5e4e4bae56c"}],
           "tokens": [
             "play_card",
             "b9c9420b655f409ab694c5e4e4bae56c"
@@ -7483,6 +7492,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"bea6e18249bc4c15b617882fd30fc040"},{"role":"target","ref":"e3840e689c62429bb37b1ba4d5e3a4b2"}],
           "tokens": [
             "play_card",
             "bea6e18249bc4c15b617882fd30fc040",
@@ -7498,6 +7508,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"83bd7958133840c4b25f70cc83dd32a3"},{"role":"target","ref":"e3840e689c62429bb37b1ba4d5e3a4b2"}],
           "tokens": [
             "play_card",
             "83bd7958133840c4b25f70cc83dd32a3",
@@ -7513,6 +7524,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"60df22c2a5a74c518ea4e1f7fd3a66bc"},{"role":"target","ref":"e3840e689c62429bb37b1ba4d5e3a4b2"}],
           "tokens": [
             "play_card",
             "60df22c2a5a74c518ea4e1f7fd3a66bc",
@@ -7528,6 +7540,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"7944c353f47942ffbb1d23458562b09f"},{"role":"target","ref":"e3840e689c62429bb37b1ba4d5e3a4b2"}],
           "tokens": [
             "play_card",
             "7944c353f47942ffbb1d23458562b09f",
@@ -7543,6 +7556,7 @@
           }
         },
         {
+          "parameters": [],
           "tokens": [
             "end_turn"
           ],

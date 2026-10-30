@@ -16,7 +16,7 @@ from game.action_structure import ActionCursor, ActionStructure
 from game.observation import ProtocolError
 from policy.host_flow_inputs import CANCEL, END, PAD, SELECTED, SUBMIT, UNSELECTED
 from policy.mlx_actions import ActionSemantics
-from policy.mlx_crystal import COORDINATE_ROLES, CrystalActions, coordinate_token
+from policy.mlx_crystal import COORDINATE_ROLES, CrystalActions, coordinate_token, crystal_actions
 
 if TYPE_CHECKING:
     import mlx.core as mx
@@ -46,8 +46,7 @@ class ActionLayout:
         return ActionSemantics.from_action(action, self.structure)
 
     @classmethod
-    def from_structure(cls, structure: ActionStructure,
-                       crystal: CrystalActions | None = None) -> 'ActionLayout':
+    def from_structure(cls, structure: ActionStructure) -> 'ActionLayout':
         if structure.terminal:
             raise ProtocolError('terminal scene has no MLX Flow action')
         if structure.candidates is not None:
@@ -61,6 +60,7 @@ class ActionLayout:
             capacity = structure.maximum + 1
             return cls(structure, ('operation', *('selected' for _ in range(capacity))),
                        (('select_cards',), *(domain for _ in range(capacity))))
+        crystal = crystal_actions(structure)
         roles = ['operation']
         domains = [structure.choices(structure.start())]
         ordinary = [tokens for tokens, _ in structure.commands
@@ -90,12 +90,12 @@ class ActionLayout:
         if self.structure.candidates is not None:
             path = (*action, *(PAD for _ in range(len(self.roles) - len(action))))
             return tuple(domain.index(token) for domain, token in zip(self.domains, path, strict=True))
-        tokens = dict(zip(('operation', 'source', 'target'), action))
-        if (self.crystal is not None and action[0] == 'choose_option'
-                and len(action) > 1 and action[1] in self.crystal.clicks):
+        tokens = {'operation': semantic.operation, **dict(zip(
+            semantic.roles, semantic.references, strict=True))}
+        if semantic.coordinates is not None:
             tokens.pop('source')
             tokens.update((role, coordinate_token(role, value)) for role, value in zip(
-                COORDINATE_ROLES, self.crystal.clicks[action[1]], strict=True))
+                COORDINATE_ROLES, semantic.coordinates, strict=True))
         tokens['stop'] = END
         return tuple(domain.index(tokens.get(role, PAD))
                      for role, domain in zip(self.roles, self.domains, strict=True))

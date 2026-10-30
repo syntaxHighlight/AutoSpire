@@ -24,8 +24,10 @@ def frame():
     state = dict(type='decision', decision='combat_play', player={'hp': 80},
                  context={'act':1, 'floor':0}, round=1)
     extension = dict(schema='autospire-observation-v2', state=state,
+                     action_ir_schema='autospire-action-ir-v1',
                      revision=str(step), cards=cards, enemies=[], potions=[],
                      legal_actions=[dict(tokens=['play_card', c['ref']],
+                        parameters=[dict(role='source',ref=c['ref'])],
                         command=dict(cmd='action',action='play_card',args={'card_index':c['index']}))
                         for c in cards])
     return dict(**state, autospire=extension,
@@ -256,8 +258,10 @@ def frame():
     potions = [dict(ref='p'+str(i), index=i, kind='POTION.'+kind)
         for i,kind in enumerate(['A','B']) if i != chosen]
     extension = dict(schema='autospire-observation-v2',state=state,revision=str(chosen),
+        action_ir_schema='autospire-action-ir-v1',
         cards=[],enemies=[],potions=potions,choices=choices,
-        legal_actions=[dict(tokens=['choose_option',c['ref']],command=dict(
+        legal_actions=[dict(tokens=['choose_option',c['ref']],
+            parameters=[dict(role='choice',ref=c['ref'])],command=dict(
             cmd='action',action='choose_option',args={'option_index':c['index']})) for c in choices])
     return dict(**state,autospire=extension,replay_operation=dict(executed=True,completed=True))
 print(json.dumps({'type':'ready','replay_execution_version':1}),flush=True)
@@ -359,6 +363,8 @@ def test_recorded_spawn_slot_resolves_same_kind_target_without_search(protocol_s
     script = ENGINE.replace("refs = ['a', 'b'] if step == 0 else ['b'] if step == 1 else []", "refs = ['b']")
     script = script.replace('enemies=[]', "enemies=[dict(ref='enemy'+str(i),kind='MONSTER.WRIGGLER',index=i,slot='wriggler'+str(i+1)) for i in range(2)]")
     script = script.replace("tokens=['play_card', c['ref']]", "tokens=['play_card', c['ref'], 'enemy'+str(target)]")
+    script = script.replace("parameters=[dict(role='source',ref=c['ref'])]",
+        "parameters=[dict(role='source',ref=c['ref']), dict(role='target',ref='enemy'+str(target))]")
     script = script.replace("args={'card_index':c['index']}", "args={'card_index':c['index'],'target_index':target}")
     script = script.replace('for c in cards])', 'for c in cards for target in range(2) if target == 1])')
     entry.write_text(script)

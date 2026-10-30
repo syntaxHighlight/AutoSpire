@@ -38,9 +38,8 @@ def compatible_versions(saved: object, current: dict[str, Any]) -> bool:
 
     The SHA fields in the original format described implementation provenance.
     They map only to these first declared versions; future semantic bumps still
-    invalidate both old snapshots and newly generated data. Action structure v1
-    is also readable as v2 with conservative unknown selection order; that
-    explicit pair never authorizes a later action schema or other input change.
+    invalidate both old snapshots and newly generated data. Action payloads are
+    migrated offline and must already use the current declared schema.
     """
     if not isinstance(saved, dict):
         return False
@@ -54,13 +53,6 @@ def compatible_versions(saved: object, current: dict[str, Any]) -> bool:
             return False
     if _is_sha256(inputs.get('reference_layout')):
         inputs['reference_layout'] = 'scene-reference-order-v1'
-    current_inputs = current.get('preprocessing')
-    if (isinstance(current_inputs, dict)
-            and inputs.get('actions') == 'autospire-action-structure-v1'
-            and current_inputs.get('actions') == 'autospire-action-structure-v2'):
-        # The v2 reader validates v1 payloads and supplies unknown order. Do not
-        # replace this literal pair with a general current-version upgrade.
-        inputs['actions'] = 'autospire-action-structure-v2'
     old['preprocessing'] = inputs
     for key, initial in (('validation', 'prepared-training-validation-v1'),
                          ('source_validation', 'retained-source-admission-v1')):

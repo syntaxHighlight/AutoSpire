@@ -37,7 +37,8 @@ def crystal_decision() -> RawDecision:
     observation = replace(step.observation, entities=(*step.observation.entities, potion))
     commands = {**step.space.commands, ('discard_potion', potion.ref):
                 {'cmd': 'action', 'action': 'discard_potion', 'args': {'potion_index': 0}}}
-    return RawDecision(observation, ActionSpace('mixed-crystal', commands), step.action)
+    return RawDecision(observation, ActionSpace('mixed-crystal', commands,
+                        parameters=step.space.parameters), step.action)
 
 
 def native_crystal_decision() -> RawDecision:
@@ -107,14 +108,33 @@ def test_crystal_coordinates_and_resources_share_flow_and_complete_history() -> 
     assert bool(mx.isfinite(score)) and session.history_length == 1
 
 
+def test_crystal_action_ir_works_without_coordinate_scene_attributes() -> None:
+    fixture = json.loads((Path(__file__).parents[1]
+                          / 'fixtures/protocol/crystal-sphere.json').read_text())
+    raw = fixture['before']
+    space = ActionSpace.from_response(raw)
+    for choice in raw['autospire']['choices']:
+        for field in ('grid_x', 'grid_y', 'grid_width', 'grid_height'):
+            choice['stats'].pop(field)
+    observed = ObservationAdapter(game_build='24724944', ascension=0).encode(raw)
+    step = RawDecision(observed, space, tuple(fixture['action']))
+    model = special_model((step,))
+    features = model.decision_features(observed, space)
+    assert features.layout.crystal is not None
+    assert step.action is not None
+    assert features.layout.semantics(step.action).coordinates == (1, 4, 1)
+    action = PolicySession(model, seed=7).act(observed, space)
+    assert action in space.commands
+    assert features.layout.semantics(action).coordinates is not None
+
+
 def test_native_crystal_board_learns_without_losing_disabled_cells_or_public_resources() -> None:
     step = native_crystal_decision()
     model = special_model((step,))
     features = model.decision_features(step.observation, step.space)
-    assert features.scene.crystal is not None
-    assert (features.scene.crystal.width, features.scene.crystal.height) == (11, 11)
-    assert len(features.scene.crystal.clicks) == 242
-    assert set(features.scene.crystal.clicks).issubset(features.scene.references)
+    assert features.layout.crystal is not None
+    assert len(features.layout.crystal.clicks) == len(step.space.commands)
+    assert set(features.layout.crystal.clicks).issubset(features.scene.references)
     result = update(model, [optim.AdamW(learning_rate=1e-3, bias_correction=True)],
                     [[(step,)]])
     assert result['effective_actions'] == 1 and result['trace_positions'] == 1

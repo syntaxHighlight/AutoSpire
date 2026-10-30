@@ -294,6 +294,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -543,6 +544,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"choice","ref":"058e6d58ed7941d88fed300a144d1cdf"}],
               "tokens": [
                 "choose_option",
                 "058e6d58ed7941d88fed300a144d1cdf"
@@ -556,6 +558,7 @@
               }
             },
             {
+              "parameters": [{"role":"choice","ref":"ab8d6976c73740a5bd7dd39d649ae352"}],
               "tokens": [
                 "choose_option",
                 "ab8d6976c73740a5bd7dd39d649ae352"
@@ -569,6 +572,7 @@
               }
             },
             {
+              "parameters": [{"role":"choice","ref":"6da2a4b7ed7b4729869ce1590b377f3c"}],
               "tokens": [
                 "choose_option",
                 "6da2a4b7ed7b4729869ce1590b377f3c"
@@ -1641,6 +1645,7 @@
         "act_name": "Overgrowth",
         "floor": 1,
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -1890,6 +1895,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:1"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:1"
@@ -1904,6 +1910,7 @@
               }
             },
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:3"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:3"
@@ -1918,6 +1925,7 @@
               }
             },
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:4"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:4"
@@ -1932,6 +1940,7 @@
               }
             },
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:6"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:6"
@@ -2965,6 +2974,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -3214,6 +3224,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"choice","ref":"9fb1ab9f670b42518f628911008fe01d"}],
               "tokens": [
                 "choose_option",
                 "9fb1ab9f670b42518f628911008fe01d"
@@ -3227,6 +3238,7 @@
               }
             },
             {
+              "parameters": [{"role":"choice","ref":"6c756f2982ac45c38208ef27486f7e46"}],
               "tokens": [
                 "choose_option",
                 "6c756f2982ac45c38208ef27486f7e46"
@@ -4512,6 +4524,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -5508,6 +5521,7 @@
             }
           ],
           "prompt": {
+            "parameter_role": "selected",
             "kind": "card_select",
             "source": "choose_option",
             "min_select": 1,
@@ -6049,6 +6063,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -7045,6 +7060,7 @@
             }
           ],
           "prompt": {
+            "parameter_role": "selected",
             "kind": "card_select",
             "source": "choose_option",
             "min_select": 1,
@@ -7369,6 +7385,7 @@
         "act_name": "Overgrowth",
         "floor": 1,
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -7618,6 +7635,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:1"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:1"
@@ -7632,6 +7650,7 @@
               }
             },
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:3"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:3"
@@ -7646,6 +7665,7 @@
               }
             },
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:4"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:4"
@@ -7660,6 +7680,7 @@
               }
             },
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:6"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:6"
@@ -8894,6 +8915,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -9314,6 +9336,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"shop_entry","ref":"043530ce59a54e29b1e8bc034fd244f4"}],
               "tokens": [
                 "buy_card",
                 "043530ce59a54e29b1e8bc034fd244f4"
@@ -9327,6 +9350,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"3d2fb3f17c0442a8aee88a4c16697009"}],
               "tokens": [
                 "buy_card",
                 "3d2fb3f17c0442a8aee88a4c16697009"
@@ -9340,6 +9364,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"06170d90d5694f8a8fc89e90a4895766"}],
               "tokens": [
                 "buy_card",
                 "06170d90d5694f8a8fc89e90a4895766"
@@ -9353,6 +9378,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9ffe446c64b342338b1bcc73e330864d"}],
               "tokens": [
                 "buy_card",
                 "9ffe446c64b342338b1bcc73e330864d"
@@ -9366,6 +9392,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"7ce81215fc7a429ebf6630729a29b8c0"}],
               "tokens": [
                 "buy_card",
                 "7ce81215fc7a429ebf6630729a29b8c0"
@@ -9379,6 +9406,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"43ab55b6a7fc4cb7900b2dd9c1c1740e"}],
               "tokens": [
                 "buy_card",
                 "43ab55b6a7fc4cb7900b2dd9c1c1740e"
@@ -9392,6 +9420,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1c19ba8aa7724a2e96d7d56d1d77f8de"}],
               "tokens": [
                 "buy_card",
                 "1c19ba8aa7724a2e96d7d56d1d77f8de"
@@ -9405,6 +9434,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"782c684b7f2c44c7bc0d579c44b46dc0"}],
               "tokens": [
                 "buy_relic",
                 "782c684b7f2c44c7bc0d579c44b46dc0"
@@ -9418,6 +9448,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"17632858941c4f9ca5b57e31db09f6c8"}],
               "tokens": [
                 "buy_relic",
                 "17632858941c4f9ca5b57e31db09f6c8"
@@ -9431,6 +9462,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9c7ed829aba44f49afa0528f7affd7dc"}],
               "tokens": [
                 "buy_relic",
                 "9c7ed829aba44f49afa0528f7affd7dc"
@@ -9444,6 +9476,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"61a61a2e7b8b4a7aa1d2bee20e9fae0e"}],
               "tokens": [
                 "buy_potion",
                 "61a61a2e7b8b4a7aa1d2bee20e9fae0e"
@@ -9457,6 +9490,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9596475a2789463d83d95c8f8169dd83"}],
               "tokens": [
                 "buy_potion",
                 "9596475a2789463d83d95c8f8169dd83"
@@ -9470,6 +9504,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1b7eb49cc1d944d18cbd305220424b33"}],
               "tokens": [
                 "buy_potion",
                 "1b7eb49cc1d944d18cbd305220424b33"
@@ -9483,6 +9518,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"35b6dfeb8d434c11a96f3218de2cbf93"}],
               "tokens": [
                 "remove_card",
                 "35b6dfeb8d434c11a96f3218de2cbf93"
@@ -9494,6 +9530,7 @@
               }
             },
             {
+              "parameters": [{"role":"choice","ref":"82704f56f7134756b276267f63013c68"}],
               "tokens": [
                 "leave_room",
                 "82704f56f7134756b276267f63013c68"
@@ -10931,6 +10968,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -11351,6 +11389,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"shop_entry","ref":"3d2fb3f17c0442a8aee88a4c16697009"}],
               "tokens": [
                 "buy_card",
                 "3d2fb3f17c0442a8aee88a4c16697009"
@@ -11364,6 +11403,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"06170d90d5694f8a8fc89e90a4895766"}],
               "tokens": [
                 "buy_card",
                 "06170d90d5694f8a8fc89e90a4895766"
@@ -11377,6 +11417,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9ffe446c64b342338b1bcc73e330864d"}],
               "tokens": [
                 "buy_card",
                 "9ffe446c64b342338b1bcc73e330864d"
@@ -11390,6 +11431,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"7ce81215fc7a429ebf6630729a29b8c0"}],
               "tokens": [
                 "buy_card",
                 "7ce81215fc7a429ebf6630729a29b8c0"
@@ -11403,6 +11445,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"43ab55b6a7fc4cb7900b2dd9c1c1740e"}],
               "tokens": [
                 "buy_card",
                 "43ab55b6a7fc4cb7900b2dd9c1c1740e"
@@ -11416,6 +11459,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1c19ba8aa7724a2e96d7d56d1d77f8de"}],
               "tokens": [
                 "buy_card",
                 "1c19ba8aa7724a2e96d7d56d1d77f8de"
@@ -11429,6 +11473,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"782c684b7f2c44c7bc0d579c44b46dc0"}],
               "tokens": [
                 "buy_relic",
                 "782c684b7f2c44c7bc0d579c44b46dc0"
@@ -11442,6 +11487,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"17632858941c4f9ca5b57e31db09f6c8"}],
               "tokens": [
                 "buy_relic",
                 "17632858941c4f9ca5b57e31db09f6c8"
@@ -11455,6 +11501,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9c7ed829aba44f49afa0528f7affd7dc"}],
               "tokens": [
                 "buy_relic",
                 "9c7ed829aba44f49afa0528f7affd7dc"
@@ -11468,6 +11515,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"61a61a2e7b8b4a7aa1d2bee20e9fae0e"}],
               "tokens": [
                 "buy_potion",
                 "61a61a2e7b8b4a7aa1d2bee20e9fae0e"
@@ -11481,6 +11529,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9596475a2789463d83d95c8f8169dd83"}],
               "tokens": [
                 "buy_potion",
                 "9596475a2789463d83d95c8f8169dd83"
@@ -11494,6 +11543,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1b7eb49cc1d944d18cbd305220424b33"}],
               "tokens": [
                 "buy_potion",
                 "1b7eb49cc1d944d18cbd305220424b33"
@@ -11507,6 +11557,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"35b6dfeb8d434c11a96f3218de2cbf93"}],
               "tokens": [
                 "remove_card",
                 "35b6dfeb8d434c11a96f3218de2cbf93"
@@ -11518,6 +11569,7 @@
               }
             },
             {
+              "parameters": [{"role":"choice","ref":"82704f56f7134756b276267f63013c68"}],
               "tokens": [
                 "leave_room",
                 "82704f56f7134756b276267f63013c68"
@@ -12942,6 +12994,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -13362,6 +13415,7 @@
           "potions": [],
           "legal_actions": [
             {
+              "parameters": [{"role":"shop_entry","ref":"3d2fb3f17c0442a8aee88a4c16697009"}],
               "tokens": [
                 "buy_card",
                 "3d2fb3f17c0442a8aee88a4c16697009"
@@ -13375,6 +13429,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"06170d90d5694f8a8fc89e90a4895766"}],
               "tokens": [
                 "buy_card",
                 "06170d90d5694f8a8fc89e90a4895766"
@@ -13388,6 +13443,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9ffe446c64b342338b1bcc73e330864d"}],
               "tokens": [
                 "buy_card",
                 "9ffe446c64b342338b1bcc73e330864d"
@@ -13401,6 +13457,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"7ce81215fc7a429ebf6630729a29b8c0"}],
               "tokens": [
                 "buy_card",
                 "7ce81215fc7a429ebf6630729a29b8c0"
@@ -13414,6 +13471,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"43ab55b6a7fc4cb7900b2dd9c1c1740e"}],
               "tokens": [
                 "buy_card",
                 "43ab55b6a7fc4cb7900b2dd9c1c1740e"
@@ -13427,6 +13485,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1c19ba8aa7724a2e96d7d56d1d77f8de"}],
               "tokens": [
                 "buy_card",
                 "1c19ba8aa7724a2e96d7d56d1d77f8de"
@@ -13440,6 +13499,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"782c684b7f2c44c7bc0d579c44b46dc0"}],
               "tokens": [
                 "buy_relic",
                 "782c684b7f2c44c7bc0d579c44b46dc0"
@@ -13453,6 +13513,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"17632858941c4f9ca5b57e31db09f6c8"}],
               "tokens": [
                 "buy_relic",
                 "17632858941c4f9ca5b57e31db09f6c8"
@@ -13466,6 +13527,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9c7ed829aba44f49afa0528f7affd7dc"}],
               "tokens": [
                 "buy_relic",
                 "9c7ed829aba44f49afa0528f7affd7dc"
@@ -13479,6 +13541,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"61a61a2e7b8b4a7aa1d2bee20e9fae0e"}],
               "tokens": [
                 "buy_potion",
                 "61a61a2e7b8b4a7aa1d2bee20e9fae0e"
@@ -13492,6 +13555,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9596475a2789463d83d95c8f8169dd83"}],
               "tokens": [
                 "buy_potion",
                 "9596475a2789463d83d95c8f8169dd83"
@@ -13505,6 +13569,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1b7eb49cc1d944d18cbd305220424b33"}],
               "tokens": [
                 "buy_potion",
                 "1b7eb49cc1d944d18cbd305220424b33"
@@ -13518,6 +13583,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"35b6dfeb8d434c11a96f3218de2cbf93"}],
               "tokens": [
                 "remove_card",
                 "35b6dfeb8d434c11a96f3218de2cbf93"
@@ -13529,6 +13595,7 @@
               }
             },
             {
+              "parameters": [{"role":"choice","ref":"82704f56f7134756b276267f63013c68"}],
               "tokens": [
                 "leave_room",
                 "82704f56f7134756b276267f63013c68"
@@ -14964,6 +15031,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -15392,6 +15460,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"shop_entry","ref":"3d2fb3f17c0442a8aee88a4c16697009"}],
               "tokens": [
                 "buy_card",
                 "3d2fb3f17c0442a8aee88a4c16697009"
@@ -15405,6 +15474,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"06170d90d5694f8a8fc89e90a4895766"}],
               "tokens": [
                 "buy_card",
                 "06170d90d5694f8a8fc89e90a4895766"
@@ -15418,6 +15488,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9ffe446c64b342338b1bcc73e330864d"}],
               "tokens": [
                 "buy_card",
                 "9ffe446c64b342338b1bcc73e330864d"
@@ -15431,6 +15502,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"7ce81215fc7a429ebf6630729a29b8c0"}],
               "tokens": [
                 "buy_card",
                 "7ce81215fc7a429ebf6630729a29b8c0"
@@ -15444,6 +15516,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"43ab55b6a7fc4cb7900b2dd9c1c1740e"}],
               "tokens": [
                 "buy_card",
                 "43ab55b6a7fc4cb7900b2dd9c1c1740e"
@@ -15457,6 +15530,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1c19ba8aa7724a2e96d7d56d1d77f8de"}],
               "tokens": [
                 "buy_card",
                 "1c19ba8aa7724a2e96d7d56d1d77f8de"
@@ -15470,6 +15544,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"782c684b7f2c44c7bc0d579c44b46dc0"}],
               "tokens": [
                 "buy_relic",
                 "782c684b7f2c44c7bc0d579c44b46dc0"
@@ -15483,6 +15558,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"17632858941c4f9ca5b57e31db09f6c8"}],
               "tokens": [
                 "buy_relic",
                 "17632858941c4f9ca5b57e31db09f6c8"
@@ -15496,6 +15572,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9c7ed829aba44f49afa0528f7affd7dc"}],
               "tokens": [
                 "buy_relic",
                 "9c7ed829aba44f49afa0528f7affd7dc"
@@ -15509,6 +15586,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9596475a2789463d83d95c8f8169dd83"}],
               "tokens": [
                 "buy_potion",
                 "9596475a2789463d83d95c8f8169dd83"
@@ -15522,6 +15600,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1b7eb49cc1d944d18cbd305220424b33"}],
               "tokens": [
                 "buy_potion",
                 "1b7eb49cc1d944d18cbd305220424b33"
@@ -15535,6 +15614,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"35b6dfeb8d434c11a96f3218de2cbf93"}],
               "tokens": [
                 "remove_card",
                 "35b6dfeb8d434c11a96f3218de2cbf93"
@@ -15546,6 +15626,7 @@
               }
             },
             {
+              "parameters": [{"role":"choice","ref":"82704f56f7134756b276267f63013c68"}],
               "tokens": [
                 "leave_room",
                 "82704f56f7134756b276267f63013c68"
@@ -15557,6 +15638,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"a745c9d19259484084ad5f4532ebfd74"}],
               "tokens": [
                 "discard_potion",
                 "a745c9d19259484084ad5f4532ebfd74"
@@ -16979,6 +17061,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -17407,6 +17490,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"shop_entry","ref":"3d2fb3f17c0442a8aee88a4c16697009"}],
               "tokens": [
                 "buy_card",
                 "3d2fb3f17c0442a8aee88a4c16697009"
@@ -17420,6 +17504,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"06170d90d5694f8a8fc89e90a4895766"}],
               "tokens": [
                 "buy_card",
                 "06170d90d5694f8a8fc89e90a4895766"
@@ -17433,6 +17518,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9ffe446c64b342338b1bcc73e330864d"}],
               "tokens": [
                 "buy_card",
                 "9ffe446c64b342338b1bcc73e330864d"
@@ -17446,6 +17532,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"7ce81215fc7a429ebf6630729a29b8c0"}],
               "tokens": [
                 "buy_card",
                 "7ce81215fc7a429ebf6630729a29b8c0"
@@ -17459,6 +17546,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"43ab55b6a7fc4cb7900b2dd9c1c1740e"}],
               "tokens": [
                 "buy_card",
                 "43ab55b6a7fc4cb7900b2dd9c1c1740e"
@@ -17472,6 +17560,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1c19ba8aa7724a2e96d7d56d1d77f8de"}],
               "tokens": [
                 "buy_card",
                 "1c19ba8aa7724a2e96d7d56d1d77f8de"
@@ -17485,6 +17574,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"782c684b7f2c44c7bc0d579c44b46dc0"}],
               "tokens": [
                 "buy_relic",
                 "782c684b7f2c44c7bc0d579c44b46dc0"
@@ -17498,6 +17588,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"17632858941c4f9ca5b57e31db09f6c8"}],
               "tokens": [
                 "buy_relic",
                 "17632858941c4f9ca5b57e31db09f6c8"
@@ -17511,6 +17602,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9c7ed829aba44f49afa0528f7affd7dc"}],
               "tokens": [
                 "buy_relic",
                 "9c7ed829aba44f49afa0528f7affd7dc"
@@ -17524,6 +17616,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9596475a2789463d83d95c8f8169dd83"}],
               "tokens": [
                 "buy_potion",
                 "9596475a2789463d83d95c8f8169dd83"
@@ -17537,6 +17630,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1b7eb49cc1d944d18cbd305220424b33"}],
               "tokens": [
                 "buy_potion",
                 "1b7eb49cc1d944d18cbd305220424b33"
@@ -17550,6 +17644,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"35b6dfeb8d434c11a96f3218de2cbf93"}],
               "tokens": [
                 "remove_card",
                 "35b6dfeb8d434c11a96f3218de2cbf93"
@@ -17561,6 +17656,7 @@
               }
             },
             {
+              "parameters": [{"role":"choice","ref":"82704f56f7134756b276267f63013c68"}],
               "tokens": [
                 "leave_room",
                 "82704f56f7134756b276267f63013c68"
@@ -17572,6 +17668,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"a745c9d19259484084ad5f4532ebfd74"}],
               "tokens": [
                 "discard_potion",
                 "a745c9d19259484084ad5f4532ebfd74"
@@ -19002,6 +19099,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -19430,6 +19528,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"shop_entry","ref":"3d2fb3f17c0442a8aee88a4c16697009"}],
               "tokens": [
                 "buy_card",
                 "3d2fb3f17c0442a8aee88a4c16697009"
@@ -19443,6 +19542,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"06170d90d5694f8a8fc89e90a4895766"}],
               "tokens": [
                 "buy_card",
                 "06170d90d5694f8a8fc89e90a4895766"
@@ -19456,6 +19556,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9ffe446c64b342338b1bcc73e330864d"}],
               "tokens": [
                 "buy_card",
                 "9ffe446c64b342338b1bcc73e330864d"
@@ -19469,6 +19570,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"7ce81215fc7a429ebf6630729a29b8c0"}],
               "tokens": [
                 "buy_card",
                 "7ce81215fc7a429ebf6630729a29b8c0"
@@ -19482,6 +19584,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"43ab55b6a7fc4cb7900b2dd9c1c1740e"}],
               "tokens": [
                 "buy_card",
                 "43ab55b6a7fc4cb7900b2dd9c1c1740e"
@@ -19495,6 +19598,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1c19ba8aa7724a2e96d7d56d1d77f8de"}],
               "tokens": [
                 "buy_card",
                 "1c19ba8aa7724a2e96d7d56d1d77f8de"
@@ -19508,6 +19612,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"17632858941c4f9ca5b57e31db09f6c8"}],
               "tokens": [
                 "buy_relic",
                 "17632858941c4f9ca5b57e31db09f6c8"
@@ -19521,6 +19626,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9c7ed829aba44f49afa0528f7affd7dc"}],
               "tokens": [
                 "buy_relic",
                 "9c7ed829aba44f49afa0528f7affd7dc"
@@ -19534,6 +19640,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9596475a2789463d83d95c8f8169dd83"}],
               "tokens": [
                 "buy_potion",
                 "9596475a2789463d83d95c8f8169dd83"
@@ -19547,6 +19654,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1b7eb49cc1d944d18cbd305220424b33"}],
               "tokens": [
                 "buy_potion",
                 "1b7eb49cc1d944d18cbd305220424b33"
@@ -19560,6 +19668,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"35b6dfeb8d434c11a96f3218de2cbf93"}],
               "tokens": [
                 "remove_card",
                 "35b6dfeb8d434c11a96f3218de2cbf93"
@@ -19571,6 +19680,7 @@
               }
             },
             {
+              "parameters": [{"role":"choice","ref":"82704f56f7134756b276267f63013c68"}],
               "tokens": [
                 "leave_room",
                 "82704f56f7134756b276267f63013c68"
@@ -19582,6 +19692,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"a745c9d19259484084ad5f4532ebfd74"}],
               "tokens": [
                 "discard_potion",
                 "a745c9d19259484084ad5f4532ebfd74"
@@ -21007,6 +21118,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -21435,6 +21547,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"shop_entry","ref":"3d2fb3f17c0442a8aee88a4c16697009"}],
               "tokens": [
                 "buy_card",
                 "3d2fb3f17c0442a8aee88a4c16697009"
@@ -21448,6 +21561,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"06170d90d5694f8a8fc89e90a4895766"}],
               "tokens": [
                 "buy_card",
                 "06170d90d5694f8a8fc89e90a4895766"
@@ -21461,6 +21575,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9ffe446c64b342338b1bcc73e330864d"}],
               "tokens": [
                 "buy_card",
                 "9ffe446c64b342338b1bcc73e330864d"
@@ -21474,6 +21589,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"7ce81215fc7a429ebf6630729a29b8c0"}],
               "tokens": [
                 "buy_card",
                 "7ce81215fc7a429ebf6630729a29b8c0"
@@ -21487,6 +21603,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"43ab55b6a7fc4cb7900b2dd9c1c1740e"}],
               "tokens": [
                 "buy_card",
                 "43ab55b6a7fc4cb7900b2dd9c1c1740e"
@@ -21500,6 +21617,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1c19ba8aa7724a2e96d7d56d1d77f8de"}],
               "tokens": [
                 "buy_card",
                 "1c19ba8aa7724a2e96d7d56d1d77f8de"
@@ -21513,6 +21631,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"17632858941c4f9ca5b57e31db09f6c8"}],
               "tokens": [
                 "buy_relic",
                 "17632858941c4f9ca5b57e31db09f6c8"
@@ -21526,6 +21645,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9c7ed829aba44f49afa0528f7affd7dc"}],
               "tokens": [
                 "buy_relic",
                 "9c7ed829aba44f49afa0528f7affd7dc"
@@ -21539,6 +21659,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9596475a2789463d83d95c8f8169dd83"}],
               "tokens": [
                 "buy_potion",
                 "9596475a2789463d83d95c8f8169dd83"
@@ -21552,6 +21673,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1b7eb49cc1d944d18cbd305220424b33"}],
               "tokens": [
                 "buy_potion",
                 "1b7eb49cc1d944d18cbd305220424b33"
@@ -21565,6 +21687,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"35b6dfeb8d434c11a96f3218de2cbf93"}],
               "tokens": [
                 "remove_card",
                 "35b6dfeb8d434c11a96f3218de2cbf93"
@@ -21576,6 +21699,7 @@
               }
             },
             {
+              "parameters": [{"role":"choice","ref":"82704f56f7134756b276267f63013c68"}],
               "tokens": [
                 "leave_room",
                 "82704f56f7134756b276267f63013c68"
@@ -21587,6 +21711,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"a745c9d19259484084ad5f4532ebfd74"}],
               "tokens": [
                 "discard_potion",
                 "a745c9d19259484084ad5f4532ebfd74"
@@ -23051,6 +23176,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -24089,6 +24215,7 @@
             }
           ],
           "prompt": {
+            "parameter_role": "selected",
             "kind": "card_select",
             "source": "remove_card",
             "min_select": 1,
@@ -24679,6 +24806,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -25717,6 +25845,7 @@
             }
           ],
           "prompt": {
+            "parameter_role": "selected",
             "kind": "card_select",
             "source": "remove_card",
             "min_select": 1,
@@ -26258,6 +26387,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -26662,6 +26792,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"shop_entry","ref":"3d2fb3f17c0442a8aee88a4c16697009"}],
               "tokens": [
                 "buy_card",
                 "3d2fb3f17c0442a8aee88a4c16697009"
@@ -26675,6 +26806,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"06170d90d5694f8a8fc89e90a4895766"}],
               "tokens": [
                 "buy_card",
                 "06170d90d5694f8a8fc89e90a4895766"
@@ -26688,6 +26820,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9ffe446c64b342338b1bcc73e330864d"}],
               "tokens": [
                 "buy_card",
                 "9ffe446c64b342338b1bcc73e330864d"
@@ -26701,6 +26834,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"7ce81215fc7a429ebf6630729a29b8c0"}],
               "tokens": [
                 "buy_card",
                 "7ce81215fc7a429ebf6630729a29b8c0"
@@ -26714,6 +26848,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"43ab55b6a7fc4cb7900b2dd9c1c1740e"}],
               "tokens": [
                 "buy_card",
                 "43ab55b6a7fc4cb7900b2dd9c1c1740e"
@@ -26727,6 +26862,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1c19ba8aa7724a2e96d7d56d1d77f8de"}],
               "tokens": [
                 "buy_card",
                 "1c19ba8aa7724a2e96d7d56d1d77f8de"
@@ -26740,6 +26876,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"17632858941c4f9ca5b57e31db09f6c8"}],
               "tokens": [
                 "buy_relic",
                 "17632858941c4f9ca5b57e31db09f6c8"
@@ -26753,6 +26890,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9c7ed829aba44f49afa0528f7affd7dc"}],
               "tokens": [
                 "buy_relic",
                 "9c7ed829aba44f49afa0528f7affd7dc"
@@ -26766,6 +26904,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9596475a2789463d83d95c8f8169dd83"}],
               "tokens": [
                 "buy_potion",
                 "9596475a2789463d83d95c8f8169dd83"
@@ -26779,6 +26918,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1b7eb49cc1d944d18cbd305220424b33"}],
               "tokens": [
                 "buy_potion",
                 "1b7eb49cc1d944d18cbd305220424b33"
@@ -26792,6 +26932,7 @@
               }
             },
             {
+              "parameters": [{"role":"choice","ref":"82704f56f7134756b276267f63013c68"}],
               "tokens": [
                 "leave_room",
                 "82704f56f7134756b276267f63013c68"
@@ -26803,6 +26944,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"a745c9d19259484084ad5f4532ebfd74"}],
               "tokens": [
                 "discard_potion",
                 "a745c9d19259484084ad5f4532ebfd74"
@@ -28215,6 +28357,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -28619,6 +28762,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"shop_entry","ref":"3d2fb3f17c0442a8aee88a4c16697009"}],
               "tokens": [
                 "buy_card",
                 "3d2fb3f17c0442a8aee88a4c16697009"
@@ -28632,6 +28776,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"06170d90d5694f8a8fc89e90a4895766"}],
               "tokens": [
                 "buy_card",
                 "06170d90d5694f8a8fc89e90a4895766"
@@ -28645,6 +28790,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9ffe446c64b342338b1bcc73e330864d"}],
               "tokens": [
                 "buy_card",
                 "9ffe446c64b342338b1bcc73e330864d"
@@ -28658,6 +28804,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"7ce81215fc7a429ebf6630729a29b8c0"}],
               "tokens": [
                 "buy_card",
                 "7ce81215fc7a429ebf6630729a29b8c0"
@@ -28671,6 +28818,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"43ab55b6a7fc4cb7900b2dd9c1c1740e"}],
               "tokens": [
                 "buy_card",
                 "43ab55b6a7fc4cb7900b2dd9c1c1740e"
@@ -28684,6 +28832,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1c19ba8aa7724a2e96d7d56d1d77f8de"}],
               "tokens": [
                 "buy_card",
                 "1c19ba8aa7724a2e96d7d56d1d77f8de"
@@ -28697,6 +28846,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"17632858941c4f9ca5b57e31db09f6c8"}],
               "tokens": [
                 "buy_relic",
                 "17632858941c4f9ca5b57e31db09f6c8"
@@ -28710,6 +28860,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9c7ed829aba44f49afa0528f7affd7dc"}],
               "tokens": [
                 "buy_relic",
                 "9c7ed829aba44f49afa0528f7affd7dc"
@@ -28723,6 +28874,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"9596475a2789463d83d95c8f8169dd83"}],
               "tokens": [
                 "buy_potion",
                 "9596475a2789463d83d95c8f8169dd83"
@@ -28736,6 +28888,7 @@
               }
             },
             {
+              "parameters": [{"role":"shop_entry","ref":"1b7eb49cc1d944d18cbd305220424b33"}],
               "tokens": [
                 "buy_potion",
                 "1b7eb49cc1d944d18cbd305220424b33"
@@ -28749,6 +28902,7 @@
               }
             },
             {
+              "parameters": [{"role":"choice","ref":"82704f56f7134756b276267f63013c68"}],
               "tokens": [
                 "leave_room",
                 "82704f56f7134756b276267f63013c68"
@@ -28760,6 +28914,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"a745c9d19259484084ad5f4532ebfd74"}],
               "tokens": [
                 "discard_potion",
                 "a745c9d19259484084ad5f4532ebfd74"
@@ -29985,6 +30140,7 @@
         "act_name": "Overgrowth",
         "floor": 1,
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -30242,6 +30398,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:1"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:1"
@@ -30256,6 +30413,7 @@
               }
             },
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:3"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:3"
@@ -30270,6 +30428,7 @@
               }
             },
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:4"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:4"
@@ -30284,6 +30443,7 @@
               }
             },
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:6"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:6"
@@ -30298,6 +30458,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"a745c9d19259484084ad5f4532ebfd74"}],
               "tokens": [
                 "discard_potion",
                 "a745c9d19259484084ad5f4532ebfd74"
@@ -31367,6 +31528,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -31624,6 +31786,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"choice","ref":"6667da6dac014314828232a094dc3203"}],
               "tokens": [
                 "choose_option",
                 "6667da6dac014314828232a094dc3203"
@@ -31637,6 +31800,7 @@
               }
             },
             {
+              "parameters": [{"role":"choice","ref":"205595b45e664dfd8dec2edc4e25851b"}],
               "tokens": [
                 "choose_option",
                 "205595b45e664dfd8dec2edc4e25851b"
@@ -31650,6 +31814,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"a745c9d19259484084ad5f4532ebfd74"}],
               "tokens": [
                 "discard_potion",
                 "a745c9d19259484084ad5f4532ebfd74"
@@ -32962,6 +33127,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -33976,6 +34142,7 @@
             }
           ],
           "prompt": {
+            "parameter_role": "selected",
             "kind": "card_select",
             "source": "MORPHIC_GROVE.pages.INITIAL.options.GROUP",
             "min_select": 2,
@@ -34534,6 +34701,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -35548,6 +35716,7 @@
             }
           ],
           "prompt": {
+            "parameter_role": "selected",
             "kind": "card_select",
             "source": "MORPHIC_GROVE.pages.INITIAL.options.GROUP",
             "min_select": 2,
@@ -35894,6 +36063,7 @@
         "act_name": "Overgrowth",
         "floor": 1,
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -36149,6 +36319,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:1"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:1"
@@ -36163,6 +36334,7 @@
               }
             },
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:3"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:3"
@@ -36177,6 +36349,7 @@
               }
             },
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:4"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:4"
@@ -36191,6 +36364,7 @@
               }
             },
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:6"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:6"
@@ -36205,6 +36379,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"a745c9d19259484084ad5f4532ebfd74"}],
               "tokens": [
                 "discard_potion",
                 "a745c9d19259484084ad5f4532ebfd74"
@@ -37469,6 +37644,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -37897,6 +38073,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"choice","ref":"8d763b5591044e31ad05bacc0b22092e"}],
               "tokens": [
                 "leave_room",
                 "8d763b5591044e31ad05bacc0b22092e"
@@ -37908,6 +38085,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"a745c9d19259484084ad5f4532ebfd74"}],
               "tokens": [
                 "discard_potion",
                 "a745c9d19259484084ad5f4532ebfd74"
@@ -39167,6 +39345,7 @@
         "act_name": "Overgrowth",
         "floor": 1,
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -39422,6 +39601,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:1"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:1"
@@ -39436,6 +39616,7 @@
               }
             },
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:3"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:3"
@@ -39450,6 +39631,7 @@
               }
             },
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:4"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:4"
@@ -39464,6 +39646,7 @@
               }
             },
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:6"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:6"
@@ -39478,6 +39661,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"a745c9d19259484084ad5f4532ebfd74"}],
               "tokens": [
                 "discard_potion",
                 "a745c9d19259484084ad5f4532ebfd74"

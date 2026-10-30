@@ -12,9 +12,11 @@ from game.wire import ProtocolError
 def event(revision: str = "before") -> dict[str, Any]:
     return dict(type="decision", decision="event_choice", autospire=dict(
         schema="autospire-observation-v1", revision=revision, cards=[], potions=[], enemies=[],
+        action_ir_schema="autospire-action-ir-v1",
         choices=[dict(ref="confirm", index=0, kind="PROCEED", action="choose_option",
                       argument="option_index", enabled=True)],
         legal_actions=[dict(tokens=["choose_option", "confirm"],
+                            parameters=[dict(role="choice", ref="confirm")],
                             command=dict(cmd="action", action="choose_option",
                                          args=dict(option_index=0)))],
     ))
@@ -57,10 +59,12 @@ def test_full_legal_set_prevents_automatic_choice(extra: str) -> None:
     if extra == "option":
         extension["choices"].append(dict(extension["choices"][0], ref="second", index=1))
         extension["legal_actions"].append(dict(tokens=["choose_option", "second"],
+            parameters=[dict(role="choice", ref="second")],
             command=dict(cmd="action", action="choose_option", args=dict(option_index=1))))
     else:
         extension["potions"] = [dict(ref="potion", index=0)]
         extension["legal_actions"].append(dict(tokens=[extra, "potion"],
+            parameters=[dict(role="source", ref="potion")],
             command=dict(cmd="action", action=extra, args=dict(potion_index=0))))
     assert automatic_command(frame) is None
 
@@ -77,12 +81,14 @@ def test_unique_map_node_and_empty_reward_exit_are_flow_actions() -> None:
     frame["decision"] = "map_select"
     frame["autospire"]["map"] = [dict(ref="node", col=2, row=0)]
     frame["autospire"]["legal_actions"] = [dict(tokens=["select_map_node", "node"],
+        parameters=[dict(role="map_node", ref="node")],
         command=dict(cmd="action", action="select_map_node", args=dict(col=2, row=0)))]
     assert automatic_command(frame) == dict(cmd="action", action="select_map_node",
                                              args=dict(col=2, row=0))
     frame["decision"] = "reward_screen"
     frame["autospire"]["rewards"] = []
     frame["autospire"]["legal_actions"] = [dict(tokens=["leave_rewards"],
+        parameters=[],
         command=dict(cmd="action", action="leave_rewards", args={}))]
     assert automatic_command(frame) == dict(cmd="action", action="leave_rewards", args={})
     frame["autospire"]["rewards"] = [dict(ref="unconsumed", enabled=False)]
@@ -94,6 +100,7 @@ def test_unconsumed_rewards_do_not_become_unique_by_ignoring_skip() -> None:
     frame["decision"] = "reward_screen"
     frame["autospire"]["rewards"] = [dict(ref="gold", index=0, enabled=True)]
     frame["autospire"]["legal_actions"] = [dict(tokens=[kind, "gold"],
+        parameters=[dict(role="reward", ref="gold")],
         command=dict(cmd="action", action=kind, args=dict(reward_index=0)))
         for kind in ("take_reward", "skip_reward")]
     assert automatic_command(frame) is None

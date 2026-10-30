@@ -33,6 +33,24 @@ def test_prefixes_use_instances_and_reject_stale_or_incomplete_commands():
     assert space.command(("end_turn",), revision=space.revision)["action"] == "end_turn"
 
 
+def test_public_action_roles_survive_native_command_and_structure_roundtrip() -> None:
+    from game.action_structure import ActionStructure
+
+    raw = fixture()['before']
+    raw['autospire']['action_ir_schema'] = 'autospire-action-ir-v1'
+    for entry in raw['autospire']['legal_actions']:
+        entry['parameters'] = [
+            {'role': role, 'ref': ref}
+            for role, ref in zip(('source', 'target'), entry['tokens'][1:])]
+    space = ActionSpace.from_response(raw)
+    restored = ActionSpace.from_structure(ActionStructure.from_dict(space.structure.to_dict()))
+    action = next(tokens for tokens in space.commands if len(tokens) == 3)
+    parameters = restored.structure.parameters_for(action)
+    assert [(item.role, item.reference) for item in parameters] == [
+        ('source', action[1]), ('target', action[2])]
+    assert restored.command(action, revision=restored.revision) == space.commands[action]
+
+
 def test_multiselect_updates_candidates_without_enumerating_combinations():
     raw = fixture()["before"]
     raw["decision"] = "card_select"

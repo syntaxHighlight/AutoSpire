@@ -1,0 +1,80 @@
+{
+  "format": "autospire-ticket17-action-ir-migration-v1",
+  "source": "/Users/unlikely/projects/AutoSpire/.local/data/replay-traces-merged-20261026",
+  "destination": "/Users/unlikely/projects/AutoSpire/.local/data/replay-traces-merged-20261026-action-ir-v3-staging",
+  "original_dataset_fingerprint": "3f7c2be7315101cb7c05c71062ef4459366d90affdcc3fa604600326d2e5828d",
+  "dataset_fingerprint": "98a03628844902f4e815794373f557a469582039faac11f0845a730c68bb9963",
+  "original_index": "bd9bbf7c2c0e5e9740e392a4bd2e9df9733fbf5ecfad8804a5cf5657827c7825",
+  "index": "67bdd82d65b147ada0195f4ae64b7ddb57c31bfba77f019c344b37f99a9eb051",
+  "trajectories": 4551,
+  "decisions": 1614145,
+  "terminals": 2734,
+  "split": {
+    "train": 4324,
+    "validation": 227,
+    "seed": 42,
+    "validation_fraction": 0.05,
+    "membership_sha256": "8e4c5799121c20d07c4325e309ee3d2dc804828ce375dfc8f2f384ba5c17794e"
+  },
+  "statistics": {
+    "operations": {
+      "choose_option": 44584,
+      "play_card": 925916,
+      "end_turn": 214823,
+      "take_reward": 121983,
+      "select_card_reward": 38070,
+      "select_map_node": 90081,
+      "buy_card": 6989,
+      "leave_room": 7515,
+      "select_cards": 84720,
+      "leave_rewards": 39430,
+      "use_potion": 19086,
+      "skip_reward": 11132,
+      "buy_potion": 1423,
+      "remove_card": 3045,
+      "buy_relic": 3149,
+      "discard_potion": 2052,
+      "select_bundle": 147
+    },
+    "selection_order": {
+      "unknown": 84720
+    },
+    "selection_count": {
+      "1": 74797,
+      "3": 1146,
+      "0": 609,
+      "4": 483,
+      "2": 7371,
+      "5": 179,
+      "6": 88,
+      "8": 8,
+      "7": 28,
+      "9": 7,
+      "10": 3,
+      "12": 1
+    },
+    "crystal_tools": {
+      "big": 562,
+      "small": 92
+    },
+    "states": {
+      "succeeded": 4551,
+      "unpublished": 177,
+      "excluded": 33,
+      "failed": 6
+    }
+  },
+  "preserved_npy_bytes": 65939600596,
+  "native_commands_sha256": "f0ceb986c7d0efdf537e102c53500bfe4c1e14752775851b65519728c4ab8d26",
+  "transitions": {
+    "trajectories": 4551,
+    "decisions": 1614145,
+    "original_reward_terminal_order_sha256": "2e1a0704af3c002f9c0b007c43cae15f77e0ceef8445ece9b0a8228c68c236af",
+    "sha256": "367243947bf38cd694a4ffb7e16b5ed3077bc83125deac4bad18155b9e24626c"
+  },
+  "seconds": 1604.2114051669923,
+  "source_bytes": 17172162967,
+  "destination_bytes": 17353720773,
+  "reused_trajectories": 1483,
+  "failures": []
+}

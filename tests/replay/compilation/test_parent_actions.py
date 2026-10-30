@@ -48,7 +48,9 @@ def source(*events: dict[str, Any]) -> list[dict[str, Any]]:
 
 def frame(decision: str) -> dict[str, Any]:
     return dict(decision=decision, context=dict(act=1, floor=2),
-                autospire=dict(schema='autospire-observation-v1', revision='test', legal_actions=[], cards=[], potions=[], enemies=[], rewards=[], choices=[]))
+                autospire=dict(schema='autospire-observation-v1',
+                    action_ir_schema='autospire-action-ir-v1', revision='test',
+                    legal_actions=[], cards=[], potions=[], enemies=[], rewards=[], choices=[]))
 
 
 @pytest.mark.parametrize('purchase', [True, False])

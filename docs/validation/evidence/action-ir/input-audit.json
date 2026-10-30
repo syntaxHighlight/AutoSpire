@@ -1,0 +1,70 @@
+{
+  "dataset": "98a03628844902f4e815794373f557a469582039faac11f0845a730c68bb9963",
+  "indices": {
+    "3205": {
+      "arrays_equal": true,
+      "decisions": 44,
+      "layout_sha256": "dd8a9a34b26a58bf17db1c88d0c93264d795958829f93e5532c06f0500baf292",
+      "layouts_equal": true,
+      "metadata_equal": true,
+      "run_hash": "b42c42c5977a89fc",
+      "scopes": {
+        "flow_inputs": {
+          "bytes": 21868,
+          "leaves": 65,
+          "sha256": "46c2b7c5f07aa278fec9e66ae6a2a7f55e261bcbe7915f0b549e468456512cf8"
+        },
+        "inputs": {
+          "bytes": 269894,
+          "leaves": 447,
+          "sha256": "a58352fa47a84dd467f6ac755aadd3d954fdc94afc6089a45e2dff525bee10be"
+        }
+      },
+      "targets_equal": true,
+      "targets_sha256": "18392198d7dd7e327cefdd90ab0b558825f8163f2c4455e9d3b2e1225c254afe"
+    },
+    "3735": {
+      "arrays_equal": true,
+      "decisions": 55,
+      "layout_sha256": "86ba3ceb9761aa9d915e9f1e18ac49da8dc6f2d9b2d8b2fa1ea884c11c67b0c7",
+      "layouts_equal": true,
+      "metadata_equal": true,
+      "run_hash": "d46e16e15b9f28ae",
+      "scopes": {
+        "flow_inputs": {
+          "bytes": 31802,
+          "leaves": 104,
+          "sha256": "72e07531b6e40564c8a131afb5ccfe078dfb2badb972d540f5ce6952c9c1646d"
+        },
+        "inputs": {
+          "bytes": 465978,
+          "leaves": 391,
+          "sha256": "e0729a944555b73b489bb528f679675a1f4fa8557aaa30be6651c5fa8f3c91f5"
+        }
+      },
+      "targets_equal": true,
+      "targets_sha256": "5d9aca77d93e315b066913cf11cc2aff4857305a7da1f33deecfe3be2d58a574"
+    }
+  },
+  "initializations": [
+    {
+      "parameters_sha256": "55e8a152de84c3d6a1eb865ff868038aefb8b62be6b11ff579ec36ab3b491d1f",
+      "scalars": 20980191,
+      "tensors": 219,
+      "training_key": [
+        0,
+        43
+      ]
+    },
+    {
+      "parameters_sha256": "55e8a152de84c3d6a1eb865ff868038aefb8b62be6b11ff579ec36ab3b491d1f",
+      "scalars": 20980191,
+      "tensors": 219,
+      "training_key": [
+        0,
+        43
+      ]
+    }
+  ],
+  "status": "complete"
+}

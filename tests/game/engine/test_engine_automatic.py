@@ -16,6 +16,7 @@ class Process:
         self.stdin = io.StringIO()
         frame = dict(type="decision", decision="map_select", autospire=dict(
             schema="autospire-observation-v1", revision="current", cards=[], potions=[],
+            action_ir_schema="autospire-action-ir-v1",
             enemies=[], legal_actions=[],
         ))
         self.stdout = io.StringIO("\n".join(json.dumps(row) for row in [

@@ -11,13 +11,14 @@ from functools import cached_property
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+from game.action_ir import ActionParameter, action_parameters, validate_parameters
 from game.selection_order import SELECTION_ORDER_SCHEMA, SelectionOrder
 from game.wire import ProtocolError
 
 if TYPE_CHECKING:
     from game.actions import ActionSpace
 
-ACTION_STRUCTURE_SCHEMA = 'autospire-action-structure-v2'
+ACTION_STRUCTURE_SCHEMA = 'autospire-action-structure-v3'
 GREEDY_TIE_BREAK_VERSION = 'public-command-v1'
 ACTION_SYMBOLS = (
     'buy_card', 'buy_potion', 'buy_relic', 'choose_option', 'discard_potion',
@@ -75,6 +76,15 @@ class ActionStructure:
     maximum: int = 0
     cancelable: bool = False
     selection_order: SelectionOrder = 'unknown'
+    parameters: tuple[tuple[ActionParameter, ...], ...] = ()
+
+    @cached_property
+    def _parameters_by_action(self) -> Mapping[tuple[str, ...], tuple[ActionParameter, ...]]:
+        return MappingProxyType({tokens: parameters for (tokens, _), parameters in zip(
+            self.commands, self.parameters, strict=True)})
+
+    def parameters_for(self, action: tuple[str, ...]) -> tuple[ActionParameter, ...]:
+        return self._parameters_by_action[action]
 
     @cached_property
     def references(self) -> tuple[str, ...]:
@@ -233,12 +243,15 @@ class ActionStructure:
                 'terminal': self.terminal,
                 'nodes': [{'edges': [[token, target] for token, target in node.edges],
                            'command': node.command} for node in self.nodes],
-                'commands': [{'tokens': list(tokens), 'command': json.loads(command)}
-                             for tokens, command in self.commands],
+                'commands': [{'tokens': list(tokens), 'command': json.loads(command),
+                              'parameters': [item.to_dict() for item in parameters]}
+                             for (tokens, command), parameters in zip(
+                                 self.commands, self.parameters, strict=True)],
                 'selection': None if self.candidates is None else {
                     'candidates': [{'ref': ref, 'index': index} for ref, index in self.candidates],
                     'min_select': self.minimum, 'max_select': self.maximum,
                     'cancelable': self.cancelable,
+                    'parameter_role': 'selected',
                     'selection_order_schema': SELECTION_ORDER_SCHEMA,
                     'selection_order': self.selection_order}}
 
@@ -247,17 +260,13 @@ class ActionStructure:
         from game.actions import CardSelection
 
         try:
-            legacy = data['schema'] == 'autospire-action-structure-v1'
-            if data['schema'] != ACTION_STRUCTURE_SCHEMA and not legacy:
+            if data['schema'] != ACTION_STRUCTURE_SCHEMA:
                 raise ProtocolError('unsupported action structure schema')
             entries = data['commands']
             commands = {tuple(entry['tokens']): entry['command'] for entry in entries}
             if len(commands) != len(entries):
                 raise ProtocolError('duplicate action sequence')
             raw_selection = data['selection']
-            if legacy and raw_selection is not None:
-                raw_selection = {key: value for key, value in raw_selection.items()
-                                 if key not in {'selection_order', 'selection_order_schema'}}
             selection = None if raw_selection is None else CardSelection.parse(raw_selection)
             revision, terminal = data['revision'], data['terminal']
             if not isinstance(revision, str) or not revision or type(terminal) is not bool:
@@ -283,14 +292,11 @@ class ActionStructure:
                 0 if selection is None else selection.minimum,
                 0 if selection is None else selection.maximum,
                 False if selection is None else selection.cancelable,
-                'unknown' if selection is None else selection.selection_order)
+                'unknown' if selection is None else selection.selection_order,
+                tuple(tuple(ActionParameter.from_dict(item) for item in entry['parameters'])
+                      for entry in entries))
             result._validate_loaded()
             canonical = result.to_dict()
-            if legacy:
-                canonical['schema'] = data['schema']
-                if canonical['selection'] is not None:
-                    canonical['selection'].pop('selection_order')
-                    canonical['selection'].pop('selection_order_schema')
             if canonical != data:
                 raise ProtocolError('action structure is not canonical')
             return result
@@ -312,6 +318,8 @@ class ActionStructure:
             return
         if not self.commands:
             raise ProtocolError('nonterminal action space is empty')
+        if len(self.parameters) != len(self.commands):
+            raise ProtocolError('action parameters do not match command count')
         if len({command for _, command in self.commands}) != len(self.commands):
             raise ProtocolError('duplicate native command')
         parents: set[int] = set()
@@ -333,6 +341,7 @@ class ActionStructure:
         for index, (tokens, command) in enumerate(self.commands):
             if not tokens or tokens[0] not in ACTION_SYMBOLS:
                 raise ProtocolError('unknown action token')
+            validate_parameters(tokens[0], tokens[1:], self.parameters[index])
             cursor = self.cursor(tokens)
             if self.nodes[cursor.node].command != index:
                 raise ProtocolError('action path does not match stored command')
@@ -374,6 +383,7 @@ def build_action_structure(space: 'ActionSpace') -> ActionStructure:
     edges: list[dict[str, int]] = [{}]
     endings: dict[int, int] = {}
     commands: list[tuple[tuple[str, ...], str]] = []
+    parameters: list[tuple[ActionParameter, ...]] = []
     native_commands: set[str] = set()
     for tokens, command in sorted(space.commands.items()):
         if not tokens or not all(isinstance(token, str) and token for token in tokens):
@@ -396,6 +406,9 @@ def build_action_structure(space: 'ActionSpace') -> ActionStructure:
             raise ProtocolError('duplicate native command')
         native_commands.add(native_command)
         commands.append((tokens, native_command))
+        arguments = space.parameters.get(tokens, action_parameters(tokens[0], tokens[1:]))
+        validate_parameters(tokens[0], tokens[1:], arguments)
+        parameters.append(arguments)
     return ActionStructure(space.revision, tuple(_Node(tuple(sorted(items.items())), endings.get(i))
                                                 for i, items in enumerate(edges)),
-                           tuple(commands), space.terminal)
+                           tuple(commands), space.terminal, parameters=tuple(parameters))

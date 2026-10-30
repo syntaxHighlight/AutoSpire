@@ -272,6 +272,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -529,6 +530,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"source","ref":"330c34af57e04e4ba55c08986bb736b9"}],
               "tokens": [
                 "discard_potion",
                 "330c34af57e04e4ba55c08986bb736b9"
@@ -542,6 +544,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"215e3643248740ed9a392bdddc8604ec"}],
               "tokens": [
                 "take_reward",
                 "215e3643248740ed9a392bdddc8604ec"
@@ -555,6 +558,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"215e3643248740ed9a392bdddc8604ec"}],
               "tokens": [
                 "skip_reward",
                 "215e3643248740ed9a392bdddc8604ec"
@@ -568,6 +572,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"9ce34224f1ae434386a8e1f8db6b89b7"}],
               "tokens": [
                 "take_reward",
                 "9ce34224f1ae434386a8e1f8db6b89b7"
@@ -581,6 +586,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"9ce34224f1ae434386a8e1f8db6b89b7"}],
               "tokens": [
                 "skip_reward",
                 "9ce34224f1ae434386a8e1f8db6b89b7"
@@ -594,6 +600,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"cbdfb0d0be0746c9b578686975e09f71"}],
               "tokens": [
                 "take_reward",
                 "cbdfb0d0be0746c9b578686975e09f71"
@@ -607,6 +614,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"cbdfb0d0be0746c9b578686975e09f71"}],
               "tokens": [
                 "skip_reward",
                 "cbdfb0d0be0746c9b578686975e09f71"
@@ -620,6 +628,7 @@
               }
             },
             {
+              "parameters": [],
               "tokens": [
                 "leave_rewards"
               ],
@@ -1775,6 +1784,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -2106,6 +2116,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"reward_card","ref":"1e1aab429ac84fafbc165111045bc5c0"}],
               "tokens": [
                 "select_card_reward",
                 "1e1aab429ac84fafbc165111045bc5c0"
@@ -2119,6 +2130,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_card","ref":"ab730486e5ad4a3a8cb07efdacb1aea6"}],
               "tokens": [
                 "select_card_reward",
                 "ab730486e5ad4a3a8cb07efdacb1aea6"
@@ -2132,6 +2144,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_card","ref":"d6f64e1d2df946c3aac07a55e24af0fc"}],
               "tokens": [
                 "select_card_reward",
                 "d6f64e1d2df946c3aac07a55e24af0fc"
@@ -2145,6 +2158,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_alternative","ref":"83aae94916f54d59a5e2bf8f1f1f9e14"}],
               "tokens": [
                 "select_reward_alternative",
                 "83aae94916f54d59a5e2bf8f1f1f9e14"
@@ -2158,6 +2172,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_alternative","ref":"97e1e24831464c8da8a159806fdc2954"}],
               "tokens": [
                 "select_reward_alternative",
                 "97e1e24831464c8da8a159806fdc2954"
@@ -3318,6 +3333,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -3649,6 +3665,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"reward_card","ref":"1e1aab429ac84fafbc165111045bc5c0"}],
               "tokens": [
                 "select_card_reward",
                 "1e1aab429ac84fafbc165111045bc5c0"
@@ -3662,6 +3679,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_card","ref":"ab730486e5ad4a3a8cb07efdacb1aea6"}],
               "tokens": [
                 "select_card_reward",
                 "ab730486e5ad4a3a8cb07efdacb1aea6"
@@ -3675,6 +3693,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_card","ref":"d6f64e1d2df946c3aac07a55e24af0fc"}],
               "tokens": [
                 "select_card_reward",
                 "d6f64e1d2df946c3aac07a55e24af0fc"
@@ -3688,6 +3707,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_alternative","ref":"83aae94916f54d59a5e2bf8f1f1f9e14"}],
               "tokens": [
                 "select_reward_alternative",
                 "83aae94916f54d59a5e2bf8f1f1f9e14"
@@ -3701,6 +3721,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_alternative","ref":"97e1e24831464c8da8a159806fdc2954"}],
               "tokens": [
                 "select_reward_alternative",
                 "97e1e24831464c8da8a159806fdc2954"
@@ -4863,6 +4884,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -5194,6 +5216,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"reward_card","ref":"d0b66178644d4b40b0f77c9632450dea"}],
               "tokens": [
                 "select_card_reward",
                 "d0b66178644d4b40b0f77c9632450dea"
@@ -5207,6 +5230,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_card","ref":"15238cee9bf84f06bbd6f4a47862471e"}],
               "tokens": [
                 "select_card_reward",
                 "15238cee9bf84f06bbd6f4a47862471e"
@@ -5220,6 +5244,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_card","ref":"17afe4ad76794cd7b56333662291fe8d"}],
               "tokens": [
                 "select_card_reward",
                 "17afe4ad76794cd7b56333662291fe8d"
@@ -5233,6 +5258,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_alternative","ref":"83aae94916f54d59a5e2bf8f1f1f9e14"}],
               "tokens": [
                 "select_reward_alternative",
                 "83aae94916f54d59a5e2bf8f1f1f9e14"
@@ -6387,6 +6413,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -6718,6 +6745,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"reward_card","ref":"d0b66178644d4b40b0f77c9632450dea"}],
               "tokens": [
                 "select_card_reward",
                 "d0b66178644d4b40b0f77c9632450dea"
@@ -6731,6 +6759,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_card","ref":"15238cee9bf84f06bbd6f4a47862471e"}],
               "tokens": [
                 "select_card_reward",
                 "15238cee9bf84f06bbd6f4a47862471e"
@@ -6744,6 +6773,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_card","ref":"17afe4ad76794cd7b56333662291fe8d"}],
               "tokens": [
                 "select_card_reward",
                 "17afe4ad76794cd7b56333662291fe8d"
@@ -6757,6 +6787,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_alternative","ref":"83aae94916f54d59a5e2bf8f1f1f9e14"}],
               "tokens": [
                 "select_reward_alternative",
                 "83aae94916f54d59a5e2bf8f1f1f9e14"
@@ -7862,6 +7893,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -8144,6 +8176,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"source","ref":"330c34af57e04e4ba55c08986bb736b9"}],
               "tokens": [
                 "discard_potion",
                 "330c34af57e04e4ba55c08986bb736b9"
@@ -8157,6 +8190,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"215e3643248740ed9a392bdddc8604ec"}],
               "tokens": [
                 "take_reward",
                 "215e3643248740ed9a392bdddc8604ec"
@@ -8170,6 +8204,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"215e3643248740ed9a392bdddc8604ec"}],
               "tokens": [
                 "skip_reward",
                 "215e3643248740ed9a392bdddc8604ec"
@@ -8183,6 +8218,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"cbdfb0d0be0746c9b578686975e09f71"}],
               "tokens": [
                 "take_reward",
                 "cbdfb0d0be0746c9b578686975e09f71"
@@ -8196,6 +8232,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"cbdfb0d0be0746c9b578686975e09f71"}],
               "tokens": [
                 "skip_reward",
                 "cbdfb0d0be0746c9b578686975e09f71"
@@ -8209,6 +8246,7 @@
               }
             },
             {
+              "parameters": [],
               "tokens": [
                 "leave_rewards"
               ],
@@ -9302,6 +9340,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -9584,6 +9623,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"source","ref":"330c34af57e04e4ba55c08986bb736b9"}],
               "tokens": [
                 "discard_potion",
                 "330c34af57e04e4ba55c08986bb736b9"
@@ -9597,6 +9637,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"215e3643248740ed9a392bdddc8604ec"}],
               "tokens": [
                 "take_reward",
                 "215e3643248740ed9a392bdddc8604ec"
@@ -9610,6 +9651,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"215e3643248740ed9a392bdddc8604ec"}],
               "tokens": [
                 "skip_reward",
                 "215e3643248740ed9a392bdddc8604ec"
@@ -9623,6 +9665,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"cbdfb0d0be0746c9b578686975e09f71"}],
               "tokens": [
                 "take_reward",
                 "cbdfb0d0be0746c9b578686975e09f71"
@@ -9636,6 +9679,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"cbdfb0d0be0746c9b578686975e09f71"}],
               "tokens": [
                 "skip_reward",
                 "cbdfb0d0be0746c9b578686975e09f71"
@@ -9649,6 +9693,7 @@
               }
             },
             {
+              "parameters": [],
               "tokens": [
                 "leave_rewards"
               ],
@@ -10816,6 +10861,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -11171,6 +11217,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"reward_card","ref":"f6aa944d997f4488bf462e033a67d254"}],
               "tokens": [
                 "select_card_reward",
                 "f6aa944d997f4488bf462e033a67d254"
@@ -11184,6 +11231,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_card","ref":"84b6ccf1352d481eb14430662fd6b102"}],
               "tokens": [
                 "select_card_reward",
                 "84b6ccf1352d481eb14430662fd6b102"
@@ -11197,6 +11245,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_card","ref":"957541874b32473f8aa768729c95d781"}],
               "tokens": [
                 "select_card_reward",
                 "957541874b32473f8aa768729c95d781"
@@ -11210,6 +11259,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_alternative","ref":"f359b7302b1f4e4fb551aa0f4c277b0b"}],
               "tokens": [
                 "select_reward_alternative",
                 "f359b7302b1f4e4fb551aa0f4c277b0b"
@@ -11223,6 +11273,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_alternative","ref":"604cae04b5734e97a6d5e896dcf25b90"}],
               "tokens": [
                 "select_reward_alternative",
                 "604cae04b5734e97a6d5e896dcf25b90"
@@ -12404,6 +12455,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -12759,6 +12811,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"reward_card","ref":"f6aa944d997f4488bf462e033a67d254"}],
               "tokens": [
                 "select_card_reward",
                 "f6aa944d997f4488bf462e033a67d254"
@@ -12772,6 +12825,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_card","ref":"84b6ccf1352d481eb14430662fd6b102"}],
               "tokens": [
                 "select_card_reward",
                 "84b6ccf1352d481eb14430662fd6b102"
@@ -12785,6 +12839,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_card","ref":"957541874b32473f8aa768729c95d781"}],
               "tokens": [
                 "select_card_reward",
                 "957541874b32473f8aa768729c95d781"
@@ -12798,6 +12853,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_alternative","ref":"f359b7302b1f4e4fb551aa0f4c277b0b"}],
               "tokens": [
                 "select_reward_alternative",
                 "f359b7302b1f4e4fb551aa0f4c277b0b"
@@ -12811,6 +12867,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward_alternative","ref":"604cae04b5734e97a6d5e896dcf25b90"}],
               "tokens": [
                 "select_reward_alternative",
                 "604cae04b5734e97a6d5e896dcf25b90"
@@ -13922,6 +13979,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -14204,6 +14262,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"source","ref":"330c34af57e04e4ba55c08986bb736b9"}],
               "tokens": [
                 "discard_potion",
                 "330c34af57e04e4ba55c08986bb736b9"
@@ -14217,6 +14276,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"215e3643248740ed9a392bdddc8604ec"}],
               "tokens": [
                 "take_reward",
                 "215e3643248740ed9a392bdddc8604ec"
@@ -14230,6 +14290,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"215e3643248740ed9a392bdddc8604ec"}],
               "tokens": [
                 "skip_reward",
                 "215e3643248740ed9a392bdddc8604ec"
@@ -14243,6 +14304,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"cbdfb0d0be0746c9b578686975e09f71"}],
               "tokens": [
                 "take_reward",
                 "cbdfb0d0be0746c9b578686975e09f71"
@@ -14256,6 +14318,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"cbdfb0d0be0746c9b578686975e09f71"}],
               "tokens": [
                 "skip_reward",
                 "cbdfb0d0be0746c9b578686975e09f71"
@@ -14269,6 +14332,7 @@
               }
             },
             {
+              "parameters": [],
               "tokens": [
                 "leave_rewards"
               ],
@@ -15362,6 +15426,7 @@
           ]
         },
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -15644,6 +15709,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"source","ref":"330c34af57e04e4ba55c08986bb736b9"}],
               "tokens": [
                 "discard_potion",
                 "330c34af57e04e4ba55c08986bb736b9"
@@ -15657,6 +15723,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"215e3643248740ed9a392bdddc8604ec"}],
               "tokens": [
                 "take_reward",
                 "215e3643248740ed9a392bdddc8604ec"
@@ -15670,6 +15737,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"215e3643248740ed9a392bdddc8604ec"}],
               "tokens": [
                 "skip_reward",
                 "215e3643248740ed9a392bdddc8604ec"
@@ -15683,6 +15751,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"cbdfb0d0be0746c9b578686975e09f71"}],
               "tokens": [
                 "take_reward",
                 "cbdfb0d0be0746c9b578686975e09f71"
@@ -15696,6 +15765,7 @@
               }
             },
             {
+              "parameters": [{"role":"reward","ref":"cbdfb0d0be0746c9b578686975e09f71"}],
               "tokens": [
                 "skip_reward",
                 "cbdfb0d0be0746c9b578686975e09f71"
@@ -15709,6 +15779,7 @@
               }
             },
             {
+              "parameters": [],
               "tokens": [
                 "leave_rewards"
               ],
@@ -16823,6 +16894,7 @@
         "act_name": "Overgrowth",
         "floor": 1,
         "autospire": {
+          "action_ir_schema": "autospire-action-ir-v1",
           "schema": "autospire-observation-v1",
           "character": "CHARACTER.IRONCLAD",
           "cards": [
@@ -17105,6 +17177,7 @@
           ],
           "legal_actions": [
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:1"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:1"
@@ -17119,6 +17192,7 @@
               }
             },
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:3"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:3"
@@ -17133,6 +17207,7 @@
               }
             },
             {
+              "parameters": [{"role":"map_node","ref":"map:0:1:5"}],
               "tokens": [
                 "select_map_node",
                 "map:0:1:5"
@@ -17147,6 +17222,7 @@
               }
             },
             {
+              "parameters": [{"role":"source","ref":"330c34af57e04e4ba55c08986bb736b9"}],
               "tokens": [
                 "discard_potion",
                 "330c34af57e04e4ba55c08986bb736b9"

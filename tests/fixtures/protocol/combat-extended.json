@@ -434,6 +434,7 @@
     "draw_pile_count": 5,
     "discard_pile_count": 0,
     "autospire": {
+      "action_ir_schema": "autospire-action-ir-v1",
       "schema": "autospire-observation-v1",
       "character": "CHARACTER.IRONCLAD",
       "cards": [
@@ -940,6 +941,7 @@
       "potions": [],
       "legal_actions": [
         {
+          "parameters": [{"role":"source","ref":"c40e7281f2cc42f7b7c51c5dd22069ce"},{"role":"target","ref":"6e319eab784147088a994c154c75d741"}],
           "tokens": [
             "play_card",
             "c40e7281f2cc42f7b7c51c5dd22069ce",
@@ -955,6 +957,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"c40e7281f2cc42f7b7c51c5dd22069ce"},{"role":"target","ref":"03ab177578774ffbac35944dc6d19a83"}],
           "tokens": [
             "play_card",
             "c40e7281f2cc42f7b7c51c5dd22069ce",
@@ -970,6 +973,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"c40e7281f2cc42f7b7c51c5dd22069ce"},{"role":"target","ref":"2f99c7aefed64b10a641d13ceccc23e0"}],
           "tokens": [
             "play_card",
             "c40e7281f2cc42f7b7c51c5dd22069ce",
@@ -985,6 +989,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"e4ca375aa86c401f9a786e8d9f634d45"},{"role":"target","ref":"6e319eab784147088a994c154c75d741"}],
           "tokens": [
             "play_card",
             "e4ca375aa86c401f9a786e8d9f634d45",
@@ -1000,6 +1005,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"e4ca375aa86c401f9a786e8d9f634d45"},{"role":"target","ref":"03ab177578774ffbac35944dc6d19a83"}],
           "tokens": [
             "play_card",
             "e4ca375aa86c401f9a786e8d9f634d45",
@@ -1015,6 +1021,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"e4ca375aa86c401f9a786e8d9f634d45"},{"role":"target","ref":"2f99c7aefed64b10a641d13ceccc23e0"}],
           "tokens": [
             "play_card",
             "e4ca375aa86c401f9a786e8d9f634d45",
@@ -1030,6 +1037,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"6e490fd7d1e641cda6ec6093a6d20ceb"},{"role":"target","ref":"6e319eab784147088a994c154c75d741"}],
           "tokens": [
             "play_card",
             "6e490fd7d1e641cda6ec6093a6d20ceb",
@@ -1045,6 +1053,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"6e490fd7d1e641cda6ec6093a6d20ceb"},{"role":"target","ref":"03ab177578774ffbac35944dc6d19a83"}],
           "tokens": [
             "play_card",
             "6e490fd7d1e641cda6ec6093a6d20ceb",
@@ -1060,6 +1069,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"6e490fd7d1e641cda6ec6093a6d20ceb"},{"role":"target","ref":"2f99c7aefed64b10a641d13ceccc23e0"}],
           "tokens": [
             "play_card",
             "6e490fd7d1e641cda6ec6093a6d20ceb",
@@ -1075,6 +1085,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"829c1ccfc05c426da44b40ea43dff677"}],
           "tokens": [
             "play_card",
             "829c1ccfc05c426da44b40ea43dff677"
@@ -1088,6 +1099,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"a9f4970637e14def96d8f32621ddcd21"}],
           "tokens": [
             "play_card",
             "a9f4970637e14def96d8f32621ddcd21"
@@ -1101,6 +1113,7 @@
           }
         },
         {
+          "parameters": [],
           "tokens": [
             "end_turn"
           ],
@@ -1540,6 +1553,7 @@
     "draw_pile_count": 5,
     "discard_pile_count": 1,
     "autospire": {
+      "action_ir_schema": "autospire-action-ir-v1",
       "schema": "autospire-observation-v1",
       "character": "CHARACTER.IRONCLAD",
       "cards": [
@@ -2046,6 +2060,7 @@
       "potions": [],
       "legal_actions": [
         {
+          "parameters": [{"role":"source","ref":"e4ca375aa86c401f9a786e8d9f634d45"},{"role":"target","ref":"6e319eab784147088a994c154c75d741"}],
           "tokens": [
             "play_card",
             "e4ca375aa86c401f9a786e8d9f634d45",
@@ -2061,6 +2076,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"e4ca375aa86c401f9a786e8d9f634d45"},{"role":"target","ref":"03ab177578774ffbac35944dc6d19a83"}],
           "tokens": [
             "play_card",
             "e4ca375aa86c401f9a786e8d9f634d45",
@@ -2076,6 +2092,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"e4ca375aa86c401f9a786e8d9f634d45"},{"role":"target","ref":"2f99c7aefed64b10a641d13ceccc23e0"}],
           "tokens": [
             "play_card",
             "e4ca375aa86c401f9a786e8d9f634d45",
@@ -2091,6 +2108,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"6e490fd7d1e641cda6ec6093a6d20ceb"},{"role":"target","ref":"6e319eab784147088a994c154c75d741"}],
           "tokens": [
             "play_card",
             "6e490fd7d1e641cda6ec6093a6d20ceb",
@@ -2106,6 +2124,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"6e490fd7d1e641cda6ec6093a6d20ceb"},{"role":"target","ref":"03ab177578774ffbac35944dc6d19a83"}],
           "tokens": [
             "play_card",
             "6e490fd7d1e641cda6ec6093a6d20ceb",
@@ -2121,6 +2140,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"6e490fd7d1e641cda6ec6093a6d20ceb"},{"role":"target","ref":"2f99c7aefed64b10a641d13ceccc23e0"}],
           "tokens": [
             "play_card",
             "6e490fd7d1e641cda6ec6093a6d20ceb",
@@ -2136,6 +2156,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"829c1ccfc05c426da44b40ea43dff677"}],
           "tokens": [
             "play_card",
             "829c1ccfc05c426da44b40ea43dff677"
@@ -2149,6 +2170,7 @@
           }
         },
         {
+          "parameters": [{"role":"source","ref":"a9f4970637e14def96d8f32621ddcd21"}],
           "tokens": [
             "play_card",
             "a9f4970637e14def96d8f32621ddcd21"
@@ -2162,6 +2184,7 @@
           }
         },
         {
+          "parameters": [],
           "tokens": [
             "end_turn"
           ],

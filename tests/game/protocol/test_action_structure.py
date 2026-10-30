@@ -166,7 +166,7 @@ def test_explicit_unordered_selection_uses_native_indices_and_survives_serializa
 
 
 @pytest.mark.parametrize('order', ['ordered', 'unknown'])
-def test_sequence_selection_preserves_demonstration_order_and_legacy_is_unknown(order: str) -> None:
+def test_sequence_selection_preserves_demonstration_order_through_serialization(order: str) -> None:
     from game.selection_order import SELECTION_ORDER_SCHEMA
 
     raw = fixture()['before']
@@ -180,11 +180,7 @@ def test_sequence_selection_preserves_demonstration_order_and_legacy_is_unknown(
     space = ActionSpace.from_response(raw)
     assert space.command(('select_cards', 'a', 'z', 'finish'), revision=space.revision)[
         'args'] == {'indices': '10,2'}
-    legacy = space.structure.to_dict()
-    legacy['schema'] = 'autospire-action-structure-v1'
-    legacy['selection'].pop('selection_order')
-    legacy['selection'].pop('selection_order_schema')
-    assert ActionStructure.from_dict(legacy).selection_order == 'unknown'
+    assert ActionStructure.from_dict(space.structure.to_dict()).selection_order == order
 
 
 @pytest.mark.parametrize('metadata', [

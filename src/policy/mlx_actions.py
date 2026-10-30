@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from game.action_ir import crystal_coordinates
 from game.action_structure import ActionStructure
 from game.observation import ProtocolError
 from game.selection_order import SelectionOrder
@@ -16,6 +17,7 @@ class ActionSemantics:
     roles: tuple[str, ...]
     selection_order: SelectionOrder = 'unknown'
     cancelled: bool = False
+    coordinates: tuple[int, int, int] | None = None
 
     @property
     def unordered(self) -> bool:
@@ -28,7 +30,11 @@ class ActionSemantics:
             raise ProtocolError('complete action requires an operation')
         structure.complete_command(structure.cursor(action), revision=structure.revision)
         if action[0] != 'select_cards':
-            return cls(action[0], action[1:], ('source', 'target')[:len(action) - 1])
+            parameters = structure.parameters_for(action)
+            refs = tuple(item.reference for item in parameters if item.reference is not None)
+            roles = tuple('target' if item.role == 'target' else 'source'
+                          for item in parameters if item.reference is not None)
+            return cls(action[0], refs, roles, coordinates=crystal_coordinates(parameters))
         if len(action) < 2 or action[-1] != 'finish':
             raise ProtocolError('selection requires a complete finish')
         selected = action[1:-1]

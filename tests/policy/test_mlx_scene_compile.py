@@ -116,7 +116,6 @@ def test_scene_preparation_and_wrapping_remain_outside_array_boundary() -> None:
         assert _leaves(group.inputs)
         wrapped = model.wrap_prepared(group, model.forward_prepared(group.inputs))
         assert tuple(scene.references for scene in wrapped) == group.references
-        assert tuple(scene.crystal for scene in wrapped) == group.crystals
         assert tuple(scene.objects.shape[0] for scene in wrapped) == tuple(
             stop - start for start, stop in zip(group.object_offsets[:-1],
                                                 group.object_offsets[1:], strict=True))

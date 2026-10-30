@@ -286,7 +286,7 @@ class MLXPolicy(PolicyArrayCore):
         return tuple(DecisionFeatures(scene, hidden[row, 0],
                                        tuple(LayerState(layer.memory[row:row + 1], layer.convolution[row:row + 1])
                                              for layer in states),
-                                       ActionLayout.from_structure(space.structure, scene.crystal), prepared[row][0].map_version,
+                                       ActionLayout.from_structure(space.structure), prepared[row][0].map_version,
                                        events[row])
                      for row, (scene, space) in enumerate(zip(scenes, spaces, strict=True)))
 
@@ -310,7 +310,7 @@ class MLXPolicy(PolicyArrayCore):
         inputs = cast(TrajectoryArrayInputs, consume_arrays(host.inputs))
         meta = host.metadata
         groups = tuple(PreparedSceneGroup(group, info.scene_indices, info.object_offsets,
-                                          info.references, info.crystals)
+                                          info.references)
                        for group, info in zip(inputs[0], meta.groups, strict=True))
         return PreparedArrayTrajectory(inputs, groups, meta.steps, meta.layouts, meta.references,
             meta.object_offsets, meta.object_sentinel, meta.scene_positions, meta.action_positions,

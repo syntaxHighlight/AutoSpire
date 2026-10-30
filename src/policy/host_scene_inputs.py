@@ -19,7 +19,6 @@ from encoding.owner_layout import ATTACHMENT_TYPES, prepare_owner_layout
 from encoding.packed_layout import PackedOwnerLayout, pack_owner_layouts
 from encoding.scene_input import SCENE_TYPES, SceneInput
 from encoding.vocabulary import Vocabulary
-from policy.mlx_crystal import CrystalActions, crystal_actions
 
 HostEdgeInputs: TypeAlias = tuple[HostArray, HostArray, HostArray]
 HostLevelInputs: TypeAlias = tuple[HostArray, tuple[HostEdgeInputs, ...], HostArray]
@@ -41,7 +40,6 @@ class SceneGroupMetadata:
     scene_indices: tuple[int, ...]
     object_offsets: tuple[int, ...]
     references: tuple[tuple[str, ...], ...]
-    crystals: tuple[CrystalActions | None, ...]
 
 
 @dataclass(frozen=True)
@@ -140,8 +138,7 @@ def prepare_scene_group(scenes: Sequence[ArraySceneInput], packed: PackedOwnerLa
         query_valid)
     return HostSceneGroup(inputs, SceneGroupMetadata(tuple(scene_indices),
                               tuple(int(value) for value in packed.subject_offsets),
-                              packed.references,
-                              tuple(crystal_actions(scene, vocabulary) for scene in scenes)))
+                              packed.references))
 
 def prepare_scene_groups( scenes: Sequence[SceneInput | ArraySceneInput],
                  required_refs: Sequence[Collection[str]], vocabulary: Vocabulary, *, max_scenes: int = 32,

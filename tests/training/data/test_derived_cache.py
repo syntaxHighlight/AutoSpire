@@ -255,3 +255,17 @@ def test_selection_semantics_roundtrip_through_raw_and_derived_inputs(tmp_path: 
     assert restored[0].action is not None
     assert restored[0].space.command(restored[0].action, revision=space.revision) == (
         raw[0].space.command(raw[0].action, revision=space.revision))
+
+
+def test_crystal_parameters_survive_training_cache_roundtrip(tmp_path: Path) -> None:
+    step = _step('crystal-sphere')
+    assert step.action is not None
+    expected = step.space.parameters[step.action]
+    assert tuple(parameter.role for parameter in expected) == ('choice', 'tool', 'x', 'y')
+    entry = _persist(tmp_path, (step,))
+    assert prepare_derived_trajectory(tmp_path, entry)
+    restored = read_trajectory(tmp_path, entry)[0]
+    assert restored.action == step.action
+    assert restored.space.parameters[step.action] == expected
+    assert restored.space.command(step.action, revision=restored.space.revision) == (
+        step.space.command(step.action, revision=step.space.revision))

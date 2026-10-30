@@ -1,10 +1,11 @@
 """Conditional action choices backed by the engine's legal action enumeration."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any
 
+from game.action_ir import ACTION_IR_SCHEMA, ActionParameter, validate_parameters
 from game.action_structure import ActionStructure, build_action_structure
 from game.selection_order import SelectionOrder, selection_order
 from game.wire import ProtocolError, decision_response
@@ -65,6 +66,7 @@ class ActionSpace:
     commands: dict[tuple[str, ...], dict[str, Any]]
     selection: CardSelection | None = None
     terminal: bool = False
+    parameters: dict[tuple[str, ...], tuple[ActionParameter, ...]] = field(default_factory=dict)
 
     @classmethod
     def from_structure(cls, structure: ActionStructure) -> 'ActionSpace':
@@ -73,7 +75,9 @@ class ActionSpace:
             structure.selection_order)
         result = cls(structure.revision,
                      {tokens: json.loads(command) for tokens, command in structure.commands},
-                     selection, structure.terminal)
+                     selection, structure.terminal,
+                     {tokens: parameters for (tokens, _), parameters in zip(
+                         structure.commands, structure.parameters, strict=True)})
         result.__dict__['structure'] = structure
         return result
 
@@ -83,6 +87,8 @@ class ActionSpace:
         extension = raw.get("autospire", {})
         if extension.get("schema") not in {"autospire-observation-v1", "autospire-observation-v2"}:
             raise ProtocolError("missing action extension")
+        if extension.get('action_ir_schema') != ACTION_IR_SCHEMA:
+            raise ProtocolError('invalid action IR schema')
         revision = extension.get("revision")
         if not isinstance(revision, str) or not revision:
             raise ProtocolError("missing action revision")
@@ -129,6 +135,7 @@ class ActionSpace:
                         raise ProtocolError("invalid reward candidate")
                     destination[ref] = index
         commands: dict[tuple[str, ...], dict[str, Any]] = {}
+        parameters: dict[tuple[str, ...], tuple[ActionParameter, ...]] = {}
         for entry in extension["legal_actions"]:
             tokens = tuple(entry["tokens"])
             if not tokens or not all(isinstance(t, str) and t for t in tokens):
@@ -203,6 +210,12 @@ class ActionSpace:
             if tokens in commands:
                 raise ProtocolError("duplicate action sequence")
             commands[tokens] = expected
+            raw_parameters = entry.get('parameters')
+            if not isinstance(raw_parameters, list):
+                raise ProtocolError('invalid action parameters')
+            arguments = tuple(ActionParameter.from_dict(item) for item in raw_parameters)
+            validate_parameters(kind, tokens[1:], arguments)
+            parameters[tokens] = arguments
         for tokens in commands:
             if any(tokens[:i] in commands for i in range(1, len(tokens))):
                 raise ProtocolError("ambiguous action termination")
@@ -221,7 +234,7 @@ class ActionSpace:
         terminal = raw.get("decision") == "game_over"
         if terminal and (commands or selection is not None or type(raw.get("victory")) is not bool):
             raise ProtocolError("invalid terminal decision")
-        return cls(revision, commands, selection, terminal)
+        return cls(revision, commands, selection, terminal, parameters)
 
     @cached_property
     def structure(self) -> ActionStructure:

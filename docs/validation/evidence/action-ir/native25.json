@@ -1,0 +1,285 @@
+{
+  "seconds": 32.94552875000227,
+  "characters": {
+    "Ironclad": {
+      "completed": 5,
+      "requested": 5,
+      "games": [
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_1",
+          "steps": 106,
+          "act": 1,
+          "floor": 6,
+          "hp": 0,
+          "max_hp": 80
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_2",
+          "steps": 124,
+          "act": 1,
+          "floor": 7,
+          "hp": 0,
+          "max_hp": 80
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_3",
+          "steps": 153,
+          "act": 1,
+          "floor": 15,
+          "hp": 0,
+          "max_hp": 80
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_4",
+          "steps": 104,
+          "act": 1,
+          "floor": 6,
+          "hp": 0,
+          "max_hp": 80
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_5",
+          "steps": 196,
+          "act": 1,
+          "floor": 17,
+          "hp": 0,
+          "max_hp": 80
+        }
+      ]
+    },
+    "Silent": {
+      "completed": 5,
+      "requested": 5,
+      "games": [
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_1",
+          "steps": 195,
+          "act": 1,
+          "floor": 12,
+          "hp": 0,
+          "max_hp": 70
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_2",
+          "steps": 162,
+          "act": 1,
+          "floor": 7,
+          "hp": 0,
+          "max_hp": 70
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_3",
+          "steps": 291,
+          "act": 1,
+          "floor": 17,
+          "hp": 0,
+          "max_hp": 70
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_4",
+          "steps": 161,
+          "act": 1,
+          "floor": 9,
+          "hp": 0,
+          "max_hp": 70
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_5",
+          "steps": 118,
+          "act": 1,
+          "floor": 5,
+          "hp": 0,
+          "max_hp": 70
+        }
+      ]
+    },
+    "Defect": {
+      "completed": 5,
+      "requested": 5,
+      "games": [
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_1",
+          "steps": 151,
+          "act": 1,
+          "floor": 13,
+          "hp": 0,
+          "max_hp": 75
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_2",
+          "steps": 148,
+          "act": 1,
+          "floor": 9,
+          "hp": 0,
+          "max_hp": 75
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_3",
+          "steps": 573,
+          "act": 2,
+          "floor": 16,
+          "hp": 0,
+          "max_hp": 75
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_4",
+          "steps": 133,
+          "act": 1,
+          "floor": 11,
+          "hp": 0,
+          "max_hp": 75
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_5",
+          "steps": 221,
+          "act": 1,
+          "floor": 17,
+          "hp": 0,
+          "max_hp": 75
+        }
+      ]
+    },
+    "Regent": {
+      "completed": 5,
+      "requested": 5,
+      "games": [
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_1",
+          "steps": 120,
+          "act": 1,
+          "floor": 6,
+          "hp": 0,
+          "max_hp": 75
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_2",
+          "steps": 183,
+          "act": 1,
+          "floor": 11,
+          "hp": 0,
+          "max_hp": 75
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_3",
+          "steps": 183,
+          "act": 1,
+          "floor": 17,
+          "hp": 0,
+          "max_hp": 75
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_4",
+          "steps": 248,
+          "act": 1,
+          "floor": 17,
+          "hp": 0,
+          "max_hp": 75
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_5",
+          "steps": 200,
+          "act": 1,
+          "floor": 17,
+          "hp": 0,
+          "max_hp": 75
+        }
+      ]
+    },
+    "Necrobinder": {
+      "completed": 5,
+      "requested": 5,
+      "games": [
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_1",
+          "steps": 132,
+          "act": 1,
+          "floor": 6,
+          "hp": 0,
+          "max_hp": 66
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_2",
+          "steps": 139,
+          "act": 1,
+          "floor": 7,
+          "hp": 0,
+          "max_hp": 66
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_3",
+          "steps": 188,
+          "act": 1,
+          "floor": 15,
+          "hp": 0,
+          "max_hp": 66
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_4",
+          "steps": 184,
+          "act": 1,
+          "floor": 11,
+          "hp": 0,
+          "max_hp": 66
+        },
+        {
+          "victory": false,
+          "completed": true,
+          "seed": "run_5",
+          "steps": 98,
+          "act": 1,
+          "floor": 5,
+          "hp": 0,
+          "max_hp": 66
+        }
+      ]
+    }
+  }
+}

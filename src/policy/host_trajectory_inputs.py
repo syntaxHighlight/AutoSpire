@@ -109,9 +109,8 @@ def prepare_action_inputs(actions: Sequence[tuple[str, ...] | None],
             except ValueError as error:
                 raise ProtocolError('historical action reference lacks its original entity') from error
             values.append((1, offset + index, role, 0.))
-        if (layout.crystal is not None and action[0] == 'choose_option'
-                and len(action) > 1 and action[1] in layout.crystal.clicks):
-            tool, x, y = layout.crystal.clicks[action[1]]
+        if semantic.coordinates is not None:
+            tool, x, y = semantic.coordinates
             values.extend(((2, tool, COORDINATE_ROLES[0], 0.),
                            (3, 0, COORDINATE_ROLES[1], float(x)),
                            (3, 0, COORDINATE_ROLES[2], float(y))))

@@ -17,11 +17,14 @@ def session(*, individual=False):
              dict(t='outcome', decision_id=0, outcome='skip')]
     logs = [dict(row, act=1, floor=4) for row in logs]
     rewards = [dict(ref=name, kind='card', enabled=True, index=i) for i, name in enumerate(('A', 'B'))]
-    legal = [dict(tokens=['leave_rewards'], command=dict(cmd='action', action='leave_rewards', args={}))]
+    legal = [dict(tokens=['leave_rewards'], parameters=[],
+                  command=dict(cmd='action', action='leave_rewards', args={}))]
     if individual:
-        legal += [dict(tokens=['skip_reward', r['ref']], command=dict(
+        legal += [dict(tokens=['skip_reward', r['ref']],
+            parameters=[dict(role='reward', ref=r['ref'])], command=dict(
             cmd='action', action='skip_reward', args=dict(reward_index=r['index']))) for r in rewards]
     frame = dict(decision='reward_screen', autospire=dict(schema='autospire-observation-v1',
+                 action_ir_schema='autospire-action-ir-v1',
                  revision='test', cards=[], potions=[], enemies=[], rewards=rewards, legal_actions=legal),
                  replay_evidence=dict(reward_offers=[dict(ref=n, cards=[dict(kind='CARD.'+n, upgrade=0)])
                                                      for n in ('A', 'B')]))
@@ -57,7 +60,8 @@ def mixed_rewards(*, individual=False):
         ref='relic', index=2, kind='relic', model_id='RELIC.TUNGSTEN_ROD', enabled=True))
     if individual:
         state.executor.frame['autospire']['legal_actions'].append(dict(
-            tokens=['skip_reward', 'relic'], command=dict(cmd='action', action='skip_reward',
+            tokens=['skip_reward', 'relic'], parameters=[dict(role='reward', ref='relic')],
+            command=dict(cmd='action', action='skip_reward',
                                                        args=dict(reward_index=2))))
     return state, calls
 

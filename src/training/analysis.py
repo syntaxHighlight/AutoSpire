@@ -98,7 +98,7 @@ def _scene_batch_report(model: MLXPolicy,
                 action_candidates_max=max((len(layout.candidate_references) for layout in actions), default=0),
                 selection_capacity_max=max((layout.structure.maximum for layout in actions
                                             if layout.structure.candidates is not None), default=0),
-                crystal_scene_count=sum(crystal_actions(step.array_scene, model.vocabulary) is not None
+                crystal_scene_count=sum(crystal_actions(step.space.structure) is not None
                                         for step in prepared),
                 raw_entity_count=sum(len(step.array_scene.references) for step in prepared),
                 interaction_token_count=sum(counts), entity_count_max=max(counts, default=0),

@@ -75,6 +75,15 @@ def assert_visible_contract(state, remaining):
         )
         if c["stats"]["hidden"] == "1":
             assert set(c["stats"]) == BASE_STATS, "hidden cell leaked item data"
+    by_ref = {choice['ref']: choice for choice in choices}
+    for action in state['autospire']['legal_actions']:
+        choice = by_ref[action['tokens'][1]]
+        assert action['parameters'] == [
+            {'role': 'choice', 'ref': choice['ref']},
+            {'role': 'tool', 'value': 'small' if choice['kind'].endswith('small') else 'big'},
+            {'role': 'x', 'value': int(choice['stats']['grid_x'])},
+            {'role': 'y', 'value': int(choice['stats']['grid_y'])},
+        ]
     assert len(ObservationAdapter(game_build="24724944", ascension=0).encode(state).entities) < 4096
 
 

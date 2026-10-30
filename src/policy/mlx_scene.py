@@ -19,7 +19,6 @@ from encoding.vocabulary import Vocabulary
 from policy.host_scene_inputs import prepare_scene_groups
 from policy.mlx_attention import Attention, RMSNorm, TransformerBlock
 from policy.mlx_config import MLXPolicyConfig
-from policy.mlx_crystal import CrystalActions
 from policy.mlx_execution import execution_for
 from policy.mlx_scene_inputs import (
     PreparedSceneGroup,
@@ -36,7 +35,6 @@ class EncodedScene:
     summary: mx.array
     objects: mx.array
     references: tuple[str, ...]
-    crystal: CrystalActions | None = None
 
 
 class QueryBlock(Module):
@@ -131,10 +129,10 @@ class QuerySceneEncoder(Module):
     def wrap_prepared(group: PreparedSceneGroup, values: SceneArrayOutputs
                       ) -> tuple[EncodedScene, ...]:
         summaries, objects = values
-        return tuple(EncodedScene(summaries[row], objects[start:stop], refs, crystal)
-                     for row, (start, stop, refs, crystal) in enumerate(zip(
+        return tuple(EncodedScene(summaries[row], objects[start:stop], refs)
+                     for row, (start, stop, refs) in enumerate(zip(
                          group.object_offsets[:-1], group.object_offsets[1:],
-                         group.references, group.crystals, strict=True)))
+                         group.references, strict=True)))
 
     def encode_many(self, scenes: Sequence[SceneInput | ArraySceneInput],
                     required_refs: Sequence[Collection[str]], *, max_scenes: int = 32,

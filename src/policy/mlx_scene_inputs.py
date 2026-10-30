@@ -13,7 +13,6 @@ from encoding.vocabulary import Vocabulary
 from policy.host_scene_inputs import HostSceneArrayInputs, SceneGroupMetadata
 from policy.host_scene_inputs import prepare_scene_group as prepare_host_scene_group
 from policy.host_scene_inputs import prepare_subject_inputs as prepare_host_subject_inputs
-from policy.mlx_crystal import CrystalActions
 
 EdgeInputs: TypeAlias = tuple[mx.array, mx.array, mx.array]
 LevelInputs: TypeAlias = tuple[mx.array, tuple[EdgeInputs, ...], mx.array]
@@ -37,7 +36,6 @@ class PreparedSceneGroup:
     scene_indices: tuple[int, ...]
     object_offsets: tuple[int, ...]
     references: tuple[tuple[str, ...], ...]
-    crystals: tuple[CrystalActions | None, ...]
 
 
 def prepare_subject_inputs(layout: PackedOwnerLayout, *, entity_capacity: int,
@@ -57,4 +55,4 @@ def prepare_scene_group(scenes: Sequence[ArraySceneInput], packed: PackedOwnerLa
 def consume_scene_group(inputs: HostSceneArrayInputs, metadata: SceneGroupMetadata
                         ) -> PreparedSceneGroup:
     return PreparedSceneGroup(cast(SceneArrayInputs, consume_arrays(inputs)), metadata.scene_indices,
-                              metadata.object_offsets, metadata.references, metadata.crystals)
+                              metadata.object_offsets, metadata.references)

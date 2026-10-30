@@ -10,12 +10,13 @@ from mlx.nn.layers.activations import silu
 from mlx.nn.utils import value_and_grad
 from mlx.utils import tree_flatten
 
+from game.action_ir import ActionParameter
 from game.action_structure import ACTION_SYMBOLS
 from game.actions import ActionSpace, CardSelection
 from game.observation import ProtocolError
 from policy.mlx_actions import ROLES
 from policy.mlx_config import MLXPolicyConfig
-from policy.mlx_crystal import COORDINATE_ROLES, CrystalActions, coordinate_value
+from policy.mlx_crystal import COORDINATE_ROLES, coordinate_value
 from policy.mlx_execution import configure_execution
 from policy.mlx_flow import ActionLayout, FlowHead, endpoint_loss, training_noise
 from policy.mlx_flow_inputs import (
@@ -41,7 +42,6 @@ class FlowCase:
 
 
 def flow_case(kind: str, precision: str = 'fp32') -> FlowCase:
-    crystal = None
     action: tuple[str, ...]
     if kind in ('ordered', 'unordered'):
         structure = ActionSpace('compile-selection', {}, CardSelection(
@@ -52,8 +52,12 @@ def flow_case(kind: str, precision: str = 'fp32') -> FlowCase:
         structure = ActionSpace('compile-crystal', {
             ('choose_option', 'crystal-a'): {'choice': 0},
             ('choose_option', 'crystal-b'): {'choice': 1},
-            ('discard_potion', 'potion-a'): {'potion': 0}}).structure
-        crystal = CrystalActions({'crystal-a': (0, 2, 3), 'crystal-b': (1, 3, 4)}, 5, 5)
+            ('discard_potion', 'potion-a'): {'potion': 0}}, parameters={
+                ('choose_option', ref): (ActionParameter('choice', ref),
+                    ActionParameter('tool', value=tool), ActionParameter('x', value=x),
+                    ActionParameter('y', value=y))
+                for ref, tool, x, y in [('crystal-a', 'small', 2, 3),
+                                        ('crystal-b', 'big', 3, 4)]}).structure
         action = ('choose_option', 'crystal-b')
     else:
         structure = ActionSpace('compile-ordinary', {
@@ -61,7 +65,7 @@ def flow_case(kind: str, precision: str = 'fp32') -> FlowCase:
             ('play_card', 'card-a', 'enemy-a'): {'card': 0},
             ('play_card', 'card-b', 'enemy-b'): {'card': 1}}).structure
         action = ('play_card', 'card-b', 'enemy-b')
-    layout = ActionLayout.from_structure(structure, crystal)
+    layout = ActionLayout.from_structure(structure)
     references = (*structure.references, 'context-entity')
     mx.random.seed(43)
     head = FlowHead(MLXPolicyConfig(dimension=8, scene_heads=2, trace_dimension=8,

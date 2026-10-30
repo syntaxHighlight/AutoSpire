@@ -448,10 +448,12 @@ def _confirmation(revision: str) -> dict[str, Any]:
     # Minimal public flow input: it intentionally lacks model-observation fields,
     # proving an automatic-only frame never reaches ObservationAdapter/session.
     return dict(type='decision', decision='event_choice', autospire=dict(
-        schema='autospire-observation-v1', revision=revision, cards=[], potions=[], enemies=[],
+        schema='autospire-observation-v1', action_ir_schema='autospire-action-ir-v1',
+        revision=revision, cards=[], potions=[], enemies=[],
         choices=[dict(ref='confirm', index=0, kind='PROCEED', action='choose_option',
                       argument='option_index', enabled=True)],
         legal_actions=[dict(tokens=['choose_option', 'confirm'],
+                            parameters=[dict(role='choice', ref='confirm')],
                             command=dict(cmd='action', action='choose_option',
                                          args=dict(option_index=0)))],
     ))
@@ -601,7 +603,7 @@ def test_boss_exit_inside_automatic_batch_is_counted_without_extra_policy_histor
     combat['autospire'].pop('prompt', None)
     combat['autospire']['choices'] = []
     combat['autospire']['legal_actions'] = [dict(
-        tokens=['end_turn'], command=dict(cmd='action', action='end_turn', args={}))]
+        tokens=['end_turn'], parameters=[], command=dict(cmd='action', action='end_turn', args={}))]
     confirmation = _confirmation('boss-confirm')
     confirmation['context'] = dict(act=1, floor=15, room_type='Boss')
     reward = _confirmation('boss-reward')
@@ -610,7 +612,8 @@ def test_boss_exit_inside_automatic_batch_is_counted_without_extra_policy_histor
     reward['autospire']['choices'] = []
     reward['autospire']['rewards'] = []
     reward['autospire']['legal_actions'] = [dict(
-        tokens=['leave_rewards'], command=dict(cmd='action', action='leave_rewards', args={}))]
+        tokens=['leave_rewards'], parameters=[],
+        command=dict(cmd='action', action='leave_rewards', args={}))]
     external = json.loads(_FIXTURE.read_text())['before']
     external['context'].update(act=2, floor=1, room_type='Ancient')
 

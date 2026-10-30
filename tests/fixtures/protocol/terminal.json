@@ -257,6 +257,7 @@
     "act": 1,
     "floor": 1,
     "autospire": {
+      "action_ir_schema": "autospire-action-ir-v1",
       "schema": "autospire-observation-v1",
       "character": "CHARACTER.IRONCLAD",
       "cards": [

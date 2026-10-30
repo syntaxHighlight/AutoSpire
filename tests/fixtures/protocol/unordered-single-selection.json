@@ -6,6 +6,7 @@
   ],
   "before": {
     "autospire": {
+      "action_ir_schema": "autospire-action-ir-v1",
       "cards": [
         {
           "affliction": null,
@@ -893,6 +894,7 @@
       "player_turn": 1,
       "potions": [],
       "prompt": {
+        "parameter_role": "selected",
         "cancelable": false,
         "candidates": [
           {

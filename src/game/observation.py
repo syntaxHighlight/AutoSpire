@@ -95,6 +95,7 @@ class ObservationAdapter:
             "player_turn",
             "potions",
             "legal_actions",
+            "action_ir_schema",
             "revision",
             "schema",
         }
