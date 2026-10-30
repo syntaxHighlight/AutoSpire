@@ -90,7 +90,8 @@ def test_candidate_and_noise_permutation_preserves_endpoints_loss_and_action_sem
                                np.array(model.action_features(second.scene, step.action, second.layout)), atol=2e-6)
     # This changes the noisy whole set while retaining the queried candidate's
     # own state, so an independent static candidate ranking cannot pass.
-    altered = noise.categories.at[2:].add(1 - 2 * noise.categories[2:])
+    altered = mx.concatenate([noise.categories[:2],
+        mx.where(noise.categories[2:] == -1, noise.target[2:], -1)])
     different = model.flow_endpoint_logits(first, altered, noise.time)
     assert not np.allclose(np.array(logits[1]), np.array(different[1]))
     empty = training_noise(first.layout, ('select_cards', 'finish'), mx.random.key(44))
@@ -123,21 +124,16 @@ def test_grouped_endpoint_padding_preserves_outputs_and_full_gradients() -> None
         np.testing.assert_allclose(np.array(gradient), np.array(changed), atol=3e-6, rtol=3e-4, err_msg=name)
 
 
-def test_set_sampling_can_add_remove_and_swap_before_one_legal_commit() -> None:
+@pytest.mark.parametrize('steps', [1, 2, 4, 8])
+def test_set_sampling_finishes_without_masks_and_commits_one_legal_action(steps: int) -> None:
     step = unordered_decision()
     model = special_model((step,))
-    model.policy_config = replace(model.policy_config, flow_steps=32)
+    model.policy_config = replace(model.policy_config, flow_steps=steps)
     features = model.decision_features(step.observation, step.space)
     states: list[mx.array] = []
     action, score, _ = generate(model, features, mx.random.key(3), sample=False,
                                 on_iteration=states.append)
-    path = [np.array(state)[1:] for state in states]
-    additions = [bool(np.any((before == 0) & (after == 1)))
-                 for before, after in zip(path, path[1:])]
-    removals = [bool(np.any((before == 1) & (after == 0)))
-                for before, after in zip(path, path[1:])]
-    assert any(additions) and any(removals)
-    assert any(addition and removal for addition, removal in zip(additions, removals, strict=True))
+    assert bool(mx.all(states[0] == -1)) and bool(mx.all(states[-1] >= 0))
     step.space.command(action, revision=step.space.revision)
     assert bool(mx.isfinite(score))
 
@@ -242,7 +238,7 @@ def test_large_set_uses_all_candidate_noise_states_and_keeps_numeric_wire_order(
     assert not any(ref.startswith('large-set-attribute-') for ref in features.scene.references)
     noise = training_noise(features.layout, step.action, mx.random.key(3))
     assert noise.categories.shape == (161,)
-    assert int(noise.categories[1:].sum()) > 2  # Noise spans all candidates, not demo-selected capacity.
+    assert bool(mx.any(noise.categories[1:] == -1))  # Corruption spans the entire set.
     scores = mx.full((161, 2), -100.)
     scores = scores.at[mx.arange(161), mx.array(target)].add(200.)
     action, _ = features.layout.project(scores)

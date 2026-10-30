@@ -11,11 +11,13 @@ from encoding.host_field_inputs import HostArray
 from game.action_structure import ACTION_SYMBOLS
 from game.observation import ProtocolError
 from policy.mlx_actions import ROLES
-from policy.mlx_crystal import COORDINATE_ROLES, coordinate_value
+from policy.mlx_crystal import coordinate_value
 
 if TYPE_CHECKING:
     from policy.action_layout import ActionLayout
 
+NULL = '<flow:null>'
+MASK = -1
 PAD = '<flow:pad>'
 END = '<flow:end>'
 UNSELECTED = '<set:unselected>'
@@ -23,20 +25,23 @@ SELECTED = '<set:selected>'
 SUBMIT = '<set:submit>'
 CANCEL = '<set:cancel>'
 
+# Candidate IDs [B,L,C], set anchors [B,L], category validity, role IDs,
+# slot validity, entity validity, set-variant capacity marker, ordered rows.
 HostFlowLayoutArrays: TypeAlias = tuple[HostArray, HostArray, HostArray, HostArray,
                                    HostArray, HostArray, HostArray, HostArray]
 # These capacities form a finite shape vocabulary. Values are masked, never
 # truncated; oversized public layouts fail before entering a compiled graph.
 FLOW_CAPACITIES = tuple(1 << power for power in range(17))
 
-# The bank is zero, operations, specials, binary states, selection modes, tools,
-# projected entities, and numeric coordinate embeddings, in that order.
+# Fixed symbols precede the per-decision instance bank. Indices are addressing
+# metadata, never scalar features supplied to the network.
 OPERATION_OFFSET = 1
 SPECIAL_OFFSET = OPERATION_OFFSET + len(ACTION_SYMBOLS)
-BINARY_OFFSET = SPECIAL_OFFSET + 2
+BINARY_OFFSET = SPECIAL_OFFSET + 3
 MODE_OFFSET = BINARY_OFFSET + 2
 TOOL_OFFSET = MODE_OFFSET + 2
-OBJECT_OFFSET = TOOL_OFFSET + 2
+COORDINATE_OFFSET = TOOL_OFFSET + 2
+OBJECT_OFFSET = COORDINATE_OFFSET + 22
 
 
 def flow_capacity(count: int) -> int:
@@ -69,28 +74,20 @@ def prepare_flow_layout(references: Sequence[tuple[str, ...]], layouts: Sequence
     entities = flow_capacity(entities + padding)
     slots = flow_capacity(max(len(layout.roles) for layout in layouts) + padding)
     categories = flow_capacity(max(max(map(len, layout.domains)) for layout in layouts))
-    coordinate_values = [sorted({value for role, domain in zip(layout.roles, layout.domains,
-                                                               strict=True)
-                                if role in ('x', 'y') for token in domain
-                                if (value := coordinate_value(token, role)) is not None})
-                         for layout in layouts]
-    coordinates = flow_capacity(max(map(len, coordinate_values)))
     shape = (len(layouts), slots, categories)
     source = np.zeros(shape, dtype=np.int32)
-    addition = np.zeros(shape, dtype=np.int32)
+    anchors = np.zeros(shape[:2], dtype=np.int32)
     category_valid = np.zeros(shape, dtype=np.bool_)
     role_ids = np.zeros(shape[:2], dtype=np.int32)
     slot_valid = np.zeros(shape[:2], dtype=np.bool_)
     entity_valid = np.zeros((len(layouts), entities), dtype=np.bool_)
-    numbers = np.zeros((len(layouts), coordinates), dtype=np.float32)
+    variants = 3 if any(layout.unordered for layout in layouts) else 1
+    variant_capacity = np.zeros((len(layouts), variants), dtype=np.float32)
     ordered = np.ones((len(layouts),), dtype=np.bool_)
-    for row, (refs, layout, values) in enumerate(zip(references, layouts, coordinate_values,
-                                                   strict=True)):
+    for row, (refs, layout) in enumerate(zip(references, layouts, strict=True)):
         if len(set(refs)) != len(refs):
             raise ProtocolError('Flow current entity references must be unique')
         positions = {ref: index for index, ref in enumerate(refs)}
-        number_indices = {number: index for index, number in enumerate(values)}
-        numbers[row, :len(values)] = values
         entity_valid[row, :len(refs)] = True
         slot_valid[row, :len(layout.roles)] = True
         ordered[row] = not layout.unordered
@@ -100,27 +97,28 @@ def prepare_flow_layout(references: Sequence[tuple[str, ...]], layouts: Sequence
             for category, token in enumerate(domain):
                 if layout.unordered:
                     if slot == 0:
-                        index = OPERATION_OFFSET + ACTION_SYMBOLS.index('select_cards')
-                        addition[row, slot, category] = MODE_OFFSET + category
+                        index = MODE_OFFSET + category
                     else:
                         reference = layout.candidate_references[slot - 1]
                         if reference not in positions:
                             raise ProtocolError('Flow candidate lacks an encoded current entity')
-                        index = OBJECT_OFFSET + positions[reference]
-                        addition[row, slot, category] = BINARY_OFFSET + category
+                        anchors[row, slot] = OBJECT_OFFSET + positions[reference]
+                        index = OBJECT_OFFSET + entities * (category + 1) + positions[reference]
                 elif token in ACTION_SYMBOLS:
                     index = OPERATION_OFFSET + ACTION_SYMBOLS.index(token)
-                elif token in (PAD, END):
-                    index = SPECIAL_OFFSET + (PAD, END).index(token)
+                elif token in (NULL, PAD, END):
+                    index = SPECIAL_OFFSET + (NULL, PAD, END).index(token)
                 elif token in positions:
                     index = OBJECT_OFFSET + positions[token]
                 else:
-                    number = coordinate_value(token, role) if role in COORDINATE_ROLES else None
+                    coordinate_role = 'tool' if role == 'operation' else role
+                    number = (coordinate_value(token, coordinate_role)
+                              if coordinate_role in ('tool', 'x', 'y') else None)
                     if number is None:
                         raise ProtocolError('Flow candidate lacks an encoded current entity')
-                    index = (TOOL_OFFSET + number if role == 'tool' else
-                             OBJECT_OFFSET + entities + number_indices[number])
+                    index = (TOOL_OFFSET + number if coordinate_role == 'tool' else
+                             COORDINATE_OFFSET + (11 if role == 'y' else 0) + number)
                 source[row, slot, category] = index
-    return (source, addition, category_valid, role_ids,
-            slot_valid, entity_valid, numbers, ordered)
+    return (source, anchors, category_valid, role_ids,
+            slot_valid, entity_valid, variant_capacity, ordered)
 

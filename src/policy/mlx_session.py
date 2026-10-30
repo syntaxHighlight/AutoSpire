@@ -1,6 +1,5 @@
 """PolicySession for ordinary MLX decisions with one encoded Scene per Flow solve."""
 
-import math
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -10,33 +9,39 @@ import mlx.core as mx
 from encoding.map_input import MapVersion
 from game.actions import ActionSpace
 from game.observation import Observation, ProtocolError
+from policy.action_layout import ProjectionDiagnostics
 from policy.mlx_execution import execution_for
+from policy.mlx_flow import remdm_probabilities
 from policy.mlx_gdn import LayerState
 from policy.mlx_model import DecisionFeatures, MLXPolicy
 
 
 def generate(model: MLXPolicy, features: DecisionFeatures, key: mx.array, *,
-             sample: bool, on_iteration: Callable[[mx.array], None] | None = None
+             sample: bool, on_iteration: Callable[[mx.array], None] | None = None,
+             on_projection: Callable[[ProjectionDiagnostics], None] | None = None
              ) -> tuple[tuple[str, ...], mx.array, mx.array]:
     layout = features.layout
-    key, source = mx.random.split(key)
-    counts = mx.array([len(domain) for domain in layout.domains])
-    current = mx.floor(mx.random.uniform(shape=counts.shape, key=source) * counts).astype(mx.int32)
+    current = mx.full((len(layout.roles),), -1, dtype=mx.int32)
     if on_iteration is not None:
         on_iteration(current)
     prepared = model.prepare_flow(features)
+    slots, categories = prepared.arrays[1].shape[1:]
     steps = model.policy_config.flow_steps
     for index in range(steps):
         time = index / steps
         logits = model.flow_endpoint_logits_prepared(prepared, current, mx.array(time))
-        posterior = mx.softmax(logits, axis=-1)
-        if index == steps - 1:
-            break
-        retained = math.exp(-(1 / steps) / (1 - time))
-        own = mx.arange(logits.shape[-1])[None] == current[:, None]
-        probabilities = posterior * (1 - retained) + own * retained
+        # Match the array graph's bounded random-draw shapes. Padded categories
+        # stay impossible and padded slots are discarded before the next call.
+        padded_logits = mx.pad(logits, [(0, slots - logits.shape[0]),
+                                        (0, categories - logits.shape[1])],
+                               constant_values=-float('inf'))
+        padded_logits = mx.where(mx.arange(slots)[:, None] < len(layout.roles), padded_logits, 0.)
+        posterior = mx.softmax(padded_logits, axis=-1)
+        padded_current = mx.pad(current, [(0, slots - len(layout.roles))], constant_values=-1)
+        probabilities = remdm_probabilities(posterior, padded_current, time, (index + 1) / steps)
         key, draw = mx.random.split(key)
-        current = mx.random.categorical(mx.log(probabilities), key=draw)
+        proposed = mx.random.categorical(mx.log(probabilities), key=draw)
+        current = mx.where(proposed == categories, -1, proposed.astype(mx.int32))[:len(layout.roles)]
         if on_iteration is not None:
             on_iteration(current)
     log_scores = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
@@ -45,9 +50,11 @@ def generate(model: MLXPolicy, features: DecisionFeatures, key: mx.array, *,
     scores = log_scores
     if sample:
         key, draw = mx.random.split(key)
-        uniform = mx.random.uniform(low=1e-7, high=1 - 1e-7, shape=scores.shape, key=draw)
+        uniform = mx.random.uniform(low=1e-7, high=1 - 1e-7,
+            shape=(slots, categories), key=draw)[:scores.shape[0], :scores.shape[1]]
         scores = scores - mx.log(-mx.log(uniform))
-    action, _ = layout.project(scores, beam_width=model.policy_config.flow_beam_width)
+    action, _ = layout.project(scores, beam_width=model.policy_config.flow_beam_width,
+                               on_projection=on_projection)
     target = mx.array(layout.target(action))
     endpoint_score = mx.take_along_axis(log_scores, target[:, None], axis=-1).sum()
     return action, endpoint_score, key

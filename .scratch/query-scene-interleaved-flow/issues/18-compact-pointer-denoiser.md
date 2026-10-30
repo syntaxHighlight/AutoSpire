@@ -86,14 +86,29 @@
 
 ## 验收标准
 
-- [ ] 一次候选条件编码、短序列 SwiGLU Transformer、AdaLN 与共享指针输出落地；普通／xy／多选完整语义保持。
-- [ ] 噪声训练与可修改采样公式一致，8 轮基线及 1／2／4／8 轮验证可复用原入口。
-- [ ] 历史动作预编码不依赖 Trace，整轨迹训练保留因果与完整 BPTT；Q/V 和目标语义无回归。
-- [ ] PolicySession、BF16 批量／逐步行为、合法性、失败回滚及保存恢复检查通过。
+- [x] 一次候选条件编码、短序列 SwiGLU Transformer、AdaLN 与共享指针输出落地；普通／xy／多选完整语义保持。
+- [x] 噪声训练与可修改采样公式一致，8 轮基线及 1／2／4／8 轮验证可复用原入口。
+- [x] 历史动作预编码不依赖 Trace，整轨迹训练保留因果与完整 BPTT；Q/V 和目标语义无回归。
+- [x] PolicySession、BF16 批量／逐步行为、合法性、失败回滚及保存恢复检查通过。
 - [ ] 合并与两路打分的数值／梯度等价验证通过；真实完整更新和推理结果支持最终唯一生产布局。
 - [ ] 编译增长、峰值内存、完整动作指标及质量局限有可追溯记录；未将代理计数当内核数。
-- [ ] 新模型身份、派生缓存、文档与取代关系更新，旧生产动作头及无用配置清理，历史产物保留。
+- [x] 新模型身份、派生缓存、文档与取代关系更新，旧生产动作头及无用配置清理，历史产物保留。
 
 ## Comments
 
 2026-10-30：用户调用 to-spec 要求插入一张票，并确认测试边界。发布为任务 18；原 GDN-2、MFA 顺延为 19、20。尚未实施，ready-for-agent 不表示验收完成。
+
+
+2026-10-30 实施记录（工作树 `codex/implement-ticket18`，基线 `1840622`）：使用已确认测试边界进行 TDD。首个三字段动作测试先因旧 `stop` 第四字段失败；遮蔽测试先因旧随机类别腐化失败；完整 BC 梯度测试先因 NULL 无候选映射失败，随后验证候选 SwiGLU、AdaLN、read/key 与共享主干有有效梯度；ReMDM 数值测试先因缺失转移入口失败，随后通过已知字段回 MASK、终点解码与 oracle 边际实例。合并／两路打分测试先因缺失评分数值入口失败，随后有效分数、损失及固定／动态梯度等价通过。正常版本下上述红灯均为实际 pytest 运行结果，首次无 Metal 权限的收集错误单独归为运行环境限制。
+
+核心已替换为一次历史调制候选准备、动作位置 AdaLN/SwiGLU Transformer 与候选矩阵乘；移除旧场景 cross-attention、逐槽特征银行和随机类别 Flow 求解。unordered 保留同一网络下的集合位契约，其序列长度仍随候选数增长，普通／ordered 分组不扩张集合状态行。历史 Action 仍来自原始 Scene 表示，目标 Q/V 和认证转移规则保留。数学公式、来源、有限网格及末次端点合法投影适配见架构文档和 ADR 0016；模型身份与默认输出目录升级 v3。
+
+当前已验证：定向数值／编译／采样回归 21 项通过；架构依赖 3 项通过；修改范围内 11 个生产文件的 strict mypy 通过。完整项目 mypy 有 replay ingestion 与环境缺失 TensorBoard 等存量错误，未据此扩大修复范围。完整行为回归、保存后下一次更新、projection/fallback 指标以及独立真实性能验收仍在进行，以上记录不表示本票验收完成；不启动正式长训练，不声明动作质量、胜率或加速比例。
+
+
+2026-10-30，最后一个指标切片：主代理实际执行 `test_joint_projection_reports_repairs_separately_from_fallback`，先以缺失 `ProjectionDiagnostics` 的 ImportError 红灯（1 failed，0.18 秒）。随后实现同一次 `ActionLayout.project` 的诊断事件，分别报告独立字段选择是否被合法组合修正、实际 fallback 分支及投影方法；开发集与 BC 评估消费该事件。当前无替代命令恢复分支，失败直接抛错并让 PolicySession 保留原历史／随机状态；成功事件明确记录 fallback=False，不再依赖始终未递增的工作流占位计数。GPU 完整 green 回归交由主代理执行，以免重复负载。
+
+
+2026-10-30 实施与行为验证完成：主代理实际执行最后指标 green（1 passed，0.12 秒），随后运行 `tests/policy`、`tests/game/protocol`、`test_mlx_iql_learning.py`、`test_mlx_workflow_resume.py`、`test_mlx_global_update.py`、模型概览／图、Scene/Trace、derived/prepared cache 回归，共 **278 passed、4 skipped，28.65 秒**。覆盖完整动作／集合等价、BF16 与编译、因果历史、失败回滚、BC／MC／joint、目标 Q、保存后下一次更新。独立性能未与该回归并行运行。实施代理完成全仓 `ruff check src tests scripts`、15 个修改生产 Python 文件的 strict mypy（`--follow-imports=silent`）、`git diff --check`；均通过。
+
+上方仅勾选已有实现和行为证据的条目。合并／两路数值对照已通过，但真实短／长完整更新、多轮推理、编译增长、独立双轴审查及最终唯一布局选择仍由主代理验收，相关条目保留未勾。质量未知，未正式长训练。四个跳过项属于现有适用条件，不作为已运行证据。

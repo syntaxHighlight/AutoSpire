@@ -30,6 +30,8 @@ if TYPE_CHECKING:
 
 FlowLayoutArrays: TypeAlias = tuple[mx.array, mx.array, mx.array, mx.array,
                                    mx.array, mx.array, mx.array, mx.array]
+# Read bank, allowed categories, role rows, positional rows, contexts,
+# score keys, candidate IDs, set-anchor reads, valid slots, valid-slot counts.
 FlowConditionArrays: TypeAlias = tuple[mx.array, mx.array, mx.array, mx.array, mx.array,
                                       mx.array, mx.array, mx.array, mx.array, mx.array]
 

@@ -28,3 +28,10 @@ MC 预热可跳过，未获得充分游戏质量证据前保留默认一轮；�
 2026-10-29，数据准备抽离为不持有模型的 Host 准备器，生产者交付 NumPy 数组与独立元数据，消费时统一创建 MLX 数组并生成 Flow 噪声。训练和在线复用同一准备能力，参数树及模型身份保持不变。稳定预处理仍使用现有版本绑定缓存。接口不约束未来使用 Python、Numba 或 Modern C++；MLX Data 的 Python 包装与固定源码原生读取候选未证明本工作负载收益，未引入新的依赖，也不依赖 wheel 内部库构建。
 
 Scene 的最终编译边界按完整更新成本收敛：字段及关系在同一个原生 VJP 内执行，只有规则 Scene 核心编译前后向；在线同样先执行 Scene，再编译历史与 Flow。这更新前述在线保留原边界的决定。逐类型／关系独立 Tape 节点候选虽然隔离了形状，却保留大量全宽中间结果，将长轨迹活跃内存峰值推高，已删除该调度及仅为它引入的 shapeless 和参数筛选选项。保留 FP32 embedding 梯度累加、完整 BPTT 和既有网络数学定义。图签名或 Python trace 计数不代表实际 Metal library／pipeline 数，不承诺缓存硬上限。
+
+
+2026-10-30，任务 18 将结构化 Flow 的生产动作头替换为 compact pointer denoiser，详见[架构定义](../model-architecture.md)。固定／动态候选在每决策中准备一次，实例经 hₜ 调制与 SwiGLU；2 层、192 宽、8 头的双向动作 Transformer 通过 AdaLN 接收历史与时间，无逐轮 Scene cross-attention。共享指针矩阵输出操作、实例或固定坐标候选，不构造逐位置实体特征。普通／水晶球三个字段，ordered／unknown 按观察容量使用 END，unordered 保留集合位语义及随候选数量增长的去噪长度，统一使用该网络。公开 IR 边界继续遵守 ADR 0017。
+
+噪声目标改为 α=1−t、8 点有限网格、σ_train=0 的 masked CE/t；推理采用有 SUBS carry-over 的 ReMDM-rescale η=.5，终点严格清除 MASK。来源为 [ReMDM v4 式 (6)、(7)、(9) 及 Section 4](https://arxiv.org/html/2503.00307v4)，具体公式和项目适配见架构文档。旧随机类别插值与 Flow 速率求解删除，不保留产品开关。历史 Action 仍从原始 Scene 实例预编码而不读取 hₜ，因果 BPTT、双 Q、目标 Q、FP32 Q/V、主体 BF16 及保存恢复契约保留。模型身份变为 `query-scene-compact-pointer-mlx-v3`，不自动迁移旧权重或优化器；仅重新生成与布局相关的临时 Host 候选模板，不失效原始 IR 和确定性 Scene 数据。
+
+合并矩阵打分是数值基线，两路固定／动态仅作独立诊断对照。完整训练更新和多轮推理的最终布局选择、编译增长与资源记录由任务 18 独立验收补充；本实施记录不声明性能或游戏质量验收已完成。

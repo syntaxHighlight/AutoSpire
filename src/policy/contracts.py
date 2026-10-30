@@ -47,7 +47,7 @@ def schema_fingerprint() -> str:
         "summary": "query-concatenation-projection-v1",
         "trace": "mlx-native-gdn-conv4-no-position-v1",
         "history": "alternating-scene-complete-action-v1",
-        "action_head": "structured-discrete-flow-roles-ordered-unordered-v1",
+        "action_head": "compact-pointer-adaln-remdm-grid8-rescale-half-v1",
         "complete_action": "shared-roles-ordered-unknown-unordered-selection-v1",
         "map_input": "static-update-current-legal-scene-entities-shared-act-row-col-v1",
         "value": "remaining-progress-pre-action-v-complete-action-twin-q-iql-v1",

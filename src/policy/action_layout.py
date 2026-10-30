@@ -7,6 +7,7 @@ preparation uses CPU-only semantics and targets.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -14,12 +15,22 @@ import numpy as np
 
 from game.action_structure import ActionCursor, ActionStructure
 from game.observation import ProtocolError
-from policy.host_flow_inputs import CANCEL, END, PAD, SELECTED, SUBMIT, UNSELECTED
+from policy.host_flow_inputs import CANCEL, END, NULL, PAD, SELECTED, SUBMIT, UNSELECTED
 from policy.mlx_actions import ActionSemantics
-from policy.mlx_crystal import COORDINATE_ROLES, CrystalActions, coordinate_token, crystal_actions
+from policy.mlx_crystal import CrystalActions, coordinate_token, crystal_actions
 
 if TYPE_CHECKING:
     import mlx.core as mx
+
+
+@dataclass(frozen=True)
+class ProjectionDiagnostics:
+    """One observed decoder result; projection is distinct from recovery."""
+
+    projected: bool
+    fallback: bool
+    method: str
+
 
 @dataclass(frozen=True)
 class ActionLayout:
@@ -56,31 +67,26 @@ class ActionLayout:
                            (mode, *((UNSELECTED, SELECTED) for _ in structure.candidates)))
             # Maximum selections plus mandatory finish; shorter labels supervise
             # every remaining capacity slot as PAD, independently of label length.
-            domain = (*(ref for ref, _ in structure.candidates), 'finish', PAD)
+            domain = (*(ref for ref, _ in structure.candidates), END, PAD)
             capacity = structure.maximum + 1
             return cls(structure, ('operation', *('selected' for _ in range(capacity))),
                        (('select_cards',), *(domain for _ in range(capacity))))
         crystal = crystal_actions(structure)
-        roles = ['operation']
-        domains = [structure.choices(structure.start())]
         ordinary = [tokens for tokens, _ in structure.commands
                     if not (crystal is not None and tokens[0] == 'choose_option'
                             and len(tokens) > 1 and tokens[1] in crystal.clicks)]
-        for position, role in ((1, 'source'), (2, 'target')):
-            references = tuple(sorted({tokens[position] for tokens in ordinary
-                                       if len(tokens) > position}))
-            if references:
-                roles.append(role)
-                domains.append((*references, PAD))
+        operations = tuple(dict.fromkeys(tokens[0] for tokens in ordinary))
         if crystal is not None:
-            legal = {ref for tokens, _ in structure.commands if tokens[0] == 'choose_option'
-                     for ref in tokens[1:] if ref in crystal.clicks}
-            for axis, role in enumerate(COORDINATE_ROLES):
-                values = sorted({crystal.clicks[ref][axis] for ref in legal})
-                if values:
-                    roles.append(role)
-                    domains.append((*(coordinate_token(role, value) for value in values), PAD))
-        return cls(structure, (*roles, 'stop'), (*domains, (END,)), crystal)
+            operations = (*operations, *(coordinate_token('tool', value)
+                           for value in sorted({point[0] for point in crystal.clicks.values()})))
+            axes = tuple((*(coordinate_token(role, value) for value in range(11)),
+                          *sorted({tokens[position] for tokens in ordinary if len(tokens) > position}), NULL)
+                         for position, role in ((1, 'x'), (2, 'y')))
+            return cls(structure, ('operation', 'x', 'y'), (operations, *axes), crystal)
+        domains = tuple((*sorted({tokens[position] for tokens in ordinary
+                                  if len(tokens) > position}), NULL)
+                        for position in (1, 2))
+        return cls(structure, ('operation', 'source', 'target'), (operations, *domains))
 
     def target(self, action: tuple[str, ...]) -> tuple[int, ...]:
         semantic = self.semantics(action)
@@ -88,19 +94,22 @@ class ActionLayout:
             selected = set(semantic.references)
             return (int(semantic.cancelled), *(int(ref in selected) for ref in self.candidate_references))
         if self.structure.candidates is not None:
-            path = (*action, *(PAD for _ in range(len(self.roles) - len(action))))
+            path = (*action[:-1], END, *(PAD for _ in range(len(self.roles) - len(action))))
             return tuple(domain.index(token) for domain, token in zip(self.domains, path, strict=True))
         tokens = {'operation': semantic.operation, **dict(zip(
             semantic.roles, semantic.references, strict=True))}
         if semantic.coordinates is not None:
-            tokens.pop('source')
-            tokens.update((role, coordinate_token(role, value)) for role, value in zip(
-                COORDINATE_ROLES, semantic.coordinates, strict=True))
-        tokens['stop'] = END
-        return tuple(domain.index(tokens.get(role, PAD))
+            tool, x, y = semantic.coordinates
+            tokens = {'operation': coordinate_token('tool', tool),
+                      'x': coordinate_token('x', x), 'y': coordinate_token('y', y)}
+        if self.crystal is not None and semantic.coordinates is None:
+            tokens['x'], tokens['y'] = tokens.get('source', NULL), tokens.get('target', NULL)
+        return tuple(domain.index(tokens.get(role, NULL))
                      for role, domain in zip(self.roles, self.domains, strict=True))
 
-    def project(self, log_scores: mx.array, *, beam_width: int = 32) -> tuple[tuple[str, ...], mx.array]:
+    def project(self, log_scores: mx.array, *, beam_width: int = 32,
+                on_projection: Callable[[ProjectionDiagnostics], None] | None = None
+                ) -> tuple[tuple[str, ...], mx.array]:
         """Score only enumerated legal commands, including each scene-capacity PAD.
 
         Ordinary commands are already explicit in the grammar; this creates no
@@ -111,14 +120,27 @@ class ActionLayout:
         if type(beam_width) is not int or beam_width < 1:
             raise ValueError('Flow projection beam width must be positive')
         rows: list[list[float]] = np.asarray(log_scores, dtype=np.float32).tolist()
+
+        def finish(action: tuple[str, ...]) -> tuple[tuple[str, ...], mx.array]:
+            indices = self.target(action)
+            if on_projection is not None:
+                independent = tuple(max(range(len(domain)), key=rows[slot].__getitem__)
+                                    for slot, domain in enumerate(self.domains))
+                method = (f'ordered_beam{beam_width}' if self.structure.candidates is not None
+                          and not self.unordered else self.projection_method)
+                # This decoder has no substitute-command recovery branch.
+                # Failed projection raises; every successful result records the
+                # actual branch rather than assuming a workflow-wide zero.
+                on_projection(ProjectionDiagnostics(independent != indices, False, method))
+            target = mx.array(indices)
+            return action, mx.take_along_axis(log_scores, target[:, None], axis=-1).sum()
+
         if self.unordered:
             action = self._project_set(rows)
-            target = mx.array(self.target(action))
-            return action, mx.take_along_axis(log_scores, target[:, None], axis=-1).sum()
+            return finish(action)
         if self.structure.candidates is not None:
             action = self._project_selection(rows, beam_width=beam_width)
-            target = mx.array(self.target(action))
-            return action, mx.take_along_axis(log_scores, target[:, None], axis=-1).sum()
+            return finish(action)
 
         def rank(action: tuple[str, ...]) -> tuple[int, ...]:
             cursor = self.structure.start()
@@ -133,8 +155,7 @@ class ActionLayout:
         targets = [self.target(action) for action in actions]
         scores = [sum(rows[slot][index] for slot, index in enumerate(target)) for target in targets]
         best = min(range(len(actions)), key=lambda index: (-scores[index], rank(actions[index])))
-        target = mx.array(targets[best])
-        return actions[best], mx.take_along_axis(log_scores, target[:, None], axis=-1).sum()
+        return finish(actions[best])
 
     def _project_set(self, rows: list[list[float]]) -> tuple[str, ...]:
         candidates = self.structure.candidates or ()
@@ -184,7 +205,7 @@ class ActionLayout:
                 for token, tie in zip(options, ranks, strict=True):
                     action = (*prefix, token)
                     following = self.structure.advance(cursor, token)
-                    score = partial + rows[slot][indices[slot][token]]
+                    score = partial + rows[slot][indices[slot][END if token == 'finish' else token]]
                     order = (*rank, tie)
                     if not self.structure.choices(following):
                         score += sum(rows[tail][indices[tail][PAD]]

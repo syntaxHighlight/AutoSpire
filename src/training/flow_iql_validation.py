@@ -9,6 +9,7 @@ import mlx.core as mx
 
 from monitoring.set_metrics import SetMetrics
 from monitoring.terminal import TrainingUI
+from policy.action_layout import ProjectionDiagnostics
 from policy.contracts import schema_fingerprint
 from policy.flow_iql import FlowIQLModel
 from policy.mlx_config import MODEL_VERSION
@@ -62,7 +63,8 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
                     noises.append(training_noise(decision.layout, step.action, draw))
                 endpoints = model.policy.flow_endpoint_logits_batch(features.decisions,
                     [noise.categories for noise in noises], [noise.time for noise in noises])
-                losses = mx.stack([endpoint_loss(logits, noise.target, decision.layout)
+                losses = mx.stack([endpoint_loss(logits, noise.target, decision.layout,
+                    noisy=noise.categories, time=noise.time)
                     for logits, noise, decision in zip(endpoints, noises, features.decisions, strict=True)])
                 numbers = mx.stack([losses, model.predict_q(features).minimum.astype(mx.float32),
                                     model.predict_v(features).astype(mx.float32)])
@@ -76,8 +78,10 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
                     candidate_entities += len(decision.layout.candidate_references)
                     _observe_endpoint(endpoint_sets, decision.layout, transition.action, endpoint)
                     generated = None
+                    diagnostics: list[ProjectionDiagnostics] = []
                     if decoded_count < args.eval_action_limit:
-                        generated, score, key = generate(model.policy, decision, key, sample=False)
+                        generated, score, key = generate(model.policy, decision, key, sample=False,
+                                                         on_projection=diagnostics.append)
                         step.space.command(generated, revision=step.space.revision)
                         if not bool(mx.isfinite(score)):
                             raise ValueError('nonfinite generated complete-action score')
@@ -85,12 +89,13 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
                         if decision.layout.unordered:
                             expected, actual = decision.layout.semantics(transition.action), decision.layout.semantics(generated)
                             decoded_sets.add(frozenset(expected.references), frozenset(actual.references),
-                                expected_cancelled=expected.cancelled, predicted_cancelled=actual.cancelled)
+                                expected_cancelled=expected.cancelled, predicted_cancelled=actual.cancelled,
+                                fallback=diagnostics[0].fallback)
                     labels = ('all', f'scene/{step.array_scene.scene_type}', f'length/{len(transition.action)}',
                               f'reload/{certificate.metadata.get("source_reload", "unknown")}')
                     for label in labels:
                         row = groups.setdefault(label, dict(count=0., flow_sum=0., q_sum=0., v_sum=0.,
-                            decoded=0., correct=0., fallback=0., td_count=0., td_sum=0., td_squared_sum=0.,
+                            decoded=0., correct=0., fallback=0., projected=0., td_count=0., td_sum=0., td_squared_sum=0.,
                             endpoint_slots=0., endpoint_correct_slots=0., endpoint_actions=0., endpoint_correct_actions=0.))
                         row['count'] += 1
                         row['flow_sum'] += loss_values[position]
@@ -113,6 +118,8 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
                             row['td_squared_sum'] += residual * residual
                         if generated is not None:
                             row['decoded'] += 1
+                            row['projected'] += diagnostics[0].projected
+                            row['fallback'] += diagnostics[0].fallback
                             row['correct'] += decision.layout.semantics(generated) == decision.layout.semantics(transition.action)
                 del features, endpoints, noises, numbers, losses, batch, step, decision, endpoint, noise, correct_slots
                 if check_memory is not None:
@@ -126,7 +133,8 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
                 q_mean=row['q_sum'] / row['count'], v_mean=row['v_sum'] / row['count'],
                 decoded_actions=int(row['decoded']), correct_actions=int(row['correct']),
                 complete_action_match=(row['correct'] / row['decoded'] if row['decoded'] else None),
-                fallback_count=int(row['fallback']), td_count=int(row['td_count']),
+                fallback_count=int(row['fallback']), projection_count=int(row['decoded']),
+                projected_action_count=int(row['projected']), td_count=int(row['td_count']),
                 td_rmse=((row['td_squared_sum'] / row['td_count']) ** .5 if row['td_count'] else None),
                 td_bias=(row['td_sum'] / row['td_count'] if row['td_count'] else None),
                 denoising_endpoint_slot_accuracy=row['endpoint_correct_slots'] / row['endpoint_slots'],
@@ -147,7 +155,8 @@ def development_result(report: dict[str, object], *, trained_values: bool) -> De
     groups = _mapping(report['groups'])
     all_metrics = _mapping(groups['all']) if 'all' in groups else {}
     metrics = {name: float(value) for name, value in all_metrics.items()
-               if name in ('decisions', 'decoded_actions', 'correct_actions', 'fallback_count')
+               if name in ('decisions', 'decoded_actions', 'correct_actions', 'fallback_count',
+                           'projection_count', 'projected_action_count')
                and isinstance(value, (int, float))}
     loss = all_metrics.get('unweighted_flow_loss')
     if isinstance(loss, (float, int)):

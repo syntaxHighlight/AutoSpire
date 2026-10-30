@@ -94,7 +94,7 @@ def test_crystal_coordinates_and_resources_share_flow_and_complete_history() -> 
     step = crystal_decision()
     model = special_model((step,))
     features = model.decision_features(step.observation, step.space)
-    assert {'tool', 'x', 'y'}.issubset(features.layout.roles)
+    assert features.layout.roles == ('operation', 'x', 'y')
     assert set(step.space.structure.references).issubset(features.scene.references)
     assert step.action is not None
     target = features.layout.target(step.action)

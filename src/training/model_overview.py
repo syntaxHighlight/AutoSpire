@@ -75,7 +75,7 @@ def model_overview_document(model: FlowIQLModel) -> dict[str, object]:
               shared_passes=config.trace_loops, heads=16, key_width=128, value_width=128,
               position='No absolute position or RoPE'),
         _node('FlowEndpoint', ['scene_states', 'entities', 'noisy_action', 'time'], ['endpoint_logits'],
-              network='Bidirectional SDPA / cross attention + SwiGLU', width=config.flow_dimension,
+              network='AdaLN / action-only bidirectional SDPA / SwiGLU + pointer', width=config.flow_dimension,
               layers=config.flow_layers, sampling_steps=config.flow_steps),
         _node('Value', ['scene_states'], ['v'], network='Linear + SiLU + Linear',
               hidden_width=model.policy.value_head.input.weight.shape[0]),

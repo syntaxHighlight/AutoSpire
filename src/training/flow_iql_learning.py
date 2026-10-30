@@ -249,8 +249,9 @@ def update(model: FlowIQLModel, optimizers: Sequence[Optimizer],
                 if stage != 'mc':
                     logits = online.policy.flow_endpoint_logits_batch(features.decisions,
                         [noise.categories for noise in batch.noises], [noise.time for noise in batch.noises])
-                    losses = mx.stack([endpoint_loss(row, noise.target, item.layout) for row, noise, item
-                                       in zip(logits, batch.noises, features.decisions, strict=True)])
+                    losses = mx.stack([endpoint_loss(row, noise.target, item.layout,
+                        noisy=noise.categories, time=noise.time) for row, noise, item
+                        in zip(logits, batch.noises, features.decisions, strict=True)])
                     weighted = losses if weights is None else losses * weights
                     details.update(flow_sum=weighted.sum(), unweighted_flow_sum=losses.sum())
                     loss = loss + args.flow_loss_weight * weighted.sum() / flow_count

@@ -37,14 +37,14 @@ def prepare_flow_templates(references: Sequence[tuple[str, ...]], layouts: Seque
     """Pack all deterministic Flow data; noise/time belong to the consumer."""
     if not (len(references) == len(layouts) == len(object_offsets) == len(actions)):
         raise ValueError('Flow array supervision batch size mismatch')
-    buckets: dict[tuple[int, int, int], list[int]] = {}
+    buckets: dict[tuple[int, int, int, bool], list[int]] = {}
     for index, (refs, layout) in enumerate(zip(references, layouts, strict=True)):
         shape = (flow_capacity(len(layout.roles)), flow_capacity(max(map(len, layout.domains))),
-                 flow_capacity(len(refs)))
+                 flow_capacity(len(refs)), layout.unordered)
         buckets.setdefault(shape, []).append(index)
     result: list[HostFlowTemplateInputs] = []
     metadata: list[FlowGroupMetadata] = []
-    for (slots, categories, entities), indices in sorted(buckets.items()):
+    for (slots, categories, entities, _), indices in sorted(buckets.items()):
         limit = max(1, min(32, 8192 // (slots * categories),
                            262144 // (slots * (slots + entities + 1))))
         limit = 1 << (limit.bit_length() - 1)

@@ -517,15 +517,15 @@ class MLXPolicy(PolicyArrayCore):
         """Group endpoint SDPA by shape and bounded padded work, preserving every candidate."""
         if not (len(features) == len(noisy) == len(times)):
             raise ValueError('Flow endpoint feature/noise batch size mismatch')
-        groups: dict[tuple[int, int, int], list[int]] = {}
+        groups: dict[tuple[int, int, int, bool], list[int]] = {}
         for index, item in enumerate(features):
             shape = (len(item.layout.roles), max(map(len, item.layout.domains)),
                      len(item.scene.objects) + 1)
             bucket = (1 << (shape[0] - 1).bit_length(), 1 << (shape[1] - 1).bit_length(),
-                      1 << (shape[2] - 1).bit_length())
+                      1 << (shape[2] - 1).bit_length(), item.layout.unordered)
             groups.setdefault(bucket, []).append(index)
         results: dict[int, mx.array] = {}
-        for (slots, categories, keys), indices in groups.items():
+        for (slots, categories, keys, _), indices in groups.items():
             limit = max(1, min(32, 8192 // (slots * categories),
                                262144 // (slots * (slots + keys))))
             for start in range(0, len(indices), limit):
@@ -562,7 +562,8 @@ class MLXPolicy(PolicyArrayCore):
             if noise.target.shape != (len(features.layout.roles),) or not bool(mx.all(
                     noise.target == mx.array(features.layout.target(step.action)))):
                 raise ProtocolError('Flow noise target is bound to a different action')
-            losses.append(endpoint_loss(logits, noise.target, features.layout))
+            losses.append(endpoint_loss(logits, noise.target, features.layout,
+                                        noisy=noise.categories, time=noise.time))
         return mx.stack(losses).mean(), logits_batch
 
     def bc_loss(self, decisions: Sequence[DecisionInput], noises: Sequence[FlowNoise]) -> mx.array:

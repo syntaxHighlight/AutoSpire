@@ -17,7 +17,7 @@ from policy.iql import ValueHead
 from policy.mlx_actions import ROLES
 from policy.mlx_attention import RMSNorm
 from policy.mlx_config import MLXPolicyConfig
-from policy.mlx_flow import ActionLayout, FlowHead
+from policy.mlx_flow import ActionLayout, FlowHead, remdm_probabilities
 from policy.mlx_flow_inputs import FlowLayoutArrays
 from policy.mlx_gdn import GDNTrace
 from policy.mlx_precision import embedding_weight
@@ -206,26 +206,20 @@ class PolicyArrayCore(Module):
         for indices, entities, layout, _, _, _, _, active in groups:
             conditions = self.flow.prepare_arrays(hidden[indices, 0], objects[entities], layout)
             group_keys = keys[indices]
-            split = mx.stack([mx.random.split(key) for key in group_keys])
-            group_keys = split[:, 0]
-            counts = mx.sum(layout[2], axis=-1)
-            current = mx.floor(mx.stack([mx.random.uniform(shape=counts.shape[1:], key=key)
-                                         for key in split[:, 1]]) * counts).astype(mx.int32)
+            current = mx.full(layout[4].shape, -1, dtype=mx.int32)
             logits = mx.zeros(layout[2].shape, dtype=mx.float32)
             for index in range(times.shape[0]):
                 logits = self.flow.endpoint_arrays(conditions, current,
                     mx.broadcast_to(times[index], (indices.shape[0],)))
                 logits = mx.where(layout[4][..., None], logits, 0.)
-                if index + 1 == times.shape[0]:
-                    break
                 posterior = mx.softmax(logits, axis=-1)
-                retained = mx.exp(-(times[index + 1] - times[index]) / (1. - times[index]))
-                own = mx.arange(logits.shape[-1])[None, None] == current[..., None]
-                probabilities = posterior * (1. - retained) + own * retained
+                following = times[index + 1] if index + 1 < times.shape[0] else mx.array(1.)
+                probabilities = remdm_probabilities(posterior, current, times[index], following)
                 split = mx.stack([mx.random.split(key) for key in group_keys])
                 group_keys = split[:, 0]
-                current = mx.stack([mx.random.categorical(mx.log(row), key=key)
+                proposed = mx.stack([mx.random.categorical(mx.log(row), key=key)
                                     for row, key in zip(probabilities, split[:, 1], strict=True)])
+                current = mx.where(proposed == logits.shape[-1], -1, proposed.astype(mx.int32))
             log_prob = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
             log_prob = mx.where(layout[2], log_prob, -float('inf'))
             split = mx.stack([mx.random.split(key) for key in group_keys])

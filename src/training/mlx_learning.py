@@ -10,6 +10,7 @@ from mlx.utils import tree_flatten, tree_map
 
 from game.observation import ProtocolError
 from monitoring.set_metrics import SetMetrics
+from policy.action_layout import ProjectionDiagnostics
 from policy.mlx_bounded import bc_gradient
 from policy.mlx_execution import execution_for
 from policy.mlx_flow import ActionLayout, training_noise
@@ -31,7 +32,7 @@ def _observe_endpoint(metrics: SetMetrics, layout: ActionLayout, action: tuple[s
 
 def evaluate_bc(model: MLXPolicy, trajectories: Sequence[Sequence[object]], *,
                 decoded_action_limit: int = 128, seed: int = 0) -> dict[str, float | int]:
-    """Report noisy endpoints and bounded complete CTMC generation with separate counts."""
+    """Report noisy endpoints and constrained ReMDM generation with separate counts."""
     if type(decoded_action_limit) is not int or decoded_action_limit < 0:
         raise ValueError('decoded action limit must be nonnegative')
     memory = model.trajectory_features(trajectories)
@@ -45,13 +46,17 @@ def evaluate_bc(model: MLXPolicy, trajectories: Sequence[Sequence[object]], *,
     logits = model.flow_endpoint_logits_batch(memory.decisions,
         [noise.categories for noise in noises], [noise.time for noise in noises])
     endpoint_sets, decoded_sets = SetMetrics(), SetMetrics()
-    decoded = correct = 0
+    decoded = correct = projected = fallbacks = 0
     for index, (step, features, endpoint) in enumerate(zip(memory.steps, memory.decisions, logits, strict=True)):
         assert step.action is not None
         _observe_endpoint(endpoint_sets, features.layout, step.action, endpoint)
         if index >= decoded_action_limit:
             continue
-        action, _, key = generate(model, features, key, sample=False)
+        diagnostics: list[ProjectionDiagnostics] = []
+        action, _, key = generate(model, features, key, sample=False,
+                                   on_projection=diagnostics.append)
+        projected += diagnostics[0].projected
+        fallbacks += diagnostics[0].fallback
         step.space.command(action, revision=step.space.revision)
         target = features.layout.semantics(step.action)
         prediction = features.layout.semantics(action)
@@ -59,8 +64,10 @@ def evaluate_bc(model: MLXPolicy, trajectories: Sequence[Sequence[object]], *,
         decoded += 1
         if features.layout.unordered:
             decoded_sets.add(frozenset(target.references), frozenset(prediction.references),
-                expected_cancelled=target.cancelled, predicted_cancelled=prediction.cancelled)
-    result: dict[str, float | int] = dict(decisions=len(memory.steps), decoded_actions=decoded)
+                expected_cancelled=target.cancelled, predicted_cancelled=prediction.cancelled,
+                fallback=diagnostics[0].fallback)
+    result: dict[str, float | int] = dict(decisions=len(memory.steps), decoded_actions=decoded,
+        projection_count=decoded, projected_action_count=projected, fallback_count=fallbacks)
     result.update(endpoint_sets.result('endpoint_set', include_fallback=False))
     result.update(decoded_sets.result('decoded_set'))
     # Every measured set solve uses exact cardinality projection and then the

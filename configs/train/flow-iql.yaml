@@ -8,7 +8,7 @@ data:
   validation_fraction: 0.05
   split_seed: 42
 output:
-  directory: .local/training/query-scene-interleaved-flow-mlx-v2
+  directory: .local/training/query-scene-compact-pointer-mlx-v3
 model:
   scene:
     width: 192

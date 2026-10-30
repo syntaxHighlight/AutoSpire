@@ -67,6 +67,9 @@ def attach_flow_noise(templates: Sequence[FlowTemplateInputs], metadata: Sequenc
             noisy.append(mx.pad(noise.categories, [(0, slots - length)]))
             targets.append(mx.pad(noise.target, [(0, slots - length)]))
             times.append(noise.time)
+        # Fixed valid-field normalization with inverse mask-probability weight.
+        # Do not normalize by the random number of masked fields.
+        weights = weights * (mx.stack(noisy) == -1) / mx.maximum(1. - mx.stack(times)[:, None], 1e-5)
         groups.append(PreparedFlowGroup((indices, entities, layout, mx.stack(noisy), mx.stack(times),
             clean if validate_targets else mx.stack(targets), weights, active), info.indices, info.shapes))
     return tuple(groups)
