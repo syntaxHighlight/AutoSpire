@@ -78,6 +78,34 @@ def remdm_probabilities(posterior: mx.array, current: mx.array,
     return mx.concatenate([tokens, mx.broadcast_to(mask, current.shape)[..., None]], axis=-1)
 
 
+def endpoint_completion(logits: mx.array, current: mx.array) -> mx.array:
+    """Teacher-forced noisy endpoint: visible copies plus MASK predictions."""
+    return mx.where(current == -1, mx.argmax(logits, axis=-1).astype(mx.int32), current)
+
+
+def terminal_scores(logits: mx.array, current: mx.array, valid: mx.array, *,
+                    gumbel: mx.array | None = None) -> mx.array:
+    """SUBS endpoint scores with a finite, derived minimum-edit repair cost.
+
+    Only MASK positions use network scores (and optional sampling noise).
+    R bounds the difference between any two complete MASK assignments, so
+    P=2R+1 makes one visible edit strictly worse than every such difference.
+    Joint projection can repair inconsistent copies without all-infinite rows.
+    """
+    logits = mx.where(valid, logits.astype(mx.float32), -float('inf'))
+    endpoint = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+    if gumbel is not None:
+        endpoint = endpoint + gumbel
+    masked = current == -1
+    ranges = mx.max(mx.where(valid, endpoint, -float('inf')), axis=-1) - mx.min(
+        mx.where(valid, endpoint, float('inf')), axis=-1)
+    ranges = mx.where(masked & mx.any(valid, axis=-1), ranges, 0.)
+    penalty = (2 * mx.sum(ranges, axis=-1) + 1)[..., None, None]
+    own = mx.arange(logits.shape[-1]) == current[..., None]
+    copies = mx.where(own, 0., -penalty)
+    return mx.where(valid, mx.where(masked[..., None], endpoint, copies), -float('inf'))
+
+
 def pointer_scores(queries: mx.array, keys: mx.array) -> mx.array:
     """Merged candidate scoring baseline; query positions never expand features."""
     return mx.matmul(queries, keys.swapaxes(-1, -2)) / math.sqrt(keys.shape[-1])

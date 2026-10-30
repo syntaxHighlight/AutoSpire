@@ -138,3 +138,38 @@ def test_joint_projection_reports_repairs_separately_from_fallback() -> None:
     step.space.command(action, revision=step.space.revision)
     assert len(events) == 2 and events[-1].projected and not events[-1].fallback
     assert events[-1].method == 'enumerated_commands'
+
+
+def test_terminal_scores_preserve_visible_fields_and_ignore_their_raw_logits() -> None:
+    import mlx.core as mx
+    import numpy as np
+
+    from policy.mlx_flow import terminal_scores
+
+    # Token 0 is already visible. Its untrained raw logits wrongly favor 1;
+    # MASK's supervised logits favor 1. The endpoint must preserve the copy.
+    logits = mx.array([[[0., 100.], [-4., 0.]]])
+    current = mx.array([[0, -1]])
+    valid = mx.ones(logits.shape, dtype=mx.bool_)
+    score = terminal_scores(logits, current, valid)
+    assert int(mx.argmax(score[0, 0])) == 0 and float(score[0, 0, 0]) == 0.
+    assert int(mx.argmax(score[0, 1])) == 1
+    changed = terminal_scores(logits.at[0, 0].add(mx.array([1000., -1000.])), current, valid)
+    np.testing.assert_array_equal(np.array(score), np.array(changed))
+    # Even extreme Gumbel perturbations on visible fields have no effect.
+    perturbed = terminal_scores(logits, current, valid, gumbel=mx.array([[[0., 1e6], [0., 0.]]]))
+    np.testing.assert_array_equal(np.array(score), np.array(perturbed))
+
+
+def test_zero_masked_loss_has_correct_composite_endpoint_despite_arbitrary_visible_logits() -> None:
+    import mlx.core as mx
+    import numpy as np
+
+    from policy.mlx_flow import endpoint_completion, endpoint_loss
+
+    target, current = mx.array([0, 1]), mx.array([0, -1])
+    logits = mx.array([[0., 100.], [-100., 0.]])
+    assert float(endpoint_loss(logits, target, noisy=current, time=mx.array(.5))) == 0.
+    np.testing.assert_array_equal(np.array(endpoint_completion(logits, current)), [0, 1])
+    changed = logits.at[0].add(mx.array([1000., -1000.]))
+    np.testing.assert_array_equal(np.array(endpoint_completion(changed, current)), [0, 1])

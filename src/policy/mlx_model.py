@@ -1,12 +1,13 @@
 """Pure MLX shared Scene/GDN/Flow/value model on public observations."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Protocol, cast
 
 import mlx.core as mx
+import numpy as np
 from mlx.nn.layers.base import Module
 from mlx.nn.layers.embedding import Embedding
 from mlx.nn.layers.linear import Linear
@@ -18,6 +19,7 @@ from encoding.mlx_field_inputs import consume_arrays
 from encoding.vocabulary import Vocabulary
 from game.actions import ActionSpace
 from game.observation import Observation, ProtocolError
+from policy.action_layout import ProjectionDiagnostics
 from policy.host_preparation import (
     HostArrayTrajectory,
     HostBatchPreparer,
@@ -326,7 +328,8 @@ class MLXPolicy(PolicyArrayCore):
     def generate_online_batch(self, observations: Sequence[Observation], spaces: Sequence[ActionSpace], *,
                                histories: Sequence[tuple[LayerState, ...] | None],
                                map_versions: Sequence[MapVersion | None], keys: Sequence[mx.array],
-                               sample: bool
+                               sample: bool,
+                               on_projection: Callable[[ProjectionDiagnostics], None] | None = None
                                ) -> tuple[tuple[DecisionFeatures, ...], list[tuple[str, ...]],
                                           list[mx.array], list[mx.array]]:
         """Prepare and encode Scenes before the online history/Flow numerical graph."""
@@ -353,9 +356,14 @@ class MLXPolicy(PolicyArrayCore):
             tuple(group.inputs for group in groups), key_array,
             mx.arange(self.policy_config.flow_steps, dtype=mx.float32) / self.policy_config.flow_steps,
             mx.array(sample)))
-        hidden, outputs, states, events, packed_scores, packed_log_scores, new_keys = result
+        hidden, outputs, states, events, packed_scores, packed_log_scores, packed_visible, new_keys = result
         score_rows = self.unpack_flow_arrays(groups, packed_scores, len(rows))
         log_rows = self.unpack_flow_arrays(groups, packed_log_scores, len(rows))
+        visible: dict[int, tuple[int, ...]] = {}
+        for flow_group, values in zip(groups, packed_visible, strict=True):
+            host_values = np.asarray(values).tolist()
+            for row, (index, (slots, _)) in enumerate(zip(flow_group.indices, flow_group.shapes, strict=True)):
+                visible[index] = tuple(int(value) for value in host_values[row][:slots])
         if not bool(mx.all(mx.stack([mx.all(mx.isfinite(mx.exp(row))) for row in log_rows]))):
             raise ProtocolError('MLX Flow endpoint posterior is nonfinite')
         scenes: dict[int, EncodedScene] = {}
@@ -365,7 +373,8 @@ class MLXPolicy(PolicyArrayCore):
         for index, (step, layout, score, log_prob) in enumerate(zip(
             prepared.steps, prepared.layouts, score_rows, log_rows, strict=True,
         )):
-            action, _ = layout.project(score, beam_width=self.policy_config.flow_beam_width)
+            action, _ = layout.project(score, beam_width=self.policy_config.flow_beam_width,
+                                       visible=visible[index], on_projection=on_projection)
             target = mx.array(layout.target(action))
             actions.append(action)
             scores.append(mx.take_along_axis(log_prob, target[:, None], axis=-1).sum())

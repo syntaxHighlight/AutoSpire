@@ -13,18 +13,18 @@ from monitoring.set_metrics import SetMetrics
 from policy.action_layout import ProjectionDiagnostics
 from policy.mlx_bounded import bc_gradient
 from policy.mlx_execution import execution_for
-from policy.mlx_flow import ActionLayout, training_noise
+from policy.mlx_flow import ActionLayout, endpoint_completion, training_noise
 from policy.mlx_model import MLXPolicy
 from policy.mlx_session import generate
 from training.mlx_updates import apply_update
 
 
 def _observe_endpoint(metrics: SetMetrics, layout: ActionLayout, action: tuple[str, ...],
-                      logits: mx.array) -> None:
+                      logits: mx.array, noisy: mx.array) -> None:
     if not layout.unordered:
         return
     target = layout.semantics(action)
-    states = [int(value) for value in np.asarray(mx.argmax(logits, axis=-1))]
+    states = [int(value) for value in np.asarray(endpoint_completion(logits, noisy))]
     metrics.add(frozenset(target.references), frozenset(ref for ref, selected in zip(
         layout.candidate_references, states[1:], strict=True) if selected),
         expected_cancelled=target.cancelled, predicted_cancelled=states[0] == 1)
@@ -46,10 +46,10 @@ def evaluate_bc(model: MLXPolicy, trajectories: Sequence[Sequence[object]], *,
     logits = model.flow_endpoint_logits_batch(memory.decisions,
         [noise.categories for noise in noises], [noise.time for noise in noises])
     endpoint_sets, decoded_sets = SetMetrics(), SetMetrics()
-    decoded = correct = projected = fallbacks = 0
+    decoded = correct = projected = fallbacks = repairs = visible_edits = 0
     for index, (step, features, endpoint) in enumerate(zip(memory.steps, memory.decisions, logits, strict=True)):
         assert step.action is not None
-        _observe_endpoint(endpoint_sets, features.layout, step.action, endpoint)
+        _observe_endpoint(endpoint_sets, features.layout, step.action, endpoint, noises[index].categories)
         if index >= decoded_action_limit:
             continue
         diagnostics: list[ProjectionDiagnostics] = []
@@ -57,6 +57,8 @@ def evaluate_bc(model: MLXPolicy, trajectories: Sequence[Sequence[object]], *,
                                    on_projection=diagnostics.append)
         projected += diagnostics[0].projected
         fallbacks += diagnostics[0].fallback
+        repairs += int(diagnostics[0].visible_edits > 0)
+        visible_edits += diagnostics[0].visible_edits
         step.space.command(action, revision=step.space.revision)
         target = features.layout.semantics(step.action)
         prediction = features.layout.semantics(action)
@@ -67,7 +69,8 @@ def evaluate_bc(model: MLXPolicy, trajectories: Sequence[Sequence[object]], *,
                 expected_cancelled=target.cancelled, predicted_cancelled=prediction.cancelled,
                 fallback=diagnostics[0].fallback)
     result: dict[str, float | int] = dict(decisions=len(memory.steps), decoded_actions=decoded,
-        projection_count=decoded, projected_action_count=projected, fallback_count=fallbacks)
+        projection_count=decoded, projected_action_count=projected, fallback_count=fallbacks,
+        carry_over_repair_count=repairs, visible_edit_count=visible_edits)
     result.update(endpoint_sets.result('endpoint_set', include_fallback=False))
     result.update(decoded_sets.result('decoded_set'))
     # Every measured set solve uses exact cardinality projection and then the
@@ -136,9 +139,10 @@ def update_bc(model: MLXPolicy, optimizers: Sequence[object],
         # Commit each microbatch's arrays so later forward graphs do not retain
         # its activations. No state or gradient is detached inside a trajectory.
         mx.eval(loss_sum, accumulated, endpoints)
-        for step, endpoint in zip((step for rows in trajectories for step in rows), endpoints, strict=True):
+        for step, endpoint, noise in zip((step for rows in trajectories for step in rows),
+                                         endpoints, batch_noises, strict=True):
             assert step.action is not None
-            _observe_endpoint(endpoint_sets, model.action_layout(step), step.action, endpoint)
+            _observe_endpoint(endpoint_sets, model.action_layout(step), step.action, endpoint, noise.categories)
     assert accumulated is not None
     flat: list[tuple[str, mx.array]] = []
     tree_flatten(accumulated, destination=flat)

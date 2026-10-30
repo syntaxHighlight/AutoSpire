@@ -112,3 +112,9 @@
 2026-10-30 实施与行为验证完成：主代理实际执行最后指标 green（1 passed，0.12 秒），随后运行 `tests/policy`、`tests/game/protocol`、`test_mlx_iql_learning.py`、`test_mlx_workflow_resume.py`、`test_mlx_global_update.py`、模型概览／图、Scene/Trace、derived/prepared cache 回归，共 **278 passed、4 skipped，28.65 秒**。覆盖完整动作／集合等价、BF16 与编译、因果历史、失败回滚、BC／MC／joint、目标 Q、保存后下一次更新。独立性能未与该回归并行运行。实施代理完成全仓 `ruff check src tests scripts`、15 个修改生产 Python 文件的 strict mypy（`--follow-imports=silent`）、`git diff --check`；均通过。
 
 上方仅勾选已有实现和行为证据的条目。合并／两路数值对照已通过，但真实短／长完整更新、多轮推理、编译增长、独立双轴审查及最终唯一布局选择仍由主代理验收，相关条目保留未勾。质量未知，未正式长训练。四个跳过项属于现有适用条件，不作为已运行证据。
+
+2026-10-30 双轴审查修复（P1，Standards 无发现）：原最终读出错误地使用未受 masked loss 监督的 visible raw logits，可能覆盖已有正确动作；原 endpoint 指标也会误计这些字段。按同一公开 seam 继续 TDD：主代理实测第一切片 **5 failed → 5 passed**（受控随机源下 eager／global × sample／greedy，已合法 end_turn 必须保留，复制分数为 0）；第二切片 **6 failed、4 passed → 10 passed**（ordered 两候选所有 ref／END／PAD／MASK 状态穷举，含重复、min/max/cancel、beam=1，最少可见编辑数等于完整动作 oracle；全 −∞ 明确失败）；第三切片 **1 failed → 1 passed**（masked loss=0 时，composite endpoint 不受任意 visible logits 影响）。
+
+修复使用共享终点评分：visible 本值 0、其他允许值 −(2R+1)，R 从实际 MASK 分数范围推导；MASK 才采用网络和可选 Gumbel。最终 joint repair 优先最少可见编辑，返回约束评分；ordered beam 增加可完成编辑下界，不宣称次级 MASK 分数全局最优。两条路径均向同一投影传递末次前向前的已知类别，指标单列 visible 编辑次数及需修复的决策数。训练 eager／bounded、开发集及 unordered endpoint 指标统一复制 visible＋预测 MASK，保留原名称但明确不是自主生成准确率。训练 loss、参数树、Q/V、阶段和随机恢复机制不变。
+
+主代理实际完整回归 **290 passed、4 skipped，24.33 秒**；修改生产代码 strict mypy 与全仓 Ruff 通过。该条只闭环实现／行为修复，不代替修复后推理性能、真实质量和最终 re-review；性能报告及最终勾选由主代理完成。

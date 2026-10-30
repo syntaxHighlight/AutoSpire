@@ -13,7 +13,7 @@ from policy.action_layout import ProjectionDiagnostics
 from policy.contracts import schema_fingerprint
 from policy.flow_iql import FlowIQLModel
 from policy.mlx_config import MODEL_VERSION
-from policy.mlx_flow import endpoint_loss, training_noise
+from policy.mlx_flow import endpoint_completion, endpoint_loss, training_noise
 from policy.mlx_session import generate
 from policy.parameters import parameter_metadata
 from training.data.dataset import TraceDataset
@@ -76,7 +76,7 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
                         certificate.transitions, features.steps, features.decisions, endpoints, noises, strict=True)):
                     candidates += sum(map(len, decision.layout.domains))
                     candidate_entities += len(decision.layout.candidate_references)
-                    _observe_endpoint(endpoint_sets, decision.layout, transition.action, endpoint)
+                    _observe_endpoint(endpoint_sets, decision.layout, transition.action, endpoint, noise.categories)
                     generated = None
                     diagnostics: list[ProjectionDiagnostics] = []
                     if decoded_count < args.eval_action_limit:
@@ -95,13 +95,13 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
                               f'reload/{certificate.metadata.get("source_reload", "unknown")}')
                     for label in labels:
                         row = groups.setdefault(label, dict(count=0., flow_sum=0., q_sum=0., v_sum=0.,
-                            decoded=0., correct=0., fallback=0., projected=0., td_count=0., td_sum=0., td_squared_sum=0.,
+                            decoded=0., correct=0., fallback=0., projected=0., repairs=0., visible_edits=0., td_count=0., td_sum=0., td_squared_sum=0.,
                             endpoint_slots=0., endpoint_correct_slots=0., endpoint_actions=0., endpoint_correct_actions=0.))
                         row['count'] += 1
                         row['flow_sum'] += loss_values[position]
                         row['q_sum'] += qs[position]
                         row['v_sum'] += vs[position]
-                        correct_slots = mx.argmax(endpoint, axis=-1) == noise.target
+                        correct_slots = endpoint_completion(endpoint, noise.categories) == noise.target
                         row['endpoint_slots'] += len(decision.layout.roles)
                         row['endpoint_correct_slots'] += int(correct_slots.sum())
                         row['endpoint_actions'] += 1
@@ -120,6 +120,8 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
                             row['decoded'] += 1
                             row['projected'] += diagnostics[0].projected
                             row['fallback'] += diagnostics[0].fallback
+                            row['repairs'] += int(diagnostics[0].visible_edits > 0)
+                            row['visible_edits'] += diagnostics[0].visible_edits
                             row['correct'] += decision.layout.semantics(generated) == decision.layout.semantics(transition.action)
                 del features, endpoints, noises, numbers, losses, batch, step, decision, endpoint, noise, correct_slots
                 if check_memory is not None:
@@ -134,7 +136,8 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
                 decoded_actions=int(row['decoded']), correct_actions=int(row['correct']),
                 complete_action_match=(row['correct'] / row['decoded'] if row['decoded'] else None),
                 fallback_count=int(row['fallback']), projection_count=int(row['decoded']),
-                projected_action_count=int(row['projected']), td_count=int(row['td_count']),
+                projected_action_count=int(row['projected']), carry_over_repair_count=int(row['repairs']),
+                visible_edit_count=int(row['visible_edits']), td_count=int(row['td_count']),
                 td_rmse=((row['td_squared_sum'] / row['td_count']) ** .5 if row['td_count'] else None),
                 td_bias=(row['td_sum'] / row['td_count'] if row['td_count'] else None),
                 denoising_endpoint_slot_accuracy=row['endpoint_correct_slots'] / row['endpoint_slots'],
@@ -156,7 +159,7 @@ def development_result(report: dict[str, object], *, trained_values: bool) -> De
     all_metrics = _mapping(groups['all']) if 'all' in groups else {}
     metrics = {name: float(value) for name, value in all_metrics.items()
                if name in ('decisions', 'decoded_actions', 'correct_actions', 'fallback_count',
-                           'projection_count', 'projected_action_count')
+                           'projection_count', 'projected_action_count', 'carry_over_repair_count', 'visible_edit_count')
                and isinstance(value, (int, float))}
     loss = all_metrics.get('unweighted_flow_loss')
     if isinstance(loss, (float, int)):

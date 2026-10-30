@@ -7,7 +7,7 @@ preparation uses CPU-only semantics and targets.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -30,6 +30,7 @@ class ProjectionDiagnostics:
     projected: bool
     fallback: bool
     method: str
+    visible_edits: int = 0
 
 
 @dataclass(frozen=True)
@@ -108,7 +109,8 @@ class ActionLayout:
                      for role, domain in zip(self.roles, self.domains, strict=True))
 
     def project(self, log_scores: mx.array, *, beam_width: int = 32,
-                on_projection: Callable[[ProjectionDiagnostics], None] | None = None
+                on_projection: Callable[[ProjectionDiagnostics], None] | None = None,
+                visible: Sequence[int] | None = None
                 ) -> tuple[tuple[str, ...], mx.array]:
         """Score only enumerated legal commands, including each scene-capacity PAD.
 
@@ -120,9 +122,15 @@ class ActionLayout:
         if type(beam_width) is not int or beam_width < 1:
             raise ValueError('Flow projection beam width must be positive')
         rows: list[list[float]] = np.asarray(log_scores, dtype=np.float32).tolist()
+        known = tuple(visible) if visible is not None else (-1,) * len(self.roles)
+        if (len(known) != len(self.roles) or any(value < -1 or value >= len(domain)
+                for value, domain in zip(known, self.domains, strict=True))):
+            raise ProtocolError('visible action fields do not match the current layout')
 
         def finish(action: tuple[str, ...]) -> tuple[tuple[str, ...], mx.array]:
             indices = self.target(action)
+            if not all(math.isfinite(rows[slot][index]) for slot, index in enumerate(indices)):
+                raise ProtocolError('complete action projection requires a finite legal score')
             if on_projection is not None:
                 independent = tuple(max(range(len(domain)), key=rows[slot].__getitem__)
                                     for slot, domain in enumerate(self.domains))
@@ -131,7 +139,9 @@ class ActionLayout:
                 # This decoder has no substitute-command recovery branch.
                 # Failed projection raises; every successful result records the
                 # actual branch rather than assuming a workflow-wide zero.
-                on_projection(ProjectionDiagnostics(independent != indices, False, method))
+                edits = sum(value != -1 and value != index
+                            for value, index in zip(known, indices, strict=True))
+                on_projection(ProjectionDiagnostics(independent != indices, False, method, edits))
             target = mx.array(indices)
             return action, mx.take_along_axis(log_scores, target[:, None], axis=-1).sum()
 
@@ -139,7 +149,7 @@ class ActionLayout:
             action = self._project_set(rows)
             return finish(action)
         if self.structure.candidates is not None:
-            action = self._project_selection(rows, beam_width=beam_width)
+            action = self._project_selection(rows, beam_width=beam_width, visible=known)
             return finish(action)
 
         def rank(action: tuple[str, ...]) -> tuple[int, ...]:
@@ -185,7 +195,8 @@ class ActionLayout:
         self.structure.complete_command(self.structure.cursor(action), revision=self.structure.revision)
         return action
 
-    def _project_selection(self, rows: list[list[float]], *, beam_width: int = 32
+    def _project_selection(self, rows: list[list[float]], *, beam_width: int = 32,
+                           visible: tuple[int, ...]
                            ) -> tuple[str, ...]:
         """Bound search paths, never legal candidates or the complete command.
 
@@ -194,6 +205,30 @@ class ActionLayout:
         This is a bounded endpoint-score search, not an action likelihood.
         """
         indices = [{token: index for index, token in enumerate(domain)} for domain in self.domains]
+        desired = tuple(domain[value] if value != -1 else None
+                        for value, domain in zip(visible, self.domains, strict=True))
+        candidates = set(self.candidate_references)
+        counts = tuple(count for count in range(self.structure.maximum + 1)
+                       if count >= self.structure.minimum or count == 0 and self.structure.cancelable)
+
+        def minimum_edits(prefix: tuple[str, ...]) -> int:
+            # Every remaining selection position has the same instance domain.
+            # For each legal END location, the maximum number of future copies
+            # is the number of distinct, still available requested references,
+            # plus matching END/PAD fields. These matches can always be filled
+            # with distinct remaining instances; no permutations are enumerated.
+            start = len(prefix)
+            used = set(prefix[1:])
+            edits = sum(want is not None and want != token
+                        for want, token in zip(desired[:start], prefix, strict=True))
+            remaining = sum(want is not None for want in desired[start:])
+            most = max(len({want for want in desired[start:count + 1]
+                            if want in candidates and want not in used})
+                       + int(desired[count + 1] == END)
+                       + sum(want == PAD for want in desired[count + 2:])
+                       for count in counts if count + 1 >= start)
+            return edits + remaining - most
+
         beams: list[tuple[tuple[str, ...], ActionCursor, float, tuple[int, ...]]] = [
             ((), self.structure.start(), 0., ())]
         complete: list[tuple[tuple[str, ...], float, tuple[int, ...]]] = []
@@ -213,7 +248,10 @@ class ActionLayout:
                         complete.append((action, score, order))
                     else:
                         expanded.append((action, following, score, order))
-            expanded.sort(key=lambda item: (-item[2], item[3]))
+            # The completion bound prevents a narrow beam from discarding
+            # every prefix that preserves feasible known fields. Only the
+            # secondary MASK-score optimization remains a bounded search.
+            expanded.sort(key=lambda item: (minimum_edits(item[0]), -item[2], item[3]))
             beams = expanded[:beam_width]
             if not beams:
                 break

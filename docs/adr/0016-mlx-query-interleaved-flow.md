@@ -35,3 +35,5 @@ Scene 的最终编译边界按完整更新成本收敛：字段及关系在同�
 噪声目标改为 α=1−t、8 点有限网格、σ_train=0 的 masked CE/t；推理采用有 SUBS carry-over 的 ReMDM-rescale η=.5，终点严格清除 MASK。来源为 [ReMDM v4 式 (6)、(7)、(9) 及 Section 4](https://arxiv.org/html/2503.00307v4)，具体公式和项目适配见架构文档。旧随机类别插值与 Flow 速率求解删除，不保留产品开关。历史 Action 仍从原始 Scene 实例预编码而不读取 hₜ，因果 BPTT、双 Q、目标 Q、FP32 Q/V、主体 BF16 及保存恢复契约保留。模型身份变为 `query-scene-compact-pointer-mlx-v3`，不自动迁移旧权重或优化器；仅重新生成与布局相关的临时 Host 候选模板，不失效原始 IR 和确定性 Scene 数据。
 
 合并矩阵打分是数值基线，两路固定／动态仅作独立诊断对照。完整训练更新和多轮推理的最终布局选择、编译增长与资源记录由任务 18 独立验收补充；本实施记录不声明性能或游戏质量验收已完成。
+
+2026-10-30 审查修正：masked loss 不监督可见字段的 raw logits，最终动作及带噪终点指标必须继续使用 SUBS carry-over。两条生成路径共享最终约束评分：仅 MASK 采用网络分数及可选 Gumbel，已知字段保持原值；若已知组合不合法，按由本次 MASK 分数总范围推导的有限编辑惩罚求最少修改，并单列 `carry_over_repair_count`／`visible_edit_count`。ordered beam 用公开数量、唯一性和 END/PAD 语义计算精确完成编辑下界，次级 MASK 分数仍近似。返回分数也使用该约束定义，不再合计未监督的 visible raw logits。训练／开发集 endpoint 指标采用已知复制＋MASK 预测，与自主生成指标分开；不以合法投影改变分布为由允许训练和推理任意失配。参数树、训练目标、随机流和工作流保持原定义。

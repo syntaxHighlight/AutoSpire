@@ -28,7 +28,7 @@ from policy.iql import (
     validate_iql_options,
 )
 from policy.mlx_execution import execution_for
-from policy.mlx_flow import FlowNoise, endpoint_loss, training_noise
+from policy.mlx_flow import FlowNoise, endpoint_completion, endpoint_loss, training_noise
 from policy.mlx_model import PreparedArrayTrajectory
 from training.data.host_batch import HostTrainingBatch, prepare_host_batch
 from training.data.transitions import CertifiedTrajectory
@@ -270,7 +270,7 @@ def update(model: FlowIQLModel, optimizers: Sequence[Optimizer],
                 assert step.action is not None
                 row = details.pop(f'endpoint/{index}')
                 layout = batch.prepared.layouts[index]
-                predicted_slots = mx.argmax(row, axis=-1) == noise.target
+                predicted_slots = endpoint_completion(row, noise.categories) == noise.target
                 for name, value in (
                     ('denoising_endpoint_correct_slots', predicted_slots.sum()),
                     ('denoising_endpoint_correct_actions', mx.all(predicted_slots)),
@@ -278,7 +278,7 @@ def update(model: FlowIQLModel, optimizers: Sequence[Optimizer],
                 ):
                     details[name] = details.get(name, mx.array(0.)) + value
                 details['denoising_endpoint_actions'] = details.get('denoising_endpoint_actions', mx.array(0.)) + 1
-                _observe_endpoint(endpoint_sets, layout, step.action, row)
+                _observe_endpoint(endpoint_sets, layout, step.action, row, noise.categories)
         for name, value in details.items():
             totals[name] = totals.get(name, mx.array(0.)) + mx.stop_gradient(value)
         for group, indices in batch.metric_indices.items():

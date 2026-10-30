@@ -5,13 +5,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 import mlx.core as mx
+import numpy as np
 
 from encoding.map_input import MapVersion
 from game.actions import ActionSpace
 from game.observation import Observation, ProtocolError
 from policy.action_layout import ProjectionDiagnostics
 from policy.mlx_execution import execution_for
-from policy.mlx_flow import remdm_probabilities
+from policy.mlx_flow import remdm_probabilities, terminal_scores
 from policy.mlx_gdn import LayerState
 from policy.mlx_model import DecisionFeatures, MLXPolicy
 
@@ -29,6 +30,7 @@ def generate(model: MLXPolicy, features: DecisionFeatures, key: mx.array, *,
     steps = model.policy_config.flow_steps
     for index in range(steps):
         time = index / steps
+        endpoint_current = current
         logits = model.flow_endpoint_logits_prepared(prepared, current, mx.array(time))
         # Match the array graph's bounded random-draw shapes. Padded categories
         # stay impossible and padded slots are discarded before the next call.
@@ -44,7 +46,8 @@ def generate(model: MLXPolicy, features: DecisionFeatures, key: mx.array, *,
         current = mx.where(proposed == categories, -1, proposed.astype(mx.int32))[:len(layout.roles)]
         if on_iteration is not None:
             on_iteration(current)
-    log_scores = logits - mx.logsumexp(logits, axis=-1, keepdims=True)
+    valid = prepared.arrays[1][0, :logits.shape[0], :logits.shape[1]]
+    log_scores = terminal_scores(logits[None], endpoint_current[None], valid[None])[0]
     if not bool(mx.all(mx.isfinite(mx.exp(log_scores)))):
         raise ProtocolError('MLX Flow endpoint posterior is nonfinite')
     scores = log_scores
@@ -52,9 +55,11 @@ def generate(model: MLXPolicy, features: DecisionFeatures, key: mx.array, *,
         key, draw = mx.random.split(key)
         uniform = mx.random.uniform(low=1e-7, high=1 - 1e-7,
             shape=(slots, categories), key=draw)[:scores.shape[0], :scores.shape[1]]
-        scores = scores - mx.log(-mx.log(uniform))
+        scores = terminal_scores(logits[None], endpoint_current[None], valid[None],
+                                 gumbel=-mx.log(-mx.log(uniform))[None])[0]
     action, _ = layout.project(scores, beam_width=model.policy_config.flow_beam_width,
-                               on_projection=on_projection)
+                               on_projection=on_projection,
+                               visible=tuple(int(value) for value in np.asarray(endpoint_current)))
     target = mx.array(layout.target(action))
     endpoint_score = mx.take_along_axis(log_scores, target[:, None], axis=-1).sum()
     return action, endpoint_score, key

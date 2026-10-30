@@ -73,4 +73,10 @@ BC 学习遮蔽字段的干净候选；MC 阶段冻结主干，预热价值读�
 
 数学定义使用 [ReMDM v4](https://arxiv.org/html/2503.00307v4) 的式 (6)、(7)、(9) 与 Section 4，参考官方代码固定版本 [f830d659](https://github.com/kuleshov-group/remdm/blob/f830d659fb98d9b2c79ff71bfa12d578312b688a/diffusion.py)。这是数学重实现及动态指针域适配，没有复制其训练框架。代码中时间 a 是干净字段存活率，等于论文的 α(t)=1−t。训练均匀抽 a∈{0,1/8,…,7/8}，每个有效字段以 1−a 独立遮蔽，单次前向损失为 masked CE/(1−a)，按固定有效字段数归一，允许某次没有遮蔽而贡献零损失；σ_train=0。网格、线性日程和 η=.5 是本项目明确选择，不是论文对游戏任务的质量结论。
 
-对 a→b 的反向一步，σ=.5·min(1,(1−b)/a)，a=0 时上界取 1；终步 b=1 时 σ=0。MASK 位置以 A=(b−a+σa)/(1−a) 从端点分布解码，否则保留 MASK；已知位置以 1−σ 保留原值、以 σ 回到 MASK（SUBS carry-over），不能直接替换成网络的新类别。各字段同步从上一步状态转移。a=0 全 MASK 开始，N 次前向后终步 A=1，故没有残余 MASK。最终联合合法投影使用最后端点分数；投影后的完整动作分布不等同于未约束 ReMDM 分布，分数不称为完整动作 log probability。开发集带噪终点、实际生成动作、投影修正与 fallback 分别统计；投影事件在同一次联合解码产生，`projection_count` 计解码次数，`projected_action_count` 计其与独立字段 argmax 不同的次数。当前没有替代命令恢复分支，成功事件记录 `fallback=False`；失败抛错，由会话保留原历史与随机状态。没有正式训练证据时质量未知。
+对 a→b 的反向一步，σ=.5·min(1,(1−b)/a)，a=0 时上界取 1；终步 b=1 时 σ=0。MASK 位置以 A=(b−a+σa)/(1−a) 从端点分布解码，否则保留 MASK；已知位置以 1−σ 保留原值、以 σ 回到 MASK（SUBS carry-over），不能直接替换成网络的新类别。各字段同步从上一步状态转移。a=0 全 MASK 开始，N 次前向后终步 A=1，故没有残余 MASK。
+
+最终读出也遵守 SUBS：以末次前向之前的噪声状态为准，仅 MASK 字段使用网络 log-softmax；已知字段保留原类别，忽略其未受监督的 raw logits。`sample=True` 仅让 MASK 字段的分数受到 Gumbel 扰动。为处理已知字段组合联合非法的情况，解码优先最少修改已知字段，其次优化 MASK 分数；令 R 为本次各 MASK 字段有效候选分数 max−min 的总和，已知类别分数为 0、其他允许类别为 −(2R+1)。该有限编辑惩罚严格大于任意两个完整 MASK 赋值的分数差，按实际用于解码的扰动后分数重新计算，不使用任意常数权重，也不会产生无合法支持的全 −∞ 静默 argmax。返回的 endpoint score 是未加 Gumbel 的同一定义约束评分，包含实际发生的已知字段编辑代价，不能再读取 raw visible logits。
+
+普通动作与 unordered 的最少编辑在已有合法命令／精确基数投影上求解。ordered／unknown 的 beam 按前缀可完成的最少已知字段编辑数排序：逐个合法 END 位置计算可保留的不同实例引用及 END/PAD；不枚举排列。此界保证即使窄 beam 也保留一个最少编辑的可完成前缀，次级 MASK 分数仍是有界搜索近似，不声称全局最优。小规模穷举覆盖数量、取消、重复引用与 END/PAD 冲突。投影后的完整动作分布不等同于未约束 ReMDM 分布，分数不称为完整动作 log probability。
+
+训练和开发集的带噪终点指标统一使用「已知字段复制＋MASK argmax」的 composite completion；原 `denoising_endpoint_*` 与 `endpoint_set_*` 名称保留。它们包含干净标签的部分可见条件，不能冒充自主完整动作准确率。自主生成、正常联合投影、已知字段冲突修复与异常 fallback 分别统计：`projection_count` 计解码次数，`projected_action_count` 计其与独立 composite 字段 argmax 不同的次数，`carry_over_repair_count` 计必须修改已知字段的决策数，`visible_edit_count` 计所改字段总数。正常最少编辑修复不是异常后的替代命令恢复；当前没有该 fallback 分支，成功事件记录 `fallback=False`。无有限合法分数时抛错，由会话保留原历史与随机状态。没有正式训练证据时质量未知。
