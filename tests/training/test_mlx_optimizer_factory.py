@@ -187,7 +187,8 @@ def test_real_policy_embeddings_and_explicit_flow_output_are_adamw_owned() -> No
     assert 'flow.output.weight' in adamw_paths
     assert 'flow.context.weight' in muon_paths
     assert 'event_types.weight' in adamw_paths
-    assert 'flow.operations.weight' in adamw_paths
+    assert 'flow.fixed.weight' in adamw_paths
+    assert 'flow.mask.weight' in adamw_paths
     assert sum(group['parameters'] for group in groups if isinstance(group['parameters'], int)) == sum(
         value.size for value in policy.parameter_arrays().values())
 

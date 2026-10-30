@@ -2,6 +2,8 @@
 
 import mlx.core as mx
 import numpy as np
+import numpy.typing as npt
+import pytest
 
 from policy.mlx_gdn import GDNTrace
 
@@ -32,17 +34,26 @@ def test_packed_chunked_and_padded_histories_match_independent_gradients() -> No
     np.testing.assert_allclose(np.array(gradient[:, 3:8]), np.array(reference), atol=5e-5, rtol=5e-4)
 
 
-def test_full_trajectory_is_causal_matches_incremental_and_array_inputs() -> None:
+@pytest.mark.parametrize('precision', ['fp32', 'bf16'])
+def test_full_trajectory_is_causal_matches_incremental_and_array_inputs(precision: str) -> None:
     from dataclasses import replace
 
     from encoding.arrays import ArraySceneInput
     from encoding.scene_input import SceneInputAdapter
     from policy.mlx_model import RawDecision
+    from policy.mlx_session import generate
     from policy.trace_input import ArrayTraceStep
     from tests.policy.test_mlx_policy import decision, model_for
+    from tests.policy.test_mlx_precision import runtime_options
+    from training.model_setup import configure_model_runtime
+
+    def host(value: mx.array) -> npt.NDArray[np.float32]:
+        return np.asarray(value.astype(mx.float32), dtype=np.float32)
 
     step = decision()
     model = model_for(step)
+    configure_model_runtime(model, runtime_options(precision))
+    absolute, relative = (2e-5, 2e-4) if precision == 'fp32' else (.025, .03)
     scene = SceneInputAdapter().encode(step.observation)
     arrays = ArraySceneInput.from_scene(scene, model.vocabulary)
     archived = ArrayTraceStep(step.space, step.action, step.space.structure, None,
@@ -55,19 +66,25 @@ def test_full_trajectory_is_causal_matches_incremental_and_array_inputs() -> Non
     history = model.commit_action(first, step.action)
     second = model.decision_features(step.observation, step.space, history=history)
     for actual, expected in zip(memory.decisions, (first, second, first), strict=True):
-        np.testing.assert_allclose(np.array(actual.state), np.array(expected.state), atol=2e-5, rtol=2e-4)
-        np.testing.assert_allclose(np.array(actual.scene.objects), np.array(expected.scene.objects), atol=2e-5, rtol=2e-4)
+        np.testing.assert_allclose(host(actual.state), host(expected.state), atol=absolute, rtol=relative)
+        np.testing.assert_allclose(host(actual.scene.objects), host(expected.scene.objects),
+                                   atol=absolute, rtol=relative)
+        actual_action, _, _ = generate(model, actual, mx.random.key(31), sample=False)
+        expected_action, _, _ = generate(model, expected, mx.random.key(31), sample=False)
+        assert actual_action == expected_action
     alternative = next(action for action in step.space.commands if action != step.action)
     changed = model.trajectory_features([(replace(step, action=alternative), step)])
-    np.testing.assert_allclose(np.array(changed.decisions[0].state), np.array(first.state), atol=2e-5, rtol=2e-4)
-    assert not np.allclose(np.array(changed.decisions[1].state), np.array(second.state))
+    np.testing.assert_allclose(host(changed.decisions[0].state), host(first.state),
+                               atol=absolute, rtol=relative)
+    assert not np.allclose(host(changed.decisions[1].state), host(second.state))
     from game.observation import integer
     future = replace(step, observation=replace(step.observation, entities=tuple(
         replace(entity, numbers={**entity.numbers, 'hp': integer(999)})
         if entity.entity_type == 'enemy' else entity for entity in step.observation.entities)))
     prefix = model.trajectory_features([(RawDecision(step.observation, step.space, step.action), future)])
-    np.testing.assert_allclose(np.array(prefix.decisions[0].state), np.array(first.state), atol=2e-5, rtol=2e-4)
-    assert not np.allclose(np.array(prefix.decisions[1].state), np.array(second.state))
+    np.testing.assert_allclose(host(prefix.decisions[0].state), host(first.state),
+                               atol=absolute, rtol=relative)
+    assert not np.allclose(host(prefix.decisions[1].state), host(second.state))
 
 
 def test_trajectory_update_keeps_tail_actions_and_microbatch_denominator() -> None:

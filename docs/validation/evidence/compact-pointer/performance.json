@@ -1,0 +1,1625 @@
+{
+  "date": "2026-10-30",
+  "implementation": "7ba2342",
+  "note": "Training timings precede the inference-only carry-over correction; loss and update math are unchanged. Endpoint diagnostic counts were subsequently corrected.",
+  "source": {
+    "closed_mc_decisions": 444079,
+    "closed_mc_trajectories": 1337,
+    "dataset": "98a03628844902f4e815794373f557a469582039faac11f0845a730c68bb9963",
+    "decisions": 1614145,
+    "sidecar_sha256": "bf8a1859af530b5622f40fa6ea1f4586d9e0dd288a79e27222021eb28945510e",
+    "td_valid": 1606540,
+    "trajectories": 4551,
+    "vocabulary": "ef7375b2c83ce5d0657f05507ed0face7ddca2b77878db5f9b8ecae662ecbce7"
+  },
+  "seed": 42,
+  "initialization_seed": 43,
+  "parameters": {
+    "total_parameters": 21575583,
+    "modules": {
+      "complete_action_encoder": 1361220,
+      "flow_head": 1895040,
+      "history_input_adapters": 1181184,
+      "q_heads_and_action_projection": 1377282,
+      "scene_fields": 162740,
+      "scene_queries_and_structure": 2787972,
+      "trace_gdn": 12613024,
+      "value_head": 197121
+    },
+    "precision_policy": {
+      "backbone_compute": "mlx.core.bfloat16",
+      "ema_accumulation": "float32",
+      "gradient_accumulation": "float32",
+      "optimizer_float_dtypes": [
+        "mlx.core.float32"
+      ],
+      "parameter_dtypes": [
+        "mlx.core.float32"
+      ],
+      "recurrent_memory": "float32",
+      "value_readouts": "float32",
+      "weight_casts": "differentiable_graph_local_no_cache"
+    }
+  },
+  "method": "Existing mlx-native-training/probe.py performance/update/time_updates, compile_mode global, cache_limit_gib 0.5; alternative monkeypatch only pointer_scores.",
+  "cases": [
+    {
+      "case": "long-bc-merged-global",
+      "raw_sha256": "3862aac0b5f7153a5a9c334892b35d5bc275ddfd92362ff07f3b55b164c719a8",
+      "status": "complete",
+      "layout": "merged",
+      "runtime": {
+        "backend": "mlx",
+        "cache_limit_bytes": 536870912,
+        "compile_mode": "global",
+        "compile_modules": [
+          "scene",
+          "trace",
+          "flow"
+        ],
+        "device": "gpu",
+        "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]",
+        "precision": "bf16",
+        "version": "0.32.4"
+      },
+      "config": {
+        "dimension": 192,
+        "flow_beam_width": 32,
+        "flow_dimension": 192,
+        "flow_heads": 8,
+        "flow_layers": 2,
+        "flow_steps": 8,
+        "max_decisions": 32768,
+        "query_layers": 2,
+        "scene_heads": 8,
+        "summary_queries": 4,
+        "trace_dimension": 768,
+        "trace_layers": 1,
+        "trace_loops": 4
+      },
+      "timing": {
+        "cold_in_measured_samples": false,
+        "cold_seconds": 3.2086486670013983,
+        "measured_updates": 2,
+        "samples_seconds": [
+          3.054891666994081,
+          3.0198250420071417
+        ],
+        "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+        "seconds_max": 3.054891666994081,
+        "seconds_median": 3.0373583545006113,
+        "seconds_min": 3.0198250420071417,
+        "steady_samples_seconds": [
+          3.054891666994081,
+          3.0198250420071417
+        ],
+        "steady_seconds_max": 3.054891666994081,
+        "steady_seconds_median": 3.0373583545006113,
+        "steady_seconds_min": 3.0198250420071417,
+        "warmup_updates": 1
+      },
+      "memory": {
+        "device": {
+          "actual_gap_seconds": {
+            "count": 218,
+            "maximum": 0.258593499995186,
+            "mean": 0.013857040711018521,
+            "minimum": 0.00010983399988617748
+          },
+          "final": {
+            "active_bytes": 167274795,
+            "cache_bytes": 536874720
+          },
+          "initial": {
+            "active_bytes": 167288211,
+            "cache_bytes": 536874649
+          },
+          "method": "periodic_mlx_allocator_sampling",
+          "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+          "peak_active_bytes": 1686075179,
+          "peak_is_lower_bound": true,
+          "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+          "requested_interval_ms": 10.0,
+          "sample_count": 219,
+          "sampled_max_bytes": {
+            "active_bytes": 1686075179,
+            "cache_bytes": 601039932
+          },
+          "sampling_errors": {},
+          "status": "complete"
+        },
+        "diagnostic_updates": 1,
+        "included_in_timing": false,
+        "process_rss": {
+          "isolated_update_peak": false,
+          "lifetime_peak_after_bytes": 3288088576,
+          "lifetime_peak_before_bytes": 3288088576,
+          "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+        },
+        "status": "complete"
+      },
+      "memory_after": {
+        "current_rss_bytes": 1310130176,
+        "physical_footprint_bytes": 1954810256
+      },
+      "trajectory_read_seconds": 0.4047329169989098,
+      "updates": 4,
+      "ema_updates": null,
+      "last_details": {
+        "candidate_states": 16476.0,
+        "decisions": 1394.0,
+        "denoising_endpoint_action_accuracy": 0.23601147776183645,
+        "denoising_endpoint_actions": 1394.0,
+        "denoising_endpoint_correct_actions": 329.0,
+        "denoising_endpoint_correct_slots": 2788.0,
+        "denoising_endpoint_slot_accuracy": 0.6657115568290354,
+        "denoising_endpoint_slots": 4188.0,
+        "endpoint_set_count": 0.0,
+        "endpoint_set_f1_count": 0.0,
+        "endpoint_set_precision_count": 0.0,
+        "endpoint_set_recall_count": 0.0,
+        "flow_count": 1394.0,
+        "flow_loss": 1.082995377790979,
+        "flow_sum": 1509.695556640625,
+        "grad_norm": 0.47838351130485535,
+        "q_count": 0.0,
+        "q_loss": 0.0,
+        "scenes": 1394.0,
+        "shared_grad_norm": 0.2916281819343567,
+        "trace_positions": 2787.0,
+        "trajectories": 1.0,
+        "unweighted_flow_loss": 1.082995377790979,
+        "unweighted_flow_sum": 1509.695556640625,
+        "updated": 1.0,
+        "v_count": 0.0,
+        "v_loss": 0.0
+      },
+      "trajectory": {
+        "index": 1289,
+        "run_hash": "48f30ab8014c1539",
+        "seed_hash": "01bffaec653af1807e8fcba287ed47cd7ddff3b5255b8a1de89b244cf6aa510c",
+        "decisions": 1394,
+        "positions": 2787
+      }
+    },
+    {
+      "case": "long-bc-split-global",
+      "raw_sha256": "255694c4143d50a8b26bb6a6b4699c3707c49b06ea59b31e3b43100f6a485865",
+      "status": "complete",
+      "layout": "split",
+      "runtime": {
+        "backend": "mlx",
+        "cache_limit_bytes": 536870912,
+        "compile_mode": "global",
+        "compile_modules": [
+          "scene",
+          "trace",
+          "flow"
+        ],
+        "device": "gpu",
+        "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]",
+        "precision": "bf16",
+        "version": "0.32.4"
+      },
+      "config": {
+        "dimension": 192,
+        "flow_beam_width": 32,
+        "flow_dimension": 192,
+        "flow_heads": 8,
+        "flow_layers": 2,
+        "flow_steps": 8,
+        "max_decisions": 32768,
+        "query_layers": 2,
+        "scene_heads": 8,
+        "summary_queries": 4,
+        "trace_dimension": 768,
+        "trace_layers": 1,
+        "trace_loops": 4
+      },
+      "timing": {
+        "cold_in_measured_samples": false,
+        "cold_seconds": 3.2236151669931132,
+        "measured_updates": 2,
+        "samples_seconds": [
+          3.0209475829906296,
+          3.0265325829968788
+        ],
+        "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+        "seconds_max": 3.0265325829968788,
+        "seconds_median": 3.023740082993754,
+        "seconds_min": 3.0209475829906296,
+        "steady_samples_seconds": [
+          3.0209475829906296,
+          3.0265325829968788
+        ],
+        "steady_seconds_max": 3.0265325829968788,
+        "steady_seconds_median": 3.023740082993754,
+        "steady_seconds_min": 3.0209475829906296,
+        "warmup_updates": 1
+      },
+      "memory": {
+        "device": {
+          "actual_gap_seconds": {
+            "count": 211,
+            "maximum": 0.252042457999778,
+            "mean": 0.013754447668245155,
+            "minimum": 0.00011654199624899775
+          },
+          "final": {
+            "active_bytes": 167235556,
+            "cache_bytes": 537085884
+          },
+          "initial": {
+            "active_bytes": 167236052,
+            "cache_bytes": 538393904
+          },
+          "method": "periodic_mlx_allocator_sampling",
+          "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+          "peak_active_bytes": 1685614395,
+          "peak_is_lower_bound": true,
+          "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+          "requested_interval_ms": 10.0,
+          "sample_count": 212,
+          "sampled_max_bytes": {
+            "active_bytes": 1668157667,
+            "cache_bytes": 599017850
+          },
+          "sampling_errors": {},
+          "status": "complete"
+        },
+        "diagnostic_updates": 1,
+        "included_in_timing": false,
+        "process_rss": {
+          "isolated_update_peak": false,
+          "lifetime_peak_after_bytes": 3597844480,
+          "lifetime_peak_before_bytes": 3597844480,
+          "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+        },
+        "status": "complete"
+      },
+      "memory_after": {
+        "current_rss_bytes": 1285767168,
+        "physical_footprint_bytes": 1959971192
+      },
+      "trajectory_read_seconds": 0.38477783399866894,
+      "updates": 4,
+      "ema_updates": null,
+      "last_details": {
+        "candidate_states": 16476.0,
+        "decisions": 1394.0,
+        "denoising_endpoint_action_accuracy": 0.23529411764705882,
+        "denoising_endpoint_actions": 1394.0,
+        "denoising_endpoint_correct_actions": 328.0,
+        "denoising_endpoint_correct_slots": 2790.0,
+        "denoising_endpoint_slot_accuracy": 0.666189111747851,
+        "denoising_endpoint_slots": 4188.0,
+        "endpoint_set_count": 0.0,
+        "endpoint_set_f1_count": 0.0,
+        "endpoint_set_precision_count": 0.0,
+        "endpoint_set_recall_count": 0.0,
+        "flow_count": 1394.0,
+        "flow_loss": 1.0830025583975968,
+        "flow_sum": 1509.70556640625,
+        "grad_norm": 0.47765204310417175,
+        "q_count": 0.0,
+        "q_loss": 0.0,
+        "scenes": 1394.0,
+        "shared_grad_norm": 0.29054903984069824,
+        "trace_positions": 2787.0,
+        "trajectories": 1.0,
+        "unweighted_flow_loss": 1.0830025583975968,
+        "unweighted_flow_sum": 1509.70556640625,
+        "updated": 1.0,
+        "v_count": 0.0,
+        "v_loss": 0.0
+      },
+      "trajectory": {
+        "index": 1289,
+        "run_hash": "48f30ab8014c1539",
+        "seed_hash": "01bffaec653af1807e8fcba287ed47cd7ddff3b5255b8a1de89b244cf6aa510c",
+        "decisions": 1394,
+        "positions": 2787
+      }
+    },
+    {
+      "case": "long-joint-merged-global",
+      "raw_sha256": "22b65141d8101ca93552b66b2c5ce5dffd1094e4e7c1a367806100808c06c6a5",
+      "status": "complete",
+      "layout": "merged",
+      "runtime": {
+        "backend": "mlx",
+        "cache_limit_bytes": 536870912,
+        "compile_mode": "global",
+        "compile_modules": [
+          "scene",
+          "trace",
+          "flow"
+        ],
+        "device": "gpu",
+        "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]",
+        "precision": "bf16",
+        "version": "0.32.4"
+      },
+      "config": {
+        "dimension": 192,
+        "flow_beam_width": 32,
+        "flow_dimension": 192,
+        "flow_heads": 8,
+        "flow_layers": 2,
+        "flow_steps": 8,
+        "max_decisions": 32768,
+        "query_layers": 2,
+        "scene_heads": 8,
+        "summary_queries": 4,
+        "trace_dimension": 768,
+        "trace_layers": 1,
+        "trace_loops": 4
+      },
+      "timing": {
+        "cold_in_measured_samples": false,
+        "cold_seconds": 3.5891545419872273,
+        "measured_updates": 2,
+        "samples_seconds": [
+          3.5660014580062125,
+          3.4697216249915073
+        ],
+        "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+        "seconds_max": 3.5660014580062125,
+        "seconds_median": 3.51786154149886,
+        "seconds_min": 3.4697216249915073,
+        "steady_samples_seconds": [
+          3.5660014580062125,
+          3.4697216249915073
+        ],
+        "steady_seconds_max": 3.5660014580062125,
+        "steady_seconds_median": 3.51786154149886,
+        "steady_seconds_min": 3.4697216249915073,
+        "warmup_updates": 1
+      },
+      "memory": {
+        "device": {
+          "actual_gap_seconds": {
+            "count": 253,
+            "maximum": 0.24848324999038596,
+            "mean": 0.013659440545460004,
+            "minimum": 0.00012087500363122672
+          },
+          "final": {
+            "active_bytes": 251794150,
+            "cache_bytes": 537169500
+          },
+          "initial": {
+            "active_bytes": 251829674,
+            "cache_bytes": 537264578
+          },
+          "method": "periodic_mlx_allocator_sampling",
+          "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+          "peak_active_bytes": 1783205332,
+          "peak_is_lower_bound": true,
+          "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+          "requested_interval_ms": 10.0,
+          "sample_count": 254,
+          "sampled_max_bytes": {
+            "active_bytes": 1561187214,
+            "cache_bytes": 560579349
+          },
+          "sampling_errors": {},
+          "status": "complete"
+        },
+        "diagnostic_updates": 1,
+        "included_in_timing": false,
+        "process_rss": {
+          "isolated_update_peak": false,
+          "lifetime_peak_after_bytes": 3526803456,
+          "lifetime_peak_before_bytes": 3526803456,
+          "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+        },
+        "status": "complete"
+      },
+      "memory_after": {
+        "current_rss_bytes": 1127841792,
+        "physical_footprint_bytes": 2053196128
+      },
+      "trajectory_read_seconds": 0.403438459004974,
+      "updates": 4,
+      "ema_updates": 4,
+      "last_details": {
+        "candidate_states": 16476.0,
+        "decisions": 1394.0,
+        "denoising_endpoint_action_accuracy": 0.11979913916786226,
+        "denoising_endpoint_actions": 1394.0,
+        "denoising_endpoint_correct_actions": 167.0,
+        "denoising_endpoint_correct_slots": 1970.0,
+        "denoising_endpoint_slot_accuracy": 0.47039159503342887,
+        "denoising_endpoint_slots": 4188.0,
+        "endpoint_set_count": 0.0,
+        "endpoint_set_f1_count": 0.0,
+        "endpoint_set_precision_count": 0.0,
+        "endpoint_set_recall_count": 0.0,
+        "flow_count": 1394.0,
+        "flow_loss": 1.0583113419958303,
+        "flow_sum": 1475.2860107421875,
+        "grad_norm": 21.165111541748047,
+        "q_count": 1394.0,
+        "q_loss": 0.26943383018460815,
+        "q_sum": 375.59075927734375,
+        "scale/length/1/q": -0.4876022751266892,
+        "scale/length/1/v": -0.04003362140140018,
+        "scale/length/2/q": -0.5041613331828935,
+        "scale/length/2/v": -0.08319597383577669,
+        "scale/length/3/q": -0.5068872472742102,
+        "scale/length/3/v": -0.08811684073982658,
+        "scale/length/6/q": -0.4637194275856018,
+        "scale/length/6/v": -0.059706687927246094,
+        "scale/reload/0/q": -0.5028244740993768,
+        "scale/reload/0/v": -0.07905714344259998,
+        "scale/scene/card_reward/q": -0.551709238688151,
+        "scale/scene/card_reward/v": -0.11557944615681966,
+        "scale/scene/card_select/q": -0.5173458119548818,
+        "scale/scene/card_select/v": -0.07968293043671462,
+        "scale/scene/combat_play/q": -0.5036018998150664,
+        "scale/scene/combat_play/v": -0.07205724301545516,
+        "scale/scene/event_choice/q": -0.4173453648885091,
+        "scale/scene/event_choice/v": -0.12750787205166286,
+        "scale/scene/map_select/q": -0.488781389982804,
+        "scale/scene/map_select/v": -0.15387786989626678,
+        "scale/scene/rest_site/q": -0.47504667441050213,
+        "scale/scene/rest_site/v": -0.2048641045888265,
+        "scale/scene/reward_screen/q": -0.4851592341555825,
+        "scale/scene/reward_screen/v": -0.06644792194607892,
+        "scale/scene/shop/q": -0.37635087966918945,
+        "scale/scene/shop/v": -0.3221037917666965,
+        "scenes": 1394.0,
+        "shared_grad_norm": 19.122940063476562,
+        "td_bias": -0.42506721748341103,
+        "td_rmse": 0.44366940214982803,
+        "td_signed_sum": -592.543701171875,
+        "td_squared_sum": 274.39849853515625,
+        "trace_positions": 2787.0,
+        "trajectories": 1.0,
+        "unit_weight_fallback": 0.0,
+        "unweighted_flow_loss": 1.1057135036036136,
+        "unweighted_flow_sum": 1541.3646240234375,
+        "updated": 1.0,
+        "v_count": 1394.0,
+        "v_loss": 0.0041104898904283215,
+        "v_sum": 5.73002290725708,
+        "weight_sum": 1327.7288818359375
+      },
+      "trajectory": {
+        "index": 1289,
+        "run_hash": "48f30ab8014c1539",
+        "seed_hash": "01bffaec653af1807e8fcba287ed47cd7ddff3b5255b8a1de89b244cf6aa510c",
+        "decisions": 1394,
+        "positions": 2787
+      }
+    },
+    {
+      "case": "long-joint-split-global",
+      "raw_sha256": "c023b17773890c79f655165a1ba78eba820fc487a7a23f56a6fc2bf4d7a58808",
+      "status": "complete",
+      "layout": "split",
+      "runtime": {
+        "backend": "mlx",
+        "cache_limit_bytes": 536870912,
+        "compile_mode": "global",
+        "compile_modules": [
+          "scene",
+          "trace",
+          "flow"
+        ],
+        "device": "gpu",
+        "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]",
+        "precision": "bf16",
+        "version": "0.32.4"
+      },
+      "config": {
+        "dimension": 192,
+        "flow_beam_width": 32,
+        "flow_dimension": 192,
+        "flow_heads": 8,
+        "flow_layers": 2,
+        "flow_steps": 8,
+        "max_decisions": 32768,
+        "query_layers": 2,
+        "scene_heads": 8,
+        "summary_queries": 4,
+        "trace_dimension": 768,
+        "trace_layers": 1,
+        "trace_loops": 4
+      },
+      "timing": {
+        "cold_in_measured_samples": false,
+        "cold_seconds": 3.4875786250049714,
+        "measured_updates": 2,
+        "samples_seconds": [
+          3.34618095800397,
+          3.4283667919953587
+        ],
+        "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+        "seconds_max": 3.4283667919953587,
+        "seconds_median": 3.3872738749996643,
+        "seconds_min": 3.34618095800397,
+        "steady_samples_seconds": [
+          3.34618095800397,
+          3.4283667919953587
+        ],
+        "steady_seconds_max": 3.4283667919953587,
+        "steady_seconds_median": 3.3872738749996643,
+        "steady_seconds_min": 3.34618095800397,
+        "warmup_updates": 1
+      },
+      "memory": {
+        "device": {
+          "actual_gap_seconds": {
+            "count": 248,
+            "maximum": 0.2615206659975229,
+            "mean": 0.013610131717747033,
+            "minimum": 0.0001160829997388646
+          },
+          "final": {
+            "active_bytes": 251624347,
+            "cache_bytes": 536969388
+          },
+          "initial": {
+            "active_bytes": 251778803,
+            "cache_bytes": 536896061
+          },
+          "method": "periodic_mlx_allocator_sampling",
+          "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+          "peak_active_bytes": 1782639910,
+          "peak_is_lower_bound": true,
+          "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+          "requested_interval_ms": 10.0,
+          "sample_count": 249,
+          "sampled_max_bytes": {
+            "active_bytes": 1733431846,
+            "cache_bytes": 599920557
+          },
+          "sampling_errors": {},
+          "status": "complete"
+        },
+        "diagnostic_updates": 1,
+        "included_in_timing": false,
+        "process_rss": {
+          "isolated_update_peak": false,
+          "lifetime_peak_after_bytes": 3436445696,
+          "lifetime_peak_before_bytes": 3436445696,
+          "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+        },
+        "status": "complete"
+      },
+      "memory_after": {
+        "current_rss_bytes": 1306574848,
+        "physical_footprint_bytes": 2041219424
+      },
+      "trajectory_read_seconds": 0.3854301670071436,
+      "updates": 4,
+      "ema_updates": 4,
+      "last_details": {
+        "candidate_states": 16476.0,
+        "decisions": 1394.0,
+        "denoising_endpoint_action_accuracy": 0.11979913916786226,
+        "denoising_endpoint_actions": 1394.0,
+        "denoising_endpoint_correct_actions": 167.0,
+        "denoising_endpoint_correct_slots": 1970.0,
+        "denoising_endpoint_slot_accuracy": 0.47039159503342887,
+        "denoising_endpoint_slots": 4188.0,
+        "endpoint_set_count": 0.0,
+        "endpoint_set_f1_count": 0.0,
+        "endpoint_set_precision_count": 0.0,
+        "endpoint_set_recall_count": 0.0,
+        "flow_count": 1394.0,
+        "flow_loss": 1.0576635987378946,
+        "flow_sum": 1474.383056640625,
+        "grad_norm": 21.208112716674805,
+        "q_count": 1394.0,
+        "q_loss": 0.2702341394410756,
+        "q_sum": 376.7063903808594,
+        "scale/length/1/q": -0.4873890644795186,
+        "scale/length/1/v": -0.03926352165840768,
+        "scale/length/2/q": -0.5042247594906831,
+        "scale/length/2/v": -0.0826359479075884,
+        "scale/length/3/q": -0.5068266816191621,
+        "scale/length/3/v": -0.08759625613034426,
+        "scale/length/6/q": -0.4639984965324402,
+        "scale/length/6/v": -0.05480864271521568,
+        "scale/reload/0/q": -0.5028109010015019,
+        "scale/reload/0/v": -0.078479000622436,
+        "scale/scene/card_reward/q": -0.5520498911539714,
+        "scale/scene/card_reward/v": -0.11555689175923665,
+        "scale/scene/card_select/q": -0.5176177251906622,
+        "scale/scene/card_select/v": -0.07922378923527147,
+        "scale/scene/combat_play/q": -0.5034828960031703,
+        "scale/scene/combat_play/v": -0.07136708135190217,
+        "scale/scene/event_choice/q": -0.41894928614298504,
+        "scale/scene/event_choice/v": -0.12694764137268066,
+        "scale/scene/map_select/q": -0.4891646426656972,
+        "scale/scene/map_select/v": -0.15433984217436417,
+        "scale/scene/rest_site/q": -0.47632018725077313,
+        "scale/scene/rest_site/v": -0.20462632179260254,
+        "scale/scene/reward_screen/q": -0.48516348343861254,
+        "scale/scene/reward_screen/v": -0.06610700752161726,
+        "scale/scene/shop/q": -0.376348336537679,
+        "scale/scene/shop/v": -0.3231138388315837,
+        "scenes": 1394.0,
+        "shared_grad_norm": 19.16277313232422,
+        "td_bias": -0.4256284431884415,
+        "td_rmse": 0.4441554876843526,
+        "td_signed_sum": -593.3260498046875,
+        "td_squared_sum": 275.0000915527344,
+        "trace_positions": 2787.0,
+        "trajectories": 1.0,
+        "unit_weight_fallback": 0.0,
+        "unweighted_flow_loss": 1.105728565363836,
+        "unweighted_flow_sum": 1541.3856201171875,
+        "updated": 1.0,
+        "v_count": 1394.0,
+        "v_loss": 0.004092026304138271,
+        "v_sum": 5.70428466796875,
+        "weight_sum": 1326.986572265625
+      },
+      "trajectory": {
+        "index": 1289,
+        "run_hash": "48f30ab8014c1539",
+        "seed_hash": "01bffaec653af1807e8fcba287ed47cd7ddff3b5255b8a1de89b244cf6aa510c",
+        "decisions": 1394,
+        "positions": 2787
+      }
+    },
+    {
+      "case": "short-bc-merged-global",
+      "raw_sha256": "3664518e932e2acd6c8ac74b27cb0fa252c0bafd90fdddf2305fc381cdc3c06c",
+      "status": "complete",
+      "layout": "merged",
+      "runtime": {
+        "backend": "mlx",
+        "cache_limit_bytes": 536870912,
+        "compile_mode": "global",
+        "compile_modules": [
+          "scene",
+          "trace",
+          "flow"
+        ],
+        "device": "gpu",
+        "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]",
+        "precision": "bf16",
+        "version": "0.32.4"
+      },
+      "config": {
+        "dimension": 192,
+        "flow_beam_width": 32,
+        "flow_dimension": 192,
+        "flow_heads": 8,
+        "flow_layers": 2,
+        "flow_steps": 8,
+        "max_decisions": 32768,
+        "query_layers": 2,
+        "scene_heads": 8,
+        "summary_queries": 4,
+        "trace_dimension": 768,
+        "trace_layers": 1,
+        "trace_loops": 4
+      },
+      "timing": {
+        "cold_in_measured_samples": false,
+        "cold_seconds": 1.466716415990959,
+        "measured_updates": 2,
+        "samples_seconds": [
+          0.2078005000075791,
+          0.22274262500286568
+        ],
+        "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+        "seconds_max": 0.22274262500286568,
+        "seconds_median": 0.2152715625052224,
+        "seconds_min": 0.2078005000075791,
+        "steady_samples_seconds": [
+          0.2078005000075791,
+          0.22274262500286568
+        ],
+        "steady_seconds_max": 0.22274262500286568,
+        "steady_seconds_median": 0.2152715625052224,
+        "steady_seconds_min": 0.2078005000075791,
+        "warmup_updates": 1
+      },
+      "memory": {
+        "device": {
+          "actual_gap_seconds": {
+            "count": 18,
+            "maximum": 0.012594374988111667,
+            "mean": 0.011843567165972976,
+            "minimum": 0.005073041989817284
+          },
+          "final": {
+            "active_bytes": 167230282,
+            "cache_bytes": 537064172
+          },
+          "initial": {
+            "active_bytes": 167327362,
+            "cache_bytes": 537033208
+          },
+          "method": "periodic_mlx_allocator_sampling",
+          "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+          "peak_active_bytes": 1347777727,
+          "peak_is_lower_bound": true,
+          "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+          "requested_interval_ms": 10.0,
+          "sample_count": 19,
+          "sampled_max_bytes": {
+            "active_bytes": 1346178688,
+            "cache_bytes": 537064172
+          },
+          "sampling_errors": {},
+          "status": "complete"
+        },
+        "diagnostic_updates": 1,
+        "included_in_timing": false,
+        "process_rss": {
+          "isolated_update_peak": false,
+          "lifetime_peak_after_bytes": 3748151296,
+          "lifetime_peak_before_bytes": 3748151296,
+          "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+        },
+        "status": "complete"
+      },
+      "memory_after": {
+        "current_rss_bytes": 1086799872,
+        "physical_footprint_bytes": 1981188136
+      },
+      "trajectory_read_seconds": 0.017002665990730748,
+      "updates": 4,
+      "ema_updates": null,
+      "last_details": {
+        "candidate_states": 337.0,
+        "decisions": 44.0,
+        "denoising_endpoint_action_accuracy": 0.4772727272727273,
+        "denoising_endpoint_actions": 44.0,
+        "denoising_endpoint_correct_actions": 21.0,
+        "denoising_endpoint_correct_slots": 88.0,
+        "denoising_endpoint_slot_accuracy": 0.6666666666666666,
+        "denoising_endpoint_slots": 132.0,
+        "endpoint_set_count": 0.0,
+        "endpoint_set_f1_count": 0.0,
+        "endpoint_set_precision_count": 0.0,
+        "endpoint_set_recall_count": 0.0,
+        "flow_count": 44.0,
+        "flow_loss": 0.6299358281222257,
+        "flow_sum": 27.71717643737793,
+        "grad_norm": 0.5183279514312744,
+        "q_count": 0.0,
+        "q_loss": 0.0,
+        "scenes": 44.0,
+        "shared_grad_norm": 0.30824610590934753,
+        "trace_positions": 87.0,
+        "trajectories": 1.0,
+        "unweighted_flow_loss": 0.6299358281222257,
+        "unweighted_flow_sum": 27.71717643737793,
+        "updated": 1.0,
+        "v_count": 0.0,
+        "v_loss": 0.0
+      },
+      "trajectory": {
+        "index": 3205,
+        "run_hash": "b42c42c5977a89fc",
+        "seed_hash": "8bcb3037c72e527ef7da955c349de5c148af9573823501aa7b28bfd885e970cd",
+        "decisions": 44,
+        "positions": 87
+      }
+    },
+    {
+      "case": "short-bc-split-global",
+      "raw_sha256": "dad57b0b53ca9ce3a99e57189da5bf45b0db0d38a8a0d9dd35ec81c38a518fcc",
+      "status": "complete",
+      "layout": "split",
+      "runtime": {
+        "backend": "mlx",
+        "cache_limit_bytes": 536870912,
+        "compile_mode": "global",
+        "compile_modules": [
+          "scene",
+          "trace",
+          "flow"
+        ],
+        "device": "gpu",
+        "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]",
+        "precision": "bf16",
+        "version": "0.32.4"
+      },
+      "config": {
+        "dimension": 192,
+        "flow_beam_width": 32,
+        "flow_dimension": 192,
+        "flow_heads": 8,
+        "flow_layers": 2,
+        "flow_steps": 8,
+        "max_decisions": 32768,
+        "query_layers": 2,
+        "scene_heads": 8,
+        "summary_queries": 4,
+        "trace_dimension": 768,
+        "trace_layers": 1,
+        "trace_loops": 4
+      },
+      "timing": {
+        "cold_in_measured_samples": false,
+        "cold_seconds": 0.3198574170091888,
+        "measured_updates": 2,
+        "samples_seconds": [
+          0.2106772500119405,
+          0.21097562501381617
+        ],
+        "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+        "seconds_max": 0.21097562501381617,
+        "seconds_median": 0.21082643751287833,
+        "seconds_min": 0.2106772500119405,
+        "steady_samples_seconds": [
+          0.2106772500119405,
+          0.21097562501381617
+        ],
+        "steady_seconds_max": 0.21097562501381617,
+        "steady_seconds_median": 0.21082643751287833,
+        "steady_seconds_min": 0.2106772500119405,
+        "warmup_updates": 1
+      },
+      "memory": {
+        "device": {
+          "actual_gap_seconds": {
+            "count": 18,
+            "maximum": 0.015422084004967473,
+            "mean": 0.011892849555200277,
+            "minimum": 6.024999311193824e-05
+          },
+          "final": {
+            "active_bytes": 167232930,
+            "cache_bytes": 554264580
+          },
+          "initial": {
+            "active_bytes": 167186762,
+            "cache_bytes": 552505928
+          },
+          "method": "periodic_mlx_allocator_sampling",
+          "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+          "peak_active_bytes": 1065124564,
+          "peak_is_lower_bound": true,
+          "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+          "requested_interval_ms": 10.0,
+          "sample_count": 19,
+          "sampled_max_bytes": {
+            "active_bytes": 941038917,
+            "cache_bytes": 554264580
+          },
+          "sampling_errors": {},
+          "status": "complete"
+        },
+        "diagnostic_updates": 1,
+        "included_in_timing": false,
+        "process_rss": {
+          "isolated_update_peak": false,
+          "lifetime_peak_after_bytes": 3314647040,
+          "lifetime_peak_before_bytes": 3314647040,
+          "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+        },
+        "status": "complete"
+      },
+      "memory_after": {
+        "current_rss_bytes": 1066303488,
+        "physical_footprint_bytes": 1814022112
+      },
+      "trajectory_read_seconds": 0.015245083006448112,
+      "updates": 4,
+      "ema_updates": null,
+      "last_details": {
+        "candidate_states": 337.0,
+        "decisions": 44.0,
+        "denoising_endpoint_action_accuracy": 0.5,
+        "denoising_endpoint_actions": 44.0,
+        "denoising_endpoint_correct_actions": 22.0,
+        "denoising_endpoint_correct_slots": 89.0,
+        "denoising_endpoint_slot_accuracy": 0.6742424242424242,
+        "denoising_endpoint_slots": 132.0,
+        "endpoint_set_count": 0.0,
+        "endpoint_set_f1_count": 0.0,
+        "endpoint_set_precision_count": 0.0,
+        "endpoint_set_recall_count": 0.0,
+        "flow_count": 44.0,
+        "flow_loss": 0.6300034956498579,
+        "flow_sum": 27.72015380859375,
+        "grad_norm": 0.5187919735908508,
+        "q_count": 0.0,
+        "q_loss": 0.0,
+        "scenes": 44.0,
+        "shared_grad_norm": 0.30867698788642883,
+        "trace_positions": 87.0,
+        "trajectories": 1.0,
+        "unweighted_flow_loss": 0.6300034956498579,
+        "unweighted_flow_sum": 27.72015380859375,
+        "updated": 1.0,
+        "v_count": 0.0,
+        "v_loss": 0.0
+      },
+      "trajectory": {
+        "index": 3205,
+        "run_hash": "b42c42c5977a89fc",
+        "seed_hash": "8bcb3037c72e527ef7da955c349de5c148af9573823501aa7b28bfd885e970cd",
+        "decisions": 44,
+        "positions": 87
+      }
+    },
+    {
+      "case": "short-joint-merged-global",
+      "raw_sha256": "9ffc561bf25001c852614bb676d00f4f3176593d8bf5a105b6f2d353e361ad56",
+      "status": "complete",
+      "layout": "merged",
+      "runtime": {
+        "backend": "mlx",
+        "cache_limit_bytes": 536870912,
+        "compile_mode": "global",
+        "compile_modules": [
+          "scene",
+          "trace",
+          "flow"
+        ],
+        "device": "gpu",
+        "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]",
+        "precision": "bf16",
+        "version": "0.32.4"
+      },
+      "config": {
+        "dimension": 192,
+        "flow_beam_width": 32,
+        "flow_dimension": 192,
+        "flow_heads": 8,
+        "flow_layers": 2,
+        "flow_steps": 8,
+        "max_decisions": 32768,
+        "query_layers": 2,
+        "scene_heads": 8,
+        "summary_queries": 4,
+        "trace_dimension": 768,
+        "trace_layers": 1,
+        "trace_loops": 4
+      },
+      "timing": {
+        "cold_in_measured_samples": false,
+        "cold_seconds": 0.38347208299092017,
+        "measured_updates": 2,
+        "samples_seconds": [
+          0.25049741700058803,
+          0.254361291998066
+        ],
+        "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+        "seconds_max": 0.254361291998066,
+        "seconds_median": 0.252429354499327,
+        "seconds_min": 0.25049741700058803,
+        "steady_samples_seconds": [
+          0.25049741700058803,
+          0.254361291998066
+        ],
+        "steady_seconds_max": 0.254361291998066,
+        "steady_seconds_median": 0.252429354499327,
+        "steady_seconds_min": 0.25049741700058803,
+        "warmup_updates": 1
+      },
+      "memory": {
+        "device": {
+          "actual_gap_seconds": {
+            "count": 22,
+            "maximum": 0.01567149999027606,
+            "mean": 0.011598685590963049,
+            "minimum": 6.70420122332871e-05
+          },
+          "final": {
+            "active_bytes": 251666788,
+            "cache_bytes": 536876498
+          },
+          "initial": {
+            "active_bytes": 251619536,
+            "cache_bytes": 536879340
+          },
+          "method": "periodic_mlx_allocator_sampling",
+          "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+          "peak_active_bytes": 1123974232,
+          "peak_is_lower_bound": true,
+          "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+          "requested_interval_ms": 10.0,
+          "sample_count": 23,
+          "sampled_max_bytes": {
+            "active_bytes": 1123974232,
+            "cache_bytes": 536879340
+          },
+          "sampling_errors": {},
+          "status": "complete"
+        },
+        "diagnostic_updates": 1,
+        "included_in_timing": false,
+        "process_rss": {
+          "isolated_update_peak": false,
+          "lifetime_peak_after_bytes": 3791994880,
+          "lifetime_peak_before_bytes": 3791994880,
+          "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+        },
+        "status": "complete"
+      },
+      "memory_after": {
+        "current_rss_bytes": 1111752704,
+        "physical_footprint_bytes": 2039613432
+      },
+      "trajectory_read_seconds": 0.014697375008836389,
+      "updates": 4,
+      "ema_updates": 4,
+      "last_details": {
+        "candidate_states": 337.0,
+        "decisions": 44.0,
+        "denoising_endpoint_action_accuracy": 0.4318181818181818,
+        "denoising_endpoint_actions": 44.0,
+        "denoising_endpoint_correct_actions": 19.0,
+        "denoising_endpoint_correct_slots": 87.0,
+        "denoising_endpoint_slot_accuracy": 0.6590909090909091,
+        "denoising_endpoint_slots": 132.0,
+        "endpoint_set_count": 0.0,
+        "endpoint_set_f1_count": 0.0,
+        "endpoint_set_precision_count": 0.0,
+        "endpoint_set_recall_count": 0.0,
+        "flow_count": 44.0,
+        "flow_loss": 0.612060156735507,
+        "flow_sum": 26.930646896362305,
+        "grad_norm": 13.381566047668457,
+        "q_count": 44.0,
+        "q_loss": 0.12266169894825328,
+        "q_sum": 5.3971147537231445,
+        "scale/length/1/q": -0.3522785504659017,
+        "scale/length/1/v": -0.14112666249275208,
+        "scale/length/2/q": -0.36653272567256806,
+        "scale/length/2/v": -0.054638131972282164,
+        "scale/length/3/q": -0.35210163252694265,
+        "scale/length/3/v": -0.1154511570930481,
+        "scale/reload/0/q": -0.3622930916872891,
+        "scale/reload/0/v": -0.0761068192395297,
+        "scale/scene/card_reward/q": -0.4222521185874939,
+        "scale/scene/card_reward/v": -0.1038571447134018,
+        "scale/scene/combat_play/q": -0.35538686405528674,
+        "scale/scene/combat_play/v": -0.12189274484461005,
+        "scale/scene/event_choice/q": -0.37411304882594515,
+        "scale/scene/event_choice/v": -0.0113180045570646,
+        "scale/scene/map_select/q": -0.3500884373982747,
+        "scale/scene/map_select/v": -0.07762989401817322,
+        "scale/scene/reward_screen/q": -0.35307157039642334,
+        "scale/scene/reward_screen/v": -0.042965203523635864,
+        "scenes": 44.0,
+        "shared_grad_norm": 11.874459266662598,
+        "td_bias": -0.28349932757290924,
+        "td_rmse": 0.29432016963160257,
+        "td_signed_sum": -12.473970413208008,
+        "td_squared_sum": 3.811471939086914,
+        "trace_positions": 87.0,
+        "trajectories": 1.0,
+        "unit_weight_fallback": 0.0,
+        "unweighted_flow_loss": 0.6678041111339222,
+        "unweighted_flow_sum": 29.383380889892578,
+        "updated": 1.0,
+        "v_count": 44.0,
+        "v_loss": 0.002549071711572734,
+        "v_sum": 0.11215915530920029,
+        "weight_sum": 40.79646301269531
+      },
+      "trajectory": {
+        "index": 3205,
+        "run_hash": "b42c42c5977a89fc",
+        "seed_hash": "8bcb3037c72e527ef7da955c349de5c148af9573823501aa7b28bfd885e970cd",
+        "decisions": 44,
+        "positions": 87
+      }
+    },
+    {
+      "case": "short-joint-split-global",
+      "raw_sha256": "ab74899087e254744fbbd57a0e2961c3d65cde886d21c71867545da87ac0af9c",
+      "status": "complete",
+      "layout": "split",
+      "runtime": {
+        "backend": "mlx",
+        "cache_limit_bytes": 536870912,
+        "compile_mode": "global",
+        "compile_modules": [
+          "scene",
+          "trace",
+          "flow"
+        ],
+        "device": "gpu",
+        "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]",
+        "precision": "bf16",
+        "version": "0.32.4"
+      },
+      "config": {
+        "dimension": 192,
+        "flow_beam_width": 32,
+        "flow_dimension": 192,
+        "flow_heads": 8,
+        "flow_layers": 2,
+        "flow_steps": 8,
+        "max_decisions": 32768,
+        "query_layers": 2,
+        "scene_heads": 8,
+        "summary_queries": 4,
+        "trace_dimension": 768,
+        "trace_layers": 1,
+        "trace_loops": 4
+      },
+      "timing": {
+        "cold_in_measured_samples": false,
+        "cold_seconds": 0.3541029579937458,
+        "measured_updates": 2,
+        "samples_seconds": [
+          0.2368591670092428,
+          0.23744029199588113
+        ],
+        "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+        "seconds_max": 0.23744029199588113,
+        "seconds_median": 0.23714972950256197,
+        "seconds_min": 0.2368591670092428,
+        "steady_samples_seconds": [
+          0.2368591670092428,
+          0.23744029199588113
+        ],
+        "steady_seconds_max": 0.23744029199588113,
+        "steady_seconds_median": 0.23714972950256197,
+        "steady_seconds_min": 0.2368591670092428,
+        "warmup_updates": 1
+      },
+      "memory": {
+        "device": {
+          "actual_gap_seconds": {
+            "count": 21,
+            "maximum": 0.0143638750014361,
+            "mean": 0.011502914667029731,
+            "minimum": 6.745800783392042e-05
+          },
+          "final": {
+            "active_bytes": 251682744,
+            "cache_bytes": 536872886
+          },
+          "initial": {
+            "active_bytes": 251647948,
+            "cache_bytes": 536961922
+          },
+          "method": "periodic_mlx_allocator_sampling",
+          "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+          "peak_active_bytes": 1571338623,
+          "peak_is_lower_bound": true,
+          "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+          "requested_interval_ms": 10.0,
+          "sample_count": 22,
+          "sampled_max_bytes": {
+            "active_bytes": 1571338623,
+            "cache_bytes": 537988964
+          },
+          "sampling_errors": {},
+          "status": "complete"
+        },
+        "diagnostic_updates": 1,
+        "included_in_timing": false,
+        "process_rss": {
+          "isolated_update_peak": false,
+          "lifetime_peak_after_bytes": 3790749696,
+          "lifetime_peak_before_bytes": 3790749696,
+          "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+        },
+        "status": "complete"
+      },
+      "memory_after": {
+        "current_rss_bytes": 1109835776,
+        "physical_footprint_bytes": 1889912872
+      },
+      "trajectory_read_seconds": 0.014679999992949888,
+      "updates": 4,
+      "ema_updates": 4,
+      "last_details": {
+        "candidate_states": 337.0,
+        "decisions": 44.0,
+        "denoising_endpoint_action_accuracy": 0.4318181818181818,
+        "denoising_endpoint_actions": 44.0,
+        "denoising_endpoint_correct_actions": 19.0,
+        "denoising_endpoint_correct_slots": 87.0,
+        "denoising_endpoint_slot_accuracy": 0.6590909090909091,
+        "denoising_endpoint_slots": 132.0,
+        "endpoint_set_count": 0.0,
+        "endpoint_set_f1_count": 0.0,
+        "endpoint_set_precision_count": 0.0,
+        "endpoint_set_recall_count": 0.0,
+        "flow_count": 44.0,
+        "flow_loss": 0.6115645928816362,
+        "flow_sum": 26.908842086791992,
+        "grad_norm": 13.407693862915039,
+        "q_count": 44.0,
+        "q_loss": 0.12322964451529762,
+        "q_sum": 5.422104358673096,
+        "scale/length/1/q": -0.353460152943929,
+        "scale/length/1/v": -0.14151935776074728,
+        "scale/length/2/q": -0.3666882053498299,
+        "scale/length/2/v": -0.053568017098211476,
+        "scale/length/3/q": -0.35278245380946566,
+        "scale/length/3/v": -0.1166203362601144,
+        "scale/reload/0/q": -0.36267211220481177,
+        "scale/reload/0/v": -0.07559243657372215,
+        "scale/scene/card_reward/q": -0.4220874309539795,
+        "scale/scene/card_reward/v": -0.10624553263187408,
+        "scale/scene/combat_play/q": -0.35625553131103516,
+        "scale/scene/combat_play/v": -0.122059627012773,
+        "scale/scene/event_choice/q": -0.37404918670654297,
+        "scale/scene/event_choice/v": -0.009351992181369237,
+        "scale/scene/map_select/q": -0.3493486245473226,
+        "scale/scene/map_select/v": -0.07830336193243663,
+        "scale/scene/reward_screen/q": -0.35328227281570435,
+        "scale/scene/reward_screen/v": -0.042167916893959045,
+        "scenes": 44.0,
+        "shared_grad_norm": 11.898578643798828,
+        "td_bias": -0.28446297212080524,
+        "td_rmse": 0.29551107859443987,
+        "td_signed_sum": -12.51637077331543,
+        "td_squared_sum": 3.842379093170166,
+        "trace_positions": 87.0,
+        "trajectories": 1.0,
+        "unit_weight_fallback": 0.0,
+        "unweighted_flow_loss": 0.6677469340237704,
+        "unweighted_flow_sum": 29.3808650970459,
+        "updated": 1.0,
+        "v_count": 44.0,
+        "v_loss": 0.0026292492720213804,
+        "v_sum": 0.11568696796894073,
+        "weight_sum": 40.76104736328125
+      },
+      "trajectory": {
+        "index": 3205,
+        "run_hash": "b42c42c5977a89fc",
+        "seed_hash": "8bcb3037c72e527ef7da955c349de5c148af9573823501aa7b28bfd885e970cd",
+        "decisions": 44,
+        "positions": 87
+      }
+    },
+    {
+      "case": "long-joint-merged-repeat",
+      "raw_sha256": "4a08bf14b908dae4120b33b156678c499fc258b98ffc1107f472adabb9811e9b",
+      "status": "complete",
+      "layout": "merged",
+      "runtime": {
+        "backend": "mlx",
+        "cache_limit_bytes": 536870912,
+        "compile_mode": "global",
+        "compile_modules": [
+          "scene",
+          "trace",
+          "flow"
+        ],
+        "device": "gpu",
+        "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]",
+        "precision": "bf16",
+        "version": "0.32.4"
+      },
+      "config": {
+        "dimension": 192,
+        "flow_beam_width": 32,
+        "flow_dimension": 192,
+        "flow_heads": 8,
+        "flow_layers": 2,
+        "flow_steps": 8,
+        "max_decisions": 32768,
+        "query_layers": 2,
+        "scene_heads": 8,
+        "summary_queries": 4,
+        "trace_dimension": 768,
+        "trace_layers": 1,
+        "trace_loops": 4
+      },
+      "timing": {
+        "cold_in_measured_samples": false,
+        "cold_seconds": 3.671658708000905,
+        "measured_updates": 2,
+        "samples_seconds": [
+          3.585574042008375,
+          3.5048129159986274
+        ],
+        "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+        "seconds_max": 3.585574042008375,
+        "seconds_median": 3.545193479003501,
+        "seconds_min": 3.5048129159986274,
+        "steady_samples_seconds": [
+          3.585574042008375,
+          3.5048129159986274
+        ],
+        "steady_seconds_max": 3.585574042008375,
+        "steady_seconds_median": 3.545193479003501,
+        "steady_seconds_min": 3.5048129159986274,
+        "warmup_updates": 1
+      },
+      "memory": {
+        "device": {
+          "actual_gap_seconds": {
+            "count": 258,
+            "maximum": 0.25364775001071393,
+            "mean": 0.013516914887627218,
+            "minimum": 0.0001263330050278455
+          },
+          "final": {
+            "active_bytes": 251648299,
+            "cache_bytes": 536904507
+          },
+          "initial": {
+            "active_bytes": 251637263,
+            "cache_bytes": 536874206
+          },
+          "method": "periodic_mlx_allocator_sampling",
+          "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+          "peak_active_bytes": 1782671773,
+          "peak_is_lower_bound": true,
+          "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+          "requested_interval_ms": 10.0,
+          "sample_count": 259,
+          "sampled_max_bytes": {
+            "active_bytes": 1672515085,
+            "cache_bytes": 582383508
+          },
+          "sampling_errors": {},
+          "status": "complete"
+        },
+        "diagnostic_updates": 1,
+        "included_in_timing": false,
+        "process_rss": {
+          "isolated_update_peak": false,
+          "lifetime_peak_after_bytes": 3756703744,
+          "lifetime_peak_before_bytes": 3756703744,
+          "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+        },
+        "status": "complete"
+      },
+      "memory_after": {
+        "current_rss_bytes": 1329070080,
+        "physical_footprint_bytes": 2044447096
+      },
+      "trajectory_read_seconds": 0.393364167000982,
+      "updates": 4,
+      "ema_updates": 4,
+      "last_details": {
+        "candidate_states": 16476.0,
+        "decisions": 1394.0,
+        "denoising_endpoint_action_accuracy": 0.11979913916786226,
+        "denoising_endpoint_actions": 1394.0,
+        "denoising_endpoint_correct_actions": 167.0,
+        "denoising_endpoint_correct_slots": 1969.0,
+        "denoising_endpoint_slot_accuracy": 0.470152817574021,
+        "denoising_endpoint_slots": 4188.0,
+        "endpoint_set_count": 0.0,
+        "endpoint_set_f1_count": 0.0,
+        "endpoint_set_precision_count": 0.0,
+        "endpoint_set_recall_count": 0.0,
+        "flow_count": 1394.0,
+        "flow_loss": 1.0580790231012374,
+        "flow_sum": 1474.962158203125,
+        "grad_norm": 21.185651779174805,
+        "q_count": 1394.0,
+        "q_loss": 0.27004715907180327,
+        "q_sum": 376.44573974609375,
+        "scale/length/1/q": -0.48762116303315034,
+        "scale/length/1/v": -0.03988388164623364,
+        "scale/length/2/q": -0.50439453125,
+        "scale/length/2/v": -0.08288247968412807,
+        "scale/length/3/q": -0.5069458343170501,
+        "scale/length/3/v": -0.08780829461066278,
+        "scale/length/6/q": -0.4622851610183716,
+        "scale/length/6/v": -0.056123826652765274,
+        "scale/reload/0/q": -0.5029710197722381,
+        "scale/reload/0/v": -0.07876465412944426,
+        "scale/scene/card_reward/q": -0.5515024820963542,
+        "scale/scene/card_reward/v": -0.1158383846282959,
+        "scale/scene/card_select/q": -0.5176291490988757,
+        "scale/scene/card_select/v": -0.07945426052840299,
+        "scale/scene/combat_play/q": -0.5036795058688104,
+        "scale/scene/combat_play/v": -0.07162888384095713,
+        "scale/scene/event_choice/q": -0.4184303283691406,
+        "scale/scene/event_choice/v": -0.12739400068918863,
+        "scale/scene/map_select/q": -0.4893519774727199,
+        "scale/scene/map_select/v": -0.15435803454855215,
+        "scale/scene/rest_site/q": -0.47603940963745117,
+        "scale/scene/rest_site/v": -0.2051537036895752,
+        "scale/scene/reward_screen/q": -0.4852781657931171,
+        "scale/scene/reward_screen/v": -0.06696468063547642,
+        "scale/scene/shop/q": -0.3781599733564589,
+        "scale/scene/shop/v": -0.3231701585981581,
+        "scenes": 1394.0,
+        "shared_grad_norm": 19.139196395874023,
+        "td_bias": -0.4255047090768472,
+        "td_rmse": 0.4440364874798559,
+        "td_signed_sum": -593.153564453125,
+        "td_squared_sum": 274.8527526855469,
+        "trace_positions": 2787.0,
+        "trajectories": 1.0,
+        "unit_weight_fallback": 0.0,
+        "unweighted_flow_loss": 1.1056897725744261,
+        "unweighted_flow_sum": 1541.33154296875,
+        "updated": 1.0,
+        "v_count": 1394.0,
+        "v_loss": 0.004087073218018629,
+        "v_sum": 5.697380065917969,
+        "weight_sum": 1327.469482421875
+      },
+      "trajectory": {
+        "index": 1289,
+        "run_hash": "48f30ab8014c1539",
+        "seed_hash": "01bffaec653af1807e8fcba287ed47cd7ddff3b5255b8a1de89b244cf6aa510c",
+        "decisions": 1394,
+        "positions": 2787
+      }
+    },
+    {
+      "case": "long-joint-split-repeat",
+      "raw_sha256": "8d20879ccfed975268d1ba52a8eee8fdd7b51827d9e78fbaee23e4e9b4981bc5",
+      "status": "complete",
+      "layout": "split",
+      "runtime": {
+        "backend": "mlx",
+        "cache_limit_bytes": 536870912,
+        "compile_mode": "global",
+        "compile_modules": [
+          "scene",
+          "trace",
+          "flow"
+        ],
+        "device": "gpu",
+        "gdn_kernel": "mlx.core.fast.gated_delta_update[16x128]",
+        "precision": "bf16",
+        "version": "0.32.4"
+      },
+      "config": {
+        "dimension": 192,
+        "flow_beam_width": 32,
+        "flow_dimension": 192,
+        "flow_heads": 8,
+        "flow_layers": 2,
+        "flow_steps": 8,
+        "max_decisions": 32768,
+        "query_layers": 2,
+        "scene_heads": 8,
+        "summary_queries": 4,
+        "trace_dimension": 768,
+        "trace_layers": 1,
+        "trace_loops": 4
+      },
+      "timing": {
+        "cold_in_measured_samples": false,
+        "cold_seconds": 3.687478416992235,
+        "measured_updates": 2,
+        "samples_seconds": [
+          3.5252273749938468,
+          3.6098667920014123
+        ],
+        "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+        "seconds_max": 3.6098667920014123,
+        "seconds_median": 3.5675470834976295,
+        "seconds_min": 3.5252273749938468,
+        "steady_samples_seconds": [
+          3.5252273749938468,
+          3.6098667920014123
+        ],
+        "steady_seconds_max": 3.6098667920014123,
+        "steady_seconds_median": 3.5675470834976295,
+        "steady_seconds_min": 3.5252273749938468,
+        "warmup_updates": 1
+      },
+      "memory": {
+        "device": {
+          "actual_gap_seconds": {
+            "count": 274,
+            "maximum": 0.2709478750039125,
+            "mean": 0.013234377886894343,
+            "minimum": 0.00015679100761190057
+          },
+          "final": {
+            "active_bytes": 251696835,
+            "cache_bytes": 538472206
+          },
+          "initial": {
+            "active_bytes": 251637719,
+            "cache_bytes": 538032918
+          },
+          "method": "periodic_mlx_allocator_sampling",
+          "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+          "peak_active_bytes": 1782770644,
+          "peak_is_lower_bound": true,
+          "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+          "requested_interval_ms": 10.0,
+          "sample_count": 275,
+          "sampled_max_bytes": {
+            "active_bytes": 1584853442,
+            "cache_bytes": 602190167
+          },
+          "sampling_errors": {},
+          "status": "complete"
+        },
+        "diagnostic_updates": 1,
+        "included_in_timing": false,
+        "process_rss": {
+          "isolated_update_peak": false,
+          "lifetime_peak_after_bytes": 3992649728,
+          "lifetime_peak_before_bytes": 3992649728,
+          "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+        },
+        "status": "complete"
+      },
+      "memory_after": {
+        "current_rss_bytes": 1339604992,
+        "physical_footprint_bytes": 2035681656
+      },
+      "trajectory_read_seconds": 0.3968224999989616,
+      "updates": 4,
+      "ema_updates": 4,
+      "last_details": {
+        "candidate_states": 16476.0,
+        "decisions": 1394.0,
+        "denoising_endpoint_action_accuracy": 0.12051649928263988,
+        "denoising_endpoint_actions": 1394.0,
+        "denoising_endpoint_correct_actions": 168.0,
+        "denoising_endpoint_correct_slots": 1971.0,
+        "denoising_endpoint_slot_accuracy": 0.4706303724928367,
+        "denoising_endpoint_slots": 4188.0,
+        "endpoint_set_count": 0.0,
+        "endpoint_set_f1_count": 0.0,
+        "endpoint_set_precision_count": 0.0,
+        "endpoint_set_recall_count": 0.0,
+        "flow_count": 1394.0,
+        "flow_loss": 1.0573033424497849,
+        "flow_sum": 1473.880859375,
+        "grad_norm": 21.23832130432129,
+        "q_count": 1394.0,
+        "q_loss": 0.2709676997049296,
+        "q_sum": 377.7289733886719,
+        "scale/length/1/q": -0.4878900064004434,
+        "scale/length/1/v": -0.03901320792533256,
+        "scale/length/2/q": -0.504519681689907,
+        "scale/length/2/v": -0.08227854167639338,
+        "scale/length/3/q": -0.5071517105940934,
+        "scale/length/3/v": -0.08715028867616759,
+        "scale/length/6/q": -0.4631249010562897,
+        "scale/length/6/v": -0.05160587280988693,
+        "scale/reload/0/q": -0.5031421283738343,
+        "scale/reload/0/v": -0.07810484832807456,
+        "scale/scene/card_reward/q": -0.5520898183186849,
+        "scale/scene/card_reward/v": -0.11574576695760092,
+        "scale/scene/card_select/q": -0.517889557692109,
+        "scale/scene/card_select/v": -0.0787646076666615,
+        "scale/scene/combat_play/q": -0.5038210956370773,
+        "scale/scene/combat_play/v": -0.07103693865347599,
+        "scale/scene/event_choice/q": -0.41865311728583443,
+        "scale/scene/event_choice/v": -0.12676208549075657,
+        "scale/scene/map_select/q": -0.489611293958581,
+        "scale/scene/map_select/v": -0.1536787178205407,
+        "scale/scene/rest_site/q": -0.4768241246541341,
+        "scale/scene/rest_site/v": -0.20425387223561606,
+        "scale/scene/reward_screen/q": -0.4853778790824021,
+        "scale/scene/reward_screen/v": -0.06564184985583342,
+        "scale/scene/shop/q": -0.37845513555738663,
+        "scale/scene/shop/v": -0.32060061560736763,
+        "scenes": 1394.0,
+        "shared_grad_norm": 19.189542770385742,
+        "td_bias": -0.4263362583505201,
+        "td_rmse": 0.4448814672878228,
+        "td_signed_sum": -594.312744140625,
+        "td_squared_sum": 275.8998107910156,
+        "trace_positions": 2787.0,
+        "trajectories": 1.0,
+        "unit_weight_fallback": 0.0,
+        "unweighted_flow_loss": 1.1056721713313755,
+        "unweighted_flow_sum": 1541.3070068359375,
+        "updated": 1.0,
+        "v_count": 1394.0,
+        "v_loss": 0.004118182908855859,
+        "v_sum": 5.740746974945068,
+        "weight_sum": 1326.46826171875
+      },
+      "trajectory": {
+        "index": 1289,
+        "run_hash": "48f30ab8014c1539",
+        "seed_hash": "01bffaec653af1807e8fcba287ed47cd7ddff3b5255b8a1de89b244cf6aa510c",
+        "decisions": 1394,
+        "positions": 2787
+      }
+    }
+  ]
+}
