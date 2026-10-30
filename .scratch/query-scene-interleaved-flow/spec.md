@@ -1,5 +1,9 @@
 # 轻量场景查询、交替历史与结构化 Flow 的 MLX 模型规格
 
+**2026-10-30 当前阶段顺序：** 已完成任务 01–17；新增 [18 — 重构短序列指针去噪动作头](issues/18-compact-pointer-denoiser.md)，之后依次为 [19 — GDN-2 评估](issues/19-evaluate-mlx-gdn2.md)、[20 — MFA 评估](issues/20-evaluate-mlx-mfa.md)。任务 18 包含本次补充规格的完整 Problem Statement、Solution、User Stories、Implementation Decisions、Testing Decisions、Out of Scope 与 Further Notes，作为本规格的一部分；用户已确认测试边界，状态 ready-for-agent，尚未实施。下文旧编号和完成记录保留为历史。
+
+本次补充以任务 18 为准更新动作头：一次历史条件候选编码、短序列双向 SwiGLU Transformer、AdaLN、固定／动态候选指针输出、水晶球工具操作与独立 xy、可重新遮蔽的采样。合并点积为基线，固定／动态两路作为唯一优先执行布局对照。保留有序／未知顺序与已证实无序的完整语义。历史 Action 仍须从未受 Trace 条件化的场景表示批量编码，不能读取用于去噪的历史条件候选表；保持整轨迹训练。该补充取代下文现有 Flow 网络／噪声采样的具体实现选择，不取代公开 IR、因果历史、Q/V、奖励资格及现有训练／验证工作流。实施时再更新 ADR 与当前架构文档，不把提案视为已交付模型。
+
 日期：2026-10-28。完整 MLX 首阶段已实施并完成有界验收，见[资源报告](../../docs/validation/mlx-resources.md)；新增原生训练、混合精度与性能收敛阶段，随后依次评估 GDN-2、MFA。正式训练与游戏质量尚未验证。
 用户已确认测试边界，并要求直接替换被取代的实验结构，不保留融合版或旧动作生成器作为产品内对照。
 
