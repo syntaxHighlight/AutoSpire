@@ -28,7 +28,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if (args.memory_guard_hard_gib
             and args.memory_guard_max_restarts and CHILD_TOKEN_ENV not in os.environ
             and not any((args.status, args.dashboard, args.analyze, args.measure,
-                         args.evaluate, args.inspect, args.dry_run, args.smoke))):
+                         args.evaluate, args.evaluate_games, args.inspect, args.dry_run, args.smoke))):
         command = [sys.executable, '-m', 'cli.train',
                    *(sys.argv[1:] if argv is None else argv)]
         return supervise(command, max_restarts=args.memory_guard_max_restarts)
@@ -41,7 +41,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         from monitoring.tracking import training_dashboard
 
         live_dashboard = args.trackio and args.live_dashboard and not any((
-            args.analyze, args.measure, args.evaluate, args.inspect, args.dry_run, args.smoke,
+            args.analyze, args.measure, args.evaluate, args.evaluate_games, args.inspect,
+            args.dry_run, args.smoke,
         ))
         with training_dashboard(enabled=live_dashboard, project=args.trackio_project,
                                 directory=args.trackio_directory, host=args.dashboard_host,
@@ -144,7 +145,8 @@ def run(args: argparse.Namespace, ui: TrainingUI) -> int | Path:
         return destination
     from training.flow_iql import evaluate_checkpoint, train
 
-    return evaluate_checkpoint(args, inputs, ui) if args.evaluate else train(args, inputs, ui)
+    return (evaluate_checkpoint(args, inputs, ui) if args.evaluate or args.evaluate_games
+            else train(args, inputs, ui))
 
 
 if __name__ == "__main__":

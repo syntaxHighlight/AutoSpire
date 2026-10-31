@@ -185,7 +185,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     modes.add_argument("--status", action="store_true", help="Read saved results without training")
     modes.add_argument("--analyze", action="store_true", help="Report exact model and optimizer sizes")
     modes.add_argument("--measure", action="store_true", help="Measure one full trajectory update")
-    modes.add_argument("--evaluate", action="store_true", help="Evaluate a saved checkpoint in sts2cli")
+    modes.add_argument("--evaluate", action="store_true",
+                       help="Evaluate a saved checkpoint on the offline development set only")
+    modes.add_argument("--evaluate-games", action="store_true",
+                       help="Evaluate a saved checkpoint in native games only")
     modes.add_argument("--dashboard", action="store_true", help="Open the local Trackio dashboard")
     modes.add_argument("--inspect", action="store_true", help="Export the model graph and open Netron")
     modes.add_argument('--dry-run', action='store_true', help='Validate Flow/IQL identities without training')
@@ -262,7 +265,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     if any(not math.isfinite(value) or value < 0 for value in
            (args.q_loss_weight, args.flow_loss_weight)):
         parser.error('Flow and Q loss weights must be finite and nonnegative')
-    if args.smoke and (args.dry_run or args.evaluate):
+    if args.smoke and (args.dry_run or args.evaluate or args.evaluate_games):
         parser.error('--smoke is a training mode')
     if args.measure_warmup < 0:
         parser.error("measure-warmup must be nonnegative")
@@ -270,10 +273,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("measure-steps must be positive")
     if not math.isfinite(args.measure_memory_interval_ms) or args.measure_memory_interval_ms <= 0:
         parser.error("measure-memory-interval-ms must be finite and positive")
-    if args.checkpoint is not None and not args.evaluate:
-        parser.error("--checkpoint is only supported with --evaluate")
+    if args.checkpoint is not None and not (args.evaluate or args.evaluate_games):
+        parser.error("--checkpoint is only supported with --evaluate or --evaluate-games")
     if (resume is not None or args.resume) and any((
-        args.status, args.analyze, args.measure, args.evaluate, args.dashboard, args.inspect,
+        args.status, args.analyze, args.measure, args.evaluate, args.evaluate_games,
+        args.dashboard, args.inspect,
     )):
         parser.error("--resume is only supported when training")
     if args.export_only and not args.inspect:

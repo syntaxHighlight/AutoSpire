@@ -125,14 +125,14 @@ def test_operation_parameters_reject_unrelated_modes(
     assert error.value.code == 2
 
 
-@pytest.mark.parametrize("mode", ["--analyze", "--measure", "--evaluate", "--dashboard", "--inspect"])
+@pytest.mark.parametrize("mode", ["--analyze", "--measure", "--evaluate", "--evaluate-games", "--dashboard", "--inspect"])
 def test_status_is_exclusive(tmp_path: Path, mode: str) -> None:
     with pytest.raises(SystemExit) as error:
         parse_args([*_sets(f"data.dataset={tmp_path}"), "--status", mode])
     assert error.value.code == 2
 
 
-@pytest.mark.parametrize("mode", ["--status", "--analyze", "--measure", "--evaluate",
+@pytest.mark.parametrize("mode", ["--status", "--analyze", "--measure", "--evaluate", "--evaluate-games",
                                   "--dashboard", "--inspect"])
 def test_explicit_empty_resume_still_requires_training(tmp_path: Path, mode: str) -> None:
     with pytest.raises(SystemExit) as error:

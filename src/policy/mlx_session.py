@@ -29,6 +29,7 @@ def generate(model: MLXPolicy, features: DecisionFeatures, key: mx.array, *,
 def generate_batch(model: MLXPolicy, features: Sequence[DecisionFeatures],
                     keys: Sequence[mx.array], *, sample: bool,
                     on_projection: Callable[[ProjectionDiagnostics], None] | None = None,
+                    on_indexed_projection: Callable[[int, ProjectionDiagnostics], None] | None = None,
                     on_iteration: Callable[[int, mx.array], None] | None = None
                     ) -> tuple[list[tuple[str, ...]], list[mx.array], list[mx.array]]:
     """Prepare and solve bounded same-slot-capacity groups, preserving session-owned streams."""
@@ -66,14 +67,26 @@ def generate_batch(model: MLXPolicy, features: Sequence[DecisionFeatures],
             prepared, logits, endpoint_current, group_keys, sample=sample)
         log_scores = prepared.adapter.unpack(packed_log_scores)
         local_scores = prepared.adapter.unpack(packed_scores)
-        visible = np.asarray(prepared.adapter.decode(endpoint_current))
-        if not bool(mx.all(mx.isfinite(mx.exp(log_scores)))):
+        visible_categories = prepared.adapter.decode(endpoint_current)
+        finite = mx.all(mx.isfinite(mx.exp(log_scores)))
+        mx.eval(local_scores, log_scores, visible_categories, group_keys, finite)
+        visible = np.asarray(visible_categories)
+        if not bool(finite):
             raise ProtocolError('MLX Flow endpoint posterior is nonfinite')
         for row, index in enumerate(group):
             layout = features[index].layout
             length, count = len(layout.roles), max(map(len, layout.domains))
+
+            def report_projection(diagnostics: ProjectionDiagnostics) -> None:
+                if on_projection is not None:
+                    on_projection(diagnostics)
+                if on_indexed_projection is not None:
+                    on_indexed_projection(index, diagnostics)
+
             action, _ = layout.project(local_scores[row, :length, :count],
-                beam_width=model.policy_config.flow_beam_width, on_projection=on_projection,
+                beam_width=model.policy_config.flow_beam_width,
+                on_projection=(report_projection if on_projection is not None
+                               or on_indexed_projection is not None else None),
                 visible=tuple(int(value) for value in visible[row, :length]))
             target = mx.array(layout.target(action))
             actions[index] = action

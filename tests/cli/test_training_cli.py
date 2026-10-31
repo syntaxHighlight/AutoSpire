@@ -18,6 +18,49 @@ from training.config import load_config, parse_args, resolved_config
 ROOT = Path(__file__).parents[2]
 
 
+@pytest.mark.parametrize('mode', ['--evaluate', '--evaluate-games'])
+def test_evaluation_modes_accept_checkpoint_and_reject_training_options(mode: str) -> None:
+    args = parse_args([mode, '--checkpoint', 'latest'])
+    assert args.evaluate is (mode == '--evaluate')
+    assert args.evaluate_games is (mode == '--evaluate-games')
+    assert args.checkpoint == Path('latest')
+    for conflicting in ('--resume', '--smoke'):
+        with pytest.raises(SystemExit):
+            parse_args([mode, conflicting])
+
+
+def test_evaluation_modes_are_mutually_exclusive() -> None:
+    with pytest.raises(SystemExit):
+        parse_args(['--evaluate', '--evaluate-games'])
+
+
+@pytest.mark.parametrize('mode', ['--evaluate', '--evaluate-games'])
+def test_evaluation_entry_routes_to_checkpoint_without_training(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    from encoding.vocabulary import Vocabulary
+    from training import flow_iql
+    from training.data import replay
+    from training.data.dataset import TraceDataset
+
+    vocabulary = Vocabulary.from_observations(())
+    inputs = TraceDataset((), (), (), vocabulary, vocabulary.fingerprint())
+    monkeypatch.setattr(replay, 'prepare_trace_inputs', lambda *_args, **_kwargs: inputs)
+    calls: list[bool] = []
+
+    def evaluate(args: argparse.Namespace, prepared: TraceDataset, ui: TrainingUI) -> int:
+        assert prepared is inputs
+        calls.append(args.evaluate_games)
+        return 0
+
+    monkeypatch.setattr(flow_iql, 'evaluate_checkpoint', evaluate)
+    monkeypatch.setattr(flow_iql, 'train', lambda *_args, **_kwargs:
+                        pytest.fail('independent evaluation must not train'))
+    args = parse_args([mode, '--set', f'data.dataset={tmp_path}', '--set', 'data.catalog=""'])
+    assert train.run(args, TrainingUI()) == 0
+    assert calls == [mode == '--evaluate-games']
+
+
 @pytest.mark.parametrize('options', [
     ['--inspect', '--analyze'], ['--inspect', '--resume'], ['--inspect', '--status'],
     ['--export-only'], ['--inspect', '--checkpoint', 'model.pt'],
@@ -277,6 +320,7 @@ def test_live_dashboard_configuration_and_override(tmp_path: Path) -> None:
         '--set', 'logging.live_dashboard=false'], False),
     (['--set', 'logging.trackio=false'], False), (['--set', 'logging.trackio=true', '--analyze'], False),
     (['--set', 'logging.trackio=true', '--measure'], False), (['--set', 'logging.trackio=true', '--evaluate'], False),
+    (['--set', 'logging.trackio=true', '--evaluate-games'], False),
 ])
 def test_training_entry_integrates_dashboard_without_changing_other_modes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: list[str], expected: bool,
@@ -350,7 +394,10 @@ def test_help_works_from_real_entry() -> None:
     assert '--resume' in result.stdout and '--config' in result.stdout
     assert '--set' in result.stdout and '--status' in result.stdout
     assert '--dataset' not in result.stdout
-    assert '--evaluate' in result.stdout and '--eval-enabled' not in result.stdout
+    assert '--evaluate' in result.stdout and '--evaluate-games' in result.stdout
+    help_text = ' '.join(result.stdout.split())
+    assert 'offline development set only' in help_text
+    assert 'native games only' in help_text and '--eval-enabled' not in result.stdout
     assert '--validation-fraction' not in result.stdout and '--split-seed' not in result.stdout
 
 
@@ -412,7 +459,7 @@ def test_status_outside_project_does_not_import_torch_or_start_an_engine(tmp_pat
                    env=dict(os.environ, PYTHONPATH=str(ROOT / 'src')))
 
 
-@pytest.mark.parametrize('mode', [None, '--dry-run', '--smoke', '--evaluate', '--inspect',
+@pytest.mark.parametrize('mode', [None, '--dry-run', '--smoke', '--evaluate', '--evaluate-games', '--inspect',
                                   '--analyze', '--measure', '--status', '--dashboard'])
 def test_memory_supervision_is_only_for_full_flow_training(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str | None,

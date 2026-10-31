@@ -11,7 +11,7 @@ from rich.console import Console
 
 from monitoring.terminal import TrainingUI
 from tests.training.test_evaluation_workflow import setup_evaluation
-from tests.training.test_flow_iql_workflow import _fixture, _JournaledGames
+from tests.training.test_flow_iql_workflow import _fixture
 from training import flow_iql, game_evaluation
 from training.evaluation_workflow import DevelopmentResult, run_checkpoint_evaluation
 from training.flow_iql_learning import FlowIQLModel
@@ -108,13 +108,15 @@ def test_training_and_checkpoint_entrypoints_publish_completed_trajectory_counts
     checkpoint = args.output / 'checkpoints' / 'flow-iql-latest.safetensors'
     saved = checkpoint.read_bytes()
     saved_status = (args.output / 'training-status.json').read_bytes()
-    monkeypatch.setattr(game_evaluation, 'prepare_engine', lambda _args: 'fixture-engine')
-    monkeypatch.setattr(game_evaluation, 'run_games', _JournaledGames().run)
+    monkeypatch.setattr(game_evaluation, 'prepare_engine', lambda _args:
+                        pytest.fail('offline checkpoint evaluation must not prepare an engine'))
+    monkeypatch.setattr(game_evaluation, 'run_games', lambda *_args, **_kwargs:
+                        pytest.fail('offline checkpoint evaluation must not run games'))
     evaluation_ui = ProgressUI()
     assert flow_iql.evaluate_checkpoint(args, inputs, evaluation_ui,
                                         run_hashes=('closed', 'unknown')) == 0
     assert evaluation_ui.development_records() == [
-        ('开发验证 · 轨迹', 1, 0), ('开发验证 · 轨迹', 1, 1)]
+        ('开发验证 · 轨迹', 1, 0), ('开发验证 · 轨迹', 1, 1), ('离线开发验证完成', 1, 0)]
     assert checkpoint.read_bytes() == saved
     assert (args.output / 'training-status.json').read_bytes() == saved_status
 

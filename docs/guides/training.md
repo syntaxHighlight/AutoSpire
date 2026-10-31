@@ -15,8 +15,10 @@ uv run --project . python -m cli.train --config configs/train/flow-iql.yaml --dr
 uv run --project . python -m cli.train --config configs/train/flow-iql.yaml
 # 从最近完整磁盘检查点继续
 uv run --project . python -m cli.train --config configs/train/flow-iql.yaml --resume latest
-# 同一检查点执行开发集与原生游戏验证
+# 仅执行离线开发集验证；不启动原生游戏
 uv run --project . python -m cli.train --config configs/train/flow-iql.yaml --evaluate --checkpoint latest
+# 仅执行原生游戏验证；不运行离线开发集验证
+uv run --project . python -m cli.train --config configs/train/flow-iql.yaml --evaluate-games --checkpoint latest
 # 最长完整轨迹的实际更新资源测量；不保存训练权重
 uv run --project . python -m cli.train --config configs/train/flow-iql.yaml --measure
 ```
@@ -53,7 +55,11 @@ Scene 的字段与关系共用一个原生 VJP 边界，核心 attention 按 off
 
 ## 指标、保存与两种验证
 
-开发集按游戏种子分组留出，原生游戏验证另用与训练来源隔离的种子。每个训练阶段结束后验证开发集，全部阶段完成后按配置验证原生游戏；也可独立运行 `--evaluate`。旧模仿训练器的每轮分段评估选项已移除。
+开发集按游戏种子分组留出，原生游戏验证另用与训练来源隔离的种子。每个训练阶段结束后验证开发集，全部阶段完成后按配置验证原生游戏。独立入口 `--evaluate` 只运行离线开发集验证，要求存在开发集；`--evaluate-games` 只运行原生游戏验证。两者互斥，均支持 `--checkpoint latest` 或指定检查点路径，不会隐含串联另一种验证。`evaluation.enabled` 控制训练结束后的自动游戏验证，不影响这两个显式入口。旧模仿训练器的每轮分段评估选项已移除。
+
+独立验证的身份与状态包含 `mode`（`development` 或 `games`）。各模式分别保存 `checkpoint-development-evaluation.json`／`checkpoint-games-evaluation.json` 和对应的 `development-evaluation-status.json`／`games-evaluation-status.json`；公共 `checkpoint-evaluation.json` 与 `evaluation-status.json` 指向最近一次独立验证。结果仅包含实际执行的验证阶段，独立验证不覆盖训练状态与检查点。
+
+离线验证通过 `evaluation.inference_batch_size` 控制每批 Flow 决策数，按有界批量计算 endpoint 与完整动作生成；历史仍按完整轨迹处理。独立 `--evaluate` 对整个开发集解码，`evaluation.offline_action_limit` 仅限制训练期间的开发诊断预算。端点噪声与动作生成分别使用私有随机流，固定种子下输入不随批量大小改变；这更新了离线验证协议，新旧报告不保证逐项数值相同，报告身份已区分协议版本。批量大小只影响调度，不进入离线报告身份。
 
 训练与验证通过 Trackio 记录指标，沿用同一个看板。默认训练时启动本地看板，也可用同一命令入口的 `--dashboard` 单独打开；`--status` 读取输出目录中已保存的状态。TensorBoard 支持已移除，旧配置需删除 `logging.tensorboard` 字段。日志选项不参与检查点身份，删除该字段后仍可恢复当前 MLX 检查点。
 
@@ -62,7 +68,7 @@ Scene 的字段与关系共用一个原生 VJP 边界，核心 attention 按 off
 判断模型效果时需区分三种指标：
 
 - 训练的带噪 endpoint 准确率复制已知字段，只预测 MASK 字段，统计布局内的全部字段（含 END/PAD，不含额外批次填充）。它来自单次训练前向，没有运行多轮 ReMDM；集合指标仅在存在对应样本时出现。
-- 开发集的 `complete_action_match` 在示范历史条件下实际生成完整动作，再与示范比较，受配置的解码样本数限制。
+- 开发集的 `complete_action_match` 在示范历史条件下实际生成完整动作，再与示范比较；训练时受配置的解码样本数限制，独立 `--evaluate` 解码整个开发集。
 - 原生游戏验证独立记录胜率、进度、超时与引擎错误，用于评估自主游戏表现。
 
 每次成功更新后，System Metrics 的 `compile/` 记录 `python_traces`、`new_python_traces`、`python_trace_seconds` 和 `new_python_trace_seconds`。总量与固定 `scene/trace/flow/global` 分组共 20 项，合计在线模型与 EMA 目标已有 execution report 的计数；关闭编译时为零。累计量覆盖当前保留的编译入口，阶段切换、运行时设置失效或进程恢复后可能下降。增量在阶段准备后取当前更新的前后差值，不含更新外的开发验证。

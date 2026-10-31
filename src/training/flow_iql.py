@@ -100,7 +100,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
         state = load_checkpoint(checkpoint if args.resume == 'latest' else Path(args.resume))
         validate_resume(state, signature, output)
         if state.get('phase') == 'complete':
-            ui.log('Flow/IQL workflow already complete; use --evaluate for a separate game evaluation')
+            ui.log('Flow/IQL workflow already complete; use --evaluate-games for a separate game evaluation')
             return 0
     elif any((output / name).exists() for name in ('model', 'checkpoints', 'flow-iql-report.json')):
         raise ValueError('output already contains training artifacts; choose resume or a new output')
@@ -336,7 +336,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
             elif progress.phase == 'training':
                 recovery = 'Memory supervisor may resume in a fresh process.'
             else:
-                recovery = 'Game evaluation is not automatically retried; resume with --evaluate.'
+                recovery = 'Game evaluation is not automatically retried; resume with --evaluate-games.'
             protection.log(f'{error}; retained complete checkpoint. {recovery}')
             session.outcome = 'interrupted'
             return 130 if ui.stop_requested else MEMORY_RESTART_EXIT

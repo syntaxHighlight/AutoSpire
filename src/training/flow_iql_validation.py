@@ -6,6 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 import mlx.core as mx
+import numpy as np
 
 from monitoring.set_metrics import SetMetrics
 from monitoring.terminal import TrainingUI
@@ -14,7 +15,7 @@ from policy.contracts import schema_fingerprint
 from policy.flow_iql import FlowIQLModel
 from policy.mlx_config import MODEL_VERSION
 from policy.mlx_flow import endpoint_completion, endpoint_loss, training_noise
-from policy.mlx_session import generate
+from policy.mlx_session import generate_batch
 from policy.parameters import parameter_metadata
 from training.data.dataset import TraceDataset
 from training.data.host_batch import validate_batch
@@ -32,7 +33,6 @@ from training.flow_iql_checkpoint import (
 from training.flow_iql_data import bind_data
 from training.flow_iql_learning import BoundData, make_target
 from training.memory_guard import MemoryGuard
-from training.mlx_learning import _observe_endpoint
 from training.model_setup import configure_model_runtime, model_config
 from training.runtime import initialize_runtime
 
@@ -41,7 +41,12 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
              data: BoundData, *, check_memory: Callable[[str], None] | None = None,
              on_progress: Callable[[int], None] | None = None) -> dict[str, object]:
     """Teacher-forced history, private endpoint noise and generated complete actions."""
-    key = mx.random.key(args.seed + 1000000)
+    if type(args.eval_batch_size) is not int or args.eval_batch_size < 1:
+        raise ValueError('development evaluation batch size must be positive')
+    # Per-decision streams are assigned in source order, before shape grouping.
+    # Neither batching nor the generated-action budget changes endpoint noise.
+    endpoint_key = mx.random.key(args.seed + 1000000)
+    generation_key = mx.random.key(args.seed + 2000000)
     groups: dict[str, dict[str, float]] = {}
     endpoint_sets, decoded_sets = SetMetrics(), SetMetrics()
     decoded_count = positions = candidates = candidate_entities = 0
@@ -56,74 +61,105 @@ def evaluate(model: FlowIQLModel, args: argparse.Namespace, inputs: TraceDataset
                 batch = [inputs.trajectories[index]]
                 validate_batch(batch, (certificate,))
                 features = model.features(batch, chunk_size=args.gdn_chunk_size, recompute=False)
-                noises = []
-                for step, decision in zip(features.steps, features.decisions, strict=True):
-                    assert step.action is not None
-                    key, draw = mx.random.split(key)
-                    noises.append(training_noise(decision.layout, step.action, draw))
-                endpoints = model.policy.flow_endpoint_logits_batch(features.decisions,
-                    [noise.categories for noise in noises], [noise.time for noise in noises])
-                losses = mx.stack([endpoint_loss(logits, noise.target, decision.layout,
-                    noisy=noise.categories, time=noise.time)
-                    for logits, noise, decision in zip(endpoints, noises, features.decisions, strict=True)])
-                numbers = mx.stack([losses, model.predict_q(features).minimum.astype(mx.float32),
-                                    model.predict_v(features).astype(mx.float32)])
-                if not bool(mx.all(mx.isfinite(numbers))):
+                values = np.asarray(mx.stack([model.predict_q(features).minimum.astype(mx.float32),
+                                              model.predict_v(features).astype(mx.float32)]))
+                if not np.isfinite(values).all():
                     raise ValueError('nonfinite development Flow/Q/V values')
-                loss_values, qs, vs = ([float(value) for value in numbers[row]] for row in range(3))
+                qs, vs = values.tolist()
                 positions += features.physical_positions
-                for position, (transition, step, decision, endpoint, noise) in enumerate(zip(
-                        certificate.transitions, features.steps, features.decisions, endpoints, noises, strict=True)):
-                    candidates += sum(map(len, decision.layout.domains))
-                    candidate_entities += len(decision.layout.candidate_references)
-                    _observe_endpoint(endpoint_sets, decision.layout, transition.action, endpoint, noise.categories)
-                    generated = None
-                    diagnostics: list[ProjectionDiagnostics] = []
-                    if decoded_count < args.eval_action_limit:
-                        generated, score, key = generate(model.policy, decision, key, sample=False,
-                                                         on_projection=diagnostics.append)
-                        step.space.command(generated, revision=step.space.revision)
-                        if not bool(mx.isfinite(score)):
+                for offset in range(0, len(features.decisions), args.eval_batch_size):
+                    decisions = features.decisions[offset:offset + args.eval_batch_size]
+                    steps = features.steps[offset:offset + args.eval_batch_size]
+                    transitions = certificate.transitions[offset:offset + args.eval_batch_size]
+                    noises = []
+                    for step, decision in zip(steps, decisions, strict=True):
+                        assert step.action is not None
+                        endpoint_key, draw = mx.random.split(endpoint_key)
+                        noises.append(training_noise(decision.layout, step.action, draw))
+                    endpoints = model.policy.flow_endpoint_logits_batch(decisions,
+                        [noise.categories for noise in noises], [noise.time for noise in noises])
+                    losses = mx.stack([endpoint_loss(logits, noise.target, decision.layout,
+                        noisy=noise.categories, time=noise.time)
+                        for logits, noise, decision in zip(endpoints, noises, decisions, strict=True)])
+                    # One host transfer per metric array; no scalar GPU reads in
+                    # the label loop or repeated endpoint reductions per group.
+                    loss_values = np.asarray(losses).tolist()
+                    if not np.isfinite(loss_values).all():
+                        raise ValueError('nonfinite development Flow/Q/V values')
+                    completions = np.asarray(mx.concatenate([endpoint_completion(endpoint, noise.categories)
+                        for endpoint, noise in zip(endpoints, noises, strict=True)])).tolist()
+                    decoded = min(len(decisions), max(0, args.eval_action_limit - decoded_count))
+                    diagnostics: dict[int, ProjectionDiagnostics] = {}
+                    generated: list[tuple[str, ...]] = []
+                    if decoded:
+                        keys = []
+                        for _ in range(decoded):
+                            generation_key, draw = mx.random.split(generation_key)
+                            keys.append(draw)
+                        generated, scores, next_keys = generate_batch(model.policy, decisions[:decoded], keys,
+                            sample=False, on_indexed_projection=diagnostics.__setitem__)
+                        if not np.isfinite(np.asarray(mx.stack(scores))).all():
                             raise ValueError('nonfinite generated complete-action score')
-                        decoded_count += 1
-                        if decision.layout.unordered:
-                            expected, actual = decision.layout.semantics(transition.action), decision.layout.semantics(generated)
-                            decoded_sets.add(frozenset(expected.references), frozenset(actual.references),
-                                expected_cancelled=expected.cancelled, predicted_cancelled=actual.cancelled,
-                                fallback=diagnostics[0].fallback)
-                    labels = ('all', f'scene/{step.array_scene.scene_type}', f'length/{len(transition.action)}',
-                              f'reload/{certificate.metadata.get("source_reload", "unknown")}')
-                    for label in labels:
-                        row = groups.setdefault(label, dict(count=0., flow_sum=0., q_sum=0., v_sum=0.,
-                            decoded=0., correct=0., fallback=0., projected=0., repairs=0., visible_edits=0., td_count=0., td_sum=0., td_squared_sum=0.,
-                            endpoint_slots=0., endpoint_correct_slots=0., endpoint_actions=0., endpoint_correct_actions=0.))
-                        row['count'] += 1
-                        row['flow_sum'] += loss_values[position]
-                        row['q_sum'] += qs[position]
-                        row['v_sum'] += vs[position]
-                        correct_slots = endpoint_completion(endpoint, noise.categories) == noise.target
-                        row['endpoint_slots'] += len(decision.layout.roles)
-                        row['endpoint_correct_slots'] += int(correct_slots.sum())
-                        row['endpoint_actions'] += 1
-                        row['endpoint_correct_actions'] += int(mx.all(correct_slots))
-                        if transition.td_valid:
-                            assert transition.reward is not None
-                            bootstrap = (0. if transition.terminated else
-                                         vs[transition.next_index] if transition.next_index is not None else None)
-                            if bootstrap is None:
-                                raise ValueError('qualified development transition lacks a successor')
-                            residual = qs[position] - transition.reward - args.iql_gamma * bootstrap
-                            row['td_count'] += 1
-                            row['td_sum'] += residual
-                            row['td_squared_sum'] += residual * residual
-                        if generated is not None:
-                            row['decoded'] += 1
-                            row['projected'] += diagnostics[0].projected
-                            row['fallback'] += diagnostics[0].fallback
-                            row['repairs'] += int(diagnostics[0].visible_edits > 0)
-                            row['visible_edits'] += diagnostics[0].visible_edits
-                            row['correct'] += decision.layout.semantics(generated) == decision.layout.semantics(transition.action)
-                del features, endpoints, noises, numbers, losses, batch, step, decision, endpoint, noise, correct_slots
+                        del keys, scores, next_keys
+                        decoded_count += decoded
+                    slot_offset = 0
+                    for local, (transition, step, decision) in enumerate(zip(
+                            transitions, steps, decisions, strict=True)):
+                        position = offset + local
+                        layout = decision.layout
+                        candidates += sum(map(len, layout.domains))
+                        candidate_entities += len(layout.candidate_references)
+                        states = completions[slot_offset:slot_offset + len(layout.roles)]
+                        slot_offset += len(layout.roles)
+                        correct_slots = sum(actual == target for actual, target in zip(
+                            states, layout.target(transition.action), strict=True))
+                        if layout.unordered:
+                            expected = layout.semantics(transition.action)
+                            endpoint_sets.add(frozenset(expected.references), frozenset(
+                                ref for ref, selected in zip(layout.candidate_references, states[1:], strict=True)
+                                if selected), expected_cancelled=expected.cancelled, predicted_cancelled=states[0] == 1)
+                        action = generated[local] if local < decoded else None
+                        if action is not None:
+                            step.space.command(action, revision=step.space.revision)
+                            diagnostic = diagnostics[local]
+                            if layout.unordered:
+                                expected, actual = layout.semantics(transition.action), layout.semantics(action)
+                                decoded_sets.add(frozenset(expected.references), frozenset(actual.references),
+                                    expected_cancelled=expected.cancelled, predicted_cancelled=actual.cancelled,
+                                    fallback=diagnostic.fallback)
+                        labels = ('all', f'scene/{step.array_scene.scene_type}', f'length/{len(transition.action)}',
+                                  f'reload/{certificate.metadata.get("source_reload", "unknown")}')
+                        for label in labels:
+                            row = groups.setdefault(label, dict(count=0., flow_sum=0., q_sum=0., v_sum=0.,
+                                decoded=0., correct=0., fallback=0., projected=0., repairs=0., visible_edits=0., td_count=0., td_sum=0., td_squared_sum=0.,
+                                endpoint_slots=0., endpoint_correct_slots=0., endpoint_actions=0., endpoint_correct_actions=0.))
+                            row['count'] += 1
+                            row['flow_sum'] += loss_values[local]
+                            row['q_sum'] += qs[position]
+                            row['v_sum'] += vs[position]
+                            row['endpoint_slots'] += len(layout.roles)
+                            row['endpoint_correct_slots'] += correct_slots
+                            row['endpoint_actions'] += 1
+                            row['endpoint_correct_actions'] += int(correct_slots == len(layout.roles))
+                            if transition.td_valid:
+                                assert transition.reward is not None
+                                bootstrap = (0. if transition.terminated else
+                                             vs[transition.next_index] if transition.next_index is not None else None)
+                                if bootstrap is None:
+                                    raise ValueError('qualified development transition lacks a successor')
+                                residual = qs[position] - transition.reward - args.iql_gamma * bootstrap
+                                row['td_count'] += 1
+                                row['td_sum'] += residual
+                                row['td_squared_sum'] += residual * residual
+                            if action is not None:
+                                row['decoded'] += 1
+                                row['projected'] += diagnostic.projected
+                                row['fallback'] += diagnostic.fallback
+                                row['repairs'] += int(diagnostic.visible_edits > 0)
+                                row['visible_edits'] += diagnostic.visible_edits
+                                row['correct'] += layout.semantics(action) == layout.semantics(transition.action)
+                    del decisions, steps, transitions, endpoints, noises, losses, step, decision
+                del features, batch
                 if check_memory is not None:
                     check_memory('after_development_trajectory')
                 if on_progress is not None:
@@ -187,7 +223,7 @@ def development_result(report: dict[str, object], *, trained_values: bool) -> De
 def evaluate_checkpoint(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                         memory_guard: MemoryGuard | None = None,
                         run_hashes: Sequence[str] | None = None) -> int:
-    """Restore Flow-specific state, then use the common two-part evaluation workflow."""
+    """Restore checkpoint identity and run the requested evaluation mode."""
     from training.memory_protection import MemoryProtection
 
     path = (args.output / 'checkpoints' / CHECKPOINT_NAME
@@ -218,7 +254,7 @@ def evaluate_checkpoint(args: argparse.Namespace, inputs: TraceDataset, ui: Trai
     trained_values = stage_index > 1 or (stage == 'mc' and bool(state['epoch'] or state['update_index']))
     model.set_stage(stage if stage in STAGES else 'joint')
     target = None
-    if stage_index >= 2:
+    if stage_index >= 2 and not args.evaluate_games:
         target = make_target(model, args)
         configure_model_runtime(target.target, args)
         saved_target = _mapping(state['ema'])
@@ -231,7 +267,8 @@ def evaluate_checkpoint(args: argparse.Namespace, inputs: TraceDataset, ui: Trai
     def check_memory(boundary: str) -> None:
         protection.check(step, boundary)
 
-    data = bind_data(args, inputs, run_hashes=run_hashes) if inputs.validation else None
+    data = (bind_data(args, inputs, run_hashes=run_hashes)
+            if inputs.validation and not args.evaluate_games else None)
     evaluation_args = argparse.Namespace(**vars(args))
     # Independent verification follows the legacy full-development-set contract.
     # The configured limit remains a training-time diagnostic budget.
@@ -246,8 +283,9 @@ def evaluate_checkpoint(args: argparse.Namespace, inputs: TraceDataset, ui: Trai
 
     return run_checkpoint_evaluation(
         evaluation_args, ui, policy=model.policy, checkpoint=Path(path), global_step=step, epoch=epoch,
+        mode='games' if args.evaluate_games else 'development',
         development=development if data is not None else None, check_memory=check_memory,
-        development_binding=dict(dataset=inputs.fingerprint, validation=inputs.validation,
-                                 sidecar=data.sidecar_identity if data is not None else None),
+        development_binding=(dict(dataset=inputs.fingerprint, validation=inputs.validation,
+                                  sidecar=data.sidecar_identity) if data is not None else None),
         total_parameters=_integer(parameters['total_parameters']), parameter_details=parameters,
         development_total=len(inputs.validation))

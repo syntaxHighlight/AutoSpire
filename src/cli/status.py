@@ -38,7 +38,9 @@ def report(output: Path) -> str:
                                ('trajectories', '轨迹数'), ('candidate_states', '候选状态数')):
                 if key in latest_update:
                     lines.append(f"{label}：{_metric(latest_update[key])}")
-        independent = read_json(output / 'checkpoint-evaluation.json')
+        independent = read_json(output / 'checkpoint-games-evaluation.json')
+        if not independent:
+            independent = read_json(output / 'checkpoint-evaluation.json')
         game_evaluation = independent.get('games') if independent else None
         if not isinstance(game_evaluation, dict):
             game_evaluation = read_json(output / 'flow-iql-evaluation.json')

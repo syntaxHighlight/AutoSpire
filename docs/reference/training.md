@@ -4,7 +4,7 @@
 
 ## 命令行配置覆盖
 
-同一命令入口支持 `--analyze`、`--measure`、`--dry-run`、`--inspect`、`--evaluate`、`--resume` 和 `--checkpoint`。模型及训练设置写在 YAML 中，也可重复传入 `--set canonical.path=value` 覆盖；同一路径取最后一项，值按 YAML 类型校验。
+同一命令入口支持 `--analyze`、`--measure`、`--dry-run`、`--inspect`、`--evaluate`、`--evaluate-games`、`--resume` 和 `--checkpoint`。`--evaluate` 仅执行离线开发集验证，`--evaluate-games` 仅执行原生游戏验证，两者互斥。模型及训练设置写在 YAML 中，也可重复传入 `--set canonical.path=value` 覆盖；同一路径取最后一项，值按 YAML 类型校验。
 
 ```sh
 uv run --project . python -m cli.train --config configs/train/flow-iql.yaml \
