@@ -1,0 +1,494 @@
+{
+  "fixture": "existing protocol characters/Silent",
+  "initial_baseline": {
+    "cases": {
+      "1": {
+        "cold_seconds": 0.09126237500458956,
+        "median_seconds": 0.017879333507153206,
+        "steady_seconds": [
+          0.020994124992284924,
+          0.014764542022021487
+        ]
+      },
+      "32": {
+        "cold_seconds": 0.25970749999396503,
+        "median_seconds": 0.0681090834987117,
+        "steady_seconds": [
+          0.06954466699971817,
+          0.06667349999770522
+        ]
+      },
+      "8": {
+        "cold_seconds": 0.26309941700310446,
+        "median_seconds": 0.030029229004867375,
+        "steady_seconds": [
+          0.03361512499395758,
+          0.02644333301577717
+        ]
+      }
+    },
+    "compilation": {
+      "cache": "process-local MLX compiled callables; no disk cache",
+      "kernels": [
+        {
+          "calls": 9,
+          "method": "scene_core/forward",
+          "scope": "scene",
+          "trace_seconds": 0.00173312405240722,
+          "traces": 3
+        },
+        {
+          "calls": 9,
+          "method": "online_arrays",
+          "scope": "global",
+          "trace_seconds": 0.007522458035964519,
+          "traces": 3
+        },
+        {
+          "calls": 9,
+          "method": "commit_actions_arrays",
+          "scope": "global",
+          "trace_seconds": 0.001337875030003488,
+          "traces": 3
+        }
+      ],
+      "mode": "global",
+      "modules": [
+        "flow",
+        "scene",
+        "trace"
+      ],
+      "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+    },
+    "fixture": "characters/Silent",
+    "model_version": "query-scene-compact-pointer-mlx-v3",
+    "scope": "PolicySession.act_batch, fresh histories, full model, BF16, 8 rounds"
+  },
+  "regression_before_fix": {
+    "cases": {
+      "1": {
+        "cold_seconds": 0.1389510419976432,
+        "median_seconds": 0.01591412498964928,
+        "steady_seconds": [
+          0.016387042007409036,
+          0.015441207971889526
+        ]
+      },
+      "32": {
+        "cold_seconds": 0.2284015829791315,
+        "median_seconds": 0.2209864375035977,
+        "steady_seconds": [
+          0.2216709170024842,
+          0.2203019580047112
+        ]
+      },
+      "8": {
+        "cold_seconds": 0.06877100002020597,
+        "median_seconds": 0.0633419999940088,
+        "steady_seconds": [
+          0.06313037499785423,
+          0.06355362499016337
+        ]
+      }
+    },
+    "compilation": {
+      "cache": "process-local MLX compiled callables; no disk cache",
+      "kernels": [
+        {
+          "calls": 9,
+          "method": "scene_core/forward",
+          "scope": "scene",
+          "trace_seconds": 0.0014635830011684448,
+          "traces": 3
+        },
+        {
+          "calls": 9,
+          "method": "online_history_arrays",
+          "scope": "global",
+          "trace_seconds": 0.0010519169736653566,
+          "traces": 3
+        },
+        {
+          "calls": 123,
+          "method": "prepare_arrays",
+          "scope": "global",
+          "trace_seconds": 5.529201007448137e-05,
+          "traces": 1
+        },
+        {
+          "calls": 984,
+          "method": "endpoint_arrays",
+          "scope": "global",
+          "trace_seconds": 0.0001303750032093376,
+          "traces": 1
+        },
+        {
+          "calls": 9,
+          "method": "commit_actions_arrays",
+          "scope": "global",
+          "trace_seconds": 0.0013884569925721735,
+          "traces": 3
+        }
+      ],
+      "mode": "global",
+      "modules": [
+        "flow",
+        "scene",
+        "trace"
+      ],
+      "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+    },
+    "fixture": "characters/Silent",
+    "model_version": "query-scene-packed-flow-mlx-v4",
+    "scope": "PolicySession.act_batch, fresh histories, full model, BF16, 8 rounds"
+  },
+  "repeats": {
+    "baseline-a": {
+      "cases": {
+        "1": {
+          "cold_seconds": 0.08828304198686965,
+          "median_seconds": 0.016258021001704037,
+          "steady_seconds": [
+            0.017403333011316136,
+            0.01684675001888536,
+            0.01881254100590013,
+            0.015669291984522715,
+            0.015254625002853572,
+            0.01400774999638088
+          ]
+        },
+        "32": {
+          "cold_seconds": 0.102332208014559,
+          "median_seconds": 0.06839570849842858,
+          "steady_seconds": [
+            0.06679416701081209,
+            0.06857654199120589,
+            0.06878475000848994,
+            0.06907366702216677,
+            0.06769024999812245,
+            0.06821487500565127
+          ]
+        },
+        "8": {
+          "cold_seconds": 0.04749129101401195,
+          "median_seconds": 0.02785606202087365,
+          "steady_seconds": [
+            0.028338292002445087,
+            0.028049249987816438,
+            0.0274555420037359,
+            0.02772766601992771,
+            0.02798445802181959,
+            0.02715983401867561
+          ]
+        }
+      },
+      "compilation": {
+        "cache": "process-local MLX compiled callables; no disk cache",
+        "kernels": [
+          {
+            "calls": 21,
+            "method": "scene_core/forward",
+            "scope": "scene",
+            "trace_seconds": 0.0016115839825943112,
+            "traces": 3
+          },
+          {
+            "calls": 21,
+            "method": "online_arrays",
+            "scope": "global",
+            "trace_seconds": 0.008161333971656859,
+            "traces": 3
+          },
+          {
+            "calls": 21,
+            "method": "commit_actions_arrays",
+            "scope": "global",
+            "trace_seconds": 0.001260665972949937,
+            "traces": 3
+          }
+        ],
+        "mode": "global",
+        "modules": [
+          "flow",
+          "scene",
+          "trace"
+        ],
+        "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+      },
+      "fixture": "characters/Silent",
+      "model_version": "query-scene-compact-pointer-mlx-v3",
+      "scope": "PolicySession.act_batch, fresh histories, full model, BF16, 8 rounds"
+    },
+    "baseline-b": {
+      "cases": {
+        "1": {
+          "cold_seconds": 0.02617508399998769,
+          "median_seconds": 0.013920625016908161,
+          "steady_seconds": [
+            0.013956417009467259,
+            0.014287833007983863,
+            0.013518082996597514,
+            0.013884833024349064,
+            0.013065790990367532,
+            0.016702291992260143
+          ]
+        },
+        "32": {
+          "cold_seconds": 0.14679504101513885,
+          "median_seconds": 0.0666646665049484,
+          "steady_seconds": [
+            0.06739429099252447,
+            0.06605933301034383,
+            0.06563533298322,
+            0.06769533301121555,
+            0.06583045798470266,
+            0.06726999999955297
+          ]
+        },
+        "8": {
+          "cold_seconds": 0.04096287497668527,
+          "median_seconds": 0.026225041481666267,
+          "steady_seconds": [
+            0.027081417007138953,
+            0.027382415981264785,
+            0.026102290983544663,
+            0.02634779197978787,
+            0.026088542013894767,
+            0.025321209017420188
+          ]
+        }
+      },
+      "compilation": {
+        "cache": "process-local MLX compiled callables; no disk cache",
+        "kernels": [
+          {
+            "calls": 21,
+            "method": "scene_core/forward",
+            "scope": "scene",
+            "trace_seconds": 0.0015009580238256603,
+            "traces": 3
+          },
+          {
+            "calls": 21,
+            "method": "online_arrays",
+            "scope": "global",
+            "trace_seconds": 0.0076857930107507855,
+            "traces": 3
+          },
+          {
+            "calls": 21,
+            "method": "commit_actions_arrays",
+            "scope": "global",
+            "trace_seconds": 0.0012222900404594839,
+            "traces": 3
+          }
+        ],
+        "mode": "global",
+        "modules": [
+          "flow",
+          "scene",
+          "trace"
+        ],
+        "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+      },
+      "fixture": "characters/Silent",
+      "model_version": "query-scene-compact-pointer-mlx-v3",
+      "scope": "PolicySession.act_batch, fresh histories, full model, BF16, 8 rounds"
+    },
+    "grouped-a": {
+      "cases": {
+        "1": {
+          "cold_seconds": 0.07400016600149684,
+          "median_seconds": 0.01485675000003539,
+          "steady_seconds": [
+            0.01869950001128018,
+            0.015253290999680758,
+            0.014935499988496304,
+            0.014524457976222038,
+            0.014472707989625633,
+            0.014778000011574477
+          ]
+        },
+        "32": {
+          "cold_seconds": 0.08281183301005512,
+          "median_seconds": 0.07105056299769785,
+          "steady_seconds": [
+            0.06985616698511876,
+            0.06598162499722093,
+            0.06559083398315124,
+            0.07342412497382611,
+            0.07225170798483305,
+            0.07224495901027694
+          ]
+        },
+        "8": {
+          "cold_seconds": 0.037671291996957734,
+          "median_seconds": 0.02609283350466285,
+          "steady_seconds": [
+            0.02680412499466911,
+            0.026345334015786648,
+            0.02539516700198874,
+            0.025116958015132695,
+            0.02584033299353905,
+            0.027196542010642588
+          ]
+        }
+      },
+      "compilation": {
+        "cache": "process-local MLX compiled callables; no disk cache",
+        "kernels": [
+          {
+            "calls": 21,
+            "method": "scene_core/forward",
+            "scope": "scene",
+            "trace_seconds": 0.0016697919927537441,
+            "traces": 3
+          },
+          {
+            "calls": 21,
+            "method": "online_history_arrays",
+            "scope": "global",
+            "trace_seconds": 0.0011019580124411732,
+            "traces": 3
+          },
+          {
+            "calls": 21,
+            "method": "prepare_arrays",
+            "scope": "global",
+            "trace_seconds": 0.0002100429846905172,
+            "traces": 3
+          },
+          {
+            "calls": 168,
+            "method": "generation_step_arrays",
+            "scope": "global",
+            "trace_seconds": 0.0007113330066204071,
+            "traces": 3
+          },
+          {
+            "calls": 21,
+            "method": "finish_generation_arrays",
+            "scope": "global",
+            "trace_seconds": 0.0002717910392675549,
+            "traces": 3
+          },
+          {
+            "calls": 21,
+            "method": "commit_actions_arrays",
+            "scope": "global",
+            "trace_seconds": 0.001428333023795858,
+            "traces": 3
+          }
+        ],
+        "mode": "global",
+        "modules": [
+          "flow",
+          "scene",
+          "trace"
+        ],
+        "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+      },
+      "fixture": "characters/Silent",
+      "model_version": "query-scene-packed-flow-mlx-v4",
+      "scope": "PolicySession.act_batch, fresh histories, full model, BF16, 8 rounds"
+    },
+    "grouped-b": {
+      "cases": {
+        "1": {
+          "cold_seconds": 0.023546209005871788,
+          "median_seconds": 0.014179478996084072,
+          "steady_seconds": [
+            0.014551500004017726,
+            0.014102415996603668,
+            0.014549874991644174,
+            0.014072208985453472,
+            0.013972874992759898,
+            0.014256541995564476
+          ]
+        },
+        "32": {
+          "cold_seconds": 0.133907209004974,
+          "median_seconds": 0.06572677099029534,
+          "steady_seconds": [
+            0.06603962497320026,
+            0.0679927910096012,
+            0.0671553340216633,
+            0.06493570801103488,
+            0.06516233400907367,
+            0.06541391700739041
+          ]
+        },
+        "8": {
+          "cold_seconds": 0.03563912498066202,
+          "median_seconds": 0.026040520999231376,
+          "steady_seconds": [
+            0.026074499997776,
+            0.026432999991811812,
+            0.025275416002841666,
+            0.02600654200068675,
+            0.026184749993262812,
+            0.025361707987030968
+          ]
+        }
+      },
+      "compilation": {
+        "cache": "process-local MLX compiled callables; no disk cache",
+        "kernels": [
+          {
+            "calls": 21,
+            "method": "scene_core/forward",
+            "scope": "scene",
+            "trace_seconds": 0.0016296669782605022,
+            "traces": 3
+          },
+          {
+            "calls": 21,
+            "method": "online_history_arrays",
+            "scope": "global",
+            "trace_seconds": 0.001059833011822775,
+            "traces": 3
+          },
+          {
+            "calls": 21,
+            "method": "prepare_arrays",
+            "scope": "global",
+            "trace_seconds": 0.00018304094555787742,
+            "traces": 3
+          },
+          {
+            "calls": 168,
+            "method": "generation_step_arrays",
+            "scope": "global",
+            "trace_seconds": 0.0006550830148626119,
+            "traces": 3
+          },
+          {
+            "calls": 21,
+            "method": "finish_generation_arrays",
+            "scope": "global",
+            "trace_seconds": 0.00024399897665716708,
+            "traces": 3
+          },
+          {
+            "calls": 21,
+            "method": "commit_actions_arrays",
+            "scope": "global",
+            "trace_seconds": 0.0013697490212507546,
+            "traces": 3
+          }
+        ],
+        "mode": "global",
+        "modules": [
+          "flow",
+          "scene",
+          "trace"
+        ],
+        "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+      },
+      "fixture": "characters/Silent",
+      "model_version": "query-scene-packed-flow-mlx-v4",
+      "scope": "PolicySession.act_batch, fresh histories, full model, BF16, 8 rounds"
+    }
+  },
+  "scope": "PolicySession.act_batch, full model BF16, 8 rounds, fresh histories"
+}

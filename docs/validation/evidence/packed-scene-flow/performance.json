@@ -1,0 +1,1543 @@
+{
+  "baseline_commit": "20476e1",
+  "cache_limit_gib": 0.5,
+  "candidate_commit": "4fc9eed",
+  "cases": [
+    {
+      "baseline": {
+        "config": {
+          "dimension": 192,
+          "flow_beam_width": 32,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "max_decisions": 32768,
+          "query_layers": 2,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4
+        },
+        "memory": {
+          "device": {
+            "actual_gap_seconds": {
+              "count": 18,
+              "maximum": 0.013259958010166883,
+              "mean": 0.011817787054395821,
+              "minimum": 0.007931416999781504
+            },
+            "final": {
+              "active_bytes": 167308202,
+              "cache_bytes": 536953659
+            },
+            "initial": {
+              "active_bytes": 167195842,
+              "cache_bytes": 536908297
+            },
+            "method": "periodic_mlx_allocator_sampling",
+            "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+            "peak_active_bytes": 1002290960,
+            "peak_is_lower_bound": true,
+            "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+            "requested_interval_ms": 10.0,
+            "sample_count": 19,
+            "sampled_max_bytes": {
+              "active_bytes": 1002290960,
+              "cache_bytes": 536953659
+            },
+            "sampling_errors": {},
+            "status": "complete"
+          },
+          "diagnostic_updates": 1,
+          "included_in_timing": false,
+          "process_rss": {
+            "isolated_update_peak": false,
+            "lifetime_peak_after_bytes": 3760504832,
+            "lifetime_peak_before_bytes": 3760504832,
+            "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+          },
+          "status": "complete"
+        },
+        "memory_after": {
+          "current_rss_bytes": 1087012864,
+          "physical_footprint_bytes": 1962149976
+        },
+        "source_root": "/Users/unlikely/projects/AutoSpire",
+        "status": "complete",
+        "timing": {
+          "cold_in_measured_samples": false,
+          "cold_seconds": 0.3364275420026388,
+          "measured_updates": 2,
+          "samples_seconds": [
+            0.21384633300476708,
+            0.21335633398848586
+          ],
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+          "seconds_max": 0.21384633300476708,
+          "seconds_median": 0.21360133349662647,
+          "seconds_min": 0.21335633398848586,
+          "steady_samples_seconds": [
+            0.21384633300476708,
+            0.21335633398848586
+          ],
+          "steady_seconds_max": 0.21384633300476708,
+          "steady_seconds_median": 0.21360133349662647,
+          "steady_seconds_min": 0.21335633398848586,
+          "warmup_updates": 1
+        },
+        "trajectory": {
+          "decisions": 44,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 3205,
+          "mc_closed": true,
+          "metadata": {
+            "entry_sha256": "81e7056bb466373d58a87abc1e379f5b6402dd8840ea4e6726f2235c6e0e3425",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "74f16f5650bd2ccca416bc1e1be4ffe229a15cc370e6330839214b66851640cf",
+                "executor": "autospire-replay-executor-v1",
+                "policy": "autospire-replay-policy-v1",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "375f49559569a7532e143ecf035e46440a1b5b2529995d4e5843544ad6c68d1e",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": "death",
+            "package_sha256": "08b5191af98cffb614151cdc20f3ee2e7a4dbc73ed7afe52bfe3987290b497e1",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "2ea2375faf308e91e44d50e74e7b7ac9876ea2cb19941ed195e9b8359f8aa414",
+            "source_win": 0
+          },
+          "positions": 87,
+          "run_hash": "b42c42c5977a89fc",
+          "seed_hash": "8bcb3037c72e527ef7da955c349de5c148af9573823501aa7b28bfd885e970cd",
+          "td_valid": 44,
+          "terminated": 1
+        }
+      },
+      "case": "short-bc",
+      "packed": {
+        "config": {
+          "dimension": 192,
+          "flow_beam_width": 32,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "max_decisions": 32768,
+          "query_layers": 2,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4
+        },
+        "memory": {
+          "device": {
+            "actual_gap_seconds": {
+              "count": 18,
+              "maximum": 0.013933083013398573,
+              "mean": 0.012033645833273314,
+              "minimum": 0.009362207987578586
+            },
+            "final": {
+              "active_bytes": 167189102,
+              "cache_bytes": 536878064
+            },
+            "initial": {
+              "active_bytes": 167133862,
+              "cache_bytes": 537049160
+            },
+            "method": "periodic_mlx_allocator_sampling",
+            "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+            "peak_active_bytes": 1323567163,
+            "peak_is_lower_bound": true,
+            "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+            "requested_interval_ms": 10.0,
+            "sample_count": 19,
+            "sampled_max_bytes": {
+              "active_bytes": 1323567163,
+              "cache_bytes": 537049160
+            },
+            "sampling_errors": {},
+            "status": "complete"
+          },
+          "diagnostic_updates": 1,
+          "included_in_timing": false,
+          "process_rss": {
+            "isolated_update_peak": false,
+            "lifetime_peak_after_bytes": 3300098048,
+            "lifetime_peak_before_bytes": 3300098048,
+            "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+          },
+          "status": "complete"
+        },
+        "memory_after": {
+          "current_rss_bytes": 1063862272,
+          "physical_footprint_bytes": 1800964112
+        },
+        "model_version": "query-scene-packed-flow-mlx-v4",
+        "source_commit": "4fc9eed4466c19d5ca12ba52718ff752d2ff9458",
+        "source_root": "/private/tmp/autospire-ticket19",
+        "status": "complete",
+        "timing": {
+          "cold_in_measured_samples": false,
+          "cold_seconds": 0.32127079099882394,
+          "measured_updates": 2,
+          "samples_seconds": [
+            0.21596037500421517,
+            0.21205025000381283
+          ],
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+          "seconds_max": 0.21596037500421517,
+          "seconds_median": 0.214005312504014,
+          "seconds_min": 0.21205025000381283,
+          "steady_samples_seconds": [
+            0.21596037500421517,
+            0.21205025000381283
+          ],
+          "steady_seconds_max": 0.21596037500421517,
+          "steady_seconds_median": 0.214005312504014,
+          "steady_seconds_min": 0.21205025000381283,
+          "warmup_updates": 1
+        },
+        "trajectory": {
+          "decisions": 44,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 3205,
+          "mc_closed": true,
+          "metadata": {
+            "entry_sha256": "81e7056bb466373d58a87abc1e379f5b6402dd8840ea4e6726f2235c6e0e3425",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "74f16f5650bd2ccca416bc1e1be4ffe229a15cc370e6330839214b66851640cf",
+                "executor": "autospire-replay-executor-v1",
+                "policy": "autospire-replay-policy-v1",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "375f49559569a7532e143ecf035e46440a1b5b2529995d4e5843544ad6c68d1e",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": "death",
+            "package_sha256": "08b5191af98cffb614151cdc20f3ee2e7a4dbc73ed7afe52bfe3987290b497e1",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "2ea2375faf308e91e44d50e74e7b7ac9876ea2cb19941ed195e9b8359f8aa414",
+            "source_win": 0
+          },
+          "positions": 87,
+          "run_hash": "b42c42c5977a89fc",
+          "seed_hash": "8bcb3037c72e527ef7da955c349de5c148af9573823501aa7b28bfd885e970cd",
+          "td_valid": 44,
+          "terminated": 1
+        }
+      }
+    },
+    {
+      "baseline": {
+        "config": {
+          "dimension": 192,
+          "flow_beam_width": 32,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "max_decisions": 32768,
+          "query_layers": 2,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4
+        },
+        "memory": {
+          "device": {
+            "actual_gap_seconds": {
+              "count": 22,
+              "maximum": 0.012622625014046207,
+              "mean": 0.011806787863447838,
+              "minimum": 0.005832374998135492
+            },
+            "final": {
+              "active_bytes": 251631384,
+              "cache_bytes": 536876592
+            },
+            "initial": {
+              "active_bytes": 251641688,
+              "cache_bytes": 541202168
+            },
+            "method": "periodic_mlx_allocator_sampling",
+            "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+            "peak_active_bytes": 1478412404,
+            "peak_is_lower_bound": true,
+            "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+            "requested_interval_ms": 10.0,
+            "sample_count": 23,
+            "sampled_max_bytes": {
+              "active_bytes": 1478412404,
+              "cache_bytes": 541202168
+            },
+            "sampling_errors": {},
+            "status": "complete"
+          },
+          "diagnostic_updates": 1,
+          "included_in_timing": false,
+          "process_rss": {
+            "isolated_update_peak": false,
+            "lifetime_peak_after_bytes": 3791568896,
+            "lifetime_peak_before_bytes": 3791568896,
+            "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+          },
+          "status": "complete"
+        },
+        "memory_after": {
+          "current_rss_bytes": 1113112576,
+          "physical_footprint_bytes": 1889749008
+        },
+        "source_root": "/Users/unlikely/projects/AutoSpire",
+        "status": "complete",
+        "timing": {
+          "cold_in_measured_samples": false,
+          "cold_seconds": 0.3599197089788504,
+          "measured_updates": 2,
+          "samples_seconds": [
+            0.2433020000171382,
+            0.26054345900774933
+          ],
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+          "seconds_max": 0.26054345900774933,
+          "seconds_median": 0.25192272951244377,
+          "seconds_min": 0.2433020000171382,
+          "steady_samples_seconds": [
+            0.2433020000171382,
+            0.26054345900774933
+          ],
+          "steady_seconds_max": 0.26054345900774933,
+          "steady_seconds_median": 0.25192272951244377,
+          "steady_seconds_min": 0.2433020000171382,
+          "warmup_updates": 1
+        },
+        "trajectory": {
+          "decisions": 44,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 3205,
+          "mc_closed": true,
+          "metadata": {
+            "entry_sha256": "81e7056bb466373d58a87abc1e379f5b6402dd8840ea4e6726f2235c6e0e3425",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "74f16f5650bd2ccca416bc1e1be4ffe229a15cc370e6330839214b66851640cf",
+                "executor": "autospire-replay-executor-v1",
+                "policy": "autospire-replay-policy-v1",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "375f49559569a7532e143ecf035e46440a1b5b2529995d4e5843544ad6c68d1e",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": "death",
+            "package_sha256": "08b5191af98cffb614151cdc20f3ee2e7a4dbc73ed7afe52bfe3987290b497e1",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "2ea2375faf308e91e44d50e74e7b7ac9876ea2cb19941ed195e9b8359f8aa414",
+            "source_win": 0
+          },
+          "positions": 87,
+          "run_hash": "b42c42c5977a89fc",
+          "seed_hash": "8bcb3037c72e527ef7da955c349de5c148af9573823501aa7b28bfd885e970cd",
+          "td_valid": 44,
+          "terminated": 1
+        }
+      },
+      "case": "short-joint",
+      "packed": {
+        "config": {
+          "dimension": 192,
+          "flow_beam_width": 32,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "max_decisions": 32768,
+          "query_layers": 2,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4
+        },
+        "memory": {
+          "device": {
+            "actual_gap_seconds": {
+              "count": 21,
+              "maximum": 0.01381145798950456,
+              "mean": 0.011549571427860342,
+              "minimum": 6.908399518579245e-05
+            },
+            "final": {
+              "active_bytes": 251660112,
+              "cache_bytes": 539276088
+            },
+            "initial": {
+              "active_bytes": 251673920,
+              "cache_bytes": 539488756
+            },
+            "method": "periodic_mlx_allocator_sampling",
+            "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+            "peak_active_bytes": 1558631442,
+            "peak_is_lower_bound": true,
+            "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+            "requested_interval_ms": 10.0,
+            "sample_count": 22,
+            "sampled_max_bytes": {
+              "active_bytes": 1407606230,
+              "cache_bytes": 539488756
+            },
+            "sampling_errors": {},
+            "status": "complete"
+          },
+          "diagnostic_updates": 1,
+          "included_in_timing": false,
+          "process_rss": {
+            "isolated_update_peak": false,
+            "lifetime_peak_after_bytes": 3786571776,
+            "lifetime_peak_before_bytes": 3786571776,
+            "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+          },
+          "status": "complete"
+        },
+        "memory_after": {
+          "current_rss_bytes": 1108148224,
+          "physical_footprint_bytes": 1893713912
+        },
+        "model_version": "query-scene-packed-flow-mlx-v4",
+        "source_commit": "4fc9eed4466c19d5ca12ba52718ff752d2ff9458",
+        "source_root": "/private/tmp/autospire-ticket19",
+        "status": "complete",
+        "timing": {
+          "cold_in_measured_samples": false,
+          "cold_seconds": 0.3530262499989476,
+          "measured_updates": 2,
+          "samples_seconds": [
+            0.23936133401002735,
+            0.23879416700219736
+          ],
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+          "seconds_max": 0.23936133401002735,
+          "seconds_median": 0.23907775050611235,
+          "seconds_min": 0.23879416700219736,
+          "steady_samples_seconds": [
+            0.23936133401002735,
+            0.23879416700219736
+          ],
+          "steady_seconds_max": 0.23936133401002735,
+          "steady_seconds_median": 0.23907775050611235,
+          "steady_seconds_min": 0.23879416700219736,
+          "warmup_updates": 1
+        },
+        "trajectory": {
+          "decisions": 44,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 3205,
+          "mc_closed": true,
+          "metadata": {
+            "entry_sha256": "81e7056bb466373d58a87abc1e379f5b6402dd8840ea4e6726f2235c6e0e3425",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "74f16f5650bd2ccca416bc1e1be4ffe229a15cc370e6330839214b66851640cf",
+                "executor": "autospire-replay-executor-v1",
+                "policy": "autospire-replay-policy-v1",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "375f49559569a7532e143ecf035e46440a1b5b2529995d4e5843544ad6c68d1e",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": "death",
+            "package_sha256": "08b5191af98cffb614151cdc20f3ee2e7a4dbc73ed7afe52bfe3987290b497e1",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "2ea2375faf308e91e44d50e74e7b7ac9876ea2cb19941ed195e9b8359f8aa414",
+            "source_win": 0
+          },
+          "positions": 87,
+          "run_hash": "b42c42c5977a89fc",
+          "seed_hash": "8bcb3037c72e527ef7da955c349de5c148af9573823501aa7b28bfd885e970cd",
+          "td_valid": 44,
+          "terminated": 1
+        }
+      }
+    },
+    {
+      "baseline": {
+        "config": {
+          "dimension": 192,
+          "flow_beam_width": 32,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "max_decisions": 32768,
+          "query_layers": 2,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4
+        },
+        "memory": {
+          "device": {
+            "actual_gap_seconds": {
+              "count": 219,
+              "maximum": 0.2574044580105692,
+              "mean": 0.013575285958864015,
+              "minimum": 0.00014133297372609377
+            },
+            "final": {
+              "active_bytes": 167176907,
+              "cache_bytes": 537155258
+            },
+            "initial": {
+              "active_bytes": 167334187,
+              "cache_bytes": 541242524
+            },
+            "method": "periodic_mlx_allocator_sampling",
+            "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+            "peak_active_bytes": 1685969730,
+            "peak_is_lower_bound": true,
+            "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+            "requested_interval_ms": 10.0,
+            "sample_count": 220,
+            "sampled_max_bytes": {
+              "active_bytes": 1551632588,
+              "cache_bytes": 544615222
+            },
+            "sampling_errors": {},
+            "status": "complete"
+          },
+          "diagnostic_updates": 1,
+          "included_in_timing": false,
+          "process_rss": {
+            "isolated_update_peak": false,
+            "lifetime_peak_after_bytes": 3999465472,
+            "lifetime_peak_before_bytes": 3999465472,
+            "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+          },
+          "status": "complete"
+        },
+        "memory_after": {
+          "current_rss_bytes": 1340309504,
+          "physical_footprint_bytes": 1945618808
+        },
+        "source_root": "/Users/unlikely/projects/AutoSpire",
+        "status": "complete",
+        "timing": {
+          "cold_in_measured_samples": false,
+          "cold_seconds": 3.210827500006417,
+          "measured_updates": 2,
+          "samples_seconds": [
+            3.0338384170026984,
+            3.038713624991942
+          ],
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+          "seconds_max": 3.038713624991942,
+          "seconds_median": 3.0362760209973203,
+          "seconds_min": 3.0338384170026984,
+          "steady_samples_seconds": [
+            3.0338384170026984,
+            3.038713624991942
+          ],
+          "steady_seconds_max": 3.038713624991942,
+          "steady_seconds_median": 3.0362760209973203,
+          "steady_seconds_min": 3.0338384170026984,
+          "warmup_updates": 1
+        },
+        "trajectory": {
+          "decisions": 1394,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 1289,
+          "mc_closed": true,
+          "metadata": {
+            "entry_sha256": "9fc763f78f1547a82ba1e16ef4766ec577a32b55fa8bb0af688fb7d6e19ef22d",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "74f16f5650bd2ccca416bc1e1be4ffe229a15cc370e6330839214b66851640cf",
+                "executor": "autospire-replay-executor-v1",
+                "policy": "autospire-replay-policy-v1",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "770b2cb90ac4b8b54d33569ae387b113a681ed8e481a162aadef6c25940ccc9c",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": "victory",
+            "package_sha256": "218c09a0a150193a1e0b203c6dab7feb8b9e5a0c551c3d325e03406f1d44e5cf",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "9fe90334e21182d373fe647dcd670ead791fc4e1ea90396bceb074df059280da",
+            "source_win": 1
+          },
+          "positions": 2787,
+          "run_hash": "48f30ab8014c1539",
+          "seed_hash": "01bffaec653af1807e8fcba287ed47cd7ddff3b5255b8a1de89b244cf6aa510c",
+          "td_valid": 1394,
+          "terminated": 1
+        }
+      },
+      "case": "long-bc",
+      "packed": {
+        "config": {
+          "dimension": 192,
+          "flow_beam_width": 32,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "max_decisions": 32768,
+          "query_layers": 2,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4
+        },
+        "memory": {
+          "device": {
+            "actual_gap_seconds": {
+              "count": 203,
+              "maximum": 0.16093004099093378,
+              "mean": 0.013849716334921432,
+              "minimum": 0.00012387498281896114
+            },
+            "final": {
+              "active_bytes": 167178507,
+              "cache_bytes": 539095426
+            },
+            "initial": {
+              "active_bytes": 167204423,
+              "cache_bytes": 538529024
+            },
+            "method": "periodic_mlx_allocator_sampling",
+            "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+            "peak_active_bytes": 1570084163,
+            "peak_is_lower_bound": true,
+            "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+            "requested_interval_ms": 10.0,
+            "sample_count": 204,
+            "sampled_max_bytes": {
+              "active_bytes": 1472170203,
+              "cache_bytes": 546245480
+            },
+            "sampling_errors": {},
+            "status": "complete"
+          },
+          "diagnostic_updates": 1,
+          "included_in_timing": false,
+          "process_rss": {
+            "isolated_update_peak": false,
+            "lifetime_peak_after_bytes": 3997040640,
+            "lifetime_peak_before_bytes": 3997040640,
+            "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+          },
+          "status": "complete"
+        },
+        "memory_after": {
+          "current_rss_bytes": 1327104000,
+          "physical_footprint_bytes": 1941326128
+        },
+        "model_version": "query-scene-packed-flow-mlx-v4",
+        "source_commit": "4fc9eed4466c19d5ca12ba52718ff752d2ff9458",
+        "source_root": "/private/tmp/autospire-ticket19",
+        "status": "complete",
+        "timing": {
+          "cold_in_measured_samples": false,
+          "cold_seconds": 2.9544367080088705,
+          "measured_updates": 2,
+          "samples_seconds": [
+            2.83458429199527,
+            2.8168581659847405
+          ],
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+          "seconds_max": 2.83458429199527,
+          "seconds_median": 2.8257212289900053,
+          "seconds_min": 2.8168581659847405,
+          "steady_samples_seconds": [
+            2.83458429199527,
+            2.8168581659847405
+          ],
+          "steady_seconds_max": 2.83458429199527,
+          "steady_seconds_median": 2.8257212289900053,
+          "steady_seconds_min": 2.8168581659847405,
+          "warmup_updates": 1
+        },
+        "trajectory": {
+          "decisions": 1394,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 1289,
+          "mc_closed": true,
+          "metadata": {
+            "entry_sha256": "9fc763f78f1547a82ba1e16ef4766ec577a32b55fa8bb0af688fb7d6e19ef22d",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "74f16f5650bd2ccca416bc1e1be4ffe229a15cc370e6330839214b66851640cf",
+                "executor": "autospire-replay-executor-v1",
+                "policy": "autospire-replay-policy-v1",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "770b2cb90ac4b8b54d33569ae387b113a681ed8e481a162aadef6c25940ccc9c",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": "victory",
+            "package_sha256": "218c09a0a150193a1e0b203c6dab7feb8b9e5a0c551c3d325e03406f1d44e5cf",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "9fe90334e21182d373fe647dcd670ead791fc4e1ea90396bceb074df059280da",
+            "source_win": 1
+          },
+          "positions": 2787,
+          "run_hash": "48f30ab8014c1539",
+          "seed_hash": "01bffaec653af1807e8fcba287ed47cd7ddff3b5255b8a1de89b244cf6aa510c",
+          "td_valid": 1394,
+          "terminated": 1
+        }
+      }
+    },
+    {
+      "baseline": {
+        "config": {
+          "dimension": 192,
+          "flow_beam_width": 32,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "max_decisions": 32768,
+          "query_layers": 2,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4
+        },
+        "memory": {
+          "device": {
+            "actual_gap_seconds": {
+              "count": 260,
+              "maximum": 0.2607943329785485,
+              "mean": 0.013599039261484555,
+              "minimum": 0.00016391699318774045
+            },
+            "final": {
+              "active_bytes": 251744512,
+              "cache_bytes": 536881589
+            },
+            "initial": {
+              "active_bytes": 251741296,
+              "cache_bytes": 536930301
+            },
+            "method": "periodic_mlx_allocator_sampling",
+            "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+            "peak_active_bytes": 1782853977,
+            "peak_is_lower_bound": true,
+            "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+            "requested_interval_ms": 10.0,
+            "sample_count": 261,
+            "sampled_max_bytes": {
+              "active_bytes": 1567717231,
+              "cache_bytes": 575100247
+            },
+            "sampling_errors": {},
+            "status": "complete"
+          },
+          "diagnostic_updates": 1,
+          "included_in_timing": false,
+          "process_rss": {
+            "isolated_update_peak": false,
+            "lifetime_peak_after_bytes": 4001431552,
+            "lifetime_peak_before_bytes": 4001431552,
+            "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+          },
+          "status": "complete"
+        },
+        "memory_after": {
+          "current_rss_bytes": 1362460672,
+          "physical_footprint_bytes": 2044070216
+        },
+        "source_root": "/Users/unlikely/projects/AutoSpire",
+        "status": "complete",
+        "timing": {
+          "cold_in_measured_samples": false,
+          "cold_seconds": 3.633690457994817,
+          "measured_updates": 2,
+          "samples_seconds": [
+            3.5882977079891134,
+            3.5295543750107754
+          ],
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+          "seconds_max": 3.5882977079891134,
+          "seconds_median": 3.5589260414999444,
+          "seconds_min": 3.5295543750107754,
+          "steady_samples_seconds": [
+            3.5882977079891134,
+            3.5295543750107754
+          ],
+          "steady_seconds_max": 3.5882977079891134,
+          "steady_seconds_median": 3.5589260414999444,
+          "steady_seconds_min": 3.5295543750107754,
+          "warmup_updates": 1
+        },
+        "trajectory": {
+          "decisions": 1394,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 1289,
+          "mc_closed": true,
+          "metadata": {
+            "entry_sha256": "9fc763f78f1547a82ba1e16ef4766ec577a32b55fa8bb0af688fb7d6e19ef22d",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "74f16f5650bd2ccca416bc1e1be4ffe229a15cc370e6330839214b66851640cf",
+                "executor": "autospire-replay-executor-v1",
+                "policy": "autospire-replay-policy-v1",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "770b2cb90ac4b8b54d33569ae387b113a681ed8e481a162aadef6c25940ccc9c",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": "victory",
+            "package_sha256": "218c09a0a150193a1e0b203c6dab7feb8b9e5a0c551c3d325e03406f1d44e5cf",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "9fe90334e21182d373fe647dcd670ead791fc4e1ea90396bceb074df059280da",
+            "source_win": 1
+          },
+          "positions": 2787,
+          "run_hash": "48f30ab8014c1539",
+          "seed_hash": "01bffaec653af1807e8fcba287ed47cd7ddff3b5255b8a1de89b244cf6aa510c",
+          "td_valid": 1394,
+          "terminated": 1
+        }
+      },
+      "case": "long-joint",
+      "packed": {
+        "config": {
+          "dimension": 192,
+          "flow_beam_width": 32,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "max_decisions": 32768,
+          "query_layers": 2,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4
+        },
+        "memory": {
+          "device": {
+            "actual_gap_seconds": {
+              "count": 249,
+              "maximum": 0.2556134580227081,
+              "mean": 0.013685718204930844,
+              "minimum": 0.0001188750029541552
+            },
+            "final": {
+              "active_bytes": 251686811,
+              "cache_bytes": 536887221
+            },
+            "initial": {
+              "active_bytes": 251647195,
+              "cache_bytes": 536902411
+            },
+            "method": "periodic_mlx_allocator_sampling",
+            "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+            "peak_active_bytes": 1647849702,
+            "peak_is_lower_bound": true,
+            "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+            "requested_interval_ms": 10.0,
+            "sample_count": 250,
+            "sampled_max_bytes": {
+              "active_bytes": 1576691891,
+              "cache_bytes": 540008163
+            },
+            "sampling_errors": {},
+            "status": "complete"
+          },
+          "diagnostic_updates": 1,
+          "included_in_timing": false,
+          "process_rss": {
+            "isolated_update_peak": false,
+            "lifetime_peak_after_bytes": 4000497664,
+            "lifetime_peak_before_bytes": 4000497664,
+            "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+          },
+          "status": "complete"
+        },
+        "memory_after": {
+          "current_rss_bytes": 1338032128,
+          "physical_footprint_bytes": 2023246176
+        },
+        "model_version": "query-scene-packed-flow-mlx-v4",
+        "source_commit": "4fc9eed4466c19d5ca12ba52718ff752d2ff9458",
+        "source_root": "/private/tmp/autospire-ticket19",
+        "status": "complete",
+        "timing": {
+          "cold_in_measured_samples": false,
+          "cold_seconds": 3.4407497920037713,
+          "measured_updates": 2,
+          "samples_seconds": [
+            3.4606366670050193,
+            3.4203320420056116
+          ],
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+          "seconds_max": 3.4606366670050193,
+          "seconds_median": 3.4404843545053154,
+          "seconds_min": 3.4203320420056116,
+          "steady_samples_seconds": [
+            3.4606366670050193,
+            3.4203320420056116
+          ],
+          "steady_seconds_max": 3.4606366670050193,
+          "steady_seconds_median": 3.4404843545053154,
+          "steady_seconds_min": 3.4203320420056116,
+          "warmup_updates": 1
+        },
+        "trajectory": {
+          "decisions": 1394,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 1289,
+          "mc_closed": true,
+          "metadata": {
+            "entry_sha256": "9fc763f78f1547a82ba1e16ef4766ec577a32b55fa8bb0af688fb7d6e19ef22d",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "74f16f5650bd2ccca416bc1e1be4ffe229a15cc370e6330839214b66851640cf",
+                "executor": "autospire-replay-executor-v1",
+                "policy": "autospire-replay-policy-v1",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "770b2cb90ac4b8b54d33569ae387b113a681ed8e481a162aadef6c25940ccc9c",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": "victory",
+            "package_sha256": "218c09a0a150193a1e0b203c6dab7feb8b9e5a0c551c3d325e03406f1d44e5cf",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "9fe90334e21182d373fe647dcd670ead791fc4e1ea90396bceb074df059280da",
+            "source_win": 1
+          },
+          "positions": 2787,
+          "run_hash": "48f30ab8014c1539",
+          "seed_hash": "01bffaec653af1807e8fcba287ed47cd7ddff3b5255b8a1de89b244cf6aa510c",
+          "td_valid": 1394,
+          "terminated": 1
+        }
+      }
+    },
+    {
+      "baseline": {
+        "config": {
+          "dimension": 192,
+          "flow_beam_width": 32,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "max_decisions": 32768,
+          "query_layers": 2,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4
+        },
+        "memory": {
+          "device": {
+            "actual_gap_seconds": {
+              "count": 19,
+              "maximum": 0.014401584019651636,
+              "mean": 0.011706956106201304,
+              "minimum": 7.554100011475384e-05
+            },
+            "final": {
+              "active_bytes": 167204046,
+              "cache_bytes": 536883474
+            },
+            "initial": {
+              "active_bytes": 167240642,
+              "cache_bytes": 537015435
+            },
+            "method": "periodic_mlx_allocator_sampling",
+            "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+            "peak_active_bytes": 1455853587,
+            "peak_is_lower_bound": true,
+            "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+            "requested_interval_ms": 10.0,
+            "sample_count": 20,
+            "sampled_max_bytes": {
+              "active_bytes": 1340476747,
+              "cache_bytes": 537822606
+            },
+            "sampling_errors": {},
+            "status": "complete"
+          },
+          "diagnostic_updates": 1,
+          "included_in_timing": false,
+          "process_rss": {
+            "isolated_update_peak": false,
+            "lifetime_peak_after_bytes": 3686367232,
+            "lifetime_peak_before_bytes": 3686367232,
+            "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+          },
+          "status": "complete"
+        },
+        "memory_after": {
+          "current_rss_bytes": 1080885248,
+          "physical_footprint_bytes": 1974536184
+        },
+        "source_root": "/Users/unlikely/projects/AutoSpire",
+        "status": "complete",
+        "timing": {
+          "cold_in_measured_samples": false,
+          "cold_seconds": 0.3465140420012176,
+          "measured_updates": 2,
+          "samples_seconds": [
+            0.21325991698540747,
+            0.22871116601163521
+          ],
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+          "seconds_max": 0.22871116601163521,
+          "seconds_median": 0.22098554149852134,
+          "seconds_min": 0.21325991698540747,
+          "steady_samples_seconds": [
+            0.21325991698540747,
+            0.22871116601163521
+          ],
+          "steady_seconds_max": 0.22871116601163521,
+          "steady_seconds_median": 0.22098554149852134,
+          "steady_seconds_min": 0.21325991698540747,
+          "warmup_updates": 1
+        },
+        "trajectory": {
+          "decisions": 39,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 882,
+          "mc_closed": false,
+          "metadata": {
+            "entry_sha256": "5fed9f1a00bba123a0a5a9c4aae6463f1f853f5a869074dfc40fbadbd34eb71e",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "3280aaafcfe5f9d2f7fc8bdfde916dc166f818368d4564919c46a2173285307e",
+                "executor": "98887a8d6a9eb53b05db403fe33ff6e3c3bc48082d8119892d2ec2d6fb8dc92c",
+                "policy": "c592cae7ad5e095be4a804b791259d0fe8cade98a4d7a35d6e422e60796bd88b",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "4d56b15395c275cef546896dae8f65332500444359621d79d9e27d1fbeed3269",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": null,
+            "package_sha256": "2d939574c448b75646e74d6de5781b705d797a3d7da044f4274cfd1a3d09dd82",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "db7a3dd3e45b6435d707790b295d3b4826422b3a902a7cff2ea9dd1236d473e6",
+            "source_win": 0
+          },
+          "positions": 77,
+          "run_hash": "338d15fe48867fb2",
+          "seed_hash": "7e2033bc14ad8b0a47727504a226abe7213ec82af3ad8e604053c39888379c82",
+          "td_valid": 38,
+          "terminated": 0
+        }
+      },
+      "case": "special-882-bc",
+      "packed": {
+        "config": {
+          "dimension": 192,
+          "flow_beam_width": 32,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "max_decisions": 32768,
+          "query_layers": 2,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4
+        },
+        "memory": {
+          "device": {
+            "actual_gap_seconds": {
+              "count": 17,
+              "maximum": 0.013499958993634209,
+              "mean": 0.012020526941769812,
+              "minimum": 0.006006208015605807
+            },
+            "final": {
+              "active_bytes": 167119546,
+              "cache_bytes": 537921131
+            },
+            "initial": {
+              "active_bytes": 167196854,
+              "cache_bytes": 536883611
+            },
+            "method": "periodic_mlx_allocator_sampling",
+            "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+            "peak_active_bytes": 1061928301,
+            "peak_is_lower_bound": true,
+            "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+            "requested_interval_ms": 10.0,
+            "sample_count": 18,
+            "sampled_max_bytes": {
+              "active_bytes": 995869745,
+              "cache_bytes": 545854061
+            },
+            "sampling_errors": {},
+            "status": "complete"
+          },
+          "diagnostic_updates": 1,
+          "included_in_timing": false,
+          "process_rss": {
+            "isolated_update_peak": false,
+            "lifetime_peak_after_bytes": 3785654272,
+            "lifetime_peak_before_bytes": 3785654272,
+            "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+          },
+          "status": "complete"
+        },
+        "memory_after": {
+          "current_rss_bytes": 1102921728,
+          "physical_footprint_bytes": 1801357280
+        },
+        "model_version": "query-scene-packed-flow-mlx-v4",
+        "source_commit": "4fc9eed4466c19d5ca12ba52718ff752d2ff9458",
+        "source_root": "/private/tmp/autospire-ticket19",
+        "status": "complete",
+        "timing": {
+          "cold_in_measured_samples": false,
+          "cold_seconds": 0.3248287499882281,
+          "measured_updates": 2,
+          "samples_seconds": [
+            0.2042380829807371,
+            0.20276625000406057
+          ],
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+          "seconds_max": 0.2042380829807371,
+          "seconds_median": 0.20350216649239883,
+          "seconds_min": 0.20276625000406057,
+          "steady_samples_seconds": [
+            0.2042380829807371,
+            0.20276625000406057
+          ],
+          "steady_seconds_max": 0.2042380829807371,
+          "steady_seconds_median": 0.20350216649239883,
+          "steady_seconds_min": 0.20276625000406057,
+          "warmup_updates": 1
+        },
+        "trajectory": {
+          "decisions": 39,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 882,
+          "mc_closed": false,
+          "metadata": {
+            "entry_sha256": "5fed9f1a00bba123a0a5a9c4aae6463f1f853f5a869074dfc40fbadbd34eb71e",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "3280aaafcfe5f9d2f7fc8bdfde916dc166f818368d4564919c46a2173285307e",
+                "executor": "98887a8d6a9eb53b05db403fe33ff6e3c3bc48082d8119892d2ec2d6fb8dc92c",
+                "policy": "c592cae7ad5e095be4a804b791259d0fe8cade98a4d7a35d6e422e60796bd88b",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "4d56b15395c275cef546896dae8f65332500444359621d79d9e27d1fbeed3269",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": null,
+            "package_sha256": "2d939574c448b75646e74d6de5781b705d797a3d7da044f4274cfd1a3d09dd82",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "db7a3dd3e45b6435d707790b295d3b4826422b3a902a7cff2ea9dd1236d473e6",
+            "source_win": 0
+          },
+          "positions": 77,
+          "run_hash": "338d15fe48867fb2",
+          "seed_hash": "7e2033bc14ad8b0a47727504a226abe7213ec82af3ad8e604053c39888379c82",
+          "td_valid": 38,
+          "terminated": 0
+        }
+      }
+    },
+    {
+      "baseline": {
+        "config": {
+          "dimension": 192,
+          "flow_beam_width": 32,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "max_decisions": 32768,
+          "query_layers": 2,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4
+        },
+        "memory": {
+          "device": {
+            "actual_gap_seconds": {
+              "count": 58,
+              "maximum": 0.06781649999902584,
+              "mean": 0.0135308958450533,
+              "minimum": 6.141699850559235e-05
+            },
+            "final": {
+              "active_bytes": 167281212,
+              "cache_bytes": 537969676
+            },
+            "initial": {
+              "active_bytes": 167254404,
+              "cache_bytes": 539101321
+            },
+            "method": "periodic_mlx_allocator_sampling",
+            "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+            "peak_active_bytes": 1017682962,
+            "peak_is_lower_bound": true,
+            "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+            "requested_interval_ms": 10.0,
+            "sample_count": 59,
+            "sampled_max_bytes": {
+              "active_bytes": 985161511,
+              "cache_bytes": 539101321
+            },
+            "sampling_errors": {},
+            "status": "complete"
+          },
+          "diagnostic_updates": 1,
+          "included_in_timing": false,
+          "process_rss": {
+            "isolated_update_peak": false,
+            "lifetime_peak_after_bytes": 3840262144,
+            "lifetime_peak_before_bytes": 3840262144,
+            "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+          },
+          "status": "complete"
+        },
+        "memory_after": {
+          "current_rss_bytes": 1163296768,
+          "physical_footprint_bytes": 1851426880
+        },
+        "source_root": "/Users/unlikely/projects/AutoSpire",
+        "status": "complete",
+        "timing": {
+          "cold_in_measured_samples": false,
+          "cold_seconds": 0.8841472910135053,
+          "measured_updates": 2,
+          "samples_seconds": [
+            0.7542411659960635,
+            0.8464686660154257
+          ],
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+          "seconds_max": 0.8464686660154257,
+          "seconds_median": 0.8003549160057446,
+          "seconds_min": 0.7542411659960635,
+          "steady_samples_seconds": [
+            0.7542411659960635,
+            0.8464686660154257
+          ],
+          "steady_seconds_max": 0.8464686660154257,
+          "steady_seconds_median": 0.8003549160057446,
+          "steady_seconds_min": 0.7542411659960635,
+          "warmup_updates": 1
+        },
+        "trajectory": {
+          "decisions": 311,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 2555,
+          "mc_closed": false,
+          "metadata": {
+            "entry_sha256": "9fbc09cbe3e22559957d5c5392b6137f9efcc6858d90ce245e55cee2a2261f9e",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "3280aaafcfe5f9d2f7fc8bdfde916dc166f818368d4564919c46a2173285307e",
+                "executor": "98887a8d6a9eb53b05db403fe33ff6e3c3bc48082d8119892d2ec2d6fb8dc92c",
+                "policy": "c592cae7ad5e095be4a804b791259d0fe8cade98a4d7a35d6e422e60796bd88b",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "09035636022ba75c4ff155bb5ad07089b2dfa60c4e4f0d93cb98549dcd3b7fe1",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 1,
+            "native_result": null,
+            "package_sha256": "212ab9ca111010ab06a38a16a782f99b41d028e99050842fa171046d87b7681f",
+            "search_attempts": 1,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 4,
+            "source_reload": 3,
+            "source_resumes": 3,
+            "source_sha256": "03a2b78f4c41fd9fb3b9c340e3f9b4e05bb08c44a0f4f689a6205f174e7d8f53",
+            "source_win": 0
+          },
+          "positions": 621,
+          "run_hash": "8f177169534437c3",
+          "seed_hash": "d3902a48f8d0876a7a37f516dc709e8c8f0d1f1eed40491bd1018f9eeabd7997",
+          "td_valid": 309,
+          "terminated": 0
+        }
+      },
+      "case": "special-2555-bc",
+      "packed": {
+        "config": {
+          "dimension": 192,
+          "flow_beam_width": 32,
+          "flow_dimension": 192,
+          "flow_heads": 8,
+          "flow_layers": 2,
+          "flow_steps": 8,
+          "max_decisions": 32768,
+          "query_layers": 2,
+          "scene_heads": 8,
+          "summary_queries": 4,
+          "trace_dimension": 768,
+          "trace_layers": 1,
+          "trace_loops": 4
+        },
+        "memory": {
+          "device": {
+            "actual_gap_seconds": {
+              "count": 55,
+              "maximum": 0.07076591698569246,
+              "mean": 0.013602094708899544,
+              "minimum": 0.010503541998332366
+            },
+            "final": {
+              "active_bytes": 167240124,
+              "cache_bytes": 547755156
+            },
+            "initial": {
+              "active_bytes": 167236408,
+              "cache_bytes": 540857938
+            },
+            "method": "periodic_mlx_allocator_sampling",
+            "notes": "Samples can miss short peaks; Python/GIL and allocator calls can delay sampling. Reported maxima are lower bounds, not exact device peaks.",
+            "peak_active_bytes": 1425455066,
+            "peak_is_lower_bound": true,
+            "peak_scope": "MLX active allocator peak since diagnostic reset; includes already-live model and optimizer arrays, excludes allocator cache and other process memory.",
+            "requested_interval_ms": 10.0,
+            "sample_count": 56,
+            "sampled_max_bytes": {
+              "active_bytes": 1323959574,
+              "cache_bytes": 547755156
+            },
+            "sampling_errors": {},
+            "status": "complete"
+          },
+          "diagnostic_updates": 1,
+          "included_in_timing": false,
+          "process_rss": {
+            "isolated_update_peak": false,
+            "lifetime_peak_after_bytes": 3839164416,
+            "lifetime_peak_before_bytes": 3839164416,
+            "notes": "Process lifetime RSS high-water mark; includes earlier loads, warmups and timed updates. Not an isolated update peak."
+          },
+          "status": "complete"
+        },
+        "memory_after": {
+          "current_rss_bytes": 1144356864,
+          "physical_footprint_bytes": 2059618392
+        },
+        "model_version": "query-scene-packed-flow-mlx-v4",
+        "source_commit": "4fc9eed4466c19d5ca12ba52718ff752d2ff9458",
+        "source_root": "/private/tmp/autospire-ticket19",
+        "status": "complete",
+        "timing": {
+          "cold_in_measured_samples": false,
+          "cold_seconds": 0.8243131670169532,
+          "measured_updates": 2,
+          "samples_seconds": [
+            0.75188325002091,
+            0.770133416983299
+          ],
+          "scope": "Synchronized full optimizer updates; excludes corpus selection, disk I/O, checkpoint saves and the separate memory diagnostic update.",
+          "seconds_max": 0.770133416983299,
+          "seconds_median": 0.7610083335021045,
+          "seconds_min": 0.75188325002091,
+          "steady_samples_seconds": [
+            0.75188325002091,
+            0.770133416983299
+          ],
+          "steady_seconds_max": 0.770133416983299,
+          "steady_seconds_median": 0.7610083335021045,
+          "steady_seconds_min": 0.75188325002091,
+          "warmup_updates": 1
+        },
+        "trajectory": {
+          "decisions": 311,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 2555,
+          "mc_closed": false,
+          "metadata": {
+            "entry_sha256": "9fbc09cbe3e22559957d5c5392b6137f9efcc6858d90ce245e55cee2a2261f9e",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "3280aaafcfe5f9d2f7fc8bdfde916dc166f818368d4564919c46a2173285307e",
+                "executor": "98887a8d6a9eb53b05db403fe33ff6e3c3bc48082d8119892d2ec2d6fb8dc92c",
+                "policy": "c592cae7ad5e095be4a804b791259d0fe8cade98a4d7a35d6e422e60796bd88b",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "09035636022ba75c4ff155bb5ad07089b2dfa60c4e4f0d93cb98549dcd3b7fe1",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 1,
+            "native_result": null,
+            "package_sha256": "212ab9ca111010ab06a38a16a782f99b41d028e99050842fa171046d87b7681f",
+            "search_attempts": 1,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 4,
+            "source_reload": 3,
+            "source_resumes": 3,
+            "source_sha256": "03a2b78f4c41fd9fb3b9c340e3f9b4e05bb08c44a0f4f689a6205f174e7d8f53",
+            "source_win": 0
+          },
+          "positions": 621,
+          "run_hash": "8f177169534437c3",
+          "seed_hash": "d3902a48f8d0876a7a37f516dc709e8c8f0d1f1eed40491bd1018f9eeabd7997",
+          "td_valid": 309,
+          "terminated": 0
+        }
+      }
+    }
+  ],
+  "compile": "global bounded",
+  "date": "2026-10-31",
+  "mlx": "0.32.4",
+  "optimizer": "Muon",
+  "precision": "BF16 computation, FP32 masters/optimizer/EMA",
+  "sampling": "fresh process per case, 1 cold + 2 timed updates + 1 separate memory update; serial GPU execution"
+}

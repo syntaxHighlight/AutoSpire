@@ -1,0 +1,1293 @@
+{
+  "baseline": {
+    "growth": [
+      {
+        "compile": {
+          "compile/flow/new_python_trace_seconds": 0.004689460911322385,
+          "compile/flow/new_python_traces": 10.0,
+          "compile/flow/python_trace_seconds": 0.004689460911322385,
+          "compile/flow/python_traces": 10.0,
+          "compile/global/new_python_trace_seconds": 0.0,
+          "compile/global/new_python_traces": 0.0,
+          "compile/global/python_trace_seconds": 0.0,
+          "compile/global/python_traces": 0.0,
+          "compile/new_python_trace_seconds": 0.008961668907431886,
+          "compile/new_python_traces": 16.0,
+          "compile/python_trace_seconds": 0.008961668907431886,
+          "compile/python_traces": 16.0,
+          "compile/scene/new_python_trace_seconds": 0.002743374992860481,
+          "compile/scene/new_python_traces": 4.0,
+          "compile/scene/python_trace_seconds": 0.002743374992860481,
+          "compile/scene/python_traces": 4.0,
+          "compile/trace/new_python_trace_seconds": 0.0015288330032490194,
+          "compile/trace/new_python_traces": 2.0,
+          "compile/trace/python_trace_seconds": 0.0015288330032490194,
+          "compile/trace/python_traces": 2.0
+        },
+        "execution": {
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "calls": 2,
+              "method": "scene_core/forward",
+              "scope": "scene",
+              "trace_seconds": 0.0010910000128205866,
+              "traces": 2
+            },
+            {
+              "calls": 2,
+              "method": "bounded_chunk/forward",
+              "scope": "trace",
+              "trace_seconds": 0.0005014580092392862,
+              "traces": 1
+            },
+            {
+              "calls": 5,
+              "method": "bounded_flow/forward",
+              "scope": "flow",
+              "trace_seconds": 0.0017721259500831366,
+              "traces": 5
+            },
+            {
+              "calls": 5,
+              "method": "bounded_flow/vjp",
+              "scope": "flow",
+              "trace_seconds": 0.0029173349612392485,
+              "traces": 5
+            },
+            {
+              "calls": 2,
+              "method": "bounded_chunk/vjp",
+              "scope": "trace",
+              "trace_seconds": 0.0010273749940097332,
+              "traces": 1
+            },
+            {
+              "calls": 2,
+              "method": "scene_core/vjp",
+              "scope": "scene",
+              "trace_seconds": 0.0016523749800398946,
+              "traces": 2
+            }
+          ],
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "input_shape_signature_count": 16,
+        "input_shape_signature_sha256": [
+          "0356ae4b1e486dcb17c47259beaa63c22034ee467b87053a72dd356f8468d3d0",
+          "1748a005c48ca16e5c9ef088725c4442fb3467cae14f85865a0acb10ab3b57fb",
+          "0c1fe467f8004edb252791b71bf5568b61b297acec1c7edb7b53c69c2d389236",
+          "f8e2c535828bde4718b031ec123f02a33c6d7378736dc4fc75ebb70eca292830",
+          "ffcdbb0b4b0154d21c7a0fefb852d427ba1d200826c854b0e76a258f1ab7c165",
+          "6405bc1498dac1af8282a1aed00a59584c1023a3b4ef7a52c7a3e024898c6110",
+          "bbb39593ea667263bfcefd599013578bbe1e1c792079b41bafbf9b75c7278f33",
+          "d7801a7d2c07bd4a9000807785bff23b97f801c170e1e8291b01408c78c0a9fe",
+          "5f33b538c60bfa0dfbceba9c006a84657aaeb34c7f31ed4dac91c54f6a929ce0",
+          "6e16f7657538acd30fe60d6fec738d09440800a939c08aa458ff672bbd0f0196",
+          "abb86dc19de9c884ea2af0d6458a72cfe05ed6647d6d6c9660fe2e5d475c0e56",
+          "422e644b9eb00c76bd72565a9241a4b9470bbe30e7fe4c8e6feab3daf4fc1a12",
+          "97ed88b47e7e3f342c65efc075765dc5101400f7489b9087b45d1c6ec8c614b2",
+          "c29633850c59cf304a6130f200487af68158db98d8e88673268a5022abebf035",
+          "ecbda6ab30d02cc798d901b369e56aef5965ba5dd3d4f457dadeef2046cd3461",
+          "433b4d5b8bce27af17f5c9f67ec4f6ee2bd338dfb2798800242312ba8d1a30db"
+        ],
+        "mlx_active_bytes": 160945772,
+        "mlx_cache_bytes": 536915942,
+        "mlx_peak_bytes": 1116874564,
+        "process": {
+          "current_rss_bytes": 3075244032,
+          "physical_footprint_bytes": 4626042672
+        },
+        "seconds": 0.47797512498800643,
+        "trajectory": {
+          "decisions": 44,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 3205,
+          "mc_closed": true,
+          "metadata": {
+            "entry_sha256": "81e7056bb466373d58a87abc1e379f5b6402dd8840ea4e6726f2235c6e0e3425",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "74f16f5650bd2ccca416bc1e1be4ffe229a15cc370e6330839214b66851640cf",
+                "executor": "autospire-replay-executor-v1",
+                "policy": "autospire-replay-policy-v1",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "375f49559569a7532e143ecf035e46440a1b5b2529995d4e5843544ad6c68d1e",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": "death",
+            "package_sha256": "08b5191af98cffb614151cdc20f3ee2e7a4dbc73ed7afe52bfe3987290b497e1",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "2ea2375faf308e91e44d50e74e7b7ac9876ea2cb19941ed195e9b8359f8aa414",
+            "source_win": 0
+          },
+          "positions": 87,
+          "run_hash": "b42c42c5977a89fc",
+          "seed_hash": "8bcb3037c72e527ef7da955c349de5c148af9573823501aa7b28bfd885e970cd",
+          "td_valid": 44,
+          "terminated": 1
+        }
+      },
+      {
+        "compile": {
+          "compile/flow/new_python_trace_seconds": 0.0,
+          "compile/flow/new_python_traces": 0.0,
+          "compile/flow/python_trace_seconds": 0.004689460911322385,
+          "compile/flow/python_traces": 10.0,
+          "compile/global/new_python_trace_seconds": 0.0,
+          "compile/global/new_python_traces": 0.0,
+          "compile/global/python_trace_seconds": 0.0,
+          "compile/global/python_traces": 0.0,
+          "compile/new_python_trace_seconds": 0.0,
+          "compile/new_python_traces": 0.0,
+          "compile/python_trace_seconds": 0.008961668907431886,
+          "compile/python_traces": 16.0,
+          "compile/scene/new_python_trace_seconds": 0.0,
+          "compile/scene/new_python_traces": 0.0,
+          "compile/scene/python_trace_seconds": 0.002743374992860481,
+          "compile/scene/python_traces": 4.0,
+          "compile/trace/new_python_trace_seconds": 0.0,
+          "compile/trace/new_python_traces": 0.0,
+          "compile/trace/python_trace_seconds": 0.0015288330032490194,
+          "compile/trace/python_traces": 2.0
+        },
+        "execution": {
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "calls": 4,
+              "method": "scene_core/forward",
+              "scope": "scene",
+              "trace_seconds": 0.0010910000128205866,
+              "traces": 2
+            },
+            {
+              "calls": 4,
+              "method": "bounded_chunk/forward",
+              "scope": "trace",
+              "trace_seconds": 0.0005014580092392862,
+              "traces": 1
+            },
+            {
+              "calls": 10,
+              "method": "bounded_flow/forward",
+              "scope": "flow",
+              "trace_seconds": 0.0017721259500831366,
+              "traces": 5
+            },
+            {
+              "calls": 10,
+              "method": "bounded_flow/vjp",
+              "scope": "flow",
+              "trace_seconds": 0.0029173349612392485,
+              "traces": 5
+            },
+            {
+              "calls": 4,
+              "method": "bounded_chunk/vjp",
+              "scope": "trace",
+              "trace_seconds": 0.0010273749940097332,
+              "traces": 1
+            },
+            {
+              "calls": 4,
+              "method": "scene_core/vjp",
+              "scope": "scene",
+              "trace_seconds": 0.0016523749800398946,
+              "traces": 2
+            }
+          ],
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "input_shape_signature_count": 16,
+        "input_shape_signature_sha256": [
+          "0356ae4b1e486dcb17c47259beaa63c22034ee467b87053a72dd356f8468d3d0",
+          "1748a005c48ca16e5c9ef088725c4442fb3467cae14f85865a0acb10ab3b57fb",
+          "0c1fe467f8004edb252791b71bf5568b61b297acec1c7edb7b53c69c2d389236",
+          "f8e2c535828bde4718b031ec123f02a33c6d7378736dc4fc75ebb70eca292830",
+          "ffcdbb0b4b0154d21c7a0fefb852d427ba1d200826c854b0e76a258f1ab7c165",
+          "6405bc1498dac1af8282a1aed00a59584c1023a3b4ef7a52c7a3e024898c6110",
+          "bbb39593ea667263bfcefd599013578bbe1e1c792079b41bafbf9b75c7278f33",
+          "d7801a7d2c07bd4a9000807785bff23b97f801c170e1e8291b01408c78c0a9fe",
+          "5f33b538c60bfa0dfbceba9c006a84657aaeb34c7f31ed4dac91c54f6a929ce0",
+          "6e16f7657538acd30fe60d6fec738d09440800a939c08aa458ff672bbd0f0196",
+          "abb86dc19de9c884ea2af0d6458a72cfe05ed6647d6d6c9660fe2e5d475c0e56",
+          "422e644b9eb00c76bd72565a9241a4b9470bbe30e7fe4c8e6feab3daf4fc1a12",
+          "97ed88b47e7e3f342c65efc075765dc5101400f7489b9087b45d1c6ec8c614b2",
+          "c29633850c59cf304a6130f200487af68158db98d8e88673268a5022abebf035",
+          "ecbda6ab30d02cc798d901b369e56aef5965ba5dd3d4f457dadeef2046cd3461",
+          "433b4d5b8bce27af17f5c9f67ec4f6ee2bd338dfb2798800242312ba8d1a30db"
+        ],
+        "mlx_active_bytes": 160875540,
+        "mlx_cache_bytes": 537239090,
+        "mlx_peak_bytes": 1118506702,
+        "process": {
+          "current_rss_bytes": 3085320192,
+          "physical_footprint_bytes": 4625157936
+        },
+        "seconds": 0.23846287501510233,
+        "trajectory": {
+          "decisions": 44,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 3205,
+          "mc_closed": true,
+          "metadata": {
+            "entry_sha256": "81e7056bb466373d58a87abc1e379f5b6402dd8840ea4e6726f2235c6e0e3425",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "74f16f5650bd2ccca416bc1e1be4ffe229a15cc370e6330839214b66851640cf",
+                "executor": "autospire-replay-executor-v1",
+                "policy": "autospire-replay-policy-v1",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "375f49559569a7532e143ecf035e46440a1b5b2529995d4e5843544ad6c68d1e",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": "death",
+            "package_sha256": "08b5191af98cffb614151cdc20f3ee2e7a4dbc73ed7afe52bfe3987290b497e1",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "2ea2375faf308e91e44d50e74e7b7ac9876ea2cb19941ed195e9b8359f8aa414",
+            "source_win": 0
+          },
+          "positions": 87,
+          "run_hash": "b42c42c5977a89fc",
+          "seed_hash": "8bcb3037c72e527ef7da955c349de5c148af9573823501aa7b28bfd885e970cd",
+          "td_valid": 44,
+          "terminated": 1
+        }
+      },
+      {
+        "compile": {
+          "compile/flow/new_python_trace_seconds": 0.005500333936652169,
+          "compile/flow/new_python_traces": 12.0,
+          "compile/flow/python_trace_seconds": 0.010189794847974554,
+          "compile/flow/python_traces": 22.0,
+          "compile/global/new_python_trace_seconds": 0.0,
+          "compile/global/new_python_traces": 0.0,
+          "compile/global/python_trace_seconds": 0.0,
+          "compile/global/python_traces": 0.0,
+          "compile/new_python_trace_seconds": 0.0069940429530106485,
+          "compile/new_python_traces": 14.0,
+          "compile/python_trace_seconds": 0.015955711860442534,
+          "compile/python_traces": 30.0,
+          "compile/scene/new_python_trace_seconds": 0.0014937090163584799,
+          "compile/scene/new_python_traces": 2.0,
+          "compile/scene/python_trace_seconds": 0.004237084009218961,
+          "compile/scene/python_traces": 6.0,
+          "compile/trace/new_python_trace_seconds": 0.0,
+          "compile/trace/new_python_traces": 0.0,
+          "compile/trace/python_trace_seconds": 0.0015288330032490194,
+          "compile/trace/python_traces": 2.0
+        },
+        "execution": {
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "calls": 6,
+              "method": "scene_core/forward",
+              "scope": "scene",
+              "trace_seconds": 0.0016774590185377747,
+              "traces": 3
+            },
+            {
+              "calls": 6,
+              "method": "bounded_chunk/forward",
+              "scope": "trace",
+              "trace_seconds": 0.0005014580092392862,
+              "traces": 1
+            },
+            {
+              "calls": 18,
+              "method": "bounded_flow/forward",
+              "scope": "flow",
+              "trace_seconds": 0.003610917890910059,
+              "traces": 11
+            },
+            {
+              "calls": 18,
+              "method": "bounded_flow/vjp",
+              "scope": "flow",
+              "trace_seconds": 0.0065788769570644945,
+              "traces": 11
+            },
+            {
+              "calls": 6,
+              "method": "bounded_chunk/vjp",
+              "scope": "trace",
+              "trace_seconds": 0.0010273749940097332,
+              "traces": 1
+            },
+            {
+              "calls": 6,
+              "method": "scene_core/vjp",
+              "scope": "scene",
+              "trace_seconds": 0.0025596249906811863,
+              "traces": 3
+            }
+          ],
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "input_shape_signature_count": 30,
+        "input_shape_signature_sha256": [
+          "0356ae4b1e486dcb17c47259beaa63c22034ee467b87053a72dd356f8468d3d0",
+          "1748a005c48ca16e5c9ef088725c4442fb3467cae14f85865a0acb10ab3b57fb",
+          "242da9f35c5aed09af0e1cfd4cd6150d043e53a228c2f752d1a420ed7a16f075",
+          "0c1fe467f8004edb252791b71bf5568b61b297acec1c7edb7b53c69c2d389236",
+          "3a6d0d384d1134dabaaa2fa5ba156d0bd79fb48d4b5e092eecd0885206e528e2",
+          "dffe4b4d5f59147c85a73bd9f0eacfa22fb71978452369df5706d3ed334538ea",
+          "f8e2c535828bde4718b031ec123f02a33c6d7378736dc4fc75ebb70eca292830",
+          "ffcdbb0b4b0154d21c7a0fefb852d427ba1d200826c854b0e76a258f1ab7c165",
+          "bb5696c8ba0990a5d57764fd89d79ae0e8b76a30b6367a9cc66f861b104f69bb",
+          "f5f0c9d70475b9a39216596c396006c14ae0e54b875ed76a02c0cc29f87d614d",
+          "cb1ab0aee46488275dbb1429d91c55a4f1b7352160626bc01aec522fef6b45e8",
+          "6405bc1498dac1af8282a1aed00a59584c1023a3b4ef7a52c7a3e024898c6110",
+          "bbb39593ea667263bfcefd599013578bbe1e1c792079b41bafbf9b75c7278f33",
+          "a91afc2ab638552ca2c7e53b2f13aab629650109a3992c4cda3d8fcd87e92ea6",
+          "d7801a7d2c07bd4a9000807785bff23b97f801c170e1e8291b01408c78c0a9fe",
+          "a1f7ff55277dfb73b1af5817dc1c11d7240de6ce5426c854adbeb7292808dad7",
+          "ac83dd79aacd1706fdb102b23849d212a9096d7132b816fd5962fec42f3a0e87",
+          "5f33b538c60bfa0dfbceba9c006a84657aaeb34c7f31ed4dac91c54f6a929ce0",
+          "6e16f7657538acd30fe60d6fec738d09440800a939c08aa458ff672bbd0f0196",
+          "c45c8ea8e1c18acd439ea10f2526aebbeb3721be7d8a54e5ba56576901b9203c",
+          "132b002bbe6e91b16aa75c0ea3153abbc700bac9ba5fcaa3c24ecb0a192e224e",
+          "d8eaec00a6847701a4cca1a37a8225c397ec347920ff0d08cbbb8fc189ef6088",
+          "e83005af45d40ba5ed70ccbdc8d9dfc298de8627082faac93d64079caa03717b",
+          "abb86dc19de9c884ea2af0d6458a72cfe05ed6647d6d6c9660fe2e5d475c0e56",
+          "422e644b9eb00c76bd72565a9241a4b9470bbe30e7fe4c8e6feab3daf4fc1a12",
+          "fba35c97fd6b32b82c38386476aed2697a9d69dedbfdb49dd299b86a21cf3643",
+          "97ed88b47e7e3f342c65efc075765dc5101400f7489b9087b45d1c6ec8c614b2",
+          "c29633850c59cf304a6130f200487af68158db98d8e88673268a5022abebf035",
+          "ecbda6ab30d02cc798d901b369e56aef5965ba5dd3d4f457dadeef2046cd3461",
+          "433b4d5b8bce27af17f5c9f67ec4f6ee2bd338dfb2798800242312ba8d1a30db"
+        ],
+        "mlx_active_bytes": 160998672,
+        "mlx_cache_bytes": 536930118,
+        "mlx_peak_bytes": 1118506702,
+        "process": {
+          "current_rss_bytes": 3096526848,
+          "physical_footprint_bytes": 4773302088
+        },
+        "seconds": 0.24155233302735724,
+        "trajectory": {
+          "decisions": 55,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 3735,
+          "mc_closed": true,
+          "metadata": {
+            "entry_sha256": "dc300d8d3cf64d3f9cb6a0684b38ba9af9f20d132d990e3843fd7dbc345e29d1",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "3280aaafcfe5f9d2f7fc8bdfde916dc166f818368d4564919c46a2173285307e",
+                "executor": "98887a8d6a9eb53b05db403fe33ff6e3c3bc48082d8119892d2ec2d6fb8dc92c",
+                "policy": "c592cae7ad5e095be4a804b791259d0fe8cade98a4d7a35d6e422e60796bd88b",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "599d8e823a0b8124792b48a9deaf623e4a58496bccbab047216b369587fd9cfc",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": "death",
+            "package_sha256": "2318e100bde838cf36af62e28282fc79b8fcdb562414991c406463a228689620",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "e9d78cf8530c0f5b2862bde4c88723efe59703e3375054ec58bb7e0b3c42ee1a",
+            "source_win": 0
+          },
+          "positions": 109,
+          "run_hash": "d46e16e15b9f28ae",
+          "seed_hash": "caa18e30b4f7d0107c91eca52260048d0b5ff93eeddc8dba27cc1e5f3fe3573d",
+          "td_valid": 55,
+          "terminated": 1
+        }
+      },
+      {
+        "compile": {
+          "compile/flow/new_python_trace_seconds": 0.02364320808555931,
+          "compile/flow/new_python_traces": 44.0,
+          "compile/flow/python_trace_seconds": 0.03383300293353386,
+          "compile/flow/python_traces": 66.0,
+          "compile/global/new_python_trace_seconds": 0.0,
+          "compile/global/new_python_traces": 0.0,
+          "compile/global/python_trace_seconds": 0.0,
+          "compile/global/python_traces": 0.0,
+          "compile/new_python_trace_seconds": 0.030019582074601203,
+          "compile/new_python_traces": 50.0,
+          "compile/python_trace_seconds": 0.04597529393504374,
+          "compile/python_traces": 80.0,
+          "compile/scene/new_python_trace_seconds": 0.006376373989041895,
+          "compile/scene/new_python_traces": 6.0,
+          "compile/scene/python_trace_seconds": 0.010613457998260856,
+          "compile/scene/python_traces": 12.0,
+          "compile/trace/new_python_trace_seconds": 0.0,
+          "compile/trace/new_python_traces": 0.0,
+          "compile/trace/python_trace_seconds": 0.0015288330032490194,
+          "compile/trace/python_traces": 2.0
+        },
+        "execution": {
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "calls": 50,
+              "method": "scene_core/forward",
+              "scope": "scene",
+              "trace_seconds": 0.004140958015341312,
+              "traces": 6
+            },
+            {
+              "calls": 50,
+              "method": "bounded_chunk/forward",
+              "scope": "trace",
+              "trace_seconds": 0.0005014580092392862,
+              "traces": 1
+            },
+            {
+              "calls": 75,
+              "method": "bounded_flow/forward",
+              "scope": "flow",
+              "trace_seconds": 0.012083625013474375,
+              "traces": 33
+            },
+            {
+              "calls": 75,
+              "method": "bounded_flow/vjp",
+              "scope": "flow",
+              "trace_seconds": 0.021749377920059487,
+              "traces": 33
+            },
+            {
+              "calls": 50,
+              "method": "bounded_chunk/vjp",
+              "scope": "trace",
+              "trace_seconds": 0.0010273749940097332,
+              "traces": 1
+            },
+            {
+              "calls": 50,
+              "method": "scene_core/vjp",
+              "scope": "scene",
+              "trace_seconds": 0.006472499982919544,
+              "traces": 6
+            }
+          ],
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "input_shape_signature_count": 80,
+        "input_shape_signature_sha256": [
+          "0356ae4b1e486dcb17c47259beaa63c22034ee467b87053a72dd356f8468d3d0",
+          "87705698ec2abcc5caaea8bb5195e1c84cd9d93a59ef038091d9061c08d91b2c",
+          "1f9ce07ddabec3c2f90256dff9f352f10735aefbfb5defde5a93cc903c232508",
+          "1748a005c48ca16e5c9ef088725c4442fb3467cae14f85865a0acb10ab3b57fb",
+          "4177c79a876cab919201153b07fdf478cba8ec6d5c8bbbe916cf2748f14f7888",
+          "bc3145f4899cc9ac414f1b6721c0d701de9951b6b1bc8a8d96b79a6aa2603a22",
+          "5303b83e24d646481f513e42c5a9ec764f870d87ead3c1b3b701d3398ae7e6b4",
+          "242da9f35c5aed09af0e1cfd4cd6150d043e53a228c2f752d1a420ed7a16f075",
+          "0c1fe467f8004edb252791b71bf5568b61b297acec1c7edb7b53c69c2d389236",
+          "34885d8b190f718f2df11730b01aa4ecc375a2f07079d129f7b3be9c5b1f0815",
+          "e5dc34ee45e074ed95aef231a1bec31a973646fd82bd1284d8ef55e9771bcc99",
+          "3a6d0d384d1134dabaaa2fa5ba156d0bd79fb48d4b5e092eecd0885206e528e2",
+          "dffe4b4d5f59147c85a73bd9f0eacfa22fb71978452369df5706d3ed334538ea",
+          "7762c4bee67475e8d5c6a4e41f756619156b7f2a40388e0479ad0f5aa1b721a1",
+          "b764297ad20e32697e6a5df47965d382e368da0181e191764a98c7d713955b49",
+          "168356f981d786d4f532d00a7d49324cccf33ac306d07ab23d4f90fc8058da9d",
+          "f8e2c535828bde4718b031ec123f02a33c6d7378736dc4fc75ebb70eca292830",
+          "5d36abf4bb46106cdf05e2bee17ce4e510cd49cd6373ad20bf3921bd5b9ce4f9",
+          "0bfaf3c5f1196aab8f05b9daa7eb8ef0cb3fc2b42ca966c76cc053f268d51df1",
+          "34f300fd66691a29093cdc227f9e1109f2e8a8073948e1ae64089d8881c9f1b3",
+          "ce2cbbdd0f5b44624cb6f29212c22a626b096dac72682b0fa1ec3650c5ffe5f1",
+          "3ddfd9672c99962bb923cbcdc3fc3a836dee219c8425b4bf3f77d4f4dc088112",
+          "617529bad039a7bb10ac974fbef9fde1b19c4d2f9cf52e132486a9755baed33a",
+          "ffcdbb0b4b0154d21c7a0fefb852d427ba1d200826c854b0e76a258f1ab7c165",
+          "bb2a3690be08a64af584539c207195d3153278f33bb56261fad1183a77c4fb4b",
+          "b2192126d0f76b1b96a1eb4e64c3299641d8413366df8933190fadf9bba75046",
+          "c217627975b9f050dd98682994a2ca25866ee5d1d3e379b110d356f438766c5e",
+          "bb5696c8ba0990a5d57764fd89d79ae0e8b76a30b6367a9cc66f861b104f69bb",
+          "46d7c8a0f684026263287f542c57db5d3cf18b5c634518382510cfa7d66517ef",
+          "f5f0c9d70475b9a39216596c396006c14ae0e54b875ed76a02c0cc29f87d614d",
+          "f114af7ed35b6467537dee3b5e3405c1409044fa388d113e3989883a75b4e529",
+          "cb1ab0aee46488275dbb1429d91c55a4f1b7352160626bc01aec522fef6b45e8",
+          "71f072313b0eaaadfa09416902dbf9e2040defd2a85d982fb43b7f33e1a46215",
+          "6405bc1498dac1af8282a1aed00a59584c1023a3b4ef7a52c7a3e024898c6110",
+          "990b0531ea6f148dbabb000e9e2e898642a4908022e83141a1dacbacf7474493",
+          "3a726a084494f40377528069ed0f7cc721d777a4d2e4969bd7c54403d0ff3f78",
+          "bbb39593ea667263bfcefd599013578bbe1e1c792079b41bafbf9b75c7278f33",
+          "18853f5ab6f2de34b8fa2397cb30137c2a9f7a5aa470b9f518f30f6c4d8736d2",
+          "f08c3928c09a5a4882ec41febb7b7403c6739d368402f0b33cdce6daa49dbeba",
+          "beb489ec33c60d44e2559b8736015369a64b5c35947e74270f4ea8b0d3bcee48",
+          "a91afc2ab638552ca2c7e53b2f13aab629650109a3992c4cda3d8fcd87e92ea6",
+          "d7801a7d2c07bd4a9000807785bff23b97f801c170e1e8291b01408c78c0a9fe",
+          "ee146092e4f86b3d44950cea375209d58c82f45ca83fc76faa0366353acf011e",
+          "13eaf833a076c2ffec3b8a902dd9472c8eb9d7e6961a825343cd96e82fbdff54",
+          "a1f7ff55277dfb73b1af5817dc1c11d7240de6ce5426c854adbeb7292808dad7",
+          "ac83dd79aacd1706fdb102b23849d212a9096d7132b816fd5962fec42f3a0e87",
+          "efca13b6d71e937f1bef11ed11e0a4e2e29d0a156166a0bc5c4707244fe679fd",
+          "584a4764e2f916c8fb8988b9c4d2c23c2d4a051fbb2ee800d2866ee64d27ae05",
+          "b0b9afae092f53dca7cc6d1721ec63a442bd4a5e8868058fcdb34b2c6fa99575",
+          "5f33b538c60bfa0dfbceba9c006a84657aaeb34c7f31ed4dac91c54f6a929ce0",
+          "7f92b1b8c4cc9ef56b7cfc32381a701626d33b1e2f9421c097d92b892e6370d6",
+          "41935d6d2217316d70375caeedcac42f3bbdee333dd7b6d1b3ec0817b52faa9d",
+          "abbf18ff8e7fafe7d3da882dee50ffe0da935fab969151e36c7f5c82b59ad7dc",
+          "68d42ed15f49266a24947d8f82a4ae3ba567cf5b035406ffb0b78a0ad31cf5da",
+          "b8fe81d8ba06a29b1a118218ac120bb0aba6cdb53ea18f3ff59d343a63e7cd25",
+          "4911174f195271c860195eb4d85060a6099b35aa92e6b183ad9d4ddf474a4319",
+          "6e16f7657538acd30fe60d6fec738d09440800a939c08aa458ff672bbd0f0196",
+          "d50d1c38f7b0570599c31b54fb5457c9505d51e22329b57ee2c12d00ebb8f6ae",
+          "d69dbb4893b349589c8324e73d836b95923dfcfdcb861e74ffc1bd2e5354aed8",
+          "17b8cf0c4b98f697b74619dbfe641ff3f630bc30ee4b374ee66221f324c6e125",
+          "c45c8ea8e1c18acd439ea10f2526aebbeb3721be7d8a54e5ba56576901b9203c",
+          "8052b71a2062e74a42bbf70fb9565b82e460534d25d690187f71ec223adb31c5",
+          "132b002bbe6e91b16aa75c0ea3153abbc700bac9ba5fcaa3c24ecb0a192e224e",
+          "761dc4ba2c93ac09add1a09883d3038c3892c76b465c902dc8083535d0c83399",
+          "d8eaec00a6847701a4cca1a37a8225c397ec347920ff0d08cbbb8fc189ef6088",
+          "3b587f2ebd4da136fb830404782decb805d0c90eafde1e10104ad34950bb5543",
+          "e83005af45d40ba5ed70ccbdc8d9dfc298de8627082faac93d64079caa03717b",
+          "abb86dc19de9c884ea2af0d6458a72cfe05ed6647d6d6c9660fe2e5d475c0e56",
+          "de99a19aefc28aad0bacbacea7d8c680b29cc7d30062d082e2c530641380be4b",
+          "45aad2b252259ddc6488783623ced66443f784c9892ef9348009cf6ff672f7b7",
+          "e61f29b64c713120ad27eeffa76dbaaab52b08ebfc61e4e7786a9360523f389f",
+          "422e644b9eb00c76bd72565a9241a4b9470bbe30e7fe4c8e6feab3daf4fc1a12",
+          "fba35c97fd6b32b82c38386476aed2697a9d69dedbfdb49dd299b86a21cf3643",
+          "97ed88b47e7e3f342c65efc075765dc5101400f7489b9087b45d1c6ec8c614b2",
+          "bf932b75018e2806fd43c1eebfc8e6a4c757641c02cc3903c768a8482337436b",
+          "367e6ad186bc294f27c6967325fd3aae060ea0cd03a1ef19ccf1d0d6aa278ac9",
+          "9b9eca00a2d5378f1b167ed318860499c5ebed1036afdec3acb732c488d919b4",
+          "c29633850c59cf304a6130f200487af68158db98d8e88673268a5022abebf035",
+          "ecbda6ab30d02cc798d901b369e56aef5965ba5dd3d4f457dadeef2046cd3461",
+          "433b4d5b8bce27af17f5c9f67ec4f6ee2bd338dfb2798800242312ba8d1a30db"
+        ],
+        "mlx_active_bytes": 161007769,
+        "mlx_cache_bytes": 537141106,
+        "mlx_peak_bytes": 1679765905,
+        "process": {
+          "current_rss_bytes": 2651111424,
+          "physical_footprint_bytes": 3411233864
+        },
+        "seconds": 3.116928542003734,
+        "trajectory": {
+          "decisions": 1394,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 1289,
+          "mc_closed": true,
+          "metadata": {
+            "entry_sha256": "9fc763f78f1547a82ba1e16ef4766ec577a32b55fa8bb0af688fb7d6e19ef22d",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "74f16f5650bd2ccca416bc1e1be4ffe229a15cc370e6330839214b66851640cf",
+                "executor": "autospire-replay-executor-v1",
+                "policy": "autospire-replay-policy-v1",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "770b2cb90ac4b8b54d33569ae387b113a681ed8e481a162aadef6c25940ccc9c",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": "victory",
+            "package_sha256": "218c09a0a150193a1e0b203c6dab7feb8b9e5a0c551c3d325e03406f1d44e5cf",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "9fe90334e21182d373fe647dcd670ead791fc4e1ea90396bceb074df059280da",
+            "source_win": 1
+          },
+          "positions": 2787,
+          "run_hash": "48f30ab8014c1539",
+          "seed_hash": "01bffaec653af1807e8fcba287ed47cd7ddff3b5255b8a1de89b244cf6aa510c",
+          "td_valid": 1394,
+          "terminated": 1
+        }
+      }
+    ],
+    "layout": "packed",
+    "limitations": [
+      "Python traces and input shapes are not Metal library, pipeline or kernel counts.",
+      "MLX active peak is process-lifetime unless reset; diagnostics are separate from performance.",
+      "Input signatures count bounded Compilation calls; do not identify runtime-generated Metal code."
+    ],
+    "metadata_load_seconds": 4.1942827079910785,
+    "mode": "growth",
+    "model_version": "query-scene-compact-pointer-mlx-v3",
+    "raw_report_sha256": "23b39f8b99a255b8ed8f269632f4b04e7833ecdf1b3a17ede10a7c6faa838d97",
+    "sidecar_read_validate_seconds": 11.953667207999388,
+    "source": {
+      "closed_mc_decisions": 444079,
+      "closed_mc_trajectories": 1337,
+      "dataset": "98a03628844902f4e815794373f557a469582039faac11f0845a730c68bb9963",
+      "decisions": 1614145,
+      "sidecar_sha256": "bf8a1859af530b5622f40fa6ea1f4586d9e0dd288a79e27222021eb28945510e",
+      "td_valid": 1606540,
+      "trajectories": 4551,
+      "vocabulary": "ef7375b2c83ce5d0657f05507ed0face7ddca2b77878db5f9b8ecae662ecbce7"
+    },
+    "source_commit": "20476e11e085bb5a4f0e5df0ea3d13fde458996b",
+    "source_root": "/private/tmp/autospire-ticket19-baseline",
+    "status": "complete"
+  },
+  "packed": {
+    "growth": [
+      {
+        "compile": {
+          "compile/flow/new_python_trace_seconds": 0.0021532499813474715,
+          "compile/flow/new_python_traces": 4.0,
+          "compile/flow/python_trace_seconds": 0.0021532499813474715,
+          "compile/flow/python_traces": 4.0,
+          "compile/global/new_python_trace_seconds": 0.0,
+          "compile/global/new_python_traces": 0.0,
+          "compile/global/python_trace_seconds": 0.0,
+          "compile/global/python_traces": 0.0,
+          "compile/new_python_trace_seconds": 0.0065792499808594584,
+          "compile/new_python_traces": 10.0,
+          "compile/python_trace_seconds": 0.0065792499808594584,
+          "compile/python_traces": 10.0,
+          "compile/scene/new_python_trace_seconds": 0.0028645000129472464,
+          "compile/scene/new_python_traces": 4.0,
+          "compile/scene/python_trace_seconds": 0.0028645000129472464,
+          "compile/scene/python_traces": 4.0,
+          "compile/trace/new_python_trace_seconds": 0.0015614999865647405,
+          "compile/trace/new_python_traces": 2.0,
+          "compile/trace/python_trace_seconds": 0.0015614999865647405,
+          "compile/trace/python_traces": 2.0
+        },
+        "execution": {
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "calls": 2,
+              "method": "scene_core/forward",
+              "scope": "scene",
+              "trace_seconds": 0.0011607079941313714,
+              "traces": 2
+            },
+            {
+              "calls": 2,
+              "method": "bounded_chunk/forward",
+              "scope": "trace",
+              "trace_seconds": 0.0005724999937228858,
+              "traces": 1
+            },
+            {
+              "calls": 2,
+              "method": "bounded_flow/forward",
+              "scope": "flow",
+              "trace_seconds": 0.0008378329803235829,
+              "traces": 2
+            },
+            {
+              "calls": 2,
+              "method": "bounded_flow/vjp",
+              "scope": "flow",
+              "trace_seconds": 0.0013154170010238886,
+              "traces": 2
+            },
+            {
+              "calls": 2,
+              "method": "bounded_chunk/vjp",
+              "scope": "trace",
+              "trace_seconds": 0.0009889999928418547,
+              "traces": 1
+            },
+            {
+              "calls": 2,
+              "method": "scene_core/vjp",
+              "scope": "scene",
+              "trace_seconds": 0.001703792018815875,
+              "traces": 2
+            }
+          ],
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "input_shape_signature_count": 10,
+        "input_shape_signature_sha256": [
+          "b8a888f4692bef10a69bcd2d86b081696dfe4f1cde145d281cf85177242c3200",
+          "d46e8fdfde3b115f4f1d3d29d0bf9141f665dde4c15eedf514f02e2997b5a210",
+          "51e93df7d9bb740d1af2fe7908b1977076e7d8c091489424ce064e986cafe5e1",
+          "c91e64de7bc3a8f4055239ec2e64299463e4635b065eb96b0e43c38b7780cd49",
+          "cb7b245a028fdfb82fc3e450fce99cb4925c619d728182279cf339bca8f42e41",
+          "bb90acd6e6b6c00d3a3662a9a40338c9c9d445b5f76a0482b77383392cefbf6d",
+          "3b97826af428f3c8c25b118e49658bb84491b6365a966bde584321cacf6d57ae",
+          "788f97f136327fca71ff64781f6b66ed3ff32a6c1c517b8af1009080e0192268",
+          "ecbda6ab30d02cc798d901b369e56aef5965ba5dd3d4f457dadeef2046cd3461",
+          "433b4d5b8bce27af17f5c9f67ec4f6ee2bd338dfb2798800242312ba8d1a30db"
+        ],
+        "mlx_active_bytes": 160879150,
+        "mlx_cache_bytes": 538400945,
+        "mlx_peak_bytes": 1440409217,
+        "process": {
+          "current_rss_bytes": 3070607360,
+          "physical_footprint_bytes": 4694495000
+        },
+        "seconds": 0.4660272919863928,
+        "trajectory": {
+          "decisions": 44,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 3205,
+          "mc_closed": true,
+          "metadata": {
+            "entry_sha256": "81e7056bb466373d58a87abc1e379f5b6402dd8840ea4e6726f2235c6e0e3425",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "74f16f5650bd2ccca416bc1e1be4ffe229a15cc370e6330839214b66851640cf",
+                "executor": "autospire-replay-executor-v1",
+                "policy": "autospire-replay-policy-v1",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "375f49559569a7532e143ecf035e46440a1b5b2529995d4e5843544ad6c68d1e",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": "death",
+            "package_sha256": "08b5191af98cffb614151cdc20f3ee2e7a4dbc73ed7afe52bfe3987290b497e1",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "2ea2375faf308e91e44d50e74e7b7ac9876ea2cb19941ed195e9b8359f8aa414",
+            "source_win": 0
+          },
+          "positions": 87,
+          "run_hash": "b42c42c5977a89fc",
+          "seed_hash": "8bcb3037c72e527ef7da955c349de5c148af9573823501aa7b28bfd885e970cd",
+          "td_valid": 44,
+          "terminated": 1
+        }
+      },
+      {
+        "compile": {
+          "compile/flow/new_python_trace_seconds": 0.0,
+          "compile/flow/new_python_traces": 0.0,
+          "compile/flow/python_trace_seconds": 0.0021532499813474715,
+          "compile/flow/python_traces": 4.0,
+          "compile/global/new_python_trace_seconds": 0.0,
+          "compile/global/new_python_traces": 0.0,
+          "compile/global/python_trace_seconds": 0.0,
+          "compile/global/python_traces": 0.0,
+          "compile/new_python_trace_seconds": 0.0,
+          "compile/new_python_traces": 0.0,
+          "compile/python_trace_seconds": 0.0065792499808594584,
+          "compile/python_traces": 10.0,
+          "compile/scene/new_python_trace_seconds": 0.0,
+          "compile/scene/new_python_traces": 0.0,
+          "compile/scene/python_trace_seconds": 0.0028645000129472464,
+          "compile/scene/python_traces": 4.0,
+          "compile/trace/new_python_trace_seconds": 0.0,
+          "compile/trace/new_python_traces": 0.0,
+          "compile/trace/python_trace_seconds": 0.0015614999865647405,
+          "compile/trace/python_traces": 2.0
+        },
+        "execution": {
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "calls": 4,
+              "method": "scene_core/forward",
+              "scope": "scene",
+              "trace_seconds": 0.0011607079941313714,
+              "traces": 2
+            },
+            {
+              "calls": 4,
+              "method": "bounded_chunk/forward",
+              "scope": "trace",
+              "trace_seconds": 0.0005724999937228858,
+              "traces": 1
+            },
+            {
+              "calls": 4,
+              "method": "bounded_flow/forward",
+              "scope": "flow",
+              "trace_seconds": 0.0008378329803235829,
+              "traces": 2
+            },
+            {
+              "calls": 4,
+              "method": "bounded_flow/vjp",
+              "scope": "flow",
+              "trace_seconds": 0.0013154170010238886,
+              "traces": 2
+            },
+            {
+              "calls": 4,
+              "method": "bounded_chunk/vjp",
+              "scope": "trace",
+              "trace_seconds": 0.0009889999928418547,
+              "traces": 1
+            },
+            {
+              "calls": 4,
+              "method": "scene_core/vjp",
+              "scope": "scene",
+              "trace_seconds": 0.001703792018815875,
+              "traces": 2
+            }
+          ],
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "input_shape_signature_count": 10,
+        "input_shape_signature_sha256": [
+          "b8a888f4692bef10a69bcd2d86b081696dfe4f1cde145d281cf85177242c3200",
+          "d46e8fdfde3b115f4f1d3d29d0bf9141f665dde4c15eedf514f02e2997b5a210",
+          "51e93df7d9bb740d1af2fe7908b1977076e7d8c091489424ce064e986cafe5e1",
+          "c91e64de7bc3a8f4055239ec2e64299463e4635b065eb96b0e43c38b7780cd49",
+          "cb7b245a028fdfb82fc3e450fce99cb4925c619d728182279cf339bca8f42e41",
+          "bb90acd6e6b6c00d3a3662a9a40338c9c9d445b5f76a0482b77383392cefbf6d",
+          "3b97826af428f3c8c25b118e49658bb84491b6365a966bde584321cacf6d57ae",
+          "788f97f136327fca71ff64781f6b66ed3ff32a6c1c517b8af1009080e0192268",
+          "ecbda6ab30d02cc798d901b369e56aef5965ba5dd3d4f457dadeef2046cd3461",
+          "433b4d5b8bce27af17f5c9f67ec4f6ee2bd338dfb2798800242312ba8d1a30db"
+        ],
+        "mlx_active_bytes": 160851732,
+        "mlx_cache_bytes": 537054688,
+        "mlx_peak_bytes": 1440409217,
+        "process": {
+          "current_rss_bytes": 3184951296,
+          "physical_footprint_bytes": 4744777520
+        },
+        "seconds": 0.22846804099390283,
+        "trajectory": {
+          "decisions": 44,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 3205,
+          "mc_closed": true,
+          "metadata": {
+            "entry_sha256": "81e7056bb466373d58a87abc1e379f5b6402dd8840ea4e6726f2235c6e0e3425",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "74f16f5650bd2ccca416bc1e1be4ffe229a15cc370e6330839214b66851640cf",
+                "executor": "autospire-replay-executor-v1",
+                "policy": "autospire-replay-policy-v1",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "375f49559569a7532e143ecf035e46440a1b5b2529995d4e5843544ad6c68d1e",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": "death",
+            "package_sha256": "08b5191af98cffb614151cdc20f3ee2e7a4dbc73ed7afe52bfe3987290b497e1",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "2ea2375faf308e91e44d50e74e7b7ac9876ea2cb19941ed195e9b8359f8aa414",
+            "source_win": 0
+          },
+          "positions": 87,
+          "run_hash": "b42c42c5977a89fc",
+          "seed_hash": "8bcb3037c72e527ef7da955c349de5c148af9573823501aa7b28bfd885e970cd",
+          "td_valid": 44,
+          "terminated": 1
+        }
+      },
+      {
+        "compile": {
+          "compile/flow/new_python_trace_seconds": 0.0,
+          "compile/flow/new_python_traces": 0.0,
+          "compile/flow/python_trace_seconds": 0.0021532499813474715,
+          "compile/flow/python_traces": 4.0,
+          "compile/global/new_python_trace_seconds": 0.0,
+          "compile/global/new_python_traces": 0.0,
+          "compile/global/python_trace_seconds": 0.0,
+          "compile/global/python_traces": 0.0,
+          "compile/new_python_trace_seconds": 0.0,
+          "compile/new_python_traces": 0.0,
+          "compile/python_trace_seconds": 0.0065792499808594584,
+          "compile/python_traces": 10.0,
+          "compile/scene/new_python_trace_seconds": 0.0,
+          "compile/scene/new_python_traces": 0.0,
+          "compile/scene/python_trace_seconds": 0.0028645000129472464,
+          "compile/scene/python_traces": 4.0,
+          "compile/trace/new_python_trace_seconds": 0.0,
+          "compile/trace/new_python_traces": 0.0,
+          "compile/trace/python_trace_seconds": 0.0015614999865647405,
+          "compile/trace/python_traces": 2.0
+        },
+        "execution": {
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "calls": 6,
+              "method": "scene_core/forward",
+              "scope": "scene",
+              "trace_seconds": 0.0011607079941313714,
+              "traces": 2
+            },
+            {
+              "calls": 6,
+              "method": "bounded_chunk/forward",
+              "scope": "trace",
+              "trace_seconds": 0.0005724999937228858,
+              "traces": 1
+            },
+            {
+              "calls": 6,
+              "method": "bounded_flow/forward",
+              "scope": "flow",
+              "trace_seconds": 0.0008378329803235829,
+              "traces": 2
+            },
+            {
+              "calls": 6,
+              "method": "bounded_flow/vjp",
+              "scope": "flow",
+              "trace_seconds": 0.0013154170010238886,
+              "traces": 2
+            },
+            {
+              "calls": 6,
+              "method": "bounded_chunk/vjp",
+              "scope": "trace",
+              "trace_seconds": 0.0009889999928418547,
+              "traces": 1
+            },
+            {
+              "calls": 6,
+              "method": "scene_core/vjp",
+              "scope": "scene",
+              "trace_seconds": 0.001703792018815875,
+              "traces": 2
+            }
+          ],
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "input_shape_signature_count": 10,
+        "input_shape_signature_sha256": [
+          "b8a888f4692bef10a69bcd2d86b081696dfe4f1cde145d281cf85177242c3200",
+          "d46e8fdfde3b115f4f1d3d29d0bf9141f665dde4c15eedf514f02e2997b5a210",
+          "51e93df7d9bb740d1af2fe7908b1977076e7d8c091489424ce064e986cafe5e1",
+          "c91e64de7bc3a8f4055239ec2e64299463e4635b065eb96b0e43c38b7780cd49",
+          "cb7b245a028fdfb82fc3e450fce99cb4925c619d728182279cf339bca8f42e41",
+          "bb90acd6e6b6c00d3a3662a9a40338c9c9d445b5f76a0482b77383392cefbf6d",
+          "3b97826af428f3c8c25b118e49658bb84491b6365a966bde584321cacf6d57ae",
+          "788f97f136327fca71ff64781f6b66ed3ff32a6c1c517b8af1009080e0192268",
+          "ecbda6ab30d02cc798d901b369e56aef5965ba5dd3d4f457dadeef2046cd3461",
+          "433b4d5b8bce27af17f5c9f67ec4f6ee2bd338dfb2798800242312ba8d1a30db"
+        ],
+        "mlx_active_bytes": 160851900,
+        "mlx_cache_bytes": 540974018,
+        "mlx_peak_bytes": 1440468042,
+        "process": {
+          "current_rss_bytes": 3182854144,
+          "physical_footprint_bytes": 4846718744
+        },
+        "seconds": 0.21205712499795482,
+        "trajectory": {
+          "decisions": 55,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 3735,
+          "mc_closed": true,
+          "metadata": {
+            "entry_sha256": "dc300d8d3cf64d3f9cb6a0684b38ba9af9f20d132d990e3843fd7dbc345e29d1",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "3280aaafcfe5f9d2f7fc8bdfde916dc166f818368d4564919c46a2173285307e",
+                "executor": "98887a8d6a9eb53b05db403fe33ff6e3c3bc48082d8119892d2ec2d6fb8dc92c",
+                "policy": "c592cae7ad5e095be4a804b791259d0fe8cade98a4d7a35d6e422e60796bd88b",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "599d8e823a0b8124792b48a9deaf623e4a58496bccbab047216b369587fd9cfc",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": "death",
+            "package_sha256": "2318e100bde838cf36af62e28282fc79b8fcdb562414991c406463a228689620",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "e9d78cf8530c0f5b2862bde4c88723efe59703e3375054ec58bb7e0b3c42ee1a",
+            "source_win": 0
+          },
+          "positions": 109,
+          "run_hash": "d46e16e15b9f28ae",
+          "seed_hash": "caa18e30b4f7d0107c91eca52260048d0b5ff93eeddc8dba27cc1e5f3fe3573d",
+          "td_valid": 55,
+          "terminated": 1
+        }
+      },
+      {
+        "compile": {
+          "compile/flow/new_python_trace_seconds": 0.004465042031370103,
+          "compile/flow/new_python_traces": 8.0,
+          "compile/flow/python_trace_seconds": 0.006618292012717575,
+          "compile/flow/python_traces": 12.0,
+          "compile/global/new_python_trace_seconds": 0.0,
+          "compile/global/new_python_traces": 0.0,
+          "compile/global/python_trace_seconds": 0.0,
+          "compile/global/python_traces": 0.0,
+          "compile/new_python_trace_seconds": 0.007729417004156858,
+          "compile/new_python_traces": 12.0,
+          "compile/python_trace_seconds": 0.014308666985016316,
+          "compile/python_traces": 22.0,
+          "compile/scene/new_python_trace_seconds": 0.0032643749727867544,
+          "compile/scene/new_python_traces": 4.0,
+          "compile/scene/python_trace_seconds": 0.006128874985734001,
+          "compile/scene/python_traces": 8.0,
+          "compile/trace/new_python_trace_seconds": 0.0,
+          "compile/trace/new_python_traces": 0.0,
+          "compile/trace/python_trace_seconds": 0.0015614999865647405,
+          "compile/trace/python_traces": 2.0
+        },
+        "execution": {
+          "cache": "process-local MLX compiled callables; no disk cache",
+          "kernels": [
+            {
+              "calls": 50,
+              "method": "scene_core/forward",
+              "scope": "scene",
+              "trace_seconds": 0.002217916975496337,
+              "traces": 4
+            },
+            {
+              "calls": 50,
+              "method": "bounded_chunk/forward",
+              "scope": "trace",
+              "trace_seconds": 0.0005724999937228858,
+              "traces": 1
+            },
+            {
+              "calls": 51,
+              "method": "bounded_flow/forward",
+              "scope": "flow",
+              "trace_seconds": 0.002387582993833348,
+              "traces": 6
+            },
+            {
+              "calls": 51,
+              "method": "bounded_flow/vjp",
+              "scope": "flow",
+              "trace_seconds": 0.004230709018884227,
+              "traces": 6
+            },
+            {
+              "calls": 50,
+              "method": "bounded_chunk/vjp",
+              "scope": "trace",
+              "trace_seconds": 0.0009889999928418547,
+              "traces": 1
+            },
+            {
+              "calls": 50,
+              "method": "scene_core/vjp",
+              "scope": "scene",
+              "trace_seconds": 0.003910958010237664,
+              "traces": 4
+            }
+          ],
+          "mode": "global",
+          "modules": [
+            "flow",
+            "scene",
+            "trace"
+          ],
+          "timing_scope": "Python tracing only; excludes Metal compilation and execution"
+        },
+        "input_shape_signature_count": 22,
+        "input_shape_signature_sha256": [
+          "1f3e29c3538c0a32c1fb996a87daba919bea8ec61bae51a6904c3a42dd9419e0",
+          "b8a888f4692bef10a69bcd2d86b081696dfe4f1cde145d281cf85177242c3200",
+          "095d6c61f0bdd03e80fc4f2667a6547a9d50350c1922210c3b07ba6faf7a6246",
+          "d46e8fdfde3b115f4f1d3d29d0bf9141f665dde4c15eedf514f02e2997b5a210",
+          "87935541f1cbd3cc8da54b83c88d5cb59b292400e9c5bcca58c507c7c7a85a56",
+          "b950dc041d579f479251c6abf52aa16642420809f5a8e89be2703f65f6ced000",
+          "1126eb2a1aba94a5b63ff2b8ece1de8088886759a9c61a13e6a4a4042923ebb7",
+          "51e93df7d9bb740d1af2fe7908b1977076e7d8c091489424ce064e986cafe5e1",
+          "72fe5c6dfe391b4349e6299f82f9353c983f8c494c5448f3837a2229b20ce5b6",
+          "c91e64de7bc3a8f4055239ec2e64299463e4635b065eb96b0e43c38b7780cd49",
+          "47a7c03ad3d82be764b6ce4ab867ccde994792d85ca3d5299b9e496f8d2bb773",
+          "631affe670feb117ac2a97347586fd010f8747166f9e31d095cf29009fd17a0b",
+          "cb7b245a028fdfb82fc3e450fce99cb4925c619d728182279cf339bca8f42e41",
+          "bda972d210d4579dccb4a6b5e80433a560759f6f52acd0650f44dbcb0f7376d1",
+          "45bdb6071ccf9474d98fe6d00c6131e30904a5835c8fbfa8573dee00ba96e34b",
+          "bb90acd6e6b6c00d3a3662a9a40338c9c9d445b5f76a0482b77383392cefbf6d",
+          "3b97826af428f3c8c25b118e49658bb84491b6365a966bde584321cacf6d57ae",
+          "691b6c00d0c4f14382553b2ec26610741c943c931d5291ffead2b3fb99eec3e2",
+          "42d794452a1b09619c3cbe4b7983317cb6e298a1eab66e0843235d8e3b8d21f7",
+          "788f97f136327fca71ff64781f6b66ed3ff32a6c1c517b8af1009080e0192268",
+          "ecbda6ab30d02cc798d901b369e56aef5965ba5dd3d4f457dadeef2046cd3461",
+          "433b4d5b8bce27af17f5c9f67ec4f6ee2bd338dfb2798800242312ba8d1a30db"
+        ],
+        "mlx_active_bytes": 160934604,
+        "mlx_cache_bytes": 543290413,
+        "mlx_peak_bytes": 1564336836,
+        "process": {
+          "current_rss_bytes": 2585231360,
+          "physical_footprint_bytes": 3401583688
+        },
+        "seconds": 2.935828124987893,
+        "trajectory": {
+          "decisions": 1394,
+          "evidence": [
+            "serial-executor-v3"
+          ],
+          "index": 1289,
+          "mc_closed": true,
+          "metadata": {
+            "entry_sha256": "9fc763f78f1547a82ba1e16ef4766ec577a32b55fa8bb0af688fb7d6e19ef22d",
+            "execution": {
+              "mode": "frozen",
+              "passes": 1,
+              "replay_status": "completed",
+              "runtime_identity": {
+                "engine": "d5ea0956c2bdc17fbf7eafff7ca4d27452fbc07fb759ce7607e3d9718568d941",
+                "engine_manifest": "autospire-native-runtime-v1",
+                "environment": "74f16f5650bd2ccca416bc1e1be4ffe229a15cc370e6330839214b66851640cf",
+                "executor": "autospire-replay-executor-v1",
+                "policy": "autospire-replay-policy-v1",
+                "protocol": "autospire-replay-records-v3"
+              },
+              "source_key": "770b2cb90ac4b8b54d33569ae387b113a681ed8e481a162aadef6c25940ccc9c",
+              "verification_status": "not_run"
+            },
+            "ir_restore": 0,
+            "native_result": "victory",
+            "package_sha256": "218c09a0a150193a1e0b203c6dab7feb8b9e5a0c551c3d325e03406f1d44e5cf",
+            "search_attempts": 0,
+            "source_diagnostics": "content-bound-journal",
+            "source_headers": 1,
+            "source_reload": 0,
+            "source_resumes": 0,
+            "source_sha256": "9fe90334e21182d373fe647dcd670ead791fc4e1ea90396bceb074df059280da",
+            "source_win": 1
+          },
+          "positions": 2787,
+          "run_hash": "48f30ab8014c1539",
+          "seed_hash": "01bffaec653af1807e8fcba287ed47cd7ddff3b5255b8a1de89b244cf6aa510c",
+          "td_valid": 1394,
+          "terminated": 1
+        }
+      }
+    ],
+    "layout": "packed",
+    "limitations": [
+      "Python traces and input shapes are not Metal library, pipeline or kernel counts.",
+      "MLX active peak is process-lifetime unless reset; diagnostics are separate from performance.",
+      "Input signatures count bounded Compilation calls; do not identify runtime-generated Metal code."
+    ],
+    "metadata_load_seconds": 4.216738499992061,
+    "mode": "growth",
+    "model_version": "query-scene-packed-flow-mlx-v4",
+    "raw_report_sha256": "763e3563b8e76042d4b2a88a618676eb4b7b04c43581e93d3adb1ae58102fb28",
+    "sidecar_read_validate_seconds": 11.823156583006494,
+    "source": {
+      "closed_mc_decisions": 444079,
+      "closed_mc_trajectories": 1337,
+      "dataset": "98a03628844902f4e815794373f557a469582039faac11f0845a730c68bb9963",
+      "decisions": 1614145,
+      "sidecar_sha256": "bf8a1859af530b5622f40fa6ea1f4586d9e0dd288a79e27222021eb28945510e",
+      "td_valid": 1606540,
+      "trajectories": 4551,
+      "vocabulary": "ef7375b2c83ce5d0657f05507ed0face7ddca2b77878db5f9b8ecae662ecbce7"
+    },
+    "source_commit": "4fc9eed4466c19d5ca12ba52718ff752d2ff9458",
+    "source_root": "/private/tmp/autospire-ticket19",
+    "status": "complete"
+  },
+  "storage_note": "Full signature strings contain repeated parameter shapes; preserve exact signature SHA256 and counts, execution tracing reports and raw-report digest. Runtime Metal pipeline count remains unknown."
+}
