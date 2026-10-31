@@ -90,7 +90,7 @@ def test_scene_query_dimensions_configure_model_and_resolve(tmp_path: Path) -> N
     from training.model_setup import model_config
 
     args = parse_args(['--set', f'data.dataset={tmp_path}', '--set', 'model.scene.width=32',
-                       '--set', 'model.scene.summary_queries=3', '--set', 'model.scene.query_layers=2'])
+                       '--set', 'model.scene.summary_queries=3', '--set', 'model.scene.layers=2'])
     config = model_config(args)
     assert (config.dimension, config.summary_queries, config.query_layers) == (32, 3, 2)
     assert resolved_config(args)['model']['scene']['summary_queries'] == 3
@@ -125,17 +125,17 @@ def test_split_options_use_canonical_yaml_and_overrides(
 
 def test_trace_batching_yaml_and_cli_overrides(tmp_path: Path) -> None:
     config = tmp_path / 'batching.yaml'
-    config.write_text('data:\n  dataset: data/source\ntraining:\n  batching:\n    length_bucket_size: 128\n'
-                      '    max_padded_tokens: 4096\n    max_trajectories: 8\n'
+    config.write_text('data:\n  dataset: data/source\ntraining:\n  batching:\n    length_sort_window: 128\n'
+                      '    max_padded_events: 4096\n    max_trajectories: 8\n'
                       '  accumulation:\n    mode: tokens\n    target: 16384\n')
-    args = parse_args(['--config', str(config), '--set', 'training.batching.max_padded_tokens=2048',
+    args = parse_args(['--config', str(config), '--set', 'training.batching.max_padded_events=2048',
                        '--set', 'training.accumulation.mode=microbatches',
                        '--set', 'training.accumulation.target=3'])
     assert (args.bucket_size, args.batch_tokens, args.batch_size) == (128, 2048, 8)
     assert (args.accumulation_tokens, args.accumulation_steps) == (0, 3)
 
 
-@pytest.mark.parametrize('path', ['training.batching.length_bucket_size', 'training.batching.max_padded_tokens', 'training.accumulation.target'])
+@pytest.mark.parametrize('path', ['training.batching.length_sort_window', 'training.batching.max_padded_events', 'training.accumulation.target'])
 def test_negative_batching_settings_are_rejected(path: str, tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
         parse_args(['--set', f'data.dataset={tmp_path}', '--set', f'{path}=-1'])
@@ -160,7 +160,7 @@ def test_default_training_uses_the_current_trace_configuration() -> None:
 def test_scene_batching_config_and_cli_overrides(tmp_path: Path) -> None:
     config = tmp_path / 'scene-batching.yaml'
     config.write_text('data:\n  dataset: data/source\nruntime:\n  scene_batching:\n'
-                      '    max_scenes: 7\n    max_entity_slots: 1234\n')
+                      '    max_scenes: 7\n    max_entities: 1234\n')
     args = parse_args(['--config', str(config), '--set', 'runtime.scene_batching.max_scenes=5'])
     assert (args.scene_batch_size, args.scene_entity_slots) == (5, 1234)
     assert load_config(config)['scene_entity_slots'] == 1234
@@ -191,7 +191,7 @@ def test_invalid_data_loader_settings_are_rejected(
 
 
 @pytest.mark.parametrize('path', [
-    'runtime.scene_batching.max_scenes', 'runtime.scene_batching.max_entity_slots',
+    'runtime.scene_batching.max_scenes', 'runtime.scene_batching.max_entities',
 ])
 def test_scene_batching_budgets_must_be_positive(path: str, tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
@@ -199,7 +199,7 @@ def test_scene_batching_budgets_must_be_positive(path: str, tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize('field', [
-    'max_scenes', 'max_entity_slots',
+    'max_scenes', 'max_entities',
 ])
 def test_nonpositive_scene_batching_yaml_is_rejected(field: str, tmp_path: Path) -> None:
     config = tmp_path / 'invalid-scene-batching.yaml'

@@ -8,7 +8,8 @@ from training.config import parse_args, resolved_config
 
 
 @pytest.mark.parametrize(('path', 'destination'), [
-    ('model.scene.query_layers', 'query_layers'), ('model.trace.layers', 'trace_layers'),
+    ('model.scene.layers', 'query_layers'), ('model.trace.layers', 'trace_layers'),
+    ('model.scene.repeats', 'scene_repeats'),
     ('model.trace.repeats', 'trace_loops'),
 ])
 def test_layer_and_loop_overrides(tmp_path: Path, path: str, destination: str) -> None:
@@ -20,7 +21,7 @@ def test_layer_and_loop_overrides(tmp_path: Path, path: str, destination: str) -
     assert exported[parts[0]][parts[1]][parts[2]] == 3
 
 
-@pytest.mark.parametrize('path', ['model.scene.query_layers', 'model.trace.layers',
+@pytest.mark.parametrize('path', ['model.scene.layers', 'model.scene.repeats', 'model.trace.layers',
                                   'model.trace.repeats'])
 @pytest.mark.parametrize('value', ['0', '-1', 'true', '1.5'])
 def test_invalid_layer_or_loop_count(tmp_path: Path, path: str, value: str) -> None:

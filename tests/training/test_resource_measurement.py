@@ -35,7 +35,7 @@ def _args(output: Path) -> argparse.Namespace:
     return parse_args(['--measure', '--set', f'data.dataset={output.parent}',
         '--set', f'output.directory={output}', '--set', 'runtime.device=gpu',
         '--set', 'runtime.precision=fp32', '--set', 'model.scene.width=8',
-        '--set', 'model.scene.heads=2', '--set', 'model.scene.query_layers=1',
+        '--set', 'model.scene.heads=2', '--set', 'model.scene.layers=1',
         '--set', 'model.scene.summary_queries=1', '--set', 'model.trace.width=8',
         '--set', 'model.trace.layers=1', '--set', 'model.trace.repeats=1',
         '--set', 'model.flow.width=8', '--set', 'model.flow.heads=2',

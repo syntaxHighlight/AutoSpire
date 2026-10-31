@@ -9,6 +9,7 @@ import json
 import random
 import time
 from collections.abc import Sequence
+from itertools import islice
 from pathlib import Path
 
 from monitoring.terminal import TrainingUI
@@ -22,7 +23,7 @@ from training.checkpoints import save_epoch_snapshot
 from training.config import resolved_config
 from training.data.dataset import TraceDataset
 from training.data.host_batch import HostTrainingBatch, prepare_host_batch
-from training.data.loading import load_microbatches
+from training.data.loading import load_updates
 from training.evaluation_workflow import publish_development, run_game_evaluation
 from training.flow_iql_checkpoint import (
     CHECKPOINT_NAME,
@@ -194,9 +195,8 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                              len(plan), progress.update_index)
                     # Capture the resume position once; later commits mutate progress.
                     # Retain only this epoch's plan, with prefetch spanning its updates.
-                    remaining = tuple(microbatch for selected in plan[progress.update_index:]
-                                      for microbatch in selected)
-                    with load_microbatches(
+                    remaining = islice(plan, progress.update_index, None)
+                    with load_updates(
                         range(len(inputs.trajectories)), remaining, prepare=prepare_batch,
                         workers=args.data_workers, prefetch_factor=args.prefetch_factor,
                         data_jit=args.data_jit,
@@ -205,7 +205,7 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                             check_memory('before_update')
                             selected = plan[update_index]
                             started = time.perf_counter()
-                            batches = [next(loaded) for _ in selected]
+                            batches = next(loaded)
                             waited = time.perf_counter() - started
                             ui.defer_interrupt = True
                             update_in_progress = True
@@ -235,7 +235,6 @@ def train(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,
                                     raise ValueError('invalid optimizer monitoring group')
                                 training_metrics[f'optimizer/{group_name}/lr'] = group_rate
                             tracking.log(training_metrics, step=progress.global_updates)
-                            session.write_scalars(training_metrics, progress.global_updates)
                             tracking.log_system({
                                 'progress/updates': progress.global_updates,
                                 'progress/epoch': sum(epochs[:stage_index]) + progress.epoch + 1,

@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-MODEL_VERSION = 'query-scene-packed-flow-mlx-v4'
+MODEL_VERSION = 'query-scene-contextual-entities-mlx-v6'
 
 
 @dataclass(frozen=True)
@@ -10,7 +10,8 @@ class MLXPolicyConfig:
     dimension: int = 192
     scene_heads: int = 8
     summary_queries: int = 4
-    query_layers: int = 2
+    query_layers: int = 4
+    scene_repeats: int = 2
     trace_dimension: int = 768
     trace_layers: int = 1
     trace_loops: int = 4

@@ -9,9 +9,10 @@ import mlx.optimizers as optim
 import numpy as np
 import pytest
 
+from encoding.scene_input import SceneInputAdapter
 from encoding.vocabulary import Vocabulary
 from game.actions import ActionSpace
-from game.observation import Entity, Number, ObservationAdapter, Relation, integer
+from game.observation import Entity, Number, Observation, ObservationAdapter, Relation, integer
 from game.wire import Availability, ProtocolError
 from policy.mlx_config import MLXPolicyConfig
 from policy.mlx_model import MLXPolicy, RawDecision
@@ -62,11 +63,17 @@ def test_model_roundtrip_preserves_endpoint_scores_and_rejects_old_identity(tmp_
     expected = model.flow_endpoint_logits(features, noise, mx.array(.5))
     model.save_pretrained(tmp_path)
     restored = MLXPolicy.from_pretrained(tmp_path)
+    assert restored.policy_config == model.policy_config
+    assert restored.policy_config.scene_repeats == 2
     actual = restored.flow_endpoint_logits(restored.decision_features(step.observation, step.space),
                                            noise, mx.array(.5))
     np.testing.assert_allclose(np.array(actual), np.array(expected), atol=1e-6, rtol=1e-6)
     config = json.loads((tmp_path / 'config.json').read_text())
-    config['model_version'] = 'query-scene-interleaved-flow-mlx-v1'
+    del config['config']['scene_repeats']
+    (tmp_path / 'config.json').write_text(json.dumps(config))
+    with pytest.raises(ProtocolError, match='model configuration'):
+        MLXPolicy.from_pretrained(tmp_path)
+    config['model_version'] = 'query-scene-contextual-entities-mlx-v5'
     (tmp_path / 'config.json').write_text(json.dumps(config))
     with pytest.raises(ProtocolError, match='model identity'):
         MLXPolicy.from_pretrained(tmp_path)
@@ -89,7 +96,7 @@ def test_entity_reordering_keeps_endpoint_scores_but_public_field_changes_are_vi
     assert not np.allclose(np.array(different)[finite], np.array(expected)[finite], atol=1e-5, rtol=1e-5)
 
 
-def test_nested_attachments_update_only_their_subject_and_never_become_action_objects() -> None:
+def test_nested_attachments_stay_local_before_final_scene_writeback() -> None:
     step = decision()
     player = next(entity.ref for entity in step.observation.entities if entity.entity_type == 'player')
     power = Entity('nested-power', 'power',
@@ -112,10 +119,19 @@ def test_nested_attachments_update_only_their_subject_and_never_become_action_ob
     assert not np.allclose(np.array(first.objects[first.references.index(player)]),
                            np.array(second.objects[second.references.index(player)]))
     card = next(entity.ref for entity in observation.entities if entity.entity_type == 'card')
-    # Batched floating-point reductions can differ below 1e-6 without adding
-    # a dependency from another subject's changed attachment.
-    np.testing.assert_allclose(np.array(first.objects[first.references.index(card)]),
-                               np.array(second.objects[second.references.index(card)]), atol=2e-6, rtol=2e-6)
+
+    def local_card(observed: Observation) -> mx.array:
+        group = model.scene.prepare_many([SceneInputAdapter().encode(observed)],
+                                          [first.references])[0]
+        fields, subjects = group.inputs[:2]
+        return model.scene.forward_subjects(fields, subjects)[group.references[0].index(card)]
+
+    # The sparse attachment encoder still updates only its local subject;
+    # final writeback then exposes that public context to other action objects.
+    np.testing.assert_allclose(np.array(local_card(observation)), np.array(local_card(changed)),
+                               atol=2e-6, rtol=2e-6)
+    assert not np.allclose(np.array(first.objects[first.references.index(card)]),
+                           np.array(second.objects[second.references.index(card)]), atol=2e-6, rtol=2e-6)
     without_ownership = replace(observation, relations=tuple(
         edge for edge in observation.relations if edge.kind != 'owned_by'))
     third = model.decision_features(without_ownership, step.space).scene

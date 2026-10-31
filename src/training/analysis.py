@@ -11,10 +11,10 @@ from typing import Any
 import mlx.core as mx
 
 from encoding.array_kernels import data_jit_mode
-from encoding.owner_layout import prepare_owner_layout
 from monitoring.terminal import TrainingUI
 from monitoring.tracking import atomic_json
 from policy.flow_iql import FlowIQLModel
+from policy.host_scene_inputs import prepare_scene_groups
 from policy.mlx_crystal import crystal_actions
 from policy.mlx_execution import execution_for
 from policy.mlx_model import MLXPolicy
@@ -65,31 +65,20 @@ def _longest_trajectory(inputs: TraceDataset, *, on_progress: Callable[[int], No
 
 def _scene_batch_report(model: MLXPolicy,
                         trajectory: tuple[PolicyStep, ...]) -> dict[str, Any]:
-    """Describe deterministic subjects and the query encoder's padded work budgets."""
+    """Report the actual packed Scene groups used by numerical execution."""
     prepared = model.prepare_trajectories([trajectory])[0]
-    counts = [prepare_owner_layout(step.array_scene, model.vocabulary,
-                                  referenced_refs=step.space.structure.references).interaction_count
-              for step in prepared]
-    # QuerySceneEncoder sorts by subject count and fills each group under these
-    # two budgets. Unlike the removed full-entity attention, cross-attention is Q*N.
-    ordered = sorted(counts)
-    sizes: list[int] = []
-    widths: list[int] = []
-    offset = 0
-    while offset < len(ordered):
-        size, largest = 1, ordered[offset]
-        offset += 1
-        while (offset < len(ordered) and size < model.scene_batch_size
-               and (size + 1) * ordered[offset] <= model.scene_entity_slots):
-            size += 1
-            largest = ordered[offset]
-            offset += 1
-        sizes.append(size)
-        widths.append(largest)
+    groups = prepare_scene_groups(
+        [step.array_scene for step in prepared],
+        [step.space.structure.references for step in prepared], model.vocabulary,
+        max_scenes=model.scene_batch_size, entity_slots=model.scene_entity_slots)
+    sizes = [len(group.metadata.scene_indices) for group in groups]
+    counts = [stop - start for group in groups for start, stop in zip(
+        group.metadata.object_offsets[:-1], group.metadata.object_offsets[1:], strict=True)]
+    packed = [group.metadata.object_offsets[-1] for group in groups]
+    allocated = [group.inputs[2].shape[0] for group in groups]
     config = model.policy_config
     actions = [model.action_layout(step) for step in prepared]
-    padded = [size * width for size, width in zip(sizes, widths, strict=True)]
-    cross = [cells * config.summary_queries * config.scene_heads for cells in padded]
+    cross = [cells * config.summary_queries * config.scene_heads for cells in packed]
     return dict(scene_count=len(prepared),
                 scene_types=dict(sorted(Counter(step.array_scene.scene_type for step in prepared).items())),
                 selection_orders=dict(sorted(Counter(layout.structure.selection_order for layout in actions
@@ -105,12 +94,17 @@ def _scene_batch_report(model: MLXPolicy,
                 group_count=len(sizes), group_size_distribution=dict(sorted(Counter(sizes).items())),
                 group_size_min=min(sizes, default=0),
                 group_size_median=statistics.median(sizes) if sizes else 0,
-                group_size_max=max(sizes, default=0), padded_entity_slots_max=max(padded, default=0),
+                group_size_max=max(sizes, default=0),
+                packed_entities_max=max(packed, default=0),
+                allocated_entity_slots_max=max(allocated, default=0),
+                entity_padding_slots=sum(allocated) - sum(packed),
                 cross_attention_cells_max=max(cross, default=0),
-                budgets=dict(max_scenes=model.scene_batch_size, entity_slots=model.scene_entity_slots),
+                budgets=dict(max_scenes=model.scene_batch_size, max_entities=model.scene_entity_slots),
                 scope='CPU layout accounting after deterministic map preparation; query cross-attention '
-                      'cells count batch*heads*summary_queries*subjects per layer. Oversized scenes '
-                      'remain whole singletons. This is layout work, not measured kernel time.')
+                      'cells count packed_entities*heads*summary_queries per layer, not a materialized '
+                      'attention matrix. Allocated slots include bucket padding and sentinel; entity '
+                      'writeback evaluates these slots. Oversized scenes remain whole singletons. '
+                      'This is layout accounting, not measured memory or kernel time.')
 
 
 def analyze(args: argparse.Namespace, inputs: TraceDataset, ui: TrainingUI, *,

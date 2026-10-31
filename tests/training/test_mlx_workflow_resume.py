@@ -64,15 +64,15 @@ def fixture(directory: Path, *, mc_epochs: int = 1) -> tuple[argparse.Namespace,
         'output.directory': str(directory / 'baseline'), 'runtime.device': 'gpu',
         'runtime.precision': 'fp32', 'runtime.compile.mode': 'off',
         'model.scene.width': '16', 'model.scene.heads': '2', 'model.scene.summary_queries': '2',
-        'model.scene.query_layers': '1', 'model.trace.width': '32', 'model.trace.layers': '1',
+        'model.scene.layers': '1', 'model.trace.width': '32', 'model.trace.layers': '1',
         'model.trace.repeats': '1', 'model.flow.width': '16', 'model.flow.heads': '2',
         'model.flow.layers': '1', 'model.flow.steps': '2', 'model.flow.beam_width': '2',
         'training.stages.bc_epochs': '1', 'training.stages.mc_epochs': str(mc_epochs),
         'training.stages.joint_epochs': '1', 'training.batching.max_trajectories': '1',
-        'training.batching.max_padded_tokens': '0', 'training.batching.length_bucket_size': '0',
+        'training.batching.max_padded_events': '0', 'training.batching.length_sort_window': '0',
         'training.accumulation.mode': 'microbatches', 'training.accumulation.target': '1',
         'training.loader.workers': '0', 'training.loader.jit': 'off', 'optimizer.name': 'adamw',
-        'lr_schedule.name': 'cosine', 'logging.trackio': 'false', 'logging.tensorboard': 'false',
+        'lr_schedule.name': 'cosine', 'logging.trackio': 'false',
         'evaluation.enabled': 'false', 'checkpoint.every_updates': '1',
         'runtime.memory_guard.soft_gib': '0', 'runtime.memory_guard.hard_gib': '0',
     }
@@ -99,6 +99,27 @@ def test_resume_identity_excludes_cache_budget_and_accepts_legacy_signature(tmp_
         validate_resume(state, current, tmp_path)
 
 
+def test_resume_identity_excludes_legacy_logging_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from training import flow_iql_checkpoint
+    from training.config import resolved_config
+    from training.flow_iql_learning import BoundData
+
+    args, inputs = fixture(tmp_path)
+    data = BoundData((), 'sidecar', {})
+    signature = flow_iql_checkpoint._signature(args, inputs, data, inputs.train)
+    legacy_configuration = resolved_config(args)
+    legacy_configuration['logging']['tensorboard'] = True
+    monkeypatch.setattr(flow_iql_checkpoint, 'resolved_config', lambda _args: legacy_configuration)
+    legacy_signature = flow_iql_checkpoint._signature(args, inputs, data, inputs.train)
+    assert 'logging' not in signature
+    assert legacy_signature == signature
+    flow_iql_checkpoint.validate_resume(
+        {'version': flow_iql_checkpoint.WORKFLOW_VERSION, 'signature': legacy_signature,
+         'phase': 'training'}, signature, tmp_path)
+
+
 def test_skipped_mc_resumes_with_target_and_no_value_warmup_updates(tmp_path: Path) -> None:
     args, inputs = fixture(tmp_path, mc_epochs=0)
     assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
@@ -115,6 +136,26 @@ def test_skipped_mc_resumes_with_target_and_no_value_warmup_updates(tmp_path: Pa
     assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
     actual = load_checkpoint(args.output / 'checkpoints/flow-iql-latest.safetensors')
     for name in ('model', 'optimizers', 'ema', 'flow_rng', 'global_updates'):
+        equal(baseline[name], actual[name])
+
+
+def test_accumulated_update_prefetch_resumes_like_synchronous_training(tmp_path: Path) -> None:
+    args, inputs = fixture(tmp_path)
+    args.accumulation_steps = 2
+    args.prefetch_factor = 1
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
+    baseline = load_checkpoint(args.output / 'checkpoints/flow-iql-latest.safetensors')
+    assert baseline['global_updates'] == 3
+    args.output = tmp_path / 'resumed'
+    # Two microbatches per update exceed the one-task submission window.
+    args.data_workers = 1
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown'),
+                 stop_after_updates=1) == 130
+    args.resume = 'latest'
+    assert train(args, inputs, TrainingUI(), run_hashes=('closed', 'unknown')) == 0
+    actual = load_checkpoint(args.output / 'checkpoints/flow-iql-latest.safetensors')
+    for name in ('model', 'optimizers', 'schedulers', 'ema', 'rng', 'python_rng', 'flow_rng',
+                 'global_updates', 'completed_stages', 'weight_version'):
         equal(baseline[name], actual[name])
 
 

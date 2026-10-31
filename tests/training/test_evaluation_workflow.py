@@ -14,7 +14,7 @@ from monitoring.tracking import read_json
 from policy.mlx_config import MLXPolicyConfig
 from policy.mlx_model import MLXPolicy
 from tests.monitoring.test_tracking import FakeTrackio
-from tests.training.test_run_session import FakeWriter, session_args
+from tests.training.test_run_session import session_args
 from training import game_evaluation
 from training.evaluation import EvaluationReport, GameResult
 from training.evaluation_workflow import (
@@ -126,9 +126,7 @@ def test_development_replay_deduplicates_but_changed_limit_retains_metrics_and_r
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     args, _policy, _checkpoint, backend = setup_evaluation(tmp_path, monkeypatch)
-    writer = FakeWriter()
     with RunSession(args, TrainingUI(), resume=True, preserve_training_status=True) as session:
-        session.writer = writer
         sampled = DevelopmentResult({'sampled_decoded_action_accuracy': .5,
                                      'sampled_decoded_actions': 2.}, {'limit': 2})
         full = DevelopmentResult({'decoded_action_accuracy': .75, 'decoded_actions': 4.},
@@ -143,7 +141,8 @@ def test_development_replay_deduplicates_but_changed_limit_retains_metrics_and_r
                for _step, values in run.calls) == 1
     assert read_json(args.output / 'development/sampled.json')['report'] == {'limit': 2}
     assert read_json(args.output / 'development/full.json')['report'] == {'limit': 4}
-    assert ('validation/decoded_action_accuracy', .75, 5) in writer.scalars
+    assert any(values.get('validation/decoded_action_accuracy') == .75
+               for _step, values in run.calls)
 
 
 def test_checkpoint_identity_is_stable_and_changes_with_decoding_limit(

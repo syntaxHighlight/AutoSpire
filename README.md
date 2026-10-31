@@ -4,10 +4,10 @@ AutoSpire 从《杀戮尖塔 2》的玩家观察和示范动作训练游戏策�
 
 ## 当前进度
 
-当前只维护 Scene／Trace 动作监督模型与 v7 来源 → IR v5 → 原生独立复播流水线。
-模型支持 Scene 分桶、共享权重循环、Trace 增量缓存和完整轨迹训练；规格及验证见
+当前维护 Scene／Trace 动作监督模型与 v7 来源 → IR v5 → 原生独立复播流水线。
+模型采用分段 Scene、packed 指针去噪和共享权重循环，支持 Trace 增量缓存及完整轨迹训练；设计与验证范围见
 [模型架构](docs/model-architecture.md)与[训练指南](docs/guides/training.md)。
-训练读取预处理 SQL 索引与模型输入分片，也支持显式的 `autospire-traces-v1` 清单；尚未验证自主通关能力。
+训练读取预处理 SQL 索引与模型输入分片，也支持显式的 `autospire-traces-v1` 清单。正式训练质量、自主通关能力和长期编译增长尚未验证。
 回放覆盖与已知限制见[回放说明](docs/guides/replay.md)。
 
 ## 使用指南
@@ -20,7 +20,7 @@ AutoSpire 从《杀戮尖塔 2》的玩家观察和示范动作训练游戏策�
 | 将 SQL IR 成果预处理成可直接训练的模型输入 | [训练数据预处理](docs/guides/preprocessing.md) |
 | 配置模型、启动训练、恢复检查点、查看曲线和评估胜率 | [训练与评估](docs/guides/training.md) |
 
-默认用 `python -m cli.data run` 连续完成 replay 和训练输入预处理，两阶段使用同一份冻结引擎。中断后用 `python -m cli.data resume` 续跑，`python -m cli.data status` 查看状态。回放包、预处理存储与训练配置见上述指南。
+默认用 `python -m cli.data run` 连续完成 replay 和训练输入预处理，两阶段共用冻结引擎。中断后用 `python -m cli.data resume` 续跑，用 `python -m cli.data status` 查看状态。
 
 ## 项目与辅助资源
 
@@ -44,7 +44,7 @@ AutoSpire 从《杀戮尖塔 2》的玩家观察和示范动作训练游戏策�
 
 ## 模块组织与依赖
 
-`src` 按职责分包，命令入口不持有业务实现：
+`src` 按职责分包，命令入口负责参数和装配：
 
 | 包 | 职责 |
 | --- | --- |
@@ -70,7 +70,7 @@ AutoSpire 从《杀戮尖塔 2》的玩家观察和示范动作训练游戏策�
 
 来源预处理集中解释回执归属；编译阶段负责有界搜索，执行器只消费确定的 IR。
 原生引擎执行游戏规则和存档恢复；来源期望值不由 Python 游戏规则推算。
-战斗身份映射归战斗模块，观察语义投影归独立模块；新管线不依赖已删除的旧转换器。
+战斗模块负责身份映射，独立模块负责观察语义投影；当前管线已移除旧转换器。
 训练的 `data/` 负责轨迹准备，`flow_iql.py` 负责 BC、MC、IQL 训练循环，`optimizers.py` 负责优化器和调度。
 `scripts/train.py` 和 `scripts/replay.py` 是便于直接执行的薄入口，数据工具、诊断和基准分别位于 `scripts/data/`、`scripts/diagnostics/`、`scripts/benchmarks/`。
 
@@ -101,8 +101,7 @@ Trackio 数据及三份本地实验配置归档至 `.local/archive/2026-10-06-be
 
 ## 脚本入口
 
-日常训练使用 `python -m cli.train`。
-训练与状态查看共用此入口。
+日常训练与状态查看共用 `python -m cli.train`。
 
 | 子目录 | 保留工具 |
 | --- | --- |
@@ -126,8 +125,9 @@ Trackio 数据及三份本地实验配置归档至 `.local/archive/2026-10-06-be
 原始来源的胜利标签不等于原生回放胜利，隐藏证据不进入玩家观察。
 详细限制和后续问题由 [05](.scratch/replay-rewrite/issues/05-victory-regression.md) 跟踪。
 
-词表由协议固定类别/关系、训练观察与 `data/catalog-24724944.json` 的静态目录合并并冻结，随模型保存。目录包含注册模型、古代事件选项声明、事件页面和可见属性名称等；同一模型或事件选项在实体、候选和提示来源中[共享身份索引及 embedding](docs/validation/vocabulary.md)。未知类别或关系仍明确报错，训练默认不再过滤未覆盖类别。共享身份已更新 tensor schema，模型按当前架构保存和加载，不提供旧模型迁移。代表性验证不等于穷举所有机制。模型采用 MLX 原生 GDN 与 SDPA，在 Apple Silicon GPU 上训练；CPU 用于数据处理和不执行 GDN 的诊断。
+词表合并协议固定类别/关系、训练观察与 `data/catalog-24724944.json` 的静态目录，冻结后随模型保存。目录包含注册模型、古代事件选项声明、事件页面和可见属性名称等；同一模型或事件选项在实体、候选和提示来源中[共享身份索引及 embedding](docs/validation/vocabulary.md)。未知类别或关系会报错，训练不再静默过滤未覆盖类别。共享身份已更新 tensor schema，旧模型需重新训练。现有验证覆盖代表性机制，未穷举全部机制。
 
+模型在 Apple Silicon GPU 上使用 MLX 原生 GDN、分段 Scene attention 和 SDPA；CPU 用于数据处理和不执行 GDN 的诊断。
 
 ## 开始训练
 
@@ -137,8 +137,8 @@ Trackio 数据及三份本地实验配置归档至 `.local/archive/2026-10-06-be
 uv run --project . python -m cli.train --config configs/train/flow-iql.yaml
 ```
 
-同一入口支持参数分析、断点续训、状态查看、本地 Trackio 看板和自主评估。参数集中在 YAML 中，命令行参数可覆盖配置。
+同一入口支持参数分析、断点续训、状态查看、本地 Trackio 看板和自主评估。参数集中在 YAML 中，命令行参数可覆盖配置；启动前先检查数据、输出目录与引擎路径。
 
-当前固定 MLX 0.32.4；GDN-2 与 MFA 留待后续独立评估。完整开发回归使用
+当前固定 MLX 0.32.4；GDN-2 与 MFA 的独立评估已暂缓。完整开发回归使用
 `uv run --project . pytest`，原生 Metal 检查需要 Apple Silicon GPU。
-本轮资源与覆盖范围见 [MLX 验收](docs/validation/mlx-resources.md)。
+首版资源记录见 [MLX 验收](docs/validation/mlx-resources.md)，当前 v4 的有界验证见[分段 Scene 与 packed Flow 验收](docs/validation/packed-scene-flow.md)。

@@ -43,7 +43,7 @@ def schema_fingerprint() -> str:
             "attachments": ATTACHMENT_RELATIONS,
         },
         "model": MODEL_VERSION,
-        "scene_encoder": "shallow-subject-query-summary-v1",
+        "scene_encoder": "query-summary-contextual-entity-writeback-v2",
         "summary": "query-concatenation-projection-v1",
         "trace": "mlx-native-gdn-conv4-no-position-v1",
         "history": "alternating-scene-complete-action-v1",

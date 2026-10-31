@@ -14,6 +14,7 @@ def test_defaults_match_the_shared_mlx_model_and_native_execution(tmp_path: Path
     model = MLXPolicyConfig()
     assert (args.dimension, args.heads, args.summary_queries, args.query_layers) == (
         model.dimension, model.scene_heads, model.summary_queries, model.query_layers)
+    assert args.scene_repeats == model.scene_repeats == 2
     assert (args.trace_width, args.trace_layers, args.trace_loops, args.max_decisions) == (
         model.trace_dimension, model.trace_layers, model.trace_loops, model.max_decisions)
     assert (args.flow_dimension, args.flow_heads, args.flow_layers, args.flow_steps) == (
@@ -28,14 +29,31 @@ def test_defaults_match_the_shared_mlx_model_and_native_execution(tmp_path: Path
     assert 'action_head' not in exported['model']
     assert 'mps' not in exported['runtime']
     assert 'workflow' not in exported['training']
+    assert 'tensorboard' not in exported['logging']
+    assert not hasattr(args, 'tensorboard')
     path = tmp_path / 'resolved.yaml'
     path.write_text(json.dumps(exported))
     assert resolved_config(parse_args(['--config', str(path)])) == exported
 
 
+@pytest.mark.parametrize('value', ['true', 'false'])
+def test_removed_tensorboard_setting_explains_migration_in_yaml_and_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], value: str,
+) -> None:
+    path = tmp_path / 'obsolete.yaml'
+    path.write_text(f'logging:\n  tensorboard: {value}\n')
+    message = 'remove logging.tensorboard; TensorBoard support has been removed'
+    with pytest.raises(ValueError, match=message):
+        load_config(path)
+    with pytest.raises(SystemExit):
+        parse_args(['--set', f'data.dataset={tmp_path}',
+                    '--set', f'logging.tensorboard={value}'])
+    assert message in capsys.readouterr().err
+
+
 @pytest.mark.parametrize('assignment', [
     'model.architecture=scene-trace', 'model.action_head.mode=flow',
-    'model.scene.layers=4', 'model.scene.repeats=2', 'model.scene.summary_tokens=4',
+    'model.scene.summary_tokens=4',
     'model.trace.backend=gdn2', 'model.trace.gdn2.heads=16',
     'model.trace.gdn.heads=16', 'model.trace.gdn.key_width=128',
     'model.trace.sdpa.heads=8', 'model.limits.trace_tokens=32768',
@@ -59,6 +77,40 @@ def test_fixed_flow_schedule_is_rejected_in_yaml(tmp_path: Path) -> None:
         load_config(path)
 
 
+@pytest.mark.parametrize(('old', 'new'), [
+    ('model.scene.query_layers', 'model.scene.layers'),
+    ('runtime.scene_batching.max_entity_slots', 'runtime.scene_batching.max_entities'),
+    ('training.batching.max_padded_tokens', 'training.batching.max_padded_events'),
+    ('training.batching.length_bucket_size', 'training.batching.length_sort_window'),
+])
+def test_renamed_fields_explain_migration_in_yaml_and_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], old: str, new: str,
+) -> None:
+    path = tmp_path / 'obsolete.yaml'
+    path.write_text(f'{old}: 2\n')
+    message = f'replace {old} with {new}'
+    with pytest.raises(ValueError, match=message):
+        load_config(path)
+    with pytest.raises(SystemExit):
+        parse_args(['--set', f'data.dataset={tmp_path}', '--set', f'{old}=2'])
+    assert message in capsys.readouterr().err
+
+
+def test_event_and_scene_group_budgets_export_only_the_new_public_keys(tmp_path: Path) -> None:
+    args = parse_args(['--set', f'data.dataset={tmp_path}',
+                       '--set', 'training.batching.max_padded_events=1234',
+                       '--set', 'training.batching.length_sort_window=17',
+                       '--set', 'runtime.scene_batching.max_entities=5678'])
+    assert (args.batch_tokens, args.bucket_size, args.scene_entity_slots) == (1234, 17, 5678)
+    exported = resolved_config(args)
+    assert exported['training']['batching'] == {
+        'max_trajectories': 1, 'max_padded_events': 1234, 'length_sort_window': 17,
+    }
+    assert exported['runtime']['scene_batching'] == {'max_scenes': 32, 'max_entities': 5678}
+    assert exported['model']['scene']['layers'] == args.query_layers
+    assert 'query_layers' not in exported['model']['scene']
+
+
 @pytest.mark.parametrize('document', [
     'runtime:\n  device: cpu\n  device: cpu\n',
     'runtime.device: cpu\nruntime:\n  device: cpu\n',
@@ -71,7 +123,7 @@ def test_duplicate_yaml_fields_remain_errors(tmp_path: Path, document: str) -> N
 
 
 @pytest.mark.parametrize('assignment', [
-    'model.scene.width=true', 'model.scene.query_layers=0',
+    'model.scene.width=true', 'model.scene.layers=0',
     'model.scene.summary_queries=1.5', 'model.trace.repeats=-1',
     'model.trace.width=auto', 'model.flow.heads=7', 'model.limits.decisions=0',
     'runtime.gdn.chunk_size=0', 'runtime.recompute=1', 'runtime.compile.enabled=null',
@@ -116,9 +168,13 @@ def test_default_preset_selects_one_native_model_and_preserves_training_controls
     args = parse_args([])
     assert args.config == Path('configs/train/flow-iql.yaml')
     assert (args.device, args.precision, args.optimizer) == ('gpu', 'bf16', 'muon')
-    assert (args.bc_epochs, args.mc_epochs, args.joint_epochs) == (4, 1, 4)
+    assert (args.bc_epochs, args.mc_epochs, args.joint_epochs) == (4, 0, 2)
     assert (args.batch_tokens, args.accumulation_tokens, args.max_decisions) == (2048, 8192, 32768)
-    assert (args.trace_width, args.heads, args.summary_queries, args.query_layers) == (768, 8, 4, 2)
+    assert (args.dimension, args.heads, args.summary_queries, args.query_layers,
+            args.scene_repeats) == (256, 8, 6, 2, 2)
+    assert (args.trace_width, args.trace_layers, args.trace_loops) == (512, 1, 2)
+    assert (args.flow_dimension, args.flow_layers) == (256, 2)
+    assert (args.scene_batch_size, args.scene_entity_slots) == (64, 8192)
     assert args.flow_beam_width == 32
     assert args.cache_limit_gib == 2.0
     assert args.transition_sidecar.endswith('transitions-v1.json')

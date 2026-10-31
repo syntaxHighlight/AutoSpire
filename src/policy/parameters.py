@@ -58,6 +58,8 @@ def parameter_metadata(model: Module, *, target: Module | None = None) -> dict[s
     parameter_bytes = sum(value.nbytes for value in arrays.values())
     trace_stack = sum(value.size for name, value in _arrays(policy.trace).items()
                       if name.startswith('layers.'))
+    scene_stack = sum(value.size for name, value in _arrays(policy.scene).items()
+                      if name.startswith('layers.'))
     target_arrays = {} if target is None else _arrays(target)
     config = policy.policy_config
     return dict(
@@ -67,9 +69,12 @@ def parameter_metadata(model: Module, *, target: Module | None = None) -> dict[s
         target_parameter_bytes=sum(value.nbytes for value in target_arrays.values()),
         modules=dict(groups), parameter_bytes=parameter_bytes,
         gradient_bytes_if_dense=sum(value.nbytes for value in _arrays(model, trainable=True).values()),
-        unfolded_logical_parameters=actual + (config.trace_loops - 1) * trace_stack,
+        unfolded_logical_parameters=(actual + (config.trace_loops - 1) * trace_stack
+                                     + (config.scene_repeats - 1) * scene_stack),
         scene_dimension=config.dimension, scene_queries=config.summary_queries,
-        scene_query_layers=config.query_layers, trace_dimension=config.trace_dimension,
+        scene_query_layers=config.query_layers, scene_repeats=config.scene_repeats,
+        scene_effective_layers=config.query_layers * config.scene_repeats,
+        trace_dimension=config.trace_dimension,
         trace_independent_layers=config.trace_layers,
         trace_effective_layers=config.trace_layers * config.trace_loops,
         gdn_heads=GDN_HEADS, gdn_key_dimension=GDN_DIMENSION,

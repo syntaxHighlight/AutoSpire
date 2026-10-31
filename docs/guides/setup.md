@@ -1,10 +1,12 @@
 # 准备本地环境
 
-项目使用 Python 3.12。在项目根目录安装依赖：
+项目训练环境使用 Python 3.14.10 free-threaded，由 `.python-version` 固定。在项目根目录安装依赖：
 
 ```sh
-uv sync --python 3.12
+uv sync --extra data-jit --extra inspect
 ```
+
+`orjson` 的 free-threaded 源码构建开关已写入 `pyproject.toml`，无需每次手动设置。首次构建需要 Rust 工具链。不要用 `PYTHON_GIL=0` 强制掩盖不兼容扩展。
 
 运行 CPU 测试不需要安装游戏。要运行回放和自主评估，还需完成以下准备：
 

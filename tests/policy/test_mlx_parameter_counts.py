@@ -50,3 +50,23 @@ def test_shared_passes_mode_freezing_and_target_counts_are_separate() -> None:
     assert isinstance(precision, dict)
     assert precision['parameter_dtypes'] == ['mlx.core.float32']
     assert precision['backbone_compute'] == 'mlx.core.bfloat16'
+
+
+def test_scene_repeats_only_unfold_query_blocks_and_preserve_physical_parameters() -> None:
+    vocabulary = Vocabulary.from_observations(())
+    config = MLXPolicyConfig(dimension=16, scene_heads=4, trace_dimension=16,
+                             scene_repeats=1, trace_loops=1, flow_dimension=16, flow_heads=4)
+    model = MLXPolicy(vocabulary, config)
+    repeated = MLXPolicy(vocabulary, replace(config, scene_repeats=3))
+    report, shared = parameter_metadata(model), parameter_metadata(repeated)
+    assert report['total_parameters'] == shared['total_parameters']
+    assert report['parameter_bytes'] == shared['parameter_bytes']
+    assert report['modules'] == shared['modules']
+    assert model.parameter_arrays().keys() == repeated.parameter_arrays().keys()
+    stack = sum(value.size for name, value in model.parameter_arrays().items()
+                if name.startswith('scene.layers.'))
+    total = report['total_parameters']
+    assert isinstance(total, int)
+    assert shared['unfolded_logical_parameters'] == total + 2 * stack
+    assert shared['scene_query_layers'] == 4
+    assert shared['scene_repeats'] == 3 and shared['scene_effective_layers'] == 12

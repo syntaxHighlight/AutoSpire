@@ -1,4 +1,4 @@
-"""Shallow addressable entities and small independent learned summary queries."""
+"""Local entities, learned summary queries and one final entity writeback."""
 
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
@@ -17,7 +17,7 @@ from encoding.mlx_fields import EntityFieldEncoder
 from encoding.scene_input import BLOCK_ORDER, SCENE_TYPES, BlockStatus, SceneInput
 from encoding.vocabulary import Vocabulary
 from policy.host_scene_inputs import prepare_scene_groups
-from policy.mlx_attention import Attention, RMSNorm, TransformerBlock
+from policy.mlx_attention import Attention, RMSNorm, SwiGLU, TransformerBlock
 from policy.mlx_config import MLXPolicyConfig
 from policy.mlx_execution import execution_for
 from policy.mlx_scene_inputs import (
@@ -52,6 +52,27 @@ class QueryBlock(Module):
         return self.interaction(queries)
 
 
+class EntityWriteback(Module):
+    def __init__(self, dimension: int, heads: int) -> None:
+        super().__init__()  # type: ignore[no-untyped-call]  # MLX Module lacks annotations.
+        self.entity_norm = RMSNorm(dimension)
+        self.query_norm = RMSNorm(dimension)
+        self.cross = Attention(dimension, heads)
+        self.ffn_norm = RMSNorm(dimension)
+        self.ffn = SwiGLU(dimension, 8 * dimension // 3)
+
+    def __call__(self, entities: mx.array, queries: mx.array, offsets: mx.array,
+                 valid: mx.array) -> mx.array:
+        # Right insertion skips empty/padded scenes at repeated offsets. The
+        # capacity tail uses a safe final owner and is masked from all outputs.
+        owners = mx.minimum(mx.searchsorted(offsets[1:], mx.arange(entities.shape[0]),
+                                             side='right'), queries.shape[0] - 1)
+        entities = entities + self.cross.packed_queries(self.entity_norm(entities),
+                                                        self.query_norm(queries), owners)
+        entities = entities + self.ffn(self.ffn_norm(entities))
+        return mx.where(valid[:, None], entities, 0)
+
+
 class QuerySceneEncoder(Module):
     def __init__(self, vocabulary: Vocabulary, config: MLXPolicyConfig) -> None:
         super().__init__()  # type: ignore[no-untyped-call]  # MLX Module lacks annotations.
@@ -66,6 +87,8 @@ class QuerySceneEncoder(Module):
         self.block_projection = Linear((len(BLOCK_ORDER) + 1) * dimension, dimension, bias=False)
         self.queries = mx.random.normal((config.summary_queries, dimension)) * dimension ** -.5
         self.layers = [QueryBlock(dimension, config.scene_heads) for _ in range(config.query_layers)]
+        self.repeats = config.scene_repeats
+        self.writeback = EntityWriteback(dimension, config.scene_heads)
         self.output = Linear(config.summary_queries * dimension, config.trace_dimension, bias=False)
 
     def __call__(self, scene: SceneInput, *, required_refs: Collection[str] = ()) -> EncodedScene:
@@ -107,8 +130,10 @@ class QuerySceneEncoder(Module):
         values = self.entity_norm(values)
         queries = mx.broadcast_to(self.queries.astype(values.dtype)[None],
                                   (scene_valid.shape[0], *self.queries.shape))
-        for layer in self.layers:
-            queries = layer(queries, values, entity_offsets)
+        for _ in range(self.repeats):
+            for layer in self.layers:
+                queries = layer(queries, values, entity_offsets)
+        values = self.writeback(values, queries, entity_offsets, valid)
         summaries = self.output(queries.reshape(scene_valid.shape[0], -1))
         return summaries * scene_valid[:, None], values
 

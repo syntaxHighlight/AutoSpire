@@ -1,19 +1,21 @@
 # MLX 模型架构
 
-生产模型为 `query-scene-packed-flow-mlx-v4`：分段 query Scene、交替 Scene/Action 历史、GDN 和 packed 指针去噪，价值头使用 256 维 SiLU MLP。训练、开发集验证和原生游戏使用同一实现。旧 Torch、融合历史和自回归动作头不再作为配置选项；历史权重、数据和日志保留。
+生产模型为 `query-scene-contextual-entities-mlx-v6`：分段 query Scene、末端实体更新、交替 Scene/Action 历史、GDN 和 packed 指针去噪，价值头使用 256 维 SiLU MLP。训练、开发集验证和原生游戏使用同一实现。旧 Torch、融合历史和自回归动作头不再作为配置选项；历史权重、数据和日志保留。
 
 ```mermaid
 flowchart LR
   O[公开观察] --> E[字段 embedding / 数值 MLP / 局部关系聚合]
-  E --> S[4 个 query：分段 cross-attention / query SDPA / SwiGLU]
-  E --> K[合法动作实例：一次历史调制 / SwiGLU]
+  E --> S[6 个 query：2 层共享循环 2 次 / 分段 cross-attention / query SDPA / SwiGLU]
+  E --> U[实体读取最终 queries：残差 cross-attention / SwiGLU]
+  S --> U
+  U --> K[合法动作实例：一次历史调制 / SwiGLU]
   K --> F[动作位置：2 层 AdaLN / 双向 SDPA / SwiGLU]
   K --> P[固定表 matmul / 实例 gather_mm / 集合二元读出]
   F --> P
   S --> H[Scene / 已执行完整 Action 交替]
   A[完整动作编码] --> H
-  E --> A
-  H --> T[GDN：1 层权重共享执行 4 次]
+  U --> A
+  H --> T[GDN：1 层权重共享执行 2 次]
   T --> K
   T --> F
   T --> V[V：MLP 标量读出]
@@ -25,18 +27,19 @@ flowchart LR
 
 ## 网络与尺寸
 
-| 位置 | 网络 | 默认尺寸 |
+| 位置 | 网络 | 当前训练 YAML 尺寸 |
 | --- | --- | --- |
-| 实体 | 类别、身份 embedding，数值 MLP，附件与关系局部聚合 | 192 |
-| 场景摘要 | 可学习 query、分段 cross-attention、query 间 SDPA、RMSNorm、SwiGLU | 4 queries，2 层，8 heads |
+| 实体 | 类别、身份 embedding，数值 MLP，附件与关系局部聚合 | 256 |
+| 场景摘要 | 可学习 query、分段 cross-attention、query 间 SDPA、RMSNorm、SwiGLU | 6 queries，2 个独立层 × 2 次循环，8 heads |
+| 最终实体 | 实体读取所属场景的最终 queries，残差 cross-attention、RMSNorm、SwiGLU | 256，8 heads，末端执行一次 |
 | 完整动作 | 操作与角色 embedding、对象引用、有序位置或无序集合汇总 | 输出 Trace 宽度 |
-| 历史 | GDN、因果卷积、SwiGLU；无绝对位置或 RoPE | 768；1 个独立层，4 次共享循环 |
+| 历史 | GDN、因果卷积、SwiGLU；无绝对位置或 RoPE | 512；1 个独立层，2 次共享循环 |
 | GDN 内部 | MLX 原生 Metal 前后向，标量遗忘门 | 16 heads，key/value 各 128，卷积宽 4 |
-| 动作候选 | 当前合法动作实例经历史调制和 SwiGLU；固定符号、读取与打分投影 | 192；37 项固定输出；每决策计算一次 |
-| 动作生成 | AdaLN 条件归一化、动作位置双向 SDPA、SwiGLU、共享指针 | 192，2 层，8 heads，8 轮 ReMDM |
-| V / Q | 独立的 Linear → SiLU → Linear；动作前 V、完整动作双 Q | 隐层 256；V 输入 768，双 Q 各输入 1536，输出标量；FP32 |
+| 动作候选 | 当前合法动作实例经历史调制和 SwiGLU；固定符号、读取与打分投影 | 256；37 项固定输出；每决策计算一次 |
+| 动作生成 | AdaLN 条件归一化、动作位置双向 SDPA、SwiGLU、共享指针 | 256，2 层，8 heads，8 轮 ReMDM |
+| V / Q | 独立的 Linear → SiLU → Linear；动作前 V、完整动作双 Q | 隐层 256；V 输入 512，双 Q 各输入 1024，输出标量；FP32 |
 
-GDN 的内部 16×128 形状来自当前原生内核契约，不等于外部 Trace 宽度。循环复用参数，物理参数量不乘以循环次数。总参数还受冻结词表大小影响；用 `--analyze` 查看当前完整模型与模块分配，EMA 目标副本单列。参数数量不代表计算耗时。
+GDN 的内部 16×128 形状来自当前原生内核契约，不等于外部 Trace 宽度。Scene 的 `layers` 指独立层数，`repeats` 指整组层执行次数：当前训练配置依次执行 A、B、A、B，然后仅做一次末端实体更新。循环复用参数，物理参数量不乘以循环次数。总参数还受冻结词表大小影响；用 `--analyze` 查看当前完整模型与模块分配，EMA 目标副本单列。参数数量不代表计算耗时。
 
 ## 历史和完整动作
 
@@ -54,9 +57,11 @@ ordered／unknown 多选使用固定操作、容量由观察中 maximum 决定�
 
 普通／有序实例按总候选数打包；sorted gather_mm 让每个实例只与所属场景的动作查询点积，固定候选一次矩阵乘。合法固定与动态分数按场景／槽位共同归一化，没有独立 C 容量或逐槽候选特征展开。去噪状态、采样与终点读出沿用共享 packed ID，只在最终公开动作投影和指标边界恢复局部类别。Host 按槽位与总候选预算分组；合法单场景不会因合组超过容量而被截断。在线按有界模块执行，不把所有组的形状列表展开进一个整体编译图。
 
-历史完整 Action 只读取发生时的原始 Scene 实例、固定符号、角色及必要顺序，不能读取 hₜ 或条件候选。因此所有示范 Scene／Action 可先批量编码，再构造交替 Trace 并保留完整 BPTT。只有最终完整动作写入后继历史，中间去噪状态不提交。
+Scene 在摘要 queries 完成后更新一次实体：每个实体只读取所属场景的最终 queries，保留局部实体的残差，再经 SwiGLU 残差更新。最终实体表统一供 Flow 和完整动作编码使用；场景摘要仍由最终 queries 投影。该路径仅依赖公开观察，不读取当前动作或 Trace 状态。
 
-采样默认 8 轮；原配置入口可比较 1／2／4／8 轮。GDN-2 与全模型 MFA 替换属后续独立评估。当前冻结词表下完整在线参数为 21,572,895，EMA 另计。v3 的[任务 18 有界验收](validation/compact-pointer.md)曾选择合并点积；该结论对应旧 padded 布局，不是 packed 布局的收益证据。参数共享与布局改变后的吞吐及正式训练质量分别验收，不能将历史参数数目或吞吐混用。
+历史完整 Action 读取发生时的最终 Scene 实体、固定符号、角色及必要顺序，不能读取 hₜ 或历史调制后的 Flow 候选。因此所有示范 Scene／Action 可先批量编码，再构造交替 Trace 并保留完整 BPTT。只有最终完整动作写入后继历史，中间去噪状态不提交。
+
+采样默认 8 轮；原配置入口可比较 1／2／4／8 轮。GDN-2 与全模型 MFA 替换属后续独立评估。v4 在当时冻结词表下完整在线参数为 21,572,895，EMA 另计；v5 增加末端实体更新，当前参数量以 `--analyze` 为准。v6 将 Scene 默认调整为 4 个独立层、2 次共享循环，Trace 体量不变。v3 的[任务 18 有界验收](validation/compact-pointer.md)曾选择合并点积；该结论对应旧 padded 布局，不是 packed 布局的收益证据。参数共享与布局改变后的吞吐及正式训练质量分别验收，不能将历史参数数目或吞吐混用。
 
 [任务 19 有界验收](validation/packed-scene-flow.md)记录了 v4 的完整更新、内存权衡、在线批量修复及编译增长。同一组短／长轨迹累计输入签名由 80 降为 22，实际 Metal 内核数未知；正式训练质量尚未验证。
 

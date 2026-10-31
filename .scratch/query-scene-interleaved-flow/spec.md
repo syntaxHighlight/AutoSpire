@@ -1,6 +1,12 @@
 # 轻量场景查询、交替历史与结构化 Flow 的 MLX 模型规格
 
-**2026-10-31 当前阶段顺序：** 已完成任务 01–19；[18 — 重构短序列指针去噪动作头](issues/18-compact-pointer-denoiser.md)已完成实现与有界验收，见[验收报告](../../docs/validation/compact-pointer.md)。[19 — Scene 分段注意力与 Flow packed 候选计算](issues/19-packed-scene-flow.md)已于 2026-10-31 完成，见[验收报告](../../docs/validation/packed-scene-flow.md)。后续依次为 [20 — GDN-2 评估](issues/20-evaluate-mlx-gdn2.md)、[21 — MFA 评估](issues/21-evaluate-mlx-mfa.md)，均未启动。任务 18、19 的完整补充规格作为本规格的一部分；ready-for-agent 为 triage 状态，完成情况以验收项和日期记录。下文旧编号和发布时的权限记录保留为历史，正式训练质量未验证。
+## 关闭记录
+
+2026-10-31，按用户要求关闭本轮规格。任务 01 至 19 已完成实现及有界验收；[20：GDN-2 评估](issues/20-evaluate-mlx-gdn2.md)和[21：MFA 评估](issues/21-evaluate-mlx-mfa.md)暂缓，未实施，也没有作出采用或不采用的结论。用户明确恢复前，不启动这两项评估。
+
+当前模型为 `query-scene-packed-flow-mlx-v4`。使用说明见[训练指南](../../docs/guides/training.md)，实现见[当前架构](../../docs/model-architecture.md)；动作头和 packed 布局的验收分别见[任务 18 报告](../../docs/validation/compact-pointer.md)与[任务 19 报告](../../docs/validation/packed-scene-flow.md)。正式训练质量、长时间运行的内存与编译增长仍待训练验证。关闭规格不表示这些结果已经验证，也不启动训练。
+
+下文保留各次发布时的设计与权限记录；任务 18、19 的补充规格覆盖旧动作头和计算布局。任务中的 `ready-for-agent` 是 triage 状态，完成或暂缓情况以各票记录为准。本关闭记录取代下文继续执行 GDN-2、MFA 的阶段安排。
 
 **新增布局规格，以任务 19 为准：** Scene 使用 offsets 驱动的 packed segmented cross-attention；Flow 精简到 37 项固定候选，xy 共享取值，动态实例仅来自当前合法动作引用。普通／有序动作优先采用 MLX gather_mm 与联合分段归一化，删除独立 C 布局；无序集合直接读取绑定实例的二元状态，移除三倍实体库。保留共享去噪 Transformer、公开 IR、因果历史与现有训练／验证入口。本项已实现并完成有界验收；任务 19 覆盖下文旧的固定／动态打分布局选择，当前架构与 ADR 已同步，完整前后向收益及限制以验收报告为准。测试边界已于 2026-10-30 获用户确认。
 

@@ -18,6 +18,7 @@ def model_config(args: argparse.Namespace) -> MLXPolicyConfig:
     return MLXPolicyConfig(
         dimension=args.dimension, scene_heads=args.heads,
         summary_queries=args.summary_queries, query_layers=args.query_layers,
+        scene_repeats=args.scene_repeats,
         trace_dimension=args.trace_width, trace_layers=args.trace_layers,
         trace_loops=args.trace_loops, flow_dimension=args.flow_dimension,
         flow_heads=args.flow_heads, flow_layers=args.flow_layers,

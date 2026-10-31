@@ -46,7 +46,6 @@ def publish_development(session: RunSession, result: DevelopmentResult, *, step:
     metrics.update({f'validation_runs/{identity}/{name}': value
                     for name, value in result.metrics.items()})
     session.tracking.log(metrics, step=step)
-    session.write_scalars(metrics, step)
     lines = [
         '# Development evaluation', '', f'- Identity: `{identity}`',
         f'- Checkpoint update: {step}', f'- Completed epochs: {epoch}', '',

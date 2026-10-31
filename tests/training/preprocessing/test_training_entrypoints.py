@@ -74,14 +74,14 @@ def test_cli_trains_and_resumes_direct_sql_without_sources(
         'output.directory': str(output), 'data.validation_fraction': holdout,
         'runtime.device': 'gpu', 'runtime.precision': 'fp32',
         'model.scene.width': 16, 'model.scene.heads': 2, 'model.scene.summary_queries': 2,
-        'model.scene.query_layers': 1, 'model.trace.width': 32, 'model.trace.layers': 1,
+        'model.scene.layers': 1, 'model.trace.width': 32, 'model.trace.layers': 1,
         'model.trace.repeats': 1, 'model.flow.width': 16, 'model.flow.heads': 2,
         'model.flow.layers': 1, 'model.flow.steps': 2, 'model.flow.beam_width': 2,
         'training.stages.bc_epochs': 1, 'training.stages.mc_epochs': 1, 'training.stages.joint_epochs': 1,
         'training.batching.max_trajectories': 1, 'training.accumulation.mode': 'microbatches',
         'training.accumulation.target': 1, 'training.loader.workers': 0,
         'optimizer.name': 'muon', 'lr_schedule.name': 'constant', 'evaluation.enabled': False,
-        'logging.tensorboard': False, 'logging.trackio': False,
+        'logging.trackio': False,
         'runtime.memory_guard.soft_gib': 0, 'runtime.memory_guard.hard_gib': 0,
     }
     args = ['--config', 'configs/train/flow-iql.yaml', *(token for key, value in settings.items()

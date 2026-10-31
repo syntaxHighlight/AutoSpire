@@ -8,19 +8,20 @@ data:
   validation_fraction: 0.05
   split_seed: 42
 output:
-  directory: .local/training/query-scene-packed-flow-mlx-v4
+  directory: .local/training/query-scene-contextual-entities-mlx-v6
 model:
   scene:
-    width: 192
+    width: 256
     heads: 8
     summary_queries: 4
-    query_layers: 2
+    layers: 6 # 独立 QueryBlock 数；整组循环共享这些权重。
+    repeats: 2 # 含首次的总执行次数；全部循环后只更新一次实体。
   trace:
-    width: 768
-    layers: 1
-    repeats: 4
+    width: 512
+    layers: 1 # 独立 GDN 层数。
+    repeats: 2 # 含首次的整组总执行次数；各次共享权重。
   flow:
-    width: 192
+    width: 256
     heads: 8
     layers: 2
     steps: 8
@@ -32,25 +33,26 @@ runtime:
   precision: bf16 # 主体计算精度；主权重、优化器、EMA 与数值累积使用 FP32。
   cache_limit_gib: 2.0 # GPU 分配器空闲缓存预算；0 禁用缓存，CPU 不应用。
   memory_guard:
+    # 进程 physical footprint 安全阈值；在安全边界检查，不是批次预算或瞬时硬上限。
     soft_gib: 16.0
     hard_gib: 20.0
     cleanup_cooldown_updates: 50
     max_restarts: 2
   scene_batching:
-    max_scenes: 32
-    max_entity_slots: 8192
+    max_scenes: 64 # 每组最多场景数；当前配置的短 BC／长 joint 对照支持 64。
+    max_entities: 8192 # 每组交互实体总数（含 context）的软预算；超限单场景完整执行。
   compile:
-    # off / modules / global；global 统一编译模型数值图，状态提交留在图外。
-    mode: 'off'
+    # off / modules / global；global 编译全部有界模块，组／事件块调度和状态提交留在图外。
+    mode: "global"
     modules: scene,trace,flow # 仅 modules 模式使用；复用进程内编译缓存。
   gdn:
     chunk_size: 64 # 与 MLX 轨迹更新默认一致；只分块，不截断历史。
-  recompute: true
+  recompute: true # 关闭编译时启用 checkpoint；编译训练仍按 VJP 块重算。
 training:
   stages:
     bc_epochs: 4
-    mc_epochs: 1 # 可设为 0 跳过 MC；保留认证 TD 数据资格。
-    joint_epochs: 4
+    mc_epochs: 0 # 可设为 0 跳过 MC；保留认证 TD 数据资格。
+    joint_epochs: 2
   iql:
     tau: 0.7
     gamma: 1.0
@@ -58,14 +60,14 @@ training:
   seed: 42
   batching:
     max_trajectories: 4
-    max_padded_tokens: 2048 # 保守起点；超预算单轨迹仍完整执行，不截断。
-    length_bucket_size: 128
+    max_padded_events: 2048 # B×max(2T−1) 的组批预算；超限单轨迹仍完整执行。
+    length_sort_window: 128 # 打乱后每个排序窗口的轨迹数；不定义编译形状桶。
   accumulation:
     mode: tokens
-    target: 8192 # tokens 按真实 2T−1 Trace 位置累积。
+    target: 8192 # tokens 按未填充的真实 2T−1 事件总数累积；在微批边界提交。
   loader:
-    workers: 1
-    prefetch_batches: 2
+    workers: 2
+    prefetch_batches: 4
     jit: numba
   loss:
     q_weight: 1.0
@@ -77,16 +79,15 @@ training:
     max_weight: 5.0
 optimizer:
   name: muon
-  muon_lr: 0.01
+  muon_lr: 0.001
   muon_momentum: 0.95
-  adamw_lr: 0.0003
+  adamw_lr: 0.00001
   weight_decay: 0.01
 lr_schedule:
   name: cosine
   warmup_ratio: 0.05
   min_lr_ratio: 0.1
 logging:
-  tensorboard: false
   trackio: true
   live_dashboard: true
   trackio_project: autospire
@@ -97,7 +98,7 @@ checkpoint:
   every_updates: 100
   keep_last: 3
   every_epoch: true
-  resume: ''
+  resume: ""
 evaluation:
   enabled: true
   offline_action_limit: 64
@@ -108,7 +109,7 @@ evaluation:
   decision_mode: greedy
   games_per_character: 10
   ascensions:
-  - 0
+    - 0
   seed: 20261027
   engine: vendor/sts2-cli
   dotnet: .local/runtime/dotnet/dotnet

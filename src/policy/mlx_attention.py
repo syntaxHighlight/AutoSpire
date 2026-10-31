@@ -1,4 +1,4 @@
-"""One noncausal MLX SDPA boundary for Scene queries and Flow slots."""
+"""Noncausal attention for packed Scene entities, summary queries and Flow slots."""
 
 import mlx.core as mx
 from mlx.nn.layers.activations import silu
@@ -81,6 +81,31 @@ class Attention(Module):
         v = self.value(keys).reshape(keys.shape[0], self.heads, -1)
         result = segmented_attention(q, k, v, offsets)
         return self.output(result.transpose(0, 2, 1, 3).reshape(queries.shape))
+
+    def packed_queries(self, queries: mx.array, keys: mx.array, owners: mx.array) -> mx.array:
+        """Read each scene's shared keys from its contiguous packed entity queries.
+
+        Matrix-level gathers retain one K/V table per scene/head instead of
+        copying it per entity. Only the small entity/head/key score table grows
+        with the total packed entity capacity. Owners must be sorted.
+        """
+        q = self.query(queries).reshape(queries.shape[0], self.heads, 1, -1).swapaxes(0, 1)
+        q = q.reshape(self.heads * queries.shape[0], 1, -1)
+        k, v = self.project_kv(keys)
+        k = k.swapaxes(0, 1).reshape(self.heads * keys.shape[0], keys.shape[1], -1)
+        v = v.swapaxes(0, 1).reshape(self.heads * keys.shape[0], keys.shape[1], -1)
+        # Head-major order makes the flattened scene/head indices monotonic,
+        # including when consecutive entities have the same scene owner.
+        indices = (mx.arange(self.heads)[:, None] * keys.shape[0] + owners[None, :]).reshape(-1)
+        scores = mx.gather_mm(q, k.swapaxes(-1, -2), rhs_indices=indices,
+                              sorted_indices=True)
+        # Match SDPA's FP32 softmax accumulation while retaining body precision
+        # for both matrix multiplications and the projected residual output.
+        probabilities = mx.softmax(scores.astype(mx.float32) * q.shape[-1] ** -.5,
+                                   axis=-1).astype(q.dtype)
+        result = mx.gather_mm(probabilities, v, rhs_indices=indices, sorted_indices=True)
+        result = result.reshape(self.heads, queries.shape[0], -1).swapaxes(0, 1)
+        return self.output(result.reshape(queries.shape))
 
 
 class SwiGLU(Module):

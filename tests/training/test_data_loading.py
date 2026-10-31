@@ -2,14 +2,16 @@
 
 import json
 import threading
+import weakref
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import overload
 
 import numpy as np
 import pytest
 
-from training.data.loading import load_microbatches
+from training.data.loading import load_microbatches, load_updates
 
 
 def test_prefetched_host_arrays_match_direct_cpu_preparation() -> None:
@@ -128,6 +130,146 @@ def test_worker_failure_is_delivered_in_plan_order_and_releases_threads() -> Non
             assert next(stream) == [0]
             next(stream)
     assert not any(thread.name.startswith('trace-loader') for thread in threading.enumerate())
+
+
+@pytest.mark.parametrize('workers', [0, 1, 2])
+def test_update_loader_preserves_grouping_and_synchronous_mode(workers: int) -> None:
+    threads: list[threading.Thread] = []
+
+    def prepare(rows: list[int]) -> list[int]:
+        threads.append(threading.current_thread())
+        return rows
+
+    with load_updates([0, 1, 2], iter([[[2], [0]], [], [[1]]]),
+                      prepare=prepare, workers=workers) as updates:
+        assert not threads
+        assert list(updates) == [[[2], [0]], [], [[1]]]
+    assert all((thread is threading.main_thread()) == (workers == 0) for thread in threads)
+    assert not any(thread.name.startswith('trace-loader') for thread in threading.enumerate())
+
+
+def test_update_loader_replenishes_a_bounded_window_during_training() -> None:
+    first_blocked = threading.Event()
+    window_finished = threading.Event()
+    release = threading.Event()
+    next_finished = threading.Event()
+    started: list[int] = []
+    lock = threading.Lock()
+
+    def prepare(rows: list[int]) -> list[int]:
+        index = rows[0]
+        with lock:
+            started.append(index)
+        if index == 1:
+            first_blocked.set()
+            assert release.wait(5), 'blocked microbatch was never released'
+        elif index == 4:
+            window_finished.set()
+        elif index == 10:
+            next_finished.set()
+        return rows
+
+    with load_updates(list(range(12)), [[[0]], [[i] for i in range(1, 11)], [[11]]],
+                      prepare=prepare, workers=2, prefetch_factor=2) as updates:
+        assert next(updates) == [[0]]
+        try:
+            assert first_blocked.wait(5)
+            assert window_finished.wait(5)
+            # Out-of-order completion cannot move the ordered submission window.
+            with lock:
+                assert sorted(started) == [0, 1, 2, 3, 4]
+            release.set()
+            # No next(updates) call: all ten microbatches of the next update must
+            # finish during the consumer's computation, beyond the four-task window.
+            assert next_finished.wait(5)
+            with lock:
+                assert sorted(started) == list(range(11))
+            assert next(updates) == [[i] for i in range(1, 11)]
+            assert next(updates) == [[11]]
+            with pytest.raises(StopIteration):
+                next(updates)
+        finally:
+            release.set()
+
+
+def test_update_loader_early_exit_joins_running_reads_and_skips_later_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trajectories = _ThreadReads()
+    prepared: list[int] = []
+    closing = threading.Event()
+    closed = threading.Event()
+    original_shutdown = ThreadPoolExecutor.shutdown
+
+    def shutdown(self: ThreadPoolExecutor, wait: bool = True, *,
+                 cancel_futures: bool = False) -> None:
+        original_shutdown(self, wait=False, cancel_futures=cancel_futures)
+        closing.set()
+        if wait:
+            original_shutdown(self, wait=True, cancel_futures=cancel_futures)
+
+    monkeypatch.setattr(ThreadPoolExecutor, 'shutdown', shutdown)
+
+    def prepare(rows: list[int]) -> list[int]:
+        prepared.extend(rows)
+        return rows
+
+    def consume() -> None:
+        with load_updates(trajectories, [[[0]], [[1], [2], [3]], [[4]]],
+                          prepare=prepare, workers=1, prefetch_factor=3) as updates:
+            assert next(updates) == [[0]]
+            assert trajectories.next_started.wait(5)
+        closed.set()
+
+    consumer = threading.Thread(target=consume)
+    consumer.start()
+    try:
+        assert closing.wait(5)
+        assert not closed.is_set(), 'close must join the blocked running read'
+    finally:
+        trajectories.release.set()
+        consumer.join(timeout=5)
+    assert closed.is_set()
+    assert trajectories.finished.is_set()
+    assert prepared == [0, 1]
+    assert not any(thread.name.startswith('trace-loader') for thread in threading.enumerate())
+
+
+def test_update_loader_failure_keeps_order_and_releases_threads() -> None:
+    failure_ready = threading.Event()
+    original = RuntimeError('invalid CPU update')
+
+    def prepare(rows: list[int]) -> list[int]:
+        if rows == [2]:
+            failure_ready.set()
+            raise original
+        return rows
+
+    with load_updates([0, 1, 2, 3], [[[0], [1]], [[2]], [[3]]],
+                      prepare=prepare, workers=2) as updates:
+        assert next(updates) == [[0], [1]]
+        assert failure_ready.wait(5)
+        with pytest.raises(RuntimeError, match='invalid CPU update') as raised:
+            next(updates)
+        assert raised.value is original
+    assert not any(thread.name.startswith('trace-loader') for thread in threading.enumerate())
+
+
+def test_update_loader_releases_previously_consumed_results() -> None:
+    class Result:
+        pass
+
+    def prepare(rows: list[int]) -> Result:
+        return Result()
+
+    with load_updates([0, 1, 2], [[[0]], [[1]], [[2]]],
+                      prepare=prepare, workers=1) as updates:
+        current = next(updates)
+        previous = weakref.ref(current[0])
+        del current
+        current = next(updates)
+        assert previous() is None
+        assert len(current) == 1
 
 
 @pytest.mark.parametrize(('workers', 'prefetch_factor'), [
