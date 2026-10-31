@@ -156,6 +156,7 @@ def prepare_flow_layout(references: Sequence[tuple[str, ...]], layouts: Sequence
             references, compact, layouts, categories, strict=True)):
         positions = {ref: index for index, ref in enumerate(refs)}
         chosen_positions = {ref: offset + index for index, ref in enumerate(chosen)}
+        candidates = layout.candidate_references if layout.unordered else ()
         source[offset:offset + len(chosen)] = [positions[ref] for ref in chosen]
         owners[offset:offset + len(chosen)] = row
         if not layout.unordered:
@@ -167,8 +168,8 @@ def prepare_flow_layout(references: Sequence[tuple[str, ...]], layouts: Sequence
             role_ids[row, slot] = ROLES.index(role)
             valid[list(domain_ids), slot] = True
             if layout.unordered and slot:
-                ref = layout.candidate_references[slot - 1]
-                if ref not in chosen:
+                ref = candidates[slot - 1]
+                if ref not in chosen_positions:
                     raise ProtocolError('Flow candidate lacks an encoded current entity')
                 anchors[row, slot] = chosen_positions[ref]
                 anchor_valid[row, slot] = True
