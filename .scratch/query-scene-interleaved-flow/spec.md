@@ -1,6 +1,8 @@
 # 轻量场景查询、交替历史与结构化 Flow 的 MLX 模型规格
 
-**2026-10-30 当前阶段顺序：** 已完成任务 01–18；[18 — 重构短序列指针去噪动作头](issues/18-compact-pointer-denoiser.md)已完成实现与有界验收，见[验收报告](../../docs/validation/compact-pointer.md)。后续依次为 [19 — GDN-2 评估](issues/19-evaluate-mlx-gdn2.md)、[20 — MFA 评估](issues/20-evaluate-mlx-mfa.md)，本轮均未启动。任务 18 的完整补充规格作为本规格的一部分；ready-for-agent 为 triage 状态，完成情况以验收项和日期记录。下文旧编号和发布时的权限记录保留为历史，正式训练质量未验证。
+**2026-10-30 当前阶段顺序：** 已完成任务 01–18；[18 — 重构短序列指针去噪动作头](issues/18-compact-pointer-denoiser.md)已完成实现与有界验收，见[验收报告](../../docs/validation/compact-pointer.md)。后续依次为 [19 — Scene 分段注意力与 Flow packed 候选计算](issues/19-packed-scene-flow.md)、[20 — GDN-2 评估](issues/20-evaluate-mlx-gdn2.md)、[21 — MFA 评估](issues/21-evaluate-mlx-mfa.md)，均未启动。任务 18、19 的完整补充规格作为本规格的一部分；ready-for-agent 为 triage 状态，完成情况以验收项和日期记录。下文旧编号和发布时的权限记录保留为历史，正式训练质量未验证。
+
+**新增布局规格，以任务 19 为准：** Scene 使用 offsets 驱动的 packed segmented cross-attention；Flow 精简到 37 项固定候选，xy 共享取值，动态实例仅来自当前合法动作引用。普通／有序动作优先采用 MLX gather_mm 与联合分段归一化，删除独立 C 布局；无序集合直接读取绑定实例的二元状态，移除三倍实体库。保留共享去噪 Transformer、公开 IR、因果历史与现有训练／验证入口。本项尚未实现，不把目标布局记作当前架构；任务 19 明确覆盖下文旧的固定／动态打分布局选择，具体收益须完整前后向验收。测试边界已于 2026-10-30 获用户确认。
 
 本次补充以任务 18 为准更新动作头：一次历史条件候选编码、短序列双向 SwiGLU Transformer、AdaLN、固定／动态候选指针输出、水晶球工具操作与独立 xy、可重新遮蔽的采样。合并点积为基线，固定／动态两路作为唯一优先执行布局对照。保留有序／未知顺序与已证实无序的完整语义。历史 Action 仍须从未受 Trace 条件化的场景表示批量编码，不能读取用于去噪的历史条件候选表；保持整轨迹训练。该补充取代下文现有 Flow 网络／噪声采样的具体实现选择，不取代公开 IR、因果历史、Q/V、奖励资格及现有训练／验证工作流。实现后的具体采样、终点复制与最少编辑约束读出已同步到 ADR 和当前架构文档；质量结论以实际训练证据为准。
 
