@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-MODEL_VERSION = 'query-scene-compact-pointer-mlx-v3'
+MODEL_VERSION = 'query-scene-packed-flow-mlx-v4'
 
 
 @dataclass(frozen=True)

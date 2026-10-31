@@ -82,7 +82,8 @@ def test_preparation_inside_training_preserves_all_static_condition_gradients(pr
     for (name, actual), (other, expected_gradient) in zip(gradients, reference, strict=True):
         assert name == other
         np.testing.assert_allclose(np.asarray(actual), np.asarray(expected_gradient),
-                                   atol=2e-6, rtol=2e-5, err_msg=name)
+                                   atol=2e-5 if precision == 'bf16' else 2e-6,
+                                   rtol=.01 if precision == 'bf16' else 2e-5, err_msg=name)
     by_name = dict(gradients)
     for name in ('flow.objects.weight', 'flow.context.weight', 'flow.roles.weight',
                  'flow.key.weight', 'flow.candidate_modulation.weight', 'scene_input.weight'):

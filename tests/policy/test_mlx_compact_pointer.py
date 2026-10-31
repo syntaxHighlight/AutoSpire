@@ -87,34 +87,90 @@ def test_remasking_can_erase_a_visible_field_then_decode_a_different_value() -> 
                                [[.5, 0., .5]], atol=1e-6)
 
 
-def test_merged_pointer_scores_match_fixed_dynamic_split_loss_and_gradients() -> None:
+def test_packed_pointer_joint_distribution_matches_explicit_dots_and_both_operand_gradients() -> None:
     import mlx.core as mx
     import numpy as np
 
-    from policy.mlx_flow import pointer_scores
+    from policy.host_flow_inputs import OBJECT_OFFSET
+    from policy.mlx_flow import packed_logsumexp, packed_pointer_scores
 
-    # Fixed table is shared across rows; dynamic instances remain row-local.
-    queries = mx.array([[[1., 0.], [0., 2.]], [[-1., 2.], [3., 1.]]])
-    fixed = mx.array([[1., 0.], [0., 1.]])
-    dynamic = mx.array([[[2., 1.]], [[-1., 3.]]])
-    keys = mx.concatenate([mx.broadcast_to(fixed[None], (2, 2, 2)), dynamic], axis=1)
-    valid = mx.array([[[True, False, True], [False, True, True]],
-                      [[True, True, False], [True, False, True]]])
+    mx.random.seed(73)
+    q = mx.random.normal((3, 4, 8))
+    fixed = mx.random.normal((OBJECT_OFFSET, 8))
+    dynamic = mx.random.normal((4, 8))
+    binary = mx.random.normal((2, 8))
+    # Missing owner 1 and trailing invalid capacity exercise empty/padded segments.
+    owners = mx.array([0, 0, 2, 2])
+    score_owners = mx.array([row for row in range(3) for _ in range(OBJECT_OFFSET)]
+                            + [0, 0, 2, 2] + [row for row in range(3) for _ in range(2)])
+    valid = mx.zeros((3 * OBJECT_OFFSET + 4 + 6, 4), dtype=mx.bool_)
+    valid = valid.at[mx.array([0, 1, OBJECT_OFFSET, 2 * OBJECT_OFFSET]), :3].add(True)
+    valid = valid.at[3 * OBJECT_OFFSET:3 * OBJECT_OFFSET + 3, :3].add(True)
+    # A single legal candidate in scene 2's final slot has exactly zero CE.
+    valid = valid.at[2 * OBJECT_OFFSET, 3].add(True)
+    target = mx.array([[0, 1, 3 * OBJECT_OFFSET, 0],
+                       [OBJECT_OFFSET] * 4, [2 * OBJECT_OFFSET] * 4])
+    weights = mx.array([[1., 1., 1., 0.], [1., 1., 1., 0.], [1., 1., 1., 1.]])
 
-    def objective(q: mx.array, k: mx.array, *, split: bool) -> mx.array:
-        logits = (mx.concatenate([q @ k[0, :2].T, q @ k[:, 2:].swapaxes(-1, -2)], -1) / 2 ** .5
-                  if split else pointer_scores(q, k))
-        return mx.logsumexp(mx.where(valid, logits, -float('inf')), axis=-1).sum()
+    def objective(q: mx.array, fixed: mx.array, dynamic: mx.array, binary: mx.array,
+                  *, packed: bool) -> mx.array:
+        if packed:
+            scores = packed_pointer_scores(q, fixed, dynamic, binary, owners)
+            rows = mx.where(valid, scores, -float('inf'))
+            normalizer = packed_logsumexp(rows, score_owners, 3)
+        else:
+            # Independent explicit per-key/per-slot dots are deliberately tiny.
+            keys = [fixed[index] for _ in range(3) for index in range(OBJECT_OFFSET)]
+            keys += [dynamic[index] for index in range(4)]
+            keys += [binary[index] for _ in range(3) for index in range(2)]
+            scenes = [row for row in range(3) for _ in range(OBJECT_OFFSET)] + [0, 0, 2, 2]
+            scenes += [row for row in range(3) for _ in range(2)]
+            scores = mx.stack([mx.stack([mx.sum(q[owner, slot] * key) / 8 ** .5
+                for slot in range(4)]) for owner, key in zip(scenes, keys, strict=True)])
+            rows = mx.where(valid, scores, -float('inf'))
+            normalizers = []
+            for scene in range(3):
+                own_valid = valid & (score_owners[:, None] == scene)
+                dense = mx.where(own_valid, scores, -float('inf'))
+                dense = mx.where(mx.any(own_valid, axis=0)[None], dense, 0.)
+                normalizers.append(mx.logsumexp(dense, axis=0))
+            normalizer = mx.stack(normalizers)
+        losses = normalizer - rows[target, mx.arange(4)[None]]
+        return mx.sum(mx.where(weights > 0, losses, 0.) * weights)
 
-    actual = mx.value_and_grad(lambda q, k: objective(q, k, split=False), argnums=(0, 1))(queries, keys)
-    # Shared fixed rows have tied gradients. Compare q/dynamic gradients and the
-    # aggregate fixed gradient against the split table's broadcast derivative.
-    expected = mx.value_and_grad(lambda q, k: objective(q, k, split=True), argnums=(0, 1))(queries, keys)
-    np.testing.assert_allclose(np.array(actual[0]), np.array(expected[0]), atol=1e-6)
-    np.testing.assert_allclose(np.array(actual[1][0]), np.array(expected[1][0]), atol=1e-6)
-    np.testing.assert_allclose(np.array(actual[1][1][:, 2:]), np.array(expected[1][1][:, 2:]), atol=1e-6)
-    np.testing.assert_allclose(np.array(actual[1][1][:, :2].sum(0)),
-                               np.array(expected[1][1][:, :2].sum(0)), atol=1e-6)
+    actual = mx.value_and_grad(lambda *args: objective(*args, packed=True),
+                               argnums=(0, 1, 2, 3))(q, fixed, dynamic, binary)
+    expected = mx.value_and_grad(lambda *args: objective(*args, packed=False),
+                                 argnums=(0, 1, 2, 3))(q, fixed, dynamic, binary)
+    np.testing.assert_allclose(np.asarray(actual[0]), np.asarray(expected[0]), atol=3e-6)
+    for left, right in zip(actual[1], expected[1], strict=True):
+        np.testing.assert_allclose(np.asarray(left), np.asarray(right), atol=3e-6, rtol=3e-5)
+    np.testing.assert_array_equal(np.asarray(actual[1][2][-1]), 0.)
+
+
+def test_direct_set_binary_distribution_loss_and_gradients_drop_only_common_instance_score() -> None:
+    import mlx.core as mx
+    import numpy as np
+
+    q = mx.array([[1., 2.], [-2., 1.]])
+    instance = mx.array([[2., 1.], [3., -2.]])
+    binary = mx.array([[1., 0.], [0., 1.]])
+    target = mx.array([1, 0])
+
+    def objective(q: mx.array, instance: mx.array, binary: mx.array, *, direct: bool) -> mx.array:
+        scores = q @ binary.T
+        if not direct:
+            scores = scores + mx.sum(q * instance, axis=-1, keepdims=True)
+        log_prob = scores - mx.logsumexp(scores, axis=-1, keepdims=True)
+        return -mx.take_along_axis(log_prob, target[:, None], axis=-1).sum() + instance.sum() * 0
+
+    left = mx.value_and_grad(lambda *args: objective(*args, direct=True), argnums=(0, 1, 2))(
+        q, instance, binary)
+    right = mx.value_and_grad(lambda *args: objective(*args, direct=False), argnums=(0, 1, 2))(
+        q, instance, binary)
+    np.testing.assert_allclose(float(left[0]), float(right[0]), atol=1e-6)
+    for actual, expected in zip(left[1], right[1], strict=True):
+        np.testing.assert_allclose(np.asarray(actual), np.asarray(expected), atol=1e-6)
 
 
 def test_joint_projection_reports_repairs_separately_from_fallback() -> None:
@@ -173,3 +229,40 @@ def test_zero_masked_loss_has_correct_composite_endpoint_despite_arbitrary_visib
     np.testing.assert_array_equal(np.array(endpoint_completion(logits, current)), [0, 1])
     changed = logits.at[0].add(mx.array([1000., -1000.]))
     np.testing.assert_array_equal(np.array(endpoint_completion(changed, current)), [0, 1])
+
+
+def test_packed_remdm_uses_one_joint_domain_and_preserves_visible_shared_ids() -> None:
+    import mlx.core as mx
+    import numpy as np
+
+    from policy.mlx_flow import packed_remdm_log_probabilities
+
+    rows = mx.array([[0., 0.], [0., 0.], [0., 0.]])
+    owners = mx.array([0, 0, 1])
+    current = mx.array([[0, -1], [2, -1]])
+    probabilities = mx.exp(packed_remdm_log_probabilities(rows, current, owners, .25, .5))
+    # Two token rows belong to scene 0, one to scene 1, followed by one
+    # MASK row per scene. Visible shared IDs copy their own mass exactly.
+    np.testing.assert_allclose(np.asarray(probabilities),
+        [[.5, .25], [0., .25], [.5, .5], [.5, .5], [.5, .5]], atol=1e-6)
+
+
+def test_packed_terminal_scores_match_local_minimum_edit_reference_with_joint_domains() -> None:
+    import mlx.core as mx
+    import numpy as np
+
+    from policy.mlx_flow import packed_terminal_scores, terminal_scores
+
+    rows = mx.array([[0., -4.], [100., 0.], [7., -2.]])
+    owners = mx.array([0, 0, 1])
+    current = mx.array([[0, -1], [2, -1]])
+    valid = mx.ones(current.shape, dtype=mx.bool_)
+    for gumbel in (None, mx.array([[1., 2.], [-3., 4.], [2., -2.]])):
+        actual = packed_terminal_scores(rows, current, owners, valid, gumbel=gumbel)
+        expected = []
+        for start, stop, state in ((0, 2, [0, -1]), (2, 3, [0, -1])):
+            local = rows[start:stop].T[None]
+            noise = None if gumbel is None else gumbel[start:stop].T[None]
+            expected.append(terminal_scores(local, mx.array([state]), mx.ones(local.shape, mx.bool_),
+                                             gumbel=noise)[0].T)
+        np.testing.assert_allclose(np.asarray(actual), np.asarray(mx.concatenate(expected)), atol=1e-6)

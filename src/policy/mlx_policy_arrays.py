@@ -17,7 +17,7 @@ from policy.iql import ValueHead
 from policy.mlx_actions import ROLES
 from policy.mlx_attention import RMSNorm
 from policy.mlx_config import MLXPolicyConfig
-from policy.mlx_flow import ActionLayout, FlowHead, remdm_probabilities, terminal_scores
+from policy.mlx_flow import ActionLayout, FlowHead, candidate_owners, packed_logsumexp
 from policy.mlx_flow_inputs import FlowLayoutArrays
 from policy.mlx_gdn import GDNTrace
 from policy.mlx_precision import embedding_weight
@@ -35,10 +35,7 @@ TrajectoryArrayInputs: TypeAlias = tuple[tuple[SceneArrayInputs, ...], mx.array,
 TrajectoryArrayOutputs: TypeAlias = tuple[mx.array, mx.array, mx.array,
                                          tuple[SceneArrayOutputs, ...],
                                          tuple[tuple[mx.array, mx.array], ...]]
-OnlineArrayOutputs: TypeAlias = tuple[mx.array, tuple[SceneArrayOutputs, ...],
-                                     tuple[tuple[mx.array, mx.array], ...], mx.array,
-                                     tuple[mx.array, ...], tuple[mx.array, ...],
-                                     tuple[mx.array, ...], mx.array]
+
 
 
 class CompleteActionEncoder(Module):
@@ -168,10 +165,10 @@ class PolicyArrayCore(Module):
     @staticmethod
     def flow_group_losses_arrays(rows: mx.array, layout: FlowLayoutArrays,
                                  targets: mx.array, weights: mx.array) -> mx.array:
-        rows = mx.where(layout[4][..., None], rows, 0.)
-        log_prob = rows - mx.logsumexp(rows, axis=-1, keepdims=True)
-        selected = -mx.take_along_axis(log_prob, targets[..., None], axis=-1).squeeze(-1)
-        return mx.sum(mx.where(weights > 0, selected, 0.) * weights, axis=-1)
+        normalizer = packed_logsumexp(rows, candidate_owners(layout), targets.shape[0])
+        selected = rows[mx.maximum(targets, 0), mx.arange(targets.shape[1])[None]]
+        losses = normalizer - selected
+        return mx.sum(mx.where(weights > 0, losses, 0.) * weights, axis=-1)
 
     @staticmethod
     def flow_losses_arrays(logits: tuple[mx.array, ...], groups: tuple[FlowGroupInputs, ...],
@@ -190,52 +187,11 @@ class PolicyArrayCore(Module):
         losses = self.flow_losses_arrays(logits, groups, states)
         return losses.sum() / mx.maximum(denominator, 1.), logits
 
-    def online_arrays(self, outputs: tuple[SceneArrayOutputs, ...], summary_indices: mx.array,
-                       histories: tuple[tuple[mx.array, mx.array], ...],
-                       groups: tuple[FlowGroupInputs, ...], keys: mx.array,
-                       times: mx.array, sample: mx.array) -> OnlineArrayOutputs:
-        """Recurrent read and every Flow step, after independent Scene execution."""
-        summaries = mx.concatenate([group[0] for group in outputs])[summary_indices]
-        objects = mx.concatenate([group[1] for group in outputs])
-        objects = mx.concatenate([objects, mx.zeros((1, objects.shape[-1]), dtype=objects.dtype)])
-        events = self.scene_input(summaries) + embedding_weight(self.event_types)[0]
-        reset = mx.zeros((events.shape[0], 1), dtype=mx.bool_)
+    def online_history_arrays(self, events: mx.array,
+                              histories: tuple[tuple[mx.array, mx.array], ...]
+                              ) -> tuple[mx.array, tuple[tuple[mx.array, mx.array], ...]]:
         valid = mx.ones((events.shape[0], 1), dtype=mx.bool_)
-        hidden, states = self.trace.forward_arrays(events[:, None], histories, reset, valid)
-        scores, log_scores, visible_rows = [], [], []
-        next_keys = keys
-        for indices, entities, layout, _, _, _, _, active in groups:
-            conditions = self.flow.prepare_arrays(hidden[indices, 0], objects[entities], layout)
-            group_keys = keys[indices]
-            current = mx.full(layout[4].shape, -1, dtype=mx.int32)
-            logits = mx.zeros(layout[2].shape, dtype=mx.float32)
-            for index in range(times.shape[0]):
-                endpoint_current = current
-                logits = self.flow.endpoint_arrays(conditions, current,
-                    mx.broadcast_to(times[index], (indices.shape[0],)))
-                logits = mx.where(layout[4][..., None], logits, 0.)
-                posterior = mx.softmax(logits, axis=-1)
-                following = times[index + 1] if index + 1 < times.shape[0] else mx.array(1.)
-                probabilities = remdm_probabilities(posterior, current, times[index], following)
-                split = mx.stack([mx.random.split(key) for key in group_keys])
-                group_keys = split[:, 0]
-                proposed = mx.stack([mx.random.categorical(mx.log(row), key=key)
-                                    for row, key in zip(probabilities, split[:, 1], strict=True)])
-                current = mx.where(proposed == logits.shape[-1], -1, proposed.astype(mx.int32))
-            log_prob = terminal_scores(logits, endpoint_current, layout[2])
-            split = mx.stack([mx.random.split(key) for key in group_keys])
-            uniform = mx.stack([mx.random.uniform(low=1e-7, high=1 - 1e-7,
-                shape=log_prob.shape[1:], key=key) for key in split[:, 1]])
-            perturbed = terminal_scores(logits, endpoint_current, layout[2],
-                                        gumbel=-mx.log(-mx.log(uniform)))
-            scores.append(mx.where(sample, perturbed, log_prob))
-            log_scores.append(log_prob)
-            visible_rows.append(endpoint_current)
-            selected_keys = mx.where(sample, split[:, 0], group_keys)
-            # Padded duplicate indices are identical deterministic draws; set
-            # has no ambiguity, and random streams remain owned by each row.
-            next_keys = next_keys.at[indices].add(mx.where(active[:, None], selected_keys - keys[indices], 0))
-        return hidden[:, 0], outputs, states, events, tuple(scores), tuple(log_scores), tuple(visible_rows), next_keys
+        return self.trace.forward_arrays(events[:, None], histories, mx.zeros_like(valid), valid)
 
     def commit_actions_arrays(self, objects: mx.array, inputs: ActionArrayInputs,
                               history: tuple[tuple[mx.array, mx.array], ...]

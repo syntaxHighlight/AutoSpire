@@ -5,6 +5,8 @@ from mlx.nn.layers.activations import silu
 from mlx.nn.layers.base import Module
 from mlx.nn.layers.linear import Linear
 
+from policy.mlx_segmented_attention import segmented_attention
+
 
 class RMSNorm(Module):
     def __init__(self, dimension: int) -> None:
@@ -39,6 +41,7 @@ def attention(q: mx.array, k: mx.array, v: mx.array, *,
     return result
 
 
+
 class Attention(Module):
     def __init__(self, dimension: int, heads: int) -> None:
         super().__init__()  # type: ignore[no-untyped-call]  # MLX Module lacks annotations.
@@ -70,6 +73,14 @@ class Attention(Module):
                            key_valid=key_valid, query_valid=query_valid)
         result = result.transpose(0, 2, 1, 3).reshape(queries.shape)
         return self.output(result)
+
+    def segmented(self, queries: mx.array, keys: mx.array, offsets: mx.array) -> mx.array:
+        """Read contiguous entities without restoring per-scene key padding."""
+        q = self._split(self.query(queries))
+        k = self.key(keys).reshape(keys.shape[0], self.heads, -1)
+        v = self.value(keys).reshape(keys.shape[0], self.heads, -1)
+        result = segmented_attention(q, k, v, offsets)
+        return self.output(result.transpose(0, 2, 1, 3).reshape(queries.shape))
 
 
 class SwiGLU(Module):

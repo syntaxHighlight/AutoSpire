@@ -11,15 +11,18 @@ from mlx.utils import tree_flatten
 from game.action_ir import ActionParameter
 from game.actions import ActionSpace, CardSelection
 from game.observation import ProtocolError
+from policy.host_flow_inputs import flow_category_indices
 from policy.mlx_config import MLXPolicyConfig
 from policy.mlx_execution import configure_execution
 from policy.mlx_flow import ActionLayout, FlowHead, endpoint_loss, training_noise
 from policy.mlx_flow_inputs import (
     FLOW_CAPACITIES,
+    encode_flow_categories,
     flow_capacity,
     pack_flow_noise,
     pack_flow_objects,
     prepare_flow_layout,
+    unpack_flow_scores,
 )
 from policy.mlx_precision import configure_compute_layers
 
@@ -69,13 +72,15 @@ def flow_case(kind: str, precision: str = 'fp32') -> FlowCase:
 
 
 def reference_endpoint(case: FlowCase, head: FlowHead, noisy: mx.array,
-                       time: mx.array) -> mx.array:
+                       time: mx.array, *, padding: int = 0) -> mx.array:
     """Eager array boundary compared with the compiled public endpoint."""
-    inputs = prepare_flow_layout([case.references], [case.layout])
-    current, times = pack_flow_noise([noisy], [time], [len(case.layout.roles)], inputs[0].shape[1])
+    inputs = prepare_flow_layout([case.references], [case.layout], padding=padding)
+    current, times = pack_flow_noise([noisy], [time], [len(case.layout.roles)], inputs[4].shape[1])
+    categories = flow_category_indices([case.references], [case.layout], inputs[9].size)
+    current = encode_flow_categories(current, categories)
     result = head.forward_arrays(case.state[None],
-        pack_flow_objects([case.objects], inputs[5].shape[1]), inputs, current, times)
-    return result[0, :len(case.layout.roles), :max(map(len, case.layout.domains))]
+        pack_flow_objects([case.objects], inputs), inputs, current, times)
+    return unpack_flow_scores(result, categories[0])
 
 
 @pytest.mark.parametrize('precision', ['fp32', 'bf16'])
@@ -139,8 +144,9 @@ def test_same_bucket_layout_noise_time_and_live_weights_remain_dynamic() -> None
         candidates=(layout.structure.candidates or ())[:2]), roles=layout.roles[:3],
         domains=layout.domains[:3])
     short_noise = noise.categories[:3]
-    actual = head(case.state, case.objects, case.references, smaller, short_noise, noise.time)
-    expected = reference_endpoint(replace(case, layout=smaller), head, short_noise, noise.time)
+    actual = head.forward_batch([case.state], [case.objects], [case.references], [smaller],
+        [short_noise], [noise.time], padding=1)[0, :len(smaller.roles)]
+    expected = reference_endpoint(replace(case, layout=smaller), head, short_noise, noise.time, padding=1)
     np.testing.assert_allclose(np.asarray(actual), np.asarray(expected), atol=3e-6, rtol=3e-5)
     head.output.weight = head.output.weight * 1.3
     updated = head(case.state, case.objects, case.references, layout, noise.categories, noise.time)
@@ -154,17 +160,18 @@ def test_array_only_forward_and_cpu_layout_keep_finite_masked_capacities() -> No
     case = flow_case('crystal')
     inputs = prepare_flow_layout([case.references], [case.layout])
     assert isinstance(inputs, tuple) and all(isinstance(value, mx.array) for value in inputs)
-    slots, categories, entities = inputs[0].shape[1], inputs[0].shape[2], inputs[5].shape[1]
-    assert {slots, categories, entities}.issubset(FLOW_CAPACITIES)
+    slots, entities = inputs[4].shape[1], inputs[0].size
+    assert {slots, entities}.issubset(FLOW_CAPACITIES)
+    assert inputs[2].ndim == 2  # total candidate rows by slots, no per-domain C axis
     noise = training_noise(case.layout, case.action, mx.random.key(9))
     current, times = pack_flow_noise([noise.categories], [noise.time],
                                      [len(case.layout.roles)], slots)
-    result = case.head.forward_arrays(case.state[None], pack_flow_objects([case.objects], entities),
-                                      inputs, current, times)
+    categories = flow_category_indices([case.references], [case.layout], inputs[9].size)
+    result = case.head.forward_arrays(case.state[None], pack_flow_objects([case.objects], inputs),
+                                      inputs, encode_flow_categories(current, categories), times)
     expected = reference_endpoint(case, case.head, noise.categories, noise.time)
-    length, count = expected.shape
-    np.testing.assert_allclose(np.asarray(result[0, :length, :count]), np.asarray(expected),
-                               atol=3e-6, rtol=3e-5)
+    np.testing.assert_allclose(np.asarray(unpack_flow_scores(result, categories[0])),
+                               np.asarray(expected), atol=3e-6, rtol=3e-5)
     assert np.all(np.isneginf(np.asarray(result)[~np.asarray(inputs[2])]))
     with pytest.raises(ProtocolError, match='exceeds supported capacity'):
         flow_capacity(FLOW_CAPACITIES[-1] + 1)

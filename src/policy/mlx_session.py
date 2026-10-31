@@ -12,7 +12,11 @@ from game.actions import ActionSpace
 from game.observation import Observation, ProtocolError
 from policy.action_layout import ProjectionDiagnostics
 from policy.mlx_execution import execution_for
-from policy.mlx_flow import remdm_probabilities, terminal_scores
+from policy.mlx_flow import (
+    packed_remdm_log_probabilities,
+    packed_terminal_scores,
+    sample_packed_categories,
+)
 from policy.mlx_gdn import LayerState
 from policy.mlx_model import DecisionFeatures, MLXPolicy
 
@@ -22,44 +26,40 @@ def generate(model: MLXPolicy, features: DecisionFeatures, key: mx.array, *,
              on_projection: Callable[[ProjectionDiagnostics], None] | None = None
              ) -> tuple[tuple[str, ...], mx.array, mx.array]:
     layout = features.layout
-    current = mx.full((len(layout.roles),), -1, dtype=mx.int32)
-    if on_iteration is not None:
-        on_iteration(current)
     prepared = model.prepare_flow(features)
-    slots, categories = prepared.arrays[1].shape[1:]
+    valid_slots = prepared.arrays[8]
+    owners = prepared.arrays[9]
+    current = mx.full(valid_slots.shape, -1, dtype=mx.int32)
+    if on_iteration is not None:
+        on_iteration(current[0, :len(layout.roles)])
     steps = model.policy_config.flow_steps
     for index in range(steps):
         time = index / steps
         endpoint_current = current
-        logits = model.flow_endpoint_logits_prepared(prepared, current, mx.array(time))
-        # Match the array graph's bounded random-draw shapes. Padded categories
-        # stay impossible and padded slots are discarded before the next call.
-        padded_logits = mx.pad(logits, [(0, slots - logits.shape[0]),
-                                        (0, categories - logits.shape[1])],
-                               constant_values=-float('inf'))
-        padded_logits = mx.where(mx.arange(slots)[:, None] < len(layout.roles), padded_logits, 0.)
-        posterior = mx.softmax(padded_logits, axis=-1)
-        padded_current = mx.pad(current, [(0, slots - len(layout.roles))], constant_values=-1)
-        probabilities = remdm_probabilities(posterior, padded_current, time, (index + 1) / steps)
+        logits = model.flow.forward_prepared_arrays(prepared, current, mx.array([time]))
+        probabilities = packed_remdm_log_probabilities(logits, current, owners,
+                                                        time, (index + 1) / steps)
         key, draw = mx.random.split(key)
-        proposed = mx.random.categorical(mx.log(probabilities), key=draw)
-        current = mx.where(proposed == categories, -1, proposed.astype(mx.int32))[:len(layout.roles)]
+        current = sample_packed_categories(probabilities, owners, draw, 1)
+        current = mx.where(valid_slots, current, -1)
         if on_iteration is not None:
-            on_iteration(current)
-    valid = prepared.arrays[1][0, :logits.shape[0], :logits.shape[1]]
-    log_scores = terminal_scores(logits[None], endpoint_current[None], valid[None])[0]
+            on_iteration(prepared.adapter.decode(current)[0, :len(layout.roles)])
+    packed_log_scores = packed_terminal_scores(logits, endpoint_current, owners, valid_slots)
+    log_scores = prepared.adapter.unpack(packed_log_scores)[0]
     if not bool(mx.all(mx.isfinite(mx.exp(log_scores)))):
         raise ProtocolError('MLX Flow endpoint posterior is nonfinite')
     scores = log_scores
     if sample:
         key, draw = mx.random.split(key)
         uniform = mx.random.uniform(low=1e-7, high=1 - 1e-7,
-            shape=(slots, categories), key=draw)[:scores.shape[0], :scores.shape[1]]
-        scores = terminal_scores(logits[None], endpoint_current[None], valid[None],
-                                 gumbel=-mx.log(-mx.log(uniform))[None])[0]
+                                   shape=logits.shape, key=draw)
+        perturbed = packed_terminal_scores(logits, endpoint_current, owners, valid_slots,
+                                           gumbel=-mx.log(-mx.log(uniform)))
+        scores = prepared.adapter.unpack(perturbed)[0]
+    visible = prepared.adapter.decode(endpoint_current)[0, :len(layout.roles)]
     action, _ = layout.project(scores, beam_width=model.policy_config.flow_beam_width,
                                on_projection=on_projection,
-                               visible=tuple(int(value) for value in np.asarray(endpoint_current)))
+                               visible=tuple(int(value) for value in np.asarray(visible)))
     target = mx.array(layout.target(action))
     endpoint_score = mx.take_along_axis(log_scores, target[:, None], axis=-1).sum()
     return action, endpoint_score, key

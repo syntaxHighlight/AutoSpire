@@ -13,11 +13,11 @@ from mlx.nn.layers.linear import Linear
 
 from game.observation import ProtocolError
 from policy.action_layout import ActionLayout as ActionLayout
-from policy.host_flow_inputs import OBJECT_OFFSET
+from policy.host_flow_inputs import OBJECT_OFFSET, flow_category_indices
 from policy.mlx_actions import ROLES
 from policy.mlx_attention import Attention, SwiGLU
 from policy.mlx_config import MLXPolicyConfig
-from policy.mlx_execution import execute
+from policy.mlx_execution import execute, execution_for
 from policy.mlx_flow_inputs import CANCEL as CANCEL
 from policy.mlx_flow_inputs import END as END
 from policy.mlx_flow_inputs import PAD as PAD
@@ -25,10 +25,12 @@ from policy.mlx_flow_inputs import SELECTED as SELECTED
 from policy.mlx_flow_inputs import SUBMIT as SUBMIT
 from policy.mlx_flow_inputs import UNSELECTED as UNSELECTED
 from policy.mlx_flow_inputs import (
+    FlowCategoryAdapter,
     FlowConditionArrays,
     FlowLayoutArrays,
     pack_flow_noise,
     pack_flow_objects,
+    prepare_category_adapter,
     prepare_flow_layout,
 )
 from policy.mlx_precision import embedding_weight
@@ -48,6 +50,7 @@ class PreparedFlow:
     lengths: tuple[int, ...]
     arrays: FlowConditionArrays
     output_shape: tuple[int, int]
+    adapter: FlowCategoryAdapter
 
 
 def training_noise(layout: ActionLayout, action: tuple[str, ...], key: mx.array) -> FlowNoise:
@@ -106,9 +109,81 @@ def terminal_scores(logits: mx.array, current: mx.array, valid: mx.array, *,
     return mx.where(valid, mx.where(masked[..., None], endpoint, copies), -float('inf'))
 
 
-def pointer_scores(queries: mx.array, keys: mx.array) -> mx.array:
-    """Merged candidate scoring baseline; query positions never expand features."""
-    return mx.matmul(queries, keys.swapaxes(-1, -2)) / math.sqrt(keys.shape[-1])
+def packed_pointer_scores(queries: mx.array, fixed: mx.array, dynamic: mx.array,
+                          binary: mx.array, owners: mx.array) -> mx.array:
+    """Score shared keys once and each compact instance only against its own scene."""
+    batch, slots, width = queries.shape
+    shared = mx.matmul(queries.reshape(-1, width), mx.concatenate([fixed, binary]).T)
+    shared = shared.reshape(batch, slots, OBJECT_OFFSET + 2).transpose(0, 2, 1)
+    instance = mx.gather_mm(dynamic[:, None, :], queries.swapaxes(-1, -2),
+                            rhs_indices=owners, sorted_indices=True)[:, 0, :]
+    return mx.concatenate([shared[:, :OBJECT_OFFSET].reshape(-1, slots), instance,
+                           shared[:, OBJECT_OFFSET:].reshape(-1, slots)]) / math.sqrt(width)
+
+
+def candidate_owners(layout: FlowLayoutArrays) -> mx.array:
+    batch = layout[4].shape[0]
+    return mx.concatenate([mx.repeat(mx.arange(batch), OBJECT_OFFSET), layout[1][layout[9]],
+                           mx.repeat(mx.arange(batch), 2)])
+
+
+def packed_logsumexp(rows: mx.array, owners: mx.array, batch: int) -> mx.array:
+    """One probability domain per scene/slot, across fixed and dynamic candidates."""
+    maxima = mx.full((batch, rows.shape[1]), -float('inf')).at[owners].maximum(rows)
+    maxima = mx.stop_gradient(mx.where(mx.isfinite(maxima), maxima, 0.))
+    sums = mx.zeros_like(maxima).at[owners].add(mx.exp(rows - maxima[owners]))
+    return maxima + mx.log(mx.maximum(sums, 1e-30))
+
+
+def packed_remdm_log_probabilities(rows: mx.array, current: mx.array, owners: mx.array,
+                                    alpha: float | mx.array,
+                                    next_alpha: float | mx.array) -> mx.array:
+    """Joint segmented ReMDM tokens followed by one MASK row per scene."""
+    alpha, following = mx.array(alpha), mx.array(next_alpha)
+    sigma = .5 * mx.minimum(1., (1. - following) / mx.maximum(alpha, 1e-5))
+    decode = (following - alpha + sigma * alpha) / mx.maximum(1. - alpha, 1e-5)
+    posterior = rows - packed_logsumexp(rows, owners, current.shape[0])[owners]
+    visible = current != -1
+    own = mx.arange(rows.shape[0])[:, None] == current[owners]
+    copied = mx.where(own, mx.log(1. - sigma), -float('inf'))
+    tokens = mx.where(visible[owners], copied, posterior + mx.log(decode))
+    tokens = mx.where(mx.isfinite(rows), tokens, -float('inf'))
+    mask = mx.log(mx.where(visible, sigma, 1. - decode))
+    return mx.concatenate([tokens, mask])
+
+
+def sample_packed_categories(log_probabilities: mx.array, owners: mx.array,
+                              key: mx.array, batch: int) -> mx.array:
+    """Segmented Gumbel-max never scores a candidate from another scene."""
+    uniform = mx.random.uniform(low=1e-7, high=1 - 1e-7,
+                                shape=log_probabilities.shape, key=key)
+    perturbed = log_probabilities - mx.log(-mx.log(uniform))
+    all_owners = mx.concatenate([owners, mx.arange(batch)])
+    maxima = mx.full((batch, perturbed.shape[1]), -float('inf')).at[all_owners].maximum(perturbed)
+    ids = mx.arange(perturbed.shape[0])[:, None]
+    # A deterministic minimum resolves exact ties; MASK rows map back to -1.
+    selected = mx.full(maxima.shape, perturbed.shape[0], dtype=mx.int32).at[all_owners].minimum(
+        mx.where(perturbed == maxima[all_owners], ids, perturbed.shape[0]))
+    return mx.where(selected >= owners.shape[0], -1, selected)
+
+
+def packed_terminal_scores(rows: mx.array, current: mx.array, owners: mx.array,
+                            slot_valid: mx.array, *, gumbel: mx.array | None = None) -> mx.array:
+    """SUBS and minimum-visible-edit repair on the same packed probability domain."""
+    batch = current.shape[0]
+    valid = mx.isfinite(rows)
+    endpoint = rows - packed_logsumexp(rows, owners, batch)[owners]
+    if gumbel is not None:
+        endpoint = endpoint + gumbel
+    maxima = mx.full(current.shape, -float('inf')).at[owners].maximum(endpoint)
+    minima = mx.full(current.shape, float('inf')).at[owners].minimum(
+        mx.where(valid, endpoint, float('inf')))
+    masked = current == -1
+    ranges = mx.where(masked & slot_valid, maxima - minima, 0.)
+    penalty = (2 * ranges.sum(axis=-1) + 1)[:, None]
+    own = mx.arange(rows.shape[0])[:, None] == current[owners]
+    copies = mx.where(own, 0., -penalty[owners])
+    return mx.where(valid, mx.where(masked[owners], endpoint, copies), -float('inf'))
 
 
 class ConditionalBlock(Module):
@@ -149,6 +224,10 @@ class FlowHead(Module):
         self.layers = [ConditionalBlock(width, config.flow_heads) for _ in range(config.flow_layers)]
         self.output = Linear(width, width, bias=False)
 
+    def _execution_scope(self) -> str:
+        execution = execution_for(self)
+        return 'global' if execution is not None and execution.mode == 'global' else 'flow'
+
     def __call__(self, state: mx.array, objects: mx.array, references: tuple[str, ...],
                  layout: ActionLayout, noisy: mx.array, time: mx.array) -> mx.array:
         return self.forward_batch([state], [objects], [references], [layout], [noisy], [time])[0]
@@ -171,46 +250,40 @@ class FlowHead(Module):
                for entities, refs in zip(objects, references, strict=True)):
             raise ProtocolError('Flow current entity tensor does not match its references')
         inputs = prepare_flow_layout(references, layouts, padding=padding)
-        conditions = cast(FlowConditionArrays, execute(self, 'flow', 'prepare_arrays',
-            mx.stack(list(states)), pack_flow_objects(objects, inputs[5].shape[1]), inputs))
+        conditions = cast(FlowConditionArrays, execute(self, self._execution_scope(), 'prepare_arrays',
+            mx.stack(list(states)), pack_flow_objects(objects, inputs), inputs))
         output_shape = (max(len(layout.roles) for layout in layouts) + padding,
                         max(max(map(len, layout.domains)) for layout in layouts))
-        return PreparedFlow(tuple(len(layout.roles) for layout in layouts), conditions, output_shape)
+        adapter = prepare_category_adapter(flow_category_indices(references, layouts, inputs[9].size),
+            inputs[4].shape[1], slots=output_shape[0], count=output_shape[1])
+        return PreparedFlow(tuple(len(layout.roles) for layout in layouts), conditions, output_shape,
+                            adapter)
 
     def prepare_arrays(self, states: mx.array, objects: mx.array, inputs: FlowLayoutArrays
                        ) -> FlowConditionArrays:
         """Pure array static conditioning, also called inside the global model graph."""
-        source, anchors, category_valid, role_ids, slot_valid, _, variants, ordered = inputs
+        (_, owners, category_valid, role_ids, slot_valid, valid, anchors, ordered,
+         anchor_valid, pointers, pointer_valid) = inputs
         contexts = self.context(states)
         scale, shift = mx.split(self.candidate_modulation(silu(contexts)), 2, axis=-1)
         projected = self.objects(objects)
-        dynamic = projected + self.candidate_ffn(projected * (1 + scale[:, None]) + shift[:, None])
-        fixed = embedding_weight(self.fixed)
+        dynamic = projected + self.candidate_ffn(projected * (1 + scale[owners]) + shift[owners])
+        dynamic = mx.where(valid[:, None], dynamic, 0.)
+        fixed, binary = embedding_weight(self.fixed), embedding_weight(self.binary)
         batch = states.shape[0]
-        fixed_reads = mx.broadcast_to(self.read(fixed)[None], (batch, *fixed.shape))
-        fixed_keys = mx.broadcast_to(self.key(fixed)[None], (batch, *fixed.shape))
-        dynamic_reads, dynamic_keys = self.read(dynamic), self.key(dynamic)
-        if variants.shape[1] == 3:
-            # Set bits share the expensive entity encoding and projections.
-            # Only the two learned state offsets are added; ordinary groups
-            # never allocate the extra entity rows.
-            binary = embedding_weight(self.binary)
-            rbits, kbits = self.read(binary), self.key(binary)
-            dynamic_reads = mx.concatenate([dynamic_reads, dynamic_reads + rbits[0],
-                                            dynamic_reads + rbits[1]], axis=1)
-            dynamic_keys = mx.concatenate([dynamic_keys, dynamic_keys + kbits[0],
-                                           dynamic_keys + kbits[1]], axis=1)
-        reads = mx.concatenate([fixed_reads, dynamic_reads], axis=1)
-        keys = mx.concatenate([fixed_keys, dynamic_keys], axis=1)
+        fixed_reads = mx.broadcast_to(self.read(fixed)[None], (batch, *fixed.shape)).reshape(-1, fixed.shape[-1])
+        binary_reads = mx.broadcast_to(self.read(binary)[None], (batch, *binary.shape)).reshape(-1, binary.shape[-1])
+        dynamic_reads = self.read(dynamic)
+        reads = mx.concatenate([fixed_reads, dynamic_reads[pointers], binary_reads])
         slots, width = role_ids.shape[1], reads.shape[-1]
         angles = mx.arange(slots)[:, None] * mx.exp(
             -math.log(10000.) * mx.arange(0, width, 2) / width)[None]
         order = mx.stack([mx.sin(angles), mx.cos(angles)], axis=-1).reshape(slots, -1)[:, :width]
         positions = mx.where(ordered[:, None, None], order[None], 0).astype(reads.dtype)
-        anchored = mx.take_along_axis(reads, anchors[..., None], axis=1)
-        anchored = mx.where((anchors > 0)[..., None], anchored, 0.)
+        anchored = mx.where(anchor_valid[..., None], dynamic_reads[anchors], 0.)
         return (reads, category_valid, self.roles(role_ids), positions, contexts,
-                keys, source, anchored, slot_valid, mx.sum(slot_valid, axis=-1))
+                mx.where(pointer_valid[:, None], self.key(dynamic[pointers]), 0.), mx.concatenate([self.key(fixed), self.key(binary)]),
+                anchored, slot_valid, candidate_owners(inputs), anchor_valid)
 
     def forward_arrays(self, states: mx.array, objects: mx.array, inputs: FlowLayoutArrays,
                        noisy: mx.array, times: mx.array) -> mx.array:
@@ -222,27 +295,35 @@ class FlowHead(Module):
         """Evaluate only changing slot states and time against prepared conditions."""
         current, time = pack_flow_noise(noisy, times, prepared.lengths,
                                         prepared.arrays[2].shape[1])
-        logits = cast(mx.array, execute(self, 'flow', 'endpoint_arrays', prepared.arrays,
-                                       current, time))
-        return logits[:, :prepared.output_shape[0], :prepared.output_shape[1]]
+        current = prepared.adapter.encode(current)
+        logits = self.forward_prepared_arrays(prepared, current, time)
+        return prepared.adapter.unpack(logits)
+
+    def forward_prepared_arrays(self, prepared: PreparedFlow, current: mx.array,
+                                times: mx.array) -> mx.array:
+        return cast(mx.array, execute(self, self._execution_scope(), 'endpoint_arrays',
+                                      prepared.arrays, current, times))
 
     def endpoint_arrays(self, prepared: FlowConditionArrays, noisy: mx.array,
                         times: mx.array) -> mx.array:
-        """Pure array dynamic endpoint; all sample content is an explicit argument."""
-        reads, category_valid, roles, positions, contexts, keys, source, anchors, slot_valid, _ = prepared
+        """Packed scores; shared bank IDs express both visible state and supervision."""
+        reads, valid, roles, positions, contexts, dynamic, shared, anchors, slots, owners, anchored = prepared
         time_input = mx.stack([times, mx.sin(math.pi * times), mx.cos(math.pi * times)], axis=-1)
         condition = contexts + self.time_output(silu(self.time_input(time_input)))
-        selected_ids = mx.take_along_axis(source, mx.maximum(noisy, 0)[..., None], axis=2).squeeze(2)
-        selected = mx.take_along_axis(reads, selected_ids[..., None], axis=1)
+        selected = reads[mx.maximum(noisy, 0)]
+        # Binary output drops the instance's common logit offset. Input reads
+        # retain it, including the original additional anchor on visible bits.
+        selected = selected + mx.where((anchored & (noisy != -1))[..., None], anchors, 0.)
         selected = mx.where((noisy == -1)[..., None], embedding_weight(self.mask)[0], selected)
-        values = mx.where(slot_valid[..., None], selected + roles + positions + anchors, 0.)
+        values = mx.where(slots[..., None], selected + roles + positions + anchors, 0.)
         for layer in self.layers:
-            values = layer(values, condition, slot_valid)
+            values = layer(values, condition, slots)
         queries = self.output(mx.fast.layer_norm(values, None, None, 1e-5))
-        # One shared pointer matrix: no [batch, slot, candidate, width] tensor.
-        bank_logits = pointer_scores(queries, keys)
-        logits = mx.take_along_axis(bank_logits, source, axis=2)
-        return mx.where(category_valid, logits.astype(mx.float32), -float('inf'))
+        batch = contexts.shape[0]
+        dynamic_owners = owners[batch * OBJECT_OFFSET:batch * OBJECT_OFFSET + dynamic.shape[0]]
+        logits = packed_pointer_scores(queries, shared[:OBJECT_OFFSET], dynamic,
+                                        shared[OBJECT_OFFSET:], dynamic_owners)
+        return mx.where(valid, logits.astype(mx.float32), -float('inf'))
 
 
 def endpoint_loss(logits: mx.array, target: mx.array, layout: ActionLayout | None = None, *,

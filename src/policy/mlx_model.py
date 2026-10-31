@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Protocol, cast
 
 import mlx.core as mx
-import numpy as np
 from mlx.nn.layers.base import Module
 from mlx.nn.layers.embedding import Embedding
 from mlx.nn.layers.linear import Linear
@@ -20,6 +19,7 @@ from encoding.vocabulary import Vocabulary
 from game.actions import ActionSpace
 from game.observation import Observation, ProtocolError
 from policy.action_layout import ProjectionDiagnostics
+from policy.host_flow_inputs import flow_groups
 from policy.host_preparation import (
     HostArrayTrajectory,
     HostBatchPreparer,
@@ -36,11 +36,10 @@ from policy.iql import ValueHead
 from policy.mlx_config import MODEL_VERSION, MLXPolicyConfig
 from policy.mlx_execution import execute, execution_for
 from policy.mlx_flow import ActionLayout, FlowHead, FlowNoise, PreparedFlow, endpoint_loss
-from policy.mlx_flow_inputs import flow_capacity
+from policy.mlx_flow_inputs import flow_capacity, prepare_category_adapter
 from policy.mlx_gdn import GDNTrace, LayerState
 from policy.mlx_policy_arrays import (
     CompleteActionEncoder,
-    OnlineArrayOutputs,
     PolicyArrayCore,
     TrajectoryArrayInputs,
     TrajectoryArrayOutputs,
@@ -284,7 +283,16 @@ class MLXPolicy(PolicyArrayCore):
                 raise ProtocolError('legal MLX command references an unencoded entity')
         events = mx.stack([self.scene_input(scene.summary) + embedding_weight(self.event_types)[0]
                            for scene in scenes])
-        hidden, states = self.trace(events[:, None], self._merge_histories(histories))
+        merged = self._merge_histories(histories)
+        execution = execution_for(self)
+        if execution is not None and execution.mode == 'global':
+            history_arrays = (() if merged is None else
+                              tuple((layer.memory, layer.convolution) for layer in merged))
+            hidden, state_arrays = cast(tuple[mx.array, tuple[tuple[mx.array, mx.array], ...]],
+                execute(self, 'global', 'online_history_arrays', events, history_arrays))
+            states = tuple(LayerState(memory, convolution) for memory, convolution in state_arrays)
+        else:
+            hidden, states = self.trace(events[:, None], merged)
         return tuple(DecisionFeatures(scene, hidden[row, 0],
                                        tuple(LayerState(layer.memory[row:row + 1], layer.convolution[row:row + 1])
                                              for layer in states),
@@ -332,57 +340,19 @@ class MLXPolicy(PolicyArrayCore):
                                on_projection: Callable[[ProjectionDiagnostics], None] | None = None
                                ) -> tuple[tuple[DecisionFeatures, ...], list[tuple[str, ...]],
                                           list[mx.array], list[mx.array]]:
-        """Prepare and encode Scenes before the online history/Flow numerical graph."""
-        rows = self.prepare_trajectories([(RawDecision(observation, space),)
-            for observation, space in zip(observations, spaces, strict=True)], map_versions=map_versions)
-        prepared = self.prepare_array_trajectory(rows)
-        noises = tuple(FlowNoise(mx.zeros((len(layout.roles),), dtype=mx.int32), mx.array(0.),
-                                  mx.zeros((len(layout.roles),), dtype=mx.int32))
-                       for layout in prepared.layouts)
-        groups = attach_flow_noise(prepared.flow_templates, prepared.flow_metadata, noises,
-                                   validate_targets=False)
-        merged = self._merge_histories(histories)
-        size = prepared.inputs[1].shape[0]
-        extra = size - len(rows)
-        history_arrays = () if merged is None else tuple((
-            mx.pad(layer.memory, [(0, extra), *[(0, 0)] * (layer.memory.ndim - 1)]),
-            mx.pad(layer.convolution, [(0, extra), *[(0, 0)] * (layer.convolution.ndim - 1)]))
-            for layer in merged)
-        indices = prepared.inputs[1]
-        key_array = mx.pad(mx.stack(list(keys)), [(0, extra), (0, 0)])
-        scene_outputs = tuple(self.scene.execute_prepared(group.inputs) for group in prepared.groups)
-        result = cast(OnlineArrayOutputs, execute(self, 'global', 'online_arrays',
-            scene_outputs, indices, history_arrays,
-            tuple(group.inputs for group in groups), key_array,
-            mx.arange(self.policy_config.flow_steps, dtype=mx.float32) / self.policy_config.flow_steps,
-            mx.array(sample)))
-        hidden, outputs, states, events, packed_scores, packed_log_scores, packed_visible, new_keys = result
-        score_rows = self.unpack_flow_arrays(groups, packed_scores, len(rows))
-        log_rows = self.unpack_flow_arrays(groups, packed_log_scores, len(rows))
-        visible: dict[int, tuple[int, ...]] = {}
-        for flow_group, values in zip(groups, packed_visible, strict=True):
-            host_values = np.asarray(values).tolist()
-            for row, (index, (slots, _)) in enumerate(zip(flow_group.indices, flow_group.shapes, strict=True)):
-                visible[index] = tuple(int(value) for value in host_values[row][:slots])
-        if not bool(mx.all(mx.stack([mx.all(mx.isfinite(mx.exp(row))) for row in log_rows]))):
-            raise ProtocolError('MLX Flow endpoint posterior is nonfinite')
-        scenes: dict[int, EncodedScene] = {}
-        for group, output in zip(prepared.groups, outputs, strict=True):
-            scenes.update(zip(group.scene_indices, self.scene.wrap_prepared(group, output), strict=True))
-        features, actions, scores = [], [], []
-        for index, (step, layout, score, log_prob) in enumerate(zip(
-            prepared.steps, prepared.layouts, score_rows, log_rows, strict=True,
-        )):
-            action, _ = layout.project(score, beam_width=self.policy_config.flow_beam_width,
-                                       visible=visible[index], on_projection=on_projection)
-            target = mx.array(layout.target(action))
+        """Online uses the same independent Scene, history and Flow boundaries as training."""
+        from policy.mlx_session import generate
+
+        features = self.decision_features_batch(observations, spaces, histories=histories,
+                                                map_versions=map_versions)
+        actions, scores, next_keys = [], [], []
+        for item, key in zip(features, keys, strict=True):
+            action, score, next_key = generate(self, item, key, sample=sample,
+                                               on_projection=on_projection)
             actions.append(action)
-            scores.append(mx.take_along_axis(log_prob, target[:, None], axis=-1).sum())
-            history = tuple(LayerState(memory[index:index + 1], convolution[index:index + 1])
-                            for memory, convolution in states)
-            features.append(DecisionFeatures(scenes[index], hidden[index], history, layout,
-                                              step.map_version, events[index]))
-        return tuple(features), actions, scores, [new_keys[index] for index in range(len(rows))]
+            scores.append(score)
+            next_keys.append(next_key)
+        return features, actions, scores, next_keys
 
     def prepare_array_flow(self, prepared: PreparedArrayTrajectory,
                            noises: Sequence[FlowNoise]) -> tuple[PreparedFlowGroup, ...]:
@@ -395,9 +365,10 @@ class MLXPolicy(PolicyArrayCore):
                            count: int) -> tuple[mx.array, ...]:
         result: dict[int, mx.array] = {}
         for group, rows in zip(groups, logits, strict=True):
+            local = prepare_category_adapter(group.categories, group.inputs[3].shape[1]).unpack(rows)
             for row, (index, (slots, categories)) in enumerate(zip(group.indices, group.shapes,
                                                                   strict=True)):
-                result[index] = rows[row, :slots, :categories]
+                result[index] = local[row, :slots, :categories]
         return tuple(result[index] for index in range(count))
 
     def trajectory_features(self, trajectories: Sequence[Sequence[object]], *,
@@ -526,27 +497,18 @@ class MLXPolicy(PolicyArrayCore):
         """Group endpoint SDPA by shape and bounded padded work, preserving every candidate."""
         if not (len(features) == len(noisy) == len(times)):
             raise ValueError('Flow endpoint feature/noise batch size mismatch')
-        groups: dict[tuple[int, int, int, bool], list[int]] = {}
-        for index, item in enumerate(features):
-            shape = (len(item.layout.roles), max(map(len, item.layout.domains)),
-                     len(item.scene.objects) + 1)
-            bucket = (1 << (shape[0] - 1).bit_length(), 1 << (shape[1] - 1).bit_length(),
-                      1 << (shape[2] - 1).bit_length(), item.layout.unordered)
-            groups.setdefault(bucket, []).append(index)
+        groups = flow_groups([item.scene.references for item in features],
+                             [item.layout for item in features])
         results: dict[int, mx.array] = {}
-        for (slots, categories, keys, _), indices in groups.items():
-            limit = max(1, min(32, 8192 // (slots * categories),
-                               262144 // (slots * (slots + keys))))
-            for start in range(0, len(indices), limit):
-                group = indices[start:start + limit]
-                rows = [features[index] for index in group]
-                logits = self.flow.forward_batch([item.state for item in rows],
-                    [item.scene.objects for item in rows], [item.scene.references for item in rows],
-                    [item.layout for item in rows], [noisy[index] for index in group],
-                    [times[index] for index in group], padding=padding)
-                for row, index in enumerate(group):
-                    layout = features[index].layout
-                    results[index] = logits[row, :len(layout.roles), :max(map(len, layout.domains))]
+        for group in groups:
+            rows = [features[index] for index in group]
+            logits = self.flow.forward_batch([item.state for item in rows],
+                [item.scene.objects for item in rows], [item.scene.references for item in rows],
+                [item.layout for item in rows], [noisy[index] for index in group],
+                [times[index] for index in group], padding=padding)
+            for row, index in enumerate(group):
+                layout = features[index].layout
+                results[index] = logits[row, :len(layout.roles), :max(map(len, layout.domains))]
         return tuple(results[index] for index in range(len(features)))
 
     def bc_trajectory_loss(self, trajectories: Sequence[Sequence[object]], noises: Sequence[FlowNoise], *,

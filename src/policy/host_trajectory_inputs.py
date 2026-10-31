@@ -10,7 +10,15 @@ from encoding.host_field_inputs import HostArray
 from game.action_structure import ACTION_SYMBOLS
 from game.observation import ProtocolError
 from policy.action_layout import ActionLayout
-from policy.host_flow_inputs import HostFlowLayoutArrays, flow_capacity, prepare_flow_layout
+from policy.host_flow_inputs import (
+    FlowCategoryIndices,
+    HostFlowLayoutArrays,
+    compact_flow_references,
+    flow_capacity,
+    flow_category_indices,
+    flow_groups,
+    prepare_flow_layout,
+)
 from policy.mlx_actions import ROLES
 from policy.mlx_crystal import COORDINATE_ROLES
 
@@ -27,6 +35,7 @@ HostFlowTemplateInputs: TypeAlias = tuple[HostArray, HostArray, HostFlowLayoutAr
 class FlowGroupMetadata:
     indices: tuple[int, ...]
     shapes: tuple[tuple[int, int], ...]
+    categories: FlowCategoryIndices
 
 
 def prepare_flow_templates(references: Sequence[tuple[str, ...]], layouts: Sequence[ActionLayout],
@@ -37,45 +46,40 @@ def prepare_flow_templates(references: Sequence[tuple[str, ...]], layouts: Seque
     """Pack all deterministic Flow data; noise/time belong to the consumer."""
     if not (len(references) == len(layouts) == len(object_offsets) == len(actions)):
         raise ValueError('Flow array supervision batch size mismatch')
-    buckets: dict[tuple[int, int, int, bool], list[int]] = {}
-    for index, (refs, layout) in enumerate(zip(references, layouts, strict=True)):
-        shape = (flow_capacity(len(layout.roles)), flow_capacity(max(map(len, layout.domains))),
-                 flow_capacity(len(refs)), layout.unordered)
-        buckets.setdefault(shape, []).append(index)
     result: list[HostFlowTemplateInputs] = []
     metadata: list[FlowGroupMetadata] = []
-    for (slots, categories, entities, _), indices in sorted(buckets.items()):
-        limit = max(1, min(32, 8192 // (slots * categories),
-                           262144 // (slots * (slots + entities + 1))))
-        limit = 1 << (limit.bit_length() - 1)
-        for start in range(0, len(indices), limit):
-            group = indices[start:start + limit]
-            batch = flow_capacity(len(group))
-            padded = [*group, *([group[0]] * (batch - len(group)))]
-            inputs = prepare_flow_layout([references[index] for index in padded],
-                                         [layouts[index] for index in padded],
-                                         entity_capacity=entities)
-            objects = np.full((batch, entities), object_sentinel, dtype=np.int32)
-            targets = np.zeros((batch, slots), dtype=np.int32)
-            weights = np.zeros((batch, slots), dtype=np.float32)
-            for row, index in enumerate(padded):
-                layout, action = layouts[index], actions[index]
-                objects[row, :len(references[index])] = np.arange(
-                    object_offsets[index], object_offsets[index] + len(references[index]))
-                if action is not None:
-                    targets[row, :len(layout.roles)] = layout.target(action)
-                if row < len(group):
-                    if layout.unordered:
-                        mode = int(len(layout.domains[0]) > 1)
-                        weights[row, 1 - mode:len(layout.roles)] = 1. / max(
-                            1, len(layout.candidate_references) + mode)
-                    else:
-                        weights[row, :len(layout.roles)] = 1. / len(layout.roles)
-            result.append((np.array(padded, dtype=np.int32), objects, inputs, targets, weights,
-                           np.arange(batch) < len(group)))
-            metadata.append(FlowGroupMetadata(tuple(group), tuple(
-                (len(layouts[index].roles), max(map(len, layouts[index].domains)))
-                for index in group)))
+    for group_indices in flow_groups(references, layouts):
+        group = list(group_indices)
+        slots = flow_capacity(max(len(layouts[index].roles) for index in group))
+        batch = flow_capacity(len(group))
+        padded = [*group, *([group[0]] * (batch - len(group)))]
+        group_refs = [references[index] for index in padded]
+        layouts_group = [layouts[index] for index in padded]
+        inputs = prepare_flow_layout(group_refs, layouts_group)
+        objects = np.full(inputs[0].shape, object_sentinel, dtype=np.int32)
+        targets = np.zeros((batch, slots), dtype=np.int32)
+        weights = np.zeros((batch, slots), dtype=np.float32)
+        offset = 0
+        for row, index in enumerate(padded):
+            layout, action = layouts[index], actions[index]
+            compact = compact_flow_references(references[index], layout)
+            objects[offset:offset + len(compact)] = (object_offsets[index]
+                + inputs[0][offset:offset + len(compact)])
+            offset += len(compact)
+            if action is not None:
+                targets[row, :len(layout.roles)] = layout.target(action)
+            if row < len(group):
+                if layout.unordered:
+                    mode = int(len(layout.domains[0]) > 1)
+                    weights[row, 1 - mode:len(layout.roles)] = 1. / max(
+                        1, len(layout.candidate_references) + mode)
+                else:
+                    weights[row, :len(layout.roles)] = 1. / len(layout.roles)
+        result.append((np.array(padded, dtype=np.int32), objects, inputs, targets, weights,
+                       np.arange(batch) < len(group)))
+        metadata.append(FlowGroupMetadata(tuple(group), tuple(
+            (len(layouts[index].roles), max(map(len, layouts[index].domains)))
+            for index in group), flow_category_indices(group_refs, layouts_group, inputs[9].size)))
     return tuple(result), tuple(metadata)
 
 def prepare_action_inputs(actions: Sequence[tuple[str, ...] | None],

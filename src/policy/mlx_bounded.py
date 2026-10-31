@@ -252,11 +252,11 @@ def scene(tape: Tape, encoder: 'QuerySceneEncoder', inputs: SceneArrayInputs, *,
     retains full-width intermediate tables through the recurrent backward pass.
     """
     (fields, subjects, block_ids, block_states, scene_types, context_indices,
-     scene_valid, query_indices, query_valid) = inputs
+     scene_valid, entity_offsets) = inputs
     values = tape.call(encoder.forward_subjects, fields, subjects, module=encoder,
                        prefix=prefix, compile=False)
     return tape.call(encoder.forward_entities, values, subjects[-1], block_ids, block_states,
-        scene_types, context_indices, scene_valid, query_indices, query_valid,
+        scene_types, context_indices, scene_valid, entity_offsets,
         module=encoder, prefix=prefix, scope='scene', name='scene_core')
 
 

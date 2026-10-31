@@ -28,9 +28,8 @@ HostRelationInputs: TypeAlias = tuple[HostArray, HostArray, HostArray, HostArray
 HostSubjectArrayInputs: TypeAlias = tuple[tuple[HostLevelInputs, ...], HostArray,
                                     tuple[HostRelationInputs, ...], HostRelationInputs,
                                     HostArray, HostArray]
-HostSceneArrayInputs: TypeAlias = tuple[HostFieldArrayInputs, HostSubjectArrayInputs, HostArray,
-                                  HostArray, HostArray, HostArray, HostArray, HostArray,
-                                  HostArray]
+HostSceneArrayInputs: TypeAlias = tuple[HostFieldArrayInputs, HostSubjectArrayInputs,
+                                       HostArray, HostArray, HostArray, HostArray, HostArray, HostArray]
 
 
 @dataclass(frozen=True)
@@ -113,29 +112,22 @@ def prepare_scene_group(scenes: Sequence[ArraySceneInput], packed: PackedOwnerLa
     entity_capacity = capacity(int(packed.entity_offsets[-1]))
     subject_capacity = capacity(int(packed.subject_offsets[-1]))
     scene_capacity = capacity(len(scenes))
-    largest = capacity(int(np.max(np.diff(packed.subject_offsets))))
     block_ids = _indices(packed.block_ids, subject_capacity + 1)
     states = np.zeros((scene_capacity, len(scenes[0].block_states)), dtype=np.int32)
     types = np.zeros(scene_capacity, dtype=np.int32)
     contexts = np.full(scene_capacity, subject_capacity, dtype=np.int32)
-    query_indices = np.full((scene_capacity, largest), subject_capacity, dtype=np.int32)
-    query_valid = np.zeros((scene_capacity, largest), dtype=np.bool_)
-    for row, (scene, start, stop) in enumerate(zip(
-        scenes, packed.subject_offsets[:-1], packed.subject_offsets[1:], strict=True,
-    )):
+    offsets = np.full(scene_capacity + 1, packed.subject_offsets[-1], dtype=np.int32)
+    offsets[:len(scenes) + 1] = packed.subject_offsets
+    for row, scene in enumerate(scenes):
         states[row] = scene.block_states
         types[row] = SCENE_TYPES.index(scene.scene_type)
         contexts[row] = packed.context_indices[row]
-        count = int(stop - start)
-        query_indices[row, :count] = np.arange(start, stop)
-        query_valid[row, :count] = True
     inputs: HostSceneArrayInputs = (
         prepare_fields_many(scenes, vocabulary, entity_capacity=entity_capacity),
         prepare_subject_inputs(packed, entity_capacity=entity_capacity,
                                subject_capacity=subject_capacity),
         block_ids, states, types, contexts,
-        np.arange(scene_capacity) < len(scenes), query_indices,
-        query_valid)
+        np.arange(scene_capacity) < len(scenes), offsets)
     return HostSceneGroup(inputs, SceneGroupMetadata(tuple(scene_indices),
                               tuple(int(value) for value in packed.subject_offsets),
                               packed.references))
@@ -160,7 +152,7 @@ def prepare_scene_groups( scenes: Sequence[SceneInput | ArraySceneInput],
         batch = [order[offset]]
         offset += 1
         while (offset < len(order) and len(batch) < max_scenes
-               and (len(batch) + 1) * counts[order[offset]] <= entity_slots):
+               and sum(counts[index] for index in batch) + counts[order[offset]] <= entity_slots):
             batch.append(order[offset])
             offset += 1
         selected = [arrays[index] for index in batch]

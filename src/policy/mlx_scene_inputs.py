@@ -23,8 +23,7 @@ SubjectArrayInputs: TypeAlias = tuple[tuple[LevelInputs, ...], mx.array,
                                     tuple[RelationInputs, ...], RelationInputs,
                                     mx.array, mx.array]
 SceneArrayInputs: TypeAlias = tuple[FieldArrayInputs, SubjectArrayInputs, mx.array,
-                                  mx.array, mx.array, mx.array, mx.array, mx.array,
-                                  mx.array]
+                                   mx.array, mx.array, mx.array, mx.array, mx.array]
 SceneArrayOutputs: TypeAlias = tuple[mx.array, mx.array]
 
 

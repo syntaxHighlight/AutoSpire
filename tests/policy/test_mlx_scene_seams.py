@@ -68,12 +68,12 @@ def _pad_group(group: FieldGroupInputs, sentinel: int) -> FieldGroupInputs:
 
 
 def _field_padding(inputs: SceneArrayInputs, kinds: tuple[str, ...]) -> SceneArrayInputs:
-    (fields, subjects, blocks, statuses, types, contexts, valid, queries, query_valid) = inputs
+    (fields, subjects, blocks, statuses, types, contexts, valid, offsets) = inputs
     groups, field_valid = fields
     padded = tuple(_pad_group(group, field_valid.shape[0] - 1) if kind in kinds else group
                    for kind, group in zip(LAYOUTS, groups, strict=True))
     return ((padded, field_valid), subjects, blocks, statuses, types, contexts,
-            valid, queries, query_valid)
+            valid, offsets)
 
 
 def test_independent_field_padding_preserves_outputs_and_regular_graphs() -> None:

@@ -46,8 +46,9 @@ class QueryBlock(Module):
         self.interaction = TransformerBlock(dimension, heads, 8 * dimension // 3)
 
     def __call__(self, queries: mx.array, entities: mx.array,
-                 valid: mx.array | None = None) -> mx.array:
-        queries = queries + self.cross(self.query_norm(queries), self.entity_norm(entities), key_valid=valid)
+                 offsets: mx.array) -> mx.array:
+        queries = queries + self.cross.segmented(self.query_norm(queries),
+                                                self.entity_norm(entities), offsets)
         return self.interaction(queries)
 
 
@@ -84,11 +85,10 @@ class QuerySceneEncoder(Module):
         # these nontrainable inputs are stopped inside the checkpointed graph.
         inputs = cast(SceneArrayInputs, tree_map(mx.stop_gradient, inputs))
         (fields, subjects, block_ids, block_states, scene_types, context_indices,
-         scene_valid, query_indices, query_valid) = inputs
+         scene_valid, entity_offsets) = inputs
         values = self.forward_subjects(fields, subjects)
         return self.forward_entities(values, subjects[-1], block_ids, block_states,
-                                     scene_types, context_indices, scene_valid, query_indices,
-                                     query_valid)
+                                     scene_types, context_indices, scene_valid, entity_offsets)
 
     def forward_subjects(self, fields: FieldArrayInputs, subjects: SubjectArrayInputs) -> mx.array:
         """Complete local sparse encoding before the regular Scene network."""
@@ -97,7 +97,7 @@ class QuerySceneEncoder(Module):
     def forward_entities(self, values: mx.array, valid: mx.array, block_ids: mx.array,
                          block_states: mx.array, scene_types: mx.array,
                          context_indices: mx.array, scene_valid: mx.array,
-                         query_indices: mx.array, query_valid: mx.array) -> SceneArrayOutputs:
+                         entity_offsets: mx.array) -> SceneArrayOutputs:
         """Regular Scene network; no typed fields or sparse relation dimensions."""
         values = (values + self.blocks(block_ids)) * valid[:, None]
         statuses = self.block_status(block_states)
@@ -105,12 +105,11 @@ class QuerySceneEncoder(Module):
         contexts = (contexts + self.scene_types(scene_types)) * scene_valid[:, None]
         values = values.at[context_indices].add(contexts)
         values = self.entity_norm(values)
-        entities = values[query_indices]
-        queries = mx.broadcast_to(self.queries.astype(entities.dtype)[None],
-                                  (query_indices.shape[0], *self.queries.shape))
+        queries = mx.broadcast_to(self.queries.astype(values.dtype)[None],
+                                  (scene_valid.shape[0], *self.queries.shape))
         for layer in self.layers:
-            queries = layer(queries, entities, query_valid)
-        summaries = self.output(queries.reshape(query_indices.shape[0], -1))
+            queries = layer(queries, values, entity_offsets)
+        summaries = self.output(queries.reshape(scene_valid.shape[0], -1))
         return summaries * scene_valid[:, None], values
 
     def execute_prepared(self, inputs: SceneArrayInputs) -> SceneArrayOutputs:

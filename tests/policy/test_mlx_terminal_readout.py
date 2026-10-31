@@ -6,7 +6,6 @@ import mlx.core as mx
 import pytest
 
 from policy.action_layout import ActionLayout
-from policy.host_flow_inputs import flow_capacity
 from policy.mlx_execution import configure_execution
 from policy.mlx_session import PolicySession
 from tests.policy.test_mlx_policy import decision, model_for
@@ -24,15 +23,21 @@ def test_session_keeps_a_legal_visible_action_despite_unsupervised_endpoint_logi
     layout = ActionLayout.from_structure(step.space.structure)
     action = ('end_turn',)
     target = layout.target(action)
-    forced = mx.array((*target, *((0,) * (flow_capacity(len(target)) - len(target)))), mx.uint32)
+    features = model.decision_features(step.observation, step.space)
+    prepared = model.prepare_flow(features)
+    capacity = prepared.arrays[8].shape[1]
+    local = mx.array([(*target, *((-1,) * (capacity - len(target))))])
+    forced = prepared.adapter.encode(local)[0, :len(target)]
 
-    def controlled_draw(logits: mx.array, *, key: mx.array) -> mx.array:
+    def controlled_draw(*, low: float, high: float, shape: tuple[int, ...],
+                        key: mx.array) -> mx.array:
         # Randomness is the system boundary: after round one every field is
         # visible and already forms a legal command. Raw visible logits have
         # received no loss at this state and must not override it at round two.
-        return forced
+        draws = mx.zeros(shape)
+        return draws.at[forced, mx.arange(len(target))].add(1.)
 
-    monkeypatch.setattr(mx.random, 'categorical', controlled_draw)
+    monkeypatch.setattr(mx.random, 'uniform', controlled_draw)
     session = PolicySession(model, seed=4)
     actual, score = session.sample(step.observation, step.space) if sample else (
         session.act(step.observation, step.space), mx.array(0.))

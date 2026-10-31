@@ -122,7 +122,8 @@ def test_global_session_batches_history_projection_rng_and_branch_rollback(sampl
     kernels = runtime.report()['kernels']
     assert isinstance(kernels, list)
     assert {kernel['method'] for kernel in kernels} >= {
-        'scene_core/forward', 'online_arrays', 'commit_actions_arrays'}
+        'scene_core/forward', 'online_history_arrays', 'prepare_arrays', 'endpoint_arrays',
+        'commit_actions_arrays'}
     assert {kernel['scope'] for kernel in kernels} == {'scene', 'global'}
 
 

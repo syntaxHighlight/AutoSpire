@@ -12,10 +12,11 @@ import mlx.core as mx
 
 from encoding.mlx_field_inputs import consume_arrays
 from game.observation import ProtocolError
+from policy.host_flow_inputs import FlowCategoryIndices
 from policy.host_trajectory_inputs import FlowGroupMetadata, prepare_flow_templates
 from policy.host_trajectory_inputs import prepare_action_inputs as prepare_host_action_inputs
 from policy.mlx_flow import ActionLayout, FlowNoise
-from policy.mlx_flow_inputs import FlowLayoutArrays
+from policy.mlx_flow_inputs import FlowLayoutArrays, prepare_category_adapter
 
 ActionArrayInputs: TypeAlias = tuple[mx.array, mx.array, mx.array, mx.array, mx.array,
                                     mx.array, mx.array, mx.array, mx.array, mx.array]
@@ -40,6 +41,7 @@ class PreparedFlowGroup:
     inputs: FlowGroupInputs
     indices: tuple[int, ...]
     shapes: tuple[tuple[int, int], ...]
+    categories: FlowCategoryIndices
 
 
 def attach_flow_noise(templates: Sequence[FlowTemplateInputs], metadata: Sequence[FlowGroupMetadata],
@@ -70,8 +72,10 @@ def attach_flow_noise(templates: Sequence[FlowTemplateInputs], metadata: Sequenc
         # Fixed valid-field normalization with inverse mask-probability weight.
         # Do not normalize by the random number of masked fields.
         weights = weights * (mx.stack(noisy) == -1) / mx.maximum(1. - mx.stack(times)[:, None], 1e-5)
-        groups.append(PreparedFlowGroup((indices, entities, layout, mx.stack(noisy), mx.stack(times),
-            clean if validate_targets else mx.stack(targets), weights, active), info.indices, info.shapes))
+        adapter = prepare_category_adapter(info.categories, slots)
+        groups.append(PreparedFlowGroup((indices, entities, layout, adapter.encode(mx.stack(noisy)), mx.stack(times),
+            adapter.encode(clean if validate_targets else mx.stack(targets)),
+            weights, active), info.indices, info.shapes, info.categories))
     return tuple(groups)
 
 

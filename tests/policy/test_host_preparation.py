@@ -14,6 +14,39 @@ from game.actions import ActionSpace
 from game.observation import ObservationAdapter
 
 
+def test_flow_uses_37_shared_symbols_and_only_current_legal_instances() -> None:
+    from policy.action_layout import ActionLayout
+    from policy.host_flow_inputs import OBJECT_OFFSET, prepare_flow_layout
+
+    layout = ActionLayout.from_structure(ActionSpace('packed', {
+        ('end_turn',): {'end': 0}, ('play_card', 'card-b', 'enemy-a'): {'card': 0},
+    }).structure)
+    inputs = prepare_flow_layout([('context', 'card-a', 'card-b', 'enemy-a')], [layout])
+    assert OBJECT_OFFSET == 37
+    # Source indices address the original Scene table; only legally referenced
+    # instances cross the numerical Flow boundary.
+    np.testing.assert_array_equal(inputs[0][inputs[5]], [2, 3])
+    assert inputs[2].ndim == 2
+    assert inputs[4].shape == (1, 4)
+
+
+def test_crystal_xy_share_values_but_keep_role_specific_legal_projection() -> None:
+    from policy.action_layout import ActionLayout
+    from policy.host_flow_inputs import flow_category_indices, prepare_flow_layout
+    from tests.policy.test_mlx_special_actions import crystal_decision
+
+    step = crystal_decision()
+    layout = ActionLayout.from_structure(step.space.structure)
+    refs = step.space.structure.references
+    inputs = prepare_flow_layout([refs], [layout])
+    indices = flow_category_indices([refs], [layout], inputs[9].size)[0]
+    for value in range(11):
+        x = layout.domains[1].index(f'<flow:x:{value}>')
+        y = layout.domains[2].index(f'<flow:y:{value}>')
+        assert indices[1][x] == indices[2][y]
+    assert layout.roles == ('operation', 'x', 'y')
+
+
 def _assert_numpy_tree(left: object, right: object) -> None:
     if isinstance(left, tuple):
         assert isinstance(right, tuple)
@@ -220,3 +253,19 @@ def test_prepared_features_preserve_eager_readouts_and_parameter_gradients() -> 
     for (name, left), (other, right) in zip(tree_flatten(direct), tree_flatten(consumed), strict=True):
         assert name == other
         np.testing.assert_allclose(np.array(left), np.array(right), atol=3e-5, rtol=3e-4, err_msg=name)
+
+
+def test_legal_large_candidate_scenes_split_groups_without_losing_instances() -> None:
+    from game.actions import CardSelection
+    from policy.action_layout import ActionLayout
+    from policy.host_trajectory_inputs import prepare_flow_templates
+
+    # Each scene fits the supported total capacity. Their combined candidates
+    # exceed it, so preparation must split work rather than reject legal scenes.
+    refs = tuple(f'card-{index}' for index in range(33000))
+    layout = ActionLayout.from_structure(ActionSpace('large-ordered', {}, CardSelection(
+        dict(zip(refs, range(len(refs)), strict=True)), 0, 1, False, 'ordered')).structure)
+    templates, metadata = prepare_flow_templates([refs, refs], [layout, layout],
+        [0, len(refs)], 2 * len(refs), [None, None])
+    assert tuple(index for group in metadata for index in group.indices) == (0, 1)
+    assert sum(int(group[2][5].sum()) for group in templates) == 2 * len(refs)
