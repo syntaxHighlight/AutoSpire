@@ -140,7 +140,7 @@ def test_session_batch_crop_branch_failure_and_weight_version_are_atomic() -> No
         assert left.history_length == 2
     assert left.history_length == 1
     np.testing.assert_array_equal(np.array(left.key), key)
-    with patch('policy.mlx_session.generate', side_effect=ProtocolError('injected failure')):
+    with patch.object(model, 'generate_online_batch', side_effect=ProtocolError('injected failure')):
         with pytest.raises(ProtocolError, match='injected failure'):
             PolicySession.act_batch([left, right], [step.observation] * 2, [step.space] * 2)
     assert left.history_length == right.history_length == 1

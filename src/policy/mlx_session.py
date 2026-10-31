@@ -11,12 +11,7 @@ from encoding.map_input import MapVersion
 from game.actions import ActionSpace
 from game.observation import Observation, ProtocolError
 from policy.action_layout import ProjectionDiagnostics
-from policy.mlx_execution import execution_for
-from policy.mlx_flow import (
-    packed_remdm_log_probabilities,
-    packed_terminal_scores,
-    sample_packed_categories,
-)
+from policy.host_flow_inputs import flow_capacity, flow_groups
 from policy.mlx_gdn import LayerState
 from policy.mlx_model import DecisionFeatures, MLXPolicy
 
@@ -25,44 +20,69 @@ def generate(model: MLXPolicy, features: DecisionFeatures, key: mx.array, *,
              sample: bool, on_iteration: Callable[[mx.array], None] | None = None,
              on_projection: Callable[[ProjectionDiagnostics], None] | None = None
              ) -> tuple[tuple[str, ...], mx.array, mx.array]:
-    layout = features.layout
-    prepared = model.prepare_flow(features)
-    valid_slots = prepared.arrays[8]
-    owners = prepared.arrays[9]
-    current = mx.full(valid_slots.shape, -1, dtype=mx.int32)
-    if on_iteration is not None:
-        on_iteration(current[0, :len(layout.roles)])
-    steps = model.policy_config.flow_steps
-    for index in range(steps):
-        time = index / steps
-        endpoint_current = current
-        logits = model.flow.forward_prepared_arrays(prepared, current, mx.array([time]))
-        probabilities = packed_remdm_log_probabilities(logits, current, owners,
-                                                        time, (index + 1) / steps)
-        key, draw = mx.random.split(key)
-        current = sample_packed_categories(probabilities, owners, draw, 1)
-        current = mx.where(valid_slots, current, -1)
-        if on_iteration is not None:
-            on_iteration(prepared.adapter.decode(current)[0, :len(layout.roles)])
-    packed_log_scores = packed_terminal_scores(logits, endpoint_current, owners, valid_slots)
-    log_scores = prepared.adapter.unpack(packed_log_scores)[0]
-    if not bool(mx.all(mx.isfinite(mx.exp(log_scores)))):
-        raise ProtocolError('MLX Flow endpoint posterior is nonfinite')
-    scores = log_scores
-    if sample:
-        key, draw = mx.random.split(key)
-        uniform = mx.random.uniform(low=1e-7, high=1 - 1e-7,
-                                   shape=logits.shape, key=draw)
-        perturbed = packed_terminal_scores(logits, endpoint_current, owners, valid_slots,
-                                           gumbel=-mx.log(-mx.log(uniform)))
-        scores = prepared.adapter.unpack(perturbed)[0]
-    visible = prepared.adapter.decode(endpoint_current)[0, :len(layout.roles)]
-    action, _ = layout.project(scores, beam_width=model.policy_config.flow_beam_width,
-                               on_projection=on_projection,
-                               visible=tuple(int(value) for value in np.asarray(visible)))
-    target = mx.array(layout.target(action))
-    endpoint_score = mx.take_along_axis(log_scores, target[:, None], axis=-1).sum()
-    return action, endpoint_score, key
+    actions, scores, keys = generate_batch(model, [features], [key], sample=sample,
+        on_projection=on_projection,
+        on_iteration=None if on_iteration is None else lambda _, row: on_iteration(row))
+    return actions[0], scores[0], keys[0]
+
+
+def generate_batch(model: MLXPolicy, features: Sequence[DecisionFeatures],
+                    keys: Sequence[mx.array], *, sample: bool,
+                    on_projection: Callable[[ProjectionDiagnostics], None] | None = None,
+                    on_iteration: Callable[[int, mx.array], None] | None = None
+                    ) -> tuple[list[tuple[str, ...]], list[mx.array], list[mx.array]]:
+    """Prepare and solve bounded same-slot-capacity groups, preserving session-owned streams."""
+    if not features or len(features) != len(keys):
+        raise ValueError('Flow generation requires a nonempty matching feature/key batch')
+    groups = flow_groups([item.scene.references for item in features],
+                         [item.layout for item in features])
+    actions: dict[int, tuple[str, ...]] = {}
+    scores: dict[int, mx.array] = {}
+    next_keys: dict[int, mx.array] = {}
+    for group in groups:
+        capacity = flow_capacity(len(group))
+        indices = (*group, *((group[0],) * (capacity - len(group))))
+        rows = [features[index] for index in indices]
+        prepared = model.flow.prepare_batch([item.state for item in rows],
+            [item.scene.objects for item in rows], [item.scene.references for item in rows],
+            [item.layout for item in rows])
+        current = mx.full(prepared.arrays[8].shape, -1, dtype=mx.int32)
+        group_keys = mx.stack([keys[index] for index in indices])
+
+        def report_iteration(value: mx.array) -> None:
+            if on_iteration is not None:
+                local = prepared.adapter.decode(value)
+                for row, index in enumerate(group):
+                    on_iteration(index, local[row, :len(features[index].layout.roles)])
+
+        report_iteration(current)
+        steps = model.policy_config.flow_steps
+        for iteration in range(steps):
+            endpoint_current = current
+            logits, current, group_keys = model.flow.generation_step(prepared, current,
+                mx.array(iteration / steps), mx.array((iteration + 1) / steps), group_keys)
+            report_iteration(current)
+        packed_scores, packed_log_scores, group_keys = model.flow.finish_generation(
+            prepared, logits, endpoint_current, group_keys, sample=sample)
+        log_scores = prepared.adapter.unpack(packed_log_scores)
+        local_scores = prepared.adapter.unpack(packed_scores)
+        visible = np.asarray(prepared.adapter.decode(endpoint_current))
+        if not bool(mx.all(mx.isfinite(mx.exp(log_scores)))):
+            raise ProtocolError('MLX Flow endpoint posterior is nonfinite')
+        for row, index in enumerate(group):
+            layout = features[index].layout
+            length, count = len(layout.roles), max(map(len, layout.domains))
+            action, _ = layout.project(local_scores[row, :length, :count],
+                beam_width=model.policy_config.flow_beam_width, on_projection=on_projection,
+                visible=tuple(int(value) for value in visible[row, :length]))
+            target = mx.array(layout.target(action))
+            actions[index] = action
+            scores[index] = mx.take_along_axis(log_scores[row, :length, :count],
+                                               target[:, None], axis=-1).sum()
+            next_keys[index] = group_keys[row]
+    return ([actions[index] for index in range(len(features))],
+            [scores[index] for index in range(len(features))],
+            [next_keys[index] for index in range(len(features))])
 
 
 @dataclass(frozen=True)
@@ -171,23 +191,11 @@ class PolicySession:
         actions: list[tuple[str, ...]] = [()] * len(sessions)
         scores = [mx.array(0.) for _ in sessions]
         if active:
-            execution = execution_for(model)
-            if execution is not None and execution.mode == 'global':
-                features, generated, generated_scores, keys = model.generate_online_batch(
-                    [observations[index] for index in active], [spaces[index] for index in active],
-                    histories=[sessions[index]._history for index in active],
-                    map_versions=[sessions[index]._map_version for index in active],
-                    keys=[sessions[index].key for index in active], sample=sample)
-            else:
-                features = model.decision_features_batch([observations[index] for index in active],
-                    [spaces[index] for index in active], histories=[sessions[index]._history for index in active],
-                    map_versions=[sessions[index]._map_version for index in active])
-                generated, generated_scores, keys = [], [], []
-                for index, item in zip(active, features, strict=True):
-                    action, score, key = generate(model, item, sessions[index].key, sample=sample)
-                    generated.append(action)
-                    generated_scores.append(score)
-                    keys.append(key)
+            features, generated, generated_scores, keys = model.generate_online_batch(
+                [observations[index] for index in active], [spaces[index] for index in active],
+                histories=[sessions[index]._history for index in active],
+                map_versions=[sessions[index]._map_version for index in active],
+                keys=[sessions[index].key for index in active], sample=sample)
             for index, action, score in zip(active, generated, generated_scores, strict=True):
                 spaces[index].command(action, revision=spaces[index].revision)
                 actions[index], scores[index] = action, score

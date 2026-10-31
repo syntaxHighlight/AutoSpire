@@ -341,17 +341,12 @@ class MLXPolicy(PolicyArrayCore):
                                ) -> tuple[tuple[DecisionFeatures, ...], list[tuple[str, ...]],
                                           list[mx.array], list[mx.array]]:
         """Online uses the same independent Scene, history and Flow boundaries as training."""
-        from policy.mlx_session import generate
+        from policy.mlx_session import generate_batch
 
         features = self.decision_features_batch(observations, spaces, histories=histories,
                                                 map_versions=map_versions)
-        actions, scores, next_keys = [], [], []
-        for item, key in zip(features, keys, strict=True):
-            action, score, next_key = generate(self, item, key, sample=sample,
-                                               on_projection=on_projection)
-            actions.append(action)
-            scores.append(score)
-            next_keys.append(next_key)
+        actions, scores, next_keys = generate_batch(self, features, keys, sample=sample,
+                                                      on_projection=on_projection)
         return features, actions, scores, next_keys
 
     def prepare_array_flow(self, prepared: PreparedArrayTrajectory,

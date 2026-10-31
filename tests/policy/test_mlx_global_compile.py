@@ -122,7 +122,7 @@ def test_global_session_batches_history_projection_rng_and_branch_rollback(sampl
     kernels = runtime.report()['kernels']
     assert isinstance(kernels, list)
     assert {kernel['method'] for kernel in kernels} >= {
-        'scene_core/forward', 'online_history_arrays', 'prepare_arrays', 'endpoint_arrays',
+        'scene_core/forward', 'online_history_arrays', 'prepare_arrays', 'generation_step_arrays', 'finish_generation_arrays',
         'commit_actions_arrays'}
     assert {kernel['scope'] for kernel in kernels} == {'scene', 'global'}
 
@@ -154,3 +154,62 @@ def test_global_history_indices_reset_and_padding_are_dynamic_within_one_bucket(
     assert by_name['bounded_chunk/forward']['calls'] == 6
     assert by_name['scene_core/forward']['traces'] == 1
     assert by_name['bounded_chunk/forward']['traces'] == 1
+
+
+def test_online_flow_batches_same_capacity_decisions_and_preserves_individual_random_streams() -> None:
+    step = decision()
+    model = model_for(step)
+    runtime = configure_execution(model, 'global')
+    singles = [PolicySession(model, seed=130 + index) for index in range(8)]
+    batched = [PolicySession(model, seed=130 + index) for index in range(8)]
+    for sample in (False, True):
+        expected = [session.sample(step.observation, step.space) if sample else
+                    (session.act(step.observation, step.space), mx.array(0.)) for session in singles]
+        before = sum(kernel['calls'] for kernel in runtime.report()['kernels']
+                     if kernel['method'] == 'prepare_arrays')
+        actions, scores = PolicySession.act_batch(batched, [step.observation] * 8,
+                                                   [step.space] * 8, sample=sample)
+        after = sum(kernel['calls'] for kernel in runtime.report()['kernels']
+                    if kernel['method'] == 'prepare_arrays')
+        # The numerical preparation boundary is observable compiler accounting:
+        # one same-capacity group must retain batch work instead of eight solves.
+        assert after - before == 1
+        assert actions == [action for action, _ in expected]
+        if sample:
+            np.testing.assert_allclose(np.asarray(scores),
+                np.asarray(mx.stack([score for _, score in expected])), atol=3e-5, rtol=3e-5)
+        for individual, grouped in zip(singles, batched, strict=True):
+            np.testing.assert_array_equal(np.asarray(grouped.key), np.asarray(individual.key))
+            assert grouped.history_length == individual.history_length
+
+
+@pytest.mark.parametrize('dtype', [mx.float32, mx.bfloat16])
+def test_mixed_generation_groups_and_reordering_keep_each_sessions_single_decision_stream(
+        dtype: mx.Dtype) -> None:
+    from tests.policy.test_mlx_special_actions import (
+        crystal_decision,
+        selection_decision,
+        special_model,
+    )
+    from tests.policy.test_mlx_unordered_actions import large_unordered_decision
+
+    steps = (decision(), crystal_decision(), selection_decision(), large_unordered_decision(7))
+    model = special_model(steps)
+    model.set_compute_dtype(dtype)
+    configure_execution(model, 'global')
+    singles = [PolicySession(model, seed=51 + index) for index in range(len(steps))]
+    batched = [PolicySession(model, seed=51 + index) for index in range(len(steps))]
+    for order in ((0, 1, 2, 3), (3, 1, 0, 2)):
+        expected = [session.sample(step.observation, step.space)
+                    for session, step in zip(singles, steps, strict=True)]
+        actions, scores = PolicySession.act_batch([batched[index] for index in order],
+            [steps[index].observation for index in order], [steps[index].space for index in order],
+            sample=True)
+        assert actions == [expected[index][0] for index in order]
+        tolerance = .015 if dtype == mx.bfloat16 else 3e-5
+        np.testing.assert_allclose(np.asarray(scores),
+            np.asarray(mx.stack([expected[index][1] for index in order])),
+            atol=tolerance, rtol=tolerance)
+        for individual, grouped in zip(singles, batched, strict=True):
+            np.testing.assert_array_equal(np.asarray(grouped.key), np.asarray(individual.key))
+            assert grouped.history_length == individual.history_length

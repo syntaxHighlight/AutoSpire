@@ -28,14 +28,22 @@ def test_session_keeps_a_legal_visible_action_despite_unsupervised_endpoint_logi
     capacity = prepared.arrays[8].shape[1]
     local = mx.array([(*target, *((-1,) * (capacity - len(target))))])
     forced = prepared.adapter.encode(local)[0, :len(target)]
+    namespaces, identities = prepared.arrays[11][forced], prepared.arrays[12][forced]
+    key = mx.random.key(4)
+    addressed = []
+    for _ in range(3):
+        key, draw = mx.random.split(key)
+        addressed.append(mx.stack([draw[0] ^ namespaces.astype(mx.uint32),
+                                   draw[1] ^ identities.astype(mx.uint32)], axis=-1))
+    forced_keys = mx.stack(addressed)
 
     def controlled_draw(*, low: float, high: float, shape: tuple[int, ...],
                         key: mx.array) -> mx.array:
         # Randomness is the system boundary: after round one every field is
         # visible and already forms a legal command. Raw visible logits have
         # received no loss at this state and must not override it at round two.
-        draws = mx.zeros(shape)
-        return draws.at[forced, mx.arange(len(target))].add(1.)
+        own = mx.any(mx.all(forced_keys == key[None, None, :], axis=-1), axis=0)
+        return mx.pad(own.astype(mx.float32), [(0, shape[0] - len(target))])
 
     monkeypatch.setattr(mx.random, 'uniform', controlled_draw)
     session = PolicySession(model, seed=4)

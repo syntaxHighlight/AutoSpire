@@ -152,16 +152,26 @@ def packed_remdm_log_probabilities(rows: mx.array, current: mx.array, owners: mx
     return mx.concatenate([tokens, mask])
 
 
+def packed_gumbel(keys: mx.array, owners: mx.array, namespaces: mx.array,
+                   identities: mx.array, slots: int) -> mx.array:
+    """Per-session draws addressed by candidate identity, independent of batch packing."""
+    # The namespace/identity pair addresses a native MLX random key. For a
+    # given session draw key this mapping is injective and never uses the
+    # candidate's global packed row number.
+    addressed = mx.stack([keys[owners, 0] ^ namespaces.astype(mx.uint32),
+                          keys[owners, 1] ^ identities.astype(mx.uint32)], axis=-1)
+    uniform = mx.vmap(lambda key: mx.random.uniform(low=1e-7, high=1 - 1e-7,
+                                                    shape=(slots,), key=key))(addressed)
+    return -mx.log(-mx.log(uniform))
+
+
 def sample_packed_categories(log_probabilities: mx.array, owners: mx.array,
-                              key: mx.array, batch: int) -> mx.array:
+                              gumbel: mx.array, batch: int) -> mx.array:
     """Segmented Gumbel-max never scores a candidate from another scene."""
-    uniform = mx.random.uniform(low=1e-7, high=1 - 1e-7,
-                                shape=log_probabilities.shape, key=key)
-    perturbed = log_probabilities - mx.log(-mx.log(uniform))
+    perturbed = log_probabilities + gumbel
     all_owners = mx.concatenate([owners, mx.arange(batch)])
     maxima = mx.full((batch, perturbed.shape[1]), -float('inf')).at[all_owners].maximum(perturbed)
     ids = mx.arange(perturbed.shape[0])[:, None]
-    # A deterministic minimum resolves exact ties; MASK rows map back to -1.
     selected = mx.full(maxima.shape, perturbed.shape[0], dtype=mx.int32).at[all_owners].minimum(
         mx.where(perturbed == maxima[all_owners], ids, perturbed.shape[0]))
     return mx.where(selected >= owners.shape[0], -1, selected)
@@ -283,7 +293,11 @@ class FlowHead(Module):
         anchored = mx.where(anchor_valid[..., None], dynamic_reads[anchors], 0.)
         return (reads, category_valid, self.roles(role_ids), positions, contexts,
                 mx.where(pointer_valid[:, None], self.key(dynamic[pointers]), 0.), mx.concatenate([self.key(fixed), self.key(binary)]),
-                anchored, slot_valid, candidate_owners(inputs), anchor_valid)
+                anchored, slot_valid, candidate_owners(inputs), anchor_valid,
+                mx.concatenate([mx.zeros((batch * OBJECT_OFFSET,), dtype=mx.int32),
+                    mx.ones(pointers.shape, dtype=mx.int32), mx.full((2 * batch,), 2, mx.int32)]),
+                mx.concatenate([mx.tile(mx.arange(OBJECT_OFFSET), (batch,)), inputs[0][pointers],
+                                mx.tile(mx.arange(2), (batch,))]))
 
     def forward_arrays(self, states: mx.array, objects: mx.array, inputs: FlowLayoutArrays,
                        noisy: mx.array, times: mx.array) -> mx.array:
@@ -307,7 +321,8 @@ class FlowHead(Module):
     def endpoint_arrays(self, prepared: FlowConditionArrays, noisy: mx.array,
                         times: mx.array) -> mx.array:
         """Packed scores; shared bank IDs express both visible state and supervision."""
-        reads, valid, roles, positions, contexts, dynamic, shared, anchors, slots, owners, anchored = prepared
+        (reads, valid, roles, positions, contexts, dynamic, shared, anchors, slots, owners,
+         anchored, _, _) = prepared
         time_input = mx.stack([times, mx.sin(math.pi * times), mx.cos(math.pi * times)], axis=-1)
         condition = contexts + self.time_output(silu(self.time_input(time_input)))
         selected = reads[mx.maximum(noisy, 0)]
@@ -324,6 +339,43 @@ class FlowHead(Module):
         logits = packed_pointer_scores(queries, shared[:OBJECT_OFFSET], dynamic,
                                         shared[OBJECT_OFFSET:], dynamic_owners)
         return mx.where(valid, logits.astype(mx.float32), -float('inf'))
+
+    def generation_step_arrays(self, prepared: FlowConditionArrays, current: mx.array,
+                                time: mx.array, following: mx.array, keys: mx.array
+                                ) -> tuple[mx.array, mx.array, mx.array]:
+        """One bounded batched Flow round: network, joint posterior and owned RNG."""
+        batch, slots = current.shape
+        logits = self.endpoint_arrays(prepared, current, mx.broadcast_to(time, (batch,)))
+        probabilities = packed_remdm_log_probabilities(logits, current, prepared[9], time, following)
+        split = mx.vmap(mx.random.split)(keys)
+        owners = mx.concatenate([prepared[9], mx.arange(batch)])
+        namespaces = mx.concatenate([prepared[11], mx.full((batch,), 3, mx.int32)])
+        identities = mx.concatenate([prepared[12], mx.zeros((batch,), mx.int32)])
+        gumbel = packed_gumbel(split[:, 1], owners, namespaces, identities, slots)
+        proposed = sample_packed_categories(probabilities, prepared[9], gumbel, batch)
+        return logits, mx.where(prepared[8], proposed, -1), split[:, 0]
+
+    def finish_generation_arrays(self, prepared: FlowConditionArrays, logits: mx.array,
+                                  visible: mx.array, keys: mx.array, sample: mx.array
+                                  ) -> tuple[mx.array, mx.array, mx.array]:
+        """One group's SUBS/minimum-edit endpoint; unrelated groups remain separate calls."""
+        log_scores = packed_terminal_scores(logits, visible, prepared[9], prepared[8])
+        split = mx.vmap(mx.random.split)(keys)
+        gumbel = packed_gumbel(split[:, 1], prepared[9], prepared[11], prepared[12], visible.shape[1])
+        perturbed = packed_terminal_scores(logits, visible, prepared[9], prepared[8], gumbel=gumbel)
+        return mx.where(sample, perturbed, log_scores), log_scores, mx.where(sample, split[:, 0], keys)
+
+    def generation_step(self, prepared: PreparedFlow, current: mx.array, time: mx.array,
+                         following: mx.array, keys: mx.array
+                         ) -> tuple[mx.array, mx.array, mx.array]:
+        return cast(tuple[mx.array, mx.array, mx.array], execute(self, self._execution_scope(),
+            'generation_step_arrays', prepared.arrays, current, time, following, keys))
+
+    def finish_generation(self, prepared: PreparedFlow, logits: mx.array, visible: mx.array,
+                           keys: mx.array, *, sample: bool
+                           ) -> tuple[mx.array, mx.array, mx.array]:
+        return cast(tuple[mx.array, mx.array, mx.array], execute(self, self._execution_scope(),
+            'finish_generation_arrays', prepared.arrays, logits, visible, keys, mx.array(sample)))
 
 
 def endpoint_loss(logits: mx.array, target: mx.array, layout: ActionLayout | None = None, *,

@@ -33,9 +33,9 @@ if TYPE_CHECKING:
 FlowLayoutArrays: TypeAlias = tuple[mx.array, mx.array, mx.array, mx.array, mx.array,
                                    mx.array, mx.array, mx.array, mx.array, mx.array, mx.array]
 # Read bank, legality, roles, positions, contexts, dynamic keys, fixed/binary keys,
-# anchor reads, valid slots, candidate owners, anchor validity.
+# anchor reads, valid slots, candidate owners, anchor validity, random namespace/identity.
 FlowConditionArrays: TypeAlias = tuple[mx.array, mx.array, mx.array, mx.array, mx.array,
-                                      mx.array, mx.array, mx.array, mx.array, mx.array, mx.array]
+                                      mx.array, mx.array, mx.array, mx.array, mx.array, mx.array, mx.array, mx.array]
 
 
 def prepare_flow_layout(references: Sequence[tuple[str, ...]], layouts: Sequence['ActionLayout'], *,
