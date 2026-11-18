@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "mode": "gnosis",
+  "tracker": {
+    "type": "local"
+  },
+  "verification": {
+    "commands": ["node tests/schema/action-prefix.mjs"]
+  },
+  "git": {
+    "mode": "manual",
+    "base": "main"
+  }
+}

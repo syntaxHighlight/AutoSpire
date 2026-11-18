@@ -1,0 +1,275 @@
+{
+  "schema": "autospire-native-parameter-sources-v1",
+  "game_build": "24724944",
+  "coverage_kind": "reviewed producer/type/key-source rules; not trajectory reachability or exhaustive observed names",
+  "sources": [
+    {
+      "path": ".local/semantic-input-v2-20261113/sources/native/sts2.decompiled.cs",
+      "sha256": "889746e160432bfc4b9d8dee40ce32685e9fb19c3a692d7507bd1a29775a1ff2",
+      "symbols": [
+        "DynamicVar",
+        "DynamicVarSet",
+        "SerializableDynamicVar",
+        "LocString",
+        "EventOption",
+        "SetDescription",
+        "AddLocVars"
+      ]
+    },
+    {
+      "path": "vendor/sts2-cli/lib/sts2.dll",
+      "sha256": "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711",
+      "symbols": []
+    },
+    {
+      "path": "vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs",
+      "sha256": "3ccc1c9ae953fc6b721d1b4b6bd1b135523394476d45087b96a171b33451b584",
+      "symbols": [
+        "ObservationField",
+        "ObservationVariable",
+        "ObservationVariables",
+        "ObservationCardVariables"
+      ]
+    },
+    {
+      "path": "vendor/sts2-cli/src/Sts2Headless/AutoSpireNoncombat.cs",
+      "sha256": "5b184b5ed30d6d78c7f6f49dad88e807b465c4b383426febd9c0105ca5ce4c94",
+      "symbols": [
+        "CurrentEventVariables",
+        "ObservationLocalizedVariables",
+        "ObservationVisibleLocalizedVariables",
+        "ObservationChoices"
+      ]
+    },
+    {
+      "path": "specs/wide-entity-input-20261115/registry.json",
+      "sha256": "d086409e0319d299269f881970bcd6b398d903cc3e2d7c08a4b8f740adbb0423",
+      "symbols": []
+    },
+    {
+      "path": "vendor/sts2-cli/src/Sts2Headless/AutoSpireStaticCatalog.cs",
+      "sha256": "54d4020f87ca46a6312d164be39ac66bc3afa28a4d009684e53a74add0bed944",
+      "symbols": [
+        "StaticVariables",
+        "StaticTypeName"
+      ]
+    }
+  ],
+  "emitter_paths": [
+    "vendor/sts2-cli/src/Sts2Headless/AutoSpireNoncombat.cs",
+    "vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs"
+  ],
+  "producers": [
+    {
+      "id": "sts2.dynamic_vars",
+      "scopes": [
+        "canonical",
+        "instance_base",
+        "untargeted_preview",
+        "targeted_preview"
+      ],
+      "key_rule": "dynamic_var_name",
+      "type_rule": "dynamic_var",
+      "binding_rule": "producer_type_name"
+    },
+    {
+      "id": "sts2.localization",
+      "scopes": [
+        "instance",
+        "instance_base"
+      ],
+      "key_rule": "current_visible_locstring_key",
+      "type_rule": "localization_value",
+      "binding_rule": "producer_type_name"
+    },
+    {
+      "id": "sts2.localization.option",
+      "scopes": [
+        "instance",
+        "instance_base"
+      ],
+      "key_rule": "current_visible_locstring_key",
+      "type_rule": "localization_value",
+      "binding_rule": "producer_type_name"
+    },
+    {
+      "id": "sts2.localization.page",
+      "scopes": [
+        "instance",
+        "instance_base"
+      ],
+      "key_rule": "current_visible_locstring_key",
+      "type_rule": "localization_value",
+      "binding_rule": "producer_type_name"
+    }
+  ],
+  "native_dynamic_types": [
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.BlockVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.BoolVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.CalculatedBlockVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.CalculatedDamageVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.CalculatedVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.CalculationBaseVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.CalculationExtraVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.CardsVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.DamageVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.DynamicVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.EnergyVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.ExtraDamageVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.ForgeVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.GoldVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.HealVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.HpLossVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.IfUpgradedVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.IntVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.MaxHpVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.OstyDamageVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.AccuracyPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.AfterimagePower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.ArsenalPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.BiasedCognitionPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.BlackHolePower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.BufferPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.CalcifyPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.ClarityPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.ConcoctPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.ConsumingShadowPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.CoolantPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.CountdownPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.CrimsonMantlePower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.CrueltyPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.DanseMacabrePower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.DebilitatePower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.DevourLifePower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.DexterityPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.DisintegrationPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.DoomPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.EnvenomPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.FeralPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.FocusPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.GigantificationPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.HailstormPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.ImitationLearningPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.InfernoPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.IntangiblePower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.IterationPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.JuggernautPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.KnockdownPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.LethalityPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.LightningRodPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.MindRotPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.NeurosurgePower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.OneForAllPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.ParryPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.PhantomBladesPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.PlatingPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.PoisonPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.PrepTimePower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.RadiancePower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.RegenPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.RitualPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.RollingBoulderPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.SentryModePower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.SerpentFormPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.SicEmPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.SignalBoostPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.SleightOfFleshPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.SlothPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.SmokestackPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.SneakyPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.SpeedsterPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.SpinnerPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.StarNextTurnPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.StormPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.StranglePower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.StrengthPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.SwordSagePower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.ThornsPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.ThunderPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.VigorPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.VoidFormPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.VulnerablePower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.WasteAwayPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.WeakPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar<MegaCrit.Sts2.Core.Models.Powers.WraithFormPower>",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.RepeatVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.StarsVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.StringVar",
+    "MegaCrit.Sts2.Core.Localization.DynamicVars.SummonVar"
+  ],
+  "generic_dynamic_types": [
+    {
+      "definition": "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar",
+      "argument_base": "MegaCrit.Sts2.Core.Models.PowerModel"
+    }
+  ],
+  "name_sources": [
+    {
+      "rule": "dynamic_var_name",
+      "symbols": [
+        "DynamicVar.Name",
+        "DynamicVarSet(IEnumerable<DynamicVar>)",
+        "CanonicalVars",
+        "DynamicVarSet.Clone"
+      ],
+      "description": "Name is constructor-assigned and read-only. Model DynamicVarSets originate in CanonicalVars or name-preserving clones. Canonical definitions provide concrete identities; mutable BaseValue/PreviewValue do not rename fields."
+    },
+    {
+      "rule": "generic_default_name",
+      "symbols": [
+        "PowerVar<T>.PowerVar(decimal)"
+      ],
+      "description": "Default name is typeof(T).Name for actual closed generic uses; explicit-name overload forwards that supplied name. Full closed CLR native type remains part of identity."
+    },
+    {
+      "rule": "current_visible_locstring_key",
+      "symbols": [
+        "LocString.Add",
+        "LocString.AddObj",
+        "LocString.AddVariablesFrom",
+        "EventOption.AddLocVars",
+        "NEventRoom.SetDescription",
+        "NEventOptionButton._Ready"
+      ],
+      "description": "Key comes from the current public LocString variable dictionary, AddObj replaces spaces with hyphens and overwrites the same key. Only a current visible template placeholder admits a value. No future page values or hidden item state are read. Page and option roles have distinct producers."
+    },
+    {
+      "rule": "restored_public_dictionary_key",
+      "symbols": [
+        "SerializableDynamicVar.ToDynamicVar",
+        "LocStringVariablesJsonConverter.Read",
+        "EventOptionHistoryEntry.Deserialize"
+      ],
+      "description": "A restored key is a source-provided dictionary key, not a literal-name promise. Current build DynamicString/BaseDynamic/Decimal/String/Bool branches map to the declared concrete value union; arbitrary additional CLR types remain blocked. History keys are not injected into current observation unless actually present in the current visible LocString."
+    }
+  ],
+  "value_rules": {
+    "number": "System.Int32/System.Decimal and supported DynamicVar public BaseValue or PreviewValue; preserve exact CPU value",
+    "boolean": "System.Boolean or BoolVar.BoolVal; known false differs from missing",
+    "audit_text": "System.String or StringVar.StringValue; text retained only in audit metadata, numeric channel not_applicable",
+    "calculated_base": "CalculatedVar instance_base is unknown; never expose operand as computed public result"
+  },
+  "boundary_cases": [
+    {
+      "case": "dynamic or restored names",
+      "status": "declared_key_rule",
+      "reason": "Unknown concrete name is identity_coverage, not proof of a new structural producer; training registry stays frozen and online uses only the registered structural signature."
+    },
+    {
+      "case": "dynamic page/option keys",
+      "status": "declared_source_rule",
+      "reason": "ColorfulPhilosophers color-key and Trial nested story pages use actual current LocString/event identities. This manifest does not enumerate or claim reachability of all page combinations."
+    },
+    {
+      "case": "new producer/type/binding/source revision",
+      "status": "blocked",
+      "reason": "Requires explicit source review; schema/source validation fails rather than accepting an open ExtraFields union."
+    }
+  ],
+  "unresolved": [],
+  "type_inventory": {
+    "native_source": ".local/semantic-input-v2-20261113/sources/native/sts2.decompiled.cs",
+    "canonical_source": "specs/wide-entity-input-20261115/registry.json",
+    "rule": "reviewed native namespace class declarations + explicit closed PowerVar uses + canonical concrete type inventory; not dynamic name reachability"
+  }
+}
