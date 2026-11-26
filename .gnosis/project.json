@@ -5,7 +5,10 @@
     "type": "local"
   },
   "verification": {
-    "commands": ["node tests/schema/action-prefix.mjs"]
+    "commands": [
+      "uv run --project . --locked python -m pytest -q tests/autospire",
+      "swift test --package-path swift"
+    ]
   },
   "git": {
     "mode": "manual",

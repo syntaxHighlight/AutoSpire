@@ -8,10 +8,11 @@ Host metadata is prepared by sparse_layout.build_sparse_layout.
 """
 
 from collections.abc import Callable
-from pathlib import Path
 from typing import Protocol, cast
 
 import mlx.core as mx
+
+from kernels._metal_resources import SCENE_MMA_HEADER
 
 
 class _Kernel(Protocol):
@@ -35,7 +36,7 @@ class _Function(Protocol):
     def vjp(self, function: _VJP) -> _VJP: ...
 
 
-_HEADER = Path(__file__).with_name('mlx_scene_attention_mma.h').read_text()
+_HEADER = SCENE_MMA_HEADER
 _LOCATE = r'''
     uint lid = thread_position_in_threadgroup.x;
     uint lane = lid % 32, sg = lid / 32;

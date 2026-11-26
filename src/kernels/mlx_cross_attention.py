@@ -6,11 +6,11 @@ values during backward probability reconstruction. Only first-order reverse mode
 owns offset values: zero start, monotonic int32, end <= packed capacity.
 """
 from collections.abc import Callable
-from pathlib import Path
 from typing import Protocol, cast
 
 import mlx.core as mx
 
+from kernels._metal_resources import SCENE_MMA_HEADER
 from kernels.mlx_segmented_attention import segmented_attention
 
 
@@ -36,7 +36,7 @@ class _Function(Protocol):
 # Keep stored and recomputed score rounding identical even with Metal fast math.
 # In particular score*scale-max must not contract after max was stored rounded.
 _ROUNDING_HEADER = '#pragma clang fp contract(off)\n'
-_HEADER = Path(__file__).with_name('mlx_scene_attention_mma.h').read_text() + _ROUNDING_HEADER
+_HEADER = SCENE_MMA_HEADER + _ROUNDING_HEADER
 _QUERY_LOCATE = r'''
     uint lid = thread_position_in_threadgroup.x;
     uint lane = lid % 32, sg = lid / 32;

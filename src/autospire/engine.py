@@ -1,0 +1,713 @@
+"""Attested native engine launches, starts and reusable process leases."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import stat
+from base64 import b64encode
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from math import isfinite
+from pathlib import Path
+from types import TracebackType
+from typing import Self
+from uuid import uuid4
+
+from . import preparation_pb
+from .json_types import JSONObject, JSONValue
+from .publication import Publication, PublicationError
+from .rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng_mode
+from .transport import CommandTrace, EngineError, EngineReply, EngineTransport
+from .typed_publication import (
+    ReplyBody,
+    TypedActionAdvance,
+    TypedAdvance,
+    TypedDecision,
+    TypedPublicationError,
+)
+
+GAME_BUILD = "24724944"
+ORIGINAL_GAME_SHA256 = "9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4"
+_HEADLESS_ASSEMBLY = Path("src/Sts2Headless/bin/Release/net9.0/Sts2Headless.dll")
+_ACT_POOLS = {"legacy_default", "standard_unlocked", "native_profile"}
+
+
+@dataclass(frozen=True, slots=True)
+class EngineOptions:
+    fork: Path
+    dotnet: Path
+    repository: Path = Path(".")
+    character: str = "Ironclad"
+    ascension: int | None = None
+    act_pool: str = "legacy_default"
+    locale: str = "en"
+    timeout: float = 120
+    rng_mode: str = EXACT_RNG_MODE
+
+    def __post_init__(self) -> None:
+        require_rng_mode(self.rng_mode)
+        if not self.character.strip() or not self.locale.strip() or self.act_pool not in _ACT_POOLS:
+            raise ValueError("engine character, locale and act pool must be valid")
+        if self.ascension is not None and (type(self.ascension) is not int or not 0 <= self.ascension <= 10):
+            raise ValueError("engine ascension must be an integer from 0 through 10")
+        if not isfinite(self.timeout) or self.timeout <= 0:
+            raise ValueError("engine timeout must be positive and finite")
+
+    def start_command(
+        self, seed: str, *, reuse: bool = False, preflight: bool = False
+    ) -> JSONObject:
+        if not seed.strip():
+            raise ValueError("engine start requires a nonempty seed")
+        if reuse and preflight:
+            raise ValueError("preflight does not start a reused run")
+        frame: JSONObject = {
+            "cmd": "autospire_grpo_start" if preflight else "start_run",
+            "seed": seed, "character": self.character,
+            "act_pool": self.act_pool, "lang": self.locale, "rng_mode": self.rng_mode,
+        }
+        if self.ascension is not None:
+            frame["ascension"] = self.ascension
+        if reuse:
+            frame["reuse_process"] = True
+        return frame
+
+
+@dataclass(frozen=True, slots=True)
+class _NativeFile:
+    path: Path
+    signature: tuple[int, int, int, int, int]
+
+    @staticmethod
+    def _signature(info: os.stat_result) -> tuple[int, int, int, int, int]:
+        if not stat.S_ISREG(info.st_mode):
+            raise EngineError("expected a regular native input file")
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    @classmethod
+    def resolve(cls, filename: Path) -> Self:
+        try:
+            path = filename.resolve(strict=True)
+            return cls(path, cls._signature(path.stat()))
+        except OSError as error:
+            raise EngineError(f"cannot read native input {filename}") from error
+
+    def check(self) -> None:
+        try:
+            observed = self._signature(self.path.stat())
+        except OSError as error:
+            raise EngineError(f"native input disappeared: {self.path}") from error
+        if observed != self.signature:
+            raise EngineError(f"native input changed: {self.path}")
+
+    def digest(self) -> str:
+        with self.path.open("rb") as file:
+            if self._signature(os.fstat(file.fileno())) != self.signature:
+                raise EngineError(f"native input changed: {self.path}")
+            digest = hashlib.file_digest(file, "sha256").hexdigest()
+        self.check()
+        return digest
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeIdentity:
+    engine_sha256: str
+    game_sha256: str
+    progress_profile: JSONObject
+    frame: JSONObject
+
+
+@dataclass(frozen=True, slots=True)
+class EngineRuntime:
+    """The measured assemblies and profile inputs shared by a worker pool."""
+
+    options: EngineOptions
+    fork: Path
+    host: _NativeFile
+    assembly: _NativeFile
+    release: _NativeFile
+    game: _NativeFile
+    progress: _NativeFile | None
+    crystal: _NativeFile | None
+    engine_sha256: str
+    progress_sha256: str | None
+    crystal_sha256: str | None
+    environment: dict[str, str]
+
+    @classmethod
+    def resolve(cls, options: EngineOptions) -> Self:
+        repository = options.repository.resolve(strict=True)
+        fork = (repository / options.fork).resolve(strict=True)
+        host = _NativeFile.resolve(repository / options.dotnet)
+        approved_hosts = [
+            repository / ".local/runtime/dotnet/dotnet",
+            Path.home() / ".dotnet/dotnet",
+            *(Path(path) for path in (
+                "/usr/bin/dotnet", "/usr/share/dotnet/dotnet", "/usr/local/share/dotnet/dotnet",
+                "/opt/homebrew/bin/dotnet", "/usr/local/bin/dotnet",
+            )),
+        ]
+        if host.path not in {path.resolve() for path in approved_hosts} or not os.access(host.path, os.X_OK):
+            raise EngineError("dotnet is outside the approved native runtime locations")
+        assembly = _NativeFile.resolve(fork / _HEADLESS_ASSEMBLY)
+        release = _NativeFile.resolve(repository / "vendor/sts2-cli" / _HEADLESS_ASSEMBLY)
+        engine_digest = assembly.digest()
+        if assembly != release and release.digest() != engine_digest:
+            raise EngineError("running engine differs from the local fork Release assembly")
+
+        environment = dict(os.environ)
+        lib = fork / "lib"
+        installed = environment.get("STS2_GAME_DIR", "").strip()
+        candidates = [lib / "sts2.dll.original"]
+        if installed:
+            candidates.append(Path(installed) / "sts2.dll")
+        candidates.append(lib / "sts2.dll")
+        original = next((path for path in candidates if path.is_file()), None)
+        if original is None:
+            raise EngineError("could not locate the configured native game assembly")
+        game = _NativeFile.resolve(original)
+        if game.digest() != ORIGINAL_GAME_SHA256:
+            raise EngineError("native game assembly differs from the original game build")
+
+        def capture_input(name: str) -> _NativeFile | None:
+            value = environment.get(name)
+            if not value:
+                return None
+            source = _NativeFile.resolve(Path(value))
+            environment[name] = str(source.path)
+            return source
+
+        progress = capture_input("AUTOSPIRE_PROGRESS_FILE")
+        crystal = capture_input("AUTOSPIRE_CRYSTAL_APPEARANCE")
+        environment["STS2_LIB"] = str(lib)
+        environment["AUTOSPIRE_COMMAND_TIMING"] = "1"
+        return cls(
+            options, fork, host, assembly, release, game, progress, crystal, engine_digest,
+            progress.digest() if progress else None, crystal.digest() if crystal else None,
+            environment,
+        )
+
+    @property
+    def producer(self) -> JSONObject:
+        return {
+            "producer": "local_fork_release_v1",
+            "game_build": GAME_BUILD,
+            "game_sha256": ORIGINAL_GAME_SHA256,
+            "engine_sha256": self.engine_sha256,
+        }
+
+    def check_files(self) -> None:
+        for source in (self.host, self.assembly, self.game, self.progress, self.crystal):
+            if source is not None:
+                source.check()
+        if self.release != self.assembly:
+            self.release.check()
+
+    def attest(self, data: JSONValue) -> RuntimeIdentity:
+        self.check_files()
+        if not isinstance(data, dict):
+            raise EngineError("engine did not publish runtime identity")
+        for key, native, digest in (
+            ("headless", self.assembly, self.engine_sha256),
+            ("game", self.game, ORIGINAL_GAME_SHA256),
+        ):
+            item = data.get(key)
+            path = item.get("path") if isinstance(item, dict) else None
+            if not isinstance(item, dict) or not isinstance(path, str) or not path or (
+                item.get("sha256") != digest or _NativeFile.resolve(Path(path)) != native
+            ):
+                raise EngineError(f"native channel did not attest the launched {key} assembly")
+        profile: JSONObject = {"source": "isolated_default"}
+        if self.progress_sha256 is not None:
+            profile = {"source": "native_progress_copy", "sha256": self.progress_sha256}
+        if data.get("progress_profile") != profile:
+            raise EngineError("native channel did not attest the requested progress profile")
+        return RuntimeIdentity(self.engine_sha256, ORIGINAL_GAME_SHA256, profile, data)
+
+
+@dataclass(frozen=True, slots=True)
+class EffectiveStart:
+    seed: str
+    character: str
+    ascension: int
+    act_pool: str
+    rng_mode: str = field(kw_only=True)
+    rng_implementation: str = field(kw_only=True)
+
+
+@dataclass(frozen=True, slots=True)
+class StartedRun(EffectiveStart):
+    body: JSONObject | Publication
+    trace: CommandTrace
+    reused: bool
+
+    @property
+    def frame(self) -> JSONObject:
+        return self.body.diagnostic() if isinstance(self.body, Publication) else self.body
+
+    @property
+    def publication(self) -> Publication:
+        if isinstance(self.body, Publication):
+            return self.body
+        return Publication.from_frame(self.body)
+
+    @property
+    def run_start(self) -> JSONValue:
+        fields = self.body.frame if isinstance(self.body, Publication) else self.body
+        return fields.get("run_start")
+
+
+class StartFailure(EngineError):
+    """Failure at an original slot's start boundary."""
+
+    def __init__(self, reply: EngineReply, *, warm: bool, detail: str | None = None) -> None:
+        frame = reply.body if isinstance(reply.body, dict) else {"type": reply.trace.response_type}
+        message = frame.get("message")
+        super().__init__(detail or (message if isinstance(message, str) and message else "expected initial native decision"))
+        self.frame = frame
+        self.trace = reply.trace
+        self.may_retry_cold = (
+            warm and frame.get("type") == "error"
+            and frame.get("error_kind") == "fault"
+            and frame.get("error_code") == "reuse_unavailable"
+            and frame.get("start_attempted") is False
+        )
+        self.outcome_unknown = not self.may_retry_cold and not _is_rejection(frame)
+
+
+def _is_rejection(frame: JSONObject) -> bool:
+    return frame.get("type") == "error" and frame.get("error_kind") == "rejection"
+
+
+def _invalidated_session(body: ReplyBody) -> bool:
+    if isinstance(body, TypedActionAdvance):
+        return isinstance(body.advance, dict) or body.advance.stop == "interrupted"
+    if isinstance(body, TypedAdvance):
+        return body.stop == "interrupted"
+    if isinstance(body, dict):
+        match body.get("type"):
+            case "error":
+                return not _is_rejection(body)
+            case "advance_result":
+                return body.get("stop") == "interrupted"
+            case "action_advance_result" if isinstance(advance := body.get("advance"), dict):
+                return advance.get("type") == "error" or advance.get("stop") == "interrupted"
+    return False
+
+
+def _effective_start(
+    options: EngineOptions, requested_seed: str, native: JSONValue
+) -> EffectiveStart:
+    if not isinstance(native, dict):
+        raise EngineError("native engine did not publish its effective start")
+    if native.get("rng_mode") != options.rng_mode or native.get("rng_implementation") != NATIVE_RNG_IMPLEMENTATION:
+        raise EngineError("native engine published a different RNG mode or implementation")
+    character = options.character.upper()
+    if not character.startswith("CHARACTER."):
+        character = "CHARACTER." + character
+    seed, ascension = native.get("seed"), native.get("ascension")
+    if (
+        not isinstance(seed, str) or not seed or native.get("character") != character
+        or native.get("act_pool") != options.act_pool
+        or isinstance(ascension, bool)
+        or not isinstance(ascension, (int, float)) or not 0 <= ascension <= 10
+        or int(ascension) != ascension
+    ):
+        raise EngineError("native engine did not publish its effective start")
+    if options.act_pool != "native_profile" and (
+        seed != requested_seed or ascension != (options.ascension or 0)
+    ):
+        raise EngineError("native engine started with a different seed or ascension")
+    return EffectiveStart(
+        seed, character, int(ascension), options.act_pool,
+        rng_mode=options.rng_mode, rng_implementation=NATIVE_RNG_IMPLEMENTATION,
+    )
+
+
+class EngineSession:
+    def __init__(
+        self, options: EngineOptions, runtime: EngineRuntime, transport: EngineTransport
+    ) -> None:
+        self.options = options
+        self.runtime = runtime
+        self.transport = transport
+        self.worker_id = str(uuid4())
+        self._identity: RuntimeIdentity | None = None
+        self._confirmed_run = False
+        self._started_once = False
+        self._startup_traces: list[CommandTrace] = []
+        self._lock = asyncio.Lock()
+
+    @classmethod
+    async def launch(
+        cls, options: EngineOptions, *, runtime: EngineRuntime | None = None,
+        legacy_diagnostic: tuple[str, ...] | None = None,
+    ) -> Self:
+        if runtime is None:
+            runtime = await asyncio.to_thread(EngineRuntime.resolve, options)
+        if runtime.options != options:
+            raise ValueError("engine options differ from the resolved runtime")
+        runtime.check_files()
+        typed = legacy_diagnostic is None
+        flags = ("--public-decisions",) if typed else legacy_diagnostic
+        arguments = [str(runtime.assembly.path), "--protobuf", *flags]
+        transport = await EngineTransport.launch(
+            runtime.host.path, arguments, cwd=runtime.fork,
+            env=runtime.environment, timeout=options.timeout, public_decisions=typed,
+        )
+        if transport.ready.get("automatic_advance_version") != 2:
+            await transport.retire()
+            raise EngineError("engine does not support automatic advance v2")
+        if typed and any(transport.ready.get(flag) is not True for flag in (
+            "public_decisions", "card_parameter_columns", "combat_action_ir",
+        )):
+            await transport.retire()
+            raise EngineError("engine did not attest the typed decision publication")
+        return cls(options, runtime, transport)
+
+    @property
+    def ready(self) -> JSONObject:
+        return self.transport.ready
+
+    @property
+    def supports_reuse(self) -> bool:
+        ready = self.ready
+        return ready.get("run_reuse_version") == 2 and ready.get("run_progress_scope") == "per_run_v1"
+
+    @property
+    def is_running(self) -> bool:
+        return self.transport.is_running
+
+    @property
+    def can_reuse(self) -> bool:
+        return self._confirmed_run and self.supports_reuse and self.is_running
+
+    @property
+    def is_primed(self) -> bool:
+        return not self._started_once and self.is_running
+
+    @property
+    def startup_traces(self) -> tuple[CommandTrace, ...]:
+        return tuple(self._startup_traces)
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        _type: type[BaseException] | None,
+        _value: BaseException | None,
+        _traceback: TracebackType | None,
+    ) -> None:
+        await self.close()
+
+    async def _send(self, command: Mapping[str, JSONValue]) -> EngineReply:
+        result = await self.transport.send_reply(command)
+        if _invalidated_session(result.body):
+            await self.retire()
+        if not self._started_once and (result.trace.command, result.trace.response_type) in {
+            ("autospire_runtime_identity", "runtime_identity"),
+            ("autospire_static_catalog", "static_catalog"),
+            ("autospire_grpo_start", "grpo_start"),
+            ("autospire_install_encoding_plan", "encoding_plan_installed"),
+        }:
+            self._startup_traces.append(result.trace)
+        return result
+
+    async def send(self, command: Mapping[str, JSONValue]) -> JSONObject:
+        return (await self.send_reply(command)).frame
+
+    async def send_reply(self, command: Mapping[str, JSONValue]) -> EngineReply:
+        async with self._lock:
+            return await self._send(command)
+
+    async def load_identity(self) -> RuntimeIdentity:
+        async with self._lock:
+            return await self._load_identity()
+
+    async def _load_identity(self) -> RuntimeIdentity:
+        try:
+            if self._identity is not None:
+                self.runtime.check_files()
+                return self._identity
+            reply = await self._send({"cmd": "autospire_runtime_identity"})
+            if reply.frame.get("type") != "runtime_identity":
+                raise EngineError("expected native runtime identity")
+            self._identity = self.runtime.attest(reply.frame.get("runtime_identity"))
+            return self._identity
+        except EngineError:
+            await self.retire()
+            raise
+
+    async def load_catalog(self) -> EngineReply:
+        async with self._lock:
+            try:
+                reply = await self._send({"cmd": "autospire_static_catalog"})
+                frame = reply.frame
+                if (
+                    frame.get("type") != "static_catalog"
+                    or frame.get("schema") != "autospire-native-static-catalog-v1"
+                    or frame.get("game_build") != GAME_BUILD
+                    or not isinstance(frame.get("profiles"), list)
+                ):
+                    raise EngineError("expected a current native static catalog")
+                identity = self.runtime.attest(frame.get("runtime_identity"))
+                if self._identity is not None and self._identity != identity:
+                    raise EngineError("static catalog and engine runtime identities differ")
+                self._identity = identity
+                return reply
+            except EngineError:
+                await self.retire()
+                raise
+
+    async def install_encoding_plan(self, plan: preparation_pb.EncodingPlan) -> None:
+        async with self._lock:
+            columns = self.transport.model_columns
+            if columns.plan is not None:
+                if columns.plan.plan_id != plan.plan_id:
+                    raise EngineError("Engine session already uses another model encoding plan")
+                return
+            try:
+                reply = await self._send({
+                    "cmd": "autospire_install_encoding_plan",
+                    "encoding_plan": b64encode(plan.to_binary()).decode("ascii"),
+                })
+                if (reply.frame.get("type") != "encoding_plan_installed"
+                        or reply.frame.get("plan_id") != plan.plan_id
+                        or reply.frame.get("vocabulary_id") != plan.vocabulary_id):
+                    raise EngineError("Engine did not install the requested model encoding plan")
+                columns.configure(plan)
+            except (EngineError, ValueError):
+                await self.retire()
+                raise
+
+    async def probe_start(self, seed: str) -> EffectiveStart:
+        async with self._lock:
+            try:
+                reply = await self._send(self.options.start_command(seed, preflight=True))
+                if reply.frame.get("type") != "grpo_start":
+                    raise EngineError(str(reply.frame.get("message", "native GRPO start preflight failed")))
+                return _effective_start(self.options, seed, reply.frame.get("run_start"))
+            except EngineError:
+                await self.retire()
+                raise
+
+    async def start_run(self, seed: str, *, reuse: bool = False) -> StartedRun:
+        command = self.options.start_command(seed, reuse=reuse)
+        async with self._lock:
+            if reuse and not self.can_reuse:
+                raise EngineError("reuse requires a confirmed previous run boundary")
+            if not reuse and self._started_once:
+                raise EngineError("an engine that has run a slot needs an explicit reuse start")
+            await self._load_identity()
+            self._confirmed_run = False
+            self._started_once = True
+            try:
+                reply = await self._send(command)
+                body = reply.body
+                if reply.trace.response_type != "decision":
+                    raise StartFailure(reply, warm=reuse)
+                if isinstance(body, TypedDecision):
+                    publication = Publication.from_typed(body)
+                elif isinstance(body, dict):
+                    publication = Publication.from_frame(body)
+                else:
+                    raise StartFailure(reply, warm=reuse)
+                frame = publication.frame
+                if publication.is_terminal or any(key in frame for key in ("recovered_from", "disclosures", "execution_progress")):
+                    raise StartFailure(reply, warm=reuse)
+                try:
+                    start = _effective_start(self.options, seed, frame.get("run_start"))
+                except EngineError as error:
+                    raise StartFailure(reply, warm=reuse, detail=str(error)) from error
+            except (PublicationError, TypedPublicationError) as error:
+                await self.retire()
+                raise StartFailure(reply, warm=reuse, detail=str(error)) from error
+            except EngineError:
+                await self.retire()
+                raise
+            self._confirmed_run = True
+            return StartedRun(
+                start.seed, start.character, start.ascension, start.act_pool, publication, reply.trace, reuse,
+                rng_mode=start.rng_mode, rng_implementation=start.rng_implementation,
+            )
+
+    async def close(self) -> JSONObject:
+        return await self.transport.close()
+
+    async def retire(self) -> JSONObject:
+        self._confirmed_run = False
+        return await self.transport.retire()
+
+
+class EnginePool:
+    """Bound the lifetime of engines, including startup and retirement."""
+
+    def __init__(
+        self, options: EngineOptions, capacity: int, *, runtime: EngineRuntime | None = None
+    ) -> None:
+        if type(capacity) is not int or capacity <= 0:
+            raise ValueError("engine pool capacity must be a positive integer")
+        self.options = options
+        self._runtime = runtime
+        self._configure = asyncio.Lock()
+        self._slots = asyncio.BoundedSemaphore(capacity)
+        self._idle: list[EngineSession] = []
+        self._leased: set[EngineLease] = set()
+        self._closed = False
+        self._occupied = 0
+        self._drained = asyncio.Event()
+        self._drained.set()
+        self._close_task: asyncio.Task[None] | None = None
+
+    async def acquire(self) -> EngineLease:
+        if self._closed:
+            raise EngineError("engine pool is closed")
+        await self._slots.acquire()
+        self._occupied += 1
+        self._drained.clear()
+        session: EngineSession | None = None
+        try:
+            if self._closed:
+                raise EngineError("engine pool is closed")
+            while self._idle:
+                candidate = self._idle.pop()
+                if candidate.can_reuse or candidate.is_primed:
+                    session = candidate
+                    break
+                await candidate.retire()
+            if session is None:
+                session = await self._launch()
+            if self._closed:
+                raise EngineError("engine pool closed during launch")
+            lease = EngineLease(self, session)
+            self._leased.add(lease)
+            return lease
+        except (EngineError, OSError, ValueError, asyncio.CancelledError):
+            try:
+                if session is not None:
+                    await session.retire()
+            finally:
+                self._free_slot()
+            raise
+
+    async def _launch(self) -> EngineSession:
+        async with self._configure:
+            if self._runtime is None:
+                self._runtime = await asyncio.to_thread(EngineRuntime.resolve, self.options)
+            runtime = self._runtime
+        return await EngineSession.launch(self.options, runtime=runtime)
+
+    def _free_slot(self) -> None:
+        self._occupied -= 1
+        self._slots.release()
+        if self._occupied == 0:
+            self._drained.set()
+
+    async def _release(self, lease: EngineLease, *, reuse: bool) -> None:
+        if lease not in self._leased:
+            return
+        self._leased.remove(lease)
+        try:
+            session = lease._session
+            if not self._closed and reuse and (session.can_reuse or session.is_primed):
+                self._idle.append(session)
+            else:
+                await session.close()
+        finally:
+            self._free_slot()
+
+    async def close(self) -> None:
+        if self._close_task is None:
+            self._closed = True
+            self._close_task = asyncio.create_task(self._close())
+        await asyncio.shield(self._close_task)
+
+    async def _close(self) -> None:
+        idle, self._idle = self._idle, []
+        async with asyncio.TaskGroup() as tasks:
+            for session in idle:
+                tasks.create_task(session.close())
+            for lease in tuple(self._leased):
+                tasks.create_task(lease._retire())
+        await self._drained.wait()
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        _type: type[BaseException] | None,
+        _value: BaseException | None,
+        _traceback: TracebackType | None,
+    ) -> None:
+        await self.close()
+
+
+class EngineLease:
+    """A single owner of a checked-out worker, scoped to one original slot."""
+
+    def __init__(self, pool: EnginePool, session: EngineSession) -> None:
+        self._pool = pool
+        self._session = session
+        self._release_task: asyncio.Task[None] | None = None
+        self._start_attempted = False
+        self._replace_lock = asyncio.Lock()
+        self.warm_start_failure: StartFailure | None = None
+
+    @property
+    def session(self) -> EngineSession:
+        if self._release_task is not None:
+            raise EngineError("engine lease was released")
+        return self._session
+
+    async def start_run(
+        self, seed: str, *, encoding_plan: preparation_pb.EncodingPlan | None = None,
+    ) -> StartedRun:
+        session = self.session
+        if self._start_attempted:
+            raise EngineError("engine lease already attempted its original slot")
+        self._start_attempted = True
+        try:
+            if encoding_plan is not None:
+                await session.install_encoding_plan(encoding_plan)
+            return await session.start_run(seed, reuse=session.can_reuse)
+        except StartFailure as failure:
+            if not failure.may_retry_cold:
+                raise
+            self.warm_start_failure = failure
+            async with self._replace_lock:
+                _ = self.session
+                if self._pool._closed:
+                    raise EngineError("engine pool closed before the cold fallback")
+                self._session = await self._pool._launch()
+            if encoding_plan is not None:
+                await self.session.install_encoding_plan(encoding_plan)
+            return await self.session.start_run(seed)
+
+    async def release(self, *, reuse: bool = False) -> None:
+        if self._release_task is None:
+            self._release_task = asyncio.create_task(self._release(reuse=reuse))
+        await asyncio.shield(self._release_task)
+
+    async def _release(self, *, reuse: bool) -> None:
+        async with self._replace_lock:
+            await self._pool._release(self, reuse=reuse)
+
+    async def _retire(self) -> None:
+        async with self._replace_lock:
+            if self._release_task is None:
+                await self._session.retire()
+        await self.release()
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        _type: type[BaseException] | None,
+        _value: BaseException | None,
+        _traceback: TracebackType | None,
+    ) -> None:
+        await self.release()

@@ -12,11 +12,11 @@ Only first-order VJP is supported.
 """
 
 from collections.abc import Callable
-from pathlib import Path
 from typing import Protocol, cast
 
 import mlx.core as mx
 
+from kernels._metal_resources import SCENE_MMA_HEADER
 from kernels.mlx_causal_generic import causal_generic_attention
 from kernels.mlx_causal_steel import forward as _steel_forward
 
@@ -40,7 +40,7 @@ class _Function(Protocol):
     def vjp(self, function: _VJP) -> _VJP: ...
 
 
-_HEADER = Path(__file__).with_name('mlx_scene_attention_mma.h').read_text()
+_HEADER = SCENE_MMA_HEADER
 _LOCATE = r'''
     uint lid = thread_position_in_threadgroup.x;
     uint lane = lid % 32, sg = lid / 32;
