@@ -1,0 +1,32 @@
+token	offset	caller	single_player_effect	branch_skipped_or_taken
+0600b3dc	IL_0011	CombatManager.WaitForUnpause	interaction_timing	跳过 IsPaused 且当前 turnState 仍有效时等待 NGame 下一帧的循环。调用方包括卡牌和药水 wrapper、双方回合和换边。此处不会完成玩家选择任务。
+060056e0	IL_0000	CombatManager.Pause	interaction_timing	战斗中从地图和 Capstone 打开路径原会设置 IsPaused。CLI 此调用不设停顿，因而不保留 GUI 叠层的时间窗口。
+060056e1	IL_0000	CombatManager.Unpause	interaction_timing	地图和 Capstone 关闭或清理原会清除 IsPaused。非交互时此调用不写入该位。动作队列有另外的 Pause 和 Unpause。
+0600b2d0	IL_0014	Cmd.CustomScaledWait	presentation_wait	跳过 FastMode 及战斗结束检查和 fastSeconds 或 standardSeconds 定时等待。等待的 CancellationToken 不再经此定时路径观察。
+0600b2d2	IL_000d	Cmd.Wait	presentation_wait	跳过时长与 FastMode 等检查、SceneTreeTimer 包装和携带 CancellationToken 的 Timeout 等待。调用方其他等待和规则语句仍按原任务执行。
+06005620	IL_0000	SfxCmd.Play(string,float)	audio	略过非结束战斗时普通 PlayOneShot 调用。
+06005621	IL_0000	SfxCmd.Play(string,string,float,float)	audio	略过附一个参数的 PlayOneShot 调用及音频参数字典构造。
+06005628	IL_0000	SfxCmd.PlayDamage(MonsterModel,int)	audio	略过有效怪物的 TakeDamageSfx 和 EnemyImpact_Intensity 参数。实际伤害在调用方结算。
+0600562a	IL_0000	SfxCmd.PlayDeath(Player)	audio	略过读取角色 DeathSfx 后的 PlayOneShot。实际死亡逻辑在调用方。
+06005629	IL_0000	SfxCmd.PlayDeath(MonsterModel)	audio	略过有效怪物的 DeathSfx 和 PlayOneShot。实际死亡逻辑在调用方。
+06005623	IL_0000	SfxCmd.PlayLoop(Creature,string)	audio	略过查生物节点和 StartSfxLoop。
+06005624	IL_0000	SfxCmd.PlayLoop(Creature,string,string,float)	audio	略过带停止值和循环参数的生物节点 StartSfxLoop。
+06005622	IL_0000	SfxCmd.PlayLoop(string,bool)	audio	略过 NAudioManager.PlayLoop 及 usesLoopParam。
+06005627	IL_0000	SfxCmd.SetParam(string,string,float)	audio	略过已播放声音的参数更新。
+06005626	IL_0000	SfxCmd.StopLoop(Creature,string)	audio	略过生物节点 StopSfxLoop。
+06005625	IL_0000	SfxCmd.StopLoop(string)	audio	略过 NAudioManager.StopLoop。
+0600afbc	IL_0120	ActionExecutor.ExecuteActions	execution_scheduling	直接 await 同一个 GameAction.Execute 后回调 AfterActionFinished，代替 Godot 帧轮询和两枚结束事件订阅。仍可返回选择暂停，完成时仍触发 AfterActionExecuted。省略的 JustBeforeActionFinishedExecuting 唯一原版订阅调用 GenerateChecksum，当前 TestMode 已关闭此 tracker。执行故障传出而非只在此分支轮询后写日志。
+0600afc2	IL_02b0	GameAction.Execute	execution_fault	只在内层任务完成却从非 Executing 状态收束时改变异常行为。状态置 Finished、完成通知之后非交互分支抛错，图形分支记录日志和 Sentry。通常的 WhenAny 执行/选择暂停及等待恢复逻辑共用。
+06008e13	IL_0000	NAudioManager.UpdateMusicParameter(string,string)	audio	略过 _audioNode 上的音乐参数回调。
+06008e2a	IL_0000	NRunMusicController.PlayCustomMusic	audio	略过停止原曲和启动给定自定义曲目的音频 proxy 调用。
+06008e2c	IL_0000	NRunMusicController.StopCustomMusic	audio	略过停止自定义曲目及可用时恢复之前的曲目和 Progress 音频参数。
+06008e34	IL_0000	NRunMusicController.StopMusic	audio	略过停止音乐和环境音、清除曲目缓存、释放音频 bank。
+06008e31	IL_0000	NRunMusicController.ToggleMerchantTrack	audio	略过商店类型校验和按地图可见性选择 Merchant 或 MerchantEnd 的音轨切换。
+06008e33	IL_0000	NRunMusicController.TriggerCampfireGoingOut	audio	略过营火房间校验和 update_campfire_ambience 参数一。
+06008e32	IL_0000	NRunMusicController.TriggerEliteSecondPhase	audio	略过精英房间校验和 Progress 八的音轨更新。
+06008e2d	IL_0000	NRunMusicController.UpdateAmbience	audio	略过幕或覆盖遭遇的环境音选择、_currentAmbience 缓存及音频 proxy 更新。
+06008e2b	IL_0000	NRunMusicController.UpdateCustomTrack	audio	略过已开局时对自定义音轨的 proxy 参数更新。
+06008e29	IL_0000	NRunMusicController.UpdateMusic	audio	略过按幕选择曲目、加载音频 bank、失败缓存和环境音更新。bg_music 用种子新建独立 RNG，未推进运行 RNG 流。
+06008e30	IL_0000	NRunMusicController.UpdateMusicParameter(string,float)	audio	略过音频 proxy 上的浮点音乐参数更新。
+06008e2e	IL_0000	NRunMusicController.UpdateTrack	audio	略过按房间类别更新音轨 Progress 和营火环境音参数零。
+06005a6a	IL_000e	NBackgroundModeHandler._Notification	out_of_scope	仅在非 headless 非编辑器时处理窗口焦点通知，受后台 FPS 配置和单人条件约束。跳过后台帧率上限与前台恢复。

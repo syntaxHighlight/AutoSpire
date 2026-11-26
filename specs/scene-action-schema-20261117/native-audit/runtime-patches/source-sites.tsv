@@ -1,0 +1,257 @@
+kind	file	source
+bootstrap	Sts2Headless/AutoSpireArchitect.cs	private static void PatchHeadlessArchitect()
+bootstrap	Sts2Headless/AutoSpireAstrolabeDisclosure.cs	private static void PatchAstrolabeDisclosure(Harmony harmony)
+bootstrap	Sts2Headless/AutoSpireCardDisclosures.cs	PatchAstrolabeDisclosure(harmony);
+bootstrap	Sts2Headless/AutoSpireCardDisclosures.cs	private static void PatchCardDisclosures()
+bootstrap	Sts2Headless/AutoSpireChoiceContext.cs	private static void PatchOwnedChoiceContext()
+bootstrap	Sts2Headless/AutoSpireCompatibility.cs	private static void PatchHeadlessDeathAudio()
+bootstrap	Sts2Headless/AutoSpireCompatibility.cs	private static void PatchHeadlessEventScreenShake()
+bootstrap	Sts2Headless/AutoSpireCompatibility.cs	private static void PatchHeadlessJungleAudio()
+bootstrap	Sts2Headless/AutoSpireCompatibility.cs	private static void PatchHeadlessRestEffects()
+bootstrap	Sts2Headless/AutoSpireCompatibility.cs	private static void PatchMerchantPotionPrice()
+bootstrap	Sts2Headless/AutoSpireCompatibility.cs	private static void PatchSelectionPreferences()
+bootstrap	Sts2Headless/AutoSpireCrystalSphere.cs	private static void PatchCrystalSphereScreen()
+bootstrap	Sts2Headless/AutoSpireDummyEventCompletion.cs	private static void PatchDummyCombatResume()
+bootstrap	Sts2Headless/AutoSpireMerchantCardRemoval.cs	private static void PatchMerchantCardRemovalUse()
+bootstrap	Sts2Headless/AutoSpireObservation.cs	&& OperationCompleted() && EnsureModelDbInitialized().MapPotionFtuesClear;
+bootstrap	Sts2Headless/AutoSpirePandorasBoxDisclosure.cs	private static void PatchPandorasBoxDisclosure()
+bootstrap	Sts2Headless/AutoSpireProfileStart.cs	var progress = EnsureModelDbInitialized().CreateRunProgress();
+bootstrap	Sts2Headless/AutoSpireRunOutcome.cs	private static void PatchNativeRunOutcome()
+bootstrap	Sts2Headless/AutoSpireRunReuse.cs	private static void InstallRunReuseEndingObservation()
+bootstrap	Sts2Headless/AutoSpireStaticCatalog.cs	? EnsureModelDbInitialized().Identity
+bootstrap	Sts2Headless/AutoSpireTreasureExecution.cs	private static void PatchTreasureExecution()
+bootstrap	Sts2Headless/AutoSpireTrial.cs	private static void PatchHeadlessTrialEffects()
+bootstrap	Sts2Headless/AutoSpireWhisperingEarring.cs	private static void PatchWhisperingEarringTalk(Harmony harmony)
+bootstrap	Sts2Headless/Headless/Compatibility/CombatCompletion.cs	private static void PatchCombatCompletion()
+bootstrap	Sts2Headless/Headless/Compatibility/CombatPileChoice.cs	private static void PatchCombatPileChoiceContext()
+bootstrap	Sts2Headless/Headless/Compatibility/MapHistory.cs	private static void PatchNativeMapHistoryStats()
+bootstrap	Sts2Headless/Headless/Compatibility/MerchantHistory.cs	private static void PatchMerchantHistory()
+bootstrap	Sts2Headless/Headless/Compatibility/MerchantPotion.cs	private static void PatchHeadlessMerchantPotion()
+bootstrap	Sts2Headless/Headless/Compatibility/RelicRewards.cs	private static void PatchHeadlessRelicRewards()
+bootstrap	Sts2Headless/Headless/Compatibility/RollingBoulderFidelity.cs	private static void PatchRollingBoulderFidelity()
+bootstrap	Sts2Headless/Headless/HeadlessAdapters.cs	PatchCombatCompletion();
+bootstrap	Sts2Headless/Headless/HeadlessAdapters.cs	PatchCombatPileChoiceContext();
+bootstrap	Sts2Headless/Headless/HeadlessAdapters.cs	PatchCrystalSphereScreen();
+bootstrap	Sts2Headless/Headless/HeadlessAdapters.cs	PatchHeadlessArchitect();
+bootstrap	Sts2Headless/Headless/HeadlessAdapters.cs	PatchHeadlessDeathAudio();
+bootstrap	Sts2Headless/Headless/HeadlessAdapters.cs	PatchHeadlessEventScreenShake();
+bootstrap	Sts2Headless/Headless/HeadlessAdapters.cs	PatchHeadlessJungleAudio();
+bootstrap	Sts2Headless/Headless/HeadlessAdapters.cs	PatchHeadlessMerchantPotion();
+bootstrap	Sts2Headless/Headless/HeadlessAdapters.cs	PatchHeadlessRelicRewards();
+bootstrap	Sts2Headless/Headless/HeadlessAdapters.cs	PatchHeadlessRestEffects();
+bootstrap	Sts2Headless/Headless/HeadlessAdapters.cs	PatchHeadlessTrialEffects();
+bootstrap	Sts2Headless/Headless/HeadlessAdapters.cs	PatchMerchantHistory();
+bootstrap	Sts2Headless/Headless/HeadlessAdapters.cs	PatchMerchantPotionPrice();
+bootstrap	Sts2Headless/Headless/HeadlessAdapters.cs	PatchOwnedChoiceContext();
+bootstrap	Sts2Headless/Headless/HeadlessAdapters.cs	PatchSelectionPreferences();
+bootstrap	Sts2Headless/Headless/HeadlessAdapters.cs	PatchTalkCmd();
+bootstrap	Sts2Headless/Headless/HeadlessAdapters.cs	private static void InstallHeadlessAdapters()
+bootstrap	Sts2Headless/Localization/RunSimulator.Localization.cs	private static void InitLocManager()
+bootstrap	Sts2Headless/Persistence/RunSimulator.Persistence.cs	EnsureModelDbInitialized();
+bootstrap	Sts2Headless/Program.cs	private static string ResolveLibDirectory()
+bootstrap	Sts2Headless/Program.cs	var libDir = ResolveLibDirectory();
+bootstrap	Sts2Headless/RunSimulator.cs	var baseline = EnsureModelDbInitialized();
+bootstrap	Sts2Headless/Runtime/RunSimulator.Initialization.cs	InitLocManager();
+bootstrap	Sts2Headless/Runtime/RunSimulator.Initialization.cs	InstallHeadlessAdapters();
+bootstrap	Sts2Headless/Runtime/RunSimulator.Initialization.cs	InstallRunReuseEndingObservation();
+bootstrap	Sts2Headless/Runtime/RunSimulator.Initialization.cs	PatchCardDisclosures();
+bootstrap	Sts2Headless/Runtime/RunSimulator.Initialization.cs	PatchDummyCombatResume();
+bootstrap	Sts2Headless/Runtime/RunSimulator.Initialization.cs	PatchMerchantCardRemovalUse();
+bootstrap	Sts2Headless/Runtime/RunSimulator.Initialization.cs	PatchNativeMapHistoryStats();
+bootstrap	Sts2Headless/Runtime/RunSimulator.Initialization.cs	PatchNativeRunOutcome();
+bootstrap	Sts2Headless/Runtime/RunSimulator.Initialization.cs	PatchPandorasBoxDisclosure();
+bootstrap	Sts2Headless/Runtime/RunSimulator.Initialization.cs	PatchRollingBoulderFidelity();
+bootstrap	Sts2Headless/Runtime/RunSimulator.Initialization.cs	PatchTaskYield();
+bootstrap	Sts2Headless/Runtime/RunSimulator.Initialization.cs	PatchTreasureExecution();
+bootstrap	Sts2Headless/Runtime/RunSimulator.Initialization.cs	if (wait?.GetMethodBody()?.GetILAsByteArray() is [0x28, _, _, _, _, 0x2a] il
+bootstrap	Sts2Headless/Runtime/RunSimulator.Initialization.cs	private static AutoSpireProgressProfile.Baseline EnsureModelDbInitialized() => ModelDbInitialization.Value;
+bootstrap	Sts2Headless/Runtime/RunSimulator.Initialization.cs	private static AutoSpireProgressProfile.Baseline InitializeModelDb()
+bootstrap	Sts2Headless/Runtime/RunSimulator.Initialization.cs	private static readonly Lazy<AutoSpireProgressProfile.Baseline> ModelDbInitialization = new(InitializeModelDb);
+bootstrap	Sts2Headless/Runtime/RunSimulator.Initialization.cs	var progressProfile = AutoSpireProgressProfile.Initialize(SaveManager.Instance);
+bootstrap	Sts2Headless/Runtime/RunSimulator.Yield.cs	PatchWhisperingEarringTalk(harmony);
+bootstrap	Sts2Headless/Runtime/RunSimulator.Yield.cs	private static void PatchTalkCmd()
+bootstrap	Sts2Headless/Runtime/RunSimulator.Yield.cs	private static void PatchTaskYield()
+patch-api	Sts2Headless/AutoSpireArchitect.cs	harmony.Patch(AccessTools.Method(typeof(AncientDialogue), "HasRepeatingSuffix"), transpiler: keys);
+patch-api	Sts2Headless/AutoSpireArchitect.cs	harmony.Patch(AccessTools.Method(typeof(AncientDialogue), nameof(AncientDialogue.PopulateLines)), transpiler: keys);
+patch-api	Sts2Headless/AutoSpireArchitect.cs	harmony.Patch(AccessTools.Method(typeof(NEventRoom), nameof(NEventRoom.Create)),
+patch-api	Sts2Headless/AutoSpireArchitect.cs	harmony.Patch(AccessTools.Method(typeof(TheArchitect), "ShowSpeechBubble"),
+patch-api	Sts2Headless/AutoSpireArchitect.cs	harmony.Patch(AccessTools.Method(typeof(TheArchitect), nameof(TheArchitect.OnRoomEnter)),
+patch-api	Sts2Headless/AutoSpireArchitect.cs	var harmony = new Harmony("autospire.headless-architect");
+patch-api	Sts2Headless/AutoSpireAstrolabeDisclosure.cs	harmony.Patch(AccessTools.Method(state, "MoveNext"),
+patch-api	Sts2Headless/AutoSpireAstrolabeDisclosure.cs	harmony.Patch(AccessTools.Method(typeof(Astrolabe), nameof(Astrolabe.AfterObtained)),
+patch-api	Sts2Headless/AutoSpireAstrolabeDisclosure.cs	harmony.Patch(AccessTools.Method(typeof(CardSelectCmd), nameof(CardSelectCmd.FromDeckForTransformation)),
+patch-api	Sts2Headless/AutoSpireCardDisclosures.cs	harmony.Patch(candidate, prefix: new HarmonyMethod(typeof(RunSimulator), nameof(UnknownPreviewOccupancy)));
+patch-api	Sts2Headless/AutoSpireCardDisclosures.cs	harmony.Patch(method, prefix: new HarmonyMethod(typeof(RunSimulator), prefix));
+patch-api	Sts2Headless/AutoSpireCardDisclosures.cs	var harmony = new Harmony("autospire.card-disclosures");
+patch-api	Sts2Headless/AutoSpireChoiceContext.cs	harmony.Patch(AccessTools.Method(state, "MoveNext"),
+patch-api	Sts2Headless/AutoSpireChoiceContext.cs	harmony.Patch(method, prefix: new HarmonyMethod(typeof(ChoiceCallPatch), begin),
+patch-api	Sts2Headless/AutoSpireChoiceContext.cs	var harmony = new Harmony("sts2headless.owned-choice-context");
+patch-api	Sts2Headless/AutoSpireCompatibility.cs	harmony.Patch(AccessTools.Method(machine, "MoveNext"),
+patch-api	Sts2Headless/AutoSpireCompatibility.cs	harmony.Patch(AccessTools.Method(type, "BeforeDeath"),
+patch-api	Sts2Headless/AutoSpireCompatibility.cs	harmony.Patch(AccessTools.Method(typeof(SoulNexus), "AfterDeath", new[] { typeof(Creature) }),
+patch-api	Sts2Headless/AutoSpireCompatibility.cs	harmony.Patch(method,
+patch-api	Sts2Headless/AutoSpireCompatibility.cs	new Harmony("autospire.headless-jungle-audio").Patch(AccessTools.Method(machine, "MoveNext"),
+patch-api	Sts2Headless/AutoSpireCompatibility.cs	new Harmony("autospire.headless-jungle-audio").Patch(AccessTools.Method(machine, "MoveNext"),
+patch-api	Sts2Headless/AutoSpireCompatibility.cs	new Harmony("autospire.headless-rest-effects").Patch(AccessTools.Method(machine, "MoveNext"),
+patch-api	Sts2Headless/AutoSpireCompatibility.cs	new Harmony("autospire.headless-rest-effects").Patch(AccessTools.Method(machine, "MoveNext"),
+patch-api	Sts2Headless/AutoSpireCompatibility.cs	new Harmony("autospire.merchant-pricing").Patch(
+patch-api	Sts2Headless/AutoSpireCompatibility.cs	new Harmony("autospire.merchant-pricing").Patch(
+patch-api	Sts2Headless/AutoSpireCompatibility.cs	var harmony = new Harmony("autospire.headless-death-audio");
+patch-api	Sts2Headless/AutoSpireCompatibility.cs	var harmony = new Harmony("autospire.headless-event-screen-shake");
+patch-api	Sts2Headless/AutoSpireCompatibility.cs	var harmony = new Harmony("autospire.selection-preferences");
+patch-api	Sts2Headless/AutoSpireCrystalSphere.cs	=> new Harmony("autospire.crystal-sphere-screen").Patch(
+patch-api	Sts2Headless/AutoSpireCrystalSphere.cs	=> new Harmony("autospire.crystal-sphere-screen").Patch(
+patch-api	Sts2Headless/AutoSpireDummyEventCompletion.cs	harmony.Patch(AccessTools.Method(state, "MoveNext"),
+patch-api	Sts2Headless/AutoSpireDummyEventCompletion.cs	harmony.Patch(resume, postfix: new HarmonyMethod(typeof(RunSimulator), nameof(ObserveDummyCombatResume)));
+patch-api	Sts2Headless/AutoSpireDummyEventCompletion.cs	var harmony = new Harmony("autospire.dummy-event-completion");
+patch-api	Sts2Headless/AutoSpireMerchantCardRemoval.cs	new Harmony("autospire.merchant-card-removal").Patch(AccessTools.Method(state, "MoveNext"),
+patch-api	Sts2Headless/AutoSpireMerchantCardRemoval.cs	new Harmony("autospire.merchant-card-removal").Patch(AccessTools.Method(state, "MoveNext"),
+patch-api	Sts2Headless/AutoSpirePandorasBoxDisclosure.cs	new Harmony("autospire.pandoras-box-disclosure").Patch(AccessTools.Method(state, "MoveNext"),
+patch-api	Sts2Headless/AutoSpirePandorasBoxDisclosure.cs	new Harmony("autospire.pandoras-box-disclosure").Patch(AccessTools.Method(state, "MoveNext"),
+patch-api	Sts2Headless/AutoSpireRunOutcome.cs	new Harmony("autospire.run-outcome").Patch(
+patch-api	Sts2Headless/AutoSpireRunOutcome.cs	new Harmony("autospire.run-outcome").Patch(
+patch-api	Sts2Headless/AutoSpireRunReuse.cs	harmony.Patch(
+patch-api	Sts2Headless/AutoSpireRunReuse.cs	harmony.Patch(AccessTools.Method(typeof(CombatManager), nameof(CombatManager.AfterCombatRoomLoaded)),
+patch-api	Sts2Headless/AutoSpireRunReuse.cs	harmony.Patch(AccessTools.Method(typeof(CombatManager), nameof(CombatManager.Reset), new[] { typeof(bool) }),
+patch-api	Sts2Headless/AutoSpireRunReuse.cs	var harmony = new Harmony("autospire.run-reuse-lifetime");
+patch-api	Sts2Headless/AutoSpireTreasureExecution.cs	new Harmony("autospire.treasure-execution").Patch(
+patch-api	Sts2Headless/AutoSpireTreasureExecution.cs	new Harmony("autospire.treasure-execution").Patch(
+patch-api	Sts2Headless/AutoSpireTrial.cs	harmony.Patch(AccessTools.Method(typeof(Trial), name),
+patch-api	Sts2Headless/AutoSpireTrial.cs	var harmony = new Harmony("autospire.headless-trial-effects");
+patch-api	Sts2Headless/AutoSpireWhisperingEarring.cs	harmony.Patch(AccessTools.Method(state, "MoveNext"),
+patch-api	Sts2Headless/Headless/Compatibility/CombatCompletion.cs	=> new Harmony("sts2headless.combat-completion").Patch(
+patch-api	Sts2Headless/Headless/Compatibility/CombatCompletion.cs	=> new Harmony("sts2headless.combat-completion").Patch(
+patch-api	Sts2Headless/Headless/Compatibility/CombatPileChoice.cs	new Harmony("sts2headless.combat-pile-choice-context").Patch(AccessTools.Method(state, "MoveNext"),
+patch-api	Sts2Headless/Headless/Compatibility/CombatPileChoice.cs	new Harmony("sts2headless.combat-pile-choice-context").Patch(AccessTools.Method(state, "MoveNext"),
+patch-api	Sts2Headless/Headless/Compatibility/MapHistory.cs	new Harmony("autospire.map-history-stats").Patch(
+patch-api	Sts2Headless/Headless/Compatibility/MapHistory.cs	new Harmony("autospire.map-history-stats").Patch(
+patch-api	Sts2Headless/Headless/Compatibility/MerchantHistory.cs	new Harmony("autospire.headless-merchant-history").Patch(
+patch-api	Sts2Headless/Headless/Compatibility/MerchantHistory.cs	new Harmony("autospire.headless-merchant-history").Patch(
+patch-api	Sts2Headless/Headless/Compatibility/MerchantPotion.cs	harmony.Patch(
+patch-api	Sts2Headless/Headless/Compatibility/MerchantPotion.cs	harmony.Patch(AccessTools.Method(typeof(FoulPotion), "OnUse"),
+patch-api	Sts2Headless/Headless/Compatibility/MerchantPotion.cs	var harmony = new Harmony("autospire.headless-merchant-potion");
+patch-api	Sts2Headless/Headless/Compatibility/RelicRewards.cs	harmony.Patch(AccessTools.Method(typeof(CallingBell), "GenerateRewards"), transpiler: nativeRewards);
+patch-api	Sts2Headless/Headless/Compatibility/RelicRewards.cs	harmony.Patch(AccessTools.Method(typeof(Cauldron), "GenerateRewards"), transpiler: nativeRewards);
+patch-api	Sts2Headless/Headless/Compatibility/RelicRewards.cs	var harmony = new Harmony("autospire.headless-relic-rewards");
+patch-api	Sts2Headless/Headless/Compatibility/RollingBoulderFidelity.cs	new Harmony("autospire.rolling-boulder-fidelity").Patch(
+patch-api	Sts2Headless/Headless/Compatibility/RollingBoulderFidelity.cs	new Harmony("autospire.rolling-boulder-fidelity").Patch(
+patch-api	Sts2Headless/Localization/RunSimulator.Localization.cs	harmony.Patch(bundleMethod, new HarmonyMethod(bundlePrefix));
+patch-api	Sts2Headless/Localization/RunSimulator.Localization.cs	harmony.Patch(getRawText, new HarmonyMethod(prefix));
+patch-api	Sts2Headless/Localization/RunSimulator.Localization.cs	if (prefix != null) harmony.Patch(method, new HarmonyMethod(prefix));
+patch-api	Sts2Headless/Localization/RunSimulator.Localization.cs	try { harmony.Patch(getLocString, new HarmonyMethod(glsPrefix)); }
+patch-api	Sts2Headless/Localization/RunSimulator.Localization.cs	var harmony = new Harmony("sts2headless.locpatch");
+patch-api	Sts2Headless/Runtime/RunSimulator.Yield.cs	harmony.Patch(getter, new HarmonyMethod(prefix));
+patch-api	Sts2Headless/Runtime/RunSimulator.Yield.cs	harmony.Patch(playMethod, new HarmonyMethod(prefix));
+patch-api	Sts2Headless/Runtime/RunSimulator.Yield.cs	var harmony = new Harmony("sts2headless.talkpatch");
+patch-api	Sts2Headless/Runtime/RunSimulator.Yield.cs	var harmony = new Harmony("sts2headless.yieldpatch");
+patch-callback	Sts2Headless/AutoSpireDummyEventCompletion.cs	harmony.Patch(resume, postfix: new HarmonyMethod(typeof(RunSimulator), nameof(ObserveDummyCombatResume)));
+patch-callback	Sts2Headless/AutoSpireDummyEventCompletion.cs	transpiler: new HarmonyMethod(typeof(RunSimulator), nameof(ObserveDummyUpgradeCall)));
+patch-callback	Sts2Headless/AutoSpireMerchantCardRemoval.cs	transpiler: new HarmonyMethod(typeof(RunSimulator), nameof(MarkNativeMerchantRemovalUsed)));
+patch-callback	Sts2Headless/AutoSpirePandorasBoxDisclosure.cs	transpiler: new HarmonyMethod(typeof(RunSimulator), nameof(ObservePandorasBoxScreen)));
+patch-callback	Sts2Headless/AutoSpireRunOutcome.cs	postfix: new HarmonyMethod(typeof(RunSimulator), nameof(CaptureNativeRunEndBadges)));
+patch-callback	Sts2Headless/AutoSpireRunOutcome.cs	prefix: new HarmonyMethod(typeof(RunSimulator), nameof(CaptureNativeRunOutcome)),
+patch-expansion	Sts2Headless/AutoSpireCardDisclosures.cs	Patch(typeof(CardCmd), nameof(CardCmd.Preview), [typeof(CardModel), typeof(float), typeof(CardPreviewStyle)], nameof(CaptureCardPreview));
+patch-expansion	Sts2Headless/AutoSpireCardDisclosures.cs	Patch(typeof(CardCmd), nameof(CardCmd.Preview), [typeof(IReadOnlyList<CardModel>), typeof(float), typeof(CardPreviewStyle)], nameof(ReserveCardBatch));
+patch-expansion	Sts2Headless/AutoSpireCardDisclosures.cs	Patch(typeof(CardCmd), nameof(CardCmd.PreviewCardPileAdd), [typeof(CardPileAddResult), typeof(float), typeof(CardPreviewStyle)], nameof(CapturePileAdd));
+patch-expansion	Sts2Headless/AutoSpireCardDisclosures.cs	Patch(typeof(CardCmd), nameof(CardCmd.PreviewCardPileAdd), [typeof(IReadOnlyList<CardPileAddResult>), typeof(float), typeof(CardPreviewStyle)], nameof(CapturePileAddBatch));
+patch-expansion	Sts2Headless/AutoSpireCardDisclosures.cs	Patch(typeof(CardCmd), nameof(CardCmd.Upgrade), [typeof(IEnumerable<CardModel>), typeof(CardPreviewStyle)], nameof(ReserveUpgradeCards));
+patch-expansion	Sts2Headless/AutoSpireCardDisclosures.cs	foreach (var (type, method) in PotentialPreviewContainerWriters)
+patch-expansion	Sts2Headless/AutoSpireCardDisclosures.cs	private static readonly (string Type, string Method)[] PotentialPreviewContainerWriters =
+patch-expansion	Sts2Headless/AutoSpireCardDisclosures.cs	void Patch(Type type, string member, Type[] types, string prefix)
+patch-expansion	Sts2Headless/AutoSpireChoiceContext.cs	PatchHandChoice(nameof(CardSelectCmd.FromHand), nameof(ChoiceCallPatch.BeginFromHandChoice),
+patch-expansion	Sts2Headless/AutoSpireChoiceContext.cs	PatchHandChoice(nameof(CardSelectCmd.FromHandForUpgrade), nameof(ChoiceCallPatch.BeginFromHandUpgradeChoice),
+patch-expansion	Sts2Headless/AutoSpireChoiceContext.cs	void PatchHandChoice(string name, string begin, string track, string restoreGate)
+patch-expansion	Sts2Headless/Localization/RunSimulator.Localization.cs	PatchMethod(harmony, locStringExists, nameof(LocPatches.HasEntryPrefix));
+patch-expansion	Sts2Headless/Localization/RunSimulator.Localization.cs	PatchMethod(harmony, method, patchName);
+patch-expansion	Sts2Headless/Localization/RunSimulator.Localization.cs	PatchMethod(harmony, typeof(LocTable), "GetLocStringsWithPrefix", nameof(LocPatches.GetLocStringsWithPrefixPrefix));
+patch-expansion	Sts2Headless/Localization/RunSimulator.Localization.cs	PatchMethod(harmony, typeof(LocTable), "HasEntry", nameof(LocPatches.HasEntryPrefix));
+patch-expansion	Sts2Headless/Localization/RunSimulator.Localization.cs	PatchMethod(harmony, typeof(LocTable), "IsLocalKey", nameof(LocPatches.HasEntryPrefix));
+patch-expansion	Sts2Headless/Localization/RunSimulator.Localization.cs	private static void PatchMethod(Harmony harmony, System.Reflection.MethodInfo? method, string patchName)
+patch-expansion	Sts2Headless/Localization/RunSimulator.Localization.cs	private static void PatchMethod(Harmony harmony, Type type, string methodName, string patchName)
+runtime-bind	Sts2Headless/AutoSpireArchitect.cs	AccessTools.MethodDelegate<Action<TheArchitect, Creature?>>(AccessTools.PropertySetter(typeof(TheArchitect), "ArchitectCreature"));
+runtime-bind	Sts2Headless/AutoSpireArchitect.cs	AccessTools.MethodDelegate<Func<TheArchitect, int>>(AccessTools.PropertyGetter(typeof(TheArchitect), "CurrentLineIndex"));
+runtime-bind	Sts2Headless/AutoSpireEventCompletion.cs	_event.StateChanged -= OnStateChanged;
+runtime-bind	Sts2Headless/AutoSpireEventCompletion.cs	if (_combatLayout) _event.EnteringEventCombat -= OnEnteringEventCombat;
+runtime-bind	Sts2Headless/AutoSpireEventCompletion.cs	if (combatLayout) model.EnteringEventCombat += OnEnteringEventCombat;
+runtime-bind	Sts2Headless/AutoSpireEventCompletion.cs	model.StateChanged += OnStateChanged;
+runtime-bind	Sts2Headless/AutoSpireNoncombat.cs	if (potionEntry != null) potionEntry.PurchaseFailed += CaptureFailure;
+runtime-bind	Sts2Headless/AutoSpireNoncombat.cs	if (potionEntry != null) potionEntry.PurchaseFailed -= CaptureFailure;
+runtime-bind	Sts2Headless/AutoSpireProfileActs.cs	finally { manager.ForceDiscoveryOrderModifications = previous; }
+runtime-bind	Sts2Headless/AutoSpireProfileActs.cs	manager.ForceDiscoveryOrderModifications = true;
+runtime-bind	Sts2Headless/AutoSpireProfileActs.cs	try { manager.SetUpNewSingleplayer(state, shouldSave: false); }
+runtime-bind	Sts2Headless/AutoSpireProfileStart.cs	BindOwnedCombatSubscriptions();
+runtime-bind	Sts2Headless/AutoSpireProgress.cs	combat.CombatWon += onVictory;
+runtime-bind	Sts2Headless/AutoSpireProgress.cs	finally { combat.CombatWon -= onVictory; }
+runtime-bind	Sts2Headless/AutoSpireProgressProfile.cs	saves.Progress = ToProgress(loaded.SaveData);
+runtime-bind	Sts2Headless/AutoSpireRewards.cs	? HarmonyLib.AccessTools.DeclaredPropertyGetter(typeof(CardReward), "IconPath")?.CreateDelegate<Func<CardReward, string>>()
+runtime-bind	Sts2Headless/AutoSpireRunReuse.cs	ReleaseOwnedLifetime();
+runtime-bind	Sts2Headless/AutoSpireSimulatorLifetime.cs	LocPatches._bundleSimRef = _previousBundleSimulator;
+runtime-bind	Sts2Headless/AutoSpireSimulatorLifetime.cs	LocPatches._bundleSimRef = this;
+runtime-bind	Sts2Headless/AutoSpireSimulatorLifetime.cs	RewardsSet.testSelector = _ownedRewardSelector;
+runtime-bind	Sts2Headless/AutoSpireSimulatorLifetime.cs	RewardsSet.testSelector = _previousRewardSelector;
+runtime-bind	Sts2Headless/AutoSpireSimulatorLifetime.cs	_ownedCombatManager.CombatEnded += _ownedCombatEnded;
+runtime-bind	Sts2Headless/AutoSpireSimulatorLifetime.cs	_ownedCombatManager.CombatEnded -= _ownedCombatEnded;
+runtime-bind	Sts2Headless/AutoSpireSimulatorLifetime.cs	_ownedCombatManager.TurnStarted += _ownedTurnStarted;
+runtime-bind	Sts2Headless/AutoSpireSimulatorLifetime.cs	_ownedCombatManager.TurnStarted -= _ownedTurnStarted;
+runtime-bind	Sts2Headless/AutoSpireSimulatorLifetime.cs	_ownedSelectorScope = CardSelectCmd.UseSelector(_cardSelector);
+runtime-bind	Sts2Headless/AutoSpireSimulatorLifetime.cs	private void BindOwnedCombatSubscriptions()
+runtime-bind	Sts2Headless/AutoSpireSimulatorLifetime.cs	private void BindOwnedRewardSelector()
+runtime-bind	Sts2Headless/AutoSpireSimulatorLifetime.cs	private void BindOwnedSelector()
+runtime-bind	Sts2Headless/AutoSpireSimulatorLifetime.cs	public void ReleaseOwnedLifetime()
+runtime-bind	Sts2Headless/AutoSpireTrial.cs	AccessTools.MethodDelegate<Func<RunManager, Task>>(AccessTools.Method(typeof(RunManager), "AbandonInternal"));
+runtime-bind	Sts2Headless/Localization/RunSimulator.Localization.cs	AccessTools.FieldRefAccess<LocTable, string>("_name");
+runtime-bind	Sts2Headless/Localization/RunSimulator.Localization.cs	engTablesField?.SetValue(instance, tables);
+runtime-bind	Sts2Headless/Localization/RunSimulator.Localization.cs	instanceProp!.SetValue(null, instance);
+runtime-bind	Sts2Headless/Localization/RunSimulator.Localization.cs	sfField.SetValue(null, sf);
+runtime-bind	Sts2Headless/Localization/RunSimulator.Localization.cs	sfField.SetValue(null, sf);
+runtime-bind	Sts2Headless/Localization/RunSimulator.Localization.cs	tablesField!.SetValue(instance, tables);
+runtime-bind	Sts2Headless/Localization/RunSimulator.Localization.cs	try { cultureProp?.SetValue(instance, System.Globalization.CultureInfo.InvariantCulture); } catch { }
+runtime-bind	Sts2Headless/Localization/RunSimulator.Localization.cs	try { langProp?.SetValue(instance, "eng"); } catch { }
+runtime-bind	Sts2Headless/Localization/RunSimulator.Localization.cs	var instance = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(LocManager));
+runtime-bind	Sts2Headless/Persistence/RunSimulator.Persistence.cs	BindOwnedCombatSubscriptions();
+runtime-bind	Sts2Headless/Persistence/RunSimulator.Persistence.cs	BindOwnedRewardSelector();
+runtime-bind	Sts2Headless/Persistence/RunSimulator.Persistence.cs	BindOwnedSelector();
+runtime-bind	Sts2Headless/Persistence/RunSimulator.Persistence.cs	LocalContext.NetId = netService.NetId;
+runtime-bind	Sts2Headless/Persistence/RunSimulator.Persistence.cs	ReleaseOwnedLifetime();
+runtime-bind	Sts2Headless/Persistence/RunSimulator.Persistence.cs	RunManager.Instance.SetUpSavedSingleplayer(_runState, save).GetAwaiter().GetResult();
+runtime-bind	Sts2Headless/Persistence/RunSimulator.Persistence.cs	TrySetPropertyValue(serializableRun, "ActFloor", visitedItems.Count);
+runtime-bind	Sts2Headless/Persistence/RunSimulator.Persistence.cs	TrySetPropertyValue(serializableRun, "CurrentMapCoord", visitedItems.Count > 0 ? visitedItems[^1] : null);
+runtime-bind	Sts2Headless/Persistence/RunSimulator.Persistence.cs	TrySetPropertyValue(serializableRun, "CurrentRoom", null);
+runtime-bind	Sts2Headless/Persistence/RunSimulator.Persistence.cs	TrySetPropertyValue(serializableRun, "PreFinishedRoom", null);
+runtime-bind	Sts2Headless/Persistence/RunSimulator.Persistence.cs	array.SetValue(visitedItems[i], i);
+runtime-bind	Sts2Headless/Persistence/RunSimulator.Persistence.cs	private static bool TrySetPropertyValue(object target, string propertyName, object? value)
+runtime-bind	Sts2Headless/Persistence/RunSimulator.Persistence.cs	prop.SetValue(target, value);
+runtime-bind	Sts2Headless/Persistence/RunSimulator.Persistence.cs	visitedProp.SetValue(serializableRun, array);
+runtime-bind	Sts2Headless/Persistence/RunSimulator.Persistence.cs	visitedProp.SetValue(serializableRun, list);
+runtime-bind	Sts2Headless/Presentation/RunSimulator.RoomState.cs	if (!skip) relicSync.RelicsAwarded += Capture;
+runtime-bind	Sts2Headless/Presentation/RunSimulator.RoomState.cs	if (!skip) relicSync.RelicsAwarded -= Capture;
+runtime-bind	Sts2Headless/Presentation/RunSimulator.RoomState.cs	pick.BeforeCancelled += Canceled;
+runtime-bind	Sts2Headless/Presentation/RunSimulator.RoomState.cs	pick.BeforeCancelled -= Canceled;
+runtime-bind	Sts2Headless/Program.cs	AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+runtime-bind	Sts2Headless/Program.cs	AssemblyLoadContext.Default.Resolving += (ctx, name) =>
+runtime-bind	Sts2Headless/Program.cs	TaskScheduler.UnobservedTaskException += (_, e) =>
+runtime-bind	Sts2Headless/Program.cs	if (File.Exists(GameLibrary.DependencyPath(candidate, "sts2")))
+runtime-bind	Sts2Headless/Program.cs	if (File.Exists(GameLibrary.DependencyPath(p, "sts2")))
+runtime-bind	Sts2Headless/Program.cs	path = GameLibrary.DependencyPath(gameDir, name.Name);
+runtime-bind	Sts2Headless/Program.cs	return ctx.LoadFromAssemblyPath(Path.GetFullPath(path));
+runtime-bind	Sts2Headless/Program.cs	return ctx.LoadFromAssemblyPath(path);
+runtime-bind	Sts2Headless/Program.cs	var path = GameLibrary.DependencyPath(libDir, name.Name, gameDir);
+runtime-bind	Sts2Headless/RunSimulator.cs	BindOwnedCombatSubscriptions();
+runtime-bind	Sts2Headless/RunSimulator.cs	BindOwnedRewardSelector();
+runtime-bind	Sts2Headless/RunSimulator.cs	BindOwnedSelector();
+runtime-bind	Sts2Headless/RunSimulator.cs	LocalContext.NetId = netService.NetId;
+runtime-bind	Sts2Headless/RunSimulator.cs	ReleaseOwnedLifetime();
+runtime-bind	Sts2Headless/RunSimulator.cs	if (!started) saves.Progress = previousProgress;
+runtime-bind	Sts2Headless/RunSimulator.cs	manager.SetUpTest(state, netService);
+runtime-bind	Sts2Headless/RunSimulator.cs	saves.Progress = profile?.Progress ?? baseline.CreateRunProgress();
+runtime-bind	Sts2Headless/Runtime/CommandTiming.cs	_owner._displayTicks += Stopwatch.GetTimestamp() - _start - (_owner._waitTicks - _waitAtStart);
+runtime-bind	Sts2Headless/Runtime/GameLibrary.cs	internal static string DependencyPath(string directory, string? name, string? steamDirectory = null)
+runtime-bind	Sts2Headless/Runtime/GameLibrary.cs	var original = Path.Combine(directory, "sts2.dll.original");
+runtime-bind	Sts2Headless/Runtime/InlineSynchronizationContext.cs	SetSynchronizationContext(previous);
+runtime-bind	Sts2Headless/Runtime/InlineSynchronizationContext.cs	SetSynchronizationContext(this);
+runtime-bind	Sts2Headless/Runtime/RunSimulator.Initialization.cs	SynchronizationContext.SetSynchronizationContext(_syncCtx);
+runtime-bind	Sts2Headless/Runtime/RunSimulator.Initialization.cs	TestMode.IsOn = true;
+runtime-bind	Sts2Headless/Runtime/RunSimulator.Waiting.cs	SynchronizationContext.SetSynchronizationContext(_syncCtx);
+runtime-bind	Sts2Headless/Simulation/RunSimulator.CombatActions.cs	YieldPatches.SuppressYield = false;
+runtime-bind	Sts2Headless/Simulation/RunSimulator.CombatActions.cs	YieldPatches.SuppressYield = true;
+runtime-bind	Sts2Headless/Simulation/RunSimulator.Debug.cs	field?.SetValue(obj, value);

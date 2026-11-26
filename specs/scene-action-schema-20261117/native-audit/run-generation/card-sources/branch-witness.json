@@ -1,0 +1,14 @@
+{
+  "setup": { "cmd": "start_run", "character": "Ironclad", "seed": "card-source-witness", "lang": "en" },
+  "entry": { "cmd": "enter_room", "type": "event", "event": "DARV" },
+  "game": "9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4",
+  "headless": "2223cd7cbc58981c2f1d38436b54dc4b8c2919bf5996da2370f14c005bd8a876",
+  "option": "DARV.pages.INITIAL.options.DUSTY_TOME",
+  "text": "Obtain [gold]Corruption+[/gold].",
+  "card": "CARD.CORRUPTION",
+  "before_deck_copies": 0,
+  "command": { "cmd": "action", "action": "choose_option", "args": { "option_index": 2 } },
+  "after_deck_copies": 1,
+  "upgrade": 1,
+  "after_phase": "map_select"
+}

@@ -1,6 +1,41 @@
-# Protobuf 传输候选
+# Protobuf 传输
 
-先定稿公开观察、完整动作与执行结果的语义，再用一份 `proto3` 定义生成 C# 和 Swift 类型。此页提出二进制映射和验收办法。`.proto`、生成代码和采集性能尚未验证。 [语义规格](schema.md) · [Protobuf C# 指南](https://protobuf.dev/getting-started/csharptutorial/) · [SwiftProtobuf API](https://github.com/apple/swift-protobuf/blob/main/Documentation/API.md)
+## 当前 Python 引擎协议
+
+Python 的 `EngineSession` 固定通过 `--protobuf --public-decisions` 启动 C#。stdin 命令仍为 `google.protobuf.Struct`；stdout 每帧为 `PublicReply`。两向均使用「无符号 varint32 字节长度 + 消息体」，单帧消息体上限 64 MiB。stderr 独立输出命令计时和诊断。Python 不探测或自动退回旧回复格式。[会话](../../src/autospire/engine.py) · [领域消息](../../vendor/sts2-cli/src/Sts2Headless/Protocol/public_decision.proto) · [消费端](../../src/autospire/typed_publication.py)
+
+`PublicReply.body` 区分 `control`、`decision`、`advance` 和 `action_advance`。ready、catalog、preflight、命令错误及清理回执属于控制面，封装现行 Struct；决策、合法域、场景和有序执行证据使用命名领域消息。`action_advance` 分别保留显式动作的可信后继及自动推进结果或失败；续行步骤在提交前完成领域转换，后续失败仍返回已经确认的前缀。[发布器](../../vendor/sts2-cli/src/Sts2Headless/Runtime/PublicDecisionPublisher.cs) · [续行](../../vendor/sts2-cli/src/Sts2Headless/AutoSpireAutomaticAdvance.cs)
+
+`optional` 标量区分缺席和已知零、假、空串；命名消息中的 `null_fields`、`empty_fields` 使用该消息的字段号，分别表达显式 null 和已知空集合。消费端拒绝冲突、重复或未知标记。精确十进制保留文本形式，不能先转为 double。语义层的四种值状态、数组顺序、发布及目录身份保持现行契约。GRPO 当轮使用有界内存轨迹，诊断规范记录按需生成。[字段规则](reference.md) · [训练与恢复](../../docs/engine.md#整局-grpo-训练)
+
+静态地图以校验过的 `layout_id` 随 `InstalledMap` 在该进程首次安装，之后只发送身份及本修订的 current/visited/quest 索引。缓存随进程退休；已校验的空地图只允许空索引。卡牌升级预览由权威 `PublicCard` 行承载，展示面通过本修订行号引用，消费端只在诊断读回时恢复展示结构。模型输入直接消费领域记录、卡牌参数和动作列，不先重建完整展示树。
+
+## 战斗动作域与生成
+
+普通可操作战斗和已知手牌、网格选牌直接嵌入 `CombatActionIr`，不再以 base64 包在 Struct。C# 从同一次原生合法性查询写入动作、来源和目标三列；端点按本修订公开索引解析，`-1` 表示省略。选牌引用权威卡牌行，候选序列位置对应原生提交索引。其他阶段使用领域合法动作消息。选择顺序、取消、空提交、修订绑定及原生回执继续使用现行校验。Python 正常入口不再提供 `--combat-action-ir`、`--card-parameter-columns` 或相应训练开关。[动作消息](../../vendor/sts2-cli/src/Sts2Headless/Protocol/combat_action.proto) · [动作消费](../../src/autospire/combat_action_ir.py)
+
+从仓库根目录使用 protoc 3.21.12 和 protoc-gen-py 0.7.0 同步生成 C# 和 Python 类型。两者须在 PATH；将 `autospire_protobuf_include` 设为匹配 Protobuf 发行包的标准 include 根目录，其中须有 `google/protobuf/struct.proto`。只添加本项目协议目录不足以解析 WKT 导入，无需 Buf CLI。
+
+```sh
+protocol=vendor/sts2-cli/src/Sts2Headless/Protocol
+protoc -I "$protocol" -I "$autospire_protobuf_include" \
+  --csharp_out="$protocol" --py_out=init_files=false:src/autospire \
+  "$protocol/combat_action.proto" "$protocol/public_decision.proto"
+```
+
+独立纯准备实验另用 `preparation.proto`，只编入不加载游戏的 `Preparation.Checks` 探针。其结果与采用条件见[实施报告](../../reports/model-input-pipeline-20261124.md)，当前生产准备仍在 Python。
+
+## Python 生产表示的后续迁移
+
+下一版 Python 在线训练按[全量公开实体数值列](../online-training-performance-20261126.md#b2-c-全量公开实体数值列)实施。沿用现有 IPC 与帧传输，迁移完成后由 C# 的一份类型化数值列承载生产所用的公开实体事实，取代现行结构化实体与部分模型列附件。首次发送静态定义和不可变列块时同时发布 ID，后续发送引用，变化块发布新数据。决策、关系端点、合法域和执行回执沿用各自的语义身份。
+
+## Swift 与独立诊断通道
+
+现行 Swift 入口和显式 `legacy_diagnostic` 对照只使用 `--protobuf`，两向均为 Struct 分帧；UTF-8 调试入口也保留。Python 正常会话不使用它们。Struct 的标准 Value 保留 null、数字、布尔、字符串、列表和对象，缺席由键存在性表示。Swift 常见编码的直接解码与 SwiftProtobuf 回退消费同一线格式。[C# Struct 编码](../../vendor/sts2-cli/src/Sts2Headless/Runtime/ProtobufStructWriter.cs) · [Swift 解码](../../swift/Sources/AutoSpireBridge/EngineStructDecoder.swift)
+
+## 语义设计参考
+
+下文保留领域值状态和差分的设计映射；它不是当前生成代码的逐字段定义。当前线格式以上述 `.proto` 为准，不能从候选示例推断必需字段。[语义规格](schema.md)
 
 ## 映射
 
@@ -10,8 +45,8 @@
 | `Value<T>` | 每种所需值类型用 `oneof` 表达 `known`、`unknown`、`not_applicable`、`not_provided`。发布器缺席显式写 `not_provided`。必需状态未设或收到无法解读的分支时，按结构错误处理。 |
 | 空与无对象 | `known` 选中含 `repeated` 的列表 message 时，空列表仍为已知空。允许 `Known(null)` 的字段用空标记表达已知无值。`use` 的隐式目标也用独立空标记，与漏传目标区分。 |
 | 待决选择 | `submit` 为含 `repeated` 实例键的 message，`cancel` 为独立空标记。选中 `submit` 但无键，表示明确空提交。分支未设表示动作缺少回答。模型内部 `list_end` 和规范 token 序列从合法域派生。 |
-| 精确数值和数据 | `Int` 用 `sint32`，`Count` 用 `uint64` 并检查语义安全整数上限。`ExactNumber` 用 `oneof` 区分整数与十进制文本，验证 CLR Decimal 的可表示范围。标量以 `optional` 追踪 `0`、`false` 和空串等明示默认值。`ContentId` 可用 32 字节 `bytes`，公开裁剪的 `rgba8` 可用原始 `bytes`，按 `width × height × 4` 校验。 |
-| 差分字段 | 缺席维持原值。外层使用带存在性的 message 或 `optional`，显式修改用对应状态或 `set`、`edit` 分支。可设置为空的列表以 message 保留存在性，例如 `OrderedEdit.order` 的缺席与空列表各自保真。按语义差分规则应用。 |
+| 精确数值和数据 | `Int` 用 `sint32`，`Count` 用 `uint64` 并检查语义安全整数上限。`ExactNumber` 用 `oneof` 区分整数与十进制文本，验证 CLR Decimal 的可表示范围。标量以 `optional` 追踪 `0`、`false` 和空串等明示默认值。`ContentId` 可用 32 字节 `bytes`。 |
+| 观测差分 | 表更新用 `oneof` 区分 `edit` 与 `replace`，行编辑用 `oneof` 区分 `patch` 与 `remove`。字段缺席表示差分未声明其变化，`optional` 或外层 message 保留显式零和空值。`replace` 的 `known` 空表使用选中的列表 message 表达。预测掩码属于标签元数据。 [差分草案](model-change-draft.md) |
 
 下面两个示例共享列表结构，各自保留不同的空值语义。`repeated` 字段自身没有存在性，外层 `oneof` 提供这个区分。 [字段存在性](https://protobuf.dev/programming-guides/field_presence/) · [proto3 语言指南](https://protobuf.dev/programming-guides/proto3/)
 
@@ -38,15 +73,15 @@ message PendingAnswer {
 
 `publication_id` 随决策快照和 GRPO 采集计划传递，并参与模型侧动作编码绑定。它标识已知发布能力，`catalog_id` 标识静态目录。使用现有 v4 发布器做源对照时，能证明字段未被发布则记 `not_provided`，能证明游戏侧信息未公开则记 `unknown`。缺失的合法分支不能用空动作域补齐。线格式解析成功后，仍须校验发布器、身份、必需字段、合法域与候选引用。 [字段规则](reference.md) · [合法前缀](action-encoding.md)
 
-`ContentId` 按语义规格对规范 `{kind, value}` 计算 SHA-256，先规范化子块引用。解码后要能恢复同一规范表示，例如从 `bytes` 恢复规范 base64。Protobuf 的 deterministic 序列化也允许不同字节表示。发布身份、共享块去重与跨语言语义相等均基于同一规范规则。 [共享块身份](reference.md#2-组装共享和实例) · [Protobuf 序列化与规范化](https://protobuf.dev/programming-guides/serialization-not-canonical/)
+`ContentId` 按语义规格对规范 `{kind, value}` 计算 SHA-256，先规范化子块引用。解码后要能恢复同一规范表示。Protobuf 的 deterministic 序列化也允许不同字节表示。发布身份、共享块去重与跨语言语义相等均基于同一规范规则。 [共享块身份](reference.md#2-组装共享和实例) · [Protobuf 序列化与规范化](https://protobuf.dev/programming-guides/serialization-not-canonical/)
 
 ## 采集读写与验收
 
-在线 C# 和 Swift 可交换二进制快照、动作与回执。落盘由同一采集器在每局先写初始观察，再按 revision 写真实转移，每条记录使用一个带 varint 长度的帧。读取端顺序解码，按需解析共享块。共享目录和大块可独立存放并在包头引用。包可按整局分片，进程中断时保留诊断。只有终局与连续性核验通过的局才进入训练索引。发布索引复用写入时记录的元数据，避免整批重新解码或编码。记录分帧和分包的大小交给定向测量。 [多消息分帧](https://protobuf.dev/programming-guides/techniques/) · [C# 长度前缀写入](https://protobuf.dev/reference/csharp/api-docs/class/google/protobuf/message-extensions.html)
+领域消息候选沿用在线 varint32 分帧。逐局核验继续检查初始观察、逐修订动作与真实转移、完整组和原生终局。测量实际编码、读入和语义构造的耗时，以及有效消息字节数和峰值内存。[多消息分帧](https://protobuf.dev/programming-guides/techniques/) · [C# 长度前缀写入](https://protobuf.dev/reference/csharp/api-docs/class/google/protobuf/message-extensions.html)
 
 C# 和 Swift 从同一 `.proto` 生成类型，固定工具和运行库版本。双向读写同一批小样例，比较解码语义、规范内容身份、合法域和差分结果。 [C# 生成代码](https://protobuf.dev/reference/csharp/csharp-generated/) · [Swift Protobuf 插件](https://github.com/apple/swift-protobuf/blob/main/Documentation/PLUGIN.md)
 
-- 正例包含 `0`、`false`、已知空集合、已知无对象、四种值状态、空提交和独立取消。覆盖 Int32 边界、`Count` 上限、精确十进制与 RGBA 字节。
+- 正例包含 `0`、`false`、已知空集合、已知无对象、四种值状态、空提交和独立取消。覆盖 Int32 边界、`Count` 上限、精确十进制。
 - 校验同一资料块内联或引用时身份相同，差分缺席、显式设空或改为 `not_provided` 各自产生规定结果。
 - 反例包含必需分支缺席、数值越界、帧截断、发布器身份不符和未知合法动作分支。另检查已知无法发布选择的中断原因、执行结果不明和真实终局分别保真。
-- 使用同一份小型在线样本报告字节量、编码和解码耗时及峰值内存，再决定是否将 Protobuf 作为采集格式及如何分包。
+- 使用同一份小型在线样本对照 `Struct` 与候选领域消息，报告字节量、编码和解码耗时、峰值内存及整轮吞吐。

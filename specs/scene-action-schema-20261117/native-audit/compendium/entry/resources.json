@@ -1,0 +1,254 @@
+{
+  "directory": "5f3b15c4d01f6574ee4c450053ab29b3f4632f3868b214f321b7fe77dd7bfafe",
+  "scenes": [
+    {
+      "name": "scenes/run.tscn",
+      "size": 9298,
+      "md5": "25c501eeae003017256a3efbff87a11f",
+      "nodes": [
+        {
+          "node": "Run",
+          "parent": null,
+          "properties": {
+            "anchors_preset": "15",
+            "anchor_bottom": "1.0",
+            "script": "ExtResource(\"1_ktwek\")"
+          }
+        },
+        {
+          "node": "GlobalUi",
+          "parent": ".",
+          "properties": {
+            "unique_name_in_owner": "true",
+            "z_as_relative": "false",
+            "anchors_preset": "15",
+            "anchor_bottom": "1.0",
+            "mouse_filter": "2",
+            "script": "ExtResource(\"3_wg4w2\")"
+          }
+        },
+        {
+          "node": "OverlayScreensContainer",
+          "parent": "GlobalUi",
+          "properties": {
+            "unique_name_in_owner": "true",
+            "anchors_preset": "15",
+            "anchor_bottom": "1.0",
+            "mouse_filter": "2",
+            "script": "ExtResource(\"3_phj8u\")"
+          }
+        },
+        {
+          "node": "OverlayBackstop",
+          "parent": "GlobalUi/OverlayScreensContainer",
+          "properties": {
+            "anchors_preset": "15",
+            "anchor_bottom": "1.0"
+          }
+        },
+        {
+          "node": "TopBar",
+          "parent": "GlobalUi",
+          "properties": {
+            "unique_name_in_owner": "true",
+            "mouse_filter": "2"
+          }
+        }
+      ]
+    },
+    {
+      "name": "scenes/screens/capstone_submenu_stack.tscn",
+      "size": 1477,
+      "md5": "7e6ebabe9aab4129df555e57e5c9a852",
+      "nodes": [
+        {
+          "node": "CapstoneSubmenuStack",
+          "parent": null,
+          "properties": {
+            "anchors_preset": "15",
+            "anchor_bottom": "1.0",
+            "mouse_filter": "2",
+            "script": "ExtResource(\"1_6avhh\")"
+          }
+        },
+        {
+          "node": "Submenus",
+          "parent": ".",
+          "properties": {
+            "unique_name_in_owner": "true",
+            "anchors_preset": "15",
+            "anchor_bottom": "1.0",
+            "mouse_filter": "2",
+            "script": "ExtResource(\"2_3s0np\")"
+          }
+        }
+      ]
+    },
+    {
+      "name": "scenes/screens/compendium_submenu.tscn",
+      "size": 11616,
+      "md5": "7981848ad77072d7a659306f92ca6413",
+      "nodes": [
+        {
+          "node": "CompendiumSubmenu",
+          "parent": null,
+          "properties": {
+            "anchors_preset": "15",
+            "anchor_bottom": "1.0",
+            "mouse_filter": "2",
+            "script": "ExtResource(\"1_1v7f2\")"
+          }
+        },
+        {
+          "node": "CardLibraryButton",
+          "parent": "MarginContainer/VBoxContainer/TopRow",
+          "properties": {
+            "unique_name_in_owner": "true",
+            "focus_mode": "2"
+          }
+        },
+        {
+          "node": "RelicCollectionButton",
+          "parent": "MarginContainer/VBoxContainer/TopRow",
+          "properties": {
+            "unique_name_in_owner": "true",
+            "focus_mode": "2"
+          }
+        },
+        {
+          "node": "PotionLabButton",
+          "parent": "MarginContainer/VBoxContainer/TopRow",
+          "properties": {
+            "unique_name_in_owner": "true",
+            "focus_mode": "2"
+          }
+        },
+        {
+          "node": "BestiaryButton",
+          "parent": "MarginContainer/VBoxContainer/TopRow",
+          "properties": {
+            "unique_name_in_owner": "true",
+            "focus_mode": "2"
+          }
+        }
+      ]
+    },
+    {
+      "name": "scenes/screens/game_over_screen.tscn",
+      "size": 35690,
+      "md5": "5bbf0696cc69c3fa23aed77988caf99f",
+      "nodes": [
+        {
+          "node": "GameOverScreen",
+          "parent": null,
+          "properties": {
+            "anchors_preset": "15",
+            "anchor_bottom": "1.0",
+            "focus_mode": "2",
+            "script": "ExtResource(\"1_c0jfk\")"
+          }
+        },
+        {
+          "node": "FullBlackBackstop",
+          "parent": ".",
+          "properties": {
+            "unique_name_in_owner": "true",
+            "visible": "false",
+            "anchors_preset": "15",
+            "anchor_bottom": "1.0",
+            "mouse_filter": "2"
+          }
+        },
+        {
+          "node": "Backstop",
+          "parent": ".",
+          "properties": {
+            "unique_name_in_owner": "true",
+            "anchors_preset": "15",
+            "anchor_bottom": "1.0",
+            "mouse_filter": "2"
+          }
+        },
+        {
+          "node": "SummaryBackstop",
+          "parent": "ScreenshakeContainer",
+          "properties": {
+            "unique_name_in_owner": "true",
+            "anchors_preset": "15",
+            "anchor_bottom": "1.0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "scenes/screens/pause_menu/pause_menu.tscn",
+      "size": 7493,
+      "md5": "462ba7d5ca807a4324d4014dce9f9480",
+      "nodes": [
+        {
+          "node": "PauseMenu",
+          "parent": null,
+          "properties": {
+            "anchors_preset": "15",
+            "anchor_bottom": "1.0",
+            "script": "ExtResource(\"1_dwihr\")"
+          }
+        },
+        {
+          "node": "Backstop",
+          "parent": ".",
+          "properties": {
+            "visible": "false",
+            "anchors_preset": "15",
+            "anchor_bottom": "1.0"
+          }
+        },
+        {
+          "node": "Compendium",
+          "parent": "PanelContainer/ButtonContainer",
+          "properties": {
+            "focus_mode": "2"
+          }
+        }
+      ]
+    },
+    {
+      "name": "scenes/ui/top_bar.tscn",
+      "size": 19347,
+      "md5": "838bafa404a2d875fb6f056d8920f7c2",
+      "nodes": [
+        {
+          "node": "TopBar",
+          "parent": null,
+          "properties": {
+            "anchors_preset": "15",
+            "anchor_bottom": "1.0",
+            "script": "ExtResource(\"1_rt6xy\")"
+          }
+        },
+        {
+          "node": "PauseButton",
+          "parent": "RightAlignedStuff",
+          "properties": {
+            "unique_name_in_owner": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "scenes/ui/top_bar/top_bar_settings_button.tscn",
+      "size": 1888,
+      "md5": "8e8df201ec616c8c2ef139b7f7587d0e",
+      "nodes": [
+        {
+          "node": "Options",
+          "parent": null,
+          "properties": {
+            "mouse_filter": "0",
+            "script": "ExtResource(\"1_wkcic\")"
+          }
+        }
+      ]
+    }
+  ]
+}

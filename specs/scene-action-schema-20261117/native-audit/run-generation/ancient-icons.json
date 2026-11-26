@@ -1,0 +1,191 @@
+{
+  "pck_directory_sha256": "5f3b15c4d01f6574ee4c450053ab29b3f4632f3868b214f321b7fe77dd7bfafe",
+  "texture_size": 278,
+  "primary_texture_bytes": 165794,
+  "opaque_ink_rgb": [
+    255,
+    255,
+    255
+  ],
+  "icons": {
+    "neow": {
+      "ctex_bytes": 14872,
+      "native_opaque_texels": 23427
+    },
+    "darv": {
+      "ctex_bytes": 24552,
+      "native_opaque_texels": 9017
+    },
+    "nonupeipe": {
+      "ctex_bytes": 20426,
+      "native_opaque_texels": 19831
+    },
+    "orobas": {
+      "ctex_bytes": 24766,
+      "native_opaque_texels": 13890
+    },
+    "pael": {
+      "ctex_bytes": 16348,
+      "native_opaque_texels": 28113
+    },
+    "tanx": {
+      "ctex_bytes": 27022,
+      "native_opaque_texels": 8764
+    },
+    "tezcatara": {
+      "ctex_bytes": 17944,
+      "native_opaque_texels": 25421
+    },
+    "vakuu": {
+      "ctex_bytes": 19864,
+      "native_opaque_texels": 17393
+    }
+  },
+  "at_nominal_size_opaque_vs_clear": [
+    [
+      "neow",
+      "darv",
+      5068
+    ],
+    [
+      "neow",
+      "nonupeipe",
+      5705
+    ],
+    [
+      "neow",
+      "orobas",
+      6420
+    ],
+    [
+      "neow",
+      "pael",
+      6789
+    ],
+    [
+      "neow",
+      "tanx",
+      4057
+    ],
+    [
+      "neow",
+      "tezcatara",
+      5595
+    ],
+    [
+      "neow",
+      "vakuu",
+      8483
+    ],
+    [
+      "darv",
+      "nonupeipe",
+      3091
+    ],
+    [
+      "darv",
+      "orobas",
+      3628
+    ],
+    [
+      "darv",
+      "pael",
+      5229
+    ],
+    [
+      "darv",
+      "tanx",
+      2083
+    ],
+    [
+      "darv",
+      "tezcatara",
+      5072
+    ],
+    [
+      "darv",
+      "vakuu",
+      4354
+    ],
+    [
+      "nonupeipe",
+      "orobas",
+      4309
+    ],
+    [
+      "nonupeipe",
+      "pael",
+      5542
+    ],
+    [
+      "nonupeipe",
+      "tanx",
+      4433
+    ],
+    [
+      "nonupeipe",
+      "tezcatara",
+      5939
+    ],
+    [
+      "nonupeipe",
+      "vakuu",
+      4755
+    ],
+    [
+      "orobas",
+      "pael",
+      4295
+    ],
+    [
+      "orobas",
+      "tanx",
+      3407
+    ],
+    [
+      "orobas",
+      "tezcatara",
+      5480
+    ],
+    [
+      "orobas",
+      "vakuu",
+      5346
+    ],
+    [
+      "pael",
+      "tanx",
+      4729
+    ],
+    [
+      "pael",
+      "tezcatara",
+      5945
+    ],
+    [
+      "pael",
+      "vakuu",
+      8657
+    ],
+    [
+      "tanx",
+      "tezcatara",
+      5082
+    ],
+    [
+      "tanx",
+      "vakuu",
+      5589
+    ],
+    [
+      "tezcatara",
+      "vakuu",
+      6681
+    ]
+  ],
+  "minimum_pairwise_witnesses_by_size": {
+    "198": 1869,
+    "208": 2083,
+    "218": 2341
+  }
+}

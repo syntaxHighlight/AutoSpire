@@ -1,0 +1,33 @@
+owner	caller	il	member	callback
+AbyssalBaths	<Immerse>d__9::MoveNext	00c6	ThatDoesDamage	-
+AbyssalBaths	<Linger>d__11::MoveNext	00fa	ThatDoesDamage	-
+AbyssalBaths	<Linger>d__11::MoveNext	0190	ThatDoesDamage	-
+AbyssalBaths	AbyssalBaths::GenerateInitialOptions	004e	ThatDoesDamage	-
+BrainLeech	BrainLeech::GenerateInitialOptions	0058	ThatDoesDamage	-
+ColossalFlower	<ReachDeeper>d__11::MoveNext	0199	ThatDoesDamage	-
+ColossalFlower	<ReachDeeper>d__11::MoveNext	020b	ThatDoesDamage	-
+ColossalFlower	ColossalFlower::GenerateInitialOptions	00a2	ThatDoesDamage	-
+DenseVegetation	DenseVegetation::GenerateInitialOptions	0034	ThatDoesDamage	-
+DollRoom	DollRoom::GenerateInitialOptions	0058	ThatDoesDamage	-
+DollRoom	DollRoom::GenerateInitialOptions	0091	ThatDoesDamage	-
+DrowningBeacon	DrowningBeacon::GenerateInitialOptions	0061	ThatDecreasesMaxHp	-
+EventOption	EventOption::ThatDecreasesMaxHp	001a	ThatWillKillPlayerIf	-
+EventOption	EventOption::ThatDoesDamage	001a	ThatWillKillPlayerIf	-
+HungryForMushrooms	HungryForMushrooms::GenerateInitialOptions	0040	ThatDoesDamage	-
+JungleMazeAdventure	JungleMazeAdventure::GenerateInitialOptions	0039	ThatDoesDamage	-
+RoomFullOfCheese	RoomFullOfCheese::GenerateInitialOptions	0053	ThatDoesDamage	-
+RoundTeaParty	RoundTeaParty::GenerateInitialOptions	0053	ThatDoesDamage	-
+SlipperyBridge	<HoldOn>d__25::MoveNext	0166	ThatDoesDamage	-
+SlipperyBridge	SlipperyBridge::GenerateInitialOptions	0064	ThatDoesDamage	-
+SpiritGrafter	SpiritGrafter::GenerateInitialOptions	0059	ThatDoesDamage	-
+StoneOfAllTime	StoneOfAllTime::GenerateInitialOptions	010e	ThatDoesDamage	-
+SunkenStatue	SunkenStatue::GenerateInitialOptions	0058	ThatDoesDamage	-
+TabletOfTruth	<Decipher>d__10::MoveNext	019f	ThatWillKillPlayerIf	System.Boolean MegaCrit.Sts2.Core.Models.Events.TabletOfTruth::<Decipher>b__10_0(MegaCrit.Sts2.Core.Entities.Players.Player)
+TabletOfTruth	TabletOfTruth::GenerateInitialOptions	0030	ThatWillKillPlayerIf	System.Boolean MegaCrit.Sts2.Core.Models.Events.TabletOfTruth::<GenerateInitialOptions>b__6_0(MegaCrit.Sts2.Core.Entities.Players.Player)
+TheLegendsWereTrue	TheLegendsWereTrue::GenerateInitialOptions	0054	ThatDoesDamage	-
+ThisOrThat	ThisOrThat::GenerateInitialOptions	0039	ThatDoesDamage	-
+TrashHeap	TrashHeap::GenerateInitialOptions	0039	ThatDoesDamage	-
+Trial	Trial::Reject	0064	ThatWillKillPlayerIf	System.Boolean MegaCrit.Sts2.Core.Models.Events.Trial/<>c::<Reject>b__13_0(MegaCrit.Sts2.Core.Entities.Players.Player)
+UnrestSite	UnrestSite::GenerateInitialOptions	0059	ThatDecreasesMaxHp	-
+Vakuu	Vakuu::get_Pool2	002a	ThatDecreasesMaxHp	-
+WhisperingHollow	WhisperingHollow::GenerateInitialOptions	0067	ThatDoesDamage	-

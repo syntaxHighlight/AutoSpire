@@ -1,0 +1,22 @@
+hook	listener_source	scans	virtual_slots	overrides	base_virtual	aggregation
+ModifyCardRewardAlternatives	run_null_child	1	1	1	false_no_change	Shared list, call every listener and record true returns in order
+ModifyEnergyCostInCombat	guarded_combat	2	2	13	false_out_identity	Negative input returns as is, fold ordinary then reenumerate and fold Late, use every out value
+ModifyKeywordsInCombat	raw_combat	1	1	1	false_no_change	Shared set, call every listener, ignore its Boolean
+ModifyMerchantPrice	run_null_child	1	1	2	identity	Fold decimal price through all listeners in order
+ModifyRestSiteOptions	run_null_child	1	1	7	false_no_change	Shared collection, call every listener and record true returns in order
+ModifyStarCost	guarded_combat	1	1	3	false_out_identity	Negative input returns as is, fold every out value in one enumeration
+ShouldAddToDeck	run_null_child	1	1	0	true	First false returns with preventer, otherwise true with null
+ShouldAllowFreeTravel	run_null_child	1	1	2	false	Boolean OR, keeps enumerating after first true but short-circuits later virtual calls
+ShouldAllowHitting	guarded_combat	1	1	6	true	First false returns, otherwise true
+ShouldAllowMerchantCardRemoval	run_null_child	1	1	1	true	First false returns, otherwise true
+ShouldAllowSelectingMoreCardRewards	run_null_child	1	1	0	false	First true returns, otherwise false
+ShouldAllowTargeting	guarded_combat	1	1	0	true	First false returns with preventer, otherwise true with null
+ShouldDisableRemainingRestSiteOptions	run_null_child	1	1	1	true	First false returns, otherwise true
+ShouldGenerateTreasure	run_null_child	1	1	1	true	First false returns, otherwise true
+ShouldPayExcessEnergyCostWithStars	guarded_combat	1	1	0	false	First true returns, otherwise false
+ShouldPlay	guarded_combat	1	1	7	true	First false returns with preventer, otherwise true with null
+ShouldProceedToNextMapPoint	run_null_child	1	1	0	true	First false returns, otherwise true
+ShouldProcurePotion	run_supplied_child	1	1	1	true	First false returns, otherwise true
+ShouldRefillMerchantEntry	run_null_child	1	1	1	false	First true returns, otherwise false
+ShouldStopCombatFromEnding	raw_combat	1	1	7	false	First true returns, otherwise false
+ShouldTakeExtraTurn	guarded_combat	1	1	3	false	First true returns, otherwise false

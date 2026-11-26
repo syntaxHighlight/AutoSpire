@@ -1,0 +1,26 @@
+token	offset	family	effect_with_test_mode	policy_scope
+06000c73	IL_0000	mock_rng	Returns the shared empty-seed RunRngSet instead of throwing outside tests. The original DLL has zero direct references to this method.	test_helper
+060010a5	IL_0000	leaderboard_file	Returns a fresh empty list before reading or deserializing leaderboards.save. Constructor and refresh both use this helper.	offline_leaderboard_history
+06004963	IL_0000	mod_test_reset	Allows ResetForTests to clear the mod registry and reset its state. Native non-test calls throw. The original DLL has zero direct references to this method.	test_helper
+0600496d	IL_0a98	mod_load	Skips reading and loading the manifest-declared DLL from disk into the assembly load context. The next branch checks a test initializer.	modded_launch_only
+0600496d	IL_0b43	mod_load	Treats a matching TestInitializers entry as a loaded mod contribution when the normal DLL branch was not taken. This site only marks success so far.	test_mod_initialization
+0600496d	IL_0b8c	mod_load	Skips reading and installing the manifest-declared PCK with ProjectSettings.LoadResourcePack, even when a mod was accepted for test loading.	modded_launch_only
+0600496d	IL_0c6e	mod_load	Skips reflection over a loaded DLL and its ModInitializer or Harmony PatchAll path.	modded_launch_only
+0600496d	IL_0e04	mod_load	For a mod whose manifest declares a DLL, resolves and invokes the registered TestInitializers delegate instead. Tracks failure if the entry is absent.	test_mod_initialization
+06004ab5	IL_0064	locale_change	Tables, override metadata, language, CultureInfo and StringComparer have already been assigned. Schedules TriggerLocaleChange through Godot CallDeferred instead of calling it synchronously.	locale_notification_order_unverified
+06004b5f	IL_0008	locale_font	Outside the editor, skips alternate theme-font lookup and AddThemeFontOverride for locales needing a substitute. The LocString source text is unaffected by this method.	localized_text_presentation
+060059ea	IL_0000	asset_cache	Returns an empty asset path enumeration instead of the combat room and encounter asset lists. LoadRoomCombatAssets still checks whether the encounter has generated monsters before using it.	graphic_asset_availability
+0600616d	IL_0000	radial_blur	Skips showing the overlay, deferred sizing, center selection and the fire-and-forget blur tween. The combat room wrapper forwards only the blur position.	visual_cue_only
+060084c0	IL_0000	debug_console	Queues this console node for free instead of registering it as the singleton. The normal TestMode Create path already returns null.	debug_ui_only
+060084c1	IL_014d	debug_console	If a console node nonetheless becomes ready, enables debug commands. The ordinary non-editor unmodded branch requires FullConsole for that command set.	debug_ui_only
+060084c2	IL_0000	debug_console	Skips detaching OnInputTextChanged from the console input buffer. The base exit callback still runs. This matters only if a console node exists despite the TestMode factory guard.	debug_ui_only
+060096d9	IL_0038	save_reload	Always increments the passed save's in-memory NumReloads. For Singleplayer/Host, skips awaiting prior writes and persisting the incremented run unless forceInTest is true.	save_resume_persistence
+0600ae67	IL_0069	mod_discovery	Marks initialization Skipped after assigning file I/O, settings and release metadata. A separate nomods early exit applies in either mode. Only _allowInitForTests can continue with filesystem/workshop discovery in TestMode.	unmodded_launch_configuration
+0600afab	IL_0059	startup_settings	Initializes a new SettingsSave instead of loading persisted settings. Both arms continue to ModManager.Initialize, modded data path detection and Sentry handling when called.	startup_profile_configuration
+0600b54b	IL_0014	asset_cache	Skips assigning AssetSets.Act from the act asset paths, waiting for their load with Run/Common assets and collecting garbage.	graphic_asset_availability
+0600b553	IL_0011	asset_cache	Skips loading and waiting for the main menu asset set.	main_menu_presentation
+0600b555	IL_0011	asset_cache	Skips loading and waiting for the separate MainMenuEssentials asset set.	main_menu_presentation
+0600b557	IL_0014	asset_cache	Skips eviction of missed cache entries, gathering additional room assets, waiting for their load with Common/Run/Act assets and collecting garbage.	graphic_asset_availability
+0600b563	IL_0014	asset_cache	Skips assembling the RunSet from character paths and network mode, waiting for it with Common assets and collecting garbage.	graphic_asset_availability
+0600b5d9	IL_0014	room_fade	Returns before any fade-in work. Skips shader and alpha updates, mouse filter changes and resetting InTransition. Ordinary RunManager.FadeIn already selects a test delegate rather than this graphical path.	ui_input_transition
+0600b5db	IL_001b	room_fade	Still sets InTransition true, then skips the non-Instant fade-out tween and the MouseFilter.Stop update on its completion. Ordinary RunManager.FadeOut already selects a test delegate rather than this graphical path.	ui_input_transition

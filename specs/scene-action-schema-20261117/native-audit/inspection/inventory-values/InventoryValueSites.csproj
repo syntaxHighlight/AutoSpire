@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <InventoryTarget Condition="'$(InventoryTarget)' == ''">net9.0</InventoryTarget>
+    <TargetFramework>$(InventoryTarget)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup><Reference Include="Mono.Cecil" HintPath="$(CecilDll)" /></ItemGroup>
+</Project>

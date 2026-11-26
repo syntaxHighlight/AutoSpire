@@ -1,0 +1,3 @@
+path	md5	bytes	impact_inner_path
+scenes/vfx/orbs/dark/vfx_dark_orb_evoke_projectile_handler.tscn	18a054f02c5dc077d0182408d82c98e9	1582	vfx/orbs/dark/vfx_dark_orb_evoke_projectile_impact
+scenes/vfx/orbs/plasma/vfx_plasma_orb_projectile_handler.tscn	0741ae8b1ea86a08d9485a55dd608a1f	884	vfx/orbs/plasma/vfx_plasma_orb_projectile_impact

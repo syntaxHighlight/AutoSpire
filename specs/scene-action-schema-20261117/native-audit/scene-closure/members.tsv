@@ -1,0 +1,354 @@
+node-instance	scenes/cards/card.tscn	CardContainer/CardSparkles	res://scenes/vfx/card_sparkles_vfx.tscn
+node-instance	scenes/cards/card_grid.tscn	Scrollbar	res://scenes/ui/scrollbar.tscn
+node-instance	scenes/combat/combat_piles_container.tscn	DiscardPile	res://scenes/combat/discard_pile.tscn
+node-instance	scenes/combat/combat_piles_container.tscn	DrawPile	res://scenes/combat/draw_pile.tscn
+node-instance	scenes/combat/combat_piles_container.tscn	ExhaustPile	res://scenes/combat/exhaust_pile.tscn
+node-instance	scenes/combat/combat_ui.tscn	CombatPileContainer	res://scenes/combat/combat_piles_container.tscn
+node-instance	scenes/combat/combat_ui.tscn	EndTurnButton	res://scenes/combat/end_turn_button.tscn
+node-instance	scenes/combat/combat_ui.tscn	Hand	res://scenes/combat/player_hand.tscn
+node-instance	scenes/combat/combat_ui.tscn	PingButton	res://scenes/combat/ping_button.tscn
+node-instance	scenes/combat/combat_ui.tscn	StarCounter	res://scenes/combat/energy_counters/star_counter.tscn
+node-instance	scenes/combat/discard_pile.tscn	HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/combat/draw_pile.tscn	HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/combat/end_turn_button.tscn	PlayerIconContainer	res://scenes/ui/multiplayer_vote_container.tscn
+node-instance	scenes/combat/end_turn_button.tscn	Visuals/HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/combat/exhaust_pile.tscn	HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/combat/peek_button.tscn	HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/combat/ping_button.tscn	Visuals/HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/combat/player_hand.tscn	PeekButton	res://scenes/combat/peek_button.tscn
+node-instance	scenes/combat/player_hand.tscn	SelectModeConfirmButton	res://scenes/ui/confirm_button.tscn
+node-instance	scenes/combat/player_hand.tscn	UpgradePreviewContainer/UpgradePreview	res://scenes/cards/upgrade_preview.tscn
+node-instance	scenes/events/custom/crystal_sphere/divination_button.tscn	HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/merchant/merchant_inventory.tscn	BackButton	res://scenes/ui/back_button.tscn
+node-instance	scenes/merchant/merchant_inventory.tscn	Dialogue	res://scenes/merchant/merchant_rug_dialogue.tscn
+node-instance	scenes/merchant/merchant_inventory.tscn	SlotsContainer/CharacterCards/MerchantCardHolder	res://scenes/merchant/merchant_card.tscn
+node-instance	scenes/merchant/merchant_inventory.tscn	SlotsContainer/CharacterCards/MerchantCardHolder2	res://scenes/merchant/merchant_card.tscn
+node-instance	scenes/merchant/merchant_inventory.tscn	SlotsContainer/CharacterCards/MerchantCardHolder3	res://scenes/merchant/merchant_card.tscn
+node-instance	scenes/merchant/merchant_inventory.tscn	SlotsContainer/CharacterCards/MerchantCardHolder4	res://scenes/merchant/merchant_card.tscn
+node-instance	scenes/merchant/merchant_inventory.tscn	SlotsContainer/CharacterCards/MerchantCardHolder5	res://scenes/merchant/merchant_card.tscn
+node-instance	scenes/merchant/merchant_inventory.tscn	SlotsContainer/ColorlessCards/MerchantCardHolder	res://scenes/merchant/merchant_card.tscn
+node-instance	scenes/merchant/merchant_inventory.tscn	SlotsContainer/ColorlessCards/MerchantCardHolder2	res://scenes/merchant/merchant_card.tscn
+node-instance	scenes/merchant/merchant_inventory.tscn	SlotsContainer/MerchantCardRemoval	res://scenes/merchant/merchant_card_removal.tscn
+node-instance	scenes/merchant/merchant_inventory.tscn	SlotsContainer/Potions/MerchantPotion	res://scenes/merchant/merchant_potion.tscn
+node-instance	scenes/merchant/merchant_inventory.tscn	SlotsContainer/Potions/MerchantPotion2	res://scenes/merchant/merchant_potion.tscn
+node-instance	scenes/merchant/merchant_inventory.tscn	SlotsContainer/Potions/MerchantPotion3	res://scenes/merchant/merchant_potion.tscn
+node-instance	scenes/merchant/merchant_inventory.tscn	SlotsContainer/Relics/MerchantRelic	res://scenes/merchant/merchant_relic.tscn
+node-instance	scenes/merchant/merchant_inventory.tscn	SlotsContainer/Relics/MerchantRelic2	res://scenes/merchant/merchant_relic.tscn
+node-instance	scenes/merchant/merchant_inventory.tscn	SlotsContainer/Relics/MerchantRelic3	res://scenes/merchant/merchant_relic.tscn
+node-instance	scenes/rooms/merchant_button.tscn	HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/rooms/merchant_button.tscn	MerchantSelectionReticle	res://scenes/ui/selection_reticle.tscn
+node-instance	scenes/rooms/treasure_room/chest.tscn	HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/screens/ascension_panel.tscn	HBoxContainer/GlyphHolderLeft/LeftTabIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/screens/ascension_panel.tscn	HBoxContainer/GlyphHolderRight/RightTabIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/screens/char_select/char_select_act_dropdown.tscn	DropdownContainer/VBoxContainer/DropdownItem1	res://scenes/ui/dropdown_item.tscn
+node-instance	scenes/screens/char_select/char_select_act_dropdown.tscn	DropdownContainer/VBoxContainer/DropdownItem2	res://scenes/ui/dropdown_item.tscn
+node-instance	scenes/screens/char_select/char_select_act_dropdown.tscn	DropdownContainer/VBoxContainer/DropdownItem3	res://scenes/ui/dropdown_item.tscn
+node-instance	scenes/screens/game_over_screen/discovered_item.tscn	SelectionReticle	res://scenes/ui/selection_reticle.tscn
+node-instance	scenes/screens/game_over_screen/game_over_button.tscn	HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/screens/game_over_screen/leaderboard_paginator_arrow.tscn	HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/screens/inspect_card_screen.tscn	Card	res://scenes/cards/card.tscn
+node-instance	scenes/screens/inspect_card_screen.tscn	Upgrade/HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/screens/inspect_card_screen.tscn	Upgrade/TickboxVisuals	res://scenes/ui/tickbox.tscn
+node-instance	scenes/screens/leaderboard_day_paginator.tscn	LeftArrow	res://scenes/screens/game_over_screen/settings_paginator_arrow.tscn
+node-instance	scenes/screens/leaderboard_day_paginator.tscn	RightArrow	res://scenes/screens/game_over_screen/settings_paginator_arrow.tscn
+node-instance	scenes/screens/leaderboard_day_paginator.tscn	SelectionReticle	res://scenes/ui/selection_reticle.tscn
+node-instance	scenes/screens/remote_player_container.tscn	Container/InviteButtonContainer/InviteButton/HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/screens/run_history_screen/run_history.tscn	BackButton	res://scenes/ui/back_button.tscn
+node-instance	scenes/screens/run_history_screen/run_history.tscn	LeftArrow	res://scenes/screens/run_history_screen/run_history_arrow.tscn
+node-instance	scenes/screens/run_history_screen/run_history.tscn	RightArrow	res://scenes/screens/run_history_screen/run_history_arrow.tscn
+node-instance	scenes/screens/run_history_screen/run_history.tscn	ScreenContents/Content/Container/CenterContainer/MapPointHistoryContainer/MapPointHistory	res://scenes/screens/run_history_screen/map_point_history.tscn
+node-instance	scenes/screens/run_history_screen/run_history.tscn	ScreenContents/Scrollbar	res://scenes/ui/scrollbar.tscn
+node-instance	scenes/screens/run_history_screen/run_history.tscn	ShareButton	res://scenes/ui/share_button.tscn
+node-instance	scenes/screens/run_history_screen/run_history_arrow.tscn	HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/ui/back_button.tscn	Image/HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/ui/confirm_button.tscn	Image/HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/ui/proceed_button.tscn	HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/ui/share_button.tscn	IconHolder/HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/ui/treasure_relic_holder.tscn	MultiplayerVoteContainer	res://scenes/ui/multiplayer_vote_container.tscn
+node-instance	scenes/ui/treasure_relic_holder.tscn	Relic	res://scenes/relics/relic.tscn
+node-instance	scenes/ui/treasure_relic_holder.tscn	Relic/RareGlow	res://scenes/vfx/relic_rare_glow_vfx.tscn
+node-instance	scenes/ui/treasure_relic_holder.tscn	Relic/UncommonGlow	res://scenes/vfx/uncommon_glow_vfx.tscn
+node-script	scenes/cards/card.tscn	.	res://src/Core/Nodes/Cards/NCard.cs
+node-script	scenes/cards/card.tscn	CardContainer/DescriptionLabel	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/cards/card.tscn	CardContainer/Enchantment/Label	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/cards/card.tscn	CardContainer/EnergyIcon/EnergyLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/cards/card.tscn	CardContainer/Highlight	res://src/Core/Nodes/Cards/NCardHighlight.cs
+node-script	scenes/cards/card.tscn	CardContainer/StarIcon/StarLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/cards/card.tscn	CardContainer/TitleLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/cards/card.tscn	CardContainer/TypePlaque/TypeLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/cards/card_grid.tscn	.	res://src/Core/Nodes/Cards/NCardGrid.cs
+node-script	scenes/cards/upgrade_preview.tscn	.	res://src/Core/Nodes/Cards/NUpgradePreview.cs
+node-script	scenes/combat/combat_piles_container.tscn	.	res://src/Core/Nodes/Combat/NCombatPilesContainer.cs
+node-script	scenes/combat/combat_ui.tscn	.	res://src/Core/Nodes/Combat/NCombatUi.cs
+node-script	scenes/combat/combat_ui.tscn	CardPreviewContainer	res://src/Core/Nodes/CommonUi/NCardPreviewContainer.cs
+node-script	scenes/combat/combat_ui.tscn	MessyCardPreviewContainer	res://src/Core/Nodes/CommonUi/NMessyCardPreviewContainer.cs
+node-script	scenes/combat/combat_ui.tscn	PlayQueue	res://src/Core/Nodes/Combat/NCardPlayQueue.cs
+node-script	scenes/combat/discard_pile.tscn	.	res://src/Core/Nodes/Combat/NDiscardPileButton.cs
+node-script	scenes/combat/discard_pile.tscn	CountContainer/Count	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/combat/draw_pile.tscn	.	res://src/Core/Nodes/Combat/NDrawPileButton.cs
+node-script	scenes/combat/draw_pile.tscn	CountContainer/Count	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/combat/end_turn_button.tscn	.	res://src/Core/Nodes/Combat/NEndTurnButton.cs
+node-script	scenes/combat/end_turn_button.tscn	Bar	res://src/Core/Nodes/Combat/NEndTurnLongPressBar.cs
+node-script	scenes/combat/end_turn_button.tscn	Visuals/Label	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/combat/energy_counters/star_counter.tscn	.	res://src/Core/Nodes/Combat/NStarCounter.cs
+node-script	scenes/combat/energy_counters/star_counter.tscn	MarginContainer/CountLabel	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/combat/exhaust_pile.tscn	.	res://src/Core/Nodes/Combat/NExhaustPileButton.cs
+node-script	scenes/combat/exhaust_pile.tscn	CountContainer/Count	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/combat/peek_button.tscn	.	res://src/Core/Nodes/Combat/NPeekButton.cs
+node-script	scenes/combat/peek_button.tscn	OutsideClickHitbox	res://src/Core/Nodes/GodotExtensions/NClickableControl.cs
+node-script	scenes/combat/ping_button.tscn	.	res://src/Core/Nodes/Combat/NPingButton.cs
+node-script	scenes/combat/ping_button.tscn	Visuals/Label	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/combat/player_hand.tscn	.	res://src/Core/Nodes/Combat/NPlayerHand.cs
+node-script	scenes/combat/player_hand.tscn	SelectedHandCardContainer	res://src/Core/Nodes/Combat/NSelectedHandCardContainer.cs
+node-script	scenes/combat/player_hand.tscn	SelectionHeader	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/events/custom/crystal_sphere/divination_button.tscn	.	res://src/Core/Nodes/Events/NDivinationButton.cs
+node-script	scenes/events/custom/crystal_sphere/divination_button.tscn	Label	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/merchant/merchant_card.tscn	.	res://src/Core/Nodes/Screens/Shops/NMerchantCard.cs
+node-script	scenes/merchant/merchant_card.tscn	Cost/CostLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/merchant/merchant_card.tscn	Hitbox	res://src/Core/Nodes/GodotExtensions/NClickableControl.cs
+node-script	scenes/merchant/merchant_card_removal.tscn	.	res://src/Core/Nodes/Screens/Shops/NMerchantCardRemoval.cs
+node-script	scenes/merchant/merchant_card_removal.tscn	Cost/CostLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/merchant/merchant_card_removal.tscn	Hitbox	res://src/Core/Nodes/GodotExtensions/NClickableControl.cs
+node-script	scenes/merchant/merchant_inventory.tscn	.	res://src/Core/Nodes/Screens/Shops/NMerchantInventory.cs
+node-script	scenes/merchant/merchant_inventory.tscn	MerchantHandContainer/MerchantHand	res://src/Core/Nodes/Screens/Shops/NMerchantHand.cs
+node-script	scenes/merchant/merchant_potion.tscn	.	res://src/Core/Nodes/Screens/Shops/NMerchantPotion.cs
+node-script	scenes/merchant/merchant_potion.tscn	Cost/CostLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/merchant/merchant_potion.tscn	Hitbox	res://src/Core/Nodes/GodotExtensions/NClickableControl.cs
+node-script	scenes/merchant/merchant_relic.tscn	.	res://src/Core/Nodes/Screens/Shops/NMerchantRelic.cs
+node-script	scenes/merchant/merchant_relic.tscn	Cost/CostLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/merchant/merchant_relic.tscn	Hitbox	res://src/Core/Nodes/GodotExtensions/NClickableControl.cs
+node-script	scenes/merchant/merchant_rug_dialogue.tscn	.	res://src/Core/Nodes/Screens/Shops/NMerchantDialogue.cs
+node-script	scenes/merchant/merchant_rug_dialogue.tscn	DialogueBox/MarginContainer/Text	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/relics/relic.tscn	.	res://src/Core/Nodes/Relics/NRelic.cs
+node-script	scenes/rooms/merchant_button.tscn	.	res://src/Core/Nodes/Rooms/NMerchantButton.cs
+node-script	scenes/rooms/treasure_room/chest.tscn	.	res://src/Core/Nodes/TreasureRooms/NTreasureButton.cs
+node-script	scenes/scene_container.tscn	.	res://src/Core/Nodes/NSceneContainer.cs
+node-script	scenes/screens/ascension_panel.tscn	.	res://src/Core/Nodes/Screens/CharacterSelect/NAscensionPanel.cs
+node-script	scenes/screens/ascension_panel.tscn	HBoxContainer/AscensionDescription/Description	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/screens/ascension_panel.tscn	HBoxContainer/AscensionIconContainer/AscensionIcon/AscensionLevel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/ascension_panel.tscn	HBoxContainer/LeftArrowContainer/LeftArrow	res://src/Core/Nodes/CommonUi/NGoldArrowButton.cs
+node-script	scenes/screens/ascension_panel.tscn	HBoxContainer/RightArrowContainer/RightArrow	res://src/Core/Nodes/CommonUi/NGoldArrowButton.cs
+node-script	scenes/screens/char_select/char_select_act_dropdown.tscn	.	res://src/Core/Nodes/Screens/CharacterSelect/NActDropdown.cs
+node-script	scenes/screens/char_select/char_select_act_dropdown.tscn	CurrentOption/Label	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/char_select/char_select_act_dropdown.tscn	Dismisser	res://src/Core/Nodes/GodotExtensions/NButton.cs
+node-script	scenes/screens/char_select/char_select_act_dropdown.tscn	DropdownContainer	res://src/Core/Nodes/CommonUi/NDropdownContainer.cs
+node-script	scenes/screens/char_select/char_select_act_dropdown.tscn	DropdownContainer/Scrollbar	res://src/Core/Nodes/CommonUi/NDropdownScrollbar.cs
+node-script	scenes/screens/game_over_screen/discovered_item.tscn	.	res://src/Core/Nodes/Screens/GameOverScreen/NDiscoveredItem.cs
+node-script	scenes/screens/game_over_screen/discovered_item.tscn	HBoxContainer/Label	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/game_over_screen/game_over_button.tscn	Label	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/game_over_screen/leaderboard_paginator_arrow.tscn	.	res://src/Core/Nodes/Screens/DailyRun/NLeaderboardPageArrow.cs
+node-script	scenes/screens/game_over_screen/settings_paginator_arrow.tscn	.	res://src/Core/Nodes/Screens/Settings/NSettingsPaginatorArrow.cs
+node-script	scenes/screens/inspect_card_screen.tscn	.	res://src/Core/Nodes/Screens/NInspectCardScreen.cs
+node-script	scenes/screens/inspect_card_screen.tscn	Backstop	res://src/Core/Nodes/GodotExtensions/NButton.cs
+node-script	scenes/screens/inspect_card_screen.tscn	LeftArrow	res://src/Core/Nodes/CommonUi/NGoldArrowButton.cs
+node-script	scenes/screens/inspect_card_screen.tscn	RightArrow	res://src/Core/Nodes/CommonUi/NGoldArrowButton.cs
+node-script	scenes/screens/inspect_card_screen.tscn	Upgrade	res://src/Core/Nodes/Screens/InspectScreens/NUpgradePreviewTickbox.cs
+node-script	scenes/screens/inspect_card_screen.tscn	Upgrade/ShowUpgradeLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/leaderboard_day_paginator.tscn	.	res://src/Core/Nodes/Screens/DailyRun/NLeaderboardDayPaginator.cs
+node-script	scenes/screens/leaderboard_day_paginator.tscn	LabelContainer/Mask/Label	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/leaderboard_day_paginator.tscn	LabelContainer/Mask/VfxLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/leaderboard_day_paginator.tscn	LeftArrow	res://src/Core/Nodes/Screens/DailyRun/NLeaderboardPageArrow.cs
+node-script	scenes/screens/leaderboard_day_paginator.tscn	RightArrow	res://src/Core/Nodes/Screens/DailyRun/NLeaderboardPageArrow.cs
+node-script	scenes/screens/main_menu/compendium_bottom_button.tscn	.	res://src/Core/Nodes/Screens/MainMenu/NCompendiumBottomButton.cs
+node-script	scenes/screens/main_menu/compendium_bottom_button.tscn	Label	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/main_menu/submenu_button_short.tscn	.	res://src/Core/Nodes/Screens/MainMenu/NShortSubmenuButton.cs
+node-script	scenes/screens/main_menu/submenu_button_short.tscn	Description	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/screens/main_menu/submenu_button_short.tscn	Title	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/remote_player_container.tscn	.	res://src/Core/Nodes/Multiplayer/NRemoteLobbyPlayerContainer.cs
+node-script	scenes/screens/remote_player_container.tscn	Container/InviteButtonContainer/InviteButton	res://src/Core/Nodes/Multiplayer/NInvitePlayersButton.cs
+node-script	scenes/screens/remote_player_container.tscn	Container/InviteButtonContainer/InviteButton/Label	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/screens/remote_player_container.tscn	Container/SoloLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/run_history_screen/run_history.tscn	.	res://src/Core/Nodes/Screens/RunHistoryScreen/NRunHistory.cs
+node-script	scenes/screens/run_history_screen/run_history.tscn	OutOfDateVisual/Label	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/run_history_screen/run_history.tscn	ScreenContents	res://src/Core/Nodes/GodotExtensions/NScrollableContainer.cs
+node-script	scenes/screens/run_history_screen/run_history.tscn	ScreenContents/Content/Container/DeckHistory	res://src/Core/Nodes/Screens/RunHistoryScreen/NDeckHistory.cs
+node-script	scenes/screens/run_history_screen/run_history.tscn	ScreenContents/Content/Container/DeckHistory/Header	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/screens/run_history_screen/run_history.tscn	ScreenContents/Content/Container/MarginContainer/HBoxContainer/DeathQuoteLabel	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/screens/run_history_screen/run_history.tscn	ScreenContents/Content/Container/RelicHistory	res://src/Core/Nodes/Screens/RunHistoryScreen/NRelicHistory.cs
+node-script	scenes/screens/run_history_screen/run_history.tscn	ScreenContents/Content/Container/RelicHistory/Header	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/screens/run_history_screen/run_history.tscn	ScreenContents/Content/Container/TopSection/LeftAlignedStuff/Gold/GoldLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/run_history_screen/run_history.tscn	ScreenContents/Content/Container/TopSection/LeftAlignedStuff/Hp/HpLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/run_history_screen/run_history.tscn	ScreenContents/Content/Container/TopSection/LeftAlignedStuff/TimeContainer/RunTimeLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/run_history_screen/run_history.tscn	ScreenContents/Content/Container/TopSection/LeftAlignedStuff/TopBarFloorAndRoom/FloorGroup/FloorNumLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/run_history_screen/run_history.tscn	ScreenContents/Content/Container/TopSection/RightAlignedStuff/BuildLabel	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/screens/run_history_screen/run_history.tscn	ScreenContents/Content/Container/TopSection/RightAlignedStuff/DateLabel	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/screens/run_history_screen/run_history.tscn	ScreenContents/Content/Container/TopSection/RightAlignedStuff/GameModeLabel	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/screens/run_history_screen/run_history.tscn	ScreenContents/Content/Container/TopSection/RightAlignedStuff/SeedLabel	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/screens/run_history_screen/run_history_arrow.tscn	.	res://src/Core/Nodes/Screens/RunHistoryScreen/NRunHistoryArrowButton.cs
+node-script	scenes/ui/back_button.tscn	.	res://src/Core/Nodes/CommonUi/NBackButton.cs
+node-script	scenes/ui/common_banner.tscn	.	res://src/Core/Nodes/CommonUi/NCommonBanner.cs
+node-script	scenes/ui/common_banner.tscn	Label	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/ui/confirm_button.tscn	.	res://src/Core/Nodes/CommonUi/NConfirmButton.cs
+node-script	scenes/ui/dropdown_item.tscn	.	res://src/Core/Nodes/CommonUi/NDropdownItem.cs
+node-script	scenes/ui/dropdown_item.tscn	Label	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/ui/hotkey_icon.tscn	.	res://src/Core/Nodes/CommonUi/NHotkeyIcon.cs
+node-script	scenes/ui/hotkey_icon.tscn	KeyboardIcon/LabelPositioner/KeyboardLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/ui/multiplayer_vote_container.tscn	.	res://src/Core/Nodes/CommonUi/NMultiplayerVoteContainer.cs
+node-script	scenes/ui/proceed_button.tscn	.	res://src/Core/Nodes/CommonUi/NProceedButton.cs
+node-script	scenes/ui/proceed_button.tscn	Image/Label	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/ui/scrollbar.tscn	.	res://src/Core/Nodes/GodotExtensions/NScrollbar.cs
+node-script	scenes/ui/scrollbar.tscn	Handle	res://src/Core/Nodes/CommonUi/NScrollbarTrain.cs
+node-script	scenes/ui/selection_reticle.tscn	.	res://src/Core/Nodes/Combat/NSelectionReticle.cs
+node-script	scenes/ui/share_button.tscn	.	res://src/Core/Nodes/Screens/NShareButton.cs
+node-script	scenes/ui/share_button.tscn	LabelContainer/HBoxContainer/Label	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/ui/treasure_relic_holder.tscn	.	res://src/Core/Nodes/Screens/TreasureRoomRelic/NTreasureRoomRelicHolder.cs
+node-script	scenes/vfx/uncommon_glow_vfx.tscn	.	res://src/Core/Nodes/Vfx/Cards/NCardUncommonGlow.cs
+scene	scenes/cards/card.tscn	2	21566	9370e1b60fa415ed48468f94212b04fa
+scene	scenes/cards/card_grid.tscn	1	1726	c01b35f2be89c7ee9cc683631b09488d
+scene	scenes/cards/upgrade_preview.tscn	3	2312	ffceff3306c219cd232f0c8a26902d39
+scene	scenes/combat/combat_piles_container.tscn	2	1673	27279d959346bae4af2a5e62e21d5368
+scene	scenes/combat/combat_ui.tscn	1	3463	8145d156acd3e63c898712601ec19a09
+scene	scenes/combat/discard_pile.tscn	3	3155	54a4a638ee66ceffed8d4952db98a94e
+scene	scenes/combat/draw_pile.tscn	3	3103	1cb0560627a5051fca25c9672e6b85cd
+scene	scenes/combat/end_turn_button.tscn	2	5833	46a3af2758fbf11a32c310920de25bdb
+scene	scenes/combat/energy_counters/star_counter.tscn	2	3768	a04f229d7818bbbad0cc6c67d44a3054
+scene	scenes/combat/exhaust_pile.tscn	3	2604	3c5e4b1e7192dfca5969dae2c2ff5c9a
+scene	scenes/combat/peek_button.tscn	1	2839	8cf655fa3c4ae55be1a3fbca0fc42808
+scene	scenes/combat/ping_button.tscn	2	3104	c782e2318ab3de476e8afb6c64caa052
+scene	scenes/combat/player_hand.tscn	2	3712	643b6c60a376c01254b5587095cdee4a
+scene	scenes/events/custom/crystal_sphere/divination_button.tscn	1	3730	f98a132a246e225e310bbfc86fe01dbd
+scene	scenes/merchant/merchant_card.tscn	2	2562	e8d6bf33abf04280f787aa128993dff2
+scene	scenes/merchant/merchant_card_removal.tscn	2	4903	23f7d20a15177499d30d344ec966b691
+scene	scenes/merchant/merchant_inventory.tscn	1	6208	52c854823311586ae84556ea52295e42
+scene	scenes/merchant/merchant_potion.tscn	2	2397	28ad2121e50fe4bd345de64f643a5923
+scene	scenes/merchant/merchant_relic.tscn	2	2367	230a49ba5a48faf742732361da0e0be8
+scene	scenes/merchant/merchant_rug_dialogue.tscn	2	3066	0fefe24e1d1b84da76a9641f4271e914
+scene	scenes/relics/relic.tscn	2	1612	467782f54803dda55d0f1f6666eeb038
+scene	scenes/rooms/merchant_button.tscn	1	2106	26c208b044a6c493b7ffa05afedeb0a6
+scene	scenes/rooms/treasure_room/chest.tscn	1	1236	8c8b44632c932bf03f9b7d44cb16d258
+scene	scenes/scene_container.tscn	1	421	5e453c078d8d2f80f5b65c50dbf9e5e7
+scene	scenes/screens/ascension_panel.tscn	1	9017	2915225946ff751f4aabb31e080803ec
+scene	scenes/screens/char_select/char_select_act_dropdown.tscn	1	7779	21729acb0fb9faa75bfa437f227b38b6
+scene	scenes/screens/game_over_screen/discovered_item.tscn	1	1859	75535d66904b6cfa9114149f35b8a7a0
+scene	scenes/screens/game_over_screen/game_over_button.tscn	1	2975	08d5271537c6b63da35e25e33a00ff71
+scene	scenes/screens/game_over_screen/leaderboard_paginator_arrow.tscn	1	2182	0fb7010dd13fc5cd3393d62588b23348
+scene	scenes/screens/game_over_screen/settings_paginator_arrow.tscn	2	1507	c2a8ac682e69f34e3a68181da708cadc
+scene	scenes/screens/inspect_card_screen.tscn	1	5950	d4abebf02fb5201ed16e00e7f9dda329
+scene	scenes/screens/leaderboard_day_paginator.tscn	1	5342	f7e6ae2eca95c64dc6387223edbc74a2
+scene	scenes/screens/main_menu/compendium_bottom_button.tscn	1	3107	cfc1ac125ffe86f35b8b585a2ff00e4e
+scene	scenes/screens/main_menu/submenu_button_short.tscn	1	4975	e8345008014638c4e1db27eeaa71a632
+scene	scenes/screens/remote_player_container.tscn	1	4564	a369650ed90d0065ecd88f65414ca0a8
+scene	scenes/screens/run_history_screen/run_history.tscn	1	25499	b6533a4df028c14fd20373c7ccaf219a
+scene	scenes/screens/run_history_screen/run_history_arrow.tscn	2	1583	64bbe1111d0e75f3b8341f4e1caa5d8b
+scene	scenes/ui/back_button.tscn	1	2782	95974024d4dc3a002c05c6a689ae7fc1
+scene	scenes/ui/common_banner.tscn	1	1829	d0569310c0a825539a08a107c73cce27
+scene	scenes/ui/confirm_button.tscn	1	2858	bb00f5a4bde0f990e7fe7ebf793871ad
+scene	scenes/ui/dropdown_item.tscn	2	1444	462d4aafdeafbc11cd796e2a37889bca
+scene	scenes/ui/hotkey_icon.tscn	1	3377	d91f49b19fb8dfd763cb8af75606d4d1
+scene	scenes/ui/multiplayer_vote_container.tscn	1	398	e07b6bd9e6df65468b663930c83cf98d
+scene	scenes/ui/proceed_button.tscn	1	3944	b4ef22d47b70fe60396166e0f07879ba
+scene	scenes/ui/scrollbar.tscn	1	3706	3616d18a5e912a831058af2f9df3dc70
+scene	scenes/ui/selection_reticle.tscn	1	3277	c42f77b38f46dd05b49e945604f18c27
+scene	scenes/ui/share_button.tscn	1	3698	cd776a6766b46fa66c4dbbffe19f1c87
+scene	scenes/ui/tickbox.tscn	1	1684	e0aa1d1ab594a63b09e4fbc4b0cc9f43
+scene	scenes/ui/treasure_relic_holder.tscn	1	3286	50a8340c9a93208e3976dd6a6c969f28
+scene	scenes/vfx/card_sparkles_vfx.tscn	3	2729	03338683a6005caf0dfaf4a3f19b48a6
+scene	scenes/vfx/relic_rare_glow_vfx.tscn	2	1753	99b2008dbf6a4a8afb14d712df173143
+scene	scenes/vfx/uncommon_glow_vfx.tscn	2	1928	0a190529dca32b260a56f2dc911c96c2
+script-declaration	scenes/cards/card.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/cards/card.tscn	res://addons/mega_text/MegaRichTextLabel.cs
+script-declaration	scenes/cards/card.tscn	res://src/Core/Nodes/Cards/NCard.cs
+script-declaration	scenes/cards/card.tscn	res://src/Core/Nodes/Cards/NCardHighlight.cs
+script-declaration	scenes/cards/card_grid.tscn	res://src/Core/Nodes/Cards/NCardGrid.cs
+script-declaration	scenes/cards/upgrade_preview.tscn	res://src/Core/Nodes/Cards/NUpgradePreview.cs
+script-declaration	scenes/combat/combat_piles_container.tscn	res://src/Core/Nodes/Combat/NCombatPilesContainer.cs
+script-declaration	scenes/combat/combat_ui.tscn	res://src/Core/Nodes/Combat/NCardPlayQueue.cs
+script-declaration	scenes/combat/combat_ui.tscn	res://src/Core/Nodes/Combat/NCombatUi.cs
+script-declaration	scenes/combat/combat_ui.tscn	res://src/Core/Nodes/CommonUi/NCardPreviewContainer.cs
+script-declaration	scenes/combat/combat_ui.tscn	res://src/Core/Nodes/CommonUi/NMessyCardPreviewContainer.cs
+script-declaration	scenes/combat/discard_pile.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/combat/discard_pile.tscn	res://src/Core/Nodes/Combat/NDiscardPileButton.cs
+script-declaration	scenes/combat/draw_pile.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/combat/draw_pile.tscn	res://src/Core/Nodes/Combat/NDrawPileButton.cs
+script-declaration	scenes/combat/end_turn_button.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/combat/end_turn_button.tscn	res://src/Core/Nodes/Combat/NEndTurnButton.cs
+script-declaration	scenes/combat/end_turn_button.tscn	res://src/Core/Nodes/Combat/NEndTurnLongPressBar.cs
+script-declaration	scenes/combat/energy_counters/star_counter.tscn	res://addons/mega_text/MegaRichTextLabel.cs
+script-declaration	scenes/combat/energy_counters/star_counter.tscn	res://src/Core/Nodes/Combat/NStarCounter.cs
+script-declaration	scenes/combat/exhaust_pile.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/combat/exhaust_pile.tscn	res://src/Core/Nodes/Combat/NExhaustPileButton.cs
+script-declaration	scenes/combat/peek_button.tscn	res://src/Core/Nodes/Combat/NPeekButton.cs
+script-declaration	scenes/combat/peek_button.tscn	res://src/Core/Nodes/GodotExtensions/NClickableControl.cs
+script-declaration	scenes/combat/ping_button.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/combat/ping_button.tscn	res://src/Core/Nodes/Combat/NPingButton.cs
+script-declaration	scenes/combat/player_hand.tscn	res://addons/mega_text/MegaRichTextLabel.cs
+script-declaration	scenes/combat/player_hand.tscn	res://src/Core/Nodes/Combat/NPlayerHand.cs
+script-declaration	scenes/combat/player_hand.tscn	res://src/Core/Nodes/Combat/NSelectedHandCardContainer.cs
+script-declaration	scenes/events/custom/crystal_sphere/divination_button.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/events/custom/crystal_sphere/divination_button.tscn	res://src/Core/Nodes/Events/NDivinationButton.cs
+script-declaration	scenes/merchant/merchant_card.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/merchant/merchant_card.tscn	res://src/Core/Nodes/GodotExtensions/NClickableControl.cs
+script-declaration	scenes/merchant/merchant_card.tscn	res://src/Core/Nodes/Screens/Shops/NMerchantCard.cs
+script-declaration	scenes/merchant/merchant_card_removal.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/merchant/merchant_card_removal.tscn	res://src/Core/Nodes/GodotExtensions/NClickableControl.cs
+script-declaration	scenes/merchant/merchant_card_removal.tscn	res://src/Core/Nodes/Screens/Shops/NMerchantCardRemoval.cs
+script-declaration	scenes/merchant/merchant_inventory.tscn	res://src/Core/Nodes/Screens/Shops/NMerchantHand.cs
+script-declaration	scenes/merchant/merchant_inventory.tscn	res://src/Core/Nodes/Screens/Shops/NMerchantInventory.cs
+script-declaration	scenes/merchant/merchant_potion.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/merchant/merchant_potion.tscn	res://src/Core/Nodes/GodotExtensions/NClickableControl.cs
+script-declaration	scenes/merchant/merchant_potion.tscn	res://src/Core/Nodes/Screens/Shops/NMerchantPotion.cs
+script-declaration	scenes/merchant/merchant_relic.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/merchant/merchant_relic.tscn	res://src/Core/Nodes/GodotExtensions/NClickableControl.cs
+script-declaration	scenes/merchant/merchant_relic.tscn	res://src/Core/Nodes/Screens/Shops/NMerchantRelic.cs
+script-declaration	scenes/merchant/merchant_rug_dialogue.tscn	res://addons/mega_text/MegaRichTextLabel.cs
+script-declaration	scenes/merchant/merchant_rug_dialogue.tscn	res://src/Core/Nodes/Screens/Shops/NMerchantDialogue.cs
+script-declaration	scenes/relics/relic.tscn	res://src/Core/Nodes/Relics/NRelic.cs
+script-declaration	scenes/rooms/merchant_button.tscn	res://src/Core/Nodes/Rooms/NMerchantButton.cs
+script-declaration	scenes/rooms/treasure_room/chest.tscn	res://src/Core/Nodes/TreasureRooms/NTreasureButton.cs
+script-declaration	scenes/scene_container.tscn	res://src/Core/Nodes/NSceneContainer.cs
+script-declaration	scenes/screens/ascension_panel.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/screens/ascension_panel.tscn	res://addons/mega_text/MegaRichTextLabel.cs
+script-declaration	scenes/screens/ascension_panel.tscn	res://src/Core/Nodes/CommonUi/NGoldArrowButton.cs
+script-declaration	scenes/screens/ascension_panel.tscn	res://src/Core/Nodes/Screens/CharacterSelect/NAscensionPanel.cs
+script-declaration	scenes/screens/char_select/char_select_act_dropdown.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/screens/char_select/char_select_act_dropdown.tscn	res://src/Core/Nodes/CommonUi/NDropdownContainer.cs
+script-declaration	scenes/screens/char_select/char_select_act_dropdown.tscn	res://src/Core/Nodes/CommonUi/NDropdownScrollbar.cs
+script-declaration	scenes/screens/char_select/char_select_act_dropdown.tscn	res://src/Core/Nodes/GodotExtensions/NButton.cs
+script-declaration	scenes/screens/char_select/char_select_act_dropdown.tscn	res://src/Core/Nodes/Screens/CharacterSelect/NActDropdown.cs
+script-declaration	scenes/screens/game_over_screen/discovered_item.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/screens/game_over_screen/discovered_item.tscn	res://src/Core/Nodes/Screens/GameOverScreen/NDiscoveredItem.cs
+script-declaration	scenes/screens/game_over_screen/game_over_button.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/screens/game_over_screen/leaderboard_paginator_arrow.tscn	res://src/Core/Nodes/Screens/DailyRun/NLeaderboardPageArrow.cs
+script-declaration	scenes/screens/game_over_screen/settings_paginator_arrow.tscn	res://src/Core/Nodes/Screens/Settings/NSettingsPaginatorArrow.cs
+script-declaration	scenes/screens/inspect_card_screen.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/screens/inspect_card_screen.tscn	res://src/Core/Nodes/CommonUi/NGoldArrowButton.cs
+script-declaration	scenes/screens/inspect_card_screen.tscn	res://src/Core/Nodes/GodotExtensions/NButton.cs
+script-declaration	scenes/screens/inspect_card_screen.tscn	res://src/Core/Nodes/Screens/InspectScreens/NUpgradePreviewTickbox.cs
+script-declaration	scenes/screens/inspect_card_screen.tscn	res://src/Core/Nodes/Screens/NInspectCardScreen.cs
+script-declaration	scenes/screens/leaderboard_day_paginator.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/screens/leaderboard_day_paginator.tscn	res://src/Core/Nodes/Screens/DailyRun/NLeaderboardDayPaginator.cs
+script-declaration	scenes/screens/leaderboard_day_paginator.tscn	res://src/Core/Nodes/Screens/DailyRun/NLeaderboardPageArrow.cs
+script-declaration	scenes/screens/main_menu/compendium_bottom_button.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/screens/main_menu/compendium_bottom_button.tscn	res://src/Core/Nodes/Screens/MainMenu/NCompendiumBottomButton.cs
+script-declaration	scenes/screens/main_menu/submenu_button_short.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/screens/main_menu/submenu_button_short.tscn	res://addons/mega_text/MegaRichTextLabel.cs
+script-declaration	scenes/screens/main_menu/submenu_button_short.tscn	res://src/Core/Nodes/Screens/MainMenu/NShortSubmenuButton.cs
+script-declaration	scenes/screens/remote_player_container.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/screens/remote_player_container.tscn	res://addons/mega_text/MegaRichTextLabel.cs
+script-declaration	scenes/screens/remote_player_container.tscn	res://src/Core/Nodes/Multiplayer/NInvitePlayersButton.cs
+script-declaration	scenes/screens/remote_player_container.tscn	res://src/Core/Nodes/Multiplayer/NRemoteLobbyPlayerContainer.cs
+script-declaration	scenes/screens/run_history_screen/run_history.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/screens/run_history_screen/run_history.tscn	res://addons/mega_text/MegaRichTextLabel.cs
+script-declaration	scenes/screens/run_history_screen/run_history.tscn	res://src/Core/Nodes/GodotExtensions/NScrollableContainer.cs
+script-declaration	scenes/screens/run_history_screen/run_history.tscn	res://src/Core/Nodes/Screens/RunHistoryScreen/NDeckHistory.cs
+script-declaration	scenes/screens/run_history_screen/run_history.tscn	res://src/Core/Nodes/Screens/RunHistoryScreen/NRelicHistory.cs
+script-declaration	scenes/screens/run_history_screen/run_history.tscn	res://src/Core/Nodes/Screens/RunHistoryScreen/NRunHistory.cs
+script-declaration	scenes/screens/run_history_screen/run_history_arrow.tscn	res://src/Core/Nodes/Screens/RunHistoryScreen/NRunHistoryArrowButton.cs
+script-declaration	scenes/ui/back_button.tscn	res://src/Core/Nodes/CommonUi/NBackButton.cs
+script-declaration	scenes/ui/common_banner.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/ui/common_banner.tscn	res://src/Core/Nodes/CommonUi/NCommonBanner.cs
+script-declaration	scenes/ui/confirm_button.tscn	res://src/Core/Nodes/CommonUi/NConfirmButton.cs
+script-declaration	scenes/ui/dropdown_item.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/ui/dropdown_item.tscn	res://src/Core/Nodes/CommonUi/NDropdownItem.cs
+script-declaration	scenes/ui/hotkey_icon.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/ui/hotkey_icon.tscn	res://src/Core/Nodes/CommonUi/NHotkeyIcon.cs
+script-declaration	scenes/ui/multiplayer_vote_container.tscn	res://src/Core/Nodes/CommonUi/NMultiplayerVoteContainer.cs
+script-declaration	scenes/ui/proceed_button.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/ui/proceed_button.tscn	res://src/Core/Nodes/CommonUi/NProceedButton.cs
+script-declaration	scenes/ui/scrollbar.tscn	res://src/Core/Nodes/CommonUi/NScrollbarTrain.cs
+script-declaration	scenes/ui/scrollbar.tscn	res://src/Core/Nodes/GodotExtensions/NScrollbar.cs
+script-declaration	scenes/ui/selection_reticle.tscn	res://src/Core/Nodes/Combat/NSelectionReticle.cs
+script-declaration	scenes/ui/share_button.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/ui/share_button.tscn	res://src/Core/Nodes/Screens/NShareButton.cs
+script-declaration	scenes/ui/treasure_relic_holder.tscn	res://src/Core/Nodes/Screens/TreasureRoomRelic/NTreasureRoomRelicHolder.cs
+script-declaration	scenes/vfx/uncommon_glow_vfx.tscn	res://src/Core/Nodes/Vfx/Cards/NCardUncommonGlow.cs

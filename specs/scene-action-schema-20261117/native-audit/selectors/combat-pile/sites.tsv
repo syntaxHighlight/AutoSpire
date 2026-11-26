@@ -1,0 +1,20 @@
+site	provider	pile	requested_cardinality	eligibility	outcome	status
+System.Void Commands.CardSelectCmd/<FromCombatPile>d__19::MoveNext()@0041	filtered	delegated	delegated	same pile and prefs; supplies always-true predicate	returns filtered overload result	explained-forwarding
+System.Void Models.Cards.Charge/<OnPlay>d__5::MoveNext()@0052	all	Draw	2	all after play enters resolving pile	sequential TransformTo MinionDiveBomb in same pile; upgrade each actual replacement if source upgraded	explained-single-player
+System.Void Models.Cards.Cleanse/<OnPlay>d__5::MoveNext()@014a	all	Draw	1	all after summoning Osty	Exhaust chosen card through CardCmd.Exhaust	explained-single-player
+System.Void Models.Cards.CosmicIndifference/<OnPlay>d__5::MoveNext()@00cf	all	Discard	1	all after gaining Block	put chosen card atop Draw only if its current pile remains Draw or Discard	explained-single-player
+System.Void Models.Cards.Dredge/<OnPlay>d__5::MoveNext()@00f7	all	Discard	min(3, free Hand slots)	all; skips provider when no free Hand slots	move to Hand in returned order; source upgrade adds Retain without raising count	explained-single-player
+System.Void Models.Cards.Graveblast/<OnPlay>d__5::MoveNext()@00fd	all	Discard	1	all after targeted attack, subject to combat-end gate	move to Hand	explained-single-player
+System.Void Models.Cards.Headbutt/<OnPlay>d__3::MoveNext()@0101	all	Discard	1	all after targeted attack, subject to combat-end gate	put chosen card atop Draw	explained-single-player
+System.Void Models.Cards.Hologram/<OnPlay>d__7::MoveNext()@00c2	all	Discard	1	all after gaining Block	move to Hand	explained-single-player
+System.Void Models.Cards.NeowsFury/<OnPlay>d__7::MoveNext()@0131	all	Discard	0..min(2 or upgraded 3, free Hand slots)	all after targeted attack; skips provider when no free Hand slots; nonempty grid may confirm empty	move to Hand in returned order, no move for confirmed empty	explained-single-player
+System.Void Models.Cards.Seance/<OnPlay>d__7::MoveNext()@0052	all	Draw	1	all; upgrade lowers source energy only	TransformTo Soul in same pile	explained-single-player
+System.Void Models.Cards.SecretTechnique/<OnPlay>d__3::MoveNext()@0061	filtered	Draw	1	Skill only	move to Hand	explained-single-player
+System.Void Models.Cards.SecretWeapon/<OnPlay>d__3::MoveNext()@0061	filtered	Draw	1	Attack only	move to Hand	explained-single-player
+System.Void Models.Cards.SeekerStrike/<OnPlay>d__5::MoveNext()@0166	filtered	Draw	1	up to three actual instances pre-sampled using CombatCardSelection after targeted attack; filter by identity	move to Hand; sample RNG precedes picker and its no-prompt branches	explained-single-player
+System.Void Models.Cards.Tutor/<OnPlay>d__3::MoveNext()@005c	filtered	target Draw	1	MultiplayerOnly and AnyAlly; valid play needs another living player, target supplies pile	move to target Hand	excluded-multiplayer
+System.Void Models.Cards.Wish/<OnPlay>d__3::MoveNext()@003f	all	Draw	1	all	move to Hand	explained-single-player
+System.Void Models.Potions.DropletOfPrecognition/<OnUse>d__6::MoveNext()@0049	all	target Draw	1	combat-only potion; AnyPlayer valid targeted use; local self in single-player	move to target Hand	explained-single-player
+System.Void Models.Potions.LiquidMemories/<OnUse>d__6::MoveNext()@0071	all	target Discard	1	combat-only potion; AnyPlayer valid targeted use; local self in single-player	SetToFreeThisTurn then move to target Hand	explained-single-player
+System.Void Models.Powers.ForegoneConclusionPower/<BeforeHandDraw>d__4::MoveNext()@00da	all	Draw	current Amount	BeforeHandDraw for owner; await ShuffleIfNecessary including AfterShuffle first	move to Hand in returned order then remove this power even on empty	explained-single-player
+System.Void Models.Powers.StratagemPower/<AfterShuffle>d__4::MoveNext()@006c	all	Draw	current Amount	AfterShuffle for owner; flash then use actual remaining Draw	move to Hand one by one in returned order; power remains	explained-single-player

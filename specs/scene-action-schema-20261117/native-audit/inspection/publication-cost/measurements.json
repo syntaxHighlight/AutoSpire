@@ -1,0 +1,789 @@
+{
+  "native_build": "24724944 v0.111.0+41cef1ea",
+  "native_sha256": "9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4",
+  "baseline_producer_sha256": "2e0cca5723ca8f591f58699214634177a51c2e769470743304a9e33f5c121fbd",
+  "shared_producer_sha256": "e451229f8e591d29391c9ab9b2007c6ca5694a58cfb345566e925552ffd077bc",
+  "host": "macOS arm64",
+  "runtime": "9.0.20",
+  "tiered_compilation": false,
+  "seed": "inventory-event-projection-011",
+  "character": "Ironclad",
+  "locale": "en",
+  "hp": 1,
+  "gold": 150,
+  "relics": [
+    "BURNING_BLOOD",
+    "ANCHOR",
+    "HAPPY_FLOWER",
+    "BAG_OF_PREPARATION",
+    "ORNAMENTAL_FAN",
+    "LANTERN",
+    "MEAT_ON_THE_BONE",
+    "PANTOGRAPH"
+  ],
+  "wax": "ANCHOR",
+  "potions": [
+    "FIRE_POTION",
+    "FRUIT_JUICE"
+  ],
+  "warmup_frames": 5,
+  "projection_iterations_per_sample": 100,
+  "projection_samples_per_fixture": 9,
+  "stopwatch_frequency": 1000000000,
+  "repetitions_have_no_game_action_or_wire_io": true,
+  "comparisons": [
+    {
+      "scene": "THIS_OR_THAT",
+      "mode": "full",
+      "equal": true,
+      "before": {
+        "presentation_ns_per_frame": 50127,
+        "projection_ns_per_frame": 60623,
+        "wall_ns_per_frame": 110542,
+        "presentation_bytes_per_frame": 81739,
+        "projection_bytes_per_frame": 135059,
+        "allocated_bytes_per_frame": 216798
+      },
+      "after": {
+        "presentation_ns_per_frame": 50256,
+        "projection_ns_per_frame": 57982,
+        "wall_ns_per_frame": 109388,
+        "presentation_bytes_per_frame": 81910,
+        "projection_bytes_per_frame": 131045,
+        "allocated_bytes_per_frame": 212974
+      },
+      "counts_before": {
+        "option_faces": 4,
+        "native_warning_callbacks": 2,
+        "option_warning_helpers": 4,
+        "player_relic_enumerations": 2,
+        "inspection_title_helpers": 16,
+        "inventory_dynamic_vars:relics": 16,
+        "inventory_filtered:relics": 16,
+        "player_potion_enumerations": 2,
+        "potion_slot_getter": 4,
+        "inventory_dynamic_vars:potions": 4,
+        "inventory_filtered:potions": 4,
+        "potion_target_getter": 4,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.options.PLAIN.title": 1,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.options.PLAIN.description": 1,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.options.ORNATE.title": 1,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.options.ORNATE.description": 1,
+        "native_formats:events:THIS_OR_THAT.title": 1,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.description": 1
+      },
+      "counts_after": {
+        "option_faces": 2,
+        "native_warning_callbacks": 1,
+        "option_warning_helpers": 2,
+        "player_relic_enumerations": 2,
+        "inspection_title_helpers": 16,
+        "inventory_dynamic_vars:relics": 16,
+        "inventory_filtered:relics": 16,
+        "player_potion_enumerations": 2,
+        "potion_slot_getter": 4,
+        "inventory_dynamic_vars:potions": 4,
+        "inventory_filtered:potions": 4,
+        "potion_target_getter": 4,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.options.PLAIN.title": 1,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.options.PLAIN.description": 1,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.options.ORNATE.title": 1,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.options.ORNATE.description": 1,
+        "native_formats:events:THIS_OR_THAT.title": 1,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.description": 1
+      },
+      "before_samples": [
+        {
+          "presentationTicks": 5506747,
+          "projectionTicks": 8250008,
+          "presentationBytes": 8175576,
+          "projectionBytes": 13504544
+        },
+        {
+          "presentationTicks": 5017746,
+          "projectionTicks": 6357123,
+          "presentationBytes": 8172696,
+          "projectionBytes": 13499600
+        },
+        {
+          "presentationTicks": 5012710,
+          "projectionTicks": 6199963,
+          "presentationBytes": 8173912,
+          "projectionBytes": 13505904
+        },
+        {
+          "presentationTicks": 5055966,
+          "projectionTicks": 6261706,
+          "presentationBytes": 8173336,
+          "projectionBytes": 13506480
+        },
+        {
+          "presentationTicks": 4819412,
+          "projectionTicks": 5763208,
+          "presentationBytes": 8172336,
+          "projectionBytes": 13499808
+        },
+        {
+          "presentationTicks": 4841125,
+          "projectionTicks": 5962955,
+          "presentationBytes": 8173912,
+          "projectionBytes": 13505904
+        },
+        {
+          "presentationTicks": 5279326,
+          "projectionTicks": 5774882,
+          "presentationBytes": 8172544,
+          "projectionBytes": 13499600
+        },
+        {
+          "presentationTicks": 4897331,
+          "projectionTicks": 6029373,
+          "presentationBytes": 8173912,
+          "projectionBytes": 13505904
+        },
+        {
+          "presentationTicks": 4918125,
+          "projectionTicks": 6062332,
+          "presentationBytes": 8173912,
+          "projectionBytes": 13505904
+        }
+      ],
+      "after_samples": [
+        {
+          "presentationTicks": 7587291,
+          "projectionTicks": 6068171,
+          "presentationBytes": 8191896,
+          "projectionBytes": 13105904
+        },
+        {
+          "presentationTicks": 5007291,
+          "projectionTicks": 5798163,
+          "presentationBytes": 8190952,
+          "projectionBytes": 13099024
+        },
+        {
+          "presentationTicks": 4824254,
+          "projectionTicks": 6292041,
+          "presentationBytes": 8190904,
+          "projectionBytes": 13106480
+        },
+        {
+          "presentationTicks": 5054210,
+          "projectionTicks": 5765664,
+          "presentationBytes": 8189592,
+          "projectionBytes": 13100384
+        },
+        {
+          "presentationTicks": 5199711,
+          "projectionTicks": 5767664,
+          "presentationBytes": 8192840,
+          "projectionBytes": 13104544
+        },
+        {
+          "presentationTicks": 4815748,
+          "projectionTicks": 5986091,
+          "presentationBytes": 8190376,
+          "projectionBytes": 13099600
+        },
+        {
+          "presentationTicks": 5006624,
+          "projectionTicks": 5932793,
+          "presentationBytes": 8191480,
+          "projectionBytes": 13105904
+        },
+        {
+          "presentationTicks": 5187414,
+          "projectionTicks": 5751375,
+          "presentationBytes": 8191744,
+          "projectionBytes": 13105904
+        },
+        {
+          "presentationTicks": 5025625,
+          "projectionTicks": 5767622,
+          "presentationBytes": 8190688,
+          "projectionBytes": 13099024
+        }
+      ]
+    },
+    {
+      "scene": "THIS_OR_THAT",
+      "mode": "compact",
+      "equal": true,
+      "before": {
+        "presentation_ns_per_frame": 34442,
+        "projection_ns_per_frame": 68164,
+        "wall_ns_per_frame": 102872,
+        "presentation_bytes_per_frame": 74643,
+        "projection_bytes_per_frame": 137291,
+        "allocated_bytes_per_frame": 211955
+      },
+      "after": {
+        "presentation_ns_per_frame": 33330,
+        "projection_ns_per_frame": 67566,
+        "wall_ns_per_frame": 100804,
+        "presentation_bytes_per_frame": 74832,
+        "projection_bytes_per_frame": 133285,
+        "allocated_bytes_per_frame": 208131
+      },
+      "counts_before": {
+        "option_faces": 4,
+        "native_warning_callbacks": 2,
+        "option_warning_helpers": 4,
+        "player_relic_enumerations": 2,
+        "inventory_dynamic_vars:relics": 16,
+        "inventory_filtered:relics": 16,
+        "player_potion_enumerations": 2,
+        "potion_slot_getter": 4,
+        "inventory_dynamic_vars:potions": 4,
+        "inventory_filtered:potions": 4,
+        "potion_target_getter": 4,
+        "inspection_title_helpers": 8,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.options.PLAIN.title": 1,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.options.PLAIN.description": 1,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.options.ORNATE.title": 1,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.options.ORNATE.description": 1,
+        "native_formats:events:THIS_OR_THAT.title": 1,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.description": 1
+      },
+      "counts_after": {
+        "option_faces": 2,
+        "native_warning_callbacks": 1,
+        "option_warning_helpers": 2,
+        "player_relic_enumerations": 2,
+        "inventory_dynamic_vars:relics": 16,
+        "inventory_filtered:relics": 16,
+        "player_potion_enumerations": 2,
+        "potion_slot_getter": 4,
+        "inventory_dynamic_vars:potions": 4,
+        "inventory_filtered:potions": 4,
+        "potion_target_getter": 4,
+        "inspection_title_helpers": 8,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.options.PLAIN.title": 1,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.options.PLAIN.description": 1,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.options.ORNATE.title": 1,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.options.ORNATE.description": 1,
+        "native_formats:events:THIS_OR_THAT.title": 1,
+        "native_formats:events:THIS_OR_THAT.pages.INITIAL.description": 1
+      },
+      "before_samples": [
+        {
+          "presentationTicks": 5030920,
+          "projectionTicks": 7265999,
+          "presentationBytes": 7465904,
+          "projectionBytes": 13729904
+        },
+        {
+          "presentationTicks": 3444212,
+          "projectionTicks": 6767624,
+          "presentationBytes": 7463552,
+          "projectionBytes": 13724384
+        },
+        {
+          "presentationTicks": 3416745,
+          "projectionTicks": 7041004,
+          "presentationBytes": 7465024,
+          "projectionBytes": 13730480
+        },
+        {
+          "presentationTicks": 3474620,
+          "projectionTicks": 6956296,
+          "presentationBytes": 7464336,
+          "projectionBytes": 13723600
+        },
+        {
+          "presentationTicks": 3229127,
+          "projectionTicks": 7256710,
+          "presentationBytes": 7466384,
+          "projectionBytes": 13729120
+        },
+        {
+          "presentationTicks": 3507209,
+          "projectionTicks": 6780037,
+          "presentationBytes": 7464336,
+          "projectionBytes": 13723600
+        },
+        {
+          "presentationTicks": 3548042,
+          "projectionTicks": 6559460,
+          "presentationBytes": 7466176,
+          "projectionBytes": 13729328
+        },
+        {
+          "presentationTicks": 3333830,
+          "projectionTicks": 6546550,
+          "presentationBytes": 7464128,
+          "projectionBytes": 13723808
+        },
+        {
+          "presentationTicks": 3355459,
+          "projectionTicks": 6816423,
+          "presentationBytes": 7464240,
+          "projectionBytes": 13731264
+        }
+      ],
+      "after_samples": [
+        {
+          "presentationTicks": 3333000,
+          "projectionTicks": 8897293,
+          "presentationBytes": 7485096,
+          "projectionBytes": 13328544
+        },
+        {
+          "presentationTicks": 3476582,
+          "projectionTicks": 6603837,
+          "presentationBytes": 7481384,
+          "projectionBytes": 13324384
+        },
+        {
+          "presentationTicks": 3274251,
+          "projectionTicks": 7064333,
+          "presentationBytes": 7483952,
+          "projectionBytes": 13329120
+        },
+        {
+          "presentationTicks": 3637546,
+          "projectionTicks": 6380784,
+          "presentationBytes": 7481384,
+          "projectionBytes": 13324384
+        },
+        {
+          "presentationTicks": 3288301,
+          "projectionTicks": 7024491,
+          "presentationBytes": 7483952,
+          "projectionBytes": 13329120
+        },
+        {
+          "presentationTicks": 3642628,
+          "projectionTicks": 6383374,
+          "presentationBytes": 7481960,
+          "projectionBytes": 13323808
+        },
+        {
+          "presentationTicks": 3295002,
+          "projectionTicks": 7089460,
+          "presentationBytes": 7483168,
+          "projectionBytes": 13329904
+        },
+        {
+          "presentationTicks": 3586209,
+          "projectionTicks": 6179087,
+          "presentationBytes": 7481960,
+          "projectionBytes": 13323808
+        },
+        {
+          "presentationTicks": 3181085,
+          "projectionTicks": 6756620,
+          "presentationBytes": 7483168,
+          "projectionBytes": 13329904
+        }
+      ]
+    },
+    {
+      "scene": "THE_FUTURE_OF_POTIONS",
+      "mode": "full",
+      "equal": true,
+      "before": {
+        "presentation_ns_per_frame": 55985,
+        "projection_ns_per_frame": 65227,
+        "wall_ns_per_frame": 121213,
+        "presentation_bytes_per_frame": 85611,
+        "projection_bytes_per_frame": 139676,
+        "allocated_bytes_per_frame": 225301
+      },
+      "after": {
+        "presentation_ns_per_frame": 56608,
+        "projection_ns_per_frame": 57103,
+        "wall_ns_per_frame": 113345,
+        "presentation_bytes_per_frame": 85787,
+        "projection_bytes_per_frame": 131706,
+        "allocated_bytes_per_frame": 217493
+      },
+      "counts_before": {
+        "option_faces": 4,
+        "native_formats:events:THE_FUTURE_OF_POTIONS.pages.INITIAL.options.POTION.title": 4,
+        "native_formats:events:THE_FUTURE_OF_POTIONS.pages.INITIAL.options.POTION.description": 4,
+        "option_warning_helpers": 4,
+        "player_relic_enumerations": 2,
+        "inspection_title_helpers": 16,
+        "inventory_dynamic_vars:relics": 16,
+        "inventory_filtered:relics": 16,
+        "player_potion_enumerations": 2,
+        "potion_slot_getter": 4,
+        "inventory_dynamic_vars:potions": 4,
+        "inventory_filtered:potions": 4,
+        "potion_target_getter": 4,
+        "native_formats:events:THE_FUTURE_OF_POTIONS.title": 1,
+        "native_formats:events:THE_FUTURE_OF_POTIONS.pages.INITIAL.description": 1
+      },
+      "counts_after": {
+        "option_faces": 2,
+        "option_warning_helpers": 2,
+        "native_formats:events:THE_FUTURE_OF_POTIONS.pages.INITIAL.options.POTION.title": 2,
+        "native_formats:events:THE_FUTURE_OF_POTIONS.pages.INITIAL.options.POTION.description": 2,
+        "player_relic_enumerations": 2,
+        "inspection_title_helpers": 16,
+        "inventory_dynamic_vars:relics": 16,
+        "inventory_filtered:relics": 16,
+        "player_potion_enumerations": 2,
+        "potion_slot_getter": 4,
+        "inventory_dynamic_vars:potions": 4,
+        "inventory_filtered:potions": 4,
+        "potion_target_getter": 4,
+        "native_formats:events:THE_FUTURE_OF_POTIONS.title": 1,
+        "native_formats:events:THE_FUTURE_OF_POTIONS.pages.INITIAL.description": 1
+      },
+      "before_samples": [
+        {
+          "presentationTicks": 7984746,
+          "projectionTicks": 6238752,
+          "presentationBytes": 8561992,
+          "projectionBytes": 13968400
+        },
+        {
+          "presentationTicks": 6038332,
+          "projectionTicks": 6665753,
+          "presentationBytes": 8559752,
+          "projectionBytes": 13970336
+        },
+        {
+          "presentationTicks": 5383456,
+          "projectionTicks": 6618960,
+          "presentationBytes": 8560320,
+          "projectionBytes": 13962672
+        },
+        {
+          "presentationTicks": 5777959,
+          "projectionTicks": 6416206,
+          "presentationBytes": 8562472,
+          "projectionBytes": 13967616
+        },
+        {
+          "presentationTicks": 5598501,
+          "projectionTicks": 6522749,
+          "presentationBytes": 8559752,
+          "projectionBytes": 13970336
+        },
+        {
+          "presentationTicks": 5381578,
+          "projectionTicks": 6538586,
+          "presentationBytes": 8561104,
+          "projectionBytes": 13961888
+        },
+        {
+          "presentationTicks": 5720832,
+          "projectionTicks": 6339457,
+          "presentationBytes": 8562472,
+          "projectionBytes": 13967616
+        },
+        {
+          "presentationTicks": 5559461,
+          "projectionTicks": 6505912,
+          "presentationBytes": 8559752,
+          "projectionBytes": 13970336
+        },
+        {
+          "presentationTicks": 5391998,
+          "projectionTicks": 7047753,
+          "presentationBytes": 8561104,
+          "projectionBytes": 13961888
+        }
+      ],
+      "after_samples": [
+        {
+          "presentationTicks": 5820830,
+          "projectionTicks": 7573578,
+          "presentationBytes": 8579248,
+          "projectionBytes": 13170576
+        },
+        {
+          "presentationTicks": 5625792,
+          "projectionTicks": 5546297,
+          "presentationBytes": 8578152,
+          "projectionBytes": 13164272
+        },
+        {
+          "presentationTicks": 5670127,
+          "projectionTicks": 5777163,
+          "presentationBytes": 8578680,
+          "projectionBytes": 13170576
+        },
+        {
+          "presentationTicks": 5773333,
+          "projectionTicks": 5495210,
+          "presentationBytes": 8578944,
+          "projectionBytes": 13170576
+        },
+        {
+          "presentationTicks": 5480167,
+          "projectionTicks": 5776334,
+          "presentationBytes": 8577312,
+          "projectionBytes": 13164848
+        },
+        {
+          "presentationTicks": 5660751,
+          "projectionTicks": 5768915,
+          "presentationBytes": 8578368,
+          "projectionBytes": 13171152
+        },
+        {
+          "presentationTicks": 5651082,
+          "projectionTicks": 5540210,
+          "presentationBytes": 8577888,
+          "projectionBytes": 13164272
+        },
+        {
+          "presentationTicks": 5624124,
+          "projectionTicks": 5710336,
+          "presentationBytes": 8578944,
+          "projectionBytes": 13170576
+        },
+        {
+          "presentationTicks": 5829625,
+          "projectionTicks": 5549293,
+          "presentationBytes": 8578680,
+          "projectionBytes": 13170576
+        }
+      ]
+    },
+    {
+      "scene": "THE_FUTURE_OF_POTIONS",
+      "mode": "compact",
+      "equal": true,
+      "before": {
+        "presentation_ns_per_frame": 34100,
+        "projection_ns_per_frame": 71290,
+        "wall_ns_per_frame": 105349,
+        "presentation_bytes_per_frame": 74544,
+        "projection_bytes_per_frame": 141930,
+        "allocated_bytes_per_frame": 216474
+      },
+      "after": {
+        "presentation_ns_per_frame": 35281,
+        "projection_ns_per_frame": 70775,
+        "wall_ns_per_frame": 105861,
+        "presentation_bytes_per_frame": 74717,
+        "projection_bytes_per_frame": 138202,
+        "allocated_bytes_per_frame": 212921
+      },
+      "counts_before": {
+        "option_faces": 4,
+        "option_warning_helpers": 4,
+        "player_relic_enumerations": 2,
+        "inventory_dynamic_vars:relics": 16,
+        "inventory_filtered:relics": 16,
+        "player_potion_enumerations": 2,
+        "potion_slot_getter": 4,
+        "inventory_dynamic_vars:potions": 4,
+        "inventory_filtered:potions": 4,
+        "potion_target_getter": 4,
+        "inspection_title_helpers": 8,
+        "native_formats:events:THE_FUTURE_OF_POTIONS.pages.INITIAL.options.POTION.title": 2,
+        "native_formats:events:THE_FUTURE_OF_POTIONS.pages.INITIAL.options.POTION.description": 2,
+        "native_formats:events:THE_FUTURE_OF_POTIONS.title": 1,
+        "native_formats:events:THE_FUTURE_OF_POTIONS.pages.INITIAL.description": 1
+      },
+      "counts_after": {
+        "option_faces": 2,
+        "option_warning_helpers": 2,
+        "player_relic_enumerations": 2,
+        "inventory_dynamic_vars:relics": 16,
+        "inventory_filtered:relics": 16,
+        "player_potion_enumerations": 2,
+        "potion_slot_getter": 4,
+        "inventory_dynamic_vars:potions": 4,
+        "inventory_filtered:potions": 4,
+        "potion_target_getter": 4,
+        "inspection_title_helpers": 8,
+        "native_formats:events:THE_FUTURE_OF_POTIONS.pages.INITIAL.options.POTION.title": 2,
+        "native_formats:events:THE_FUTURE_OF_POTIONS.pages.INITIAL.options.POTION.description": 2,
+        "native_formats:events:THE_FUTURE_OF_POTIONS.title": 1,
+        "native_formats:events:THE_FUTURE_OF_POTIONS.pages.INITIAL.description": 1
+      },
+      "before_samples": [
+        {
+          "presentationTicks": 4848956,
+          "projectionTicks": 7915959,
+          "presentationBytes": 7454704,
+          "projectionBytes": 14192976
+        },
+        {
+          "presentationTicks": 3462787,
+          "projectionTicks": 7003168,
+          "presentationBytes": 7453136,
+          "projectionBytes": 14187248
+        },
+        {
+          "presentationTicks": 3466293,
+          "projectionTicks": 7322541,
+          "presentationBytes": 7454400,
+          "projectionBytes": 14192976
+        },
+        {
+          "presentationTicks": 3512882,
+          "projectionTicks": 7781619,
+          "presentationBytes": 7454400,
+          "projectionBytes": 14192976
+        },
+        {
+          "presentationTicks": 3353123,
+          "projectionTicks": 6841589,
+          "presentationBytes": 7453712,
+          "projectionBytes": 14186672
+        },
+        {
+          "presentationTicks": 3362464,
+          "projectionTicks": 7045583,
+          "presentationBytes": 7454400,
+          "projectionBytes": 14192976
+        },
+        {
+          "presentationTicks": 3396126,
+          "projectionTicks": 6939417,
+          "presentationBytes": 7453136,
+          "projectionBytes": 14187248
+        },
+        {
+          "presentationTicks": 3405834,
+          "projectionTicks": 7129043,
+          "presentationBytes": 7454976,
+          "projectionBytes": 14192400
+        },
+        {
+          "presentationTicks": 3410037,
+          "projectionTicks": 7150665,
+          "presentationBytes": 7454400,
+          "projectionBytes": 14192976
+        }
+      ],
+      "after_samples": [
+        {
+          "presentationTicks": 6098752,
+          "projectionTicks": 7788212,
+          "presentationBytes": 7472384,
+          "projectionBytes": 13820176
+        },
+        {
+          "presentationTicks": 3637626,
+          "projectionTicks": 7499795,
+          "presentationBytes": 7471696,
+          "projectionBytes": 13813872
+        },
+        {
+          "presentationTicks": 3324949,
+          "projectionTicks": 7368086,
+          "presentationBytes": 7471968,
+          "projectionBytes": 13820176
+        },
+        {
+          "presentationTicks": 3528130,
+          "projectionTicks": 6771249,
+          "presentationBytes": 7470184,
+          "projectionBytes": 13815232
+        },
+        {
+          "presentationTicks": 3569746,
+          "projectionTicks": 7138587,
+          "presentationBytes": 7471968,
+          "projectionBytes": 13820176
+        },
+        {
+          "presentationTicks": 3337164,
+          "projectionTicks": 6993712,
+          "presentationBytes": 7471544,
+          "projectionBytes": 13813872
+        },
+        {
+          "presentationTicks": 3511330,
+          "projectionTicks": 6996421,
+          "presentationBytes": 7471968,
+          "projectionBytes": 13820176
+        },
+        {
+          "presentationTicks": 3508579,
+          "projectionTicks": 7077503,
+          "presentationBytes": 7471448,
+          "projectionBytes": 13820960
+        },
+        {
+          "presentationTicks": 3596665,
+          "projectionTicks": 6985379,
+          "presentationBytes": 7471280,
+          "projectionBytes": 13813872
+        }
+      ]
+    }
+  ],
+  "inventory_component": {
+    "samples": [
+      {
+        "legacyTicks": 277625,
+        "legacyBytes": 420000,
+        "repeatedTicks": 201959,
+        "repeatedBytes": 172800
+      },
+      {
+        "legacyTicks": 273417,
+        "legacyBytes": 420000,
+        "repeatedTicks": 200708,
+        "repeatedBytes": 172800
+      },
+      {
+        "legacyTicks": 1766375,
+        "legacyBytes": 420784,
+        "repeatedTicks": 205708,
+        "repeatedBytes": 172800
+      },
+      {
+        "legacyTicks": 274167,
+        "legacyBytes": 420000,
+        "repeatedTicks": 201625,
+        "repeatedBytes": 172800
+      },
+      {
+        "legacyTicks": 272125,
+        "legacyBytes": 420000,
+        "repeatedTicks": 200459,
+        "repeatedBytes": 172800
+      },
+      {
+        "legacyTicks": 274708,
+        "legacyBytes": 420000,
+        "repeatedTicks": 201584,
+        "repeatedBytes": 172800
+      },
+      {
+        "legacyTicks": 276750,
+        "legacyBytes": 420000,
+        "repeatedTicks": 200584,
+        "repeatedBytes": 172800
+      },
+      {
+        "legacyTicks": 271292,
+        "legacyBytes": 420000,
+        "repeatedTicks": 202458,
+        "repeatedBytes": 172800
+      },
+      {
+        "legacyTicks": 271084,
+        "legacyBytes": 420000,
+        "repeatedTicks": 199500,
+        "repeatedBytes": 172800
+      }
+    ],
+    "resolution": 1000000000,
+    "iterations": 100
+  },
+  "wire_semantics_equal_after_normalizing_opaque_ids_and_producer_identity": [
+    "default",
+    "policy_wire_v1"
+  ],
+  "same_decision_get_state_reuses_publication": [
+    "default",
+    "policy_wire_v1"
+  ],
+  "next_hp_decision_recalculates_warning": [
+    "default",
+    "policy_wire_v1"
+  ],
+  "native_event_boundary_checks": "same_key=true locked=true exact_lethal=true relic_fallback=true hidden_branch=false"
+}

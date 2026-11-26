@@ -1,0 +1,812 @@
+{
+  "game_build": "24724944",
+  "original_mvid": "57785517-0b16-42b9-8b36-bad6fb28384b",
+  "hook_count": 67,
+  "hook_sites": 102,
+  "distinct_hook_outer_types": 52,
+  "model_mock_type_references": 70,
+  "mock_reference_owners": [
+    {
+      "owner": "MegaCrit.Sts2.Core.Models.AbstractModelSubtypes",
+      "refs": 47
+    },
+    {
+      "owner": "MegaCrit.Sts2.Core.Models.CardPools.DeprivedCardPool",
+      "refs": 13
+    },
+    {
+      "owner": "MegaCrit.Sts2.Core.Models.Encounters.Mocks.MockArtifactEncounter",
+      "refs": 2
+    },
+    {
+      "owner": "MegaCrit.Sts2.Core.Models.Encounters.Mocks.MockAttackAndSummonEncounter",
+      "refs": 2
+    },
+    {
+      "owner": "MegaCrit.Sts2.Core.Models.Encounters.Mocks.MockPlatingEncounter",
+      "refs": 4
+    },
+    {
+      "owner": "MegaCrit.Sts2.Core.Models.PotionPools.MockPotionPool",
+      "refs": 1
+    },
+    {
+      "owner": "MegaCrit.Sts2.Core.Models.Powers.Mocks.MockTemporaryStrengthLossPower",
+      "refs": 1
+    }
+  ],
+  "hooks": {
+    "ModifyAttackHitCount": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.Builders.AttackCommand",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.Builders.AttackCommand/<Execute>d__90::MoveNext()",
+        "offset": 308
+      }
+    ],
+    "ModifyBlock": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.CreatureCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.CreatureCmd/<GainBlock>d__18::MoveNext()",
+        "offset": 296
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Localization.DynamicVars.BlockVar",
+        "method": "System.Void MegaCrit.Sts2.Core.Localization.DynamicVars.BlockVar::UpdateCardPreview(MegaCrit.Sts2.Core.Models.CardModel,MegaCrit.Sts2.Core.Entities.Cards.CardPreviewMode,MegaCrit.Sts2.Core.Entities.Creatures.Creature,System.Boolean)",
+        "offset": 97
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Localization.DynamicVars.CalculatedBlockVar",
+        "method": "System.Void MegaCrit.Sts2.Core.Localization.DynamicVars.CalculatedBlockVar::UpdateCardPreview(MegaCrit.Sts2.Core.Models.CardModel,MegaCrit.Sts2.Core.Entities.Cards.CardPreviewMode,MegaCrit.Sts2.Core.Entities.Creatures.Creature,System.Boolean)",
+        "offset": 121
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.Cards.Glitterstream",
+        "method": "System.Void MegaCrit.Sts2.Core.Models.Cards.Glitterstream/<OnPlay>d__6::MoveNext()",
+        "offset": 218
+      }
+    ],
+    "ModifyCardBeingAddedToDeck": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.CardCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.CardCmd/<Transform>d__13::MoveNext()",
+        "offset": 803
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.CardPileCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.CardPileCmd/<Add>d__10::MoveNext()",
+        "offset": 1384
+      }
+    ],
+    "ModifyCardPlayCount": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.CardModel",
+        "method": "System.Void MegaCrit.Sts2.Core.Models.CardModel/<GeneratePlayCount>d__340::MoveNext()",
+        "offset": 53
+      }
+    ],
+    "ModifyCardPlayResultLocation": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.CardModel",
+        "method": "System.Void MegaCrit.Sts2.Core.Models.CardModel/<OnPlayWrapper>d__339::MoveNext()",
+        "offset": 627
+      }
+    ],
+    "ModifyCardRewardAlternatives": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.CardRewardAlternatives.CardRewardAlternative",
+        "method": "System.Collections.Generic.IReadOnlyList`1<MegaCrit.Sts2.Core.Entities.CardRewardAlternatives.CardRewardAlternative> MegaCrit.Sts2.Core.Entities.CardRewardAlternatives.CardRewardAlternative::Generate(MegaCrit.Sts2.Core.Rewards.CardReward)",
+        "offset": 125
+      }
+    ],
+    "ModifyCardRewardCreationOptions": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Factories.CardFactory",
+        "method": "MegaCrit.Sts2.Core.Models.CardModel MegaCrit.Sts2.Core.Factories.CardFactory::CreateForReward(MegaCrit.Sts2.Core.Entities.Players.Player,System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.Models.CardModel>,MegaCrit.Sts2.Core.Runs.CardCreationOptions)",
+        "offset": 14
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.Relics.ScrollBoxes",
+        "method": "System.Collections.Generic.List`1<System.Collections.Generic.IReadOnlyList`1<MegaCrit.Sts2.Core.Models.CardModel>> MegaCrit.Sts2.Core.Models.Relics.ScrollBoxes::GenerateRandomBundles(MegaCrit.Sts2.Core.Entities.Players.Player)",
+        "offset": 104
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.Relics.ScrollBoxes",
+        "method": "System.Collections.Generic.List`1<System.Collections.Generic.IReadOnlyList`1<MegaCrit.Sts2.Core.Models.CardModel>> MegaCrit.Sts2.Core.Models.Relics.ScrollBoxes::GenerateRandomBundles(MegaCrit.Sts2.Core.Entities.Players.Player)",
+        "offset": 170
+      }
+    ],
+    "ModifyCardRewardUpgradeOdds": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Factories.CardFactory",
+        "method": "System.Void MegaCrit.Sts2.Core.Factories.CardFactory::RollForUpgrade(MegaCrit.Sts2.Core.Entities.Players.Player,MegaCrit.Sts2.Core.Models.CardModel,System.Decimal,MegaCrit.Sts2.Core.Random.Rng)",
+        "offset": 81
+      }
+    ],
+    "ModifyDamage": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.CreatureCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.CreatureCmd/<Damage>d__12::MoveNext()",
+        "offset": 422
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Localization.DynamicVars.CalculatedDamageVar",
+        "method": "System.Void MegaCrit.Sts2.Core.Localization.DynamicVars.CalculatedDamageVar::UpdateCardPreview(MegaCrit.Sts2.Core.Models.CardModel,MegaCrit.Sts2.Core.Entities.Cards.CardPreviewMode,MegaCrit.Sts2.Core.Entities.Creatures.Creature,System.Boolean)",
+        "offset": 197
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Localization.DynamicVars.DamageVar",
+        "method": "System.Void MegaCrit.Sts2.Core.Localization.DynamicVars.DamageVar::UpdateCardPreview(MegaCrit.Sts2.Core.Models.CardModel,MegaCrit.Sts2.Core.Entities.Cards.CardPreviewMode,MegaCrit.Sts2.Core.Entities.Creatures.Creature,System.Boolean)",
+        "offset": 124
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Localization.DynamicVars.OstyDamageVar",
+        "method": "System.Void MegaCrit.Sts2.Core.Localization.DynamicVars.OstyDamageVar::UpdateCardPreview(MegaCrit.Sts2.Core.Models.CardModel,MegaCrit.Sts2.Core.Entities.Cards.CardPreviewMode,MegaCrit.Sts2.Core.Entities.Creatures.Creature,System.Boolean)",
+        "offset": 146
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.Cards.Thrash",
+        "method": "System.Void MegaCrit.Sts2.Core.Models.Cards.Thrash/<OnPlay>d__9::MoveNext()",
+        "offset": 518
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.Powers.PoisonPower",
+        "method": "System.Int32 MegaCrit.Sts2.Core.Models.Powers.PoisonPower::CalculateTotalDamageNextTurn()",
+        "offset": 87
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.MonsterMoves.Intents.AttackIntent",
+        "method": "System.Int32 MegaCrit.Sts2.Core.MonsterMoves.Intents.AttackIntent::GetSingleDamage(System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.Entities.Creatures.Creature>,MegaCrit.Sts2.Core.Entities.Creatures.Creature)",
+        "offset": 70
+      }
+    ],
+    "ModifyEnergyCostInCombat": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.Cards.CardEnergyCost",
+        "method": "System.Int32 MegaCrit.Sts2.Core.Entities.Cards.CardEnergyCost::GetWithModifiers(MegaCrit.Sts2.Core.Entities.Cards.CostModifiers)",
+        "offset": 172
+      }
+    ],
+    "ModifyEnergyGain": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.PlayerCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.PlayerCmd/<GainEnergy>d__3::MoveNext()",
+        "offset": 86
+      }
+    ],
+    "ModifyExtraRestSiteHealText": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.RestSite.HealRestSiteOption",
+        "method": "MegaCrit.Sts2.Core.Localization.LocString MegaCrit.Sts2.Core.Entities.RestSite.HealRestSiteOption::get_Description()",
+        "offset": 107
+      }
+    ],
+    "ModifyGeneratedMap": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Runs.RunManager",
+        "method": "System.Void MegaCrit.Sts2.Core.Runs.RunManager/<GenerateMap>d__188::MoveNext()",
+        "offset": 349
+      }
+    ],
+    "ModifyGeneratedMapLate": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Hooks.Hook",
+        "method": "MegaCrit.Sts2.Core.Map.ActMap MegaCrit.Sts2.Core.Hooks.Hook::ModifyGeneratedMap(MegaCrit.Sts2.Core.Runs.IRunState,MegaCrit.Sts2.Core.Map.ActMap,System.Int32)",
+        "offset": 62
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Runs.RunManager",
+        "method": "System.Void MegaCrit.Sts2.Core.Runs.RunManager/<GenerateMap>d__188::MoveNext()",
+        "offset": 176
+      }
+    ],
+    "ModifyGoldGained": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.PlayerCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.PlayerCmd/<GainGold>d__9::MoveNext()",
+        "offset": 74
+      }
+    ],
+    "ModifyHandDraw": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Combat.CombatManager",
+        "method": "System.Void MegaCrit.Sts2.Core.Combat.CombatManager/<SetupPlayerTurn>d__102::MoveNext()",
+        "offset": 497
+      }
+    ],
+    "ModifyHpLost": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.CreatureCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.CreatureCmd/<Damage>d__12::MoveNext()",
+        "offset": 825
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.CreatureCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.CreatureCmd/<Damage>d__12::MoveNext()",
+        "offset": 1060
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.CreatureCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.CreatureCmd/<Damage>d__12::MoveNext()",
+        "offset": 1493
+      }
+    ],
+    "ModifyKeywordsInCombat": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.CardModel",
+        "method": "System.Collections.Generic.IReadOnlySet`1<MegaCrit.Sts2.Core.Entities.Cards.CardKeyword> MegaCrit.Sts2.Core.Models.CardModel::GetKeywordsWithSources(MegaCrit.Sts2.Core.Entities.Cards.KeywordSources)",
+        "offset": 163
+      }
+    ],
+    "ModifyMaxEnergy": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.Players.PlayerCombatState",
+        "method": "System.Int32 MegaCrit.Sts2.Core.Entities.Players.PlayerCombatState::get_MaxEnergy()",
+        "offset": 38
+      }
+    ],
+    "ModifyMerchantCardCreationResults": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.Merchant.MerchantCardEntry",
+        "method": "System.Void MegaCrit.Sts2.Core.Entities.Merchant.MerchantCardEntry::Populate()",
+        "offset": 246
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.Merchant.MerchantCardEntry",
+        "method": "System.Void MegaCrit.Sts2.Core.Entities.Merchant.MerchantCardEntry::UpdateEntry()",
+        "offset": 64
+      }
+    ],
+    "ModifyMerchantCardPool": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Factories.CardFactory",
+        "method": "MegaCrit.Sts2.Core.Entities.Cards.CardCreationResult MegaCrit.Sts2.Core.Factories.CardFactory::CreateForMerchant(MegaCrit.Sts2.Core.Entities.Players.Player,System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.Models.CardModel>,MegaCrit.Sts2.Core.Entities.Cards.CardRarity)",
+        "offset": 14
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Factories.CardFactory",
+        "method": "MegaCrit.Sts2.Core.Entities.Cards.CardCreationResult MegaCrit.Sts2.Core.Factories.CardFactory::CreateForMerchant(MegaCrit.Sts2.Core.Entities.Players.Player,System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.Models.CardModel>,MegaCrit.Sts2.Core.Entities.Cards.CardType)",
+        "offset": 45
+      }
+    ],
+    "ModifyMerchantCardRarity": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Factories.CardFactory",
+        "method": "MegaCrit.Sts2.Core.Entities.Cards.CardCreationResult MegaCrit.Sts2.Core.Factories.CardFactory::CreateForMerchant(MegaCrit.Sts2.Core.Entities.Players.Player,System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.Models.CardModel>,MegaCrit.Sts2.Core.Entities.Cards.CardRarity)",
+        "offset": 90
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Factories.CardFactory",
+        "method": "MegaCrit.Sts2.Core.Entities.Cards.CardCreationResult MegaCrit.Sts2.Core.Factories.CardFactory::CreateForMerchant(MegaCrit.Sts2.Core.Entities.Players.Player,System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.Models.CardModel>,MegaCrit.Sts2.Core.Entities.Cards.CardType)",
+        "offset": 141
+      }
+    ],
+    "ModifyMerchantPrice": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.Merchant.MerchantEntry",
+        "method": "System.Int32 MegaCrit.Sts2.Core.Entities.Merchant.MerchantEntry::get_Cost()",
+        "offset": 64
+      }
+    ],
+    "ModifyNextEvent": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.ActModel",
+        "method": "MegaCrit.Sts2.Core.Models.EventModel MegaCrit.Sts2.Core.Models.ActModel::PullNextEvent(MegaCrit.Sts2.Core.Runs.RunState)",
+        "offset": 24
+      }
+    ],
+    "ModifyOddsIncreaseForUnrolledRoomType": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Odds.UnknownMapPointOdds",
+        "method": "MegaCrit.Sts2.Core.Rooms.RoomType MegaCrit.Sts2.Core.Odds.UnknownMapPointOdds::Roll(System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.Rooms.RoomType>,MegaCrit.Sts2.Core.Runs.IRunState)",
+        "offset": 372
+      }
+    ],
+    "ModifyOrbPassiveTriggerCount": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.OrbModel",
+        "method": "System.Void MegaCrit.Sts2.Core.Models.OrbModel/<TriggerPassive>d__74::MoveNext()",
+        "offset": 57
+      }
+    ],
+    "ModifyOrbValue": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.OrbModel",
+        "method": "System.Decimal MegaCrit.Sts2.Core.Models.OrbModel::ModifyOrbValue(System.Decimal)",
+        "offset": 18
+      }
+    ],
+    "ModifyPowerAmountGiven": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.PowerCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.PowerCmd/<Apply>d__2::MoveNext()",
+        "offset": 525
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.PowerCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.PowerCmd/<ModifyAmount>d__6::MoveNext()",
+        "offset": 315
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar`1",
+        "method": "System.Void MegaCrit.Sts2.Core.Localization.DynamicVars.PowerVar`1::UpdateCardPreview(MegaCrit.Sts2.Core.Models.CardModel,MegaCrit.Sts2.Core.Entities.Cards.CardPreviewMode,MegaCrit.Sts2.Core.Entities.Creatures.Creature,System.Boolean)",
+        "offset": 43
+      }
+    ],
+    "ModifyPowerAmountReceived": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.PowerCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.PowerCmd/<Apply>d__2::MoveNext()",
+        "offset": 572
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.PowerCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.PowerCmd/<ModifyAmount>d__6::MoveNext()",
+        "offset": 362
+      }
+    ],
+    "ModifyRestSiteHealAmount": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.RestSite.HealRestSiteOption",
+        "method": "System.Decimal MegaCrit.Sts2.Core.Entities.RestSite.HealRestSiteOption::GetHealAmount(MegaCrit.Sts2.Core.Entities.Players.Player)",
+        "offset": 23
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.RestSite.MendRestSiteOption",
+        "method": "System.Decimal MegaCrit.Sts2.Core.Entities.RestSite.MendRestSiteOption::GetHealAmount(MegaCrit.Sts2.Core.Entities.Players.Player)",
+        "offset": 23
+      }
+    ],
+    "ModifyRestSiteHealRewards": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.RestSite.HealRestSiteOption",
+        "method": "System.Void MegaCrit.Sts2.Core.Entities.RestSite.HealRestSiteOption/<ExecuteRestSiteHeal>d__13::MoveNext()",
+        "offset": 281
+      }
+    ],
+    "ModifyRestSiteOptions": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.RestSite.RestSiteOption",
+        "method": "System.Collections.Generic.List`1<MegaCrit.Sts2.Core.Entities.RestSite.RestSiteOption> MegaCrit.Sts2.Core.Entities.RestSite.RestSiteOption::Generate(MegaCrit.Sts2.Core.Entities.Players.Player)",
+        "offset": 124
+      }
+    ],
+    "ModifyRewards": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Rewards.RewardsSet",
+        "method": "System.Void MegaCrit.Sts2.Core.Rewards.RewardsSet/<GenerateWithoutOffering>d__32::MoveNext()",
+        "offset": 134
+      }
+    ],
+    "ModifyShuffleOrder": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.CardPileCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.CardPileCmd/<Shuffle>d__22::MoveNext()",
+        "offset": 214
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.Cards.CardPile",
+        "method": "System.Void MegaCrit.Sts2.Core.Entities.Cards.CardPile::RandomizeOrderInternal(MegaCrit.Sts2.Core.Entities.Players.Player,MegaCrit.Sts2.Core.Random.Rng,MegaCrit.Sts2.Core.Combat.CombatState)",
+        "offset": 43
+      }
+    ],
+    "ModifyStarCost": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.CardModel",
+        "method": "System.Int32 MegaCrit.Sts2.Core.Models.CardModel::GetStarCostWithModifiers()",
+        "offset": 75
+      }
+    ],
+    "ModifySummonAmount": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.OstyCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.OstyCmd/<Summon>d__0::MoveNext()",
+        "offset": 126
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Localization.DynamicVars.SummonVar",
+        "method": "System.Void MegaCrit.Sts2.Core.Localization.DynamicVars.SummonVar::UpdateCardPreview(MegaCrit.Sts2.Core.Models.CardModel,MegaCrit.Sts2.Core.Entities.Cards.CardPreviewMode,MegaCrit.Sts2.Core.Entities.Creatures.Creature,System.Boolean)",
+        "offset": 25
+      }
+    ],
+    "ModifyUnblockedDamageTarget": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.CreatureCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.CreatureCmd/<Damage>d__12::MoveNext()",
+        "offset": 985
+      }
+    ],
+    "ModifyUnknownMapPointRoomTypes": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Odds.UnknownMapPointOdds",
+        "method": "MegaCrit.Sts2.Core.Rooms.RoomType MegaCrit.Sts2.Core.Odds.UnknownMapPointOdds::Roll(System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.Rooms.RoomType>,MegaCrit.Sts2.Core.Runs.IRunState)",
+        "offset": 138
+      }
+    ],
+    "ModifyXValue": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.CardModel",
+        "method": "System.Int32 MegaCrit.Sts2.Core.Models.CardModel::ResolveEnergyXValue()",
+        "offset": 42
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.CardModel",
+        "method": "System.Int32 MegaCrit.Sts2.Core.Models.CardModel::ResolveStarXValue()",
+        "offset": 32
+      }
+    ],
+    "ShouldAddToDeck": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.CardPileCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.CardPileCmd/<Add>d__10::MoveNext()",
+        "offset": 787
+      }
+    ],
+    "ShouldAfflict": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.CardCmd",
+        "method": "System.Threading.Tasks.Task`1<MegaCrit.Sts2.Core.Models.AfflictionModel> MegaCrit.Sts2.Core.Commands.CardCmd::Afflict(MegaCrit.Sts2.Core.Models.AfflictionModel,MegaCrit.Sts2.Core.Models.CardModel,System.Decimal)",
+        "offset": 76
+      }
+    ],
+    "ShouldAllowAncient": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.AncientEventModel",
+        "method": "MegaCrit.Sts2.Core.Localization.LocString MegaCrit.Sts2.Core.Models.AncientEventModel::get_InitialDescription()",
+        "offset": 30
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.AncientEventModel",
+        "method": "System.Collections.Generic.IReadOnlyList`1<MegaCrit.Sts2.Core.Events.EventOption> MegaCrit.Sts2.Core.Models.AncientEventModel::GenerateInitialOptionsWrapper()",
+        "offset": 18
+      }
+    ],
+    "ShouldAllowFreeTravel": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Map.MapTravel",
+        "method": "System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.Map.MapPoint> MegaCrit.Sts2.Core.Map.MapTravel::GetTravelablePointsFrom(MegaCrit.Sts2.Core.Runs.IRunState,MegaCrit.Sts2.Core.Map.MapPoint)",
+        "offset": 1
+      }
+    ],
+    "ShouldAllowHitting": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.Creatures.Creature",
+        "method": "System.Boolean MegaCrit.Sts2.Core.Entities.Creatures.Creature::get_CanReceivePowers()",
+        "offset": 17
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.Creatures.Creature",
+        "method": "System.Boolean MegaCrit.Sts2.Core.Entities.Creatures.Creature::get_IsHittable()",
+        "offset": 17
+      }
+    ],
+    "ShouldAllowMerchantCardRemoval": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Nodes.Screens.Shops.NMerchantCardRemoval",
+        "method": "System.Void MegaCrit.Sts2.Core.Nodes.Screens.Shops.NMerchantCardRemoval::FillSlot(MegaCrit.Sts2.Core.Entities.Merchant.MerchantCardRemovalEntry)",
+        "offset": 94
+      }
+    ],
+    "ShouldAllowSelectingMoreCardRewards": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Rewards.CardReward",
+        "method": "System.Void MegaCrit.Sts2.Core.Rewards.CardReward/<OnSelect>d__49::MoveNext()",
+        "offset": 851
+      }
+    ],
+    "ShouldAllowTargeting": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Nodes.Combat.NTargetManager",
+        "method": "System.Void MegaCrit.Sts2.Core.Nodes.Combat.NTargetManager::OnCreatureHovered(MegaCrit.Sts2.Core.Nodes.Combat.NCreature)",
+        "offset": 19
+      }
+    ],
+    "ShouldClearBlock": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.Creatures.Creature",
+        "method": "System.Void MegaCrit.Sts2.Core.Entities.Creatures.Creature/<ClearBlock>d__141::MoveNext()",
+        "offset": 26
+      }
+    ],
+    "ShouldCreatureBeRemovedFromCombatAfterDeath": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.CreatureCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.CreatureCmd/<KillWithoutCheckingWinCondition>d__15::MoveNext()",
+        "offset": 804
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.Players.PlayerCombatState",
+        "method": "System.Void MegaCrit.Sts2.Core.Entities.Players.PlayerCombatState::OnPetDied(MegaCrit.Sts2.Core.Entities.Creatures.Creature)",
+        "offset": 43
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.MonsterModel",
+        "method": "System.Void MegaCrit.Sts2.Core.Models.MonsterModel/<PerformMove>d__105::MoveNext()",
+        "offset": 447
+      }
+    ],
+    "ShouldDie": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.CreatureCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.CreatureCmd/<KillWithoutCheckingWinCondition>d__15::MoveNext()",
+        "offset": 757
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.Powers.DoomPower",
+        "method": "System.Void MegaCrit.Sts2.Core.Models.Powers.DoomPower/<PlayVfx>d__11::MoveNext()",
+        "offset": 129
+      }
+    ],
+    "ShouldDisableRemainingRestSiteOptions": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Multiplayer.Game.RestSiteSynchronizer",
+        "method": "System.Void MegaCrit.Sts2.Core.Multiplayer.Game.RestSiteSynchronizer/<ChooseOption>d__31::MoveNext()",
+        "offset": 795
+      }
+    ],
+    "ShouldDraw": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.CardPileCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.CardPileCmd/<DrawInternal>d__21::MoveNext()",
+        "offset": 82
+      }
+    ],
+    "ShouldEtherealTrigger": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Combat.CombatManager",
+        "method": "System.Void MegaCrit.Sts2.Core.Combat.CombatManager/<DoTurnEnd>d__131::MoveNext()",
+        "offset": 290
+      }
+    ],
+    "ShouldFlush": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Combat.CombatManager",
+        "method": "System.Void MegaCrit.Sts2.Core.Combat.CombatManager/<FlushPlayerHand>d__140::MoveNext()",
+        "offset": 176
+      }
+    ],
+    "ShouldForcePotionReward": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Odds.PotionRewardOdds",
+        "method": "System.Boolean MegaCrit.Sts2.Core.Odds.PotionRewardOdds::Roll(MegaCrit.Sts2.Core.Entities.Players.Player,MegaCrit.Sts2.Core.Rooms.RoomType)",
+        "offset": 15
+      }
+    ],
+    "ShouldGainStars": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.PlayerCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.PlayerCmd/<GainStars>d__6::MoveNext()",
+        "offset": 58
+      }
+    ],
+    "ShouldGenerateTreasure": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Multiplayer.Game.OneOffSynchronizer",
+        "method": "System.Void MegaCrit.Sts2.Core.Multiplayer.Game.OneOffSynchronizer/<DoTreasureRoomRewards>d__13::MoveNext()",
+        "offset": 44
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Multiplayer.Game.TreasureRoomRelicSynchronizer",
+        "method": "System.Void MegaCrit.Sts2.Core.Multiplayer.Game.TreasureRoomRelicSynchronizer::BeginRelicPicking()",
+        "offset": 106
+      }
+    ],
+    "ShouldPayExcessEnergyCostWithStars": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.Players.PlayerCombatState",
+        "method": "System.Boolean MegaCrit.Sts2.Core.Entities.Players.PlayerCombatState::HasEnoughResourcesFor(MegaCrit.Sts2.Core.Models.CardModel,MegaCrit.Sts2.Core.Entities.Cards.UnplayableReason&)",
+        "offset": 61
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.CardModel",
+        "method": "System.Void MegaCrit.Sts2.Core.Models.CardModel/<SpendResources>d__336::MoveNext()",
+        "offset": 100
+      }
+    ],
+    "ShouldPlay": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.CardCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.CardCmd/<AutoPlay>d__0::MoveNext()",
+        "offset": 336
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Models.CardModel",
+        "method": "System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay(MegaCrit.Sts2.Core.Entities.Cards.UnplayableReason&,MegaCrit.Sts2.Core.Models.AbstractModel&)",
+        "offset": 170
+      }
+    ],
+    "ShouldPlayerResetEnergy": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Combat.CombatManager",
+        "method": "System.Void MegaCrit.Sts2.Core.Combat.CombatManager/<SetupPlayerTurn>d__102::MoveNext()",
+        "offset": 167
+      }
+    ],
+    "ShouldPowerBeRemovedOnDeath": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.Creatures.Creature",
+        "method": "System.Boolean MegaCrit.Sts2.Core.Entities.Creatures.Creature/<>c::<RemoveAllPowersAfterDeath>b__136_0(MegaCrit.Sts2.Core.Models.PowerModel)",
+        "offset": 9
+      }
+    ],
+    "ShouldProceedToNextMapPoint": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen",
+        "method": "System.Void MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen::SetTravelEnabled(System.Boolean)",
+        "offset": 10
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Nodes.Screens.NRewardsScreen",
+        "method": "System.Void MegaCrit.Sts2.Core.Nodes.Screens.NRewardsScreen::TryEnableProceedButton()",
+        "offset": 37
+      }
+    ],
+    "ShouldProcurePotion": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Commands.PotionCmd",
+        "method": "System.Void MegaCrit.Sts2.Core.Commands.PotionCmd/<TryToProcure>d__1::MoveNext()",
+        "offset": 63
+      }
+    ],
+    "ShouldRefillMerchantEntry": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Entities.Merchant.MerchantEntry",
+        "method": "System.Void MegaCrit.Sts2.Core.Entities.Merchant.MerchantEntry/<OnTryPurchaseWrapper>d__23::MoveNext()",
+        "offset": 264
+      }
+    ],
+    "ShouldStopCombatFromEnding": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Combat.CombatManager",
+        "method": "System.Boolean MegaCrit.Sts2.Core.Combat.CombatManager::IsCombatEnding(MegaCrit.Sts2.Core.Combat.CombatTurnState)",
+        "offset": 83
+      }
+    ],
+    "ShouldTakeExtraTurn": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Combat.CombatManager",
+        "method": "System.Void MegaCrit.Sts2.Core.Combat.CombatManager/<SwitchFromPlayerToEnemySide>d__141::MoveNext()",
+        "offset": 137
+      }
+    ],
+    "TryModifyCardRewardOptions": [
+      {
+        "owner": "MegaCrit.Sts2.Core.Factories.CardFactory",
+        "method": "System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.Entities.Cards.CardCreationResult> MegaCrit.Sts2.Core.Factories.CardFactory::CreateForReward(MegaCrit.Sts2.Core.Entities.Players.Player,System.Int32,MegaCrit.Sts2.Core.Runs.CardCreationOptions)",
+        "offset": 157
+      },
+      {
+        "owner": "MegaCrit.Sts2.Core.Rewards.CardReward",
+        "method": "System.Void MegaCrit.Sts2.Core.Rewards.CardReward::Populate()",
+        "offset": 65
+      }
+    ]
+  },
+  "registry_routes": [
+    {
+      "symbol": "get_All",
+      "owner": "MegaCrit.Sts2.Core.Multiplayer.Serialization.ModelIdSerializationCache",
+      "method": "System.Void MegaCrit.Sts2.Core.Multiplayer.Serialization.ModelIdSerializationCache::Init()",
+      "offset": 17
+    },
+    {
+      "symbol": "get_AllPotions",
+      "owner": "MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.PotionConsoleCmd",
+      "method": "MegaCrit.Sts2.Core.DevConsole.CmdResult MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.PotionConsoleCmd::Process(MegaCrit.Sts2.Core.Entities.Players.Player,System.String[])",
+      "offset": 73
+    },
+    {
+      "symbol": "get_AllPotions",
+      "owner": "MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.PotionConsoleCmd",
+      "method": "MegaCrit.Sts2.Core.DevConsole.CompletionResult MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.PotionConsoleCmd::GetArgumentCompletions(MegaCrit.Sts2.Core.Entities.Players.Player,System.String[])",
+      "offset": 6
+    },
+    {
+      "symbol": "get_AllPotions",
+      "owner": "MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.UnlockConsoleCmd",
+      "method": "System.Collections.Generic.IEnumerable`1<System.String> MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.UnlockConsoleCmd/<>c::<.cctor>b__23_10()",
+      "offset": 0
+    },
+    {
+      "symbol": "get_AllPotions",
+      "owner": "MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.UnlockConsoleCmd",
+      "method": "System.Void MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.UnlockConsoleCmd::UnlockPotions(System.Collections.Generic.List`1<System.String>)",
+      "offset": 47
+    },
+    {
+      "symbol": "get_AllPotions",
+      "owner": "MegaCrit.Sts2.Core.Models.ModelDb",
+      "method": "System.Void MegaCrit.Sts2.Core.Models.ModelDb::Preload()",
+      "offset": 30
+    },
+    {
+      "symbol": "get_AllPotions",
+      "owner": "MegaCrit.Sts2.Core.Nodes.Screens.PotionLab.NPotionLabCategory",
+      "method": "System.Void MegaCrit.Sts2.Core.Nodes.Screens.PotionLab.NPotionLabCategory::LoadPotions(MegaCrit.Sts2.Core.Entities.Potions.PotionRarity,MegaCrit.Sts2.Core.Localization.LocString,System.Collections.Generic.HashSet`1<MegaCrit.Sts2.Core.Models.PotionModel>,MegaCrit.Sts2.Core.Unlocks.UnlockState,System.Collections.Generic.HashSet`1<MegaCrit.Sts2.Core.Models.PotionModel>,System.Nullable`1<MegaCrit.Sts2.Core.Entities.Potions.PotionRarity>)",
+      "offset": 38
+    },
+    {
+      "symbol": "get_AllPotions",
+      "owner": "MegaCrit.Sts2.Core.Nodes.Screens.StatsScreen.NGeneralStatsGrid",
+      "method": "System.Void MegaCrit.Sts2.Core.Nodes.Screens.StatsScreen.NGeneralStatsGrid::LoadStats()",
+      "offset": 1215
+    },
+    {
+      "symbol": "get_AllPowers",
+      "owner": "MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.ArtConsoleCmd",
+      "method": "MegaCrit.Sts2.Core.DevConsole.CmdResult MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.ArtConsoleCmd::Process(MegaCrit.Sts2.Core.Entities.Players.Player,System.String[])",
+      "offset": 544
+    },
+    {
+      "symbol": "get_AllPowers",
+      "owner": "MegaCrit.Sts2.Core.Models.ModelDb",
+      "method": "System.Void MegaCrit.Sts2.Core.Models.ModelDb::Preload()",
+      "offset": 149
+    },
+    {
+      "symbol": "get_DebugAfflictions",
+      "owner": "MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.AfflictConsoleCmd",
+      "method": "MegaCrit.Sts2.Core.DevConsole.CompletionResult MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.AfflictConsoleCmd::GetArgumentCompletions(MegaCrit.Sts2.Core.Entities.Players.Player,System.String[])",
+      "offset": 6
+    },
+    {
+      "symbol": "get_DebugAfflictions",
+      "owner": "MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.ArtConsoleCmd",
+      "method": "MegaCrit.Sts2.Core.DevConsole.CmdResult MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.ArtConsoleCmd::Process(MegaCrit.Sts2.Core.Entities.Players.Player,System.String[])",
+      "offset": 162
+    },
+    {
+      "symbol": "get_DebugEnchantments",
+      "owner": "MegaCrit.Sts2.Core.Assets.PreloadManager",
+      "method": "System.Collections.Generic.IEnumerable`1<System.String> MegaCrit.Sts2.Core.Assets.PreloadManager::GetRunAssetPaths(System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.Models.CharacterModel>,System.Boolean)",
+      "offset": 261
+    },
+    {
+      "symbol": "get_DebugEnchantments",
+      "owner": "MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.ArtConsoleCmd",
+      "method": "MegaCrit.Sts2.Core.DevConsole.CmdResult MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.ArtConsoleCmd::Process(MegaCrit.Sts2.Core.Entities.Players.Player,System.String[])",
+      "offset": 433
+    },
+    {
+      "symbol": "get_DebugEnchantments",
+      "owner": "MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.EnchantConsoleCmd",
+      "method": "MegaCrit.Sts2.Core.DevConsole.CompletionResult MegaCrit.Sts2.Core.DevConsole.ConsoleCommands.EnchantConsoleCmd::GetArgumentCompletions(MegaCrit.Sts2.Core.Entities.Players.Player,System.String[])",
+      "offset": 6
+    },
+    {
+      "symbol": "GetSubtypesInMods",
+      "owner": "MegaCrit.Sts2.Core.DevConsole.DevConsole",
+      "method": "System.Void MegaCrit.Sts2.Core.DevConsole.DevConsole::.ctor(System.Boolean)",
+      "offset": 75
+    },
+    {
+      "symbol": "GetSubtypesInMods",
+      "owner": "MegaCrit.Sts2.Core.GameActions.Multiplayer.ActionTypes",
+      "method": "System.Void MegaCrit.Sts2.Core.GameActions.Multiplayer.ActionTypes::Initialize()",
+      "offset": 17
+    },
+    {
+      "symbol": "GetSubtypesInMods",
+      "owner": "MegaCrit.Sts2.Core.Helpers.ReflectionHelper",
+      "method": "System.Collections.Generic.IEnumerable`1<System.Type> MegaCrit.Sts2.Core.Helpers.ReflectionHelper::GetSubtypesInMods()",
+      "offset": 10
+    },
+    {
+      "symbol": "GetSubtypesInMods",
+      "owner": "MegaCrit.Sts2.Core.Models.ModelDb",
+      "method": "System.Type[] MegaCrit.Sts2.Core.Models.ModelDb::get_AllAbstractModelSubtypes()",
+      "offset": 67
+    },
+    {
+      "symbol": "GetSubtypesInMods",
+      "owner": "MegaCrit.Sts2.Core.Multiplayer.Serialization.MessageTypes",
+      "method": "System.Void MegaCrit.Sts2.Core.Multiplayer.Serialization.MessageTypes::Initialize()",
+      "offset": 17
+    },
+    {
+      "symbol": "Init",
+      "owner": "MegaCrit.Sts2.Core.Helpers.OneTimeInitialization",
+      "method": "System.Void MegaCrit.Sts2.Core.Helpers.OneTimeInitialization::ExecuteEssential()",
+      "offset": 111
+    }
+  ]
+}

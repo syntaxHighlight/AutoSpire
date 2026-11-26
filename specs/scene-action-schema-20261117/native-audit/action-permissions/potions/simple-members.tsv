@@ -1,0 +1,5 @@
+model	full_type	lifecycle	registered_model	remaining_obligation
+POTION.BLOCK_POTION	MegaCrit.Sts2.Core.Models.Potions.BlockPotion	explained	unresolved	Held primary text; other holder windows outside proven combat/map scopes.
+POTION.ENERGY_POTION	MegaCrit.Sts2.Core.Models.Potions.EnergyPotion	explained	unresolved	Held primary Energy glyphs; other holder windows outside proven combat/map scopes.
+POTION.FRUIT_JUICE	MegaCrit.Sts2.Core.Models.Potions.FruitJuice	explained	unresolved	Held primary text and remaining holder windows. No native extra tips.
+POTION.MOCK_DISCARD_AND_ADD_SHIVS_POTION	MegaCrit.Sts2.Core.Models.Potions.Mocks.MockDiscardAndAddShivsPotion	out_of_scope	out_of_scope	No ordinary single-player slot or lab entry; account aggregate, injected/debug, and imported external save paths are separate.

@@ -1,0 +1,59 @@
+members	scope	effect or guard	entry and boundary
+BREAK,SUPPRESS,PROTECTOR,METEOR_SHOWER,QUADCAST	deck	ArchaicTooth.GetTranscendenceTransformedCard,AfterObtained	Orobas option requires an eligible actual starter copy, maps Bash, Neutralize, Unleash, Falling Star, Dualcast and transforms upon obtain
+CORRUPTION,WRAITH_FORM,FORBIDDEN_GRIMOIRE,THE_SEALED_THRONE,BIASED_COGNITION	deck	DustyTome.SetupForPlayer,AfterObtained	Darv option uses current character unlocked Ancient pool minus TranscendenceCards, then adds upgraded copy after obtain
+ABUNDANCE	deck	Dowsing.BeforeRoomEntered	Neow Dowsing Rod provides quest Dowsing, transforms held deck quest after five qualifying Unknown points
+APOTHEOSIS	deck	JewelryBox.AfterObtained	Nonupeipe relic option
+APPARITION	deck	DistinguishedCape.AfterObtained	Vakuu relic option and its curse liability
+BRIGHTEST_FLAME	deck	Storybook.AfterObtained	Tezcatara relic option
+BYRD_SWOOP	deck	Byrdpip.AfterObtained	HatchRestSiteOption.OnSelect obtains Byrdpip from held Byrdonis Egg
+ENLIGHTENMENT	deck	ZenWeaver.BreathingTechniques	Ordinary event option, disjoint from its other branch
+EXTERMINATE	deck	Bugslayer.Extermination	Hive event, selected option
+FEEDING_FRENZY	deck	EndlessConveyor.SeapunkSalad	Only when the actual rolled dish is selected
+MAD_SCIENCE	deck	TinkerTime.RiderChosen	Glory event, actual type and rider choices precede the deck addition
+MAUL	deck	Claws.CreateMaulFromOriginal,AfterObtained	Tanx relic and native deck-pick completion, same constructor can create a detached preview
+METAMORPHOSIS	deck	SpiritGrafter.LetItIn	Event option
+NEOWS_FURY	deck	NeowsTorment.AfterObtained	Neow positive option
+PECK,TORIC_TOUGHNESS	deck	WoodCarvings.Bird,Torus	Only the selected carving option supplies its card
+RELAX	deck	PaelsHorn.AfterObtained	Pael relic option
+SQUASH	deck	Bugslayer.Squash	Hive event, selected option
+WHISTLE	deck	TanxsWhistle.AfterObtained	Tanx relic option
+WISH	deck	SereTalon.AfterObtained	Vakuu relic option
+ASCENDERS_BANE	deck	AscensionManager.ApplyEffectsTo	Ascension configuration thresholds, independent from random curse draw
+BAD_LUCK	deck	Reflections.Shatter	Actual event option, not in modifier-eligible random curse subset
+CLUMSY,DEBT,DECAY,DOUBT,GUILTY,INJURY,NORMALITY,REGRET,SHAME,WRITHE	deck	DistinguishedCape.AfterObtained,NeowsBones.AfterObtained	Unlocked CurseCardPool and CanBeGeneratedByModifiers, chosen without replacement before deck additions
+CURSE_OF_THE_BELL	deck	CallingBell.AfterObtained	Darv option can obtain Calling Bell, direct curse
+ENTHRALLED	deck	BloodSoakedRose.AfterObtained	Vakuu option, direct curse
+FOLLY	deck	PreservedFog.AfterObtained	Vakuu option, direct curse
+GREED	deck	SunkenTreasury.SecondChest,CursedPearl.AfterObtained	Event or Neow option, direct curse
+POOR_SLEEP	deck	UnrestSite.Rest	Actual event option, direct curse
+SPORE_MIND	deck	LuminousChoir.ReachIntoTheFlesh	Actual event option, direct curse
+BYRDONIS_EGG	deck	ByrdonisNest.Take	Overgrowth event and its egg-removal hatch path
+DOWSING	deck	DowsingRod.AfterObtained	Neow offering
+LANTERN_KEY	deck	TheLanternKey.Fight	Hive event gates the later War Historian Repy option
+SPOILS_MAP	deck	TheLegendsWereTrue.NabTheMap	Shared event, map progress and eventual quest completion
+BECKON	combat_pile	SoulFysh.BeckonMove,GazeMove	Underdocks combat effect
+BURN	combat_pile	Overclock.OnPlay,MechaKnight.FlamethrowerMove,TestSubject.BurningGrowlMove	Generated into a combat pile
+DAZED	combat_pile	BoostAway.OnPlay,BlessedAntler.BeforeHandDraw,Chomper.ScreechMove	Combat generation from a card, a relic or an enemy move
+DEBRIS	combat_pile	CollisionCourse.OnPlay,CrashLanding.OnPlay	Generated during combat from the card effect
+FRANTIC_ESCAPE	combat_pile	TheInsatiable.LiquifyMove	Three copies enter draw and three enter discard during the encounter move
+INFECTION	combat_pile	PhrogParasite.InfectMove,Wriggler.WriggleMove	Enemy move adds a combat status
+SLIMED	combat_pile	GunkUp.OnPlay,LeafSlimeM.StickyShotMove,LeafSlimeS.GoopMove	Generated into a combat pile
+SOOT	combat_pile	BiiigHug.AfterShuffle	Tezcatara relic and combat shuffle
+TOXIC	combat_pile	Myte.ToxicMove	Enemy move adds a combat status
+VOID	combat_pile	Turbo.OnPlay	Combat generation paired with energy gain
+WITHER	combat_pile	Aeonglass.IncreasingIntensityMove,WitheringPresencePower.AfterCardPlayed	Aeonglass combat
+WOUND	combat_pile	FightThrough.OnPlay,Vantom.DismemberMove,PainfulStabsPower.AfterAttack	Generated into a combat pile
+FUEL	combat_pile	Compact.OnPlay	Card effect makes the token
+GIANT_ROCK	combat_pile	PrimalForce.OnPlay	Card effect makes the token
+LUMINESCE	combat_pile	RadiantPearl.BeforeHandDraw	Orobas relic and combat draw trigger
+MINION_DIVE_BOMB	combat_pile	Charge.OnPlay	Combat card choice and explicit replacement
+MINION_SACRIFICE	combat_pile	Guards.OnPlay	Card effect makes the token
+MINION_STRIKE	combat_pile	Begone.OnPlay	Card effect makes the token
+SHIV	combat_pile	Shiv.CreateInHand	Blade Dance and other card, relic or potion callers
+SOUL	combat_pile	Soul.Create	Necrobinder cards and Funerary Mask callers
+SOVEREIGN_BLADE	combat_pile	RefineBlade.OnPlay -> ForgeCmd.Forge	Refine Blade is in the ordinary Regent pool
+SWEEPING_GAZE	combat_pile	SentryModePower.BeforeHandDraw	After playing Sentry Mode
+DISINTEGRATION,MIND_ROT,SLOTH,WASTE_AWAY	combat_choice	KnowledgeDemon.ChooseCurse	Encounter round controls subset, selection applies Power via OnChosen
+DEPRECATED_CARD	legacy_save	SaveUtil.CardOrDeprecated	Unknown saved card fallback and queue display fallback
+MOCK_ATTACK_CARD,MOCK_CURSE_CARD,MOCK_POWER_CARD,MOCK_QUEST_CARD,MOCK_SKILL_CARD,MOCK_STATUS_CARD,MOCK_TURN_END_IN_HAND_RECORDER_CARD	test_fixture	DeprivedCardPool.GenerateAllCards	Deprived and Mock pool setup outside ModelDb.AllCharacters and AllCardPools
+CALTROPS,CLASH,DISTRACTION,DUAL_WIELD,ENTRENCH,HELLO_WORLD,OUTMANEUVER,REBOUND,RIP_AND_TEAR,STACK	deck	TrashHeap.Grab -> Rng.NextItem(TrashHeap.Cards) -> CardPileCmd.Add(Deck)	Selected Grab in eligible Underdocks event; ten fixed cards, native RNG covers all ten indices; short native Rebound witness

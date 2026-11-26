@@ -1,0 +1,71 @@
+site	scope	added_subject_and_requested_pile	caller_gate_and_emission_order
+0600b262:012c	deck	One new deck instance per supplied curse	Require each input Type Curse, await adds in input order, emit one result batch, wrappers in helpers.tsv
+0600b26c:0202	combat	Generic status instance for target.Player or PetOwner, requested pile from caller	Skip dead player, create only with target CombatState, collect one result per creation index, emit only for local player and non-Hand request, style Horizontal if count <=5 else Messy
+0600b034:014e	deck	Clones of the selected eligible cards, Deck	Await adds in native returned selection order, then emit one Messy batch
+0600a78c:0154	combat	Clone of Adaptive Strike with this-combat cost zero, Discard	After attack and clone modification, one result
+0600a79c:0147	combat	Clone of Anger, Discard	After attack, one result
+0600a814:011f	combat	Dazed, Discard	After block, one result
+0600a850:01c9	combat	New Souls, Draw with random insertion	After target damage, Soul creation order independent of deck insertion
+0600a906:021f	combat	X new Souls, Draw with random insertion	After X summons, upgrade each if Dirge upgraded, emit in Soul creation order
+0600a98a:0122	combat	Two Wounds, Discard	After block, separate one-result calls in loop order
+0600a9e5:01a6	combat	New Souls for each living player teammate, Draw with random insertion	Iterate eligible teammates, only local creature gets preview, keep creation order
+0600a9f9:01a4	combat	New Souls, Draw with random insertion	After block, emit results in Soul creation order
+0600aa01:018f	combat	Slimed, Discard	After attack, one result
+0600aaf1:0134	combat	Random unlocked character Attacks made free this combat, Draw with random insertion	One-result call per actual factory result in generation order, no deduplication of repeated definitions
+0600ab63:01bd	combat	Outrage clone owned by each surviving player teammate, Discard	Requires post-attack CombatState, iterate teammates, shared preview guard filters actual clone owner
+0600ab65:01cf	combat	Burn, Discard	After draw, one result, then wait
+0600abee:01a0	combat	New Souls, Draw with random insertion	After targeted attack, upgrade same eagerly created Souls when Reave upgraded, preserve creation order
+0600ac54:0285	combat	Souls requested Draw then Discard, exclude the separate Hand add	Wait for all three adds, batch contains only first two result objects in Draw then Discard order
+0600ad6a:011c	combat	Void, Discard	After energy gain, one result
+0600ad76:0109	combat	Clone of Undeath, Discard	After block, one result
+06009b25:0161	deck	Chosen card objects from event reward grid, Deck	Native grid returns selected cards, individual previews only for added chosen cards, unselected cards only logged in history
+0600a56d:0253	deck	Ultimate Defend, Deck	After confirmation, removal of picked Defends and effect delay, one result
+0600a56f:0253	deck	Ultimate Strike, Deck	After confirmation, removal of picked Strikes and effect delay, one result
+0600a57e:0098	deck	Selected Bugslayer typed outcome Exterminate or Squash, Deck	Actual branch chooses type parameter, one result before event finishes
+0600a589:0093	deck	Byrdonis Egg, Deck	Take branch, one result before event finishes
+0600a5dd:00a7	deck	Random Colorless card from native noncombat default rarity rules, Deck	Fried Eel branch, one EventLayout result
+0600a5e5:0093	deck	Feeding Frenzy, Deck	Seapunk Salad branch, one EventLayout result
+0600a605:00dd	deck	Random character Power from native noncombat pool, Deck	Study branch, if factory yields a card, EventLayout
+0600a607:00e4	deck	Random non-X printed-zero-cost character card, Deck	Touch Core branch, NoCardPoolModifications, if factory yields a card, EventLayout
+0600a652:00e5	deck	Deck copies across original deck length, Deck	Shatter loops current deck indices bounded by initial count, individual Messy previews with scaled waits, then separate Bad Luck helper preview
+0600a693:0118	deck	Metamorphosis, Deck	Let It In branch after heal, one result
+0600a6e3:009d	deck	Spoils Map, Deck	Nab the Map branch, one result before waiting and finishing
+0600a6ee:00ab	deck	Mad Science configured from chosen card type and rider, Deck	Final rider commitment, one actual configured instance, no preview for unchosen riders through this call
+0600a6f5:011e	deck	One of ten fixed old cards sampled by Trash Heap, Deck	Grab after gold, actual random card only, one result before finishing
+0600a759:0134	deck	Two Enlightenment instances, Deck	Breathing Techniques spends gold then submits native array, one batch in array order
+0600a539:00f8	modifier_deck	Five independent Colorless factory draws, Deck	All Star modifier, uniform options with specified no rarity and no pool modifications, aggregate awaited adds in draw order
+0600a544:0138	modifier_deck	Random eligible curse for each player, Deck	Cursed Run modifier AfterActEntered, native curse pool permissions, individual result only for local player
+0600a54a:0108	modifier_deck	Two clones of the card that entered Deck, Deck	Hoarder piles-change hook ownership and recursion controls, separate one-result calls in loop order
+0600a54e:012c	modifier_deck	Thirty character factory draws, Deck	Insanity modifier, collect all adds before individual Messy previews with scaled waits
+0600a556:0188	modifier_deck	Confirmed cards from fixed-size manual reward grid, Deck	Sealed Deck modifier, comparison only for selector, Grid batch follows actual returned picks
+0600a55a:011e	modifier_deck	Five clones of one random character card, Deck	Specialized modifier, emits one batch in copy order
+0600a386:0236	combat	Dazed requested Discard then Dazed requested Draw-random	Noisebot iterates target owners, local-only batch follows explicit two-item order
+0600a42f:0331	combat	Beckon requested Draw-random then Beckon requested Discard	Soul Fysh Beckon loops target owners and previews solely for local recipient, then waits
+0600a435:01b8	combat	One Beckon requested Discard, result in one-element batch	Soul Fysh Gaze after attack, per target local check then wait
+0600a48d:03a6	combat	Six Frantic Escapes per target, first three Draw and last three Discard, both random insertion	The Insatiable Liquify after sandpit application, local target batch in generation order, Horizontal >5 only warns
+06009fa9:016b	combat	Dazed for damage dealer, Draw with random insertion	Personal Hive target must be power owner, powered attack and dealer needed, Osty replaced by pet owner, preserves Amount-order
+0600a03e:00ed	combat	Extra Souls for the Soulbound Power owner, Draw with random insertion	Generation hook requires Soul and matching applier, reentrancy guarded, may preview during another caller's awaited add
+06009b6a:011c	deck	First random Rare result from current character pool, Deck	Arcane Scroll on obtain, NoUpgradeRoll, skip call on empty factory result
+06009b92:010a	deck	Clone of actual newly added owned card, Deck	Bing Bong pile-change hook only on first eligible Deck addition, no clonedBy and recursion guard, may preview before outer original result
+06009b96:00fa	combat	Dazed batch for owner, Draw with random insertion	Blessed Antler on owner's first turn BeforeHandDraw, then waits, a shown instance can be drawn before stable decision
+06009bf4:01a8	deck	Distinct random available curses, Deck	Distinguished Cape first batch, native Niche draw in loop order, followed by 0.75 wait
+06009bf4:02fd	deck	Apparition copies, Deck	Distinguished Cape second batch after curses and wait, no collapse by repeated definition or shared caller method
+06009bfa:0128	deck	Clone of chosen actual card, Deck	Dolly's Mirror filters Quest out, preview only after a selected card is actually cloned
+06009bfc:0098	deck	Dowsing, Deck	Dowsing Rod on obtain, batch of one
+06009c03:00a5	deck	Upgraded bound Ancient card, Deck	Dusty Tome on obtain, native saved ModelId resolved and card upgraded before one result
+06009c33:00da	combat	Souls, Draw with random insertion	Funerary Mask on owner's first turn BeforeHandDraw, separate one-result calls in creation order
+06009c61:01c9	deck	Optional chosen Rare followed by mandatory Injury, Deck	Hefty Tablet optional native picker, no chosen card means the Injury alone, same post-add batch
+06009c79:0098	deck	Apotheosis, Deck	Jewelry Box on obtain, batch of one
+06009c95:0248	deck	Current character's Strike then Defend, Deck	Large Capsule on obtain, emit explicit list in that order
+06009ca6:015e	deck	Selected one of two Colorless choices, Deck	Lead Paperweight optional selector, only chosen result added and previewed
+06009cc9:0198	multiplayer_deck	Selected one of three MultiplayerOnly cards from character and Colorless pools, Deck	Massive Scroll IsAllowed needs multiple players, optional picker, only chosen result
+06009ce9:027a	deck	Distinct random eligible curses, Deck	Neow's Bones after obtained relic effects, native Niche draw order, actual results only
+06009ceb:0103	deck	Guilty, Deck	Neow's Sacrifice after trying to procure Ambergris, batch of one
+06009cf2:0098	deck	Neow's Fury, Deck	Neow's Torment on obtain, batch of one
+06009d13:00dc	deck	Two Relax instances, Deck	Pael's Horn on obtain, collect both then emit batch
+06009d26:0190	deck_after_combat	One stored card reconstructed and upgraded if possible, Deck	Pael's Tooth when owner alive and pending cards exist, hook runs after IsInProgress is cleared, one actual restored result
+06009d95:0292	deck	Chosen card objects from combined three-type Sea Glass grids, Deck	Each actual returned choice added and previewed separately, zero picks emits nothing
+06009d9b:0181	deck	Wish instances, Deck	Sere Talon after its preceding obtain effects, emit actual adds in creation order
+06009dbc:0098	deck	Brightest Flame, Deck	Storybook on obtain, batch of one
+06009dc8:0098	deck	Whistle, Deck	Tanx's Whistle on obtain, batch of one
+060099a0:00eb	deck	The actual granted SpecialCardReward object, Deck	Invoke only for successful add after accepting reward, selection display is a separate surface

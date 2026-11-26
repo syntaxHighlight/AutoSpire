@@ -1,0 +1,8 @@
+caller	token	il	opcode	operand
+System.Void Runs.RunState::.ctor(System.Collections.Generic.IReadOnlyList`1<Entities.Players.Player>,System.Collections.Generic.IReadOnlyList`1<Models.ActModel>,System.Collections.Generic.IReadOnlyList`1<Models.ModifierModel>,Runs.GameMode,System.Int32,Runs.RunRngSet,Odds.RunOddsSet,Runs.RelicGrabBag,System.Int32)	06000cbc	0053	stfld	System.Collections.Generic.List`1<Models.CardModel> Runs.RunState::_allCards
+System.Void Runs.RunState::RemoveCard(Models.CardModel)	06000cc4	0001	ldfld	System.Collections.Generic.List`1<Models.CardModel> Runs.RunState::_allCards
+System.Boolean Runs.RunState::ContainsCard(Models.CardModel)	06000cc5	0001	ldfld	System.Collections.Generic.List`1<Models.CardModel> Runs.RunState::_allCards
+System.Void Runs.RunState::AddCard(Models.CardModel)	06000cc7	0010	call	System.Boolean Runs.RunState::ContainsCard(Models.CardModel)
+System.Void Runs.RunState::AddCard(Models.CardModel)	06000cc7	0057	ldfld	System.Collections.Generic.List`1<Models.CardModel> Runs.RunState::_allCards
+System.Void Models.Relics.PaelsTooth/<AfterCombatEnd>d__18::MoveNext()	06009d26	00f5	callvirt	System.Boolean Runs.IRunState::ContainsCard(Models.CardModel)
+System.Void Commands.CardPileCmd/<Add>d__10::MoveNext()	0600b258	0180	callvirt	System.Boolean Runs.IRunState::ContainsCard(Models.CardModel)

@@ -1,0 +1,30 @@
+{
+  "game_sha256": "9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4",
+  "headless_sha256": "04b9ebb398c8d87c8668ddecd115399a8383fdea43771d0ea8ccdb2da7e1d09e",
+  "setup": { "seed": "EARLYMAP-13", "character": "Ironclad", "ascension": 0, "act_pool": "native_profile" },
+  "profile": { "schema_version": 24, "epochs": [], "discovered_acts": [] },
+  "fixture_deck": "8 × CARD.BLUDGEON",
+  "map_path": [
+    { "col": 3, "row": 0, "type": "Monster" },
+    { "col": 1, "row": 1, "type": "Monster" },
+    { "col": 1, "row": 2, "type": "Unknown" }
+  ],
+  "cases": [
+    {
+      "completed_runs": 0,
+      "public_phase": "event_choice",
+      "room_type": "Event",
+      "room_model": "EVENT.BYRDONIS_NEST",
+      "unknown_rng_counter": { "before": 0, "after": 0 }
+    },
+    {
+      "completed_runs": 1,
+      "public_phase": "combat_play",
+      "room_type": "Monster",
+      "room_model": "ENCOUNTER.FUZZY_WURM_CRAWLER_WEAK",
+      "unknown_rng_counter": { "before": 0, "after": 1 }
+    }
+  ],
+  "source_progress_unchanged": true,
+  "active_discovered_acts_unchanged": true
+}

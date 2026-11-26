@@ -1,0 +1,239 @@
+{
+  "layers": {
+    "acts": {
+      "original": 4,
+      "reference": 4,
+      "originalOnly": [],
+      "referenceOnly": []
+    },
+    "encounters": {
+      "original": 88,
+      "reference": 88,
+      "originalOnly": [],
+      "referenceOnly": []
+    },
+    "events": {
+      "original": 58,
+      "reference": 58,
+      "originalOnly": [],
+      "referenceOnly": []
+    },
+    "ancients": {
+      "original": 8,
+      "reference": 8,
+      "originalOnly": [],
+      "referenceOnly": []
+    },
+    "sharedEvents": {
+      "original": 18,
+      "reference": 18,
+      "originalOnly": [],
+      "referenceOnly": []
+    },
+    "sharedAncients": {
+      "original": 1,
+      "reference": 1,
+      "originalOnly": [],
+      "referenceOnly": []
+    }
+  },
+  "perAct": {
+    "Overgrowth": {
+      "events": {
+        "original": 13,
+        "reference": 13,
+        "originalOnly": [],
+        "referenceOnly": []
+      },
+      "ancients": {
+        "original": 1,
+        "reference": 1,
+        "originalOnly": [],
+        "referenceOnly": []
+      },
+      "encounters": {
+        "original": 22,
+        "reference": 22,
+        "originalOnly": [],
+        "referenceOnly": []
+      }
+    },
+    "Underdocks": {
+      "events": {
+        "original": 10,
+        "reference": 10,
+        "originalOnly": [],
+        "referenceOnly": []
+      },
+      "ancients": {
+        "original": 1,
+        "reference": 1,
+        "originalOnly": [],
+        "referenceOnly": []
+      },
+      "encounters": {
+        "original": 20,
+        "reference": 20,
+        "originalOnly": [],
+        "referenceOnly": []
+      }
+    },
+    "Hive": {
+      "events": {
+        "original": 10,
+        "reference": 10,
+        "originalOnly": [],
+        "referenceOnly": []
+      },
+      "ancients": {
+        "original": 3,
+        "reference": 3,
+        "originalOnly": [],
+        "referenceOnly": []
+      },
+      "encounters": {
+        "original": 20,
+        "reference": 20,
+        "originalOnly": [],
+        "referenceOnly": []
+      }
+    },
+    "Glory": {
+      "events": {
+        "original": 7,
+        "reference": 7,
+        "originalOnly": [],
+        "referenceOnly": []
+      },
+      "ancients": {
+        "original": 3,
+        "reference": 3,
+        "originalOnly": [],
+        "referenceOnly": []
+      },
+      "encounters": {
+        "original": 18,
+        "reference": 18,
+        "originalOnly": [],
+        "referenceOnly": []
+      }
+    }
+  },
+  "eventCombatRoots": {
+    "original": 6,
+    "reference": 6,
+    "originalOnly": [],
+    "referenceOnly": []
+  },
+  "perEvent": {
+    "BattlewornDummy": {
+      "original": 3,
+      "reference": 3,
+      "originalOnly": [],
+      "referenceOnly": []
+    },
+    "DenseVegetation": {
+      "original": 1,
+      "reference": 1,
+      "originalOnly": [],
+      "referenceOnly": []
+    },
+    "FakeMerchant": {
+      "original": 1,
+      "reference": 1,
+      "originalOnly": [],
+      "referenceOnly": []
+    },
+    "PunchOff": {
+      "original": 1,
+      "reference": 1,
+      "originalOnly": [],
+      "referenceOnly": []
+    },
+    "TheArchitect": {
+      "original": 1,
+      "reference": 1,
+      "originalOnly": [],
+      "referenceOnly": []
+    },
+    "TheLanternKey": {
+      "original": 1,
+      "reference": 1,
+      "originalOnly": [],
+      "referenceOnly": []
+    }
+  },
+  "excludedSites": [
+    {
+      "Owner": "MegaCrit.Sts2.Core.Saves.SaveUtil",
+      "EventDerived": false,
+      "Method": "EncounterOrDeprecated",
+      "Caller": "MegaCrit.Sts2.Core.Models.EncounterModel MegaCrit.Sts2.Core.Saves.SaveUtil::EncounterOrDeprecated(MegaCrit.Sts2.Core.Models.ModelId)",
+      "Offset": 10,
+      "OpCode": "call",
+      "Target": "MegaCrit.Sts2.Core.Models.ModelDb",
+      "Name": "Encounter",
+      "Generic": "MegaCrit.Sts2.Core.Models.Encounters.DeprecatedEncounter",
+      "classification": "save_deserialization_fallback"
+    },
+    {
+      "Owner": "MegaCrit.Sts2.Core.Models.EventModel",
+      "EventDerived": false,
+      "Method": "EnterCombatWithoutExitingEvent",
+      "Caller": "System.Void MegaCrit.Sts2.Core.Models.EventModel::EnterCombatWithoutExitingEvent(System.Collections.Generic.IReadOnlyList`1<MegaCrit.Sts2.Core.Rewards.Reward>,System.Boolean)",
+      "Offset": 1,
+      "OpCode": "call",
+      "Target": "MegaCrit.Sts2.Core.Models.ModelDb",
+      "Name": "Encounter",
+      "Generic": "T",
+      "classification": "generic_forwarder_and_non_generic_overload"
+    },
+    {
+      "Owner": "MegaCrit.Sts2.Core.Models.EventModel",
+      "EventDerived": false,
+      "Method": "EnterCombatWithoutExitingEvent",
+      "Caller": "System.Void MegaCrit.Sts2.Core.Models.EventModel::EnterCombatWithoutExitingEvent(System.Collections.Generic.IReadOnlyList`1<MegaCrit.Sts2.Core.Rewards.Reward>,System.Boolean)",
+      "Offset": 13,
+      "OpCode": "call",
+      "Target": "MegaCrit.Sts2.Core.Models.EventModel",
+      "Name": "EnterCombatWithoutExitingEvent",
+      "Generic": null,
+      "classification": "generic_forwarder_and_non_generic_overload"
+    },
+    {
+      "Owner": "MegaCrit.Sts2.Core.Models.Powers.SwipePower",
+      "EventDerived": false,
+      "Method": "BeforeDeath",
+      "Caller": "System.Threading.Tasks.Task MegaCrit.Sts2.Core.Models.Powers.SwipePower::BeforeDeath(MegaCrit.Sts2.Core.Entities.Creatures.Creature)",
+      "Offset": 110,
+      "OpCode": "call",
+      "Target": "MegaCrit.Sts2.Core.Models.ModelDb",
+      "Name": "Encounter",
+      "Generic": "MegaCrit.Sts2.Core.Models.Encounters.ThievingHopperWeak",
+      "classification": "reward_description_source_existing_encounter"
+    },
+    {
+      "Owner": "MegaCrit.Sts2.Core.Nodes.Screens.Bestiary.NBestiary",
+      "EventDerived": false,
+      "Method": "AddAct",
+      "Caller": "System.Void MegaCrit.Sts2.Core.Nodes.Screens.Bestiary.NBestiary::AddAct(MegaCrit.Sts2.Core.Models.ActModel)",
+      "Offset": 199,
+      "OpCode": "call",
+      "Target": "MegaCrit.Sts2.Core.Models.ModelDb",
+      "Name": "Encounter",
+      "Generic": "MegaCrit.Sts2.Core.Models.Encounters.DecimillipedeElite",
+      "classification": "compendium_presentation_existing_encounter"
+    }
+  ],
+  "eventRootsOutsideScope": [
+    {
+      "owner": "MockEventModel",
+      "encounters": [
+        "T"
+      ]
+    }
+  ],
+  "actAdditionalEncounterCalls": 12,
+  "actAdditionalEncountersOutsideCandidates": [],
+  "unresolvedOtherRoots": []
+}

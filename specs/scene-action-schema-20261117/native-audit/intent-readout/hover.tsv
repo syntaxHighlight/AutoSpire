@@ -1,0 +1,27 @@
+assembly_sha256	9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4
+kind	method	token	offset	operands
+body	MegaCrit.Sts2.Core.HoverTips.HoverTip MegaCrit.Sts2.Core.MonsterMoves.Intents.AbstractIntent::GetHoverTip(System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.Entities.Creatures.Creature>,MegaCrit.Sts2.Core.Entities.Creatures.Creature)	06001662	-	Enumerable::ToArray AbstractIntent::get_IntentTitle AbstractIntent::GetIntentDescription AbstractIntent::GetTexture HoverTip::.ctor
+body	MegaCrit.Sts2.Core.HoverTips.HoverTip MegaCrit.Sts2.Core.MonsterMoves.Intents.StunIntent::GetStaticHoverTip()	060016b0	-	"intent_atlas" AtlasManager::IsAtlasLoaded "intent_atlas" AtlasManager::LoadAtlas "intent_atlas" "intent_stun" AtlasManager::GetSprite "intents" "STUN.description" LocString::.ctor "intents" "STUN.title" LocString::.ctor HoverTip::.ctor
+body	MegaCrit.Sts2.Core.Localization.LocString MegaCrit.Sts2.Core.MonsterMoves.Intents.AbstractIntent::GetIntentDescription(System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.Entities.Creatures.Creature>,MegaCrit.Sts2.Core.Entities.Creatures.Creature)	06001663	-	"intents" AbstractIntent::get_IntentPrefix ".description" String::Concat LocString::.ctor "IsMultiplayer" Creature::get_CombatState ldc.i4.0 ICombatState::get_RunState IPlayerCollection::get_Players IReadOnlyCollection`1::get_Count ldc.i4.1 LocString::Add
+body	MegaCrit.Sts2.Core.Localization.LocString MegaCrit.Sts2.Core.MonsterMoves.Intents.AbstractIntent::get_IntentTitle()	0600165e	-	"intents" AbstractIntent::get_IntentPrefix ".title" String::Concat LocString::.ctor
+body	MegaCrit.Sts2.Core.Localization.LocString MegaCrit.Sts2.Core.MonsterMoves.Intents.AttackIntent::GetIntentDescription(System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.Entities.Creatures.Creature>,MegaCrit.Sts2.Core.Entities.Creatures.Creature)	0600166e	-	AbstractIntent::GetIntentDescription "Damage" AttackIntent::GetSingleDamage Decimal::op_Implicit LocString::Add "Repeat" AttackIntent::get_Repeats Decimal::op_Implicit LocString::Add
+body	MegaCrit.Sts2.Core.Localization.LocString MegaCrit.Sts2.Core.MonsterMoves.Intents.StatusIntent::GetIntentDescription(System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.Entities.Creatures.Creature>,MegaCrit.Sts2.Core.Entities.Creatures.Creature)	060016ac	-	AbstractIntent::GetIntentDescription "CardCount" StatusIntent::get_CardCount Decimal::op_Implicit LocString::Add
+body	System.Boolean MegaCrit.Sts2.Core.MonsterMoves.Intents.AbstractIntent::get_HasIntentTip()	06001659	-	ldc.i4.1
+body	System.Boolean MegaCrit.Sts2.Core.MonsterMoves.Intents.HiddenIntent::get_HasIntentTip()	06001693	-	ldc.i4.0
+body	System.String MegaCrit.Sts2.Core.MonsterMoves.Intents.AttackIntent::get_IntentPrefix()	06001666	-	"ATTACK"
+body	System.String MegaCrit.Sts2.Core.MonsterMoves.Intents.BuffIntent::get_IntentPrefix()	06001673	-	"BUFF"
+body	System.String MegaCrit.Sts2.Core.MonsterMoves.Intents.CardDebuffIntent::get_IntentPrefix()	06001677	-	"CARD_DEBUFF"
+body	System.String MegaCrit.Sts2.Core.MonsterMoves.Intents.DeathBlowIntent::get_IntentPrefix()	0600167a	-	"DEATH_BLOW"
+body	System.String MegaCrit.Sts2.Core.MonsterMoves.Intents.DebuffIntent::get_IntentPrefix()	06001681	-	"DEBUFF"
+body	System.String MegaCrit.Sts2.Core.MonsterMoves.Intents.DefendIntent::get_IntentPrefix()	06001685	-	"DEFEND"
+body	System.String MegaCrit.Sts2.Core.MonsterMoves.Intents.EscapeIntent::get_IntentPrefix()	06001689	-	"ESCAPE"
+body	System.String MegaCrit.Sts2.Core.MonsterMoves.Intents.HealIntent::get_IntentPrefix()	0600168d	-	"HEAL"
+body	System.String MegaCrit.Sts2.Core.MonsterMoves.Intents.HiddenIntent::get_IntentPrefix()	06001691	-	"HIDDEN"
+body	System.String MegaCrit.Sts2.Core.MonsterMoves.Intents.SleepIntent::get_IntentPrefix()	060016a2	-	"SLEEP"
+body	System.String MegaCrit.Sts2.Core.MonsterMoves.Intents.StatusIntent::get_IntentPrefix()	060016a8	-	"STATUS"
+body	System.String MegaCrit.Sts2.Core.MonsterMoves.Intents.StunIntent::get_IntentPrefix()	060016ae	-	"STUN"
+body	System.String MegaCrit.Sts2.Core.MonsterMoves.Intents.SummonIntent::get_IntentPrefix()	060016b3	-	"SUMMON"
+body	System.String MegaCrit.Sts2.Core.MonsterMoves.Intents.UnknownIntent::get_IntentPrefix()	060016b7	-	"UNKNOWN"
+caller	System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.HoverTips.IHoverTip> MegaCrit.Sts2.Core.Entities.Creatures.Creature::get_HoverTips()	060051c8	IL_0055	MegaCrit.Sts2.Core.HoverTips.HoverTip MegaCrit.Sts2.Core.MonsterMoves.Intents.AbstractIntent::GetHoverTip(System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.Entities.Creatures.Creature>,MegaCrit.Sts2.Core.Entities.Creatures.Creature)
+caller	System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.HoverTips.IHoverTip> MegaCrit.Sts2.Core.Models.Cards.Whistle::get_ExtraHoverTips()	06004723	IL_0000	MegaCrit.Sts2.Core.HoverTips.HoverTip MegaCrit.Sts2.Core.MonsterMoves.Intents.StunIntent::GetStaticHoverTip()
+caller	System.Void MegaCrit.Sts2.Core.Nodes.Combat.NIntent::OnHovered()	06008aa5	IL_003a	MegaCrit.Sts2.Core.HoverTips.HoverTip MegaCrit.Sts2.Core.MonsterMoves.Intents.AbstractIntent::GetHoverTip(System.Collections.Generic.IEnumerable`1<MegaCrit.Sts2.Core.Entities.Creatures.Creature>,MegaCrit.Sts2.Core.Entities.Creatures.Creature)

@@ -1,0 +1,18 @@
+caller	IL_offset	target	point_in_native_flow	publication_scope
+CardCmd.Preview(CardModel)	0005	PreviewInternal	Pass one current instance; non-add flight; no modifying relics	Private common entry; caller-specific admission below
+CardCmd.Preview(IReadOnlyList<CardModel>)	002a	PreviewInternal	Delegate each item in actual input order; no dedupe	Stone Cracker render visibility remains unconfirmed
+CardCmd.PreviewCardPileAdd(CardPileAddResult)	004c	PreviewInternal	Successful local result only; uses added card and modifier relics	Separate pile-add audit
+CardCmd.PreviewCardPileAdd(IReadOnlyList<CardPileAddResult>)	0072	PreviewInternal	Filter successful local results; keep order and multiplicity	Separate pile-add audit
+CardCmd.AfflictAndPreview<T>.MoveNext	01ad	Preview(list)	After all successful afflictions; same owner; non-None style. Its only native caller is ChainsOfBindingPower with explicit style None	No callback or card-preview drawing in this fixed call chain
+DrainPower.OnPlay.MoveNext	014a	Preview(card)	Actual sampled eligible Discard cards upgraded one by one, then each shown immediately	Existing owned play-card receipt
+HiddenGem.OnPlay.MoveNext	0168	Preview(card)	Actual random Draw selection gains replay before showing	Existing owned play-card receipt
+Reflections.TouchAMirror.MoveNext	0097	Preview(card)	Draw a different upgraded Deck instance each iteration; Downgrade before each MessyLayout preview; later separate upgrade effect	Deck event path open
+StoneOfAllTime.Push.MoveNext	017d	Preview(card)	Apply Vigorous to actual Deck selection before HorizontalLayout preview, then finish event	Deck event path open
+WelcomeToWongos.Leave.MoveNext	0069	Preview(card)	One random eligible upgraded Deck instance; Downgrade before showing; no display if no eligible card	Wongo normal/fast certified clean Deck face before completion; uncertain occupancy or attached instances remain open
+BiiigHug.AfterShuffle.MoveNext	00ca	Preview(card)	Owner shuffled; create Soot, await native insert at random position in Draw, then Preview actual card for 0.75s	Owned play-card exception admitted through existing direct scope; shuffle outside that submission open
+ElectricShrymp.AfterObtained.MoveNext	00cc	Preview(card)	Apply Imbued to actual Deck selection, then show	Deck relic path open
+GnarledHammer.AfterObtained.MoveNext	011b	Preview(card)	Apply configured Sharp to actual Deck selection, then show	Deck relic path open
+Kifuda.AfterObtained.MoveNext	00f3	Preview(card)	Apply Adroit 3 to actual Deck selection, then show	Deck relic path open
+PaelsGrowth.AfterObtained.MoveNext	00b6	Preview(card)	Apply Clone with native amount 4 to actual Deck selection, then show	Deck relic path open
+PunchDagger.AfterObtained.MoveNext	00f5	Preview(card)	Apply configured Momentum to actual Deck selection, then show	Deck relic path open
+StoneCracker.AfterRoomEntered.MoveNext	00a9	Preview(list)	Pre-turn setup has populated Draw; shuffle eligible instances with CombatCardSelection and take at most two; Upgrade whole selected list before requesting each preview	Native call proved; map fade can cover the previews; no model receipt

@@ -1,0 +1,14 @@
+original_sha256	9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4
+patched_sha256	6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711
+difference	method	parts	detail
+changed	sts2.dll:[sts2, Version=0.1.0.0, Culture=neutral, PublicKeyToken=null]MegaCrit.Sts2.Core.Combat.CombatManager::WaitUntilQueueIsEmptyOrWaitingOnNonPlayerDrivenAction`0Default/True/False([sts2, Version=0.1.0.0, Culture=neutral, PublicKeyToken=null]MegaCrit.Sts2.Core.Combat.CombatTurnState):[System.Runtime, Version=9.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a]System.Threading.Tasks.Task	instructions	il[0; 17->2] ldloca 0 -> call [System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]System.Threading.Tasks.Task::get_CompletedTask`0Default/False/False():[System.Private.CoreLib, Version=10.0.0.0, Culture=neutral, PublicKeyToken=7cec85d7bea7798e]System.Threading.Tasks.Task
+original_methods	51602
+patched_methods	51602
+original_managed_bodies	50816
+patched_managed_bodies	50816
+compared_bodies	50816
+unchanged_bodies	50815
+changed_bodies	1
+body_presence_changes	0
+added_methods	0
+removed_methods	0

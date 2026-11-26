@@ -1,0 +1,48 @@
+path	directory_class	resource_evidence	decision_scope	native_consumer_and_limit
+scenes/asset_loader.tscn	interactive_review_candidate	bound	bootstrap	game.tscn 绑定 AssetLoader。NAssetLoader 管理过场和资源加载。该根没有普通局提交协议。
+scenes/cards/card_intent.tscn	interactive_review_candidate	open	parallel_asset	自身为 Node2D 与 Card 子视口。已核的多人实时意图在 multiplayer_player_intent.tscn 直接声明 CardIntent 控件及脚本，不实例化这个独立文件。其余消费入口未证。
+scenes/cards/enchant_preview.tscn	interactive_review_candidate	bound	existing_observation	NDeckEnchantSelectScreen.PreviewSelection 只在实际选取上限为一时初始化 NEnchantPreview，读当前牌、附魔和 amount。当前 prompt.enchantment_selection 提供已证牌面及真实徽标，多选不伪造合成预览。
+scenes/cards/tiny_card.tscn	interactive_review_candidate	bound	history_or_multiplayer	NDeckHistoryEntry._Ready 将原生 NTinyCard 用于旧局牌组行。NMultiplayerPlayerState._Ready 也读 NTinyCard。该引用不属于当步牌组选择。
+scenes/combat/creature_state_display.tscn	interactive_review_candidate	bound	existing_observation	NCreature._Ready 绑定真实 Creature。NCreatureStateDisplay 管姓名牌、血条和 powers，局部显示条件由真实血条及 Peek 审计另证。
+scenes/combat/health_bar.tscn	interactive_review_candidate	bound	existing_observation	NCreatureStateDisplay._Ready 绑定 NHealthBar。数值显隐和 Poison/Doom 颜色按原生显示守门，不能以片段 `Visible` 推断所有数字公开。
+scenes/combat/remote_targeting_indicator.tscn	interactive_review_candidate	bound	multiplayer	多人意图处理器从 `TargetingIndicator` 初始化远端玩家的目标连线，局内自身目标由 NTargetManager 另管。
+scenes/combat/targeting_arrow.tscn	interactive_review_candidate	bound	existing_action	NTargetManager 的 TargetingArrow 显示当前选择连线。目标过滤与真正出牌、掷药提交已有原生守卫，箭头不是执行结果。
+scenes/events/custom/fake_merchant_button.tscn	interactive_review_candidate	bound	inspection_gap_addressed	NFakeMerchant._Ready 在尚未开战时订阅本机商人按钮。玩家存活且点击后免费开实际货架，购买和只读详情使用不同信号。
+scenes/events/custom/fake_merchant_inventory.tscn	interactive_review_candidate	bound	inspection_gap_addressed	实际 NFakeMerchantInventory 继承 NMerchantInventory，六槽嵌同一 NMerchantRelic。仅售中同物可进详情，正在挑衅转战或已售槽没有同一查阅窗口。
+scenes/potions/potion_shortcut_button.tscn	interactive_review_candidate	bound	existing_action	NPotionContainer.OnPotionShortcutPressed 将控制器焦点在真实槽和活动窗口之间转移。它不提交用药或弃药，后者走各瓶 Popup 与原生队列。
+scenes/rest_site/hive_little_lights.tscn	interactive_review_candidate	open	visual_pending	自身为 LittleLights 与 CPU 粒子，绑定 GDScript little_light_script.gd。未找到当前实例父级，粒子脚本还未核；不能仅按目录断言规则不可达。
+scenes/rest_site/rest_site_smoke_normal.tscn	interactive_review_candidate	bound	presentation	Hive Rest Site 将其放入 RestSiteLighting/smoke。已有休息行动入口独立由 RestSiteSynchronizer 与选项生成管理。
+scenes/rest_site/rest_site_smoke_weak.tscn	interactive_review_candidate	open	visual_pending	本体是 GPUParticles2D，未见控制器脚本或提交输入。当前实例来源未证，不能断言从不使用。
+scenes/screens/custom_run/custom_run_randomize_button.tscn	interactive_review_candidate	bound	other_run_configuration	NCustomRunScreen 的配置随机按钮。改变自定义开局的选择，普通单人无 modifier 的当步没有这个入口。
+scenes/screens/custom_run/modifiers_list.tscn	interactive_review_candidate	bound	other_run_configuration	NCustomRunScreen 和 NCustomRunLoadScreen 使用 NCustomRunModifiersList 构造或展示自定义修饰器，普通接口范围排除这种开局。
+scenes/screens/daily_run/daily_run_character_container.tscn	interactive_review_candidate	bound	other_run_configuration	NDailyRunScreen._Ready 的 CharacterContainer 显示挑战角色，DailyRunLoadScreen 也消费同类控件。
+scenes/screens/daily_run/daily_run_screen_modifier.tscn	interactive_review_candidate	bound	other_run_configuration	NDailyRunScreen 的三个 modifier 控件展示当日挑战规则。需要 DailyRun 上下文，普通稳定战斗的 modifier 不从目录取得。
+scenes/screens/deck_view_screen/deck_view_sort_button.tscn	interactive_review_candidate	bound	existing_inspection	NDeckViewScreen 以 Obtained、Type、Cost、Alphabetical 改牌组查阅次序。实际牌组实例和可查升级保持相同，没有新牌区或提交分支。
+scenes/screens/feedback_screen/category_dropdown_item.tscn	interactive_review_candidate	bound	menu_control	反馈页 CategoryDropdown 导出 _dropdownItemScene，NFeedbackCategoryDropdown.PopulateOptions 实例化，用于问题类别，不写当前局面的合法域。
+scenes/screens/paginator.tscn	interactive_review_candidate	declared	menu_control	Settings 场景前缀声明。NPaginateArrow 和 NSettingsPaginatorArrow 的 _Ready 找父 NPaginator。未将当前前缀当作每个具体分页实例的证据。
+scenes/screens/patch_notes_screen.tscn	interactive_review_candidate	bound	menu_control	NMainMenu._Ready 绑定 PatchNotesScreen，开阅数据由主菜单入口控制。
+scenes/screens/remote_player_load_container.tscn	interactive_review_candidate	bound	multiplayer	MultiplayerLoadGameScreen 下的远端玩家容器。绑定表示房间加载 UI，与当步普通单人的观察字段无同一消费入口。
+scenes/screens/settings_dropdown.tscn	interactive_review_candidate	declared	menu_control	Settings 场景前缀声明与 NSettingsDropdown 通用类型。该前缀未包含完整子节点，不能据此确认每个下拉具体派生类。
+scenes/screens/settings_input_screen.tscn	interactive_review_candidate	declared	menu_control	Settings 场景前缀声明。键位与设备配置可改变物理输入，普通策略使用语义动作，无需发布键位作为新参数。
+scenes/screens/settings_slider.tscn	interactive_review_candidate	declared	menu_control	Settings 场景声明基通用滑条。可调显示或音量与当前运行数据的配置归属不同，前缀不证明具体导出控件。
+scenes/screens/settings_tab.tscn	interactive_review_candidate	declared	menu_control	NSettingsTabManager._Ready 读取多个 NSettingsTab，Stats 也消费该类型。前缀只证明 Settings 的路径声明。
+scenes/screens/settings_tickbox.tscn	interactive_review_candidate	declared	menu_control	Settings 场景声明。开关可能改变显示与教程，须按实际窗口判断，不能从通用成品外壳推出当局底层效果。
+scenes/ui/abandon_run_no_button.tscn	widget_shell_candidate	bound	menu_control	NVerticalPopup 实际 Cancel 按钮。局外放弃与局内设置均使用该弹窗外壳。取消不等于局内败局。
+scenes/ui/abandon_run_yes_button.tscn	widget_shell_candidate	bound	menu_control	NVerticalPopup 实际 Confirm 按钮，由调用页面决定用途。既能确认流转，也能确认主动弃局，资产名不能赋予自然失败含义。
+scenes/ui/choice_selection_skip_button.tscn	widget_shell_candidate	bound	existing_or_unreached_action	NChooseACardSelectionScreen 从实际 CanSkip 守卫配置。另嵌 NChooseARelicSelection，但该选择服务在固定 DLL 零个上游引用，不能从资源存在发布遗物选择。
+scenes/ui/display_dropdown_item.tscn	widget_shell_candidate	declared	menu_control	NDisplayDropdown._Ready 实例化 NDisplayDropdownItem。Settings 前缀提供 PackedScene 声明，未读到该次导出赋值。
+scenes/ui/language_dropdown_item.tscn	widget_shell_candidate	declared	menu_control	NLanguageDropdown.PopulateOptions 实例化真实语言行，前缀仅确认资源声明。桥接语言是运行输入，与中途菜单不是同一步的游戏动作。
+scenes/ui/multiplayer_timeout_overlay.tscn	widget_shell_candidate	bound	multiplayer	资源同时挂在 Game 和 Run。NMultiplayerTimeoutOverlay.Initialize 只启动 NetClientGameService 的轮询，不能把这个 UI 当单人执行超时。
+scenes/ui/reaction_wheel.tscn	widget_shell_candidate	bound	multiplayer	NReactionWheel._Input 检查 ReactionContainer.InMultiplayer，未满足时关闭并返回。挂在 Game 不代表普通单人可发送。
+scenes/ui/relic_holder.tscn	widget_shell_candidate	open	parallel_asset	根脚本 NTreasureRoomRelicHolder 也绑定到不同的 treasure_relic_holder.tscn。后者有实际固定路径，当前未找到本副本的加载来源。
+scenes/ui/resolution_dropdown_item.tscn	widget_shell_candidate	declared	menu_control	NResolutionDropdown.PopulateDropdownItems 实例化子项，Settings 前缀有相应声明。物理窗口规格和布局应用是独立条件。
+scenes/ui/save_indicator.tscn	widget_shell_candidate	bound	presentation	TopBar 实际 SaveIndicator 显示保存进度，不提交下一步或改写结果归因。
+scenes/ui/submenu_button.tscn	widget_shell_candidate	bound	menu_control	NSingleplayerSubmenu 的 Standard、Daily、Custom 按钮由实际节点实例。开局模式应从真实开局命令和模式字段读。
+scenes/ui/target_manager.tscn	widget_shell_candidate	bound	existing_action	Run GlobalUi 固定持有 NTargetManager。当前目标提示和图标从所属输入场景，实际提交仍需来源、目标、幕内状态合法。
+scenes/ui/test_dropdown.tscn	widget_shell_candidate	open	menu_pending	自身是通用下拉控件脚本组合，没有复核到普通页面实例。名称不能独立证明开发专用。
+scenes/ui/top_bar.tscn	widget_shell_candidate	bound	existing_partial_observation	Run 固定挂载 NTopBar。地图与普通战斗已证楼层和 Boss，普通非战斗房与遮挡另见专门未决范围。
+scenes/ui/top_bar/top_bar_deck_button.tscn	widget_shell_candidate	bound	existing_inspection	NTopBarDeckButton.OnRelease 打开真实本机牌组 capstone。在原生可用时可排序和查看升级，没有规则提交。
+scenes/ui/top_bar/top_bar_map_button.tscn	widget_shell_candidate	bound	existing_inspection	NTopBarMapButton.OnRelease 切地图并按原生情况关闭 capstone。查看地图与实际可旅行点分别守门。
+scenes/ui/top_bar/top_bar_settings_button.tscn	widget_shell_candidate	bound	existing_inspection	该路径实际绑定 PauseButton，打开 NPauseMenu 后可进入符合档案门槛的图鉴。不是普通键位配置按钮的替代。
+scenes/ui/unlock_confirm_button.tscn	widget_shell_candidate	open	menu_pending	NUnlockScreen.ConnectSignals 获取 NUnlockConfirmButton，属时间线解锁界面。已读的两个时间线资源不直接绑定本路径。具体继承链待查。
+scenes/ui/volume_slider.tscn	widget_shell_candidate	open	menu_pending	音量控件类型并不唯一，已读的 Settings 前缀未声明这个具体路径。没有将其他音量控件消费者错误绑定到该文件。

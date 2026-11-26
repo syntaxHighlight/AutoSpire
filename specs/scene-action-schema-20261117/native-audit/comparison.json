@@ -1,0 +1,602 @@
+{
+  "model": {
+    "card": {
+      "native": 603,
+      "reference": 595,
+      "nativeOnly": [
+        "DeprecatedCard",
+        "MockAttackCard",
+        "MockCurseCard",
+        "MockPowerCard",
+        "MockQuestCard",
+        "MockSkillCard",
+        "MockStatusCard",
+        "MockTurnEndInHandRecorderCard"
+      ],
+      "referenceOnly": [],
+      "excluded": [
+        "DeprecatedCard"
+      ],
+      "unexplained": [
+        "MockAttackCard",
+        "MockCurseCard",
+        "MockPowerCard",
+        "MockQuestCard",
+        "MockSkillCard",
+        "MockStatusCard",
+        "MockTurnEndInHandRecorderCard"
+      ],
+      "removed": []
+    },
+    "relic": {
+      "native": 299,
+      "reference": 298,
+      "nativeOnly": [
+        "DeprecatedRelic"
+      ],
+      "referenceOnly": [],
+      "excluded": [
+        "DeprecatedRelic"
+      ],
+      "unexplained": [],
+      "removed": []
+    },
+    "potion": {
+      "native": 66,
+      "reference": 64,
+      "nativeOnly": [
+        "DeprecatedPotion",
+        "MockDiscardAndAddShivsPotion"
+      ],
+      "referenceOnly": [],
+      "excluded": [
+        "DeprecatedPotion"
+      ],
+      "unexplained": [
+        "MockDiscardAndAddShivsPotion"
+      ],
+      "removed": []
+    },
+    "power": {
+      "native": 283,
+      "reference": 265,
+      "nativeOnly": [
+        "MockCloneCardsOnPlayPower",
+        "MockDoNotScaleInMultiplayerPower",
+        "MockExtraTurnPower",
+        "MockFreeCardsPower",
+        "MockGainBlockOnAttackPower",
+        "MockGatedTurnStartPower",
+        "MockInvincibleOnDeathPower",
+        "MockModifyEnergyCostPower",
+        "MockModifyStarCostPower",
+        "MockPhaseObserverPower",
+        "MockPreventDeathPower",
+        "MockRecordCardChangedPilesPower",
+        "MockRemoveDrawnCardsFromCombatPower",
+        "MockResetCombatOnShufflePower",
+        "MockRevivePower",
+        "MockScaleInMultiplayerPower",
+        "MockTemporaryStrengthLossPower",
+        "MockUnhittablePower"
+      ],
+      "referenceOnly": [],
+      "excluded": [],
+      "unexplained": [
+        "MockCloneCardsOnPlayPower",
+        "MockDoNotScaleInMultiplayerPower",
+        "MockExtraTurnPower",
+        "MockFreeCardsPower",
+        "MockGainBlockOnAttackPower",
+        "MockGatedTurnStartPower",
+        "MockInvincibleOnDeathPower",
+        "MockModifyEnergyCostPower",
+        "MockModifyStarCostPower",
+        "MockPhaseObserverPower",
+        "MockPreventDeathPower",
+        "MockRecordCardChangedPilesPower",
+        "MockRemoveDrawnCardsFromCombatPower",
+        "MockResetCombatOnShufflePower",
+        "MockRevivePower",
+        "MockScaleInMultiplayerPower",
+        "MockTemporaryStrengthLossPower",
+        "MockUnhittablePower"
+      ],
+      "removed": []
+    },
+    "enchantment": {
+      "native": 24,
+      "reference": 22,
+      "nativeOnly": [
+        "DeprecatedEnchantment",
+        "MockFreeEnchantment"
+      ],
+      "referenceOnly": [],
+      "excluded": [
+        "DeprecatedEnchantment"
+      ],
+      "unexplained": [
+        "MockFreeEnchantment"
+      ],
+      "removed": []
+    },
+    "affliction": {
+      "native": 10,
+      "reference": 7,
+      "nativeOnly": [
+        "MockNoUnplayableAffliction",
+        "MockSelfDamageAffliction",
+        "MockUselessAffliction"
+      ],
+      "referenceOnly": [],
+      "excluded": [],
+      "unexplained": [
+        "MockNoUnplayableAffliction",
+        "MockSelfDamageAffliction",
+        "MockUselessAffliction"
+      ],
+      "removed": []
+    },
+    "orb": {
+      "native": 7,
+      "reference": 5,
+      "nativeOnly": [
+        "MockCombatCleanupOrb",
+        "MockTurnEndSuspendOrb"
+      ],
+      "referenceOnly": [],
+      "excluded": [],
+      "unexplained": [
+        "MockCombatCleanupOrb",
+        "MockTurnEndSuspendOrb"
+      ],
+      "removed": []
+    },
+    "creature_model": {
+      "native": 126,
+      "reference": 114,
+      "nativeOnly": [
+        "BigDummy",
+        "DeprecatedMonster",
+        "MockArtifactMonster",
+        "MockAttackAndSummonMinionMonster",
+        "MockAttackMonster",
+        "MockIntangibleMonster",
+        "MockPlatingMonster",
+        "MockReattachMonster",
+        "MultiAttackMoveMonster",
+        "OneHpMonster",
+        "SingleAttackMoveMonster",
+        "TenHpMonster"
+      ],
+      "referenceOnly": [],
+      "excluded": [
+        "BigDummy",
+        "DeprecatedMonster",
+        "MultiAttackMoveMonster",
+        "OneHpMonster",
+        "SingleAttackMoveMonster",
+        "TenHpMonster"
+      ],
+      "unexplained": [
+        "MockArtifactMonster",
+        "MockAttackAndSummonMinionMonster",
+        "MockAttackMonster",
+        "MockIntangibleMonster",
+        "MockPlatingMonster",
+        "MockReattachMonster"
+      ],
+      "removed": []
+    },
+    "event": {
+      "native": 69,
+      "reference": 66,
+      "nativeOnly": [
+        "DeprecatedAncientEvent",
+        "DeprecatedEvent",
+        "MockEventModel"
+      ],
+      "referenceOnly": [],
+      "excluded": [
+        "DeprecatedAncientEvent",
+        "DeprecatedEvent"
+      ],
+      "unexplained": [
+        "MockEventModel"
+      ],
+      "removed": []
+    },
+    "encounter": {
+      "native": 98,
+      "reference": 89,
+      "nativeOnly": [
+        "DeprecatedEncounter",
+        "MockArtifactEncounter",
+        "MockAttackAndSummonEncounter",
+        "MockBossEncounter",
+        "MockEliteEncounter",
+        "MockMonsterEncounter",
+        "MockNoRewardsEncounter",
+        "MockPlatingEncounter",
+        "MockTwoMonsterEncounter"
+      ],
+      "referenceOnly": [],
+      "excluded": [
+        "DeprecatedEncounter"
+      ],
+      "unexplained": [
+        "MockArtifactEncounter",
+        "MockAttackAndSummonEncounter",
+        "MockBossEncounter",
+        "MockEliteEncounter",
+        "MockMonsterEncounter",
+        "MockNoRewardsEncounter",
+        "MockPlatingEncounter",
+        "MockTwoMonsterEncounter"
+      ],
+      "removed": []
+    },
+    "character": {
+      "native": 8,
+      "reference": 6,
+      "nativeOnly": [
+        "DeprecatedCharacter",
+        "Deprived"
+      ],
+      "referenceOnly": [],
+      "excluded": [
+        "DeprecatedCharacter",
+        "Deprived"
+      ],
+      "unexplained": [],
+      "removed": []
+    },
+    "modifier": {
+      "native": 17,
+      "reference": 16,
+      "nativeOnly": [
+        "DeprecatedModifier"
+      ],
+      "referenceOnly": [],
+      "excluded": [
+        "DeprecatedModifier"
+      ],
+      "unexplained": [],
+      "removed": []
+    },
+    "act": {
+      "native": 5,
+      "reference": 4,
+      "nativeOnly": [
+        "DeprecatedAct"
+      ],
+      "referenceOnly": [],
+      "excluded": [
+        "DeprecatedAct"
+      ],
+      "unexplained": [],
+      "removed": []
+    }
+  },
+  "catalog": {
+    "native": 1660,
+    "reference": 1660,
+    "nativeOnly": [],
+    "referenceOnly": []
+  },
+  "hooks": {
+    "native": 148,
+    "reference": 81,
+    "nativeOnly": [
+      "ModifyAttackHitCount",
+      "ModifyBlock",
+      "ModifyCardBeingAddedToDeck",
+      "ModifyCardPlayCount",
+      "ModifyCardPlayResultLocation",
+      "ModifyCardRewardAlternatives",
+      "ModifyCardRewardCreationOptions",
+      "ModifyCardRewardUpgradeOdds",
+      "ModifyDamage",
+      "ModifyEnergyCostInCombat",
+      "ModifyEnergyGain",
+      "ModifyExtraRestSiteHealText",
+      "ModifyGeneratedMap",
+      "ModifyGeneratedMapLate",
+      "ModifyGoldGained",
+      "ModifyHandDraw",
+      "ModifyHpLost",
+      "ModifyKeywordsInCombat",
+      "ModifyMaxEnergy",
+      "ModifyMerchantCardCreationResults",
+      "ModifyMerchantCardPool",
+      "ModifyMerchantCardRarity",
+      "ModifyMerchantPrice",
+      "ModifyNextEvent",
+      "ModifyOddsIncreaseForUnrolledRoomType",
+      "ModifyOrbPassiveTriggerCount",
+      "ModifyOrbValue",
+      "ModifyPowerAmountGiven",
+      "ModifyPowerAmountReceived",
+      "ModifyRestSiteHealAmount",
+      "ModifyRestSiteHealRewards",
+      "ModifyRestSiteOptions",
+      "ModifyRewards",
+      "ModifyShuffleOrder",
+      "ModifyStarCost",
+      "ModifySummonAmount",
+      "ModifyUnblockedDamageTarget",
+      "ModifyUnknownMapPointRoomTypes",
+      "ModifyXValue",
+      "ShouldAddToDeck",
+      "ShouldAfflict",
+      "ShouldAllowAncient",
+      "ShouldAllowFreeTravel",
+      "ShouldAllowHitting",
+      "ShouldAllowMerchantCardRemoval",
+      "ShouldAllowSelectingMoreCardRewards",
+      "ShouldAllowTargeting",
+      "ShouldClearBlock",
+      "ShouldCreatureBeRemovedFromCombatAfterDeath",
+      "ShouldDie",
+      "ShouldDisableRemainingRestSiteOptions",
+      "ShouldDraw",
+      "ShouldEtherealTrigger",
+      "ShouldFlush",
+      "ShouldForcePotionReward",
+      "ShouldGainStars",
+      "ShouldGenerateTreasure",
+      "ShouldPayExcessEnergyCostWithStars",
+      "ShouldPlay",
+      "ShouldPlayerResetEnergy",
+      "ShouldPowerBeRemovedOnDeath",
+      "ShouldProceedToNextMapPoint",
+      "ShouldProcurePotion",
+      "ShouldRefillMerchantEntry",
+      "ShouldStopCombatFromEnding",
+      "ShouldTakeExtraTurn",
+      "TryModifyCardRewardOptions"
+    ],
+    "referenceOnly": []
+  },
+  "owners": {
+    "cards": {
+      "callSites": 43,
+      "owners": {
+        "native": 43,
+        "reference": 42,
+        "nativeOnly": [
+          "MockSkillCard"
+        ],
+        "referenceOnly": []
+      },
+      "methods": {
+        "native": 43,
+        "reference": 42,
+        "nativeOnly": [
+          "MockSkillCard::FromHandForDiscard"
+        ],
+        "referenceOnly": []
+      }
+    },
+    "powers": {
+      "callSites": 5,
+      "owners": {
+        "native": 5,
+        "reference": 5,
+        "nativeOnly": [],
+        "referenceOnly": []
+      },
+      "methods": {
+        "native": 5,
+        "reference": 5,
+        "nativeOnly": [],
+        "referenceOnly": []
+      }
+    },
+    "relics": {
+      "callSites": 28,
+      "owners": {
+        "native": 28,
+        "reference": 29,
+        "nativeOnly": [],
+        "referenceOnly": [
+          "WhisperingEarring"
+        ]
+      },
+      "methods": {
+        "native": 28,
+        "reference": 29,
+        "nativeOnly": [],
+        "referenceOnly": [
+          "WhisperingEarring::PushSelector"
+        ]
+      }
+    },
+    "potions": {
+      "callSites": 10,
+      "owners": {
+        "native": 10,
+        "reference": 9,
+        "nativeOnly": [
+          "MockDiscardAndAddShivsPotion"
+        ],
+        "referenceOnly": []
+      },
+      "methods": {
+        "native": 10,
+        "reference": 9,
+        "nativeOnly": [
+          "MockDiscardAndAddShivsPotion::FromHandForDiscard"
+        ],
+        "referenceOnly": []
+      }
+    }
+  },
+  "scene": {
+    "native": 47,
+    "reference": 137,
+    "nativeOnly": [
+      "MegaLabel",
+      "MegaRichTextLabel",
+      "NCharacterSelectScreenBg",
+      "NCombatRoom",
+      "NCombatSceneContainer",
+      "NGameOverContinueButton",
+      "NGlobalRankTickbox",
+      "NHandImageCollection",
+      "NMapBg",
+      "NMapClearButton",
+      "NMapDrawButton",
+      "NMapDrawings",
+      "NMapEraseButton",
+      "NMapLegendItem",
+      "NMapMarker",
+      "NMapPointHistoryEntry",
+      "NMapPointHistoryHoverTip",
+      "NMapShareButton",
+      "NPauseMenuButton",
+      "NRadialBlurVfx",
+      "NReturnToMainMenuButton",
+      "NSpineAutoPlayer",
+      "NViewRunButton"
+    ],
+    "referenceOnly": [
+      "ActiveScreenContext",
+      "NAbandonRunConfirmPopup",
+      "NAcceptTutorialsFtue",
+      "NAchievementsGrid",
+      "NAncientDialogueHitbox",
+      "NAncientDialogueLine",
+      "NAncientEventLayout",
+      "NAscensionPanel",
+      "NAscensionSingleplayerFtue",
+      "NBestiary",
+      "NBestiaryEntry",
+      "NBestiaryMoveButton",
+      "NCapstoneContainer",
+      "NCardLibrary",
+      "NCardLibraryStats",
+      "NCardPileScreen",
+      "NCardRewardAlternativeButton",
+      "NChapterPaginateButton",
+      "NCharacterSelectButton",
+      "NCharacterStats",
+      "NChooseABundleSelectionScreen",
+      "NChooseACardSelectionScreen",
+      "NChooseARelicSelection",
+      "NCombatEventLayout",
+      "NCombatPileCardSelectScreen",
+      "NCombatRewardFtue",
+      "NConfirmModLoadingPopup",
+      "NContinueRunInfo",
+      "NCreditsScreen",
+      "NCustomRunLoadScreen",
+      "NCustomRunModifiersList",
+      "NCustomRunScreen",
+      "NDailyRunCharacterContainer",
+      "NDailyRunLoadScreen",
+      "NDailyRunScoreWarning",
+      "NDailyRunScreen",
+      "NDailyRunScreenModifier",
+      "NDeckEnchantSelectScreen",
+      "NDeckHistory",
+      "NDeckTransformSelectScreen",
+      "NDeckUpgradeSelectScreen",
+      "NDeckViewScreen",
+      "NDeleteProfileButton",
+      "NDivinationButton",
+      "NEarlyAccessDisclaimer",
+      "NEpochInspectScreen",
+      "NEpochSlot",
+      "NErrorPopup",
+      "NEventLayout",
+      "NEventOptionButton",
+      "NFakeMerchant",
+      "NFakeMerchantInventory",
+      "NFeedbackCategoryDropdown",
+      "NFtue",
+      "NGeneralStatsGrid",
+      "NGenericPopup",
+      "NInputSettingsEntry",
+      "NInputSettingsPanel",
+      "NInspectCardScreen",
+      "NInspectRelicScreen",
+      "NLabPotionHolder",
+      "NLeaderboardDayPaginator",
+      "NLogoAnimation",
+      "NMainMenu",
+      "NMapPoint",
+      "NMapRoom",
+      "NMapSelectFtue",
+      "NMerchantButton",
+      "NMerchantCard",
+      "NMerchantCardRemoval",
+      "NMerchantFtue",
+      "NMerchantInventory",
+      "NMerchantPotion",
+      "NMerchantRelic",
+      "NModMenuRow",
+      "NModdingScreen",
+      "NObtainPotionFtue",
+      "NOverlayStack",
+      "NPatchNotesScreen",
+      "NPotionLab",
+      "NProfileButton",
+      "NProfileScreen",
+      "NRelicCollection",
+      "NRelicCollectionEntry",
+      "NRelicHistory",
+      "NRelicRewardFtue",
+      "NRestSiteButton",
+      "NRestSiteFtue",
+      "NRunHistory",
+      "NRunModifierTickbox",
+      "NRunSubmenuStack",
+      "NSendFeedbackScreen",
+      "NSettingsPanel",
+      "NSettingsScreen",
+      "NSettingsScreenPopup",
+      "NSettingsTabManager",
+      "NSimpleCardSelectScreen",
+      "NSimpleCardsViewScreen",
+      "NSingleplayerSubmenu",
+      "NStatsScreen",
+      "NStatsTabManager",
+      "NTimelineScreen",
+      "NTimelineTutorial",
+      "NTreasureRoomRelicHolder",
+      "NUnlockCardsScreen",
+      "NUnlockCharacterScreen",
+      "NUnlockEpochScreen",
+      "NUnlockMiscScreen",
+      "NUnlockPotionsScreen",
+      "NUnlockRelicsScreen",
+      "NUnlockTimelineScreen",
+      "NUpgradePreviewTickbox",
+      "NVerticalPopup"
+    ],
+    "nativeMissing": [],
+    "scriptPathCoverage": {
+      "scenes": 88,
+      "registeredCSharp": 709,
+      "csharp": {
+        "declarations": 195,
+        "nodeBindings": 255,
+        "distinctPaths": 125
+      },
+      "gdscript": {
+        "declarations": 1,
+        "nodeBindings": 10,
+        "paths": [
+          "res://scenes/backgrounds/little_light_script.gd"
+        ]
+      }
+    },
+    "noSceneSrc": [],
+    "pckBindingCount": 26,
+    "pckFileEventConnectionCount": 0
+  },
+  "referenceUiSymbolMissing": [],
+  "patchedMatchesMetadata": true,
+  "relicCaller": []
+}

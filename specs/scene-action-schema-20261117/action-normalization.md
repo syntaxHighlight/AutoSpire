@@ -48,9 +48,9 @@ buy合并合理：它们接受同类交易。use合并合理：都是主动使�
 
 | 当前流程 | schema表达 | 判定依据 |
 |---|---|---|
-| 普通商店删牌 | buy(removal_service, cards=[card]) | 当前价格与全deck已公开；可删过滤无RNG；成功选择后才收费／删牌／计次 |
-| SMITH | choose(selected=[option], cards=[...]) | 当前可升级牌及SmithCount可公开；升级预览来自当前实例clone；选完后才升级 |
-| COOK | choose(selected=[option], cards=[card1,card2]) | 当前可删牌中恰选两张；选择后移除并增加MaxHp |
+| 普通商店删牌（无可插入动作） | buy(removal_service, cards=[card]) | 当前价格与全deck已公开；可删过滤无RNG；成功选择后才收费／删牌／计次 |
+| SMITH（无可插入动作） | choose(selected=[option], cards=[...]) | 当前可升级牌及SmithCount可公开；升级预览来自当前实例clone；选完后才升级 |
+| COOK（无可插入动作） | choose(selected=[option], cards=[card1,card2]) | 当前可删牌中恰选两张，按提交顺序移除并增加最大生命值 |
 | CLONE | choose(selected=[option]) | 无玩家选牌：实际克隆所有带Clone附魔的牌，不新增任选卡能力 |
 | Acrobatics | use(card) → 公开抽牌后 → choose(弃牌) | 抽到的牌及新手牌在出牌前未知 |
 | Discovery | use(card) → 公开生成候选后 → choose(卡) | 具体三张候选由出牌后的RNG产生 |
@@ -60,7 +60,9 @@ buy合并合理：它们接受同类交易。use合并合理：都是主动使�
 
 前四条并不吞掉实际升级／移除后的Hook。Hook若又产生奖励、随机结果或新的选择，就在那个边界发布新观察与选择。SMITH/COOK也不意味着所有休息选项都可以预先绑定任意牌。
 
-本版选定将已核实的普通删牌、SMITH、COOK作为完整参数动作发布，不同时发布一个只打开同一无副作用选择器的重复动作。免费打开、预览、撤选留在参数构造／查阅，不算游戏步。真正待决选择的cancel仍可结束其父流程，属于choose的有效回答。
+普通删牌、SMITH、COOK 的父选项根据当步的实际权限使用一种提交方式。没有可插入的行动时，父页直接提交牌参数。可以打开原生选择后使用或丢弃药水时，父页的 `card_argument.submission="open_selection"` 对应唯一的无牌参数动作。打开后以子决策发布候选和此时能结算的药水动作。用药可以改变生命或药带，也可以改变下一步选择。完成候选选择后才继续父流程。免费预览与撤选仍属于参数准备；能够结束已启动父流程的取消保留在真实待决选择中。[单人药水窗口](native-audit/potion-windows.md)
+
+现行 COOK 父参数发布 `card_argument.order: "ordered"`。直接提交时，`cards` 的顺序就是 `choose_option.indices` 的顺序。独立选牌开放时，同一顺序由原生子页的有序选择契约约束。两条实测路径选中同两张永久牌，分别以 `2,0` 折叠提交和 `0,2` 在子页提交。重新进入地图后，公开历史保留了相反的移除顺序。普通商店单张删牌和 SMITH 使用各自的选择契约。 [COOK 实帧检查](../../tests/schema/choose-one-actions.mjs)
 
 ## 4. 合法域直接由新契约给出
 
@@ -73,7 +75,11 @@ ActionSpace不再是“旧IR逐行改名”。它发布当前可用的ActionRule
 | purchase_cards | 当前RemovalService.card_argument | buy(shop_entry,cards) |
 | option_cards | 当前SMITH/COOK条目的card_argument | choose(selected=[option],cards) |
 
-CardArgument发布候选引用、有效minimum/maximum、顺序和可查变化预览，不枚举组合。SelectionContract不再携带旧选择器的selection_ui或999999999式requested_maximum；实际边界由maximum表达，原始请求资料留来源证据。
+CardArgument 发布候选引用、有效 minimum/maximum、顺序和可查变化预览。SelectionContract.ui 记录发布的 hand 或 grid，order 记录完整动作是否区分选择顺序。maximum 已结合本页候选数，原始请求上限留在来源证据。
+
+原生 Pael’s Tooth 对已选实例按卡牌定义 ID 稳定排序。只有明确发布 `prompt.submission_order_normalization: "definition_ordinal_v1"` 的有序永久牌组选牌页才启用这一约束。当前已验证范围为超过五个候选、恰选五张且无独立取消的 v3 网格页。规范提交跨定义按 ID 非降序，同定义的不同实例可按任一相对顺序提交。候选照原页顺序发布，历史记录规范提交的实例序列。 [选牌前缀](action-encoding.md#2-合法前缀与变长选择)
+
+固定 fork 的有限行和 `prompt` 分别保留为证据。普通 `choose_option` 映射当前选项，水晶球同名命令按已发布的 `tool,x,y` 联合映射 `divine`。`select_map_node` 的 `row,col` 取动作行，地图的连边只说明拓扑。带药水目标的行按 `source,target` 绑定，隐式目标保持 null。卡牌待决只由 `prompt.kind=card_select` 推导，兼容别名按实际效果合并。已发布但执行条件不一致时，按缺口处理相应决策。 [固定 CLI 动作与约束](cli-publication-v4.md#可执行分支和选择约束)
 
 同一语义动作不能在多个rule中重复发布。参数化服务／选项不同时以无参数finite动作发布；否则会产生同义的两条策略路径。有限单选的submit、唯一作用范围和已由对象确定的类型可由编解码器填入，不作为额外预测任务。
 

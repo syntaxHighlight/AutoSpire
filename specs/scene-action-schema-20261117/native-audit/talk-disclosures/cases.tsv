@@ -1,0 +1,18 @@
+owner	offset	family	loc_table	loc_key	trigger	public_counterpart
+TheArchitect	IL_0026	victory_dialogue	ancients	THE_ARCHITECT.talk.*	本机已选对白的当前行有文字及可在场显示的说话者。第一行在房间布局进入后播放，后续行由 AdvanceDialogue 选定并等待播出。	原版事件正文用 PROCEED.description，正文来自持续气泡。现行 CLI 衔接原生首行任务，把实际当前行和 speaker_id 放入 autospire.event_page。继续由原生选项推进，最后的按钮执行 WinRun。
+BygoneEffigy	IL_00b9	move_effect	monsters	BYGONE_EFFIGY.moves.SLEEP.speakLine2	WakeMove 加成 10 层 Strength 后说话，随后另有等待。	醒来和力量由这次动作及可见效果给出，话语没有层数或待选项。
+CalcifiedCultist	IL_00a6	move_effect	monsters	CALCIFIED_CULTIST.moves.INCANTATION.banter	IncantationMove 施法后、应用 Ritual 前说话，中间另有等待。	无参数战斗喊话，随后可见 Ritual 层数给出实际结果。
+Chomper	IL_002c	move_effect	monsters	CHOMPER.moves.SCREECH.title	ScreechMove 开始、向弃牌堆加 3 张 Dazed 之前说话。	与本招同一标题。Dazed 及数量来自实际动作及牌堆，气泡没有这些值。
+DampCultist	IL_00a7	move_effect	monsters	DAMP_CULTIST.moves.INCANTATION.banter	IncantationMove 施法后、应用 Ritual 前说话，中间另有等待。	无参数战斗喊话，随后可见 Ritual 层数给出实际结果。
+DevotedSculptor	IL_011b	move_effect	monsters	DEVOTED_SCULPTOR.moves.FORBIDDEN_INCANTATION.banter	ForbiddenIncantationMove 施法后、应用 Ritual 前说话，前后有独立等待。	无参数战斗喊话，随后可见 Ritual 层数给出实际结果。
+FakeMerchantMonster	IL_0034	move_banter	monsters	FAKE_MERCHANT_MONSTER.moves.{SWIPE,SPEW_COINS,THROW_RELIC,ENRAGE}.speakLine*	ShowDialogueForMove 只对这四招查找台词。用 Rng.Chaotic 选中非空文本才发气泡，并另行等待 0.5 秒。	随机变体是同一招的表演。THROW_RELIC 实际造成伤害和 Frail，不改玩家遗物；SPEW_COINS 的台词也不给出伤害段数或金币结果。
+FatGremlin	IL_0039	move_effect	monsters	FAT_GREMLIN.moves.FLEE.banter	FleeMove 开始说话，独立等待后失去交互、播放逃跑并移出战斗。	话语表达逃跑，与该行动和活敌人清单的变化一致。
+GremlinMerc	IL_0046	move_effect	monsters	GREMLIN_MERC.moves.GIMME.banter	只有第一次 GimmeMove 在攻击前说话并等待。每次该招的偷金由攻击后的各 ThieveryPower 独立执行。	喊话没有金额或实际受害人，偷金来自可读的 Thievery 和公开金币变化。
+KinPriest	IL_0034	move_effect	monsters	KIN_PRIEST.moves.RITUAL.speakLine1	只有 SpeechUsed 为 false 的 RitualMove 在加 Strength 前说话，先置位防止重发。	实际增加量属于可见 Strength，气泡没有额外值。
+KinPriest	IL_000d	death_reaction	monsters	KIN_PRIEST.followersDeathLine	AfterDeath 收到 KinFollower；调用方祭司未死，已经无活 KinFollower，选活祭司发气泡。	可见死亡和存活同伴给出该反应的机械条件。惊讶台词没有额外意图或目标；单份终态不能认定该事件发生过。
+KnowledgeDemon	IL_0069	selection_phase	monsters	KNOWLEDGE_DEMON.moves.CURSE_OF_KNOWLEDGE.startLine	诅咒组索引检查通过后、各 ChooseCurse 之前说话；死目标直接返回。	提示要选择。实际强制选项、牌面和索引由原生 FromChooseACardScreen 给出，话语未揭示选项。
+KnowledgeDemon	IL_018e	selection_phase	monsters	KNOWLEDGE_DEMON.moves.CURSE_OF_KNOWLEDGE.doneLine	等待全部 ChooseCurse 及已选卡的 OnChosen 后说话。CombatState.IsLiveCombat 的计数更新在后。	确认阶段结束，未辨别已选哪张。CLI 有真实选择时，开始和结束属于不同执行边界。
+MagiKnight	IL_0122	move_effect	powers	DAMPEN_POWER.banter	为各目标记录施术者并应用缺少的 Dampen 后说话，随后另有等待。	降级效果由可见 Dampen 及当前牌面表达。说话者重复这次可见施术，话语没有 caster 列表或持续时间。
+Queen	IL_0056	death_reaction	monsters	QUEEN.amalgamDeathSpeakLine	TorchHeadAmalgam 死亡且 Queen 活着时置 HasAmalgamDied、清空 Amalgam 后说话。当前若为 BurnBrightForMe，随即切换 Enraged。	文本只有省略号。发生过的反应可见，后续动作实际变化来自公开怪物和意图。Queen 自己死亡不会触发该气泡。
+Queen	IL_0038	move_effect	monsters	QUEEN.banter	YoureMineMove 在对目标施加 Frail、Weak、Vulnerable 前说话。	威胁话没有状态层数或选择，实际公开效果给出结果。
+WhisperingEarring	IL_02a9	autoplay_outcome	relics	WHISPERING_EARRING.{approval,warning}	遗物拥有者第一回合 AutoPrePlay 至少完成一次循环后，依是否达到 13 次上限选定一句。零次直接返回。	遗物说明只给首次接管和额外能量。气泡补充上限或较早结束的结果，较早结束的具体原因仍未知。现行 CLI 在同一次普通怪格入战到达本地存活玩家首回合的稳定出牌决策时，把实际一句放入 whispering_earring_talk_v1 的动作或已完成推进步回执。

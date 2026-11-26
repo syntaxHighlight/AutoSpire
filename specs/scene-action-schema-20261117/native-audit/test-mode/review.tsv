@@ -1,0 +1,51 @@
+token	offset	family	effect_with_test_mode	policy_scope
+060003ea	IL_0000	configuration	get_IsOn reads the backing boolean	configuration
+060003eb	IL_0001	configuration	set_IsOn writes the backing boolean	configuration
+060003ec	IL_0000	configuration	get_IsOff negates get_IsOn	configuration
+060003ee	IL_0000	configuration	AssertOn permits test caller or throws	configuration
+060003ef	IL_0000	configuration	AssertOff throws when test mode is on	configuration
+060003f0	IL_0001	configuration	TurnOnInternal calls setter with true	configuration
+06004a6d	IL_003a	command_line_detector	Rider command-line test marker forces non-editor logging classification	logging
+06004a6d	IL_0041	command_line_detector	TestMode itself forces non-editor logging classification	logging
+060054e8	IL_005c	command_line_detector	Rider command-line test marker disables Sentry unless forced	telemetry
+0600b2b2	IL_0063	native_choice_shortcut	Selects bundle at index zero and skips local selection screen	legal_decision
+0600999e	IL_014d	native_choice_shortcut	Awaits testSelector or iterates native SelectLocalReward for the rewards instead of showing the local panel	legal_decision
+060055ac	IL_0000	native_choice_lifetime	Skips clearing global and local selector stacks	selection_lifetime
+06005020	IL_0000	conditional_test_injection	Invokes generateForTests to replace rest site options only if delegate exists	legal_decision
+06001d0d	IL_0000	native_reward_substitution	Constructs Anchor GremlinHorn MummifiedHand rather than rarity-based relic rewards	visible_value_and_rng
+06001d1d	IL_001c	native_reward_substitution	Constructs potion rewards from Flex Weak Vulnerable Strength Dexterity sequence	visible_value_and_rng
+06005184	IL_0029	native_price_substitution	Skips shop RNG factor 0.95 to 1.05 and rounding	visible_price_and_rng
+060021f6	IL_0000	deprived_character_substitution	Only Deprived uses Ironclad card pool	candidate_pool_if_deprived
+06001f3f	IL_0000	deprived_character_substitution	Only Deprived uses StrikeIronclad instead of selecting from own pool	candidate_pool_if_deprived
+06001f40	IL_0000	deprived_character_substitution	Only Deprived uses DefendIronclad instead of selecting from own pool	candidate_pool_if_deprived
+06000c69	IL_0000	public_history_shortcut	Skips CurrentGold CurrentHp MaxHp writes to existing player map history rows	visible_history
+06000e42	IL_0000	public_history_shortcut	Skips recording unsold character cards colorless cards relics and potions as skipped choices	visible_history
+0600b30b	IL_018e	terminal_shortcut	After LoseCombat skips OnEnded(false) game-over UI music and the guarded end-turn loop	terminal_outcome
+060017d2	IL_0068	discovery_shortcut	Skips priority for unlocked undiscovered non-default act if discovery parameter false	seeded_context
+06000c45	IL_000a	tutorial_shortcut	Returns false before run-type check unless ForceDiscoveryOrderModifications took precedence earlier	map_and_progression
+06000c4d	IL_0003	tutorial_shortcut	Returns false before the first-run room-type selection	map_and_progression
+06000a87	IL_0000	tutorial_shortcut	Reports popup seen without consulting actual persisted flags	visible_tutorial
+060072dc	IL_001b	tutorial_shortcut	For an otherwise travelable row-zero node bypasses unseen map_select_ftue click suppression	visible_tutorial
+0600681d	IL_0115	tutorial_shortcut	Skip-button branch proceeds from terminal rewards without consulting combat_reward_ftue	visible_tutorial
+06007318	IL_0000	tutorial_shortcut	Bypasses showing the unseen map-select first-use prompt	visible_tutorial
+06000c39	IL_0043	instrumentation	Disables ChecksumTracker	instrumentation
+06000c39	IL_01f8	instrumentation	Disables CombatReplayWriter	instrumentation
+06004d5a	IL_0000	forwarded_noninteractive	Returns true without calling AutoSlayerCheck	forwards_to_31_references
+06005736	IL_0000	native_callback_timing	Skips deferred CombatStateChanged, throws if listeners installed	callback_visibility
+0600afc8	IL_0020	native_map_dispatch	Runs FadeOut EnterMapCoord FadeIn directly instead of map screen TravelToMapCoord	map_timing_and_presentation
+06000e37	IL_000e	native_map_dispatch	After reconstruction guard skips map room UI creation and SetCurrentRoom	presentation
+060055ef	IL_000c	public_presentation_shortcut	Act boss encounter already mutated; skips refreshing topbar boss icon and map rendering	presentation
+0600b264	IL_0090	public_presentation_shortcut	Skips finding or creating card node; common branch removes from old pile and adds to play pile	presentation
+0600c359	IL_008d	public_presentation_shortcut	Reward selection already returned; skips moving claimed relic or potion into inventory visually	presentation
+06004dab	IL_0012	public_presentation_shortcut	Skips topbar cancellation notification; still calls PotionModel.AfterUsageCanceled for existing potion	presentation
+06004e52	IL_0012	public_presentation_shortcut	Skips topbar cancellation notification; still calls PotionModel.AfterUsageCanceled for existing potion	presentation
+06009cb9	IL_006d	public_presentation_shortcut	Skips inventory BlockInput and Open before the shared purchase loop	presentation_and_input_timing
+0600354e	IL_000d	public_presentation_shortcut	Skips debug audio cue doll_room_amb.mp3	presentation
+06004ab1	IL_0083	localization_error_branch	Rethrows after formatting failure instead of taking normal fallback	readout_on_failure
+06000732	IL_0000	save_profile_implementation	Constructs MockGodotFileIo with user://test and test save manager	profile_provenance
+06004ed5	IL_0038	native_identity_shortcut	Skips assigning combat card net IDs for initial piles and subscription to their contents changes	native_net_identity
+06003a0c	IL_0000	conditional_test_injection	Allows explicit Slither test energy override	visible_cost_if_set
+06002c02	IL_0000	conditional_test_injection	AssertOn gates explicit SneckoOil test energy override	visible_cost_if_set
+0600249a	IL_0000	conditional_test_injection	AssertOn gates explicit ConfusedPower test energy override	visible_cost_if_set
+06001e04	IL_0000	conditional_test_injection	AssertOn gates explicit FakeSneckoEye test energy override	visible_cost_if_set
+06002251	IL_0000	conditional_test_injection	AssertOn gates explicit SneckoEye test energy override	visible_cost_if_set

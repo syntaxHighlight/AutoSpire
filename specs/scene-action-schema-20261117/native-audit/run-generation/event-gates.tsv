@@ -1,0 +1,37 @@
+model	normal_candidate_condition
+Amalgamator	至少两张有 Strike 标签和至少两张有 Defend 标签的 Basic 可移除牌
+BrainLeech	第一幕或第二幕
+ByrdonisNest	当前无事件宠物
+ColorfulPhilosophers	已解锁角色牌池数大于 1
+ColossalFlower	当前 HP 至少 19
+CrystalSphere	至少第二幕且至少 100 金
+DenseVegetation	单人无额外限制；仅多人走扣血存活条件
+DollRoom	仅第二幕
+EndlessConveyor	至少 120 金
+FakeMerchant	至少第二幕且单人；至少 100 金或持有 Foul Potion
+FieldOfManSizedHoles	至少一张可附魔 Perfect Fit 的牌
+GraveOfTheForgotten	至少一张可附魔 Soul's Power 的牌
+JungleMazeAdventure	单人无额外限制；仅多人走扣血存活条件
+LuminousChoir	金币达到当前 Gold 基础门槛（筛选用规范初始 149），且遗物抽取袋有可用遗物；进事件后报价可降低
+MorphicGrove	至少 100 金且至少两张可变形牌
+PotionCourier	至少第二幕
+PunchOff	总楼层至少 6
+RanwidTheElder	至少第二幕，持有至少一件 IsTradable 遗物、至少 100 金及至少一瓶药水
+RelicTrader	至少第二幕且至少五件 IsTradable 遗物
+RoomFullOfCheese	第一幕或第二幕
+RoundTeaParty	当前 HP 至少 12
+SlipperyBridge	总楼层严格大于 6 且至少一张可移除牌
+SpiralingWhirlpool	至少一张可附魔 Spiral 的牌
+StoneOfAllTime	仅第二幕且至少一瓶药水
+Symbiote	至少第二幕
+TeaMaster	第一幕或第二幕；至少 150 金
+TheFutureOfPotions	至少两瓶药水
+TheLegendsWereTrue	第一幕、牌组非空且当前 HP 至少 10
+TrashHeap	当前 HP 严格大于 5
+UnrestSite	当前 HP 不超过最大 HP 的 70%
+WarHistorianRepy	正常谓词总为 false；Lantern Key 在第三幕经 Hook 替换进入，穷尽回退不再检查谓词
+WaterloggedScriptorium	至少 55 金
+WelcomeToWongos	仅第二幕且至少 100 金
+WhisperingHollow	至少 44 金
+WoodCarvings	至少一张 Basic 可移除牌
+ZenWeaver	金币达到 EmotionalAwarenessCost（规范初始 125），不是最低价 50

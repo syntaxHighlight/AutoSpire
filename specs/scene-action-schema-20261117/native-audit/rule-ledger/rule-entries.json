@@ -1,0 +1,96 @@
+{
+  "011-START-01": [
+    "StartRunLobby.BeginRunLocally",
+    "ActModel.GetRandomList",
+    "SeedHelper.CanonicalizeSeed",
+    "Player.CreateForNewRun",
+    "RunManager.SetUpNewSingleplayer",
+    "RunManager.InitializeNewRun",
+    "UnknownMapPointOdds.Roll"
+  ],
+  "011-INTENT-HOVER": [
+    "NIntent.OnHovered",
+    "AbstractIntent.GetHoverTip",
+    "AttackIntent.GetIntentDescription",
+    "StatusIntent.GetIntentDescription"
+  ],
+  "011-NEOW-OPENING": [
+    "NEventRoom.SetupLayout",
+    "AncientDialogueSet.GetValidDialogues",
+    "NAncientDialogueLine._Ready"
+  ],
+  "011-HOOK-TRAVEL": [
+    "MapTravel.GetTravelablePointsFrom",
+    "WingedBoots.ShouldAllowFreeTravel",
+    "WingedBoots.AfterRoomEntered"
+  ],
+  "011-HOOK-REWARDS": [
+    "RewardsSet.GenerateWithoutOffering",
+    "Hook.ModifyRewards"
+  ],
+  "011-HOOK-CARD-REWARD": [
+    "Hook.ShouldAllowSelectingMoreCardRewards",
+    "AbstractModel.ShouldAllowSelectingMoreCardRewards"
+  ],
+  "011-MAP-01": [
+    "NMapPoint.OnFocus"
+  ],
+  "011-TRIAL-01": [
+    "Trial.DoubleDown",
+    "NAbandonRunConfirmPopup.OnYesButtonPressed",
+    "NAbandonRunConfirmPopup.OnNoButtonPressed"
+  ],
+  "011-TREASURE-01": [
+    "NTreasureRoom.OpenChest",
+    "NTreasureRoom.OnProceedButtonPressed"
+  ],
+  "011-CRYSTAL-01": [
+    "CrystalSphereMinigame.ClearCell",
+    "CrystalSphereMinigame.AreAllOccupiedCellsClear"
+  ],
+  "011-QUEUE-01": [
+    "NPlayerHand.CanPlayCards",
+    "CardModel.TryManualPlay",
+    "PlayCardAction.ExecuteAction",
+    "ActionQueueSet.PauseActionForPlayerChoice"
+  ],
+  "011-INSPECT-PILE": [
+    "NCombatCardPile.OnRelease",
+    "NCardPileScreen.OnPileContentsChanged"
+  ],
+  "011-POTION-WINDOW": [
+    "NPotionPopup.RefreshButtons",
+    "UsePotionAction.ExecuteAction"
+  ],
+  "011-DISCLOSE-01": [
+    "HiddenGem.OnPlay",
+    "DrainPower.OnPlay",
+    "CardCmd.PreviewInternal"
+  ],
+  "011-PREVIEW-STONE-TIMING": [
+    "StoneCracker.AfterRoomEntered"
+  ],
+  "011-PREVIEW-DIRECT-PARTIAL": [
+    "CardCmd.Preview"
+  ],
+  "011-PREVIEW-PILE-PARTIAL": [
+    "CardCmd.PreviewCardPileAdd",
+    "CardCmd.GetTotalCardsBeingPreviewed",
+    "CardPileCmd.AddGeneratedCardsToCombat"
+  ],
+  "011-PREVIEW-BOUND-NONE": [
+    "CardCmd.AfflictAndPreview",
+    "ChainsOfBindingPower.AfterCardDrawn"
+  ],
+  "011-SELECT-UPGRADE": [
+    "CardSelectCmd.FromDeckForUpgrade"
+  ],
+  "011-REWARD-COMBINATION": [
+    "SharedRelicPool.GenerateAllRelics",
+    "Orobas.get_OptionPool2",
+    "PrayerWheel.TryModifyRewards",
+    "Driftwood.TryModifyRewardsLate",
+    "CardRewardAlternative.Generate",
+    "CardReward.Reroll"
+  ]
+}

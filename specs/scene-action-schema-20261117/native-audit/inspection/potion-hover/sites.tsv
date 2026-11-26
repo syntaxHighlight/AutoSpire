@@ -1,0 +1,18 @@
+stage	member	token	offset	operand_or_scope
+holder	NPotionHolder.OnFocus	06007f30	0098	Rng.NextItem<string> 只供可选音效
+holder	NPotionHolder.OnFocus	06007f30	00d2	PotionModel.get_HoverTips on the held NPotion.Model
+holder	NPotionHolder.OnFocus	06007f30	00d8	NHoverTipSet.CreateAndShow
+popup	NPotionPopup._Ready	06007f50	00a9	PotionModel.get_HoverTips on the same holder
+popup	NPotionPopup._Ready	06007f50	00af	NHoverTipSet.CreateAndShow
+primary	PotionModel.get_HoverTips	06001b2b	0009	PotionModel.get_HoverTip
+extras	PotionModel.get_HoverTips	06001b2b	0015	virtual PotionModel.get_ExtraHoverTips
+empty	PotionModel.get_ExtraHoverTips	06001b2c	0000	Array.Empty<IHoverTip>
+instance	BoneBrew.get_ExtraHoverTips	06002ace	000b	PotionModel.get_DynamicVars; Summon getter at 0010; Static at 0016
+card	CunningPotion.get_ExtraHoverTips	06002aec	0001	HoverTipFactory.FromCard<Shiv>(true)
+card	PotOfGhouls.get_ExtraHoverTips	06002bcd	0001	HoverTipFactory.FromCard<Soul>(false)
+group	HoverTipFactory.FromForge	06004c60	0019	FromCardWithCardHoverTips<SovereignBlade>(false)
+display	NHoverTipSet.Init	06008188	0008	IHoverTip.RemoveDupes
+display	NHoverTipCardContainer.Add	06008176	003e	NCard.UpdateVisuals(Deck, Normal)
+discovery	NHoverTipSet.Init	06008188	01e9	SaveManager.MarkCardAsSeen
+discovery	NHoverTipSet.Init	06008188	01f7	SaveManager.MarkRelicAsSeen
+discovery	NHoverTipSet.Init	06008188	0205	SaveManager.MarkPotionAsSeen

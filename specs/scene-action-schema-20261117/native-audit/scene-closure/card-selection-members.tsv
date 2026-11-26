@@ -1,0 +1,105 @@
+node-instance	scenes/cards/enchant_preview.tscn	After	res://scenes/cards/holders/preview_card_holder.tscn
+node-instance	scenes/cards/enchant_preview.tscn	Before	res://scenes/cards/holders/preview_card_holder.tscn
+node-instance	scenes/screens/card_selection/choose_a_bundle_selection_screen.tscn	Banner	res://scenes/ui/common_banner.tscn
+node-instance	scenes/screens/card_selection/choose_a_bundle_selection_screen.tscn	BundlePreviewContainer/Cancel	res://scenes/ui/back_button.tscn
+node-instance	scenes/screens/card_selection/choose_a_bundle_selection_screen.tscn	BundlePreviewContainer/Confirm	res://scenes/ui/confirm_button.tscn
+node-instance	scenes/screens/card_selection/choose_a_bundle_selection_screen.tscn	CardDetailScreen	res://scenes/screens/inspect_card_screen.tscn
+node-instance	scenes/screens/card_selection/choose_a_bundle_selection_screen.tscn	PeekButton	res://scenes/combat/peek_button.tscn
+node-instance	scenes/screens/card_selection/choose_a_card_selection_screen.tscn	Banner	res://scenes/ui/common_banner.tscn
+node-instance	scenes/screens/card_selection/choose_a_card_selection_screen.tscn	CombatPiles	res://scenes/combat/combat_piles_container.tscn
+node-instance	scenes/screens/card_selection/choose_a_card_selection_screen.tscn	InspectPrompt/HBoxContainer/IconResizer/HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-instance	scenes/screens/card_selection/choose_a_card_selection_screen.tscn	PeekButton	res://scenes/combat/peek_button.tscn
+node-instance	scenes/screens/card_selection/choose_a_card_selection_screen.tscn	SkipButton	res://scenes/ui/choice_selection_skip_button.tscn
+node-instance	scenes/screens/card_selection/combat_pile_card_select_screen.tscn	CardGrid	res://scenes/cards/card_grid.tscn
+node-instance	scenes/screens/card_selection/combat_pile_card_select_screen.tscn	CombatPiles	res://scenes/combat/combat_piles_container.tscn
+node-instance	scenes/screens/card_selection/combat_pile_card_select_screen.tscn	Confirm	res://scenes/ui/confirm_button.tscn
+node-instance	scenes/screens/card_selection/combat_pile_card_select_screen.tscn	PeekButton	res://scenes/combat/peek_button.tscn
+node-instance	scenes/screens/card_selection/deck_enchant_select_screen.tscn	CardGrid	res://scenes/cards/card_grid.tscn
+node-instance	scenes/screens/card_selection/deck_enchant_select_screen.tscn	Close	res://scenes/ui/back_button.tscn
+node-instance	scenes/screens/card_selection/deck_enchant_select_screen.tscn	Confirm	res://scenes/ui/confirm_button.tscn
+node-instance	scenes/screens/card_selection/deck_enchant_select_screen.tscn	EnchantMultiPreviewContainer/Cancel	res://scenes/ui/back_button.tscn
+node-instance	scenes/screens/card_selection/deck_enchant_select_screen.tscn	EnchantMultiPreviewContainer/Confirm	res://scenes/ui/confirm_button.tscn
+node-instance	scenes/screens/card_selection/deck_enchant_select_screen.tscn	EnchantSinglePreviewContainer/Cancel	res://scenes/ui/back_button.tscn
+node-instance	scenes/screens/card_selection/deck_enchant_select_screen.tscn	EnchantSinglePreviewContainer/Confirm	res://scenes/ui/confirm_button.tscn
+node-instance	scenes/screens/card_selection/deck_enchant_select_screen.tscn	EnchantSinglePreviewContainer/EnchantPreview	res://scenes/cards/enchant_preview.tscn
+node-instance	scenes/screens/card_selection/deck_enchant_select_screen.tscn	PeekButton	res://scenes/combat/peek_button.tscn
+node-instance	scenes/screens/card_selection/deck_transform_select_screen.tscn	CardGrid	res://scenes/cards/card_grid.tscn
+node-instance	scenes/screens/card_selection/deck_transform_select_screen.tscn	Close	res://scenes/ui/back_button.tscn
+node-instance	scenes/screens/card_selection/deck_transform_select_screen.tscn	Confirm	res://scenes/ui/confirm_button.tscn
+node-instance	scenes/screens/card_selection/deck_transform_select_screen.tscn	PeekButton	res://scenes/combat/peek_button.tscn
+node-instance	scenes/screens/card_selection/deck_transform_select_screen.tscn	PreviewContainer/Cancel	res://scenes/ui/back_button.tscn
+node-instance	scenes/screens/card_selection/deck_transform_select_screen.tscn	PreviewContainer/Confirm	res://scenes/ui/confirm_button.tscn
+node-instance	scenes/screens/card_selection/deck_transform_select_screen.tscn	ViewUpgrades/MarginContainer/Upgrades/TickboxVisuals	res://scenes/ui/tickbox.tscn
+node-instance	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	CardGrid	res://scenes/cards/card_grid.tscn
+node-instance	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	Close	res://scenes/ui/back_button.tscn
+node-instance	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	PeekButton	res://scenes/combat/peek_button.tscn
+node-instance	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	UpgradeMultiPreviewContainer/Cancel	res://scenes/ui/back_button.tscn
+node-instance	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	UpgradeMultiPreviewContainer/Confirm	res://scenes/ui/confirm_button.tscn
+node-instance	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	UpgradeSinglePreviewContainer/Cancel	res://scenes/ui/back_button.tscn
+node-instance	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	UpgradeSinglePreviewContainer/Confirm	res://scenes/ui/confirm_button.tscn
+node-instance	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	UpgradeSinglePreviewContainer/UpgradePreview	res://scenes/cards/upgrade_preview.tscn
+node-instance	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	ViewUpgrades/MarginContainer/Upgrades/TickboxVisuals	res://scenes/ui/tickbox.tscn
+node-instance	scenes/screens/card_selection/simple_card_select_screen.tscn	CardGrid	res://scenes/cards/card_grid.tscn
+node-instance	scenes/screens/card_selection/simple_card_select_screen.tscn	CombatPiles	res://scenes/combat/combat_piles_container.tscn
+node-instance	scenes/screens/card_selection/simple_card_select_screen.tscn	Confirm	res://scenes/ui/confirm_button.tscn
+node-instance	scenes/screens/card_selection/simple_card_select_screen.tscn	PeekButton	res://scenes/combat/peek_button.tscn
+node-instance	scenes/ui/choice_selection_skip_button.tscn	HotkeyIcon	res://scenes/ui/hotkey_icon.tscn
+node-script	scenes/cards/enchant_preview.tscn	.	res://src/Core/Nodes/Cards/NEnchantPreview.cs
+node-script	scenes/cards/holders/preview_card_holder.tscn	.	res://src/Core/Nodes/Cards/Holders/NPreviewCardHolder.cs
+node-script	scenes/cards/holders/preview_card_holder.tscn	Hitbox	res://src/Core/Nodes/GodotExtensions/NButton.cs
+node-script	scenes/screens/card_selection/choose_a_bundle_selection_screen.tscn	.	res://src/Core/Nodes/Screens/CardSelection/NChooseABundleSelectionScreen.cs
+node-script	scenes/screens/card_selection/choose_a_card_selection_screen.tscn	.	res://src/Core/Nodes/Screens/CardSelection/NChooseACardSelectionScreen.cs
+node-script	scenes/screens/card_selection/choose_a_card_selection_screen.tscn	InspectPrompt/HBoxContainer/Label	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/card_selection/combat_pile_card_select_screen.tscn	.	res://src/Core/Nodes/Screens/CardSelection/NCombatPileCardSelectScreen.cs
+node-script	scenes/screens/card_selection/combat_pile_card_select_screen.tscn	BottomText/MarginContainer/BottomLabel	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/screens/card_selection/deck_enchant_select_screen.tscn	.	res://src/Core/Nodes/Screens/CardSelection/NDeckEnchantSelectScreen.cs
+node-script	scenes/screens/card_selection/deck_enchant_select_screen.tscn	BottomText/MarginContainer/BottomLabel	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/screens/card_selection/deck_enchant_select_screen.tscn	EnchantmentDescriptionContainer/MarginContainer/HBoxContainer/VBoxContainer/EnchantmentDescription	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/screens/card_selection/deck_enchant_select_screen.tscn	EnchantmentDescriptionContainer/MarginContainer/HBoxContainer/VBoxContainer/EnchantmentTitle	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/card_selection/deck_transform_select_screen.tscn	.	res://src/Core/Nodes/Screens/CardSelection/NDeckTransformSelectScreen.cs
+node-script	scenes/screens/card_selection/deck_transform_select_screen.tscn	BottomText/MarginContainer/BottomLabel	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/screens/card_selection/deck_transform_select_screen.tscn	PreviewContainer/TransformPreview	res://src/Core/Nodes/Cards/NTransformPreview.cs
+node-script	scenes/screens/card_selection/deck_transform_select_screen.tscn	ViewUpgrades/MarginContainer/Upgrades	res://src/Core/Nodes/CommonUi/NTickbox.cs
+node-script	scenes/screens/card_selection/deck_transform_select_screen.tscn	ViewUpgrades/MarginContainer/Upgrades/ViewUpgradesLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	.	res://src/Core/Nodes/Screens/CardSelection/NDeckUpgradeSelectScreen.cs
+node-script	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	BottomText/MarginContainer/BottomLabel	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	ViewUpgrades/MarginContainer/Upgrades	res://src/Core/Nodes/CommonUi/NTickbox.cs
+node-script	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	ViewUpgrades/MarginContainer/Upgrades/ViewUpgradesLabel	res://addons/mega_text/MegaLabel.cs
+node-script	scenes/screens/card_selection/simple_card_select_screen.tscn	.	res://src/Core/Nodes/Screens/CardSelection/NSimpleCardSelectScreen.cs
+node-script	scenes/screens/card_selection/simple_card_select_screen.tscn	BottomText/MarginContainer/BottomLabel	res://addons/mega_text/MegaRichTextLabel.cs
+node-script	scenes/ui/choice_selection_skip_button.tscn	.	res://src/Core/Nodes/Screens/CardSelection/NChoiceSelectionSkipButton.cs
+node-script	scenes/ui/choice_selection_skip_button.tscn	Label	res://addons/mega_text/MegaLabel.cs
+scene	scenes/cards/enchant_preview.tscn	2	2685	7506452e744f146bb73d83cdf7e178f4
+scene	scenes/cards/holders/preview_card_holder.tscn	3	782	e9799d2355cc89c71b11cc00ba81e336
+scene	scenes/screens/card_selection/choose_a_bundle_selection_screen.tscn	1	2573	378a2018589801484b760eedb7f377a1
+scene	scenes/screens/card_selection/choose_a_card_selection_screen.tscn	1	3528	f382386a300c9c273d1f64184f220873
+scene	scenes/screens/card_selection/combat_pile_card_select_screen.tscn	1	3767	cd8141327e5a6c1fa9ee945529b14e2c
+scene	scenes/screens/card_selection/deck_enchant_select_screen.tscn	1	9634	6c4ead7376fc75a868040ab68d5bd8fb
+scene	scenes/screens/card_selection/deck_transform_select_screen.tscn	1	9516	d08e2ecae2eda3c7ac38eb6d39b904bd
+scene	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	1	7940	3080994934e3cd9e65ac6c4a306c821f
+scene	scenes/screens/card_selection/simple_card_select_screen.tscn	1	3759	29313c4db3b21e61d1dccbe244008562
+scene	scenes/ui/choice_selection_skip_button.tscn	2	2961	d911d05f0be818ce1fa0720a62c90f1c
+script-declaration	scenes/cards/enchant_preview.tscn	res://src/Core/Nodes/Cards/NEnchantPreview.cs
+script-declaration	scenes/cards/holders/preview_card_holder.tscn	res://src/Core/Nodes/Cards/Holders/NPreviewCardHolder.cs
+script-declaration	scenes/cards/holders/preview_card_holder.tscn	res://src/Core/Nodes/GodotExtensions/NButton.cs
+script-declaration	scenes/screens/card_selection/choose_a_bundle_selection_screen.tscn	res://src/Core/Nodes/Screens/CardSelection/NChooseABundleSelectionScreen.cs
+script-declaration	scenes/screens/card_selection/choose_a_card_selection_screen.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/screens/card_selection/choose_a_card_selection_screen.tscn	res://src/Core/Nodes/Screens/CardSelection/NChooseACardSelectionScreen.cs
+script-declaration	scenes/screens/card_selection/combat_pile_card_select_screen.tscn	res://addons/mega_text/MegaRichTextLabel.cs
+script-declaration	scenes/screens/card_selection/combat_pile_card_select_screen.tscn	res://src/Core/Nodes/Screens/CardSelection/NCombatPileCardSelectScreen.cs
+script-declaration	scenes/screens/card_selection/deck_enchant_select_screen.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/screens/card_selection/deck_enchant_select_screen.tscn	res://addons/mega_text/MegaRichTextLabel.cs
+script-declaration	scenes/screens/card_selection/deck_enchant_select_screen.tscn	res://src/Core/Nodes/Screens/CardSelection/NDeckEnchantSelectScreen.cs
+script-declaration	scenes/screens/card_selection/deck_transform_select_screen.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/screens/card_selection/deck_transform_select_screen.tscn	res://addons/mega_text/MegaRichTextLabel.cs
+script-declaration	scenes/screens/card_selection/deck_transform_select_screen.tscn	res://src/Core/Nodes/Cards/NTransformPreview.cs
+script-declaration	scenes/screens/card_selection/deck_transform_select_screen.tscn	res://src/Core/Nodes/CommonUi/NTickbox.cs
+script-declaration	scenes/screens/card_selection/deck_transform_select_screen.tscn	res://src/Core/Nodes/Screens/CardSelection/NDeckTransformSelectScreen.cs
+script-declaration	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	res://addons/mega_text/MegaRichTextLabel.cs
+script-declaration	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	res://src/Core/Nodes/CommonUi/NTickbox.cs
+script-declaration	scenes/screens/card_selection/deck_upgrade_select_screen.tscn	res://src/Core/Nodes/Screens/CardSelection/NDeckUpgradeSelectScreen.cs
+script-declaration	scenes/screens/card_selection/simple_card_select_screen.tscn	res://addons/mega_text/MegaRichTextLabel.cs
+script-declaration	scenes/screens/card_selection/simple_card_select_screen.tscn	res://src/Core/Nodes/Screens/CardSelection/NSimpleCardSelectScreen.cs
+script-declaration	scenes/ui/choice_selection_skip_button.tscn	res://addons/mega_text/MegaLabel.cs
+script-declaration	scenes/ui/choice_selection_skip_button.tscn	res://src/Core/Nodes/Screens/CardSelection/NChoiceSelectionSkipButton.cs

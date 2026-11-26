@@ -10,7 +10,7 @@ import type {
   Travel,
 } from './schema';
 
-/** Model-side encoding of the public action contract. See action-encoding.md. */
+/** Canonical CPU encoding of the public action contract. See action-encoding.md. */
 export type ActionEncodingVersion = 'action-prefix-v1';
 
 export type ActionObjectRole =

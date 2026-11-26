@@ -2,6 +2,8 @@
 
 2026-11-18 · `scene-action-change-v1`
 
+本文记录早期精确端点投影方案。当前场景、部分差分及模型输入按[历史因果顺序 ADR](../../docs/adr/0003-action-before-difference.md)定义，具体类型见[草案](model-change-draft.md)。
+
 从已发布的 `CompleteLiveRun` 选择一条成功转移，以动作前公开观察 `O_t`、此前因果历史和实际提交的完整动作 `A_t` 预测变化。标签来自同次原生执行的真实前后观察。策略在下一决策从引擎读取后继快照与合法域。
 
 ## 1. 预测范围

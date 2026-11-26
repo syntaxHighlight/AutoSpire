@@ -1,0 +1,127 @@
+kind	category	hook	member	link	upstream_status
+hook-callsite	guarded-outcome	ShouldAddToDeck	System.Void Commands.CardPileCmd/<Add>d__10::MoveNext()@0313	System.Boolean Hooks.Hook::ShouldAddToDeck(Runs.IRunState,Models.CardModel,Models.AbstractModel&)	explained
+hook-callsite	guarded-outcome	ShouldProcurePotion	System.Void Commands.PotionCmd/<TryToProcure>d__1::MoveNext()@003f	System.Boolean Hooks.Hook::ShouldProcurePotion(Runs.IRunState,Combat.ICombatState,Models.PotionModel,Entities.Players.Player)	explained
+hook-callsite	guarded-outcome	ShouldRefillMerchantEntry	System.Void Entities.Merchant.MerchantEntry/<OnTryPurchaseWrapper>d__23::MoveNext()@0108	System.Boolean Hooks.Hook::ShouldRefillMerchantEntry(Runs.IRunState,Entities.Merchant.MerchantEntry,Entities.Players.Player)	explained
+hook-callsite	permission	ModifyCardRewardAlternatives	scg.IReadOnlyList`1<Entities.CardRewardAlternatives.CardRewardAlternative> Entities.CardRewardAlternatives.CardRewardAlternative::Generate(Rewards.CardReward)@007d	scg.IEnumerable`1<Models.AbstractModel> Hooks.Hook::ModifyCardRewardAlternatives(Runs.IRunState,Entities.Players.Player,Rewards.CardReward,scg.List`1<Entities.CardRewardAlternatives.CardRewardAlternative>)	explained
+hook-callsite	permission	ModifyEnergyCostInCombat	System.Int32 Entities.Cards.CardEnergyCost::GetWithModifiers(Entities.Cards.CostModifiers)@00ac	System.Decimal Hooks.Hook::ModifyEnergyCostInCombat(Combat.ICombatState,Models.CardModel,System.Decimal)	explained
+hook-callsite	permission	ModifyKeywordsInCombat	scg.IReadOnlySet`1<Entities.Cards.CardKeyword> Models.CardModel::GetKeywordsWithSources(Entities.Cards.KeywordSources)@00a3	System.Void Hooks.Hook::ModifyKeywordsInCombat(Combat.ICombatState,Models.CardModel,scg.ISet`1<Entities.Cards.CardKeyword>)	explained
+hook-callsite	permission	ModifyMerchantPrice	System.Int32 Entities.Merchant.MerchantEntry::get_Cost()@0040	System.Decimal Hooks.Hook::ModifyMerchantPrice(Runs.IRunState,Entities.Players.Player,Entities.Merchant.MerchantEntry,System.Decimal)	explained
+hook-callsite	permission	ModifyRestSiteOptions	scg.List`1<Entities.RestSite.RestSiteOption> Entities.RestSite.RestSiteOption::Generate(Entities.Players.Player)@007c	scg.IEnumerable`1<Models.AbstractModel> Hooks.Hook::ModifyRestSiteOptions(Runs.IRunState,Entities.Players.Player,scg.ICollection`1<Entities.RestSite.RestSiteOption>)	explained
+hook-callsite	permission	ModifyStarCost	System.Int32 Models.CardModel::GetStarCostWithModifiers()@004b	System.Decimal Hooks.Hook::ModifyStarCost(Combat.ICombatState,Models.CardModel,System.Decimal)	explained
+hook-callsite	permission	ShouldAllowFreeTravel	scg.IEnumerable`1<Map.MapPoint> Map.MapTravel::GetTravelablePointsFrom(Runs.IRunState,Map.MapPoint)@0001	System.Boolean Hooks.Hook::ShouldAllowFreeTravel(Runs.IRunState)	explained
+hook-callsite	permission	ShouldAllowHitting	System.Boolean Entities.Creatures.Creature::get_CanReceivePowers()@0011	System.Boolean Hooks.Hook::ShouldAllowHitting(Combat.ICombatState,Entities.Creatures.Creature)	explained
+hook-callsite	permission	ShouldAllowHitting	System.Boolean Entities.Creatures.Creature::get_IsHittable()@0011	System.Boolean Hooks.Hook::ShouldAllowHitting(Combat.ICombatState,Entities.Creatures.Creature)	explained
+hook-callsite	permission	ShouldAllowMerchantCardRemoval	System.Void Nodes.Screens.Shops.NMerchantCardRemoval::FillSlot(Entities.Merchant.MerchantCardRemovalEntry)@005e	System.Boolean Hooks.Hook::ShouldAllowMerchantCardRemoval(Runs.IRunState,Entities.Players.Player)	explained
+hook-callsite	permission	ShouldAllowSelectingMoreCardRewards	System.Void Rewards.CardReward/<OnSelect>d__49::MoveNext()@0353	System.Boolean Hooks.Hook::ShouldAllowSelectingMoreCardRewards(Runs.IRunState,Entities.Players.Player,Rewards.CardReward)	explained
+hook-callsite	permission	ShouldAllowTargeting	System.Void Nodes.Combat.NTargetManager::OnCreatureHovered(Nodes.Combat.NCreature)@0013	System.Boolean Hooks.Hook::ShouldAllowTargeting(Combat.ICombatState,Entities.Creatures.Creature,Models.AbstractModel&)	explained
+hook-callsite	permission	ShouldDisableRemainingRestSiteOptions	System.Void Multiplayer.Game.RestSiteSynchronizer/<ChooseOption>d__31::MoveNext()@031b	System.Boolean Hooks.Hook::ShouldDisableRemainingRestSiteOptions(Runs.IRunState,Entities.Players.Player)	explained
+hook-callsite	permission	ShouldPayExcessEnergyCostWithStars	System.Boolean Entities.Players.PlayerCombatState::HasEnoughResourcesFor(Models.CardModel,Entities.Cards.UnplayableReason&)@003d	System.Boolean Hooks.Hook::ShouldPayExcessEnergyCostWithStars(Combat.ICombatState,Entities.Players.Player)	explained
+hook-callsite	permission	ShouldPayExcessEnergyCostWithStars	System.Void Models.CardModel/<SpendResources>d__336::MoveNext()@0064	System.Boolean Hooks.Hook::ShouldPayExcessEnergyCostWithStars(Combat.ICombatState,Entities.Players.Player)	explained
+hook-callsite	permission	ShouldPlay	System.Boolean Models.CardModel::CanPlay(Entities.Cards.UnplayableReason&,Models.AbstractModel&)@00aa	System.Boolean Hooks.Hook::ShouldPlay(Combat.ICombatState,Models.CardModel,Models.AbstractModel&,Entities.Cards.AutoPlayType)	explained
+hook-callsite	permission	ShouldPlay	System.Void Commands.CardCmd/<AutoPlay>d__0::MoveNext()@0150	System.Boolean Hooks.Hook::ShouldPlay(Combat.ICombatState,Models.CardModel,Models.AbstractModel&,Entities.Cards.AutoPlayType)	explained
+hook-callsite	permission	ShouldProceedToNextMapPoint	System.Void Nodes.Screens.Map.NMapScreen::SetTravelEnabled(System.Boolean)@000a	System.Boolean Hooks.Hook::ShouldProceedToNextMapPoint(Runs.IRunState)	explained
+hook-callsite	permission	ShouldProceedToNextMapPoint	System.Void Nodes.Screens.NRewardsScreen::TryEnableProceedButton()@0025	System.Boolean Hooks.Hook::ShouldProceedToNextMapPoint(Runs.IRunState)	explained
+hook-callsite	window	ShouldGenerateTreasure	System.Void Multiplayer.Game.OneOffSynchronizer/<DoTreasureRoomRewards>d__13::MoveNext()@002c	System.Boolean Hooks.Hook::ShouldGenerateTreasure(Runs.IRunState,Entities.Players.Player)	explained
+hook-callsite	window	ShouldGenerateTreasure	System.Void Multiplayer.Game.TreasureRoomRelicSynchronizer::BeginRelicPicking()@006a	System.Boolean Hooks.Hook::ShouldGenerateTreasure(Runs.IRunState,Entities.Players.Player)	explained
+hook-callsite	window	ShouldStopCombatFromEnding	System.Boolean Combat.CombatManager::IsCombatEnding(Combat.CombatTurnState)@0053	System.Boolean Hooks.Hook::ShouldStopCombatFromEnding(Combat.ICombatState)	explained
+hook-callsite	window	ShouldTakeExtraTurn	System.Void Combat.CombatManager/<SwitchFromPlayerToEnemySide>d__141::MoveNext()@0089	System.Boolean Hooks.Hook::ShouldTakeExtraTurn(Combat.ICombatState,Entities.Players.Player)	explained
+hook-entry	guarded-outcome	ShouldAddToDeck	System.Boolean Hooks.Hook::ShouldAddToDeck(Runs.IRunState,Models.CardModel,Models.AbstractModel&)		
+hook-entry	guarded-outcome	ShouldProcurePotion	System.Boolean Hooks.Hook::ShouldProcurePotion(Runs.IRunState,Combat.ICombatState,Models.PotionModel,Entities.Players.Player)		
+hook-entry	guarded-outcome	ShouldRefillMerchantEntry	System.Boolean Hooks.Hook::ShouldRefillMerchantEntry(Runs.IRunState,Entities.Merchant.MerchantEntry,Entities.Players.Player)		
+hook-entry	permission	ModifyCardRewardAlternatives	scg.IEnumerable`1<Models.AbstractModel> Hooks.Hook::ModifyCardRewardAlternatives(Runs.IRunState,Entities.Players.Player,Rewards.CardReward,scg.List`1<Entities.CardRewardAlternatives.CardRewardAlternative>)		
+hook-entry	permission	ModifyEnergyCostInCombat	System.Decimal Hooks.Hook::ModifyEnergyCostInCombat(Combat.ICombatState,Models.CardModel,System.Decimal)		
+hook-entry	permission	ModifyKeywordsInCombat	System.Void Hooks.Hook::ModifyKeywordsInCombat(Combat.ICombatState,Models.CardModel,scg.ISet`1<Entities.Cards.CardKeyword>)		
+hook-entry	permission	ModifyMerchantPrice	System.Decimal Hooks.Hook::ModifyMerchantPrice(Runs.IRunState,Entities.Players.Player,Entities.Merchant.MerchantEntry,System.Decimal)		
+hook-entry	permission	ModifyRestSiteOptions	scg.IEnumerable`1<Models.AbstractModel> Hooks.Hook::ModifyRestSiteOptions(Runs.IRunState,Entities.Players.Player,scg.ICollection`1<Entities.RestSite.RestSiteOption>)		
+hook-entry	permission	ModifyStarCost	System.Decimal Hooks.Hook::ModifyStarCost(Combat.ICombatState,Models.CardModel,System.Decimal)		
+hook-entry	permission	ShouldAllowFreeTravel	System.Boolean Hooks.Hook::ShouldAllowFreeTravel(Runs.IRunState)		
+hook-entry	permission	ShouldAllowHitting	System.Boolean Hooks.Hook::ShouldAllowHitting(Combat.ICombatState,Entities.Creatures.Creature)		
+hook-entry	permission	ShouldAllowMerchantCardRemoval	System.Boolean Hooks.Hook::ShouldAllowMerchantCardRemoval(Runs.IRunState,Entities.Players.Player)		
+hook-entry	permission	ShouldAllowSelectingMoreCardRewards	System.Boolean Hooks.Hook::ShouldAllowSelectingMoreCardRewards(Runs.IRunState,Entities.Players.Player,Rewards.CardReward)		
+hook-entry	permission	ShouldAllowTargeting	System.Boolean Hooks.Hook::ShouldAllowTargeting(Combat.ICombatState,Entities.Creatures.Creature,Models.AbstractModel&)		
+hook-entry	permission	ShouldDisableRemainingRestSiteOptions	System.Boolean Hooks.Hook::ShouldDisableRemainingRestSiteOptions(Runs.IRunState,Entities.Players.Player)		
+hook-entry	permission	ShouldPayExcessEnergyCostWithStars	System.Boolean Hooks.Hook::ShouldPayExcessEnergyCostWithStars(Combat.ICombatState,Entities.Players.Player)		
+hook-entry	permission	ShouldPlay	System.Boolean Hooks.Hook::ShouldPlay(Combat.ICombatState,Models.CardModel,Models.AbstractModel&,Entities.Cards.AutoPlayType)		
+hook-entry	permission	ShouldProceedToNextMapPoint	System.Boolean Hooks.Hook::ShouldProceedToNextMapPoint(Runs.IRunState)		
+hook-entry	window	ShouldGenerateTreasure	System.Boolean Hooks.Hook::ShouldGenerateTreasure(Runs.IRunState,Entities.Players.Player)		
+hook-entry	window	ShouldStopCombatFromEnding	System.Boolean Hooks.Hook::ShouldStopCombatFromEnding(Combat.ICombatState)		
+hook-entry	window	ShouldTakeExtraTurn	System.Boolean Hooks.Hook::ShouldTakeExtraTurn(Combat.ICombatState,Entities.Players.Player)		
+hook-virtual-edge	guarded-outcome	ShouldAddToDeck	System.Boolean Models.AbstractModel::ShouldAddToDeck(Models.CardModel)		explained
+hook-virtual-edge	guarded-outcome	ShouldProcurePotion	System.Boolean Models.AbstractModel::ShouldProcurePotion(Models.PotionModel,Entities.Players.Player)		explained
+hook-virtual-edge	guarded-outcome	ShouldRefillMerchantEntry	System.Boolean Models.AbstractModel::ShouldRefillMerchantEntry(Entities.Merchant.MerchantEntry,Entities.Players.Player)		explained
+hook-virtual-edge	permission	ModifyCardRewardAlternatives	System.Boolean Models.AbstractModel::TryModifyCardRewardAlternatives(Entities.Players.Player,Rewards.CardReward,scg.List`1<Entities.CardRewardAlternatives.CardRewardAlternative		explained
+hook-virtual-edge	permission	ModifyEnergyCostInCombat	System.Boolean Models.AbstractModel::TryModifyEnergyCostInCombat(Models.CardModel,System.Decimal,System.Decimal&)		explained
+hook-virtual-edge	permission	ModifyEnergyCostInCombat	System.Boolean Models.AbstractModel::TryModifyEnergyCostInCombatLate(Models.CardModel,System.Decimal,System.Decimal&)		explained
+hook-virtual-edge	permission	ModifyKeywordsInCombat	System.Boolean Models.AbstractModel::TryModifyKeywordsInCombat(Models.CardModel,scg.ISet`1<Entities.Cards.CardKeyword		explained
+hook-virtual-edge	permission	ModifyMerchantPrice	System.Decimal Models.AbstractModel::ModifyMerchantPrice(Entities.Players.Player,Entities.Merchant.MerchantEntry,System.Decimal)		explained
+hook-virtual-edge	permission	ModifyRestSiteOptions	System.Boolean Models.AbstractModel::TryModifyRestSiteOptions(Entities.Players.Player,scg.ICollection`1<Entities.RestSite.RestSiteOption		explained
+hook-virtual-edge	permission	ModifyStarCost	System.Boolean Models.AbstractModel::TryModifyStarCost(Models.CardModel,System.Decimal,System.Decimal&)		explained
+hook-virtual-edge	permission	ShouldAllowFreeTravel	System.Boolean Models.AbstractModel::ShouldAllowFreeTravel()		explained
+hook-virtual-edge	permission	ShouldAllowHitting	System.Boolean Models.AbstractModel::ShouldAllowHitting(Entities.Creatures.Creature)		explained
+hook-virtual-edge	permission	ShouldAllowMerchantCardRemoval	System.Boolean Models.AbstractModel::ShouldAllowMerchantCardRemoval(Entities.Players.Player)		explained
+hook-virtual-edge	permission	ShouldAllowSelectingMoreCardRewards	System.Boolean Models.AbstractModel::ShouldAllowSelectingMoreCardRewards(Entities.Players.Player,Rewards.CardReward)		explained
+hook-virtual-edge	permission	ShouldAllowTargeting	System.Boolean Models.AbstractModel::ShouldAllowTargeting(Entities.Creatures.Creature)		explained
+hook-virtual-edge	permission	ShouldDisableRemainingRestSiteOptions	System.Boolean Models.AbstractModel::ShouldDisableRemainingRestSiteOptions(Entities.Players.Player)		explained
+hook-virtual-edge	permission	ShouldPayExcessEnergyCostWithStars	System.Boolean Models.AbstractModel::ShouldPayExcessEnergyCostWithStars(Entities.Players.Player)		explained
+hook-virtual-edge	permission	ShouldPlay	System.Boolean Models.AbstractModel::ShouldPlay(Models.CardModel,Entities.Cards.AutoPlayType)		explained
+hook-virtual-edge	permission	ShouldProceedToNextMapPoint	System.Boolean Models.AbstractModel::ShouldProceedToNextMapPoint()		explained
+hook-virtual-edge	window	ShouldGenerateTreasure	System.Boolean Models.AbstractModel::ShouldGenerateTreasure(Entities.Players.Player)		explained
+hook-virtual-edge	window	ShouldStopCombatFromEnding	System.Boolean Models.AbstractModel::ShouldStopCombatFromEnding()		explained
+hook-virtual-edge	window	ShouldTakeExtraTurn	System.Boolean Models.AbstractModel::ShouldTakeExtraTurn(Entities.Players.Player)		explained
+model-override	guarded-outcome	ShouldProcurePotion	System.Boolean Models.Relics.Sozu::ShouldProcurePotion(Models.PotionModel,Entities.Players.Player)	same=ShouldProcurePotion	explained
+model-override	guarded-outcome	ShouldRefillMerchantEntry	System.Boolean Models.Relics.TheCourier::ShouldRefillMerchantEntry(Entities.Merchant.MerchantEntry,Entities.Players.Player)	same=ShouldRefillMerchantEntry	explained
+model-override	permission	ModifyCardRewardAlternatives	System.Boolean Models.Relics.PaelsWing::TryModifyCardRewardAlternatives(Entities.Players.Player,Rewards.CardReward,scg.List`1<Entities.CardRewardAlternatives.CardRewardAlternative>)	different=ModifyCardRewardAlternatives	explained
+model-override	permission	ModifyEnergyCostInCombat	System.Boolean Models.Powers.BorrowedTimePower::TryModifyEnergyCostInCombat(Models.CardModel,System.Decimal,System.Decimal&)	different=ModifyEnergyCostInCombat	explained
+model-override	permission	ModifyEnergyCostInCombat	System.Boolean Models.Powers.CorruptionPower::TryModifyEnergyCostInCombatLate(Models.CardModel,System.Decimal,System.Decimal&)	different=ModifyEnergyCostInCombat	explained
+model-override	permission	ModifyEnergyCostInCombat	System.Boolean Models.Powers.CuriousPower::TryModifyEnergyCostInCombat(Models.CardModel,System.Decimal,System.Decimal&)	different=ModifyEnergyCostInCombat	explained
+model-override	permission	ModifyEnergyCostInCombat	System.Boolean Models.Powers.FreeAttackPower::TryModifyEnergyCostInCombatLate(Models.CardModel,System.Decimal,System.Decimal&)	different=ModifyEnergyCostInCombat	explained
+model-override	permission	ModifyEnergyCostInCombat	System.Boolean Models.Powers.FreePowerPower::TryModifyEnergyCostInCombatLate(Models.CardModel,System.Decimal,System.Decimal&)	different=ModifyEnergyCostInCombat	explained
+model-override	permission	ModifyEnergyCostInCombat	System.Boolean Models.Powers.FreeSkillPower::TryModifyEnergyCostInCombatLate(Models.CardModel,System.Decimal,System.Decimal&)	different=ModifyEnergyCostInCombat	explained
+model-override	permission	ModifyEnergyCostInCombat	System.Boolean Models.Powers.Mocks.MockFreeCardsPower::TryModifyEnergyCostInCombatLate(Models.CardModel,System.Decimal,System.Decimal&)	different=ModifyEnergyCostInCombat	explained
+model-override	permission	ModifyEnergyCostInCombat	System.Boolean Models.Powers.Mocks.MockModifyEnergyCostPower::TryModifyEnergyCostInCombat(Models.CardModel,System.Decimal,System.Decimal&)	different=ModifyEnergyCostInCombat	explained
+model-override	permission	ModifyEnergyCostInCombat	System.Boolean Models.Powers.TangledPower::TryModifyEnergyCostInCombat(Models.CardModel,System.Decimal,System.Decimal&)	different=ModifyEnergyCostInCombat	explained
+model-override	permission	ModifyEnergyCostInCombat	System.Boolean Models.Powers.VeilpiercerPower::TryModifyEnergyCostInCombatLate(Models.CardModel,System.Decimal,System.Decimal&)	different=ModifyEnergyCostInCombat	explained
+model-override	permission	ModifyEnergyCostInCombat	System.Boolean Models.Powers.VoidFormPower::TryModifyEnergyCostInCombatLate(Models.CardModel,System.Decimal,System.Decimal&)	different=ModifyEnergyCostInCombat	explained
+model-override	permission	ModifyEnergyCostInCombat	System.Boolean Models.Relics.BrilliantScarf::TryModifyEnergyCostInCombatLate(Models.CardModel,System.Decimal,System.Decimal&)	different=ModifyEnergyCostInCombat	explained
+model-override	permission	ModifyEnergyCostInCombat	System.Boolean Models.Relics.SpikedGauntlets::TryModifyEnergyCostInCombat(Models.CardModel,System.Decimal,System.Decimal&)	different=ModifyEnergyCostInCombat	explained
+model-override	permission	ModifyKeywordsInCombat	System.Boolean Models.Powers.HexPower::TryModifyKeywordsInCombat(Models.CardModel,scg.ISet`1<Entities.Cards.CardKeyword>)	different=ModifyKeywordsInCombat	explained
+model-override	permission	ModifyMerchantPrice	System.Decimal Models.Relics.MembershipCard::ModifyMerchantPrice(Entities.Players.Player,Entities.Merchant.MerchantEntry,System.Decimal)	same=ModifyMerchantPrice	explained
+model-override	permission	ModifyMerchantPrice	System.Decimal Models.Relics.TheCourier::ModifyMerchantPrice(Entities.Players.Player,Entities.Merchant.MerchantEntry,System.Decimal)	same=ModifyMerchantPrice	explained
+model-override	permission	ModifyRestSiteOptions	System.Boolean Models.Cards.ByrdonisEgg::TryModifyRestSiteOptions(Entities.Players.Player,scg.ICollection`1<Entities.RestSite.RestSiteOption>)	different=ModifyRestSiteOptions	explained
+model-override	permission	ModifyRestSiteOptions	System.Boolean Models.Modifiers.Midas::TryModifyRestSiteOptions(Entities.Players.Player,scg.ICollection`1<Entities.RestSite.RestSiteOption>)	different=ModifyRestSiteOptions	out_of_scope
+model-override	permission	ModifyRestSiteOptions	System.Boolean Models.Relics.Girya::TryModifyRestSiteOptions(Entities.Players.Player,scg.ICollection`1<Entities.RestSite.RestSiteOption>)	different=ModifyRestSiteOptions	explained
+model-override	permission	ModifyRestSiteOptions	System.Boolean Models.Relics.MeatCleaver::TryModifyRestSiteOptions(Entities.Players.Player,scg.ICollection`1<Entities.RestSite.RestSiteOption>)	different=ModifyRestSiteOptions	explained
+model-override	permission	ModifyRestSiteOptions	System.Boolean Models.Relics.PaelsGrowth::TryModifyRestSiteOptions(Entities.Players.Player,scg.ICollection`1<Entities.RestSite.RestSiteOption>)	different=ModifyRestSiteOptions	explained
+model-override	permission	ModifyRestSiteOptions	System.Boolean Models.Relics.PumpkinCandle::TryModifyRestSiteOptions(Entities.Players.Player,scg.ICollection`1<Entities.RestSite.RestSiteOption>)	different=ModifyRestSiteOptions	explained
+model-override	permission	ModifyRestSiteOptions	System.Boolean Models.Relics.Shovel::TryModifyRestSiteOptions(Entities.Players.Player,scg.ICollection`1<Entities.RestSite.RestSiteOption>)	different=ModifyRestSiteOptions	explained
+model-override	permission	ModifyStarCost	System.Boolean Models.Powers.Mocks.MockModifyStarCostPower::TryModifyStarCost(Models.CardModel,System.Decimal,System.Decimal&)	different=ModifyStarCost	explained
+model-override	permission	ModifyStarCost	System.Boolean Models.Powers.VoidFormPower::TryModifyStarCost(Models.CardModel,System.Decimal,System.Decimal&)	different=ModifyStarCost	explained
+model-override	permission	ModifyStarCost	System.Boolean Models.Relics.BrilliantScarf::TryModifyStarCost(Models.CardModel,System.Decimal,System.Decimal&)	different=ModifyStarCost	explained
+model-override	permission	ShouldAllowFreeTravel	System.Boolean Models.Modifiers.Flight::ShouldAllowFreeTravel()	same=ShouldAllowFreeTravel	out_of_scope
+model-override	permission	ShouldAllowFreeTravel	System.Boolean Models.Relics.WingedBoots::ShouldAllowFreeTravel()	same=ShouldAllowFreeTravel	explained
+model-override	permission	ShouldAllowHitting	System.Boolean Models.Powers.AdaptablePower::ShouldAllowHitting(Entities.Creatures.Creature)	same=ShouldAllowHitting	explained
+model-override	permission	ShouldAllowHitting	System.Boolean Models.Powers.DieForYouPower::ShouldAllowHitting(Entities.Creatures.Creature)	same=ShouldAllowHitting	explained
+model-override	permission	ShouldAllowHitting	System.Boolean Models.Powers.IllusionPower::ShouldAllowHitting(Entities.Creatures.Creature)	same=ShouldAllowHitting	explained
+model-override	permission	ShouldAllowHitting	System.Boolean Models.Powers.Mocks.MockRevivePower::ShouldAllowHitting(Entities.Creatures.Creature)	same=ShouldAllowHitting	explained
+model-override	permission	ShouldAllowHitting	System.Boolean Models.Powers.Mocks.MockUnhittablePower::ShouldAllowHitting(Entities.Creatures.Creature)	same=ShouldAllowHitting	explained
+model-override	permission	ShouldAllowHitting	System.Boolean Models.Powers.ReattachPower::ShouldAllowHitting(Entities.Creatures.Creature)	same=ShouldAllowHitting	explained
+model-override	permission	ShouldAllowMerchantCardRemoval	System.Boolean Models.Modifiers.Hoarder::ShouldAllowMerchantCardRemoval(Entities.Players.Player)	same=ShouldAllowMerchantCardRemoval	out_of_scope
+model-override	permission	ShouldDisableRemainingRestSiteOptions	System.Boolean Models.Relics.MiniatureTent::ShouldDisableRemainingRestSiteOptions(Entities.Players.Player)	same=ShouldDisableRemainingRestSiteOptions	explained
+model-override	permission	ShouldPlay	System.Boolean Models.Cards.Enthralled::ShouldPlay(Models.CardModel,Entities.Cards.AutoPlayType)	same=ShouldPlay	explained
+model-override	permission	ShouldPlay	System.Boolean Models.Cards.Normality::ShouldPlay(Models.CardModel,Entities.Cards.AutoPlayType)	same=ShouldPlay	explained
+model-override	permission	ShouldPlay	System.Boolean Models.Powers.ChainsOfBindingPower::ShouldPlay(Models.CardModel,Entities.Cards.AutoPlayType)	same=ShouldPlay	explained
+model-override	permission	ShouldPlay	System.Boolean Models.Powers.RingingPower::ShouldPlay(Models.CardModel,Entities.Cards.AutoPlayType)	same=ShouldPlay	explained
+model-override	permission	ShouldPlay	System.Boolean Models.Powers.SlothPower::ShouldPlay(Models.CardModel,Entities.Cards.AutoPlayType)	same=ShouldPlay	explained
+model-override	permission	ShouldPlay	System.Boolean Models.Powers.SmoggyPower::ShouldPlay(Models.CardModel,Entities.Cards.AutoPlayType)	same=ShouldPlay	explained
+model-override	permission	ShouldPlay	System.Boolean Models.Relics.VelvetChoker::ShouldPlay(Models.CardModel,Entities.Cards.AutoPlayType)	same=ShouldPlay	explained
+model-override	window	ShouldGenerateTreasure	System.Boolean Models.Relics.SilverCrucible::ShouldGenerateTreasure(Entities.Players.Player)	same=ShouldGenerateTreasure	explained
+model-override	window	ShouldStopCombatFromEnding	System.Boolean Models.Powers.AdaptablePower::ShouldStopCombatFromEnding()	same=ShouldStopCombatFromEnding	explained
+model-override	window	ShouldStopCombatFromEnding	System.Boolean Models.Powers.InfestedPower::ShouldStopCombatFromEnding()	same=ShouldStopCombatFromEnding	explained
+model-override	window	ShouldStopCombatFromEnding	System.Boolean Models.Powers.Mocks.MockInvincibleOnDeathPower::ShouldStopCombatFromEnding()	same=ShouldStopCombatFromEnding	explained
+model-override	window	ShouldStopCombatFromEnding	System.Boolean Models.Powers.Mocks.MockRevivePower::ShouldStopCombatFromEnding()	same=ShouldStopCombatFromEnding	explained
+model-override	window	ShouldStopCombatFromEnding	System.Boolean Models.Powers.SteamEruptionPower::ShouldStopCombatFromEnding()	same=ShouldStopCombatFromEnding	explained
+model-override	window	ShouldStopCombatFromEnding	System.Boolean Models.Powers.StockPower::ShouldStopCombatFromEnding()	same=ShouldStopCombatFromEnding	explained
+model-override	window	ShouldStopCombatFromEnding	System.Boolean Models.Powers.SurprisePower::ShouldStopCombatFromEnding()	same=ShouldStopCombatFromEnding	explained
+model-override	window	ShouldTakeExtraTurn	System.Boolean Models.Powers.AmbergrisPower::ShouldTakeExtraTurn(Entities.Players.Player)	same=ShouldTakeExtraTurn	explained
+model-override	window	ShouldTakeExtraTurn	System.Boolean Models.Powers.Mocks.MockExtraTurnPower::ShouldTakeExtraTurn(Entities.Players.Player)	same=ShouldTakeExtraTurn	explained
+model-override	window	ShouldTakeExtraTurn	System.Boolean Models.Relics.PaelsEye::ShouldTakeExtraTurn(Entities.Players.Player)	same=ShouldTakeExtraTurn	explained

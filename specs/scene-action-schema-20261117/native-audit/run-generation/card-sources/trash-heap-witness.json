@@ -1,0 +1,17 @@
+{
+  "game": "9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4",
+  "headless": "801f3ab3216ceffe10e45187950709a48e66050ac73983d30a233003322e2bc8",
+  "setup": { "cmd": "start_run", "character": "Ironclad", "seed": "TRASH100007", "ascension": 0, "lang": "en", "act_pool": "standard_unlocked" },
+  "neow": { "cmd": "action", "action": "choose_option", "args": { "option_index": 1 } },
+  "neow_upgrade": { "cmd": "action", "action": "select_cards", "args": { "indices": "0" } },
+  "entry": { "cmd": "enter_room", "type": "event", "event": "TRASH_HEAP" },
+  "act": "ACT.UNDERDOCKS",
+  "option": {
+    "key": "TRASH_HEAP.pages.INITIAL.options.GRAB",
+    "description": "Gain [blue]100[/blue] [gold]Gold[/gold]. Obtain a random forgotten card from the past.",
+    "definition_id": null
+  },
+  "before": { "phase": "event_choice", "gold": 99, "copies": 0 },
+  "command": { "cmd": "action", "action": "choose_option", "args": { "option_index": 1 } },
+  "after": { "phase": "map_select", "gold": 199, "copies": 1, "card": "CARD.REBOUND", "zone": "deck", "upgrade": 0 }
+}

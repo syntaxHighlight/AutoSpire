@@ -1,0 +1,735 @@
+source	9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4	57785517-0b16-42b9-8b36-bad6fb28384b
+card_types	605	603	7
+target_type	0	None
+target_type	1	Self
+target_type	2	AnyEnemy
+target_type	3	AllEnemies
+target_type	4	RandomEnemy
+target_type	5	AnyPlayer
+target_type	6	AnyAlly
+target_type	7	AllAllies
+target_type	8	TargetedNoCreature
+target_type	9	Osty
+declaration	[Method:0x1861]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.CardModel::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.CardModel	None
+declaration	[Method:0x187a]	MegaCrit.Sts2.Core.Entities.Cards.TargetType MegaCrit.Sts2.Core.Models.CardModel::get_TargetType()	True
+declaration	[Method:0x18a3]	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::get_IsPlayable()	True
+declaration	[Method:0x18e8]	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlayTargeting(MegaCrit.Sts2.Core.Entities.Creatures.Creature)	False
+declaration	[Method:0x18e9]	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay()	False
+declaration	[Method:0x18ea]	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay(MegaCrit.Sts2.Core.Entities.Cards.UnplayableReason&,MegaCrit.Sts2.Core.Models.AbstractModel&)	False
+declaration	[Method:0x18eb]	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::IsValidTarget(MegaCrit.Sts2.Core.Entities.Creatures.Creature)	False
+declaration	[Method:0x18ec]	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::TryManualPlay(MegaCrit.Sts2.Core.Entities.Creatures.Creature)	False
+declaration	[Method:0x18ed]	System.Void MegaCrit.Sts2.Core.Models.CardModel::EnqueueManualPlay(MegaCrit.Sts2.Core.Entities.Creatures.Creature)	False
+declaration	[Method:0x3b93]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.BeaconOfHope::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.BeaconOfHope	MultiplayerOnly
+declaration	[Method:0x3bae]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.BelieveInYou::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.BelieveInYou	MultiplayerOnly
+declaration	[Method:0x3bcf]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.BladeSymphony::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.BladeSymphony	MultiplayerOnly
+declaration	[Method:0x3bd4]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Blaze::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Blaze	MultiplayerOnly
+declaration	[Method:0x3c7a]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Cacophony::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Cacophony	MultiplayerOnly
+declaration	[Method:0x3cc9]	System.Boolean MegaCrit.Sts2.Core.Models.Cards.Clash::get_IsPlayable()	True
+declaration	[Method:0x3d0a]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Concoct::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Concoct	MultiplayerOnly
+declaration	[Method:0x3d1a]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Constellation::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Constellation	MultiplayerOnly
+declaration	[Method:0x3d36]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Coordinate::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Coordinate	MultiplayerOnly
+declaration	[Method:0x3e0e]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.DemonicShield::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.DemonicShield	MultiplayerOnly
+declaration	[Method:0x3e98]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.EnergySurge::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.EnergySurge	MultiplayerOnly
+declaration	[Method:0x3ef0]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Fade::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Fade	MultiplayerOnly
+declaration	[Method:0x3f57]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Flanking::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Flanking	MultiplayerOnly
+declaration	[Method:0x3fbb]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.GangUp::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.GangUp	MultiplayerOnly
+declaration	[Method:0x3fea]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.GlimpseBeyond::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.GlimpseBeyond	MultiplayerOnly
+declaration	[Method:0x4007]	System.Boolean MegaCrit.Sts2.Core.Models.Cards.GrandFinale::get_IsPlayable()	True
+declaration	[Method:0x4033]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.HammerTime::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.HammerTime	MultiplayerOnly
+declaration	[Method:0x407c]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Hibernate::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Hibernate	MultiplayerOnly
+declaration	[Method:0x4091]	System.Boolean MegaCrit.Sts2.Core.Models.Cards.HighFive::get_IsPlayable()	True
+declaration	[Method:0x40aa]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.HuddleUp::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.HuddleUp	MultiplayerOnly
+declaration	[Method:0x40c1]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Ignition::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Ignition	MultiplayerOnly
+declaration	[Method:0x40c7]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.ImitationLearning::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.ImitationLearning	MultiplayerOnly
+declaration	[Method:0x40f5]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Intercept::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Intercept	MultiplayerOnly
+declaration	[Method:0x412b]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Knockdown::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Knockdown	MultiplayerOnly
+declaration	[Method:0x413f]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Largesse::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Largesse	MultiplayerOnly
+declaration	[Method:0x414f]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.LegionOfBone::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.LegionOfBone	MultiplayerOnly
+declaration	[Method:0x415e]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Lift::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Lift	MultiplayerOnly
+declaration	[Method:0x4182]	MegaCrit.Sts2.Core.Entities.Cards.TargetType MegaCrit.Sts2.Core.Models.Cards.MadScience::get_TargetType()	True
+declaration	[Method:0x419b]	MegaCrit.Sts2.Core.Entities.Cards.TargetType MegaCrit.Sts2.Core.Models.Cards.Malaise::get_TargetType()	True
+declaration	[Method:0x41dc]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Midnight::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Midnight	MultiplayerOnly
+declaration	[Method:0x41e4]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Mimic::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Mimic	MultiplayerOnly
+declaration	[Method:0x475c]	MegaCrit.Sts2.Core.Entities.Cards.TargetType MegaCrit.Sts2.Core.Models.Cards.Mocks.MockAttackCard::get_TargetType()	True
+declaration	[Method:0x476f]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Mocks.MockCardModel::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Mocks.MockCardModel	unresolved
+declaration	[Method:0x4789]	MegaCrit.Sts2.Core.Entities.Cards.TargetType MegaCrit.Sts2.Core.Models.Cards.Mocks.MockCurseCard::get_TargetType()	True
+declaration	[Method:0x4790]	MegaCrit.Sts2.Core.Entities.Cards.TargetType MegaCrit.Sts2.Core.Models.Cards.Mocks.MockPowerCard::get_TargetType()	True
+declaration	[Method:0x479a]	MegaCrit.Sts2.Core.Entities.Cards.TargetType MegaCrit.Sts2.Core.Models.Cards.Mocks.MockQuestCard::get_TargetType()	True
+declaration	[Method:0x47a1]	MegaCrit.Sts2.Core.Entities.Cards.TargetType MegaCrit.Sts2.Core.Models.Cards.Mocks.MockSkillCard::get_TargetType()	True
+declaration	[Method:0x47b5]	MegaCrit.Sts2.Core.Entities.Cards.TargetType MegaCrit.Sts2.Core.Models.Cards.Mocks.MockStatusCard::get_TargetType()	True
+declaration	[Method:0x47bd]	MegaCrit.Sts2.Core.Entities.Cards.TargetType MegaCrit.Sts2.Core.Models.Cards.Mocks.MockTurnEndInHandRecorderCard::get_TargetType()	True
+declaration	[Method:0x428c]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.OneForAll::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.OneForAll	MultiplayerOnly
+declaration	[Method:0x42a5]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Outrage::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Outrage	MultiplayerOnly
+declaration	[Method:0x4309]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Plot::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Plot	MultiplayerOnly
+declaration	[Method:0x4386]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Rally::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Rally	MultiplayerOnly
+declaration	[Method:0x449e]	MegaCrit.Sts2.Core.Entities.Cards.TargetType MegaCrit.Sts2.Core.Models.Cards.Shiv::get_TargetType()	True
+declaration	[Method:0x44f8]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Sneaky::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Sneaky	MultiplayerOnly
+declaration	[Method:0x450d]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Soulbound::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Soulbound	MultiplayerOnly
+declaration	[Method:0x4518]	MegaCrit.Sts2.Core.Entities.Cards.TargetType MegaCrit.Sts2.Core.Models.Cards.SovereignBlade::get_TargetType()	True
+declaration	[Method:0x4608]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.TagTeam::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.TagTeam	MultiplayerOnly
+declaration	[Method:0x460d]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Tank::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Tank	MultiplayerOnly
+declaration	[Method:0x462a]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.TheBall::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.TheBall	MultiplayerOnly
+declaration	[Method:0x46ab]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Tutor::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Tutor	MultiplayerOnly
+declaration	[Method:0x46c8]	MegaCrit.Sts2.Core.Entities.Cards.CardMultiplayerConstraint MegaCrit.Sts2.Core.Models.Cards.Underworld::get_MultiplayerConstraint()	True
+multiplayer_constraint	MegaCrit.Sts2.Core.Models.Cards.Underworld	MultiplayerOnly
+call	System.Boolean MegaCrit.Sts2.Core.AutoSlay.Handlers.Rooms.CombatRoomHandler/<>c__DisplayClass4_1::<HandleAsync>b__5(MegaCrit.Sts2.Core.Models.CardModel)	0005	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay(MegaCrit.Sts2.Core.Entities.Cards.UnplayableReason&,MegaCrit.Sts2.Core.Models.AbstractModel&)
+call	System.Boolean MegaCrit.Sts2.Core.Commands.CardSelectCmd/<>c::<FromHandForDiscard>b__29_0(MegaCrit.Sts2.Core.Models.CardModel)	000f	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay(MegaCrit.Sts2.Core.Entities.Cards.UnplayableReason&,MegaCrit.Sts2.Core.Models.AbstractModel&)
+call	System.Boolean MegaCrit.Sts2.Core.Entities.Players.PlayerCombatState/<>c::<HasCardsToPlay>b__68_0(MegaCrit.Sts2.Core.Models.CardModel)	0001	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay()
+call	System.Void MegaCrit.Sts2.Core.GameActions.PlayCardAction/<ExecuteAction>d__25::MoveNext()	0181	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay(MegaCrit.Sts2.Core.Entities.Cards.UnplayableReason&,MegaCrit.Sts2.Core.Models.AbstractModel&)
+call	System.Void MegaCrit.Sts2.Core.GameActions.PlayCardAction/<ExecuteAction>d__25::MoveNext()	0194	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::IsValidTarget(MegaCrit.Sts2.Core.Entities.Creatures.Creature)
+call	MegaCrit.Sts2.Core.Entities.Cards.CardCostColor MegaCrit.Sts2.Core.Helpers.Models.CardCostHelper::GetEnergyCostColor(MegaCrit.Sts2.Core.Models.CardModel,MegaCrit.Sts2.Core.Combat.ICombatState)	000a	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay(MegaCrit.Sts2.Core.Entities.Cards.UnplayableReason&,MegaCrit.Sts2.Core.Models.AbstractModel&)
+call	MegaCrit.Sts2.Core.Entities.Cards.CardCostColor MegaCrit.Sts2.Core.Helpers.Models.CardCostHelper::GetStarCostColor(MegaCrit.Sts2.Core.Models.CardModel,MegaCrit.Sts2.Core.Combat.ICombatState)	000a	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay(MegaCrit.Sts2.Core.Entities.Cards.UnplayableReason&,MegaCrit.Sts2.Core.Models.AbstractModel&)
+target_type_write	System.Void MegaCrit.Sts2.Core.Models.CardModel::.ctor(System.Int32,MegaCrit.Sts2.Core.Entities.Cards.CardType,MegaCrit.Sts2.Core.Entities.Cards.CardRarity,MegaCrit.Sts2.Core.Entities.Cards.TargetType,System.Boolean)	0029	stfld
+call	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlayTargeting(MegaCrit.Sts2.Core.Entities.Creatures.Creature)	0002	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::IsValidTarget(MegaCrit.Sts2.Core.Entities.Creatures.Creature)
+call	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlayTargeting(MegaCrit.Sts2.Core.Entities.Creatures.Creature)	000c	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay()
+call	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay()	0005	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay(MegaCrit.Sts2.Core.Entities.Cards.UnplayableReason&,MegaCrit.Sts2.Core.Models.AbstractModel&)
+call	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::TryManualPlay(MegaCrit.Sts2.Core.Entities.Creatures.Creature)	0002	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlayTargeting(MegaCrit.Sts2.Core.Entities.Creatures.Creature)
+call	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::TryManualPlay(MegaCrit.Sts2.Core.Entities.Creatures.Creature)	000b	System.Void MegaCrit.Sts2.Core.Models.CardModel::EnqueueManualPlay(MegaCrit.Sts2.Core.Entities.Creatures.Creature)
+constructor	MegaCrit.Sts2.Core.Models.Cards.Abrasive	[Method:0x3ae5]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Abundance	[Method:0x3aeb]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Accelerant	[Method:0x3af0]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Accuracy	[Method:0x3af5]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Acrobatics	[Method:0x3afa]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.AdaptiveStrike	[Method:0x3afe]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Adrenaline	[Method:0x3b03]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Afterimage	[Method:0x3b09]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Afterlife	[Method:0x3b0e]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Aggression	[Method:0x3b14]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Alchemize	[Method:0x3b17]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Alignment	[Method:0x3b1c]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.AllForOne	[Method:0x3b22]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Anger	[Method:0x3b27]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Anointed	[Method:0x3b2b]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Anticipate	[Method:0x3b2f]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Apotheosis	[Method:0x3b34]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Apparition	[Method:0x3b38]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Armaments	[Method:0x3b3e]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Arsenal	[Method:0x3b42]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.AscendersBane	[Method:0x3b47]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.AshenStrike	[Method:0x3b4c]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Assassinate	[Method:0x3b52]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.AstralPulse	[Method:0x3b58]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Automation	[Method:0x3b5d]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Backflip	[Method:0x3b62]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Backstab	[Method:0x3b67]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.BadLuck	[Method:0x3b6c]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.BallLightning	[Method:0x3b73]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.BansheesCry	[Method:0x3b78]	0007	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Barrage	[Method:0x3b80]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Barricade	[Method:0x3b85]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Bash	[Method:0x3b89]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.BattleTrance	[Method:0x3b8e]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.BeaconOfHope	[Method:0x3b92]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.BeamCell	[Method:0x3b97]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.BeatDown	[Method:0x3b9c]	0006	RandomEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.BeatIntoShape	[Method:0x3ba0]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Beckon	[Method:0x3ba5]	0006	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Begone	[Method:0x3baa]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.BelieveInYou	[Method:0x3bad]	0006	AnyAlly
+constructor	MegaCrit.Sts2.Core.Models.Cards.BiasedCognition	[Method:0x3bb3]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.BigBang	[Method:0x3bb8]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.BlackHole	[Method:0x3bbe]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.BladeDance	[Method:0x3bc2]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.BladeOfInk	[Method:0x3bc8]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.BladeSymphony	[Method:0x3bcd]	0006	AllAllies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Blaze	[Method:0x3bd3]	0006	AnyAlly
+constructor	MegaCrit.Sts2.Core.Models.Cards.BlightStrike	[Method:0x3bd9]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.BloodWall	[Method:0x3be4]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Bloodletting	[Method:0x3bdf]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Bludgeon	[Method:0x3bea]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Blur	[Method:0x3bee]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.BodySlam	[Method:0x3bf8]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Bodyguard	[Method:0x3bf3]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Bolas	[Method:0x3bfd]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Bombardment	[Method:0x3c04]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.BoneShards	[Method:0x3c0a]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.BoostAway	[Method:0x3c11]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.BootSequence	[Method:0x3c17]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.BorrowedTime	[Method:0x3c1d]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.BouncingFlask	[Method:0x3c22]	0016	RandomEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Brand	[Method:0x3c27]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Break	[Method:0x3c2c]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Breakthrough	[Method:0x3c31]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.BrightestFlame	[Method:0x3c35]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.BubbleBubble	[Method:0x3c3a]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Buffer	[Method:0x3c41]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.BulkUp	[Method:0x3c45]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.BulletTime	[Method:0x3c4a]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Bully	[Method:0x3c4d]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Bulwark	[Method:0x3c52]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.BundleOfJoy	[Method:0x3c58]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Burn	[Method:0x3c5d]	0006	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.BurningPact	[Method:0x3c64]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Burst	[Method:0x3c69]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Bury	[Method:0x3c6d]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.ByrdSwoop	[Method:0x3c75]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.ByrdonisEgg	[Method:0x3c71]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Cacophony	[Method:0x3c79]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Calamity	[Method:0x3c7e]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Calcify	[Method:0x3c81]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.CalculatedGamble	[Method:0x3c85]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.CallOfTheVoid	[Method:0x3c89]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Caltrops	[Method:0x3c8e]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Capacitor	[Method:0x3c94]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.CaptureSpirit	[Method:0x3c98]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Cascade	[Method:0x3c9d]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Catastrophe	[Method:0x3ca0]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.CelestialMight	[Method:0x3ca4]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Chaos	[Method:0x3ca8]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Charge	[Method:0x3cad]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.ChargeBattery	[Method:0x3cb1]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.ChildOfTheStars	[Method:0x3cb7]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Chill	[Method:0x3cbc]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Cinder	[Method:0x3cc1]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Clash	[Method:0x3cc6]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Claw	[Method:0x3ccd]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Cleanse	[Method:0x3cd5]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.CloakAndDagger	[Method:0x3cda]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.CloakOfStars	[Method:0x3ce0]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Clumsy	[Method:0x3ce6]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.ColdSnap	[Method:0x3ce9]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.CollisionCourse	[Method:0x3cee]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Colossus	[Method:0x3cf3]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Comet	[Method:0x3cf9]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Compact	[Method:0x3cff]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.CompileDriver	[Method:0x3d05]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Concoct	[Method:0x3d09]	0006	AnyAlly
+constructor	MegaCrit.Sts2.Core.Models.Cards.Conflagration	[Method:0x3d0f]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Conqueror	[Method:0x3d14]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Constellation	[Method:0x3d19]	0006	AnyAlly
+constructor	MegaCrit.Sts2.Core.Models.Cards.ConsumingShadow	[Method:0x3d21]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Convergence	[Method:0x3d26]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Coolant	[Method:0x3d2b]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Coolheaded	[Method:0x3d30]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Coordinate	[Method:0x3d35]	0006	AnyAlly
+constructor	MegaCrit.Sts2.Core.Models.Cards.CorrosiveWave	[Method:0x3d3b]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Corruption	[Method:0x3d40]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.CosmicIndifference	[Method:0x3d45]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Countdown	[Method:0x3d4a]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.CrashLanding	[Method:0x3d4f]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.CreativeAi	[Method:0x3d54]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.CrescentSpear	[Method:0x3d58]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.CrimsonMantle	[Method:0x3d5d]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Cruelty	[Method:0x3d62]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.CrushUnder	[Method:0x3d67]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.CurseOfTheBell	[Method:0x3d6c]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.DaggerSpray	[Method:0x3d70]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.DaggerThrow	[Method:0x3d76]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.DanseMacabre	[Method:0x3d7b]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.DarkEmbrace	[Method:0x3d80]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.DarkShackles	[Method:0x3d87]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Darkness	[Method:0x3d84]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Dash	[Method:0x3d8d]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Dazed	[Method:0x3d92]	0006	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.DeadlyPoison	[Method:0x3d95]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.DeathMarch	[Method:0x3da0]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Deathbringer	[Method:0x3d9b]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.DeathsDoor	[Method:0x3da4]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Debilitate	[Method:0x3dad]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Debris	[Method:0x3db2]	0006	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Debt	[Method:0x3db6]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Decay	[Method:0x3dbc]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.DecisionsDecisions	[Method:0x3dc2]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.DefendDefect	[Method:0x3dc8]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.DefendIronclad	[Method:0x3dce]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.DefendNecrobinder	[Method:0x3dd4]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.DefendRegent	[Method:0x3dda]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.DefendSilent	[Method:0x3de0]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Defile	[Method:0x3de6]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Deflect	[Method:0x3deb]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Defragment	[Method:0x3df0]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Defy	[Method:0x3df5]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Delay	[Method:0x3dfc]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Demesne	[Method:0x3e02]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.DemonForm	[Method:0x3e08]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.DemonicShield	[Method:0x3e0d]	0006	AnyAlly
+constructor	MegaCrit.Sts2.Core.Models.Cards.DeprecatedCard	[Method:0x3e14]	0006	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Devastate	[Method:0x3e18]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.DevourLife	[Method:0x3e1d]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Dirge	[Method:0x3e22]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Discovery	[Method:0x3e29]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Disintegration	[Method:0x3e2e]	0006	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Dismantle	[Method:0x3e33]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Distraction	[Method:0x3e39]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.DodgeAndRoll	[Method:0x3e3e]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Dominate	[Method:0x3e43]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.DoubleEnergy	[Method:0x3e49]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Doubt	[Method:0x3e4e]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Dowsing	[Method:0x3e55]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.DrainPower	[Method:0x3e5d]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.DramaticEntrance	[Method:0x3e61]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Dredge	[Method:0x3e67]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.DrumOfBattle	[Method:0x3e6c]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.DualWield	[Method:0x3e77]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Dualcast	[Method:0x3e72]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.DyingStar	[Method:0x3e7c]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.EchoForm	[Method:0x3e83]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.EchoingSlash	[Method:0x3e88]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Eidolon	[Method:0x3e8c]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.EndOfDays	[Method:0x3e92]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.EnergySurge	[Method:0x3e97]	0006	AllAllies
+constructor	MegaCrit.Sts2.Core.Models.Cards.EnfeeblingTouch	[Method:0x3e9e]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Enlightenment	[Method:0x3ea4]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Enthralled	[Method:0x3ea7]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Entrench	[Method:0x3ead]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Entropy	[Method:0x3eb2]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Envenom	[Method:0x3eb7]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Equilibrium	[Method:0x3ebc]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Eradicate	[Method:0x3ec2]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.EscapePlan	[Method:0x3ec8]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.EternalArmor	[Method:0x3ecd]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.EvilEye	[Method:0x3ed2]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.ExpectAFight	[Method:0x3edb]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Expertise	[Method:0x3ee1]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Expose	[Method:0x3ee5]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Exterminate	[Method:0x3eeb]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Fade	[Method:0x3eef]	0006	AnyAlly
+constructor	MegaCrit.Sts2.Core.Models.Cards.FallingStar	[Method:0x3ef6]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.FanOfKnives	[Method:0x3efc]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Fasten	[Method:0x3f03]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Fear	[Method:0x3f08]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Feed	[Method:0x3f0e]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.FeedingFrenzy	[Method:0x3f15]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.FeelNoPain	[Method:0x3f1a]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Feral	[Method:0x3f1f]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Fetch	[Method:0x3f23]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.FiendFire	[Method:0x3f2c]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.FightMe	[Method:0x3f32]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.FightThrough	[Method:0x3f37]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Finesse	[Method:0x3f3d]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Finisher	[Method:0x3f42]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Fisticuffs	[Method:0x3f46]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.FlakCannon	[Method:0x3f4b]	0006	RandomEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.FlameBarrier	[Method:0x3f51]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Flanking	[Method:0x3f56]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.FlashOfSteel	[Method:0x3f5a]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Flatten	[Method:0x3f5e]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Flechettes	[Method:0x3f6a]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.FlickFlack	[Method:0x3f6e]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.FocusedStrike	[Method:0x3f73]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Folly	[Method:0x3f79]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Footwork	[Method:0x3f7d]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.ForbiddenGrimoire	[Method:0x3f82]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.ForegoneConclusion	[Method:0x3f86]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.ForgottenRitual	[Method:0x3f8a]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.FranticEscape	[Method:0x3f91]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Friendship	[Method:0x3f98]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Ftl	[Method:0x3f9d]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Fuel	[Method:0x3fa4]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Furnace	[Method:0x3faa]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Fusion	[Method:0x3faf]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.GammaBlast	[Method:0x3fb4]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.GangUp	[Method:0x3fba]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.GatherLight	[Method:0x3fbf]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Genesis	[Method:0x3fc4]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.GeneticAlgorithm	[Method:0x3fc8]	000d	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.GiantRock	[Method:0x3fd5]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Glacier	[Method:0x3fd9]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Glasswork	[Method:0x3fdf]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Glimmer	[Method:0x3fe5]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.GlimpseBeyond	[Method:0x3fe9]	0006	AllAllies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Glitterstream	[Method:0x3ff0]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Glow	[Method:0x3ff5]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.GoForTheEyes	[Method:0x3ff9]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.GoldAxe	[Method:0x3fff]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.GrandFinale	[Method:0x4003]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.GraveWarden	[Method:0x400e]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Graveblast	[Method:0x4009]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Greed	[Method:0x4014]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Guards	[Method:0x4018]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.GuidingStar	[Method:0x401c]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Guilty	[Method:0x4021]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.GunkUp	[Method:0x4028]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Hailstorm	[Method:0x402d]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.HammerTime	[Method:0x4032]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.HandOfGreed	[Method:0x4037]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.HandTrick	[Method:0x403d]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Hang	[Method:0x4043]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Haunt	[Method:0x4047]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Havoc	[Method:0x404c]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Haze	[Method:0x4050]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Headbutt	[Method:0x4056]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.HeavenlyDrill	[Method:0x405a]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Hegemony	[Method:0x4060]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.HeirloomHammer	[Method:0x4065]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.HelixDrill	[Method:0x4069]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.HelloWorld	[Method:0x406e]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Hellraiser	[Method:0x4072]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Hemokinesis	[Method:0x4077]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Hibernate	[Method:0x407b]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.HiddenCache	[Method:0x4081]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.HiddenDaggers	[Method:0x4085]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.HiddenGem	[Method:0x4089]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.HighFive	[Method:0x408f]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Hologram	[Method:0x4097]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Hotfix	[Method:0x409d]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.HowlFromBeyond	[Method:0x40a3]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.HuddleUp	[Method:0x40a9]	0006	AllAllies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Hyperbeam	[Method:0x40af]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.IAmInvincible	[Method:0x40b5]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.IceLance	[Method:0x40bb]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Ignition	[Method:0x40c0]	0006	AnyAlly
+constructor	MegaCrit.Sts2.Core.Models.Cards.ImitationLearning	[Method:0x40c6]	0006	AnyAlly
+constructor	MegaCrit.Sts2.Core.Models.Cards.Impatience	[Method:0x40cc]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Impervious	[Method:0x40d1]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Infection	[Method:0x40d7]	0006	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.InfernalBlade	[Method:0x40de]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Inferno	[Method:0x40e2]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.InfiniteBlades	[Method:0x40e6]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Inflame	[Method:0x40ea]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Injury	[Method:0x40f1]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Intercept	[Method:0x40f4]	0006	AnyAlly
+constructor	MegaCrit.Sts2.Core.Models.Cards.Invoke	[Method:0x40fa]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.IronWave	[Method:0x40ff]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Iteration	[Method:0x4104]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.JackOfAllTrades	[Method:0x4108]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Jackpot	[Method:0x410d]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Juggernaut	[Method:0x4111]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Juggling	[Method:0x4116]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.KinglyKick	[Method:0x4119]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.KinglyPunch	[Method:0x411e]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.KnifeTrap	[Method:0x4126]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Knockdown	[Method:0x412a]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.KnockoutBlow	[Method:0x412f]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.KnowThyPlace	[Method:0x4133]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.LanternKey	[Method:0x4139]	0007	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Largesse	[Method:0x413e]	0006	AnyAlly
+constructor	MegaCrit.Sts2.Core.Models.Cards.LeadingStrike	[Method:0x4141]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Leap	[Method:0x4147]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.LegSweep	[Method:0x4152]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.LegionOfBone	[Method:0x414c]	0006	AllAllies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Lethality	[Method:0x4158]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Lift	[Method:0x415d]	0006	AnyAlly
+constructor	MegaCrit.Sts2.Core.Models.Cards.LightningRod	[Method:0x4163]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Loop	[Method:0x4169]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Luminesce	[Method:0x416d]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.LunarBlast	[Method:0x4173]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.MachineLearning	[Method:0x4177]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.MadScience	[Method:0x417b]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.MakeItSo	[Method:0x4194]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Malaise	[Method:0x419a]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Mangle	[Method:0x41a0]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.ManifestAuthority	[Method:0x41a5]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.MasterOfStrategy	[Method:0x41ab]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.MasterPlanner	[Method:0x41b0]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Maul	[Method:0x41b4]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Mayhem	[Method:0x41bc]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Melancholy	[Method:0x41bf]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.MementoMori	[Method:0x41c6]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Metamorphosis	[Method:0x41ca]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.MeteorShower	[Method:0x41cf]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.MeteorStrike	[Method:0x41d5]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Midnight	[Method:0x41db]	0007	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Mimic	[Method:0x41e3]	0006	AnyAlly
+constructor	MegaCrit.Sts2.Core.Models.Cards.MindBlast	[Method:0x41ea]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.MindRot	[Method:0x41ef]	0006	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.MinionDiveBomb	[Method:0x41f4]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.MinionSacrifice	[Method:0x41fa]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.MinionStrike	[Method:0x4201]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Mirage	[Method:0x4207]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Misery	[Method:0x420e]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Mocks.MockCardModel	[Method:0x4769]	001b	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Modded	[Method:0x4212]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.MoltenFist	[Method:0x4216]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.MomentumStrike	[Method:0x421d]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.MonarchsGaze	[Method:0x4222]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Monologue	[Method:0x4227]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.MultiCast	[Method:0x422c]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Murder	[Method:0x4230]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.NecroMastery	[Method:0x4234]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.NegativePulse	[Method:0x4239]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.NeowsFury	[Method:0x423f]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Neurosurge	[Method:0x4245]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Neutralize	[Method:0x424a]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.NeutronAegis	[Method:0x424f]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Nightmare	[Method:0x4255]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.NoEscape	[Method:0x425b]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Normality	[Method:0x4260]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Nostalgia	[Method:0x4269]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.NotYet	[Method:0x426c]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.NoxiousFumes	[Method:0x4272]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Null	[Method:0x4277]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Oblivion	[Method:0x427c]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Offering	[Method:0x4281]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Omnislice	[Method:0x4287]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.OneForAll	[Method:0x428b]	0006	AllAllies
+constructor	MegaCrit.Sts2.Core.Models.Cards.OneTwoPunch	[Method:0x4290]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Orbit	[Method:0x4294]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Outbreak	[Method:0x4299]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Outmaneuver	[Method:0x429e]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Outrage	[Method:0x42a4]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Overclock	[Method:0x42a9]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.PactsEnd	[Method:0x42ae]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Pagestorm	[Method:0x42b4]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.PaleBlueDot	[Method:0x42b9]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Panache	[Method:0x42bd]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.PanicButton	[Method:0x42c1]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Parry	[Method:0x42c7]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Parse	[Method:0x42cc]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.ParticleWall	[Method:0x42d1]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Patter	[Method:0x42d8]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Peck	[Method:0x42de]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.PerfectedStrike	[Method:0x42e2]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.PhantomBlades	[Method:0x42e7]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.PhotonCut	[Method:0x42ed]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.PiercingWail	[Method:0x42f1]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Pillage	[Method:0x42f7]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.PillarOfCreation	[Method:0x42fb]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Pinpoint	[Method:0x4300]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Plot	[Method:0x4308]	0006	AllAllies
+constructor	MegaCrit.Sts2.Core.Models.Cards.PoisonedStab	[Method:0x430d]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Poke	[Method:0x4312]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.PommelStrike	[Method:0x4318]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.PoorSleep	[Method:0x431d]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Pounce	[Method:0x4321]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.PreciseCut	[Method:0x4325]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Predator	[Method:0x4329]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.PrepTime	[Method:0x4331]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Prepared	[Method:0x432d]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.PrimalForce	[Method:0x4336]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Production	[Method:0x4339]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Prolong	[Method:0x433f]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Prophesize	[Method:0x4344]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Protector	[Method:0x4348]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Prowess	[Method:0x434e]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.PullAggro	[Method:0x4353]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.PullFromBelow	[Method:0x4359]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Purity	[Method:0x435e]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Putrefy	[Method:0x4363]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Pyre	[Method:0x4369]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Quadcast	[Method:0x436f]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Quasar	[Method:0x4374]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Radiate	[Method:0x4377]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Rage	[Method:0x437b]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Rainbow	[Method:0x4380]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Rally	[Method:0x4385]	0006	AllAllies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Rampage	[Method:0x438b]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Rattle	[Method:0x4392]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Reanimate	[Method:0x4398]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Reap	[Method:0x439e]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.ReaperForm	[Method:0x43a3]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Reave	[Method:0x43a7]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Reboot	[Method:0x43ac]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Rebound	[Method:0x43b1]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.RefineBlade	[Method:0x43b6]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Reflect	[Method:0x43bb]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Reflex	[Method:0x43c1]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Refract	[Method:0x43c6]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Regret	[Method:0x43cb]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Relax	[Method:0x43d3]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Rend	[Method:0x43da]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Resonance	[Method:0x43df]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Restlessness	[Method:0x43e5]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Ricochet	[Method:0x43ed]	0006	RandomEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.RightHandHand	[Method:0x43f2]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.RipAndTear	[Method:0x43fa]	0006	RandomEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.RocketPunch	[Method:0x43ff]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.RollingBoulder	[Method:0x4404]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.RoyalGamble	[Method:0x4408]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Royalties	[Method:0x440e]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Rupture	[Method:0x4413]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Sacrifice	[Method:0x4418]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Salvo	[Method:0x441f]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Scavenge	[Method:0x4424]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Scourge	[Method:0x4429]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Scrape	[Method:0x442e]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Scrawl	[Method:0x4432]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SculptingStrike	[Method:0x4436]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Seance	[Method:0x443c]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SecondWind	[Method:0x4442]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SecretTechnique	[Method:0x4449]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SecretWeapon	[Method:0x444d]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SeekerStrike	[Method:0x4451]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.SeekingEdge	[Method:0x4456]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SentryMode	[Method:0x445b]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SerpentForm	[Method:0x4460]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SetupStrike	[Method:0x4464]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.SevenStars	[Method:0x446a]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Severance	[Method:0x446f]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.ShadowShield	[Method:0x4479]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.ShadowStep	[Method:0x447f]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Shadowmeld	[Method:0x4474]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Shame	[Method:0x4483]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.SharedFate	[Method:0x448a]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Shatter	[Method:0x4490]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.ShiningStrike	[Method:0x4497]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Shiv	[Method:0x449d]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Shockwave	[Method:0x44a8]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Shroud	[Method:0x44ae]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.ShrugItOff	[Method:0x44b3]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SicEm	[Method:0x44b8]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Sidestep	[Method:0x44bf]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SignalBoost	[Method:0x44c4]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Skewer	[Method:0x44c9]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Skim	[Method:0x44ce]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SleightOfFlesh	[Method:0x44d2]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Slice	[Method:0x44d6]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Slimed	[Method:0x44da]	0006	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Sloth	[Method:0x44df]	0006	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Smokestack	[Method:0x44e4]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Snakebite	[Method:0x44e8]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Snap	[Method:0x44ee]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Sneaky	[Method:0x44f5]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SolarStrike	[Method:0x44fc]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Soot	[Method:0x4501]	0006	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Soul	[Method:0x4505]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SoulStorm	[Method:0x4511]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Soulbound	[Method:0x450c]	0006	AnyAlly
+constructor	MegaCrit.Sts2.Core.Models.Cards.SovereignBlade	[Method:0x4516]	001e	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Sow	[Method:0x452e]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.SpectrumShift	[Method:0x4533]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Speedster	[Method:0x4537]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Spinner	[Method:0x453b]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SpiritOfAsh	[Method:0x453f]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Spite	[Method:0x4544]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Splash	[Method:0x454a]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SpoilsMap	[Method:0x454e]	000e	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SpoilsOfBattle	[Method:0x455c]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SporeMind	[Method:0x4561]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Spur	[Method:0x4565]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Squash	[Method:0x456b]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Squeeze	[Method:0x4570]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Stack	[Method:0x4576]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Stampede	[Method:0x457c]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Stardust	[Method:0x4580]	0006	RandomEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Stoke	[Method:0x4585]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Stomp	[Method:0x4587]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.StoneArmor	[Method:0x458f]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Storm	[Method:0x4594]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.StormOfSteel	[Method:0x4599]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Strangle	[Method:0x459c]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Stratagem	[Method:0x45a0]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.StrikeDefect	[Method:0x45a3]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.StrikeIronclad	[Method:0x45a8]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.StrikeNecrobinder	[Method:0x45ad]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.StrikeRegent	[Method:0x45b2]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.StrikeSilent	[Method:0x45b7]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Subroutine	[Method:0x45bc]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SuckerPunch	[Method:0x45bf]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.SummonForth	[Method:0x45c4]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Sunder	[Method:0x45c9]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Supercritical	[Method:0x45ce]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Supermassive	[Method:0x45d4]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Suppress	[Method:0x45d8]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Survivor	[Method:0x45de]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.SweepingBeam	[Method:0x45e3]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.SweepingGaze	[Method:0x45e8]	0006	RandomEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.SwordBoomerang	[Method:0x45ef]	0006	RandomEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.SwordSage	[Method:0x45f3]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Synchronize	[Method:0x45f8]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Synthesis	[Method:0x45fd]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Tactician	[Method:0x4601]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.TagTeam	[Method:0x4607]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Tank	[Method:0x460c]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Taunt	[Method:0x4611]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.TearAsunder	[Method:0x4617]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Tempest	[Method:0x461b]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Terraforming	[Method:0x461f]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.TeslaCoil	[Method:0x4624]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.TheBall	[Method:0x4629]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.TheBomb	[Method:0x4633]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.TheGambit	[Method:0x4637]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.TheHunt	[Method:0x463c]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.TheScythe	[Method:0x4643]	000e	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.TheSealedThrone	[Method:0x464f]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.TheSmith	[Method:0x4653]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.ThinkingAhead	[Method:0x4659]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Thrash	[Method:0x465e]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.ThrummingHatchet	[Method:0x4666]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Thunder	[Method:0x466c]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Thunderclap	[Method:0x4671]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.TimesUp	[Method:0x4676]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.ToolsOfTheTrade	[Method:0x467b]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.ToricToughness	[Method:0x467e]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Toxic	[Method:0x4684]	0006	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Tracking	[Method:0x468a]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Transfigure	[Method:0x468e]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.TrashToTreasure	[Method:0x4695]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Tremble	[Method:0x4699]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.TrueGrit	[Method:0x469f]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Turbo	[Method:0x46a5]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Tutor	[Method:0x46aa]	0006	AnyAlly
+constructor	MegaCrit.Sts2.Core.Models.Cards.TwinStrike	[Method:0x46ae]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Tyranny	[Method:0x46b3]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.UltimateDefend	[Method:0x46b7]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.UltimateStrike	[Method:0x46bd]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Undeath	[Method:0x46c2]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Underworld	[Method:0x46c7]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Unleash	[Method:0x46cd]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Unmovable	[Method:0x46d3]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Unrelenting	[Method:0x46d7]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Untouchable	[Method:0x46db]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.UpMySleeve	[Method:0x46e1]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Uppercut	[Method:0x46e8]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Uproar	[Method:0x46ed]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Veilpiercer	[Method:0x46f1]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Venerate	[Method:0x46f6]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Vicious	[Method:0x46fa]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Void	[Method:0x46ff]	0006	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.VoidForm	[Method:0x4704]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Volley	[Method:0x4709]	0006	RandomEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Voltaic	[Method:0x470e]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.WasteAway	[Method:0x4714]	0006	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.WellLaidPlans	[Method:0x471a]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Whirlwind	[Method:0x471d]	0006	AllEnemies
+constructor	MegaCrit.Sts2.Core.Models.Cards.Whistle	[Method:0x4722]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.WhiteNoise	[Method:0x4728]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Wish	[Method:0x472c]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Wisp	[Method:0x4730]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Wither	[Method:0x4736]	0006	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.Wound	[Method:0x4747]	0006	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.WraithForm	[Method:0x474a]	0006	Self
+constructor	MegaCrit.Sts2.Core.Models.Cards.Writhe	[Method:0x474f]	0007	None
+constructor	MegaCrit.Sts2.Core.Models.Cards.WroughtInWar	[Method:0x4752]	0006	AnyEnemy
+constructor	MegaCrit.Sts2.Core.Models.Cards.Zap	[Method:0x4757]	0006	Self
+call	System.Boolean MegaCrit.Sts2.Core.Models.Relics.WhisperingEarring/<>c::<AfterAutoPrePlayPhaseEnteredLate>b__8_0(MegaCrit.Sts2.Core.Models.CardModel)	0001	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay()
+call	System.Void MegaCrit.Sts2.Core.Nodes.Cards.Holders.NHandCardHolder::UpdateCard()	0039	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay()
+call	System.Boolean MegaCrit.Sts2.Core.Nodes.Cards.Holders.NHandCardHolder::get_ShouldGlowGold()	0038	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay()
+call	System.Void MegaCrit.Sts2.Core.Nodes.Cards.NCard::UpdateEnergyCostVisuals(MegaCrit.Sts2.Core.Entities.Cards.PileType)	00d6	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay(MegaCrit.Sts2.Core.Entities.Cards.UnplayableReason&,MegaCrit.Sts2.Core.Models.AbstractModel&)
+call	System.Void MegaCrit.Sts2.Core.Nodes.Cards.NCard::UpdateStarCostVisuals(MegaCrit.Sts2.Core.Entities.Cards.PileType)	00d5	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay(MegaCrit.Sts2.Core.Entities.Cards.UnplayableReason&,MegaCrit.Sts2.Core.Models.AbstractModel&)
+call	System.Void MegaCrit.Sts2.Core.Nodes.Combat.NCardPlay::TryPlayCard(MegaCrit.Sts2.Core.Entities.Creatures.Creature)	0045	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlayTargeting(MegaCrit.Sts2.Core.Entities.Creatures.Creature)
+call	System.Void MegaCrit.Sts2.Core.Nodes.Combat.NCardPlay::TryPlayCard(MegaCrit.Sts2.Core.Entities.Creatures.Creature)	009e	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::TryManualPlay(MegaCrit.Sts2.Core.Entities.Creatures.Creature)
+call	System.Void MegaCrit.Sts2.Core.Nodes.Combat.NCardPlay::TryPlayCard(MegaCrit.Sts2.Core.Entities.Creatures.Creature)	00e1	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::TryManualPlay(MegaCrit.Sts2.Core.Entities.Creatures.Creature)
+call	System.Void MegaCrit.Sts2.Core.Nodes.Combat.NCardPlay::CannotPlayThisCardFtueCheck(MegaCrit.Sts2.Core.Models.CardModel)	0016	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay(MegaCrit.Sts2.Core.Entities.Cards.UnplayableReason&,MegaCrit.Sts2.Core.Models.AbstractModel&)
+call	System.Void MegaCrit.Sts2.Core.Nodes.Combat.NControllerCardPlay::Start()	0070	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay(MegaCrit.Sts2.Core.Entities.Cards.UnplayableReason&,MegaCrit.Sts2.Core.Models.AbstractModel&)
+call	System.Boolean MegaCrit.Sts2.Core.Nodes.Combat.NEndTurnButton::HasPlayableCard()	0025	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay()
+call	System.Void MegaCrit.Sts2.Core.Nodes.Combat.NMouseCardPlay/<StartAsync>d__23::MoveNext()	00a7	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay(MegaCrit.Sts2.Core.Entities.Cards.UnplayableReason&,MegaCrit.Sts2.Core.Models.AbstractModel&)
+call	System.Void MegaCrit.Sts2.Core.Nodes.Combat.NPlayerHand::FlashPlayableHolders()	0028	System.Boolean MegaCrit.Sts2.Core.Models.CardModel::CanPlay()

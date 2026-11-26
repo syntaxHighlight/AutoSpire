@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <InspectionTarget Condition="'$(InspectionTarget)' == ''">net9.0</InspectionTarget>
+    <TargetFramework>$(InspectionTarget)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup><Reference Include="Mono.Cecil" HintPath="$(CecilDll)" /></ItemGroup>
+</Project>

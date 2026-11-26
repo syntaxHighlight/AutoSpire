@@ -1,0 +1,58 @@
+hook	type	condition	result
+ShouldPlay	Models.Cards.Enthralled	Played card belongs to this owner, this Enthralled is in hand, played card is not Enthralled, AutoPlayType.None	Veto
+ShouldPlay	Models.Cards.Normality	Played card belongs to this owner, this Normality is in hand, at least three same-player CardPlayStarted records this turn	Veto manual and auto
+ShouldPlay	Models.Powers.ChainsOfBindingPower	Played card belongs to bearer and has Bound, boundCardPlayed already set	Veto, before bearer side turn ends clear flag and Bound afflictions
+ShouldPlay	Models.Powers.RingingPower	Played card belongs to bearer and has Ringing, same player has a CardPlayStarted entry this turn	Veto
+ShouldPlay	Models.Powers.SlothPower	Played card belongs to bearer, cardsPlayedThisTurn >= Amount	Veto, increment BeforeCardPlayed, reset BeforeSideTurnStart for participant
+ShouldPlay	Models.Powers.SmoggyPower	Played card belongs to bearer and bears Smog	Veto, skill play and skill entering combat can apply Smog, cleared for bearer at side end
+ShouldPlay	Models.Relics.VelvetChoker	Played card belongs to holder, completed-play counter has reached Cards (6 natively)	Veto, counter increments AfterCardPlayed
+ShouldAllowHitting	Models.Powers.AdaptablePower	Target is owner and IsReviving	Veto
+ShouldAllowHitting	Models.Powers.DieForYouPower	Target is not alive	Veto irrespective of target owner
+ShouldAllowHitting	Models.Powers.IllusionPower	Target is owner and IsReviving	Veto
+ShouldAllowHitting	Models.Powers.ReattachPower	Target is owner and IsReviving	Veto
+ShouldAllowHitting	Models.Powers.Mocks.MockRevivePower	Test model, IsReviving	Veto globally, fixture, not proof of ordinary reach
+ShouldAllowHitting	Models.Powers.Mocks.MockUnhittablePower	Test model, target is owner	Veto, fixture, not proof of ordinary reach
+ShouldAllowFreeTravel	Models.Modifiers.Flight	Run modifier installed	Allow free travel, modifiers excluded by configuration
+ShouldAllowFreeTravel	Models.Relics.WingedBoots	Uses left > 0	Allow next row, qualified off-edge room entries consume use
+ShouldAllowMerchantCardRemoval	Models.Modifiers.Hoarder	Run modifier installed	Veto, modifiers excluded by configuration
+ShouldDisableRemainingRestSiteOptions	Models.Relics.MiniatureTent	Same owner after a successful option	False and Flash, remove selected option only
+ModifyRestSiteOptions	Models.Cards.ByrdonisEgg	Same owner	Append HatchRestSiteOption
+ModifyRestSiteOptions	Models.Modifiers.Midas	Run modifier installed	Remove SmithRestSiteOption, modifiers excluded by configuration
+ModifyRestSiteOptions	Models.Relics.Girya	Same owner and TimesLifted < 3	Append LiftRestSiteOption
+ModifyRestSiteOptions	Models.Relics.MeatCleaver	Same owner	Append CookRestSiteOption
+ModifyRestSiteOptions	Models.Relics.PaelsGrowth	Same owner	Append CloneRestSiteOption
+ModifyRestSiteOptions	Models.Relics.PumpkinCandle	Same owner	Append KindleRestSiteOption
+ModifyRestSiteOptions	Models.Relics.Shovel	Same owner	Append DigRestSiteOption
+ModifyCardRewardAlternatives	Models.Relics.PaelsWing	Same owner	Append Sacrifice with EndSelectionAndCompleteReward
+ModifyEnergyCostInCombat	Models.Powers.BorrowedTimePower	Card owner creature is bearer	Normal phase adds Amount
+ModifyEnergyCostInCombat	Models.Powers.CorruptionPower	Card owner creature is bearer, Skill	Late phase writes 0
+ModifyEnergyCostInCombat	Models.Powers.CuriousPower	Card owner creature is bearer, Power, current folded cost > 0	Normal phase subtracts Amount with floor 0
+ModifyEnergyCostInCombat	Models.Powers.FreeAttackPower	Card owner creature is bearer, Attack in hand or play	Late phase writes 0
+ModifyEnergyCostInCombat	Models.Powers.FreePowerPower	Card owner creature is bearer, Power in hand or play	Late phase writes 0
+ModifyEnergyCostInCombat	Models.Powers.FreeSkillPower	Card owner creature is bearer, Skill in hand or play	Late phase writes 0
+ModifyEnergyCostInCombat	Models.Powers.Mocks.MockFreeCardsPower	Test model	Late phase always writes 0, fixture
+ModifyEnergyCostInCombat	Models.Powers.Mocks.MockModifyEnergyCostPower	Test model	Normal phase adds Amount globally, fixture
+ModifyEnergyCostInCombat	Models.Powers.TangledPower	Card owner is bearer player and card is Entangled	Normal phase adds Amount
+ModifyEnergyCostInCombat	Models.Powers.VeilpiercerPower	Card owner creature is bearer, Ethereal in hand or play	Late phase writes 0
+ModifyEnergyCostInCombat	Models.Powers.VoidFormPower	Card owner creature is bearer, hand or play, same-turn counted plays below Amount	Late phase writes 0
+ModifyEnergyCostInCombat	Models.Relics.BrilliantScarf	Combat in progress, same owner, hand or play, prior plays equal Cards - 1	Late phase writes 0
+ModifyEnergyCostInCombat	Models.Relics.SpikedGauntlets	Card owner creature is holder, Power	Normal phase adds 1
+ModifyStarCost	Models.Powers.Mocks.MockModifyStarCostPower	Test model	Writes original + Amount, fixture
+ModifyStarCost	Models.Powers.VoidFormPower	Same eligibility as its energy override	Writes 0
+ModifyStarCost	Models.Relics.BrilliantScarf	Same eligibility as its energy override	Writes 0
+ModifyKeywordsInCombat	Models.Powers.HexPower	Card owner is bearer player and card has Hexed	Add Ethereal to the live keyword set, can feed another permission predicate
+ModifyMerchantPrice	Models.Relics.MembershipCard	Same owner and LocalContext.IsMe(owner)	Multiply current price by Discount / 100, default 0.5
+ModifyMerchantPrice	Models.Relics.TheCourier	Same owner	Multiply current price by 1 - Discount / 100, default 0.8
+ShouldProcurePotion	Models.Relics.Sozu	Same owner	Veto acquisition, caller decides post-veto control and result
+ShouldRefillMerchantEntry	Models.Relics.TheCourier	Same owner	Allow a new stock entry after a successful purchase
+ShouldGenerateTreasure	Models.Relics.SilverCrucible	Same owner and TreasureRoomsEntered <= 1	Veto treasure generation
+ShouldStopCombatFromEnding	Models.Powers.AdaptablePower	Listener remains registered	True
+ShouldStopCombatFromEnding	Models.Powers.InfestedPower	Listener remains registered	True
+ShouldStopCombatFromEnding	Models.Powers.SteamEruptionPower	Listener remains registered	True
+ShouldStopCombatFromEnding	Models.Powers.StockPower	Listener remains registered	True
+ShouldStopCombatFromEnding	Models.Powers.SurprisePower	Listener remains registered	True
+ShouldStopCombatFromEnding	Models.Powers.Mocks.MockInvincibleOnDeathPower	Test listener remains registered	True, fixture
+ShouldStopCombatFromEnding	Models.Powers.Mocks.MockRevivePower	Test listener remains registered	True, fixture
+ShouldTakeExtraTurn	Models.Powers.AmbergrisPower	Same owner and Amount > 0	True, AfterTakingExtraTurn decrements
+ShouldTakeExtraTurn	Models.Powers.Mocks.MockExtraTurnPower	Test model, same owner	True, fixture
+ShouldTakeExtraTurn	Models.Relics.PaelsEye	Same owner, not used this combat, owner participated in last player turn, no card played this turn	True, earlier BeforeSideTurnEndEarly action may exhaust owner's hand

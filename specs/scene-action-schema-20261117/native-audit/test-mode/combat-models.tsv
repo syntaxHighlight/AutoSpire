@@ -1,0 +1,34 @@
+token	offset	method	branch_on_test_mode	classification	skipped_or_substituted	still_runs
+0600a1f4	IL_001b	BowlbugSilk.SpitMove	IL_00ed	presentation	按最左角色节点定位吐丝骨骼	原 targets 施加 1 Weak
+0600a200	IL_001b	BygoneEffigy.SlashMove	IL_00ed	presentation	按最左角色节点定位挥砍骨骼	SlashDamage 攻击
+0600a202	IL_0018	BygoneEffigy.WakeMove	IL_002f	presentation	切换精英第二阶段音乐	10 Strength、原生对白及等待
+0600a2a9	IL_001b	Flyconid.FrailSporesMove	IL_0056	presentation	设置脆弱孢子的 VFX 类型	SporeDamage 攻击及原 targets 2 Frail
+0600a2ad	IL_001b	Flyconid.VulnerableSporesMove	IL_0056	presentation	设置易伤孢子的 VFX 类型	原 targets 2 Vulnerable
+0600a2cb	IL_0014	FuzzyWurmCrawler.AcidGoop	IL_0081	presentation	有目标时按第一个角色节点移动骨骼	AcidGoopDamage 攻击
+0600a2e6	IL_0069	Guardbot.AfterAddedToRoom	IL_0087	presentation	用场景节点设机器人落点	基类 AfterAddedToRoom 已完成
+0600a30a	IL_0014	KinFollower.BoomerangMove	IL_00e6	presentation	按最左角色节点定位回旋镖骨骼	BoomerangDamage 两击
+0600a33c	IL_001b	LeafSlimeM.StickyShotMove	IL_00d2	presentation	按最左角色节点设置 SpitTarget	给原 targets 弃牌堆加 2 Slimed
+0600a358	IL_0014	MagiKnight.MagicBombMove	IL_00f6	presentation	活跃战斗按最左角色节点定位炸弹骨骼	BombDamage 攻击
+0600a37c	IL_001b	Myte.ToxicMove	IL_0060	presentation	给 NMyteVfx 设置本机玩家目标	给原 targets 手牌加 2 Toxic
+0600a384	IL_0069	Noisebot.AfterAddedToRoom	IL_0087	presentation	用场景节点设机器人落点	基类 AfterAddedToRoom 已完成
+0600a420	IL_001b	SlumberingBeetle.RolloutMove	IL_00ed	presentation	按最左角色节点定位滚动骨骼	RolloutDamage 攻击
+0600a426	IL_001b	SnappingJaxfruit.EnergyOrb	IL_0060	presentation	给 NSnappingJaxfruitVfx 设置本机玩家目标	EnergyDamage 攻击
+0600a44d	IL_0069	Stabbot.AfterAddedToRoom	IL_0087	presentation	用场景节点设机器人落点	基类 AfterAddedToRoom 已完成
+06003389	IL_0000	TorchHeadAmalgam.OnDieToDoom	IL_005a	presentation	Doom 死亡时隐藏两火把光源	调用方的 Doom 结算
+0600a4c7	IL_007b	ToughEgg.AfterAddedToRoom	IL_00b9	presentation	有 HatchPos 时移动角色节点	基类进房、HatchPower 或孵化与强制移动状态
+0600a4d3	IL_0027	Tunneler.BelowMove	IL_01ad	presentation_delay	调整埋伏骨骼位置、播放攻势声画并等 1 秒	IsStunned=false 已写入，继续 BelowDamage 攻击和 Stun 动画
+0600a4e3	IL_001b	TwigSlimeM.StickyShotMove	IL_00d2	presentation	按最左角色节点设置 SpitTarget	给原 targets 弃牌堆加 1 Slimed
+0600a4fc	IL_0028	Vantom.DismemberMove	IL_008f	presentation	怪物存活时设置重击动画轨	DismemberDamage 攻击及原本同路声音、动画、屏幕效果
+0600a4fe	IL_00ba	Vantom.InkBlotMove	IL_0234	presentation_delay	存活时命中之后等 1 秒并更新音乐、音效和充能 2 轨	InkBlotDamage 攻击先完成
+0600a500	IL_00c5	Vantom.InkyLanceMove	IL_023c	presentation_delay	存活时两击之后等 1 秒并更新音乐、音效和充能 3 轨	InkyLanceDamage 两击先完成
+0600a502	IL_0111	Vantom.PrepareMove	IL_028b	presentation_delay	存活时等 1 秒并更新音乐、音效和充能 1 轨	2 Strength 先完成
+0600a525	IL_0073	Zapbot.AfterAddedToRoom	IL_0091	presentation	用场景节点设机器人落点	基类进房与 2 HighVoltage
+06009f58	IL_007a	InfestedPower.RevealWrigglersAfterDeathAnim	IL_008b	presentation	切换精英第二阶段音乐	死亡回调的召唤先完成，本方法仍经同一等待调用后显示幼虫节点
+0600a005	IL_0044	SandpitPower.AfterRemoved	IL_00f4	presentation	活的施加者和目标之间移动受影响角色节点	Sfx、触发吞食动画、等待及后续 Kill 都保留
+0600a005	IL_01fe	SandpitPower.AfterRemoved	IL_0220	presentation	吞食遍历时隐藏该目标节点	不论节点可见性，玩家或 Osty 目标都实际 Kill
+06002e4c	IL_000f	DecimillipedeSegment.AfterDeath	IL_0016 CompletedTask	presentation	自身死亡时换恐惧模式节点纹理	实际死亡和 ReattachPower 独立处理
+06002824	IL_0000	SandpitPower.AfterApplied	IL_0007 CompletedTask	presentation	记录初始 Amount 与目标横坐标，两者仅供节点位置插值	作为应用后回调完成，Power 本身和递减规则保留
+0600a259	IL_0014	DecimillipedeSegment.AnimSegmentsAttack	IL_001b leave	presentation_delay	各段攻击动画、岩石特效及 0.5 秒等待	调用者继续 Writhe 两击、Bulk 伤害及力量或 Constrict 伤害及 Weak
+06009ff8	IL_006b	RollingBoulderPower.AfterPlayerTurnStart	IL_0072	gameplay_branch	将原版碰撞先后触发的独立单目标伤害改为 HittableEnemies 一次批伤害	所有命令完成后均增加 Amount，死亡及伤害 Hook 边界不同
+0600a003	IL_0011	SandpitPower.AfterPowerAmountChanged	IL_0018 leave	presentation_delay	本 Power 改量后等待节点补间并更新音乐	实际改量已完成
+0600a00b	IL_0014	SandpitPower.UpdateCreaturePositions	IL_001b leave	presentation_delay	只读规则状态以计算节点位置，必要时等待 0.25 秒补间	调用者的状态变更与 Kill 规则独立

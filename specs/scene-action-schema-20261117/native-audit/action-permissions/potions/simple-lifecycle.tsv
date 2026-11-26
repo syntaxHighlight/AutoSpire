@@ -1,0 +1,111 @@
+# sha256=9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4 mvid=57785517-0b16-42b9-8b36-bad6fb28384b
+kind	source	token	offset	operand
+declaration	Entities.Potions.PotionRarity Models.Potions.BlockPotion::get_Rarity()	06002abd	-	override
+declaration	Entities.Potions.PotionUsage Models.Potions.BlockPotion::get_Usage()	06002abe	-	override
+declaration	Entities.Cards.TargetType Models.Potions.BlockPotion::get_TargetType()	06002abf	-	override
+declaration	System.Collections.Generic.IEnumerable`1<Localization.DynamicVars.DynamicVar> Models.Potions.BlockPotion::get_CanonicalVars()	06002ac0	-	override
+declaration	System.Collections.Generic.IEnumerable`1<HoverTips.IHoverTip> Models.Potions.BlockPotion::get_ExtraHoverTips()	06002ac1	-	override
+declaration	System.Threading.Tasks.Task Models.Potions.BlockPotion::OnUse(GameActions.Multiplayer.PlayerChoiceContext,Entities.Creatures.Creature)	06002ac2	-	override
+declaration	Entities.Potions.PotionRarity Models.Potions.EnergyPotion::get_Rarity()	06002b11	-	override
+declaration	Entities.Potions.PotionUsage Models.Potions.EnergyPotion::get_Usage()	06002b12	-	override
+declaration	Entities.Cards.TargetType Models.Potions.EnergyPotion::get_TargetType()	06002b13	-	override
+declaration	System.Collections.Generic.IEnumerable`1<Localization.DynamicVars.DynamicVar> Models.Potions.EnergyPotion::get_CanonicalVars()	06002b14	-	override
+declaration	System.Collections.Generic.IEnumerable`1<HoverTips.IHoverTip> Models.Potions.EnergyPotion::get_ExtraHoverTips()	06002b15	-	override
+declaration	System.Threading.Tasks.Task Models.Potions.EnergyPotion::OnUse(GameActions.Multiplayer.PlayerChoiceContext,Entities.Creatures.Creature)	06002b16	-	override
+declaration	Entities.Potions.PotionRarity Models.Potions.FruitJuice::get_Rarity()	06002b54	-	override
+declaration	Entities.Potions.PotionUsage Models.Potions.FruitJuice::get_Usage()	06002b55	-	override
+declaration	Entities.Cards.TargetType Models.Potions.FruitJuice::get_TargetType()	06002b56	-	override
+declaration	System.Boolean Models.Potions.FruitJuice::get_CanBeGeneratedInCombat()	06002b57	-	override
+declaration	System.Collections.Generic.IEnumerable`1<Localization.DynamicVars.DynamicVar> Models.Potions.FruitJuice::get_CanonicalVars()	06002b58	-	override
+declaration	System.Threading.Tasks.Task Models.Potions.FruitJuice::OnUse(GameActions.Multiplayer.PlayerChoiceContext,Entities.Creatures.Creature)	06002b59	-	override
+declaration	System.Boolean Models.Potions.Mocks.MockDiscardAndAddShivsPotion::get_IsMock()	06002c40	-	override
+declaration	System.Collections.Generic.IEnumerable`1<Localization.DynamicVars.DynamicVar> Models.Potions.Mocks.MockDiscardAndAddShivsPotion::get_CanonicalVars()	06002c41	-	override
+declaration	Entities.Potions.PotionRarity Models.Potions.Mocks.MockDiscardAndAddShivsPotion::get_Rarity()	06002c42	-	override
+declaration	Entities.Potions.PotionUsage Models.Potions.Mocks.MockDiscardAndAddShivsPotion::get_Usage()	06002c43	-	override
+declaration	Entities.Cards.TargetType Models.Potions.Mocks.MockDiscardAndAddShivsPotion::get_TargetType()	06002c44	-	override
+declaration	System.Threading.Tasks.Task Models.Potions.Mocks.MockDiscardAndAddShivsPotion::OnUse(GameActions.Multiplayer.PlayerChoiceContext,Entities.Creatures.Creature)	06002c45	-	override
+factory	Models.PotionModel Factories.PotionFactory::CreateRandomPotionInCombat(Entities.Players.Player,Random.Rng,System.Collections.Generic.IEnumerable`1<Models.PotionModel>)	06004f1a	0001	System.Collections.Generic.IEnumerable`1<Models.PotionModel> Factories.PotionFactory::GetPotionOptions(Entities.Players.Player)
+factory	Models.PotionModel Factories.PotionFactory::CreateRandomPotionInCombat(Entities.Players.Player,Random.Rng,System.Collections.Generic.IEnumerable`1<Models.PotionModel>)	06004f1a	0039	System.Collections.Generic.IEnumerable`1<Models.PotionModel> Factories.PotionFactory::CreateRandomPotions(System.Collections.Generic.IEnumerable`1<Models.PotionModel>,System.Int32,Random.Rng)
+factory	Models.PotionModel Factories.PotionFactory::CreateRandomPotionOutOfCombat(Entities.Players.Player,Random.Rng,System.Collections.Generic.IEnumerable`1<Models.PotionModel>)	06004f18	0004	System.Collections.Generic.IEnumerable`1<Models.PotionModel> Factories.PotionFactory::CreateRandomPotionsOutOfCombat(Entities.Players.Player,System.Int32,Random.Rng,System.Collections.Generic.IEnumerable`1<Models.PotionModel>)
+factory	Rewards.Reward Events.Custom.CrystalSphereEvent.CrystalSphereItems.CrystalSpherePotion::ToReward(Entities.Players.Player,Random.Rng)	06004fc0	0001	System.Collections.Generic.IEnumerable`1<Models.PotionModel> Factories.PotionFactory::GetPotionOptions(Entities.Players.Player)
+hook_override	System.Boolean Models.Relics.Sozu::ShouldProcurePotion(Models.PotionModel,Entities.Players.Player)	0600225d	-	ShouldProcurePotion
+type_operand	System.Boolean Rewards.RewardsSet::TryGenerateTutorialRewards(Entities.Players.Player,Rooms.AbstractRoom)	06000fb3	01eb	T Models.ModelDb::Potion<Models.Potions.BlockPotion>()
+effect	System.Collections.Generic.IEnumerable`1<HoverTips.IHoverTip> Models.Potions.BlockPotion::get_ExtraHoverTips()	06002ac1	0006	HoverTips.IHoverTip HoverTips.HoverTipFactory::Static(HoverTips.StaticHoverTip,Localization.DynamicVars.DynamicVar[])
+effect	System.Collections.Generic.IEnumerable`1<HoverTips.IHoverTip> Models.Potions.EnergyPotion::get_ExtraHoverTips()	06002b15	0001	HoverTips.IHoverTip HoverTips.HoverTipFactory::ForEnergy(Models.PotionModel)
+effect	System.Collections.Generic.IEnumerable`1<Localization.DynamicVars.DynamicVar> Models.Potions.BlockPotion::get_CanonicalVars()	06002ac0	0008	System.Void Localization.DynamicVars.BlockVar::.ctor(System.Decimal,ValueProps.ValueProp)
+effect	System.Collections.Generic.IEnumerable`1<Localization.DynamicVars.DynamicVar> Models.Potions.EnergyPotion::get_CanonicalVars()	06002b14	0001	System.Void Localization.DynamicVars.EnergyVar::.ctor(System.Int32)
+effect	System.Collections.Generic.IEnumerable`1<Localization.DynamicVars.DynamicVar> Models.Potions.FruitJuice::get_CanonicalVars()	06002b58	0006	System.Void Localization.DynamicVars.MaxHpVar::.ctor(System.Decimal)
+effect	System.Collections.Generic.IEnumerable`1<Localization.DynamicVars.DynamicVar> Models.Potions.Mocks.MockDiscardAndAddShivsPotion::get_CanonicalVars()	06002c41	0009	System.Void Localization.DynamicVars.CardsVar::.ctor(System.Int32)
+effect	System.Collections.Generic.IEnumerable`1<Localization.DynamicVars.DynamicVar> Models.Potions.Mocks.MockDiscardAndAddShivsPotion::get_CanonicalVars()	06002c41	001c	System.Void Localization.DynamicVars.DynamicVar::.ctor(System.String,System.Decimal)
+factory	System.Collections.Generic.IEnumerable`1<Models.PotionModel> Factories.PotionFactory::CreateRandomPotionsOutOfCombat(Entities.Players.Player,System.Int32,Random.Rng,System.Collections.Generic.IEnumerable`1<Models.PotionModel>)	06004f19	0001	System.Collections.Generic.IEnumerable`1<Models.PotionModel> Factories.PotionFactory::GetPotionOptions(Entities.Players.Player)
+factory	System.Collections.Generic.IEnumerable`1<Models.PotionModel> Factories.PotionFactory::CreateRandomPotionsOutOfCombat(Entities.Players.Player,System.Int32,Random.Rng,System.Collections.Generic.IEnumerable`1<Models.PotionModel>)	06004f19	0015	System.Collections.Generic.IEnumerable`1<Models.PotionModel> Factories.PotionFactory::CreateRandomPotions(System.Collections.Generic.IEnumerable`1<Models.PotionModel>,System.Int32,Random.Rng)
+type_operand	System.Collections.Generic.IEnumerable`1<Models.PotionModel> Models.PotionPools.MockPotionPool::GenerateAllPotions()	06002c59	0000	T Models.ModelDb::Potion<Models.Potions.Mocks.MockDiscardAndAddShivsPotion>()
+type_operand	System.Collections.Generic.IEnumerable`1<Models.PotionModel> Models.PotionPools.SharedPotionPool::GenerateAllPotions()	06002c66	0021	T Models.ModelDb::Potion<Models.Potions.BlockPotion>()
+type_operand	System.Collections.Generic.IEnumerable`1<Models.PotionModel> Models.PotionPools.SharedPotionPool::GenerateAllPotions()	06002c66	006d	T Models.ModelDb::Potion<Models.Potions.EnergyPotion>()
+type_operand	System.Collections.Generic.IEnumerable`1<Models.PotionModel> Models.PotionPools.SharedPotionPool::GenerateAllPotions()	06002c66	00ac	T Models.ModelDb::Potion<Models.Potions.FruitJuice>()
+hook_override	System.Decimal Models.Powers.DexterityPower::ModifyBlockAdditive(Entities.Creatures.Creature,System.Decimal,ValueProps.ValueProp,Models.CardModel,Entities.Cards.CardPlay)	0600252f	-	ModifyBlockAdditive
+hook_override	System.Decimal Models.Powers.FastenPower::ModifyBlockAdditive(Entities.Creatures.Creature,System.Decimal,ValueProps.ValueProp,Models.CardModel,Entities.Cards.CardPlay)	0600258d	-	ModifyBlockAdditive
+hook_override	System.Decimal Models.Powers.FrailPower::ModifyBlockMultiplicative(Entities.Creatures.Creature,System.Decimal,ValueProps.ValueProp,Models.CardModel,Entities.Cards.CardPlay)	060025cb	-	ModifyBlockMultiplicative
+hook_override	System.Decimal Models.Powers.NoBlockPower::ModifyBlockMultiplicative(Entities.Creatures.Creature,System.Decimal,ValueProps.ValueProp,Models.CardModel,Entities.Cards.CardPlay)	06002716	-	ModifyBlockMultiplicative
+hook_override	System.Decimal Models.Powers.NoEnergyGainPower::ModifyEnergyGain(Entities.Players.Player,System.Decimal)	0600271f	-	ModifyEnergyGain
+hook_override	System.Decimal Models.Powers.ShadowmeldPower::ModifyBlockMultiplicative(Entities.Creatures.Creature,System.Decimal,ValueProps.ValueProp,Models.CardModel,Entities.Cards.CardPlay)	0600284e	-	ModifyBlockMultiplicative
+hook_override	System.Decimal Models.Powers.UnmovablePower::ModifyBlockMultiplicative(Entities.Creatures.Creature,System.Decimal,ValueProps.ValueProp,Models.CardModel,Entities.Cards.CardPlay)	060029d3	-	ModifyBlockMultiplicative
+hook_override	System.Decimal Models.Relics.PaelsLegion::ModifyBlockMultiplicative(Entities.Creatures.Creature,System.Decimal,ValueProps.ValueProp,Models.CardModel,Entities.Cards.CardPlay)	060020a4	-	ModifyBlockMultiplicative
+hook_override	System.Decimal Models.Relics.Vambrace::ModifyBlockMultiplicative(Entities.Creatures.Creature,System.Decimal,ValueProps.ValueProp,Models.CardModel,Entities.Cards.CardPlay)	06002348	-	ModifyBlockMultiplicative
+hook_override	System.Decimal Models.Relics.VitruvianMinion::ModifyBlockMultiplicative(Entities.Creatures.Creature,System.Decimal,ValueProps.ValueProp,Models.CardModel,Entities.Cards.CardPlay)	0600236d	-	ModifyBlockMultiplicative
+hook_override	System.Decimal Models.Singleton.MultiplayerScalingModel::ModifyBlockMultiplicative(Entities.Creatures.Creature,System.Decimal,ValueProps.ValueProp,Models.CardModel,Entities.Cards.CardPlay)	06001c01	-	ModifyBlockMultiplicative
+type_operand	System.Nullable`1<System.ValueTuple`2<Models.CardModel[],Models.PotionModel>> Rewards.RewardsSet::GetTutorialMonsterRewards(Entities.Players.Player,System.Int32)	06000fb5	0201	T Models.ModelDb::Potion<Models.Potions.EnergyPotion>()
+hook_override	System.Threading.Tasks.Task Models.Monsters.Crusher::AfterCurrentHpChanged(Entities.Creatures.Creature,System.Decimal)	06002dfd	-	AfterCurrentHpChanged
+hook_override	System.Threading.Tasks.Task Models.Monsters.Rocket::AfterCurrentHpChanged(Entities.Creatures.Creature,System.Decimal)	0600317b	-	AfterCurrentHpChanged
+type_operand	System.Threading.Tasks.Task Models.Potions.BlockPotion::OnUse(GameActions.Multiplayer.PlayerChoiceContext,Entities.Creatures.Creature)	06002ac2	000f	Models.Potions.BlockPotion Models.Potions.BlockPotion/<OnUse>d__10::<>4__this
+type_operand	System.Threading.Tasks.Task Models.Potions.EnergyPotion::OnUse(GameActions.Multiplayer.PlayerChoiceContext,Entities.Creatures.Creature)	06002b16	000f	Models.Potions.EnergyPotion Models.Potions.EnergyPotion/<OnUse>d__10::<>4__this
+type_operand	System.Threading.Tasks.Task Models.Potions.FruitJuice::OnUse(GameActions.Multiplayer.PlayerChoiceContext,Entities.Creatures.Creature)	06002b59	000f	Models.Potions.FruitJuice Models.Potions.FruitJuice/<OnUse>d__10::<>4__this
+type_operand	System.Threading.Tasks.Task Models.Potions.Mocks.MockDiscardAndAddShivsPotion::OnUse(GameActions.Multiplayer.PlayerChoiceContext,Entities.Creatures.Creature)	06002c45	000f	Models.Potions.Mocks.MockDiscardAndAddShivsPotion Models.Potions.Mocks.MockDiscardAndAddShivsPotion/<OnUse>d__11::<>4__this
+hook_override	System.Threading.Tasks.Task Models.Powers.BeaconOfHopePower::AfterBlockGained(Entities.Creatures.Creature,System.Decimal,ValueProps.ValueProp,Models.CardModel)	0600242f	-	AfterBlockGained
+hook_override	System.Threading.Tasks.Task Models.Powers.FastenPower::AfterModifyingBlockAmount(System.Decimal,Models.CardModel,Entities.Cards.CardPlay)	0600258e	-	AfterModifyingBlockAmount
+hook_override	System.Threading.Tasks.Task Models.Powers.JuggernautPower::AfterBlockGained(Entities.Creatures.Creature,System.Decimal,ValueProps.ValueProp,Models.CardModel)	060026a6	-	AfterBlockGained
+hook_override	System.Threading.Tasks.Task Models.Powers.NecroMasteryPower::AfterCurrentHpChanged(Entities.Creatures.Creature,System.Decimal)	060026ff	-	AfterCurrentHpChanged
+hook_override	System.Threading.Tasks.Task Models.Powers.NoEnergyGainPower::AfterModifyingEnergyGain()	06002720	-	AfterModifyingEnergyGain
+hook_override	System.Threading.Tasks.Task Models.Powers.SurroundedPower::BeforePotionUsed(Models.PotionModel,Entities.Creatures.Creature)	0600291f	-	BeforePotionUsed
+hook_override	System.Threading.Tasks.Task Models.Relics.BeltBuckle::AfterPotionDiscarded(Models.PotionModel)	06001c63	-	AfterPotionDiscarded
+hook_override	System.Threading.Tasks.Task Models.Relics.BeltBuckle::AfterPotionProcured(Models.PotionModel)	06001c62	-	AfterPotionProcured
+hook_override	System.Threading.Tasks.Task Models.Relics.BeltBuckle::AfterPotionUsed(Models.PotionModel,Entities.Creatures.Creature)	06001c64	-	AfterPotionUsed
+hook_override	System.Threading.Tasks.Task Models.Relics.MeatOnTheBone::AfterCurrentHpChanged(Entities.Creatures.Creature,System.Decimal)	06001fbe	-	AfterCurrentHpChanged
+hook_override	System.Threading.Tasks.Task Models.Relics.PaelsLegion::AfterModifyingBlockAmount(System.Decimal,Models.CardModel,Entities.Cards.CardPlay)	060020a5	-	AfterModifyingBlockAmount
+hook_override	System.Threading.Tasks.Task Models.Relics.RedSkull::AfterCurrentHpChanged(Entities.Creatures.Creature,System.Decimal)	0600219f	-	AfterCurrentHpChanged
+hook_override	System.Threading.Tasks.Task Models.Relics.ReptileTrinket::AfterPotionUsed(Models.PotionModel,Entities.Creatures.Creature)	060021b4	-	AfterPotionUsed
+hook_override	System.Threading.Tasks.Task Models.Relics.Vambrace::AfterModifyingBlockAmount(System.Decimal,Models.CardModel,Entities.Cards.CardPlay)	06002349	-	AfterModifyingBlockAmount
+factory	System.Void Entities.Merchant.MerchantInventory::PopulatePotionEntries()	0600517a	0018	System.Collections.Generic.IEnumerable`1<Models.PotionModel> Factories.PotionFactory::CreateRandomPotionsOutOfCombat(Entities.Players.Player,System.Int32,Random.Rng,System.Collections.Generic.IEnumerable`1<Models.PotionModel>)
+factory	System.Void Entities.Merchant.MerchantPotionEntry::FillSlot(System.Collections.Generic.IEnumerable`1<Models.PotionModel>)	06005182	0018	Models.PotionModel Factories.PotionFactory::CreateRandomPotionOutOfCombat(Entities.Players.Player,Random.Rng,System.Collections.Generic.IEnumerable`1<Models.PotionModel>)
+type_operand	System.Void Models.AbstractModelSubtypes::.cctor()	06001bfc	3b01	Models.Potions.BlockPotion
+type_operand	System.Void Models.AbstractModelSubtypes::.cctor()	06001bfc	3bd3	Models.Potions.EnergyPotion
+type_operand	System.Void Models.AbstractModelSubtypes::.cctor()	06001bfc	3c69	Models.Potions.FruitJuice
+type_operand	System.Void Models.AbstractModelSubtypes::.cctor()	06001bfc	3d1d	Models.Potions.Mocks.MockDiscardAndAddShivsPotion
+context_power	System.Void Models.AbstractModelSubtypes::.cctor()	06001bfc	484e	Models.Powers.NoEnergyGainPower
+context_power	System.Void Models.AbstractModelSubtypes::.cctor()	06001bfc	4b0f	Models.Powers.ShadowmeldPower
+factory	System.Void Models.Cards.Alchemize/<OnPlay>d__5::MoveNext()	0600a796	00ae	Models.PotionModel Factories.PotionFactory::CreateRandomPotionInCombat(Entities.Players.Player,Random.Rng,System.Collections.Generic.IEnumerable`1<Models.PotionModel>)
+context_power	System.Void Models.Cards.Shadowmeld/<OnPlay>d__6::MoveNext()	0600ac56	00c5	System.Threading.Tasks.Task`1<T> Commands.PowerCmd::Apply<Models.Powers.ShadowmeldPower>(GameActions.Multiplayer.PlayerChoiceContext,Entities.Creatures.Creature,System.Decimal,Entities.Creatures.Creature,Models.CardModel,System.Boolean)
+context_power	System.Void Models.Cards.Shadowmeld/<OnPlay>d__6::MoveNext()	0600ac56	00ca	System.Runtime.CompilerServices.TaskAwaiter`1<!0> System.Threading.Tasks.Task`1<Models.Powers.ShadowmeldPower>::GetAwaiter()
+context_power	System.Void Models.Cards.Shadowmeld/<OnPlay>d__6::MoveNext()	0600ac56	00d2	System.Boolean System.Runtime.CompilerServices.TaskAwaiter`1<Models.Powers.ShadowmeldPower>::get_IsCompleted()
+context_power	System.Void Models.Cards.Shadowmeld/<OnPlay>d__6::MoveNext()	0600ac56	00f2	System.Void System.Runtime.CompilerServices.AsyncTaskMethodBuilder::AwaitUnsafeOnCompleted<System.Runtime.CompilerServices.TaskAwaiter`1<Models.Powers.ShadowmeldPower>,Models.Cards.Shadowmeld/<OnPlay>d__6>(!!0&,!!1&)
+context_power	System.Void Models.Cards.Shadowmeld/<OnPlay>d__6::MoveNext()	0600ac56	0106	System.Runtime.CompilerServices.TaskAwaiter`1<Models.Powers.ShadowmeldPower>
+context_power	System.Void Models.Cards.Shadowmeld/<OnPlay>d__6::MoveNext()	0600ac56	0117	!0 System.Runtime.CompilerServices.TaskAwaiter`1<Models.Powers.ShadowmeldPower>::GetResult()
+type_operand	System.Void Models.Potions.BlockPotion/<OnUse>d__10::MoveNext()	0600a100	0008	Models.Potions.BlockPotion Models.Potions.BlockPotion/<OnUse>d__10::<>4__this
+effect	System.Void Models.Potions.BlockPotion/<OnUse>d__10::MoveNext()	0600a100	002f	System.Threading.Tasks.Task`1<System.Decimal> Commands.CreatureCmd::GainBlock(Entities.Creatures.Creature,Localization.DynamicVars.BlockVar,Entities.Cards.CardPlay,System.Boolean)
+type_operand	System.Void Models.Potions.EnergyPotion/<OnUse>d__10::MoveNext()	0600a11a	0008	Models.Potions.EnergyPotion Models.Potions.EnergyPotion/<OnUse>d__10::<>4__this
+effect	System.Void Models.Potions.EnergyPotion/<OnUse>d__10::MoveNext()	0600a11a	0047	System.Decimal Localization.DynamicVars.DynamicVar::get_BaseValue()
+effect	System.Void Models.Potions.EnergyPotion/<OnUse>d__10::MoveNext()	0600a11a	0057	System.Threading.Tasks.Task Commands.PlayerCmd::GainEnergy(System.Decimal,Entities.Players.Player)
+factory	System.Void Models.Potions.EntropicBrew/<OnUse>d__6::MoveNext()	0600a11c	004a	Models.PotionModel Factories.PotionFactory::CreateRandomPotionOutOfCombat(Entities.Players.Player,Random.Rng,System.Collections.Generic.IEnumerable`1<Models.PotionModel>)
+type_operand	System.Void Models.Potions.FruitJuice/<OnUse>d__10::MoveNext()	0600a133	0008	Models.Potions.FruitJuice Models.Potions.FruitJuice/<OnUse>d__10::<>4__this
+effect	System.Void Models.Potions.FruitJuice/<OnUse>d__10::MoveNext()	0600a133	002d	System.Decimal Localization.DynamicVars.DynamicVar::get_BaseValue()
+effect	System.Void Models.Potions.FruitJuice/<OnUse>d__10::MoveNext()	0600a133	0032	System.Threading.Tasks.Task Commands.CreatureCmd::GainMaxHp(Entities.Creatures.Creature,System.Decimal)
+type_operand	System.Void Models.Potions.Mocks.MockDiscardAndAddShivsPotion/<OnUse>d__11::MoveNext()	0600a18d	0008	Models.Potions.Mocks.MockDiscardAndAddShivsPotion Models.Potions.Mocks.MockDiscardAndAddShivsPotion/<OnUse>d__11::<>4__this
+effect	System.Void Models.Potions.Mocks.MockDiscardAndAddShivsPotion/<OnUse>d__11::MoveNext()	0600a18d	0032	System.Int32 Localization.DynamicVars.DynamicVar::get_IntValue()
+effect	System.Void Models.Potions.Mocks.MockDiscardAndAddShivsPotion/<OnUse>d__11::MoveNext()	0600a18d	004b	System.Threading.Tasks.Task`1<System.Collections.Generic.IEnumerable`1<Models.CardModel>> Commands.CardSelectCmd::FromHandForDiscard(GameActions.Multiplayer.PlayerChoiceContext,Entities.Players.Player,CardSelection.CardSelectorPrefs,System.Func`2<Models.CardModel,System.Boolean>,Models.AbstractModel)
+effect	System.Void Models.Potions.Mocks.MockDiscardAndAddShivsPotion/<OnUse>d__11::MoveNext()	0600a18d	00b4	System.Threading.Tasks.Task Commands.CardCmd::Discard(GameActions.Multiplayer.PlayerChoiceContext,System.Collections.Generic.IEnumerable`1<Models.CardModel>)
+effect	System.Void Models.Potions.Mocks.MockDiscardAndAddShivsPotion/<OnUse>d__11::MoveNext()	0600a18d	0127	System.Int32 Localization.DynamicVars.DynamicVar::get_IntValue()
+effect	System.Void Models.Potions.Mocks.MockDiscardAndAddShivsPotion/<OnUse>d__11::MoveNext()	0600a18d	013d	System.Threading.Tasks.Task`1<System.Collections.Generic.IEnumerable`1<Models.CardModel>> Models.Cards.Shiv::CreateInHand(Entities.Players.Player,System.Int32,Combat.ICombatState,Entities.Players.Player)
+factory	System.Void Models.Relics.AlchemicalCoffer/<AfterObtained>d__7::MoveNext()	06009b62	00cf	System.Collections.Generic.IEnumerable`1<Models.PotionModel> Factories.PotionFactory::CreateRandomPotionsOutOfCombat(Entities.Players.Player,System.Int32,Random.Rng,System.Collections.Generic.IEnumerable`1<Models.PotionModel>)
+factory	System.Void Models.Relics.DelicateFrond/<BeforeCombatStart>d__2::MoveNext()	06009bea	0038	Models.PotionModel Factories.PotionFactory::CreateRandomPotionOutOfCombat(Entities.Players.Player,Random.Rng,System.Collections.Generic.IEnumerable`1<Models.PotionModel>)
+factory	System.Void Models.Relics.PhialHolster/<AfterObtained>d__8::MoveNext()	06009d41	00be	System.Collections.Generic.IEnumerable`1<Models.PotionModel> Factories.PotionFactory::CreateRandomPotionsOutOfCombat(Entities.Players.Player,System.Int32,Random.Rng,System.Collections.Generic.IEnumerable`1<Models.PotionModel>)
+factory	System.Void Rewards.PotionReward::Populate()	06000f72	002c	Models.PotionModel Factories.PotionFactory::CreateRandomPotionOutOfCombat(Entities.Players.Player,Random.Rng,System.Collections.Generic.IEnumerable`1<Models.PotionModel>)
