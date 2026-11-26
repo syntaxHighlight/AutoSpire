@@ -1,0 +1,9 @@
+{
+  "width": 32,
+  "heads": 4,
+  "historySlots": 4,
+  "historyLayers": 1,
+  "sceneLayers": 2,
+  "decoderLayers": 1,
+  "precision": "bfloat16"
+}

@@ -1,0 +1,43 @@
+{
+  "rounds": 4,
+  "groupsPerRound": 1,
+  "groupSize": 4,
+  "rolloutConcurrency": 2,
+  "rolloutBatchWaitMilliseconds": 2,
+  "rolloutBatchWorkLimit": 65536,
+  "onlinePreparationConcurrency": 2,
+  "onlinePreparationBudgetMiB": 64,
+  "onlineMaximumInFlight": 16,
+  "onlineHistoryCacheMiB": 64,
+  "trajectoryPreparationConcurrency": 2,
+  "trajectoryPreparationBudgetMiB": 64,
+  "multiEpisodeDeviceBatches": false,
+  "adaptiveRollout": null,
+  "decisionsPerGradientBlock": 32,
+  "mlxCacheLimitMiB": 2048,
+  "trainingSeed": 20261121,
+  "updateEpochs": 1,
+  "learningRate": 0.0003,
+  "clipEpsilon": 0.2,
+  "differenceWeight": 0.5,
+  "klWeight": 0,
+  "behaviorLogProbabilityTolerance": 0.005,
+  "engine": {
+    "fork": "vendor/sts2-cli",
+    "dotnet": ".local/runtime/dotnet/dotnet",
+    "character": "Ironclad",
+    "ascension": 0,
+    "actPool": "legacy_default",
+    "locale": "en",
+    "decisionBudget": 1500,
+    "timeoutSeconds": 120
+  },
+  "evaluation": {
+    "everyRounds": 2,
+    "seeds": [
+      "EVAL01",
+      "EVAL02"
+    ]
+  },
+  "episodePreparationCacheEntries": 256
+}
