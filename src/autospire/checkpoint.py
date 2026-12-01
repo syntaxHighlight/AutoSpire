@@ -19,6 +19,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, BinaryIO
 
+from autospire.config import RECIPE_SCENE_ARCHITECTURE
 from autospire.identity import canonical_json, content_id, is_content_id
 from autospire.json_types import JSONObject, JSONValue, load_json
 
@@ -27,11 +28,12 @@ if TYPE_CHECKING:
 
 _FORMAT = "autospire-python-training-checkpoint-v1"
 _POLICY_BINDING: JSONObject = {
-    "input_schema": "scene-transformer-input-v4",
+    "input_schema": "recipe-scene-input-v1",
+    "scene_architecture": RECIPE_SCENE_ARCHITECTURE,
     "observation_schema": "scene-action-model-v1",
-    "history_schema": "policy-decisions-v2",
-    "action_schema": "autospire-action-ir-v2",
-    "action_codec": "action-prefix-v1",
+    "history_schema": "recipe-settled-history-v1",
+    "action_schema": "recipe-route-v1",
+    "action_codec": "legal-recipe-prefix-v1",
     "sampling_rule": "legal-policy-categorical-v1",
 }
 _MANIFEST = "checkpoint.json"

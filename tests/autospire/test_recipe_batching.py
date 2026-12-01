@@ -1,0 +1,42 @@
+from random import Random
+
+import pytest
+
+from autospire.batch_planning import plan_batches
+from autospire.mlx_model.recipe_batching import RecipeDecisionWork, RecipeTrainingMemory
+
+
+def test_mingru_history_estimate_scales_with_the_padded_gather() -> None:
+    memory = RecipeTrainingMemory(active_bytes=80 << 20, gradient_bytes=64 << 20, width=352, heads=11,
+                                  scene_layers=4, scene_hidden=960, scene_compute_bytes=2, history_slots=4,
+                                  history_layers=1, history_hidden=960, history_architecture="mingru")
+    fixed_bytes = memory.active_bytes + 4 * memory.gradient_bytes
+    one, _ = memory.history_peak(1, 160, 160 * 34, 160, 33, backward=True)
+    two, _ = memory.history_peak(2, 160, 320 * 34, 320, 33, backward=True)
+    wider, _ = memory.history_peak(1, 160, 160 * 34, 160, 65, backward=True)
+    assert two - fixed_bytes == 2 * (one - fixed_bytes)
+    assert wider > one
+
+
+@pytest.mark.parametrize(("budget_mib", "feasible"), [(140, False), (420, True), (2048, True)])
+def test_scene_planning_prunes_only_cuts_that_cannot_be_optimal(budget_mib: int, feasible: bool) -> None:
+    random = Random(20261130)
+    shapes = tuple(RecipeDecisionWork(0, 0, rows, rows * rows, random.randrange(200))
+                   for rows in (1, 833, *(random.randrange(1, 1000) for _ in range(85)), 143, 3097))
+    memory = RecipeTrainingMemory(active_bytes=0, gradient_bytes=1 << 20, width=32, heads=4, scene_layers=2,
+                                  scene_hidden=64, scene_compute_bytes=2, history_slots=2, history_layers=1,
+                                  history_hidden=64, history_architecture="gru")
+    resident = 32 << 20
+    budget = budget_mib << 20
+    exhaustive = []
+    for start in range(len(shapes)):
+        edges = []
+        for stop in range(start + 1, len(shapes) + 1):
+            view = shapes[start:stop]
+            edges.append(memory.scene(stop, sum(shape.scene_rows for shape in view),
+                                      sum(shape.scene_pairs for shape in view),
+                                      sum(shape.scene_auxiliary_rows for shape in view), resident))
+        exhaustive.append(edges)
+    expected = plan_batches(exhaustive, budget)
+    assert (expected is not None) == feasible
+    assert memory.plan_scenes(shapes, resident_bytes=resident, budget_bytes=budget) == expected

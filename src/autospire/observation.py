@@ -7,7 +7,9 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from enum import Enum, auto
+from hashlib import sha256
 from math import isfinite
 from typing import TYPE_CHECKING
 
@@ -21,11 +23,18 @@ from .card_parameters import (
 from .identity import canonical_json, content_id
 from .json_types import JSONObject, JSONValue
 from .structural_diff import utf16_key
+from .typed_publication import MAP_ANCIENT_ICONS
 
 if TYPE_CHECKING:
     from .actions import BoundActions
     from .mlx_model.inputs import SceneRecords
     from .publication import Publication
+    from .typed_publication import (
+        CrystalColumns,
+        EntityProjector,
+        ProjectedEntityColumns,
+        TypedDecision,
+    )
 
 
 class _Missing(Enum):
@@ -37,6 +46,7 @@ type Field = JSONValue | _Missing
 
 MODEL_OBSERVATION_SCHEMA = "scene-action-model-v1"
 _DISPLAYS = {"content", "description_key", "display_text", "face", "instruction", "title"}
+_NO_CANONICAL_PARAMETERS: Mapping[str, JSONValue] = {}
 
 
 def absent() -> JSONObject:
@@ -164,8 +174,8 @@ def _references(rows: Sequence[JSONObject], field: str = "ref") -> dict[str, JSO
     return indexed
 
 
-def _indexed(rows: Sequence[JSONObject]) -> dict[int, JSONObject]:
-    indexed: dict[int, JSONObject] = {}
+def _indexed[Row: Mapping[str, JSONValue]](rows: Iterable[Row]) -> dict[int, Row]:
+    indexed: dict[int, Row] = {}
     for row in rows:
         key = integer(at(row, "index"))
         if key is None or key < 0 or key in indexed:
@@ -174,7 +184,7 @@ def _indexed(rows: Sequence[JSONObject]) -> dict[int, JSONObject]:
     return indexed
 
 
-def _display(index: dict[int, JSONObject], row: JSONObject) -> JSONObject | None:
+def _display(index: dict[int, JSONObject], row: Mapping[str, JSONValue]) -> JSONObject | None:
     key = integer(at(row, "index"))
     return index.get(key) if key is not None else None
 
@@ -302,9 +312,10 @@ def _project(value: JSONValue) -> Field:
             copy[key] = cleaned
     projected = value if copy is None else copy
     original_value = value.get("value")
-    if value.get("state") == "known" and isinstance(original_value, list) and original_value and projected.get("value") == []:
+    if isinstance(original_value, list) and original_value and projected.get("value") == [] and value.get("state") == "known":
         return absent()
-    if at(projected, "tips", "state") == "known" and at(projected, "tips", "value") == []:
+    tips = projected.get("tips")
+    if isinstance(tips, dict) and tips.get("state") == "known" and tips.get("value") == []:
         return {**projected, "tips": absent()}
     return projected
 
@@ -394,24 +405,31 @@ def _model_card_group_key(description: JSONObject, views: JSONObject) -> bytes:
     ).encode()
 
 
+def _model_card_group_identity(key: bytes, zone_suffix: bytes) -> bytes:
+    # Zone sorts after the two existing canonical keys. Hash without rebuilding the full record.
+    digest = sha256(memoryview(key)[:-1])
+    digest.update(zone_suffix)
+    return digest.digest()
+
+
 _PILE_ZONES = ("draw", "discard", "exhaust")
 _RARITY = ("None", "Basic", "Common", "Uncommon", "Rare", "Ancient", "Event", "Token", "Status", "Curse", "Quest")
 _KEYWORDS = {"Exhaust", "Ethereal", "Innate", "Unplayable", "Retain", "Sly", "Eternal"}
 _PARAMETER_ORDER = ("producer", "native_name", "native_type", "binding_kind")
 
 
-def _check_display(display: JSONObject | None, row: JSONObject) -> None:
-    identity = _coalesce(at(display, "id"))
-    if identity is not MISSING and identity != at(row, "kind"):
+def _check_display(display: JSONObject | None, row: Mapping[str, JSONValue]) -> None:
+    identity = display.get("id") if display is not None else None
+    if identity is not None and identity != row.get("kind", MISSING):
         raise ObservationProjectionError("card display identity does not match its row")
 
 
-def _card_cost(row: JSONObject, prefix: str = "") -> JSONObject:
-    kind = at(row, prefix + "cost_kind")
+def _card_cost(row: Mapping[str, JSONValue], prefix: str = "") -> JSONObject:
+    kind = row.get(prefix + "cost_kind", MISSING)
     if prefix and kind == "not_applicable":
         return {"kind": inapplicable(), "amount": inapplicable()}
-    amount = unknown() if kind == "x" and at(row, "zone") != "hand" else _int_field(
-        at(row, prefix + "cost"), "not_applicable" if kind == "unplayable" else "unknown",
+    amount = unknown() if kind == "x" and row.get("zone") != "hand" else _int_field(
+        row.get(prefix + "cost", MISSING), "not_applicable" if kind == "unplayable" else "unknown",
     )
     return {"kind": _string_field(kind), "amount": amount}
 
@@ -450,7 +468,7 @@ def _card_effect(value: Field, display: Field, *, enchantment: bool, model_view:
     return known(fields)
 
 
-def _card_parameters(row: JSONObject) -> tuple[CardParameter, ...]:
+def _card_parameters(row: Mapping[str, JSONValue]) -> tuple[CardParameter, ...]:
     if "parameter_columns_v1" in row:
         parameters = read_card_columns(row["parameter_columns_v1"])
         if row.get("zone") != "hand" and any(stat.scope.endswith("_preview") for stat in parameters):
@@ -470,13 +488,13 @@ def _card_parameters(row: JSONObject) -> tuple[CardParameter, ...]:
 
 
 def _card_facts(
-    row: JSONObject,
+    row: Mapping[str, JSONValue],
     display: JSONObject | None,
     replay_count: Field = MISSING,
     canonical: JSONValue = None, parameters: Sequence[CardParameter] = (), *, model_view: bool = False,
 ) -> JSONObject:
     base = _sorted_parameters(stat.field for stat in parameters if stat.scope == "instance_base" and stat.target is None)
-    complete = isinstance(row.get("stats"), list) or "parameter_columns_v1" in row
+    complete = "parameter_columns_v1" in row or isinstance(row.get("stats"), list)
     live: JSONObject = {
         "instance_base": known([]) if complete and base == absent() else base,
         "instance": _sorted_parameters(stat.field for stat in parameters if stat.scope == "instance" and stat.target is None),
@@ -500,17 +518,17 @@ def _card_facts(
         live["instance"] = known([*instance])
     keywords = row.get("keywords")
     fields: JSONObject = {
-        "definition": _string_field(at(row, "kind")), "card_type": _string_field(at(row, "card_type")),
-        "rarity": _string_field(at(row, "rarity")), "target_type": _string_field(at(row, "target_type")),
-        "cost": _card_cost(row), "star_cost": _card_cost(row, "star_"), "upgrade": _int_field(at(row, "upgrade")),
-        "exhaust_on_next_play": _bool_field(at(row, "exhaust_on_next_play")),
-        "retain_this_turn": _bool_field(at(row, "retain_this_turn")),
-        "sly_this_turn": _bool_field(at(row, "sly_this_turn")),
+        "definition": _string_field(row.get("kind", MISSING)), "card_type": _string_field(row.get("card_type", MISSING)),
+        "rarity": _string_field(row.get("rarity", MISSING)), "target_type": _string_field(row.get("target_type", MISSING)),
+        "cost": _card_cost(row), "star_cost": _card_cost(row, "star_"), "upgrade": _int_field(row.get("upgrade", MISSING)),
+        "exhaust_on_next_play": _bool_field(row.get("exhaust_on_next_play", MISSING)),
+        "retain_this_turn": _bool_field(row.get("retain_this_turn", MISSING)),
+        "sly_this_turn": _bool_field(row.get("sly_this_turn", MISSING)),
         "keywords": known(sorted((required_string(item, "card keyword") for item in keywords), key=utf16_key))
         if isinstance(keywords, list) else absent(),
-        "enchantment": _card_effect(at(row, "enchantment"), at(display, "enchantment"),
+        "enchantment": _card_effect(row.get("enchantment", MISSING), at(display, "enchantment"),
                                     enchantment=True, model_view=model_view),
-        "affliction": _card_effect(at(row, "affliction"), at(display, "affliction"),
+        "affliction": _card_effect(row.get("affliction", MISSING), at(display, "affliction"),
                                    enchantment=False, model_view=model_view),
         "parameters": live,
     }
@@ -554,7 +572,7 @@ def _keywords(value: Field, *, allow_absent: bool = True) -> set[str]:
 
 
 def _card_views(
-    row: JSONObject, description: JSONObject, display: JSONObject | None, parameters: Sequence[CardParameter],
+    row: Mapping[str, JSONValue], description: JSONObject, display: JSONObject | None, parameters: Sequence[CardParameter],
     *, model_view: bool,
 ) -> JSONObject:
     native = _coalesce(at(row, "after_upgrade"))
@@ -628,7 +646,7 @@ def _creature_ref(reference: str) -> JSONObject:
     return {"kind": "player"} if reference == "player" else {"kind": "creature", "key": reference}
 
 
-def _highlights(row: JSONObject, pets: set[str]) -> JSONObject:
+def _highlights(row: Mapping[str, JSONValue], pets: set[str]) -> JSONObject:
     if row.get("zone") != "hand":
         return inapplicable()
     if "target_highlights" not in row:
@@ -643,7 +661,7 @@ def _highlights(row: JSONObject, pets: set[str]) -> JSONObject:
 
 
 def _card_previews(
-    row: JSONObject, display: JSONObject | None, enemies: dict[int, JSONObject], pets: set[str],
+    row: Mapping[str, JSONValue], display: JSONObject | None, enemies: dict[int, str], pets: set[str],
     parameters: Sequence[CardParameter],
 ) -> JSONObject:
     if row.get("zone") != "hand":
@@ -652,7 +670,7 @@ def _card_previews(
     rows = _coalesce(at(row, "damage_by_target"), at(display, "damage_by_target"))
     for summary in _object_rows(rows, "public attack summaries"):
         index = integer(at(summary, "target_index"))
-        target = at(enemies.get(index) if index is not None else None, "ref")
+        target = enemies.get(index) if index is not None else None
         if not isinstance(target, str) or ("target_ref" in summary and summary["target_ref"] not in (None, target)) or target in summaries:
             raise ObservationProjectionError("attack summary target does not match a public enemy")
         summaries[target] = known({
@@ -660,7 +678,7 @@ def _card_previews(
             "hits": _int_field(_when_present(_coalesce(at(summary, "repeat")), at(summary, "hits"))),
             "total_damage": _int_field(at(summary, "total_damage")),
         })
-    creatures = {_string(at(enemy, "ref")) for enemy in enemies.values()} | pets | {"player"}
+    creatures = set(enemies.values()) | pets | {"player"}
     groups: dict[tuple[str, str | None, str], list[JSONObject]] = {}
     for stat in parameters:
         if stat.scope not in ("untargeted_preview", "targeted_preview"):
@@ -691,18 +709,18 @@ def _card_previews(
 
 
 def _inline_card(
-    row: JSONObject, display: JSONObject | None, canonical: JSONValue, parameters: Sequence[CardParameter],
-    *, show_replay: bool = False, enemies: dict[int, JSONObject] | None = None, pets: set[str] | None = None,
+    row: Mapping[str, JSONValue], display: JSONObject | None, canonical: JSONValue, parameters: Sequence[CardParameter],
+    *, show_replay: bool = False, enemies: dict[int, str] | None = None, pets: set[str] | None = None,
     model_view: bool,
 ) -> JSONObject:
-    reference = required_string(at(row, "ref"), "card reference")
-    zone = required_string(at(row, "zone"), "card zone")
-    facts = _card_facts(row, display, at(row, "replay_count") if show_replay else MISSING, canonical, parameters,
+    reference = required_string(row.get("ref", MISSING), "card reference")
+    zone = required_string(row.get("zone", MISSING), "card zone")
+    facts = _card_facts(row, display, row.get("replay_count", MISSING) if show_replay else MISSING, canonical, parameters,
                         model_view=model_view)
     description: JSONObject = {
         **facts,
-        "can_play": _bool_field(at(row, "can_play")) if zone == "hand" else inapplicable(),
-        "position": _int_field(at(row, "index")) if zone == "hand" else inapplicable(),
+        "can_play": _bool_field(row.get("can_play", MISSING)) if zone == "hand" else inapplicable(),
+        "position": _int_field(row.get("index", MISSING)) if zone == "hand" else inapplicable(),
         "target_highlights": _highlights(row, pets or set()),
         "previews": _card_previews(row, display, enemies or {}, pets or set(), parameters),
         "views": _card_views(row, facts, display, parameters, model_view=model_view),
@@ -717,34 +735,71 @@ class _Group:
     count: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class ModelDeckProjection:
+    """Share a rollout's model deck and its per-instance bindings."""
+
+    key: tuple[bytes, int, bool] | None
+    canonical_parameters: Mapping[str, JSONValue]
+    deck: JSONObject
+    members: dict[str, JSONObject]
+    upgrades: dict[str, JSONObject]
+    group_identities: tuple[bytes, ...]
+
+
+def _deck_display_nulls(display: list[JSONValue] | None, count: int) -> int | None:
+    # With a full positional display, model views use authoritative upgrade
+    # facts and only distinguish an explicitly empty display upgrade.
+    if display is None or len(display) != count:
+        return None
+    nulls = 0
+    for index, face in enumerate(display):
+        if not isinstance(face, dict) or face.get("id") is not None or face.get("after_upgrade") is not None:
+            return None
+        if "after_upgrade" in face:
+            nulls |= 1 << index
+    return nulls
+
+
 class _Cards:
     def __init__(
         self, source: _Observation, model_view: bool, typed_parameters: dict[str, tuple[CardParameter, ...]] | None,
+        *, index_scene: bool, deck_columns_id: bytes | None = None, previous_model_deck: ModelDeckProjection | None = None,
     ) -> None:
         self.source = source
         self.model_view = model_view
-        rows = object_rows(at(source.wire, "cards"), "card publication")
-        columns = "card_parameter_format" in source.wire
-        if columns and source.wire["card_parameter_format"] != "columns_v1":
-            raise ObservationProjectionError("unknown card parameter format")
-        if any(("parameter_columns_v1" in row) != columns or columns and "stats" in row for row in rows):
-            raise ObservationProjectionError("card parameter fields disagree with the published format")
-        self.raw_rows = _references(rows)
+        self.index_scene = index_scene
+        self.raw_rows: dict[str, Mapping[str, JSONValue]]
+        if source.model_columns is not None:
+            if not source.model_columns.has_row_collection("cards"):
+                raise ObservationProjectionError("invalid card publication")
+            columns = True
+            self.raw_rows = {row.ref: row for row in source.model_columns.model_card_rows()}
+        else:
+            raw = object_rows(at(source.wire, "cards"), "card publication")
+            columns = "card_parameter_format" in source.wire
+            if columns and source.wire["card_parameter_format"] != "columns_v1":
+                raise ObservationProjectionError("unknown card parameter format")
+            if any(("parameter_columns_v1" in row) != columns or columns and "stats" in row for row in raw):
+                raise ObservationProjectionError("card parameter fields disagree with the published format")
+            self.raw_rows = _references(raw)
         self._parameters = typed_parameters if typed_parameters is not None else {
             ref: _card_parameters(row) for ref, row in self.raw_rows.items()
         }
         self.resolved: list[JSONValue] = []
         self._seen: set[str] = set()
+        self._deck_members: dict[str, JSONObject] = {}
         self._members: dict[str, JSONObject] = {}
         self._inline_cards: dict[str, JSONObject] = {}
         self._upgrades: dict[str, JSONObject] = {}
+        self.group_identities: dict[str, tuple[bytes, ...]] = {}
         inspection = at(source.wire, "combat_pile_inspection")
         if inspection is not MISSING and (not source.active_combat or inspection not in ("available", "blocked", "unknown")):
             raise ObservationProjectionError("invalid combat pile inspection availability")
         can_inspect = inspection == "available"
-        zones: dict[str, list[JSONObject]] = {}
-        for row in rows:
-            zone = required_string(at(row, "zone"), "card zone")
+        zones: dict[str, list[Mapping[str, JSONValue]]] = {}
+        for row in self.raw_rows.values():
+            zone = required_string(row.get("zone", MISSING), "card zone")
             if zone not in ("deck", "hand", "play", "offer", *_PILE_ZONES):
                 raise ObservationProjectionError("unknown card zone")
             if zone in _PILE_ZONES:
@@ -754,7 +809,7 @@ class _Cards:
                     if columns:
                         raise ObservationProjectionError("hidden combat pile in compact card publication")
                     continue
-            if zone == "draw" and _coalesce(at(row, "index"), at(row, "can_play")) is not MISSING:
+            if zone == "draw" and _coalesce(row.get("index", MISSING), row.get("can_play", MISSING)) is not MISSING:
                 raise ObservationProjectionError("draw pile exposes private placement or playability")
             zones.setdefault(zone, []).append(row)
         deck = zones.get("deck", [])
@@ -762,17 +817,19 @@ class _Cards:
         if deck_size is not None and integer(deck_size) != len(deck):
             raise ObservationProjectionError("published deck size disagrees with its instances")
         deck_display = source.player.get("deck")
-        self.deck = known(_inline(self._collection("deck", deck, deck_display if isinstance(deck_display, list) else None)))
+        self.deck, self.model_deck = self._project_deck(
+            deck, deck_display if isinstance(deck_display, list) else None, deck_columns_id, previous_model_deck,
+        )
         display_hand = _indexed(_object_rows(at(source.frame, "hand"), "displayed hand"))
-        enemies = _indexed(_object_rows(at(source.wire, "enemies"), "enemies"))
-        pets = {_string(at(row, "ref")) for row in _object_rows(at(source.wire, "pets"), "pets") if row.get("alive") is True}
+        enemies = source.enemy_indices()
+        pets = {_string(at(row, "ref")) for row in source.public_entity_rows("pets", "pets") if row.get("alive") is True}
         hand: list[JSONValue] = []
         play: list[JSONValue] = []
         for zone, cards in (("hand", hand), ("play", play)):
             for row in zones.get(zone, []):
                 shown = _display(display_hand, row) if zone == "hand" else None
                 _check_display(shown, row)
-                ref = required_string(at(row, "ref"), "inline card reference")
+                ref = required_string(row.get("ref", MISSING), "inline card reference")
                 card = _inline_card(row, shown, self.canonical(row), self._parameters[ref],
                                     show_replay=zone == "hand" and source.phase == "combat_play", enemies=enemies, pets=pets,
                                     model_view=model_view)
@@ -803,10 +860,33 @@ class _Cards:
             )
         self.combat["pile_counts"] = counts
 
-    def canonical(self, row: JSONObject) -> JSONValue:
-        return self.source.canonical_parameters.get(_string(at(row, "kind")))
+    def canonical(self, row: Mapping[str, JSONValue]) -> JSONValue:
+        return self.source.canonical_parameters.get(_string(row.get("kind", MISSING)))
 
-    def _collection(self, zone: str, rows: list[JSONObject], display: list[JSONValue] | None = None) -> JSONObject:
+    def _project_deck(
+        self, rows: Sequence[Mapping[str, JSONValue]], display: list[JSONValue] | None, columns_id: bytes | None,
+        previous: ModelDeckProjection | None,
+    ) -> tuple[JSONObject, ModelDeckProjection | None]:
+        parameters = self.source.canonical_parameters
+        key = None
+        if self.model_view and columns_id is not None and (nulls := _deck_display_nulls(display, len(rows))) is not None:
+            key = (columns_id, nulls, self.source.phase == "rest_site")
+            # The rollout borrows its verified catalog's stable parameter mapping.
+            if previous is not None and previous.key == key and previous.canonical_parameters is parameters:
+                self._deck_members = previous.members
+                self._upgrades = previous.upgrades
+                self.group_identities["deck"] = previous.group_identities
+                return previous.deck, previous
+        deck = known(_inline(self._collection("deck", rows, display)))
+        if not self.model_view:
+            return deck, None
+        if previous is not None and deck == previous.deck:
+            deck = previous.deck
+        return deck, ModelDeckProjection(
+            key, parameters, deck, self._deck_members, self._upgrades, self.group_identities.get("deck", ()),
+        )
+
+    def _collection(self, zone: str, rows: Sequence[Mapping[str, JSONValue]], display: list[JSONValue] | None = None) -> JSONObject:
         groups: dict[bytes, _Group] = {}
         members: list[tuple[str, bytes]] = []
         for index, row in enumerate(rows):
@@ -835,15 +915,19 @@ class _Cards:
                             self._upgrades[ref] = {"card": ref, "description": card}
                         break
         order = sorted(groups)
+        if self.source.model_columns is not None and (zone == "deck" or self.index_scene):
+            suffix = f',"zone":"{zone}"}}'.encode()
+            self.group_identities[zone] = tuple(_model_card_group_identity(key, suffix) for key in order)
         ordered = [groups[key] for key in order]
         indices = {key: index for index, key in enumerate(order)}
         real_display = (display is not None and len(display) == len(rows)) if zone == "deck" else zone in ("discard", "exhaust")
         sequence = inapplicable() if zone == "deck" else unknown() if zone == "draw" else absent()
+        members_by_ref = self._deck_members if zone == "deck" else self._members
         display_order: list[JSONValue] = []
         for position, (ref, key) in enumerate(members):
             group = indices[key]
             display_order.append(group)
-            self._members.setdefault(ref, {
+            members_by_ref.setdefault(ref, {
                 "key": ref, "zone": zone, "group": group,
                 "display_position": known(position) if real_display else absent(), "sequence_position": sequence,
             })
@@ -870,7 +954,7 @@ class _Cards:
         return known([index for _, _, index, count in sorted(rows) for _ in range(count)])
 
     def use(self, ref: str, display: JSONObject | None = None) -> JSONObject:
-        if member := self._members.get(ref):
+        if member := self._deck_members.get(ref) or self._members.get(ref):
             if ref not in self._seen:
                 self._seen.add(ref)
                 self.resolved.append(member)
@@ -895,12 +979,50 @@ class _Cards:
         previews: list[JSONValue] = []
         for key in candidates:
             ref = required_string(key, "deck argument reference")
-            if at(self._members.get(ref), "zone") != "deck":
+            if ref not in self._deck_members:
                 raise ObservationProjectionError("card argument candidate is outside the permanent deck")
             self.use(ref)
             if show_previews and ref in self._upgrades:
                 previews.append(self._upgrades[ref])
         return (known(previews) if previews else absent()) if show_previews else inapplicable()
+
+
+def _inventory_parameters(row: Mapping[str, JSONValue], include_parameters: bool) -> JSONObject:
+    if not include_parameters:
+        return _empty_parameters()
+    ref = required_string(at(row, "ref"), "inventory reference")
+    stats = object_rows(at(row, "stats"), "held inventory parameters")
+    if any(stat.get("source_ref") != ref or stat.get("scope") != "instance_base" or (
+        stat.get("namespace") != "sts2.dynamic_vars" or stat.get("target_ref") is not None
+    ) for stat in stats):
+        raise ObservationProjectionError("invalid native held inventory parameters")
+    return {"instance_base": _parameter_set(stats, "instance_base") if stats else known([]), "instance": absent()}
+
+
+def _relic(row: Mapping[str, JSONValue], include_parameters: bool) -> JSONObject:
+    wax, melted = at(row, "wax"), at(row, "melted")
+    if not (wax is melted is MISSING or isinstance(wax, bool) and isinstance(melted, bool)):
+        raise ObservationProjectionError("invalid native relic appearance")
+    return {"definition": _string_field(at(row, "kind")), "status": _string_field(at(row, "status")),
+            "counter": _int_field(at(row, "counter"), "not_applicable"), "stack_count": absent(),
+            "wax": _bool_field(wax), "melted": _bool_field(melted),
+            "parameters": _inventory_parameters(row, include_parameters)}
+
+
+def _potion(row: Mapping[str, JSONValue], include_parameters: bool) -> JSONObject:
+    return {
+        "key": required_string(at(row, "ref"), "potion reference"), "definition": _string_field(at(row, "kind")),
+        "target_type": _string_field(at(row, "target_type")), "usage": _string_field(at(row, "usage")),
+        "position": _int_field(at(row, "slot")), "parameters": _inventory_parameters(row, include_parameters),
+    }
+
+
+def _orb(row: Mapping[str, JSONValue], _include_parameters: bool) -> JSONObject:
+    return {
+        "definition": _string_field(at(row, "kind")),
+        **{field: _int_field(at(row, field)) for field in ("position", "passive", "evoke")},
+        "numeric_labels": _string_field(at(row, "numeric_labels")),
+    }
 
 
 @dataclass(slots=True)
@@ -911,16 +1033,28 @@ class _Observation:
     context: JSONObject
     phase: str
     canonical_parameters: Mapping[str, JSONValue]
+    crystal: CrystalColumns | None = None
+    retained_bodies: Iterable[tuple[str, str, str | None]] | None = None
+    model_columns: TypedDecision | None = None
+    inventory_columns: dict[str, ProjectedEntityColumns] = dataclass_field(default_factory=dict)
 
     @property
     def active_combat(self) -> bool:
+        if self.model_columns is not None:
+            return self.model_columns.has_row_collection("enemies")
         return isinstance(self.wire.get("enemies"), list)
+
+    def enemy_indices(self) -> dict[int, str]:
+        if self.model_columns is not None:
+            return self.model_columns.combat_enemy_indices() or {}
+        return {index: _string(at(row, "ref")) for index, row in
+                _indexed(_object_rows(at(self.wire, "enemies"), "enemies")).items()}
 
     @property
     def recovered(self) -> bool:
         return "recovered_from" in self.frame
 
-    def _lethal(self, row: JSONObject, hp: Field, max_hp: Field) -> JSONObject:
+    def _lethal(self, row: Mapping[str, JSONValue], hp: Field, max_hp: Field) -> JSONObject:
         if "lethal_cues" not in row:
             return absent()
         cues = row["lethal_cues"]
@@ -943,7 +1077,7 @@ class _Observation:
         return {"hp": _int_field(hp), "max_hp": _int_field(maximum), "lethal_cues": cues,
                 "hp_display": absent() if cues == absent() else known("normal")}
 
-    def _creature_health(self, row: JSONObject, display: JSONObject | None) -> JSONObject:
+    def _creature_health(self, row: Mapping[str, JSONValue], display: JSONObject | None) -> JSONObject:
         cues = self._lethal(row, at(row, "hp"), at(row, "max_hp"))
         hp = _coalesce(at(row, "hp"), at(display, "hp"))
         max_hp = _coalesce(at(row, "max_hp"), at(display, "max_hp"))
@@ -963,7 +1097,7 @@ class _Observation:
                     "lethal_cues": cues}
         raise ObservationProjectionError("unknown creature health visibility")
 
-    def _power_parameters(self, row: JSONObject) -> JSONObject:
+    def _power_parameters(self, row: Mapping[str, JSONValue]) -> JSONObject:
         if "power_values_source" not in self.wire or self.recovered:
             return _empty_parameters()
         ref = required_string(at(row, "ref"), "native power reference")
@@ -984,7 +1118,7 @@ class _Observation:
 
     def powers(self) -> dict[str, list[JSONValue]]:
         owners: dict[str, list[JSONValue]] = {}
-        for row in _object_rows(at(self.wire, "effects"), "power effects"):
+        for row in self.public_entity_rows("effects", "power effects"):
             owner = required_string(at(row, "owner"), "power owner")
             owners.setdefault(owner, []).append({
                 "definition": _string_field(at(row, "kind")), "stack_type": _string_field(at(row, "stack_type")),
@@ -995,33 +1129,43 @@ class _Observation:
         return owners
 
     def _owned_powers(self, powers: dict[str, list[JSONValue]], owner: str) -> JSONObject:
-        return known(powers.get(owner, [])) if isinstance(self.wire.get("effects"), list) else absent()
+        return known(powers.get(owner, [])) if self.has_entity_rows("effects") else absent()
 
-    def _inventory_parameters(self, row: JSONObject) -> JSONObject:
-        if "inventory_values_source" not in self.wire or self.recovered:
-            return _empty_parameters()
-        ref = required_string(at(row, "ref"), "inventory reference")
-        stats = object_rows(at(row, "stats"), "held inventory parameters")
-        if any(stat.get("source_ref") != ref or stat.get("scope") != "instance_base" or (
-            stat.get("namespace") != "sts2.dynamic_vars" or stat.get("target_ref") is not None
-        ) for stat in stats):
-            raise ObservationProjectionError("invalid native held inventory parameters")
-        return {"instance_base": _parameter_set(stats, "instance_base") if stats else known([]), "instance": absent()}
+    def _inventory_rows(self, section: str, projector: EntityProjector, *, include_parameters: bool) -> JSONObject:
+        if self.model_columns is not None:
+            rows = self.model_columns.project_entity_rows(section, projector, include_parameters=include_parameters)
+            if rows is None:
+                return absent()
+            self.inventory_columns[section] = rows
+            return known(rows.rows)
+        return _entries(at(self.wire, section), lambda row: projector(row, include_parameters))
 
-    def _relic(self, row: JSONObject) -> JSONObject:
-        wax, melted = at(row, "wax"), at(row, "melted")
-        if not (wax is melted is MISSING or isinstance(wax, bool) and isinstance(melted, bool)):
-            raise ObservationProjectionError("invalid native relic appearance")
-        return {"definition": _string_field(at(row, "kind")), "status": _string_field(at(row, "status")),
-                "counter": _int_field(at(row, "counter"), "not_applicable"), "stack_count": absent(),
-                "wax": _bool_field(wax), "melted": _bool_field(melted), "parameters": self._inventory_parameters(row)}
+    def public_entity_rows(self, section: str, subject: str) -> Iterable[Mapping[str, JSONValue]]:
+        if self.model_columns is not None:
+            return self.model_columns.entity_rows(section)
+        return _object_rows(at(self.wire, section), subject)
 
-    def _potion(self, row: JSONObject) -> JSONObject:
-        return {
-            "key": required_string(at(row, "ref"), "potion reference"), "definition": _string_field(at(row, "kind")),
-            "target_type": _string_field(at(row, "target_type")), "usage": _string_field(at(row, "usage")),
-            "position": _int_field(at(row, "slot")), "parameters": self._inventory_parameters(row),
-        }
+    def prompt_entity_rows(
+        self, prompt: JSONObject, section: str, subject: str,
+    ) -> Iterable[Mapping[str, JSONValue]]:
+        if self.model_columns is None:
+            return object_rows(at(prompt, section), subject)
+        rows = self.model_columns.action_rows(section)
+        if rows is None:
+            raise ObservationProjectionError(f"invalid {subject}")
+        return rows
+
+    def has_entity_rows(self, section: str) -> bool:
+        if self.model_columns is not None:
+            return self.model_columns.has_row_collection(section)
+        return isinstance(self.wire.get(section), list)
+
+    def project_rows(
+        self, section: str, subject: str, project: Callable[[Mapping[str, JSONValue]], JSONValue],
+    ) -> JSONObject:
+        if not self.has_entity_rows(section):
+            return absent()
+        return known([project(row) for row in self.public_entity_rows(section, subject)])
 
     def _top_floor(self) -> JSONObject:
         if "top_bar_floor" in self.frame:
@@ -1067,14 +1211,15 @@ class _Observation:
         return None if self.recovered else boss
 
     def player_fields(self, cards: _Cards, powers: dict[str, list[JSONValue]]) -> JSONObject:
+        inventory_parameters = "inventory_values_source" in self.wire and not self.recovered
         return {
             **self._player_health(),
             "character": _string_field(at(self.wire, "character")),
             **{name: _int_field(at(self.context, name)) for name in ("ascension", "act", "floor")},
             "act_definition": _string_field(at(self.context, "act_id")), "total_floor": self._top_floor(),
             **{name: _int_field(at(self.player, name)) for name in ("block", "gold", "max_potion_count")},
-            "relics": _entries(at(self.wire, "relics"), self._relic),
-            "potions": _entries(at(self.wire, "potions"), self._potion),
+            "relics": self._inventory_rows("relics", _relic, include_parameters=inventory_parameters),
+            "potions": self._inventory_rows("potions", _potion, include_parameters=inventory_parameters),
             "powers": self._owned_powers(powers, "player"), "deck": cards.deck, "combat": self._combat(cards, powers),
         }
 
@@ -1087,7 +1232,7 @@ class _Observation:
         if cards.combat is None:
             return inapplicable()
 
-        def pet(row: JSONObject) -> JSONObject:
+        def pet(row: Mapping[str, JSONValue]) -> JSONObject:
             key = required_string(at(row, "ref"), "pet reference")
             return {
                 **self._creature_health(row, None), "key": key, "definition": _string_field(at(row, "kind")),
@@ -1095,23 +1240,21 @@ class _Observation:
                 "powers": self._owned_powers(powers, key),
             }
 
-        def orb(row: JSONObject) -> JSONObject:
-            return {
-                "definition": _string_field(at(row, "kind")),
-                **{field: _int_field(at(row, field)) for field in ("position", "passive", "evoke")},
-                "numeric_labels": _string_field(at(row, "numeric_labels")),
-            }
-
         return known({
             **cards.combat,
             "visible_queue": known([]) if queue == [] and not self.recovered else absent(),
             "player_turn": _int_field(at(self.wire, "player_turn")), "energy": _int_field(at(self.frame, "energy")),
             "max_energy": _int_field(at(self.frame, "max_energy")), "stars": _int_field(at(self.wire, "stars"), "not_applicable"),
-            "orb_slots": _int_field(at(self.wire, "orb_slots")), "pets": _entries(at(self.wire, "pets"), pet),
-            "orbs": _entries(at(self.wire, "orbs"), orb),
+            "orb_slots": _int_field(at(self.wire, "orb_slots")),
+            "pets": known([pet(row) for row in self.public_entity_rows("pets", "combat pets")])
+            if self.has_entity_rows("pets") else absent(),
+            "orbs": self._inventory_rows("orbs", _orb, include_parameters=False),
         })
 
-    def _retained(self, enemies: list[JSONObject]) -> JSONObject:
+    def _retained(self, enemies: Iterable[Mapping[str, JSONValue]]) -> JSONObject:
+        if self.retained_bodies is not None:
+            return known([{"key": ref, "definition": known(kind), "slot": known(slot)}
+                          for ref, kind, slot in self.retained_bodies])
         if "retained_enemy_bodies" in self.frame:
             raise ObservationProjectionError("retained enemy bodies belong to the authoritative combat publication")
         if "retained_enemy_bodies" not in self.wire:
@@ -1135,7 +1278,7 @@ class _Observation:
             output.append({"key": ref, "definition": known(kind), "slot": known(slot)})
         return known(output)
 
-    def _hopper_cards(self, row: JSONObject) -> JSONObject:
+    def _hopper_cards(self, row: Mapping[str, JSONValue]) -> JSONObject:
         publication = json_object(at(row, "held_card_faces"), "native Hopper held card scope")
         if self.phase != "combat_play" or self.recovered or self.wire.get("visible_queue") != [] or (
             row.get("kind") != "MONSTER.THIEVING_HOPPER" or publication.keys() != {"source", "cards"} or
@@ -1145,7 +1288,7 @@ class _Observation:
         cards = object_rows(at(publication, "cards"), "Hopper held cards")
         swipes = sum(
             power.get("kind") == "POWER.SWIPE_POWER" and power.get("owner") == row.get("ref")
-            for power in _object_rows(at(self.wire, "effects"), "power effects")
+            for power in self.public_entity_rows("effects", "power effects")
         )
         if len(cards) > swipes:
             raise ObservationProjectionError("native Hopper held cards lack their current Swipe instance")
@@ -1158,7 +1301,7 @@ class _Observation:
         return known([_detached_card_facts(card) for card in cards])
 
     def battle(self, powers: dict[str, list[JSONValue]]) -> JSONObject:
-        enemies = _object_rows(at(self.wire, "enemies"), "enemy publication")
+        enemies = tuple(self.public_entity_rows("enemies", "enemy publication"))
         retained = self._retained(enemies)
         if not self.active_combat:
             if self.phase == "combat_play":
@@ -1211,8 +1354,6 @@ class _Observation:
         nodes: list[JSONValue] = []
         marked_rows = 0
         has_ancient_icon = False
-        icons = {"EVENT.NEOW", "EVENT.DARV", "EVENT.NONUPEIPE", "EVENT.OROBAS",
-                 "EVENT.PAEL", "EVENT.TANX", "EVENT.TEZCATARA", "EVENT.VAKUU"}
         for entry in rows:
             position = coordinates[required_string(at(entry, "ref"), "map reference")]
             if entry["visited"] is True:
@@ -1241,7 +1382,8 @@ class _Observation:
             }
             if "ancient_icon_id" in entry:
                 icon = required_string(at(entry, "ancient_icon_id"), "Ancient starting map icon")
-                if has_ancient_icon or entry.get("kind") != "Ancient" or position["row"] != 0 or icon not in icons:
+                if (has_ancient_icon or entry.get("kind") != "Ancient" or position["row"] != 0
+                        or icon not in MAP_ANCIENT_ICONS):
                     raise ObservationProjectionError("invalid Ancient starting map icon")
                 fields["ancient_icon_id"] = known(icon)
                 has_ancient_icon = True
@@ -1323,7 +1465,7 @@ def _detached_card_facts(card: JSONObject, enchantment: Field = MISSING) -> JSON
     return _card_facts(row, display, replay or None)
 
 
-def _reward(row: JSONObject, cards: _Cards, *, displayed: bool = False) -> JSONObject:
+def _reward(row: Mapping[str, JSONValue], cards: _Cards, *, displayed: bool = False) -> JSONObject:
     kind = required_string(at(row, "kind"), "reward kind")
     entry: JSONObject = {
         "key": required_string(at(row, "ref"), "reward reference"), "enabled": _bool_field(at(row, "enabled")), "kind": kind,
@@ -1354,7 +1496,7 @@ def _reward(row: JSONObject, cards: _Cards, *, displayed: bool = False) -> JSONO
     return entry
 
 
-def _priced(row: JSONObject, stats: Field) -> JSONObject:
+def _priced(row: Mapping[str, JSONValue], stats: Field) -> JSONObject:
     key = required_string(at(row, "ref"), "priced entry reference")
     return {"key": key, "enabled": _bool_field(at(row, "enabled")),
             "price": _int_field(at(row, "price"), "not_applicable"), "parameters": _parameters(stats, key)}
@@ -1371,9 +1513,9 @@ def _shop_shelves(source: _Observation) -> tuple[JSONObject, _Shelves]:
     fake_inventory = marker == "fake_merchant_inventory_v1"
     if marker is not MISSING and not (fake_inventory and room == "Event" and source.phase == "shop" and not source.recovered):
         raise ObservationProjectionError("invalid native shop relic inspection source")
-    choices = _object_rows(at(source.wire, "choices"), "shop choices")
+    choices = tuple(source.public_entity_rows("choices", "shop choices"))
     removal = next((row for row in choices if row.get("action") == "remove_card"), {})
-    if "used" in removal and "card_removal_cost" in source.frame:
+    if source.model_columns is None and "used" in removal and "card_removal_cost" in source.frame:
         expected = None if removal["used"] is True else at(removal, "price")
         if source.frame["card_removal_cost"] != expected:
             raise ObservationProjectionError("shop removal price disagrees with the authoritative service status")
@@ -1398,7 +1540,7 @@ def _shop_shelves(source: _Observation) -> tuple[JSONObject, _Shelves]:
                 raise ObservationProjectionError("potion shop hover belongs to the authoritative shop choice")
             if row.get("is_stocked") is not (offer is not None):
                 raise ObservationProjectionError(f"shop {kind} slot stock disagrees with its offer")
-            if offer is not None and "cost" in row and row["cost"] != at(offer, "price"):
+            if source.model_columns is None and offer is not None and "cost" in row and row["cost"] != at(offer, "price"):
                 raise ObservationProjectionError(f"shop {kind} slot price disagrees with its offer")
             if "relic_inspection" in row and (kind != "relic" or offer is None or (room != "Shop" and not fake_inventory)):
                 raise ObservationProjectionError("relic inspection outside an occupied native merchant slot")
@@ -1412,7 +1554,7 @@ def _shop_shelves(source: _Observation) -> tuple[JSONObject, _Shelves]:
     return slots, displays
 
 
-def _deck_argument(row: JSONObject, bound: JSONObject | None, cards: _Cards) -> JSONObject | None:
+def _deck_argument(row: Mapping[str, JSONValue], bound: JSONObject | None, cards: _Cards) -> JSONObject | None:
     original = at(row, "card_argument")
     matched = at(bound, "card_argument")
     if row.get("enabled") is not False and (original is MISSING or matched is MISSING):
@@ -1439,7 +1581,7 @@ def _deck_argument(row: JSONObject, bound: JSONObject | None, cards: _Cards) -> 
 
 
 def _shop_or_rest(
-    scene: str, row: JSONObject, shelves: _Shelves, bound: JSONObject | None, cards: _Cards,
+    scene: str, row: Mapping[str, JSONValue], shelves: _Shelves, bound: JSONObject | None, cards: _Cards,
 ) -> JSONObject:
     if row.get("action") == "leave_room":
         return {"key": required_string(at(row, "ref"), f"{scene} exit reference"),
@@ -1494,18 +1636,20 @@ _EVENT_ECHOES = {
 }
 
 
-def _authentic_option(row: JSONObject) -> str:
+def _authentic_option(row: Mapping[str, JSONValue]) -> str:
     option = _string(at(row, "option_key"))
     return option if option and row.get("event_id") == "EVENT." + option.split(".")[0] else ""
 
 
 def _event_options(source: _Observation) -> JSONObject:
-    choices = _object_rows(at(source.wire, "choices"), "event choices")
-    page = _when_present(at(source.wire, "event_page"), choices[0] if choices else {})
+    choices = tuple(source.public_entity_rows("choices", "event choices"))
+    page = at(source.wire, "event_page")
+    if page is MISSING:
+        page = choices[0] if choices else {}
     if any(at(row, "event_id") != at(page, "event_id") or at(row, "page_key") != at(page, "page_key") for row in choices):
         raise ObservationProjectionError("event option disagrees with current page")
 
-    def option(row: JSONObject) -> JSONObject:
+    def option(row: Mapping[str, JSONValue]) -> JSONObject:
         if "lethal_warning" in row and (
             not isinstance(row["lethal_warning"], bool) or row.get("action") != "choose_option" or
             row.get("argument") != "option_index" or row.get("page_key") == "ABANDON_RUN_CONFIRMATION.header" or
@@ -1540,7 +1684,7 @@ def _event_options(source: _Observation) -> JSONObject:
     return {
         "event": _string_field(at(page, "event_id")), "page": _string_field(at(page, "page_key")),
         "language": known("") if language == "" else _string_field(language),
-        "options": _entries(at(source.wire, "choices"), option),
+        "options": known([option(row) for row in choices]) if source.has_entity_rows("choices") else absent(),
     }
 
 
@@ -1585,9 +1729,8 @@ def _crystal(source: _Observation) -> JSONObject:
 
 def _scene_fields(
     scene: str, source: _Observation, binding: BoundActions, cards: _Cards,
-    slots: JSONObject | None, shelves: _Shelves,
+    slots: JSONObject | None, shelves: _Shelves, prompt: JSONObject,
 ) -> JSONObject:
-    prompt = _object(at(source.wire, "prompt"))
     if scene != "card_select" and (
         {"enchantment_selection", "hand_instruction", "combat_pile_instruction", "sly_gold_candidates"} & prompt.keys()
     ):
@@ -1605,18 +1748,18 @@ def _scene_fields(
         case "shop" | "rest":
             entries = _references(_object_rows(at(binding.scene, "entries", "value"), "bound entries"), "key")
 
-            def entry(row: JSONObject) -> JSONObject:
+            def entry(row: Mapping[str, JSONValue]) -> JSONObject:
                 ref = required_string(at(row, "ref"), "choice reference")
                 return _shop_or_rest(scene, row, shelves, entries.get(ref), cards)
 
-            result: JSONObject = {"entries": _entries(at(source.wire, "choices"), entry)}
+            result: JSONObject = {"entries": source.project_rows("choices", "shop or rest choices", entry)}
             if slots is not None:
                 result["slots"] = slots
             return result
         case "rewards":
-            return {"entries": _entries(at(source.wire, "rewards"), lambda row: _reward(row, cards, displayed=True))}
+            return {"entries": source.project_rows("rewards", "rewards", lambda row: _reward(row, cards, displayed=True))}
         case "treasure":
-            rows = _object_rows(at(source.wire, "rewards"), "chest relics")
+            rows = tuple(source.public_entity_rows("rewards", "chest relics"))
             stage = source.frame.get("treasure_stage")
             if stage == "unopened" and not rows:
                 return {"stage": "unopened"}
@@ -1624,8 +1767,8 @@ def _scene_fields(
                 raise ObservationProjectionError("invalid chest reveal")
             return {"stage": "revealed", "relics": [_reward(row, cards) for row in rows]}
         case "card_reward":
-            candidates = object_rows(at(prompt, "candidates"), "card reward candidates")
-            alternatives = object_rows(at(prompt, "alternatives"), "card reward alternatives")
+            candidates = source.prompt_entity_rows(prompt, "candidates", "card reward candidates")
+            alternatives = source.prompt_entity_rows(prompt, "alternatives", "card reward alternatives")
             source_event = at(prompt, "from_event")
             if source_event is not MISSING and (
                 not isinstance(source_event, bool) or ("from_event" in source.frame and source.frame["from_event"] is not source_event)
@@ -1645,7 +1788,7 @@ def _scene_fields(
         case "bundle_select":
             displayed = _indexed(_object_rows(at(source.frame, "bundles"), "displayed bundles"))
             bundles: list[JSONValue] = []
-            for row in object_rows(at(prompt, "candidates"), "bundle candidates"):
+            for row in source.prompt_entity_rows(prompt, "candidates", "bundle candidates"):
                 ref = required_string(at(row, "ref"), "bundle reference")
                 keys = row.get("cards")
                 if not isinstance(keys, list):
@@ -1657,7 +1800,7 @@ def _scene_fields(
                 ]})
             return {"source": _string_field(at(prompt, "source")), "bundles": bundles}
         case "crystal":
-            return _crystal(source)
+            return source.crystal.project() if source.crystal is not None else _crystal(source)
         case _:
             raise ObservationProjectionError(f"unhandled scene type: {scene}")
 
@@ -1800,6 +1943,7 @@ class ObservationSections:
     card_refs: list[JSONValue]
     inspections: JSONObject
     scene_records: SceneRecords | None = None
+    model_deck: ModelDeckProjection | None = dataclass_field(default=None, compare=False, repr=False)
 
     def canonical(self) -> JSONObject:
         return {"player": self.player, "scene": self.scene, "card_refs": self.card_refs, "inspections": self.inspections}
@@ -1813,7 +1957,7 @@ def project_sections(
     map_query: JSONObject | None = None,
     model_view: bool = False,
     index_scene: bool = False,
-    previous_model_deck: JSONValue = None,
+    previous_model_deck: ModelDeckProjection | None = None,
 ) -> ObservationSections:
     scene_type = binding.scene.get("type")
     if binding.revision != publication.revision or not isinstance(scene_type, str):
@@ -1821,17 +1965,20 @@ def project_sections(
     raw = publication.frame
     wire = publication.extensions
     source = _Observation(raw, wire, json_object(at(raw, "player"), "player"), json_object(at(raw, "context"), "context"),
-                          publication.phase, canonical_card_parameters if canonical_card_parameters is not None else {})
-    cards = _Cards(source, model_view, publication.typed_card_parameters())
-    if model_view and isinstance(previous_model_deck, dict) and cards.deck == previous_model_deck:
-        cards.deck = previous_model_deck
+                          publication.phase, canonical_card_parameters if canonical_card_parameters is not None else _NO_CANONICAL_PARAMETERS,
+                          publication.crystal_columns, publication.typed_retained_enemy_bodies(),
+                          publication.typed_decision if model_view else None)
+    cards = _Cards(source, model_view, publication.typed_card_parameters(), index_scene=index_scene,
+                   deck_columns_id=publication.deck_columns_id,
+                   previous_model_deck=previous_model_deck)
     powers = source.powers()
     battle = source.battle(powers)
     map_state = publication.project_map(integer(at(source.context, "act")), source.map)
     if scene_type == "map" and map_state.get("state") != "known":
         raise ObservationProjectionError("map decision has no known map")
     slots, shelves = _shop_shelves(source) if scene_type == "shop" else (None, {})
-    scene = _scene_fields(scene_type, source, binding, cards, slots, shelves)
+    prompt = publication.prompt_header if model_view else _object(at(wire, "prompt"))
+    scene = _scene_fields(scene_type, source, binding, cards, slots, shelves, prompt or {})
     scene.update(type=scene_type, room_type=_string_field(at(source.context, "room_type")),
                  boss=_string_field(at(source.context, "boss", "id")))
     if model_view:
@@ -1850,7 +1997,7 @@ def project_sections(
     if index_scene:
         from .mlx_model.inputs import SceneRecordBuilder
 
-        layout = SceneRecordBuilder()
+        layout = SceneRecordBuilder(source.inventory_columns, card_group_identities=cards.group_identities)
         layout.scene_header(scene)
     player = source.player_fields(cards, powers)
     if model_view:
@@ -1860,7 +2007,7 @@ def project_sections(
     if layout is not None:
         layout.player(player)
         layout.battle(scene["battle"])
-        layout.add_map(scene["map"])
+        layout.add_map(scene["map"], columns=publication.map_column_binding)
         layout.scene_rows(scene_type, scene, cards.resolved)
     bosses = () if model_view and map_query is None else _boss_details(source, map_state, map_query)
     inspections = _inspections(source, scene_type, top_bar_boss, shelves, bosses, model_view=model_view)
@@ -1870,7 +2017,7 @@ def project_sections(
     if layout is not None:
         layout.append_rows("inspections", "inspection", inspections)
         records = layout.finish(scene_type, scene["map"], scene.get("slots"))
-    return ObservationSections(player, scene, cards.resolved, inspections, records)
+    return ObservationSections(player, scene, cards.resolved, inspections, records, cards.model_deck)
 
 
 def project_observation(
@@ -1966,7 +2113,7 @@ def _boss_details(source: _Observation, map_state: JSONObject, query: JSONObject
     return details
 
 
-def _object_subject(row: JSONObject) -> JSONObject:
+def _object_subject(row: Mapping[str, JSONValue]) -> JSONObject:
     return {"kind": "object", "key": required_string(at(row, "ref"), "inspection reference")}
 
 
@@ -2042,7 +2189,7 @@ def _potion_tip(batch: Field, subject: JSONObject, definition: Field, surface: s
     return _tooltip(subject, tips, f"potion_{surface}_hover", at(batch, "complete"))
 
 
-def _relic_title(row: JSONObject, *, reward: bool) -> Field:
+def _relic_title(row: Mapping[str, JSONValue], *, reward: bool) -> Field:
     if "inspection_title" not in row:
         return MISSING
     title = json_object(at(row, "inspection_title"), "native relic inspection title")
@@ -2130,14 +2277,14 @@ def _inspections(
             details.append(_tooltip({"kind": "top_bar_boss"}, [{"kind": "text", "content": content}]))
 
     displayed_relics = _array(at(source.player, "relics"))
-    for index, relic in enumerate(_object_rows(at(wire, "relics"), "relics")):
+    for index, relic in enumerate(source.public_entity_rows("relics", "relics")):
         display = displayed_relics[index] if index < len(displayed_relics) else None
         title, shown = _relic_title(relic, reward=False), _coalesce(at(display, "name"))
         if title is not MISSING and shown is not MISSING and title != shown:
             raise ObservationProjectionError("conflicting native relic inspection titles")
         detail({"kind": "relic", "index": index}, _when_present(title, at(display, "name")), at(display, "description"))
     if scene_type == "rewards":
-        for reward in _object_rows(at(wire, "rewards"), "rewards"):
+        for reward in source.public_entity_rows("rewards", "rewards"):
             subject = _object_subject(reward)
             title = _relic_title(reward, reward=True)
             if title is not MISSING:
@@ -2150,7 +2297,7 @@ def _inspections(
     displayed_potions = _indexed(_object_rows(at(source.player, "potions"), "displayed potions"))
     if any("holder_hover_tips" in row for row in displayed_potions.values()):
         raise ObservationProjectionError("potion hover tips belong to the authoritative holder row")
-    holders = _object_rows(at(wire, "potions"), "potion holders")
+    holders = tuple(source.public_entity_rows("potions", "potion holders"))
     battle = scene_type == "combat" and source.phase == "combat_play" and wire.get("combat_pile_inspection") == "available"
     on_map = scene_type == "map" and source.phase == "map_select" and source.context.get("room_type") == "Map" and any(
         at(row, "command", "action") == "select_map_node" for row in _array(at(wire, "legal_actions"))
@@ -2158,7 +2305,7 @@ def _inspections(
     for index, holder in enumerate(holders):
         subject = _object_subject(holder)
         display = _display(displayed_potions, holder)
-        if display is not None and at(display, "slot") != at(holder, "slot"):
+        if source.model_columns is None and display is not None and at(display, "slot") != at(holder, "slot"):
             raise ObservationProjectionError("potion display references a different slot")
         display_detail(subject, display)
         batch = at(holder, "holder_hover_tips")
@@ -2177,7 +2324,7 @@ def _inspections(
             raise ObservationProjectionError("invalid native potion holder tip type")
         details.append(_tooltip(subject, tips, "potion_holder_hover", at(batch, "complete")))
 
-    choices = _object_rows(at(wire, "choices"), "choice inspections")
+    choices = tuple(source.public_entity_rows("choices", "choice inspections"))
     if shelves:
         for choice in choices:
             kind, index = _string(at(choice, "offer_kind")), integer(at(choice, "index"))
@@ -2251,12 +2398,12 @@ type DisplayDetail = Callable[[JSONObject, Field], None]
 
 
 def _enemy_inspections(source: _Observation, details: list[JSONValue], display_detail: DisplayDetail) -> None:
-    frame, wire = source.frame, source.wire
+    frame = source.frame
     displayed = _indexed(_object_rows(at(frame, "enemies"), "displayed enemies"))
     owners: dict[str, tuple[JSONObject, Field]] = {"player": ({"kind": "player"}, at(frame, "player_powers"))}
     intent_types = ("Attack", "Buff", "Debuff", "Defend", "Escape", "Heal", "Summon", "Sleep",
                     "Stun", "StatusCard", "CardDebuff", "DeathBlow", "Unknown")
-    for position, row in enumerate(_object_rows(at(wire, "enemies"), "enemy publication")):
+    for position, row in enumerate(source.public_entity_rows("enemies", "enemy publication")):
         ref = required_string(at(row, "ref"), "enemy reference")
         display = _display(displayed, row)
         display_detail(_object_subject(row), display)
@@ -2282,11 +2429,11 @@ def _enemy_inspections(source: _Observation, details: list[JSONValue], display_d
     osty = at(frame, "osty")
     ref = at(osty, "ref")
     if isinstance(ref, str) and any(
-        at(row, "ref") == ref and at(row, "kind") == "MONSTER.OSTY" for row in _array(at(wire, "pets"))
+        at(row, "ref") == ref and at(row, "kind") == "MONSTER.OSTY" for row in source.public_entity_rows("pets", "pets")
     ):
         display_detail({"kind": "object", "key": ref}, osty)
     indices: Counter[str] = Counter()
-    for power in _object_rows(at(wire, "effects"), "power effects"):
+    for power in source.public_entity_rows("effects", "power effects"):
         owner = _string(at(power, "owner"))
         if owner in owners:
             subject, rows = owners[owner]
@@ -2299,7 +2446,7 @@ def _enemy_inspections(source: _Observation, details: list[JSONValue], display_d
 def _orb_inspections(source: _Observation, details: list[JSONValue], display_detail: DisplayDetail) -> None:
     frame, wire = source.frame, source.wire
     empty = "empty_orb_slot_hover_tip"
-    orbs = _object_rows(at(wire, "orbs"), "published orbs")
+    orbs = tuple(source.public_entity_rows("orbs", "published orbs"))
     presentation = {"hover_tip", "numeric_labels"}
     if empty in frame or any(presentation & _object(row).keys() for row in _array(at(frame, "orbs"))):
         raise ObservationProjectionError("orb presentation belongs to the authoritative combat publication")
@@ -2309,7 +2456,7 @@ def _orb_inspections(source: _Observation, details: list[JSONValue], display_det
         )
         capacity = integer(at(wire, "orb_slots"))
         if not source.active_combat or not (source.phase == "combat_play" or hand_peek) or source.recovered or (
-            not isinstance(wire.get("orbs"), list) or capacity is None or capacity < len(orbs)
+            not source.has_entity_rows("orbs") or capacity is None or capacity < len(orbs)
             or (empty in wire and capacity == len(orbs))
         ):
             raise ObservationProjectionError("unbound native orb presentation")

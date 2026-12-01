@@ -5,6 +5,7 @@ from autospire.actions import ActionRoot, ActionSpace, CompleteAction
 from autospire.mlx_model.inputs import (
     EntityRecord,
     EntityVocabulary,
+    KeyedSceneTokens,
     ModelToken,
     SceneRecords,
     TokenComponent,
@@ -36,10 +37,7 @@ def test_content_key_uses_projected_fields_and_preserves_values_and_roles() -> N
 def test_scene_cache_carries_normalized_tokens_with_reusable_keys() -> None:
     pytest.importorskip("mlx.core")
     from autospire.mlx_model.policy import HostPreparer
-    from autospire.mlx_model.scene_entity_cache import (
-        KeyedSceneTokens,
-        SceneEntityCache,
-    )
+    from autospire.mlx_model.scene_entity_cache import SceneEntityCache
 
     def scene(key: str, position: int) -> SceneRecords:
         return SceneRecords.from_observation({

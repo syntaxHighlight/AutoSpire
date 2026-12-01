@@ -1,6 +1,9 @@
+from __future__ import annotations
+
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
+from typing import TYPE_CHECKING
 from weakref import ref
 
 import numpy as np
@@ -10,9 +13,10 @@ from autospire.mlx_model.inputs import (
     EntityRecord,
     EntityTokenPreparation,
     EntityVocabulary,
+    KeyedSceneTokens,
     ModelToken,
+    PreparedEntityGroups,
     PreparedEntityTokens,
-    PreparedSceneColumns,
     PreparedTokenSource,
     SceneEntity,
     SceneRecords,
@@ -22,6 +26,9 @@ from autospire.mlx_model.inputs import (
     prepared_token_segments,
     split_prepared_tokens,
 )
+
+if TYPE_CHECKING:
+    from autospire.mlx_model.policy import HostPreparer
 
 
 def _vocabulary() -> EntityVocabulary:
@@ -57,6 +64,13 @@ def _assert_equal(actual: PreparedEntityTokens, expected: PreparedEntityTokens) 
         assert left.shape == right.shape and left.dtype == right.dtype
         assert left.tobytes() == right.tobytes()
         assert not left.flags.writeable
+
+
+def _prepare_online_misses(host: HostPreparer, keys: Sequence[bytes], tokens: Sequence[ModelToken]) -> PreparedEntityTokens:
+    segments = host.scene_segments(keys, tokens, context="online_column")
+    combined = host.encoder._combine(segments)
+    assert combined is not None
+    return combined.tokens
 
 
 def test_split_and_combine_keep_empty_owners_order_and_component_tags() -> None:
@@ -96,40 +110,37 @@ def test_split_prepared_tokens_accounts_storage_before_owning_fragments() -> Non
 def test_online_scene_miss_columns_are_reused_in_new_order_and_with_a_fresh_token() -> None:
     pytest.importorskip("mlx.core")
     from autospire.mlx_model.policy import HostPreparer
-    from autospire.mlx_model.scene_entity_cache import _prepare_scene_misses
 
     host = HostPreparer(_vocabulary())
     host.reset_training_cache(100_000)
     first, fresh, second = _tokens()
     initial = (first, second)
     initial_keys = tuple(token.content_key() for token in initial)
-    columns = _prepare_scene_misses(host, initial_keys, initial)
+    columns = _prepare_online_misses(host, initial_keys, initial)
     _assert_equal(columns, host.encoder.prepare(initial))
     for index, key in enumerate(initial_keys):
         admitted = host.entity_columns(key)
         assert admitted is not None
         _assert_equal(admitted, host.encoder.prepare([initial[index]]))
     next_tokens = (second, fresh, first)
-    next_columns = _prepare_scene_misses(host, tuple(token.content_key() for token in next_tokens), next_tokens)
+    next_columns = _prepare_online_misses(host, tuple(token.content_key() for token in next_tokens), next_tokens)
     _assert_equal(next_columns, host.encoder.prepare(next_tokens))
     metrics = host.metrics()
     assert metrics["online_column_tokens_prepared"] == 3
     assert metrics["online_column_tokens_reused"] == 2
     assert metrics["online_column_tokens_cached"] == 3
     assert metrics["online_column_bytes_copied"] == columns.estimated_packed_bytes
-    assert metrics["online_column_bytes_combined"] == next_columns.estimated_packed_bytes
 
 
 def test_oversize_scene_columns_skip_handoff_copies() -> None:
     pytest.importorskip("mlx.core")
     from autospire.mlx_model.policy import HostPreparer
-    from autospire.mlx_model.scene_entity_cache import _prepare_scene_misses
 
     host = HostPreparer(_vocabulary())
     host.reset_training_cache(1)
     tokens = _tokens()
     keys = tuple(token.content_key() for token in tokens)
-    _assert_equal(_prepare_scene_misses(host, keys, tokens), host.encoder.prepare(tokens))
+    _assert_equal(_prepare_online_misses(host, keys, tokens), host.encoder.prepare(tokens))
     metrics = host.metrics()
     assert metrics["online_column_tokens_prepared"] == len(tokens)
     assert metrics["online_column_tokens_cached"] == 0
@@ -140,7 +151,6 @@ def test_oversize_scene_columns_skip_handoff_copies() -> None:
 def test_episode_handoff_prepares_only_scene_tokens_absent_from_online_columns() -> None:
     pytest.importorskip("mlx.core")
     from autospire.mlx_model.policy import HostPreparer
-    from autospire.mlx_model.scene_entity_cache import _prepare_scene_misses
 
     def scene(hp: int) -> SceneRecords:
         return SceneRecords.from_observation({"player": {"hp": known(hp)}, "scene": {"type": "map"}})
@@ -149,12 +159,11 @@ def test_episode_handoff_prepares_only_scene_tokens_absent_from_online_columns()
     host.reset_training_cache(100_000)
     online = scene(30)
     online_tokens = online.tokens
-    _prepare_scene_misses(host, tuple(token.content_key() for token in online_tokens), online_tokens)
+    _prepare_online_misses(host, tuple(token.content_key() for token in online_tokens), online_tokens)
 
     successor = scene(31)
-    tokens = successor.tokens
-    prepared = host.scene_from_tokens(successor, tokens, tuple(token.content_key() for token in tokens))
-    _assert_equal(prepared, host.encoder.prepare(tokens))
+    prepared = host.scene(successor)
+    _assert_equal(prepared, host.encoder.prepare(successor.tokens))
     assert host.scene(successor) is prepared
     counts = host.metrics()
     assert counts["deferred_scene_tokens_prepared"] == 1
@@ -164,7 +173,6 @@ def test_episode_handoff_prepares_only_scene_tokens_absent_from_online_columns()
 def test_all_fresh_handoff_only_copies_the_batch_parts_that_can_remain_resident() -> None:
     pytest.importorskip("mlx.core")
     from autospire.mlx_model.policy import HostPreparer
-    from autospire.mlx_model.scene_entity_cache import _prepare_scene_misses
 
     host = HostPreparer(_vocabulary())
     tokens = tuple(ModelToken(EntityRecord("player", {"hp": known(value)})) for value in range(10))
@@ -172,7 +180,7 @@ def test_all_fresh_handoff_only_copies_the_batch_parts_that_can_remain_resident(
     one = host.encoder.prepare([tokens[0]]).estimated_packed_bytes
     capacity = sum(one + len(key) + 128 for key in keys[:2])
     host.reset_training_cache(capacity)
-    columns = _prepare_scene_misses(host, keys, tokens)
+    columns = _prepare_online_misses(host, keys, tokens)
     _assert_equal(columns, host.encoder.prepare(tokens))
     counts = host.metrics()
     assert counts["online_column_tokens_copied"] == counts["online_column_tokens_cached"] == 2
@@ -180,19 +188,165 @@ def test_all_fresh_handoff_only_copies_the_batch_parts_that_can_remain_resident(
     assert counts["resident_bytes"] <= capacity
 
 
-def _scene() -> SceneRecords:
-    return SceneRecords.from_observation({"player": {"hp": known(30)}, "scene": {"type": "map"}})
+def _typed_map_scene(hp: int = 30) -> SceneRecords:
+    position = {"row": 2, "col": 1}
+    return SceneRecords.from_observation({
+        "player": {"hp": known(hp)}, "scene": {"type": "map", "map": known({
+            "layout": {"act": 1, "nodes": [{"position": position, "kind": known("Boss"), "children": []}]},
+            "visited": known([position]),
+        })},
+    }, map_columns=(b"a" * 32, frozenset({0})))
 
 
-def _source_scene(
-    encoder: EntityTokenPreparation, scene: SceneRecords, positions: tuple[int, ...],
-) -> tuple[SceneRecords, PreparedEntityTokens]:
-    tokens = scene.tokens
-    columns = encoder.prepare([tokens[position] for position in positions])
-    sources = PreparedSceneColumns(columns.vocabulary_id, {
-        position: PreparedTokenSource(columns, index) for index, position in enumerate(positions)
-    })
-    return replace(scene, prepared_columns=sources), columns
+@pytest.mark.parametrize("keep_host_columns", [True, False])
+def test_training_and_online_consume_the_same_typed_scene_fragments(
+    monkeypatch: pytest.MonkeyPatch, keep_host_columns: bool,
+) -> None:
+    mx = pytest.importorskip("mlx.core")
+    from autospire.actions import ActionRoot, ActionSpace, CompleteAction
+    from autospire.config import ModelConfig
+    from autospire.mlx_model.policy import ScenePolicy
+    from autospire.mlx_model.scene_entity_cache import SceneEntityCache
+    from autospire.mlx_model.transitions import PolicyTrainingStep
+
+    with mx.stream(mx.cpu):
+        model = ScenePolicy(_vocabulary(), ModelConfig(16, 2, 2, 1, 1, 1, history_architecture="gru"))
+        host = model.host
+        host.reset_training_cache(1 << 20)
+        host.scene(_typed_map_scene())
+        successor = _typed_map_scene(31)
+        expected = host.encoder.prepare(successor.tokens)
+        feature = SceneRecords.feature
+        prepare = host.encoder.prepare
+
+        def checked_feature(scene: SceneRecords, entity: SceneEntity) -> ModelToken:
+            assert entity.record.kind != "map_node"
+            return feature(scene, entity)
+
+        def checked_prepare(tokens: Sequence[ModelToken]) -> PreparedEntityTokens:
+            assert all(part.record.kind != "map_node" for token in tokens for part in token.components)
+            return prepare(tokens)
+
+        monkeypatch.setattr(SceneRecords, "feature", checked_feature)
+        monkeypatch.setattr(host.encoder, "prepare", checked_prepare)
+        first, second = CompleteAction("leave", scope="room"), CompleteAction("end_turn")
+        space = ActionSpace((ActionRoot(action=first), ActionRoot(action=second)))
+        cache = SceneEntityCache(1 << 20)
+        prepared = cache.prepare(host, successor, space)
+        readout = model.history.empty_history(model.compute_dtype)
+        cache.sample(model, (prepared,), (readout,), (1,), on_sample=lambda *_: None, timings=Counter(), started=0)
+        host.remember_roots(prepared)
+        assert cache.metrics()["encoded"] == len(successor.entities)
+        assert host.metrics()["online_column_tokens_reused"] == len(successor.entities) - 1
+        if not keep_host_columns:
+            host.reset_training_cache(1 << 20)
+            assert host.metrics()["resident_entries"] == 0
+            monkeypatch.setattr(SceneRecords, "feature", feature)
+            monkeypatch.setattr(host.encoder, "prepare", prepare)
+
+        def unexpected_scene_projection(*args: object, **kwargs: object) -> ModelToken:
+            raise AssertionError("training should use the scene keys carried by the step")
+
+        monkeypatch.setattr(SceneRecords, "keyed_features", unexpected_scene_projection)
+        if keep_host_columns:
+            monkeypatch.setattr(SceneRecords, "feature", unexpected_scene_projection)
+        assert isinstance(prepared.scene_tokens, KeyedSceneTokens)
+        step = PolicyTrainingStep.from_transition(
+            successor, successor, space, first, scene_keys=prepared.scene_tokens.keys,
+        )
+        work = host.prepare_work(step, include_difference=False)
+        assert work.scene_rows == expected.record_count
+        monkeypatch.setattr(SceneRecords, "feature", unexpected_scene_projection)
+
+        def unexpected_scene_pack(*args: object, **kwargs: object) -> None:
+            raise AssertionError("training assembled scene columns before assembling its batch")
+
+        combined: list[PreparedEntityTokens] = []
+        combine = model.encoder.preparation._combine
+
+        def capture_pack(parts: Sequence[PreparedEntityTokens]) -> PreparedEntityGroups | None:
+            packed = combine(parts)
+            if packed is not None:
+                combined.append(packed.tokens)
+            return packed
+
+        monkeypatch.setattr(host.encoder, "_combine", unexpected_scene_pack)
+        monkeypatch.setattr(model.encoder.preparation, "_combine", capture_pack)
+        requests = (((step,), (0,), (True,), False),)
+        plan = model.prepare_training_batch(requests)
+        assert plan.rows[0][0].scene == expected.count
+        packed, = combined
+        for index in range(expected.count):
+            assert prepared_token_key(packed, index) == prepared_token_key(expected, index)
+        counts = host.metrics()
+        assert counts["training_scene_keys_reused"] == 1
+        if keep_host_columns:
+            assert counts["deferred_scene_tokens_reused"] >= len(successor.entities)
+            assert counts["training_scene_field_rows_first_pack_avoided"] == expected.record_count
+        else:
+            assert counts["deferred_scene_tokens_prepared"] == len(successor.entities)
+        policy, _ = model.training_batch_losses(requests, plan=plan)[0]
+        monkeypatch.undo()
+        host.reset_training_cache(0)
+        reference_requests = (((replace(step, scene_keys=None),), (0,), (True,), False),)
+        reference, _ = model.training_batch_losses(reference_requests)[0]
+        assert policy[0] is not None and reference[0] is not None
+        assert mx.array_equal(policy[0], reference[0]).item()
+
+
+def test_single_scene_pack_preserves_mixed_training_losses_and_gradients() -> None:
+    mx = pytest.importorskip("mlx.core")
+    from mlx import nn
+    from mlx.utils import tree_flatten
+
+    from autospire.actions import ActionRoot, ActionSpace, CompleteAction
+    from autospire.config import ModelConfig
+    from autospire.mlx_model.policy import ScenePolicy, TrainingBatchPlan
+    from autospire.mlx_model.transitions import PolicyTrainingStep
+
+    with mx.stream(mx.cpu):
+        model = ScenePolicy(_vocabulary(), ModelConfig(16, 2, 2, 1, 1, 1, history_architecture="gru"))
+        before, after = _typed_map_scene(), _typed_map_scene(31)
+        first, second = CompleteAction("leave", scope="room"), CompleteAction("end_turn")
+        space = ActionSpace((ActionRoot(action=first), ActionRoot(action=second)))
+        steps = (PolicyTrainingStep.from_transition(before, after, space, first),
+                 PolicyTrainingStep.from_transition(after, before, space, second))
+        requests = ((steps, (0, 1), (True, False), True), (steps, (1,), (True,), False))
+        model.host.reset_training_cache(1 << 20)
+        model.host.scene(before)
+        model.host.scene(after)
+        packed_scenes = model.prepare_training_batch(requests)
+        model.host.reset_training_cache(1 << 20)
+        model.host.training_scene_segments(before)
+        fragments = model.prepare_training_batch(requests)
+        assert model.host.metrics()["training_scene_field_rows_first_pack_avoided"] > 0
+        assert fragments.entities is not None and packed_scenes.entities is not None
+        assert fragments.entities.group_counts == packed_scenes.entities.group_counts
+        assert fragments.geometry.work == packed_scenes.geometry.work
+        for actual, expected in zip(fragments.geometry.packs, packed_scenes.geometry.packs, strict=True):
+            assert actual.indices == expected.indices
+            np.testing.assert_array_equal(actual.layout.offsets, expected.layout.offsets)
+            np.testing.assert_array_equal(actual.layout.bias_offsets, expected.layout.bias_offsets)
+
+        def losses(bound: ScenePolicy, plan: TrainingBatchPlan) -> list[mx.array]:
+            (actor_policy, actor_difference), (reference_policy, reference_difference) = bound.training_batch_losses(
+                requests, plan=plan,
+            )
+            assert actor_policy[0] is not None and actor_policy[1] is None
+            assert actor_difference[0] is not None and actor_difference[1] is not None
+            assert reference_policy[0] is not None and reference_difference[0] is None
+            return [actor_policy[0], actor_difference[0], actor_difference[1], reference_policy[0]]
+
+        for actual, expected in zip(losses(model, fragments), losses(model, packed_scenes), strict=True):
+            assert mx.array_equal(actual, expected).item()
+
+        def objective(bound: ScenePolicy, plan: TrainingBatchPlan) -> mx.array:
+            return mx.sum(mx.stack(losses(bound, plan)))
+
+        _, actual = nn.value_and_grad(model, lambda bound: objective(bound, fragments))(model)
+        _, expected = nn.value_and_grad(model, lambda bound: objective(bound, packed_scenes))(model)
+        for (name, gradient), (_, reference) in zip(tree_flatten(actual), tree_flatten(expected), strict=True):
+            assert mx.array_equal(gradient, reference).item(), name
 
 
 def test_source_segments_share_columns_and_rebase_tags_only_as_needed() -> None:
@@ -225,204 +379,19 @@ def test_numeric_token_keys_cover_columns_and_ignore_batch_positions() -> None:
     assert prepared_token_key(replace(packed, vocabulary_id="foreign"), 0) != prepared_token_key(packed, 0)
 
 
-@pytest.mark.parametrize("capacity", [0, 1, 1 << 20])
-@pytest.mark.parametrize("complete", [False, True])
-def test_training_consumes_native_scene_columns_without_walking_covered_fields(
-    monkeypatch: pytest.MonkeyPatch, capacity: int, complete: bool,
-) -> None:
-    mx = pytest.importorskip("mlx.core")
-    from autospire.actions import ActionRoot, ActionSpace, CompleteAction
-    from autospire.config import ModelConfig
-    from autospire.mlx_model.policy import ScenePolicy
-    from autospire.mlx_model.transitions import PolicyTrainingStep
-
-    with mx.stream(mx.cpu):
-        model = ScenePolicy(_vocabulary(), ModelConfig(16, 2, 2, 1, 1, 1, history_architecture="gru"))
-        frozen = ScenePolicy(_vocabulary(), model.configuration)
-        frozen.update(model.parameters())
-        frozen.host = model.host
-        host = model.host
-        host.reset_training_cache(capacity)
-        scene = _scene()
-        positions = tuple(range(len(scene.entities))) if complete else (1,)
-        source_scene, packed = _source_scene(host.encoder, scene, positions)
-        packed_ref = ref(packed.records.present)
-        expected = host.encoder.prepare(scene.tokens)
-        covered = {scene.tokens[position].content_key() for position in positions}
-        prepare, count_rows = host.encoder.prepare, host.encoder.count_rows
-
-        def protect(tokens: Sequence[ModelToken]) -> None:
-            assert covered.isdisjoint(token.content_key() for token in tokens)
-
-        def checked_prepare(tokens: Sequence[ModelToken]) -> PreparedEntityTokens:
-            protect(tokens)
-            return prepare(tokens)
-
-        def checked_count(tokens: Sequence[ModelToken]) -> int:
-            protect(tokens)
-            return count_rows(tokens)
-
-        monkeypatch.setattr(host.encoder, "prepare", checked_prepare)
-        monkeypatch.setattr(host.encoder, "count_rows", checked_count)
-        action = CompleteAction("leave", scope="room")
-        space = ActionSpace((ActionRoot(action=action), ActionRoot(action=CompleteAction("end_turn"))))
-        step = PolicyTrainingStep.from_transition(source_scene, source_scene, space, action)
-        work = host.prepare_work(step, include_difference=False)
-        assert work.scene_rows == expected.record_count
-        requests = (((step,), (0,), (True,), False),)
-        plan = model.prepare_training_batch(requests)
-        columns = plan.rows[0][0].scene
-        _assert_equal(columns, expected)
-        if complete:
-            assert columns is packed
-        current, _ = model.training_batch_losses(requests, plan=plan)[0]
-        reference, _ = frozen.training_batch_losses(requests)[0]
-        assert current[0] is not None and reference[0] is not None
-        assert mx.array_equal(current[0], reference[0]).item()
-        host.reset_training_cache(0)
-        assert host.scene(source_scene).record_count == expected.record_count
-        del source_scene, packed, plan, requests, step, columns
-        assert packed_ref() is None
-
-
-def test_online_cache_misses_prefer_available_native_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    mx = pytest.importorskip("mlx.core")
-    from autospire.actions import ActionRoot, ActionSpace, CompleteAction
-    from autospire.config import ModelConfig
-    from autospire.mlx_model.policy import SampledAction, ScenePolicy
-    from autospire.mlx_model.scene_entity_cache import SceneEntityCache
-
-    with mx.stream(mx.cpu):
-        model = ScenePolicy(_vocabulary(), ModelConfig(16, 2, 2, 1, 1, 1))
-        cache = SceneEntityCache(1 << 20)
-        scene = _scene()
-        source_scene, packed = _source_scene(model.host.encoder, scene, (1,))
-        native_key = scene.tokens[1].content_key()
-        python_key = scene.tokens[0].content_key()
-        prepare = model.host.encoder.prepare
-        prepared_scene_keys: list[bytes] = []
-
-        def checked_prepare(tokens: Sequence[ModelToken]) -> PreparedEntityTokens:
-            for token in tokens:
-                key = token.content_key()
-                assert key != native_key
-                if key == python_key:
-                    prepared_scene_keys.append(key)
-            return prepare(tokens)
-
-        monkeypatch.setattr(model.host.encoder, "prepare", checked_prepare)
-        first, second = CompleteAction("leave", scope="room"), CompleteAction("end_turn")
-        space = ActionSpace((ActionRoot(action=first), ActionRoot(action=second)))
-        # Put the Python-only view first to verify a later identical key can
-        # supply native columns to the shared cache miss.
-        readout = model.history.empty_history(model.compute_dtype)
-        timings: Counter[str] = Counter()
-        sampled: list[SampledAction] = []
-        choices = (cache.prepare(model.host, scene, space), cache.prepare(model.host, source_scene, space))
-        cache.sample(model, choices, (readout, readout), (1, 1),
-                     on_sample=lambda _, result: sampled.append(result), timings=timings, started=0)
-        assert sampled[0] == sampled[1]
-        assert prepared_scene_keys == [python_key]
-        assert cache.metrics()["encoded"] == len(scene.entities)
-        cache.sample(model, (choices[1],), (readout,), (1,),
-                     on_sample=lambda _, result: sampled.append(result), timings=timings, started=0)
-        assert sampled[2] == sampled[1]
-        assert prepared_scene_keys == [python_key]
-        assert model.host.metrics()["online_column_tokens_native"] == packed.count
-
-
-def test_online_native_keys_skip_python_projection_and_merge_with_roots_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    mx = pytest.importorskip("mlx.core")
-    from autospire.actions import ActionRoot, ActionSpace, CompleteAction
-    from autospire.config import ModelConfig
-    from autospire.mlx_model.policy import ScenePolicy
-    from autospire.mlx_model.scene_entity_cache import (
-        KeyedSceneTokens,
-        SceneEntityCache,
-    )
-
-    with mx.stream(mx.cpu):
-        model = ScenePolicy(_vocabulary(), ModelConfig(16, 2, 2, 1, 1, 1))
-        scene = _scene()
-        packed = model.host.encoder.prepare((scene.tokens[1],))
-        key = prepared_token_key(packed, 0)
-        scene = replace(scene, prepared_columns=PreparedSceneColumns(packed.vocabulary_id, {
-            1: PreparedTokenSource(packed, 0, key),
-        }))
-        feature = SceneRecords.feature
-
-        def project(source: SceneRecords, entity: SceneEntity) -> ModelToken:
-            assert source is not scene or entity is not scene.entities[1]
-            return feature(source, entity)
-
-        def double_copy(*args: object, **kwargs: object) -> None:
-            raise AssertionError("host stitched native misses before the final encoder merge")
-
-        def checked_batch_boundary(*args: object, **kwargs: object) -> None:
-            raise AssertionError("online encoding rechecked columns already owned by its host preparer")
-
-        monkeypatch.setattr(SceneRecords, "feature", project)
-        monkeypatch.setattr(model.host.encoder, "_combine", double_copy)
-        monkeypatch.setattr(model.encoder.preparation, "combine", checked_batch_boundary)
-        monkeypatch.setattr(model.encoder, "prepare_batch", checked_batch_boundary)
-        space = ActionSpace((ActionRoot(action=CompleteAction("leave", scope="room")),
-                             ActionRoot(action=CompleteAction("end_turn"))))
-        cache = SceneEntityCache(1 << 20)
-        prepared = cache.prepare(model.host, scene, space)
-        assert isinstance(prepared.scene_tokens, KeyedSceneTokens)
-        assert prepared.scene_tokens.tokens[1] is None and prepared.scene_tokens.keys[1] == key
-        readout = model.history.empty_history(model.compute_dtype)
-        cache.sample(model, (prepared,), (readout,), (1,), on_sample=lambda *_: None, timings=Counter(), started=0)
-        assert cache.metrics()["encoded"] == len(scene.entities)
-        assert model.host.metrics()["online_column_tokens_native"] == 1
-
-
-@pytest.mark.parametrize("full_slice", [False, True])
-def test_host_cache_does_not_keep_native_assets_after_scene_consumers_release(full_slice: bool) -> None:
+def test_host_columns_do_not_keep_public_assets_after_scene_release() -> None:
     pytest.importorskip("mlx.core")
-    from autospire.actions import ActionRoot, ActionSpace, CompleteAction
     from autospire.mlx_model.policy import HostPreparer
-    from autospire.mlx_model.transitions import PolicyTrainingStep
+    from autospire.typed_publication import PublicColumnBlock
 
     host = HostPreparer(_vocabulary())
     host.reset_training_cache(1 << 20)
-    base = _scene()
-    positions = tuple(range(len(base.entities))) if full_slice else (1,)
-    packed = host.encoder.prepare([ModelToken(), *(base.tokens[position] for position in positions), ModelToken()])
-    source = replace(base, prepared_columns=PreparedSceneColumns(packed.vocabulary_id, {
-        position: PreparedTokenSource(packed, index) for index, position in enumerate(positions, start=1)
-    }))
-    packed_ref, scene_ref = ref(packed.records.present), ref(source)
-    action = CompleteAction("leave", scope="room")
-    root = ActionRoot(action=action)
-    space = ActionSpace((root, ActionRoot(action=CompleteAction("end_turn"))))
-    step = PolicyTrainingStep.from_transition(source, source, space, action)
-    host.suffix(source, (), root.prefix)
-    prepared = host.step(step, include_difference=False)
-    again = host.step(step, include_difference=False)
-    assert prepared.action is not None and again.action is not None
-    assert prepared.action.root_tokens is again.action.root_tokens
-    assert again.scene.record_count == prepared.scene.record_count
-    if full_slice:
-        assert np.shares_memory(prepared.scene.records.present, packed.records.present)
-    del source, packed, step, prepared, again
-    assert host.metrics()["resident_entries"] >= 3
-    assert packed_ref() is None and scene_ref() is None
-
-
-def test_scene_columns_with_a_foreign_vocabulary_fail_before_online_keys() -> None:
-    pytest.importorskip("mlx.core")
-    from autospire.actions import ActionRoot, ActionSpace, CompleteAction
-    from autospire.mlx_model.policy import HostPreparer
-    from autospire.mlx_model.scene_entity_cache import SceneEntityCache
-
-    host = HostPreparer(_vocabulary())
-    foreign = EntityTokenPreparation(EntityVocabulary.from_catalog({
-        "definitions": [], "accepted_tag_vocabulary": [],
-    }, "b" * 64))
-    scene, _ = _source_scene(foreign, _scene(), (1,))
-    with pytest.raises(ValueError, match="different vocabulary"):
-        host.scene(scene)
-    space = ActionSpace((ActionRoot(action=CompleteAction("end_turn")),))
-    with pytest.raises(ValueError, match="different vocabulary"):
-        SceneEntityCache(1 << 20).prepare(host, scene, space)
+    positions = np.asarray([2], dtype=np.int32)
+    positions.setflags(write=False)
+    asset = PublicColumnBlock("map_layout", b"a" * 32, {"row": positions})
+    scene = replace(_typed_map_scene(), public_columns=(asset,))
+    columns = host.scene(scene)
+    asset_ref, scene_ref = ref(positions), ref(scene)
+    del positions, asset, scene
+    assert host.metrics()["resident_entries"] > 0
+    assert columns.count and asset_ref() is None and scene_ref() is None

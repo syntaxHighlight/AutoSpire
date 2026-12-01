@@ -6,9 +6,11 @@ Python 的 `EngineSession` 固定通过 `--protobuf --public-decisions` 启动 C
 
 `PublicReply.body` 区分 `control`、`decision`、`advance` 和 `action_advance`。ready、catalog、preflight、命令错误及清理回执属于控制面，封装现行 Struct；决策、合法域、场景和有序执行证据使用命名领域消息。`action_advance` 分别保留显式动作的可信后继及自动推进结果或失败；续行步骤在提交前完成领域转换，后续失败仍返回已经确认的前缀。[发布器](../../vendor/sts2-cli/src/Sts2Headless/Runtime/PublicDecisionPublisher.cs) · [续行](../../vendor/sts2-cli/src/Sts2Headless/AutoSpireAutomaticAdvance.cs)
 
+已执行动作的 `entity_continuity` 绑定 `from_revision` 和 `to_revision`。普通动作和合并推进的显式动作后继在 `PublicDecision` 携带该回执，自动步骤在外层 `DecisionStep` 携带。`hand`、`play`、`enemies` 各自用零基区块行号给出稀疏一对一对应，`removed_enemies` 只记录前态中已证实离场的敌人。缺失的行证据保留未知；只读同修订查阅只返回决策事实。消费端验证修订、行范围和对应唯一性。 [连续性边界](reference.md#2-组装共享和实例) · [消费端](../../src/autospire/publication.py)
+
 `optional` 标量区分缺席和已知零、假、空串；命名消息中的 `null_fields`、`empty_fields` 使用该消息的字段号，分别表达显式 null 和已知空集合。消费端拒绝冲突、重复或未知标记。精确十进制保留文本形式，不能先转为 double。语义层的四种值状态、数组顺序、发布及目录身份保持现行契约。GRPO 当轮使用有界内存轨迹，诊断规范记录按需生成。[字段规则](reference.md) · [训练与恢复](../../docs/engine.md#整局-grpo-训练)
 
-静态地图以校验过的 `layout_id` 随 `InstalledMap` 在该进程首次安装，之后只发送身份及本修订的 current/visited/quest 索引。缓存随进程退休；已校验的空地图只允许空索引。卡牌升级预览由权威 `PublicCard` 行承载，展示面通过本修订行号引用，消费端只在诊断读回时恢复展示结构。模型输入直接消费领域记录、卡牌参数和动作列，不先重建完整展示树。
+静态地图以校验过的 `layout_id` 随 `InstalledMap` 安装，之后发送身份及本修订的 current/visited/quest 索引。卡牌根据内容 ID 分成牌组和当步两块，共享静态定义。升级预览在权威卡牌列中，展示面引用本修订行号。活动和留场敌体、水晶球、力量、药水、召唤物、遗物、球、奖励、场景选项、选择候选及卡包成员也使用具名列块。非控制回复携带 `public_column_epoch`，宿主按换代和内容身份接收引用，快照可继续持有已借用的数值缓冲。诊断按需恢复展示结构。 [当前实施记录](../../reports/online-training-performance-20261126.md)
 
 ## 战斗动作域与生成
 
@@ -23,15 +25,19 @@ protoc -I "$protocol" -I "$autospire_protobuf_include" \
   "$protocol/combat_action.proto" "$protocol/public_decision.proto"
 ```
 
-独立纯准备实验另用 `preparation.proto`，只编入不加载游戏的 `Preparation.Checks` 探针。其结果与采用条件见[实施报告](../../reports/model-input-pipeline-20261124.md)，当前生产准备仍在 Python。
+独立纯准备实验使用 `preparation.proto`，由不加载游戏的 `Preparation.Checks` 探针消费。 [实验结果](../../reports/model-input-pipeline-20261124.md)
 
-## Python 生产表示的后续迁移
+## Python 生产数值列
 
-下一版 Python 在线训练按[全量公开实体数值列](../online-training-performance-20261126.md#b2-c-全量公开实体数值列)实施。沿用现有 IPC 与帧传输，迁移完成后由 C# 的一份类型化数值列承载生产所用的公开实体事实，取代现行结构化实体与部分模型列附件。首次发送静态定义和不可变列块时同时发布 ID，后续发送引用，变化块发布新数据。决策、关系端点、合法域和执行回执沿用各自的语义身份。
+C# 发布的类型化列承载公开实体事实，Python 为当前词表组装模型字段。静态目录和不可变列块首次随内容 ID 发布，变化只重发受影响的块。Python 在接收边界校验内容、类型、布局和引用。在线输入、已结算轨迹和训练计划借用只读缓冲。诊断观察按需从同一份公开事实还原。决策、关系端点、合法域和执行回执各自沿用其语义身份。 [性能契约](../online-training-performance-20261126.md#b2-c-全量公开实体数值列)
 
-## Swift 与独立诊断通道
+配方传输已接通独立会话和实机策略实验。安装词表后，配方专用回复给出嵌入索引、可选系数、行偏移、关系、合法路由及结算前缀。复用只绑定上一条已确认修订，按行和静态地图关系借用只读缓冲。正式 GRPO 切换按配方规格的端到端验收执行。 [配方规格](../typed-decision-embedding-20261129.md) · [Python 会话](../../src/autospire/engine.py)
 
-现行 Swift 入口和显式 `legacy_diagnostic` 对照只使用 `--protobuf`，两向均为 Struct 分帧；UTF-8 调试入口也保留。Python 正常会话不使用它们。Struct 的标准 Value 保留 null、数字、布尔、字符串、列表和对象，缺席由键存在性表示。Swift 常见编码的直接解码与 SwiftProtobuf 回退消费同一线格式。[C# Struct 编码](../../vendor/sts2-cli/src/Sts2Headless/Runtime/ProtobufStructWriter.cs) · [Swift 解码](../../swift/Sources/AutoSpireBridge/EngineStructDecoder.swift)
+显式采集在原生进程写 `*.public.pb`。Python 伴随记录保存动作、行为概率、修订及封存证明。原生封存以字节数、帧数和摘要绑定同一局的有序前缀，宿主同时核对最后提交修订。冷读从原生帧重建公开观察和执行证据。纯配方会话亦可显式写独立公开归档。 [原生归档](../../vendor/sts2-cli/src/Sts2Headless/Runtime/NativePublicArchive.cs) · [冷读](../../src/autospire/archive.py)
+
+## 独立诊断通道
+
+Python 原生集成测试通过显式 `legacy_diagnostic` 请求 `--protobuf` 的 Struct 对照，两向均为 Struct 分帧。C# 另提供 UTF-8 调试入口。Struct 的标准 Value 保留 null、数字、布尔、字符串、列表和对象，缺席由键存在性表示。 [C# Struct 编码](../../vendor/sts2-cli/src/Sts2Headless/Runtime/ProtobufStructWriter.cs) · [原生对照测试](../../tests/autospire/test_public_noncombat_native.py)
 
 ## 语义设计参考
 
@@ -79,7 +85,7 @@ message PendingAnswer {
 
 领域消息候选沿用在线 varint32 分帧。逐局核验继续检查初始观察、逐修订动作与真实转移、完整组和原生终局。测量实际编码、读入和语义构造的耗时，以及有效消息字节数和峰值内存。[多消息分帧](https://protobuf.dev/programming-guides/techniques/) · [C# 长度前缀写入](https://protobuf.dev/reference/csharp/api-docs/class/google/protobuf/message-extensions.html)
 
-C# 和 Swift 从同一 `.proto` 生成类型，固定工具和运行库版本。双向读写同一批小样例，比较解码语义、规范内容身份、合法域和差分结果。 [C# 生成代码](https://protobuf.dev/reference/csharp/csharp-generated/) · [Swift Protobuf 插件](https://github.com/apple/swift-protobuf/blob/main/Documentation/PLUGIN.md)
+C# 和 Python 从同一 `.proto` 生成类型，固定工具和运行库版本。用同一批小样例比较解码语义、规范内容身份、合法域和差分结果。 [原生配方会话测试](../../tests/autospire/test_native_recipe_session.py)
 
 - 正例包含 `0`、`false`、已知空集合、已知无对象、四种值状态、空提交和独立取消。覆盖 Int32 边界、`Count` 上限、精确十进制。
 - 校验同一资料块内联或引用时身份相同，差分缺席、显式设空或改为 `not_provided` 各自产生规定结果。

@@ -9,7 +9,8 @@ from typing import TYPE_CHECKING
 
 from .actions import ActionSpace, CompleteAction
 from .json_types import JSONObject, JSONValue
-from .publication import ExecutionEvidence, as_rows, get, wire_string
+from .publication import ArchiveContinuity as ArchiveContinuity
+from .publication import ExecutionEvidence, PublicationError, as_rows, get, wire_string
 
 if TYPE_CHECKING:
     from .mlx_model.inputs import SceneRecords
@@ -21,6 +22,10 @@ class PolicyHistoryError(ValueError):
 
 class PolicyResourceError(RuntimeError):
     """The policy cannot continue the collection within its resource budget."""
+
+
+class PolicyRequestResourceError(PolicyResourceError):
+    """A single policy request exceeds its device work budget."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,16 +100,6 @@ class SessionResult:
 
 
 @dataclass(frozen=True, slots=True)
-class ArchiveContinuity:
-    hand: bool = False
-    play: bool = False
-    enemies: bool = False
-
-    def joined(self, after: ArchiveContinuity) -> ArchiveContinuity:
-        return ArchiveContinuity(self.hand and after.hand, self.play and after.play, self.enemies and after.enemies)
-
-
-@dataclass(frozen=True, slots=True)
 class PolicyHistoryEntry:
     before: DecisionRef
     observation: JSONObject
@@ -116,6 +111,7 @@ class PolicyHistoryEntry:
     continuity: ArchiveContinuity = ArchiveContinuity()
     before_scene: SceneRecords | None = field(default=None, compare=False, repr=False)
     after_scene: SceneRecords | None = field(default=None, compare=False, repr=False)
+    scene_keys: tuple[bytes, ...] | None = field(default=None, compare=False, repr=False)
 
 @dataclass(frozen=True, slots=True)
 class _HistoryNode[Entry]:
@@ -169,6 +165,13 @@ class PolicyInput:
 
 
 @dataclass(frozen=True, slots=True)
+class SampledAction:
+    action: CompleteAction
+    log_probability: float
+    scene_keys: tuple[bytes, ...] | None = field(default=None, compare=False, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class PolicyHistoryIssue:
     code: str
     revision: int
@@ -189,6 +192,7 @@ class _Pending:
     action_space: ActionSpace
     disclosures: list[JSONValue]
     continuity: ArchiveContinuity
+    scene_keys: tuple[bytes, ...] | None
 
 
 class PolicyHistory:
@@ -207,7 +211,7 @@ class PolicyHistory:
         self.first_issue = _issue(initial)
         self._run_id = initial.ref.run_id
         self._pending: _Pending | None = None
-        self._requests: dict[str, tuple[SessionResult, ArchiveContinuity]] = {}
+        self._requests: dict[str, SessionResult] = {}
         self._seen_native_revisions = {initial.native_revision}
 
     def policy_input(self) -> PolicyInput | None:
@@ -224,23 +228,20 @@ class PolicyHistory:
         self.current = None
         self._pending = None
 
-    def apply(
-        self, result: SessionResult, continuity: ArchiveContinuity = ArchiveContinuity(),
-    ) -> PolicyHistoryDisposition:
+    def apply(self, result: SessionResult) -> PolicyHistoryDisposition:
         submission = result.submission
         if submission.before.run_id != self._run_id or submission.before.revision < 0 or not submission.request_id:
             raise PolicyHistoryError("Receipt does not belong to this run")
         code = result.rejection.code if result.rejection is not None else None
         if result.status == SessionStatus.REJECTED and code == "request_id_conflict":
             return PolicyHistoryDisposition.REJECTED
-        request = (result, continuity)
         prior = self._requests.get(submission.request_id)
         if prior is not None:
-            if request != prior:
+            if result != prior:
                 raise PolicyHistoryError("Request repeats with different execution facts")
             return PolicyHistoryDisposition.DUPLICATE
         if result.status == SessionStatus.REJECTED and code == "stale_decision":
-            self._requests[submission.request_id] = request
+            self._requests[submission.request_id] = result
             return PolicyHistoryDisposition.REJECTED
 
         previous = self.current
@@ -261,16 +262,14 @@ class PolicyHistory:
                 self._pending = None
                 disposition = PolicyHistoryDisposition(result.status)
             case SessionStatus.ADVANCED | SessionStatus.TERMINAL:
-                self._append(result, previous, continuity)
+                self._append(result, previous)
                 disposition = PolicyHistoryDisposition.COMMITTED
             case _:
                 raise PolicyHistoryError("Unknown session receipt status")
-        self._requests[submission.request_id] = request
+        self._requests[submission.request_id] = result
         return disposition
 
-    def _append(
-        self, result: SessionResult, previous: DecisionSnapshot, continuity: ArchiveContinuity,
-    ) -> None:
+    def _append(self, result: SessionResult, previous: DecisionSnapshot) -> None:
         successor, evidence = result.next, result.evidence
         terminal = result.status == SessionStatus.TERMINAL
         scene = _scene_type(successor) if successor is not None else None
@@ -291,6 +290,12 @@ class PolicyHistory:
             if result.producer_id is None or not (win or loss):
                 raise PolicyHistoryError("Terminal observation lacks matching native outcome")
 
+        continuity = evidence.continuity
+        try:
+            continuity.validate_rows(previous.observation, successor.observation)
+        except PublicationError as error:
+            raise PolicyHistoryError(str(error)) from error
+
         disclosures = evidence.disclosures
         if disclosures:
             from .observation import project_disclosures
@@ -303,6 +308,7 @@ class PolicyHistory:
     def append_committed(
         self, previous: DecisionSnapshot, successor: DecisionSnapshot, action: CompleteAction,
         actions: ActionSpace, disclosures: tuple[JSONValue, ...], substantive: bool, continuity: ArchiveContinuity,
+        *, scene_keys: tuple[bytes, ...] | None = None,
     ) -> None:
         """Fold a receipt whose identity, action domain and outcome are already bound."""
         issue = self.first_issue if self.first_issue is not None else _issue(successor)
@@ -313,7 +319,7 @@ class PolicyHistory:
             pending = None
         else:
             if substantive:
-                pending = _Pending(previous, action, actions, list(disclosures), continuity)
+                pending = _Pending(previous, action, actions, list(disclosures), continuity, scene_keys)
             elif pending is not None:
                 pending.disclosures.extend(disclosures)
                 pending.continuity = pending.continuity.joined(continuity)
@@ -321,7 +327,7 @@ class PolicyHistory:
                 entry = PolicyHistoryEntry(
                     pending.before.ref, pending.before.observation, pending.action, pending.action_space,
                     successor.ref, successor.observation, tuple(pending.disclosures), pending.continuity,
-                    pending.before.scene_records, successor.scene_records,
+                    pending.before.scene_records, successor.scene_records, pending.scene_keys,
                 )
                 pending = None
 

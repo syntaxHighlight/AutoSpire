@@ -148,10 +148,14 @@ class GrpoGroup:
     runs: tuple[VerifiedLiveRun, ...]
     scores: tuple[float, ...]
 
+    @property
+    def run_ids(self) -> tuple[str, ...]:
+        return tuple(run.identity.run_id for run in self.runs)
+
     def to_json(self) -> JSONObject:
         return {
             "type": "grpo_group", "plan_id": self.plan_id,
-            "run_ids": [run.identity.run_id for run in self.runs], "scores": list(self.scores),
+            "run_ids": list(self.run_ids), "scores": list(self.scores),
         }
 
 
@@ -257,14 +261,14 @@ def qualify_slot(
 
 
 def qualified_scores(plan: GrpoGroupPlan, reports: Sequence[GrpoSlotReport]) -> tuple[float, ...] | None:
-    """Assemble a group score only from the whole original ordered plan."""
+    """Seal the original ordered plan and return scores for its valid members."""
     if len(reports) != len(plan.slots) or any(
         report.plan_id != plan.plan_id or report.slot != slot
         for slot, report in zip(plan.slots, reports, strict=True)
     ):
         raise LiveArchiveError("qualification requires one report for every original GRPO slot in order")
     scores = tuple(report.score for report in reports if report.score is not None and report.failure_code is None)
-    return scores if len(scores) == len(reports) else None
+    return scores if len(scores) >= 2 else None
 
 
 def qualify_group(plan: GrpoGroupPlan, results: Sequence[TrajectoryResult]) -> GrpoQualification:
@@ -274,5 +278,8 @@ def qualify_group(plan: GrpoGroupPlan, results: Sequence[TrajectoryResult]) -> G
     reports = tuple(report for report, _ in outcomes)
     complete = tuple(run for _, run in outcomes if run is not None)
     scores = qualified_scores(plan, reports)
-    group = GrpoGroup(plan.plan_id, complete, scores) if scores is not None else None
+    group = None
+    if scores is not None:
+        members = tuple(run for report, run in outcomes if report.score is not None and run is not None)
+        group = GrpoGroup(plan.plan_id, members, scores)
     return GrpoQualification(group, complete, reports)

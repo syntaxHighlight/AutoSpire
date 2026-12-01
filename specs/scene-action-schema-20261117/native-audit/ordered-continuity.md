@@ -28,7 +28,9 @@
 
 原版 `CardPile.RandomizeOrderInternal`、`MoveToTopInternal`、`MoveToBottomInternal` 直接重排列表，`CardPile.Clear` 可静默移除，`CardPileCmd.Shuffle` 在新列表上调用 RNG 和原生 Hook 后重新加入。原版战斗牌由可变模型或克隆创建，`CardCmd.Transform` 用替换对象写入相应牌堆，并可能留下始末相同的公开描述。完整事件方案至少要覆盖上述写入、原版面板的可查范围变化，以及一个原生操作内的中断和再公开。当前采用单次发布局部别名，代价是当前仍不能用所见实例执行有序精确编辑，即使某些公开动作的实际连续窗口足够清晰。 [原生 TestMode 的通知和画面差异](test-mode/README.md) · [战斗牌堆查阅](../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs)
 
-在首批可证明的严格窗口中，候选范围可限定为同一活跃 `CombatState` 的连续两次公开发布之间。需要对同一牌保持在同一可查牌区，或同一敌人一直存在且可辨认提供因果证据。若已证明某个对象进入隐藏混合区域，则再公开时用新键并以移除和增加记录。读档、跨战斗、调试替换、异常或缺失的直接后继要重新建立窗口。禁止以两端名称相同或同一瞬间索引相等代替观察期间的事件。现行发布没有声明任何有序连续性，当前会话仍只为相应有序变化提供整块语义。 [会话证据](../../../src/schema/cli-session.mjs)
+首批可证明的严格窗口限定为同一活跃 `CombatState` 的连续两次稳定公开发布之间。需要对同一牌保持在同一可查牌区，或同一敌人一直存在且可辨认提供因果证据。进入隐藏混合区域会中断实例对应。读档、跨战斗、调试替换、异常或缺失的直接后继要重新建立窗口。两端名称相同或同一时刻的索引相等不构成因果证据。历史上的独立诊断会话只为相应有序变化提供整块语义。 [会话证据](../../../src/schema/cli-session.mjs)
+
+2026-11-29，Python 生产协议接入 `entity_continuity` 执行证据。C# 在已完成且动作队列排空的公开战斗边界记下手牌、play 和敌人的原生对象顺序。实际动作期间记录原生移出、敌人生命归零、移出战斗及重置。成功发布后只写前后区块行号和已证实离场。行号、同修订别名及资产摘要各有独立作用域。待选遮挡、恢复及跨战斗暂不证明对应。真实牌堆清空、洗牌及同对象静默往返，和真实敌人离场、留场及复活均有原生定向检查。 [实现](../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireEntityContinuity.cs) · [原生用例](../../../vendor/sts2-cli/tests/Observation.Checks/NativeCombatObservationChecks.cs) · [回执](../protobuf.md#当前-python-引擎协议)
 
 ## 定向验收
 

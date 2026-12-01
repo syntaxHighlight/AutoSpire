@@ -1,0 +1,421 @@
+{
+  "date": "2026-11-27",
+  "formal": {
+    "model_configuration": {
+      "width": 352,
+      "heads": 11,
+      "historySlots": 4,
+      "historyLayers": 1,
+      "sceneLayers": 4,
+      "decoderLayers": 2,
+      "precision": "bfloat16",
+      "historyArchitecture": "gru"
+    },
+    "training_configuration": {
+      "rounds": 1,
+      "groupsPerRound": 1,
+      "groupSize": 256,
+      "rolloutConcurrency": 24,
+      "rolloutBatchSize": 12,
+      "rolloutBatchWaitMilliseconds": 4,
+      "rolloutBatchWorkLimit": 65536,
+      "rolloutProjectionConcurrency": 4,
+      "onlinePreparationConcurrency": 6,
+      "onlinePreparationBudgetMiB": 64,
+      "onlineMaximumInFlight": 48,
+      "onlineHistoryCacheMiB": 64,
+      "trajectoryPreparationConcurrency": 3,
+      "trajectoryPreparationBudgetMiB": 64,
+      "multiEpisodeDeviceBatches": true,
+      "adaptiveRollout": null,
+      "decisionsPerGradientBlock": 24,
+      "mlxCacheLimitMiB": 1024,
+      "trainingSeed": 2026112351,
+      "updateEpochs": 1,
+      "learningRate": 0.0003,
+      "clipEpsilon": 0.2,
+      "differenceWeight": 0.5,
+      "klWeight": 0,
+      "behaviorLogProbabilityTolerance": 0.005,
+      "engine": {
+        "fork": "vendor/sts2-cli",
+        "dotnet": ".local/runtime/dotnet/dotnet",
+        "character": "Ironclad",
+        "ascension": 0,
+        "actPool": "legacy_default",
+        "locale": "en",
+        "decisionBudget": 1500,
+        "timeoutSeconds": 120
+      },
+      "evaluation": null,
+      "mlxMemoryLimitMiB": 10240,
+      "profileDeviceMemory": false,
+      "deviceBatchBudget": {
+        "maximumEpisodes": 8,
+        "maximumSceneTokens": 12288,
+        "maximumSceneAttentionPairs": 2097152,
+        "maximumHistorySteps": 512,
+        "maximumHistoryFieldRows": 393216,
+        "maximumHistoryAttentionPairs": 32768,
+        "maximumSceneActivationBytes": 1610612736,
+        "maximumHistoryRecurrentCells": 512
+      },
+      "optimizer": "muon",
+      "muonLearningRate": 0.09,
+      "hostColumnCacheMiB": 512,
+      "sceneExecution": "eager",
+      "scenePhysicalBudget": {
+        "maximumTokens": 4096,
+        "maximumAttentionPairs": 524288,
+        "maximumSegments": 256,
+        "maximumEdges": 32768
+      },
+      "numericCompileCacheEntries": 16,
+      "episodePreparationCacheEntries": 256,
+      "prefetchTrainingBatches": true,
+      "compactSceneRelationBias": true,
+      "hostPreparationBackend": "numba",
+      "compileHistoryAdjoint": true
+    },
+    "initial_sha256": {
+      "model": "659f1c9dd037dbe7bb522681ea484df397a2a6e05fa6faaf8c21a34bb8be2f5d",
+      "optimizer": "65c564a45140fcde1a0280554a055be6442afab075241105ee95d2c13ac1009c"
+    },
+    "ordered_seed_count": 1,
+    "ordered_seeds_sha256": "4397360197811e76ed6678f81018f9ad5a51a3e5456eba53b593231f69266037",
+    "runs": {
+      "previous": {
+        "historical_result_path": ".local/online-training-performance-implementation-20261126/a1-previous-24e-256-4ms/result.json",
+        "source_manifest_sha256": "9856c29c3c72cf89620eb91f6f9e557cab8c8d3d79d4fe2e258a500e4789d47d",
+        "engine_sha256": "2a3cf57952d8649f45cc59404729ae56cf0f0f5509094221ffc5c032927fdb97",
+        "game_sha256": "9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4",
+        "published_policy_id": "180d942b83beb87d39f9f18fc42628a5f4233a58e6f107d3b1737052d5f0c4f4",
+        "eligible_slots": 256,
+        "retried_slots": 0,
+        "missing_slots": 0,
+        "policy_decisions": 14739,
+        "difference_decisions": 14739,
+        "policy_loss": -2.1430246306408662e-06,
+        "difference_loss": 0.9933731321798405,
+        "round_wall_seconds": 114.4920948750223,
+        "committed_policy_decisions_per_second": 128.733778660342,
+        "capture_and_qualification_seconds": 39.32851087505696,
+        "update_seconds": 74.79593974997988,
+        "projection_service_ms": 71500.50427071983,
+        "projection_wait_ms": 30016.23015262885,
+        "native_response_bytes": 96061578,
+        "native_decode_service_ms": 15900.68653319031,
+        "batch_width_counts": {
+          "1": 130,
+          "10": 58,
+          "11": 27,
+          "12": 50,
+          "2": 249,
+          "3": 405,
+          "4": 457,
+          "5": 527,
+          "6": 396,
+          "7": 309,
+          "8": 193,
+          "9": 97
+        },
+        "batch_dispatch_reasons": {
+          "deadline": 2780,
+          "group_tail": 68,
+          "target_width": 50
+        },
+        "response_p95_ms": 55.08329201256856,
+        "peak_mlx_active_bytes": 1377488548,
+        "trainer_peak_rss_bytes": 4736630784,
+        "process_tree_peak_rss_bytes": 8769142784,
+        "slots_matching_previous_score_and_policy_decisions": 256
+      },
+      "direct_columns": {
+        "historical_result_path": ".local/online-training-performance-implementation-20261126/a1-direct-columns-24e-256-4ms/result.json",
+        "source_manifest_sha256": "0efeb85952f7265d25172149f114a2d96abcd2de3fb85957bce7d70688efc7a0",
+        "engine_sha256": "274e30e46074d108acaea18b05309e185143d14afe134661d27b35407a4b0de5",
+        "game_sha256": "9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4",
+        "published_policy_id": "db3075f8c029748540c4bdbaaf443054b40c75899bd92c8764eda884c6c53f07",
+        "eligible_slots": 256,
+        "retried_slots": 0,
+        "missing_slots": 0,
+        "policy_decisions": 14724,
+        "difference_decisions": 14724,
+        "policy_loss": 3.7639288166246843e-06,
+        "difference_loss": 0.993373531018733,
+        "round_wall_seconds": 114.88232750003226,
+        "committed_policy_decisions_per_second": 128.1659270003549,
+        "capture_and_qualification_seconds": 40.44052562501747,
+        "update_seconds": 73.95036304200767,
+        "projection_service_ms": 104432.91643017437,
+        "projection_wait_ms": 70014.21432575444,
+        "native_response_bytes": 94658187,
+        "native_decode_service_ms": 18177.483026171103,
+        "batch_width_counts": {
+          "1": 159,
+          "10": 45,
+          "11": 46,
+          "12": 34,
+          "2": 325,
+          "3": 461,
+          "4": 610,
+          "5": 495,
+          "6": 429,
+          "7": 250,
+          "8": 159,
+          "9": 73
+        },
+        "batch_dispatch_reasons": {
+          "deadline": 2975,
+          "group_tail": 77,
+          "target_width": 34
+        },
+        "response_p95_ms": 56.145333976019174,
+        "peak_mlx_active_bytes": 1364929471,
+        "trainer_peak_rss_bytes": 4837441536,
+        "process_tree_peak_rss_bytes": 9180446720,
+        "slots_matching_previous_score_and_policy_decisions": 253
+      },
+      "optimized": {
+        "historical_result_path": ".local/online-training-performance-implementation-20261126/a1-optimized-24e-256-4ms/result.json",
+        "source_manifest_sha256": "db74e891b260402e9b2d739e85d20cb2f27c269f1353ee4ad542a50839980650",
+        "engine_sha256": "274e30e46074d108acaea18b05309e185143d14afe134661d27b35407a4b0de5",
+        "game_sha256": "9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4",
+        "published_policy_id": "34f3fb8cc771b9ccbc2ef30de932fea23e57a6d2487e555c69420881eca73a95",
+        "eligible_slots": 256,
+        "retried_slots": 0,
+        "missing_slots": 0,
+        "policy_decisions": 14739,
+        "difference_decisions": 14739,
+        "policy_loss": 2.295543254149379e-06,
+        "difference_loss": 0.9933732598728966,
+        "round_wall_seconds": 113.09946304099867,
+        "committed_policy_decisions_per_second": 130.31892109564745,
+        "capture_and_qualification_seconds": 38.89085037499899,
+        "update_seconds": 73.72419737500604,
+        "projection_service_ms": 78656.25443792669,
+        "projection_wait_ms": 24854.33277336415,
+        "native_response_bytes": 94743394,
+        "native_decode_service_ms": 19249.820128374267,
+        "batch_width_counts": {
+          "1": 144,
+          "10": 64,
+          "11": 36,
+          "12": 64,
+          "2": 302,
+          "3": 450,
+          "4": 477,
+          "5": 463,
+          "6": 421,
+          "7": 256,
+          "8": 152,
+          "9": 120
+        },
+        "batch_dispatch_reasons": {
+          "deadline": 2795,
+          "group_tail": 90,
+          "target_width": 64
+        },
+        "response_p95_ms": 58.7477499502711,
+        "peak_mlx_active_bytes": 1377485756,
+        "trainer_peak_rss_bytes": 4838424576,
+        "process_tree_peak_rss_bytes": 9190752256,
+        "slots_matching_previous_score_and_policy_decisions": 256
+      }
+    }
+  },
+  "debug": {
+    "historical_result_path": ".local/online-training-performance-implementation-20261126/a1-optimized-debug-8e-2x8/result.json",
+    "configuration_overrides": {
+      "groupsPerRound": 2,
+      "groupSize": 8,
+      "rolloutConcurrency": 8,
+      "profileDeviceMemory": true
+    },
+    "eligible_slots": 16,
+    "missing_slots": 0,
+    "native_reply_statistics": {
+      "native_public_columns_ms": 211.4317,
+      "native_public_columns_timed_replies": 1132,
+      "native_decode_ms": 909.9164155777544,
+      "native_response_bytes": 5870244,
+      "projection_work_ms": 2865.7406045822427,
+      "projection_wait_ms": 297.05663764616475
+    },
+    "pipeline": {
+      "actor_span": 7.291429542005062,
+      "inference_seconds": 3.228450465889182,
+      "training_seconds": 2.2762888311990537,
+      "device_idle_seconds": 1.7866902449168265,
+      "online_host_overlap_seconds": 2.2215822556172498,
+      "post_cpu_overlap_seconds": 1.0122031680657528,
+      "training_ready_inference": 2.004959960235283,
+      "num_training": 101,
+      "train_during_capture": 35,
+      "train_p95_ms": 100.6460830103606,
+      "inference_p95_ms": 10.772750014439225,
+      "response_p95_ms": 33.491832960862666,
+      "behavior_max": 0.0015957355499267578,
+      "decisions": 976,
+      "retry": [
+        1,
+        0
+      ],
+      "measurements": {
+        "gradient_batch_evaluation": 2.7630057051428594,
+        "gradient_batch_graph": 1.7293679161230102,
+        "gradient_validation_evaluation": 0.004458374984096736,
+        "gradient_validation_graph": 0.0004039170453324914,
+        "history_backward_evaluation": 0.4041776660596952,
+        "history_backward_graph": 0.06432412605499849,
+        "history_forward_evaluation": 0.11590674991020933,
+        "history_forward_graph": 0.303359164041467,
+        "host_batch_preparation": 1.5329865371459164,
+        "optimizer_evaluation": 0.056817625008989125,
+        "optimizer_graph": 0.004687457985710353
+      },
+      "public_column_residency": [
+        {
+          "blocks": 2088,
+          "numeric_bytes": 305412
+        },
+        {
+          "blocks": 2496,
+          "numeric_bytes": 359085
+        }
+      ]
+    }
+  },
+  "fixed_native_projection": {
+    "historical_measurements_path": ".local/online-training-performance-implementation-20261126/a1-projection-rerun.jsonl",
+    "rounds": [
+      {
+        "previous": {
+          "combat_play": {
+            "count": 600,
+            "p50_ms": 1.8523329927120358
+          },
+          "event_choice": {
+            "count": 100,
+            "p50_ms": 1.56218750635162
+          },
+          "map_select": {
+            "count": 200,
+            "p50_ms": 1.2276875204406679
+          },
+          "shop": {
+            "count": 100,
+            "p50_ms": 1.434437494026497
+          }
+        },
+        "direct_columns": {
+          "combat_play": {
+            "count": 600,
+            "p50_ms": 2.0285625068936497
+          },
+          "event_choice": {
+            "count": 100,
+            "p50_ms": 1.5774789790157229
+          },
+          "map_select": {
+            "count": 200,
+            "p50_ms": 1.256125047802925
+          },
+          "shop": {
+            "count": 100,
+            "p50_ms": 1.3597709767054766
+          }
+        },
+        "optimized": {
+          "combat_play": {
+            "count": 600,
+            "p50_ms": 1.9550835131667554
+          },
+          "event_choice": {
+            "count": 100,
+            "p50_ms": 1.568375009810552
+          },
+          "map_select": {
+            "count": 200,
+            "p50_ms": 1.1162084701936692
+          },
+          "shop": {
+            "count": 100,
+            "p50_ms": 1.3234794896561652
+          }
+        }
+      },
+      {
+        "previous": {
+          "combat_play": {
+            "count": 600,
+            "p50_ms": 1.8983744957949966
+          },
+          "event_choice": {
+            "count": 100,
+            "p50_ms": 1.5987085062079132
+          },
+          "map_select": {
+            "count": 200,
+            "p50_ms": 1.2867089826613665
+          },
+          "shop": {
+            "count": 100,
+            "p50_ms": 1.4615000109188259
+          }
+        },
+        "direct_columns": {
+          "combat_play": {
+            "count": 600,
+            "p50_ms": 2.0386874675750732
+          },
+          "event_choice": {
+            "count": 100,
+            "p50_ms": 1.5828119940124452
+          },
+          "map_select": {
+            "count": 200,
+            "p50_ms": 1.210208487464115
+          },
+          "shop": {
+            "count": 100,
+            "p50_ms": 1.371062477119267
+          }
+        },
+        "optimized": {
+          "combat_play": {
+            "count": 600,
+            "p50_ms": 1.9126250117551535
+          },
+          "event_choice": {
+            "count": 100,
+            "p50_ms": 1.5028119960334152
+          },
+          "map_select": {
+            "count": 200,
+            "p50_ms": 1.0879584879148751
+          },
+          "shop": {
+            "count": 100,
+            "p50_ms": 1.2849170016124845
+          }
+        }
+      }
+    ]
+  },
+  "regressions": {
+    "python_metal_native_passed": 659,
+    "observation_checks_release": [
+      "public_orb_reads",
+      "public_upgrade_reads",
+      "execution_progress"
+    ],
+    "native_games_completed": {
+      "Ironclad": "5/5",
+      "Silent": "5/5",
+      "Defect": "5/5",
+      "Regent": "5/5",
+      "Necrobinder": "5/5"
+    }
+  }
+}

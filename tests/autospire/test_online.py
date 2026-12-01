@@ -6,8 +6,9 @@ import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from threading import Event
+from threading import Event, get_ident
 from types import ModuleType, SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -17,8 +18,14 @@ from autospire.history import (
     HistoryView,
     PolicyHistoryEntry,
     PolicyInput,
+    PolicyRequestResourceError,
     PolicyResourceError,
+    SampledAction,
 )
+
+if TYPE_CHECKING:
+    from autospire.config import HistoryArchitecture
+    from autospire.mlx_model.online import _PersistedReadout, _PolicyPreparation
 
 
 @dataclass(frozen=True)
@@ -66,8 +73,10 @@ class _HostPreparation:
     work: int = 3
 
 
-def _policy_input(run_id: str) -> PolicyInput:
-    return PolicyInput(DecisionSnapshot(DecisionRef(run_id, 0), "native", "catalog", "publication", {}, None), HistoryView())
+def _policy_input(run_id: str, revision: int = 0) -> PolicyInput:
+    return PolicyInput(
+        DecisionSnapshot(DecisionRef(run_id, revision), "native", "catalog", "publication", {}, None), HistoryView(),
+    )
 
 
 def _isolated_scheduler(monkeypatch: pytest.MonkeyPatch) -> type:
@@ -80,13 +89,15 @@ def _isolated_scheduler(monkeypatch: pytest.MonkeyPatch) -> type:
         def clear(self) -> None:
             pass
 
+        def metrics(self) -> dict[str, int]:
+            return {}
+
     types = {
         "history": ("CausalCache", "RecurrentPrefix"),
         "inputs": ("PreparedEntityTokens", "SceneRecords"),
-        "policy": ("HostPreparer", "PreparedAction", "SampledAction", "ScenePolicy"),
-        "scene_entity_cache": ("KeyedSceneTokens", "SceneEntityCache", "SceneInput"),
-        "transitions": ("PolicyTrainingStep", "PolicyTransitionFrame", "SettledHistoryTokens", "TransitionContinuity",
-                        "prepare_settled_history"),
+        "policy": ("HostPreparer", "PreparedAction", "ScenePolicy"),
+        "scene_entity_cache": ("SceneEntityCache", "SceneInput"),
+        "transitions": ("PolicyTrainingStep", "PolicyTransitionFrame", "SettledHistoryTokens", "prepare_settled_history"),
     }
     with monkeypatch.context() as patch:
         for name, fields in types.items():
@@ -175,8 +186,8 @@ def test_batch_deadline_is_measured_from_first_ready_request(monkeypatch: pytest
 
 @pytest.mark.parametrize(("costs", "limit", "expected"), [
     ((3,) * 40, 120, (tuple(range(40)),)),
-    ((8, 5, 5, 12, 3, 7), 10, ((0,), (1, 2), (3,), (4, 5))),
-], ids=("forty-light-requests", "heavy-carry-and-oversize"))
+    ((8, 5, 5, 3, 7), 10, ((0,), (1, 2), (3, 4))),
+], ids=("forty-light-requests", "heavy-carry"))
 def test_batch_width_follows_prepared_work(
     monkeypatch: pytest.MonkeyPatch, costs: tuple[int, ...], limit: int, expected: tuple[tuple[int, ...], ...],
 ) -> None:
@@ -203,24 +214,106 @@ def test_batch_width_follows_prepared_work(
     asyncio.run(exercise())
 
 
+def test_over_limit_request_returns_its_slot_without_using_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    scheduler = _isolated_scheduler(monkeypatch)
+    evaluated: list[int] = []
+
+    class Policy(scheduler):
+        def _prepare(self, input_: PolicyInput, previous: object) -> _HostPreparation:
+            return _HostPreparation(work=input_.decision.ref.revision)
+
+        def _evaluate(self, batch: list[_Queued], publish: Callable[[int, _Sample, None], None]) -> None:
+            evaluated.append(batch[0].seed)
+            publish(0, _Sample(batch[0].seed), None)
+
+    async def exercise() -> None:
+        async with Policy(object(), work_limit=10, maximum_in_flight=1, preparation_workers=0) as policy:
+            with pytest.raises(PolicyRequestResourceError, match="rolloutBatchWorkLimit"):
+                await policy.choose(_policy_input("over", 11), 1)
+            assert await asyncio.wait_for(policy.choose(_policy_input("valid", 10), 2), timeout=2) == _Sample(2)
+        assert evaluated == [2]
+
+    asyncio.run(exercise())
+
+
+def test_target_width_flushes_fifo_without_waiting_for_work_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    scheduler = _isolated_scheduler(monkeypatch)
+    evaluated: list[tuple[int, ...]] = []
+
+    class Policy(scheduler):
+        def _prepare(self, input_: PolicyInput, previous: object) -> _HostPreparation:
+            return _HostPreparation()
+
+        def _evaluate(self, batch: list[_Queued], publish: Callable[[int, _Sample, None], None]) -> None:
+            evaluated.append(tuple(item.seed for item in batch))
+            for index, item in enumerate(batch):
+                publish(index, _Sample(item.seed), None)
+
+    async def exercise() -> None:
+        async with Policy(
+            object(), work_limit=100, wait_seconds=60, maximum_in_flight=6, preparation_workers=0,
+            target_width=2,
+        ) as policy:
+            requests = asyncio.gather(*(policy.choose(_policy_input(str(seed)), seed) for seed in range(6)))
+            assert await asyncio.wait_for(requests, timeout=2) == [_Sample(seed) for seed in range(6)]
+        assert evaluated == [(0, 1), (2, 3), (4, 5)]
+        assert policy.metrics()["batch_dispatch_reasons"] == {"target_width": 3}
+
+    asyncio.run(exercise())
+
+
+def test_actor_supply_and_tail_wake_a_partial_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    scheduler = _isolated_scheduler(monkeypatch)
+
+    class Policy(scheduler):
+        def _prepare(self, input_: PolicyInput, previous: object) -> _HostPreparation:
+            return _HostPreparation()
+
+        def _evaluate(self, batch: list[_Queued], publish: Callable[[int, _Sample, None], None]) -> None:
+            assert len(batch) == 1
+            publish(0, _Sample(batch[0].seed), None)
+
+    async def exercise() -> None:
+        async with Policy(object(), wait_seconds=60, target_width=3, preparation_workers=0) as policy:
+            policy.set_producer_count(2)
+            assert await asyncio.wait_for(policy.choose(_policy_input("first"), 1), timeout=2) == _Sample(1)
+            policy.set_producer_count(3)
+            task = asyncio.create_task(policy.choose(_policy_input("last"), 2))
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            assert not task.done()
+            policy.set_producer_count(1)
+            assert await asyncio.wait_for(task, timeout=2) == _Sample(2)
+        assert policy.metrics()["batch_dispatch_reasons"] == {"supply_shortfall": 1, "group_tail": 1}
+
+    asyncio.run(exercise())
+
+
 def test_completed_row_reaches_its_slot_while_batch_is_still_running(monkeypatch: pytest.MonkeyPatch) -> None:
     scheduler = _isolated_scheduler(monkeypatch)
 
     async def exercise() -> None:
         allow_slow = Event()
+        third_prepared = asyncio.Event()
 
         class Policy(scheduler):
             def _prepare(self, input_: PolicyInput, previous: object) -> _HostPreparation:
+                if input_.decision.ref.run_id == "third":
+                    third_prepared.set()
+                    return _HostPreparation(work=6)
                 return _HostPreparation()
 
             def _evaluate(self, batch: list[_Queued], publish: Callable[[int, _Sample, None], None]) -> None:
+                if [item.seed for item in batch] == [3]:
+                    publish(0, _Sample(3), None)
+                    return
                 assert [item.seed for item in batch] == [1, 2]
                 publish(1, _Sample(2), None)
                 if not allow_slow.wait(timeout=5):
                     raise TimeoutError("test did not release slow request")
                 publish(0, _Sample(1), None)
 
-        policy = Policy(object(), work_limit=6, preparation_workers=0, wait_seconds=60)
+        policy = Policy(object(), work_limit=6, maximum_in_flight=2, preparation_workers=0, wait_seconds=60)
         async with policy:
             async with asyncio.TaskGroup() as tasks:
                 slow = tasks.create_task(policy.choose(_policy_input("slow"), 1))
@@ -230,27 +323,248 @@ def test_completed_row_reaches_its_slot_while_batch_is_still_running(monkeypatch
                     assert not slow.done()
                     assert set(policy._cache) == {"ordinary"}
                     policy.finish("ordinary")
+                    third = tasks.create_task(policy.choose(_policy_input("third"), 3))
+                    await asyncio.wait_for(third_prepared.wait(), timeout=2)
+                    assert not slow.done()
                 finally:
                     allow_slow.set()
                 assert await asyncio.wait_for(slow, timeout=2) == _Sample(1)
-                assert set(policy._cache) == {"slow"}
+                assert await asyncio.wait_for(third, timeout=2) == _Sample(3)
+                assert set(policy._cache) == {"slow", "third"}
                 assert policy._early_rows == 1
 
     asyncio.run(exercise())
 
 
+def test_stale_decision_is_rejected_before_host_preparation(monkeypatch: pytest.MonkeyPatch) -> None:
+    scheduler = _isolated_scheduler(monkeypatch)
+    prepared: list[tuple[int, object]] = []
+
+    class Policy(scheduler):
+        def _prepare(self, input_: PolicyInput, previous: object) -> _HostPreparation:
+            prepared.append((input_.decision.ref.revision, previous))
+            return _HostPreparation()
+
+        def _evaluate(self, batch: list[_Queued], publish: Callable[[int, _Sample, None], None]) -> None:
+            publish(0, _Sample(batch[0].seed), None)
+
+    async def exercise() -> None:
+        async with Policy(object(), target_width=1, maximum_in_flight=1, preparation_workers=0) as policy:
+            assert await policy.choose(_policy_input("slot", 2), 1) == _Sample(1)
+            with pytest.raises(ValueError, match="older than the slot's cached revision"):
+                await policy.choose(_policy_input("slot"), 2)
+            assert prepared == [(2, None)]
+            policy.finish("slot")
+            assert await policy.choose(_policy_input("slot"), 3) == _Sample(3)
+            assert prepared == [(2, None), (0, None)]
+
+    asyncio.run(exercise())
+
+
+def test_finished_attempt_cannot_commit_to_retried_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    scheduler = _isolated_scheduler(monkeypatch)
+
+    async def exercise() -> None:
+        loop = asyncio.get_running_loop()
+        old_in_device = asyncio.Event()
+        allow_old = Event()
+        readouts: list[object] = []
+
+        class Policy(scheduler):
+            def _prepare(self, input_: PolicyInput, previous: object) -> _HostPreparation:
+                readouts.append(previous)
+                return _HostPreparation()
+
+            def _evaluate(self, batch: list[_Queued], publish: Callable[[int, _Sample, None], None]) -> None:
+                seed = batch[0].seed
+                if seed == 1:
+                    loop.call_soon_threadsafe(old_in_device.set)
+                    if not allow_old.wait(timeout=5):
+                        raise TimeoutError("test did not release the old attempt")
+                publish(0, _Sample(seed), None)
+
+        async with Policy(object(), wait_seconds=0, maximum_in_flight=1, preparation_workers=0) as policy:
+            async with asyncio.TaskGroup() as tasks:
+                late = tasks.create_task(policy.choose(_policy_input("slot"), 1))
+                try:
+                    await asyncio.wait_for(old_in_device.wait(), timeout=2)
+                    policy.finish("slot")
+                    retry = tasks.create_task(policy.choose(_policy_input("slot"), 2))
+                    await asyncio.sleep(0)
+                finally:
+                    allow_old.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(late, timeout=2)
+                assert await asyncio.wait_for(retry, timeout=2) == _Sample(2)
+                assert readouts == [None, None]
+                assert policy.metrics()["count"] == 1
+
+    asyncio.run(exercise())
+
+
+def test_ready_inference_precedes_waiting_training_on_the_same_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    scheduler = _isolated_scheduler(monkeypatch)
+
+    async def exercise() -> None:
+        loop = asyncio.get_running_loop()
+        first_in_device = asyncio.Event()
+        allow_first = Event()
+        operations: list[tuple[int, int]] = []
+
+        class Policy(scheduler):
+            def _prepare(self, input_: PolicyInput, previous: object) -> _HostPreparation:
+                return _HostPreparation()
+
+            def _evaluate(self, batch: list[_Queued], publish: Callable[[int, _Sample, None], None]) -> None:
+                seed = batch[0].seed
+                operations.append((seed, get_ident()))
+                if seed == 1:
+                    loop.call_soon_threadsafe(first_in_device.set)
+                    if not allow_first.wait(timeout=5):
+                        raise TimeoutError("test did not release first inference")
+                publish(0, _Sample(seed), None)
+
+        def train() -> str:
+            operations.append((3, get_ident()))
+            return "trained"
+
+        async with Policy(
+            object(), wait_seconds=0, target_width=1, preparation_workers=0, debug_validation=True,
+        ) as policy:
+            async with asyncio.TaskGroup() as tasks:
+                first = tasks.create_task(policy.choose(_policy_input("first"), 1))
+                try:
+                    await asyncio.wait_for(first_in_device.wait(), timeout=2)
+                    training = tasks.create_task(policy.run_training_packet(train))
+                    await asyncio.sleep(0)
+                    second = tasks.create_task(policy.choose(_policy_input("second"), 2))
+                    await asyncio.sleep(0)
+                finally:
+                    allow_first.set()
+                assert await asyncio.wait_for(first, timeout=2) == _Sample(1)
+                assert await asyncio.wait_for(second, timeout=2) == _Sample(2)
+                assert await asyncio.wait_for(training, timeout=2) == "trained"
+        assert [operation for operation, _ in operations] == [1, 2, 3]
+        assert len({device for _, device in operations}) == 1
+        trace = policy.metrics()["device_dispatch_trace"]
+        assert [packet["kind"] for packet in trace] == ["inference", "inference", "training"]
+        assert trace[0]["width"] == trace[1]["width"] == 1
+        for packet in trace:
+            assert packet["ready_monotonic_s"] <= packet["start_monotonic_s"] <= packet["end_monotonic_s"]
+        assert trace[2]["ready_monotonic_s"] <= trace[1]["start_monotonic_s"]
+        assert trace[1]["end_monotonic_s"] <= trace[2]["start_monotonic_s"]
+
+    asyncio.run(exercise())
+
+
+def test_repeated_cancellation_waits_for_started_training_packet(monkeypatch: pytest.MonkeyPatch) -> None:
+    scheduler = _isolated_scheduler(monkeypatch)
+
+    async def exercise() -> None:
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        allow_finish = Event()
+        completed: list[bool] = []
+
+        def train() -> None:
+            loop.call_soon_threadsafe(entered.set)
+            if not allow_finish.wait(timeout=5):
+                raise TimeoutError("test did not release training")
+            completed.append(True)
+
+        async with scheduler(object(), preparation_workers=0) as policy:
+            packet = asyncio.create_task(policy.run_training_packet(train))
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=2)
+                packet.cancel("first cancellation")
+                await asyncio.sleep(0)
+                packet.cancel("second cancellation")
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                assert not packet.done()
+                assert not completed
+            finally:
+                allow_finish.set()
+            with pytest.raises(asyncio.CancelledError, match="first cancellation"):
+                await asyncio.wait_for(packet, timeout=2)
+            assert completed == [True]
+            assert await policy.run_training_packet(lambda: "next packet") == "next packet"
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.metal
-def test_scene_cache_reuses_rows_and_samples_over_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("architecture", ["gru", "transformer"])
+def test_online_causal_state_extends_only_the_settled_suffix(architecture: HistoryArchitecture) -> None:
+    import mlx.core as mx
+
+    from autospire.actions import ActionRoot, ActionSpace, CompleteAction
+    from autospire.config import ModelConfig
+    from autospire.mlx_model.inputs import EntityVocabulary, known
+    from autospire.mlx_model.online import OnlinePolicy
+    from autospire.mlx_model.policy import ScenePolicy
+
+    vocabulary = EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "a" * 64)
+    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 4, 1, 1, 1, history_architecture=architecture))
+    mx.eval(model.parameters())
+    action = CompleteAction("leave", scope="room")
+    actions = ActionSpace([ActionRoot(action=action), ActionRoot(action=CompleteAction("end_turn"))])
+    decisions = tuple(
+        DecisionSnapshot(
+            DecisionRef("slot", revision), f"native-{revision}", "catalog", "publication",
+            {"player": {"hp": known(30 - revision)}, "scene": {"type": "map"}}, actions,
+        )
+        for revision in range(4)
+    )
+    history: HistoryView[PolicyHistoryEntry] = HistoryView()
+    inputs = [PolicyInput(decisions[0], history)]
+    for before, after in zip(decisions, decisions[1:]):
+        history = history.with_entry(PolicyHistoryEntry(
+            before.ref, before.observation, action, actions, after.ref, after.observation,
+        ))
+        inputs.append(PolicyInput(after, history))
+
+    class Policy(OnlinePolicy):
+        prepared_history_lengths: list[int]
+
+        def _prepare(self, input: PolicyInput, previous: _PersistedReadout | None) -> _PolicyPreparation:
+            prepared = super()._prepare(input, previous)
+            self.prepared_history_lengths.append(len(prepared.history))
+            return prepared
+
+    async def exercise() -> None:
+        async with (
+            Policy(model, target_width=1, preparation_workers=0, debug_validation=True) as incremental,
+            OnlinePolicy(model, target_width=1, preparation_workers=0, debug_validation=True) as replay,
+        ):
+            incremental.prepared_history_lengths = []
+            for input_ in (inputs[0], inputs[2], inputs[3]):
+                result = await incremental.choose(input_, 13)
+                reference = await replay.choose(input_, 13)
+                replay.finish("slot")
+                assert result.action == reference.action
+                assert result.log_probability == pytest.approx(reference.log_probability, abs=1e-6)
+            assert incremental.prepared_history_lengths == [0, 2, 1]
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.metal
+@pytest.mark.parametrize("oversized_scene_key", [False, True])
+def test_scene_cache_reuses_rows_and_samples_over_budget(
+    monkeypatch: pytest.MonkeyPatch, oversized_scene_key: bool,
+) -> None:
     from collections.abc import Sequence
 
     import mlx.core as mx
 
     from autospire.actions import ActionRoot, ActionSpace, CompleteAction
     from autospire.config import ModelConfig
-    from autospire.json_types import json_object
+    from autospire.json_types import JSONObject, json_object
+    from autospire.mlx_model import inputs as model_inputs
     from autospire.mlx_model.inputs import EntityVocabulary, known
     from autospire.mlx_model.online import OnlinePolicy
-    from autospire.mlx_model.policy import Decision, SampledAction, ScenePolicy
+    from autospire.mlx_model.policy import Decision, ScenePolicy
 
     vocabulary = EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "a" * 64)
     model = ScenePolicy(vocabulary, ModelConfig(16, 2, 4, 1, 1, 1, history_architecture="gru"))
@@ -285,7 +599,16 @@ def test_scene_cache_reuses_rows_and_samples_over_budget(monkeypatch: pytest.Mon
             assert prepared.work == 9 + 9 * 9 // 32 + 3 + 2
             expected = [await baseline.choose(item, seed) for seed, item in enumerate(inputs)]
 
-        # The first key is oversized. A later player row fits the remaining key and vector budgets.
+        if oversized_scene_key:
+            content_key = model_inputs._token_content_key
+
+            def key_with_oversized_scene(parts: list[tuple[str, str | None, JSONObject]]) -> bytes:
+                key = content_key(parts)
+                return key * 3 if parts[0][0] == "scene" else key
+
+            monkeypatch.setattr(model_inputs, "_token_content_key", key_with_oversized_scene)
+
+        # One vector fits. When the first key exceeds the budget, the later player row is admitted.
         async with OnlinePolicy(model, wait_seconds=0, preparation_workers=0, scene_cache_bytes=128) as cached:
             with monkeypatch.context() as patch:
                 patch.setattr(model, "sample_batch", failed_sample)
@@ -295,11 +618,15 @@ def test_scene_cache_reuses_rows_and_samples_over_budget(monkeypatch: pytest.Mon
             assert failed["resident"] == 0
 
             actual = [await cached.choose(item, seed) for seed, item in enumerate(inputs)]
+            assert all(item.scene_keys is None for item in expected)
+            assert actual[0].scene_keys is not None and actual[0].scene_keys == actual[1].scene_keys
+            assert actual[2].scene_keys is not None and actual[2].scene_keys != actual[0].scene_keys
             stats = json_object(cached.metrics()["scene_entity_cache"], "scene entity cache")
             assert stats["resident"] == 1
             assert stats["vector_bytes"] == 64
+            assert stats["key_bytes"] == 32
             assert stats["requested"] == 6
-            assert stats["encoded"] == 5
+            assert stats["encoded"] == (5 if oversized_scene_key else 4)
             assert [item.action for item in actual] == [item.action for item in expected]
             assert [item.log_probability for item in actual] == pytest.approx(
                 [item.log_probability for item in expected], abs=1e-6,
@@ -419,24 +746,19 @@ def test_finished_run_does_not_remain_referenced_by_idle_scheduler(workers: int)
 
 
 @pytest.mark.metal
-def test_finite_rows_complete_before_suffix_and_keep_their_own_sampling_stream(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from collections.abc import Sequence
-
+def test_finite_and_composed_rows_keep_their_own_sampling_stream() -> None:
     import mlx.core as mx
 
     from autospire.actions import (
         PENDING_CARDS,
         ActionRoot,
         ActionSpace,
-        ActionToken,
         CardSelection,
         CompleteAction,
     )
     from autospire.config import ModelConfig
     from autospire.mlx_model.inputs import EntityVocabulary, SceneRecords
-    from autospire.mlx_model.policy import Decision, SampledAction, ScenePolicy
+    from autospire.mlx_model.policy import ScenePolicy
 
     mx.random.seed(108)
     vocabulary = EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "b" * 64)
@@ -458,13 +780,6 @@ def test_finite_rows_complete_before_suffix_and_keep_their_own_sampling_stream(
     seeds = (201, 17, 1052, 208)
     independent = [model.sample_batch([row], [seed])[0] for row, seed in zip(decisions, seeds, strict=True)]
     delivered: list[tuple[int, SampledAction]] = []
-    suffix = model._suffix
-
-    def score(row: Decision, prefix: Sequence[ActionToken], options: Sequence[ActionToken]) -> mx.array:
-        assert [index for index, _ in delivered[:2]] == [1, 3]
-        return suffix(row, prefix, options)
-
-    monkeypatch.setattr(model, "_suffix", score)
     actual = model.sample_batch(decisions, seeds, on_sample=lambda index, data: delivered.append((index, data)))
     assert actual == independent
     assert sorted(delivered) == list(enumerate(actual))

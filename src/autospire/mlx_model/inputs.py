@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from hashlib import sha256
 from math import asinh, isfinite
@@ -21,6 +21,7 @@ from .row_dedup import HostPreparationBackend, first_unique_rows, require_numba
 
 if TYPE_CHECKING:
     from autospire.actions import ActionToken
+    from autospire.typed_publication import ProjectedEntityColumns, PublicColumnBlock
 
 
 class ModelInputError(ValueError):
@@ -144,16 +145,36 @@ def _value_for_model(value: JSONValue) -> JSONValue:
 
 
 @dataclass(frozen=True, slots=True)
+class MapNodeColumnSource:
+    layout: bytes
+    ordinal: int
+    visited: bool
+
+    def key(self) -> bytes:
+        return b"\x00map-node\x00" + self.layout + pack("<I?", self.ordinal, self.visited)
+
+
+@dataclass(frozen=True, slots=True)
+class EntityColumnSource:
+    block: PublicColumnBlock
+    content: bytes
+
+    def key(self) -> bytes:
+        return self.content
+
+
+@dataclass(frozen=True, slots=True)
 class EntityRecord:
     """A published record whose fields and nested values are read-only."""
 
     kind: str
     fields: JSONObject
+    column_source: MapNodeColumnSource | EntityColumnSource | None = field(default=None, compare=False, repr=False)
 
     @property
     def model_content(self) -> EntityRecord:
         fields = _fields_for_model(self.fields, self.kind)
-        return self if fields is self.fields else EntityRecord(self.kind, fields)
+        return self if fields is self.fields else replace(self, fields=fields)
 
     @property
     def primary_definition_id(self) -> str | None:
@@ -184,6 +205,7 @@ class SceneEntity:
     record: EntityRecord
     owner: EntityAddress | None = None
     native_reference: str | None = None
+    card_group_identity: bytes | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,10 +219,22 @@ class SceneRelation:
 class TokenComponent:
     record: EntityRecord
     role: str | None
+    scene_row: bool = field(compare=False, repr=False)
 
-    def __init__(self, record: EntityRecord, role: str | None = None) -> None:
+    def __init__(self, record: EntityRecord, role: str | None = None, *, scene_row: bool = False) -> None:
         object.__setattr__(self, "record", record.model_content)
         object.__setattr__(self, "role", role)
+        object.__setattr__(self, "scene_row", scene_row)
+
+    def scene_key(self) -> bytes:
+        if (source := self.record.column_source) is not None:
+            return source.key()
+        return _token_content_key([(self.record.kind, None, self.record.fields)])
+
+
+def _token_content_key(parts: list[tuple[str, str | None, JSONObject]]) -> bytes:
+    encoded = json.dumps(parts, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return sha256(encoded.encode()).digest()
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -216,10 +250,15 @@ class ModelToken:
 
     def content_key(self) -> bytes:
         """Key the same projected records that field preparation consumes."""
-        return json.dumps(
-            [(part.record.kind, part.role, part.record.fields) for part in self.components],
-            sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
-        ).encode("utf-8")
+        return _token_content_key([(part.record.kind, part.role, part.record.fields) for part in self.components])
+
+
+@dataclass(frozen=True, slots=True)
+class KeyedSceneTokens:
+    """Ordered entity keys and projections for materializing missing scene rows."""
+
+    tokens: tuple[EntityRecord | ModelToken, ...]
+    keys: tuple[bytes, ...]
 
 
 @dataclass(frozen=True, slots=True, weakref_slot=True)
@@ -231,18 +270,22 @@ class SceneRecords:
     known_collections: frozenset[str]
     _bindings: dict[str, EntityAddress] = field(repr=False)
     _positions: dict[EntityAddress, int] = field(repr=False)
-    prepared_columns: PreparedSceneColumns | None = field(default=None, compare=False, repr=False)
+    public_columns: tuple[PublicColumnBlock, ...] = field(default=(), compare=False, repr=False)
 
     @classmethod
-    def from_observation(cls, observation: JSONObject) -> SceneRecords:
+    def from_observation(
+        cls, observation: JSONObject, *, map_columns: tuple[bytes, frozenset[int]] | None = None,
+    ) -> SceneRecords:
         """Index a projected, read-only observation with resolved shared assets."""
         player = _object(observation.get("player"), "the canonical player record")
         scene = _object(observation.get("scene"), "the canonical scene record")
-        return cls.from_sections(player, scene, observation.get("card_refs"), observation.get("inspections"))
+        return cls.from_sections(player, scene, observation.get("card_refs"), observation.get("inspections"),
+                                 map_columns=map_columns)
 
     @classmethod
     def from_sections(
         cls, player: JSONObject, scene: JSONObject, card_refs: JSONValue, inspections: JSONValue,
+        *, map_columns: tuple[bytes, frozenset[int]] | None = None,
     ) -> SceneRecords:
         """Index the model sections without constructing a public observation envelope."""
         scene_type = _string(scene.get("type"))
@@ -252,17 +295,20 @@ class SceneRecords:
         layout.scene_header(scene)
         layout.player(player)
         layout.battle(scene.get("battle"))
-        layout.add_map(scene.get("map"))
+        layout.add_map(scene.get("map"), columns=map_columns)
         layout.scene_rows(scene_type, scene, card_refs)
         layout.append_rows("inspections", "inspection", inspections)
         return layout.finish(scene_type, scene.get("map"), scene.get("slots"))
 
     def entity(self, referenced_by: str) -> SceneEntity:
+        return self.entities[self._reference_position(referenced_by)]
+
+    def _reference_position(self, referenced_by: str) -> int:
         address = self._bindings.get(referenced_by)
         position = self._positions.get(address) if address is not None else None
         if position is None:
             raise ModelInputError(f"Unresolved scene reference {referenced_by!r}")
-        return self.entities[position]
+        return position
 
     def entity_at(self, address: EntityAddress) -> SceneEntity | None:
         position = self.position(address)
@@ -273,6 +319,14 @@ class SceneRecords:
 
     def feature(self, entity: SceneEntity) -> ModelToken:
         return ModelToken(entity.record)
+
+    def keyed_features(self) -> Iterator[tuple[bytes, EntityRecord | ModelToken]]:
+        for entity in self.entities:
+            if (source := entity.record.column_source) is not None:
+                yield source.key(), entity.record
+            else:
+                token = self.feature(entity)
+                yield token.components[0].scene_key(), token
 
     @property
     def tokens(self) -> tuple[ModelToken, ...]:
@@ -294,11 +348,16 @@ class SceneRecords:
 
 
 class SceneRecordBuilder:
-    def __init__(self) -> None:
+    def __init__(
+        self, inventory_columns: Mapping[str, ProjectedEntityColumns] | None = None, *,
+        card_group_identities: Mapping[str, tuple[bytes, ...]] | None = None,
+    ) -> None:
         self.rows: list[SceneEntity] = []
         self.bindings: dict[str, EntityAddress] = {}
         self.known: set[str] = set()
         self.card_memberships: dict[EntityAddress, str] = {}
+        self.inventory_columns = inventory_columns if inventory_columns is not None else {}
+        self.card_group_identities = card_group_identities if card_group_identities is not None else {}
 
     def scene_header(self, scene: JSONObject) -> None:
         self.singleton("scene", scene, (
@@ -308,7 +367,7 @@ class SceneRecordBuilder:
     def player(self, player: JSONObject) -> None:
         self.singleton("player", player, ("combat", "deck", "relics", "potions", "powers"))
         self.append_rows("player.powers", "power", player.get("powers"), EntityAddress("player", 0))
-        self.append_rows("inventory.relics", "relic", player.get("relics"))
+        self.append_rows("inventory.relics", "relic", player.get("relics"), columns=self.inventory_columns.get("relics"))
         self.potions(player)
         self.card_collection("deck", player.get("deck"))
         combat = public_value(player.get("combat"))
@@ -319,7 +378,7 @@ class SceneRecordBuilder:
             for zone in ("draw", "discard", "exhaust"):
                 self.card_collection(zone, combat.get(zone))
             self.creatures("pets", "pet", combat.get("pets"))
-            self.append_rows("orbs", "orb", combat.get("orbs"))
+            self.append_rows("orbs", "orb", combat.get("orbs"), columns=self.inventory_columns.get("orbs"))
 
     def battle(self, source: JSONValue) -> None:
         battle = public_value(source)
@@ -360,6 +419,8 @@ class SceneRecordBuilder:
     def append(
         self, collection: str, index: int, kind: str, record: JSONObject, *,
         excluding: tuple[str, ...] = (), owner: EntityAddress | None = None,
+        column_source: MapNodeColumnSource | EntityColumnSource | None = None,
+        card_group_identity: bytes | None = None,
     ) -> None:
         address = EntityAddress(collection, index)
         reference = _string(record.get("key"))
@@ -374,14 +435,17 @@ class SceneRecordBuilder:
                 child = record.get(name)
                 if isinstance(child, dict) and "state" in child:
                     fields[name] = {"state": child["state"]}
-        self.rows.append(SceneEntity(address, EntityRecord(kind, fields), owner, reference))
+        self.rows.append(SceneEntity(
+            address, EntityRecord(kind, fields, column_source), owner, reference, card_group_identity,
+        ))
 
     def singleton(self, collection: str, fields: JSONObject, excluding: tuple[str, ...] = ()) -> None:
         self.known.add(collection)
         self.append(collection, 0, collection, fields, excluding=excluding)
 
     def append_rows(
-        self, collection: str, kind: str, source: JSONValue, owner: EntityAddress | None = None,
+        self, collection: str, kind: str, source: JSONValue, owner: EntityAddress | None = None, *,
+        columns: ProjectedEntityColumns | None = None,
     ) -> None:
         values = public_value(source)
         if not isinstance(values, list):
@@ -391,7 +455,20 @@ class SceneRecordBuilder:
             record = _object(value, f"an object in {collection}[{index}]")
             if kind == "card" and "zone" not in record:
                 record = {**record, "zone": collection}
-            self.append(collection, index, kind, record, owner=owner)
+            column_source = self.inventory_source(columns, index, kind, record) if columns is not None else None
+            self.append(collection, index, kind, record, owner=owner, column_source=column_source)
+
+    @staticmethod
+    def inventory_source(
+        columns: ProjectedEntityColumns, index: int, kind: str, record: JSONObject,
+    ) -> EntityColumnSource:
+        # Inventory fields have no scene links. Cache the ordinary model content key
+        # so unchanged rows remain reusable when another row in the asset changes.
+        location = index, kind
+        key = columns.model_keys.get(location)
+        if key is None:
+            key = columns.model_keys.setdefault(location, _token_content_key([(kind, None, _fields_for_model(record, kind))]))
+        return EntityColumnSource(columns.block, key)
 
     def creatures(self, collection: str, kind: str, source: JSONValue) -> None:
         values = public_value(source)
@@ -446,13 +523,15 @@ class SceneRecordBuilder:
         if isinstance(sequence, dict) and "kind" in sequence:
             summary["sequence_kind"] = sequence["kind"]
         self.singleton(zone + ".order", summary)
+        identities = self.card_group_identities.get(zone)
         for index, value in enumerate(groups):
             fields = {**_object(value, f"a card group in {zone}[{index}]"), "zone": zone}
             if display_positions is not None:
                 fields["display_positions"] = display_positions.get(index, [])
             if sequence_positions is not None:
                 fields["sequence_positions"] = sequence_positions.get(index, [])
-            self.append(zone, index, "card_group", fields)
+            self.append(zone, index, "card_group", fields,
+                        card_group_identity=identities[index] if identities is not None else None)
 
     def card_uses(self, collection: str, source: JSONValue) -> None:
         values = public_value(source)
@@ -504,7 +583,8 @@ class SceneRecordBuilder:
                     collect(value[key])
 
         for row in self.rows:
-            collect(row.record.fields)
+            if not isinstance(row.record.column_source, MapNodeColumnSource):
+                collect(row.record.fields)
         for index, card in enumerate(nested):
             self.append("scene.inline_cards", index, "card", card)
 
@@ -513,6 +593,10 @@ class SceneRecordBuilder:
         shelf_positions = resolver.shelf_positions(shop_slots)
         result: list[SceneEntity] = []
         for row in self.rows:
+            if isinstance(row.record.column_source, MapNodeColumnSource):
+                # Canonical typed map nodes contain only layout facts and their visit flag.
+                result.append(row)
+                continue
             key = self.card_memberships.get(row.address)
             if key is not None:
                 card = resolver.target(key, "card")
@@ -524,11 +608,11 @@ class SceneRecordBuilder:
             if row.address in shelf_positions:
                 fields = {**fields, "shelf_position": shelf_positions[row.address]}
             if fields is not row.record.fields:
-                row = SceneEntity(row.address, EntityRecord(row.record.kind, fields), row.owner, row.native_reference)
+                row = replace(row, record=replace(row.record, fields=fields), card_group_identity=None)
             result.append(row)
         return tuple(result)
 
-    def add_map(self, source: JSONValue) -> None:
+    def add_map(self, source: JSONValue, *, columns: tuple[bytes, frozenset[int]] | None = None) -> None:
         public = public_value(source)
         if not isinstance(public, dict):
             return
@@ -542,11 +626,16 @@ class SceneRecordBuilder:
             node = dict(_object(value, "a positioned map node"))
             if "position" not in node:
                 raise ModelInputError("Expected a positioned map node")
-            if isinstance(visits, list):
+            column_source = None
+            if columns is not None:
+                layout, visited = columns
+                column_source = MapNodeColumnSource(layout, index, index in visited)
+                node["visited"] = known(column_source.visited)
+            elif isinstance(visits, list):
                 node["visited"] = known(node["position"] in visits)
             elif "visited" in public:
                 node["visited"] = public["visited"]
-            self.append("map.nodes", index, "map_node", node)
+            self.append("map.nodes", index, "map_node", node, column_source=column_source)
 
     def potions(self, player: JSONObject) -> None:
         potions = public_value(player.get("potions"))
@@ -555,15 +644,18 @@ class SceneRecordBuilder:
         occupied: set[int] = set()
         capacity = _integer(public_value(player.get("max_potion_count")))
         verified_slots = capacity is not None and capacity >= 0
+        columns = self.inventory_columns.get("potions")
         for index, value in enumerate(potions):
             record = _object(value, "a potion record")
             position = _integer(public_value(record.get("position")))
             if position is not None and capacity is not None and 0 <= position < capacity and position not in occupied:
                 occupied.add(position)
-                self.append("inventory.potion_slots", position, "potion_slot", record)
+                collection, address, kind = "inventory.potion_slots", position, "potion_slot"
             else:
                 verified_slots = False
-                self.append("inventory.potions", index, "potion", record)
+                collection, address, kind = "inventory.potions", index, "potion"
+            column_source = self.inventory_source(columns, index, kind, record) if columns is not None else None
+            self.append(collection, address, kind, record, column_source=column_source)
         if capacity is not None and verified_slots:
             self.known.add("inventory.potion_slots")
             for index in range(capacity):
@@ -742,35 +834,45 @@ class ModelActionToken:
     reference_role: int | None = None
 
 
-def action_feature(token: ActionToken, scene: SceneRecords, ordinal: int | None = None) -> ModelActionToken:
+def _action_fields(token: ActionToken) -> JSONObject:
     fields = token.json
     fields.pop("key", None)
-    if ordinal is not None:
-        fields["selection_ordinal"] = ordinal
-    action = TokenComponent(EntityRecord("action_token", fields))
-    entity: SceneEntity | None = None
-    role = token.role if token.kind == "object" else token.kind
+    return fields
+
+
+def _action_reference(token: ActionToken, scene: SceneRecords) -> tuple[int | None, str | None]:
     if token.kind == "object":
         if token.key is None:
             raise ModelInputError("An object action requires a scene reference")
-        entity = scene.entity(token.key)
-    elif token.kind == "map_position":
-        entity = next((row for row in scene.entities if row.address.collection == "map.nodes"
-                       and _integer(_member(row.record.fields.get("position"), "row")) == token.row
-                       and _integer(_member(row.record.fields.get("position"), "col")) == token.col), None)
-        if entity is None:
-            raise ModelInputError(f"Unresolved map node ({token.row}, {token.col})")
-    elif token.kind == "crystal_cell":
-        entity = next((row for row in scene.entities if row.address.collection == "scene.cells"
-                       and _integer(row.record.fields.get("x")) == token.x
-                       and _integer(row.record.fields.get("y")) == token.y), None)
-        if entity is None:
-            raise ModelInputError(f"Unresolved crystal cell ({token.x}, {token.y})")
-    if entity is None:
+        return scene._reference_position(token.key), token.role
+    if token.kind == "map_position":
+        for index, row in enumerate(scene.entities):
+            if (row.address.collection == "map.nodes"
+                and _integer(_member(row.record.fields.get("position"), "row")) == token.row
+                and _integer(_member(row.record.fields.get("position"), "col")) == token.col):
+                return index, token.kind
+        raise ModelInputError(f"Unresolved map node ({token.row}, {token.col})")
+    if token.kind == "crystal_cell":
+        for index, row in enumerate(scene.entities):
+            if (row.address.collection == "scene.cells"
+                and _integer(row.record.fields.get("x")) == token.x
+                and _integer(row.record.fields.get("y")) == token.y):
+                return index, token.kind
+        raise ModelInputError(f"Unresolved crystal cell ({token.x}, {token.y})")
+    return None, None
+
+
+def action_feature(token: ActionToken, scene: SceneRecords, ordinal: int | None = None) -> ModelActionToken:
+    fields = _action_fields(token)
+    if ordinal is not None:
+        fields["selection_ordinal"] = ordinal
+    action = TokenComponent(EntityRecord("action_token", fields))
+    position, role = _action_reference(token, scene)
+    if position is None:
         return ModelActionToken(ModelToken(components=(action,)), None)
-    components = (action, TokenComponent(entity.record, role))
+    components = (action, TokenComponent(scene.entities[position].record, role, scene_row=True))
     role_index = _ACTION_ROLES.index(role) if role in _ACTION_ROLES else None
-    return ModelActionToken(ModelToken(components=components), scene.position(entity.address), role_index)
+    return ModelActionToken(ModelToken(components=components), position, role_index)
 
 
 def complete_action_features(
@@ -1027,6 +1129,7 @@ FIELD_NAMES = (
     "category", "definition", "role", "value",
 )
 _NUMERIC_COLUMNS = frozenset({3, 7})
+_ROLE_COLUMN = FIELD_NAMES.index("role")
 _NUMERIC_BOUND = float(np.finfo(np.float32).max)
 _FIELD_STATE_MARKERS = ("unknown", "not_provided", "not_applicable")
 type _Column = NDArray[np.int32] | NDArray[np.float32]
@@ -1225,6 +1328,18 @@ def _counts(values: Sequence[float]) -> NDArray[np.float32]:
     return result
 
 
+def _routed_rows(
+    offsets: NDArray[np.intp], components: NDArray[np.intp],
+) -> tuple[NDArray[np.intp], NDArray[np.intp]]:
+    """Gather the variable-length row spans of components in output order."""
+    starts = offsets[components]
+    lengths = offsets[components + 1] - starts
+    output_starts = np.cumsum(lengths, dtype=np.intp) - lengths
+    rows = np.repeat(starts - output_starts, lengths)
+    rows += np.arange(len(rows), dtype=np.intp)
+    return rows, lengths
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class PreparedRecordColumns:
     columns: tuple[_Column, ...]
@@ -1289,7 +1404,6 @@ class PreparedEntityTokens:
 class PreparedTokenSource:
     tokens: PreparedEntityTokens
     index: int
-    key: bytes | None = None
 
     @property
     def record_count(self) -> int:
@@ -1297,14 +1411,6 @@ class PreparedTokenSource:
             return self.tokens.record_count
         owners = self.tokens.field_owners
         return int(owners.searchsorted(self.index + 1) - owners.searchsorted(self.index))
-
-
-@dataclass(frozen=True, slots=True)
-class PreparedSceneColumns:
-    """Wire-validated sources in one vocabulary, bound to one public scene."""
-
-    vocabulary_id: str
-    by_position: Mapping[int, PreparedTokenSource]
 
 
 def _prepared_token_bounds(prepared: PreparedEntityTokens, start: int, end: int) -> tuple[slice, slice, slice]:
@@ -1319,7 +1425,7 @@ def _prepared_token_bounds(prepared: PreparedEntityTokens, start: int, end: int)
 def prepared_token_key(tokens: PreparedEntityTokens, index: int) -> bytes:
     """Identify one token's numeric input independently of its position or enclosing asset."""
     fields, components, tags = _prepared_token_bounds(tokens, index, index + 1)
-    prefix = b"\x00native-entity-v1\x00"
+    prefix = b"\x00prepared-entity-v1\x00"
     digest = sha256(prefix)
     digest.update(tokens.vocabulary_id.encode("ascii"))
     digest.update(pack("<III", fields.stop - fields.start, components.stop - components.start, tags.stop - tags.start))
@@ -1378,6 +1484,21 @@ def _copy_rows[T: (np.int32, np.float32, np.bool_)](array: NDArray[T], selection
     result = array[selection].copy()
     result.setflags(write=False)
     return result
+
+
+def copy_prepared_token_prefix(prepared: PreparedEntityTokens, count: int) -> PreparedEntityTokens:
+    """Keep a packed action prefix independently of the rest of its settled history."""
+    fields, components, tags = _prepared_token_bounds(prepared, 0, count)
+    records = PreparedRecordColumns(
+        tuple(_copy_rows(column, fields) for column in prepared.records.columns),
+        _copy_rows(prepared.records.present, fields),
+    )
+    return PreparedEntityTokens(
+        prepared.vocabulary_id, records, _copy_rows(prepared.field_owners, fields),
+        _copy_rows(prepared.field_counts, slice(count)), _copy_rows(prepared.tag_rows, tags),
+        _copy_rows(prepared.tag_components, tags), _copy_rows(prepared.tag_counts, components),
+        _copy_rows(prepared.tagged_token_positions, components),
+    )
 
 
 def split_prepared_tokens(
@@ -1509,6 +1630,142 @@ class EntityTokenPreparation:
             _indices(field_owners), _counts(field_counts), _indices(tag_rows), _indices(tag_components),
             _counts(tag_counts), _indices(tagged_token_positions),
         )
+
+    def prepare_actions(
+        self, tokens: Sequence[ActionToken], scene: SceneRecords,
+        *, scene_source: Callable[[int], PreparedTokenSource | None] | None = None,
+    ) -> tuple[PreparedEntityTokens, tuple[int | None, ...]]:
+        """Prepare distinct action and scene components, then route them to candidates."""
+        if len(tokens) < 2 and (scene_source is None or not tokens):
+            features = [action_feature(token, scene) for token in tokens]
+            return self.prepare([feature.token for feature in features]), tuple(
+                feature.scene_position for feature in features
+            )
+
+        facts: dict[tuple[object, ...], int] = {}
+        references: dict[tuple[int, str | None], int] = {}
+        parts: list[TokenComponent] = []
+        borrowed: list[tuple[int, PreparedEntityTokens]] = []
+        component_rows: list[int] = []
+        component_owners: list[int] = []
+        scene_positions: list[int | None] = []
+        for candidate, token in enumerate(tokens):
+            fields = _action_fields(token)
+            # The map destination is the only nested value in the action facts.
+            fact = tuple((name, tuple(value.items()) if isinstance(value, dict) else value)
+                         for name, value in fields.items())
+            fact_row = facts.get(fact)
+            if fact_row is None:
+                facts[fact] = fact_row = len(parts) + len(borrowed)
+                parts.append(TokenComponent(EntityRecord("action_token", fields)))
+            component_rows.append(fact_row)
+            component_owners.append(candidate)
+
+            position, role = _action_reference(token, scene)
+            scene_positions.append(position)
+            if position is not None:
+                reference = (position, role)
+                reference_row = references.get(reference)
+                if reference_row is None:
+                    references[reference] = reference_row = len(parts) + len(borrowed)
+                    source = scene_source(position) if scene_source is not None else None
+                    if source is None:
+                        parts.append(TokenComponent(scene.entities[position].record, role))
+                    else:
+                        row = _prepared_token_slice(source.tokens, source.index, source.index + 1)
+                        borrowed.append((reference_row, self._with_role(row, role) if role is not None else row))
+                component_rows.append(reference_row)
+                component_owners.append(candidate)
+
+        if not borrowed and len(parts) == len(component_rows):
+            ordered = iter(parts)
+            candidates = [
+                ModelToken(components=(next(ordered),) if position is None else (next(ordered), next(ordered)))
+                for position in scene_positions
+            ]
+            return self.prepare(candidates), tuple(scene_positions)
+
+        packed = self.prepare([ModelToken(components=(part,)) for part in parts])
+        rows = np.asarray(component_rows, dtype=np.intp)
+        if borrowed:
+            # The fresh rows were batched together. Route borrowed positions to the appended rows.
+            borrowed_positions, borrowed_rows = zip(*borrowed, strict=True)
+            fresh_positions = np.ones(len(parts) + len(borrowed), dtype=np.bool_)
+            fresh_positions[list(borrowed_positions)] = False
+            packed_positions = np.empty(len(fresh_positions), dtype=np.intp)
+            packed_positions[fresh_positions] = np.arange(len(parts))
+            packed_positions[~fresh_positions] = np.arange(len(parts), len(fresh_positions))
+            rows = packed_positions[rows]
+            combined = self._combine((packed, *borrowed_rows))
+            assert combined is not None
+            packed = combined.tokens
+        owners = np.asarray(component_owners, dtype=np.int32)
+        edges = np.arange(packed.count + 1, dtype=np.intp)
+        field_rows, field_lengths = _routed_rows(packed.field_owners.searchsorted(edges), rows)
+        field_owners = _indices(np.repeat(owners, field_lengths))
+        field_counts = _counts(np.bincount(owners, weights=field_lengths, minlength=len(tokens)))
+        packed = replace(packed, records=packed.records.select(field_rows),
+                         field_owners=field_owners, field_counts=field_counts)
+
+        if len(packed.tag_rows):
+            # Each source token holds one component, so it has at most one tag group.
+            tag_groups = packed.tagged_token_positions.searchsorted(edges)
+            tag_rows, tag_lengths = _routed_rows(packed.tag_components.searchsorted(tag_groups), rows)
+            tagged = tag_lengths != 0
+            tag_counts = tag_lengths[tagged]
+            tag_components = np.repeat(np.arange(len(tag_counts), dtype=np.int32), tag_counts)
+            packed = replace(packed, tag_rows=_indices(packed.tag_rows[tag_rows]),
+                             tag_components=_indices(tag_components), tag_counts=_counts(tag_counts),
+                             tagged_token_positions=_indices(owners[tagged]))
+        return packed, tuple(scene_positions)
+
+    def prepare_shared_components(
+        self, tokens: Sequence[ModelToken], source: Callable[[TokenComponent], PreparedEntityTokens | None],
+    ) -> PreparedEntityTokens:
+        """Bind canonical scene rows to tokens, adding role and ownership at packing time."""
+        components: list[PreparedTokenSource | None] = []
+        fresh_positions: list[int] = []
+        fresh: list[TokenComponent] = []
+        token_positions: list[int] = []
+        for index, token in enumerate(tokens):
+            for component in token.components:
+                columns = source(component) if component.scene_row else None
+                if columns is None:
+                    fresh_positions.append(len(components))
+                    fresh.append(component)
+                    components.append(None)
+                else:
+                    if component.role is not None:
+                        columns = self._with_role(columns, component.role)
+                    components.append(PreparedTokenSource(columns, 0))
+                token_positions.append(index)
+        if len(fresh) == len(components):
+            return self.prepare(tokens)
+        if fresh:
+            packed = self.prepare([ModelToken(components=(component,)) for component in fresh])
+            for index, position in enumerate(fresh_positions):
+                components[position] = PreparedTokenSource(packed, index)
+        segments = prepared_token_segments([part for part in components if part is not None])
+        combined = self._combine(segments)
+        assert combined is not None
+        columns = combined.tokens
+        if all(len(token.components) == 1 for token in tokens):
+            return columns
+        positions = _indices(token_positions)
+        counts = np.bincount(positions, weights=columns.field_counts, minlength=len(tokens))
+        return replace(columns, field_owners=_indices(positions[columns.field_owners]),
+                       field_counts=_counts(np.maximum(counts, 1)),
+                       tagged_token_positions=_indices(positions[columns.tagged_token_positions]))
+
+    def _with_role(self, columns: PreparedEntityTokens, role: str) -> PreparedEntityTokens:
+        values = np.full(columns.record_count, self.vocabulary.categories.get("role:" + role, 0), dtype=np.int32)
+        values.setflags(write=False)
+        present = columns.records.present.copy()
+        present[:, _ROLE_COLUMN] = True
+        present.setflags(write=False)
+        parts = columns.records.columns
+        records = PreparedRecordColumns((*parts[:_ROLE_COLUMN], values, *parts[_ROLE_COLUMN + 1:]), present)
+        return replace(columns, records=records)
 
     def combine(self, batches: Sequence[PreparedEntityTokens]) -> PreparedEntityGroups | None:
         if any(batch.vocabulary_id != self.vocabulary_id for batch in batches):

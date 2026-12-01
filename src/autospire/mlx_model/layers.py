@@ -9,12 +9,15 @@ from dataclasses import dataclass
 import mlx.core as mx
 from mlx import nn
 
+from kernels.mlx_scene_ffn import RMS_NORM_BF16_MAX_WIDTH, rms_norm_bf16, swiglu_bf16
+
 type PackedAttention = Callable[[mx.array, mx.array, mx.array], mx.array]
 type AffineParameters = tuple[mx.array, mx.array]
+type NormParameters = tuple[mx.array] | AffineParameters
 type PackedLayerParameters = tuple[
-    mx.array, AffineParameters, mx.array, AffineParameters, AffineParameters, AffineParameters,
+    mx.array, NormParameters, mx.array, NormParameters, AffineParameters, AffineParameters,
 ]
-type PackedStackParameters = tuple[tuple[PackedLayerParameters, ...], AffineParameters]
+type PackedStackParameters = tuple[tuple[PackedLayerParameters, ...], NormParameters]
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,6 +25,7 @@ class PackedStackStructure:
     heads: int
     layer_epsilons: tuple[tuple[float, float], ...]
     final_epsilon: float
+    swiglu: bool
 
 
 def _affine(parameters: AffineParameters, inputs: mx.array) -> mx.array:
@@ -29,35 +33,57 @@ def _affine(parameters: AffineParameters, inputs: mx.array) -> mx.array:
     return mx.addmm(bias.astype(inputs.dtype), inputs, weight.astype(inputs.dtype).T)
 
 
-def _affine_norm(parameters: AffineParameters, inputs: mx.array, epsilon: float) -> mx.array:
+def _norm_parameters(layer: nn.LayerNorm | nn.RMSNorm) -> NormParameters:
+    return (layer.weight,) if isinstance(layer, nn.RMSNorm) else (layer.weight, layer.bias)
+
+
+def _packed_norm(parameters: NormParameters, inputs: mx.array, epsilon: float) -> mx.array:
+    inputs = inputs.astype(mx.float32)
+    if len(parameters) == 1:
+        return mx.fast.rms_norm(inputs, parameters[0], epsilon)
     weight, bias = parameters
-    return mx.fast.layer_norm(inputs.astype(mx.float32), weight, bias, epsilon).astype(inputs.dtype)
+    return mx.fast.layer_norm(inputs, weight, bias, epsilon)
+
+
+def _feed_forward_activation(projected: mx.array, swiglu: bool) -> mx.array:
+    if swiglu:
+        gate, up = mx.split(projected, 2, axis=-1)
+        return nn.silu(gate) * up
+    return nn.gelu(projected)
 
 
 def _packed_layer(
     tokens: mx.array, attention: PackedAttention, parameters: PackedLayerParameters,
-    heads: int, epsilons: tuple[float, float],
+    heads: int, epsilons: tuple[float, float], swiglu: bool, compute_dtype: mx.Dtype,
 ) -> mx.array:
     qkv, self_norm, attention_out, feed_forward_norm, feed_forward_in, feed_forward_out = parameters
-    normalized = _affine_norm(self_norm, tokens, epsilons[0])
-    q, k, v = mx.split(normalized @ qkv, 3, axis=-1)
+    normalized = _packed_norm(self_norm, tokens, epsilons[0]).astype(compute_dtype)
+    q, k, v = mx.split(normalized @ qkv.astype(compute_dtype), 3, axis=-1)
     length, width = tokens.shape
     attended = attention(q.reshape(length, heads, -1), k.reshape(length, heads, -1),
                          v.reshape(length, heads, -1)).reshape(length, width)
     tokens = tokens + attended @ attention_out.astype(attended.dtype).T
-    normalized = _affine_norm(feed_forward_norm, tokens, epsilons[1])
-    activated = nn.gelu(_affine(feed_forward_in, normalized))
+    fused_swiglu = swiglu and compute_dtype == mx.bfloat16
+    if fused_swiglu and len(feed_forward_norm) == 1 and width <= RMS_NORM_BF16_MAX_WIDTH:
+        normalized = rms_norm_bf16(tokens.astype(mx.float32), feed_forward_norm[0], epsilons[1])
+    else:
+        normalized = _packed_norm(feed_forward_norm, tokens, epsilons[1]).astype(compute_dtype)
+    projected = _affine(feed_forward_in, normalized)
+    activated = swiglu_bf16(projected) if fused_swiglu else _feed_forward_activation(projected, swiglu)
     return tokens + _affine(feed_forward_out, activated)
 
 
 def packed_stack(
     tokens: mx.array, attention: PackedAttention, parameters: PackedStackParameters,
-    structure: PackedStackStructure,
+    structure: PackedStackStructure, *, normalize: bool = True, fp32_residuals: bool = False,
 ) -> mx.array:
     layers, final_norm = parameters
+    compute_dtype = tokens.dtype
+    if fp32_residuals:
+        tokens = tokens.astype(mx.float32)
     for block, epsilons in zip(layers, structure.layer_epsilons, strict=True):
-        tokens = _packed_layer(tokens, attention, block, structure.heads, epsilons)
-    return _affine_norm(final_norm, tokens, structure.final_epsilon)
+        tokens = _packed_layer(tokens, attention, block, structure.heads, epsilons, structure.swiglu, compute_dtype)
+    return _packed_norm(final_norm, tokens, structure.final_epsilon).astype(tokens.dtype) if normalize else tokens
 
 
 def policy_linear(layer: nn.Linear, inputs: mx.array) -> mx.array:
@@ -70,7 +96,7 @@ def policy_linear(layer: nn.Linear, inputs: mx.array) -> mx.array:
     return inputs @ weight
 
 
-def policy_norm(layer: nn.LayerNorm, inputs: mx.array) -> mx.array:
+def policy_norm(layer: nn.LayerNorm | nn.RMSNorm, inputs: mx.array) -> mx.array:
     return layer(inputs.astype(mx.float32)).astype(inputs.dtype)
 
 
@@ -217,18 +243,22 @@ class MemoryAttention(nn.Module):
 
 
 class TransformerLayer(nn.Module):
-    def __init__(self, width: int, heads: int, hidden: int, *, attends_to_memory: bool) -> None:
+    def __init__(
+        self, width: int, heads: int, hidden: int, *, attends_to_memory: bool, swiglu: bool, rms_norm: bool = False,
+    ) -> None:
         super().__init__()
-        self.self_norm = nn.LayerNorm(width)
+        normalization = nn.RMSNorm if rms_norm else nn.LayerNorm
+        self.self_norm = normalization(width)
         self.self_attention = PolicyAttention(width, heads)
         self.memory_attention = MemoryAttention(width, heads) if attends_to_memory else None
-        self.feed_forward_norm = nn.LayerNorm(width)
-        self.feed_forward_in = nn.Linear(width, hidden)
+        self.feed_forward_norm = normalization(width)
+        self.swiglu = swiglu
+        self.feed_forward_in = nn.Linear(width, 2 * hidden if swiglu else hidden)
         self.feed_forward_out = nn.Linear(hidden, width)
 
     def _feed_forward(self, tokens: mx.array) -> mx.array:
         normalized = policy_norm(self.feed_forward_norm, tokens)
-        activated = nn.gelu(policy_linear(self.feed_forward_in, normalized))
+        activated = _feed_forward_activation(policy_linear(self.feed_forward_in, normalized), self.swiglu)
         return tokens + policy_linear(self.feed_forward_out, activated)
 
     def __call__(
@@ -251,9 +281,9 @@ class TransformerLayer(nn.Module):
         ).T
 
     def packed_parameters(self, qkv_projection: mx.array) -> PackedLayerParameters:
-        return (qkv_projection, (self.self_norm.weight, self.self_norm.bias),
+        return (qkv_projection, _norm_parameters(self.self_norm),
                 self.self_attention.out_proj.weight,
-                (self.feed_forward_norm.weight, self.feed_forward_norm.bias),
+                _norm_parameters(self.feed_forward_norm),
                 (self.feed_forward_in.weight, self.feed_forward_in.bias),
                 (self.feed_forward_out.weight, self.feed_forward_out.bias))
 
@@ -264,13 +294,15 @@ class TransformerLayer(nn.Module):
 
 class TransformerStack(nn.Module):
     def __init__(self, width: int, heads: int, layers: int, hidden: int, *,
-                 causal: bool, attends_to_memory: bool = False) -> None:
+                 causal: bool, attends_to_memory: bool = False, swiglu: bool = False,
+                 rms_norm: bool = False) -> None:
         super().__init__()
         self.blocks = [
-            TransformerLayer(width, heads, hidden, attends_to_memory=attends_to_memory)
+            TransformerLayer(width, heads, hidden, attends_to_memory=attends_to_memory,
+                             swiglu=swiglu, rms_norm=rms_norm)
             for _ in range(layers)
         ]
-        self.final_norm = nn.LayerNorm(width)
+        self.final_norm = nn.RMSNorm(width) if rms_norm else nn.LayerNorm(width)
         self.causal = causal
 
     def __call__(
@@ -288,13 +320,14 @@ class TransformerStack(nn.Module):
     def packed_parameters(self, projections: Sequence[mx.array]) -> PackedStackParameters:
         return (tuple(block.packed_parameters(projection)
                       for block, projection in zip(self.blocks, projections, strict=True)),
-                (self.final_norm.weight, self.final_norm.bias))
+                _norm_parameters(self.final_norm))
 
     def packed_structure(self) -> PackedStackStructure:
         return PackedStackStructure(
             self.blocks[0].self_attention.num_heads,
             tuple((block.self_norm.eps, block.feed_forward_norm.eps) for block in self.blocks),
             self.final_norm.eps,
+            self.blocks[0].swiglu,
         )
 
     def extend_causal(

@@ -21,9 +21,8 @@ from protobuf import Oneof
 from protobuf.wkt import ListValue, NullValue, Struct, Value
 
 from .json_types import JSONObject, JSONValue
-from .model_columns import ModelColumns
 from .typed_publication import (
-    MapLayouts,
+    PublicAssets,
     ReplyBody,
     TypedPublicationError,
     decode_public_reply,
@@ -230,8 +229,7 @@ class EngineTransport:
         self._diagnostics = process.stderr
         self._timeout = timeout
         self._public_decisions = public_decisions
-        self._public_maps = MapLayouts()
-        self.model_columns = ModelColumns()
+        self._public_assets = PublicAssets()
         self._decode_slots = _decode_limit()
         self._lock = asyncio.Lock()
         self._sequence = 0
@@ -413,7 +411,7 @@ class EngineTransport:
     def _decode_reply(self, payload: bytes, wire_size: int, received: float) -> _DecodedReply:
         started = monotonic()
         try:
-            body = (decode_public_reply(payload, _read_struct, self._public_maps, self.model_columns)
+            body = (decode_public_reply(payload, _read_struct, self._public_assets)
                     if self._public_decisions else decode_payload(payload))
             response_type = reply_type(body)
         except TypedPublicationError as error:

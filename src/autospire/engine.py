@@ -7,7 +7,7 @@ import hashlib
 import os
 import stat
 from base64 import b64encode
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from math import isfinite
 from pathlib import Path
@@ -15,9 +15,11 @@ from types import TracebackType
 from typing import Self
 from uuid import uuid4
 
-from . import preparation_pb
+from . import public_decision_pb as wire
 from .json_types import JSONObject, JSONValue
-from .publication import Publication, PublicationError
+from .publication import Publication, PublicationError, wire_integer
+from .recipe_wire import RecipeWireReply
+from .recipes import RecipeVocabulary
 from .rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng_mode
 from .transport import CommandTrace, EngineError, EngineReply, EngineTransport
 from .typed_publication import (
@@ -45,6 +47,7 @@ class EngineOptions:
     locale: str = "en"
     timeout: float = 120
     rng_mode: str = EXACT_RNG_MODE
+    command_timing: bool = False
 
     def __post_init__(self) -> None:
         require_rng_mode(self.rng_mode)
@@ -181,7 +184,8 @@ class EngineRuntime:
         progress = capture_input("AUTOSPIRE_PROGRESS_FILE")
         crystal = capture_input("AUTOSPIRE_CRYSTAL_APPEARANCE")
         environment["STS2_LIB"] = str(lib)
-        environment["AUTOSPIRE_COMMAND_TIMING"] = "1"
+        if options.command_timing:
+            environment["AUTOSPIRE_COMMAND_TIMING"] = "1"
         return cls(
             options, fork, host, assembly, release, game, progress, crystal, engine_digest,
             progress.digest() if progress else None, crystal.digest() if crystal else None,
@@ -258,6 +262,12 @@ class StartedRun(EffectiveStart):
         return fields.get("run_start")
 
 
+@dataclass(frozen=True, slots=True)
+class StartedRecipeRun(EngineReply):
+    effective: EffectiveStart
+    reused: bool
+
+
 class StartFailure(EngineError):
     """Failure at an original slot's start boundary."""
 
@@ -281,6 +291,8 @@ def _is_rejection(frame: JSONObject) -> bool:
 
 
 def _invalidated_session(body: ReplyBody) -> bool:
+    if isinstance(body, RecipeWireReply):
+        return body.failure is not None
     if isinstance(body, TypedActionAdvance):
         return isinstance(body.advance, dict) or body.advance.stop == "interrupted"
     if isinstance(body, TypedAdvance):
@@ -325,6 +337,18 @@ def _effective_start(
     )
 
 
+def parse_native_archive_seal(reply: JSONObject) -> JSONObject:
+    byte_count, frame_count = (wire_integer(reply.get(key)) for key in ("byte_count", "frame_count"))
+    digest, write_ms, revision = (reply.get(key) for key in ("prefix_sha256", "write_ms", "last_revision"))
+    if (reply.get("type") != "native_public_archive_sealed" or byte_count is None or frame_count is None
+            or not 0 < frame_count <= byte_count <= 2**53 - 1 or not isinstance(digest, str)
+            or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest)
+            or not isinstance(write_ms, (int, float)) or isinstance(write_ms, bool) or not isfinite(write_ms)
+            or write_ms < 0 or not isinstance(revision, str) or not revision):
+        raise EngineError("engine did not seal the native public archive")
+    return {**reply, "byte_count": byte_count, "frame_count": frame_count}
+
+
 class EngineSession:
     def __init__(
         self, options: EngineOptions, runtime: EngineRuntime, transport: EngineTransport
@@ -336,7 +360,9 @@ class EngineSession:
         self._identity: RuntimeIdentity | None = None
         self._confirmed_run = False
         self._started_once = False
+        self._public_archive_active = False
         self._startup_traces: list[CommandTrace] = []
+        self._recipe_vocabulary_id: str | None = None
         self._lock = asyncio.Lock()
 
     @classmethod
@@ -360,7 +386,7 @@ class EngineSession:
             await transport.retire()
             raise EngineError("engine does not support automatic advance v2")
         if typed and any(transport.ready.get(flag) is not True for flag in (
-            "public_decisions", "card_parameter_columns", "combat_action_ir",
+            "public_decisions", "card_parameter_columns", "combat_action_ir", "native_public_archive",
         )):
             await transport.retire()
             raise EngineError("engine did not attest the typed decision publication")
@@ -405,12 +431,15 @@ class EngineSession:
     async def _send(self, command: Mapping[str, JSONValue]) -> EngineReply:
         result = await self.transport.send_reply(command)
         if _invalidated_session(result.body):
-            await self.retire()
+            self._confirmed_run = False
+            if not self._public_archive_active or (
+                isinstance(result.body, dict) and "native_archive_prefix" in result.body
+            ):
+                await self.retire()
         if not self._started_once and (result.trace.command, result.trace.response_type) in {
             ("autospire_runtime_identity", "runtime_identity"),
             ("autospire_static_catalog", "static_catalog"),
             ("autospire_grpo_start", "grpo_start"),
-            ("autospire_install_encoding_plan", "encoding_plan_installed"),
         }:
             self._startup_traces.append(result.trace)
         return result
@@ -461,27 +490,6 @@ class EngineSession:
                 await self.retire()
                 raise
 
-    async def install_encoding_plan(self, plan: preparation_pb.EncodingPlan) -> None:
-        async with self._lock:
-            columns = self.transport.model_columns
-            if columns.plan is not None:
-                if columns.plan.plan_id != plan.plan_id:
-                    raise EngineError("Engine session already uses another model encoding plan")
-                return
-            try:
-                reply = await self._send({
-                    "cmd": "autospire_install_encoding_plan",
-                    "encoding_plan": b64encode(plan.to_binary()).decode("ascii"),
-                })
-                if (reply.frame.get("type") != "encoding_plan_installed"
-                        or reply.frame.get("plan_id") != plan.plan_id
-                        or reply.frame.get("vocabulary_id") != plan.vocabulary_id):
-                    raise EngineError("Engine did not install the requested model encoding plan")
-                columns.configure(plan)
-            except (EngineError, ValueError):
-                await self.retire()
-                raise
-
     async def probe_start(self, seed: str) -> EffectiveStart:
         async with self._lock:
             try:
@@ -493,18 +501,42 @@ class EngineSession:
                 await self.retire()
                 raise
 
-    async def start_run(self, seed: str, *, reuse: bool = False) -> StartedRun:
-        command = self.options.start_command(seed, reuse=reuse)
+    async def install_recipe_vocabulary(self, vocabulary: wire.RecipeVocabulary) -> None:
+        if self._recipe_vocabulary_id == vocabulary.vocabulary_id:
+            return
+        reply = await self.send({
+            "cmd": "autospire_install_recipe_vocabulary",
+            "vocabulary": b64encode(vocabulary.to_binary()).decode("ascii"),
+        })
+        if (reply.get("type") != "recipe_vocabulary_installed"
+                or reply.get("vocabulary_id") != vocabulary.vocabulary_id):
+            raise EngineError("engine did not install the model recipe vocabulary")
+        self._recipe_vocabulary_id = vocabulary.vocabulary_id
+
+    async def send_recipe_action(
+        self, revision: str, route: int, selection: Sequence[int] | None = None,
+        *, max_steps: int | None = None,
+    ) -> EngineReply:
+        command: JSONObject = {"cmd": "action", "revision": revision, "recipe_route": route}
+        if selection is not None:
+            command["selection"] = list(selection)
+        if max_steps is not None:
+            command["advance"] = {"revision": revision, "max_steps": max_steps}
+        return await self.send_reply(command)
+
+    async def seal_public_archive(self) -> JSONObject:
         async with self._lock:
-            if reuse and not self.can_reuse:
-                raise EngineError("reuse requires a confirmed previous run boundary")
-            if not reuse and self._started_once:
-                raise EngineError("an engine that has run a slot needs an explicit reuse start")
-            await self._load_identity()
-            self._confirmed_run = False
-            self._started_once = True
+            reply = await self._send({"cmd": "autospire_seal_public_archive"})
+            proof = parse_native_archive_seal(reply.frame)
+            self._public_archive_active = False
+            return proof
+
+    async def start_run(
+        self, seed: str, *, reuse: bool = False, native_archive: Path | None = None,
+    ) -> StartedRun:
+        async with self._lock:
+            reply = await self._start_reply(seed, reuse, native_archive)
             try:
-                reply = await self._send(command)
                 body = reply.body
                 if reply.trace.response_type != "decision":
                     raise StartFailure(reply, warm=reuse)
@@ -532,6 +564,50 @@ class EngineSession:
                 start.seed, start.character, start.ascension, start.act_pool, publication, reply.trace, reuse,
                 rng_mode=start.rng_mode, rng_implementation=start.rng_implementation,
             )
+
+    async def start_recipe_run(
+        self, seed: str, *, reuse: bool = False, native_archive: Path | None = None,
+    ) -> StartedRecipeRun:
+        async with self._lock:
+            reply = await self._start_reply(seed, reuse, native_archive)
+            try:
+                body = reply.body
+                if not isinstance(body, RecipeWireReply) or body.response_type != "decision":
+                    raise StartFailure(reply, warm=reuse)
+                successor = body.successors[0]
+                if (successor.run_start is None or successor.victory is not None
+                        or successor.execution_progress is not None or successor.entity_continuity is not None):
+                    raise StartFailure(reply, warm=reuse)
+                native = successor.run_start
+                effective = _effective_start(self.options, seed, {
+                    "seed": native.seed, "character": native.character,
+                    "ascension": native.ascension if native.has_field("ascension") else None,
+                    "act_pool": native.act_pool, "rng_mode": native.rng_mode,
+                    "rng_implementation": native.rng_implementation,
+                })
+            except EngineError:
+                await self.retire()
+                raise
+            self._confirmed_run = True
+            return StartedRecipeRun(reply.body, reply.payload, reply.trace, effective, reuse)
+
+    async def _start_reply(self, seed: str, reuse: bool, native_archive: Path | None) -> EngineReply:
+        if reuse and not self.can_reuse:
+            raise EngineError("reuse requires a confirmed previous run boundary")
+        if not reuse and self._started_once:
+            raise EngineError("an engine that has run a slot needs an explicit reuse start")
+        command = self.options.start_command(seed, reuse=reuse)
+        if native_archive is not None:
+            command["native_public_archive"] = str(native_archive.absolute())
+        await self._load_identity()
+        self._confirmed_run = False
+        self._started_once = True
+        self._public_archive_active = native_archive is not None
+        try:
+            return await self._send(command)
+        except EngineError:
+            await self.retire()
+            raise
 
     async def close(self) -> JSONObject:
         return await self.transport.close()
@@ -662,17 +738,26 @@ class EngineLease:
             raise EngineError("engine lease was released")
         return self._session
 
-    async def start_run(
-        self, seed: str, *, encoding_plan: preparation_pb.EncodingPlan | None = None,
-    ) -> StartedRun:
+    async def start_run(self, seed: str, *, native_archive: Path | None = None) -> StartedRun:
+        async def start(session: EngineSession) -> StartedRun:
+            return await session.start_run(seed, reuse=session.can_reuse, native_archive=native_archive)
+        return await self._start(start)
+
+    async def start_recipe_run(
+        self, seed: str, vocabulary: RecipeVocabulary, *, native_archive: Path | None = None,
+    ) -> StartedRecipeRun:
+        async def start(session: EngineSession) -> StartedRecipeRun:
+            await session.install_recipe_vocabulary(vocabulary.message)
+            return await session.start_recipe_run(seed, reuse=session.can_reuse, native_archive=native_archive)
+        return await self._start(start)
+
+    async def _start[T](self, start: Callable[[EngineSession], Awaitable[T]]) -> T:
         session = self.session
         if self._start_attempted:
             raise EngineError("engine lease already attempted its original slot")
         self._start_attempted = True
         try:
-            if encoding_plan is not None:
-                await session.install_encoding_plan(encoding_plan)
-            return await session.start_run(seed, reuse=session.can_reuse)
+            return await start(session)
         except StartFailure as failure:
             if not failure.may_retry_cold:
                 raise
@@ -682,9 +767,7 @@ class EngineLease:
                 if self._pool._closed:
                     raise EngineError("engine pool closed before the cold fallback")
                 self._session = await self._pool._launch()
-            if encoding_plan is not None:
-                await self.session.install_encoding_plan(encoding_plan)
-            return await self.session.start_run(seed)
+            return await start(self.session)
 
     async def release(self, *, reuse: bool = False) -> None:
         if self._release_task is None:

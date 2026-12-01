@@ -42,7 +42,8 @@ class _FakeSession:
     def can_reuse(self) -> bool:
         return self.started and self.is_running
 
-    async def start_run(self, seed: str, *, reuse: bool = False) -> StartedRun:
+    async def start_run(self, seed: str, *, reuse: bool = False, native_archive: Path | None = None) -> StartedRun:
+        assert native_archive is None
         self.starts.append((seed, reuse))
         self.started = True
         if reuse and self.warm_failure is not None:

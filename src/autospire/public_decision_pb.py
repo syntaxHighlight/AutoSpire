@@ -11,21 +11,20 @@ from __future__ import annotations
 
 from typing import Literal, NoReturn, TYPE_CHECKING, TypeAlias
 
-from protobuf import Message
+from protobuf import Enum, Message
 from protobuf._codegen import file_desc
 from protobuf.wkt.google.protobuf import struct_pb
 
-from . import combat_action_pb, preparation_pb
+from . import combat_action_pb
 
 if TYPE_CHECKING:
     from protobuf import DescFile, Oneof
     from protobuf.wkt.google.protobuf.struct_pb import Struct
 
     from .combat_action_pb import CombatActionIr
-    from .preparation_pb import PreparedModelColumns, PreparedModelEntities
 
 
-_PublicReplyFields: TypeAlias = Literal["control", "decision", "advance", "action_advance", "layouts", "model_columns", "model_columns_epoch"]
+_PublicReplyFields: TypeAlias = Literal["control", "decision", "advance", "action_advance", "recipe", "layouts", "crystal_layouts", "crystal_cells", "public_column_epoch", "enemy_columns", "card_definitions", "card_columns", "scene_entity_columns", "archive_recipe", "archive_actions"]
 
 class PublicReply(Message[_PublicReplyFields]):
     """
@@ -45,34 +44,78 @@ class PublicReply(Message[_PublicReplyFields]):
             ```proto
             repeated autospire.protocol.InstalledMap layouts = 5;
             ```
-        model_columns:
+        crystal_layouts:
             ```proto
-            repeated autospire.protocol.PreparedModelColumns model_columns = 6;
+            repeated autospire.protocol.InstalledCrystalLayout crystal_layouts = 8;
             ```
-        model_columns_epoch:
+        crystal_cells:
             ```proto
-            uint32 model_columns_epoch = 7;
+            repeated autospire.protocol.InstalledCrystalCells crystal_cells = 9;
+            ```
+        public_column_epoch:
+            ```proto
+            uint32 public_column_epoch = 10;
+            ```
+        enemy_columns:
+            ```proto
+            repeated autospire.protocol.InstalledEnemyColumns enemy_columns = 11;
+            ```
+        card_definitions:
+            ```proto
+            repeated autospire.protocol.InstalledCardDefinition card_definitions = 12;
+            ```
+        card_columns:
+            ```proto
+            repeated autospire.protocol.InstalledCardColumns card_columns = 13;
+            ```
+        scene_entity_columns:
+            ```proto
+            repeated autospire.protocol.InstalledSceneEntityColumns scene_entity_columns = 14;
+            ```
+        archive_recipe:
+            Native archive only. Exact facts remain in the named public body above.
+
+            ```proto
+            optional autospire.protocol.RecipeReply archive_recipe = 16;
+            ```
+        archive_actions:
+            ```proto
+            repeated autospire.protocol.RecipeArchiveAction archive_actions = 17;
             ```
     """
 
-    __slots__ = ("layouts", "model_columns", "model_columns_epoch", "body")
+    __slots__ = ("layouts", "crystal_layouts", "crystal_cells", "public_column_epoch", "enemy_columns", "card_definitions", "card_columns", "scene_entity_columns", "archive_recipe", "archive_actions", "body")
 
     if TYPE_CHECKING:
 
         def __init__(
             self,
             *,
-            body: Oneof[Literal["control"], Struct] | Oneof[Literal["decision"], PublicDecision] | Oneof[Literal["advance"], PublicAdvance] | Oneof[Literal["action_advance"], ActionAdvance] | None = None,
+            body: Oneof[Literal["control"], Struct] | Oneof[Literal["decision"], PublicDecision] | Oneof[Literal["advance"], PublicAdvance] | Oneof[Literal["action_advance"], ActionAdvance] | Oneof[Literal["recipe"], RecipeReply] | None = None,
             layouts: list[InstalledMap] | None = None,
-            model_columns: list[PreparedModelColumns] | None = None,
-            model_columns_epoch: int = 0,
+            crystal_layouts: list[InstalledCrystalLayout] | None = None,
+            crystal_cells: list[InstalledCrystalCells] | None = None,
+            public_column_epoch: int = 0,
+            enemy_columns: list[InstalledEnemyColumns] | None = None,
+            card_definitions: list[InstalledCardDefinition] | None = None,
+            card_columns: list[InstalledCardColumns] | None = None,
+            scene_entity_columns: list[InstalledSceneEntityColumns] | None = None,
+            archive_recipe: RecipeReply | None = None,
+            archive_actions: list[RecipeArchiveAction] | None = None,
         ) -> None:
             pass
 
-        body: Oneof[Literal["control"], Struct] | Oneof[Literal["decision"], PublicDecision] | Oneof[Literal["advance"], PublicAdvance] | Oneof[Literal["action_advance"], ActionAdvance] | None
+        body: Oneof[Literal["control"], Struct] | Oneof[Literal["decision"], PublicDecision] | Oneof[Literal["advance"], PublicAdvance] | Oneof[Literal["action_advance"], ActionAdvance] | Oneof[Literal["recipe"], RecipeReply] | None
         layouts: list[InstalledMap]
-        model_columns: list[PreparedModelColumns]
-        model_columns_epoch: int
+        crystal_layouts: list[InstalledCrystalLayout]
+        crystal_cells: list[InstalledCrystalCells]
+        public_column_epoch: int
+        enemy_columns: list[InstalledEnemyColumns]
+        card_definitions: list[InstalledCardDefinition]
+        card_columns: list[InstalledCardColumns]
+        scene_entity_columns: list[InstalledSceneEntityColumns]
+        archive_recipe: RecipeReply | None
+        archive_actions: list[RecipeArchiveAction]
 
 _InstalledMapFields: TypeAlias = Literal["layout_id", "layout"]
 
@@ -142,7 +185,7 @@ class ActionAdvance(Message[_ActionAdvanceFields]):
         action_after: PublicDecision | None
         outcome: Oneof[Literal["advance"], PublicAdvance] | Oneof[Literal["failure"], EngineFailure] | None
 
-_PublicDecisionFields: TypeAlias = Literal["decision", "context", "player", "autospire", "hand", "enemies", "round", "energy", "max_energy", "draw_pile_count", "discard_pile_count", "player_powers", "orbs", "osty", "cards", "choices", "options", "bundles", "relics", "potions", "treasure_stage", "victory", "outcome_source", "from_event", "card_removal_cost", "shop_relic_inspection_source", "event_name", "description", "minigame", "crystal_context", "crystal_cells", "recovered_from", "run_start", "execution_progress", "disclosures", "prepared_model", "null_fields", "empty_fields"]
+_PublicDecisionFields: TypeAlias = Literal["decision", "context", "player", "autospire", "hand", "enemies", "player_powers", "orbs", "osty", "cards", "options", "bundles", "relics", "potions", "treasure_stage", "victory", "outcome_source", "shop_relic_inspection_source", "event_name", "description", "minigame", "crystal_context", "recovered_from", "run_start", "execution_progress", "disclosures", "crystal_board", "entity_continuity", "null_fields", "empty_fields"]
 
 class PublicDecision(Message[_PublicDecisionFields]):
     """
@@ -175,26 +218,6 @@ class PublicDecision(Message[_PublicDecisionFields]):
             ```proto
             repeated autospire.protocol.EnemyFace enemies = 6;
             ```
-        round:
-            ```proto
-            optional sint32 round = 7;
-            ```
-        energy:
-            ```proto
-            optional sint32 energy = 8;
-            ```
-        max_energy:
-            ```proto
-            optional sint32 max_energy = 9;
-            ```
-        draw_pile_count:
-            ```proto
-            optional sint32 draw_pile_count = 10;
-            ```
-        discard_pile_count:
-            ```proto
-            optional sint32 discard_pile_count = 11;
-            ```
         player_powers:
             ```proto
             repeated autospire.protocol.PowerFace player_powers = 12;
@@ -210,10 +233,6 @@ class PublicDecision(Message[_PublicDecisionFields]):
         cards:
             ```proto
             repeated autospire.protocol.CardFace cards = 15;
-            ```
-        choices:
-            ```proto
-            repeated autospire.protocol.MapChoice choices = 16;
             ```
         options:
             ```proto
@@ -243,14 +262,6 @@ class PublicDecision(Message[_PublicDecisionFields]):
             ```proto
             optional string outcome_source = 23;
             ```
-        from_event:
-            ```proto
-            optional bool from_event = 24;
-            ```
-        card_removal_cost:
-            ```proto
-            optional sint32 card_removal_cost = 25;
-            ```
         shop_relic_inspection_source:
             ```proto
             optional string shop_relic_inspection_source = 26;
@@ -271,10 +282,6 @@ class PublicDecision(Message[_PublicDecisionFields]):
             ```proto
             optional autospire.protocol.CrystalContext crystal_context = 30;
             ```
-        crystal_cells:
-            ```proto
-            repeated autospire.protocol.CrystalCell crystal_cells = 31;
-            ```
         recovered_from:
             ```proto
             optional string recovered_from = 32;
@@ -291,9 +298,13 @@ class PublicDecision(Message[_PublicDecisionFields]):
             ```proto
             optional autospire.protocol.PublicDisclosure disclosures = 35;
             ```
-        prepared_model:
+        crystal_board:
             ```proto
-            optional autospire.protocol.PreparedModelEntities prepared_model = 36;
+            optional autospire.protocol.CrystalBoard crystal_board = 37;
+            ```
+        entity_continuity:
+            ```proto
+            optional autospire.protocol.EntityContinuity entity_continuity = 38;
             ```
         null_fields:
             ```proto
@@ -305,7 +316,7 @@ class PublicDecision(Message[_PublicDecisionFields]):
             ```
     """
 
-    __slots__ = ("decision", "context", "player", "autospire", "hand", "enemies", "round", "energy", "max_energy", "draw_pile_count", "discard_pile_count", "player_powers", "orbs", "osty", "cards", "choices", "options", "bundles", "relics", "potions", "treasure_stage", "victory", "outcome_source", "from_event", "card_removal_cost", "shop_relic_inspection_source", "event_name", "description", "minigame", "crystal_context", "crystal_cells", "recovered_from", "run_start", "execution_progress", "disclosures", "prepared_model", "null_fields", "empty_fields")
+    __slots__ = ("decision", "context", "player", "autospire", "hand", "enemies", "player_powers", "orbs", "osty", "cards", "options", "bundles", "relics", "potions", "treasure_stage", "victory", "outcome_source", "shop_relic_inspection_source", "event_name", "description", "minigame", "crystal_context", "recovered_from", "run_start", "execution_progress", "disclosures", "crystal_board", "entity_continuity", "null_fields", "empty_fields")
 
     if TYPE_CHECKING:
 
@@ -318,16 +329,10 @@ class PublicDecision(Message[_PublicDecisionFields]):
             autospire: PublicScene | None = None,
             hand: list[CardFace] | None = None,
             enemies: list[EnemyFace] | None = None,
-            round: int | None = None,
-            energy: int | None = None,
-            max_energy: int | None = None,
-            draw_pile_count: int | None = None,
-            discard_pile_count: int | None = None,
             player_powers: list[PowerFace] | None = None,
             orbs: list[OrbFace] | None = None,
             osty: PetFace | None = None,
             cards: list[CardFace] | None = None,
-            choices: list[MapChoice] | None = None,
             options: list[OptionFace] | None = None,
             bundles: list[BundleFace] | None = None,
             relics: list[ShelfFace] | None = None,
@@ -335,19 +340,17 @@ class PublicDecision(Message[_PublicDecisionFields]):
             treasure_stage: str | None = None,
             victory: bool | None = None,
             outcome_source: str | None = None,
-            from_event: bool | None = None,
-            card_removal_cost: int | None = None,
             shop_relic_inspection_source: str | None = None,
             event_name: str | None = None,
             description: str | None = None,
             minigame: str | None = None,
             crystal_context: CrystalContext | None = None,
-            crystal_cells: list[CrystalCell] | None = None,
             recovered_from: str | None = None,
             run_start: RunStart | None = None,
             execution_progress: ExecutionProgress | None = None,
             disclosures: PublicDisclosure | None = None,
-            prepared_model: PreparedModelEntities | None = None,
+            crystal_board: CrystalBoard | None = None,
+            entity_continuity: EntityContinuity | None = None,
             null_fields: list[int] | None = None,
             empty_fields: list[int] | None = None,
         ) -> None:
@@ -359,16 +362,10 @@ class PublicDecision(Message[_PublicDecisionFields]):
         autospire: PublicScene | None
         hand: list[CardFace]
         enemies: list[EnemyFace]
-        round: int
-        energy: int
-        max_energy: int
-        draw_pile_count: int
-        discard_pile_count: int
         player_powers: list[PowerFace]
         orbs: list[OrbFace]
         osty: PetFace | None
         cards: list[CardFace]
-        choices: list[MapChoice]
         options: list[OptionFace]
         bundles: list[BundleFace]
         relics: list[ShelfFace]
@@ -376,23 +373,21 @@ class PublicDecision(Message[_PublicDecisionFields]):
         treasure_stage: str
         victory: bool
         outcome_source: str
-        from_event: bool
-        card_removal_cost: int
         shop_relic_inspection_source: str
         event_name: str
         description: str
         minigame: str
         crystal_context: CrystalContext | None
-        crystal_cells: list[CrystalCell]
         recovered_from: str
         run_start: RunStart | None
         execution_progress: ExecutionProgress | None
         disclosures: PublicDisclosure | None
-        prepared_model: PreparedModelEntities | None
+        crystal_board: CrystalBoard | None
+        entity_continuity: EntityContinuity | None
         null_fields: list[int]
         empty_fields: list[int]
 
-_PublicContextFields: TypeAlias = Literal["act", "act_id", "act_name", "floor", "room_type", "ascension", "boss", "null_fields"]
+_PublicContextFields: TypeAlias = Literal["act_id", "act_name", "room_type", "boss", "null_fields"]
 
 class PublicContext(Message[_PublicContextFields]):
     """
@@ -401,10 +396,6 @@ class PublicContext(Message[_PublicContextFields]):
     ```
 
     Attributes:
-        act:
-            ```proto
-            optional sint32 act = 1;
-            ```
         act_id:
             ```proto
             optional string act_id = 2;
@@ -413,17 +404,9 @@ class PublicContext(Message[_PublicContextFields]):
             ```proto
             optional string act_name = 3;
             ```
-        floor:
-            ```proto
-            optional sint32 floor = 4;
-            ```
         room_type:
             ```proto
             optional string room_type = 5;
-            ```
-        ascension:
-            ```proto
-            optional sint32 ascension = 6;
             ```
         boss:
             ```proto
@@ -435,30 +418,24 @@ class PublicContext(Message[_PublicContextFields]):
             ```
     """
 
-    __slots__ = ("act", "act_id", "act_name", "floor", "room_type", "ascension", "boss", "null_fields")
+    __slots__ = ("act_id", "act_name", "room_type", "boss", "null_fields")
 
     if TYPE_CHECKING:
 
         def __init__(
             self,
             *,
-            act: int | None = None,
             act_id: str | None = None,
             act_name: str | None = None,
-            floor: int | None = None,
             room_type: str | None = None,
-            ascension: int | None = None,
             boss: BossFace | None = None,
             null_fields: list[int] | None = None,
         ) -> None:
             pass
 
-        act: int
         act_id: str
         act_name: str
-        floor: int
         room_type: str
-        ascension: int
         boss: BossFace | None
         null_fields: list[int]
 
@@ -502,7 +479,7 @@ class BossFace(Message[_BossFaceFields]):
         name: str
         null_fields: list[int]
 
-_PublicPlayerFields: TypeAlias = Literal["name", "hp", "max_hp", "block", "gold", "max_potion_count", "deck", "relics", "potions", "null_fields", "deck_size", "empty_fields"]
+_PublicPlayerFields: TypeAlias = Literal["name", "deck", "relics", "potions", "null_fields", "empty_fields"]
 
 class PublicPlayer(Message[_PublicPlayerFields]):
     """
@@ -514,26 +491,6 @@ class PublicPlayer(Message[_PublicPlayerFields]):
         name:
             ```proto
             optional string name = 1;
-            ```
-        hp:
-            ```proto
-            optional sint32 hp = 2;
-            ```
-        max_hp:
-            ```proto
-            optional sint32 max_hp = 3;
-            ```
-        block:
-            ```proto
-            optional sint32 block = 4;
-            ```
-        gold:
-            ```proto
-            optional sint32 gold = 5;
-            ```
-        max_potion_count:
-            ```proto
-            optional sint32 max_potion_count = 6;
             ```
         deck:
             ```proto
@@ -551,17 +508,13 @@ class PublicPlayer(Message[_PublicPlayerFields]):
             ```proto
             repeated uint32 null_fields = 100 [packed = true];
             ```
-        deck_size:
-            ```proto
-            optional sint32 deck_size = 11;
-            ```
         empty_fields:
             ```proto
             repeated uint32 empty_fields = 101 [packed = true];
             ```
     """
 
-    __slots__ = ("name", "hp", "max_hp", "block", "gold", "max_potion_count", "deck", "relics", "potions", "null_fields", "deck_size", "empty_fields")
+    __slots__ = ("name", "deck", "relics", "potions", "null_fields", "empty_fields")
 
     if TYPE_CHECKING:
 
@@ -569,34 +522,22 @@ class PublicPlayer(Message[_PublicPlayerFields]):
             self,
             *,
             name: str | None = None,
-            hp: int | None = None,
-            max_hp: int | None = None,
-            block: int | None = None,
-            gold: int | None = None,
-            max_potion_count: int | None = None,
             deck: list[CardFace] | None = None,
             relics: list[InventoryFace] | None = None,
             potions: list[InventoryFace] | None = None,
             null_fields: list[int] | None = None,
-            deck_size: int | None = None,
             empty_fields: list[int] | None = None,
         ) -> None:
             pass
 
         name: str
-        hp: int
-        max_hp: int
-        block: int
-        gold: int
-        max_potion_count: int
         deck: list[CardFace]
         relics: list[InventoryFace]
         potions: list[InventoryFace]
         null_fields: list[int]
-        deck_size: int
         empty_fields: list[int]
 
-_PublicSceneFields: TypeAlias = Literal["schema", "action_ir_schema", "revision", "character", "cards", "enemies", "potions", "legal_actions", "combat_action_ir_v1", "effects", "pets", "relics", "orbs", "inventory_values_source", "power_values_source", "orb_slots", "stars", "player_turn", "map", "card_parameter_format", "visible_queue", "top_bar_floor", "top_bar_boss", "event_combat_origin", "empty_orb_slot_hover_tip", "health_bar_cues_source", "player_health", "card_ref_scope", "retained_enemy_bodies", "collection_issues", "combat_pile_inspection", "rewards", "prompt", "event_page", "choices", "null_fields", "empty_fields"]
+_PublicSceneFields: TypeAlias = Literal["schema", "action_ir_schema", "revision", "character", "legal_actions", "combat_action_ir_v1", "inventory_values_source", "power_values_source", "map", "card_parameter_format", "visible_queue", "top_bar_boss", "event_combat_origin", "empty_orb_slot_hover_tip", "health_bar_cues_source", "player_health", "card_ref_scope", "collection_issues", "combat_pile_inspection", "prompt", "event_page", "enemy_columns_id", "card_columns", "entity_columns", "null_fields", "empty_fields"]
 
 class PublicScene(Message[_PublicSceneFields]):
     """
@@ -621,18 +562,6 @@ class PublicScene(Message[_PublicSceneFields]):
             ```proto
             optional string character = 4;
             ```
-        cards:
-            ```proto
-            repeated autospire.protocol.PublicCard cards = 5;
-            ```
-        enemies:
-            ```proto
-            repeated autospire.protocol.PublicEnemy enemies = 6;
-            ```
-        potions:
-            ```proto
-            repeated autospire.protocol.PublicPotion potions = 7;
-            ```
         legal_actions:
             ```proto
             repeated autospire.protocol.LegalMove legal_actions = 8;
@@ -641,22 +570,6 @@ class PublicScene(Message[_PublicSceneFields]):
             ```proto
             optional autospire.protocol.CombatActionIr combat_action_ir_v1 = 9;
             ```
-        effects:
-            ```proto
-            repeated autospire.protocol.PublicPower effects = 10;
-            ```
-        pets:
-            ```proto
-            repeated autospire.protocol.PublicPet pets = 11;
-            ```
-        relics:
-            ```proto
-            repeated autospire.protocol.PublicRelic relics = 12;
-            ```
-        orbs:
-            ```proto
-            repeated autospire.protocol.PublicOrb orbs = 13;
-            ```
         inventory_values_source:
             ```proto
             optional string inventory_values_source = 14;
@@ -664,18 +577,6 @@ class PublicScene(Message[_PublicSceneFields]):
         power_values_source:
             ```proto
             optional string power_values_source = 15;
-            ```
-        orb_slots:
-            ```proto
-            optional sint32 orb_slots = 16;
-            ```
-        stars:
-            ```proto
-            optional sint32 stars = 17;
-            ```
-        player_turn:
-            ```proto
-            optional sint32 player_turn = 18;
             ```
         map:
             ```proto
@@ -688,10 +589,6 @@ class PublicScene(Message[_PublicSceneFields]):
         visible_queue:
             ```proto
             repeated autospire.protocol.EmptyFact visible_queue = 21;
-            ```
-        top_bar_floor:
-            ```proto
-            optional sint32 top_bar_floor = 22;
             ```
         top_bar_boss:
             ```proto
@@ -717,10 +614,6 @@ class PublicScene(Message[_PublicSceneFields]):
             ```proto
             optional string card_ref_scope = 28;
             ```
-        retained_enemy_bodies:
-            ```proto
-            optional autospire.protocol.RetainedBodies retained_enemy_bodies = 29;
-            ```
         collection_issues:
             ```proto
             repeated string collection_issues = 30;
@@ -728,10 +621,6 @@ class PublicScene(Message[_PublicSceneFields]):
         combat_pile_inspection:
             ```proto
             optional string combat_pile_inspection = 31;
-            ```
-        rewards:
-            ```proto
-            repeated autospire.protocol.PublicReward rewards = 32;
             ```
         prompt:
             ```proto
@@ -741,9 +630,17 @@ class PublicScene(Message[_PublicSceneFields]):
             ```proto
             optional autospire.protocol.EventPage event_page = 34;
             ```
-        choices:
+        enemy_columns_id:
             ```proto
-            repeated autospire.protocol.PublicChoice choices = 35;
+            optional bytes enemy_columns_id = 36;
+            ```
+        card_columns:
+            ```proto
+            optional autospire.protocol.CardSceneColumns card_columns = 37;
+            ```
+        entity_columns:
+            ```proto
+            optional autospire.protocol.SceneEntityColumns entity_columns = 38;
             ```
         null_fields:
             ```proto
@@ -755,7 +652,7 @@ class PublicScene(Message[_PublicSceneFields]):
             ```
     """
 
-    __slots__ = ("schema", "action_ir_schema", "revision", "character", "cards", "enemies", "potions", "legal_actions", "combat_action_ir_v1", "effects", "pets", "relics", "orbs", "inventory_values_source", "power_values_source", "orb_slots", "stars", "player_turn", "map", "card_parameter_format", "visible_queue", "top_bar_floor", "top_bar_boss", "event_combat_origin", "empty_orb_slot_hover_tip", "health_bar_cues_source", "player_health", "card_ref_scope", "retained_enemy_bodies", "collection_issues", "combat_pile_inspection", "rewards", "prompt", "event_page", "choices", "null_fields", "empty_fields")
+    __slots__ = ("schema", "action_ir_schema", "revision", "character", "legal_actions", "combat_action_ir_v1", "inventory_values_source", "power_values_source", "map", "card_parameter_format", "visible_queue", "top_bar_boss", "event_combat_origin", "empty_orb_slot_hover_tip", "health_bar_cues_source", "player_health", "card_ref_scope", "collection_issues", "combat_pile_inspection", "prompt", "event_page", "enemy_columns_id", "card_columns", "entity_columns", "null_fields", "empty_fields")
 
     if TYPE_CHECKING:
 
@@ -766,37 +663,26 @@ class PublicScene(Message[_PublicSceneFields]):
             action_ir_schema: str | None = None,
             revision: str | None = None,
             character: str | None = None,
-            cards: list[PublicCard] | None = None,
-            enemies: list[PublicEnemy] | None = None,
-            potions: list[PublicPotion] | None = None,
             legal_actions: list[LegalMove] | None = None,
             combat_action_ir_v1: CombatActionIr | None = None,
-            effects: list[PublicPower] | None = None,
-            pets: list[PublicPet] | None = None,
-            relics: list[PublicRelic] | None = None,
-            orbs: list[PublicOrb] | None = None,
             inventory_values_source: str | None = None,
             power_values_source: str | None = None,
-            orb_slots: int | None = None,
-            stars: int | None = None,
-            player_turn: int | None = None,
             map: PublicMap | None = None,
             card_parameter_format: str | None = None,
             visible_queue: list[EmptyFact] | None = None,
-            top_bar_floor: int | None = None,
             top_bar_boss: TopBarBoss | None = None,
             event_combat_origin: EventOrigin | None = None,
             empty_orb_slot_hover_tip: Tip | None = None,
             health_bar_cues_source: str | None = None,
             player_health: PlayerHealth | None = None,
             card_ref_scope: str | None = None,
-            retained_enemy_bodies: RetainedBodies | None = None,
             collection_issues: list[str] | None = None,
             combat_pile_inspection: str | None = None,
-            rewards: list[PublicReward] | None = None,
             prompt: PublicPrompt | None = None,
             event_page: EventPage | None = None,
-            choices: list[PublicChoice] | None = None,
+            enemy_columns_id: bytes | None = None,
+            card_columns: CardSceneColumns | None = None,
+            entity_columns: SceneEntityColumns | None = None,
             null_fields: list[int] | None = None,
             empty_fields: list[int] | None = None,
         ) -> None:
@@ -806,37 +692,1720 @@ class PublicScene(Message[_PublicSceneFields]):
         action_ir_schema: str
         revision: str
         character: str
-        cards: list[PublicCard]
-        enemies: list[PublicEnemy]
-        potions: list[PublicPotion]
         legal_actions: list[LegalMove]
         combat_action_ir_v1: CombatActionIr | None
-        effects: list[PublicPower]
-        pets: list[PublicPet]
-        relics: list[PublicRelic]
-        orbs: list[PublicOrb]
         inventory_values_source: str
         power_values_source: str
-        orb_slots: int
-        stars: int
-        player_turn: int
         map: PublicMap | None
         card_parameter_format: str
         visible_queue: list[EmptyFact]
-        top_bar_floor: int
         top_bar_boss: TopBarBoss | None
         event_combat_origin: EventOrigin | None
         empty_orb_slot_hover_tip: Tip | None
         health_bar_cues_source: str
         player_health: PlayerHealth | None
         card_ref_scope: str
-        retained_enemy_bodies: RetainedBodies | None
         collection_issues: list[str]
         combat_pile_inspection: str
-        rewards: list[PublicReward]
         prompt: PublicPrompt | None
         event_page: EventPage | None
-        choices: list[PublicChoice]
+        enemy_columns_id: bytes
+        card_columns: CardSceneColumns | None
+        entity_columns: SceneEntityColumns | None
+        null_fields: list[int]
+        empty_fields: list[int]
+
+_SceneEntityColumnsFields: TypeAlias = Literal["effects", "potions", "pets", "relics", "orbs", "rewards", "choices", "candidates", "alternatives", "retained_enemy_bodies", "player_numbers", "combat_numbers", "scene_numbers", "null_fields"]
+
+class SceneEntityColumns(Message[_SceneEntityColumnsFields]):
+    """
+    ```proto
+    message autospire.protocol.SceneEntityColumns
+    ```
+
+    Attributes:
+        effects:
+            ```proto
+            optional bytes effects = 1;
+            ```
+        potions:
+            ```proto
+            optional bytes potions = 2;
+            ```
+        pets:
+            ```proto
+            optional bytes pets = 3;
+            ```
+        relics:
+            ```proto
+            optional bytes relics = 4;
+            ```
+        orbs:
+            ```proto
+            optional bytes orbs = 5;
+            ```
+        rewards:
+            ```proto
+            optional bytes rewards = 6;
+            ```
+        choices:
+            ```proto
+            optional bytes choices = 7;
+            ```
+        candidates:
+            ```proto
+            optional bytes candidates = 8;
+            ```
+        alternatives:
+            ```proto
+            optional bytes alternatives = 9;
+            ```
+        retained_enemy_bodies:
+            ```proto
+            optional bytes retained_enemy_bodies = 10;
+            ```
+        player_numbers:
+            ```proto
+            optional bytes player_numbers = 11;
+            ```
+        combat_numbers:
+            ```proto
+            optional bytes combat_numbers = 12;
+            ```
+        scene_numbers:
+            ```proto
+            optional bytes scene_numbers = 13;
+            ```
+        null_fields:
+            ```proto
+            repeated uint32 null_fields = 100 [packed = true];
+            ```
+    """
+
+    __slots__ = ("effects", "potions", "pets", "relics", "orbs", "rewards", "choices", "candidates", "alternatives", "retained_enemy_bodies", "player_numbers", "combat_numbers", "scene_numbers", "null_fields")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            effects: bytes | None = None,
+            potions: bytes | None = None,
+            pets: bytes | None = None,
+            relics: bytes | None = None,
+            orbs: bytes | None = None,
+            rewards: bytes | None = None,
+            choices: bytes | None = None,
+            candidates: bytes | None = None,
+            alternatives: bytes | None = None,
+            retained_enemy_bodies: bytes | None = None,
+            player_numbers: bytes | None = None,
+            combat_numbers: bytes | None = None,
+            scene_numbers: bytes | None = None,
+            null_fields: list[int] | None = None,
+        ) -> None:
+            pass
+
+        effects: bytes
+        potions: bytes
+        pets: bytes
+        relics: bytes
+        orbs: bytes
+        rewards: bytes
+        choices: bytes
+        candidates: bytes
+        alternatives: bytes
+        retained_enemy_bodies: bytes
+        player_numbers: bytes
+        combat_numbers: bytes
+        scene_numbers: bytes
+        null_fields: list[int]
+
+_InstalledSceneEntityColumnsFields: TypeAlias = Literal["columns_id", "family", "data"]
+
+class InstalledSceneEntityColumns(Message[_InstalledSceneEntityColumnsFields]):
+    """
+    ```proto
+    message autospire.protocol.InstalledSceneEntityColumns
+    ```
+
+    Attributes:
+        columns_id:
+            ```proto
+            bytes columns_id = 1;
+            ```
+        family:
+            ```proto
+            autospire.protocol.InstalledSceneEntityColumns.Family family = 2;
+            ```
+        data:
+            A serialized block of the named family, addressed by its original bytes.
+
+            ```proto
+            bytes data = 3;
+            ```
+    """
+
+    __slots__ = ("columns_id", "family", "data")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            columns_id: bytes = b"",
+            family: InstalledSceneEntityColumns.Family | None = None,
+            data: bytes = b"",
+        ) -> None:
+            pass
+
+        columns_id: bytes
+        family: InstalledSceneEntityColumns.Family
+        data: bytes
+
+    class Family(Enum):
+        """
+        ```proto
+        enum autospire.protocol.InstalledSceneEntityColumns.Family
+        ```
+
+        Attributes:
+            UNKNOWN:
+                ```proto
+                UNKNOWN = 0
+                ```
+            POWER:
+                ```proto
+                POWER = 1
+                ```
+            POTION:
+                ```proto
+                POTION = 2
+                ```
+            PET:
+                ```proto
+                PET = 3
+                ```
+            RELIC:
+                ```proto
+                RELIC = 4
+                ```
+            ORB:
+                ```proto
+                ORB = 5
+                ```
+            REWARD:
+                ```proto
+                REWARD = 6
+                ```
+            CHOICE:
+                ```proto
+                CHOICE = 7
+                ```
+            CANDIDATE:
+                ```proto
+                CANDIDATE = 8
+                ```
+            ALTERNATIVE:
+                ```proto
+                ALTERNATIVE = 9
+                ```
+            RETAINED_ENEMY_BODY:
+                ```proto
+                RETAINED_ENEMY_BODY = 10
+                ```
+            PLAYER_NUMBERS:
+                ```proto
+                PLAYER_NUMBERS = 11
+                ```
+            COMBAT_NUMBERS:
+                ```proto
+                COMBAT_NUMBERS = 12
+                ```
+            SCENE_NUMBERS:
+                ```proto
+                SCENE_NUMBERS = 13
+                ```
+        """
+
+        UNKNOWN = 0
+        POWER = 1
+        POTION = 2
+        PET = 3
+        RELIC = 4
+        ORB = 5
+        REWARD = 6
+        CHOICE = 7
+        CANDIDATE = 8
+        ALTERNATIVE = 9
+        RETAINED_ENEMY_BODY = 10
+        PLAYER_NUMBERS = 11
+        COMBAT_NUMBERS = 12
+        SCENE_NUMBERS = 13
+
+_PlayerNumberColumnsFields: TypeAlias = Literal["values", "known", "nulls"]
+
+class PlayerNumberColumns(Message[_PlayerNumberColumnsFields]):
+    """
+    One exact little-endian i32 per named column; masks index those columns.
+    A known value of zero, an explicit null, and an unpublished value differ.
+
+    ```proto
+    message autospire.protocol.PlayerNumberColumns
+    ```
+
+    Attributes:
+        values:
+            ```proto
+            bytes values = 1;
+            ```
+        known:
+            ```proto
+            uint32 known = 2;
+            ```
+        nulls:
+            ```proto
+            uint32 nulls = 3;
+            ```
+    """
+
+    __slots__ = ("values", "known", "nulls")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            values: bytes = b"",
+            known: int = 0,
+            nulls: int = 0,
+        ) -> None:
+            pass
+
+        values: bytes
+        known: int
+        nulls: int
+
+    class Column(Enum):
+        """
+        ```proto
+        enum autospire.protocol.PlayerNumberColumns.Column
+        ```
+
+        Attributes:
+            HP:
+                ```proto
+                HP = 0
+                ```
+            MAX_HP:
+                ```proto
+                MAX_HP = 1
+                ```
+            BLOCK:
+                ```proto
+                BLOCK = 2
+                ```
+            GOLD:
+                ```proto
+                GOLD = 3
+                ```
+            MAX_POTION_COUNT:
+                ```proto
+                MAX_POTION_COUNT = 4
+                ```
+        """
+
+        HP = 0
+        MAX_HP = 1
+        BLOCK = 2
+        GOLD = 3
+        MAX_POTION_COUNT = 4
+
+_CombatNumberColumnsFields: TypeAlias = Literal["values", "known", "nulls"]
+
+class CombatNumberColumns(Message[_CombatNumberColumnsFields]):
+    """
+    ```proto
+    message autospire.protocol.CombatNumberColumns
+    ```
+
+    Attributes:
+        values:
+            ```proto
+            bytes values = 1;
+            ```
+        known:
+            ```proto
+            uint32 known = 2;
+            ```
+        nulls:
+            ```proto
+            uint32 nulls = 3;
+            ```
+    """
+
+    __slots__ = ("values", "known", "nulls")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            values: bytes = b"",
+            known: int = 0,
+            nulls: int = 0,
+        ) -> None:
+            pass
+
+        values: bytes
+        known: int
+        nulls: int
+
+    class Column(Enum):
+        """
+        ```proto
+        enum autospire.protocol.CombatNumberColumns.Column
+        ```
+
+        Attributes:
+            ROUND:
+                ```proto
+                ROUND = 0
+                ```
+            ENERGY:
+                ```proto
+                ENERGY = 1
+                ```
+            MAX_ENERGY:
+                ```proto
+                MAX_ENERGY = 2
+                ```
+            DRAW_PILE_COUNT:
+                ```proto
+                DRAW_PILE_COUNT = 3
+                ```
+            DISCARD_PILE_COUNT:
+                ```proto
+                DISCARD_PILE_COUNT = 4
+                ```
+            PLAYER_TURN:
+                ```proto
+                PLAYER_TURN = 5
+                ```
+            STARS:
+                ```proto
+                STARS = 6
+                ```
+            ORB_SLOTS:
+                ```proto
+                ORB_SLOTS = 7
+                ```
+        """
+
+        ROUND = 0
+        ENERGY = 1
+        MAX_ENERGY = 2
+        DRAW_PILE_COUNT = 3
+        DISCARD_PILE_COUNT = 4
+        PLAYER_TURN = 5
+        STARS = 6
+        ORB_SLOTS = 7
+
+_SceneNumberColumnsFields: TypeAlias = Literal["values", "known", "nulls"]
+
+class SceneNumberColumns(Message[_SceneNumberColumnsFields]):
+    """
+    ```proto
+    message autospire.protocol.SceneNumberColumns
+    ```
+
+    Attributes:
+        values:
+            ```proto
+            bytes values = 1;
+            ```
+        known:
+            ```proto
+            uint32 known = 2;
+            ```
+        nulls:
+            ```proto
+            uint32 nulls = 3;
+            ```
+    """
+
+    __slots__ = ("values", "known", "nulls")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            values: bytes = b"",
+            known: int = 0,
+            nulls: int = 0,
+        ) -> None:
+            pass
+
+        values: bytes
+        known: int
+        nulls: int
+
+    class Column(Enum):
+        """
+        ```proto
+        enum autospire.protocol.SceneNumberColumns.Column
+        ```
+
+        Attributes:
+            ACT:
+                ```proto
+                ACT = 0
+                ```
+            FLOOR:
+                ```proto
+                FLOOR = 1
+                ```
+            ASCENSION:
+                ```proto
+                ASCENSION = 2
+                ```
+            TOP_BAR_FLOOR:
+                ```proto
+                TOP_BAR_FLOOR = 3
+                ```
+        """
+
+        ACT = 0
+        FLOOR = 1
+        ASCENSION = 2
+        TOP_BAR_FLOOR = 3
+
+_SceneColumnPresenceFields: TypeAlias = Literal["known", "nulls", "empty"]
+
+class SceneColumnPresence(Message[_SceneColumnPresenceFields]):
+    """
+    Per-row masks are little-endian u8 for power through orb, u16 for
+    rewards, and u32 for choices. Bit (n-1) corresponds to field n of its
+    family message. Sparse message and list columns carry only known rows.
+
+    ```proto
+    message autospire.protocol.SceneColumnPresence
+    ```
+
+    Attributes:
+        known:
+            ```proto
+            bytes known = 1;
+            ```
+        nulls:
+            ```proto
+            bytes nulls = 2;
+            ```
+        empty:
+            ```proto
+            bytes empty = 3;
+            ```
+    """
+
+    __slots__ = ("known", "nulls", "empty")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            known: bytes = b"",
+            nulls: bytes = b"",
+            empty: bytes = b"",
+        ) -> None:
+            pass
+
+        known: bytes
+        nulls: bytes
+        empty: bytes
+
+_InventoryParametersFields: TypeAlias = Literal["entries"]
+
+class InventoryParameters(Message[_InventoryParametersFields]):
+    """
+    ```proto
+    message autospire.protocol.InventoryParameters
+    ```
+
+    Attributes:
+        entries:
+            ```proto
+            repeated autospire.protocol.Parameter entries = 1;
+            ```
+    """
+
+    __slots__ = ("entries",)
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            entries: list[Parameter] | None = None,
+        ) -> None:
+            pass
+
+        entries: list[Parameter]
+
+_InventoryHealthCuesFields: TypeAlias = Literal["entries"]
+
+class InventoryHealthCues(Message[_InventoryHealthCuesFields]):
+    """
+    ```proto
+    message autospire.protocol.InventoryHealthCues
+    ```
+
+    Attributes:
+        entries:
+            ```proto
+            repeated string entries = 1;
+            ```
+    """
+
+    __slots__ = ("entries",)
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            entries: list[str] | None = None,
+        ) -> None:
+            pass
+
+        entries: list[str]
+
+_PowerColumnsFields: TypeAlias = Literal["ref", "kind", "owner", "amount", "stack_type", "power_type", "stats", "presence"]
+
+class PowerColumns(Message[_PowerColumnsFields]):
+    """
+    ```proto
+    message autospire.protocol.PowerColumns
+    ```
+
+    Attributes:
+        ref:
+            ```proto
+            repeated string ref = 1;
+            ```
+        kind:
+            ```proto
+            repeated string kind = 2;
+            ```
+        owner:
+            ```proto
+            repeated string owner = 3;
+            ```
+        amount:
+            ```proto
+            bytes amount = 4;
+            ```
+        stack_type:
+            ```proto
+            repeated string stack_type = 5;
+            ```
+        power_type:
+            ```proto
+            repeated string power_type = 6;
+            ```
+        stats:
+            ```proto
+            repeated autospire.protocol.InventoryParameters stats = 7;
+            ```
+        presence:
+            ```proto
+            optional autospire.protocol.SceneColumnPresence presence = 20;
+            ```
+    """
+
+    __slots__ = ("ref", "kind", "owner", "amount", "stack_type", "power_type", "stats", "presence")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            ref: list[str] | None = None,
+            kind: list[str] | None = None,
+            owner: list[str] | None = None,
+            amount: bytes = b"",
+            stack_type: list[str] | None = None,
+            power_type: list[str] | None = None,
+            stats: list[InventoryParameters] | None = None,
+            presence: SceneColumnPresence | None = None,
+        ) -> None:
+            pass
+
+        ref: list[str]
+        kind: list[str]
+        owner: list[str]
+        amount: bytes
+        stack_type: list[str]
+        power_type: list[str]
+        stats: list[InventoryParameters]
+        presence: SceneColumnPresence | None
+
+_PotionColumnsFields: TypeAlias = Literal["ref", "kind", "index", "slot", "target_type", "usage", "stats", "holder_hover_tips", "presence"]
+
+class PotionColumns(Message[_PotionColumnsFields]):
+    """
+    ```proto
+    message autospire.protocol.PotionColumns
+    ```
+
+    Attributes:
+        ref:
+            ```proto
+            repeated string ref = 1;
+            ```
+        kind:
+            ```proto
+            repeated string kind = 2;
+            ```
+        index:
+            ```proto
+            bytes index = 3;
+            ```
+        slot:
+            ```proto
+            bytes slot = 4;
+            ```
+        target_type:
+            ```proto
+            repeated string target_type = 5;
+            ```
+        usage:
+            ```proto
+            repeated string usage = 6;
+            ```
+        stats:
+            ```proto
+            repeated autospire.protocol.InventoryParameters stats = 7;
+            ```
+        holder_hover_tips:
+            ```proto
+            repeated autospire.protocol.HoverTips holder_hover_tips = 8;
+            ```
+        presence:
+            ```proto
+            optional autospire.protocol.SceneColumnPresence presence = 20;
+            ```
+    """
+
+    __slots__ = ("ref", "kind", "index", "slot", "target_type", "usage", "stats", "holder_hover_tips", "presence")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            ref: list[str] | None = None,
+            kind: list[str] | None = None,
+            index: bytes = b"",
+            slot: bytes = b"",
+            target_type: list[str] | None = None,
+            usage: list[str] | None = None,
+            stats: list[InventoryParameters] | None = None,
+            holder_hover_tips: list[HoverTips] | None = None,
+            presence: SceneColumnPresence | None = None,
+        ) -> None:
+            pass
+
+        ref: list[str]
+        kind: list[str]
+        index: bytes
+        slot: bytes
+        target_type: list[str]
+        usage: list[str]
+        stats: list[InventoryParameters]
+        holder_hover_tips: list[HoverTips]
+        presence: SceneColumnPresence | None
+
+_PetColumnsFields: TypeAlias = Literal["ref", "kind", "hp", "max_hp", "hp_visibility", "block", "alive", "lethal_cues", "presence"]
+
+class PetColumns(Message[_PetColumnsFields]):
+    """
+    ```proto
+    message autospire.protocol.PetColumns
+    ```
+
+    Attributes:
+        ref:
+            ```proto
+            repeated string ref = 1;
+            ```
+        kind:
+            ```proto
+            repeated string kind = 2;
+            ```
+        hp:
+            ```proto
+            bytes hp = 3;
+            ```
+        max_hp:
+            ```proto
+            bytes max_hp = 4;
+            ```
+        hp_visibility:
+            ```proto
+            repeated string hp_visibility = 5;
+            ```
+        block:
+            ```proto
+            bytes block = 6;
+            ```
+        alive:
+            ```proto
+            bytes alive = 7;
+            ```
+        lethal_cues:
+            ```proto
+            repeated autospire.protocol.InventoryHealthCues lethal_cues = 8;
+            ```
+        presence:
+            ```proto
+            optional autospire.protocol.SceneColumnPresence presence = 20;
+            ```
+    """
+
+    __slots__ = ("ref", "kind", "hp", "max_hp", "hp_visibility", "block", "alive", "lethal_cues", "presence")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            ref: list[str] | None = None,
+            kind: list[str] | None = None,
+            hp: bytes = b"",
+            max_hp: bytes = b"",
+            hp_visibility: list[str] | None = None,
+            block: bytes = b"",
+            alive: bytes = b"",
+            lethal_cues: list[InventoryHealthCues] | None = None,
+            presence: SceneColumnPresence | None = None,
+        ) -> None:
+            pass
+
+        ref: list[str]
+        kind: list[str]
+        hp: bytes
+        max_hp: bytes
+        hp_visibility: list[str]
+        block: bytes
+        alive: bytes
+        lethal_cues: list[InventoryHealthCues]
+        presence: SceneColumnPresence | None
+
+_RelicColumnsFields: TypeAlias = Literal["ref", "kind", "counter", "wax", "melted", "stats", "status", "inspection_title", "presence"]
+
+class RelicColumns(Message[_RelicColumnsFields]):
+    """
+    ```proto
+    message autospire.protocol.RelicColumns
+    ```
+
+    Attributes:
+        ref:
+            ```proto
+            repeated string ref = 1;
+            ```
+        kind:
+            ```proto
+            repeated string kind = 2;
+            ```
+        counter:
+            ```proto
+            bytes counter = 3;
+            ```
+        wax:
+            ```proto
+            bytes wax = 4;
+            ```
+        melted:
+            ```proto
+            bytes melted = 5;
+            ```
+        stats:
+            ```proto
+            repeated autospire.protocol.InventoryParameters stats = 6;
+            ```
+        status:
+            ```proto
+            repeated string status = 7;
+            ```
+        inspection_title:
+            ```proto
+            repeated autospire.protocol.InspectionTitle inspection_title = 8;
+            ```
+        presence:
+            ```proto
+            optional autospire.protocol.SceneColumnPresence presence = 20;
+            ```
+    """
+
+    __slots__ = ("ref", "kind", "counter", "wax", "melted", "stats", "status", "inspection_title", "presence")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            ref: list[str] | None = None,
+            kind: list[str] | None = None,
+            counter: bytes = b"",
+            wax: bytes = b"",
+            melted: bytes = b"",
+            stats: list[InventoryParameters] | None = None,
+            status: list[str] | None = None,
+            inspection_title: list[InspectionTitle] | None = None,
+            presence: SceneColumnPresence | None = None,
+        ) -> None:
+            pass
+
+        ref: list[str]
+        kind: list[str]
+        counter: bytes
+        wax: bytes
+        melted: bytes
+        stats: list[InventoryParameters]
+        status: list[str]
+        inspection_title: list[InspectionTitle]
+        presence: SceneColumnPresence | None
+
+_OrbColumnsFields: TypeAlias = Literal["ref", "kind", "position", "passive", "evoke", "hover_tip", "activation_glow", "numeric_labels", "presence"]
+
+class OrbColumns(Message[_OrbColumnsFields]):
+    """
+    ```proto
+    message autospire.protocol.OrbColumns
+    ```
+
+    Attributes:
+        ref:
+            ```proto
+            repeated string ref = 1;
+            ```
+        kind:
+            ```proto
+            repeated string kind = 2;
+            ```
+        position:
+            ```proto
+            bytes position = 3;
+            ```
+        passive:
+            ```proto
+            bytes passive = 4;
+            ```
+        evoke:
+            ```proto
+            bytes evoke = 5;
+            ```
+        hover_tip:
+            ```proto
+            repeated autospire.protocol.Tip hover_tip = 6;
+            ```
+        activation_glow:
+            ```proto
+            bytes activation_glow = 7;
+            ```
+        numeric_labels:
+            ```proto
+            repeated string numeric_labels = 8;
+            ```
+        presence:
+            ```proto
+            optional autospire.protocol.SceneColumnPresence presence = 20;
+            ```
+    """
+
+    __slots__ = ("ref", "kind", "position", "passive", "evoke", "hover_tip", "activation_glow", "numeric_labels", "presence")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            ref: list[str] | None = None,
+            kind: list[str] | None = None,
+            position: bytes = b"",
+            passive: bytes = b"",
+            evoke: bytes = b"",
+            hover_tip: list[Tip] | None = None,
+            activation_glow: bytes = b"",
+            numeric_labels: list[str] | None = None,
+            presence: SceneColumnPresence | None = None,
+        ) -> None:
+            pass
+
+        ref: list[str]
+        kind: list[str]
+        position: bytes
+        passive: bytes
+        evoke: bytes
+        hover_tip: list[Tip]
+        activation_glow: bytes
+        numeric_labels: list[str]
+        presence: SceneColumnPresence | None
+
+_RewardColumnsFields: TypeAlias = Literal["ref", "index", "kind", "model_id", "amount", "enabled", "card", "icon_variant", "potion_hover_tips", "display_text", "inspection_title", "presence"]
+
+class RewardColumns(Message[_RewardColumnsFields]):
+    """
+    ```proto
+    message autospire.protocol.RewardColumns
+    ```
+
+    Attributes:
+        ref:
+            ```proto
+            repeated string ref = 1;
+            ```
+        index:
+            ```proto
+            bytes index = 2;
+            ```
+        kind:
+            ```proto
+            repeated string kind = 3;
+            ```
+        model_id:
+            ```proto
+            repeated string model_id = 4;
+            ```
+        amount:
+            ```proto
+            bytes amount = 6;
+            ```
+        enabled:
+            ```proto
+            bytes enabled = 7;
+            ```
+        card:
+            ```proto
+            repeated string card = 8;
+            ```
+        icon_variant:
+            ```proto
+            repeated string icon_variant = 9;
+            ```
+        potion_hover_tips:
+            ```proto
+            repeated autospire.protocol.HoverTips potion_hover_tips = 10;
+            ```
+        display_text:
+            ```proto
+            repeated string display_text = 11;
+            ```
+        inspection_title:
+            ```proto
+            repeated autospire.protocol.InspectionTitle inspection_title = 12;
+            ```
+        presence:
+            ```proto
+            optional autospire.protocol.SceneColumnPresence presence = 30;
+            ```
+    """
+
+    __slots__ = ("ref", "index", "kind", "model_id", "amount", "enabled", "card", "icon_variant", "potion_hover_tips", "display_text", "inspection_title", "presence")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            ref: list[str] | None = None,
+            index: bytes = b"",
+            kind: list[str] | None = None,
+            model_id: list[str] | None = None,
+            amount: bytes = b"",
+            enabled: bytes = b"",
+            card: list[str] | None = None,
+            icon_variant: list[str] | None = None,
+            potion_hover_tips: list[HoverTips] | None = None,
+            display_text: list[str] | None = None,
+            inspection_title: list[InspectionTitle] | None = None,
+            presence: SceneColumnPresence | None = None,
+        ) -> None:
+            pass
+
+        ref: list[str]
+        index: bytes
+        kind: list[str]
+        model_id: list[str]
+        amount: bytes
+        enabled: bytes
+        card: list[str]
+        icon_variant: list[str]
+        potion_hover_tips: list[HoverTips]
+        display_text: list[str]
+        inspection_title: list[InspectionTitle]
+        presence: SceneColumnPresence | None
+
+_ChoiceColumnsFields: TypeAlias = Literal["ref", "kind", "action", "context", "event_id", "page_key", "option_key", "offer_kind", "definition_id", "argument", "index", "enabled", "price", "card", "stats", "card_argument", "potion_hover_tips", "used", "title", "description", "hover_tips", "lethal_warning", "tool", "cell_ref", "presence"]
+
+class ChoiceColumns(Message[_ChoiceColumnsFields]):
+    """
+    ```proto
+    message autospire.protocol.ChoiceColumns
+    ```
+
+    Attributes:
+        ref:
+            ```proto
+            repeated string ref = 1;
+            ```
+        kind:
+            ```proto
+            repeated string kind = 2;
+            ```
+        action:
+            ```proto
+            repeated string action = 3;
+            ```
+        context:
+            ```proto
+            repeated string context = 4;
+            ```
+        event_id:
+            ```proto
+            repeated string event_id = 5;
+            ```
+        page_key:
+            ```proto
+            repeated string page_key = 6;
+            ```
+        option_key:
+            ```proto
+            repeated string option_key = 7;
+            ```
+        offer_kind:
+            ```proto
+            repeated string offer_kind = 8;
+            ```
+        definition_id:
+            ```proto
+            repeated string definition_id = 9;
+            ```
+        argument:
+            ```proto
+            repeated string argument = 10;
+            ```
+        index:
+            ```proto
+            bytes index = 11;
+            ```
+        enabled:
+            ```proto
+            bytes enabled = 12;
+            ```
+        price:
+            ```proto
+            bytes price = 13;
+            ```
+        card:
+            ```proto
+            repeated string card = 14;
+            ```
+        stats:
+            ```proto
+            repeated autospire.protocol.InventoryParameters stats = 15;
+            ```
+        card_argument:
+            ```proto
+            repeated autospire.protocol.DeckArgument card_argument = 16;
+            ```
+        potion_hover_tips:
+            ```proto
+            repeated autospire.protocol.HoverTips potion_hover_tips = 17;
+            ```
+        used:
+            ```proto
+            bytes used = 18;
+            ```
+        title:
+            ```proto
+            repeated string title = 19;
+            ```
+        description:
+            ```proto
+            repeated string description = 20;
+            ```
+        hover_tips:
+            ```proto
+            repeated autospire.protocol.HoverTips hover_tips = 21;
+            ```
+        lethal_warning:
+            ```proto
+            bytes lethal_warning = 22;
+            ```
+        tool:
+            ```proto
+            repeated string tool = 23;
+            ```
+        cell_ref:
+            ```proto
+            repeated string cell_ref = 24;
+            ```
+        presence:
+            ```proto
+            optional autospire.protocol.SceneColumnPresence presence = 30;
+            ```
+    """
+
+    __slots__ = ("ref", "kind", "action", "context", "event_id", "page_key", "option_key", "offer_kind", "definition_id", "argument", "index", "enabled", "price", "card", "stats", "card_argument", "potion_hover_tips", "used", "title", "description", "hover_tips", "lethal_warning", "tool", "cell_ref", "presence")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            ref: list[str] | None = None,
+            kind: list[str] | None = None,
+            action: list[str] | None = None,
+            context: list[str] | None = None,
+            event_id: list[str] | None = None,
+            page_key: list[str] | None = None,
+            option_key: list[str] | None = None,
+            offer_kind: list[str] | None = None,
+            definition_id: list[str] | None = None,
+            argument: list[str] | None = None,
+            index: bytes = b"",
+            enabled: bytes = b"",
+            price: bytes = b"",
+            card: list[str] | None = None,
+            stats: list[InventoryParameters] | None = None,
+            card_argument: list[DeckArgument] | None = None,
+            potion_hover_tips: list[HoverTips] | None = None,
+            used: bytes = b"",
+            title: list[str] | None = None,
+            description: list[str] | None = None,
+            hover_tips: list[HoverTips] | None = None,
+            lethal_warning: bytes = b"",
+            tool: list[str] | None = None,
+            cell_ref: list[str] | None = None,
+            presence: SceneColumnPresence | None = None,
+        ) -> None:
+            pass
+
+        ref: list[str]
+        kind: list[str]
+        action: list[str]
+        context: list[str]
+        event_id: list[str]
+        page_key: list[str]
+        option_key: list[str]
+        offer_kind: list[str]
+        definition_id: list[str]
+        argument: list[str]
+        index: bytes
+        enabled: bytes
+        price: bytes
+        card: list[str]
+        stats: list[InventoryParameters]
+        card_argument: list[DeckArgument]
+        potion_hover_tips: list[HoverTips]
+        used: bytes
+        title: list[str]
+        description: list[str]
+        hover_tips: list[HoverTips]
+        lethal_warning: bytes
+        tool: list[str]
+        cell_ref: list[str]
+        presence: SceneColumnPresence | None
+
+_CandidateColumnsFields: TypeAlias = Literal["ref", "index", "cards", "kind", "after_selected", "presence"]
+
+class CandidateColumns(Message[_CandidateColumnsFields]):
+    """
+    ```proto
+    message autospire.protocol.CandidateColumns
+    ```
+
+    Attributes:
+        ref:
+            ```proto
+            repeated string ref = 1;
+            ```
+        index:
+            ```proto
+            bytes index = 2;
+            ```
+        cards:
+            ```proto
+            repeated autospire.protocol.CandidateCardRefs cards = 3;
+            ```
+        kind:
+            ```proto
+            repeated string kind = 4;
+            ```
+        after_selected:
+            ```proto
+            repeated string after_selected = 5;
+            ```
+        presence:
+            ```proto
+            optional autospire.protocol.SceneColumnPresence presence = 20;
+            ```
+    """
+
+    __slots__ = ("ref", "index", "cards", "kind", "after_selected", "presence")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            ref: list[str] | None = None,
+            index: bytes = b"",
+            cards: list[CandidateCardRefs] | None = None,
+            kind: list[str] | None = None,
+            after_selected: list[str] | None = None,
+            presence: SceneColumnPresence | None = None,
+        ) -> None:
+            pass
+
+        ref: list[str]
+        index: bytes
+        cards: list[CandidateCardRefs]
+        kind: list[str]
+        after_selected: list[str]
+        presence: SceneColumnPresence | None
+
+_CandidateCardRefsFields: TypeAlias = Literal["entries"]
+
+class CandidateCardRefs(Message[_CandidateCardRefsFields]):
+    """
+    ```proto
+    message autospire.protocol.CandidateCardRefs
+    ```
+
+    Attributes:
+        entries:
+            ```proto
+            repeated string entries = 1;
+            ```
+    """
+
+    __slots__ = ("entries",)
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            entries: list[str] | None = None,
+        ) -> None:
+            pass
+
+        entries: list[str]
+
+_RetainedEnemyBodyColumnsFields: TypeAlias = Literal["ref", "kind", "slot", "presence"]
+
+class RetainedEnemyBodyColumns(Message[_RetainedEnemyBodyColumnsFields]):
+    """
+    ```proto
+    message autospire.protocol.RetainedEnemyBodyColumns
+    ```
+
+    Attributes:
+        ref:
+            ```proto
+            repeated string ref = 1;
+            ```
+        kind:
+            ```proto
+            repeated string kind = 2;
+            ```
+        slot:
+            ```proto
+            repeated string slot = 3;
+            ```
+        presence:
+            ```proto
+            optional autospire.protocol.SceneColumnPresence presence = 20;
+            ```
+    """
+
+    __slots__ = ("ref", "kind", "slot", "presence")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            ref: list[str] | None = None,
+            kind: list[str] | None = None,
+            slot: list[str] | None = None,
+            presence: SceneColumnPresence | None = None,
+        ) -> None:
+            pass
+
+        ref: list[str]
+        kind: list[str]
+        slot: list[str]
+        presence: SceneColumnPresence | None
+
+_CardSceneColumnsFields: TypeAlias = Literal["deck_id", "current_id"]
+
+class CardSceneColumns(Message[_CardSceneColumnsFields]):
+    """
+    ```proto
+    message autospire.protocol.CardSceneColumns
+    ```
+
+    Attributes:
+        deck_id:
+            ```proto
+            bytes deck_id = 1;
+            ```
+        current_id:
+            ```proto
+            bytes current_id = 2;
+            ```
+    """
+
+    __slots__ = ("deck_id", "current_id")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            deck_id: bytes = b"",
+            current_id: bytes = b"",
+        ) -> None:
+            pass
+
+        deck_id: bytes
+        current_id: bytes
+
+_CardDefinitionFields: TypeAlias = Literal["kind", "card_type", "rarity", "target_type", "null_fields"]
+
+class CardDefinition(Message[_CardDefinitionFields]):
+    """
+    A decision's deck and remaining card zones have separate block identities.
+    Definitions are interned across both blocks and across public revisions.
+
+    ```proto
+    message autospire.protocol.CardDefinition
+    ```
+
+    Attributes:
+        kind:
+            ```proto
+            optional string kind = 1;
+            ```
+        card_type:
+            ```proto
+            optional string card_type = 2;
+            ```
+        rarity:
+            ```proto
+            optional string rarity = 3;
+            ```
+        target_type:
+            ```proto
+            optional string target_type = 4;
+            ```
+        null_fields:
+            ```proto
+            repeated uint32 null_fields = 100 [packed = true];
+            ```
+    """
+
+    __slots__ = ("kind", "card_type", "rarity", "target_type", "null_fields")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            kind: str | None = None,
+            card_type: str | None = None,
+            rarity: str | None = None,
+            target_type: str | None = None,
+            null_fields: list[int] | None = None,
+        ) -> None:
+            pass
+
+        kind: str
+        card_type: str
+        rarity: str
+        target_type: str
+        null_fields: list[int]
+
+_InstalledCardDefinitionFields: TypeAlias = Literal["definition_id", "definition"]
+
+class InstalledCardDefinition(Message[_InstalledCardDefinitionFields]):
+    """
+    ```proto
+    message autospire.protocol.InstalledCardDefinition
+    ```
+
+    Attributes:
+        definition_id:
+            ```proto
+            bytes definition_id = 1;
+            ```
+        definition:
+            ```proto
+            optional autospire.protocol.CardDefinition definition = 2;
+            ```
+    """
+
+    __slots__ = ("definition_id", "definition")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            definition_id: bytes = b"",
+            definition: CardDefinition | None = None,
+        ) -> None:
+            pass
+
+        definition_id: bytes
+        definition: CardDefinition | None
+
+_InstalledCardColumnsFields: TypeAlias = Literal["columns_id", "data"]
+
+class InstalledCardColumns(Message[_InstalledCardColumnsFields]):
+    """
+    ```proto
+    message autospire.protocol.InstalledCardColumns
+    ```
+
+    Attributes:
+        columns_id:
+            ```proto
+            bytes columns_id = 1;
+            ```
+        data:
+            Serialized CardColumns. Hash the transmitted bytes before decoding the
+            typed block because nested upgrade maps can have different write orders.
+
+            ```proto
+            bytes data = 2;
+            ```
+    """
+
+    __slots__ = ("columns_id", "data")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            columns_id: bytes = b"",
+            data: bytes = b"",
+        ) -> None:
+            pass
+
+        columns_id: bytes
+        data: bytes
+
+_CardColumnsFields: TypeAlias = Literal["refs", "zones", "definition_ids", "definition_rows", "indices", "upgrades", "costs", "star_costs", "replay_counts", "known", "nulls", "flags", "details"]
+
+class CardColumns(Message[_CardColumnsFields]):
+    """
+    ```proto
+    message autospire.protocol.CardColumns
+    ```
+
+    Attributes:
+        refs:
+            ```proto
+            repeated string refs = 1;
+            ```
+        zones:
+            ```proto
+            repeated string zones = 2;
+            ```
+        definition_ids:
+            ```proto
+            repeated bytes definition_ids = 3;
+            ```
+        definition_rows:
+            ```proto
+            repeated uint32 definition_rows = 4 [packed = true];
+            ```
+        indices:
+            Exact signed little-endian i32 values at the original public card row.
+
+            ```proto
+            bytes indices = 5;
+            ```
+        upgrades:
+            ```proto
+            bytes upgrades = 6;
+            ```
+        costs:
+            ```proto
+            bytes costs = 7;
+            ```
+        star_costs:
+            ```proto
+            bytes star_costs = 8;
+            ```
+        replay_counts:
+            ```proto
+            bytes replay_counts = 9;
+            ```
+        known:
+            Masks are little-endian u16, one per row. The nine bits in order
+            correspond to index, upgrade, cost, star cost, replay count, can play,
+            exhaust on next play, retain this turn and sly this turn.
+
+            ```proto
+            bytes known = 10;
+            ```
+        nulls:
+            ```proto
+            bytes nulls = 11;
+            ```
+        flags:
+            Four boolean values packed per row in the same order as the mask.
+
+            ```proto
+            bytes flags = 12;
+            ```
+        details:
+            ```proto
+            repeated autospire.protocol.CardDetail details = 13;
+            ```
+    """
+
+    __slots__ = ("refs", "zones", "definition_ids", "definition_rows", "indices", "upgrades", "costs", "star_costs", "replay_counts", "known", "nulls", "flags", "details")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            refs: list[str] | None = None,
+            zones: list[str] | None = None,
+            definition_ids: list[bytes] | None = None,
+            definition_rows: list[int] | None = None,
+            indices: bytes = b"",
+            upgrades: bytes = b"",
+            costs: bytes = b"",
+            star_costs: bytes = b"",
+            replay_counts: bytes = b"",
+            known: bytes = b"",
+            nulls: bytes = b"",
+            flags: bytes = b"",
+            details: list[CardDetail] | None = None,
+        ) -> None:
+            pass
+
+        refs: list[str]
+        zones: list[str]
+        definition_ids: list[bytes]
+        definition_rows: list[int]
+        indices: bytes
+        upgrades: bytes
+        costs: bytes
+        star_costs: bytes
+        replay_counts: bytes
+        known: bytes
+        nulls: bytes
+        flags: bytes
+        details: list[CardDetail]
+
+_CardDetailFields: TypeAlias = Literal["cost_kind", "star_cost_kind", "parameter_columns_v1", "keywords", "enchantment", "affliction", "target_highlights", "damage_by_target", "after_upgrade", "null_fields", "empty_fields"]
+
+class CardDetail(Message[_CardDetailFields]):
+    """
+    ```proto
+    message autospire.protocol.CardDetail
+    ```
+
+    Attributes:
+        cost_kind:
+            ```proto
+            optional string cost_kind = 7;
+            ```
+        star_cost_kind:
+            ```proto
+            optional string star_cost_kind = 9;
+            ```
+        parameter_columns_v1:
+            ```proto
+            optional autospire.protocol.CardParameters parameter_columns_v1 = 14;
+            ```
+        keywords:
+            ```proto
+            repeated string keywords = 15;
+            ```
+        enchantment:
+            ```proto
+            optional autospire.protocol.Enchantment enchantment = 19;
+            ```
+        affliction:
+            ```proto
+            optional autospire.protocol.Affliction affliction = 20;
+            ```
+        target_highlights:
+            ```proto
+            repeated string target_highlights = 22;
+            ```
+        damage_by_target:
+            ```proto
+            repeated autospire.protocol.TargetDamage damage_by_target = 23;
+            ```
+        after_upgrade:
+            ```proto
+            optional autospire.protocol.UpgradeFace after_upgrade = 24;
+            ```
+        null_fields:
+            ```proto
+            repeated uint32 null_fields = 100 [packed = true];
+            ```
+        empty_fields:
+            ```proto
+            repeated uint32 empty_fields = 101 [packed = true];
+            ```
+    """
+
+    __slots__ = ("cost_kind", "star_cost_kind", "parameter_columns_v1", "keywords", "enchantment", "affliction", "target_highlights", "damage_by_target", "after_upgrade", "null_fields", "empty_fields")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            cost_kind: str | None = None,
+            star_cost_kind: str | None = None,
+            parameter_columns_v1: CardParameters | None = None,
+            keywords: list[str] | None = None,
+            enchantment: Enchantment | None = None,
+            affliction: Affliction | None = None,
+            target_highlights: list[str] | None = None,
+            damage_by_target: list[TargetDamage] | None = None,
+            after_upgrade: UpgradeFace | None = None,
+            null_fields: list[int] | None = None,
+            empty_fields: list[int] | None = None,
+        ) -> None:
+            pass
+
+        cost_kind: str
+        star_cost_kind: str
+        parameter_columns_v1: CardParameters | None
+        keywords: list[str]
+        enchantment: Enchantment | None
+        affliction: Affliction | None
+        target_highlights: list[str]
+        damage_by_target: list[TargetDamage]
+        after_upgrade: UpgradeFace | None
         null_fields: list[int]
         empty_fields: list[int]
 
@@ -844,6 +2413,9 @@ _PublicCardFields: TypeAlias = Literal["ref", "kind", "zone", "index", "upgrade"
 
 class PublicCard(Message[_PublicCardFields]):
     """
+    The detached native source for the model encoder. PublicScene references
+    CardColumns on the command pipe.
+
     ```proto
     message autospire.protocol.PublicCard
     ```
@@ -1060,6 +2632,8 @@ class CardFace(Message[_CardFaceFields]):
             repeated autospire.protocol.TargetDamage damage_by_target = 8;
             ```
         cost:
+            On a shop face, this is kept only for a slot without an exact offer.
+
             ```proto
             optional sint32 cost = 9;
             ```
@@ -1546,105 +3120,149 @@ class VariableMetadata(Message[_VariableMetadataFields]):
         unavailable_reason: str
         null_fields: list[int]
 
-_PublicEnemyFields: TypeAlias = Literal["ref", "kind", "index", "slot", "hp", "max_hp", "hp_visibility", "block", "intents", "lethal_cues", "held_card_faces", "null_fields", "empty_fields"]
+_EnemyColumnsFields: TypeAlias = Literal["refs", "kinds", "slots", "hp_visibility", "hp", "max_hp", "block", "presence", "intent_ends", "intents", "cue_ends", "cues", "held_cards", "indices"]
 
-class PublicEnemy(Message[_PublicEnemyFields]):
+class EnemyColumns(Message[_EnemyColumnsFields]):
     """
     ```proto
-    message autospire.protocol.PublicEnemy
+    message autospire.protocol.EnemyColumns
     ```
 
     Attributes:
-        ref:
+        refs:
             ```proto
-            optional string ref = 1;
+            repeated string refs = 1;
             ```
-        kind:
+        kinds:
             ```proto
-            optional string kind = 2;
+            repeated string kinds = 2;
             ```
-        index:
+        slots:
             ```proto
-            optional sint32 index = 3;
-            ```
-        slot:
-            ```proto
-            optional string slot = 4;
-            ```
-        hp:
-            ```proto
-            optional sint32 hp = 5;
-            ```
-        max_hp:
-            ```proto
-            optional sint32 max_hp = 6;
+            repeated string slots = 3;
             ```
         hp_visibility:
             ```proto
-            optional string hp_visibility = 7;
+            repeated string hp_visibility = 4;
+            ```
+        hp:
+            Row-aligned little-endian exact Int32 columns. Optional values whose
+            bit (kind, slot, HP, max HP, intents, lethal cues, held cards) is unset
+            use a zero/empty placeholder and preserve the native absence semantics.
+
+            ```proto
+            bytes hp = 5;
+            ```
+        max_hp:
+            ```proto
+            bytes max_hp = 6;
             ```
         block:
             ```proto
-            optional sint32 block = 8;
+            bytes block = 7;
+            ```
+        presence:
+            ```proto
+            bytes presence = 8;
+            ```
+        intent_ends:
+            ```proto
+            repeated uint32 intent_ends = 9 [packed = true];
             ```
         intents:
             ```proto
-            repeated autospire.protocol.Intent intents = 9;
+            repeated autospire.protocol.Intent intents = 10;
             ```
-        lethal_cues:
+        cue_ends:
             ```proto
-            repeated string lethal_cues = 10;
+            repeated uint32 cue_ends = 11 [packed = true];
             ```
-        held_card_faces:
+        cues:
             ```proto
-            optional autospire.protocol.HeldFaces held_card_faces = 11;
+            repeated string cues = 12;
             ```
-        null_fields:
+        held_cards:
             ```proto
-            repeated uint32 null_fields = 100 [packed = true];
+            repeated autospire.protocol.HeldFaces held_cards = 13;
             ```
-        empty_fields:
+        indices:
             ```proto
-            repeated uint32 empty_fields = 101 [packed = true];
+            repeated uint32 indices = 14 [packed = true];
             ```
     """
 
-    __slots__ = ("ref", "kind", "index", "slot", "hp", "max_hp", "hp_visibility", "block", "intents", "lethal_cues", "held_card_faces", "null_fields", "empty_fields")
+    __slots__ = ("refs", "kinds", "slots", "hp_visibility", "hp", "max_hp", "block", "presence", "intent_ends", "intents", "cue_ends", "cues", "held_cards", "indices")
 
     if TYPE_CHECKING:
 
         def __init__(
             self,
             *,
-            ref: str | None = None,
-            kind: str | None = None,
-            index: int | None = None,
-            slot: str | None = None,
-            hp: int | None = None,
-            max_hp: int | None = None,
-            hp_visibility: str | None = None,
-            block: int | None = None,
+            refs: list[str] | None = None,
+            kinds: list[str] | None = None,
+            slots: list[str] | None = None,
+            hp_visibility: list[str] | None = None,
+            hp: bytes = b"",
+            max_hp: bytes = b"",
+            block: bytes = b"",
+            presence: bytes = b"",
+            intent_ends: list[int] | None = None,
             intents: list[Intent] | None = None,
-            lethal_cues: list[str] | None = None,
-            held_card_faces: HeldFaces | None = None,
-            null_fields: list[int] | None = None,
-            empty_fields: list[int] | None = None,
+            cue_ends: list[int] | None = None,
+            cues: list[str] | None = None,
+            held_cards: list[HeldFaces] | None = None,
+            indices: list[int] | None = None,
         ) -> None:
             pass
 
-        ref: str
-        kind: str
-        index: int
-        slot: str
-        hp: int
-        max_hp: int
-        hp_visibility: str
-        block: int
+        refs: list[str]
+        kinds: list[str]
+        slots: list[str]
+        hp_visibility: list[str]
+        hp: bytes
+        max_hp: bytes
+        block: bytes
+        presence: bytes
+        intent_ends: list[int]
         intents: list[Intent]
-        lethal_cues: list[str]
-        held_card_faces: HeldFaces | None
-        null_fields: list[int]
-        empty_fields: list[int]
+        cue_ends: list[int]
+        cues: list[str]
+        held_cards: list[HeldFaces]
+        indices: list[int]
+
+_InstalledEnemyColumnsFields: TypeAlias = Literal["columns_id", "columns"]
+
+class InstalledEnemyColumns(Message[_InstalledEnemyColumnsFields]):
+    """
+    ```proto
+    message autospire.protocol.InstalledEnemyColumns
+    ```
+
+    Attributes:
+        columns_id:
+            ```proto
+            bytes columns_id = 1;
+            ```
+        columns:
+            ```proto
+            optional autospire.protocol.EnemyColumns columns = 2;
+            ```
+    """
+
+    __slots__ = ("columns_id", "columns")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            columns_id: bytes = b"",
+            columns: EnemyColumns | None = None,
+        ) -> None:
+            pass
+
+        columns_id: bytes
+        columns: EnemyColumns | None
 
 _IntentFields: TypeAlias = Literal["type", "damage", "hits", "total_damage", "card_count", "hover_tip", "null_fields"]
 
@@ -1756,7 +3374,7 @@ class Tip(Message[_TipFields]):
         description: str
         null_fields: list[int]
 
-_EnemyFaceFields: TypeAlias = Literal["index", "name", "hp", "max_hp", "hp_visibility", "block", "intends_attack", "powers", "null_fields", "empty_fields"]
+_EnemyFaceFields: TypeAlias = Literal["name", "intends_attack", "powers", "null_fields", "empty_fields"]
 
 class EnemyFace(Message[_EnemyFaceFields]):
     """
@@ -1765,29 +3383,9 @@ class EnemyFace(Message[_EnemyFaceFields]):
     ```
 
     Attributes:
-        index:
-            ```proto
-            optional sint32 index = 1;
-            ```
         name:
             ```proto
             optional string name = 2;
-            ```
-        hp:
-            ```proto
-            optional sint32 hp = 3;
-            ```
-        max_hp:
-            ```proto
-            optional sint32 max_hp = 4;
-            ```
-        hp_visibility:
-            ```proto
-            optional string hp_visibility = 5;
-            ```
-        block:
-            ```proto
-            optional sint32 block = 6;
             ```
         intends_attack:
             ```proto
@@ -1807,19 +3405,14 @@ class EnemyFace(Message[_EnemyFaceFields]):
             ```
     """
 
-    __slots__ = ("index", "name", "hp", "max_hp", "hp_visibility", "block", "intends_attack", "powers", "null_fields", "empty_fields")
+    __slots__ = ("name", "intends_attack", "powers", "null_fields", "empty_fields")
 
     if TYPE_CHECKING:
 
         def __init__(
             self,
             *,
-            index: int | None = None,
             name: str | None = None,
-            hp: int | None = None,
-            max_hp: int | None = None,
-            hp_visibility: str | None = None,
-            block: int | None = None,
             intends_attack: bool | None = None,
             powers: list[PowerFace] | None = None,
             null_fields: list[int] | None = None,
@@ -1827,18 +3420,13 @@ class EnemyFace(Message[_EnemyFaceFields]):
         ) -> None:
             pass
 
-        index: int
         name: str
-        hp: int
-        max_hp: int
-        hp_visibility: str
-        block: int
         intends_attack: bool
         powers: list[PowerFace]
         null_fields: list[int]
         empty_fields: list[int]
 
-_PowerFaceFields: TypeAlias = Literal["name", "description", "amount", "null_fields"]
+_PowerFaceFields: TypeAlias = Literal["name", "description", "null_fields"]
 
 class PowerFace(Message[_PowerFaceFields]):
     """
@@ -1855,17 +3443,13 @@ class PowerFace(Message[_PowerFaceFields]):
             ```proto
             optional string description = 2;
             ```
-        amount:
-            ```proto
-            optional sint32 amount = 3;
-            ```
         null_fields:
             ```proto
             repeated uint32 null_fields = 100 [packed = true];
             ```
     """
 
-    __slots__ = ("name", "description", "amount", "null_fields")
+    __slots__ = ("name", "description", "null_fields")
 
     if TYPE_CHECKING:
 
@@ -1874,17 +3458,15 @@ class PowerFace(Message[_PowerFaceFields]):
             *,
             name: str | None = None,
             description: str | None = None,
-            amount: int | None = None,
             null_fields: list[int] | None = None,
         ) -> None:
             pass
 
         name: str
         description: str
-        amount: int
         null_fields: list[int]
 
-_OrbFaceFields: TypeAlias = Literal["index", "name", "null_fields"]
+_OrbFaceFields: TypeAlias = Literal["name", "null_fields"]
 
 class OrbFace(Message[_OrbFaceFields]):
     """
@@ -1893,10 +3475,6 @@ class OrbFace(Message[_OrbFaceFields]):
     ```
 
     Attributes:
-        index:
-            ```proto
-            optional sint32 index = 1;
-            ```
         name:
             ```proto
             optional string name = 2;
@@ -1907,20 +3485,18 @@ class OrbFace(Message[_OrbFaceFields]):
             ```
     """
 
-    __slots__ = ("index", "name", "null_fields")
+    __slots__ = ("name", "null_fields")
 
     if TYPE_CHECKING:
 
         def __init__(
             self,
             *,
-            index: int | None = None,
             name: str | None = None,
             null_fields: list[int] | None = None,
         ) -> None:
             pass
 
-        index: int
         name: str
         null_fields: list[int]
 
@@ -1970,7 +3546,7 @@ class PetFace(Message[_PetFaceFields]):
         alive: bool
         null_fields: list[int]
 
-_InventoryFaceFields: TypeAlias = Literal["name", "description", "slot", "index", "null_fields"]
+_InventoryFaceFields: TypeAlias = Literal["name", "description", "null_fields"]
 
 class InventoryFace(Message[_InventoryFaceFields]):
     """
@@ -1987,21 +3563,13 @@ class InventoryFace(Message[_InventoryFaceFields]):
             ```proto
             optional string description = 2;
             ```
-        slot:
-            ```proto
-            optional sint32 slot = 3;
-            ```
-        index:
-            ```proto
-            optional sint32 index = 4;
-            ```
         null_fields:
             ```proto
             repeated uint32 null_fields = 100 [packed = true];
             ```
     """
 
-    __slots__ = ("name", "description", "slot", "index", "null_fields")
+    __slots__ = ("name", "description", "null_fields")
 
     if TYPE_CHECKING:
 
@@ -2010,16 +3578,12 @@ class InventoryFace(Message[_InventoryFaceFields]):
             *,
             name: str | None = None,
             description: str | None = None,
-            slot: int | None = None,
-            index: int | None = None,
             null_fields: list[int] | None = None,
         ) -> None:
             pass
 
         name: str
         description: str
-        slot: int
-        index: int
         null_fields: list[int]
 
 _PublicPotionFields: TypeAlias = Literal["ref", "kind", "index", "slot", "target_type", "usage", "stats", "holder_hover_tips", "null_fields", "empty_fields"]
@@ -2966,7 +4530,7 @@ class EventPage(Message[_EventPageFields]):
         description: str
         null_fields: list[int]
 
-_PublicPromptFields: TypeAlias = Literal["kind", "source", "from_event", "min_select", "max_select", "candidates", "alternatives", "cancelable", "parameter_role", "selection_order_schema", "selection_ui", "selection_order", "allow_repeated", "candidate_display_order_known", "submission_order_normalization", "transform_previews", "transform_source", "enchantment_selection", "combat_pile_instruction", "hand_instruction", "sly_gold_candidates", "event_origin", "null_fields", "empty_fields"]
+_PublicPromptFields: TypeAlias = Literal["kind", "source", "from_event", "min_select", "max_select", "cancelable", "parameter_role", "selection_order_schema", "selection_ui", "selection_order", "allow_repeated", "candidate_display_order_known", "submission_order_normalization", "transform_previews", "transform_source", "enchantment_selection", "combat_pile_instruction", "hand_instruction", "sly_gold_candidates", "event_origin", "null_fields", "empty_fields"]
 
 class PublicPrompt(Message[_PublicPromptFields]):
     """
@@ -2994,14 +4558,6 @@ class PublicPrompt(Message[_PublicPromptFields]):
         max_select:
             ```proto
             optional sint32 max_select = 5;
-            ```
-        candidates:
-            ```proto
-            repeated autospire.protocol.Candidate candidates = 6;
-            ```
-        alternatives:
-            ```proto
-            repeated autospire.protocol.Candidate alternatives = 7;
             ```
         cancelable:
             ```proto
@@ -3073,7 +4629,7 @@ class PublicPrompt(Message[_PublicPromptFields]):
             ```
     """
 
-    __slots__ = ("kind", "source", "from_event", "min_select", "max_select", "candidates", "alternatives", "cancelable", "parameter_role", "selection_order_schema", "selection_ui", "selection_order", "allow_repeated", "candidate_display_order_known", "submission_order_normalization", "transform_previews", "transform_source", "enchantment_selection", "combat_pile_instruction", "hand_instruction", "sly_gold_candidates", "event_origin", "null_fields", "empty_fields")
+    __slots__ = ("kind", "source", "from_event", "min_select", "max_select", "cancelable", "parameter_role", "selection_order_schema", "selection_ui", "selection_order", "allow_repeated", "candidate_display_order_known", "submission_order_normalization", "transform_previews", "transform_source", "enchantment_selection", "combat_pile_instruction", "hand_instruction", "sly_gold_candidates", "event_origin", "null_fields", "empty_fields")
 
     if TYPE_CHECKING:
 
@@ -3085,8 +4641,6 @@ class PublicPrompt(Message[_PublicPromptFields]):
             from_event: bool | None = None,
             min_select: int | None = None,
             max_select: int | None = None,
-            candidates: list[Candidate] | None = None,
-            alternatives: list[Candidate] | None = None,
             cancelable: bool | None = None,
             parameter_role: str | None = None,
             selection_order_schema: str | None = None,
@@ -3112,8 +4666,6 @@ class PublicPrompt(Message[_PublicPromptFields]):
         from_event: bool
         min_select: int
         max_select: int
-        candidates: list[Candidate]
-        alternatives: list[Candidate]
         cancelable: bool
         parameter_role: str
         selection_order_schema: str
@@ -3690,98 +5242,6 @@ class PlayerHealth(Message[_PlayerHealthFields]):
         null_fields: list[int]
         empty_fields: list[int]
 
-_RetainedBodiesFields: TypeAlias = Literal["source", "bodies", "null_fields", "empty_fields"]
-
-class RetainedBodies(Message[_RetainedBodiesFields]):
-    """
-    ```proto
-    message autospire.protocol.RetainedBodies
-    ```
-
-    Attributes:
-        source:
-            ```proto
-            optional string source = 1;
-            ```
-        bodies:
-            ```proto
-            repeated autospire.protocol.RetainedBody bodies = 2;
-            ```
-        null_fields:
-            ```proto
-            repeated uint32 null_fields = 100 [packed = true];
-            ```
-        empty_fields:
-            ```proto
-            repeated uint32 empty_fields = 101 [packed = true];
-            ```
-    """
-
-    __slots__ = ("source", "bodies", "null_fields", "empty_fields")
-
-    if TYPE_CHECKING:
-
-        def __init__(
-            self,
-            *,
-            source: str | None = None,
-            bodies: list[RetainedBody] | None = None,
-            null_fields: list[int] | None = None,
-            empty_fields: list[int] | None = None,
-        ) -> None:
-            pass
-
-        source: str
-        bodies: list[RetainedBody]
-        null_fields: list[int]
-        empty_fields: list[int]
-
-_RetainedBodyFields: TypeAlias = Literal["ref", "kind", "slot", "null_fields"]
-
-class RetainedBody(Message[_RetainedBodyFields]):
-    """
-    ```proto
-    message autospire.protocol.RetainedBody
-    ```
-
-    Attributes:
-        ref:
-            ```proto
-            optional string ref = 1;
-            ```
-        kind:
-            ```proto
-            optional string kind = 2;
-            ```
-        slot:
-            ```proto
-            optional string slot = 3;
-            ```
-        null_fields:
-            ```proto
-            repeated uint32 null_fields = 100 [packed = true];
-            ```
-    """
-
-    __slots__ = ("ref", "kind", "slot", "null_fields")
-
-    if TYPE_CHECKING:
-
-        def __init__(
-            self,
-            *,
-            ref: str | None = None,
-            kind: str | None = None,
-            slot: str | None = None,
-            null_fields: list[int] | None = None,
-        ) -> None:
-            pass
-
-        ref: str
-        kind: str
-        slot: str
-        null_fields: list[int]
-
 _HeldFacesFields: TypeAlias = Literal["source", "cards", "null_fields", "empty_fields"]
 
 class HeldFaces(Message[_HeldFacesFields]):
@@ -3954,6 +5414,8 @@ class ShelfFace(Message[_ShelfFaceFields]):
             optional string description = 3;
             ```
         cost:
+            Kept for a slot without an exact offer.
+
             ```proto
             optional sint32 cost = 4;
             ```
@@ -4071,52 +5533,6 @@ class ShopInspection(Message[_ShopInspectionFields]):
         description: str
         null_fields: list[int]
         empty_fields: list[int]
-
-_MapChoiceFields: TypeAlias = Literal["col", "row", "type", "null_fields"]
-
-class MapChoice(Message[_MapChoiceFields]):
-    """
-    ```proto
-    message autospire.protocol.MapChoice
-    ```
-
-    Attributes:
-        col:
-            ```proto
-            optional sint32 col = 1;
-            ```
-        row:
-            ```proto
-            optional sint32 row = 2;
-            ```
-        type:
-            ```proto
-            optional string type = 3;
-            ```
-        null_fields:
-            ```proto
-            repeated uint32 null_fields = 100 [packed = true];
-            ```
-    """
-
-    __slots__ = ("col", "row", "type", "null_fields")
-
-    if TYPE_CHECKING:
-
-        def __init__(
-            self,
-            *,
-            col: int | None = None,
-            row: int | None = None,
-            type: str | None = None,
-            null_fields: list[int] | None = None,
-        ) -> None:
-            pass
-
-        col: int
-        row: int
-        type: str
-        null_fields: list[int]
 
 _OptionFaceFields: TypeAlias = Literal["index", "text_key", "title", "description", "lethal_warning", "null_fields"]
 
@@ -4274,75 +5690,190 @@ class CrystalContext(Message[_CrystalContextFields]):
         cell_visibility_source: str
         null_fields: list[int]
 
-_CrystalCellFields: TypeAlias = Literal["ref", "x", "y", "hidden", "visible_item_kind", "visible_rarity", "visible_big_gold", "null_fields"]
+_CrystalLayoutFields: TypeAlias = Literal["refs"]
 
-class CrystalCell(Message[_CrystalCellFields]):
+class CrystalLayout(Message[_CrystalLayoutFields]):
     """
+    Cell addresses are in native row-major order. Layout identity binds the
+    ordered native references, and the current dimensions bind their coordinates.
+
     ```proto
-    message autospire.protocol.CrystalCell
+    message autospire.protocol.CrystalLayout
     ```
 
     Attributes:
-        ref:
+        refs:
             ```proto
-            optional string ref = 1;
-            ```
-        x:
-            ```proto
-            optional sint32 x = 2;
-            ```
-        y:
-            ```proto
-            optional sint32 y = 3;
-            ```
-        hidden:
-            ```proto
-            optional bool hidden = 4;
-            ```
-        visible_item_kind:
-            ```proto
-            optional string visible_item_kind = 5;
-            ```
-        visible_rarity:
-            ```proto
-            optional string visible_rarity = 6;
-            ```
-        visible_big_gold:
-            ```proto
-            optional bool visible_big_gold = 7;
-            ```
-        null_fields:
-            ```proto
-            repeated uint32 null_fields = 100 [packed = true];
+            repeated string refs = 1;
             ```
     """
 
-    __slots__ = ("ref", "x", "y", "hidden", "visible_item_kind", "visible_rarity", "visible_big_gold", "null_fields")
+    __slots__ = ("refs",)
 
     if TYPE_CHECKING:
 
         def __init__(
             self,
             *,
-            ref: str | None = None,
-            x: int | None = None,
-            y: int | None = None,
-            hidden: bool | None = None,
-            visible_item_kind: str | None = None,
-            visible_rarity: str | None = None,
-            visible_big_gold: bool | None = None,
-            null_fields: list[int] | None = None,
+            refs: list[str] | None = None,
         ) -> None:
             pass
 
-        ref: str
-        x: int
-        y: int
-        hidden: bool
-        visible_item_kind: str
-        visible_rarity: str
-        visible_big_gold: bool
-        null_fields: list[int]
+        refs: list[str]
+
+_CrystalCellsFields: TypeAlias = Literal["hidden", "item_kind", "rarity", "big_gold"]
+
+class CrystalCells(Message[_CrystalCellsFields]):
+    """
+    ```proto
+    message autospire.protocol.CrystalCells
+    ```
+
+    Attributes:
+        hidden:
+            ```proto
+            bytes hidden = 1;
+            ```
+        item_kind:
+            Byte ordinal: null, empty, gold, potion, card, relic, curse.
+
+            ```proto
+            bytes item_kind = 2;
+            ```
+        rarity:
+            Null uses an empty column entry. Nonempty entries keep the native name.
+
+            ```proto
+            repeated string rarity = 3;
+            ```
+        big_gold:
+            Byte ordinal: null, false, true.
+
+            ```proto
+            bytes big_gold = 4;
+            ```
+    """
+
+    __slots__ = ("hidden", "item_kind", "rarity", "big_gold")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            hidden: bytes = b"",
+            item_kind: bytes = b"",
+            rarity: list[str] | None = None,
+            big_gold: bytes = b"",
+        ) -> None:
+            pass
+
+        hidden: bytes
+        item_kind: bytes
+        rarity: list[str]
+        big_gold: bytes
+
+_InstalledCrystalLayoutFields: TypeAlias = Literal["layout_id", "layout"]
+
+class InstalledCrystalLayout(Message[_InstalledCrystalLayoutFields]):
+    """
+    ```proto
+    message autospire.protocol.InstalledCrystalLayout
+    ```
+
+    Attributes:
+        layout_id:
+            ```proto
+            bytes layout_id = 1;
+            ```
+        layout:
+            ```proto
+            optional autospire.protocol.CrystalLayout layout = 2;
+            ```
+    """
+
+    __slots__ = ("layout_id", "layout")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            layout_id: bytes = b"",
+            layout: CrystalLayout | None = None,
+        ) -> None:
+            pass
+
+        layout_id: bytes
+        layout: CrystalLayout | None
+
+_InstalledCrystalCellsFields: TypeAlias = Literal["cells_id", "cells"]
+
+class InstalledCrystalCells(Message[_InstalledCrystalCellsFields]):
+    """
+    ```proto
+    message autospire.protocol.InstalledCrystalCells
+    ```
+
+    Attributes:
+        cells_id:
+            ```proto
+            bytes cells_id = 1;
+            ```
+        cells:
+            ```proto
+            optional autospire.protocol.CrystalCells cells = 2;
+            ```
+    """
+
+    __slots__ = ("cells_id", "cells")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            cells_id: bytes = b"",
+            cells: CrystalCells | None = None,
+        ) -> None:
+            pass
+
+        cells_id: bytes
+        cells: CrystalCells | None
+
+_CrystalBoardFields: TypeAlias = Literal["layout_id", "cells_id"]
+
+class CrystalBoard(Message[_CrystalBoardFields]):
+    """
+    ```proto
+    message autospire.protocol.CrystalBoard
+    ```
+
+    Attributes:
+        layout_id:
+            ```proto
+            bytes layout_id = 1;
+            ```
+        cells_id:
+            ```proto
+            bytes cells_id = 2;
+            ```
+    """
+
+    __slots__ = ("layout_id", "cells_id")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            layout_id: bytes = b"",
+            cells_id: bytes = b"",
+        ) -> None:
+            pass
+
+        layout_id: bytes
+        cells_id: bytes
 
 _RunStartFields: TypeAlias = Literal["seed", "character", "ascension", "rng_mode", "rng_implementation", "act_pool", "null_fields"]
 
@@ -4828,7 +6359,7 @@ class CardPair(Message[_CardPairFields]):
         replacement: DisclosedCard | None
         null_fields: list[int]
 
-_DecisionStepFields: TypeAlias = Literal["command", "after", "completed", "disclosures", "execution_progress", "null_fields"]
+_DecisionStepFields: TypeAlias = Literal["command", "after", "completed", "disclosures", "execution_progress", "entity_continuity", "null_fields"]
 
 class DecisionStep(Message[_DecisionStepFields]):
     """
@@ -4857,13 +6388,17 @@ class DecisionStep(Message[_DecisionStepFields]):
             ```proto
             optional autospire.protocol.ExecutionProgress execution_progress = 5;
             ```
+        entity_continuity:
+            ```proto
+            optional autospire.protocol.EntityContinuity entity_continuity = 6;
+            ```
         null_fields:
             ```proto
             repeated uint32 null_fields = 100 [packed = true];
             ```
     """
 
-    __slots__ = ("command", "after", "completed", "disclosures", "execution_progress", "null_fields")
+    __slots__ = ("command", "after", "completed", "disclosures", "execution_progress", "entity_continuity", "null_fields")
 
     if TYPE_CHECKING:
 
@@ -4875,6 +6410,7 @@ class DecisionStep(Message[_DecisionStepFields]):
             completed: bool | None = None,
             disclosures: PublicDisclosure | None = None,
             execution_progress: ExecutionProgress | None = None,
+            entity_continuity: EntityContinuity | None = None,
             null_fields: list[int] | None = None,
         ) -> None:
             pass
@@ -4884,6 +6420,7 @@ class DecisionStep(Message[_DecisionStepFields]):
         completed: bool
         disclosures: PublicDisclosure | None
         execution_progress: ExecutionProgress | None
+        entity_continuity: EntityContinuity | None
         null_fields: list[int]
 
 _PublicAdvanceFields: TypeAlias = Literal["version", "start_revision", "steps", "stop", "failure", "null_fields", "empty_fields"]
@@ -5388,7 +6925,7 @@ class ProgressByAct(Message[_ProgressByActFields]):
         floors_by_act: list[int]
         bosses_by_act: list[int]
 
-_PublicMapFields: TypeAlias = Literal["layout_id", "layout", "visited", "current", "quest_markers"]
+_PublicMapFields: TypeAlias = Literal["layout_id", "visited", "current", "quest_markers"]
 
 class PublicMap(Message[_PublicMapFields]):
     """
@@ -5402,10 +6939,6 @@ class PublicMap(Message[_PublicMapFields]):
 
             ```proto
             bytes layout_id = 1;
-            ```
-        layout:
-            ```proto
-            optional autospire.protocol.MapLayout layout = 2;
             ```
         visited:
             ```proto
@@ -5421,7 +6954,7 @@ class PublicMap(Message[_PublicMapFields]):
             ```
     """
 
-    __slots__ = ("layout_id", "layout", "visited", "current", "quest_markers")
+    __slots__ = ("layout_id", "visited", "current", "quest_markers")
 
     if TYPE_CHECKING:
 
@@ -5429,7 +6962,6 @@ class PublicMap(Message[_PublicMapFields]):
             self,
             *,
             layout_id: bytes = b"",
-            layout: MapLayout | None = None,
             visited: list[int] | None = None,
             current: int | None = None,
             quest_markers: list[int] | None = None,
@@ -5437,12 +6969,11 @@ class PublicMap(Message[_PublicMapFields]):
             pass
 
         layout_id: bytes
-        layout: MapLayout | None
         visited: list[int]
         current: int
         quest_markers: list[int]
 
-_MapLayoutFields: TypeAlias = Literal["nodes"]
+_MapLayoutFields: TypeAlias = Literal["refs", "kinds", "rows", "cols", "child_ends", "children", "encounter_ids", "ancient_icon_ids"]
 
 class MapLayout(Message[_MapLayoutFields]):
     """
@@ -5451,96 +6982,1017 @@ class MapLayout(Message[_MapLayoutFields]):
     ```
 
     Attributes:
-        nodes:
+        refs:
             ```proto
-            repeated autospire.protocol.MapNode nodes = 1;
+            repeated string refs = 2;
             ```
-    """
-
-    __slots__ = ("nodes",)
-
-    if TYPE_CHECKING:
-
-        def __init__(
-            self,
-            *,
-            nodes: list[MapNode] | None = None,
-        ) -> None:
-            pass
-
-        nodes: list[MapNode]
-
-_MapNodeFields: TypeAlias = Literal["ref", "kind", "row", "col", "children", "encounter_id", "ancient_icon_id"]
-
-class MapNode(Message[_MapNodeFields]):
-    """
-    ```proto
-    message autospire.protocol.MapNode
-    ```
-
-    Attributes:
-        ref:
+        kinds:
             ```proto
-            string ref = 1;
+            repeated string kinds = 3;
             ```
-        kind:
+        rows:
             ```proto
-            string kind = 2;
+            repeated sint32 rows = 4 [packed = true];
             ```
-        row:
+        cols:
             ```proto
-            sint32 row = 3;
+            repeated sint32 cols = 5 [packed = true];
             ```
-        col:
+        child_ends:
             ```proto
-            sint32 col = 4;
+            repeated uint32 child_ends = 6 [packed = true];
             ```
         children:
             ```proto
-            repeated string children = 5;
+            repeated uint32 children = 7 [packed = true];
             ```
-        encounter_id:
+        encounter_ids:
             ```proto
-            optional string encounter_id = 6;
+            repeated string encounter_ids = 8;
             ```
-        ancient_icon_id:
+        ancient_icon_ids:
             ```proto
-            optional string ancient_icon_id = 7;
+            repeated string ancient_icon_ids = 9;
             ```
     """
 
-    __slots__ = ("ref", "kind", "row", "col", "children", "encounter_id", "ancient_icon_id")
+    __slots__ = ("refs", "kinds", "rows", "cols", "child_ends", "children", "encounter_ids", "ancient_icon_ids")
 
     if TYPE_CHECKING:
 
         def __init__(
             self,
             *,
-            ref: str = "",
-            kind: str = "",
-            row: int = 0,
-            col: int = 0,
-            children: list[str] | None = None,
-            encounter_id: str | None = None,
-            ancient_icon_id: str | None = None,
+            refs: list[str] | None = None,
+            kinds: list[str] | None = None,
+            rows: list[int] | None = None,
+            cols: list[int] | None = None,
+            child_ends: list[int] | None = None,
+            children: list[int] | None = None,
+            encounter_ids: list[str] | None = None,
+            ancient_icon_ids: list[str] | None = None,
         ) -> None:
             pass
 
-        ref: str
+        refs: list[str]
+        kinds: list[str]
+        rows: list[int]
+        cols: list[int]
+        child_ends: list[int]
+        children: list[int]
+        encounter_ids: list[str]
+        ancient_icon_ids: list[str]
+
+_EntityContinuityFields: TypeAlias = Literal["from_revision", "to_revision", "hand", "play", "enemies", "removed_enemies"]
+
+class EntityContinuity(Message[_EntityContinuityFields]):
+    """
+    Positive public continuity within the named section of two committed
+    decisions. Absent pairs carry no evidence of identity or removal.
+
+    ```proto
+    message autospire.protocol.EntityContinuity
+    ```
+
+    Attributes:
+        from_revision:
+            ```proto
+            optional string from_revision = 1;
+            ```
+        to_revision:
+            ```proto
+            optional string to_revision = 2;
+            ```
+        hand:
+            ```proto
+            repeated autospire.protocol.EntityContinuation hand = 3;
+            ```
+        play:
+            ```proto
+            repeated autospire.protocol.EntityContinuation play = 4;
+            ```
+        enemies:
+            ```proto
+            repeated autospire.protocol.EntityContinuation enemies = 5;
+            ```
+        removed_enemies:
+            ```proto
+            repeated uint32 removed_enemies = 6 [packed = true];
+            ```
+    """
+
+    __slots__ = ("from_revision", "to_revision", "hand", "play", "enemies", "removed_enemies")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            from_revision: str | None = None,
+            to_revision: str | None = None,
+            hand: list[EntityContinuation] | None = None,
+            play: list[EntityContinuation] | None = None,
+            enemies: list[EntityContinuation] | None = None,
+            removed_enemies: list[int] | None = None,
+        ) -> None:
+            pass
+
+        from_revision: str
+        to_revision: str
+        hand: list[EntityContinuation]
+        play: list[EntityContinuation]
+        enemies: list[EntityContinuation]
+        removed_enemies: list[int]
+
+_EntityContinuationFields: TypeAlias = Literal["before", "after"]
+
+class EntityContinuation(Message[_EntityContinuationFields]):
+    """
+    ```proto
+    message autospire.protocol.EntityContinuation
+    ```
+
+    Attributes:
+        before:
+            ```proto
+            optional uint32 before = 1;
+            ```
+        after:
+            ```proto
+            optional uint32 after = 2;
+            ```
+    """
+
+    __slots__ = ("before", "after")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            before: int | None = None,
+            after: int | None = None,
+        ) -> None:
+            pass
+
+        before: int
+        after: int
+
+_RecipeRowsFields: TypeAlias = Literal["row_count", "offsets_u32", "indices_u32", "coefficients_f32", "offsets_u16", "indices_u16", "coefficient_positions_u32"]
+
+class RecipeRows(Message[_RecipeRowsFields]):
+    """
+    ```proto
+    message autospire.protocol.RecipeRows
+    ```
+
+    Attributes:
+        row_count:
+            ```proto
+            uint32 row_count = 1;
+            ```
+        offsets_u32:
+            ```proto
+            bytes offsets_u32 = 2;
+            ```
+        indices_u32:
+            ```proto
+            bytes indices_u32 = 3;
+            ```
+        coefficients_f32:
+            ```proto
+            optional bytes coefficients_f32 = 4;
+            ```
+        offsets_u16:
+            ```proto
+            optional bytes offsets_u16 = 5;
+            ```
+        indices_u16:
+            ```proto
+            optional bytes indices_u16 = 6;
+            ```
+        coefficient_positions_u32:
+            ```proto
+            optional bytes coefficient_positions_u32 = 7;
+            ```
+    """
+
+    __slots__ = ("row_count", "offsets_u32", "indices_u32", "coefficients_f32", "offsets_u16", "indices_u16", "coefficient_positions_u32")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            row_count: int = 0,
+            offsets_u32: bytes = b"",
+            indices_u32: bytes = b"",
+            coefficients_f32: bytes | None = None,
+            offsets_u16: bytes | None = None,
+            indices_u16: bytes | None = None,
+            coefficient_positions_u32: bytes | None = None,
+        ) -> None:
+            pass
+
+        row_count: int
+        offsets_u32: bytes
+        indices_u32: bytes
+        coefficients_f32: bytes
+        offsets_u16: bytes
+        indices_u16: bytes
+        coefficient_positions_u32: bytes
+
+_RecipeSectionFields: TypeAlias = Literal["collection", "count"]
+
+class RecipeSection(Message[_RecipeSectionFields]):
+    """
+    ```proto
+    message autospire.protocol.RecipeSection
+    ```
+
+    Attributes:
+        collection:
+            ```proto
+            string collection = 1;
+            ```
+        count:
+            ```proto
+            uint32 count = 2;
+            ```
+    """
+
+    __slots__ = ("collection", "count")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            collection: str = "",
+            count: int = 0,
+        ) -> None:
+            pass
+
+        collection: str
+        count: int
+
+_DecisionRecipesFields: TypeAlias = Literal["revision", "vocabulary_id", "entities", "sections", "relations", "routes", "base_revision", "reused_rows", "reused_topology"]
+
+class DecisionRecipes(Message[_DecisionRecipesFields]):
+    """
+    ```proto
+    message autospire.protocol.DecisionRecipes
+    ```
+
+    Attributes:
+        revision:
+            ```proto
+            string revision = 1;
+            ```
+        vocabulary_id:
+            ```proto
+            string vocabulary_id = 2;
+            ```
+        entities:
+            ```proto
+            optional autospire.protocol.RecipeRows entities = 3;
+            ```
+        sections:
+            ```proto
+            repeated autospire.protocol.RecipeSection sections = 4;
+            ```
+        relations:
+            ```proto
+            repeated autospire.protocol.RecipeRelation relations = 5;
+            ```
+        routes:
+            ```proto
+            optional autospire.protocol.RecipeRouteDomain routes = 6;
+            ```
+        base_revision:
+            ```proto
+            optional string base_revision = 7;
+            ```
+        reused_rows:
+            ```proto
+            repeated autospire.protocol.RecipeReuse reused_rows = 8;
+            ```
+        reused_topology:
+            ```proto
+            optional autospire.protocol.RecipeTopologyReuse reused_topology = 9;
+            ```
+    """
+
+    __slots__ = ("revision", "vocabulary_id", "entities", "sections", "relations", "routes", "base_revision", "reused_rows", "reused_topology")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            revision: str = "",
+            vocabulary_id: str = "",
+            entities: RecipeRows | None = None,
+            sections: list[RecipeSection] | None = None,
+            relations: list[RecipeRelation] | None = None,
+            routes: RecipeRouteDomain | None = None,
+            base_revision: str | None = None,
+            reused_rows: list[RecipeReuse] | None = None,
+            reused_topology: RecipeTopologyReuse | None = None,
+        ) -> None:
+            pass
+
+        revision: str
+        vocabulary_id: str
+        entities: RecipeRows | None
+        sections: list[RecipeSection]
+        relations: list[RecipeRelation]
+        routes: RecipeRouteDomain | None
+        base_revision: str
+        reused_rows: list[RecipeReuse]
+        reused_topology: RecipeTopologyReuse | None
+
+_RecipeTopologyReuseFields: TypeAlias = Literal["after_start", "before_start", "relation_count", "row_delta"]
+
+class RecipeTopologyReuse(Message[_RecipeTopologyReuseFields]):
+    """
+    ```proto
+    message autospire.protocol.RecipeTopologyReuse
+    ```
+
+    Attributes:
+        after_start:
+            ```proto
+            uint32 after_start = 1;
+            ```
+        before_start:
+            ```proto
+            uint32 before_start = 2;
+            ```
+        relation_count:
+            ```proto
+            uint32 relation_count = 3;
+            ```
+        row_delta:
+            ```proto
+            sint32 row_delta = 4;
+            ```
+    """
+
+    __slots__ = ("after_start", "before_start", "relation_count", "row_delta")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            after_start: int = 0,
+            before_start: int = 0,
+            relation_count: int = 0,
+            row_delta: int = 0,
+        ) -> None:
+            pass
+
+        after_start: int
+        before_start: int
+        relation_count: int
+        row_delta: int
+
+_RecipeReuseFields: TypeAlias = Literal["after_start", "before_start", "row_count"]
+
+class RecipeReuse(Message[_RecipeReuseFields]):
+    """
+    ```proto
+    message autospire.protocol.RecipeReuse
+    ```
+
+    Attributes:
+        after_start:
+            ```proto
+            uint32 after_start = 1;
+            ```
+        before_start:
+            ```proto
+            uint32 before_start = 2;
+            ```
+        row_count:
+            ```proto
+            uint32 row_count = 3;
+            ```
+    """
+
+    __slots__ = ("after_start", "before_start", "row_count")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            after_start: int = 0,
+            before_start: int = 0,
+            row_count: int = 0,
+        ) -> None:
+            pass
+
+        after_start: int
+        before_start: int
+        row_count: int
+
+_RecipeRelationFields: TypeAlias = Literal["source", "target", "kind", "position"]
+
+class RecipeRelation(Message[_RecipeRelationFields]):
+    """
+    ```proto
+    message autospire.protocol.RecipeRelation
+    ```
+
+    Attributes:
+        source:
+            ```proto
+            uint32 source = 1;
+            ```
+        target:
+            ```proto
+            uint32 target = 2;
+            ```
+        kind:
+            ```proto
+            string kind = 3;
+            ```
+        position:
+            ```proto
+            optional uint32 position = 4;
+            ```
+    """
+
+    __slots__ = ("source", "target", "kind", "position")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            source: int = 0,
+            target: int = 0,
+            kind: str = "",
+            position: int | None = None,
+        ) -> None:
+            pass
+
+        source: int
+        target: int
         kind: str
-        row: int
-        col: int
-        children: list[str]
-        encounter_id: str
-        ancient_icon_id: str
+        position: int
+
+_RecipeRouteDomainFields: TypeAlias = Literal["actions", "choice"]
+
+class RecipeRouteDomain(Message[_RecipeRouteDomainFields]):
+    """
+    ```proto
+    message autospire.protocol.RecipeRouteDomain
+    ```
+
+    Attributes:
+        actions:
+            ```proto
+            repeated autospire.protocol.RecipeActionRoute actions = 1;
+            ```
+        choice:
+            ```proto
+            optional autospire.protocol.RecipeChoiceRoute choice = 2;
+            ```
+    """
+
+    __slots__ = ("actions", "choice")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            actions: list[RecipeActionRoute] | None = None,
+            choice: RecipeChoiceRoute | None = None,
+        ) -> None:
+            pass
+
+        actions: list[RecipeActionRoute]
+        choice: RecipeChoiceRoute | None
+
+_RecipeActionRouteFields: TypeAlias = Literal["operation", "operands", "command_ordinal", "choice"]
+
+class RecipeActionRoute(Message[_RecipeActionRouteFields]):
+    """
+    ```proto
+    message autospire.protocol.RecipeActionRoute
+    ```
+
+    Attributes:
+        operation:
+            ```proto
+            string operation = 1;
+            ```
+        operands:
+            ```proto
+            repeated autospire.protocol.RecipeActionOperand operands = 2;
+            ```
+        command_ordinal:
+            ```proto
+            uint32 command_ordinal = 3;
+            ```
+        choice:
+            ```proto
+            optional autospire.protocol.RecipeChoiceRoute choice = 4;
+            ```
+    """
+
+    __slots__ = ("operation", "operands", "command_ordinal", "choice")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            operation: str = "",
+            operands: list[RecipeActionOperand] | None = None,
+            command_ordinal: int = 0,
+            choice: RecipeChoiceRoute | None = None,
+        ) -> None:
+            pass
+
+        operation: str
+        operands: list[RecipeActionOperand]
+        command_ordinal: int
+        choice: RecipeChoiceRoute | None
+
+_RecipeActionOperandFields: TypeAlias = Literal["role", "row", "scalar", "category"]
+
+class RecipeActionOperand(Message[_RecipeActionOperandFields]):
+    """
+    ```proto
+    message autospire.protocol.RecipeActionOperand
+    ```
+
+    Attributes:
+        role:
+            ```proto
+            string role = 1;
+            ```
+        value:
+            ```proto
+            oneof value
+            ```
+    """
+
+    __slots__ = ("role", "value")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            role: str = "",
+            value: Oneof[Literal["row"], int] | Oneof[Literal["scalar"], int] | Oneof[Literal["category"], str] | None = None,
+        ) -> None:
+            pass
+
+        role: str
+        value: Oneof[Literal["row"], int] | Oneof[Literal["scalar"], int] | Oneof[Literal["category"], str] | None
+
+_RecipeChoiceRouteFields: TypeAlias = Literal["rows", "minimum", "maximum", "ordered", "allow_repeated", "cancelable", "command_ordinal", "order_groups"]
+
+class RecipeChoiceRoute(Message[_RecipeChoiceRouteFields]):
+    """
+    ```proto
+    message autospire.protocol.RecipeChoiceRoute
+    ```
+
+    Attributes:
+        rows:
+            ```proto
+            repeated uint32 rows = 1 [packed = true];
+            ```
+        minimum:
+            ```proto
+            uint32 minimum = 2;
+            ```
+        maximum:
+            ```proto
+            uint32 maximum = 3;
+            ```
+        ordered:
+            ```proto
+            bool ordered = 4;
+            ```
+        allow_repeated:
+            ```proto
+            bool allow_repeated = 5;
+            ```
+        cancelable:
+            ```proto
+            bool cancelable = 6;
+            ```
+        command_ordinal:
+            ```proto
+            uint32 command_ordinal = 7;
+            ```
+        order_groups:
+            ```proto
+            repeated uint32 order_groups = 8 [packed = true];
+            ```
+    """
+
+    __slots__ = ("rows", "minimum", "maximum", "ordered", "allow_repeated", "cancelable", "command_ordinal", "order_groups")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            rows: list[int] | None = None,
+            minimum: int = 0,
+            maximum: int = 0,
+            ordered: bool = False,
+            allow_repeated: bool = False,
+            cancelable: bool = False,
+            command_ordinal: int = 0,
+            order_groups: list[int] | None = None,
+        ) -> None:
+            pass
+
+        rows: list[int]
+        minimum: int
+        maximum: int
+        ordered: bool
+        allow_repeated: bool
+        cancelable: bool
+        command_ordinal: int
+        order_groups: list[int]
+
+_RecipeVocabularyFields: TypeAlias = Literal["vocabulary_id", "definitions", "categories", "mechanism_tags", "definition_tags"]
+
+class RecipeVocabulary(Message[_RecipeVocabularyFields]):
+    """
+    ```proto
+    message autospire.protocol.RecipeVocabulary
+    ```
+
+    Attributes:
+        vocabulary_id:
+            ```proto
+            string vocabulary_id = 1;
+            ```
+        definitions:
+            ```proto
+            repeated string definitions = 2;
+            ```
+        categories:
+            ```proto
+            repeated string categories = 3;
+            ```
+        mechanism_tags:
+            ```proto
+            repeated string mechanism_tags = 4;
+            ```
+        definition_tags:
+            ```proto
+            repeated autospire.protocol.RecipeDefinitionTags definition_tags = 5;
+            ```
+    """
+
+    __slots__ = ("vocabulary_id", "definitions", "categories", "mechanism_tags", "definition_tags")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            vocabulary_id: str = "",
+            definitions: list[str] | None = None,
+            categories: list[str] | None = None,
+            mechanism_tags: list[str] | None = None,
+            definition_tags: list[RecipeDefinitionTags] | None = None,
+        ) -> None:
+            pass
+
+        vocabulary_id: str
+        definitions: list[str]
+        categories: list[str]
+        mechanism_tags: list[str]
+        definition_tags: list[RecipeDefinitionTags]
+
+_RecipeDefinitionTagsFields: TypeAlias = Literal["definition", "tags"]
+
+class RecipeDefinitionTags(Message[_RecipeDefinitionTagsFields]):
+    """
+    ```proto
+    message autospire.protocol.RecipeDefinitionTags
+    ```
+
+    Attributes:
+        definition:
+            ```proto
+            uint32 definition = 1;
+            ```
+        tags:
+            ```proto
+            repeated uint32 tags = 2 [packed = true];
+            ```
+    """
+
+    __slots__ = ("definition", "tags")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            definition: int = 0,
+            tags: list[int] | None = None,
+        ) -> None:
+            pass
+
+        definition: int
+        tags: list[int]
+
+_RecipeReplyFields: TypeAlias = Literal["kind", "successors", "start_revision", "stop", "failure"]
+
+class RecipeReply(Message[_RecipeReplyFields]):
+    """
+    ```proto
+    message autospire.protocol.RecipeReply
+    ```
+
+    Attributes:
+        kind:
+            ```proto
+            autospire.protocol.RecipeReply.Kind kind = 1;
+            ```
+        successors:
+            ```proto
+            repeated autospire.protocol.RecipeSuccessor successors = 2;
+            ```
+        start_revision:
+            ```proto
+            optional string start_revision = 3;
+            ```
+        stop:
+            ```proto
+            optional string stop = 4;
+            ```
+        failure:
+            ```proto
+            optional autospire.protocol.EngineFailure failure = 5;
+            ```
+    """
+
+    __slots__ = ("kind", "successors", "start_revision", "stop", "failure")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            kind: RecipeReply.Kind | None = None,
+            successors: list[RecipeSuccessor] | None = None,
+            start_revision: str | None = None,
+            stop: str | None = None,
+            failure: EngineFailure | None = None,
+        ) -> None:
+            pass
+
+        kind: RecipeReply.Kind
+        successors: list[RecipeSuccessor]
+        start_revision: str
+        stop: str
+        failure: EngineFailure | None
+
+    class Kind(Enum):
+        """
+        ```proto
+        enum autospire.protocol.RecipeReply.Kind
+        ```
+
+        Attributes:
+            DECISION:
+                ```proto
+                DECISION = 0
+                ```
+            ADVANCE:
+                ```proto
+                ADVANCE = 1
+                ```
+            ACTION_ADVANCE:
+                ```proto
+                ACTION_ADVANCE = 2
+                ```
+        """
+
+        DECISION = 0
+        ADVANCE = 1
+        ACTION_ADVANCE = 2
+
+_RecipeSuccessorFields: TypeAlias = Literal["recipes", "completed", "run_start", "execution_progress", "entity_continuity", "outcome_source", "victory", "collection_issues", "recovered_from"]
+
+class RecipeSuccessor(Message[_RecipeSuccessorFields]):
+    """
+    ```proto
+    message autospire.protocol.RecipeSuccessor
+    ```
+
+    Attributes:
+        recipes:
+            ```proto
+            optional autospire.protocol.DecisionRecipes recipes = 1;
+            ```
+        completed:
+            ```proto
+            optional bool completed = 2;
+            ```
+        run_start:
+            ```proto
+            optional autospire.protocol.RunStart run_start = 3;
+            ```
+        execution_progress:
+            ```proto
+            optional autospire.protocol.ExecutionProgress execution_progress = 4;
+            ```
+        entity_continuity:
+            ```proto
+            optional autospire.protocol.RecipeContinuity entity_continuity = 5;
+            ```
+        outcome_source:
+            ```proto
+            optional string outcome_source = 6;
+            ```
+        victory:
+            ```proto
+            optional bool victory = 7;
+            ```
+        collection_issues:
+            ```proto
+            repeated string collection_issues = 9;
+            ```
+        recovered_from:
+            ```proto
+            optional string recovered_from = 10;
+            ```
+    """
+
+    __slots__ = ("recipes", "completed", "run_start", "execution_progress", "entity_continuity", "outcome_source", "victory", "collection_issues", "recovered_from")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            recipes: DecisionRecipes | None = None,
+            completed: bool | None = None,
+            run_start: RunStart | None = None,
+            execution_progress: ExecutionProgress | None = None,
+            entity_continuity: RecipeContinuity | None = None,
+            outcome_source: str | None = None,
+            victory: bool | None = None,
+            collection_issues: list[str] | None = None,
+            recovered_from: str | None = None,
+        ) -> None:
+            pass
+
+        recipes: DecisionRecipes | None
+        completed: bool
+        run_start: RunStart | None
+        execution_progress: ExecutionProgress | None
+        entity_continuity: RecipeContinuity | None
+        outcome_source: str
+        victory: bool
+        collection_issues: list[str]
+        recovered_from: str
+
+_RecipeContinuityFields: TypeAlias = Literal["from_revision", "to_revision", "pairs", "removed_rows"]
+
+class RecipeContinuity(Message[_RecipeContinuityFields]):
+    """
+    Positive supervision evidence in the complete (pre-compaction) recipe row
+    coordinates of two successive decisions. An omitted row carries no proof.
+
+    ```proto
+    message autospire.protocol.RecipeContinuity
+    ```
+
+    Attributes:
+        from_revision:
+            ```proto
+            string from_revision = 1;
+            ```
+        to_revision:
+            ```proto
+            string to_revision = 2;
+            ```
+        pairs:
+            ```proto
+            repeated autospire.protocol.EntityContinuation pairs = 3;
+            ```
+        removed_rows:
+            ```proto
+            repeated uint32 removed_rows = 4 [packed = true];
+            ```
+    """
+
+    __slots__ = ("from_revision", "to_revision", "pairs", "removed_rows")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            from_revision: str = "",
+            to_revision: str = "",
+            pairs: list[EntityContinuation] | None = None,
+            removed_rows: list[int] | None = None,
+        ) -> None:
+            pass
+
+        from_revision: str
+        to_revision: str
+        pairs: list[EntityContinuation]
+        removed_rows: list[int]
+
+_RecipeArchiveActionFields: TypeAlias = Literal["revision", "command_ordinal", "selection"]
+
+class RecipeArchiveAction(Message[_RecipeArchiveActionFields]):
+    """
+    Native archive only, in exact execution order. Selection presence
+    distinguishes a submitted empty choice from no selection/cancellation.
+
+    ```proto
+    message autospire.protocol.RecipeArchiveAction
+    ```
+
+    Attributes:
+        revision:
+            ```proto
+            string revision = 1;
+            ```
+        command_ordinal:
+            ```proto
+            optional uint32 command_ordinal = 2;
+            ```
+        selection:
+            ```proto
+            optional autospire.protocol.RecipeArchiveSelection selection = 3;
+            ```
+    """
+
+    __slots__ = ("revision", "command_ordinal", "selection")
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            revision: str = "",
+            command_ordinal: int | None = None,
+            selection: RecipeArchiveSelection | None = None,
+        ) -> None:
+            pass
+
+        revision: str
+        command_ordinal: int
+        selection: RecipeArchiveSelection | None
+
+_RecipeArchiveSelectionFields: TypeAlias = Literal["ordinals"]
+
+class RecipeArchiveSelection(Message[_RecipeArchiveSelectionFields]):
+    """
+    ```proto
+    message autospire.protocol.RecipeArchiveSelection
+    ```
+
+    Attributes:
+        ordinals:
+            ```proto
+            repeated uint32 ordinals = 1 [packed = true];
+            ```
+    """
+
+    __slots__ = ("ordinals",)
+
+    if TYPE_CHECKING:
+
+        def __init__(
+            self,
+            *,
+            ordinals: list[int] | None = None,
+        ) -> None:
+            pass
+
+        ordinals: list[int]
 
 
 _DESC = file_desc(
-    b'\n\x15public_decision.proto\x12\x12autospire.protocol\x1a\x13combat_action.proto\x1a\x1cgoogle/protobuf/struct.proto\x1a\x11preparation.proto"\xd2\x03\n\x0bPublicReply\x123\n\x07control\x18\x01 \x01(\x0b2\x17.google.protobuf.StructH\x00R\x07control\x12@\n\x08decision\x18\x02 \x01(\x0b2".autospire.protocol.PublicDecisionH\x00R\x08decision\x12=\n\x07advance\x18\x03 \x01(\x0b2!.autospire.protocol.PublicAdvanceH\x00R\x07advance\x12J\n\x0eaction_advance\x18\x04 \x01(\x0b2!.autospire.protocol.ActionAdvanceH\x00R\ractionAdvance\x12:\n\x07layouts\x18\x05 \x03(\x0b2 .autospire.protocol.InstalledMapR\x07layouts\x12M\n\rmodel_columns\x18\x06 \x03(\x0b2(.autospire.protocol.PreparedModelColumnsR\x0cmodelColumns\x12.\n\x13model_columns_epoch\x18\x07 \x01(\rR\x11modelColumnsEpochB\x06\n\x04body"b\n\x0cInstalledMap\x12\x1b\n\tlayout_id\x18\x01 \x01(\x0cR\x08layoutId\x125\n\x06layout\x18\x02 \x01(\x0b2\x1d.autospire.protocol.MapLayoutR\x06layout"\xdf\x01\n\rActionAdvance\x12E\n\x0caction_after\x18\x01 \x01(\x0b2".autospire.protocol.PublicDecisionR\x0bactionAfter\x12=\n\x07advance\x18\x02 \x01(\x0b2!.autospire.protocol.PublicAdvanceH\x00R\x07advance\x12=\n\x07failure\x18\x03 \x01(\x0b2!.autospire.protocol.EngineFailureH\x00R\x07failureB\t\n\x07outcome"\xc4\x11\n\x0ePublicDecision\x12\x1f\n\x08decision\x18\x01 \x01(\tH\x00R\x08decision\x88\x01\x01\x12;\n\x07context\x18\x02 \x01(\x0b2!.autospire.protocol.PublicContextR\x07context\x128\n\x06player\x18\x03 \x01(\x0b2 .autospire.protocol.PublicPlayerR\x06player\x12=\n\tautospire\x18\x04 \x01(\x0b2\x1f.autospire.protocol.PublicSceneR\tautospire\x120\n\x04hand\x18\x05 \x03(\x0b2\x1c.autospire.protocol.CardFaceR\x04hand\x127\n\x07enemies\x18\x06 \x03(\x0b2\x1d.autospire.protocol.EnemyFaceR\x07enemies\x12\x19\n\x05round\x18\x07 \x01(\x11H\x01R\x05round\x88\x01\x01\x12\x1b\n\x06energy\x18\x08 \x01(\x11H\x02R\x06energy\x88\x01\x01\x12"\n\nmax_energy\x18\t \x01(\x11H\x03R\tmaxEnergy\x88\x01\x01\x12+\n\x0fdraw_pile_count\x18\n \x01(\x11H\x04R\rdrawPileCount\x88\x01\x01\x121\n\x12discard_pile_count\x18\x0b \x01(\x11H\x05R\x10discardPileCount\x88\x01\x01\x12B\n\rplayer_powers\x18\x0c \x03(\x0b2\x1d.autospire.protocol.PowerFaceR\x0cplayerPowers\x12/\n\x04orbs\x18\r \x03(\x0b2\x1b.autospire.protocol.OrbFaceR\x04orbs\x12/\n\x04osty\x18\x0e \x01(\x0b2\x1b.autospire.protocol.PetFaceR\x04osty\x122\n\x05cards\x18\x0f \x03(\x0b2\x1c.autospire.protocol.CardFaceR\x05cards\x127\n\x07choices\x18\x10 \x03(\x0b2\x1d.autospire.protocol.MapChoiceR\x07choices\x128\n\x07options\x18\x11 \x03(\x0b2\x1e.autospire.protocol.OptionFaceR\x07options\x128\n\x07bundles\x18\x12 \x03(\x0b2\x1e.autospire.protocol.BundleFaceR\x07bundles\x125\n\x06relics\x18\x13 \x03(\x0b2\x1d.autospire.protocol.ShelfFaceR\x06relics\x127\n\x07potions\x18\x14 \x03(\x0b2\x1d.autospire.protocol.ShelfFaceR\x07potions\x12*\n\x0etreasure_stage\x18\x15 \x01(\tH\x06R\rtreasureStage\x88\x01\x01\x12\x1d\n\x07victory\x18\x16 \x01(\x08H\x07R\x07victory\x88\x01\x01\x12*\n\x0eoutcome_source\x18\x17 \x01(\tH\x08R\routcomeSource\x88\x01\x01\x12"\n\nfrom_event\x18\x18 \x01(\x08H\tR\tfromEvent\x88\x01\x01\x12/\n\x11card_removal_cost\x18\x19 \x01(\x11H\nR\x0fcardRemovalCost\x88\x01\x01\x12D\n\x1cshop_relic_inspection_source\x18\x1a \x01(\tH\x0bR\x19shopRelicInspectionSource\x88\x01\x01\x12"\n\nevent_name\x18\x1b \x01(\tH\x0cR\teventName\x88\x01\x01\x12%\n\x0bdescription\x18\x1c \x01(\tH\rR\x0bdescription\x88\x01\x01\x12\x1f\n\x08minigame\x18\x1d \x01(\tH\x0eR\x08minigame\x88\x01\x01\x12K\n\x0fcrystal_context\x18\x1e \x01(\x0b2".autospire.protocol.CrystalContextR\x0ecrystalContext\x12D\n\rcrystal_cells\x18\x1f \x03(\x0b2\x1f.autospire.protocol.CrystalCellR\x0ccrystalCells\x12*\n\x0erecovered_from\x18  \x01(\tH\x0fR\rrecoveredFrom\x88\x01\x01\x129\n\trun_start\x18! \x01(\x0b2\x1c.autospire.protocol.RunStartR\x08runStart\x12T\n\x12execution_progress\x18" \x01(\x0b2%.autospire.protocol.ExecutionProgressR\x11executionProgress\x12F\n\x0bdisclosures\x18# \x01(\x0b2$.autospire.protocol.PublicDisclosureR\x0bdisclosures\x12P\n\x0eprepared_model\x18$ \x01(\x0b2).autospire.protocol.PreparedModelEntitiesR\rpreparedModel\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x0b\n\t_decisionB\x08\n\x06_roundB\t\n\x07_energyB\r\n\x0b_max_energyB\x12\n\x10_draw_pile_countB\x15\n\x13_discard_pile_countB\x11\n\x0f_treasure_stageB\n\n\x08_victoryB\x11\n\x0f_outcome_sourceB\r\n\x0b_from_eventB\x14\n\x12_card_removal_costB\x1f\n\x1d_shop_relic_inspection_sourceB\r\n\x0b_event_nameB\x0e\n\x0c_descriptionB\x0b\n\t_minigameB\x11\n\x0f_recovered_from"\xdb\x02\n\rPublicContext\x12\x15\n\x03act\x18\x01 \x01(\x11H\x00R\x03act\x88\x01\x01\x12\x1a\n\x06act_id\x18\x02 \x01(\tH\x01R\x05actId\x88\x01\x01\x12\x1e\n\x08act_name\x18\x03 \x01(\tH\x02R\x07actName\x88\x01\x01\x12\x19\n\x05floor\x18\x04 \x01(\x11H\x03R\x05floor\x88\x01\x01\x12 \n\troom_type\x18\x05 \x01(\tH\x04R\x08roomType\x88\x01\x01\x12!\n\tascension\x18\x06 \x01(\x11H\x05R\tascension\x88\x01\x01\x120\n\x04boss\x18\x07 \x01(\x0b2\x1c.autospire.protocol.BossFaceR\x04boss\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x06\n\x04_actB\t\n\x07_act_idB\x0b\n\t_act_nameB\x08\n\x06_floorB\x0c\n\n_room_typeB\x0c\n\n_ascension"i\n\x08BossFace\x12\x13\n\x02id\x18\x01 \x01(\tH\x00R\x02id\x88\x01\x01\x12\x17\n\x04name\x18\x02 \x01(\tH\x01R\x04name\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x05\n\x03_idB\x07\n\x05_name"\x9c\x04\n\x0cPublicPlayer\x12\x17\n\x04name\x18\x01 \x01(\tH\x00R\x04name\x88\x01\x01\x12\x13\n\x02hp\x18\x02 \x01(\x11H\x01R\x02hp\x88\x01\x01\x12\x1a\n\x06max_hp\x18\x03 \x01(\x11H\x02R\x05maxHp\x88\x01\x01\x12\x19\n\x05block\x18\x04 \x01(\x11H\x03R\x05block\x88\x01\x01\x12\x17\n\x04gold\x18\x05 \x01(\x11H\x04R\x04gold\x88\x01\x01\x12-\n\x10max_potion_count\x18\x06 \x01(\x11H\x05R\x0emaxPotionCount\x88\x01\x01\x120\n\x04deck\x18\x07 \x03(\x0b2\x1c.autospire.protocol.CardFaceR\x04deck\x129\n\x06relics\x18\x08 \x03(\x0b2!.autospire.protocol.InventoryFaceR\x06relics\x12;\n\x07potions\x18\t \x03(\x0b2!.autospire.protocol.InventoryFaceR\x07potions\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12 \n\tdeck_size\x18\x0b \x01(\x11H\x06R\x08deckSize\x88\x01\x01\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x07\n\x05_nameB\x05\n\x03_hpB\t\n\x07_max_hpB\x08\n\x06_blockB\x07\n\x05_goldB\x13\n\x11_max_potion_countB\x0c\n\n_deck_size"\xf7\x11\n\x0bPublicScene\x12\x1b\n\x06schema\x18\x01 \x01(\tH\x00R\x06schema\x88\x01\x01\x12-\n\x10action_ir_schema\x18\x02 \x01(\tH\x01R\x0eactionIrSchema\x88\x01\x01\x12\x1f\n\x08revision\x18\x03 \x01(\tH\x02R\x08revision\x88\x01\x01\x12!\n\tcharacter\x18\x04 \x01(\tH\x03R\tcharacter\x88\x01\x01\x124\n\x05cards\x18\x05 \x03(\x0b2\x1e.autospire.protocol.PublicCardR\x05cards\x129\n\x07enemies\x18\x06 \x03(\x0b2\x1f.autospire.protocol.PublicEnemyR\x07enemies\x12:\n\x07potions\x18\x07 \x03(\x0b2 .autospire.protocol.PublicPotionR\x07potions\x12B\n\rlegal_actions\x18\x08 \x03(\x0b2\x1d.autospire.protocol.LegalMoveR\x0clegalActions\x12Q\n\x13combat_action_ir_v1\x18\t \x01(\x0b2".autospire.protocol.CombatActionIrR\x10combatActionIrV1\x129\n\x07effects\x18\n \x03(\x0b2\x1f.autospire.protocol.PublicPowerR\x07effects\x121\n\x04pets\x18\x0b \x03(\x0b2\x1d.autospire.protocol.PublicPetR\x04pets\x127\n\x06relics\x18\x0c \x03(\x0b2\x1f.autospire.protocol.PublicRelicR\x06relics\x121\n\x04orbs\x18\r \x03(\x0b2\x1d.autospire.protocol.PublicOrbR\x04orbs\x12;\n\x17inventory_values_source\x18\x0e \x01(\tH\x04R\x15inventoryValuesSource\x88\x01\x01\x123\n\x13power_values_source\x18\x0f \x01(\tH\x05R\x11powerValuesSource\x88\x01\x01\x12 \n\torb_slots\x18\x10 \x01(\x11H\x06R\x08orbSlots\x88\x01\x01\x12\x19\n\x05stars\x18\x11 \x01(\x11H\x07R\x05stars\x88\x01\x01\x12$\n\x0bplayer_turn\x18\x12 \x01(\x11H\x08R\nplayerTurn\x88\x01\x01\x12/\n\x03map\x18\x13 \x01(\x0b2\x1d.autospire.protocol.PublicMapR\x03map\x127\n\x15card_parameter_format\x18\x14 \x01(\tH\tR\x13cardParameterFormat\x88\x01\x01\x12B\n\rvisible_queue\x18\x15 \x03(\x0b2\x1d.autospire.protocol.EmptyFactR\x0cvisibleQueue\x12\'\n\rtop_bar_floor\x18\x16 \x01(\x11H\nR\x0btopBarFloor\x88\x01\x01\x12@\n\x0ctop_bar_boss\x18\x17 \x01(\x0b2\x1e.autospire.protocol.TopBarBossR\ntopBarBoss\x12O\n\x13event_combat_origin\x18\x18 \x01(\x0b2\x1f.autospire.protocol.EventOriginR\x11eventCombatOrigin\x12O\n\x18empty_orb_slot_hover_tip\x18\x19 \x01(\x0b2\x17.autospire.protocol.TipR\x14emptyOrbSlotHoverTip\x128\n\x16health_bar_cues_source\x18\x1a \x01(\tH\x0bR\x13healthBarCuesSource\x88\x01\x01\x12E\n\rplayer_health\x18\x1b \x01(\x0b2 .autospire.protocol.PlayerHealthR\x0cplayerHealth\x12)\n\x0ecard_ref_scope\x18\x1c \x01(\tH\x0cR\x0ccardRefScope\x88\x01\x01\x12V\n\x15retained_enemy_bodies\x18\x1d \x01(\x0b2".autospire.protocol.RetainedBodiesR\x13retainedEnemyBodies\x12+\n\x11collection_issues\x18\x1e \x03(\tR\x10collectionIssues\x129\n\x16combat_pile_inspection\x18\x1f \x01(\tH\rR\x14combatPileInspection\x88\x01\x01\x12:\n\x07rewards\x18  \x03(\x0b2 .autospire.protocol.PublicRewardR\x07rewards\x128\n\x06prompt\x18! \x01(\x0b2 .autospire.protocol.PublicPromptR\x06prompt\x12<\n\nevent_page\x18" \x01(\x0b2\x1d.autospire.protocol.EventPageR\teventPage\x12:\n\x07choices\x18# \x03(\x0b2 .autospire.protocol.PublicChoiceR\x07choices\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\t\n\x07_schemaB\x13\n\x11_action_ir_schemaB\x0b\n\t_revisionB\x0c\n\n_characterB\x1a\n\x18_inventory_values_sourceB\x16\n\x14_power_values_sourceB\x0c\n\n_orb_slotsB\x08\n\x06_starsB\x0e\n\x0c_player_turnB\x18\n\x16_card_parameter_formatB\x10\n\x0e_top_bar_floorB\x19\n\x17_health_bar_cues_sourceB\x11\n\x0f_card_ref_scopeB\x19\n\x17_combat_pile_inspection"\xb9\n\n\nPublicCard\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x17\n\x04zone\x18\x03 \x01(\tH\x02R\x04zone\x88\x01\x01\x12\x19\n\x05index\x18\x04 \x01(\x11H\x03R\x05index\x88\x01\x01\x12\x1d\n\x07upgrade\x18\x05 \x01(\x11H\x04R\x07upgrade\x88\x01\x01\x12\x17\n\x04cost\x18\x06 \x01(\x11H\x05R\x04cost\x88\x01\x01\x12 \n\tcost_kind\x18\x07 \x01(\tH\x06R\x08costKind\x88\x01\x01\x12 \n\tstar_cost\x18\x08 \x01(\x11H\x07R\x08starCost\x88\x01\x01\x12)\n\x0estar_cost_kind\x18\t \x01(\tH\x08R\x0cstarCostKind\x88\x01\x01\x12 \n\tcard_type\x18\n \x01(\tH\tR\x08cardType\x88\x01\x01\x12\x1b\n\x06rarity\x18\x0b \x01(\tH\nR\x06rarity\x88\x01\x01\x12$\n\x0btarget_type\x18\x0c \x01(\tH\x0bR\ntargetType\x88\x01\x01\x12\x1e\n\x08can_play\x18\r \x01(\x08H\x0cR\x07canPlay\x88\x01\x01\x12T\n\x14parameter_columns_v1\x18\x0e \x01(\x0b2".autospire.protocol.CardParametersR\x12parameterColumnsV1\x12\x1a\n\x08keywords\x18\x0f \x03(\tR\x08keywords\x124\n\x14exhaust_on_next_play\x18\x10 \x01(\x08H\rR\x11exhaustOnNextPlay\x88\x01\x01\x12-\n\x10retain_this_turn\x18\x11 \x01(\x08H\x0eR\x0eretainThisTurn\x88\x01\x01\x12\'\n\rsly_this_turn\x18\x12 \x01(\x08H\x0fR\x0bslyThisTurn\x88\x01\x01\x12A\n\x0benchantment\x18\x13 \x01(\x0b2\x1f.autospire.protocol.EnchantmentR\x0benchantment\x12>\n\naffliction\x18\x14 \x01(\x0b2\x1e.autospire.protocol.AfflictionR\naffliction\x12&\n\x0creplay_count\x18\x15 \x01(\x11H\x10R\x0breplayCount\x88\x01\x01\x12+\n\x11target_highlights\x18\x16 \x03(\tR\x10targetHighlights\x12J\n\x10damage_by_target\x18\x17 \x03(\x0b2 .autospire.protocol.TargetDamageR\x0edamageByTarget\x12D\n\rafter_upgrade\x18\x18 \x01(\x0b2\x1f.autospire.protocol.UpgradeFaceR\x0cafterUpgrade\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x06\n\x04_refB\x07\n\x05_kindB\x07\n\x05_zoneB\x08\n\x06_indexB\n\n\x08_upgradeB\x07\n\x05_costB\x0c\n\n_cost_kindB\x0c\n\n_star_costB\x11\n\x0f_star_cost_kindB\x0c\n\n_card_typeB\t\n\x07_rarityB\x0e\n\x0c_target_typeB\x0b\n\t_can_playB\x17\n\x15_exhaust_on_next_playB\x13\n\x11_retain_this_turnB\x10\n\x0e_sly_this_turnB\x0f\n\r_replay_count"\xa8\x05\n\x08CardFace\x12\x19\n\x05index\x18\x01 \x01(\x11H\x00R\x05index\x88\x01\x01\x12\x13\n\x02id\x18\x02 \x01(\tH\x01R\x02id\x88\x01\x01\x12\x17\n\x04name\x18\x03 \x01(\tH\x02R\x04name\x88\x01\x01\x12%\n\x0bdescription\x18\x04 \x01(\tH\x03R\x0bdescription\x88\x01\x01\x12%\n\x0benchantment\x18\x05 \x01(\tH\x04R\x0benchantment\x88\x01\x01\x12#\n\naffliction\x18\x06 \x01(\tH\x05R\naffliction\x88\x01\x01\x12D\n\rafter_upgrade\x18\x07 \x01(\x0b2\x1f.autospire.protocol.UpgradeFaceR\x0cafterUpgrade\x12J\n\x10damage_by_target\x18\x08 \x03(\x0b2 .autospire.protocol.TargetDamageR\x0edamageByTarget\x12\x17\n\x04cost\x18\t \x01(\x11H\x06R\x04cost\x88\x01\x01\x12"\n\nis_stocked\x18\n \x01(\x08H\x07R\tisStocked\x88\x01\x01\x12\x1c\n\x07on_sale\x18\x0b \x01(\x08H\x08R\x06onSale\x88\x01\x01\x12-\n\x10upgrade_card_row\x18\x0c \x01(\rH\tR\x0eupgradeCardRow\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x08\n\x06_indexB\x05\n\x03_idB\x07\n\x05_nameB\x0e\n\x0c_descriptionB\x0e\n\x0c_enchantmentB\r\n\x0b_afflictionB\x07\n\x05_costB\r\n\x0b_is_stockedB\n\n\x08_on_saleB\x13\n\x11_upgrade_card_row"\xee\x04\n\x0bUpgradeFace\x12\x17\n\x04cost\x18\x01 \x01(\x11H\x00R\x04cost\x88\x01\x01\x12 \n\tcost_kind\x18\x02 \x01(\tH\x01R\x08costKind\x88\x01\x01\x12 \n\tstar_cost\x18\x03 \x01(\x11H\x02R\x08starCost\x88\x01\x01\x12)\n\x0estar_cost_kind\x18\x04 \x01(\tH\x03R\x0cstarCostKind\x88\x01\x01\x126\n\x05stats\x18\x05 \x01(\x0b2 .autospire.protocol.DecimalStatsR\x05stats\x12?\n\x0bexact_stats\x18\x06 \x01(\x0b2\x1e.autospire.protocol.ExactStatsR\nexactStats\x12*\n\x0estats_encoding\x18\x07 \x01(\tH\x04R\rstatsEncoding\x88\x01\x01\x12\x1a\n\x08keywords\x18\x08 \x03(\tR\x08keywords\x12%\n\x0bdescription\x18\t \x01(\tH\x05R\x0bdescription\x88\x01\x01\x12%\n\x0eadded_keywords\x18\n \x03(\tR\raddedKeywords\x12)\n\x10removed_keywords\x18\x0b \x03(\tR\x0fremovedKeywords\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x07\n\x05_costB\x0c\n\n_cost_kindB\x0c\n\n_star_costB\x11\n\x0f_star_cost_kindB\x11\n\x0f_stats_encodingB\x0e\n\x0c_description"\x96\x01\n\nAffliction\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x1b\n\x06amount\x18\x03 \x01(\x11H\x02R\x06amount\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x06\n\x04_refB\x07\n\x05_kindB\t\n\x07_amount"\xa4\x03\n\x0bEnchantment\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x1b\n\x06amount\x18\x03 \x01(\x11H\x02R\x06amount\x88\x01\x01\x12\x1b\n\x06status\x18\x04 \x01(\tH\x03R\x06status\x88\x01\x01\x12,\n\x0fdescription_key\x18\x05 \x01(\tH\x04R\x0edescriptionKey\x88\x01\x01\x122\n\x12stats_availability\x18\x06 \x01(\tH\x05R\x11statsAvailability\x88\x01\x01\x123\n\x05stats\x18\x07 \x03(\x0b2\x1d.autospire.protocol.ParameterR\x05stats\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x06\n\x04_refB\x07\n\x05_kindB\t\n\x07_amountB\t\n\x07_statusB\x12\n\x10_description_keyB\x15\n\x13_stats_availability"\xa4\x02\n\x0cTargetDamage\x12&\n\x0ctarget_index\x18\x01 \x01(\x11H\x00R\x0btargetIndex\x88\x01\x01\x12"\n\ntarget_ref\x18\x02 \x01(\tH\x01R\ttargetRef\x88\x01\x01\x12\x1b\n\x06damage\x18\x03 \x01(\x11H\x02R\x06damage\x88\x01\x01\x12\x1b\n\x06repeat\x18\x04 \x01(\x11H\x03R\x06repeat\x88\x01\x01\x12&\n\x0ctotal_damage\x18\x05 \x01(\x11H\x04R\x0btotalDamage\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x0f\n\r_target_indexB\r\n\x0b_target_refB\t\n\x07_damageB\t\n\x07_repeatB\x0f\n\r_total_damage"\xd3\x04\n\tParameter\x12 \n\tfield_key\x18\x01 \x01(\tH\x00R\x08fieldKey\x88\x01\x01\x12!\n\tnamespace\x18\x02 \x01(\tH\x01R\tnamespace\x88\x01\x01\x12$\n\x0bnative_type\x18\x03 \x01(\tH\x02R\nnativeType\x88\x01\x01\x12\x19\n\x05scope\x18\x04 \x01(\tH\x03R\x05scope\x88\x01\x01\x12\'\n\x0cavailability\x18\x05 \x01(\tH\x04R\x0cavailability\x88\x01\x01\x12\x19\n\x05value\x18\x06 \x01(\tH\x05R\x05value\x88\x01\x01\x12"\n\nsource_ref\x18\x07 \x01(\tH\x06R\tsourceRef\x88\x01\x01\x12"\n\ntarget_ref\x18\x08 \x01(\tH\x07R\ttargetRef\x88\x01\x01\x12&\n\x0cpreview_kind\x18\t \x01(\tH\x08R\x0bpreviewKind\x88\x01\x01\x12\x1d\n\x07binding\x18\n \x01(\tH\tR\x07binding\x88\x01\x01\x12@\n\x08metadata\x18\x0b \x01(\x0b2$.autospire.protocol.VariableMetadataR\x08metadata\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x0c\n\n_field_keyB\x0c\n\n_namespaceB\x0e\n\x0c_native_typeB\x08\n\x06_scopeB\x0f\n\r_availabilityB\x08\n\x06_valueB\r\n\x0b_source_refB\r\n\x0b_target_refB\x0f\n\r_preview_kindB\n\n\x08_binding"\xe4\x01\n\x10VariableMetadata\x12"\n\nvalue_kind\x18\x01 \x01(\tH\x00R\tvalueKind\x88\x01\x01\x12"\n\ntext_value\x18\x02 \x01(\tH\x01R\ttextValue\x88\x01\x01\x122\n\x12unavailable_reason\x18\x03 \x01(\tH\x02R\x11unavailableReason\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\r\n\x0b_value_kindB\r\n\x0b_text_valueB\x15\n\x13_unavailable_reason"\x9b\x04\n\x0bPublicEnemy\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x19\n\x05index\x18\x03 \x01(\x11H\x02R\x05index\x88\x01\x01\x12\x17\n\x04slot\x18\x04 \x01(\tH\x03R\x04slot\x88\x01\x01\x12\x13\n\x02hp\x18\x05 \x01(\x11H\x04R\x02hp\x88\x01\x01\x12\x1a\n\x06max_hp\x18\x06 \x01(\x11H\x05R\x05maxHp\x88\x01\x01\x12(\n\rhp_visibility\x18\x07 \x01(\tH\x06R\x0chpVisibility\x88\x01\x01\x12\x19\n\x05block\x18\x08 \x01(\x11H\x07R\x05block\x88\x01\x01\x124\n\x07intents\x18\t \x03(\x0b2\x1a.autospire.protocol.IntentR\x07intents\x12\x1f\n\x0blethal_cues\x18\n \x03(\tR\nlethalCues\x12E\n\x0fheld_card_faces\x18\x0b \x01(\x0b2\x1d.autospire.protocol.HeldFacesR\rheldCardFaces\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x06\n\x04_refB\x07\n\x05_kindB\x08\n\x06_indexB\x07\n\x05_slotB\x05\n\x03_hpB\t\n\x07_max_hpB\x10\n\x0e_hp_visibilityB\x08\n\x06_block"\xb7\x02\n\x06Intent\x12\x17\n\x04type\x18\x01 \x01(\tH\x00R\x04type\x88\x01\x01\x12\x1b\n\x06damage\x18\x02 \x01(\x11H\x01R\x06damage\x88\x01\x01\x12\x17\n\x04hits\x18\x03 \x01(\x11H\x02R\x04hits\x88\x01\x01\x12&\n\x0ctotal_damage\x18\x04 \x01(\x11H\x03R\x0btotalDamage\x88\x01\x01\x12"\n\ncard_count\x18\x05 \x01(\x11H\x04R\tcardCount\x88\x01\x01\x124\n\thover_tip\x18\x06 \x01(\x0b2\x17.autospire.protocol.TipR\x08hoverTip\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_typeB\t\n\x07_damageB\x07\n\x05_hitsB\x0f\n\r_total_damageB\r\n\x0b_card_count"\xa7\x01\n\x03Tip\x12\x19\n\x05state\x18\x01 \x01(\tH\x00R\x05state\x88\x01\x01\x12\x19\n\x05title\x18\x02 \x01(\tH\x01R\x05title\x88\x01\x01\x12%\n\x0bdescription\x18\x03 \x01(\tH\x02R\x0bdescription\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x08\n\x06_stateB\x08\n\x06_titleB\x0e\n\x0c_description"\xb0\x03\n\tEnemyFace\x12\x19\n\x05index\x18\x01 \x01(\x11H\x00R\x05index\x88\x01\x01\x12\x17\n\x04name\x18\x02 \x01(\tH\x01R\x04name\x88\x01\x01\x12\x13\n\x02hp\x18\x03 \x01(\x11H\x02R\x02hp\x88\x01\x01\x12\x1a\n\x06max_hp\x18\x04 \x01(\x11H\x03R\x05maxHp\x88\x01\x01\x12(\n\rhp_visibility\x18\x05 \x01(\tH\x04R\x0chpVisibility\x88\x01\x01\x12\x19\n\x05block\x18\x06 \x01(\x11H\x05R\x05block\x88\x01\x01\x12*\n\x0eintends_attack\x18\x07 \x01(\x08H\x06R\rintendsAttack\x88\x01\x01\x125\n\x06powers\x18\x08 \x03(\x0b2\x1d.autospire.protocol.PowerFaceR\x06powers\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x08\n\x06_indexB\x07\n\x05_nameB\x05\n\x03_hpB\t\n\x07_max_hpB\x10\n\x0e_hp_visibilityB\x08\n\x06_blockB\x11\n\x0f_intends_attack"\xad\x01\n\tPowerFace\x12\x17\n\x04name\x18\x01 \x01(\tH\x00R\x04name\x88\x01\x01\x12%\n\x0bdescription\x18\x02 \x01(\tH\x01R\x0bdescription\x88\x01\x01\x12\x1b\n\x06amount\x18\x03 \x01(\x11H\x02R\x06amount\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_nameB\x0e\n\x0c_descriptionB\t\n\x07_amount"q\n\x07OrbFace\x12\x19\n\x05index\x18\x01 \x01(\x11H\x00R\x05index\x88\x01\x01\x12\x17\n\x04name\x18\x02 \x01(\tH\x01R\x04name\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x08\n\x06_indexB\x07\n\x05_name"\x90\x01\n\x07PetFace\x12\x17\n\x04name\x18\x01 \x01(\tH\x00R\x04name\x88\x01\x01\x12\x15\n\x03ref\x18\x02 \x01(\tH\x01R\x03ref\x88\x01\x01\x12\x19\n\x05alive\x18\x03 \x01(\x08H\x02R\x05alive\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_nameB\x06\n\x04_refB\x08\n\x06_alive"\xd0\x01\n\rInventoryFace\x12\x17\n\x04name\x18\x01 \x01(\tH\x00R\x04name\x88\x01\x01\x12%\n\x0bdescription\x18\x02 \x01(\tH\x01R\x0bdescription\x88\x01\x01\x12\x17\n\x04slot\x18\x03 \x01(\x11H\x02R\x04slot\x88\x01\x01\x12\x19\n\x05index\x18\x04 \x01(\x11H\x03R\x05index\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_nameB\x0e\n\x0c_descriptionB\x07\n\x05_slotB\x08\n\x06_index"\xb5\x03\n\x0cPublicPotion\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x19\n\x05index\x18\x03 \x01(\x11H\x02R\x05index\x88\x01\x01\x12\x17\n\x04slot\x18\x04 \x01(\x11H\x03R\x04slot\x88\x01\x01\x12$\n\x0btarget_type\x18\x05 \x01(\tH\x04R\ntargetType\x88\x01\x01\x12\x19\n\x05usage\x18\x06 \x01(\tH\x05R\x05usage\x88\x01\x01\x123\n\x05stats\x18\x07 \x03(\x0b2\x1d.autospire.protocol.ParameterR\x05stats\x12I\n\x11holder_hover_tips\x18\x08 \x01(\x0b2\x1d.autospire.protocol.HoverTipsR\x0fholderHoverTips\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x06\n\x04_refB\x07\n\x05_kindB\x08\n\x06_indexB\x07\n\x05_slotB\x0e\n\x0c_target_typeB\x08\n\x06_usage"\xfa\x02\n\x0bPublicPower\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x19\n\x05owner\x18\x03 \x01(\tH\x02R\x05owner\x88\x01\x01\x12\x1b\n\x06amount\x18\x04 \x01(\x11H\x03R\x06amount\x88\x01\x01\x12"\n\nstack_type\x18\x05 \x01(\tH\x04R\tstackType\x88\x01\x01\x12"\n\npower_type\x18\x06 \x01(\tH\x05R\tpowerType\x88\x01\x01\x123\n\x05stats\x18\x07 \x03(\x0b2\x1d.autospire.protocol.ParameterR\x05stats\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x06\n\x04_refB\x07\n\x05_kindB\x08\n\x06_ownerB\t\n\x07_amountB\r\n\x0b_stack_typeB\r\n\x0b_power_type"\xfa\x02\n\tPublicPet\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x13\n\x02hp\x18\x03 \x01(\x11H\x02R\x02hp\x88\x01\x01\x12\x1a\n\x06max_hp\x18\x04 \x01(\x11H\x03R\x05maxHp\x88\x01\x01\x12(\n\rhp_visibility\x18\x05 \x01(\tH\x04R\x0chpVisibility\x88\x01\x01\x12\x19\n\x05block\x18\x06 \x01(\x11H\x05R\x05block\x88\x01\x01\x12\x19\n\x05alive\x18\x07 \x01(\x08H\x06R\x05alive\x88\x01\x01\x12\x1f\n\x0blethal_cues\x18\x08 \x03(\tR\nlethalCues\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x06\n\x04_refB\x07\n\x05_kindB\x05\n\x03_hpB\t\n\x07_max_hpB\x10\n\x0e_hp_visibilityB\x08\n\x06_blockB\x08\n\x06_alive"\xb1\x03\n\x0bPublicRelic\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x1d\n\x07counter\x18\x03 \x01(\x11H\x02R\x07counter\x88\x01\x01\x12\x15\n\x03wax\x18\x04 \x01(\x08H\x03R\x03wax\x88\x01\x01\x12\x1b\n\x06melted\x18\x05 \x01(\x08H\x04R\x06melted\x88\x01\x01\x123\n\x05stats\x18\x06 \x03(\x0b2\x1d.autospire.protocol.ParameterR\x05stats\x12\x1b\n\x06status\x18\x07 \x01(\tH\x05R\x06status\x88\x01\x01\x12N\n\x10inspection_title\x18\x08 \x01(\x0b2#.autospire.protocol.InspectionTitleR\x0finspectionTitle\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x06\n\x04_refB\x07\n\x05_kindB\n\n\x08_counterB\x06\n\x04_waxB\t\n\x07_meltedB\t\n\x07_status"\x9e\x01\n\x0fInspectionTitle\x12\x15\n\x03key\x18\x01 \x01(\tH\x00R\x03key\x88\x01\x01\x12\x17\n\x04text\x18\x02 \x01(\tH\x01R\x04text\x88\x01\x01\x12\x1d\n\x07variant\x18\x03 \x01(\tH\x02R\x07variant\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x06\n\x04_keyB\x07\n\x05_textB\n\n\x08_variant"\xa2\x03\n\tPublicOrb\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x1f\n\x08position\x18\x03 \x01(\x11H\x02R\x08position\x88\x01\x01\x12\x1d\n\x07passive\x18\x04 \x01(\x11H\x03R\x07passive\x88\x01\x01\x12\x19\n\x05evoke\x18\x05 \x01(\x11H\x04R\x05evoke\x88\x01\x01\x124\n\thover_tip\x18\x06 \x01(\x0b2\x17.autospire.protocol.TipR\x08hoverTip\x12,\n\x0factivation_glow\x18\x07 \x01(\x08H\x05R\x0eactivationGlow\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12*\n\x0enumeric_labels\x18\x08 \x01(\tH\x06R\rnumericLabels\x88\x01\x01B\x06\n\x04_refB\x07\n\x05_kindB\x0b\n\t_positionB\n\n\x08_passiveB\x08\n\x06_evokeB\x12\n\x10_activation_glowB\x11\n\x0f_numeric_labels"\xfa\x04\n\x0cPublicReward\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x19\n\x05index\x18\x02 \x01(\x11H\x01R\x05index\x88\x01\x01\x12\x17\n\x04kind\x18\x03 \x01(\tH\x02R\x04kind\x88\x01\x01\x12\x1e\n\x08model_id\x18\x04 \x01(\tH\x03R\x07modelId\x88\x01\x01\x12$\n\x0breward_type\x18\x05 \x01(\tH\x04R\nrewardType\x88\x01\x01\x12\x1b\n\x06amount\x18\x06 \x01(\x11H\x05R\x06amount\x88\x01\x01\x12\x1d\n\x07enabled\x18\x07 \x01(\x08H\x06R\x07enabled\x88\x01\x01\x12\x17\n\x04card\x18\x08 \x01(\tH\x07R\x04card\x88\x01\x01\x12&\n\x0cicon_variant\x18\t \x01(\tH\x08R\x0biconVariant\x88\x01\x01\x12I\n\x11potion_hover_tips\x18\n \x01(\x0b2\x1d.autospire.protocol.HoverTipsR\x0fpotionHoverTips\x12&\n\x0cdisplay_text\x18\x0b \x01(\tH\tR\x0bdisplayText\x88\x01\x01\x12N\n\x10inspection_title\x18\x0c \x01(\x0b2#.autospire.protocol.InspectionTitleR\x0finspectionTitle\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x06\n\x04_refB\x08\n\x06_indexB\x07\n\x05_kindB\x0b\n\t_model_idB\x0e\n\x0c_reward_typeB\t\n\x07_amountB\n\n\x08_enabledB\x07\n\x05_cardB\x0f\n\r_icon_variantB\x0f\n\r_display_text"\xb8\t\n\x0cPublicChoice\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x1b\n\x06action\x18\x03 \x01(\tH\x02R\x06action\x88\x01\x01\x12\x1d\n\x07context\x18\x04 \x01(\tH\x03R\x07context\x88\x01\x01\x12\x1e\n\x08event_id\x18\x05 \x01(\tH\x04R\x07eventId\x88\x01\x01\x12\x1e\n\x08page_key\x18\x06 \x01(\tH\x05R\x07pageKey\x88\x01\x01\x12"\n\noption_key\x18\x07 \x01(\tH\x06R\toptionKey\x88\x01\x01\x12"\n\noffer_kind\x18\x08 \x01(\tH\x07R\tofferKind\x88\x01\x01\x12(\n\rdefinition_id\x18\t \x01(\tH\x08R\x0cdefinitionId\x88\x01\x01\x12\x1f\n\x08argument\x18\n \x01(\tH\tR\x08argument\x88\x01\x01\x12\x19\n\x05index\x18\x0b \x01(\x11H\nR\x05index\x88\x01\x01\x12\x1d\n\x07enabled\x18\x0c \x01(\x08H\x0bR\x07enabled\x88\x01\x01\x12\x19\n\x05price\x18\r \x01(\x11H\x0cR\x05price\x88\x01\x01\x12\x17\n\x04card\x18\x0e \x01(\tH\rR\x04card\x88\x01\x01\x123\n\x05stats\x18\x0f \x03(\x0b2\x1d.autospire.protocol.ParameterR\x05stats\x12E\n\rcard_argument\x18\x10 \x01(\x0b2 .autospire.protocol.DeckArgumentR\x0ccardArgument\x12I\n\x11potion_hover_tips\x18\x11 \x01(\x0b2\x1d.autospire.protocol.HoverTipsR\x0fpotionHoverTips\x12\x17\n\x04used\x18\x12 \x01(\x08H\x0eR\x04used\x88\x01\x01\x12\x19\n\x05title\x18\x13 \x01(\tH\x0fR\x05title\x88\x01\x01\x12%\n\x0bdescription\x18\x14 \x01(\tH\x10R\x0bdescription\x88\x01\x01\x12<\n\nhover_tips\x18\x15 \x01(\x0b2\x1d.autospire.protocol.HoverTipsR\thoverTips\x12*\n\x0elethal_warning\x18\x16 \x01(\x08H\x11R\rlethalWarning\x88\x01\x01\x12\x17\n\x04tool\x18\x17 \x01(\tH\x12R\x04tool\x88\x01\x01\x12\x1e\n\x08cell_ref\x18\x18 \x01(\tH\x13R\x07cellRef\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x06\n\x04_refB\x07\n\x05_kindB\t\n\x07_actionB\n\n\x08_contextB\x0b\n\t_event_idB\x0b\n\t_page_keyB\r\n\x0b_option_keyB\r\n\x0b_offer_kindB\x10\n\x0e_definition_idB\x0b\n\t_argumentB\x08\n\x06_indexB\n\n\x08_enabledB\x08\n\x06_priceB\x07\n\x05_cardB\x07\n\x05_usedB\x08\n\x06_titleB\x0e\n\x0c_descriptionB\x11\n\x0f_lethal_warningB\x07\n\x05_toolB\x0b\n\t_cell_ref"\xe0\x02\n\x0cDeckArgument\x12\x1e\n\ncandidates\x18\x01 \x03(\tR\ncandidates\x12\x1d\n\x07minimum\x18\x02 \x01(\x11H\x00R\x07minimum\x88\x01\x01\x12\x1d\n\x07maximum\x18\x03 \x01(\x11H\x01R\x07maximum\x88\x01\x01\x12*\n\x0eallow_repeated\x18\x04 \x01(\x08H\x02R\rallowRepeated\x88\x01\x01\x12\x19\n\x05order\x18\x05 \x01(\tH\x03R\x05order\x88\x01\x01\x12#\n\nsubmission\x18\x06 \x01(\tH\x04R\nsubmission\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\n\n\x08_minimumB\n\n\x08_maximumB\x11\n\x0f_allow_repeatedB\x08\n\x06_orderB\r\n\x0b_submission"\xc1\x04\n\x0bEventOrigin\x12\x1e\n\x08event_id\x18\x01 \x01(\tH\x00R\x07eventId\x88\x01\x01\x12&\n\x0cencounter_id\x18\x02 \x01(\tH\x01R\x0bencounterId\x88\x01\x01\x12\x1e\n\x08page_key\x18\x03 \x01(\tH\x02R\x07pageKey\x88\x01\x01\x12"\n\noption_key\x18\x04 \x01(\tH\x03R\toptionKey\x88\x01\x01\x12\x1f\n\x08language\x18\x05 \x01(\tH\x04R\x08language\x88\x01\x01\x12\x19\n\x05title\x18\x06 \x01(\tH\x05R\x05title\x88\x01\x01\x12"\n\noption_ref\x18\x07 \x01(\tH\x06R\toptionRef\x88\x01\x01\x12&\n\x0coption_index\x18\x08 \x01(\x11H\x07R\x0boptionIndex\x88\x01\x01\x12&\n\x0cselected_ref\x18\t \x01(\tH\x08R\x0bselectedRef\x88\x01\x01\x12\x1e\n\x08relic_id\x18\n \x01(\tH\tR\x07relicId\x88\x01\x01\x12\x1b\n\x06result\x18\x0b \x01(\tH\nR\x06result\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x0b\n\t_event_idB\x0f\n\r_encounter_idB\x0b\n\t_page_keyB\r\n\x0b_option_keyB\x0b\n\t_languageB\x08\n\x06_titleB\r\n\x0b_option_refB\x0f\n\r_option_indexB\x0f\n\r_selected_refB\x0b\n\t_relic_idB\t\n\x07_result"\x90\x02\n\tEventPage\x12\x1e\n\x08event_id\x18\x01 \x01(\tH\x00R\x07eventId\x88\x01\x01\x12\x1e\n\x08page_key\x18\x02 \x01(\tH\x01R\x07pageKey\x88\x01\x01\x12\x1f\n\x08language\x18\x03 \x01(\tH\x02R\x08language\x88\x01\x01\x12\x19\n\x05title\x18\x04 \x01(\tH\x03R\x05title\x88\x01\x01\x12%\n\x0bdescription\x18\x05 \x01(\tH\x04R\x0bdescription\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x0b\n\t_event_idB\x0b\n\t_page_keyB\x0b\n\t_languageB\x08\n\x06_titleB\x0e\n\x0c_description"\x9a\x0c\n\x0cPublicPrompt\x12\x17\n\x04kind\x18\x01 \x01(\tH\x00R\x04kind\x88\x01\x01\x12\x1b\n\x06source\x18\x02 \x01(\tH\x01R\x06source\x88\x01\x01\x12"\n\nfrom_event\x18\x03 \x01(\x08H\x02R\tfromEvent\x88\x01\x01\x12"\n\nmin_select\x18\x04 \x01(\x11H\x03R\tminSelect\x88\x01\x01\x12"\n\nmax_select\x18\x05 \x01(\x11H\x04R\tmaxSelect\x88\x01\x01\x12=\n\ncandidates\x18\x06 \x03(\x0b2\x1d.autospire.protocol.CandidateR\ncandidates\x12A\n\x0calternatives\x18\x07 \x03(\x0b2\x1d.autospire.protocol.CandidateR\x0calternatives\x12#\n\ncancelable\x18\x08 \x01(\x08H\x05R\ncancelable\x88\x01\x01\x12*\n\x0eparameter_role\x18\t \x01(\tH\x06R\rparameterRole\x88\x01\x01\x129\n\x16selection_order_schema\x18\n \x01(\tH\x07R\x14selectionOrderSchema\x88\x01\x01\x12&\n\x0cselection_ui\x18\x0b \x01(\tH\x08R\x0bselectionUi\x88\x01\x01\x12,\n\x0fselection_order\x18\x0c \x01(\tH\tR\x0eselectionOrder\x88\x01\x01\x12*\n\x0eallow_repeated\x18\r \x01(\x08H\nR\rallowRepeated\x88\x01\x01\x12F\n\x1dcandidate_display_order_known\x18\x0e \x01(\x08H\x0bR\x1acandidateDisplayOrderKnown\x88\x01\x01\x12I\n\x1esubmission_order_normalization\x18\x0f \x01(\tH\x0cR\x1csubmissionOrderNormalization\x88\x01\x01\x12T\n\x12transform_previews\x18\x10 \x01(\x0b2%.autospire.protocol.TransformPreviewsR\x11transformPreviews\x12.\n\x10transform_source\x18\x11 \x01(\tH\rR\x0ftransformSource\x88\x01\x01\x12Y\n\x15enchantment_selection\x18\x12 \x01(\x0b2$.autospire.protocol.EnchantSelectionR\x14enchantmentSelection\x12;\n\x17combat_pile_instruction\x18\x13 \x01(\tH\x0eR\x15combatPileInstruction\x88\x01\x01\x12.\n\x10hand_instruction\x18\x14 \x01(\tH\x0fR\x0fhandInstruction\x88\x01\x01\x12.\n\x13sly_gold_candidates\x18\x15 \x03(\tR\x11slyGoldCandidates\x12B\n\x0cevent_origin\x18\x16 \x01(\x0b2\x1f.autospire.protocol.EventOriginR\x0beventOrigin\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x07\n\x05_kindB\t\n\x07_sourceB\r\n\x0b_from_eventB\r\n\x0b_min_selectB\r\n\x0b_max_selectB\r\n\x0b_cancelableB\x11\n\x0f_parameter_roleB\x19\n\x17_selection_order_schemaB\x0f\n\r_selection_uiB\x12\n\x10_selection_orderB\x11\n\x0f_allow_repeatedB \n\x1e_candidate_display_order_knownB!\n\x1f_submission_order_normalizationB\x13\n\x11_transform_sourceB\x1a\n\x18_combat_pile_instructionB\x13\n\x11_hand_instruction"\x8a\x02\n\tCandidate\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x19\n\x05index\x18\x02 \x01(\x11H\x01R\x05index\x88\x01\x01\x12\x14\n\x05cards\x18\x03 \x03(\tR\x05cards\x12\x17\n\x04kind\x18\x04 \x01(\tH\x02R\x04kind\x88\x01\x01\x12*\n\x0eafter_selected\x18\x05 \x01(\tH\x03R\rafterSelected\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x06\n\x04_refB\x08\n\x06_indexB\x07\n\x05_kindB\x11\n\x0f_after_selected"\xc0\x01\n\x11TransformPreviews\x12\x1b\n\x06source\x18\x01 \x01(\tH\x00R\x06source\x88\x01\x01\x12?\n\ncandidates\x18\x02 \x03(\x0b2\x1f.autospire.protocol.CardVariantR\ncandidates\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\t\n\x07_source"\xc2\x01\n\x0bCardVariant\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x125\n\x04card\x18\x02 \x01(\x0b2!.autospire.protocol.DisclosedCardR\x04card\x12<\n\x06before\x18\x03 \x01(\x0b2$.autospire.protocol.OriginalCardFaceR\x06before\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x06\n\x04_ref"\x8c\x01\n\x10OriginalCardFace\x12\x17\n\x04name\x18\x01 \x01(\tH\x00R\x04name\x88\x01\x01\x12%\n\x0bdescription\x18\x02 \x01(\tH\x01R\x0bdescription\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_nameB\x0e\n\x0c_description"\xaa\x03\n\x10EnchantSelection\x12\x1b\n\x06source\x18\x01 \x01(\tH\x00R\x06source\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\'\n\x0cconfirmation\x18\x03 \x01(\tH\x02R\x0cconfirmation\x88\x01\x01\x12\x19\n\x05title\x18\x04 \x01(\tH\x03R\x05title\x88\x01\x01\x12%\n\x0bdescription\x18\x05 \x01(\tH\x04R\x0bdescription\x88\x01\x01\x12%\n\x0binstruction\x18\x06 \x01(\tH\x05R\x0binstruction\x88\x01\x01\x12;\n\x08previews\x18\x07 \x03(\x0b2\x1f.autospire.protocol.CardVariantR\x08previews\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\t\n\x07_sourceB\x07\n\x05_kindB\x0f\n\r_confirmationB\x08\n\x06_titleB\x0e\n\x0c_descriptionB\x0e\n\x0c_instruction"\x81\x07\n\rDisclosedCard\x12\x17\n\x04kind\x18\x01 \x01(\tH\x00R\x04kind\x88\x01\x01\x12 \n\tcard_type\x18\x02 \x01(\tH\x01R\x08cardType\x88\x01\x01\x12\x1b\n\x06rarity\x18\x03 \x01(\tH\x02R\x06rarity\x88\x01\x01\x12$\n\x0btarget_type\x18\x04 \x01(\tH\x03R\ntargetType\x88\x01\x01\x12\x1d\n\x07upgrade\x18\x05 \x01(\x11H\x04R\x07upgrade\x88\x01\x01\x12\x17\n\x04cost\x18\x06 \x01(\x11H\x05R\x04cost\x88\x01\x01\x12 \n\tcost_kind\x18\x07 \x01(\tH\x06R\x08costKind\x88\x01\x01\x12 \n\tstar_cost\x18\x08 \x01(\x11H\x07R\x08starCost\x88\x01\x01\x12)\n\x0estar_cost_kind\x18\t \x01(\tH\x08R\x0cstarCostKind\x88\x01\x01\x12\x1a\n\x08keywords\x18\n \x03(\tR\x08keywords\x12&\n\x0creplay_count\x18\x0b \x01(\x11H\tR\x0breplayCount\x88\x01\x01\x12\x17\n\x04name\x18\x0c \x01(\tH\nR\x04name\x88\x01\x01\x12%\n\x0bdescription\x18\r \x01(\tH\x0bR\x0bdescription\x88\x01\x01\x12E\n\x0benchantment\x18\x0e \x01(\x0b2#.autospire.protocol.FaceEnchantmentR\x0benchantment\x12J\n\x0fupgrade_preview\x18\x0f \x01(\x0b2!.autospire.protocol.DisclosedCardR\x0eupgradePreview\x12P\n\x12unupgraded_preview\x18\x10 \x01(\x0b2!.autospire.protocol.DisclosedCardR\x11unupgradedPreview\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x07\n\x05_kindB\x0c\n\n_card_typeB\t\n\x07_rarityB\x0e\n\x0c_target_typeB\n\n\x08_upgradeB\x07\n\x05_costB\x0c\n\n_cost_kindB\x0c\n\n_star_costB\x11\n\x0f_star_cost_kindB\x0f\n\r_replay_countB\x07\n\x05_nameB\x0e\n\x0c_description"\x88\x02\n\x0fFaceEnchantment\x12\x17\n\x04kind\x18\x01 \x01(\tH\x00R\x04kind\x88\x01\x01\x12\x1b\n\x06amount\x18\x02 \x01(\x11H\x01R\x06amount\x88\x01\x01\x12\x1b\n\x06status\x18\x03 \x01(\tH\x02R\x06status\x88\x01\x01\x12\x17\n\x04name\x18\x04 \x01(\tH\x03R\x04name\x88\x01\x01\x12,\n\x0fdescription_key\x18\x05 \x01(\tH\x04R\x0edescriptionKey\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_kindB\t\n\x07_amountB\t\n\x07_statusB\x07\n\x05_nameB\x12\n\x10_description_key"\xc2\x01\n\nTopBarBoss\x12\x14\n\x05icons\x18\x01 \x03(\tR\x05icons\x12\x19\n\x05title\x18\x02 \x01(\tH\x00R\x05title\x88\x01\x01\x12%\n\x0bdescription\x18\x03 \x01(\tH\x01R\x0bdescription\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x08\n\x06_titleB\x0e\n\x0c_description"\xaf\x01\n\x0cPlayerHealth\x12(\n\rhp_visibility\x18\x01 \x01(\tH\x00R\x0chpVisibility\x88\x01\x01\x12\x1f\n\x0blethal_cues\x18\x02 \x03(\tR\nlethalCues\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x10\n\x0e_hp_visibility"\xb6\x01\n\x0eRetainedBodies\x12\x1b\n\x06source\x18\x01 \x01(\tH\x00R\x06source\x88\x01\x01\x128\n\x06bodies\x18\x02 \x03(\x0b2 .autospire.protocol.RetainedBodyR\x06bodies\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\t\n\x07_source"\x92\x01\n\x0cRetainedBody\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x17\n\x04slot\x18\x03 \x01(\tH\x02R\x04slot\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x06\n\x04_refB\x07\n\x05_kindB\x07\n\x05_slot"\xb0\x01\n\tHeldFaces\x12\x1b\n\x06source\x18\x01 \x01(\tH\x00R\x06source\x88\x01\x01\x127\n\x05cards\x18\x02 \x03(\x0b2!.autospire.protocol.DisclosedCardR\x05cards\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\t\n\x07_source"\xb2\x01\n\tHoverTips\x12\x1f\n\x08complete\x18\x01 \x01(\x08H\x00R\x08complete\x88\x01\x01\x123\n\x05items\x18\x02 \x03(\x0b2\x1d.autospire.protocol.HoverItemR\x05items\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x0b\n\t_complete"\x8e\x02\n\tHoverItem\x12\x17\n\x04kind\x18\x01 \x01(\tH\x00R\x04kind\x88\x01\x01\x12\x1e\n\x08model_id\x18\x02 \x01(\tH\x01R\x07modelId\x88\x01\x01\x12\x19\n\x05title\x18\x03 \x01(\tH\x02R\x05title\x88\x01\x01\x12%\n\x0bdescription\x18\x04 \x01(\tH\x03R\x0bdescription\x88\x01\x01\x125\n\x04card\x18\x05 \x01(\x0b2!.autospire.protocol.DisclosedCardR\x04card\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_kindB\x0b\n\t_model_idB\x08\n\x06_titleB\x0e\n\x0c_description"\xce\x02\n\tShelfFace\x12\x19\n\x05index\x18\x01 \x01(\x11H\x00R\x05index\x88\x01\x01\x12\x17\n\x04name\x18\x02 \x01(\tH\x01R\x04name\x88\x01\x01\x12%\n\x0bdescription\x18\x03 \x01(\tH\x02R\x0bdescription\x88\x01\x01\x12\x17\n\x04cost\x18\x04 \x01(\x11H\x03R\x04cost\x88\x01\x01\x12"\n\nis_stocked\x18\x05 \x01(\x08H\x04R\tisStocked\x88\x01\x01\x12M\n\x10relic_inspection\x18\x06 \x01(\x0b2".autospire.protocol.ShopInspectionR\x0frelicInspection\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x08\n\x06_indexB\x07\n\x05_nameB\x0e\n\x0c_descriptionB\x07\n\x05_costB\r\n\x0b_is_stocked"\x96\x03\n\x0eShopInspection\x12 \n\toffer_ref\x18\x01 \x01(\tH\x00R\x08offerRef\x88\x01\x01\x12\x1e\n\x08model_id\x18\x02 \x01(\tH\x01R\x07modelId\x88\x01\x01\x12#\n\nvisibility\x18\x03 \x01(\tH\x02R\nvisibility\x88\x01\x01\x12\x1b\n\x06rarity\x18\x04 \x01(\tH\x03R\x06rarity\x88\x01\x01\x12+\n\x04tips\x18\x05 \x03(\x0b2\x17.autospire.protocol.TipR\x04tips\x12\x19\n\x05title\x18\x06 \x01(\tH\x04R\x05title\x88\x01\x01\x12%\n\x0bdescription\x18\x07 \x01(\tH\x05R\x0bdescription\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x0c\n\n_offer_refB\x0b\n\t_model_idB\r\n\x0b_visibilityB\t\n\x07_rarityB\x08\n\x06_titleB\x0e\n\x0c_description"\x8c\x01\n\tMapChoice\x12\x15\n\x03col\x18\x01 \x01(\x11H\x00R\x03col\x88\x01\x01\x12\x15\n\x03row\x18\x02 \x01(\x11H\x01R\x03row\x88\x01\x01\x12\x17\n\x04type\x18\x03 \x01(\tH\x02R\x04type\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x06\n\x04_colB\x06\n\x04_rowB\x07\n\x05_type"\x9a\x02\n\nOptionFace\x12\x19\n\x05index\x18\x01 \x01(\x11H\x00R\x05index\x88\x01\x01\x12\x1e\n\x08text_key\x18\x02 \x01(\tH\x01R\x07textKey\x88\x01\x01\x12\x19\n\x05title\x18\x03 \x01(\tH\x02R\x05title\x88\x01\x01\x12%\n\x0bdescription\x18\x04 \x01(\tH\x03R\x0bdescription\x88\x01\x01\x12*\n\x0elethal_warning\x18\x05 \x01(\x08H\x04R\rlethalWarning\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x08\n\x06_indexB\x0b\n\t_text_keyB\x08\n\x06_titleB\x0e\n\x0c_descriptionB\x11\n\x0f_lethal_warning"\xa9\x01\n\nBundleFace\x12\x19\n\x05index\x18\x01 \x01(\x11H\x00R\x05index\x88\x01\x01\x122\n\x05cards\x18\x02 \x03(\x0b2\x1c.autospire.protocol.CardFaceR\x05cards\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x08\n\x06_index"\xc4\x02\n\x0eCrystalContext\x12"\n\ngrid_width\x18\x01 \x01(\x11H\x00R\tgridWidth\x88\x01\x01\x12$\n\x0bgrid_height\x18\x02 \x01(\x11H\x01R\ngridHeight\x88\x01\x01\x128\n\x15divinations_remaining\x18\x03 \x01(\x11H\x02R\x14divinationsRemaining\x88\x01\x01\x129\n\x16cell_visibility_source\x18\x04 \x01(\tH\x03R\x14cellVisibilitySource\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\r\n\x0b_grid_widthB\x0e\n\x0c_grid_heightB\x18\n\x16_divinations_remainingB\x19\n\x17_cell_visibility_source"\xf1\x02\n\x0bCrystalCell\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x11\n\x01x\x18\x02 \x01(\x11H\x01R\x01x\x88\x01\x01\x12\x11\n\x01y\x18\x03 \x01(\x11H\x02R\x01y\x88\x01\x01\x12\x1b\n\x06hidden\x18\x04 \x01(\x08H\x03R\x06hidden\x88\x01\x01\x12/\n\x11visible_item_kind\x18\x05 \x01(\tH\x04R\x0fvisibleItemKind\x88\x01\x01\x12*\n\x0evisible_rarity\x18\x06 \x01(\tH\x05R\rvisibleRarity\x88\x01\x01\x12-\n\x10visible_big_gold\x18\x07 \x01(\x08H\x06R\x0evisibleBigGold\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x06\n\x04_refB\x04\n\x02_xB\x04\n\x02_yB\t\n\x07_hiddenB\x14\n\x12_visible_item_kindB\x11\n\x0f_visible_rarityB\x13\n\x11_visible_big_gold"\xd4\x02\n\x08RunStart\x12\x17\n\x04seed\x18\x01 \x01(\tH\x00R\x04seed\x88\x01\x01\x12!\n\tcharacter\x18\x02 \x01(\tH\x01R\tcharacter\x88\x01\x01\x12!\n\tascension\x18\x03 \x01(\x11H\x02R\tascension\x88\x01\x01\x12\x1e\n\x08rng_mode\x18\x04 \x01(\tH\x03R\x07rngMode\x88\x01\x01\x122\n\x12rng_implementation\x18\x05 \x01(\tH\x04R\x11rngImplementation\x88\x01\x01\x12\x1e\n\x08act_pool\x18\x06 \x01(\tH\x05R\x07actPool\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_seedB\x0c\n\n_characterB\x0c\n\n_ascensionB\x0b\n\t_rng_modeB\x15\n\x13_rng_implementationB\x0b\n\t_act_pool"\xcf\x01\n\tLegalMove\x12;\n\x07command\x18\x01 \x01(\x0b2!.autospire.protocol.PublicCommandR\x07command\x12A\n\nparameters\x18\x02 \x03(\x0b2!.autospire.protocol.MoveParameterR\nparameters\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFields"\x8f\x01\n\rPublicCommand\x12\x1b\n\x06action\x18\x01 \x01(\tH\x00R\x06action\x88\x01\x01\x125\n\x04args\x18\x02 \x01(\x0b2!.autospire.protocol.MoveArgumentsR\x04args\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\t\n\x07_action"\xe7\x04\n\rMoveArguments\x12"\n\ncard_index\x18\x01 \x01(\x11H\x00R\tcardIndex\x88\x01\x01\x12&\n\x0ctarget_index\x18\x02 \x01(\x11H\x01R\x0btargetIndex\x88\x01\x01\x12&\n\x0cpotion_index\x18\x03 \x01(\x11H\x02R\x0bpotionIndex\x88\x01\x01\x12&\n\x0creward_index\x18\x04 \x01(\x11H\x03R\x0brewardIndex\x88\x01\x01\x120\n\x11alternative_index\x18\x05 \x01(\x11H\x04R\x10alternativeIndex\x88\x01\x01\x12&\n\x0cbundle_index\x18\x06 \x01(\x11H\x05R\x0bbundleIndex\x88\x01\x01\x12&\n\x0coption_index\x18\x07 \x01(\x11H\x06R\x0boptionIndex\x88\x01\x01\x12$\n\x0brelic_index\x18\x08 \x01(\x11H\x07R\nrelicIndex\x88\x01\x01\x12\x15\n\x03col\x18\t \x01(\x11H\x08R\x03col\x88\x01\x01\x12\x15\n\x03row\x18\n \x01(\x11H\tR\x03row\x88\x01\x01\x12\x1d\n\x07indices\x18\x0b \x01(\tH\nR\x07indices\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\r\n\x0b_card_indexB\x0f\n\r_target_indexB\x0f\n\r_potion_indexB\x0f\n\r_reward_indexB\x14\n\x12_alternative_indexB\x0f\n\r_bundle_indexB\x0f\n\r_option_indexB\x0e\n\x0c_relic_indexB\x06\n\x04_colB\x06\n\x04_rowB\n\n\x08_indices"\xe8\x08\n\x10PublicDisclosure\x12\x19\n\x05scope\x18\x01 \x01(\tH\x00R\x05scope\x88\x01\x01\x12;\n\x07command\x18\x02 \x01(\x0b2!.autospire.protocol.PublicCommandR\x07command\x125\n\x04args\x18\x03 \x01(\x0b2!.autospire.protocol.MoveArgumentsR\x04args\x12,\n\x0fbefore_revision\x18\x04 \x01(\tH\x01R\x0ebeforeRevision\x88\x01\x01\x12*\n\x0eafter_revision\x18\x05 \x01(\tH\x02R\rafterRevision\x88\x01\x01\x127\n\x06source\x18\x06 \x01(\x0b2\x1f.autospire.protocol.EventOriginR\x06source\x127\n\x05cards\x18\x07 \x03(\x0b2!.autospire.protocol.DisclosedCardR\x05cards\x123\n\x05pages\x18\x08 \x03(\x0b2\x1d.autospire.protocol.EventPageR\x05pages\x125\n\x04card\x18\t \x01(\x0b2!.autospire.protocol.DisclosedCardR\x04card\x128\n\x07reveals\x18\n \x03(\x0b2\x1e.autospire.protocol.CardRevealR\x07reveals\x122\n\x05pairs\x18\x0b \x03(\x0b2\x1c.autospire.protocol.CardPairR\x05pairs\x12>\n\x07batches\x18\x0c \x03(\x0b2$.autospire.protocol.PublicDisclosureR\x07batches\x12"\n\nshop_entry\x18\r \x01(\tH\x03R\tshopEntry\x88\x01\x01\x12\x1b\n\x06status\x18\x0e \x01(\tH\x04R\x06status\x88\x01\x01\x12\x1d\n\x07speaker\x18\x0f \x01(\tH\x05R\x07speaker\x88\x01\x01\x12 \n\tloc_table\x18\x10 \x01(\tH\x06R\x08locTable\x88\x01\x01\x12\x1c\n\x07loc_key\x18\x11 \x01(\tH\x07R\x06locKey\x88\x01\x01\x12\x1f\n\x08language\x18\x12 \x01(\tH\x08R\x08language\x88\x01\x01\x12\x17\n\x04text\x18\x13 \x01(\tH\tR\x04text\x88\x01\x01\x12(\n\rspeech_source\x18\x14 \x01(\tH\nR\x0cspeechSource\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x08\n\x06_scopeB\x12\n\x10_before_revisionB\x11\n\x0f_after_revisionB\r\n\x0b_shop_entryB\t\n\x07_statusB\n\n\x08_speakerB\x0c\n\n_loc_tableB\n\n\x08_loc_keyB\x0b\n\t_languageB\x07\n\x05_textB\x10\n\x0e_speech_source"\x8c\x01\n\nCardReveal\x12\x1b\n\x06source\x18\x01 \x01(\tH\x00R\x06source\x88\x01\x01\x125\n\x04card\x18\x02 \x01(\x0b2!.autospire.protocol.DisclosedCardR\x04card\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\t\n\x07_source"\xe8\x01\n\x08CardPair\x12&\n\x0coriginal_ref\x18\x01 \x01(\tH\x00R\x0boriginalRef\x88\x01\x01\x12=\n\x08original\x18\x02 \x01(\x0b2!.autospire.protocol.DisclosedCardR\x08original\x12C\n\x0breplacement\x18\x03 \x01(\x0b2!.autospire.protocol.DisclosedCardR\x0breplacement\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x0f\n\r_original_ref"\xf5\x02\n\x0cDecisionStep\x12;\n\x07command\x18\x01 \x01(\x0b2!.autospire.protocol.PublicCommandR\x07command\x128\n\x05after\x18\x02 \x01(\x0b2".autospire.protocol.PublicDecisionR\x05after\x12!\n\tcompleted\x18\x03 \x01(\x08H\x00R\tcompleted\x88\x01\x01\x12F\n\x0bdisclosures\x18\x04 \x01(\x0b2$.autospire.protocol.PublicDisclosureR\x0bdisclosures\x12T\n\x12execution_progress\x18\x05 \x01(\x0b2%.autospire.protocol.ExecutionProgressR\x11executionProgress\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x0c\n\n_completed"\xd4\x02\n\rPublicAdvance\x12\x1d\n\x07version\x18\x01 \x01(\x11H\x00R\x07version\x88\x01\x01\x12*\n\x0estart_revision\x18\x02 \x01(\tH\x01R\rstartRevision\x88\x01\x01\x126\n\x05steps\x18\x03 \x03(\x0b2 .autospire.protocol.DecisionStepR\x05steps\x12\x17\n\x04stop\x18\x04 \x01(\tH\x02R\x04stop\x88\x01\x01\x12;\n\x07failure\x18\x05 \x01(\x0b2!.autospire.protocol.EngineFailureR\x07failure\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\n\n\x08_versionB\x11\n\x0f_start_revisionB\x07\n\x05_stop"\xa6\x03\n\rEngineFailure\x12\x17\n\x04type\x18\x01 \x01(\tH\x00R\x04type\x88\x01\x01\x12"\n\nerror_kind\x18\x02 \x01(\tH\x01R\terrorKind\x88\x01\x01\x12\x1d\n\x07message\x18\x03 \x01(\tH\x02R\x07message\x88\x01\x01\x12"\n\nerror_code\x18\x04 \x01(\tH\x03R\terrorCode\x88\x01\x01\x12$\n\x0bstack_trace\x18\x05 \x01(\tH\x04R\nstackTrace\x88\x01\x01\x12G\n\ndiagnostic\x18\x06 \x01(\x0b2\'.autospire.protocol.ExecutionDiagnosticR\ndiagnostic\x12B\n\x0bfirst_error\x18\x07 \x01(\x0b2!.autospire.protocol.EngineFailureR\nfirstError\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_typeB\r\n\x0b_error_kindB\n\n\x08_messageB\r\n\x0b_error_codeB\x0e\n\x0c_stack_trace"\x97\x06\n\x13ExecutionDiagnostic\x12\x19\n\x05stage\x18\x01 \x01(\tH\x00R\x05stage\x88\x01\x01\x120\n\x11action_definition\x18\x02 \x01(\tH\x01R\x10actionDefinition\x88\x01\x01\x12=\n\x18native_outcome_confirmed\x18\x03 \x01(\x08H\x02R\x16nativeOutcomeConfirmed\x88\x01\x01\x12 \n\tturn_loop\x18\x04 \x01(\tH\x03R\x08turnLoop\x88\x01\x01\x12.\n\x10executor_running\x18\x05 \x01(\x08H\x04R\x0fexecutorRunning\x88\x01\x01\x12,\n\x0fexecutor_action\x18\x06 \x01(\tH\x05R\x0eexecutorAction\x88\x01\x01\x12(\n\rexecutor_task\x18\x07 \x01(\tH\x06R\x0cexecutorTask\x88\x01\x01\x12$\n\x0bqueue_empty\x18\x08 \x01(\x08H\x07R\nqueueEmpty\x88\x01\x01\x12\x1b\n\x06action\x18\t \x01(\tH\x08R\x06action\x88\x01\x01\x12*\n\x0esubmitted_turn\x18\n \x01(\x11H\tR\rsubmittedTurn\x88\x01\x01\x12\x17\n\x04turn\x18\x0b \x01(\x11H\nR\x04turn\x88\x01\x01\x12\x19\n\x05round\x18\x0c \x01(\x11H\x0bR\x05round\x88\x01\x01\x12\x19\n\x05phase\x18\r \x01(\tH\x0cR\x05phase\x88\x01\x01\x12\x13\n\x02hp\x18\x0e \x01(\x11H\rR\x02hp\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x08\n\x06_stageB\x14\n\x12_action_definitionB\x1b\n\x19_native_outcome_confirmedB\x0c\n\n_turn_loopB\x13\n\x11_executor_runningB\x12\n\x10_executor_actionB\x10\n\x0e_executor_taskB\x0e\n\x0c_queue_emptyB\t\n\x07_actionB\x11\n\x0f_submitted_turnB\x07\n\x05_turnB\x08\n\x06_roundB\x08\n\x06_phaseB\x05\n\x03_hp"\x0b\n\tEmptyFact"\x8f\x01\n\x0cDecimalStats\x12D\n\x06values\x18\x01 \x03(\x0b2,.autospire.protocol.DecimalStats.ValuesEntryR\x06values\x1a9\n\x0bValuesEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\x01R\x05value:\x028\x01"\x8b\x01\n\nExactStats\x12B\n\x06values\x18\x01 \x03(\x0b2*.autospire.protocol.ExactStats.ValuesEntryR\x06values\x1a9\n\x0bValuesEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\tR\x05value:\x028\x01"3\n\x0cOptionalText\x12\x19\n\x05value\x18\x01 \x01(\tH\x00R\x05value\x88\x01\x01B\x08\n\x06_value"\xd4\x01\n\x0eCardParameters\x12\x12\n\x04name\x18\x01 \x03(\tR\x04name\x12\x12\n\x04type\x18\x02 \x03(\tR\x04type\x12\x14\n\x05field\x18\x03 \x03(\rR\x05field\x12\x12\n\x04tags\x18\x04 \x01(\x0cR\x04tags\x128\n\x06target\x18\x05 \x03(\x0b2 .autospire.protocol.OptionalTextR\x06target\x126\n\x05value\x18\x06 \x03(\x0b2 .autospire.protocol.OptionalTextR\x05value"s\n\rMoveParameter\x12\x12\n\x04role\x18\x01 \x01(\tR\x04role\x12\x12\n\x03ref\x18\x02 \x01(\tH\x00R\x03ref\x12\x14\n\x04text\x18\x03 \x01(\tH\x00R\x04text\x12\x18\n\x06number\x18\x04 \x01(\x11H\x00R\x06numberB\n\n\x08argument"\x8d\x01\n\x11ExecutionProgress\x123\n\x04zero\x18\x01 \x01(\x0b2\x1d.autospire.protocol.EmptyFactH\x00R\x04zero\x129\n\x05delta\x18\x02 \x01(\x0b2!.autospire.protocol.ProgressByActH\x00R\x05deltaB\x08\n\x06change"W\n\rProgressByAct\x12"\n\rfloors_by_act\x18\x01 \x03(\rR\x0bfloorsByAct\x12"\n\rbosses_by_act\x18\x02 \x03(\rR\x0bbossesByAct"\xc9\x01\n\tPublicMap\x12\x1b\n\tlayout_id\x18\x01 \x01(\x0cR\x08layoutId\x125\n\x06layout\x18\x02 \x01(\x0b2\x1d.autospire.protocol.MapLayoutR\x06layout\x12\x18\n\x07visited\x18\x03 \x03(\rR\x07visited\x12\x1d\n\x07current\x18\x04 \x01(\rH\x00R\x07current\x88\x01\x01\x12#\n\rquest_markers\x18\x05 \x03(\rR\x0cquestMarkersB\n\n\x08_current">\n\tMapLayout\x121\n\x05nodes\x18\x01 \x03(\x0b2\x1b.autospire.protocol.MapNodeR\x05nodes"\xe9\x01\n\x07MapNode\x12\x10\n\x03ref\x18\x01 \x01(\tR\x03ref\x12\x12\n\x04kind\x18\x02 \x01(\tR\x04kind\x12\x10\n\x03row\x18\x03 \x01(\x11R\x03row\x12\x10\n\x03col\x18\x04 \x01(\x11R\x03col\x12\x1a\n\x08children\x18\x05 \x03(\tR\x08children\x12&\n\x0cencounter_id\x18\x06 \x01(\tH\x00R\x0bencounterId\x88\x01\x01\x12+\n\x0fancient_icon_id\x18\x07 \x01(\tH\x01R\rancientIconId\x88\x01\x01B\x0f\n\r_encounter_idB\x12\n\x10_ancient_icon_idB\x18\xaa\x02\x15Sts2Headless.Protocolb\x06proto3',
+    b'\n\x15public_decision.proto\x12\x12autospire.protocol\x1a\x13combat_action.proto\x1a\x1cgoogle/protobuf/struct.proto"\xe1\x08\n\x0bPublicReply\x123\n\x07control\x18\x01 \x01(\x0b2\x17.google.protobuf.StructH\x00R\x07control\x12@\n\x08decision\x18\x02 \x01(\x0b2".autospire.protocol.PublicDecisionH\x00R\x08decision\x12=\n\x07advance\x18\x03 \x01(\x0b2!.autospire.protocol.PublicAdvanceH\x00R\x07advance\x12J\n\x0eaction_advance\x18\x04 \x01(\x0b2!.autospire.protocol.ActionAdvanceH\x00R\ractionAdvance\x129\n\x06recipe\x18\x0f \x01(\x0b2\x1f.autospire.protocol.RecipeReplyH\x00R\x06recipe\x12:\n\x07layouts\x18\x05 \x03(\x0b2 .autospire.protocol.InstalledMapR\x07layouts\x12S\n\x0fcrystal_layouts\x18\x08 \x03(\x0b2*.autospire.protocol.InstalledCrystalLayoutR\x0ecrystalLayouts\x12N\n\rcrystal_cells\x18\t \x03(\x0b2).autospire.protocol.InstalledCrystalCellsR\x0ccrystalCells\x12.\n\x13public_column_epoch\x18\n \x01(\rR\x11publicColumnEpoch\x12N\n\renemy_columns\x18\x0b \x03(\x0b2).autospire.protocol.InstalledEnemyColumnsR\x0cenemyColumns\x12V\n\x10card_definitions\x18\x0c \x03(\x0b2+.autospire.protocol.InstalledCardDefinitionR\x0fcardDefinitions\x12K\n\x0ccard_columns\x18\r \x03(\x0b2(.autospire.protocol.InstalledCardColumnsR\x0bcardColumns\x12a\n\x14scene_entity_columns\x18\x0e \x03(\x0b2/.autospire.protocol.InstalledSceneEntityColumnsR\x12sceneEntityColumns\x12F\n\x0earchive_recipe\x18\x10 \x01(\x0b2\x1f.autospire.protocol.RecipeReplyR\rarchiveRecipe\x12P\n\x0farchive_actions\x18\x11 \x03(\x0b2\'.autospire.protocol.RecipeArchiveActionR\x0earchiveActionsB\x06\n\x04bodyJ\x04\x08\x06\x10\x07J\x04\x08\x07\x10\x08"b\n\x0cInstalledMap\x12\x1b\n\tlayout_id\x18\x01 \x01(\x0cR\x08layoutId\x125\n\x06layout\x18\x02 \x01(\x0b2\x1d.autospire.protocol.MapLayoutR\x06layout"\xdf\x01\n\rActionAdvance\x12E\n\x0caction_after\x18\x01 \x01(\x0b2".autospire.protocol.PublicDecisionR\x0bactionAfter\x12=\n\x07advance\x18\x02 \x01(\x0b2!.autospire.protocol.PublicAdvanceH\x00R\x07advance\x12=\n\x07failure\x18\x03 \x01(\x0b2!.autospire.protocol.EngineFailureH\x00R\x07failureB\t\n\x07outcome"\xb2\x0e\n\x0ePublicDecision\x12\x1f\n\x08decision\x18\x01 \x01(\tH\x00R\x08decision\x88\x01\x01\x12;\n\x07context\x18\x02 \x01(\x0b2!.autospire.protocol.PublicContextR\x07context\x128\n\x06player\x18\x03 \x01(\x0b2 .autospire.protocol.PublicPlayerR\x06player\x12=\n\tautospire\x18\x04 \x01(\x0b2\x1f.autospire.protocol.PublicSceneR\tautospire\x120\n\x04hand\x18\x05 \x03(\x0b2\x1c.autospire.protocol.CardFaceR\x04hand\x127\n\x07enemies\x18\x06 \x03(\x0b2\x1d.autospire.protocol.EnemyFaceR\x07enemies\x12B\n\rplayer_powers\x18\x0c \x03(\x0b2\x1d.autospire.protocol.PowerFaceR\x0cplayerPowers\x12/\n\x04orbs\x18\r \x03(\x0b2\x1b.autospire.protocol.OrbFaceR\x04orbs\x12/\n\x04osty\x18\x0e \x01(\x0b2\x1b.autospire.protocol.PetFaceR\x04osty\x122\n\x05cards\x18\x0f \x03(\x0b2\x1c.autospire.protocol.CardFaceR\x05cards\x128\n\x07options\x18\x11 \x03(\x0b2\x1e.autospire.protocol.OptionFaceR\x07options\x128\n\x07bundles\x18\x12 \x03(\x0b2\x1e.autospire.protocol.BundleFaceR\x07bundles\x125\n\x06relics\x18\x13 \x03(\x0b2\x1d.autospire.protocol.ShelfFaceR\x06relics\x127\n\x07potions\x18\x14 \x03(\x0b2\x1d.autospire.protocol.ShelfFaceR\x07potions\x12*\n\x0etreasure_stage\x18\x15 \x01(\tH\x01R\rtreasureStage\x88\x01\x01\x12\x1d\n\x07victory\x18\x16 \x01(\x08H\x02R\x07victory\x88\x01\x01\x12*\n\x0eoutcome_source\x18\x17 \x01(\tH\x03R\routcomeSource\x88\x01\x01\x12D\n\x1cshop_relic_inspection_source\x18\x1a \x01(\tH\x04R\x19shopRelicInspectionSource\x88\x01\x01\x12"\n\nevent_name\x18\x1b \x01(\tH\x05R\teventName\x88\x01\x01\x12%\n\x0bdescription\x18\x1c \x01(\tH\x06R\x0bdescription\x88\x01\x01\x12\x1f\n\x08minigame\x18\x1d \x01(\tH\x07R\x08minigame\x88\x01\x01\x12K\n\x0fcrystal_context\x18\x1e \x01(\x0b2".autospire.protocol.CrystalContextR\x0ecrystalContext\x12*\n\x0erecovered_from\x18  \x01(\tH\x08R\rrecoveredFrom\x88\x01\x01\x129\n\trun_start\x18! \x01(\x0b2\x1c.autospire.protocol.RunStartR\x08runStart\x12T\n\x12execution_progress\x18" \x01(\x0b2%.autospire.protocol.ExecutionProgressR\x11executionProgress\x12F\n\x0bdisclosures\x18# \x01(\x0b2$.autospire.protocol.PublicDisclosureR\x0bdisclosures\x12E\n\rcrystal_board\x18% \x01(\x0b2 .autospire.protocol.CrystalBoardR\x0ccrystalBoard\x12Q\n\x11entity_continuity\x18& \x01(\x0b2$.autospire.protocol.EntityContinuityR\x10entityContinuity\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x0b\n\t_decisionB\x11\n\x0f_treasure_stageB\n\n\x08_victoryB\x11\n\x0f_outcome_sourceB\x1f\n\x1d_shop_relic_inspection_sourceB\r\n\x0b_event_nameB\x0e\n\x0c_descriptionB\x0b\n\t_minigameB\x11\n\x0f_recovered_fromJ\x04\x08\x07\x10\x0cJ\x04\x08\x10\x10\x11J\x04\x08\x18\x10\x19J\x04\x08\x19\x10\x1aJ\x04\x08\x1f\x10 J\x04\x08$\x10%J\x04\x08\'\x10("\xf8\x01\n\rPublicContext\x12\x1a\n\x06act_id\x18\x02 \x01(\tH\x00R\x05actId\x88\x01\x01\x12\x1e\n\x08act_name\x18\x03 \x01(\tH\x01R\x07actName\x88\x01\x01\x12 \n\troom_type\x18\x05 \x01(\tH\x02R\x08roomType\x88\x01\x01\x120\n\x04boss\x18\x07 \x01(\x0b2\x1c.autospire.protocol.BossFaceR\x04boss\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\t\n\x07_act_idB\x0b\n\t_act_nameB\x0c\n\n_room_typeJ\x04\x08\x01\x10\x02J\x04\x08\x04\x10\x05J\x04\x08\x06\x10\x07"i\n\x08BossFace\x12\x13\n\x02id\x18\x01 \x01(\tH\x00R\x02id\x88\x01\x01\x12\x17\n\x04name\x18\x02 \x01(\tH\x01R\x04name\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x05\n\x03_idB\x07\n\x05_name"\xaa\x02\n\x0cPublicPlayer\x12\x17\n\x04name\x18\x01 \x01(\tH\x00R\x04name\x88\x01\x01\x120\n\x04deck\x18\x07 \x03(\x0b2\x1c.autospire.protocol.CardFaceR\x04deck\x129\n\x06relics\x18\x08 \x03(\x0b2!.autospire.protocol.InventoryFaceR\x06relics\x12;\n\x07potions\x18\t \x03(\x0b2!.autospire.protocol.InventoryFaceR\x07potions\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x07\n\x05_nameJ\x04\x08\x02\x10\x07J\x04\x08\x0b\x10\x0c"\xec\r\n\x0bPublicScene\x12\x1b\n\x06schema\x18\x01 \x01(\tH\x00R\x06schema\x88\x01\x01\x12-\n\x10action_ir_schema\x18\x02 \x01(\tH\x01R\x0eactionIrSchema\x88\x01\x01\x12\x1f\n\x08revision\x18\x03 \x01(\tH\x02R\x08revision\x88\x01\x01\x12!\n\tcharacter\x18\x04 \x01(\tH\x03R\tcharacter\x88\x01\x01\x12B\n\rlegal_actions\x18\x08 \x03(\x0b2\x1d.autospire.protocol.LegalMoveR\x0clegalActions\x12Q\n\x13combat_action_ir_v1\x18\t \x01(\x0b2".autospire.protocol.CombatActionIrR\x10combatActionIrV1\x12;\n\x17inventory_values_source\x18\x0e \x01(\tH\x04R\x15inventoryValuesSource\x88\x01\x01\x123\n\x13power_values_source\x18\x0f \x01(\tH\x05R\x11powerValuesSource\x88\x01\x01\x12/\n\x03map\x18\x13 \x01(\x0b2\x1d.autospire.protocol.PublicMapR\x03map\x127\n\x15card_parameter_format\x18\x14 \x01(\tH\x06R\x13cardParameterFormat\x88\x01\x01\x12B\n\rvisible_queue\x18\x15 \x03(\x0b2\x1d.autospire.protocol.EmptyFactR\x0cvisibleQueue\x12@\n\x0ctop_bar_boss\x18\x17 \x01(\x0b2\x1e.autospire.protocol.TopBarBossR\ntopBarBoss\x12O\n\x13event_combat_origin\x18\x18 \x01(\x0b2\x1f.autospire.protocol.EventOriginR\x11eventCombatOrigin\x12O\n\x18empty_orb_slot_hover_tip\x18\x19 \x01(\x0b2\x17.autospire.protocol.TipR\x14emptyOrbSlotHoverTip\x128\n\x16health_bar_cues_source\x18\x1a \x01(\tH\x07R\x13healthBarCuesSource\x88\x01\x01\x12E\n\rplayer_health\x18\x1b \x01(\x0b2 .autospire.protocol.PlayerHealthR\x0cplayerHealth\x12)\n\x0ecard_ref_scope\x18\x1c \x01(\tH\x08R\x0ccardRefScope\x88\x01\x01\x12+\n\x11collection_issues\x18\x1e \x03(\tR\x10collectionIssues\x129\n\x16combat_pile_inspection\x18\x1f \x01(\tH\tR\x14combatPileInspection\x88\x01\x01\x128\n\x06prompt\x18! \x01(\x0b2 .autospire.protocol.PublicPromptR\x06prompt\x12<\n\nevent_page\x18" \x01(\x0b2\x1d.autospire.protocol.EventPageR\teventPage\x12-\n\x10enemy_columns_id\x18$ \x01(\x0cH\nR\x0eenemyColumnsId\x88\x01\x01\x12G\n\x0ccard_columns\x18% \x01(\x0b2$.autospire.protocol.CardSceneColumnsR\x0bcardColumns\x12M\n\x0eentity_columns\x18& \x01(\x0b2&.autospire.protocol.SceneEntityColumnsR\rentityColumns\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\t\n\x07_schemaB\x13\n\x11_action_ir_schemaB\x0b\n\t_revisionB\x0c\n\n_characterB\x1a\n\x18_inventory_values_sourceB\x16\n\x14_power_values_sourceB\x18\n\x16_card_parameter_formatB\x19\n\x17_health_bar_cues_sourceB\x11\n\x0f_card_ref_scopeB\x19\n\x17_combat_pile_inspectionB\x13\n\x11_enemy_columns_idJ\x04\x08\x05\x10\x06J\x04\x08\x06\x10\x07J\x04\x08\x07\x10\x08J\x04\x08\n\x10\x0eJ\x04\x08\x10\x10\x13J\x04\x08\x16\x10\x17J\x04\x08\x1d\x10\x1eJ\x04\x08 \x10!J\x04\x08#\x10$"\xc8\x05\n\x12SceneEntityColumns\x12\x1d\n\x07effects\x18\x01 \x01(\x0cH\x00R\x07effects\x88\x01\x01\x12\x1d\n\x07potions\x18\x02 \x01(\x0cH\x01R\x07potions\x88\x01\x01\x12\x17\n\x04pets\x18\x03 \x01(\x0cH\x02R\x04pets\x88\x01\x01\x12\x1b\n\x06relics\x18\x04 \x01(\x0cH\x03R\x06relics\x88\x01\x01\x12\x17\n\x04orbs\x18\x05 \x01(\x0cH\x04R\x04orbs\x88\x01\x01\x12\x1d\n\x07rewards\x18\x06 \x01(\x0cH\x05R\x07rewards\x88\x01\x01\x12\x1d\n\x07choices\x18\x07 \x01(\x0cH\x06R\x07choices\x88\x01\x01\x12#\n\ncandidates\x18\x08 \x01(\x0cH\x07R\ncandidates\x88\x01\x01\x12\'\n\x0calternatives\x18\t \x01(\x0cH\x08R\x0calternatives\x88\x01\x01\x127\n\x15retained_enemy_bodies\x18\n \x01(\x0cH\tR\x13retainedEnemyBodies\x88\x01\x01\x12*\n\x0eplayer_numbers\x18\x0b \x01(\x0cH\nR\rplayerNumbers\x88\x01\x01\x12*\n\x0ecombat_numbers\x18\x0c \x01(\x0cH\x0bR\rcombatNumbers\x88\x01\x01\x12(\n\rscene_numbers\x18\r \x01(\x0cH\x0cR\x0csceneNumbers\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\n\n\x08_effectsB\n\n\x08_potionsB\x07\n\x05_petsB\t\n\x07_relicsB\x07\n\x05_orbsB\n\n\x08_rewardsB\n\n\x08_choicesB\r\n\x0b_candidatesB\x0f\n\r_alternativesB\x18\n\x16_retained_enemy_bodiesB\x11\n\x0f_player_numbersB\x11\n\x0f_combat_numbersB\x10\n\x0e_scene_numbers"\xf8\x02\n\x1bInstalledSceneEntityColumns\x12\x1d\n\ncolumns_id\x18\x01 \x01(\x0cR\tcolumnsId\x12N\n\x06family\x18\x02 \x01(\x0e26.autospire.protocol.InstalledSceneEntityColumns.FamilyR\x06family\x12\x12\n\x04data\x18\x03 \x01(\x0cR\x04data"\xd5\x01\n\x06Family\x12\x0b\n\x07UNKNOWN\x10\x00\x12\t\n\x05POWER\x10\x01\x12\n\n\x06POTION\x10\x02\x12\x07\n\x03PET\x10\x03\x12\t\n\x05RELIC\x10\x04\x12\x07\n\x03ORB\x10\x05\x12\n\n\x06REWARD\x10\x06\x12\n\n\x06CHOICE\x10\x07\x12\r\n\tCANDIDATE\x10\x08\x12\x0f\n\x0bALTERNATIVE\x10\t\x12\x17\n\x13RETAINED_ENEMY_BODY\x10\n\x12\x12\n\x0ePLAYER_NUMBERS\x10\x0b\x12\x12\n\x0eCOMBAT_NUMBERS\x10\x0c\x12\x11\n\rSCENE_NUMBERS\x10\r"\xa2\x01\n\x13PlayerNumberColumns\x12\x16\n\x06values\x18\x01 \x01(\x0cR\x06values\x12\x14\n\x05known\x18\x02 \x01(\rR\x05known\x12\x14\n\x05nulls\x18\x03 \x01(\rR\x05nulls"G\n\x06Column\x12\x06\n\x02HP\x10\x00\x12\n\n\x06MAX_HP\x10\x01\x12\t\n\x05BLOCK\x10\x02\x12\x08\n\x04GOLD\x10\x03\x12\x14\n\x10MAX_POTION_COUNT\x10\x04"\xe3\x01\n\x13CombatNumberColumns\x12\x16\n\x06values\x18\x01 \x01(\x0cR\x06values\x12\x14\n\x05known\x18\x02 \x01(\rR\x05known\x12\x14\n\x05nulls\x18\x03 \x01(\rR\x05nulls"\x87\x01\n\x06Column\x12\t\n\x05ROUND\x10\x00\x12\n\n\x06ENERGY\x10\x01\x12\x0e\n\nMAX_ENERGY\x10\x02\x12\x13\n\x0fDRAW_PILE_COUNT\x10\x03\x12\x16\n\x12DISCARD_PILE_COUNT\x10\x04\x12\x0f\n\x0bPLAYER_TURN\x10\x05\x12\t\n\x05STARS\x10\x06\x12\r\n\tORB_SLOTS\x10\x07"\x98\x01\n\x12SceneNumberColumns\x12\x16\n\x06values\x18\x01 \x01(\x0cR\x06values\x12\x14\n\x05known\x18\x02 \x01(\rR\x05known\x12\x14\n\x05nulls\x18\x03 \x01(\rR\x05nulls">\n\x06Column\x12\x07\n\x03ACT\x10\x00\x12\t\n\x05FLOOR\x10\x01\x12\r\n\tASCENSION\x10\x02\x12\x11\n\rTOP_BAR_FLOOR\x10\x03"W\n\x13SceneColumnPresence\x12\x14\n\x05known\x18\x01 \x01(\x0cR\x05known\x12\x14\n\x05nulls\x18\x02 \x01(\x0cR\x05nulls\x12\x14\n\x05empty\x18\x03 \x01(\x0cR\x05empty"N\n\x13InventoryParameters\x127\n\x07entries\x18\x01 \x03(\x0b2\x1d.autospire.protocol.ParameterR\x07entries"/\n\x13InventoryHealthCues\x12\x18\n\x07entries\x18\x01 \x03(\tR\x07entries"\xa4\x02\n\x0cPowerColumns\x12\x10\n\x03ref\x18\x01 \x03(\tR\x03ref\x12\x12\n\x04kind\x18\x02 \x03(\tR\x04kind\x12\x14\n\x05owner\x18\x03 \x03(\tR\x05owner\x12\x16\n\x06amount\x18\x04 \x01(\x0cR\x06amount\x12\x1d\n\nstack_type\x18\x05 \x03(\tR\tstackType\x12\x1d\n\npower_type\x18\x06 \x03(\tR\tpowerType\x12=\n\x05stats\x18\x07 \x03(\x0b2\'.autospire.protocol.InventoryParametersR\x05stats\x12C\n\x08presence\x18\x14 \x01(\x0b2\'.autospire.protocol.SceneColumnPresenceR\x08presence"\xe5\x02\n\rPotionColumns\x12\x10\n\x03ref\x18\x01 \x03(\tR\x03ref\x12\x12\n\x04kind\x18\x02 \x03(\tR\x04kind\x12\x14\n\x05index\x18\x03 \x01(\x0cR\x05index\x12\x12\n\x04slot\x18\x04 \x01(\x0cR\x04slot\x12\x1f\n\x0btarget_type\x18\x05 \x03(\tR\ntargetType\x12\x14\n\x05usage\x18\x06 \x03(\tR\x05usage\x12=\n\x05stats\x18\x07 \x03(\x0b2\'.autospire.protocol.InventoryParametersR\x05stats\x12I\n\x11holder_hover_tips\x18\x08 \x03(\x0b2\x1d.autospire.protocol.HoverTipsR\x0fholderHoverTips\x12C\n\x08presence\x18\x14 \x01(\x0b2\'.autospire.protocol.SceneColumnPresenceR\x08presence"\xb9\x02\n\nPetColumns\x12\x10\n\x03ref\x18\x01 \x03(\tR\x03ref\x12\x12\n\x04kind\x18\x02 \x03(\tR\x04kind\x12\x0e\n\x02hp\x18\x03 \x01(\x0cR\x02hp\x12\x15\n\x06max_hp\x18\x04 \x01(\x0cR\x05maxHp\x12#\n\rhp_visibility\x18\x05 \x03(\tR\x0chpVisibility\x12\x14\n\x05block\x18\x06 \x01(\x0cR\x05block\x12\x14\n\x05alive\x18\x07 \x01(\x0cR\x05alive\x12H\n\x0blethal_cues\x18\x08 \x03(\x0b2\'.autospire.protocol.InventoryHealthCuesR\nlethalCues\x12C\n\x08presence\x18\x14 \x01(\x0b2\'.autospire.protocol.SceneColumnPresenceR\x08presence"\xe4\x02\n\x0cRelicColumns\x12\x10\n\x03ref\x18\x01 \x03(\tR\x03ref\x12\x12\n\x04kind\x18\x02 \x03(\tR\x04kind\x12\x18\n\x07counter\x18\x03 \x01(\x0cR\x07counter\x12\x10\n\x03wax\x18\x04 \x01(\x0cR\x03wax\x12\x16\n\x06melted\x18\x05 \x01(\x0cR\x06melted\x12=\n\x05stats\x18\x06 \x03(\x0b2\'.autospire.protocol.InventoryParametersR\x05stats\x12\x16\n\x06status\x18\x07 \x03(\tR\x06status\x12N\n\x10inspection_title\x18\x08 \x03(\x0b2#.autospire.protocol.InspectionTitleR\x0finspectionTitle\x12C\n\x08presence\x18\x14 \x01(\x0b2\'.autospire.protocol.SceneColumnPresenceR\x08presence"\xc9\x02\n\nOrbColumns\x12\x10\n\x03ref\x18\x01 \x03(\tR\x03ref\x12\x12\n\x04kind\x18\x02 \x03(\tR\x04kind\x12\x1a\n\x08position\x18\x03 \x01(\x0cR\x08position\x12\x18\n\x07passive\x18\x04 \x01(\x0cR\x07passive\x12\x14\n\x05evoke\x18\x05 \x01(\x0cR\x05evoke\x124\n\thover_tip\x18\x06 \x03(\x0b2\x17.autospire.protocol.TipR\x08hoverTip\x12\'\n\x0factivation_glow\x18\x07 \x01(\x0cR\x0eactivationGlow\x12%\n\x0enumeric_labels\x18\x08 \x03(\tR\rnumericLabels\x12C\n\x08presence\x18\x14 \x01(\x0b2\'.autospire.protocol.SceneColumnPresenceR\x08presence"\xd8\x03\n\rRewardColumns\x12\x10\n\x03ref\x18\x01 \x03(\tR\x03ref\x12\x14\n\x05index\x18\x02 \x01(\x0cR\x05index\x12\x12\n\x04kind\x18\x03 \x03(\tR\x04kind\x12\x19\n\x08model_id\x18\x04 \x03(\tR\x07modelId\x12\x16\n\x06amount\x18\x06 \x01(\x0cR\x06amount\x12\x18\n\x07enabled\x18\x07 \x01(\x0cR\x07enabled\x12\x12\n\x04card\x18\x08 \x03(\tR\x04card\x12!\n\x0cicon_variant\x18\t \x03(\tR\x0biconVariant\x12I\n\x11potion_hover_tips\x18\n \x03(\x0b2\x1d.autospire.protocol.HoverTipsR\x0fpotionHoverTips\x12!\n\x0cdisplay_text\x18\x0b \x03(\tR\x0bdisplayText\x12N\n\x10inspection_title\x18\x0c \x03(\x0b2#.autospire.protocol.InspectionTitleR\x0finspectionTitle\x12C\n\x08presence\x18\x1e \x01(\x0b2\'.autospire.protocol.SceneColumnPresenceR\x08presenceJ\x04\x08\x05\x10\x06"\xec\x06\n\rChoiceColumns\x12\x10\n\x03ref\x18\x01 \x03(\tR\x03ref\x12\x12\n\x04kind\x18\x02 \x03(\tR\x04kind\x12\x16\n\x06action\x18\x03 \x03(\tR\x06action\x12\x18\n\x07context\x18\x04 \x03(\tR\x07context\x12\x19\n\x08event_id\x18\x05 \x03(\tR\x07eventId\x12\x19\n\x08page_key\x18\x06 \x03(\tR\x07pageKey\x12\x1d\n\noption_key\x18\x07 \x03(\tR\toptionKey\x12\x1d\n\noffer_kind\x18\x08 \x03(\tR\tofferKind\x12#\n\rdefinition_id\x18\t \x03(\tR\x0cdefinitionId\x12\x1a\n\x08argument\x18\n \x03(\tR\x08argument\x12\x14\n\x05index\x18\x0b \x01(\x0cR\x05index\x12\x18\n\x07enabled\x18\x0c \x01(\x0cR\x07enabled\x12\x14\n\x05price\x18\r \x01(\x0cR\x05price\x12\x12\n\x04card\x18\x0e \x03(\tR\x04card\x12=\n\x05stats\x18\x0f \x03(\x0b2\'.autospire.protocol.InventoryParametersR\x05stats\x12E\n\rcard_argument\x18\x10 \x03(\x0b2 .autospire.protocol.DeckArgumentR\x0ccardArgument\x12I\n\x11potion_hover_tips\x18\x11 \x03(\x0b2\x1d.autospire.protocol.HoverTipsR\x0fpotionHoverTips\x12\x12\n\x04used\x18\x12 \x01(\x0cR\x04used\x12\x14\n\x05title\x18\x13 \x03(\tR\x05title\x12 \n\x0bdescription\x18\x14 \x03(\tR\x0bdescription\x12<\n\nhover_tips\x18\x15 \x03(\x0b2\x1d.autospire.protocol.HoverTipsR\thoverTips\x12%\n\x0elethal_warning\x18\x16 \x01(\x0cR\rlethalWarning\x12\x12\n\x04tool\x18\x17 \x03(\tR\x04tool\x12\x19\n\x08cell_ref\x18\x18 \x03(\tR\x07cellRef\x12C\n\x08presence\x18\x1e \x01(\x0b2\'.autospire.protocol.SceneColumnPresenceR\x08presence"\xf7\x01\n\x10CandidateColumns\x12\x10\n\x03ref\x18\x01 \x03(\tR\x03ref\x12\x14\n\x05index\x18\x02 \x01(\x0cR\x05index\x12;\n\x05cards\x18\x03 \x03(\x0b2%.autospire.protocol.CandidateCardRefsR\x05cards\x12\x12\n\x04kind\x18\x04 \x03(\tR\x04kind\x12%\n\x0eafter_selected\x18\x05 \x03(\tR\rafterSelected\x12C\n\x08presence\x18\x14 \x01(\x0b2\'.autospire.protocol.SceneColumnPresenceR\x08presence"-\n\x11CandidateCardRefs\x12\x18\n\x07entries\x18\x01 \x03(\tR\x07entries"\x99\x01\n\x18RetainedEnemyBodyColumns\x12\x10\n\x03ref\x18\x01 \x03(\tR\x03ref\x12\x12\n\x04kind\x18\x02 \x03(\tR\x04kind\x12\x12\n\x04slot\x18\x03 \x03(\tR\x04slot\x12C\n\x08presence\x18\x14 \x01(\x0b2\'.autospire.protocol.SceneColumnPresenceR\x08presence"J\n\x10CardSceneColumns\x12\x17\n\x07deck_id\x18\x01 \x01(\x0cR\x06deckId\x12\x1d\n\ncurrent_id\x18\x02 \x01(\x0cR\tcurrentId"\xe1\x01\n\x0eCardDefinition\x12\x17\n\x04kind\x18\x01 \x01(\tH\x00R\x04kind\x88\x01\x01\x12 \n\tcard_type\x18\x02 \x01(\tH\x01R\x08cardType\x88\x01\x01\x12\x1b\n\x06rarity\x18\x03 \x01(\tH\x02R\x06rarity\x88\x01\x01\x12$\n\x0btarget_type\x18\x04 \x01(\tH\x03R\ntargetType\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_kindB\x0c\n\n_card_typeB\t\n\x07_rarityB\x0e\n\x0c_target_type"\x82\x01\n\x17InstalledCardDefinition\x12#\n\rdefinition_id\x18\x01 \x01(\x0cR\x0cdefinitionId\x12B\n\ndefinition\x18\x02 \x01(\x0b2".autospire.protocol.CardDefinitionR\ndefinition"I\n\x14InstalledCardColumns\x12\x1d\n\ncolumns_id\x18\x01 \x01(\x0cR\tcolumnsId\x12\x12\n\x04data\x18\x02 \x01(\x0cR\x04data"\x93\x03\n\x0bCardColumns\x12\x12\n\x04refs\x18\x01 \x03(\tR\x04refs\x12\x14\n\x05zones\x18\x02 \x03(\tR\x05zones\x12%\n\x0edefinition_ids\x18\x03 \x03(\x0cR\rdefinitionIds\x12\'\n\x0fdefinition_rows\x18\x04 \x03(\rR\x0edefinitionRows\x12\x18\n\x07indices\x18\x05 \x01(\x0cR\x07indices\x12\x1a\n\x08upgrades\x18\x06 \x01(\x0cR\x08upgrades\x12\x14\n\x05costs\x18\x07 \x01(\x0cR\x05costs\x12\x1d\n\nstar_costs\x18\x08 \x01(\x0cR\tstarCosts\x12#\n\rreplay_counts\x18\t \x01(\x0cR\x0creplayCounts\x12\x14\n\x05known\x18\n \x01(\x0cR\x05known\x12\x14\n\x05nulls\x18\x0b \x01(\x0cR\x05nulls\x12\x14\n\x05flags\x18\x0c \x01(\x0cR\x05flags\x128\n\x07details\x18\r \x03(\x0b2\x1e.autospire.protocol.CardDetailR\x07details"\xf2\x04\n\nCardDetail\x12 \n\tcost_kind\x18\x07 \x01(\tH\x00R\x08costKind\x88\x01\x01\x12)\n\x0estar_cost_kind\x18\t \x01(\tH\x01R\x0cstarCostKind\x88\x01\x01\x12T\n\x14parameter_columns_v1\x18\x0e \x01(\x0b2".autospire.protocol.CardParametersR\x12parameterColumnsV1\x12\x1a\n\x08keywords\x18\x0f \x03(\tR\x08keywords\x12A\n\x0benchantment\x18\x13 \x01(\x0b2\x1f.autospire.protocol.EnchantmentR\x0benchantment\x12>\n\naffliction\x18\x14 \x01(\x0b2\x1e.autospire.protocol.AfflictionR\naffliction\x12+\n\x11target_highlights\x18\x16 \x03(\tR\x10targetHighlights\x12J\n\x10damage_by_target\x18\x17 \x03(\x0b2 .autospire.protocol.TargetDamageR\x0edamageByTarget\x12D\n\rafter_upgrade\x18\x18 \x01(\x0b2\x1f.autospire.protocol.UpgradeFaceR\x0cafterUpgrade\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x0c\n\n_cost_kindB\x11\n\x0f_star_cost_kind"\xb9\n\n\nPublicCard\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x17\n\x04zone\x18\x03 \x01(\tH\x02R\x04zone\x88\x01\x01\x12\x19\n\x05index\x18\x04 \x01(\x11H\x03R\x05index\x88\x01\x01\x12\x1d\n\x07upgrade\x18\x05 \x01(\x11H\x04R\x07upgrade\x88\x01\x01\x12\x17\n\x04cost\x18\x06 \x01(\x11H\x05R\x04cost\x88\x01\x01\x12 \n\tcost_kind\x18\x07 \x01(\tH\x06R\x08costKind\x88\x01\x01\x12 \n\tstar_cost\x18\x08 \x01(\x11H\x07R\x08starCost\x88\x01\x01\x12)\n\x0estar_cost_kind\x18\t \x01(\tH\x08R\x0cstarCostKind\x88\x01\x01\x12 \n\tcard_type\x18\n \x01(\tH\tR\x08cardType\x88\x01\x01\x12\x1b\n\x06rarity\x18\x0b \x01(\tH\nR\x06rarity\x88\x01\x01\x12$\n\x0btarget_type\x18\x0c \x01(\tH\x0bR\ntargetType\x88\x01\x01\x12\x1e\n\x08can_play\x18\r \x01(\x08H\x0cR\x07canPlay\x88\x01\x01\x12T\n\x14parameter_columns_v1\x18\x0e \x01(\x0b2".autospire.protocol.CardParametersR\x12parameterColumnsV1\x12\x1a\n\x08keywords\x18\x0f \x03(\tR\x08keywords\x124\n\x14exhaust_on_next_play\x18\x10 \x01(\x08H\rR\x11exhaustOnNextPlay\x88\x01\x01\x12-\n\x10retain_this_turn\x18\x11 \x01(\x08H\x0eR\x0eretainThisTurn\x88\x01\x01\x12\'\n\rsly_this_turn\x18\x12 \x01(\x08H\x0fR\x0bslyThisTurn\x88\x01\x01\x12A\n\x0benchantment\x18\x13 \x01(\x0b2\x1f.autospire.protocol.EnchantmentR\x0benchantment\x12>\n\naffliction\x18\x14 \x01(\x0b2\x1e.autospire.protocol.AfflictionR\naffliction\x12&\n\x0creplay_count\x18\x15 \x01(\x11H\x10R\x0breplayCount\x88\x01\x01\x12+\n\x11target_highlights\x18\x16 \x03(\tR\x10targetHighlights\x12J\n\x10damage_by_target\x18\x17 \x03(\x0b2 .autospire.protocol.TargetDamageR\x0edamageByTarget\x12D\n\rafter_upgrade\x18\x18 \x01(\x0b2\x1f.autospire.protocol.UpgradeFaceR\x0cafterUpgrade\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x06\n\x04_refB\x07\n\x05_kindB\x07\n\x05_zoneB\x08\n\x06_indexB\n\n\x08_upgradeB\x07\n\x05_costB\x0c\n\n_cost_kindB\x0c\n\n_star_costB\x11\n\x0f_star_cost_kindB\x0c\n\n_card_typeB\t\n\x07_rarityB\x0e\n\x0c_target_typeB\x0b\n\t_can_playB\x17\n\x15_exhaust_on_next_playB\x13\n\x11_retain_this_turnB\x10\n\x0e_sly_this_turnB\x0f\n\r_replay_count"\xa8\x05\n\x08CardFace\x12\x19\n\x05index\x18\x01 \x01(\x11H\x00R\x05index\x88\x01\x01\x12\x13\n\x02id\x18\x02 \x01(\tH\x01R\x02id\x88\x01\x01\x12\x17\n\x04name\x18\x03 \x01(\tH\x02R\x04name\x88\x01\x01\x12%\n\x0bdescription\x18\x04 \x01(\tH\x03R\x0bdescription\x88\x01\x01\x12%\n\x0benchantment\x18\x05 \x01(\tH\x04R\x0benchantment\x88\x01\x01\x12#\n\naffliction\x18\x06 \x01(\tH\x05R\naffliction\x88\x01\x01\x12D\n\rafter_upgrade\x18\x07 \x01(\x0b2\x1f.autospire.protocol.UpgradeFaceR\x0cafterUpgrade\x12J\n\x10damage_by_target\x18\x08 \x03(\x0b2 .autospire.protocol.TargetDamageR\x0edamageByTarget\x12\x17\n\x04cost\x18\t \x01(\x11H\x06R\x04cost\x88\x01\x01\x12"\n\nis_stocked\x18\n \x01(\x08H\x07R\tisStocked\x88\x01\x01\x12\x1c\n\x07on_sale\x18\x0b \x01(\x08H\x08R\x06onSale\x88\x01\x01\x12-\n\x10upgrade_card_row\x18\x0c \x01(\rH\tR\x0eupgradeCardRow\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x08\n\x06_indexB\x05\n\x03_idB\x07\n\x05_nameB\x0e\n\x0c_descriptionB\x0e\n\x0c_enchantmentB\r\n\x0b_afflictionB\x07\n\x05_costB\r\n\x0b_is_stockedB\n\n\x08_on_saleB\x13\n\x11_upgrade_card_row"\xee\x04\n\x0bUpgradeFace\x12\x17\n\x04cost\x18\x01 \x01(\x11H\x00R\x04cost\x88\x01\x01\x12 \n\tcost_kind\x18\x02 \x01(\tH\x01R\x08costKind\x88\x01\x01\x12 \n\tstar_cost\x18\x03 \x01(\x11H\x02R\x08starCost\x88\x01\x01\x12)\n\x0estar_cost_kind\x18\x04 \x01(\tH\x03R\x0cstarCostKind\x88\x01\x01\x126\n\x05stats\x18\x05 \x01(\x0b2 .autospire.protocol.DecimalStatsR\x05stats\x12?\n\x0bexact_stats\x18\x06 \x01(\x0b2\x1e.autospire.protocol.ExactStatsR\nexactStats\x12*\n\x0estats_encoding\x18\x07 \x01(\tH\x04R\rstatsEncoding\x88\x01\x01\x12\x1a\n\x08keywords\x18\x08 \x03(\tR\x08keywords\x12%\n\x0bdescription\x18\t \x01(\tH\x05R\x0bdescription\x88\x01\x01\x12%\n\x0eadded_keywords\x18\n \x03(\tR\raddedKeywords\x12)\n\x10removed_keywords\x18\x0b \x03(\tR\x0fremovedKeywords\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x07\n\x05_costB\x0c\n\n_cost_kindB\x0c\n\n_star_costB\x11\n\x0f_star_cost_kindB\x11\n\x0f_stats_encodingB\x0e\n\x0c_description"\x96\x01\n\nAffliction\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x1b\n\x06amount\x18\x03 \x01(\x11H\x02R\x06amount\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x06\n\x04_refB\x07\n\x05_kindB\t\n\x07_amount"\xa4\x03\n\x0bEnchantment\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x1b\n\x06amount\x18\x03 \x01(\x11H\x02R\x06amount\x88\x01\x01\x12\x1b\n\x06status\x18\x04 \x01(\tH\x03R\x06status\x88\x01\x01\x12,\n\x0fdescription_key\x18\x05 \x01(\tH\x04R\x0edescriptionKey\x88\x01\x01\x122\n\x12stats_availability\x18\x06 \x01(\tH\x05R\x11statsAvailability\x88\x01\x01\x123\n\x05stats\x18\x07 \x03(\x0b2\x1d.autospire.protocol.ParameterR\x05stats\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x06\n\x04_refB\x07\n\x05_kindB\t\n\x07_amountB\t\n\x07_statusB\x12\n\x10_description_keyB\x15\n\x13_stats_availability"\xa4\x02\n\x0cTargetDamage\x12&\n\x0ctarget_index\x18\x01 \x01(\x11H\x00R\x0btargetIndex\x88\x01\x01\x12"\n\ntarget_ref\x18\x02 \x01(\tH\x01R\ttargetRef\x88\x01\x01\x12\x1b\n\x06damage\x18\x03 \x01(\x11H\x02R\x06damage\x88\x01\x01\x12\x1b\n\x06repeat\x18\x04 \x01(\x11H\x03R\x06repeat\x88\x01\x01\x12&\n\x0ctotal_damage\x18\x05 \x01(\x11H\x04R\x0btotalDamage\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x0f\n\r_target_indexB\r\n\x0b_target_refB\t\n\x07_damageB\t\n\x07_repeatB\x0f\n\r_total_damage"\xd3\x04\n\tParameter\x12 \n\tfield_key\x18\x01 \x01(\tH\x00R\x08fieldKey\x88\x01\x01\x12!\n\tnamespace\x18\x02 \x01(\tH\x01R\tnamespace\x88\x01\x01\x12$\n\x0bnative_type\x18\x03 \x01(\tH\x02R\nnativeType\x88\x01\x01\x12\x19\n\x05scope\x18\x04 \x01(\tH\x03R\x05scope\x88\x01\x01\x12\'\n\x0cavailability\x18\x05 \x01(\tH\x04R\x0cavailability\x88\x01\x01\x12\x19\n\x05value\x18\x06 \x01(\tH\x05R\x05value\x88\x01\x01\x12"\n\nsource_ref\x18\x07 \x01(\tH\x06R\tsourceRef\x88\x01\x01\x12"\n\ntarget_ref\x18\x08 \x01(\tH\x07R\ttargetRef\x88\x01\x01\x12&\n\x0cpreview_kind\x18\t \x01(\tH\x08R\x0bpreviewKind\x88\x01\x01\x12\x1d\n\x07binding\x18\n \x01(\tH\tR\x07binding\x88\x01\x01\x12@\n\x08metadata\x18\x0b \x01(\x0b2$.autospire.protocol.VariableMetadataR\x08metadata\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x0c\n\n_field_keyB\x0c\n\n_namespaceB\x0e\n\x0c_native_typeB\x08\n\x06_scopeB\x0f\n\r_availabilityB\x08\n\x06_valueB\r\n\x0b_source_refB\r\n\x0b_target_refB\x0f\n\r_preview_kindB\n\n\x08_binding"\xe4\x01\n\x10VariableMetadata\x12"\n\nvalue_kind\x18\x01 \x01(\tH\x00R\tvalueKind\x88\x01\x01\x12"\n\ntext_value\x18\x02 \x01(\tH\x01R\ttextValue\x88\x01\x01\x122\n\x12unavailable_reason\x18\x03 \x01(\tH\x02R\x11unavailableReason\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\r\n\x0b_value_kindB\r\n\x0b_text_valueB\x15\n\x13_unavailable_reason"\xaa\x03\n\x0cEnemyColumns\x12\x12\n\x04refs\x18\x01 \x03(\tR\x04refs\x12\x14\n\x05kinds\x18\x02 \x03(\tR\x05kinds\x12\x14\n\x05slots\x18\x03 \x03(\tR\x05slots\x12#\n\rhp_visibility\x18\x04 \x03(\tR\x0chpVisibility\x12\x0e\n\x02hp\x18\x05 \x01(\x0cR\x02hp\x12\x15\n\x06max_hp\x18\x06 \x01(\x0cR\x05maxHp\x12\x14\n\x05block\x18\x07 \x01(\x0cR\x05block\x12\x1a\n\x08presence\x18\x08 \x01(\x0cR\x08presence\x12\x1f\n\x0bintent_ends\x18\t \x03(\rR\nintentEnds\x124\n\x07intents\x18\n \x03(\x0b2\x1a.autospire.protocol.IntentR\x07intents\x12\x19\n\x08cue_ends\x18\x0b \x03(\rR\x07cueEnds\x12\x12\n\x04cues\x18\x0c \x03(\tR\x04cues\x12<\n\nheld_cards\x18\r \x03(\x0b2\x1d.autospire.protocol.HeldFacesR\theldCards\x12\x18\n\x07indices\x18\x0e \x03(\rR\x07indices"r\n\x15InstalledEnemyColumns\x12\x1d\n\ncolumns_id\x18\x01 \x01(\x0cR\tcolumnsId\x12:\n\x07columns\x18\x02 \x01(\x0b2 .autospire.protocol.EnemyColumnsR\x07columns"\xb7\x02\n\x06Intent\x12\x17\n\x04type\x18\x01 \x01(\tH\x00R\x04type\x88\x01\x01\x12\x1b\n\x06damage\x18\x02 \x01(\x11H\x01R\x06damage\x88\x01\x01\x12\x17\n\x04hits\x18\x03 \x01(\x11H\x02R\x04hits\x88\x01\x01\x12&\n\x0ctotal_damage\x18\x04 \x01(\x11H\x03R\x0btotalDamage\x88\x01\x01\x12"\n\ncard_count\x18\x05 \x01(\x11H\x04R\tcardCount\x88\x01\x01\x124\n\thover_tip\x18\x06 \x01(\x0b2\x17.autospire.protocol.TipR\x08hoverTip\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_typeB\t\n\x07_damageB\x07\n\x05_hitsB\x0f\n\r_total_damageB\r\n\x0b_card_count"\xa7\x01\n\x03Tip\x12\x19\n\x05state\x18\x01 \x01(\tH\x00R\x05state\x88\x01\x01\x12\x19\n\x05title\x18\x02 \x01(\tH\x01R\x05title\x88\x01\x01\x12%\n\x0bdescription\x18\x03 \x01(\tH\x02R\x0bdescription\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x08\n\x06_stateB\x08\n\x06_titleB\x0e\n\x0c_description"\x85\x02\n\tEnemyFace\x12\x17\n\x04name\x18\x02 \x01(\tH\x00R\x04name\x88\x01\x01\x12*\n\x0eintends_attack\x18\x07 \x01(\x08H\x01R\rintendsAttack\x88\x01\x01\x125\n\x06powers\x18\x08 \x03(\x0b2\x1d.autospire.protocol.PowerFaceR\x06powers\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x07\n\x05_nameB\x11\n\x0f_intends_attackJ\x04\x08\x01\x10\x02J\x04\x08\x03\x10\x04J\x04\x08\x04\x10\x05J\x04\x08\x05\x10\x06J\x04\x08\x06\x10\x07"\x8b\x01\n\tPowerFace\x12\x17\n\x04name\x18\x01 \x01(\tH\x00R\x04name\x88\x01\x01\x12%\n\x0bdescription\x18\x02 \x01(\tH\x01R\x0bdescription\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_nameB\x0e\n\x0c_descriptionJ\x04\x08\x03\x10\x04"R\n\x07OrbFace\x12\x17\n\x04name\x18\x02 \x01(\tH\x00R\x04name\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_nameJ\x04\x08\x01\x10\x02"\x90\x01\n\x07PetFace\x12\x17\n\x04name\x18\x01 \x01(\tH\x00R\x04name\x88\x01\x01\x12\x15\n\x03ref\x18\x02 \x01(\tH\x01R\x03ref\x88\x01\x01\x12\x19\n\x05alive\x18\x03 \x01(\x08H\x02R\x05alive\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_nameB\x06\n\x04_refB\x08\n\x06_alive"\x95\x01\n\rInventoryFace\x12\x17\n\x04name\x18\x01 \x01(\tH\x00R\x04name\x88\x01\x01\x12%\n\x0bdescription\x18\x02 \x01(\tH\x01R\x0bdescription\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_nameB\x0e\n\x0c_descriptionJ\x04\x08\x03\x10\x04J\x04\x08\x04\x10\x05"\xb5\x03\n\x0cPublicPotion\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x19\n\x05index\x18\x03 \x01(\x11H\x02R\x05index\x88\x01\x01\x12\x17\n\x04slot\x18\x04 \x01(\x11H\x03R\x04slot\x88\x01\x01\x12$\n\x0btarget_type\x18\x05 \x01(\tH\x04R\ntargetType\x88\x01\x01\x12\x19\n\x05usage\x18\x06 \x01(\tH\x05R\x05usage\x88\x01\x01\x123\n\x05stats\x18\x07 \x03(\x0b2\x1d.autospire.protocol.ParameterR\x05stats\x12I\n\x11holder_hover_tips\x18\x08 \x01(\x0b2\x1d.autospire.protocol.HoverTipsR\x0fholderHoverTips\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x06\n\x04_refB\x07\n\x05_kindB\x08\n\x06_indexB\x07\n\x05_slotB\x0e\n\x0c_target_typeB\x08\n\x06_usage"\xfa\x02\n\x0bPublicPower\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x19\n\x05owner\x18\x03 \x01(\tH\x02R\x05owner\x88\x01\x01\x12\x1b\n\x06amount\x18\x04 \x01(\x11H\x03R\x06amount\x88\x01\x01\x12"\n\nstack_type\x18\x05 \x01(\tH\x04R\tstackType\x88\x01\x01\x12"\n\npower_type\x18\x06 \x01(\tH\x05R\tpowerType\x88\x01\x01\x123\n\x05stats\x18\x07 \x03(\x0b2\x1d.autospire.protocol.ParameterR\x05stats\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x06\n\x04_refB\x07\n\x05_kindB\x08\n\x06_ownerB\t\n\x07_amountB\r\n\x0b_stack_typeB\r\n\x0b_power_type"\xfa\x02\n\tPublicPet\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x13\n\x02hp\x18\x03 \x01(\x11H\x02R\x02hp\x88\x01\x01\x12\x1a\n\x06max_hp\x18\x04 \x01(\x11H\x03R\x05maxHp\x88\x01\x01\x12(\n\rhp_visibility\x18\x05 \x01(\tH\x04R\x0chpVisibility\x88\x01\x01\x12\x19\n\x05block\x18\x06 \x01(\x11H\x05R\x05block\x88\x01\x01\x12\x19\n\x05alive\x18\x07 \x01(\x08H\x06R\x05alive\x88\x01\x01\x12\x1f\n\x0blethal_cues\x18\x08 \x03(\tR\nlethalCues\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x06\n\x04_refB\x07\n\x05_kindB\x05\n\x03_hpB\t\n\x07_max_hpB\x10\n\x0e_hp_visibilityB\x08\n\x06_blockB\x08\n\x06_alive"\xb1\x03\n\x0bPublicRelic\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x1d\n\x07counter\x18\x03 \x01(\x11H\x02R\x07counter\x88\x01\x01\x12\x15\n\x03wax\x18\x04 \x01(\x08H\x03R\x03wax\x88\x01\x01\x12\x1b\n\x06melted\x18\x05 \x01(\x08H\x04R\x06melted\x88\x01\x01\x123\n\x05stats\x18\x06 \x03(\x0b2\x1d.autospire.protocol.ParameterR\x05stats\x12\x1b\n\x06status\x18\x07 \x01(\tH\x05R\x06status\x88\x01\x01\x12N\n\x10inspection_title\x18\x08 \x01(\x0b2#.autospire.protocol.InspectionTitleR\x0finspectionTitle\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x06\n\x04_refB\x07\n\x05_kindB\n\n\x08_counterB\x06\n\x04_waxB\t\n\x07_meltedB\t\n\x07_status"\x9e\x01\n\x0fInspectionTitle\x12\x15\n\x03key\x18\x01 \x01(\tH\x00R\x03key\x88\x01\x01\x12\x17\n\x04text\x18\x02 \x01(\tH\x01R\x04text\x88\x01\x01\x12\x1d\n\x07variant\x18\x03 \x01(\tH\x02R\x07variant\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x06\n\x04_keyB\x07\n\x05_textB\n\n\x08_variant"\xa2\x03\n\tPublicOrb\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x1f\n\x08position\x18\x03 \x01(\x11H\x02R\x08position\x88\x01\x01\x12\x1d\n\x07passive\x18\x04 \x01(\x11H\x03R\x07passive\x88\x01\x01\x12\x19\n\x05evoke\x18\x05 \x01(\x11H\x04R\x05evoke\x88\x01\x01\x124\n\thover_tip\x18\x06 \x01(\x0b2\x17.autospire.protocol.TipR\x08hoverTip\x12,\n\x0factivation_glow\x18\x07 \x01(\x08H\x05R\x0eactivationGlow\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12*\n\x0enumeric_labels\x18\x08 \x01(\tH\x06R\rnumericLabels\x88\x01\x01B\x06\n\x04_refB\x07\n\x05_kindB\x0b\n\t_positionB\n\n\x08_passiveB\x08\n\x06_evokeB\x12\n\x10_activation_glowB\x11\n\x0f_numeric_labels"\xfa\x04\n\x0cPublicReward\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x19\n\x05index\x18\x02 \x01(\x11H\x01R\x05index\x88\x01\x01\x12\x17\n\x04kind\x18\x03 \x01(\tH\x02R\x04kind\x88\x01\x01\x12\x1e\n\x08model_id\x18\x04 \x01(\tH\x03R\x07modelId\x88\x01\x01\x12$\n\x0breward_type\x18\x05 \x01(\tH\x04R\nrewardType\x88\x01\x01\x12\x1b\n\x06amount\x18\x06 \x01(\x11H\x05R\x06amount\x88\x01\x01\x12\x1d\n\x07enabled\x18\x07 \x01(\x08H\x06R\x07enabled\x88\x01\x01\x12\x17\n\x04card\x18\x08 \x01(\tH\x07R\x04card\x88\x01\x01\x12&\n\x0cicon_variant\x18\t \x01(\tH\x08R\x0biconVariant\x88\x01\x01\x12I\n\x11potion_hover_tips\x18\n \x01(\x0b2\x1d.autospire.protocol.HoverTipsR\x0fpotionHoverTips\x12&\n\x0cdisplay_text\x18\x0b \x01(\tH\tR\x0bdisplayText\x88\x01\x01\x12N\n\x10inspection_title\x18\x0c \x01(\x0b2#.autospire.protocol.InspectionTitleR\x0finspectionTitle\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x06\n\x04_refB\x08\n\x06_indexB\x07\n\x05_kindB\x0b\n\t_model_idB\x0e\n\x0c_reward_typeB\t\n\x07_amountB\n\n\x08_enabledB\x07\n\x05_cardB\x0f\n\r_icon_variantB\x0f\n\r_display_text"\xb8\t\n\x0cPublicChoice\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\x1b\n\x06action\x18\x03 \x01(\tH\x02R\x06action\x88\x01\x01\x12\x1d\n\x07context\x18\x04 \x01(\tH\x03R\x07context\x88\x01\x01\x12\x1e\n\x08event_id\x18\x05 \x01(\tH\x04R\x07eventId\x88\x01\x01\x12\x1e\n\x08page_key\x18\x06 \x01(\tH\x05R\x07pageKey\x88\x01\x01\x12"\n\noption_key\x18\x07 \x01(\tH\x06R\toptionKey\x88\x01\x01\x12"\n\noffer_kind\x18\x08 \x01(\tH\x07R\tofferKind\x88\x01\x01\x12(\n\rdefinition_id\x18\t \x01(\tH\x08R\x0cdefinitionId\x88\x01\x01\x12\x1f\n\x08argument\x18\n \x01(\tH\tR\x08argument\x88\x01\x01\x12\x19\n\x05index\x18\x0b \x01(\x11H\nR\x05index\x88\x01\x01\x12\x1d\n\x07enabled\x18\x0c \x01(\x08H\x0bR\x07enabled\x88\x01\x01\x12\x19\n\x05price\x18\r \x01(\x11H\x0cR\x05price\x88\x01\x01\x12\x17\n\x04card\x18\x0e \x01(\tH\rR\x04card\x88\x01\x01\x123\n\x05stats\x18\x0f \x03(\x0b2\x1d.autospire.protocol.ParameterR\x05stats\x12E\n\rcard_argument\x18\x10 \x01(\x0b2 .autospire.protocol.DeckArgumentR\x0ccardArgument\x12I\n\x11potion_hover_tips\x18\x11 \x01(\x0b2\x1d.autospire.protocol.HoverTipsR\x0fpotionHoverTips\x12\x17\n\x04used\x18\x12 \x01(\x08H\x0eR\x04used\x88\x01\x01\x12\x19\n\x05title\x18\x13 \x01(\tH\x0fR\x05title\x88\x01\x01\x12%\n\x0bdescription\x18\x14 \x01(\tH\x10R\x0bdescription\x88\x01\x01\x12<\n\nhover_tips\x18\x15 \x01(\x0b2\x1d.autospire.protocol.HoverTipsR\thoverTips\x12*\n\x0elethal_warning\x18\x16 \x01(\x08H\x11R\rlethalWarning\x88\x01\x01\x12\x17\n\x04tool\x18\x17 \x01(\tH\x12R\x04tool\x88\x01\x01\x12\x1e\n\x08cell_ref\x18\x18 \x01(\tH\x13R\x07cellRef\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x06\n\x04_refB\x07\n\x05_kindB\t\n\x07_actionB\n\n\x08_contextB\x0b\n\t_event_idB\x0b\n\t_page_keyB\r\n\x0b_option_keyB\r\n\x0b_offer_kindB\x10\n\x0e_definition_idB\x0b\n\t_argumentB\x08\n\x06_indexB\n\n\x08_enabledB\x08\n\x06_priceB\x07\n\x05_cardB\x07\n\x05_usedB\x08\n\x06_titleB\x0e\n\x0c_descriptionB\x11\n\x0f_lethal_warningB\x07\n\x05_toolB\x0b\n\t_cell_ref"\xe0\x02\n\x0cDeckArgument\x12\x1e\n\ncandidates\x18\x01 \x03(\tR\ncandidates\x12\x1d\n\x07minimum\x18\x02 \x01(\x11H\x00R\x07minimum\x88\x01\x01\x12\x1d\n\x07maximum\x18\x03 \x01(\x11H\x01R\x07maximum\x88\x01\x01\x12*\n\x0eallow_repeated\x18\x04 \x01(\x08H\x02R\rallowRepeated\x88\x01\x01\x12\x19\n\x05order\x18\x05 \x01(\tH\x03R\x05order\x88\x01\x01\x12#\n\nsubmission\x18\x06 \x01(\tH\x04R\nsubmission\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\n\n\x08_minimumB\n\n\x08_maximumB\x11\n\x0f_allow_repeatedB\x08\n\x06_orderB\r\n\x0b_submission"\xc1\x04\n\x0bEventOrigin\x12\x1e\n\x08event_id\x18\x01 \x01(\tH\x00R\x07eventId\x88\x01\x01\x12&\n\x0cencounter_id\x18\x02 \x01(\tH\x01R\x0bencounterId\x88\x01\x01\x12\x1e\n\x08page_key\x18\x03 \x01(\tH\x02R\x07pageKey\x88\x01\x01\x12"\n\noption_key\x18\x04 \x01(\tH\x03R\toptionKey\x88\x01\x01\x12\x1f\n\x08language\x18\x05 \x01(\tH\x04R\x08language\x88\x01\x01\x12\x19\n\x05title\x18\x06 \x01(\tH\x05R\x05title\x88\x01\x01\x12"\n\noption_ref\x18\x07 \x01(\tH\x06R\toptionRef\x88\x01\x01\x12&\n\x0coption_index\x18\x08 \x01(\x11H\x07R\x0boptionIndex\x88\x01\x01\x12&\n\x0cselected_ref\x18\t \x01(\tH\x08R\x0bselectedRef\x88\x01\x01\x12\x1e\n\x08relic_id\x18\n \x01(\tH\tR\x07relicId\x88\x01\x01\x12\x1b\n\x06result\x18\x0b \x01(\tH\nR\x06result\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x0b\n\t_event_idB\x0f\n\r_encounter_idB\x0b\n\t_page_keyB\r\n\x0b_option_keyB\x0b\n\t_languageB\x08\n\x06_titleB\r\n\x0b_option_refB\x0f\n\r_option_indexB\x0f\n\r_selected_refB\x0b\n\t_relic_idB\t\n\x07_result"\x90\x02\n\tEventPage\x12\x1e\n\x08event_id\x18\x01 \x01(\tH\x00R\x07eventId\x88\x01\x01\x12\x1e\n\x08page_key\x18\x02 \x01(\tH\x01R\x07pageKey\x88\x01\x01\x12\x1f\n\x08language\x18\x03 \x01(\tH\x02R\x08language\x88\x01\x01\x12\x19\n\x05title\x18\x04 \x01(\tH\x03R\x05title\x88\x01\x01\x12%\n\x0bdescription\x18\x05 \x01(\tH\x04R\x0bdescription\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x0b\n\t_event_idB\x0b\n\t_page_keyB\x0b\n\t_languageB\x08\n\x06_titleB\x0e\n\x0c_description"\xa4\x0b\n\x0cPublicPrompt\x12\x17\n\x04kind\x18\x01 \x01(\tH\x00R\x04kind\x88\x01\x01\x12\x1b\n\x06source\x18\x02 \x01(\tH\x01R\x06source\x88\x01\x01\x12"\n\nfrom_event\x18\x03 \x01(\x08H\x02R\tfromEvent\x88\x01\x01\x12"\n\nmin_select\x18\x04 \x01(\x11H\x03R\tminSelect\x88\x01\x01\x12"\n\nmax_select\x18\x05 \x01(\x11H\x04R\tmaxSelect\x88\x01\x01\x12#\n\ncancelable\x18\x08 \x01(\x08H\x05R\ncancelable\x88\x01\x01\x12*\n\x0eparameter_role\x18\t \x01(\tH\x06R\rparameterRole\x88\x01\x01\x129\n\x16selection_order_schema\x18\n \x01(\tH\x07R\x14selectionOrderSchema\x88\x01\x01\x12&\n\x0cselection_ui\x18\x0b \x01(\tH\x08R\x0bselectionUi\x88\x01\x01\x12,\n\x0fselection_order\x18\x0c \x01(\tH\tR\x0eselectionOrder\x88\x01\x01\x12*\n\x0eallow_repeated\x18\r \x01(\x08H\nR\rallowRepeated\x88\x01\x01\x12F\n\x1dcandidate_display_order_known\x18\x0e \x01(\x08H\x0bR\x1acandidateDisplayOrderKnown\x88\x01\x01\x12I\n\x1esubmission_order_normalization\x18\x0f \x01(\tH\x0cR\x1csubmissionOrderNormalization\x88\x01\x01\x12T\n\x12transform_previews\x18\x10 \x01(\x0b2%.autospire.protocol.TransformPreviewsR\x11transformPreviews\x12.\n\x10transform_source\x18\x11 \x01(\tH\rR\x0ftransformSource\x88\x01\x01\x12Y\n\x15enchantment_selection\x18\x12 \x01(\x0b2$.autospire.protocol.EnchantSelectionR\x14enchantmentSelection\x12;\n\x17combat_pile_instruction\x18\x13 \x01(\tH\x0eR\x15combatPileInstruction\x88\x01\x01\x12.\n\x10hand_instruction\x18\x14 \x01(\tH\x0fR\x0fhandInstruction\x88\x01\x01\x12.\n\x13sly_gold_candidates\x18\x15 \x03(\tR\x11slyGoldCandidates\x12B\n\x0cevent_origin\x18\x16 \x01(\x0b2\x1f.autospire.protocol.EventOriginR\x0beventOrigin\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x07\n\x05_kindB\t\n\x07_sourceB\r\n\x0b_from_eventB\r\n\x0b_min_selectB\r\n\x0b_max_selectB\r\n\x0b_cancelableB\x11\n\x0f_parameter_roleB\x19\n\x17_selection_order_schemaB\x0f\n\r_selection_uiB\x12\n\x10_selection_orderB\x11\n\x0f_allow_repeatedB \n\x1e_candidate_display_order_knownB!\n\x1f_submission_order_normalizationB\x13\n\x11_transform_sourceB\x1a\n\x18_combat_pile_instructionB\x13\n\x11_hand_instructionJ\x04\x08\x06\x10\x07J\x04\x08\x07\x10\x08"\x8a\x02\n\tCandidate\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x12\x19\n\x05index\x18\x02 \x01(\x11H\x01R\x05index\x88\x01\x01\x12\x14\n\x05cards\x18\x03 \x03(\tR\x05cards\x12\x17\n\x04kind\x18\x04 \x01(\tH\x02R\x04kind\x88\x01\x01\x12*\n\x0eafter_selected\x18\x05 \x01(\tH\x03R\rafterSelected\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x06\n\x04_refB\x08\n\x06_indexB\x07\n\x05_kindB\x11\n\x0f_after_selected"\xc0\x01\n\x11TransformPreviews\x12\x1b\n\x06source\x18\x01 \x01(\tH\x00R\x06source\x88\x01\x01\x12?\n\ncandidates\x18\x02 \x03(\x0b2\x1f.autospire.protocol.CardVariantR\ncandidates\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\t\n\x07_source"\xc2\x01\n\x0bCardVariant\x12\x15\n\x03ref\x18\x01 \x01(\tH\x00R\x03ref\x88\x01\x01\x125\n\x04card\x18\x02 \x01(\x0b2!.autospire.protocol.DisclosedCardR\x04card\x12<\n\x06before\x18\x03 \x01(\x0b2$.autospire.protocol.OriginalCardFaceR\x06before\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x06\n\x04_ref"\x8c\x01\n\x10OriginalCardFace\x12\x17\n\x04name\x18\x01 \x01(\tH\x00R\x04name\x88\x01\x01\x12%\n\x0bdescription\x18\x02 \x01(\tH\x01R\x0bdescription\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_nameB\x0e\n\x0c_description"\xaa\x03\n\x10EnchantSelection\x12\x1b\n\x06source\x18\x01 \x01(\tH\x00R\x06source\x88\x01\x01\x12\x17\n\x04kind\x18\x02 \x01(\tH\x01R\x04kind\x88\x01\x01\x12\'\n\x0cconfirmation\x18\x03 \x01(\tH\x02R\x0cconfirmation\x88\x01\x01\x12\x19\n\x05title\x18\x04 \x01(\tH\x03R\x05title\x88\x01\x01\x12%\n\x0bdescription\x18\x05 \x01(\tH\x04R\x0bdescription\x88\x01\x01\x12%\n\x0binstruction\x18\x06 \x01(\tH\x05R\x0binstruction\x88\x01\x01\x12;\n\x08previews\x18\x07 \x03(\x0b2\x1f.autospire.protocol.CardVariantR\x08previews\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\t\n\x07_sourceB\x07\n\x05_kindB\x0f\n\r_confirmationB\x08\n\x06_titleB\x0e\n\x0c_descriptionB\x0e\n\x0c_instruction"\x81\x07\n\rDisclosedCard\x12\x17\n\x04kind\x18\x01 \x01(\tH\x00R\x04kind\x88\x01\x01\x12 \n\tcard_type\x18\x02 \x01(\tH\x01R\x08cardType\x88\x01\x01\x12\x1b\n\x06rarity\x18\x03 \x01(\tH\x02R\x06rarity\x88\x01\x01\x12$\n\x0btarget_type\x18\x04 \x01(\tH\x03R\ntargetType\x88\x01\x01\x12\x1d\n\x07upgrade\x18\x05 \x01(\x11H\x04R\x07upgrade\x88\x01\x01\x12\x17\n\x04cost\x18\x06 \x01(\x11H\x05R\x04cost\x88\x01\x01\x12 \n\tcost_kind\x18\x07 \x01(\tH\x06R\x08costKind\x88\x01\x01\x12 \n\tstar_cost\x18\x08 \x01(\x11H\x07R\x08starCost\x88\x01\x01\x12)\n\x0estar_cost_kind\x18\t \x01(\tH\x08R\x0cstarCostKind\x88\x01\x01\x12\x1a\n\x08keywords\x18\n \x03(\tR\x08keywords\x12&\n\x0creplay_count\x18\x0b \x01(\x11H\tR\x0breplayCount\x88\x01\x01\x12\x17\n\x04name\x18\x0c \x01(\tH\nR\x04name\x88\x01\x01\x12%\n\x0bdescription\x18\r \x01(\tH\x0bR\x0bdescription\x88\x01\x01\x12E\n\x0benchantment\x18\x0e \x01(\x0b2#.autospire.protocol.FaceEnchantmentR\x0benchantment\x12J\n\x0fupgrade_preview\x18\x0f \x01(\x0b2!.autospire.protocol.DisclosedCardR\x0eupgradePreview\x12P\n\x12unupgraded_preview\x18\x10 \x01(\x0b2!.autospire.protocol.DisclosedCardR\x11unupgradedPreview\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x07\n\x05_kindB\x0c\n\n_card_typeB\t\n\x07_rarityB\x0e\n\x0c_target_typeB\n\n\x08_upgradeB\x07\n\x05_costB\x0c\n\n_cost_kindB\x0c\n\n_star_costB\x11\n\x0f_star_cost_kindB\x0f\n\r_replay_countB\x07\n\x05_nameB\x0e\n\x0c_description"\x88\x02\n\x0fFaceEnchantment\x12\x17\n\x04kind\x18\x01 \x01(\tH\x00R\x04kind\x88\x01\x01\x12\x1b\n\x06amount\x18\x02 \x01(\x11H\x01R\x06amount\x88\x01\x01\x12\x1b\n\x06status\x18\x03 \x01(\tH\x02R\x06status\x88\x01\x01\x12\x17\n\x04name\x18\x04 \x01(\tH\x03R\x04name\x88\x01\x01\x12,\n\x0fdescription_key\x18\x05 \x01(\tH\x04R\x0edescriptionKey\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_kindB\t\n\x07_amountB\t\n\x07_statusB\x07\n\x05_nameB\x12\n\x10_description_key"\xc2\x01\n\nTopBarBoss\x12\x14\n\x05icons\x18\x01 \x03(\tR\x05icons\x12\x19\n\x05title\x18\x02 \x01(\tH\x00R\x05title\x88\x01\x01\x12%\n\x0bdescription\x18\x03 \x01(\tH\x01R\x0bdescription\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x08\n\x06_titleB\x0e\n\x0c_description"\xaf\x01\n\x0cPlayerHealth\x12(\n\rhp_visibility\x18\x01 \x01(\tH\x00R\x0chpVisibility\x88\x01\x01\x12\x1f\n\x0blethal_cues\x18\x02 \x03(\tR\nlethalCues\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x10\n\x0e_hp_visibility"\xb0\x01\n\tHeldFaces\x12\x1b\n\x06source\x18\x01 \x01(\tH\x00R\x06source\x88\x01\x01\x127\n\x05cards\x18\x02 \x03(\x0b2!.autospire.protocol.DisclosedCardR\x05cards\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\t\n\x07_source"\xb2\x01\n\tHoverTips\x12\x1f\n\x08complete\x18\x01 \x01(\x08H\x00R\x08complete\x88\x01\x01\x123\n\x05items\x18\x02 \x03(\x0b2\x1d.autospire.protocol.HoverItemR\x05items\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x0b\n\t_complete"\x8e\x02\n\tHoverItem\x12\x17\n\x04kind\x18\x01 \x01(\tH\x00R\x04kind\x88\x01\x01\x12\x1e\n\x08model_id\x18\x02 \x01(\tH\x01R\x07modelId\x88\x01\x01\x12\x19\n\x05title\x18\x03 \x01(\tH\x02R\x05title\x88\x01\x01\x12%\n\x0bdescription\x18\x04 \x01(\tH\x03R\x0bdescription\x88\x01\x01\x125\n\x04card\x18\x05 \x01(\x0b2!.autospire.protocol.DisclosedCardR\x04card\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_kindB\x0b\n\t_model_idB\x08\n\x06_titleB\x0e\n\x0c_description"\xce\x02\n\tShelfFace\x12\x19\n\x05index\x18\x01 \x01(\x11H\x00R\x05index\x88\x01\x01\x12\x17\n\x04name\x18\x02 \x01(\tH\x01R\x04name\x88\x01\x01\x12%\n\x0bdescription\x18\x03 \x01(\tH\x02R\x0bdescription\x88\x01\x01\x12\x17\n\x04cost\x18\x04 \x01(\x11H\x03R\x04cost\x88\x01\x01\x12"\n\nis_stocked\x18\x05 \x01(\x08H\x04R\tisStocked\x88\x01\x01\x12M\n\x10relic_inspection\x18\x06 \x01(\x0b2".autospire.protocol.ShopInspectionR\x0frelicInspection\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x08\n\x06_indexB\x07\n\x05_nameB\x0e\n\x0c_descriptionB\x07\n\x05_costB\r\n\x0b_is_stocked"\x96\x03\n\x0eShopInspection\x12 \n\toffer_ref\x18\x01 \x01(\tH\x00R\x08offerRef\x88\x01\x01\x12\x1e\n\x08model_id\x18\x02 \x01(\tH\x01R\x07modelId\x88\x01\x01\x12#\n\nvisibility\x18\x03 \x01(\tH\x02R\nvisibility\x88\x01\x01\x12\x1b\n\x06rarity\x18\x04 \x01(\tH\x03R\x06rarity\x88\x01\x01\x12+\n\x04tips\x18\x05 \x03(\x0b2\x17.autospire.protocol.TipR\x04tips\x12\x19\n\x05title\x18\x06 \x01(\tH\x04R\x05title\x88\x01\x01\x12%\n\x0bdescription\x18\x07 \x01(\tH\x05R\x0bdescription\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x0c\n\n_offer_refB\x0b\n\t_model_idB\r\n\x0b_visibilityB\t\n\x07_rarityB\x08\n\x06_titleB\x0e\n\x0c_description"\x9a\x02\n\nOptionFace\x12\x19\n\x05index\x18\x01 \x01(\x11H\x00R\x05index\x88\x01\x01\x12\x1e\n\x08text_key\x18\x02 \x01(\tH\x01R\x07textKey\x88\x01\x01\x12\x19\n\x05title\x18\x03 \x01(\tH\x02R\x05title\x88\x01\x01\x12%\n\x0bdescription\x18\x04 \x01(\tH\x03R\x0bdescription\x88\x01\x01\x12*\n\x0elethal_warning\x18\x05 \x01(\x08H\x04R\rlethalWarning\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x08\n\x06_indexB\x0b\n\t_text_keyB\x08\n\x06_titleB\x0e\n\x0c_descriptionB\x11\n\x0f_lethal_warning"\xa9\x01\n\nBundleFace\x12\x19\n\x05index\x18\x01 \x01(\x11H\x00R\x05index\x88\x01\x01\x122\n\x05cards\x18\x02 \x03(\x0b2\x1c.autospire.protocol.CardFaceR\x05cards\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x08\n\x06_index"\xc4\x02\n\x0eCrystalContext\x12"\n\ngrid_width\x18\x01 \x01(\x11H\x00R\tgridWidth\x88\x01\x01\x12$\n\x0bgrid_height\x18\x02 \x01(\x11H\x01R\ngridHeight\x88\x01\x01\x128\n\x15divinations_remaining\x18\x03 \x01(\x11H\x02R\x14divinationsRemaining\x88\x01\x01\x129\n\x16cell_visibility_source\x18\x04 \x01(\tH\x03R\x14cellVisibilitySource\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\r\n\x0b_grid_widthB\x0e\n\x0c_grid_heightB\x18\n\x16_divinations_remainingB\x19\n\x17_cell_visibility_source"#\n\rCrystalLayout\x12\x12\n\x04refs\x18\x01 \x03(\tR\x04refs"v\n\x0cCrystalCells\x12\x16\n\x06hidden\x18\x01 \x01(\x0cR\x06hidden\x12\x1b\n\titem_kind\x18\x02 \x01(\x0cR\x08itemKind\x12\x16\n\x06rarity\x18\x03 \x03(\tR\x06rarity\x12\x19\n\x08big_gold\x18\x04 \x01(\x0cR\x07bigGold"p\n\x16InstalledCrystalLayout\x12\x1b\n\tlayout_id\x18\x01 \x01(\x0cR\x08layoutId\x129\n\x06layout\x18\x02 \x01(\x0b2!.autospire.protocol.CrystalLayoutR\x06layout"j\n\x15InstalledCrystalCells\x12\x19\n\x08cells_id\x18\x01 \x01(\x0cR\x07cellsId\x126\n\x05cells\x18\x02 \x01(\x0b2 .autospire.protocol.CrystalCellsR\x05cells"F\n\x0cCrystalBoard\x12\x1b\n\tlayout_id\x18\x01 \x01(\x0cR\x08layoutId\x12\x19\n\x08cells_id\x18\x02 \x01(\x0cR\x07cellsId"\xd4\x02\n\x08RunStart\x12\x17\n\x04seed\x18\x01 \x01(\tH\x00R\x04seed\x88\x01\x01\x12!\n\tcharacter\x18\x02 \x01(\tH\x01R\tcharacter\x88\x01\x01\x12!\n\tascension\x18\x03 \x01(\x11H\x02R\tascension\x88\x01\x01\x12\x1e\n\x08rng_mode\x18\x04 \x01(\tH\x03R\x07rngMode\x88\x01\x01\x122\n\x12rng_implementation\x18\x05 \x01(\tH\x04R\x11rngImplementation\x88\x01\x01\x12\x1e\n\x08act_pool\x18\x06 \x01(\tH\x05R\x07actPool\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_seedB\x0c\n\n_characterB\x0c\n\n_ascensionB\x0b\n\t_rng_modeB\x15\n\x13_rng_implementationB\x0b\n\t_act_pool"\xcf\x01\n\tLegalMove\x12;\n\x07command\x18\x01 \x01(\x0b2!.autospire.protocol.PublicCommandR\x07command\x12A\n\nparameters\x18\x02 \x03(\x0b2!.autospire.protocol.MoveParameterR\nparameters\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFields"\x8f\x01\n\rPublicCommand\x12\x1b\n\x06action\x18\x01 \x01(\tH\x00R\x06action\x88\x01\x01\x125\n\x04args\x18\x02 \x01(\x0b2!.autospire.protocol.MoveArgumentsR\x04args\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\t\n\x07_action"\xe7\x04\n\rMoveArguments\x12"\n\ncard_index\x18\x01 \x01(\x11H\x00R\tcardIndex\x88\x01\x01\x12&\n\x0ctarget_index\x18\x02 \x01(\x11H\x01R\x0btargetIndex\x88\x01\x01\x12&\n\x0cpotion_index\x18\x03 \x01(\x11H\x02R\x0bpotionIndex\x88\x01\x01\x12&\n\x0creward_index\x18\x04 \x01(\x11H\x03R\x0brewardIndex\x88\x01\x01\x120\n\x11alternative_index\x18\x05 \x01(\x11H\x04R\x10alternativeIndex\x88\x01\x01\x12&\n\x0cbundle_index\x18\x06 \x01(\x11H\x05R\x0bbundleIndex\x88\x01\x01\x12&\n\x0coption_index\x18\x07 \x01(\x11H\x06R\x0boptionIndex\x88\x01\x01\x12$\n\x0brelic_index\x18\x08 \x01(\x11H\x07R\nrelicIndex\x88\x01\x01\x12\x15\n\x03col\x18\t \x01(\x11H\x08R\x03col\x88\x01\x01\x12\x15\n\x03row\x18\n \x01(\x11H\tR\x03row\x88\x01\x01\x12\x1d\n\x07indices\x18\x0b \x01(\tH\nR\x07indices\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\r\n\x0b_card_indexB\x0f\n\r_target_indexB\x0f\n\r_potion_indexB\x0f\n\r_reward_indexB\x14\n\x12_alternative_indexB\x0f\n\r_bundle_indexB\x0f\n\r_option_indexB\x0e\n\x0c_relic_indexB\x06\n\x04_colB\x06\n\x04_rowB\n\n\x08_indices"\xe8\x08\n\x10PublicDisclosure\x12\x19\n\x05scope\x18\x01 \x01(\tH\x00R\x05scope\x88\x01\x01\x12;\n\x07command\x18\x02 \x01(\x0b2!.autospire.protocol.PublicCommandR\x07command\x125\n\x04args\x18\x03 \x01(\x0b2!.autospire.protocol.MoveArgumentsR\x04args\x12,\n\x0fbefore_revision\x18\x04 \x01(\tH\x01R\x0ebeforeRevision\x88\x01\x01\x12*\n\x0eafter_revision\x18\x05 \x01(\tH\x02R\rafterRevision\x88\x01\x01\x127\n\x06source\x18\x06 \x01(\x0b2\x1f.autospire.protocol.EventOriginR\x06source\x127\n\x05cards\x18\x07 \x03(\x0b2!.autospire.protocol.DisclosedCardR\x05cards\x123\n\x05pages\x18\x08 \x03(\x0b2\x1d.autospire.protocol.EventPageR\x05pages\x125\n\x04card\x18\t \x01(\x0b2!.autospire.protocol.DisclosedCardR\x04card\x128\n\x07reveals\x18\n \x03(\x0b2\x1e.autospire.protocol.CardRevealR\x07reveals\x122\n\x05pairs\x18\x0b \x03(\x0b2\x1c.autospire.protocol.CardPairR\x05pairs\x12>\n\x07batches\x18\x0c \x03(\x0b2$.autospire.protocol.PublicDisclosureR\x07batches\x12"\n\nshop_entry\x18\r \x01(\tH\x03R\tshopEntry\x88\x01\x01\x12\x1b\n\x06status\x18\x0e \x01(\tH\x04R\x06status\x88\x01\x01\x12\x1d\n\x07speaker\x18\x0f \x01(\tH\x05R\x07speaker\x88\x01\x01\x12 \n\tloc_table\x18\x10 \x01(\tH\x06R\x08locTable\x88\x01\x01\x12\x1c\n\x07loc_key\x18\x11 \x01(\tH\x07R\x06locKey\x88\x01\x01\x12\x1f\n\x08language\x18\x12 \x01(\tH\x08R\x08language\x88\x01\x01\x12\x17\n\x04text\x18\x13 \x01(\tH\tR\x04text\x88\x01\x01\x12(\n\rspeech_source\x18\x14 \x01(\tH\nR\x0cspeechSource\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\x08\n\x06_scopeB\x12\n\x10_before_revisionB\x11\n\x0f_after_revisionB\r\n\x0b_shop_entryB\t\n\x07_statusB\n\n\x08_speakerB\x0c\n\n_loc_tableB\n\n\x08_loc_keyB\x0b\n\t_languageB\x07\n\x05_textB\x10\n\x0e_speech_source"\x8c\x01\n\nCardReveal\x12\x1b\n\x06source\x18\x01 \x01(\tH\x00R\x06source\x88\x01\x01\x125\n\x04card\x18\x02 \x01(\x0b2!.autospire.protocol.DisclosedCardR\x04card\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\t\n\x07_source"\xe8\x01\n\x08CardPair\x12&\n\x0coriginal_ref\x18\x01 \x01(\tH\x00R\x0boriginalRef\x88\x01\x01\x12=\n\x08original\x18\x02 \x01(\x0b2!.autospire.protocol.DisclosedCardR\x08original\x12C\n\x0breplacement\x18\x03 \x01(\x0b2!.autospire.protocol.DisclosedCardR\x0breplacement\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x0f\n\r_original_ref"\xc8\x03\n\x0cDecisionStep\x12;\n\x07command\x18\x01 \x01(\x0b2!.autospire.protocol.PublicCommandR\x07command\x128\n\x05after\x18\x02 \x01(\x0b2".autospire.protocol.PublicDecisionR\x05after\x12!\n\tcompleted\x18\x03 \x01(\x08H\x00R\tcompleted\x88\x01\x01\x12F\n\x0bdisclosures\x18\x04 \x01(\x0b2$.autospire.protocol.PublicDisclosureR\x0bdisclosures\x12T\n\x12execution_progress\x18\x05 \x01(\x0b2%.autospire.protocol.ExecutionProgressR\x11executionProgress\x12Q\n\x11entity_continuity\x18\x06 \x01(\x0b2$.autospire.protocol.EntityContinuityR\x10entityContinuity\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x0c\n\n_completed"\xd4\x02\n\rPublicAdvance\x12\x1d\n\x07version\x18\x01 \x01(\x11H\x00R\x07version\x88\x01\x01\x12*\n\x0estart_revision\x18\x02 \x01(\tH\x01R\rstartRevision\x88\x01\x01\x126\n\x05steps\x18\x03 \x03(\x0b2 .autospire.protocol.DecisionStepR\x05steps\x12\x17\n\x04stop\x18\x04 \x01(\tH\x02R\x04stop\x88\x01\x01\x12;\n\x07failure\x18\x05 \x01(\x0b2!.autospire.protocol.EngineFailureR\x07failure\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFields\x12!\n\x0cempty_fields\x18e \x03(\rR\x0bemptyFieldsB\n\n\x08_versionB\x11\n\x0f_start_revisionB\x07\n\x05_stop"\xa6\x03\n\rEngineFailure\x12\x17\n\x04type\x18\x01 \x01(\tH\x00R\x04type\x88\x01\x01\x12"\n\nerror_kind\x18\x02 \x01(\tH\x01R\terrorKind\x88\x01\x01\x12\x1d\n\x07message\x18\x03 \x01(\tH\x02R\x07message\x88\x01\x01\x12"\n\nerror_code\x18\x04 \x01(\tH\x03R\terrorCode\x88\x01\x01\x12$\n\x0bstack_trace\x18\x05 \x01(\tH\x04R\nstackTrace\x88\x01\x01\x12G\n\ndiagnostic\x18\x06 \x01(\x0b2\'.autospire.protocol.ExecutionDiagnosticR\ndiagnostic\x12B\n\x0bfirst_error\x18\x07 \x01(\x0b2!.autospire.protocol.EngineFailureR\nfirstError\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x07\n\x05_typeB\r\n\x0b_error_kindB\n\n\x08_messageB\r\n\x0b_error_codeB\x0e\n\x0c_stack_trace"\x97\x06\n\x13ExecutionDiagnostic\x12\x19\n\x05stage\x18\x01 \x01(\tH\x00R\x05stage\x88\x01\x01\x120\n\x11action_definition\x18\x02 \x01(\tH\x01R\x10actionDefinition\x88\x01\x01\x12=\n\x18native_outcome_confirmed\x18\x03 \x01(\x08H\x02R\x16nativeOutcomeConfirmed\x88\x01\x01\x12 \n\tturn_loop\x18\x04 \x01(\tH\x03R\x08turnLoop\x88\x01\x01\x12.\n\x10executor_running\x18\x05 \x01(\x08H\x04R\x0fexecutorRunning\x88\x01\x01\x12,\n\x0fexecutor_action\x18\x06 \x01(\tH\x05R\x0eexecutorAction\x88\x01\x01\x12(\n\rexecutor_task\x18\x07 \x01(\tH\x06R\x0cexecutorTask\x88\x01\x01\x12$\n\x0bqueue_empty\x18\x08 \x01(\x08H\x07R\nqueueEmpty\x88\x01\x01\x12\x1b\n\x06action\x18\t \x01(\tH\x08R\x06action\x88\x01\x01\x12*\n\x0esubmitted_turn\x18\n \x01(\x11H\tR\rsubmittedTurn\x88\x01\x01\x12\x17\n\x04turn\x18\x0b \x01(\x11H\nR\x04turn\x88\x01\x01\x12\x19\n\x05round\x18\x0c \x01(\x11H\x0bR\x05round\x88\x01\x01\x12\x19\n\x05phase\x18\r \x01(\tH\x0cR\x05phase\x88\x01\x01\x12\x13\n\x02hp\x18\x0e \x01(\x11H\rR\x02hp\x88\x01\x01\x12\x1f\n\x0bnull_fields\x18d \x03(\rR\nnullFieldsB\x08\n\x06_stageB\x14\n\x12_action_definitionB\x1b\n\x19_native_outcome_confirmedB\x0c\n\n_turn_loopB\x13\n\x11_executor_runningB\x12\n\x10_executor_actionB\x10\n\x0e_executor_taskB\x0e\n\x0c_queue_emptyB\t\n\x07_actionB\x11\n\x0f_submitted_turnB\x07\n\x05_turnB\x08\n\x06_roundB\x08\n\x06_phaseB\x05\n\x03_hp"\x0b\n\tEmptyFact"\x8f\x01\n\x0cDecimalStats\x12D\n\x06values\x18\x01 \x03(\x0b2,.autospire.protocol.DecimalStats.ValuesEntryR\x06values\x1a9\n\x0bValuesEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\x01R\x05value:\x028\x01"\x8b\x01\n\nExactStats\x12B\n\x06values\x18\x01 \x03(\x0b2*.autospire.protocol.ExactStats.ValuesEntryR\x06values\x1a9\n\x0bValuesEntry\x12\x10\n\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n\x05value\x18\x02 \x01(\tR\x05value:\x028\x01"3\n\x0cOptionalText\x12\x19\n\x05value\x18\x01 \x01(\tH\x00R\x05value\x88\x01\x01B\x08\n\x06_value"\xd4\x01\n\x0eCardParameters\x12\x12\n\x04name\x18\x01 \x03(\tR\x04name\x12\x12\n\x04type\x18\x02 \x03(\tR\x04type\x12\x14\n\x05field\x18\x03 \x03(\rR\x05field\x12\x12\n\x04tags\x18\x04 \x01(\x0cR\x04tags\x128\n\x06target\x18\x05 \x03(\x0b2 .autospire.protocol.OptionalTextR\x06target\x126\n\x05value\x18\x06 \x03(\x0b2 .autospire.protocol.OptionalTextR\x05value"s\n\rMoveParameter\x12\x12\n\x04role\x18\x01 \x01(\tR\x04role\x12\x12\n\x03ref\x18\x02 \x01(\tH\x00R\x03ref\x12\x14\n\x04text\x18\x03 \x01(\tH\x00R\x04text\x12\x18\n\x06number\x18\x04 \x01(\x11H\x00R\x06numberB\n\n\x08argument"\x8d\x01\n\x11ExecutionProgress\x123\n\x04zero\x18\x01 \x01(\x0b2\x1d.autospire.protocol.EmptyFactH\x00R\x04zero\x129\n\x05delta\x18\x02 \x01(\x0b2!.autospire.protocol.ProgressByActH\x00R\x05deltaB\x08\n\x06change"W\n\rProgressByAct\x12"\n\rfloors_by_act\x18\x01 \x03(\rR\x0bfloorsByAct\x12"\n\rbosses_by_act\x18\x02 \x03(\rR\x0bbossesByAct"\x98\x01\n\tPublicMap\x12\x1b\n\tlayout_id\x18\x01 \x01(\x0cR\x08layoutId\x12\x18\n\x07visited\x18\x03 \x03(\rR\x07visited\x12\x1d\n\x07current\x18\x04 \x01(\rH\x00R\x07current\x88\x01\x01\x12#\n\rquest_markers\x18\x05 \x03(\rR\x0cquestMarkersB\n\n\x08_currentJ\x04\x08\x02\x10\x03"\xed\x01\n\tMapLayout\x12\x12\n\x04refs\x18\x02 \x03(\tR\x04refs\x12\x14\n\x05kinds\x18\x03 \x03(\tR\x05kinds\x12\x12\n\x04rows\x18\x04 \x03(\x11R\x04rows\x12\x12\n\x04cols\x18\x05 \x03(\x11R\x04cols\x12\x1d\n\nchild_ends\x18\x06 \x03(\rR\tchildEnds\x12\x1a\n\x08children\x18\x07 \x03(\rR\x08children\x12#\n\rencounter_ids\x18\x08 \x03(\tR\x0cencounterIds\x12(\n\x10ancient_icon_ids\x18\t \x03(\tR\x0eancientIconIdsJ\x04\x08\x01\x10\x02"\xe7\x02\n\x10EntityContinuity\x12(\n\rfrom_revision\x18\x01 \x01(\tH\x00R\x0cfromRevision\x88\x01\x01\x12$\n\x0bto_revision\x18\x02 \x01(\tH\x01R\ntoRevision\x88\x01\x01\x12:\n\x04hand\x18\x03 \x03(\x0b2&.autospire.protocol.EntityContinuationR\x04hand\x12:\n\x04play\x18\x04 \x03(\x0b2&.autospire.protocol.EntityContinuationR\x04play\x12@\n\x07enemies\x18\x05 \x03(\x0b2&.autospire.protocol.EntityContinuationR\x07enemies\x12\'\n\x0fremoved_enemies\x18\x06 \x03(\rR\x0eremovedEnemiesB\x10\n\x0e_from_revisionB\x0e\n\x0c_to_revision"a\n\x12EntityContinuation\x12\x1b\n\x06before\x18\x01 \x01(\rH\x00R\x06before\x88\x01\x01\x12\x19\n\x05after\x18\x02 \x01(\rH\x01R\x05after\x88\x01\x01B\t\n\x07_beforeB\x08\n\x06_after"\xfb\x02\n\nRecipeRows\x12\x1b\n\trow_count\x18\x01 \x01(\rR\x08rowCount\x12\x1f\n\x0boffsets_u32\x18\x02 \x01(\x0cR\noffsetsU32\x12\x1f\n\x0bindices_u32\x18\x03 \x01(\x0cR\nindicesU32\x12.\n\x10coefficients_f32\x18\x04 \x01(\x0cH\x00R\x0fcoefficientsF32\x88\x01\x01\x12$\n\x0boffsets_u16\x18\x05 \x01(\x0cH\x01R\noffsetsU16\x88\x01\x01\x12$\n\x0bindices_u16\x18\x06 \x01(\x0cH\x02R\nindicesU16\x88\x01\x01\x12?\n\x19coefficient_positions_u32\x18\x07 \x01(\x0cH\x03R\x17coefficientPositionsU32\x88\x01\x01B\x13\n\x11_coefficients_f32B\x0e\n\x0c_offsets_u16B\x0e\n\x0c_indices_u16B\x1c\n\x1a_coefficient_positions_u32"E\n\rRecipeSection\x12\x1e\n\ncollection\x18\x01 \x01(\tR\ncollection\x12\x14\n\x05count\x18\x02 \x01(\rR\x05count"\x9e\x04\n\x0fDecisionRecipes\x12\x1a\n\x08revision\x18\x01 \x01(\tR\x08revision\x12#\n\rvocabulary_id\x18\x02 \x01(\tR\x0cvocabularyId\x12:\n\x08entities\x18\x03 \x01(\x0b2\x1e.autospire.protocol.RecipeRowsR\x08entities\x12=\n\x08sections\x18\x04 \x03(\x0b2!.autospire.protocol.RecipeSectionR\x08sections\x12@\n\trelations\x18\x05 \x03(\x0b2".autospire.protocol.RecipeRelationR\trelations\x12=\n\x06routes\x18\x06 \x01(\x0b2%.autospire.protocol.RecipeRouteDomainR\x06routes\x12(\n\rbase_revision\x18\x07 \x01(\tH\x00R\x0cbaseRevision\x88\x01\x01\x12@\n\x0breused_rows\x18\x08 \x03(\x0b2\x1f.autospire.protocol.RecipeReuseR\nreusedRows\x12P\n\x0freused_topology\x18\t \x01(\x0b2\'.autospire.protocol.RecipeTopologyReuseR\x0ereusedTopologyB\x10\n\x0e_base_revision"\x9d\x01\n\x13RecipeTopologyReuse\x12\x1f\n\x0bafter_start\x18\x01 \x01(\rR\nafterStart\x12!\n\x0cbefore_start\x18\x02 \x01(\rR\x0bbeforeStart\x12%\n\x0erelation_count\x18\x03 \x01(\rR\rrelationCount\x12\x1b\n\trow_delta\x18\x04 \x01(\x11R\x08rowDelta"n\n\x0bRecipeReuse\x12\x1f\n\x0bafter_start\x18\x01 \x01(\rR\nafterStart\x12!\n\x0cbefore_start\x18\x02 \x01(\rR\x0bbeforeStart\x12\x1b\n\trow_count\x18\x03 \x01(\rR\x08rowCount"\x82\x01\n\x0eRecipeRelation\x12\x16\n\x06source\x18\x01 \x01(\rR\x06source\x12\x16\n\x06target\x18\x02 \x01(\rR\x06target\x12\x12\n\x04kind\x18\x03 \x01(\tR\x04kind\x12\x1f\n\x08position\x18\x04 \x01(\rH\x00R\x08position\x88\x01\x01B\x0b\n\t_position"\x93\x01\n\x11RecipeRouteDomain\x12?\n\x07actions\x18\x01 \x03(\x0b2%.autospire.protocol.RecipeActionRouteR\x07actions\x12=\n\x06choice\x18\x02 \x01(\x0b2%.autospire.protocol.RecipeChoiceRouteR\x06choice"\xde\x01\n\x11RecipeActionRoute\x12\x1c\n\toperation\x18\x01 \x01(\tR\toperation\x12C\n\x08operands\x18\x02 \x03(\x0b2\'.autospire.protocol.RecipeActionOperandR\x08operands\x12\'\n\x0fcommand_ordinal\x18\x03 \x01(\rR\x0ecommandOrdinal\x12=\n\x06choice\x18\x04 \x01(\x0b2%.autospire.protocol.RecipeChoiceRouteR\x06choice"~\n\x13RecipeActionOperand\x12\x12\n\x04role\x18\x01 \x01(\tR\x04role\x12\x12\n\x03row\x18\x02 \x01(\rH\x00R\x03row\x12\x18\n\x06scalar\x18\x03 \x01(\x11H\x00R\x06scalar\x12\x1c\n\x08category\x18\x04 \x01(\tH\x00R\x08categoryB\x07\n\x05value"\x88\x02\n\x11RecipeChoiceRoute\x12\x12\n\x04rows\x18\x01 \x03(\rR\x04rows\x12\x18\n\x07minimum\x18\x02 \x01(\rR\x07minimum\x12\x18\n\x07maximum\x18\x03 \x01(\rR\x07maximum\x12\x18\n\x07ordered\x18\x04 \x01(\x08R\x07ordered\x12%\n\x0eallow_repeated\x18\x05 \x01(\x08R\rallowRepeated\x12\x1e\n\ncancelable\x18\x06 \x01(\x08R\ncancelable\x12\'\n\x0fcommand_ordinal\x18\x07 \x01(\rR\x0ecommandOrdinal\x12!\n\x0corder_groups\x18\x08 \x03(\rR\x0borderGroups"\xf3\x01\n\x10RecipeVocabulary\x12#\n\rvocabulary_id\x18\x01 \x01(\tR\x0cvocabularyId\x12 \n\x0bdefinitions\x18\x02 \x03(\tR\x0bdefinitions\x12\x1e\n\ncategories\x18\x03 \x03(\tR\ncategories\x12%\n\x0emechanism_tags\x18\x04 \x03(\tR\rmechanismTags\x12Q\n\x0fdefinition_tags\x18\x05 \x03(\x0b2(.autospire.protocol.RecipeDefinitionTagsR\x0edefinitionTags"J\n\x14RecipeDefinitionTags\x12\x1e\n\ndefinition\x18\x01 \x01(\rR\ndefinition\x12\x12\n\x04tags\x18\x02 \x03(\rR\x04tags"\xe1\x02\n\x0bRecipeReply\x128\n\x04kind\x18\x01 \x01(\x0e2$.autospire.protocol.RecipeReply.KindR\x04kind\x12C\n\nsuccessors\x18\x02 \x03(\x0b2#.autospire.protocol.RecipeSuccessorR\nsuccessors\x12*\n\x0estart_revision\x18\x03 \x01(\tH\x00R\rstartRevision\x88\x01\x01\x12\x17\n\x04stop\x18\x04 \x01(\tH\x01R\x04stop\x88\x01\x01\x12;\n\x07failure\x18\x05 \x01(\x0b2!.autospire.protocol.EngineFailureR\x07failure"5\n\x04Kind\x12\x0c\n\x08DECISION\x10\x00\x12\x0b\n\x07ADVANCE\x10\x01\x12\x12\n\x0eACTION_ADVANCE\x10\x02B\x11\n\x0f_start_revisionB\x07\n\x05_stop"\xc1\x04\n\x0fRecipeSuccessor\x12=\n\x07recipes\x18\x01 \x01(\x0b2#.autospire.protocol.DecisionRecipesR\x07recipes\x12!\n\tcompleted\x18\x02 \x01(\x08H\x00R\tcompleted\x88\x01\x01\x129\n\trun_start\x18\x03 \x01(\x0b2\x1c.autospire.protocol.RunStartR\x08runStart\x12T\n\x12execution_progress\x18\x04 \x01(\x0b2%.autospire.protocol.ExecutionProgressR\x11executionProgress\x12Q\n\x11entity_continuity\x18\x05 \x01(\x0b2$.autospire.protocol.RecipeContinuityR\x10entityContinuity\x12*\n\x0eoutcome_source\x18\x06 \x01(\tH\x01R\routcomeSource\x88\x01\x01\x12\x1d\n\x07victory\x18\x07 \x01(\x08H\x02R\x07victory\x88\x01\x01\x12+\n\x11collection_issues\x18\t \x03(\tR\x10collectionIssues\x12*\n\x0erecovered_from\x18\n \x01(\tH\x03R\rrecoveredFrom\x88\x01\x01B\x0c\n\n_completedB\x11\n\x0f_outcome_sourceB\n\n\x08_victoryB\x11\n\x0f_recovered_fromJ\x04\x08\x08\x10\t"\xb9\x01\n\x10RecipeContinuity\x12#\n\rfrom_revision\x18\x01 \x01(\tR\x0cfromRevision\x12\x1f\n\x0bto_revision\x18\x02 \x01(\tR\ntoRevision\x12<\n\x05pairs\x18\x03 \x03(\x0b2&.autospire.protocol.EntityContinuationR\x05pairs\x12!\n\x0cremoved_rows\x18\x04 \x03(\rR\x0bremovedRows"\xbd\x01\n\x13RecipeArchiveAction\x12\x1a\n\x08revision\x18\x01 \x01(\tR\x08revision\x12,\n\x0fcommand_ordinal\x18\x02 \x01(\rH\x00R\x0ecommandOrdinal\x88\x01\x01\x12H\n\tselection\x18\x03 \x01(\x0b2*.autospire.protocol.RecipeArchiveSelectionR\tselectionB\x12\n\x10_command_ordinal"4\n\x16RecipeArchiveSelection\x12\x1a\n\x08ordinals\x18\x01 \x03(\rR\x08ordinalsB\x18\xaa\x02\x15Sts2Headless.Protocolb\x06proto3',
     [
         combat_action_pb.desc(),
         struct_pb.desc(),
-        preparation_pb.desc(),
     ],
     {
         "PublicReply": PublicReply,
@@ -5551,6 +8003,34 @@ _DESC = file_desc(
         "BossFace": BossFace,
         "PublicPlayer": PublicPlayer,
         "PublicScene": PublicScene,
+        "SceneEntityColumns": SceneEntityColumns,
+        "InstalledSceneEntityColumns": InstalledSceneEntityColumns,
+        "InstalledSceneEntityColumns.Family": InstalledSceneEntityColumns.Family,
+        "PlayerNumberColumns": PlayerNumberColumns,
+        "PlayerNumberColumns.Column": PlayerNumberColumns.Column,
+        "CombatNumberColumns": CombatNumberColumns,
+        "CombatNumberColumns.Column": CombatNumberColumns.Column,
+        "SceneNumberColumns": SceneNumberColumns,
+        "SceneNumberColumns.Column": SceneNumberColumns.Column,
+        "SceneColumnPresence": SceneColumnPresence,
+        "InventoryParameters": InventoryParameters,
+        "InventoryHealthCues": InventoryHealthCues,
+        "PowerColumns": PowerColumns,
+        "PotionColumns": PotionColumns,
+        "PetColumns": PetColumns,
+        "RelicColumns": RelicColumns,
+        "OrbColumns": OrbColumns,
+        "RewardColumns": RewardColumns,
+        "ChoiceColumns": ChoiceColumns,
+        "CandidateColumns": CandidateColumns,
+        "CandidateCardRefs": CandidateCardRefs,
+        "RetainedEnemyBodyColumns": RetainedEnemyBodyColumns,
+        "CardSceneColumns": CardSceneColumns,
+        "CardDefinition": CardDefinition,
+        "InstalledCardDefinition": InstalledCardDefinition,
+        "InstalledCardColumns": InstalledCardColumns,
+        "CardColumns": CardColumns,
+        "CardDetail": CardDetail,
         "PublicCard": PublicCard,
         "CardFace": CardFace,
         "UpgradeFace": UpgradeFace,
@@ -5559,7 +8039,8 @@ _DESC = file_desc(
         "TargetDamage": TargetDamage,
         "Parameter": Parameter,
         "VariableMetadata": VariableMetadata,
-        "PublicEnemy": PublicEnemy,
+        "EnemyColumns": EnemyColumns,
+        "InstalledEnemyColumns": InstalledEnemyColumns,
         "Intent": Intent,
         "Tip": Tip,
         "EnemyFace": EnemyFace,
@@ -5588,18 +8069,19 @@ _DESC = file_desc(
         "FaceEnchantment": FaceEnchantment,
         "TopBarBoss": TopBarBoss,
         "PlayerHealth": PlayerHealth,
-        "RetainedBodies": RetainedBodies,
-        "RetainedBody": RetainedBody,
         "HeldFaces": HeldFaces,
         "HoverTips": HoverTips,
         "HoverItem": HoverItem,
         "ShelfFace": ShelfFace,
         "ShopInspection": ShopInspection,
-        "MapChoice": MapChoice,
         "OptionFace": OptionFace,
         "BundleFace": BundleFace,
         "CrystalContext": CrystalContext,
-        "CrystalCell": CrystalCell,
+        "CrystalLayout": CrystalLayout,
+        "CrystalCells": CrystalCells,
+        "InstalledCrystalLayout": InstalledCrystalLayout,
+        "InstalledCrystalCells": InstalledCrystalCells,
+        "CrystalBoard": CrystalBoard,
         "RunStart": RunStart,
         "LegalMove": LegalMove,
         "PublicCommand": PublicCommand,
@@ -5621,7 +8103,26 @@ _DESC = file_desc(
         "ProgressByAct": ProgressByAct,
         "PublicMap": PublicMap,
         "MapLayout": MapLayout,
-        "MapNode": MapNode,
+        "EntityContinuity": EntityContinuity,
+        "EntityContinuation": EntityContinuation,
+        "RecipeRows": RecipeRows,
+        "RecipeSection": RecipeSection,
+        "DecisionRecipes": DecisionRecipes,
+        "RecipeTopologyReuse": RecipeTopologyReuse,
+        "RecipeReuse": RecipeReuse,
+        "RecipeRelation": RecipeRelation,
+        "RecipeRouteDomain": RecipeRouteDomain,
+        "RecipeActionRoute": RecipeActionRoute,
+        "RecipeActionOperand": RecipeActionOperand,
+        "RecipeChoiceRoute": RecipeChoiceRoute,
+        "RecipeVocabulary": RecipeVocabulary,
+        "RecipeDefinitionTags": RecipeDefinitionTags,
+        "RecipeReply": RecipeReply,
+        "RecipeReply.Kind": RecipeReply.Kind,
+        "RecipeSuccessor": RecipeSuccessor,
+        "RecipeContinuity": RecipeContinuity,
+        "RecipeArchiveAction": RecipeArchiveAction,
+        "RecipeArchiveSelection": RecipeArchiveSelection,
     },
 )
 

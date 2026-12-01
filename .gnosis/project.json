@@ -6,8 +6,7 @@
   },
   "verification": {
     "commands": [
-      "uv run --project . --locked python -m pytest -q tests/autospire",
-      "swift test --package-path swift"
+      "uv run --project . --locked python -m pytest -q tests/autospire"
     ]
   },
   "git": {

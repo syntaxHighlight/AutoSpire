@@ -1,19 +1,41 @@
 """Joint scene model for complete game actions and evidenced differences."""
 
 import math
+from bisect import bisect_right
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
+from itertools import accumulate, pairwise, takewhile
+from struct import pack, unpack
 from threading import RLock
-from time import perf_counter
+from time import perf_counter, perf_counter_ns
 from weakref import ReferenceType, ref
 
 import mlx.core as mx
+import numpy as np
 from mlx import nn
 
-from autospire.actions import ActionRoot, ActionSpace, ActionToken, CompleteAction
+from autospire.actions import (
+    CANCEL_ACTION,
+    CANCEL_TOKEN,
+    LIST_END,
+    ActionRoot,
+    ActionSpace,
+    ActionToken,
+    CardSelection,
+    CompleteAction,
+    Composition,
+)
 from autospire.config import ModelConfig
+from autospire.history import SampledAction
+from autospire.mlx_model.device_sampling import (
+    CANCEL,
+    FIRST_CARD,
+    SUBMIT,
+    categorical,
+    sample_cards,
+)
 from autospire.mlx_model.embedding import (
     EntityTokenEncoder,
     PreparedEntityBatch,
@@ -27,22 +49,26 @@ from autospire.mlx_model.geometry import (
 )
 from autospire.mlx_model.history import HistoryTransformer
 from autospire.mlx_model.inputs import (
+    EntityRecord,
     EntityTokenPreparation,
     EntityVocabulary,
+    KeyedSceneTokens,
     ModelActionToken,
-    ModelInputError,
     ModelToken,
     PreparedEntityTokens,
     PreparedTokenSource,
     SceneRecords,
+    TokenComponent,
     action_attention_relations,
     action_feature,
+    copy_prepared_token_prefix,
     prepared_token_segments,
     split_prepared_tokens,
 )
 from autospire.mlx_model.layers import policy_linear
 from autospire.mlx_model.scene import (
     ActionDecoderTransformer,
+    SceneActivationSelection,
     SceneExecution,
     SceneForwardInput,
     SceneTransformer,
@@ -50,23 +76,10 @@ from autospire.mlx_model.scene import (
 from autospire.mlx_model.transitions import PolicyTrainingStep as TrainingStep
 
 _ACTION_SLOTS = 3
-_UINT64_MASK = (1 << 64) - 1
 
 
 class _HistoryPreparation(Enum):
     MISSING = 0
-
-
-class PolicyRandom:
-    def __init__(self, seed: int) -> None:
-        self._state = seed
-
-    def draw(self) -> float:
-        self._state = (self._state + 0x9E3779B97F4A7C15) & _UINT64_MASK
-        value = self._state
-        value = ((value ^ (value >> 30)) * 0xBF58476D1CE4E5B9) & _UINT64_MASK
-        value = ((value ^ (value >> 27)) * 0x94D049BB133111EB) & _UINT64_MASK
-        return ((value ^ (value >> 31)) >> 11) / (1 << 53)
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,12 +104,16 @@ def model_roots(space: ActionSpace) -> tuple[_Root, ...]:
     roots: list[_Root] = []
     expanded = False
     for root in space.roots:
-        maximum = space.maximum_selection_count(root) if root.action is None else None
-        if maximum is not None and maximum <= 1:
+        composition = root.composition
+        if composition is None:
+            roots.append(_Root(root, root.prefix, root.action))
+            continue
+        selection = space.card_selection(composition)
+        if selection.maximum <= 1:
             expanded = True
             roots.extend(_expand_root(space, root, root.prefix))
         else:
-            roots.append(_Root(root, root.prefix, root.action))
+            roots.append(_Root(root, root.prefix, selection.forced_completion(composition)))
     if expanded:
         actions = [root.action for root in roots if root.action is not None]
         if len(actions) != len(set(actions)):
@@ -188,10 +205,10 @@ class _WorkReference:
 
 
 @dataclass(frozen=True, slots=True)
-class PreparedTrainingStep:
+class PreparedTrainingStep[SceneInput]:
     source: TrainingStep
-    scene: PreparedEntityTokens
-    action: PreparedAction[PreparedEntityTokens] | None
+    scene: SceneInput
+    action: PreparedAction[SceneInput] | None
     route: PreparedActionRoute | None
     difference: PreparedDifference | None
 
@@ -217,14 +234,13 @@ class _ActionColumns:
 @dataclass(frozen=True, slots=True)
 class _StepColumns:
     source: ReferenceType[TrainingStep]
-    scene: PreparedEntityTokens | None
     action: _ActionColumns | None
     route: PreparedActionRoute | None
     difference: PreparedDifference | None
 
     @property
     def estimated_bytes(self) -> int:
-        columns = [self.scene] if self.scene is not None else []
+        columns = []
         if self.action is not None:
             columns.append(self.action.root_tokens)
         if self.difference is not None:
@@ -237,7 +253,7 @@ class _StepColumns:
 @dataclass(frozen=True, slots=True)
 class TrainingBatchPlan:
     requests: tuple[tuple[Sequence[TrainingStep], tuple[int, ...], tuple[bool, ...], bool], ...]
-    rows: tuple[tuple[PreparedTrainingStep, bool, bool], ...]
+    rows: tuple[tuple[PreparedTrainingStep[int], bool, bool], ...]
     entities: PreparedEntityGroupPlan | None
     suffixes: tuple[PreparedEntityBatch, ...]
     history: PreparedEntityGroupPlan | None
@@ -272,6 +288,24 @@ class _EntityColumns:
 class _SuffixColumns:
     source: ReferenceType[SceneRecords]
     suffix: PreparedSuffix
+
+
+type _SceneRowSource = PreparedEntityTokens | KeyedSceneTokens | Callable[[int], PreparedTokenSource]
+
+
+def _segmented_scene_source(segments: Sequence[PreparedEntityTokens]) -> Callable[[int], PreparedTokenSource]:
+    starts: tuple[int, ...] | None = None
+
+    def source(index: int) -> PreparedTokenSource:
+        nonlocal starts
+        if len(segments) == 1:
+            return PreparedTokenSource(segments[0], index)
+        if starts is None:
+            starts = tuple(accumulate((segment.count for segment in segments), initial=0))
+        position = bisect_right(starts, index) - 1
+        return PreparedTokenSource(segments[position], index - starts[position])
+
+    return source
 
 
 class HostPreparer:
@@ -367,6 +401,7 @@ class HostPreparer:
 
     def prepare_work(
         self, step: TrainingStep, *, include_policy: bool = True, include_difference: bool = True,
+        scene_field_rows: int | None = None,
     ) -> StepWorkCounts:
         include_policy = include_policy and step.space.has_choice
         include_difference = include_difference and bool(step.targets)
@@ -376,25 +411,19 @@ class HostPreparer:
             self.count("work_hits")
             return prior
         self.count("work_builds")
-        history = self._get(("history", id(step.history_tokens))) if prior is None else None
+        history = self._cached_history(step.history_tokens) if prior is None else None
         history_rows = prior.history_rows if prior is not None else (
-            history.columns.record_count if isinstance(history, _HistoryColumns) and history.source is step.history_tokens
-            else self.encoder.count_rows(step.history_tokens)
+            history.record_count if history is not None else self._work_rows(step.history_tokens)
         )
         scene_ready = (prior.scene_ready if prior is not None else False) or include_policy or include_difference
         scene_rows = prior.scene_rows if prior is not None else 0
         if scene_ready and (prior is None or not prior.scene_ready):
-            scene = self._get(("scene", id(step.scene)))
-            if isinstance(scene, _SceneColumns) and scene.source() is step.scene:
-                scene_rows = scene.columns.record_count
-            elif (sources := self.scene_column_sources(step.scene)) is not None:
-                scene_rows = sum(source.record_count for source in sources.values())
-                uncovered = [step.scene.feature(entity) for position, entity in enumerate(step.scene.entities)
-                             if position not in sources]
-                if uncovered:
-                    scene_rows += self.encoder.count_rows(uncovered)
+            if scene_field_rows is not None:
+                scene_rows = scene_field_rows
             else:
-                scene_rows = self.encoder.count_rows(step.scene.tokens)
+                scene = self._cached_scene(step.scene)
+                scene_rows = (scene.record_count if scene is not None
+                              else self._scene_work_rows(step.scene, step.scene_keys))
         roots = prior.roots if prior is not None else None
         route = prior.route if prior is not None else None
         if include_policy and roots is None:
@@ -425,9 +454,12 @@ class HostPreparer:
                     raise ValueError("Difference supervision refers to an entity outside the before scene")
                 positions.append(position)
             positions.sort()
-            actions = tuple(feature.token for feature in step.action_tokens)
-            difference = DifferenceWork(tuple(positions), len(actions), self.encoder.count_rows(actions),
-                                        self.encoder.count_rows(step.targets.values()))
+            action_count = len(step.action_tokens)
+            if prior is not None:
+                history = self._cached_history(step.history_tokens)
+            action_rows = (int(history.field_counts[:action_count].sum(dtype=np.int64)) if history is not None else
+                           self.encoder.count_rows(tuple(feature.token for feature in step.action_tokens)))
+            difference = DifferenceWork(tuple(positions), action_count, action_rows, self._work_rows(step.targets.values()))
         result = StepWorkCounts(self.encoder.vocabulary_id, history_rows, len(step.scene.entities), scene_rows,
                                 scene_ready, roots, route, difference)
         identifier = id(step)
@@ -472,13 +504,35 @@ class HostPreparer:
                 return RouteWork(index, tuple(suffixes))
         raise ValueError("Recorded action has no legal completion")
 
-    def history(self, tokens: Sequence[ModelToken]) -> PreparedEntityTokens:
+    def _cached_history(self, tokens: Sequence[ModelToken]) -> PreparedEntityTokens | None:
         cached = self._get(("history", id(tokens)))
         if isinstance(cached, _HistoryColumns) and cached.source is tokens:
             return cached.columns
+        return None
+
+    def history(self, tokens: Sequence[ModelToken]) -> PreparedEntityTokens:
+        if (cached := self._cached_history(tokens)) is not None:
+            return cached
         self.count("history_builds")
-        columns = self.encoder.prepare(tokens)
+        columns = self.shared_components(tokens, context="history")
         self.remember_history(tokens, columns)
+        return columns
+
+    def shared_components(self, tokens: Sequence[ModelToken], *, context: str) -> PreparedEntityTokens:
+        if not self.cache_enabled:
+            return self.encoder.prepare(tokens)
+        reused = 0
+
+        def source(component: TokenComponent) -> PreparedEntityTokens | None:
+            nonlocal reused
+            columns = self.entity_columns(component.scene_key())
+            if columns is not None:
+                reused += 1
+            return columns
+
+        columns = self.encoder.prepare_shared_components(tokens, source)
+        if reused:
+            self.count(f"{context}_scene_components_reused", reused)
         return columns
 
     def remember_history(self, tokens: Sequence[ModelToken], columns: PreparedEntityTokens) -> bool:
@@ -489,37 +543,89 @@ class HostPreparer:
     def can_remember_history(self, columns: PreparedEntityTokens) -> bool:
         return 0 < columns.estimated_packed_bytes <= self._training_capacity
 
-    def scene_column_sources(self, scene: SceneRecords) -> Mapping[int, PreparedTokenSource] | None:
-        prepared = scene.prepared_columns
-        if prepared is None:
-            return None
-        if prepared.vocabulary_id != self.encoder.vocabulary_id:
-            raise ModelInputError("Prepared scene columns use a different vocabulary")
-        return prepared.by_position
+    def _scene_work_rows(self, scene: SceneRecords, keys: tuple[bytes, ...] | None) -> int:
+        if not self.cache_enabled:
+            return self.encoder.count_rows(scene.tokens)
+        rows = 0
+        fresh = []
+        with self._training_lock:
+            for index, entity in enumerate(scene.entities):
+                if keys is not None:
+                    key = keys[index]
+                else:
+                    source = entity.record.column_source
+                    key = source.key() if source is not None else None
+                entry = self._training_columns.get(("entity", key)) if key is not None else None
+                if entry is None:
+                    fresh.append(entity)
+                else:
+                    value = entry[0]
+                    assert isinstance(value, _EntityColumns)
+                    rows += value.columns.record_count
+        return rows + self.encoder.count_rows(scene.feature(entity) for entity in fresh)
 
-    def scene(self, scene: SceneRecords) -> PreparedEntityTokens:
+    def _work_rows(self, tokens: Iterable[ModelToken]) -> int:
+        if not self.cache_enabled:
+            return self.encoder.count_rows(tokens)
+        packed_rows = 0
+        unpacked: list[ModelToken] = []
+        with self._training_lock:
+            for token in tokens:
+                unmatched = []
+                for component in token.components:
+                    source = component.record.column_source
+                    entry = self._training_columns.get(("entity", source.key())) if source is not None else None
+                    if entry is None:
+                        unmatched.append(component)
+                    else:
+                        value = entry[0]
+                        assert isinstance(value, _EntityColumns)
+                        packed_rows += value.columns.record_count
+                if unmatched:
+                    unpacked.append(token if len(unmatched) == len(token.components) else
+                                    ModelToken(components=tuple(unmatched)))
+        return packed_rows + self.encoder.count_rows(unpacked)
+
+    def _cached_scene(self, scene: SceneRecords) -> PreparedEntityTokens | None:
         cached = self._get(("scene", id(scene)))
         if isinstance(cached, _SceneColumns) and cached.source() is scene:
             return cached.columns
-        if (sources := self.scene_column_sources(scene)) is not None:
-            fallback = [(position, scene.feature(entity)) for position, entity in enumerate(scene.entities)
-                        if position not in sources]
-            keys = {position: token.content_key() for position, token in fallback} if self.cache_enabled else None
-            segments = self.prepare_scene_source_segments(sources, fallback, keys=keys, context="deferred_scene")
-            combined = self.encoder._combine(segments)
-            if combined is None:
-                raise ModelInputError("A scene must contain its public scene record")
-            columns = combined.tokens
-            if len(segments) > 1:
-                self.count("deferred_scene_bytes_combined", columns.estimated_packed_bytes)
-                if self.cache_enabled:
-                    self._put(("scene", id(scene)), _SceneColumns(ref(scene), columns), columns.estimated_packed_bytes)
-            return columns
+        return None
+
+    def _scene_inputs(
+        self, scene: SceneRecords, scene_keys: tuple[bytes, ...] | None,
+    ) -> PreparedEntityTokens | list[PreparedEntityTokens]:
+        if (cached := self._cached_scene(scene)) is not None:
+            return cached
         self.count("scene_builds")
-        tokens = scene.tokens
         if self.cache_enabled:
-            return self.scene_from_tokens(scene, tokens, tuple(token.content_key() for token in tokens))
-        return self.encoder.prepare(tokens)
+            if scene_keys is None:
+                keys, tokens = zip(*scene.keyed_features(), strict=True)
+            else:
+                self.count("training_scene_keys_reused")
+                keys = scene_keys
+                tokens = tuple(entity.record for entity in scene.entities)
+            return self.scene_segments(keys, tokens, context="deferred_scene")
+        return self.encoder.prepare(scene.tokens)
+
+    def scene(self, scene: SceneRecords, *, scene_keys: tuple[bytes, ...] | None = None) -> PreparedEntityTokens:
+        inputs = self._scene_inputs(scene, scene_keys)
+        if isinstance(inputs, PreparedEntityTokens):
+            return inputs
+        combined = self.encoder._combine(inputs)
+        assert combined is not None
+        columns = combined.tokens
+        if len(inputs) > 1:
+            self.count("deferred_scene_bytes_combined", columns.estimated_packed_bytes)
+            self.count("deferred_scene_field_rows_assembled", columns.record_count)
+        self._put(("scene", id(scene)), _SceneColumns(ref(scene), columns), columns.estimated_packed_bytes)
+        return columns
+
+    def training_scene_segments(
+        self, scene: SceneRecords, *, scene_keys: tuple[bytes, ...] | None = None,
+    ) -> list[PreparedEntityTokens]:
+        inputs = self._scene_inputs(scene, scene_keys)
+        return [inputs] if isinstance(inputs, PreparedEntityTokens) else inputs
 
     def entity_columns(self, key: bytes) -> PreparedEntityTokens | None:
         cached = self._get(("entity", key))
@@ -529,96 +635,74 @@ class HostPreparer:
     def entity_column_capacity_bytes(self) -> int:
         return self._training_capacity
 
-    def can_remember_entity_columns(self, key: bytes, packed_size: int) -> bool:
-        return 0 < packed_size + len(key) + 128 <= self._training_capacity
-
     def remember_entity_columns(self, key: bytes, columns: PreparedEntityTokens) -> bool:
         if columns.vocabulary_id != self.encoder.vocabulary_id or columns.count != 1:
             raise ValueError("Entity columns must contain one token in the current vocabulary")
         return self._put(("entity", key), _EntityColumns(columns), columns.estimated_packed_bytes + len(key) + 128)
 
-    def prepare_scene_source_segments(
-        self, sources: Mapping[int, PreparedTokenSource], fallback: Sequence[tuple[int, ModelToken]],
-        *, keys: Mapping[int, bytes] | None, context: str,
+    def scene_segments(
+        self, keys: Sequence[bytes], tokens: Sequence[EntityRecord | ModelToken], *, context: str,
     ) -> list[PreparedEntityTokens]:
-        """Resolve entity rows in scene order, filling gaps with Python columns."""
-        resolved = dict(sources)
-        fresh: list[tuple[int, ModelToken]] = []
-        for position, token in fallback:
-            cached = self.entity_columns(keys[position]) if keys is not None else None
-            if cached is None:
-                fresh.append((position, token))
-            else:
-                resolved[position] = PreparedTokenSource(cached, 0)
-        self.count(f"{context}_tokens_native", len(sources))
-        self.count(f"{context}_tokens_prepared", len(fresh))
-        if keys is not None:
-            self.count(f"{context}_tokens_reused", len(fallback) - len(fresh))
+        """Borrow known rows and batch just the missing projections."""
+        if not self.cache_enabled:
+            packed = self.encoder.prepare([ModelToken(token) if isinstance(token, EntityRecord) else token
+                                           for token in tokens])
+            self.count(f"{context}_tokens_prepared", len(tokens))
+            self.count(f"{context}_field_rows_prepared", packed.record_count)
+            return [packed]
+        resolved: dict[bytes, PreparedTokenSource] = {}
+        fresh: dict[bytes, EntityRecord | ModelToken] = {}
+        coalesced = 0
+        reused_rows = 0
+        with self._training_lock:
+            for key, token in zip(keys, tokens, strict=True):
+                if key in resolved or key in fresh:
+                    coalesced += 1
+                    continue
+                cache_key = ("entity", key)
+                entry = self._training_columns.get(cache_key)
+                if entry is not None:
+                    value = entry[0]
+                    assert isinstance(value, _EntityColumns)
+                    self._training_columns.move_to_end(cache_key)
+                    resolved[key] = PreparedTokenSource(value.columns, 0)
+                    reused_rows += value.columns.record_count
+                else:
+                    fresh[key] = token
+            self.preparation_counts["entity_hits"] += len(resolved)
+            self.preparation_counts[f"{context}_tokens_reused"] += len(resolved)
+            self.preparation_counts[f"{context}_field_rows_reused"] += reused_rows
+            self.preparation_counts[f"{context}_tokens_prepared"] += len(fresh)
+            self.preparation_counts[f"{context}_tokens_coalesced"] += coalesced
         if fresh:
-            packed = self.encoder.prepare([token for _, token in fresh])
-            resolved.update((position, PreparedTokenSource(packed, index))
-                            for index, (position, _) in enumerate(fresh))
-            if keys is not None:
-                remaining = self.entity_column_capacity_bytes
-                admitted_keys: set[bytes] = set()
+            packed = self.encoder.prepare([ModelToken(token) if isinstance(token, EntityRecord) else token
+                                           for token in fresh.values()])
+            self.count(f"{context}_field_rows_prepared", packed.record_count)
+            fresh_keys = tuple(fresh)
+            resolved.update((key, PreparedTokenSource(packed, index)) for index, key in enumerate(fresh_keys))
+            remaining = self.entity_column_capacity_bytes
 
-                def include(index: int, size: int) -> bool:
-                    nonlocal remaining
-                    key = keys[fresh[index][0]]
-                    retained_size = size + len(key) + 128
-                    if key in admitted_keys or retained_size > remaining:
-                        return False
-                    remaining -= retained_size
-                    admitted_keys.add(key)
-                    return True
+            def include(index: int, size: int) -> bool:
+                nonlocal remaining
+                charged = size + len(fresh_keys[index]) + 128
+                if charged > remaining:
+                    return False
+                remaining -= charged
+                return True
 
-                fragments = ((0, packed),) if packed.count == 1 else split_prepared_tokens(packed, include=include)
-                admitted = copied = copy_bytes = 0
-                for index, columns in fragments:
-                    admitted += self.remember_entity_columns(keys[fresh[index][0]], columns)
-                    if packed.count != 1:
-                        copied += 1
-                        copy_bytes += columns.estimated_packed_bytes
-                self.count(f"{context}_tokens_cached", admitted)
-                self.count(f"{context}_tokens_copied", copied)
-                self.count(f"{context}_bytes_copied", copy_bytes)
-
-        return prepared_token_segments([resolved[position] for position in range(len(resolved))])
-
-    def scene_from_tokens(
-        self, scene: SceneRecords, tokens: Sequence[ModelToken], keys: Sequence[bytes],
-    ) -> PreparedEntityTokens:
-        cached = self._get(("scene", id(scene)))
-        if isinstance(cached, _SceneColumns) and cached.source() is scene:
-            return cached.columns
-        entries: dict[bytes, PreparedEntityTokens] = {}
-        missing: dict[bytes, ModelToken] = {}
-        for key, token in zip(keys, tokens, strict=True):
-            if key in entries or key in missing:
-                continue
-            columns = self.entity_columns(key)
-            if columns is None:
-                missing[key] = token
-            else:
-                entries[key] = columns
-        if not entries:
-            self.count("deferred_scene_tokens_prepared", len(tokens))
-            columns = self.encoder.prepare(tokens)
-            self._put(("scene", id(scene)), _SceneColumns(ref(scene), columns), columns.estimated_packed_bytes)
-            return columns
-        if missing:
-            self.count("deferred_scene_tokens_prepared", len(missing))
-            packed = self.encoder.prepare(tuple(missing.values()))
-            for key, (_, columns) in zip(missing, split_prepared_tokens(packed), strict=True):
-                entries[key] = columns
-                self.remember_entity_columns(key, columns)
-        self.count("deferred_scene_tokens_reused", len(tokens) - len(missing))
-        combined = self.encoder._combine([entries[key] for key in keys])
-        if combined is None:
-            raise ValueError("A scene must contain its public scene record")
-        columns = combined.tokens
-        self._put(("scene", id(scene)), _SceneColumns(ref(scene), columns), columns.estimated_packed_bytes)
-        return columns
+            copied = admitted = copy_bytes = 0
+            start = perf_counter_ns()
+            fragments = ((0, packed),) if packed.count == 1 else split_prepared_tokens(packed, include=include)
+            for index, columns in fragments:
+                admitted += self.remember_entity_columns(fresh_keys[index], columns)
+                if packed.count != 1:
+                    copied += 1
+                    copy_bytes += columns.estimated_packed_bytes
+            self.count(f"{context}_tokens_cached", admitted)
+            self.count(f"{context}_tokens_copied", copied)
+            self.count(f"{context}_bytes_copied", copy_bytes)
+            self.count(f"{context}_handoff_ns", perf_counter_ns() - start)
+        return prepared_token_segments([resolved[key] for key in keys])
 
     @property
     def cache_enabled(self) -> bool:
@@ -628,19 +712,41 @@ class HostPreparer:
         self._put(("action", id(prepared.scene), id(prepared.space)), _ActionColumns.from_action(prepared),
                   256 + prepared.root_tokens.estimated_packed_bytes + 8 * len(prepared.slots))
 
-    def remember_decision(self, prepared: PreparedAction[PreparedEntityTokens]) -> None:
-        """Take ownership of online columns and roots without another projection."""
-        if prepared.scene.prepared_columns is None:
-            self._put(("scene", id(prepared.scene)), _SceneColumns(ref(prepared.scene), prepared.scene_tokens),
-                      prepared.scene_tokens.estimated_packed_bytes)
+    def remember_decision(self, prepared: PreparedAction[PreparedEntityTokens | None]) -> None:
+        """Admit numeric columns that the host may share with later work."""
+        scene = prepared.scene
+        tokens = prepared.scene_tokens
+        if tokens is not None:
+            self._put(("scene", id(scene)), _SceneColumns(ref(scene), tokens), tokens.estimated_packed_bytes)
         self.remember_roots(prepared)
         self.count("online_decisions_transferred")
+
+    def _action_columns(
+        self, tokens: Sequence[ActionToken], scene: SceneRecords,
+        scene_tokens: _SceneRowSource | None,
+    ) -> tuple[PreparedEntityTokens, tuple[int | None, ...]]:
+        if callable(scene_tokens):
+            return self.encoder.prepare_actions(tokens, scene, scene_source=scene_tokens)
+        rows = scene_tokens.keys if isinstance(scene_tokens, KeyedSceneTokens) else scene_tokens
+        if rows is None and self.cache_enabled:
+            rows = self._cached_scene(scene)
+        if isinstance(rows, PreparedEntityTokens):
+            return self.encoder.prepare_actions(tokens, scene, scene_source=lambda index: PreparedTokenSource(rows, index))
+        if rows is None or not self.cache_enabled:
+            return self.encoder.prepare_actions(tokens, scene)
+
+        def source(index: int) -> PreparedTokenSource | None:
+            columns = self.entity_columns(rows[index])
+            return PreparedTokenSource(columns, 0) if columns is not None else None
+
+        return self.encoder.prepare_actions(tokens, scene, scene_source=source)
 
     def action(self, scene: SceneRecords, space: ActionSpace) -> PreparedAction[PreparedEntityTokens]:
         return self.action_with_scene(scene, space, self.scene(scene))
 
     def action_with_scene[SceneInput](
         self, scene: SceneRecords, space: ActionSpace, scene_tokens: SceneInput, *, work: RootWork | None = None,
+        scene_source: Callable[[int], PreparedTokenSource] | None = None,
     ) -> PreparedAction[SceneInput]:
         key = ("action", id(scene), id(space))
         cached = self._get(key)
@@ -648,42 +754,57 @@ class HostPreparer:
             return cached.bind(scene, space, scene_tokens)
         self.count("root_builds")
         roots = model_roots(space) if work is None else work.roots
-        features: list[ModelActionToken] = []
+        tokens: list[ActionToken] = []
         slots: list[int] = []
         for root in roots:
             length = len(root.prefix)
             if not 1 <= length <= _ACTION_SLOTS:
                 raise ValueError("Policy root exceeds its fixed readout slots")
-            start = len(features) + 1
+            start = len(tokens) + 1
             slots.extend(range(start, start + length))
             slots.extend([0] * (_ACTION_SLOTS - length))
-            features.extend(action_feature(token, scene) for token in root.prefix)
+            tokens.extend(root.prefix)
+        source: _SceneRowSource | None = scene_source
+        if source is None and isinstance(scene_tokens, (PreparedEntityTokens, KeyedSceneTokens)):
+            source = scene_tokens
+        columns, positions = self._action_columns(tokens, scene, source)
         prepared = PreparedAction(
-            scene, space, scene_tokens, roots, self.encoder.prepare([feature.token for feature in features]),
-            tuple(feature.scene_position for feature in features), tuple(slots),
+            scene, space, scene_tokens, roots, columns, positions, tuple(slots),
         )
         self.remember_roots(prepared)
         return prepared
 
-    def suffix(self, scene: SceneRecords, prefix: Sequence[ActionToken], options: Sequence[ActionToken]) -> PreparedSuffix:
+    def suffix(
+        self, scene: SceneRecords, prefix: Sequence[ActionToken], options: Sequence[ActionToken],
+        *, scene_tokens: _SceneRowSource | None = None,
+    ) -> PreparedSuffix:
         key = ("suffix", id(scene), tuple(prefix), tuple(options))
         cached = self._get(key)
         if isinstance(cached, _SuffixColumns) and cached.source() is scene:
             return cached.suffix
         self.count("suffix_builds")
-        features = [action_feature(token, scene) for token in (*prefix, *options)]
+        columns, positions = self._action_columns((*prefix, *options), scene, scene_tokens)
         suffix = PreparedSuffix(
-            self.encoder.prepare([feature.token for feature in features]),
-            tuple(len(scene.entities) if feature.scene_position is None else feature.scene_position for feature in features),
+            columns,
+            tuple(len(scene.entities) if position is None else position for position in positions),
             len(prefix),
         )
-        self._put(key, _SuffixColumns(ref(scene), suffix), 128 + suffix.columns.estimated_packed_bytes + 8 * len(features))
+        self._put(key, _SuffixColumns(ref(scene), suffix), 128 + columns.estimated_packed_bytes + 8 * len(positions))
         return suffix
 
     def step(
         self, step: TrainingStep, *, context: str = "consumer", include_policy: bool = True,
         include_difference: bool = True,
-    ) -> PreparedTrainingStep:
+    ) -> PreparedTrainingStep[PreparedEntityTokens]:
+        scene = self.scene(step.scene, scene_keys=step.scene_keys)
+        return self._step_with_scene(step, scene, scene.record_count, context=context, include_policy=include_policy,
+                                     include_difference=include_difference)
+
+    def _step_with_scene[SceneInput](
+        self, step: TrainingStep, scene: SceneInput, scene_field_rows: int,
+        *, context: str, include_policy: bool, include_difference: bool,
+        scene_source: Callable[[int], PreparedTokenSource] | None = None,
+    ) -> PreparedTrainingStep[SceneInput]:
         include_policy = include_policy and step.space.has_choice
         include_difference = include_difference and bool(step.targets)
         key = ("step", id(step), include_policy, include_difference)
@@ -694,33 +815,42 @@ class HostPreparer:
                 cached = self._get(("step", id(step), bool(step.space.has_choice), bool(step.targets)))
         if isinstance(cached, _StepColumns) and cached.source() is step:
             self.count(f"{context}_step_hits")
-            scene = cached.scene if cached.scene is not None else self.scene(step.scene)
             action = cached.action.bind(step.scene, step.space, scene) if include_policy and cached.action is not None else None
             return PreparedTrainingStep(step, scene, action, cached.route if include_policy else None,
                                         cached.difference if include_difference else None)
         self.count(f"{context}_step_builds")
         self.count("step_builds")
-        work = self.prepare_work(step, include_policy=include_policy, include_difference=include_difference)
-        scene = self.scene(step.scene)
-        action = self.action_with_scene(step.scene, step.space, scene, work=work.roots) if include_policy else None
+        work = self.prepare_work(step, include_policy=include_policy, include_difference=include_difference,
+                                 scene_field_rows=scene_field_rows)
+        action = (self.action_with_scene(step.scene, step.space, scene, work=work.roots, scene_source=scene_source)
+                  if include_policy else None)
         difference = None
         if include_difference:
             assert work.difference is not None
-            actions = tuple(feature.token for feature in step.action_tokens)
+            history = self._cached_history(step.history_tokens)
+            if history is None:
+                action_columns = self.shared_components(tuple(feature.token for feature in step.action_tokens),
+                                                        context="difference_action")
+            else:
+                self.count("difference_action_prefix_reuses")
+                action_columns = copy_prepared_token_prefix(history, work.difference.action_count)
             targets = tuple(step.targets[step.scene.entities[position].address] for position in work.difference.locations)
-            difference = PreparedDifference(self.encoder.prepare(actions), self.encoder.prepare(targets),
+            difference = PreparedDifference(action_columns, self.shared_components(targets, context="difference"),
                                             work.difference.locations)
         route = None
         if action is not None:
             assert work.route is not None
+            source: _SceneRowSource | None = scene_source
+            if source is None and isinstance(scene, PreparedEntityTokens):
+                source = scene
             route = PreparedActionRoute(work.route.root_index, tuple(
-                replace(self.suffix(step.scene, suffix.prefix, suffix.options), chosen=suffix.chosen)
+                replace(self.suffix(step.scene, suffix.prefix, suffix.options, scene_tokens=source),
+                        chosen=suffix.chosen)
                 for suffix in work.route.suffixes
             ))
         prepared = PreparedTrainingStep(step, scene, action, route, difference)
-        # A short native view can reference a larger asset and stays with the scene.
-        cached = _StepColumns(ref(step), scene if step.scene.prepared_columns is None else None,
-                              _ActionColumns.from_action(action) if action is not None else None, route, difference)
+        cached = _StepColumns(ref(step), _ActionColumns.from_action(action) if action is not None else None,
+                              route, difference)
         self._put(key, cached, cached.estimated_bytes)
         return prepared
 
@@ -733,42 +863,7 @@ class Decision:
     vectors: mx.array
     roots: tuple[_Root, ...]
     root_logp: mx.array
-
-
-@dataclass(frozen=True, slots=True)
-class SampledAction:
-    action: CompleteAction
-    log_probability: float
-
-
-def _choose(logp: Sequence[float], draw: Callable[[], float]) -> int:
-    if not logp or not all(math.isfinite(value) for value in logp):
-        raise ValueError("Legal action probabilities must be finite")
-    if len(logp) == 1:
-        return 0
-    point = draw()
-    total = 0.0
-    for index, value in enumerate(logp):
-        total += math.exp(value)
-        if point < total:
-            return index
-    return len(logp) - 1
-
-
-def _sampling_values(
-    rows: Sequence[mx.array], stage: str, started: float, timings: Counter[str] | None,
-) -> list[float]:
-    scores = mx.concatenate(rows)
-    if timings is None:
-        return scores.tolist()
-    constructed = perf_counter()
-    mx.eval(scores)
-    evaluated = perf_counter()
-    values = scores.tolist()
-    timings[f"{stage}_construct_ms"] += 1000 * (constructed - started)
-    timings[f"{stage}_eval_ms"] += 1000 * (evaluated - constructed)
-    timings[f"{stage}_readback_ms"] += 1000 * (perf_counter() - evaluated)
-    return values
+    scene_tokens: PreparedEntityTokens | KeyedSceneTokens | None
 
 
 class ScenePolicy(nn.Module):
@@ -823,10 +918,12 @@ class ScenePolicy(nn.Module):
         joint = mx.concatenate([candidates, candidates * query], axis=-1).reshape((-1, 6 * width))
         hidden = nn.gelu(policy_linear(self.rootCandidate, joint)).astype(mx.float32)
         logits = self.rootEnergy(hidden).squeeze(-1)
-        return Decision(prepared.scene, prepared.space, scene_vectors, prepared.roots, nn.log_softmax(logits))
+        source = prepared.scene_tokens if isinstance(prepared.scene_tokens, (PreparedEntityTokens, KeyedSceneTokens)) else None
+        return Decision(prepared.scene, prepared.space, scene_vectors, prepared.roots, nn.log_softmax(logits), source)
 
     def decisions(
         self, prepared: Sequence[PreparedAction[PreparedEntityTokens]], history: Sequence[mx.array],
+        *, scene_retention: SceneActivationSelection | None = None,
     ) -> list[Decision]:
         if not prepared or len(prepared) != len(history):
             raise ValueError("Expected aligned scene and history requests")
@@ -834,11 +931,13 @@ class ScenePolicy(nn.Module):
         encoded = self.encoder.encode_prepared_batches(
             [item.scene_tokens for item in prepared] + [item.root_tokens for item in prepared],
         )
-        return self._score_decisions(prepared, history, encoded[:count], encoded[count:], debug_validation=True)
+        return self._score_decisions(prepared, history, encoded[:count], encoded[count:], debug_validation=True,
+                                     scene_retention=scene_retention)
 
     def _score_decisions[SceneInput](
         self, prepared: Sequence[PreparedAction[SceneInput]], history: Sequence[mx.array],
         scenes: Sequence[mx.array], roots: Sequence[mx.array], *, debug_validation: bool = False,
+        scene_retention: SceneActivationSelection | None = None,
     ) -> list[Decision]:
         views = [
             self.backbone.action_view(scene, readout)
@@ -854,23 +953,67 @@ class ScenePolicy(nn.Module):
             self._root_decision(item, vectors, queries, features)
             for item, (vectors, queries), features in zip(
                 prepared, self.backbone.forward(views, plan=geometry, execution=self.scene_execution,
-                                                validate_plan=debug_validation), roots, strict=True,
+                                                validate_plan=debug_validation, retain=scene_retention), roots, strict=True,
             )
         ]
 
-    def _suffix_numeric(self, decision: Decision, suffix: PreparedSuffix, structural: mx.array) -> mx.array:
+    def _suffix_context(self, decision: Decision, suffix: PreparedSuffix, structural: mx.array) -> mx.array:
         width = self.configuration.width
         vectors = decision.vectors
         table = mx.concatenate([vectors, mx.zeros((1, width), dtype=vectors.dtype)])
-        contextual = structural + policy_linear(self.objectContext, table[mx.array(suffix.scene_positions, dtype=mx.int32)])
-        state = self.action_decoder(contextual[:suffix.prefix_length], vectors)[-1]
+        return structural + policy_linear(self.objectContext, table[mx.array(suffix.scene_positions, dtype=mx.int32)])
+
+    def _suffix_logits(self, prefix: mx.array, vectors: mx.array, candidates: mx.array) -> mx.array:
+        state = self.action_decoder(prefix, vectors)[-1]
         query = policy_linear(self.suffixQuery, state).astype(mx.float32)
+        return (candidates * query).sum(-1) / math.sqrt(self.configuration.width)
+
+    def _suffix_numeric(self, decision: Decision, suffix: PreparedSuffix, structural: mx.array) -> mx.array:
+        contextual = self._suffix_context(decision, suffix, structural)
         candidates = policy_linear(self.suffixCandidate, contextual[suffix.prefix_length:]).astype(mx.float32)
-        return nn.log_softmax((candidates * query).sum(-1) / math.sqrt(width))
+        return nn.log_softmax(self._suffix_logits(contextual[:suffix.prefix_length], decision.vectors, candidates))
 
     def _suffix(self, decision: Decision, prefix: Sequence[ActionToken], options: Sequence[ActionToken]) -> mx.array:
-        suffix = self.host.suffix(decision.scene, prefix, options)
+        suffix = self.host.suffix(decision.scene, prefix, options, scene_tokens=decision.scene_tokens)
         return self._suffix_numeric(decision, suffix, self.encoder.encode_prepared(suffix.columns))
+
+    def online_suffix_work[SceneInput](self, prepared: PreparedAction[SceneInput]) -> int:
+        """Charge every fixed decoder stage in scheduler token and attention-pair units."""
+        memory = len(prepared.scene.entities)
+        layers = self.configuration.decoder_layers
+        work = 0
+        for root in prepared.roots:
+            if root.action is not None:
+                continue
+            composition = root.source.composition
+            assert composition is not None
+            selection = prepared.space.card_selection(composition)
+            steps = selection.maximum
+            first = len(root.prefix)
+            candidates = len(selection.candidates) + FIRST_CARD
+            # Sum the executed prefix lengths and their squares over all stages.
+            offsets = steps * (steps - 1) // 2
+            prefix_rows = steps * first + offsets
+            self_pairs = steps * first**2 + 2 * first * offsets + offsets * (2 * steps - 1) // 3
+            attention = (self_pairs + memory * prefix_rows + 31) // 32
+            work += first + candidates * (steps + 1) + layers * (prefix_rows + steps * memory + attention)
+        return work
+
+    def _sample_composition(
+        self, decision: Decision, composition: Composition, selection: CardSelection, state: mx.array, logp: mx.array,
+        selected: mx.array,
+    ) -> tuple[mx.array, mx.array]:
+        tokens = (CANCEL_TOKEN, LIST_END, *(ActionToken("object", role=composition.role, key=key)
+                                          for key in selection.candidates))
+        suffix = self.host.suffix(decision.scene, composition.prefix, tokens, scene_tokens=decision.scene_tokens)
+        contextual = self._suffix_context(decision, suffix, self.encoder.encode_prepared(suffix.columns))
+        prefix, options = contextual[:suffix.prefix_length], contextual[suffix.prefix_length:]
+        candidates = policy_linear(self.suffixCandidate, options).astype(mx.float32)
+
+        def score(current: mx.array) -> mx.array:
+            return self._suffix_logits(current, decision.vectors, candidates)
+
+        return sample_cards(selection, prefix, options, state, logp, selected, score)
 
     def sample_batch(
         self, decisions: Sequence[Decision], seeds: Sequence[int], *,
@@ -882,55 +1025,74 @@ class ScenePolicy(nn.Module):
             raise ValueError("Expected aligned decisions and sampling seeds")
         if not decisions:
             return []
-        offsets = [len(decision.roots) for decision in decisions]
-        values = _sampling_values([decision.root_logp for decision in decisions], "root", started, timings)
-        samples: dict[int, SampledAction] = {}
+        offsets = mx.array(tuple(accumulate((len(row.roots) for row in decisions), initial=0)), dtype=mx.int32)
+        roots = mx.concatenate([decision.root_logp for decision in decisions])
+        # Use the NumPy bridge to preserve values above INT64_MAX.
+        seed_state = mx.array(np.asarray(seeds, dtype=np.uint64))
+        draw, probabilities, states = categorical(roots, mx.ones(roots.shape, dtype=mx.bool_), offsets, seed_state)
+        branches: list[list[tuple[int, Composition, CardSelection]]] = []
+        for decision in decisions:
+            paths: list[tuple[int, Composition, CardSelection]] = []
+            for root_index, root in enumerate(decision.roots):
+                if root.action is None:
+                    composition = root.source.composition
+                    assert composition is not None
+                    paths.append((root_index, composition, decision.space.card_selection(composition)))
+            branches.append(paths)
+        if any(branches):
+            rows: list[mx.array] = []
+            for index, (decision, paths) in enumerate(zip(decisions, branches, strict=True)):
+                root_logp = logp = probabilities[index]
+                maximum = max((selection.maximum for _, _, selection in paths), default=0)
+                empty = suffix = mx.full((maximum,), SUBMIT, dtype=mx.int32)
+                for root_index, composition, selection in paths:
+                    selected = draw[index] == root_index
+                    codes, score = self._sample_composition(
+                        decision, composition, selection, states[index:index + 1], root_logp, selected,
+                    )
+                    suffix = mx.where(selected, mx.concatenate([codes, empty[codes.size:]]), suffix)
+                    logp = mx.where(selected, score, logp)
+                rows.append(mx.concatenate([draw[index:index + 1], logp.view(mx.int32)[None], suffix]))
+            records = mx.concatenate(rows)
+            ends = tuple(accumulate((row.size for row in rows), initial=0))
+        else:
+            records = mx.stack([draw, probabilities.view(mx.int32)], axis=1).flatten()
+            ends = range(0, 2 * len(decisions) + 1, 2)
 
-        def complete(index: int, action: CompleteAction, logp: float) -> None:
-            sample = samples[index] = SampledAction(action, logp)
+        if timings is not None:
+            constructed = perf_counter()
+            mx.eval(records)
+            evaluated = perf_counter()
+        values = records.tolist()
+        if timings is not None:
+            timings["sampling_construct_ms"] += 1000 * (constructed - started)
+            timings["sampling_eval_ms"] += 1000 * (evaluated - constructed)
+            timings["sampling_readback_ms"] += 1000 * (perf_counter() - evaluated)
+            timings["sampling_readback_batches"] += 1
+            timings["sampling_readback_rows"] += len(decisions)
+            timings["sampling_readback_bytes"] += records.nbytes
+
+        samples: list[SampledAction] = []
+        for index, (decision, (begin, end)) in enumerate(zip(decisions, pairwise(ends), strict=True)):
+            root_index, probability_bits, *path = values[begin:end]
+            logp = unpack("f", pack("i", probability_bits))[0]
+            if not math.isfinite(logp):
+                raise ValueError("Legal action probabilities must be finite")
+            root = decision.roots[root_index]
+            action = root.action
+            if action is None:
+                composition = root.source.composition
+                assert composition is not None
+                selection = decision.space.card_selection(composition)
+                action = (CANCEL_ACTION if path[0] == CANCEL else composition.complete(tuple(
+                    selection.candidates[code - FIRST_CARD] for code in takewhile(lambda code: code >= FIRST_CARD, path)
+                )))
+            tokens = decision.scene_tokens
+            sample = SampledAction(action, logp, scene_keys=tokens.keys if isinstance(tokens, KeyedSceneTokens) else None)
+            samples.append(sample)
             if on_sample is not None:
                 on_sample(index, sample)
-
-        pending: list[tuple[int, _Root, list[ActionToken], float, PolicyRandom]] = []
-        cursor = 0
-        for index, (decision, seed, count) in enumerate(zip(decisions, seeds, offsets, strict=True)):
-            random = PolicyRandom(seed)
-            row = values[cursor:cursor + count]
-            root_index = _choose(row, random.draw)
-            root = decision.roots[root_index]
-            if root.action is not None:
-                complete(index, root.action, row[root_index])
-            else:
-                pending.append((index, root, list(root.prefix), row[root_index], random))
-            cursor += count
-        while pending:
-            started = perf_counter()
-            branches = []
-            for index, root, prefix, logp, random in pending:
-                space = decisions[index].space
-                result = space.inspect(prefix, root.source)
-                while result.kind == "branch" and len(result.tokens) == 1:
-                    prefix.append(result.tokens[0])
-                    result = space.inspect(prefix, root.source)
-                if result.action is not None:
-                    complete(index, result.action, logp)
-                elif result.kind == "branch" and result.tokens:
-                    branches.append((index, root, prefix, logp, random, result.tokens))
-                else:
-                    raise ValueError("Decoder reached an invalid legal prefix")
-            pending.clear()
-            if branches:
-                scores = [self._suffix(decisions[index], prefix, options)
-                          for index, _, prefix, _, _, options in branches]
-                probabilities = _sampling_values(scores, "suffix", started, timings)
-                cursor = 0
-                for index, root, prefix, logp, random, options in branches:
-                    row = probabilities[cursor:cursor + len(options)]
-                    chosen = _choose(row, random.draw)
-                    prefix.append(options[chosen])
-                    pending.append((index, root, prefix, logp + row[chosen], random))
-                    cursor += len(options)
-        return [samples[index] for index in range(len(decisions))]
+        return samples
 
     def log_probability(self, action: CompleteAction, decision: Decision) -> mx.array:
         source = decision.space.root_for(action)
@@ -1034,32 +1196,57 @@ class ScenePolicy(nn.Module):
     ) -> TrainingBatchPlan:
         if debug_validation and any(not positions or len(positions) != len(flags) for _, positions, flags, _ in requests):
             raise ValueError("Expected aligned training positions and policy flags")
-        rows = tuple((self.host.step(steps[position], context="batch", include_policy=policy, include_difference=difference), policy, difference)
-                     for steps, positions, flags, difference in requests
-                     for position, policy in zip(positions, flags, strict=True))
+        rows: list[tuple[PreparedTrainingStep[int], bool, bool]] = []
         inputs: list[PreparedEntityTokens] = []
+        group_counts: list[int] = []
         suffixes: list[PreparedEntityTokens] = []
         geometries = []
-        for prepared, policy, difference in rows:
-            step = prepared.source
-            inputs.append(prepared.scene)
+        input_field_rows = avoided_scene_field_rows = 0
+        for step, policy, difference in (
+            (steps[position], policy, difference)
+            for steps, positions, flags, difference in requests
+            for position, policy in zip(positions, flags, strict=True)
+        ):
+            scene_count = len(step.scene.entities)
+            scene_segments = self.host.training_scene_segments(step.scene, scene_keys=step.scene_keys)
+            scene_field_rows = sum(segment.record_count for segment in scene_segments)
+            input_field_rows += scene_field_rows
+            if len(scene_segments) > 1:
+                avoided_scene_field_rows += scene_field_rows
+            prepared = self.host._step_with_scene(step, scene_count, scene_field_rows, context="batch",
+                                                  include_policy=policy, include_difference=difference,
+                                                  scene_source=_segmented_scene_source(scene_segments) if policy else None)
+            rows.append((prepared, policy, difference))
+            inputs.extend(scene_segments)
+            group_counts.append(scene_count)
             if policy and prepared.action is not None:
-                inputs.append(prepared.action.root_tokens)
-                geometries.append(scene_geometry(self.configuration.history_slots, prepared.scene.count,
+                roots = prepared.action.root_tokens
+                inputs.append(roots)
+                group_counts.append(roots.count)
+                input_field_rows += roots.record_count
+                geometries.append(scene_geometry(self.configuration.history_slots, scene_count,
                                                 self.backbone.action_slot_count, step.scene.attention_relations))
                 if prepared.route is not None:
                     suffixes.extend(suffix.columns for suffix in prepared.route.suffixes)
             if difference and prepared.difference is not None:
-                inputs.extend((prepared.difference.action, prepared.difference.targets))
-                geometries.append(scene_geometry(self.configuration.history_slots, prepared.scene.count,
-                                                prepared.difference.action.count, step.scene.attention_relations,
+                action, targets = prepared.difference.action, prepared.difference.targets
+                inputs.extend((action, targets))
+                group_counts.extend((action.count, targets.count))
+                input_field_rows += action.record_count + targets.record_count
+                geometries.append(scene_geometry(self.configuration.history_slots, scene_count,
+                                                action.count, step.scene.attention_relations,
                                                 action_attention_relations(step.action_tokens)))
         history = self._prepare_training_history([(steps, max(positions)) for steps, positions, _, _ in requests]) if include_history else None
         self.host.count("batch_plans")
+        if len(inputs) > 1:
+            self.host.count("training_batch_field_rows_assembled", input_field_rows)
+        if avoided_scene_field_rows:
+            self.host.count("training_scene_field_rows_first_pack_avoided", avoided_scene_field_rows)
         geometry = plan_scene_packs(geometries, limits=self.scene_pack_limits,
                                     compact_relation_bias=self.backbone.compact_relation_bias)
         self.host.record_scene_plan(geometry)
-        return TrainingBatchPlan(tuple(requests), rows, self.encoder._prepare_combined_batches(inputs),
+        return TrainingBatchPlan(tuple(requests), tuple(rows),
+                                 self.encoder._prepare_combined_batches(inputs, group_counts=tuple(group_counts)),
                                  tuple(self.encoder._prepare_batch(suffix) for suffix in suffixes), history,
                                  geometry)
 
@@ -1129,7 +1316,7 @@ class ScenePolicy(nn.Module):
         *, readout_rows: Sequence[mx.array] | None = None, plan: TrainingBatchPlan | None = None,
         debug_validation: bool = True,
     ) -> list[tuple[list[mx.array | None], list[mx.array | None]]]:
-        # Direct callers may use the convenience boundary. GRPO always supplies
+        # Direct callers may use the convenience boundary. RLOO always supplies
         # a plan constructed before value_and_grad, including when cache is 0.
         if plan is None:
             plan = self.prepare_training_batch(requests, include_history=readout_rows is None,

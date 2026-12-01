@@ -1,0 +1,30 @@
+rounds: 1
+groupsPerRound: 16
+groupSize: 16
+rolloutConcurrency: 24
+rolloutBatchSize: 12
+rolloutBatchWaitMilliseconds: 4
+rolloutBatchWorkLimit: 65536
+onlineMaximumInFlight: 48
+adaptiveRollout: null
+mlxCacheLimitMiB: 1024
+trainingSeed: 2026112351
+learningRate: 0.0003
+differenceWeight: 0.5
+behaviorLogProbabilityTolerance: 0.005
+engine:
+  fork: vendor/sts2-cli
+  dotnet: ".local/runtime/dotnet/dotnet"
+  character: Ironclad
+  ascension: 0
+  actPool: legacy_default
+  locale: en
+  decisionBudget: 1500
+  timeoutSeconds: 120
+evaluation:
+  everyRounds: 2
+  seeds: [RLOO-EVAL-01, RLOO-EVAL-02, RLOO-EVAL-03, RLOO-EVAL-04, RLOO-EVAL-05, RLOO-EVAL-06, RLOO-EVAL-07, RLOO-EVAL-08]
+profileDeviceMemory: false
+trainingMemoryBudgetMiB: 12288
+optimizer: muon
+muonLearningRate: 0.09

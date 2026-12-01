@@ -77,10 +77,11 @@ def test_model_groups_by_structured_facts_but_preserves_selection_routes() -> No
     publication = Publication.from_frame(deepcopy(frame))
     previous_deck = at(model, "player", "deck")
     assert isinstance(previous_deck, dict)
+    prior = project_sections(publication, BoundActions.bind(publication), model_view=True)
     reused = project_sections(
-        publication, BoundActions.bind(publication), model_view=True, previous_model_deck=previous_deck,
+        publication, BoundActions.bind(publication), model_view=True, previous_model_deck=prior.model_deck,
     )
-    assert reused.player["deck"] is previous_deck
+    assert reused.player["deck"] is prior.player["deck"]
     assert reused.canonical() == model
 
 

@@ -9,7 +9,7 @@ from threading import Barrier
 
 import pytest
 
-from autospire import checkpoint
+from autospire import checkpoint, config
 from autospire.checkpoint import (
     CheckpointError,
     CheckpointExistsError,
@@ -156,9 +156,28 @@ def test_identity_checks_precede_tensor_reads(tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("stub_tensor_io")
+@pytest.mark.parametrize("legacy_binding", [{}, {"scene_architecture": "recipe-pre-rmsnorm-swiglu-mixed-v1"}])
+def test_checkpoint_binds_recipe_scene_architecture(tmp_path: Path, legacy_binding: JSONObject) -> None:
+    saved = _publish_without_tensors(tmp_path, 0)
+    manifest_path = saved.directory / "checkpoint.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    policy = manifest["policy"]
+    assert policy.pop("scene_architecture") == "recipe-pre-rmsnorm-swiglu-mixed-packed-v2"
+    assert policy["input_schema"] == "recipe-scene-input-v1"
+    assert policy["configuration"] == MODEL
+    policy.update(legacy_binding)
+    manifest["policy_id"] = content_id("python-policy-v1", policy)
+    assert manifest["policy_id"] != saved.policy_id
+    manifest_path.write_text(json.dumps(manifest))
+
+    with pytest.raises(CheckpointError, match="metadata or identity"):
+        load_checkpoint_policy(tmp_path, 0)
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
 def test_checkpoint_binds_effective_rng_mode_and_implementation(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[2]
-    fields = read_config(root / "configs/training/grpo.json")
+    fields = read_config(root / "configs/training/rloo.json")
     native = json_object(fields["engine"], "engine")
     model = ModelConfig.from_json(read_config(root / "configs/models/scene.json"))
     default = TrainingConfig.from_json(fields)
@@ -257,46 +276,70 @@ def test_mlx_checkpoint_resumes_next_update_and_keeps_optimizer_separate(tmp_pat
         load_checkpoint(tmp_path, 1)
 
 
-def test_preparation_and_execution_budgets_do_not_change_experiment_identity() -> None:
+def test_execution_budgets_do_not_change_experiment_identity() -> None:
     root = Path(__file__).resolve().parents[2]
-    fields = read_config(root / "configs/training/grpo.json")
+    fields = read_config(root / "configs/training/rloo.json")
     model = ModelConfig.from_json(read_config(root / "configs/models/scene.json"))
     expected = TrainingConfig.from_json(fields).experiment_id(model)
     changed = TrainingConfig.from_json({
-        **fields, "hostPreparationBackend": "numba", "sceneExecution": "compiled",
-        "hostColumnCacheMiB": 1, "trajectoryPreparationConcurrency": 0,
-        "numericCompileCacheEntries": 32, "prefetchTrainingBatches": True,
-        "scenePhysicalBudget": {"maximumTokens": 4096, "maximumAttentionPairs": 524288,
-                                "maximumSegments": 128, "maximumEdges": 4096},
-        "deviceBatchBudget": {"maximumSceneActivationBytes": 8589934592},
+        **fields, "rolloutConcurrency": 4, "rolloutBatchSize": 8, "rolloutBatchWorkLimit": 32768,
+        "mlxCacheLimitMiB": 512, "profileDeviceMemory": True,
+        "trainingMemoryBudgetMiB": 8192,
     })
     assert changed.experiment_id(model) == expected
-    assert changed.fields["deviceBatchBudget"] == {"maximumSceneActivationBytes": 8589934592}
-    compact = TrainingConfig.from_json({**fields, "sceneExecution": "eager", "compactSceneRelationBias": True})
-    assert compact.experiment_id(model) == expected
-    with pytest.raises(ValueError, match="compactSceneRelationBias requires eager"):
-        TrainingConfig.from_json({**fields, "sceneExecution": "compiled", "compactSceneRelationBias": True})
-    for key, value in (("hostPreparationBackend", "unknown"), ("sceneExecution", "unknown"),
-                       ("prefetchTrainingBatches", 1), ("compactSceneRelationBias", 1),
-                       ("numericCompileCacheEntries", 0), ("scenePhysicalBudget", {"maximumTokens": 0})):
-        with pytest.raises(ValueError, match=key if key != "scenePhysicalBudget" else "maximumTokens"):
+    assert changed.training_memory_budget_mib == 8192
+    assert TrainingConfig.from_json(fields).training_memory_budget_mib == 12288
+    retired = TrainingConfig.from_json({**fields, "sceneExecution": "compiled", "compactSceneRelationBias": True})
+    assert retired.experiment_id(model) == expected
+    for key, value in (("rolloutBatchSize", 0), ("rolloutBatchWorkLimit", 0),
+                       ("profileDeviceMemory", 1), ("mlxCacheLimitMiB", -1),
+                       ("trainingMemoryBudgetMiB", 0), ("trainingMemoryBudgetMiB", True)):
+        with pytest.raises(ValueError, match=key):
             TrainingConfig.from_json({**fields, key: value})
+
+
+def test_scene_architecture_changes_experiment_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    root = Path(__file__).resolve().parents[2]
+    training = TrainingConfig.from_json(read_config(root / "configs/training/rloo.json"))
+    model = ModelConfig.from_json(read_config(root / "configs/models/scene.json"))
+    experiment_id = training.experiment_id(model)
+
+    monkeypatch.setattr(config, "RECIPE_SCENE_ARCHITECTURE", "recipe-pre-rmsnorm-swiglu-mixed-v1")
+
+    assert training.experiment_id(model) != experiment_id
+
+
+def test_experiment_identity_binds_rloo_objective(monkeypatch: pytest.MonkeyPatch) -> None:
+    root = Path(__file__).resolve().parents[2]
+    training = TrainingConfig.from_json(read_config(root / "configs/training/rloo.json"))
+    model = ModelConfig.from_json(read_config(root / "configs/models/scene.json"))
+    kinds: list[str] = []
+
+    def record_id(kind: str, payload: JSONValue) -> str:
+        kinds.append(kind)
+        return content_id(kind, payload)
+
+    monkeypatch.setattr(config, "content_id", record_id)
+    training.experiment_id(model)
+    assert kinds == ["rloo-experiment-v1"]
+
+
+def test_mingru_preset_round_trips_with_distinct_experiment_identity() -> None:
+    root = Path(__file__).resolve().parents[2]
+    training = TrainingConfig.from_json(read_config(root / "configs/training/rloo-local-48.yaml"))
+    model = ModelConfig.from_json(read_config(root / "configs/models/scene-20m-mingru.yaml"))
+    gru = ModelConfig.from_json(read_config(root / "configs/models/scene-20m-gru.yaml"))
+
+    assert model.history_architecture == "mingru"
+    assert ModelConfig.from_json(model.to_json()) == model
+    assert training.experiment_id(model) != training.experiment_id(gru)
 
 
 def test_retired_prepared_evidence_budget_does_not_change_experiment_identity() -> None:
     root = Path(__file__).resolve().parents[2]
-    fields = read_config(root / "configs/training/grpo.json")
+    fields = read_config(root / "configs/training/rloo.json")
     fields.pop("preparedEvidenceBudgetMiB", None)
     model = ModelConfig.from_json(read_config(root / "configs/models/scene.json"))
     expected = TrainingConfig.from_json(fields).experiment_id(model)
     for budget in (128, 256):
         assert TrainingConfig.from_json({**fields, "preparedEvidenceBudgetMiB": budget}).experiment_id(model) == expected
-
-
-def test_native_column_execution_does_not_change_experiment_identity() -> None:
-    root = Path(__file__).resolve().parents[2]
-    fields = read_config(root / "configs/training/grpo.json")
-    model = ModelConfig.from_json(read_config(root / "configs/models/scene.json"))
-    expected = TrainingConfig.from_json(fields).experiment_id(model)
-    for enabled in (False, True):
-        assert TrainingConfig.from_json({**fields, "nativeModelColumns": enabled}).experiment_id(model) == expected

@@ -54,6 +54,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     collect.add_argument("lanes", type=int)
     collect.add_argument("budget", type=int)
     collect.add_argument("seeds", nargs="+")
+    collect.add_argument("--checkpoint", type=Path, help="sample from a frozen Python policy while recording the archive")
     collect.add_argument("--rng-mode", default=EXACT_RNG_MODE)
     collect.add_argument("--debug-validation", action="store_true", help="enable deep trajectory consistency checks")
     args = parser.parse_args(arguments)
@@ -63,9 +64,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
             emit(inspect_frame(args.frame))
             return 0
 
-        from autospire.collector import collect_diagnostic
         from autospire.engine import EngineOptions
         from autospire.json_types import json_object
+        from autospire.recipe_collection import collect_recipe_diagnostic
 
         require_free_threaded_runtime()
         options = EngineOptions(
@@ -73,11 +74,20 @@ def main(arguments: Sequence[str] | None = None) -> int:
             ascension=_environment_integer("AUTOSPIRE_ASCENSION"),
             act_pool=os.environ.get("AUTOSPIRE_ACT_POOL", "legacy_default"),
             rng_mode=args.rng_mode,
+            command_timing=args.debug_validation,
         )
-        summary = asyncio.run(collect_diagnostic(
-            options, output=args.output, seeds=args.seeds, lanes=args.lanes, decision_budget=args.budget,
-            debug_validation=args.debug_validation,
-        ))
+        if args.checkpoint is None:
+            summary = asyncio.run(collect_recipe_diagnostic(
+                options, output=args.output, seeds=args.seeds, lanes=args.lanes, decision_budget=args.budget,
+                debug_validation=args.debug_validation,
+            ))
+        else:
+            from autospire.training import collect_checkpoint_recipes
+
+            summary = asyncio.run(collect_checkpoint_recipes(
+                args.checkpoint, options, args.output, args.seeds, args.lanes, args.budget,
+                debug_validation=args.debug_validation,
+            ))
         output = json_object(summary, "collection summary")
         emit(output)
         return int(output.get("failed_episodes", 0) != 0)
@@ -91,19 +101,13 @@ def main(arguments: Sequence[str] | None = None) -> int:
 def model_main(arguments: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="autospire-model")
     commands = parser.add_subparsers(dest="command", required=True)
-    train = commands.add_parser("train")
+    train = commands.add_parser("train", help="train online with whole-run RLOO")
     train.add_argument("model", type=Path)
     train.add_argument("training", type=Path)
     train.add_argument("experiment", type=Path)
     train.add_argument("--debug-validation", action="store_true", help="enable deep consistency and behavior logP checks")
-    train_step = commands.add_parser("train-step")
-    train_step.add_argument("group", type=Path)
-    train_step.add_argument("manifest_sha256")
-    train_step.add_argument("run_ids", nargs="+")
-    profile = commands.add_parser("profile-grpo")
+    profile = commands.add_parser("profile-rloo", help="profile one RLOO update on a fixed rollout group")
     modes = profile.add_mutually_exclusive_group()
-    modes.add_argument("--history-only", action="store_true")
-    modes.add_argument("--device-batches", action="store_true")
     modes.add_argument("--optimizer-comparison", type=Path)
     modes.add_argument("--device-memory", type=Path)
     profile.add_argument("checkpoint", type=Path)
@@ -113,19 +117,28 @@ def model_main(arguments: Sequence[str] | None = None) -> int:
     args = parser.parse_args(arguments)
     try:
         require_free_threaded_runtime()
-        from autospire.training import profile_grpo, train_online, train_replay_step
+        from autospire.training import profile_rloo, train_online
 
         require_free_threaded_runtime()
         if args.command == "train":
-            asyncio.run(train_online(
-                args.model, args.training, args.experiment, emit=emit, debug_validation=args.debug_validation,
-            ))
-        elif args.command == "train-step":
-            emit(train_replay_step(args.group, args.manifest_sha256, args.run_ids))
+            from autospire.training_console import TrainingConsole
+            from autospire.training_tracking import TrainingTracking
+
+            json_stdout = not (sys.stdout.isatty() and sys.stderr.isatty())
+            with TrainingConsole() as console, TrainingTracking() as tracking:
+                def report(event: JSONValue) -> None:
+                    console.handle(event)
+                    if isinstance(event, dict) and event.get("type") != "rloo_rollout_progress":
+                        if json_stdout:
+                            emit(event)
+                        tracking.handle(event)
+
+                asyncio.run(train_online(
+                    args.model, args.training, args.experiment, emit=report, debug_validation=args.debug_validation,
+                ))
         else:
-            profile_grpo(
+            profile_rloo(
                 args.checkpoint, args.group, args.manifest_sha256, args.run_ids, emit=emit,
-                history_only=args.history_only, device_batches=args.device_batches,
                 optimizer_comparison=args.optimizer_comparison, device_memory=args.device_memory,
             )
         return 0

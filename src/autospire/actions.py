@@ -1,6 +1,6 @@
 """Complete actions, legal token prefixes and revision-bound native routing."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Literal
@@ -445,6 +445,13 @@ class CardSelection:
             return None
         return tuple(state.selected)
 
+    @property
+    def definition_order(self) -> tuple[tuple[int, ...], tuple[int, ...]] | None:
+        """Return candidate ranks and the count at or above each rank."""
+        if self._ranks is None:
+            return None
+        return self._ranks, self._eligible_counts
+
     def forced_completion(self, composition: Composition) -> CompleteAction | None:
         if self.cancelable or self.minimum != self.maximum:
             return None
@@ -649,6 +656,9 @@ class ActionSpace:
         selection = self._selections.get(root.composition) if root.composition is not None else None
         return selection.maximum if selection is not None else None
 
+    def card_selection(self, composition: Composition) -> CardSelection:
+        return self._selections[composition]
+
     @classmethod
     def from_json(cls, actions: JSONValue, observation: JSONObject) -> ActionSpace:
         return _decode_space(actions, observation)
@@ -791,8 +801,10 @@ def _deck_definitions(observation: JSONObject, candidates: set[str]) -> dict[str
     return definitions
 
 
-def _index_rows(rows: Sequence[JSONValue], field: str, context: str) -> dict[str, JSONValue]:
-    indexed: dict[str, JSONValue] = {}
+def _index_rows[Row: JSONValue | Mapping[str, JSONValue]](
+    rows: Iterable[Row], field: str, context: str,
+) -> dict[str, Row]:
+    indexed: dict[str, Row] = {}
     for row in rows:
         key = wire_string(get(row, field))
         if key is None or key in indexed:
@@ -957,9 +969,10 @@ _SHOP_ARGUMENTS = {"buy_card": "card_index", "buy_relic": "relic_index", "buy_po
 class _NativeBinder:
     def __init__(self, publication: Publication) -> None:
         self.publication = publication
+        self.typed = publication.typed_decision
         self.frame = publication.frame
         self.ext = publication.extensions
-        self.prompt = self.ext.get("prompt")
+        self.prompt = publication.prompt_header
         self.stage = self.frame.get("treasure_stage")
         self.type = {
             "combat_play": "combat", "map_select": "map", "event_choice": "event",
@@ -967,7 +980,7 @@ class _NativeBinder:
         }.get(publication.phase, publication.phase)
         if self.type == "event" and self.frame.get("minigame") == "crystal_sphere":
             self.type = "crystal"
-        self._indices: dict[str, dict[str, JSONValue]] = {}
+        self._indices: dict[str, dict[str, Mapping[str, JSONValue]]] = {}
         self._parent_arguments: dict[str, _ParentArgument] = {}
         self._choices: set[str] = set()
         self._claims: set[str] = set()
@@ -1040,7 +1053,13 @@ class _NativeBinder:
         space = ActionSpace(roots, {composition: route.selection for composition, route in selections.items()})
         return BoundActions(self.publication.revision, space, scene, selection_rows, finite, selections)
 
-    def _rows(self, group: str) -> list[JSONValue]:
+    def _rows(self, group: str) -> Iterator[Mapping[str, JSONValue]]:
+        if self.typed is not None and group != "crystal_cells":
+            published = self.typed.action_rows(group)
+            if published is None:
+                raise ActionContractError(f"{group} is missing")
+            yield from published
+            return
         if group == "crystal_cells":
             raw = self.frame.get(group)
         elif group in ("candidates", "alternatives"):
@@ -1050,16 +1069,19 @@ class _NativeBinder:
         rows = as_rows(raw)
         if rows is None:
             raise ActionContractError(f"{group} is missing")
-        return rows
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ActionContractError(f"{group} must have unique instance references")
+            yield row
 
-    def _lookup(self, group: str) -> dict[str, JSONValue]:
+    def _lookup(self, group: str) -> dict[str, Mapping[str, JSONValue]]:
         indexed = self._indices.get(group)
         if indexed is None:
             indexed = _index_rows(self._rows(group), "ref", group)
             self._indices[group] = indexed
         return indexed
 
-    def _match(self, group: str, ref: str, position: int, role: str) -> JSONValue:
+    def _match(self, group: str, ref: str, position: int, role: str) -> Mapping[str, JSONValue]:
         row = self._lookup(group).get(ref)
         if row is None or wire_index(get(row, "index")) != position:
             raise ActionContractError(f"{role} reference and index disagree")
@@ -1128,8 +1150,10 @@ class _NativeBinder:
     def _bind_use(self, row: _NativeAction) -> CompleteAction:
         potion = row.name != "play_card"
         _require(potion or self.type == "combat", "play_card outside combat")
-        combat_picker = self.type in _PICKERS and (as_rows(self.ext.get("enemies")) is not None
-                                                  or "combat_pile_inspection" in self.ext)
+        combat_picker = self.type in _PICKERS and (
+            (self.typed.has_row_collection("enemies") if self.typed is not None else as_rows(self.ext.get("enemies")) is not None)
+            or "combat_pile_inspection" in self.ext
+        )
         _require(not potion or not combat_picker, "pending combat choice cannot settle a potion")
         source_index = "potion_index" if potion else "card_index"
         targeted = "target_index" in row.args
@@ -1167,15 +1191,22 @@ class _NativeBinder:
                 return ActionRoot(composition=Composition("option_cards", ref))
         return ActionRoot(action=CompleteAction("choose", selected=(ref,), control="submit"))
 
-    def _bind_crystal(self, row: _NativeAction, choice: JSONValue) -> CompleteAction:
+    def _bind_crystal(self, row: _NativeAction, choice: Mapping[str, JSONValue]) -> CompleteAction:
         tool = _name_in(row.argument(1, "tool", "value"), TOOLS)
         x, y = wire_index(row.argument(2, "x", "value")), wire_index(row.argument(3, "y", "value"))
         ref = wire_string(get(choice, "cell_ref"))
-        cell = self._lookup("crystal_cells").get(ref) if ref is not None else None
-        if (tool is None or x is None or y is None or x > 10 or y > 10 or cell is None
-                or get(choice, "tool") != tool or wire_index(get(cell, "x")) != x
-                or wire_index(get(cell, "y")) != y or get(cell, "hidden") is not True
+        if (tool is None or x is None or y is None or x > 10 or y > 10 or ref is None
+                or get(choice, "tool") != tool
                 or row.index("option_index") != 2 * (y * 11 + x) + (0 if tool == "small" else 1)):
+            raise ActionContractError("crystal action, original cell, and native option disagree")
+        columns = self.publication.crystal_columns
+        if columns is not None:
+            matches = columns.matches_hidden(ref, x, y)
+        else:
+            cell = self._lookup("crystal_cells").get(ref)
+            matches = (wire_index(get(cell, "x")) == x and wire_index(get(cell, "y")) == y
+                       and get(cell, "hidden") is True)
+        if not matches:
             raise ActionContractError("crystal action, original cell, and native option disagree")
         return CompleteAction("divine", tool=tool, x=x, y=y)
 
@@ -1196,10 +1227,7 @@ class _NativeBinder:
 
     def _bind_parent_arguments(self) -> list[JSONValue]:
         entries: list[JSONValue] = []
-        for ref, value in self._lookup("choices").items():
-            row = as_object(value)
-            if row is None:
-                raise ActionContractError("invalid parent choice")
+        for ref, row in self._lookup("choices").items():
             shop = self.type == "shop" and row.get("action") == "remove_card"
             rest = self.type == "rest" and _deck_option(row)
             if "used" in row:
@@ -1243,13 +1271,15 @@ class _NativeBinder:
         return entries
 
     def _bind_pending(self) -> tuple[JSONObject, tuple[PickerCandidate, ...], _SelectionRoute]:
-        prompt = as_object(self.prompt)
+        prompt = self.prompt
         minimum, requested = wire_index(get(prompt, "min_select")), wire_index(get(prompt, "max_select"))
         cancelable = get(prompt, "cancelable")
         ui, order = get(prompt, "selection_ui"), get(prompt, "selection_order")
         if (domain := self.publication.combat_domain) is None:
             parsed: list[PickerCandidate] = []
-            for raw in as_rows(get(prompt, "candidates")) or ():
+            raw_candidates = (self.typed.action_rows("candidates") if self.typed is not None
+                              else as_rows(get(prompt, "candidates")))
+            for raw in raw_candidates or ():
                 ref, index = wire_string(get(raw, "ref")), wire_index(get(raw, "index"))
                 if ref is None or index is None:
                     raise ActionContractError("pending card candidate lacks a reference or native index")
@@ -1319,8 +1349,8 @@ class _NativeBinder:
         if normalization:
             fields["submission_order_normalization"] = prompt["submission_order_normalization"]
         if "transform_source" in prompt:
-            _require(is_darv_transform_prompt(prompt) and all(get(cards.get(ref), "zone") == "deck" for ref in refs),
-                     "invalid native transform selection source")
+            _require(domain is None and is_darv_transform_prompt(prompt, len(candidates))
+                     and all(get(cards.get(ref), "zone") == "deck" for ref in refs), "invalid native transform selection source")
             fields["transform_source"] = prompt["transform_source"]
         if (draw_slots or concealed_draw) and ui == "grid":
             fields["candidate_display_order"] = "native" if public_order is True else "unverified"
@@ -1350,11 +1380,11 @@ class _NativeBinder:
             refs = set(candidates)
             if self.type == "card_reward":
                 alternatives = self._lookup("alternatives")
-                prompt = as_object(self.prompt) or {}
+                prompt = self.prompt or {}
                 _require(bool(candidates) and all(key not in prompt or wire_integer(prompt[key]) == 1
                                                  for key in ("min_select", "max_select")), "invalid card reward bounds")
-                for group in ("candidates", "alternatives"):
-                    for index, row in enumerate(self._rows(group)):
+                for group, indexed in (("candidates", candidates), ("alternatives", alternatives)):
+                    for index, row in enumerate(indexed.values()):
                         _require(wire_index(get(row, "index")) == index, f"reward {group} index disagrees with native position")
                 _require(refs.isdisjoint(alternatives), "reward alternatives require their own references")
                 has_skip = any((wire_string(get(row, "kind")) or "").lower() == "skip" for row in alternatives.values())
@@ -1376,12 +1406,11 @@ def _known(value: JSONValue) -> JSONObject:
     return {"state": "known", "value": value}
 
 
-def _deck_option(choice: JSONValue) -> bool:
-    return get(choice, "action") == "choose_option" and get(choice, "kind") in ("SMITH", "COOK")
+def _deck_option(choice: Mapping[str, JSONValue]) -> bool:
+    return choice.get("action") == "choose_option" and choice.get("kind") in ("SMITH", "COOK")
 
 
-def _require_choice(value: JSONValue, row: _NativeAction, argument: str | None) -> None:
-    choice = as_object(value)
+def _require_choice(choice: Mapping[str, JSONValue] | None, row: _NativeAction, argument: str | None) -> None:
     if (choice is None or choice.get("action") != row.name or choice.get("enabled") is not True
             or "argument" not in choice or choice["argument"] != argument):
         raise ActionContractError(f"{row.name} disagrees with its scene entry")
@@ -1389,12 +1418,11 @@ def _require_choice(value: JSONValue, row: _NativeAction, argument: str | None) 
         _require(wire_index(choice.get("index")) == row.index(argument), f"{row.name} index disagrees with its scene entry")
 
 
-def is_darv_transform_prompt(prompt: JSONValue) -> bool:
-    candidates = as_rows(get(prompt, "candidates"))
-    return (get(prompt, "kind") == "card_select" and get(prompt, "source") == "DARV.pages.INITIAL.options.ASTROLABE"
-            and get(prompt, "transform_source") == "RELIC.ASTROLABE"
-            and get(prompt, "selection_order_schema") == "autospire-selection-order-v3"
-            and get(prompt, "selection_order") == "ordered" and get(prompt, "selection_ui") == "grid"
-            and get(prompt, "allow_repeated") is False and get(prompt, "parameter_role") == "selected"
-            and wire_integer(get(prompt, "min_select")) == wire_integer(get(prompt, "max_select")) == 3
-            and get(prompt, "cancelable") is False and candidates is not None and len(candidates) > 3)
+def is_darv_transform_prompt(prompt: JSONObject, candidate_count: int) -> bool:
+    return (prompt.get("kind") == "card_select" and prompt.get("source") == "DARV.pages.INITIAL.options.ASTROLABE"
+            and prompt.get("transform_source") == "RELIC.ASTROLABE"
+            and prompt.get("selection_order_schema") == "autospire-selection-order-v3"
+            and prompt.get("selection_order") == "ordered" and prompt.get("selection_ui") == "grid"
+            and prompt.get("allow_repeated") is False and prompt.get("parameter_role") == "selected"
+            and wire_integer(prompt.get("min_select")) == wire_integer(prompt.get("max_select")) == 3
+            and prompt.get("cancelable") is False and candidate_count > 3)

@@ -1,0 +1,283 @@
+"""Settle sampled recipe actions in native execution order, including their forced suffix."""
+
+import asyncio
+import os
+from collections.abc import Sequence
+from pathlib import Path
+from struct import pack
+
+import pytest
+
+from autospire import public_decision_pb as wire
+from autospire.engine import EngineOptions
+from autospire.identity import canonical_json, digest_bytes
+from autospire.json_types import json_object, load_json
+from autospire.mlx_model.inputs import EntityVocabulary
+from autospire.mlx_model.recipe_steps import RecipeStep
+from autospire.native_archive import NativeArchiveAction, NativePublicArchiveError
+from autospire.recipe_collection import (
+    RecipeCollector,
+    RecipeSample,
+    _Ledger,
+    _uniform_recipe,
+)
+from autospire.recipe_replay import load_recipe_archive_vocabulary, load_recipe_episode
+from autospire.recipe_wire import RecipeWireReply
+from autospire.recipes import DecisionRecipes, RecipeError, RecipeVocabulary
+
+
+def _frame(revision: str, *, commands: int, source: str | None = None, completed: bool | None = None) -> wire.RecipeSuccessor:
+    proof = wire.RecipeContinuity(
+        from_revision=source, to_revision=revision, pairs=[wire.EntityContinuation(before=0, after=0)],
+    ) if source is not None else None
+    return wire.RecipeSuccessor(
+        recipes=wire.DecisionRecipes(
+            revision=revision, vocabulary_id="VOCAB",
+            entities=wire.RecipeRows(row_count=1, offsets_u32=pack("<II", 0, 1), indices_u32=pack("<I", 0)),
+            routes=wire.RecipeRouteDomain(actions=[
+                wire.RecipeActionRoute(operation="choose", command_ordinal=i) for i in range(commands)
+            ]),
+        ),
+        completed=completed, entity_continuity=proof,
+        victory=False if not commands else None, outcome_source="run_ended_defeat" if not commands else None,
+    )
+
+
+def test_recipe_ledger_composes_forced_continuity_and_keeps_confirmed_prefix() -> None:
+    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    opening, = RecipeWireReply.read(wire.RecipeReply(successors=[_frame("r0", commands=2)])).bind(vocabulary)
+    ledger = _Ledger(opening, archive=True)
+    fused = RecipeWireReply.read(wire.RecipeReply(
+        kind=wire.RecipeReply.Kind.ACTION_ADVANCE, start_revision="r1", stop="interrupted",
+        successors=[_frame("r1", commands=1, source="r0"), _frame("r2", commands=2, source="r1", completed=True)],
+        failure=wire.EngineFailure(type="error", error_kind="unconfirmed", message="stopped after publication"),
+    ))
+    for i, ((after, proof), receipt) in enumerate(zip(
+        fused.bind_with_continuity(vocabulary, opening), fused.successors, strict=True,
+    )):
+        ledger.commit(after, receipt, proof, (1, None, -0.3) if i == 0 else None, 5, None if i == 0 else i - 1)
+    assert ledger.count == 2 and ledger.outcome is None
+    assert ledger.current.revision == "r2" and ledger.logps == [-0.3]
+    step, = ledger.steps
+    assert step.decision is opening and step.command_ordinal == 1
+    assert step.targets.before_rows == (0,) and step.targets.target_rows == (0,)
+    assert step.targets.after is ledger.current.entities
+    assert ledger.evidence is not None and len(ledger.evidence) == 2
+    with pytest.raises(RecipeError, match="unique direct successor"):
+        ledger.commit(ledger.current, fused.successors[-1], None, None, 5, 1)
+
+
+def test_cold_receipt_checks_selected_ordinals_on_same_legal_choice_route() -> None:
+    from autospire.recipe_replay import _accepted
+
+    frame = _frame("pick", commands=1)
+    assert frame.recipes is not None
+    frame.recipes.entities = wire.RecipeRows(row_count=2, offsets_u32=pack("<III", 0, 1, 2),
+                                             indices_u32=pack("<II", 0, 0))
+    frame.recipes.routes = wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
+        minimum=1, maximum=1, rows=[0, 1], cancelable=True,
+    ))
+    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    choice, = RecipeWireReply.read(wire.RecipeReply(successors=[frame])).bind(vocabulary)
+    accepted = NativeArchiveAction("pick", 0, (0,))
+    assert _accepted(choice, {"route": 0, "selection": [0]}, accepted) == (0, (0,))
+    with pytest.raises(NativePublicArchiveError, match="action accepted by the native engine"):
+        _accepted(choice, {"route": 0, "selection": [1]}, accepted)
+    with pytest.raises(NativePublicArchiveError, match="action accepted by the native engine"):
+        _accepted(choice, {"route": 0, "selection": None}, accepted)
+
+
+@pytest.mark.native_engine
+@pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
+def test_native_recipe_episode_and_cold_read_share_action_history_and_qualification(tmp_path: Path) -> None:
+    async def choose(run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int) -> RecipeSample:
+        assert decision.routes is not None
+        for route in decision.routes.actions:
+            if route.operation == "end_turn":
+                return route.command_ordinal, None, 0.0
+        return await _uniform_recipe(run_id, decision, steps, seed)
+
+    async def run() -> None:
+        options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
+        async with RecipeCollector(options, 1) as collector:
+            catalog = await collector.load_catalog()
+            vocabulary = RecipeVocabulary.from_entities(EntityVocabulary.from_catalog(catalog.record, catalog.id),
+                                                         catalog.canonical_card_parameters)
+            result = await collector.collect_recipes(
+                tmp_path, ("RECIPE-COLLECT",), vocabulary=vocabulary, choose=choose, policy_id="end-turn-test",
+                decision_budget=128, native_archive=True,
+            )
+        episode, = result.episodes
+        assert episode is not None, result.manifest
+        assert episode.outcome.result == "defeat" and episode.steps
+        digest = digest_bytes((tmp_path / "summary.json").read_bytes())
+        vocab = load_recipe_archive_vocabulary(tmp_path, digest)
+        assert vocab.message.vocabulary_id == vocabulary.message.vocabulary_id
+        restored = load_recipe_episode(tmp_path, digest, episode.run_id, vocab)
+        assert restored.policy_id == "end-turn-test" and restored.outcome == episode.outcome
+        assert restored.score() == episode.score() and restored.behavior_logps == episode.behavior_logps
+        assert [(s.decision.revision, s.command_ordinal, s.selection, s.targets.before_rows) for s in restored.steps] == [
+            (s.decision.revision, s.command_ordinal, s.selection, s.targets.before_rows) for s in episode.steps
+        ]
+        evidence, = tmp_path.glob("*.actions.json")
+        behavior = json_object(load_json(evidence.read_bytes()), "evidence")
+        assert behavior["run_id"] == episode.run_id
+        with evidence.open("ab") as stream:
+            stream.write(b" ")
+        with pytest.raises(NativePublicArchiveError, match="digest mismatch"):
+            load_recipe_episode(tmp_path, digest, episode.run_id, vocab)
+
+        # Simulate a producer recording a different legal action and authenticating that sidecar.
+        # Only the independently sealed native packet still binds the actual submission.
+        source, alternate = next(
+            (step.decision, route) for step in episode.steps if step.decision.routes is not None
+            for route in step.decision.routes.actions if route.command_ordinal != step.command_ordinal and route.choice is None
+        )
+        actions = behavior["actions"]
+        assert isinstance(actions, list)
+        action = next(row for row in actions if isinstance(row, dict) and row["before"] == source.revision)
+        action.update(route=alternate.command_ordinal, selection=None)
+        rewritten = canonical_json(behavior) + b"\n"
+        evidence.write_bytes(rewritten)
+        manifest_file = tmp_path / "summary.json"
+        manifest = json_object(load_json(manifest_file.read_bytes()), "manifest")
+        lanes = manifest["lanes"]
+        assert isinstance(lanes, list)
+        rows = json_object(lanes[0], "lane")["episodes"]
+        assert isinstance(rows, list)
+        binding = json_object(json_object(rows[0], "episode")["native_archive"], "native binding")
+        binding["actions_sha256"] = digest_bytes(rewritten)
+        payload = canonical_json(manifest) + b"\n"
+        manifest_file.write_bytes(payload)
+        with pytest.raises(NativePublicArchiveError, match="action accepted by the native engine"):
+            load_recipe_episode(tmp_path, digest_bytes(payload), episode.run_id, vocab)
+
+    asyncio.run(run())
+
+
+@pytest.mark.native_engine
+@pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
+def test_native_recipe_round_retries_same_frozen_slot_after_policy_failure(tmp_path: Path) -> None:
+    async def run() -> None:
+        options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
+        async with RecipeCollector(options, 1) as collector:
+            catalog = await collector.load_catalog()
+            vocabulary = RecipeVocabulary.from_entities(EntityVocabulary.from_catalog(catalog.record, catalog.id),
+                                                         catalog.canonical_card_parameters)
+            plan = await collector.prepare_grpo("RECIPE-ROUND", 2, policy_id="test-round")
+            seen: dict[str, int] = {}
+            finished: list[str] = []
+
+            async def sample(run_id: str, current: DecisionRecipes, history: Sequence[RecipeStep], seed: int) -> RecipeSample:
+                if not history:
+                    original = seen.setdefault(run_id, seed)
+                    assert original == seed
+                    if run_id == plan.slots[0].run_id and run_id not in finished:
+                        raise ValueError("one request-only test failure")
+                assert current.routes is not None
+                for route in current.routes.actions:
+                    if route.operation == "end_turn":
+                        return route.command_ordinal, None, 0.0
+                return await _uniform_recipe(run_id, current, history, seed)
+
+            result, = await collector.collect_recipe_round(
+                ((tmp_path, plan),), vocabulary=vocabulary, decision_budget=128, policy_id=plan.policy_id,
+                choose=sample, finish=finished.append,
+            )
+        assert result.scores is not None and len(result.scores) == 2, result.manifest
+        assert [report.slot for report in result.reports] == list(plan.slots)
+        assert [episode.run_id for episode in result.episodes if episode] == [slot.run_id for slot in plan.slots]
+        assert finished == [plan.slots[0].run_id, plan.slots[0].run_id, plan.slots[1].run_id]
+        assert json_object(result.manifest["grpo"], "group")["retried_slots"] == 1
+        reused = result.manifest["reused_starts"]
+        assert isinstance(reused, int) and reused >= 1
+        assert sorted(path.name for path in tmp_path.iterdir()) == ["grpo-plan.json", "summary.json"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.native_engine
+@pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
+def test_native_recipe_budget_prefix_and_distinct_concurrent_seeds(tmp_path: Path) -> None:
+    from autospire.recipe_replay import load_recipe_prefix
+
+    async def run() -> None:
+        options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
+        seeds = ("RECIPE-PREFIX-A", "RECIPE-PREFIX-B")
+        async with RecipeCollector(options, 2) as collector:
+            catalog = await collector.load_catalog()
+            vocabulary = RecipeVocabulary.from_entities(EntityVocabulary.from_catalog(catalog.record, catalog.id),
+                                                         catalog.canonical_card_parameters)
+            result = await collector.collect_recipes(
+                tmp_path, seeds, vocabulary=vocabulary, choose=_uniform_recipe, policy_id="budget-test",
+                decision_budget=1, native_archive=True, debug_validation=True,
+            )
+        assert result.episodes == (None, None)
+        assert result.manifest["failed_episodes"] == 0
+        digest = digest_bytes((tmp_path / "summary.json").read_bytes())
+        lanes = result.manifest["lanes"]
+        assert isinstance(lanes, list) and len(lanes) == 2
+        for lane, seed in zip(lanes, seeds, strict=True):
+            episodes = json_object(lane, "lane")["episodes"]
+            assert isinstance(episodes, list) and len(episodes) == 1
+            row = json_object(episodes[0], "episode")
+            assert row["seed"] == seed and row["stop"] == "budget"
+            assert isinstance(row["run_id"], str)
+            prefix = load_recipe_prefix(tmp_path, digest, row["run_id"], vocabulary)
+            assert prefix.stop == "budget" and prefix.trusted_successors == 1 and prefix.outcome is None
+            with pytest.raises(NativePublicArchiveError, match="verified terminal"):
+                prefix.episode()
+
+    asyncio.run(run())
+
+
+@pytest.mark.native_engine
+@pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
+def test_native_recipe_archive_recovers_only_acknowledged_packets_after_ipc_loss(tmp_path: Path) -> None:
+    from autospire.recipe_replay import load_recipe_prefix
+
+    async def run() -> None:
+        options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
+        interrupted_at = ""
+        async with RecipeCollector(options, 1) as collector:
+            catalog = await collector.load_catalog()
+            vocabulary = RecipeVocabulary.from_entities(EntityVocabulary.from_catalog(catalog.record, catalog.id),
+                                                         catalog.canonical_card_parameters)
+
+            async def lose_engine(
+                run_id: str, decision: DecisionRecipes, history: Sequence[RecipeStep], seed: int,
+            ) -> RecipeSample:
+                nonlocal interrupted_at
+                if history:
+                    interrupted_at = decision.revision
+                    lease, = collector._pool._leased
+                    await lease.session.retire()
+                    path, = tmp_path.glob("*.public.pb")
+                    # A crashed writer can leave an unacknowledged partial suffix.
+                    with path.open("ab") as stream:
+                        stream.write(b"\x80")
+                return await _uniform_recipe(run_id, decision, history, seed)
+
+            result = await collector.collect_recipes(
+                tmp_path, ("RECIPE-IPC-LOSS",), vocabulary=vocabulary, choose=lose_engine, policy_id="loss-test",
+                decision_budget=32, native_archive=True,
+            )
+        assert result.episodes == (None,) and interrupted_at
+        lanes = result.manifest["lanes"]
+        assert isinstance(lanes, list)
+        episodes = json_object(lanes[0], "lane")["episodes"]
+        assert isinstance(episodes, list)
+        row = json_object(episodes[0], "episode")
+        assert row["stop"] == "interrupted" and row["native_archive_recovery"]
+        binding = json_object(row["native_archive"], "prefix")
+        path, = tmp_path.glob("*.public.pb")
+        assert binding["byte_count"] == path.stat().st_size - 1
+        digest = digest_bytes((tmp_path / "summary.json").read_bytes())
+        assert isinstance(row["run_id"], str)
+        prefix = load_recipe_prefix(tmp_path, digest, row["run_id"], vocabulary)
+        assert prefix.trusted_successors > 0 and prefix.current.revision == interrupted_at and prefix.steps
+        assert prefix.stop == "interrupted" and prefix.outcome is None
+        with pytest.raises(NativePublicArchiveError, match="verified terminal"):
+            prefix.episode()
+
+    asyncio.run(run())

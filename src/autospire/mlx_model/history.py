@@ -13,6 +13,8 @@ from typing import TypedDict, cast
 import mlx.core as mx
 from mlx import nn
 
+from kernels.mlx_affine_scan import affine_scan
+
 from .layers import (
     AttentionCache,
     PolicyAttention,
@@ -124,6 +126,58 @@ class HistoryGRU(nn.Module):
         ]
 
 
+class HistoryMinGRU(nn.Module):
+    """Use projected affine transitions with an FP32 carry per layer."""
+
+    def __init__(self, width: int, layers: int) -> None:
+        super().__init__()
+        self.layers = [nn.Linear(width, 2 * width) for _ in range(layers)]
+
+    @staticmethod
+    def _project(layer: nn.Linear, inputs: mx.array) -> tuple[mx.array, mx.array]:
+        gate, candidate = mx.split(policy_linear(layer, inputs.astype(mx.float32)), 2, axis=-1)
+        return gate, candidate
+
+    def __call__(
+        self, sequence: mx.array, initial_states: Sequence[mx.array] | None = None,
+    ) -> tuple[mx.array, tuple[mx.array, ...]]:
+        episodes, steps, width = sequence.shape
+        dtype = sequence.dtype
+        # Packed rows have no resets. Causal outputs from right padding are
+        # discarded by the caller, so padding cannot affect a retained prefix.
+        reset = mx.zeros((episodes, steps), dtype=mx.bool_)
+        valid = mx.ones((episodes, steps), dtype=mx.bool_)
+        states: list[mx.array] = []
+        for index, layer in enumerate(self.layers):
+            gate, candidate = self._project(layer, sequence)
+            initial = (
+                mx.zeros((episodes, width), dtype=mx.float32) if initial_states is None else initial_states[index]
+            )
+            hidden = affine_scan(gate, candidate, initial, reset, valid)
+            states.append(hidden[:, -1])
+            sequence = hidden
+        return sequence.astype(dtype), tuple(states)
+
+    def advance(
+        self, sequence: mx.array, initial_states: Sequence[mx.array] | None = None,
+    ) -> tuple[mx.array, ...]:
+        episodes, steps, width = sequence.shape
+        states = (
+            [mx.zeros((episodes, width), dtype=mx.float32) for _ in self.layers]
+            if initial_states is None else list(initial_states)
+        )
+        # Online requests usually have one new step. A catch-up applies the
+        # same per-step transitions with the cached layer states as its carry.
+        for position in range(steps):
+            inputs = sequence[:, position]
+            for index, layer in enumerate(self.layers):
+                gate, candidate = self._project(layer, inputs)
+                positive = mx.where(candidate >= 0.0, candidate + 0.5, mx.sigmoid(candidate))
+                states[index] = mx.sigmoid(gate) * positive + mx.sigmoid(-gate) * states[index]
+                inputs = states[index]
+        return tuple(states)
+
+
 @dataclass(frozen=True, slots=True)
 class CausalCache:
     count: int
@@ -207,8 +261,8 @@ class HistoryTransformer(nn.Module):
         hidden = _feed_forward_width(width, heads, layers, feed_forward_width)
         if slots <= 0:
             raise ValueError("history slots must be positive")
-        if architecture not in {"transformer", "gru"}:
-            raise ValueError("history architecture must be transformer or gru")
+        if architecture not in {"transformer", "gru", "mingru"}:
+            raise ValueError("history architecture must be transformer, gru, or mingru")
         self.width = width
         self.slots = slots
         self.pooling_queries = mx.random.normal((slots, width), scale=1 / math.sqrt(width))
@@ -220,7 +274,12 @@ class HistoryTransformer(nn.Module):
             if architecture == "transformer" else None
         )
         self.gru = HistoryGRU(width, layers) if architecture == "gru" else None
+        self.mingru = HistoryMinGRU(width, layers) if architecture == "mingru" else None
         self.readout = nn.Linear(width, slots * width)
+
+    @property
+    def recurrent(self) -> HistoryGRU | HistoryMinGRU | None:
+        return self.gru if self.gru is not None else self.mingru
 
     def encode_step(self, records: mx.array) -> mx.array:
         return self.encode_steps((records,))[0]
@@ -238,10 +297,10 @@ class HistoryTransformer(nn.Module):
             outputs = self._pool_projected(steps, lengths, groups)
         else:
             outputs = [
-                self._read_pooled(self._pool(
+                self.encode_padded_steps(
                     mx.stack([pad_tokens(steps[i], length) for i in indices]),
-                    _pooling_mask([lengths[i] for i in indices], length, dtype),
-                ))
+                    [lengths[i] for i in indices],
+                )
                 for indices, length in groups
             ]
         if len(outputs) == 1:
@@ -252,6 +311,11 @@ class HistoryTransformer(nn.Module):
                 positions[index] = position
             ordered = mx.concatenate(outputs)[mx.array(positions, dtype=mx.int32)]
         return self._read_pooled(ordered) if flat_projection else ordered
+
+    def encode_padded_steps(self, steps: mx.array, lengths: Sequence[int] | None = None) -> mx.array:
+        """Pool already batched records, with optional valid lengths before right padding."""
+        mask = None if lengths is None else _pooling_mask(lengths, steps.shape[1], steps.dtype)
+        return self._read_pooled(self._pool(steps, mask))
 
     @staticmethod
     def _uses_flat_projection(count: int, dtype: mx.Dtype, strategy: str) -> bool:
@@ -303,8 +367,9 @@ class HistoryTransformer(nn.Module):
         )))
 
     def _encode_prefix_batch(self, steps: mx.array) -> mx.array:
-        if self.gru is not None:
-            return self.gru(steps)[0]
+        recurrent = self.recurrent
+        if recurrent is not None:
+            return recurrent(steps)[0]
         assert self.temporal is not None
         return self.temporal(steps + sinusoidal_positions(steps.shape[1], self.width, steps.dtype))
 
@@ -315,8 +380,9 @@ class HistoryTransformer(nn.Module):
         length = token_count(step_vectors, self.width, "step_vectors", allows_empty=True)
         if length == 0:
             return self.empty_history(step_vectors.dtype)
-        if self.gru is not None:
-            _, states = self.gru(step_vectors[None])
+        recurrent = self.recurrent
+        if recurrent is not None:
+            _, states = recurrent(step_vectors[None])
             latest = states[-1].astype(step_vectors.dtype)
         else:
             latest = self._encode_prefix_batch(step_vectors[None])[0, -1]
@@ -368,8 +434,9 @@ class HistoryTransformer(nn.Module):
     def cache_bytes(self, count: int, dtype: mx.Dtype) -> int:
         if count <= 0:
             return 0
-        if self.gru is not None:
-            values = len(self.gru.layers) * self.width
+        recurrent = self.recurrent
+        if recurrent is not None:
+            values = len(recurrent.layers) * self.width
         else:
             assert self.temporal is not None
             values = len(self.temporal.blocks) * count * 2 * self.width
@@ -378,8 +445,8 @@ class HistoryTransformer(nn.Module):
     def extend_cache(self, cache: CausalCache | None, steps: Sequence[mx.array]) -> CausalCache:
         if not steps:
             raise ValueError("extending a history cache requires settled steps")
-        if self.gru is not None:
-            return self._advance_gru((RecurrentPrefix(cache, steps),))[0]
+        if self.recurrent is not None:
+            return self._advance_recurrent((RecurrentPrefix(cache, steps),))[0]
         assert self.temporal is not None
         if cache is not None and cache.attention is None:
             raise ValueError("history cache belongs to a different architecture")
@@ -396,8 +463,8 @@ class HistoryTransformer(nn.Module):
         return CausalCache(count, readout, attention=attention)
 
     def extend_recurrent_caches(self, prefixes: Sequence[RecurrentPrefix]) -> list[CausalCache]:
-        if self.gru is None:
-            raise ValueError("batched recurrent caches require GRU history")
+        if self.recurrent is None:
+            raise ValueError("batched recurrent caches require recurrent history")
         by_length: defaultdict[int, list[int]] = defaultdict(list)
         for i, prefix in enumerate(prefixes):
             if not prefix.steps:
@@ -405,11 +472,12 @@ class HistoryTransformer(nn.Module):
             by_length[len(prefix.steps)].append(i)
         ordered: dict[int, CausalCache] = {}
         for indices in by_length.values():
-            ordered.update(zip(indices, self._advance_gru([prefixes[i] for i in indices]), strict=True))
+            ordered.update(zip(indices, self._advance_recurrent([prefixes[i] for i in indices]), strict=True))
         return [ordered[i] for i in range(len(prefixes))]
 
-    def _advance_gru(self, prefixes: Sequence[RecurrentPrefix]) -> list[CausalCache]:
-        assert self.gru is not None
+    def _advance_recurrent(self, prefixes: Sequence[RecurrentPrefix]) -> list[CausalCache]:
+        recurrent = self.recurrent
+        assert recurrent is not None
         inputs = mx.stack([mx.stack(prefix.steps) for prefix in prefixes])
         existing: list[tuple[mx.array, ...] | None] = []
         for prefix in prefixes:
@@ -424,9 +492,12 @@ class HistoryTransformer(nn.Module):
             zero = mx.zeros((1, self.width), dtype=mx.float32)
             initial = [
                 mx.concatenate([zero if state is None else state[layer] for state in existing])
-                for layer in range(len(self.gru.layers))
+                for layer in range(len(recurrent.layers))
             ]
-        _, states = self.gru(inputs, initial)
+        if isinstance(recurrent, HistoryMinGRU):
+            states = recurrent.advance(inputs, initial)
+        else:
+            _, states = recurrent(inputs, initial)
         readouts = policy_linear(self.readout, states[-1].astype(inputs.dtype))
         if len(prefixes) == 1:
             only = prefixes[0]

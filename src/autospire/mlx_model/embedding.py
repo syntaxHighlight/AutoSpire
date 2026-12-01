@@ -296,14 +296,19 @@ class EntityTokenEncoder(nn.Module):
     def prepare_combined_batches(self, batches: Sequence[PreparedEntityTokens]) -> PreparedEntityGroupPlan | None:
         return self._prepare_groups(self.preparation.combine(batches))
 
-    def _prepare_combined_batches(self, batches: Sequence[PreparedEntityTokens]) -> PreparedEntityGroupPlan | None:
+    def _prepare_combined_batches(
+        self, batches: Sequence[PreparedEntityTokens], *, group_counts: tuple[int, ...] | None = None,
+    ) -> PreparedEntityGroupPlan | None:
         """Prepare groups already owned by this model's host preparer."""
-        return self._prepare_groups(self.preparation._combine(batches))
+        return self._prepare_groups(self.preparation._combine(batches), group_counts=group_counts)
 
-    def _prepare_groups(self, combined: PreparedEntityGroups | None) -> PreparedEntityGroupPlan | None:
+    def _prepare_groups(
+        self, combined: PreparedEntityGroups | None, *, group_counts: tuple[int, ...] | None = None,
+    ) -> PreparedEntityGroupPlan | None:
         if combined is None:
             return None
-        return PreparedEntityGroupPlan(self._prepare_batch(combined.tokens), combined.group_counts)
+        return PreparedEntityGroupPlan(self._prepare_batch(combined.tokens),
+                                       combined.group_counts if group_counts is None else group_counts)
 
     def encode_prepared_groups(
         self, prepared: PreparedEntityGroupPlan, *, validate_layout: bool = True,

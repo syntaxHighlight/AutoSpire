@@ -1,17 +1,23 @@
-"""Validation and identity for the current scene-model and GRPO configuration."""
+"""Validation and identity for the current scene-model and RLOO configuration."""
 
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, TypeGuard, cast
+
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
 from autospire.identity import content_id
-from autospire.json_types import JSONObject, json_object, load_json
+from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng_mode
 
 type Precision = Literal["float32", "bfloat16"]
-type HistoryArchitecture = Literal["gru", "transformer"]
+type HistoryArchitecture = Literal["gru", "mingru", "transformer"]
 type FieldProjection = Literal["dense", "gather"]
+
+RECIPE_SCENE_ARCHITECTURE = "recipe-pre-rmsnorm-swiglu-mixed-packed-v2"
+DEFAULT_TRAINING_MEMORY_BUDGET_MIB = 12_288
 
 
 def integer(fields: JSONObject, key: str, default: int | None = None, *, minimum: int = 1) -> int:
@@ -50,8 +56,30 @@ def flag(fields: JSONObject, key: str, default: bool = False) -> bool:
     return value
 
 
+def _is_config_value(value: object) -> TypeGuard[JSONValue]:
+    if value is None or isinstance(value, (str, bool, int)):
+        return True
+    if isinstance(value, float):
+        return isfinite(value)
+    if isinstance(value, list):
+        return all(_is_config_value(item) for item in value)
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and _is_config_value(item) for key, item in value.items())
+    return False
+
+
 def read_config(path: Path) -> JSONObject:
-    return json_object(load_json(path.read_bytes()), str(path))
+    if path.suffix.lower() == ".json":
+        return json_object(load_json(path.read_bytes()), str(path))
+    try:
+        value: object = YAML(typ="safe", pure=True).load(path)
+        if not _is_config_value(value):
+            raise ValueError(f"{path} must use string keys and JSON-compatible values")
+    except YAMLError as error:
+        raise ValueError(f"Invalid configuration {path}\n{error}") from error
+    except RecursionError as error:
+        raise ValueError(f"{path} contains cyclic aliases or too many nested values") from error
+    return json_object(value, str(path))
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +103,7 @@ class ModelConfig:
         field_projection = string(fields, "fieldProjection", "dense")
         if width % heads or width * max(6, history_slots) > 2**31 - 1:
             raise ValueError("Invalid model width or number of attention heads")
-        if precision not in ("float32", "bfloat16") or architecture not in ("gru", "transformer"):
+        if precision not in ("float32", "bfloat16") or architecture not in ("gru", "mingru", "transformer"):
             raise ValueError("Unsupported model precision or history architecture")
         if precision == "bfloat16" and width // heads not in range(8, 65, 8):
             raise ValueError("BF16 attention requires a head width in 8, 16, …, 64")
@@ -102,16 +130,16 @@ class ModelConfig:
 
 _EXECUTION_OPTIONS = frozenset({
     "rounds", "rolloutConcurrency", "rolloutBatchWaitMilliseconds",
-    # Execution options in shared Swift training configurations.
+    # Execution-only keys include retired settings to preserve experiment identities.
     "rolloutBatchSize", "onlinePreparationBudgetMiB", "trajectoryPreparationBudgetMiB", "trajectoryMemoryBudgetMiB",
     "rolloutBatchWorkLimit", "rolloutProjectionConcurrency", "onlinePreparationConcurrency",
     "onlineMaximumInFlight", "onlineHistoryCacheMiB", "hostColumnCacheMiB",
     "trajectoryPreparationConcurrency", "episodePreparationCacheEntries",
     "multiEpisodeDeviceBatches", "adaptiveRollout", "deviceBatchBudget", "profileDeviceMemory",
-    "decisionsPerGradientBlock", "mlxCacheLimitMiB", "mlxMemoryLimitMiB",
+    "decisionsPerGradientBlock", "mlxCacheLimitMiB", "mlxMemoryLimitMiB", "trainingMemoryBudgetMiB",
     "behaviorLogProbabilityTolerance", "compileHistoryAdjoint",
     "sceneExecution", "scenePhysicalBudget", "numericCompileCacheEntries", "hostPreparationBackend",
-    "nativeModelColumns", "prefetchTrainingBatches", "compactSceneRelationBias",
+    "prefetchTrainingBatches", "compactSceneRelationBias",
     # Retired Python execution option; existing experiments retain their identities.
     "preparedEvidenceBudgetMiB",
 })
@@ -126,6 +154,7 @@ class TrainingConfig:
     fields: JSONObject
     engine: JSONObject
     evaluation: JSONObject | None
+    training_memory_budget_mib: int
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> TrainingConfig:
@@ -135,45 +164,23 @@ class TrainingConfig:
             raise ValueError("Unsupported RNG implementation")
         engine = {**engine, "rngMode": mode, "rngImplementation": NATIVE_RNG_IMPLEMENTATION}
         evaluation = fields.get("evaluation")
-        for key in ("rounds", "groupsPerRound", "rolloutConcurrency", "decisionsPerGradientBlock", "updateEpochs"):
+        for key in ("rounds", "groupsPerRound", "rolloutConcurrency"):
             integer(fields, key)
+        memory_budget_mib = integer(fields, "trainingMemoryBudgetMiB", DEFAULT_TRAINING_MEMORY_BUDGET_MIB)
         integer(fields, "groupSize", minimum=2)
         if integer(fields, "trainingSeed", minimum=0) >= 2**64:
             raise ValueError("trainingSeed exceeds the unsigned 64-bit range")
-        for key in (
-            "rolloutBatchWorkLimit", "onlineMaximumInFlight", "onlineHistoryCacheMiB", "mlxMemoryLimitMiB",
-        ):
+        for key in ("rolloutBatchSize", "rolloutBatchWorkLimit", "onlineMaximumInFlight"):
             if fields.get(key) is not None:
                 integer(fields, key)
-        for key in (
-            "rolloutBatchWaitMilliseconds", "rolloutProjectionConcurrency", "onlinePreparationConcurrency",
-            "hostColumnCacheMiB", "trajectoryPreparationConcurrency", "episodePreparationCacheEntries", "mlxCacheLimitMiB",
-        ):
+        for key in ("rolloutBatchWaitMilliseconds", "mlxCacheLimitMiB"):
             if fields.get(key) is not None:
                 integer(fields, key, minimum=0)
-        if string(fields, "hostPreparationBackend", "numpy") not in ("numpy", "numba"):
-            raise ValueError("hostPreparationBackend must be numpy or numba")
-        scene_execution = string(fields, "sceneExecution", "eager")
-        if scene_execution not in ("eager", "compiled"):
-            raise ValueError("sceneExecution must be eager or compiled")
-        if flag(fields, "compactSceneRelationBias") and scene_execution != "eager":
-            raise ValueError("compactSceneRelationBias requires eager scene execution")
-        integer(fields, "numericCompileCacheEntries", 16)
-        if (physical := fields.get("scenePhysicalBudget")) is not None:
-            limits = json_object(physical, "scenePhysicalBudget")
-            for key in ("maximumTokens", "maximumAttentionPairs", "maximumSegments", "maximumEdges"):
-                if key in limits:
-                    integer(limits, key)
-        for key in ("multiEpisodeDeviceBatches", "profileDeviceMemory", "compileHistoryAdjoint",
-                    "prefetchTrainingBatches"):
-            flag(fields, key)
-        for key in ("differenceWeight", "klWeight"):
-            real(fields, key)
+        flag(fields, "profileDeviceMemory")
+        real(fields, "differenceWeight")
         for key in ("learningRate", "behaviorLogProbabilityTolerance"):
             if real(fields, key) <= 0:
                 raise ValueError(f"{key} must be positive")
-        if not 0 < real(fields, "clipEpsilon") < 1:
-            raise ValueError("clipEpsilon must be in (0, 1)")
         optimizer = string(fields, "optimizer", "adam")
         if optimizer == "muon":
             if real(fields, "muonLearningRate") <= 0:
@@ -181,10 +188,6 @@ class TrainingConfig:
             real(fields, "adamWWeightDecay", 0.01)
         elif optimizer != "adam" or fields.get("muonLearningRate") is not None or fields.get("adamWWeightDecay") is not None:
             raise ValueError("Invalid optimizer configuration")
-        if (raw_limits := fields.get("deviceBatchBudget")) is not None:
-            limits = json_object(raw_limits, "deviceBatchBudget")
-            for key in limits:
-                integer(limits, key)
         if (adaptive := fields.get("adaptiveRollout")) is not None:
             settings = json_object(adaptive, "adaptiveRollout")
             integer(settings, "peakMLXBudgetMiB")
@@ -209,7 +212,7 @@ class TrainingConfig:
             normalized = [normalize_seed(seed) for seed in cast(list[str], seeds)]
             if len(normalized) != len(set(normalized)) or any(not seed or seed.startswith("GRP-") for seed in normalized):
                 raise ValueError("evaluation.seeds need distinct nonempty held-out seeds")
-        return cls(fields, engine, evaluation_object)
+        return cls(fields, engine, evaluation_object, memory_budget_mib)
 
     def experiment_id(self, model: ModelConfig) -> str:
         contract: JSONObject = {key: value for key, value in self.fields.items() if key not in _EXECUTION_OPTIONS and value is not None}
@@ -219,8 +222,10 @@ class TrainingConfig:
         else:
             contract["adamWWeightDecay"] = real(contract, "adamWWeightDecay", 0.01)
         contract["trainingSeed"] = str(integer(contract, "trainingSeed", minimum=0))
-        return content_id("grpo-experiment-v1", {
-            "model": model.to_json(), "training": contract, "score_target": "remaining-progress-v1",
+        return content_id("rloo-experiment-v1", {
+            "model": model.to_json(), "model_input": "recipe-scene-input-v1",
+            "scene_architecture": RECIPE_SCENE_ARCHITECTURE, "training": contract,
+            "score_target": "remaining-progress-v1",
         })
 
     def optimizer_configuration(self) -> JSONObject:

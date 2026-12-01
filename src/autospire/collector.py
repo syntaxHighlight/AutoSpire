@@ -3,27 +3,27 @@
 from __future__ import annotations
 
 import asyncio
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Awaitable, Callable, Sequence
-from contextlib import nullcontext
-from dataclasses import dataclass, replace
+from contextlib import AbstractContextManager, ExitStack, nullcontext
+from dataclasses import dataclass, field, replace
+from functools import partial
 from math import log
 from pathlib import Path
 from random import Random
+from tempfile import TemporaryDirectory
 from time import perf_counter
 from traceback import clear_frames
 from types import TracebackType
 from typing import TYPE_CHECKING, Protocol, Self
 from uuid import uuid4
 
-from . import preparation_pb
 from .actions import ActionSpace, BoundActions, CompleteAction
-from .archive import ArchiveAssets, ArchiveWriter
+from .archive import ArchiveAssets, ArchiveWriter, project_snapshot
 from .catalog import CatalogSources, DefinitionCatalog, build_definition_catalog
-from .encoding_plan import encoding_plan
 
 if TYPE_CHECKING:
-    from .mlx_model.inputs import EntityVocabulary
+    from .mlx_model.online import EpisodePreparation
 from .engine import (
     EffectiveStart,
     EngineOptions,
@@ -31,11 +31,19 @@ from .engine import (
     EngineSession,
     RuntimeIdentity,
     StartFailure,
+    parse_native_archive_seal,
 )
-from .history import DecisionRef, DecisionSnapshot, PolicyInput, PolicyResourceError
+from .history import (
+    DecisionRef,
+    DecisionSnapshot,
+    PolicyInput,
+    PolicyRequestResourceError,
+    PolicyResourceError,
+    SampledAction,
+)
 from .identity import canonical_json, digest_bytes
-from .json_types import JSONObject, JSONValue
-from .observation import project_sections
+from .json_types import JSONObject
+from .observation import ModelDeckProjection
 from .publication import (
     AdvanceReceipt,
     AdvanceStop,
@@ -54,7 +62,6 @@ from .qualification import (
     GrpoSlotReport,
     online_policy_seed,
     qualified_scores,
-    qualify_group,
     qualify_slot,
 )
 from .rng import NATIVE_RNG_IMPLEMENTATION
@@ -74,15 +81,20 @@ from .trajectory import (
     VerifiedLiveRun,
 )
 from .transport import EngineError, EngineReply
-from .typed_publication import TypedActionAdvance, TypedAdvance, TypedDecision
+from .typed_publication import (
+    TypedActionAdvance,
+    TypedAdvance,
+    TypedDecision,
+    public_column_residency,
+)
 
 DIAGNOSTIC_POLICY_ID = "python-diagnostic-uniform-root-prefix-v1"
 _EPISODE_EVIDENCE = (
-    "archive_prefix_sha256", "counts", "terminal_qualification", "training_qualification",
+    "archive_prefix_sha256", "native_archive", "counts", "terminal_qualification", "training_qualification",
     "native_progress", "verified_training_eligible_runs", "verified_training_eligible_decisions",
 )
 class PolicyChoice(Protocol):
-    async def __call__(self, input: PolicyInput, seed: int) -> tuple[CompleteAction, float]: ...
+    async def __call__(self, input: PolicyInput, seed: int) -> SampledAction: ...
 
     def finish(self, run_id: str) -> None: ...
 
@@ -91,15 +103,17 @@ class PolicyChoice(Protocol):
 class StatelessPolicy:
     choose: Callable[[PolicyInput, int], Awaitable[tuple[CompleteAction, float]]]
 
-    async def __call__(self, input: PolicyInput, seed: int) -> tuple[CompleteAction, float]:
-        return await self.choose(input, seed)
+    async def __call__(self, input: PolicyInput, seed: int) -> SampledAction:
+        return SampledAction(*(await self.choose(input, seed)))
 
     def finish(self, run_id: str) -> None:
         pass
 
 
 VerifiedRunCallback = Callable[[VerifiedLiveRun], Awaitable[None]]
-GrpoRunConsumer = Callable[[GrpoSlotReport, VerifiedLiveRun], Awaitable[None]]
+type GrpoRunConsumer = Callable[[GrpoSlotReport, VerifiedLiveRun, EpisodePreparation | None], Awaitable[bool]]
+type GrpoPreparationFactory = Callable[[str], AbstractContextManager[EpisodePreparation]]
+type GrpoReadyConsumer = Callable[[GrpoGroupPlan, CollectionResult], Awaitable[None]]
 
 
 class CollectionError(ValueError):
@@ -156,6 +170,7 @@ class _Prepared:
     publication: Publication
     binding: BoundActions
     snapshot: DecisionSnapshot
+    model_deck: ModelDeckProjection | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,6 +179,7 @@ class _Stop:
     failure: str | None = None
     boundary_known: bool = True
     diagnostic: JSONObject | None = None
+    native_archive_prefix: JSONObject | None = None
 
 
 def _identifier() -> str:
@@ -236,10 +252,11 @@ def _confirms_trial(action: CompleteAction, publication: Publication) -> bool:
 def _native_failure(frame: JSONObject) -> _Stop:
     detail = wire_string(frame.get("message")) or "native action failed"
     if frame.get("error_kind") == "rejection" and not any(
-        key in frame for key in ("steps", "disclosures", "execution_progress")
+        key in frame for key in ("steps", "disclosures", "execution_progress", "entity_continuity")
     ):
         return _Stop("rejected", detail)
-    return _Stop("interrupted", detail, False, as_object(frame.get("diagnostic")))
+    return _Stop("interrupted", detail, False, as_object(frame.get("diagnostic")),
+                 as_object(frame.get("native_archive_prefix")))
 
 
 def _prepare(
@@ -247,28 +264,19 @@ def _prepare(
     ref: DecisionRef,
     catalog: DefinitionCatalog,
     publication_id: str,
-    previous_model_deck: JSONValue = None,
+    previous_model_deck: ModelDeckProjection | None = None,
 ) -> _Prepared:
-    binding = BoundActions.bind(publication)
-    sections = project_sections(
-        publication, binding, canonical_card_parameters=catalog.canonical_card_parameters, model_view=True,
-        index_scene=publication.is_typed and (binding.space is None or binding.space.has_choice),
-        previous_model_deck=previous_model_deck,
+    snapshot, binding, deck = project_snapshot(
+        publication, ref, catalog.id, publication_id, catalog.canonical_card_parameters, previous_model_deck,
     )
-    scene_records = sections.scene_records
-    if scene_records is not None:
-        scene_records = publication.bind_prepared_scene(scene_records)
-    return _Prepared(publication, binding, DecisionSnapshot(
-        ref, publication.revision, catalog.id, publication_id, sections.canonical(), binding.space,
-        publication.card_ref_scope, publication.inventory_values_source, publication.power_values_source,
-        scene_records,
-    ))
+    return _Prepared(publication, binding, snapshot, deck)
 
 
 class _Projection:
     """Run independent publication bindings outside the native I/O loop."""
 
     def __init__(self, concurrency: int) -> None:
+        self.concurrency = concurrency
         self.slots = asyncio.Semaphore(concurrency) if concurrency else None
         self.active = 0
         self.peak_active = 0
@@ -276,7 +284,7 @@ class _Projection:
 
     async def prepare(
         self, publication: Publication, ref: DecisionRef, catalog: DefinitionCatalog, publication_id: str,
-        previous_model_deck: JSONValue = None,
+        previous_model_deck: ModelDeckProjection | None = None,
     ) -> tuple[_Prepared, float, float]:
         queued = perf_counter()
 
@@ -328,7 +336,8 @@ class _Rollout:
         self.native_decode_queue_ms = 0.0
         self.native_request_encode_ms = 0.0
         self.native_response_bytes = 0
-        self.native_model_timings: dict[str, float] = {}
+        self.native_public_columns_ms = 0.0
+        self.native_public_columns_timed_replies = 0
         self.direct_writes = 0
         self.advance_writes = 0
 
@@ -345,11 +354,10 @@ class _Rollout:
         self.native_request_encode_ms += trace.request_encode_ms
         self.native_response_bytes += trace.response_bytes
         if trace.native is not None:
-            for key in ("model_source_ms", "model_prepare_ms", "model_blob_pack_ms", "model_blob_append_ms",
-                        "model_new_assets", "model_new_blob_bytes"):
-                value = trace.native.get(key)
-                if isinstance(value, (int, float)) and not isinstance(value, bool):
-                    self.native_model_timings[key] = self.native_model_timings.get(key, 0.0) + value
+            columns_ms = trace.native.get("public_columns_ms")
+            if type(columns_ms) in (float, int):
+                self.native_public_columns_ms += columns_ms
+                self.native_public_columns_timed_replies += 1
         return reply
 
     async def _commit(
@@ -369,7 +377,7 @@ class _Rollout:
         outcome = _native_outcome(after)
         prepared, work, wait = await self.projection.prepare(
             after, DecisionRef(before.snapshot.ref.run_id, before.snapshot.ref.revision + 1),
-            self.catalog, before.snapshot.publication_id, get(before.snapshot.observation.get("player"), "deck"),
+            self.catalog, before.snapshot.publication_id, before.model_deck,
         )
         self.projection_work_ms += work
         self.projection_wait_ms += wait
@@ -377,7 +385,7 @@ class _Rollout:
         snapshot = self.writer.append(ArchiveTransition(
             before.snapshot, prepared.snapshot, action, _identifier(), sequence, self.identity.engine_sha256,
             progress=evidence.progress.milestones, disclosures=evidence.disclosures, behavior=behavior,
-            automatic_index=automatic_index, outcome_source=outcome,
+            automatic_index=automatic_index, continuity=evidence.continuity, outcome_source=outcome,
             disclosure_sources=evidence.disclosure_sources, disclosure_coverage=evidence.disclosure_coverage,
             collection_issues=evidence.collection_issues,
         ))
@@ -441,7 +449,7 @@ class _Rollout:
             return _native_failure(body)
         if isinstance(body, dict) and body.get("type") == "abandon_result":
             if (confirms_trial and body.get("outcome") == "abandoned"
-                    and not any(key in body for key in ("victory", "disclosures", "execution_progress"))):
+                    and not any(key in body for key in ("victory", "disclosures", "execution_progress", "entity_continuity"))):
                 return _Stop("abandoned")
             return _Stop("interrupted", "unverified native abandonment", False)
         if confirms_trial:
@@ -499,14 +507,17 @@ class _Rollout:
             if space.has_choice:
                 policy_start = perf_counter()
                 try:
-                    action, log_probability = await policy(input_, seed_for_revision(input_.decision.ref.revision))
+                    sample = await policy(input_, seed_for_revision(input_.decision.ref.revision))
+                    action = sample.action
                     if not isinstance(action, CompleteAction) or (
                         command := self.current.binding.route(action, self.current.publication.revision)
                     ) is None:
                         raise CollectionError("policy returned an action outside the current decision")
                     if self.identity.policy_id is None:
                         raise CollectionError("substantive decision lacks a behavior policy identity")
-                    behavior = ArchiveBehavior(self.identity.policy_id, log_probability)
+                    behavior = ArchiveBehavior(self.identity.policy_id, sample.log_probability, scene_keys=sample.scene_keys)
+                except PolicyRequestResourceError as error:
+                    return _Stop("policy_failure", str(error))
                 except PolicyResourceError:
                     raise
                 except Exception as error:  # The caller's policy is a failure boundary for this run.
@@ -525,7 +536,7 @@ class _Rollout:
         return _Stop("budget")
 
     def timings(self) -> JSONObject:
-        return {
+        timings: JSONObject = {
             "policy_wait_ms": self.policy_ms,
             "projection_work_ms": self.projection_work_ms,
             "projection_wait_ms": self.projection_wait_ms,
@@ -535,68 +546,108 @@ class _Rollout:
             "native_decode_queue_ms": self.native_decode_queue_ms,
             "native_request_encode_ms": self.native_request_encode_ms,
             "native_response_bytes": self.native_response_bytes,
-            **{f"native_{key}": value for key, value in self.native_model_timings.items()},
         }
+        if self.native_public_columns_timed_replies:
+            timings["native_public_columns_ms"] = self.native_public_columns_ms
+            timings["native_public_columns_timed_replies"] = self.native_public_columns_timed_replies
+        return timings
+
+
+@dataclass(slots=True)
+class _GrpoCapture:
+    output: Path
+    plan: GrpoGroupPlan
+    started: float
+    remaining: int
+    outcomes: list[tuple[GrpoSlotReport, TrajectoryResult] | None]
+    ready: asyncio.Event
+    retry_reasons: Counter[str]
+    last_capture: float = 0
+    preparation_ms: float = 0
+    qualification_ms: float = 0
+    admission_wait_ms: float = 0
+    queue_wait_ms: float = 0
+    peak_pending: int = 0
+    verified_runs: int = 0
+    verified_decisions: int = 0
+    retry_directory: Path | None = None
+
+    @classmethod
+    def create(cls, output: Path, plan: GrpoGroupPlan, started: float) -> Self:
+        return cls(output, plan, started, len(plan.slots), [None] * len(plan.slots), asyncio.Event(), Counter())
+
+    def finish_slot(self) -> None:
+        self.remaining -= 1
+        if self.remaining == 0:
+            self.ready.set()
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparationInput:
+    run: VerifiedLiveRun
+    reuse: AbstractContextManager[EpisodePreparation] | None
+
+
+@dataclass(slots=True)
+class _ScheduledSlot:
+    group: _GrpoCapture
+    episode: _Episode
+    slot: GrpoSlot
+    retried: bool = False
+    fallback: _PreparationInput | None = None
+    archived_fallback: JSONObject | None = None
 
 
 class _GrpoPreparation:
-    def __init__(self, plan: GrpoGroupPlan, consume: GrpoRunConsumer, captures: int, preparations: int) -> None:
-        self.plan = plan
+    def __init__(self, consume: GrpoRunConsumer, captures: int, preparations: int) -> None:
         self.consume = consume
         self.owner = asyncio.current_task()
-        self.reports: list[GrpoSlotReport | None] = [None] * len(plan.slots)
-        # An admitted slot holds its credit from native start through raw preparation.
+        # The slot keeps a credit across a retry and until its selected raw trajectory is prepared.
         self.credits = asyncio.BoundedSemaphore(captures + preparations)
-        self.queue = asyncio.Queue[tuple[GrpoSlotReport, VerifiedLiveRun, float]](maxsize=preparations)
-        self.verified_runs = 0
-        self.verified_decisions = 0
-        self.qualification_ms = 0.0
-        self.preparation_ms = 0.0
-        self.admission_wait_ms = 0.0
-        self.queue_wait_ms = 0.0
-        self.peak_pending = 0
-        self.last_capture = perf_counter()
+        self.queue = asyncio.Queue[
+            tuple[_GrpoCapture, GrpoSlotReport, _PreparationInput, _PreparationInput | None, float]
+        ](maxsize=preparations)
 
-    async def acquire(self) -> None:
+    async def acquire(self, group: _GrpoCapture) -> None:
         started = perf_counter()
         await self.credits.acquire()
-        self.admission_wait_ms += _milliseconds(started)
+        group.admission_wait_ms += _milliseconds(started)
 
-    async def offer(self, slot: GrpoSlot, result: TrajectoryResult) -> bool:
-        started = perf_counter()
-        self.last_capture = started
-        report, run = qualify_slot(self.plan, slot, result)
-        del result
-        self.qualification_ms += _milliseconds(started)
-        self.reports[slot.group_slot] = report
-        if run is None:
-            return False
-
-        decisions = len(run.policy_decisions)
+    async def offer(
+        self, group: _GrpoCapture, report: GrpoSlotReport, item: _PreparationInput,
+        fallback: _PreparationInput | None,
+    ) -> None:
         try:
-            await self.queue.put((report, run, perf_counter()))
+            await self.queue.put((group, report, item, fallback, perf_counter()))
         except asyncio.CancelledError as error:
             # A cancelled Queue.put frame still owns its submitted item.
             clear_frames(error.__traceback__)
             raise
         finally:
-            del run
-        self.peak_pending = max(self.peak_pending, self.queue.qsize())
-        self.verified_runs += 1
-        self.verified_decisions += decisions
-        return True
+            del item, fallback
+        group.peak_pending = max(group.peak_pending, self.queue.qsize())
+
+    async def _consume(self, report: GrpoSlotReport, item: _PreparationInput) -> bool:
+        with item.reuse if item.reuse is not None else nullcontext() as reuse:
+            return await self.consume(report, item.run, reuse)
 
     async def prepare(self) -> None:
         while True:
             try:
-                report, run, queued = await self.queue.get()
+                group, report, item, fallback, queued = await self.queue.get()
             except asyncio.QueueShutDown:
                 return
-            self.queue_wait_ms += _milliseconds(queued)
+            group.queue_wait_ms += _milliseconds(queued)
             started = perf_counter()
             failure = None
             try:
-                await self.consume(report, run)
+                accepted = await self._consume(report, item)
+                if not accepted and fallback is not None:
+                    item, fallback = fallback, None
+                    accepted = await self._consume(report, item)
+                if accepted:
+                    group.verified_runs += 1
+                    group.verified_decisions += len(item.run.policy_decisions)
             except asyncio.CancelledError as error:
                 if self.owner is None or self.owner.cancelling():
                     raise
@@ -606,19 +657,84 @@ class _GrpoPreparation:
                 failure = f"GRPO preparation failed for slot {report.slot.group_slot}: {error}"
                 clear_frames(error.__traceback__)
             finally:
-                self.preparation_ms += _milliseconds(started)
-                del run
+                group.preparation_ms += _milliseconds(started)
+                del item, fallback
             if failure is not None:
                 raise CollectionError(failure)
             self.credits.release()
+            group.finish_slot()
 
-    def finish(self) -> tuple[tuple[GrpoSlotReport, ...], StreamedGrpoGroup | None]:
-        reports = tuple(report for report in self.reports if report is not None)
-        scores = qualified_scores(self.plan, reports)
-        group = None
-        if scores is not None:
-            group = StreamedGrpoGroup(self.plan.plan_id, tuple(slot.run_id for slot in self.plan.slots), scores)
-        return reports, group
+
+def _qualification_failure(report: GrpoSlotReport) -> str:
+    reason = report.failure_code
+    assert reason is not None
+    return report.stop if reason == "collection_failure" and report.stop != "terminal" else reason
+
+
+def _collection_manifest(
+    lanes: Sequence[Sequence[TrajectoryResult]], seeds: Sequence[str], *, began: float,
+    rollout_concurrency: int, projection: _Projection, decision_budget: int, policy_id: str,
+    rng_mode: str, catalog_id: str, verified_runs: int, verified_decisions: int,
+) -> JSONObject:
+    flat = [result.summary for lane in lanes for result in lane]
+    counts: Counter[str] = Counter()
+    timings: dict[str, float] = {}
+    for row in flat:
+        if isinstance(raw := row.get("counts"), dict):
+            counts.update({key: value for key, value in raw.items() if type(value) is int})
+        if isinstance(raw := row.get("timings"), dict):
+            for key, value in raw.items():
+                if type(value) in (int, float):
+                    timings[key] = timings.get(key, 0.0) + value
+    failed = sum(row.get("failed") is True for row in flat)
+    reported = sum(row.get("summary_missing") is False for row in flat)
+    wall = _milliseconds(began)
+    return {
+        "type": "online_group_summary", "failed": bool(failed), "requested_lanes": len(lanes),
+        "rollout_concurrency": rollout_concurrency, "seed": seeds[0], "seeds": list(seeds),
+        "rng_mode": rng_mode, "rng_implementation": NATIVE_RNG_IMPLEMENTATION,
+        "per_lane_submission_cap": decision_budget, "planned_episodes": len(flat), "reported_episodes": reported,
+        "failed_episodes": failed, "episodes_without_summary": len(flat) - reported,
+        "cold_processes_ready": sum(row.get("cold_process_ready") is True for row in flat),
+        "reused_starts": sum(row.get("reuse_started") is True for row in flat),
+        "warm_start_failures": sum("warm_start_failure" in row for row in flat),
+        "cold_fallback_starts": sum(
+            "warm_start_failure" in row and row.get("cold_start_completed") is True for row in flat
+        ),
+        "unknown_native_outcomes": sum(row.get("unknown_native_outcome") is True for row in flat),
+        "counts": dict(counts), "wall_ms": wall,
+        "timings": {
+            **timings, "projection_configured_concurrency": projection.concurrency,
+            "projection_peak_in_flight": projection.peak_active, "projection_calls": projection.calls,
+        },
+        "trusted_substantive_decisions_per_second": 1000 * counts["substantive"] / wall if wall else 0,
+        "model": {"policy_id": policy_id, "history_schema": HISTORY_SCHEMA},
+        "verified_training_target": ArchiveScoreTarget.VICTORY_BINARY.value,
+        "verified_training_eligible_runs": verified_runs,
+        "verified_training_eligible_decisions": verified_decisions,
+        "catalog": {"id": catalog_id},
+        "lanes": [
+            lane[0].summary if len(lane) == 1 else {
+                "lane": index + 1, "episodes": [result.summary for result in lane],
+            }
+            for index, lane in enumerate(lanes)
+        ],
+    }
+
+
+def _collection_output(output: Path, catalog: DefinitionCatalog, *, in_memory: bool) -> None:
+    output.mkdir(parents=True, exist_ok=True)
+    if any(output.iterdir()):
+        raise CollectionError(f"collection output must be empty: {output}")
+    if not in_memory:
+        _write_json(output / CATALOG_FILENAME, catalog.record)
+
+
+def _archive_manifest(output: Path, catalog: DefinitionCatalog, manifest: JSONObject) -> None:
+    manifest["catalog"] = {
+        "id": catalog.id, "file": CATALOG_FILENAME, "bytes": (output / CATALOG_FILENAME).stat().st_size,
+    }
+    manifest["assets"] = {"file": ASSETS_FILENAME, "bytes": (output / ASSETS_FILENAME).stat().st_size}
 
 
 class LiveCollector:
@@ -631,16 +747,6 @@ class LiveCollector:
         self._catalog: DefinitionCatalog | None = None
         self._runtime: RuntimeIdentity | None = None
         self._catalog_lock = asyncio.Lock()
-        self._model_plan: preparation_pb.EncodingPlan | None = None
-
-    async def prepare_model_columns(self, vocabulary: EntityVocabulary) -> None:
-        catalog = await self.load_catalog()
-        if vocabulary.definition_catalog_id != catalog.id:
-            raise CollectionError("Source model vocabulary differs from the definition catalog")
-        plan = encoding_plan(vocabulary, canonical_card_parameters=catalog.canonical_card_parameters)
-        if self._model_plan is not None and self._model_plan.plan_id != plan.plan_id:
-            raise CollectionError("Collector already uses another source model encoding plan")
-        self._model_plan = plan
 
     async def __aenter__(self) -> Self:
         return self
@@ -759,8 +865,12 @@ class LiveCollector:
         try:
             initial_session = lease.session
             row["cold_process_ready"] = initial_session.is_primed
-            started = (await lease.start_run(episode.seed) if self._model_plan is None else
-                       await lease.start_run(episode.seed, encoding_plan=self._model_plan))
+            native_file = (
+                Path(episode.filename).with_suffix(".public.pb").name
+                if assets is not None and initial_session.ready.get("native_public_archive") is True else None
+            )
+            started = (await lease.start_run(episode.seed, native_archive=output / native_file)
+                       if native_file is not None else await lease.start_run(episode.seed))
             session = lease.session
             row.update(reuse_started=started.reused, cold_start_completed=not started.reused)
             if lease.warm_start_failure is not None:
@@ -802,7 +912,7 @@ class LiveCollector:
             else:
                 writer = ArchiveWriter(
                     output / episode.filename, assets, identity, initial.snapshot, catalog=catalog.record, bootstrap=bootstrap,
-                    validated_execution=True, debug_validation=debug_validation,
+                    validated_execution=True, debug_validation=debug_validation, native_file=native_file,
                 )
             writer.record_collection_issues(initial.publication.collection_issues)
             rollout = _Rollout(session, writer, initial, catalog, identity, projection, debug_validation=debug_validation)
@@ -830,6 +940,26 @@ class LiveCollector:
                     stop = replace(stop, failure=str(error))
                     row["worker_retirement_reason"] = "runtime_changed"
             row["last_native_boundary_known"] = stop.boundary_known
+            native_archive: JSONObject | None = None
+            if native_file is not None:
+                assert isinstance(writer, ArchiveWriter)
+                try:
+                    sealed = (parse_native_archive_seal(stop.native_archive_prefix)
+                              if stop.native_archive_prefix is not None else await session.seal_public_archive()
+                              if session.is_running else None)
+                    if sealed is not None:
+                        row["native_archive_write_ms"] = sealed["write_ms"]
+                        if writer.matches_native_prefix(sealed["frame_count"], sealed["last_revision"]):
+                            native_archive = {"file": native_file, **{
+                                field: sealed[field] for field in ("byte_count", "frame_count", "prefix_sha256")
+                            }}
+                        else:
+                            raise EngineError("native archive extends beyond committed execution")
+                    if native_archive is None and stop.reason == "terminal":
+                        raise EngineError("terminal capture has no bound native archive")
+                except EngineError as error:
+                    stop = replace(stop, reason="interrupted", failure=stop.failure or str(error))
+                    runtime_is_current = False
             scope = wire_string(session.ready.get("run_progress_scope"))
             can_reuse = runtime_is_current and session.can_reuse
             close_start = perf_counter()
@@ -846,7 +976,8 @@ class LiveCollector:
                 row["exit"] = await session.close()
                 row["worker_disposition"] = "cooperative"
             row["close_wall_ms"] = 0.0 if can_reuse else _milliseconds(close_start)
-            trajectory = writer.finalize(
+            finalize = partial(writer.finalize, native_archive=native_archive) if isinstance(writer, ArchiveWriter) else writer.finalize
+            trajectory = finalize(
                 stop.reason, producer=session.runtime.producer, failure=stop.failure, run_progress_scope=scope,
                 exit=row.get("exit"), process_retained=can_reuse,
             )
@@ -872,6 +1003,9 @@ class LiveCollector:
             if writer is not None:
                 writer.close()
             row["wall_ms"] = _milliseconds(began)
+            if debug_validation:
+                row["actor_started_monotonic_seconds"] = began
+                row["actor_finished_monotonic_seconds"] = perf_counter()
             await lease.release(reuse=retained)
 
     async def collect(
@@ -903,200 +1037,283 @@ class LiveCollector:
             raise CollectionError("collection expects either a group size or a precommitted group plan")
         if (group_size is not None or group_plan is not None) and len(seeds) != 1:
             raise CollectionError("a GRPO group needs one common effective start seed")
-        if group_plan is not None and (
-            group_plan.start.rng_mode != self.options.rng_mode
-            or group_plan.start.rng_implementation != NATIVE_RNG_IMPLEMENTATION
-        ):
-            raise CollectionError("collection RNG mode or implementation differs from the GRPO plan")
         if consume_grpo_run is not None and (
             (group_size is None and group_plan is None) or not in_memory or on_verified_run is not None
-            or type(preparation_concurrency) is not int or preparation_concurrency <= 0
         ):
-            raise CollectionError("streamed preparation requires a memory GRPO group and positive consumer concurrency")
-        began = perf_counter()
-        catalog = await self.load_catalog()
+            raise CollectionError("streamed preparation requires a memory GRPO group")
         if group_size is not None:
             group_plan = await self.prepare_grpo(
                 seeds[0], group_size, policy_id=policy_id, policy_seed=policy_seed, score_target=score_target,
             )
-        if group_plan is not None and (group_plan.catalog_id != catalog.id or group_plan.policy_id != policy_id):
-            raise CollectionError("collection catalog or policy differs from the GRPO plan")
-        if rollout_concurrency is not None and (type(rollout_concurrency) is not int or rollout_concurrency <= 0):
-            raise CollectionError("rollout concurrency must be a positive integer")
-        rollout_concurrency = min(rollout_concurrency or self.concurrency, self.concurrency)
-        if projection_concurrency is None:
-            projection_concurrency = 0
-        if type(projection_concurrency) is not int or projection_concurrency < 0:
-            raise CollectionError("projection concurrency must be a nonnegative integer")
-        projection = _Projection(projection_concurrency)
         if group_plan is not None:
-            episodes = [[_Episode(slot.group_slot + 1, 1, seeds[0], 1, slot)] for slot in group_plan.slots]
-        else:
-            episodes = [
-                [_Episode(lane + 1, index + 1, seed, len(seeds)) for index, seed in enumerate(seeds)]
-                for lane in range(self.concurrency)
-            ]
-        capture_workers = min(rollout_concurrency, len(episodes))
-        preparation_workers = min(preparation_concurrency, len(episodes)) if consume_grpo_run is not None else 0
-        preparation = (
-            _GrpoPreparation(group_plan, consume_grpo_run, capture_workers, preparation_workers)
-            if group_plan is not None and consume_grpo_run is not None else None
-        )
-        output.mkdir(parents=True, exist_ok=True)
-        if any(output.iterdir()):
-            raise CollectionError(f"collection output must be empty: {output}")
-        # Each disk run refers to one authoritative catalog and asset ledger.
-        if not in_memory:
-            _write_json(output / CATALOG_FILENAME, catalog.record)
-        if group_plan is not None:
-            _write_json(output / "grpo-plan.json", group_plan.to_json())
-        results: list[list[TrajectoryResult]] = [[] for _ in episodes]
-        lanes = iter(enumerate(episodes))
+            result, = await self.collect_round(
+                ((output, group_plan),), decision_budget=decision_budget, policy_id=policy_id, choose=policy,
+                rollout_concurrency=rollout_concurrency, projection_concurrency=projection_concurrency,
+                consume_grpo_run=consume_grpo_run, preparation_concurrency=preparation_concurrency,
+                debug_validation=debug_validation, in_memory=in_memory, on_verified_run=on_verified_run,
+            )
+            return result
+
+        began = perf_counter()
+        catalog = await self.load_catalog()
+        concurrency, projection = self._collection_workers(rollout_concurrency, projection_concurrency)
+        _collection_output(output, catalog, in_memory=in_memory)
+        results: list[list[TrajectoryResult]] = [[] for _ in range(self.concurrency)]
+        lanes = iter(enumerate(results, 1))
 
         with nullcontext() if in_memory else ArchiveAssets.open(output / ASSETS_FILENAME) as assets:
             async def capture() -> None:
-                for index, lane in lanes:
-                    for episode in lane:
-                        handed_off = False
-                        if preparation is not None:
-                            await preparation.acquire()
-                        try:
-                            result = await self._episode(
-                                output, episode, catalog, decision_budget, policy_id, policy,
-                                policy_seed, group_plan, assets, projection, debug_validation=debug_validation,
-                            )
-                            if preparation is None:
-                                results[index].append(result)
-                                if result.run is not None and on_verified_run is not None:
-                                    await on_verified_run(result.run)
-                            else:
-                                if episode.slot is None:
-                                    raise CollectionError("streamed preparation lacks an original slot")
-                                results[index].append(TrajectoryResult(result.summary, None))
-                                try:
-                                    handed_off = await preparation.offer(episode.slot, result)
-                                finally:
-                                    del result
-                        finally:
-                            if preparation is not None and not handed_off:
-                                preparation.credits.release()
+                for lane, outcomes in lanes:
+                    for number, seed in enumerate(seeds, 1):
+                        result = await self._episode(
+                            output, _Episode(lane, number, seed, len(seeds)), catalog, decision_budget,
+                            policy_id, policy, policy_seed, None, assets, projection, debug_validation=debug_validation,
+                        )
+                        outcomes.append(result)
+                        if result.run is not None and on_verified_run is not None:
+                            await on_verified_run(result.run)
 
-            preparation_failure = None
+            try:
+                async with asyncio.TaskGroup() as tasks:
+                    for _ in range(concurrency):
+                        tasks.create_task(capture())
+            except ExceptionGroup as errors:
+                if all(isinstance(error, PolicyResourceError) for error in errors.exceptions):
+                    raise errors.exceptions[0] from errors
+                raise
+
+        runs = tuple(result.run for lane in results for result in lane if result.run is not None)
+        manifest = _collection_manifest(
+            results, seeds, began=began, rollout_concurrency=concurrency, projection=projection,
+            decision_budget=decision_budget, policy_id=policy_id, rng_mode=self.options.rng_mode, catalog_id=catalog.id,
+            verified_runs=len(runs), verified_decisions=sum(len(run.policy_decisions) for run in runs),
+        )
+        if not in_memory:
+            _archive_manifest(output, catalog, manifest)
+        _write_json(output / "summary.json", manifest)
+        return CollectionResult(manifest, runs, None)
+
+    def _collection_workers(
+        self, rollout_concurrency: int | None, projection_concurrency: int | None,
+    ) -> tuple[int, _Projection]:
+        if rollout_concurrency is not None and (type(rollout_concurrency) is not int or rollout_concurrency <= 0):
+            raise CollectionError("rollout concurrency must be a positive integer")
+        if projection_concurrency is not None and (type(projection_concurrency) is not int or projection_concurrency < 0):
+            raise CollectionError("projection concurrency must be a nonnegative integer")
+        return min(rollout_concurrency or self.concurrency, self.concurrency), _Projection(projection_concurrency or 0)
+
+    async def collect_round(
+        self, outputs_and_plans: Sequence[tuple[Path, GrpoGroupPlan]], *,
+        decision_budget: int, policy_id: str, choose: PolicyChoice,
+        rollout_concurrency: int | None = None, projection_concurrency: int | None = None,
+        consume_grpo_run: GrpoRunConsumer | None = None, preparation_concurrency: int = 1,
+        detach_preparation: GrpoPreparationFactory | None = None, on_group_ready: GrpoReadyConsumer | None = None,
+        on_producer_count: Callable[[int], None] | None = None, debug_validation: bool = False,
+        in_memory: bool = True, on_verified_run: VerifiedRunCallback | None = None,
+    ) -> tuple[CollectionResult, ...]:
+        """Share actors across frozen plans and hand off each group after its selected preparation.
+
+        A consumer returns whether the trajectory supplies the slot's training data.
+        For a missing slot, a false result permits the earlier auxiliary candidate.
+        """
+        if not outputs_and_plans or type(decision_budget) is not int or decision_budget <= 0:
+            raise CollectionError("a GRPO round needs precommitted plans and a positive decision budget")
+        if consume_grpo_run is not None and (
+            not in_memory or on_verified_run is not None
+            or type(preparation_concurrency) is not int or preparation_concurrency <= 0
+        ):
+            raise CollectionError("streamed preparation requires memory capture and positive consumer concurrency")
+        run_ids = {slot.run_id for _, plan in outputs_and_plans for slot in plan.slots}
+        if len(run_ids) != sum(len(plan.slots) for _, plan in outputs_and_plans):
+            raise CollectionError("precommitted GRPO slots must have distinct run identities across the round")
+        catalog = await self.load_catalog()
+        for _, plan in outputs_and_plans:
+            if (plan.start.rng_mode != self.options.rng_mode
+                    or plan.start.rng_implementation != NATIVE_RNG_IMPLEMENTATION):
+                raise CollectionError("collection RNG mode or implementation differs from the GRPO plan")
+            if plan.catalog_id != catalog.id or plan.policy_id != policy_id:
+                raise CollectionError("collection catalog or policy differs from the GRPO plan")
+        concurrency, projection = self._collection_workers(rollout_concurrency, projection_concurrency)
+
+        began = perf_counter()
+        groups = [_GrpoCapture.create(output, plan, began) for output, plan in outputs_and_plans]
+        pending_slots = deque(
+            _ScheduledSlot(group, _Episode(slot.group_slot + 1, 1, group.plan.start.seed, 1, slot), slot)
+            for group in groups for slot in group.plan.slots
+        )
+        producers = capture_workers = min(concurrency, len(pending_slots))
+        preparation_workers = min(preparation_concurrency, len(pending_slots)) if consume_grpo_run is not None else 0
+        preparation = _GrpoPreparation(consume_grpo_run, capture_workers, preparation_workers) if consume_grpo_run else None
+
+        with ExitStack() as resources:
+            archives: dict[str, ArchiveAssets] = {}
+            for group in groups:
+                _collection_output(group.output, catalog, in_memory=in_memory)
+                _write_json(group.output / "grpo-plan.json", group.plan.to_json())
+                if not in_memory:
+                    archives[group.plan.plan_id] = resources.enter_context(ArchiveAssets.open(group.output / ASSETS_FILENAME))
+
+            async def capture() -> None:
+                nonlocal producers
+                try:
+                    while pending_slots:
+                        scheduled = pending_slots.popleft()
+                        group, episode, slot = scheduled.group, scheduled.episode, scheduled.slot
+                        if preparation is not None and not scheduled.retried:
+                            await preparation.acquire(group)
+                        destination = group.output
+                        if not in_memory and scheduled.retried:
+                            if group.retry_directory is None:
+                                group.retry_directory = Path(resources.enter_context(
+                                    TemporaryDirectory(prefix=".grpo-retry-", dir=group.output),
+                                ))
+                            destination = group.retry_directory
+                        result = await self._episode(
+                            destination, episode, catalog, decision_budget, policy_id, choose, 0, group.plan,
+                            archives.get(group.plan.plan_id), projection, debug_validation=debug_validation,
+                        )
+                        started = perf_counter()
+                        report, run = qualify_slot(group.plan, slot, result)
+                        group.qualification_ms += _milliseconds(started)
+                        # The next attempt may immediately reuse the persistent run ID.
+                        reuse = detach_preparation(slot.run_id) if detach_preparation is not None else None
+                        current = _PreparationInput(run, reuse) if run is not None else None
+                        del run, reuse
+                        if report.score is None and not scheduled.retried:
+                            scheduled.retried = True
+                            scheduled.fallback = current
+                            group.retry_reasons[_qualification_failure(report)] += 1
+                            if not in_memory and current is not None:
+                                scheduled.archived_fallback = result.summary
+                            # A retry keeps its credit and only the latest independent auxiliary candidate.
+                            pending_slots.appendleft(scheduled)
+                            del result, current, scheduled
+                            continue
+                        group.last_capture = started
+                        selected = current if current is not None else scheduled.fallback
+                        fallback = scheduled.fallback if report.score is None and current is not None else None
+                        scheduled.fallback = None
+                        summary = result.summary
+                        if destination != group.output:
+                            retried_file = destination / episode.filename
+                            original_file = group.output / episode.filename
+                            retried_native = retried_file.with_suffix(".public.pb")
+                            original_native = original_file.with_suffix(".public.pb")
+                            if current is None and scheduled.archived_fallback is not None:
+                                summary = scheduled.archived_fallback
+                                retried_file.unlink(missing_ok=True)
+                                retried_native.unlink(missing_ok=True)
+                            elif retried_file.exists() or "native_archive" in summary:
+                                if retried_native.exists() or "native_archive" in summary:
+                                    retried_native.replace(original_native)
+                                else:
+                                    original_native.unlink(missing_ok=True)
+                                retried_file.replace(original_file)
+                            else:
+                                original_file.unlink(missing_ok=True)
+                                original_native.unlink(missing_ok=True)
+                        group.outcomes[slot.group_slot] = (report, TrajectoryResult(
+                            summary, selected.run if selected is not None and preparation is None else None,
+                        ))
+                        del result, current
+                        try:
+                            if selected is not None and preparation is not None:
+                                await preparation.offer(group, report, selected, fallback)
+                            else:
+                                if preparation is not None:
+                                    preparation.credits.release()
+                                if selected is not None and on_verified_run is not None:
+                                    await on_verified_run(selected.run)
+                                group.finish_slot()
+                        finally:
+                            del selected, fallback
+                finally:
+                    producers -= 1
+                    if on_producer_count is not None:
+                        on_producer_count(producers)
+
+            async def publish(group: _GrpoCapture) -> CollectionResult:
+                await group.ready.wait()
+                outcomes = tuple(outcome for outcome in group.outcomes if outcome is not None)
+                reports = tuple(report for report, _ in outcomes)
+                scores = qualified_scores(group.plan, reports)
+                runs = tuple(result.run for _, result in outcomes if result.run is not None)
+                result_group: GrpoGroup | None = None
+                streamed_group: StreamedGrpoGroup | None = None
+                if scores is not None:
+                    if preparation is not None:
+                        ids = tuple(report.slot.run_id for report in reports if report.score is not None)
+                        streamed_group = StreamedGrpoGroup(group.plan.plan_id, ids, scores)
+                    else:
+                        members = tuple(result.run for report, result in outcomes if report.score is not None
+                                        and result.run is not None)
+                        result_group = GrpoGroup(group.plan.plan_id, members, scores)
+                manifest_group = streamed_group or result_group
+                manifest = _collection_manifest(
+                    tuple((result,) for _, result in outcomes), (group.plan.start.seed,), began=group.started,
+                    rollout_concurrency=capture_workers, projection=projection, decision_budget=decision_budget,
+                    policy_id=policy_id, rng_mode=self.options.rng_mode, catalog_id=catalog.id,
+                    verified_runs=group.verified_runs if preparation is not None else len(runs),
+                    verified_decisions=(group.verified_decisions if preparation is not None
+                                        else sum(len(run.policy_decisions) for run in runs)),
+                )
+                if debug_validation:
+                    manifest["public_column_residency"] = public_column_residency()
+                failures = Counter(_qualification_failure(report) for report in reports if report.failure_code is not None)
+                valid = sum(report.score is not None for report in reports)
+                manifest["grpo"] = {
+                    "plan_file": "grpo-plan.json", "plan_id": group.plan.plan_id,
+                    "score_target": group.plan.score_target.value, "group_complete": valid == len(reports),
+                    "attempted_groups": 1, "complete_groups": int(valid == len(reports)),
+                    "planned_slots": len(reports), "valid_slots": valid, "missing_slots": len(reports) - valid,
+                    "retried_slots": group.retry_reasons.total(), "retry_reasons": dict(group.retry_reasons),
+                    "failures": dict(failures),
+                    "victories": sum(report.outcome is not None and report.outcome.result == "victory" for report in reports),
+                    "defeats": sum(report.outcome is not None and report.outcome.result == "defeat" for report in reports),
+                    "group": manifest_group.to_json() if manifest_group is not None else None,
+                    "slots": [report.to_json() for report in reports],
+                }
+                if preparation is not None:
+                    manifest["grpo_pipeline"] = {
+                        "preparation_concurrency": preparation_workers, "peak_pending_runs": group.peak_pending,
+                        "capture_wall_ms": (group.last_capture - group.started) * 1000,
+                        "capture_admission_wait_ms": group.admission_wait_ms, "qualification_ms": group.qualification_ms,
+                        "preparation_queue_wait_ms": group.queue_wait_ms, "preparation_ms": group.preparation_ms,
+                        "preparation_tail_ms": _milliseconds(group.last_capture),
+                    }
+                if not in_memory:
+                    _archive_manifest(group.output, catalog, manifest)
+                _write_json(group.output / "summary.json", manifest)
+                collection = CollectionResult(manifest, runs, result_group, streamed_group, reports)
+                if on_group_ready is not None:
+                    await on_group_ready(group.plan, collection)
+                return collection
+
+            if on_producer_count is not None:
+                on_producer_count(producers)
             try:
                 async with asyncio.TaskGroup() as tasks:
                     if preparation is not None:
                         for _ in range(preparation_workers):
                             tasks.create_task(preparation.prepare())
+                    publications = [tasks.create_task(publish(group)) for group in groups]
                     captures = [tasks.create_task(capture()) for _ in range(capture_workers)]
                     for worker in captures:
                         await worker
                     if preparation is not None:
                         preparation.queue.shutdown()
             except ExceptionGroup as errors:
-                if all(isinstance(error, PolicyResourceError) for error in errors.exceptions):
-                    raise errors.exceptions[0] from errors
-                if (preparation is None or len(errors.exceptions) != 1
-                        or not isinstance(errors.exceptions[0], CollectionError)):
+                if len(errors.exceptions) == 1 or all(isinstance(error, PolicyResourceError) for error in errors.exceptions):
+                    failure = errors.exceptions[0]
+                else:
                     raise
-                preparation_failure = errors.exceptions[0]
+            else:
+                return tuple(task.result() for task in publications)
             finally:
+                pending_slots.clear()
                 if preparation is not None:
                     preparation.queue.shutdown(immediate=True)
-            if preparation_failure is not None:
-                raise preparation_failure
-
-        preparation_tail_ms = _milliseconds(preparation.last_capture) if preparation is not None else 0
-        flat = [result for lane in results for result in lane]
-        streamed_group = None
-        if preparation is not None:
-            slot_reports, streamed_group = preparation.finish()
-            runs: tuple[VerifiedLiveRun, ...] = ()
-            group = None
-            verified_runs = preparation.verified_runs
-            verified_decisions = preparation.verified_decisions
-        else:
-            qualification = qualify_group(group_plan, flat) if group_plan is not None else None
-            slot_reports = qualification.slots if qualification is not None else ()
-            runs = qualification.complete_runs if qualification is not None else tuple(
-                result.run for result in flat if result.run is not None
-            )
-            group = qualification.group if qualification is not None else None
-            verified_runs = len(runs)
-            verified_decisions = sum(len(run.policy_decisions) for run in runs)
-        manifest_group = streamed_group if streamed_group is not None else group
-        counts: Counter[str] = Counter()
-        timings: dict[str, float] = {}
-        for result in flat:
-            if isinstance(raw := result.summary.get("counts"), dict):
-                counts.update({key: value for key, value in raw.items() if type(value) is int})
-            if isinstance(raw := result.summary.get("timings"), dict):
-                for key, value in raw.items():
-                    if type(value) in (int, float):
-                        timings[key] = timings.get(key, 0.0) + value
-        failed = sum(result.summary.get("failed") is True for result in flat)
-        reported = sum(result.summary.get("summary_missing") is False for result in flat)
-        wall = _milliseconds(began)
-        manifest: JSONObject = {
-            "type": "online_group_summary", "failed": bool(failed), "requested_lanes": len(episodes),
-            "rollout_concurrency": rollout_concurrency, "seed": seeds[0], "seeds": list(seeds),
-            "rng_mode": self.options.rng_mode, "rng_implementation": NATIVE_RNG_IMPLEMENTATION,
-            "per_lane_submission_cap": decision_budget, "planned_episodes": len(flat), "reported_episodes": reported,
-            "failed_episodes": failed, "episodes_without_summary": len(flat) - reported,
-            "cold_processes_ready": sum(result.summary.get("cold_process_ready") is True for result in flat),
-            "reused_starts": sum(result.summary.get("reuse_started") is True for result in flat),
-            "warm_start_failures": sum("warm_start_failure" in result.summary for result in flat),
-            "cold_fallback_starts": sum(
-                "warm_start_failure" in result.summary and result.summary.get("cold_start_completed") is True
-                for result in flat
-            ),
-            "unknown_native_outcomes": sum(result.summary.get("unknown_native_outcome") is True for result in flat),
-            "counts": dict(counts), "wall_ms": wall,
-            "timings": {
-                **timings, "projection_configured_concurrency": projection_concurrency,
-                "projection_peak_in_flight": projection.peak_active, "projection_calls": projection.calls,
-            },
-            "trusted_substantive_decisions_per_second": 1000 * counts["substantive"] / wall if wall else 0,
-            "model": {"policy_id": policy_id, "history_schema": HISTORY_SCHEMA},
-            "verified_training_target": ArchiveScoreTarget.VICTORY_BINARY.value,
-            "verified_training_eligible_runs": verified_runs,
-            "verified_training_eligible_decisions": verified_decisions,
-            "catalog": {"id": catalog.id},
-            "lanes": [
-                lane[0].summary if len(lane) == 1 else {
-                    "lane": index + 1, "episodes": [result.summary for result in lane],
-                }
-                for index, lane in enumerate(results)
-            ],
-        }
-        if group_plan is not None:
-            failures = Counter(
-                slot.stop if slot.failure_code == "collection_failure" and slot.stop != "terminal" else slot.failure_code
-                for slot in slot_reports if slot.failure_code is not None
-            )
-            manifest["grpo"] = {
-                "plan_file": "grpo-plan.json", "group_complete": manifest_group is not None,
-                "attempted_groups": 1, "complete_groups": int(manifest_group is not None), "plan_id": group_plan.plan_id,
-                "score_target": group_plan.score_target.value, "failures": dict(failures),
-                "victories": sum(slot.outcome is not None and slot.outcome.result == "victory" for slot in slot_reports),
-                "defeats": sum(slot.outcome is not None and slot.outcome.result == "defeat" for slot in slot_reports),
-                "group": manifest_group.to_json() if manifest_group is not None else None,
-                "slots": [slot.to_json() for slot in slot_reports],
-            }
-        if preparation is not None:
-            manifest["grpo_pipeline"] = {
-                "preparation_concurrency": preparation_workers, "peak_pending_runs": preparation.peak_pending,
-                "capture_wall_ms": (preparation.last_capture - began) * 1000,
-                "capture_admission_wait_ms": preparation.admission_wait_ms, "qualification_ms": preparation.qualification_ms,
-                "preparation_queue_wait_ms": preparation.queue_wait_ms, "preparation_ms": preparation.preparation_ms,
-                "preparation_tail_ms": preparation_tail_ms,
-            }
-        if not in_memory:
-            manifest["catalog"] = {
-                "id": catalog.id, "file": CATALOG_FILENAME, "bytes": (output / CATALOG_FILENAME).stat().st_size,
-            }
-            manifest["assets"] = {"file": ASSETS_FILENAME, "bytes": (output / ASSETS_FILENAME).stat().st_size}
-        _write_json(output / "summary.json", manifest)
-        return CollectionResult(manifest, runs, group, streamed_group, slot_reports)
+            raise failure
 
 
 async def collect_diagnostic(

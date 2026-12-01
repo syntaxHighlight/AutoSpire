@@ -9,6 +9,7 @@ from mlx.utils import tree_flatten
 from autospire.mlx_model.history import HistoryTransformer, RecurrentPrefix
 from autospire.mlx_model.scene import (
     ActionDecoderTransformer,
+    SceneExecution,
     SceneForwardInput,
     SceneTransformer,
 )
@@ -39,6 +40,32 @@ def _equal(actual: mx.array, expected: mx.array, *, atol: float = 1e-5) -> None:
         np.asarray(actual.astype(mx.float32)), np.asarray(expected.astype(mx.float32)),
         atol=atol, rtol=atol,
     )
+
+
+@pytest.mark.parametrize(("precision", "execution"), [
+    ("float32", "eager"), ("bfloat16", "eager"), ("bfloat16", "compiled"),
+])
+def test_scene_uses_packed_swiglu_projections(precision: str, execution: SceneExecution) -> None:
+    model = SceneTransformer(width=16, heads=2, layers=1, feed_forward_width=2, precision=precision)
+    block = model.layers.blocks[0]
+    assert block.feed_forward_in.weight.shape == (4, 16)
+    assert block.feed_forward_out.weight.shape == (16, 2)
+    block.self_attention.out_proj.weight = mx.zeros((16, 16))
+    block.feed_forward_in.weight = mx.zeros((4, 16))
+    block.feed_forward_in.bias = mx.array([1.0, 0.0, 3.0, 9.0])
+    block.feed_forward_out.weight = mx.eye(16)[:, :2]
+    block.feed_forward_out.bias = mx.zeros((16,))
+    model.segment_embeddings = mx.zeros((3, 16))
+    scene = _tokens(3, seed=17)
+    history = mx.zeros((0, 16))
+
+    (encoded, _), = model.forward([SceneForwardInput(scene, history)], execution=execution)
+
+    # The first unit contributes 3 * sigmoid(1), and the zero gate disables the other unit.
+    expected = model.layers.final_norm(scene.at[:, 0].add(2.1931757))
+    _equal(encoded, expected, atol=0.015625 if precision == "bfloat16" else 1e-5)
+    if execution == "compiled":
+        assert model.numeric_metrics.forward_traces == 1
 
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
@@ -202,29 +229,3 @@ def test_action_decoder_does_not_observe_future_prefix_positions() -> None:
     action, scene = _tokens(7, seed=1), _tokens(4, seed=2)
     _equal(model(action, scene)[:3], model(action[:3], scene))
     assert not mx.array_equal(model(action, scene), model(action, _tokens(4, seed=3))).item()
-
-
-def test_reference_weight_names_use_public_mlx_parameter_keys() -> None:
-    assert swift_backbone_weight_name("actionDecoder.layers.blocks.0.memoryAttention.queryNorm.bias") == (
-        "action_decoder.layers.blocks.0.memory_attention.query_norm.bias"
-    )
-    assert swift_backbone_weight_name("history.gru.layers.0.Wh") == "history.gru.layers.0.Wh"
-
-
-def swift_backbone_weight_name(name: str) -> str:
-    """Map the frozen Swift reference's backbone weight names for parity tests."""
-    aliases = {
-        "actionDecoder": "action_decoder",
-        "feedForwardIn": "feed_forward_in",
-        "feedForwardNorm": "feed_forward_norm",
-        "feedForwardOut": "feed_forward_out",
-        "finalNorm": "final_norm",
-        "memoryAttention": "memory_attention",
-        "poolIn": "pool_in",
-        "poolOut": "pool_out",
-        "poolingAttention": "pooling_attention",
-        "queryNorm": "query_norm",
-        "selfAttention": "self_attention",
-        "selfNorm": "self_norm",
-    }
-    return ".".join(aliases.get(part, part) for part in name.split("."))

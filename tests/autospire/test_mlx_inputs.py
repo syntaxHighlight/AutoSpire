@@ -15,6 +15,7 @@ from autospire.mlx_model.inputs import (
     ModelInputError,
     ModelToken,
     PreparedRecordColumns,
+    PreparedTokenSource,
     SceneRecords,
     TokenComponent,
     action_feature,
@@ -22,10 +23,11 @@ from autospire.mlx_model.inputs import (
 )
 from autospire.mlx_model.transitions import (
     CollectionChange,
+    CombatLabelCoverage,
     PolicyTrainingStep,
-    TransitionContinuity,
     transition_records,
 )
+from autospire.publication import ArchiveContinuity
 
 
 def test_swift_field_layout_prefers_exact_paths_and_retains_signed_zero() -> None:
@@ -104,6 +106,59 @@ def test_host_combination_rebases_fields_and_component_tags_across_empty_groups(
     assert combined.tokens.tag_rows.tolist() == [1, 2, 1, 2, 1, 2]
     assert combined.tokens.tagged_token_positions.tolist() == [0, 0, 1]
     assert not combined.tokens.records.present.flags.writeable
+
+
+def test_candidate_columns_match_individual_action_features_in_candidate_order() -> None:
+    preparer = EntityTokenPreparation(_vocabulary())
+    scene = SceneRecords.from_observation({
+        "player": {"combat": known({"hand": [
+            {"key": "a", "description": {"definition": known("CARD.A"), "cost": known(-0.0)}},
+            {"key": "b", "description": {"definition": known("CARD.B")}},
+        ]})},
+        "scene": {
+            "type": "crystal_sphere",
+            "cells": [{"x": 2, "y": 3, "revealed": False}],
+            "map": known({"layout": {"nodes": [{"position": {"row": 1, "col": 2}}]}}),
+        },
+    })
+    source = ActionToken("object", role="source", key="a")
+    target = ActionToken("object", role="target", key="a")
+    operation = ActionToken("operation", operation="use")
+    map_node = ActionToken("map_position", row=1, col=2)
+    cell = ActionToken("crystal_cell", x=2, y=3)
+    candidates = [
+        target, operation, source, map_node, source, cell, ActionToken("object", role="source", key="b"),
+        ActionToken("object", role="selected_card", key="a"), target, map_node, operation,
+    ]
+    scene_columns = preparer.prepare(scene.tokens)
+
+    def source(position: int) -> PreparedTokenSource | None:
+        return PreparedTokenSource(scene_columns, position) if scene.entities[position].native_reference != "b" else None
+
+    for tokens in (candidates, candidates[::-1], candidates[:4], candidates[:1], []):
+        features = [action_feature(token, scene) for token in tokens]
+        expected = preparer.prepare([feature.token for feature in features])
+        for scene_source in (None, source):
+            actual, scene_positions = preparer.prepare_actions(tokens, scene, scene_source=scene_source)
+
+            assert scene_positions == tuple(feature.scene_position for feature in features)
+            assert actual.vocabulary_id == expected.vocabulary_id
+            assert actual.count == expected.count
+            pairs = [
+                *zip(actual.records.columns, expected.records.columns, strict=True),
+                (actual.records.present, expected.records.present),
+                (actual.field_owners, expected.field_owners),
+                (actual.field_counts, expected.field_counts),
+                (actual.tag_rows, expected.tag_rows),
+                (actual.tag_components, expected.tag_components),
+                (actual.tag_counts, expected.tag_counts),
+                (actual.tagged_token_positions, expected.tagged_token_positions),
+            ]
+            for result, baseline in pairs:
+                np.testing.assert_array_equal(result, baseline, strict=True)
+                if result.dtype == np.float32:
+                    np.testing.assert_array_equal(result.view(np.uint32), baseline.view(np.uint32))
+                assert not result.flags.writeable
 
 
 def test_field_routes_preserve_order_empty_owners_and_recipe_ties() -> None:
@@ -205,7 +260,9 @@ def test_enemy_references_are_observation_local_and_both_owner_edges_survive() -
             "type": "combat", "battle": known({"enemies": [{"key": "enemy", "hp": known(3)}]}),
         },
     })
-    changes = transition_records(scene, after, TransitionContinuity(enemies=True))
+    changes = transition_records(
+        scene, after, ArchiveContinuity(enemy_pairs=((0, 0),)), combat_coverage=CombatLabelCoverage(),
+    )
     assert EntityAddress("enemies", 0) not in changes.labels
     uncertain = transition_records(scene, after)
     assert any(isinstance(row, CollectionChange) and row.collection == "enemies" for row in uncertain.changes)

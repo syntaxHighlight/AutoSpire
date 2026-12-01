@@ -114,7 +114,7 @@ CardArgument 描述当前候选、有效数量、顺序及公开变化预览。�
 
 ## 8. 在线采集与训练
 
-下文记录当前在线训练和归档行为。下一版 Python 在线路径按[行为、失败与迁移契约](../online-training-performance-20261126.md#3-行为失败与迁移契约)实施，由全量类型化数值列承载生产实体事实，并按计划槽确定 GRPO 组资格。
+当前 Python 在线路径按计划槽确定 GRPO 组资格。生产实体数值列按[行为、失败与迁移契约](../online-training-performance-20261126.md#3-行为失败与迁移契约)迁移，进度和验收以该规格为准。下文记录公开语义和归档契约。
 
 `DefinitionCatalog` 按内容身份保存静态字段、canonical 参数、正向机制标签及来源。快照可经定义查询已绑定的 canonical 值。目录缺席或某项未知时，`CardFacts.canonical_parameters` 保存该步另有来源的公开参数。公开预览与实例值各自保留。`audit_text` 正文留作 CPU 资料。
 

@@ -15,6 +15,7 @@ from .publication import (
     wire_index,
     wire_string,
 )
+from .typed_publication import TypedDecision, TypedPublicationError
 
 _MOVE_NAMES = {
     CombatActionIr.Move.PLAY_CARD: "play_card", CombatActionIr.Move.END_TURN: "end_turn",
@@ -71,15 +72,20 @@ class CombatDomain:
         return cls.read_message(message, phase, ext)
 
     @classmethod
-    def read_message(cls, message: CombatActionIr, phase: str, ext: Mapping[str, JSONValue]) -> CombatDomain:
-        if phase not in ("combat_play", "card_select") or not isinstance(ext.get("enemies"), list):
+    def read_message(
+        cls, message: CombatActionIr, phase: str, ext: Mapping[str, JSONValue], *,
+        typed: TypedDecision | None = None,
+    ) -> CombatDomain:
+        if phase not in ("combat_play", "card_select") or not (
+            isinstance(ext.get("enemies"), list) if typed is None else typed.has_row_collection("enemies")
+        ):
             raise PublicationError("combat action IR is outside a public combat decision")
 
         moves, sources, targets = message.move, message.source, message.target
         if len(moves) != len(sources) or len(sources) != len(targets):
             raise PublicationError("combat action columns have unequal lengths")
-        raw_cards = as_rows(ext.get("cards"))
-        if raw_cards is None:
+        raw_cards = as_rows(ext.get("cards")) if typed is None else None
+        if not (raw_cards is not None if typed is None else typed.has_row_collection("cards")):
             raise PublicationError("combat action IR lacks its card table")
         picker = message.picker
         if phase == "card_select":
@@ -98,9 +104,18 @@ class CombatDomain:
                 header["candidate_display_order_known"] = picker.candidate_display_order_known
             if header.keys() & prompt.keys() or "candidate_display_order_known" in prompt or "candidates" in prompt:
                 raise PublicationError("combat picker duplicates its public contract")
+            if typed is None:
+                assert raw_cards is not None
+                references = (
+                    wire_string(get(raw_cards[ordinal], "ref")) if ordinal < len(raw_cards) else None
+                    for ordinal in picker.card_row
+                )
+            else:
+                cards = typed.combat_card_references()
+                assert cards is not None
+                references = (cards[ordinal] if ordinal < len(cards) else None for ordinal in picker.card_row)
             candidates: list[PickerCandidate] = []
-            for index, ordinal in enumerate(picker.card_row):
-                ref = wire_string(get(raw_cards[ordinal], "ref")) if ordinal < len(raw_cards) else None
+            for index, ref in enumerate(references):
                 if ref is None:
                     raise PublicationError("combat picker references an unknown card")
                 candidates.append(PickerCandidate(ref, index))
@@ -108,9 +123,20 @@ class CombatDomain:
 
         if picker is not None or "prompt" in ext:
             raise PublicationError("ordinary combat has a selection prompt")
-        hand = _references(raw_cards, hand_only=True)
-        enemies = _references(as_rows(ext.get("enemies")))
-        potions = _references(as_rows(ext.get("potions")))
+        if typed is None:
+            hand = _references(raw_cards, hand_only=True)
+            enemies = _references(as_rows(ext.get("enemies")))
+            potions = _references(as_rows(ext.get("potions")))
+        else:
+            try:
+                hand = typed.combat_hand_indices()
+                enemies = typed.combat_enemy_indices()
+                potions = typed.combat_potion_indices()
+            except TypedPublicationError as error:
+                raise PublicationError(str(error)) from error
+            assert enemies is not None
+            if potions is None:
+                raise PublicationError("combat action IR lacks its entity table")
         rows: list[CombatMove] = []
         seen: set[tuple[str, int, int]] = set()
         for move, source_index, target_index in zip(moves, sources, targets, strict=True):

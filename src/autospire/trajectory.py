@@ -20,7 +20,7 @@ from autospire.history import (
 from autospire.identity import canonical_json, content_id, digest_bytes, is_content_id
 from autospire.json_types import JSONObject, JSONValue
 from autospire.observation import project_disclosures
-from autospire.publication import NativeMilestones
+from autospire.publication import NativeMilestones, PublicationError
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
 
 GAME_BUILD = "24724944"
@@ -31,7 +31,7 @@ FRESH_PROCESS = "new_process_os_cache_uncontrolled"
 REUSED_PROCESS = "reused_process"
 OBSERVATION_WIRE = "autospire-observation-v5"
 MODEL_OBSERVATION = "scene-action-model-v1"
-HISTORY_SCHEMA = "policy-decisions-v2"
+HISTORY_SCHEMA = "policy-decisions-v3"
 MAX_SAFE_COUNT = 2**53 - 1
 _UNOBSERVED_CONTINUITY = ArchiveContinuity()
 
@@ -228,6 +228,8 @@ class LiveArchiveIdentity:
 class ArchiveBehavior:
     policy_id: str
     log_probability: float
+    # The live ledger can carry the sampled scene's row order alongside the receipt.
+    scene_keys: tuple[bytes, ...] | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         _string(self.policy_id, "recorded behavior policy ID")
@@ -322,21 +324,25 @@ class VerifiedLiveRun:
     _progress: NativeMilestones | None = field(repr=False)
 
     def score(self, target: ArchiveScoreTarget | str = ArchiveScoreTarget.REMAINING_PROGRESS) -> float | None:
-        target = ArchiveScoreTarget(target)
-        if target == ArchiveScoreTarget.VICTORY_BINARY:
-            return float(self.outcome.victory_score)
-        progress = self._progress
-        if progress is None:
-            return None
-        if any(count > limit for count, limit in zip(
-            progress.bosses_by_act, (1, 1, 2 if self.identity.ascension == 10 else 1), strict=True,
-        )):
-            raise LiveArchiveError("progress exceeds the available native boss victories")
-        points = sum(
-            act * (floors + 10 * bosses)
-            for act, (floors, bosses) in enumerate(zip(progress.floors_by_act, progress.bosses_by_act, strict=True), 1)
-        )
-        return points / 191
+        return native_score(target, self.outcome, self._progress, self.identity.ascension)
+
+
+def native_score(
+    target: ArchiveScoreTarget | str, outcome: ArchiveOutcome, progress: NativeMilestones | None, ascension: int,
+) -> float | None:
+    if ArchiveScoreTarget(target) == ArchiveScoreTarget.VICTORY_BINARY:
+        return float(outcome.victory_score)
+    if progress is None:
+        return None
+    if any(count > limit for count, limit in zip(
+        progress.bosses_by_act, (1, 1, 2 if ascension == 10 else 1), strict=True,
+    )):
+        raise LiveArchiveError("progress exceeds the available native boss victories")
+    points = sum(
+        act * (floors + 10 * bosses)
+        for act, (floors, bosses) in enumerate(zip(progress.floors_by_act, progress.bosses_by_act, strict=True), 1)
+    )
+    return points / 191
 
 
 @dataclass(frozen=True, slots=True)
@@ -443,7 +449,6 @@ def _start_sequence(bootstrap: JSONObject, identity: LiveArchiveIdentity) -> int
             "autospire_grpo_start": "grpo_start",
             "autospire_static_catalog": "static_catalog",
             "autospire_runtime_identity": "runtime_identity",
-            "autospire_install_encoding_plan": "encoding_plan_installed",
         }
         preflight = _array(bootstrap.get("preflight", []), "preflight")
         error = "fresh process has commands preceding start without verified preflight"
@@ -585,9 +590,16 @@ class _ValidatedTrajectory:
                 raise LiveArchiveError("Successor did not bind a new decision in this run")
         if not terminal and step.outcome_source is not None:
             raise LiveArchiveError("only terminal steps can carry a native outcome")
+        try:
+            step.continuity.validate_rows(before.observation, after.observation)
+        except PublicationError as error:
+            raise LiveArchiveError(str(error)) from error
         outcome = ArchiveOutcome.from_transition(step) if terminal else None
         input_ = self.history.policy_input() if substantive else None
-        self.history.append_committed(before, after, step.action, actions, step.disclosures, substantive, step.continuity)
+        self.history.append_committed(
+            before, after, step.action, actions, step.disclosures, substantive, step.continuity,
+            scene_keys=step.behavior.scene_keys if step.behavior is not None else None,
+        )
         issue = self.history.first_issue
         if issue is not None:
             self.collection_issues.add(issue.code)

@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 from collections.abc import Awaitable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from threading import Barrier
@@ -18,21 +19,30 @@ import autospire.collector as collector_module
 from autospire.actions import ActionRoot, ActionSpace, BoundActions, CompleteAction
 from autospire.collector import (
     CollectionError,
+    CollectionResult,
     LiveCollector,
     StatelessPolicy,
     collect_diagnostic,
 )
 from autospire.engine import EffectiveStart, EngineOptions, RuntimeIdentity, StartedRun
 from autospire.history import (
+    ArchiveContinuity,
     DecisionRef,
     DecisionSnapshot,
     PolicyInput,
     PolicyResourceError,
+    SampledAction,
 )
-from autospire.identity import content_id
-from autospire.json_types import JSONObject, JSONValue
+from autospire.identity import content_id, digest_bytes
+from autospire.json_types import JSONObject
+from autospire.observation import ModelDeckProjection
 from autospire.publication import Publication
-from autospire.qualification import BoundSlotResult, GrpoGroupPlan, GrpoSlot, GrpoSlotReport
+from autospire.qualification import (
+    BoundSlotResult,
+    GrpoGroupPlan,
+    GrpoSlot,
+    GrpoSlotReport,
+)
 from autospire.trajectory import (
     GAME_BUILD,
     ORIGINAL_GAME_SHA256,
@@ -41,7 +51,7 @@ from autospire.trajectory import (
     VerifiedLiveRun,
     _ValidatedTrajectory,
 )
-from autospire.transport import CommandTrace, EngineReply
+from autospire.transport import CommandTrace, EngineError, EngineReply
 
 _OPTIONS = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
 _ENGINE = "a" * 64
@@ -82,7 +92,7 @@ def _publication(
 
 def _prepare_fake(
     publication: Publication, ref: DecisionRef, catalog: SimpleNamespace, publication_id: str,
-    previous_model_deck: JSONValue = None,
+    previous_model_deck: ModelDeckProjection | None = None,
 ) -> collector_module._Prepared:
     scene: JSONObject
     space = None
@@ -100,6 +110,10 @@ def _prepare_fake(
             action: {"cmd": "action", "action": "choose_option", "args": {"option_index": index}}
             for index, action in enumerate(_OPTIONS_ONE)
         }
+    if not publication.is_terminal:
+        scene["battle"] = {"state": "known", "value": {"enemies": {"state": "known", "value": [
+            {"key": f"{publication.revision}:enemy:{index}"} for index in range(3)
+        ]}}}
     binding = BoundActions(publication.revision, space, scene, _finite_routes=routes)
     observation: JSONObject = {
         "scene": scene, "card_refs": [],
@@ -121,14 +135,18 @@ class _FakeSession:
                   "game_sha256": ORIGINAL_GAME_SHA256, "engine_sha256": _ENGINE},
     )
 
-    def __init__(self, fail_second: bool, *, fuse: bool = False) -> None:
+    def __init__(self, fail_second: bool, *, fuse: bool = False, native_archive: bool = False) -> None:
         self.attempts = 0
         self.commands: list[JSONObject] = []
         self.sequence = 1
         self.revision = "r0"
         self.retired = False
+        self.retirement_pending = False
         self.fail_second = fail_second
         self.fuse = fuse
+        if native_archive:
+            self.ready = {**self.ready, "native_public_archive": True}
+        self.native_archive: Path | None = None
 
     @property
     def is_primed(self) -> bool:
@@ -136,7 +154,11 @@ class _FakeSession:
 
     @property
     def can_reuse(self) -> bool:
-        return bool(self.attempts) and not self.retired
+        return bool(self.attempts) and not self.retirement_pending
+
+    @property
+    def is_running(self) -> bool:
+        return not self.retirement_pending
 
     async def probe_start(self, seed: str) -> EffectiveStart:
         return EffectiveStart(seed, "CHARACTER.IRONCLAD", 0, "legacy_default",
@@ -145,8 +167,19 @@ class _FakeSession:
     async def load_identity(self) -> RuntimeIdentity:
         return _RUNTIME
 
+    async def seal_public_archive(self) -> JSONObject:
+        assert self.native_archive is not None
+        payload = self.native_archive.read_bytes()
+        return {
+            "file": self.native_archive.name, "byte_count": len(payload), "prefix_sha256": digest_bytes(payload),
+            "frame_count": 3 if self.fuse else 4, "write_ms": 0, "last_revision": self.revision,
+        }
+
     async def start(self, seed: str) -> StartedRun:
+        if self.retirement_pending:
+            self.sequence = 1
         reused = self.can_reuse
+        self.retirement_pending = False
         self.attempts += 1
         self.sequence += 1
         self.revision = "r0"
@@ -167,6 +200,11 @@ class _FakeSession:
             assert command.get("action") == "choose_option"
             self.revision = "r1"
             frame = _publication(self.revision, "reward_screen", forced=True)
+            frame["entity_continuity"] = {
+                "from_revision": "r0", "to_revision": "r1", "enemies": [
+                    {"before": 0, "after": 2}, {"before": 1, "after": 0},
+                ],
+            }
             if self.fuse:
                 assert command.get("advance") == {"revision": "r0", "max_steps": 2}
                 self.revision = "r2"
@@ -178,18 +216,24 @@ class _FakeSession:
         else:
             assert command.get("action") == "choose_option"
             outcome = "unverified" if self.attempts == 2 and self.fail_second else "run_ended_defeat"
-            frame = _publication("r3", "game_over", terminal_source=outcome)
+            self.revision = "r3"
+            frame = _publication(self.revision, "game_over", terminal_source=outcome)
         return EngineReply(frame, b"", _trace(str(command["cmd"]), self.sequence, str(frame["type"])))
 
     async def retire(self) -> JSONObject:
         self.retired = True
+        self.retirement_pending = True
         return {"code": 0, "signal": None}
 
 
 def _forced_reply(revision: str) -> JSONObject:
     return {
         "type": "advance_result", "version": 2, "start_revision": "r1", "stop": "external",
-        "steps": [{"command": _LEAVE_COMMAND, "completed": True, "after": _publication(revision, "event_choice")}],
+        "steps": [{
+            "command": _LEAVE_COMMAND, "completed": True, "after": _publication(revision, "event_choice"),
+            "entity_continuity": {"from_revision": "r1", "to_revision": revision,
+                                  "enemies": [{"before": 2, "after": 1}], "removed_enemies": [0]},
+        }],
     }
 
 
@@ -199,8 +243,12 @@ class _FakeLease:
     def __init__(self, session: _FakeSession) -> None:
         self.session = session
 
-    async def start_run(self, seed: str) -> StartedRun:
-        return await self.session.start(seed)
+    async def start_run(self, seed: str, *, native_archive: Path | None = None) -> StartedRun:
+        started = await self.session.start(seed)
+        self.session.native_archive = native_archive
+        if native_archive is not None:
+            native_archive.write_bytes(f"attempt {self.session.attempts}".encode())
+        return started
 
     async def release(self, *, reuse: bool = False) -> None:
         if not reuse:
@@ -209,8 +257,9 @@ class _FakeLease:
 
 def _fake_collector(
     monkeypatch: pytest.MonkeyPatch, *, fail_second: bool = False, concurrency: int = 1, fuse: bool = False,
+    native_archive: bool = False,
 ) -> tuple[LiveCollector, _FakeSession]:
-    session = _FakeSession(fail_second, fuse=fuse)
+    session = _FakeSession(fail_second, fuse=fuse, native_archive=native_archive)
     live = LiveCollector(_OPTIONS, concurrency)
 
     async def acquire() -> _FakeLease:
@@ -239,12 +288,13 @@ def test_capture_retains_settled_history_and_original_group_slots(
         validate_timeline(ledger, bootstrap)
 
     monkeypatch.setattr(_ValidatedTrajectory, "_validate_timeline", observe_timeline)
-    choices: list[tuple[PolicyInput, int]] = []
+    choices: list[tuple[PolicyInput, int, tuple[bytes, ...]]] = []
     finished: list[str] = []
 
-    async def choose(input_: PolicyInput, policy_seed: int) -> tuple[CompleteAction, float]:
-        choices.append((input_, policy_seed))
-        return _OPTIONS_ONE[0], -0.5
+    async def choose(input_: PolicyInput, policy_seed: int) -> SampledAction:
+        scene_keys = (str(len(choices)).encode(),)
+        choices.append((input_, policy_seed, scene_keys))
+        return SampledAction(_OPTIONS_ONE[0], -0.5, scene_keys)
 
     class Policy:
         __call__ = staticmethod(choose)
@@ -259,22 +309,38 @@ def test_capture_retains_settled_history_and_original_group_slots(
             result = await live.collect(tmp_path, ["TEST"], decision_budget=3, group_plan=plan, policy_id="locked-model",
                                         choose=Policy(), in_memory=True, rollout_concurrency=8,
                                         debug_validation=debug_validation)
-        assert len(result.runs) == (1 if failed else 2), result.manifest
+        assert len(result.runs) == 2, result.manifest
         assert timeline_checks == (len(result.runs) if debug_validation else 0)
         assert [run.identity.run_id for run in result.runs] == [slot.run_id for slot in plan.slots][:len(result.runs)]
-        assert finished == [slot.run_id for slot in plan.slots]
+        played = (*plan.slots, plan.slots[-1]) if failed else plan.slots
+        assert finished == [slot.run_id for slot in played]
         assert result.runs[0].transitions[1].automatic_index == 0
         first, forced = result.runs[0].transitions[:2]
+        assert first.continuity == ArchiveContinuity(enemy_pairs=((0, 2), (1, 0)))
+        assert forced.continuity == ArchiveContinuity(enemy_pairs=((2, 1),), removed_enemies=(0,))
         assert (first.sequence == forced.sequence) == fuse
-        assert sum(command["cmd"] == "advance" for command in session.commands) == (0 if fuse else 2)
+        assert sum(command["cmd"] == "advance" for command in session.commands) == (0 if fuse else len(played))
         assert result.runs[0].policy_decisions[0].behavior.log_probability == -0.5
         assert result.runs[0].policy_decisions[1].input.history.entries(0)[0].after.revision == 2
         assert choices[0][0].history.count == 0 and choices[1][0].history.count == 1
-        assert [seed for _, seed in choices] == [slot.seed(revision) for slot in plan.slots for revision in (0, 2)]
-        assert (result.group is None) == failed
+        assert choices[1][0].history.entries(0)[0].continuity == ArchiveContinuity(
+            enemy_pairs=((0, 1),), removed_enemies=(1,),
+        )
+        assert [seed for _, seed, _ in choices] == [slot.seed(revision) for slot in played for revision in (0, 2)]
+        first_keys = tuple(keys for _, _, keys in choices[:2])
+        second_keys = tuple(keys for _, _, keys in choices[-2:])
+        for verified, keys_by_step in zip(result.runs, (first_keys, second_keys), strict=True):
+            assert [entry.before.revision for entry in verified.settled_history] == [0, 2]
+            for entry, decision, keys in zip(verified.settled_history, verified.policy_decisions, keys_by_step, strict=True):
+                assert decision.behavior is not None
+                assert entry.scene_keys is decision.behavior.scene_keys is keys
+        if failed:
+            assert choices[-2][0].history.count == 0
+        assert result.group is not None
         assert session.retired == failed
-        assert result.manifest["reused_starts"] == 1 and session.attempts == 2
-        assert result.manifest["failed_episodes"] == int(failed)
+        assert result.manifest["reused_starts"] == int(not failed) and session.attempts == len(played)
+        assert result.manifest["failed_episodes"] == 0
+        assert result.manifest["grpo"]["retried_slots"] == int(failed)
         assert result.manifest["rollout_concurrency"] == 1
         assert result.manifest["rng_mode"] == "exact"
         assert result.manifest["rng_implementation"] == "native_v1"
@@ -303,7 +369,7 @@ def test_live_settlement_excludes_uncommitted_native_replies(
 
     async def send_invalid_terminal(command: JSONObject) -> EngineReply:
         reply = await send_reply(command)
-        if session.attempts != 2 or reply.frame.get("decision") != "game_over":
+        if session.attempts < 2 or reply.frame.get("decision") != "game_over":
             return reply
         if fault == "replay":
             return replace(reply, body=_publication("r0", "game_over", terminal_source="run_ended_defeat"))
@@ -380,12 +446,13 @@ def test_streamed_preparation_overlaps_capture_and_bounds_retention(
                 second_started.set()
             return receipt
 
-        async def consume(report: GrpoSlotReport, run: VerifiedLiveRun) -> None:
+        async def consume(report: GrpoSlotReport, run: VerifiedLiveRun, reuse: object) -> bool:
             if report.slot.group_slot == 0:
                 first_preparing.set()
                 await unblock.wait()
             assert report.score is not None
             completed.append((report.slot.group_slot, run.identity.run_id, report.score))
+            return True
 
         monkeypatch.setattr(session, "start", observe_start)
         async with live, asyncio.timeout(3):
@@ -429,7 +496,7 @@ def test_streamed_preparation_preserves_slot_order_and_unscored_auxiliary_runs(
         second_prepared = asyncio.Event()
         order: list[int] = []
 
-        async def consume(report: GrpoSlotReport, run: VerifiedLiveRun) -> None:
+        async def consume(report: GrpoSlotReport, run: VerifiedLiveRun, reuse: object) -> bool:
             assert report.failure_code == "unknown_score"
             assert report.slot.run_id == run.identity.run_id
             if report.slot.group_slot == 0:
@@ -437,6 +504,7 @@ def test_streamed_preparation_preserves_slot_order_and_unscored_auxiliary_runs(
             else:
                 second_prepared.set()
             order.append(report.slot.group_slot)
+            return True
 
         async with live, asyncio.timeout(3):
             result = await live.collect(
@@ -452,6 +520,157 @@ def test_streamed_preparation_preserves_slot_order_and_unscored_auxiliary_runs(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("retry_outcome", ["qualified", "unverified", "uncovered"])
+def test_round_seals_partial_group_during_later_capture_and_reuses_only_selected_execution(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, retry_outcome: str,
+) -> None:
+    live, session = _fake_collector(monkeypatch)
+
+    async def exercise() -> None:
+        async with live, asyncio.timeout(3):
+            first = await live.prepare_grpo("FIRST", 3, policy_id="frozen", score_target=ArchiveScoreTarget.VICTORY_BINARY)
+            second = await live.prepare_grpo("SECOND", 2, policy_id="frozen", score_target=ArchiveScoreTarget.VICTORY_BINARY)
+            first_ready, second_started = asyncio.Event(), asyncio.Event()
+            missing = first.slots[1]
+            selected: dict[str, int] = {}
+            producers: list[int] = []
+            sealed: list[str] = []
+            qualify = collector_module.qualify_slot
+
+            def report_ineligible_slot(
+                plan: GrpoGroupPlan, slot: GrpoSlot, result: TrajectoryResult,
+            ) -> tuple[GrpoSlotReport, VerifiedLiveRun | None]:
+                report, run = qualify(plan, slot, result)
+                if slot == missing:
+                    if session.attempts == 3 and retry_outcome == "unverified":
+                        return replace(report, score=None, failure_code="invalid_receipt"), None
+                    return replace(report, score=None, failure_code="unknown_score"), run
+                return report, run
+
+            async def choose(input_: PolicyInput, seed: int) -> tuple[CompleteAction, float]:
+                if input_.decision.ref.run_id == second.slots[0].run_id:
+                    second_started.set()
+                    await first_ready.wait()
+                return _OPTIONS_ONE[0], -0.5
+
+            def detach(run_id: str) -> AbstractContextManager[int]:
+                return nullcontext(session.attempts)
+
+            async def consume(report: GrpoSlotReport, run: VerifiedLiveRun, reuse: int) -> bool:
+                assert report.slot.run_id == run.identity.run_id
+                assert run.identity.run_id not in selected
+                if report.slot == missing and retry_outcome == "uncovered" and reuse == 3:
+                    return False
+                selected[run.identity.run_id] = reuse
+                return True
+
+            async def ready(plan: GrpoGroupPlan, result: CollectionResult) -> None:
+                sealed.append(plan.plan_id)
+                if plan == first:
+                    await second_started.wait()
+                    assert result.streamed_group is not None
+                    assert result.streamed_group.run_ids == (first.slots[0].run_id, first.slots[2].run_id)
+                    assert result.manifest["grpo"]["valid_slots"] == 2
+                    assert result.manifest["grpo"]["missing_slots"] == result.manifest["grpo"]["retried_slots"] == 1
+                    assert selected[missing.run_id] == (3 if retry_outcome == "qualified" else 2)
+                    first_ready.set()
+
+            monkeypatch.setattr(collector_module, "qualify_slot", report_ineligible_slot)
+            groups = await live.collect_round(
+                ((tmp_path / "first", first), (tmp_path / "second", second)),
+                decision_budget=3, policy_id="frozen", choose=StatelessPolicy(choose),
+                consume_grpo_run=consume, detach_preparation=detach, on_group_ready=ready,
+                on_producer_count=producers.append,
+            )
+            assert sealed == [first.plan_id, second.plan_id]
+            assert producers == [1, 0] and session.attempts == 6
+            assert len(groups) == 2 and len(selected) == 5
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("native_archive", [False, True])
+def test_disk_grpo_keeps_verified_auxiliary_archive_when_retry_cannot_settle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, native_archive: bool,
+) -> None:
+    live, session = _fake_collector(monkeypatch, fail_second=True, native_archive=native_archive)
+
+    async def exercise() -> CollectionResult:
+        async with live:
+            return await live.collect(tmp_path, ["TEST"], decision_budget=3, group_size=2)
+
+    result = asyncio.run(exercise())
+    # The first slot's retry fails native qualification. The second slot's retry
+    # supplies a more recent verified archive with the same missing score.
+    assert session.attempts == 4
+    assert len(result.runs) == 2 and result.group is None
+    assert [report.failure_code for report in result.slot_reports] == ["collection_failure", "unknown_score"]
+    assert result.manifest["grpo"]["retried_slots"] == 2
+    lanes = result.manifest["lanes"]
+    assert isinstance(lanes, list) and len(lanes) == 2
+    archives = sorted(tmp_path.glob("lane-*.jsonl"))
+    assert [archive.name for archive in archives] == ["lane-1.jsonl", "lane-2.jsonl"]
+    assert not list(tmp_path.glob(".grpo-retry-*"))
+    for archive, lane, attempt in zip(archives, lanes, (1, 4), strict=True):
+        assert isinstance(lane, dict)
+        evidence = json.loads(archive.read_bytes().splitlines()[-1])
+        assert evidence["terminal_qualification"] == lane["terminal_qualification"]
+        assert evidence["archive_prefix_sha256"] == lane["archive_prefix_sha256"]
+        if native_archive:
+            native = archive.with_suffix(".public.pb")
+            payload = native.read_bytes()
+            assert payload == f"attempt {attempt}".encode()
+            assert evidence["native_archive"] == lane["native_archive"] == {
+                "file": native.name, "byte_count": len(payload), "frame_count": 4,
+                "prefix_sha256": digest_bytes(payload),
+            }
+
+
+@pytest.mark.parametrize("interrupted_sidecar", [False, True])
+def test_disk_grpo_retry_drops_stale_native_file_when_no_archive_is_qualified(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, interrupted_sidecar: bool,
+) -> None:
+    live, session = _fake_collector(monkeypatch, fail_second=True, native_archive=True)
+    qualify = collector_module.qualify_slot
+
+    def reject_fallback(
+        plan: GrpoGroupPlan, slot: GrpoSlot, result: TrajectoryResult,
+    ) -> tuple[GrpoSlotReport, VerifiedLiveRun | None]:
+        report, run = qualify(plan, slot, result)
+        return (report, None) if slot.group_slot == 0 and session.attempts == 1 else (report, run)
+
+    monkeypatch.setattr(collector_module, "qualify_slot", reject_fallback)
+    if not interrupted_sidecar:
+        start = _FakeLease.start_run
+
+        async def fail_retry_start(
+            lease: _FakeLease, seed: str, *, native_archive: Path | None = None,
+        ) -> StartedRun:
+            assert native_archive is not None
+            if native_archive.name == "lane-1.public.pb" and native_archive.parent != tmp_path:
+                raise EngineError("native startup failed before publishing an archive")
+            return await start(lease, seed, native_archive=native_archive)
+
+        monkeypatch.setattr(_FakeLease, "start_run", fail_retry_start)
+
+    async def exercise() -> CollectionResult:
+        async with live:
+            return await live.collect(tmp_path, ["TEST"], decision_budget=3, group_size=2)
+
+    result = asyncio.run(exercise())
+    lanes = result.manifest["lanes"]
+    assert isinstance(lanes, list)
+    lane = lanes[0]
+    assert isinstance(lane, dict) and lane["failed"] is True and "native_archive" not in lane
+    sidecar = tmp_path / "lane-1.jsonl"
+    native = tmp_path / "lane-1.public.pb"
+    if interrupted_sidecar:
+        assert json.loads(sidecar.read_bytes().splitlines()[-1])["stop"] == "interrupted"
+        assert native.read_bytes() == b"attempt 2"
+    else:
+        assert not sidecar.exists() and not native.exists()
+
+
 @pytest.mark.parametrize("mode", ["failure", "consumer_cancel", "caller_cancel"])
 def test_streamed_preparation_failure_or_cancellation_releases_raw_runs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str,
@@ -465,15 +684,16 @@ def test_streamed_preparation_failure_or_cancellation_releases_raw_runs(
         offer = collector_module._GrpoPreparation.offer
 
         def observe_offer(
-            preparation: collector_module._GrpoPreparation, slot: GrpoSlot, result: TrajectoryResult,
-        ) -> Awaitable[bool]:
-            if result.run is not None:
-                raw_runs.append(ref(result.run))
-            return offer(preparation, slot, result)
+            preparation: collector_module._GrpoPreparation, group: collector_module._GrpoCapture,
+            report: GrpoSlotReport, item: collector_module._PreparationInput,
+            fallback: collector_module._PreparationInput | None,
+        ) -> Awaitable[None]:
+            raw_runs.append(ref(item.run))
+            return offer(preparation, group, report, item, fallback)
 
         monkeypatch.setattr(collector_module._GrpoPreparation, "offer", observe_offer)
 
-        async def consume(report: GrpoSlotReport, run: VerifiedLiveRun) -> None:
+        async def consume(report: GrpoSlotReport, run: VerifiedLiveRun, reuse: object) -> bool:
             consumer_started.set()
             await unblock.wait()
             if mode == "consumer_cancel":
@@ -487,7 +707,7 @@ def test_streamed_preparation_failure_or_cancellation_releases_raw_runs(
             ))
             await consumer_started.wait()
             await asyncio.sleep(0)
-            assert session.attempts == 3
+            assert session.attempts == 6
             if mode == "caller_cancel":
                 collection.cancel()
                 with pytest.raises(asyncio.CancelledError):
@@ -507,7 +727,7 @@ def test_independent_projections_overlap_with_bounded_workers(monkeypatch: pytes
 
     def concurrent_projection(
         publication: Publication, ref: DecisionRef, catalog: SimpleNamespace, publication_id: str,
-        previous_model_deck: JSONValue = None,
+        previous_model_deck: ModelDeckProjection | None = None,
     ) -> collector_module._Prepared:
         rendezvous.wait(timeout=3)
         return _prepare_fake(publication, ref, catalog, publication_id, previous_model_deck)

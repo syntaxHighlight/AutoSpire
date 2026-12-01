@@ -1,10 +1,10 @@
 ---
 id: ADR-0004
 date: 2026-11-20
-status: accepted
+status: superseded
 deciders: [项目维护者]
 supersedes: []
-superseded_by: null
+superseded_by: ADR-0006
 ---
 
 # C# 执行引擎，Swift 负责在线采集与 MLX 训练

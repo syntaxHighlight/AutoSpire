@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import gc
 import weakref
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from threading import Barrier, local
-from types import SimpleNamespace
 
 import mlx.core as mx
+import numpy as np
 import pytest
 
 from autospire.actions import (
@@ -20,15 +20,21 @@ from autospire.actions import (
     CompleteAction,
 )
 from autospire.config import ModelConfig
-from autospire.history import DecisionRef, DecisionSnapshot, HistoryView, PolicyHistoryEntry, PolicyInput
-from autospire.mlx_model.inputs import EntityVocabulary, ModelToken, SceneRecords, known
+from autospire.mlx_model.inputs import (
+    EntityAddress,
+    EntityVocabulary,
+    ModelToken,
+    PreparedEntityTokens,
+    SceneRecords,
+    known,
+    prepared_token_key,
+)
 from autospire.mlx_model.policy import HostPreparer, ScenePolicy
 from autospire.mlx_model.transitions import PolicyTrainingStep
-from autospire.trajectory import ArchiveBehavior, ArchivePolicyDecision
 
 
 def _step(*, composition: bool = False) -> PolicyTrainingStep:
-    scene = {"type": "card_select", "selection": {"candidates": [
+    scene = {"type": "card_select", "battle": {"state": "not_applicable"}, "selection": {"candidates": [
         {"kind": "inline", "card": {"key": key}} for key in ("a", "b", "c", "d")
     ]}} if composition else {"type": "map", "battle": {"state": "not_applicable"}}
     before = SceneRecords.from_observation({
@@ -88,6 +94,111 @@ def test_work_reuses_prepared_history_scene_and_root_counts(monkeypatch: pytest.
     assert work.history_rows == history.record_count
     assert work.scene_rows == action.scene_tokens.record_count
     assert work.roots is not None and work.roots.field_rows == action.root_tokens.record_count
+
+
+@pytest.mark.parametrize("cache_bytes", [0, 1 << 20])
+def test_training_action_suffix_borrows_scene_rows_without_episode_handoff(
+    cache_bytes: int, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model, step = _model(), _step(composition=True)
+    model.host.reset_training_cache(cache_bytes)
+    prepare = model.host.encoder.prepare
+
+    def without_repeated_card_features(tokens: Sequence[ModelToken]) -> PreparedEntityTokens:
+        assert all(part.role is None or part.record.kind != "card" for token in tokens for part in token.components)
+        return prepare(tokens)
+
+    monkeypatch.setattr(model.host.encoder, "prepare", without_repeated_card_features)
+    plan = model.prepare_training_batch((((step,), (0,), (True,), False),), include_history=False)
+    route = plan.rows[0][0].route
+    assert route is not None and route.suffixes
+
+
+@pytest.mark.parametrize("composition", [False, True])
+def test_difference_action_reuses_the_settled_history_prefix_without_holding_its_tail(composition: bool) -> None:
+    host, step = _model().host, _step(composition=composition)
+    host.reset_training_cache(1 << 20)
+    expected = host.encoder.prepare(tuple(feature.token for feature in step.action_tokens))
+    history = host.history(step.history_tokens)
+    work = host.prepare_work(step, include_policy=False)
+    prepared = host.step(step, include_policy=False).difference
+    assert work.difference is not None and prepared is not None
+    assert host.metrics()["difference_action_prefix_reuses"] == 1
+    assert work.difference.action_rows == prepared.action.record_count == expected.record_count
+    assert prepared.action.count == expected.count < history.count
+    for index in range(expected.count):
+        assert prepared_token_key(prepared.action, index) == prepared_token_key(expected, index)
+    for prefix, original in zip(prepared.action.records.columns, history.records.columns, strict=True):
+        assert not np.shares_memory(prefix, original)
+        assert not prefix.flags.writeable
+
+
+def test_scene_columns_are_reused_for_settled_history_and_covered_targets() -> None:
+    host, step = _model().host, _step()
+    host.reset_training_cache(1 << 20)
+    before = step.scene
+    # The successor's gold is newly public and therefore outside this target.
+    after = SceneRecords.from_observation({
+        "player": {"hp": known(29), "gold": known(87), "combat": {"state": "not_applicable"}},
+        "scene": {"type": "map", "battle": {"state": "not_applicable"}},
+    })
+    step = PolicyTrainingStep.from_transition(before, after, step.space, step.action)
+    host.scene(before)
+    host.scene(after)
+    history = host.history(step.history_tokens)
+    expected_history = host.encoder.prepare(step.history_tokens)
+    assert host.metrics()["history_scene_components_reused"] == 2
+    assert [prepared_token_key(history, i) for i in range(history.count)] == [
+        prepared_token_key(expected_history, i) for i in range(expected_history.count)
+    ]
+    difference = host.step(step, include_policy=False).difference
+    assert difference is not None
+    expected_target = host.encoder.prepare((step.targets[EntityAddress("player", 0)],))
+    assert prepared_token_key(difference.targets, 0) == prepared_token_key(expected_target, 0)
+    assert host.metrics().get("difference_scene_components_reused", 0) == 0
+
+
+def test_typed_map_keys_preserve_layout_visit_tags_and_borrow_the_label_buffer() -> None:
+    vocabulary = EntityVocabulary.from_catalog({
+        "definitions": [{"id": "ENCOUNTER.TEST", "accepted_tags": known(["test"])}],
+        "accepted_tag_vocabulary": ["test"],
+    }, "a" * 64)
+    host, step = HostPreparer(vocabulary), _step()
+    host.reset_training_cache(1 << 20)
+    position = {"row": 2, "col": 1}
+    layout = {"act": 1, "nodes": [{"position": position, "kind": known("Boss"), "children": [],
+                                  "encounter": known("ENCOUNTER.TEST")}]}
+    identity = b"\x01" * 32
+
+    def scene(visited: bool) -> SceneRecords:
+        return SceneRecords.from_observation({"player": {}, "scene": {"type": "map", "map": known({
+            "layout": layout, "visited": known([position] if visited else []),
+        })}}, map_columns=(identity, frozenset({0}) if visited else frozenset()))
+
+    before, after = scene(False), scene(True)
+    host.scene(before)
+    host.scene(after)
+    step = PolicyTrainingStep.from_transition(before, after, step.space, step.action)
+    address = EntityAddress("map.nodes", 0)
+    successor = after.entity_at(address)
+    assert successor is not None and successor.record.column_source is not None
+    source = host.entity_columns(successor.record.column_source.key())
+    assert source is not None
+    label = step.targets[address]
+    prepared = host.shared_components((label,), context="difference")
+    expected = host.encoder.prepare((after.feature(successor),))
+    assert len(expected.tag_rows) == 1
+    assert prepared is source
+    assert prepared_token_key(prepared, 0) == prepared_token_key(expected, 0)
+    assert host.metrics()["difference_scene_components_reused"] == 1
+    history = host.history(step.history_tokens)
+    baseline = host.encoder.prepare(step.history_tokens)
+    assert history.tag_rows.tolist() == [1, 1]
+    assert history.tag_components.tolist() == [0, 1]
+    assert history.tagged_token_positions.tolist() == [len(step.action_tokens)] * 2
+    assert [prepared_token_key(history, i) for i in range(history.count)] == [
+        prepared_token_key(baseline, i) for i in range(baseline.count)
+    ]
 
 
 @pytest.mark.parametrize("capacity", [0, 1, 8192])
@@ -152,58 +263,3 @@ def test_concurrent_subset_preparation_publishes_the_union(monkeypatch: pytest.M
         second.result(timeout=5)
     work = host.work(step, include_policy=True, include_difference=True)
     assert work.roots is not None and work.difference is not None
-
-
-def test_episode_preparation_counts_without_building_columns(monkeypatch: pytest.MonkeyPatch) -> None:
-    from autospire import training
-
-    host, step = _model().host, _step()
-    host.reset_training_cache(0)
-    monkeypatch.setattr(training, "prepare_episode", lambda *args, **kwargs: (step,))
-
-    def unexpected(*args: object, **kwargs: object) -> None:
-        raise AssertionError("post-run metadata built numeric columns")
-
-    monkeypatch.setattr(host.encoder, "prepare", unexpected)
-    monkeypatch.setattr(host, "step", unexpected)
-    run = SimpleNamespace(identity=SimpleNamespace(run_id="test-run", seed="test", grpo_slot=None))
-    prepared = training._prepare_run(run, SimpleNamespace(score=None), Path("unused"), debug_validation=False,
-                                     host=host)
-    work = host.work(prepared.steps[0], include_policy=False, include_difference=True)
-    assert work.history_rows > 0 and work.roots is None
-    assert prepared.source is None and host.metrics()["resident_bytes"] == 0
-
-
-@pytest.mark.parametrize("debug_validation", [False, True])
-def test_preparing_scored_run_reuses_verified_behavior(
-    monkeypatch: pytest.MonkeyPatch, debug_validation: bool,
-) -> None:
-    from autospire import training
-
-    step = _step()
-    before, after = DecisionRef("test-run", 0), DecisionRef("test-run", 1)
-    entry = PolicyHistoryEntry(before, {}, step.action, step.space, after, {},
-                               before_scene=step.scene, after_scene=step.scene)
-    decision = DecisionSnapshot(before, "native", "catalog", "publication", {}, step.space)
-    behavior = ArchiveBehavior("policy", -0.75)
-    settled = HistoryView.from_entries((entry,))
-    run = SimpleNamespace(
-        identity=SimpleNamespace(run_id="test-run", seed="test", grpo_slot=None), transitions=(object(),),
-        settled_history=settled, policy_decisions=(ArchivePolicyDecision(PolicyInput(decision, HistoryView()),
-                                                                        step.action, behavior),),
-    )
-    traversals = 0
-    entries = HistoryView.entries
-
-    def count_entries(history: HistoryView[PolicyHistoryEntry], after: int) -> list[PolicyHistoryEntry]:
-        nonlocal traversals
-        if history is settled:
-            traversals += 1
-        return entries(history, after)
-
-    monkeypatch.setattr(HistoryView, "entries", count_entries)
-    prepared = training._prepare_run(run, SimpleNamespace(score=0.5), Path("unused"), debug_validation=debug_validation)
-    assert prepared.behavior == (behavior.log_probability,)
-    assert prepared.steps[0].action == step.action
-    if not debug_validation:
-        assert traversals == 1

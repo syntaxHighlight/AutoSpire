@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Iterable
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
+from functools import cached_property
 from pathlib import Path
 from threading import Lock
 from typing import BinaryIO, Self
 
-from autospire.actions import ActionSpace, CompleteAction
+from autospire.actions import ActionSpace, BoundActions, CompleteAction
 from autospire.history import (
     ArchiveContinuity,
     DecisionRef,
@@ -19,8 +21,22 @@ from autospire.history import (
 )
 from autospire.identity import canonical_json, content_id, digest_bytes
 from autospire.json_types import JSONObject, JSONValue, load_json
-from autospire.observation import project_disclosures, validate_model_observation
-from autospire.publication import NativeMilestones, NativeProgress
+from autospire.native_archive import NativePublicArchiveError, NativePublicReply, iter_native_public_archive
+from autospire.observation import (
+    ModelDeckProjection,
+    project_disclosures,
+    project_sections,
+    validate_model_observation,
+)
+from autospire.publication import (
+    AdvanceReceipt,
+    AdvanceTransition,
+    ExecutionEvidence,
+    NativeMilestones,
+    NativeProgress,
+    Publication,
+    PublicationError,
+)
 from autospire.trajectory import (
     ASSETS_FILENAME,
     CATALOG_FILENAME,
@@ -46,6 +62,7 @@ from autospire.trajectory import (
     _string,
     _ValidatedTrajectory,
 )
+from autospire.typed_publication import TypedActionAdvance, TypedAdvance, TypedDecision
 
 _AVAILABILITY_KEYS = {"deck": "deck", "face": "public_face"}
 _DIRECT_KEYS = {"layout": "map_layout", "content": "public_face"}
@@ -279,6 +296,28 @@ def _ref_json(ref: DecisionRef) -> JSONObject:
     return {"run_id": ref.run_id, "revision": ref.revision}
 
 
+def project_snapshot(
+    publication: Publication, ref: DecisionRef, catalog_id: str, publication_id: str,
+    canonical_card_parameters: dict[str, JSONValue],
+    previous_model_deck: ModelDeckProjection | None = None,
+) -> tuple[DecisionSnapshot, BoundActions, ModelDeckProjection | None]:
+    binding = BoundActions.bind(publication)
+    sections = project_sections(
+        publication, binding, canonical_card_parameters=canonical_card_parameters, model_view=True,
+        index_scene=publication.is_typed and (binding.space is None or binding.space.has_choice),
+        previous_model_deck=previous_model_deck,
+    )
+    scene_records = sections.scene_records
+    if scene_records is not None:
+        scene_records = publication.bind_public_scene(scene_records)
+    snapshot = DecisionSnapshot(
+        ref, publication.revision, catalog_id, publication_id, sections.canonical(), binding.space,
+        publication.card_ref_scope, publication.inventory_values_source, publication.power_values_source,
+        scene_records,
+    )
+    return snapshot, binding, sections.model_deck
+
+
 def _snapshot_json(snapshot: DecisionSnapshot) -> JSONObject:
     row: JSONObject = {
         "schema": "scene-action-v2", "decision": _ref_json(snapshot.ref),
@@ -379,13 +418,18 @@ def _read_step(row: JSONObject, ledger: _ValidatedTrajectory, assets: _AssetRead
         _string(evidence.get("after_cli_revision"), "successor native revision"), assets,
         ledger.identity, ledger.catalog_id, ledger.publication_id,
     )
-    continuity = _object(receipt.get("continuity"), "execution continuity")
-    hand, play, enemies = (continuity.get(key) for key in ("hand", "play", "enemies"))
-    if not isinstance(hand, bool) or not isinstance(play, bool) or not isinstance(enemies, bool):
-        raise LiveArchiveError("invalid execution continuity")
-    if hand or play or enemies:
-        if _string(evidence.get("ordered_continuity"), "ordered continuity evidence") == "not_provided":
-            raise LiveArchiveError("ordered continuity lacks native evidence")
+    continuity = ArchiveContinuity()
+    if "continuity" not in receipt:
+        raise LiveArchiveError("missing archived entity continuity")
+    if receipt["continuity"] is not None:
+        try:
+            continuity = ArchiveContinuity.from_receipt(
+                receipt["continuity"], current.native_revision, successor.native_revision,
+            )
+        except PublicationError as error:
+            raise LiveArchiveError(str(error)) from error
+    if evidence.get("ordered_continuity") != ("native" if continuity != ArchiveContinuity() else "not_provided"):
+        raise LiveArchiveError("invalid archived entity continuity provenance")
     outcome_source = receipt.get("outcome_source")
     disclosures = _array(receipt.get("disclosures"), "disclosures")
     if disclosures != project_disclosures(disclosures):
@@ -401,7 +445,7 @@ def _read_step(row: JSONObject, ledger: _ValidatedTrajectory, assets: _AssetRead
         disclosures=tuple(_object(item, "disclosure") for item in disclosures),
         behavior=ArchiveBehavior.from_json(row["behavior"]) if row["behavior"] is not None else None,
         automatic_index=_count(row["automatic_index"], "automatic index") if "automatic_index" in row else None,
-        continuity=ArchiveContinuity(hand, play, enemies),
+        continuity=continuity,
         outcome_source=None if outcome_source is None else _string(outcome_source, "native outcome source"),
         disclosure_sources=tuple(_string(item, "disclosure source") for item in _array(
             evidence.get("disclosure_sources", []), "disclosure sources",
@@ -425,6 +469,172 @@ def _timeline(steps: Iterable[ArchiveTransition]) -> list[JSONValue]:
     return rows
 
 
+def _native_filename(value: JSONValue) -> str:
+    name = _string(value, "native archive filename")
+    if Path(name).name != name or "/" in name or "\\" in name or name in {
+        "..", CATALOG_FILENAME, ASSETS_FILENAME, "summary.json",
+    } or name.endswith(".jsonl"):
+        raise LiveArchiveError("invalid native archive filename")
+    return name
+
+
+@dataclass(frozen=True, slots=True)
+class _NativeBinding:
+    file: str
+    byte_count: int
+    frame_count: int
+    prefix_sha256: str
+
+    @classmethod
+    def from_json(cls, value: JSONValue) -> _NativeBinding:
+        row = _object(value, "native archive binding")
+        if row.keys() != {"file", "byte_count", "frame_count", "prefix_sha256"}:
+            raise LiveArchiveError("invalid native archive binding fields")
+        byte_count = _count(row["byte_count"], "native archive byte count")
+        frame_count = _count(row["frame_count"], "native archive frame count")
+        if not 0 < frame_count <= byte_count:
+            raise LiveArchiveError("invalid native archive length")
+        return cls(
+            _native_filename(row["file"]), byte_count, frame_count,
+            _id(row["prefix_sha256"], "native archive prefix SHA-256"),
+        )
+
+    def to_json(self) -> JSONObject:
+        return {
+            "file": self.file, "byte_count": self.byte_count, "frame_count": self.frame_count,
+            "prefix_sha256": self.prefix_sha256,
+        }
+
+    def replies(self, directory: Path) -> Iterator[NativePublicReply]:
+        try:
+            yield from iter_native_public_archive(
+                directory / self.file, byte_count=self.byte_count,
+                frame_count=self.frame_count, prefix_sha256=self.prefix_sha256,
+            )
+        except NativePublicArchiveError as error:
+            raise LiveArchiveError(str(error)) from error
+
+
+class _NativeReplay:
+    """Resolve the evidence sidecar against the ordered native publication stream."""
+
+    def __init__(
+        self, replies: Iterator[NativePublicReply], initial: JSONObject,
+        identity: LiveArchiveIdentity, canonical_card_parameters: dict[str, JSONValue],
+        catalog_id: str, publication_id: str,
+    ) -> None:
+        self._replies = replies
+        self._catalog_id = catalog_id
+        self._publication_id = publication_id
+        self._card_parameters = canonical_card_parameters
+        body = next(replies, None)
+        if not isinstance(body, TypedDecision):
+            raise LiveArchiveError("native archive does not start with a decision")
+        publication = Publication.from_typed(body)
+        if publication.frame.get("run_start") != identity.start_receipt or publication.is_terminal or publication.is_recovered:
+            raise LiveArchiveError("initial native decision disagrees with the run start")
+        self._publication = publication
+        self._deck: ModelDeckProjection | None = None
+        self.initial = self._snapshot(publication, initial.get("snapshot"), initial.get("native_revision"))
+        self._advance: TypedAdvance | JSONObject | None = None
+        self._forced: deque[AdvanceTransition] = deque()
+        self._batch: _AutomaticBatch | None = None
+        self._sequence = 0
+
+    def _snapshot(self, publication: Publication, ref: JSONValue, revision: JSONValue) -> DecisionSnapshot:
+        if revision != publication.revision:
+            raise LiveArchiveError("native decision revision disagrees with its archive binding")
+        snapshot, self._actions, self._deck = project_snapshot(
+            publication, _decision_ref(ref), self._catalog_id, self._publication_id, self._card_parameters, self._deck,
+        )
+        return snapshot
+
+    def automatic_batch(self, row: JSONObject, current: DecisionSnapshot) -> _AutomaticBatch:
+        batch = _AutomaticBatch.from_json(row)
+        if self._forced or batch.revision != current.ref.revision:
+            raise LiveArchiveError("native automatic reply disagrees with its archive boundary")
+        if batch.command == "action":
+            body = self._advance
+            if batch.sequence != self._sequence or batch.response_type != "action_advance_result":
+                raise LiveArchiveError("native fused reply disagrees with its archive command")
+        else:
+            if self._advance is not None or batch.sequence <= self._sequence or batch.response_type != "advance_result":
+                raise LiveArchiveError("native automatic reply disagrees with its archive command")
+            body = next(self._replies, None)
+        if not isinstance(body, TypedAdvance):
+            raise LiveArchiveError("archive binding requires a native automatic reply")
+        receipt = AdvanceReceipt.parse(self._publication, body)
+        if receipt.stop != batch.stop or len(receipt.transitions) != batch.steps:
+            raise LiveArchiveError("native automatic receipt disagrees with its archive step count or stop")
+        self._advance = None
+        self._forced.extend(receipt.transitions)
+        self._batch = batch
+        self._sequence = batch.sequence
+        return batch
+
+    def step(self, row: JSONObject, before: DecisionSnapshot, producer_id: str) -> ArchiveTransition:
+        receipt = _object(row.get("receipt"), "archived execution receipt")
+        if (
+            row.get("type") != "step" or "behavior" not in row or "observed" in receipt
+            or before.ref != _decision_ref(receipt.get("before"))
+            or before.native_revision != receipt.get("before_cli_revision")
+        ):
+            raise LiveArchiveError("expected a committed action bound to the current native revision")
+        action = CompleteAction.from_json(row.get("action"))
+        sequence = _count(row.get("sequence"), "command sequence")
+        index = _count(row["automatic_index"], "automatic index") if "automatic_index" in row else None
+        command = self._actions.route(action, before.native_revision)
+        if command is None:
+            raise LiveArchiveError("archived action has no native route at the bound revision")
+        if index is None:
+            if self._advance is not None or self._forced or sequence <= self._sequence:
+                raise LiveArchiveError("native direct reply disagrees with its archive command order")
+            body = next(self._replies, None)
+            if isinstance(body, TypedActionAdvance):
+                self._advance = body.advance
+                body = body.after
+            if not isinstance(body, TypedDecision):
+                raise LiveArchiveError("archive binding requires a native direct reply")
+            after = Publication.from_typed(body)
+            if not self._publication.is_direct_successor(after) or "run_start" in after.frame:
+                raise LiveArchiveError("native action has no unique direct successor")
+            if self._advance is not None and (after.is_terminal or after.forced_command is None):
+                raise LiveArchiveError("native fused reply continued from a nonautomatic boundary")
+            after = after.carrying_issues_from(self._publication)
+            evidence = ExecutionEvidence.from_receipt(self._publication, command, after)
+            self._sequence = sequence
+        else:
+            batch = self._batch
+            if not self._forced or batch is None or sequence != batch.sequence or index != batch.steps - len(self._forced):
+                raise LiveArchiveError("native automatic step disagrees with its archive command order")
+            step = self._forced.popleft()
+            if step.command != command or step.before is not self._publication:
+                raise LiveArchiveError("archived action differs from the native automatic command")
+            after, evidence = step.after, step.evidence
+        snapshot = self._snapshot(after, receipt.get("next"), receipt.get("after_cli_revision"))
+        self._publication = after
+        outcome = _string(after.frame.get("outcome_source"), "native outcome source") if after.is_terminal else None
+        result = ArchiveTransition(
+            before, snapshot, action, _string(receipt.get("request_id"), "request ID"), sequence, producer_id,
+            progress=evidence.progress.milestones, disclosures=_model_disclosures(evidence.disclosures),
+            behavior=ArchiveBehavior.from_json(row["behavior"]) if row["behavior"] is not None else None,
+            automatic_index=index, continuity=evidence.continuity, outcome_source=outcome,
+            disclosure_sources=evidence.disclosure_sources, disclosure_coverage=evidence.disclosure_coverage,
+            collection_issues=evidence.collection_issues,
+        )
+        if receipt.get("status") != result.status or result.status == "terminal" and (
+            (after.frame.get("victory") is True and outcome != "run_ended_victory")
+            or (after.frame.get("victory") is False and outcome not in ("run_ended_defeat", "player_death_completed"))
+            or not isinstance(after.frame.get("victory"), bool)
+        ):
+            raise LiveArchiveError("archived receipt status disagrees with its native successor")
+        return result
+
+    def finish(self) -> None:
+        if self._advance is not None or self._forced or next(self._replies, None) is not None:
+            raise LiveArchiveError("native archive prefix contains unbound decisions")
+
+
 @dataclass(frozen=True, slots=True)
 class _ArchiveSource:
     episode: JSONObject
@@ -432,6 +642,7 @@ class _ArchiveSource:
     file: str
     run_id: str
     prefix_sha256: str
+    native: _NativeBinding | None
 
     @classmethod
     def from_episode(cls, episode: JSONObject) -> _ArchiveSource:
@@ -454,6 +665,7 @@ class _ArchiveSource:
         return cls(
             episode, proof, file, _string(episode.get("run_id"), "run ID"),
             _id(proof.get("archive_prefix_sha256"), "archive prefix SHA-256"),
+            _NativeBinding.from_json(episode["native_archive"]) if "native_archive" in episode else None,
         )
 
     def check_identity(self, identity: LiveArchiveIdentity, catalog_id: str) -> str:
@@ -474,6 +686,14 @@ class ArchiveReader:
     def __init__(self, catalog: JSONObject) -> None:
         self.catalog = catalog
         self.catalog_id = _validated_catalog(catalog)
+
+    @cached_property
+    def _canonical_card_parameters(self) -> dict[str, JSONValue]:
+        return {
+            _string(row.get("id"), "canonical card ID"): _object(row.get("canonical_parameters"), "card parameters")
+            for item in _array(self.catalog.get("definitions"), "catalog definitions")
+            if (row := _object(item, "catalog definition")).get("native_kind") == "CARD"
+        }
 
     @classmethod
     def load(
@@ -504,6 +724,9 @@ class ArchiveReader:
             sources.append(_ArchiveSource.from_episode(matches[0]))
         if len({source.file for source in sources}) != len(sources):
             raise LiveArchiveError("selected episodes share the same archive file")
+        native_files = [source.native.file for source in sources if source.native is not None]
+        if len(native_files) != len(set(native_files)):
+            raise LiveArchiveError("selected episodes share the same native archive file")
 
         catalog = _decode((directory / CATALOG_FILENAME).read_bytes(), "definition catalog")
         reader = cls(catalog)
@@ -535,23 +758,51 @@ class ArchiveReader:
             _check_exclusions(initial_row)
             _check_gaps(initial_row.get("observation_gaps"))
             row = record()
-            if row.get("type") != "step":
-                raise LiveArchiveError("archive is missing its first committed action")
-            initial_evidence = _object(row.get("evidence"), "first action evidence")
-            initial = _read_snapshot(
-                _object(initial_row.get("snapshot"), "initial snapshot"),
-                _string(initial_evidence.get("before_cli_revision"), "initial native revision"),
-                assets, identity, self.catalog_id, publication_id,
-            )
-            ledger = _ValidatedTrajectory(identity, initial, self.catalog_id)
-            while row.get("type") != "summary":
-                ledger.append(_read_step(row, ledger, assets))
+            native = source.native
+            if native is None:
+                if row.get("type") != "step":
+                    raise LiveArchiveError("archive is missing its first committed action")
+                initial_evidence = _object(row.get("evidence"), "first action evidence")
+                initial = _read_snapshot(
+                    _object(initial_row.get("snapshot"), "initial snapshot"),
+                    _string(initial_evidence.get("before_cli_revision"), "initial native revision"),
+                    assets, identity, self.catalog_id, publication_id,
+                )
+                ledger = _ValidatedTrajectory(identity, initial, self.catalog_id)
+                while row.get("type") != "summary":
+                    ledger.append(_read_step(row, ledger, assets))
+                    row = record()
+                for batch in _array(row.get("automatic_advance_batches"), "automatic advance batches"):
+                    ledger.record_automatic(_AutomaticBatch.from_json(batch))
+            else:
+                if initial_row.get("native_file") != native.file:
+                    raise LiveArchiveError("initial native archive filename disagrees with independent source")
+                replay = _NativeReplay(
+                    native.replies(file.parent),
+                    initial_row, identity, self._canonical_card_parameters, self.catalog_id, publication_id,
+                )
+                ledger = _ValidatedTrajectory(identity, replay.initial, self.catalog_id)
+                current = replay.initial
+                while row.get("type") in ("step", "automatic"):
+                    if row["type"] == "automatic":
+                        ledger.record_automatic(replay.automatic_batch(row, current))
+                    else:
+                        step = replay.step(row, current, identity.engine_sha256)
+                        ledger.append(step)
+                        current = step.after
+                    row = record()
+                if row != {"type": "native_archive", **native.to_json()}:
+                    raise LiveArchiveError("native archive binding disagrees with independent source")
+                replay.finish()
                 row = record()
+                if (
+                    row.get("type") != "summary" or row.get("native_archive") != native.to_json()
+                    or row.get("automatic_advance_batches") != [batch.to_json() for batch in ledger.batches.values()]
+                ):
+                    raise LiveArchiveError("terminal summary disagrees with bound native execution")
             if stream.read(1):
                 raise LiveArchiveError("archive has data after its terminal summary")
 
-        for batch in _array(row.get("automatic_advance_batches"), "automatic advance batches"):
-            ledger.record_automatic(_AutomaticBatch.from_json(batch))
         _check_exclusions(row)
         if (
             prefix.hexdigest() != source.prefix_sha256
@@ -581,11 +832,12 @@ class ArchiveReader:
 
 
 class ArchiveWriter:
-    """Writes one authoritative JSONL trace without reading it back on completion."""
+    """Write diagnostic evidence without reading either stream back on completion."""
 
     def __init__(
         self, path: Path, assets: ArchiveAssets, identity: LiveArchiveIdentity, initial: DecisionSnapshot,
         *, catalog: JSONObject, bootstrap: JSONObject, validated_execution: bool = False, debug_validation: bool = False,
+        native_file: str | None = None,
     ) -> None:
         self._check_timeline = not validated_execution or debug_validation
         self._ledger = _ValidatedTrajectory(
@@ -594,12 +846,21 @@ class ArchiveWriter:
         )
         self._bootstrap = bootstrap
         self._assets = assets
+        self._native_file = _native_filename(native_file) if native_file is not None else None
+        self._native_frames = 1
+        self._native_remaining = 0
         self._prefix = hashlib.sha256()
         self._sink = path.open("xb")
         try:
             self._write(identity.to_json())
             self._write({"type": "definition_catalog_ref", "catalog_id": self._ledger.catalog_id, "file": CATALOG_FILENAME})
-            self._write({"type": "initial", "snapshot": assets.pack(_snapshot_json(initial)), "interruption": None})
+            if self._native_file is None:
+                self._write({"type": "initial", "snapshot": assets.pack(_snapshot_json(initial)), "interruption": None})
+            else:
+                self._write({
+                    "type": "initial", "snapshot": _ref_json(initial.ref), "interruption": None,
+                    "native_revision": initial.native_revision, "native_file": self._native_file,
+                })
         except (OSError, ValueError, OverflowError):
             self.close()
             raise
@@ -637,31 +898,50 @@ class ArchiveWriter:
             if disclosures is not step.disclosures:
                 step = replace(step, disclosures=disclosures)
             self._ledger.append(step)
-            continuity = step.continuity
             receipt: JSONObject = {
                 "before": _ref_json(step.before.ref), "status": step.status.value,
-                "request_id": step.request_id, "next": self._assets.pack(_snapshot_json(step.after)),
-                "continuity": {"hand": continuity.hand, "play": continuity.play, "enemies": continuity.enemies},
-                "progress": NativeProgress(step.progress).value, "disclosures": list(disclosures),
+                "request_id": step.request_id,
             }
-            if step.outcome_source is not None:
-                receipt["outcome_source"] = step.outcome_source
-            evidence: JSONObject = {
-                "producer_id": step.producer_id, "before_cli_revision": step.before.native_revision,
-                "after_cli_revision": step.after.native_revision, "disclosures": step.effective_disclosure_coverage,
-                "ordered_continuity": "native" if continuity != ArchiveContinuity() else "not_provided",
-            }
-            if step.disclosure_sources:
-                evidence["disclosure_sources"] = list(step.disclosure_sources)
-            if step.collection_issues:
-                evidence["collection_issues"] = list(step.collection_issues)
             row: JSONObject = {
                 "type": "step", "sequence": step.sequence, "action": step.action.json,
-                "behavior": step.behavior.to_json() if step.behavior else None, "receipt": receipt, "evidence": evidence,
+                "behavior": step.behavior.to_json() if step.behavior else None, "receipt": receipt,
             }
+            if self._native_file is None:
+                continuity = step.continuity
+                has_continuity = continuity != ArchiveContinuity()
+                receipt.update({
+                    "next": self._assets.pack(_snapshot_json(step.after)),
+                    "continuity": continuity.to_receipt(step.before.native_revision, step.after.native_revision)
+                    if has_continuity else None,
+                    "progress": NativeProgress(step.progress).value, "disclosures": list(disclosures),
+                })
+                if step.outcome_source is not None:
+                    receipt["outcome_source"] = step.outcome_source
+                evidence: JSONObject = {
+                    "producer_id": step.producer_id, "before_cli_revision": step.before.native_revision,
+                    "after_cli_revision": step.after.native_revision, "disclosures": step.effective_disclosure_coverage,
+                    "ordered_continuity": "native" if has_continuity else "not_provided",
+                }
+                if step.disclosure_sources:
+                    evidence["disclosure_sources"] = list(step.disclosure_sources)
+                if step.collection_issues:
+                    evidence["collection_issues"] = list(step.collection_issues)
+                row["evidence"] = evidence
+            else:
+                receipt.update({
+                    "next": _ref_json(step.after.ref), "before_cli_revision": step.before.native_revision,
+                    "after_cli_revision": step.after.native_revision,
+                })
+                if (step.automatic_index is None) != (self._native_remaining == 0):
+                    raise LiveArchiveError("archive step disagrees with its native automatic batch")
             if step.automatic_index is not None:
                 row["automatic_index"] = step.automatic_index
             self._write(row)
+            if self._native_file is not None:
+                if step.automatic_index is None:
+                    self._native_frames += 1
+                else:
+                    self._native_remaining -= 1
             return step.after
         except (OSError, ValueError, OverflowError):
             self.close()
@@ -670,18 +950,43 @@ class ArchiveWriter:
     def record_automatic(
         self, sequence: int, revision: int, steps: int, stop: str, response_type: str, *, command: str = "advance",
     ) -> None:
-        self._ledger.record_automatic(_AutomaticBatch(sequence, revision, steps, stop, response_type, command))
+        batch = _AutomaticBatch(sequence, revision, steps, stop, response_type, command)
+        if self._native_file is not None and self._native_remaining:
+            raise LiveArchiveError("archive began a native automatic batch before completing the preceding reply")
+        self._ledger.record_automatic(batch)
+        if self._native_file is not None:
+            try:
+                self._write({"type": "automatic", **batch.to_json()})
+            except (OSError, ValueError, OverflowError):
+                self.close()
+                raise
+            self._native_frames += int(command == "advance")
+            self._native_remaining = steps
 
     def record_collection_issues(self, issues: tuple[str, ...]) -> None:
         self._ledger.collection_issues.update(issues)
 
+    def matches_native_prefix(self, frame_count: JSONValue, revision: JSONValue) -> bool:
+        return (self._native_file is not None and frame_count == self._native_frames
+                and self._native_remaining == 0 and revision == self._ledger.history.current.native_revision)
+
     def finalize(
         self, stop: str, *, producer: JSONObject | None, failure: JSONValue = None,
         run_progress_scope: str | None = None, exit: JSONValue = None, process_retained: bool = False,
+        native_archive: JSONObject | None = None,
     ) -> TrajectoryResult:
         ledger = self._ledger
         try:
             summary = ledger.outcome_summary(stop, failure)
+            if native_archive is not None:
+                binding = _NativeBinding.from_json(native_archive)
+                if binding.file != self._native_file or binding.frame_count != self._native_frames or self._native_remaining:
+                    raise LiveArchiveError("sealed native archive does not match the bound execution prefix")
+                bound = binding.to_json()
+                summary["native_archive"] = bound
+                self._write({"type": "native_archive", **bound})
+            elif self._native_file is not None and stop == "terminal":
+                raise LiveArchiveError("terminal capture is missing its native archive seal")
             digest = self._prefix.hexdigest()
             summary.update({
                 "type": "summary", "bootstrap": self._bootstrap, "exit": exit,

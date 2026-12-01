@@ -5,14 +5,18 @@ from __future__ import annotations
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
 from enum import StrEnum
+from hashlib import sha256
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from autospire.identity import canonical_json
 from autospire.json_types import JSONObject
+from autospire.publication import ArchiveContinuity
 
 from .inputs import (
     EntityAddress,
     EntityRecord,
+    MapNodeColumnSource,
     ModelActionToken,
     ModelInputError,
     ModelToken,
@@ -28,26 +32,7 @@ from .inputs import (
 
 if TYPE_CHECKING:
     from autospire.actions import ActionSpace, CompleteAction
-
-
-@dataclass(frozen=True, slots=True)
-class TransitionContinuity:
-    """True only when a published identity survived the whole settled step."""
-
-    hand: bool = False
-    play: bool = False
-    enemies: bool = False
-
-    def covers(self, collection: str) -> bool:
-        match collection:
-            case "hand":
-                return self.hand
-            case "play":
-                return self.play
-            case "enemies":
-                return self.enemies
-            case _:
-                return False
+    from autospire.history import DecisionRef
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,7 +40,6 @@ class CombatLabelCoverage:
     """Deterministic coverage obtained without reading the successor."""
 
     fields: dict[EntityAddress, frozenset[str]] = field(default_factory=dict)
-    removed_enemies: frozenset[EntityAddress] = frozenset()
     closes_combat: bool | None = None
 
 
@@ -132,7 +116,6 @@ def _history_collection(records: tuple[EntityRecord, ...] | None) -> JSONObject:
 
 _ROW_BY_ORDINAL = frozenset({"scene", "player", "combat", "battle", "inventory.potion_slots", "map"})
 _CARD_GROUPS = frozenset({"deck", "draw", "discard", "exhaust"})
-_REQUIRES_CONTINUITY = frozenset({"hand", "play", "enemies"})
 _LABEL_SCOPE = {
     "player": frozenset({"hp", "max_hp", "block", "gold", "max_potion_count", "act", "floor", "total_floor"}),
     "combat": frozenset({"player_turn", "energy", "max_energy", "stars", "orb_slots", "pile_counts"}),
@@ -143,6 +126,7 @@ _LABEL_SCOPE = {
     "map.nodes": frozenset({"visited"}),
 }
 _EMPTY_FIELDS: frozenset[str] = frozenset()
+_NO_CONTINUITY = ArchiveContinuity()
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,8 +180,6 @@ def _alignment_key(collection: str) -> Callable[[SceneEntity], Hashable | None] 
         return _grouped_card_identity
     if collection == "map.nodes":
         return _map_position_identity
-    if collection in _REQUIRES_CONTINUITY:
-        return lambda row: row.native_reference
     return None
 
 
@@ -207,18 +189,19 @@ def _grouped_card_identity(row: SceneEntity) -> bytes | None:
     definition = public_value(_member(fields.get("description"), "definition"))
     if count is None or count <= 0 or not isinstance(definition, str):
         return None
-    return canonical_json({
+    if row.card_group_identity is not None:
+        return row.card_group_identity
+    return sha256(canonical_json({
         name: value for name, value in fields.items()
         if name not in ("count", "display_positions", "sequence_positions")
-    })
+    })).digest()
 
 
-def _map_position_identity(row: SceneEntity) -> bytes | None:
+def _map_position_identity(row: SceneEntity) -> tuple[int, int] | None:
     position = row.record.fields.get("position")
-    if (_integer(_member(position, "row")) is None
-            or _integer(_member(position, "col")) is None):
-        return None
-    return canonical_json(position)
+    y = _integer(_member(position, "row"))
+    x = _integer(_member(position, "col"))
+    return (y, x) if y is not None and x is not None else None
 
 
 def _index_rows(
@@ -233,16 +216,29 @@ def _index_rows(
     return result
 
 
-def _preserves_order(old: dict[Hashable, int], new: dict[Hashable, int]) -> bool:
-    last = -1
-    for identity in new:
-        if identity not in old:
-            continue
-        position = old[identity]
-        if position <= last:
-            return False
-        last = position
-    return True
+def _ordered_changes(
+    collection: str, old: _Collection, new: _Collection, pairs: tuple[tuple[int, int], ...],
+    removed: tuple[int, ...], changes: list[TransitionEdit],
+) -> None:
+    # Archive pairs are sorted by their distinct source ordinals. Sparse
+    # evidence cannot explain what happened to an unmatched source row.
+    if not (pairs or removed) or len(pairs) + len(removed) != len(old.rows) or any(
+        left >= right for (_, left), (_, right) in pairwise(pairs)
+    ):
+        if old.records != new.records:
+            changes.append(CollectionChange(collection, old.records, new.records))
+        return
+    by_source = dict(pairs)
+    for position, row in enumerate(old.rows):
+        prior = old.records[position]
+        if position not in by_source:
+            changes.append(EntityChange(row.address, prior, None))
+        elif prior != (later := new.records[by_source[position]]):
+            changes.append(EntityChange(row.address, prior, later))
+    paired_targets = set(by_source.values())
+    for position, row in enumerate(new.rows):
+        if position not in paired_targets:
+            changes.append(EntityChange(row.address, None, new.records[position]))
 
 
 def _publicly_outside_combat(scene: SceneRecords) -> bool:
@@ -262,6 +258,13 @@ def _public_field(fields: JSONObject, name: str) -> bool:
 
 
 def _covered_label(prior: EntityRecord, later: EntityRecord, scope: frozenset[str]) -> EntityRecord | None:
+    old_node, new_node = prior.column_source, later.column_source
+    if (scope == _LABEL_SCOPE["map.nodes"] and isinstance(old_node, MapNodeColumnSource)
+            and isinstance(new_node, MapNodeColumnSource)
+            and old_node.layout == new_node.layout and old_node.ordinal == new_node.ordinal):
+        # The layout proves every non-visit field is identical. The typed
+        # binding guarantees both visited values are present public booleans.
+        return later
     # Retain origin values outside scope. Unsupported successor data must not
     # alter the target vector or make an uncovered decision look trainable.
     fields = dict(prior.fields)
@@ -294,6 +297,32 @@ def _covered_label(prior: EntityRecord, later: EntityRecord, scope: frozenset[st
     return EntityRecord(prior.kind, fields) if has_target else None
 
 
+def _card_cost_label(prior: EntityRecord, later: EntityRecord) -> EntityRecord | None:
+    prior_description = prior.fields.get("description")
+    if not isinstance(prior_description, dict):
+        return None
+    old_cost = prior_description.get("cost")
+    new_cost = _member(later.fields.get("description"), "cost")
+    if not isinstance(new_cost, dict) or any(
+        not isinstance(public_value(_member(cost, "kind")), str)
+        or _integer(public_value(_member(cost, "amount"))) is None
+        for cost in (old_cost, new_cost)
+    ):
+        return None
+    return EntityRecord(prior.kind, {**prior.fields, "description": {**prior_description, "cost": new_cost}})
+
+
+def _paired_label(
+    collection: str, prior: SceneEntity, later: SceneEntity, coverage: CombatLabelCoverage | None,
+) -> EntityRecord | None:
+    if collection == "enemies":
+        scope = _LABEL_SCOPE["enemies"]
+        if coverage is not None:
+            scope &= coverage.fields.get(prior.address, _EMPTY_FIELDS)
+        return _covered_label(prior.record, later.record, scope)
+    return _card_cost_label(prior.record, later.record)
+
+
 def _changed_potion_slot(
     acquisition: str, old: _Collection, new: _Collection,
     prior: dict[Hashable, int], later: dict[Hashable, int],
@@ -316,23 +345,18 @@ def _changed_potion_slot(
 
 
 def _scene_label(
-    before: PolicyTransitionFrame, after: PolicyTransitionFrame, continuity: TransitionContinuity,
-    coverage: CombatLabelCoverage, known_relic_acquisition: str | None,
+    before: PolicyTransitionFrame, after: PolicyTransitionFrame, continuity: ArchiveContinuity,
+    coverage: CombatLabelCoverage | None, known_relic_acquisition: str | None,
 ) -> DifferenceLabel | None:
     later_scene = after.scene.entity_at(EntityAddress("scene", 0))
-    if (coverage.closes_combat is True and "battle" in before.scene.known_collections
+    closes_combat = coverage.closes_combat if coverage is not None else None
+    if (closes_combat is True and "battle" in before.scene.known_collections
             and "battle" not in after.scene.known_collections and later_scene is not None
             and _member(later_scene.record.fields.get("battle"), "state") == "not_applicable"):
         return DifferenceSymbol.CLOSE_COMBAT
-    if coverage.closes_combat is False and continuity.enemies:
-        old = before._collections.get("enemies")
-        new = after._collections.get("enemies")
-        if old is not None and new is not None and {"battle", "enemies"} <= (
-            before.scene.known_collections & after.scene.known_collections
-        ):
-            old_refs = {row.native_reference for row in old.rows if row.native_reference is not None}
-            if any(row.native_reference in old_refs for row in new.rows):
-                return DifferenceSymbol.IDLE
+    if (closes_combat is False and continuity.enemy_pairs
+            and "battle" in before.scene.known_collections and "battle" in after.scene.known_collections):
+        return DifferenceSymbol.IDLE
     if known_relic_acquisition is None or before.scene.scene_type not in ("shop", "rewards", "treasure"):
         return None
     inventory = "inventory.relics"
@@ -359,7 +383,7 @@ def _scene_label(
 def transition_records(
     before: SceneRecords | PolicyTransitionFrame,
     after: SceneRecords | PolicyTransitionFrame,
-    continuity: TransitionContinuity = TransitionContinuity(),
+    continuity: ArchiveContinuity = _NO_CONTINUITY,
     *,
     known_potion_acquisition: str | None = None,
     known_relic_acquisition: str | None = None,
@@ -370,19 +394,34 @@ def transition_records(
     origin = before if isinstance(before, PolicyTransitionFrame) else PolicyTransitionFrame(before)
     destination = after if isinstance(after, PolicyTransitionFrame) else PolicyTransitionFrame(after)
     old_scene, new_scene = origin.scene, destination.scene
-    coverage = combat_coverage if combat_coverage is not None else CombatLabelCoverage()
     changes: list[TransitionEdit] = []
     labels: dict[EntityAddress, DifferenceLabel] = {}
+    ordered_pairs = {"hand": continuity.hand_pairs, "play": continuity.play_pairs, "enemies": continuity.enemy_pairs}
+    if include_labels and continuity.removed_enemies:
+        enemies = origin._collections["enemies"]
+        for position in continuity.removed_enemies:
+            labels[enemies.rows[position].address] = DifferenceSymbol.DELETE
 
     for collection in sorted(old_scene.known_collections | new_scene.known_collections):
         old, new = origin._collections.get(collection), destination._collections.get(collection)
+        pairs = ordered_pairs.get(collection)
+        if pairs is not None and old is not None and new is not None:
+            if include_labels:
+                for old_position, new_position in pairs:
+                    prior, later = old.rows[old_position], new.rows[new_position]
+                    label = _paired_label(collection, prior, later, combat_coverage)
+                    if label is not None:
+                        labels[prior.address] = label
+            if include_changes:
+                removed = continuity.removed_enemies if collection == "enemies" else ()
+                _ordered_changes(collection, old, new, pairs, removed, changes)
+            continue
         can_align = True
         if collection in ("map", "map.nodes"):
-            can_align = old_scene.map_layout is not None and old_scene.map_layout == new_scene.map_layout
-        elif collection in _REQUIRES_CONTINUITY:
-            can_align = continuity.covers(collection)
-        if (not can_align or old is None or new is None or old.index is None or new.index is None
-                or (continuity.covers(collection) and not _preserves_order(old.index, new.index))):
+            can_align = old_scene.map_layout is not None and (
+                old_scene.map_layout is new_scene.map_layout or old_scene.map_layout == new_scene.map_layout
+            )
+        if not can_align or old is None or new is None or old.index is None or new.index is None:
             old_records = old.records if old is not None else None
             new_records = new.records if new is not None else None
             if include_changes and old_records != new_records:
@@ -397,12 +436,7 @@ def transition_records(
             if identity not in new.index:
                 if include_changes:
                     changes.append(EntityChange(prior.address, old.records[position], None))
-                if include_labels and (
-                    collection == "deck"
-                    or collection == "enemies" and prior.address in coverage.removed_enemies
-                    and not any(row.address.collection == "fallen" and row.native_reference == prior.native_reference
-                                for row in new_scene.entities)
-                ):
+                if include_labels and collection == "deck":
                     labels[prior.address] = DifferenceSymbol.DELETE
                 continue
             next_position = new.index[identity]
@@ -419,10 +453,10 @@ def transition_records(
                     or public_value(new_fields["definition"]) is None or prior.address == acquired
                 ):
                     scope = frozenset({"definition"})
-            if collection in ("combat", "battle", "enemies") or (
+            if collection in ("combat", "battle") or (
                 collection == "player" and not (_publicly_outside_combat(old_scene) and _publicly_outside_combat(new_scene))
             ):
-                scope &= coverage.fields.get(prior.address, _EMPTY_FIELDS)
+                scope &= combat_coverage.fields.get(prior.address, _EMPTY_FIELDS) if combat_coverage else _EMPTY_FIELDS
             label = _covered_label(prior.record, later.record, scope)
             if label is not None:
                 labels[prior.address] = label
@@ -432,7 +466,7 @@ def transition_records(
                     changes.append(EntityChange(new.rows[position].address, None, new.records[position]))
 
     if include_labels and "scene" in origin._collections:
-        label = _scene_label(origin, destination, continuity, coverage, known_relic_acquisition)
+        label = _scene_label(origin, destination, continuity, combat_coverage, known_relic_acquisition)
         if label is not None:
             labels[EntityAddress("scene", 0)] = label
     return TransitionRecords(tuple(changes), labels)
@@ -455,7 +489,10 @@ def history_difference_tokens(changes: TransitionRecords) -> tuple[ModelToken, .
             tokens.extend(_history_members(edit.before, edit.collection, "before"))
             tokens.extend(_history_members(edit.after, edit.collection, "after"))
         else:
-            location = TokenComponent(EntityRecord(edit.kind, {"collection": edit.address.collection}))
+            fields: JSONObject = {"collection": edit.address.collection}
+            if edit.address.collection == "play" and edit.before is None:
+                fields["position"] = edit.address.index
+            location = TokenComponent(EntityRecord(edit.kind, fields))
             components = [location]
             effects: list[ModelToken] = []
             for record, role in ((edit.before, "before"), (edit.after, "after")):
@@ -488,7 +525,7 @@ def _history_entity(
 ) -> tuple[TokenComponent, list[ModelToken]]:
     powers = public_value(record.fields.get("powers"))
     if record.kind not in ("enemy", "pet") or not isinstance(powers, list):
-        return TokenComponent(record, role), []
+        return TokenComponent(record, role, scene_row=True), []
     member = TokenComponent(EntityRecord(record.kind, {
         **record.fields, "powers": {"state": "known"}, "power_count": len(powers),
     }), role)
@@ -499,7 +536,8 @@ def _history_entity(
         if isinstance(kind, str) and isinstance(fields, dict):
             if owner_reference is None:
                 owner_reference = TokenComponent(member.record, "owner")
-            effects.append(ModelToken(components=(location, owner_reference, TokenComponent(EntityRecord(kind, fields), role))))
+            effect_component = TokenComponent(EntityRecord(kind, fields), role, scene_row=True)
+            effects.append(ModelToken(components=(location, owner_reference, effect_component)))
     return member, effects
 
 
@@ -511,6 +549,8 @@ class PolicyTrainingStep:
     action_tokens: tuple[ModelActionToken, ...]
     history_tokens: tuple[ModelToken, ...]
     targets: dict[EntityAddress, ModelToken]
+    decision_ref: DecisionRef | None = field(default=None, compare=False, repr=False)
+    scene_keys: tuple[bytes, ...] | None = field(default=None, compare=False, repr=False)
 
     @classmethod
     def from_transition(
@@ -519,9 +559,11 @@ class PolicyTrainingStep:
         after: SceneRecords | PolicyTransitionFrame,
         space: ActionSpace,
         action: CompleteAction,
-        continuity: TransitionContinuity = TransitionContinuity(),
+        continuity: ArchiveContinuity = _NO_CONTINUITY,
         *,
         settled: SettledHistoryTokens | None = None,
+        decision_ref: DecisionRef | None = None,
+        scene_keys: tuple[bytes, ...] | None = None,
     ) -> PolicyTrainingStep:
         scene = before.scene if isinstance(before, PolicyTransitionFrame) else before
         action_tokens = settled.action if settled is not None else settled_action_tokens(scene, space, action)
@@ -534,10 +576,11 @@ class PolicyTrainingStep:
         )
         history = settled.history if settled is not None else _history_tokens(action_tokens, changes)
         targets = {
-            address: difference_symbol_token(label) if isinstance(label, DifferenceSymbol) else ModelToken(label)
+            address: difference_symbol_token(label) if isinstance(label, DifferenceSymbol) else
+            ModelToken(components=(TokenComponent(label, scene_row=True),))
             for address, label in changes.labels.items()
         }
-        return cls(scene, space, action, action_tokens, history, targets)
+        return cls(scene, space, action, action_tokens, history, targets, decision_ref, scene_keys)
 
 
 def settled_action_tokens(
@@ -561,7 +604,7 @@ def prepare_settled_history(
     after: SceneRecords | PolicyTransitionFrame,
     space: ActionSpace,
     action: CompleteAction,
-    continuity: TransitionContinuity,
+    continuity: ArchiveContinuity,
 ) -> SettledHistoryTokens:
     scene = before.scene if isinstance(before, PolicyTransitionFrame) else before
     tokens = settled_action_tokens(scene, space, action)

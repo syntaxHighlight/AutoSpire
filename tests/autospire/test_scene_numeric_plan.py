@@ -141,9 +141,10 @@ def test_compiled_scene_changes_layout_weights_and_cotangent_without_retracing()
     numeric = SceneNumericExecution(model.layers.packed_structure())
     rng = np.random.default_rng(31)
     observed = []
-    for variant in range(2):
-        relations = ((Relation(0, 1, 0), Relation(0, 1, 1)) if variant == 0 else ())
+    for variant, relations in enumerate(((Relation(0, 1, 0), Relation(0, 1, 1)), (Relation(1, 0, 1),), ())):
         geometries = (scene_geometry(1, 3 + variant, 3, relations), scene_geometry(0, 4, 3))
+        if variant:
+            geometries += (scene_geometry(0, 2, 3),)
         plan = plan_scene_packs(geometries)
         inputs = [model.action_view(mx.array(rng.standard_normal((g.scene_length, 16), dtype=np.float32)),
                                     mx.zeros((g.history_length, 16))) for g in geometries]
@@ -151,11 +152,9 @@ def test_compiled_scene_changes_layout_weights_and_cotangent_without_retracing()
         model.layers.final_norm.bias = model.layers.final_norm.bias + 0.5 * variant
         prepared = model.prepare_execution(inputs, plan)
         weights, tokens = model.execution_values(inputs, plan)
-        # Keep an identical edge signature while changing the active edge count and pair routes.
-        capacity = replace(prepared.batches[0].capacity, edges=32)
-        batch = scene_numeric_batch(tokens[0], plan.packs[0].layout, capacity)
-        batch = replace(batch, tokens=mx.concatenate((tokens[0], mx.full((128 - plan.work.tokens, 16),
-                                                                        17, dtype=mx.bfloat16))))
+        batch = scene_numeric_batch(tokens[0], plan.packs[0].layout, prepared.batches[0].capacity)
+        tail = mx.full((batch.capacity.tokens - plan.work.tokens, 16), 17, dtype=mx.bfloat16)
+        batch = replace(batch, tokens=mx.concatenate((tokens[0], tail)))
         cotangent = mx.array(rng.uniform(-1, 1, batch.tokens.shape).astype(np.float32))
         mx.eval(weights, batch.tokens, batch.layout, cotangent)
         eager = numeric.forward(weights, batch)
@@ -173,10 +172,12 @@ def test_compiled_scene_changes_layout_weights_and_cotangent_without_retracing()
         relation_grad = compiled_grad[0][1]
         assert mx.any(relation_grad != 0).item() == bool(relations)
         observed.append(compiled[0, 0].item())
+        expected_traces = 1 if relations else 2
+        assert numeric.metrics.forward_traces == numeric.metrics.adjoint_traces == expected_traces
     metrics = numeric.metrics
-    assert (metrics.entries, metrics.forward_calls, metrics.forward_traces) == (1, 2, 1)
-    assert (metrics.adjoint_calls, metrics.adjoint_traces) == (2, 1)
-    assert metrics.allocated == SceneWork(256, 16_384, 4, 64)
+    assert (metrics.entries, metrics.forward_calls, metrics.forward_traces) == (2, 3, 2)
+    assert (metrics.adjoint_calls, metrics.adjoint_traces) == (3, 2)
+    assert metrics.allocated == SceneWork(768, 98_304, 24, 256)
     assert observed[0] != observed[1]
 
 
@@ -205,12 +206,36 @@ def test_scene_numeric_round_trip_isolates_segments_and_evicts_callables() -> No
     assert mx.all(d_tokens[geometry0.length:] == 0).item()
     assert model.numeric_metrics.adjoint_traces == 1
 
-    one = plan_scene_packs((geometry0,))
-    mx.eval(model.forward((view0,), plan=one, execution="compiled"))
+    nine = plan_scene_packs((geometry0,) * 9)
+    mx.eval(model.forward((view0,) * 9, plan=nine, execution="compiled"))
     mx.eval(model.forward((view0, view1), plan=plan, execution="compiled"))
     assert model.numeric_metrics.entries == 1
-    assert model.numeric_metrics.evictions == 2
-    assert model.numeric_metrics.forward_traces == 3
+    assert model.numeric_metrics.evictions == 4
+    assert model.numeric_metrics.forward_traces == 4
+
+
+@pytest.mark.metal
+def test_compiled_training_merges_adjacent_sampling_buckets() -> None:
+    mx = pytest.importorskip("mlx.core")
+    from autospire.mlx_model.scene import SceneTransformer
+
+    model = SceneTransformer(width=16, heads=2, layers=1, precision="bfloat16")
+    for length in (120, 144):
+        scene_rows = length - model.action_slot_count
+        view = model.action_view(mx.ones((scene_rows, 16)), mx.zeros((0, 16)))
+        plan = plan_scene_packs((scene_geometry(0, scene_rows, model.action_slot_count),))
+        mx.eval(model.forward((view,), plan=plan, execution="compiled"))
+        prepared = model.prepare_execution((view,), plan)
+        outputs = model.forward_numeric(prepared)
+        d_weights, (d_tokens,) = model.numeric_vjp(prepared, (mx.ones_like(outputs[0]),))
+        mx.eval(d_weights, d_tokens)
+        assert d_tokens.shape == (length, 16)
+
+    metrics = model.numeric_metrics
+    assert (metrics.forward_calls, metrics.forward_traces) == (4, 2)
+    assert (metrics.adjoint_calls, metrics.adjoint_traces) == (2, 1)
+    assert metrics.allocated.tokens == 128 + 3 * 256
+    assert metrics.allocated.pairs == 16_384 + 3 * 32_768
 
 
 @pytest.mark.metal

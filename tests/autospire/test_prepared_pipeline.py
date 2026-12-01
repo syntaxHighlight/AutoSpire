@@ -5,12 +5,10 @@ from __future__ import annotations
 import mlx.core as mx
 import pytest
 from mlx import nn
-from mlx.optimizers import SGD
 from mlx.utils import tree_flatten
 
 from autospire.actions import ActionRoot, ActionSpace, CompleteAction
 from autospire.config import ModelConfig
-from autospire.grpo import GRPOOptions, Rollout, train_grpo
 from autospire.mlx_model.inputs import EntityVocabulary, SceneRecords, known
 from autospire.mlx_model.policy import ScenePolicy
 from autospire.mlx_model.transitions import PolicyTrainingStep
@@ -66,48 +64,6 @@ def test_admitted_plan_has_no_field_or_target_preparation_inside_gradient(monkey
         assert after.get(key, 0) == before.get(key, 0)
 
 
-@pytest.mark.parametrize("capacity", [0, 1, 2048])
-def test_small_cache_multiple_groups_and_auxiliary_survive_preparation_barrier(capacity: int) -> None:
-    model = _model()
-    model.host.reset_training_cache(capacity)
-    episodes = [_episode() for _ in range(5)]
-    behavior: list[list[float]] = []
-    for steps in episodes:
-        plan = model.prepare_training_batch(((steps, (0, 1), (True, True), False),))
-        rows = model.training_batch_losses(plan.requests, plan=plan)[0][0]
-        behavior.append([float(value.item()) for value in rows if value is not None])
-    groups = [[Rollout(steps, float(index), behavior[index]) for index, steps in enumerate(episodes[:2])],
-              [Rollout(steps, float(index), behavior[index]) for index, steps in enumerate(episodes[2:4], 2)]]
-    metrics = train_grpo(model, SGD(0.001), groups, auxiliary=(episodes[4],),
-                         options=GRPOOptions(behavior_log_probability_tolerance=1e-4),
-                         device_batch_budget={"maximumEpisodes": 2}, history_episode_adjoint=True)
-    assert metrics.did_update and metrics.difference_only_decision_count == 2
-    assert metrics.policy_decision_count == 8
-    assert model.host.metrics()["resident_bytes"] <= capacity
-    model.host.reset_training_cache(0)
-    assert model.host.metrics()["resident_bytes"] == 0
-
-
-def test_compiled_complete_update_uses_persistent_concrete_scene_adjoint() -> None:
-    eager, compiled = _model(precision="bfloat16"), _model(precision="bfloat16")
-    compiled.update(eager.parameters())
-    compiled.scene_execution = "compiled"
-    steps = _episode()
-    plan = eager.prepare_training_batch(((steps, (0, 1), (True, True), False),))
-    logs = [float(value.item()) for value in eager.training_batch_losses(plan.requests, plan=plan)[0][0] if value is not None]
-    groups = ((Rollout(steps, 0.0, logs), Rollout(steps, 1.0, logs)),)
-    options = GRPOOptions(behavior_log_probability_tolerance=0.005)
-    first = train_grpo(compiled, SGD(0.0), groups, options=options, history_episode_adjoint=True,
-                       device_batch_budget={"maximumEpisodes": 2})
-    counts = compiled.backbone.numeric_metrics
-    assert counts.adjoint_calls > 0 and counts.adjoint_traces == 1
-    train_grpo(compiled, SGD(0.0), groups, options=options, history_episode_adjoint=True,
-               device_batch_budget={"maximumEpisodes": 2})
-    assert compiled.backbone.numeric_metrics.adjoint_traces == counts.adjoint_traces
-    assert compiled.backbone.numeric_metrics.adjoint_calls > counts.adjoint_calls
-    assert first.did_update
-
-
 def test_prepared_long_ordered_route_keeps_each_complete_legal_denominator() -> None:
     from autospire.actions import PENDING_CARDS, CardSelection
 
@@ -132,47 +88,6 @@ def test_prepared_long_ordered_route_keeps_each_complete_legal_denominator() -> 
     scores = model.training_batch_losses(plan.requests, plan=plan)[0][0]
     assert scores[0] is not None
     assert scores[0].item() == pytest.approx(baseline, abs=1e-6)
-
-
-def test_debug_audit_reports_scene_batch_without_publishing_update() -> None:
-    from autospire.grpo import GRPOBehaviorAuditError
-
-    model = _model()
-    model.host.reset_training_cache(1 << 20)
-    steps = _episode()
-    before = {name: value for name, value in tree_flatten(model.parameters())}
-    groups = ((Rollout(steps, 0.0, (-10.0, -10.0)), Rollout(steps, 1.0, (-10.0, -10.0))),)
-    optimizer = SGD(0.1)
-    with pytest.raises(GRPOBehaviorAuditError) as failure:
-        train_grpo(model, optimizer, groups, options=GRPOOptions(behavior_log_probability_tolerance=0.005),
-                   device_batch_budget={"maximumEpisodes": 2}, debug_validation=True)
-    context = failure.value.batch_context
-    assert context is not None
-    assert context["members"] == [
-        {"episode": 0, "positions": [0, 1], "first": 0, "last": 1},
-        {"episode": 1, "positions": [0, 1], "first": 0, "last": 1},
-    ]
-    assert context["views"] and context["packs"]
-    assert optimizer.step.item() == 0
-    assert all(mx.array_equal(value, before[name]).item() for name, value in tree_flatten(model.parameters()))
-
-
-def test_compiled_update_preserves_frozen_scene_layer_slots() -> None:
-    model = _model(precision="bfloat16")
-    model.scene_execution = "compiled"
-    model.backbone.layers.blocks[0].freeze()
-    model.history.gru.layers[0].freeze()
-    frozen = {name: value for name, value in tree_flatten(model.backbone.layers.blocks[0].parameters())}
-    steps = _episode()
-    plan = model.prepare_training_batch(((steps, (0, 1), (True, True), False),))
-    logs = [float(value.item()) for value in model.training_batch_losses(plan.requests, plan=plan)[0][0] if value is not None]
-    groups = ((Rollout(steps, 0.0, logs), Rollout(steps, 1.0, logs)),)
-    result = train_grpo(model, SGD(0.01), groups, options=GRPOOptions(behavior_log_probability_tolerance=0.005),
-                        history_episode_adjoint=True, device_batch_budget={"maximumEpisodes": 2})
-    assert result.did_update
-    assert not tree_flatten(model.trainable_parameters()["backbone"]["layers"]["blocks"][0])
-    assert all(mx.array_equal(value, frozen[name]).item()
-               for name, value in tree_flatten(model.backbone.layers.blocks[0].parameters()))
 
 
 def test_online_decisions_use_the_preplanned_nonempty_relation_routes() -> None:

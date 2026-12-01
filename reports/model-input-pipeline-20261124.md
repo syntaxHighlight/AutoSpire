@@ -30,7 +30,7 @@
 1. C# 发布本修订的命名领域消息、合法域和有序回执。Python 正常会话固定使用 `--protobuf --public-decisions`，静态地图按校验身份安装；模型直接消费领域记录，规范诊断记录按需生成。实际 Swift 和独立诊断仍有显式 Struct 通道。
 2. 在线准备、局后监督、预算规划和训练共享权重无关列与路由。字段路径按词表复用，实际批在求导外完成拼接、稳定去重、聚合和布局。嵌入、目标向量及其 stop-gradient、历史和场景仍由当前权重计算。
 3. 一轮的可重建列共用非等待缓存，活动批计划、在线向量和证据分账。缓存不足会驱逐并按窗口补齐，不等待整轮尚未开始的训练释放空间。参考策略共享列账本，保持权重独立。
-4. 支持 `maximumSceneActivationBytes = 8589934592` 并提供 [8 GiB 实验配置](../configs/training/grpo-local-48-8g-experimental.json)。常用 48/256 槽配置继续使用经数值对照的 1.5 GiB；物理包保持 2048 tokens、262144 pairs、256 segments、32768 edges。没有默认扩大引擎并发。
+4. 支持 `maximumSceneActivationBytes = 8589934592` 并提供 [8 GiB 实验配置](../configs/training/grpo-local-48-8g-experimental.yaml)。常用 48/256 槽配置继续使用经数值对照的 1.5 GiB；物理包保持 2048 tokens、262144 pairs、256 segments、32768 edges。没有默认扩大引擎并发。
 5. `sceneExecution` 可选 eager/compiled，默认 eager。`hostPreparationBackend` 可选 numpy/numba，默认 numpy；Numba 使用锁定的 `cpu-jit` extra。执行预算、后端和缓存选择不改变实验语义身份。
 
 ## 固定输入的完整准备与更新
@@ -286,7 +286,7 @@ GPU结果未证明位级一致：相对首次Python，Python自身重跑的梯�
 
 ## C# 源端二进制列生产接入（2026-11-25）
 
-维护者在[侧聊](thread://01a2115d-7f39-7042-bd94-59098532103e?hostId=local)明确授权C#直接发送二进制数值列，先保留IPC，不引入共享内存或Rust中转。实现已接入实际引擎发布、Python在线向量缓存和训练消费，入口为[显式配置](../configs/training/grpo-local-48-native-columns.json)。本机完整实局没有净收益，`nativeModelColumns`默认关闭，不用此前预持有夹具或Rust局部收益替代本次生产结论。[bridge-021](../issues/bridge-021.md)
+维护者在[侧聊](thread://01a2115d-7f39-7042-bd94-59098532103e?hostId=local)授权C#直接发送二进制数值列，沿用现有IPC。此处记录当时的可选附件，它接通引擎发布、Python在线向量缓存和训练消费。完整实局未见净收益，当时默认关闭。后续迁移见[在线训练性能规格](../specs/online-training-performance-20261126.md#b2-c-全量公开实体数值列)。 [当时的等效配置](../.local/source-model-columns-20261125/normal-48/final-configuration.json) · [bridge-021](../issues/bridge-021.md)
 
 ### 实际边界
 

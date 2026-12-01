@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import re
 from collections import ChainMap
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from copy import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
@@ -16,7 +16,12 @@ if TYPE_CHECKING:
     from .card_parameters import CardParameter
     from .combat_action_ir import CombatDomain
     from .mlx_model.inputs import SceneRecords
-    from .typed_publication import TypedAdvance, TypedDecision
+    from .typed_publication import (
+        CrystalColumns,
+        PublicColumnBlock,
+        TypedAdvance,
+        TypedDecision,
+    )
 
 
 class PublicationError(ValueError):
@@ -31,8 +36,8 @@ def as_rows(value: JSONValue) -> list[JSONValue] | None:
     return value if isinstance(value, list) else None
 
 
-def get(value: JSONValue, key: str) -> JSONValue:
-    return value.get(key) if isinstance(value, dict) else None
+def get(value: JSONValue | Mapping[str, JSONValue], key: str) -> JSONValue:
+    return value.get(key) if isinstance(value, (dict, Mapping)) else None
 
 
 def wire_string(value: JSONValue) -> str | None:
@@ -91,6 +96,7 @@ class Publication:
     frame: Mapping[str, JSONValue]
     _typed: TypedDecision | None = field(default=None, repr=False)
     extensions: Mapping[str, JSONValue] = field(init=False)
+    prompt_header: JSONObject | None = field(init=False, repr=False)
     revision: str = field(init=False)
     phase: str = field(init=False)
     _legacy_actions: list[JSONValue] = field(init=False, repr=False)
@@ -100,10 +106,11 @@ class Publication:
     power_values_source: str | None = field(init=False)
     collection_issues: tuple[str, ...] = field(init=False)
 
-    def bind_prepared_scene(self, scene: SceneRecords) -> SceneRecords:
-        if self._typed is None or self._typed.model_columns is None:
+    def bind_public_scene(self, scene: SceneRecords) -> SceneRecords:
+        if self._typed is None:
             return scene
-        return self._typed.model_columns.bind(scene)
+        blocks = self._typed.retained_public_columns
+        return replace(scene, public_columns=blocks) if blocks else scene
 
     schema = "autospire-observation-v5"
     action_ir_schema = "autospire-action-ir-v2"
@@ -119,6 +126,7 @@ class Publication:
         if phase is None or revision is None:
             raise PublicationError("Malformed CLI decision state or revision")
         domain: CombatDomain | None = None
+        prompt_header = typed.extensions.prompt_header() if typed is not None else as_object(ext.get("prompt"))
         legal = as_rows(ext.get("legal_actions"))
         combat = typed.combat if typed is not None else None
         if combat is not None or "combat_action_ir_v1" in ext:
@@ -126,16 +134,20 @@ class Publication:
 
             if "legal_actions" in ext:
                 raise PublicationError("combat action IR has two sources")
-            domain = (CombatDomain.read_message(combat, phase, ext) if combat is not None
+            domain = (CombatDomain.read_message(combat, phase, ext, typed=typed) if combat is not None
                       else CombatDomain.read(ext["combat_action_ir_v1"], phase, ext))
             if domain.picker_fields is not None:
-                prompt = as_object(ext.get("prompt"))
-                assert prompt is not None
-                ext = ChainMap({"prompt": {**prompt, **domain.picker_fields}}, ext)
+                assert prompt_header is not None
+                prompt_header = {**prompt_header, **domain.picker_fields}
+                ext = ChainMap({"prompt": prompt_header}, ext)
         elif legal is None:
             raise PublicationError("Malformed CLI legal_actions")
         if "disclosures" in ext or "execution_progress" in ext:
             raise PublicationError("Execution disclosures and progress must be outside the decision publication")
+        if "entity_continuity" in ext or ("entity_continuity" in self.frame and (
+            "run_start" in self.frame or self.is_recovered
+        )):
+            raise PublicationError("Entity continuity must belong to a command receipt")
         boulder = "rolling_boulder_multi_target_batch_v1"
         if ("collection_issues" in self.frame or
                 "collection_issues" in ext and ext["collection_issues"] != [boulder]):
@@ -147,11 +159,15 @@ class Publication:
         )
         for key, expected, required in markers:
             if key in self.frame or key in ext and (
-                ext[key] != expected or any(as_rows(ext.get(name)) is None for name in required)
+                ext[key] != expected or any(
+                    not typed.has_row_collection(name) if typed is not None else as_rows(ext.get(name)) is None
+                    for name in required
+                )
             ):
                 raise PublicationError(f"Invalid CLI publication marker {key}")
             object.__setattr__(self, key, expected if key in ext and not self.is_recovered else None)
         object.__setattr__(self, "extensions", ext)
+        object.__setattr__(self, "prompt_header", prompt_header)
         object.__setattr__(self, "revision", revision)
         object.__setattr__(self, "phase", phase)
         object.__setattr__(self, "_legacy_actions", legal if legal is not None else [])
@@ -174,6 +190,10 @@ class Publication:
     def is_typed(self) -> bool:
         return self._typed is not None
 
+    @property
+    def map_column_binding(self) -> tuple[bytes, frozenset[int]] | None:
+        return self._typed.map_column_binding if self._typed is not None else None
+
     def diagnostic(self) -> JSONObject:
         if self._typed is not None:
             return self._typed.diagnostic()
@@ -182,8 +202,27 @@ class Publication:
     def typed_card_parameters(self) -> dict[str, tuple[CardParameter, ...]] | None:
         return self._typed.card_parameters() if self._typed is not None else None
 
+    @property
+    def deck_columns_id(self) -> bytes | None:
+        return self._typed.deck_columns_id if self._typed is not None else None
+
+    def typed_retained_enemy_bodies(self) -> Iterator[tuple[str, str, str | None]] | None:
+        return self._typed.retained_enemy_bodies() if self._typed is not None else None
+
+    @property
+    def typed_decision(self) -> TypedDecision | None:
+        return self._typed
+
+    @property
+    def crystal_columns(self) -> CrystalColumns | None:
+        return self._typed.crystal if self._typed is not None else None
+
+    @property
+    def retained_public_columns(self) -> tuple[PublicColumnBlock, ...]:
+        return self._typed.retained_public_columns if self._typed is not None else ()
+
     def project_map(self, act: int | None, build: Callable[[], JSONObject]) -> JSONObject:
-        return self._typed.project_map(act, build) if self._typed is not None else build()
+        return self._typed.project_map(act) if self._typed is not None else build()
 
     @property
     def legal_actions(self) -> list[JSONValue]:
@@ -264,7 +303,7 @@ class Publication:
 
         def comparable(publication: Publication) -> JSONObject:
             frame = {key: value for key, value in publication.frame.items()
-                     if key not in {"run_start", "disclosures", "execution_progress"}}
+                     if key not in {"run_start", "disclosures", "execution_progress", "entity_continuity"}}
             frame["autospire"] = {key: value for key, value in publication.extensions.items() if key != "revision"}
             return frame
 
@@ -331,6 +370,115 @@ class NativeProgress:
         return cls(NativeMilestones(floors, bosses))
 
 
+type _RowPairs = tuple[tuple[int, int], ...]
+
+
+def _continuity_index(value: JSONValue) -> int:
+    index = wire_integer(value)
+    if index is None or not 0 <= index <= 2**32 - 1:
+        raise PublicationError("Invalid entity continuity row index")
+    return index
+
+
+def _continuity_rows(receipt: JSONObject, name: str) -> list[JSONValue]:
+    rows = as_rows(receipt.get(name, []))
+    if rows is None:
+        raise PublicationError("Invalid entity continuity rows")
+    return rows
+
+
+def _continuity_pairs(receipt: JSONObject, name: str) -> _RowPairs:
+    pairs: list[tuple[int, int]] = []
+    sources: set[int] = set()
+    destinations: set[int] = set()
+    for row in _continuity_rows(receipt, name):
+        if not wire_fields(row, "before", "after"):
+            raise PublicationError("Invalid entity continuity row pair")
+        before, after = _continuity_index(get(row, "before")), _continuity_index(get(row, "after"))
+        if before in sources or after in destinations:
+            raise PublicationError("Duplicate entity continuity row")
+        pairs.append((before, after))
+        sources.add(before)
+        destinations.add(after)
+    return tuple(sorted(pairs))
+
+
+def _projected_value(value: JSONValue) -> JSONValue:
+    return get(value, "value") if get(value, "state") == "known" else None
+
+
+def _projected_rows(record: JSONValue, name: str) -> int:
+    rows = as_rows(_projected_value(get(record, name)))
+    return len(rows) if rows is not None else 0
+
+
+def _join_pairs(before: _RowPairs, after: dict[int, int]) -> _RowPairs:
+    return tuple((source, after[middle]) for source, middle in before if middle in after)
+
+
+@dataclass(frozen=True, slots=True)
+class ArchiveContinuity:
+    """Partial correspondences of continuously observable rows within a command or settled step."""
+
+    hand_pairs: _RowPairs = ()
+    play_pairs: _RowPairs = ()
+    enemy_pairs: _RowPairs = ()
+    removed_enemies: tuple[int, ...] = ()
+
+    @classmethod
+    def from_receipt(cls, value: JSONValue, before_revision: str, after_revision: str) -> ArchiveContinuity:
+        receipt = as_object(value)
+        if (receipt is None or not receipt.keys() <= {
+            "from_revision", "to_revision", "hand", "play", "enemies", "removed_enemies",
+        } or receipt.get("from_revision") != before_revision or receipt.get("to_revision") != after_revision):
+            raise PublicationError("Entity continuity does not bind the native revisions")
+        enemies = _continuity_pairs(receipt, "enemies")
+        removed = tuple(sorted(_continuity_index(row) for row in _continuity_rows(receipt, "removed_enemies")))
+        unique_removals = set(removed)
+        if len(unique_removals) != len(removed) or any(source in unique_removals for source, _ in enemies):
+            raise PublicationError("Duplicate or contradictory enemy removal in entity continuity")
+        return cls(_continuity_pairs(receipt, "hand"), _continuity_pairs(receipt, "play"), enemies, removed)
+
+    def to_receipt(self, before_revision: str, after_revision: str) -> JSONObject:
+        value: JSONObject = {"from_revision": before_revision, "to_revision": after_revision}
+        for name, pairs in (("hand", self.hand_pairs), ("play", self.play_pairs), ("enemies", self.enemy_pairs)):
+            if pairs:
+                value[name] = [{"before": before, "after": after} for before, after in pairs]
+        if self.removed_enemies:
+            value["removed_enemies"] = list(self.removed_enemies)
+        return value
+
+    def validate_rows(self, before: JSONObject, after: JSONObject) -> None:
+        if self.hand_pairs or self.play_pairs:
+            old_combat = _projected_value(get(before.get("player"), "combat"))
+            new_combat = _projected_value(get(after.get("player"), "combat"))
+            for name, pairs in (("hand", self.hand_pairs), ("play", self.play_pairs)):
+                if pairs:
+                    self._validate_pairs(pairs, _projected_rows(old_combat, name), _projected_rows(new_combat, name))
+        if self.enemy_pairs or self.removed_enemies:
+            old_battle = _projected_value(get(before.get("scene"), "battle"))
+            new_battle = _projected_value(get(after.get("scene"), "battle"))
+            old_count, new_count = _projected_rows(old_battle, "enemies"), _projected_rows(new_battle, "enemies")
+            self._validate_pairs(self.enemy_pairs, old_count, new_count)
+            if any(not 0 <= source < old_count for source in self.removed_enemies):
+                raise PublicationError("Entity continuity removal is outside the published rows")
+
+    @staticmethod
+    def _validate_pairs(pairs: _RowPairs, old_count: int, new_count: int) -> None:
+        if any(not (0 <= source < old_count and 0 <= target < new_count) for source, target in pairs):
+            raise PublicationError("Entity continuity pair is outside the published rows")
+
+    def joined(self, after: ArchiveContinuity) -> ArchiveContinuity:
+        removed = set(after.removed_enemies)
+        current_removals = tuple(source for source, middle in self.enemy_pairs if middle in removed)
+        return ArchiveContinuity(
+            _join_pairs(self.hand_pairs, dict(after.hand_pairs)),
+            _join_pairs(self.play_pairs, dict(after.play_pairs)),
+            _join_pairs(self.enemy_pairs, dict(after.enemy_pairs)),
+            tuple(sorted(self.removed_enemies + current_removals)),
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class ExecutionEvidence:
     progress: NativeProgress
@@ -338,6 +486,7 @@ class ExecutionEvidence:
     disclosure_coverage: str = "not_provided"
     disclosure_sources: tuple[str, ...] = ()
     collection_issues: tuple[str, ...] = ()
+    continuity: ArchiveContinuity = ArchiveContinuity()
 
     @classmethod
     def from_receipt(
@@ -345,11 +494,14 @@ class ExecutionEvidence:
     ) -> ExecutionEvidence:
         record = after.frame if owner is None else owner
         progress = NativeProgress.from_receipt(record, before, command, after)
+        continuity = ArchiveContinuity()
+        if "entity_continuity" in record:
+            continuity = ArchiveContinuity.from_receipt(record["entity_continuity"], before.revision, after.revision)
         if "disclosures" not in record:
-            return cls(progress, collection_issues=after.collection_issues)
+            return cls(progress, collection_issues=after.collection_issues, continuity=continuity)
         records, sources = _decode_disclosures(record["disclosures"], before, command, after,
                                                record.get("completed") is not False)
-        return cls(progress, records, "partial", sources, after.collection_issues)
+        return cls(progress, records, "partial", sources, after.collection_issues, continuity)
 
 
 class AdvanceStop(StrEnum):
@@ -428,13 +580,19 @@ class AdvanceReceipt:
                 command = as_object(get(value, "command"))
                 completed = get(value, "completed")
                 if (step is None or command is None or not isinstance(completed, bool)
-                        or not step.keys() <= {"command", "completed", "after", "disclosures", "execution_progress"}):
+                        or not step.keys() <= {
+                            "command", "completed", "after", "disclosures", "execution_progress", "entity_continuity",
+                        }):
                     raise PublicationError("Invalid or disconnected CLI advance step")
                 after = Publication.from_frame(step.get("after"))
             if not _exact(previous.forced_command, command):
                 raise PublicationError("Invalid or disconnected CLI advance step")
             if "disclosures" in after.frame or "execution_progress" in after.frame:
                 raise PublicationError("CLI advance disclosures and progress belong to the step")
+            if "entity_continuity" in after.frame:
+                raise PublicationError("CLI advance entity continuity belongs to the step")
+            if not completed and "entity_continuity" in step:
+                raise PublicationError("Unfinished command carries entity continuity")
             if after.revision in seen or not previous.is_direct_successor(after):
                 raise PublicationError("CLI advance step has no unique direct successor in this run")
             unchanged = completed and not after.is_terminal and previous.phase == after.phase and previous.has_same_public_state(after)
