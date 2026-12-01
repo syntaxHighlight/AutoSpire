@@ -1,12 +1,18 @@
-"""Packed scene kernel checks with a per-scene FP32 reference."""
+"""Scene kernel checks with a per-scene FP32 reference."""
 
+from itertools import pairwise
 from math import prod
 
 import mlx.core as mx
 import numpy as np
 import pytest
 
-from kernels.mlx_scene_attention import compact_relation_bias, scene_attention, tiled_attention
+from kernels.mlx_scene_attention import (
+    compact_relation_bias,
+    packed_scene_attention,
+    scene_attention,
+    tiled_attention,
+)
 from kernels.scene_layout import SceneEdge, build_scene_layout, pack_scene_layout
 
 pytestmark = pytest.mark.metal
@@ -21,6 +27,51 @@ def _assert_close(actual: mx.array, expected: mx.array, atol: float) -> None:
     np.testing.assert_allclose(np.asarray(actual.astype(mx.float32)),
                                np.asarray(expected.astype(mx.float32)),
                                rtol=0, atol=atol)
+
+
+@pytest.mark.parametrize('width', range(8, 65, 8))
+@pytest.mark.parametrize('dtype', [mx.float32, mx.bfloat16])
+def test_packed_scene_without_bias_forward_and_vjp_with_dynamic_offsets(width: int, dtype: mx.Dtype) -> None:
+    capacity, heads = 73, 2
+    shape = (capacity, heads, width)
+    traces = 0
+
+    @mx.compile
+    def compiled(q: mx.array, k: mx.array, v: mx.array, offsets: mx.array,
+                 cotangent: mx.array) -> tuple[list[mx.array], list[mx.array]]:
+        nonlocal traces
+        traces += 1
+
+        def attend(queries: mx.array, keys: mx.array, values: mx.array) -> mx.array:
+            return packed_scene_attention(queries, keys, values, offsets)
+
+        return mx.vjp(attend, [q, k, v], [cotangent])
+
+    def reference(q: mx.array, k: mx.array, v: mx.array, offsets: tuple[int, ...]) -> mx.array:
+        outputs: list[mx.array] = []
+        for start, end in pairwise(offsets):
+            if start == end:
+                continue
+            rows = slice(start, end)
+            queries, keys, values = (item[rows].astype(mx.float32).transpose(1, 0, 2)
+                                     for item in (q, k, v))
+            scores = (queries @ keys.transpose(0, 2, 1)) / width ** 0.5
+            result = (mx.softmax(scores, axis=-1, precise=True) @ values).transpose(1, 0, 2)
+            outputs.append(result.astype(dtype))
+        tail = mx.zeros((capacity - offsets[-1], heads, width), dtype=dtype)
+        return mx.concatenate([*outputs, tail])
+
+    q, k, v, cotangent = (_pattern(shape, step).astype(dtype) for step in (7, 41, 83, 23))
+    tolerance = 2e-6 if dtype == mx.float32 else 0.004
+    for offsets in ((0, 33, 33, 38, 38), (0, 0, 5, 40, 73), (0, 0, 0, 0, 0)):
+        outputs, gradients = compiled(q, k, v, mx.array(offsets, dtype=mx.int32), cotangent)
+        expected, expected_gradients = mx.vjp(
+            lambda a, b, c: reference(a, b, c, offsets), [q, k, v], [cotangent])
+        for actual, target in zip((*outputs, *gradients), (*expected, *expected_gradients), strict=True):
+            assert actual.dtype == dtype
+            _assert_close(actual, target, atol=tolerance)
+            assert mx.all(actual[offsets[-1]:] == 0).item()
+    assert traces == 1
 
 
 def test_packed_scene_forward_and_edge_vjp() -> None:

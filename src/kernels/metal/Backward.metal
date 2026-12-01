@@ -1,5 +1,6 @@
     const uint T = uint(q_shape[0]);
     const uint B = uint(offsets_shape[0] - 1);
+#ifndef AUTOSPIRE_SCENE_NO_BIAS
     const uint P = uint(bias_shape[0]);
 
     // Compact bias buckets have an unused tail. Initialize it before tile
@@ -9,6 +10,7 @@
              pair < P; pair += 128 * ((T + 31) / 32 + B))
             dbias[pair * H + threadgroup_position_in_grid.y] = 0;
     }
+#endif
 
     uint lid = thread_position_in_threadgroup.x;
     uint lane = lid % 32, sg = lid / 32;
@@ -36,10 +38,9 @@
         }
         return;
     }
-    threadgroup float b[32 * D], e[32 * D];
-    threadgroup float derivative[4 * 8 * 32], probabilities[4 * 8 * 32];
-    threadgroup float* ds = derivative + sg * 8 * 32;
-    threadgroup float* prob = probabilities + sg * 8 * 32;
+    // Stage Q/K at their input precision; dO and the matrix fragments stay FP32.
+    threadgroup Grad b[32 * D];
+    threadgroup float e[32 * D];
     simdgroup_float8x8 a[D / 8], c[D / 8], acc1[D / 8], acc2[D / 8];
     for (uint d = 0; d < D / 8; ++d) {
         if (KV) {
@@ -56,15 +57,15 @@
         for (uint i = lid; i < 32 * D; i += 128) {
             uint r = secondary + i / D;
             uint p = ((start + r) * H + head) * D + i % D;
-            b[i] = r < length ? (KV ? float(q[p]) : float(k[p])) : 0;
+            b[i] = r < length ? (KV ? q[p] : k[p]) : Grad(0);
             e[i] = r < length ? (KV ? float(dout[p]) : float(v[p])) : 0;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint j = 0; j < 4; ++j) {
             simdgroup_float8x8 score = zero_fragment(), dp = zero_fragment();
             for (uint d = 0; d < D / 8; ++d) {
-                simdgroup_float8x8 right1, right2;
-                simdgroup_load(right1, b + j * 8 * D + d * 8, D, ulong2(0), true);
+                const auto right1 = load_staged_fragment<true>(b + j * 8 * D + d * 8, D, coord);
+                simdgroup_float8x8 right2;
                 simdgroup_load(right2, e + j * 8 * D + d * 8, D, ulong2(0), true);
                 simdgroup_multiply_accumulate(score, a[d], right1, score);
                 simdgroup_multiply_accumulate(dp, c[d], right2, dp);
@@ -74,34 +75,33 @@
                 uint kr = KV ? primary + coord.y : secondary + j * 8 + coord.x + u;
                 float p = 0, dz = 0;
                 if (qr < length && kr < length) {
+                    float z = score.thread_elements()[u] * rsqrt(float(D));
+#ifndef AUTOSPIRE_SCENE_NO_BIAS
                     uint pair = uint(bias_offsets[seg]) + qr * length + kr;
                     uint row = pair;
 #ifdef AUTOSPIRE_INDEXED_SCENE_BIAS
                     row = uint(pair_rows[pair]);
 #endif
+                    z += float(bias[row * H + head]);
+#endif
                     uint qi = (start + qr) * H + head;
-                    float z = score.thread_elements()[u] * rsqrt(float(D)) + float(bias[row * H + head]);
                     p = isfinite(lse[qi]) ? exp(z - lse[qi]) : 0;
                     dz = p * (dp.thread_elements()[u] - delta[qi]);
+#ifndef AUTOSPIRE_SCENE_NO_BIAS
                     if (!KV && !SPARSE) dbias[pair * H + head] = dz;
+#endif
                 }
                 score.thread_elements()[u] = dz;
                 dp.thread_elements()[u] = p;
             }
-            simdgroup_store(score, ds + j * 8, 32);
-            if (KV) simdgroup_store(dp, prob + j * 8, 32);
-        }
-        simdgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint d = 0; d < D / 8; ++d) {
-            for (uint j = 0; j < 4; ++j) {
-                simdgroup_float8x8 left, right;
-                simdgroup_load(left, ds + j * 8, 32);
-                simdgroup_load(right, b + j * 8 * D + d * 8, D);
-                simdgroup_multiply_accumulate(acc1[d], left, right, acc1[d]);
+            // Consume dS and P in the same SIMD group that produced them.
+            for (uint d = 0; d < D / 8; ++d) {
+                const auto right = load_staged_fragment<false>(b + j * 8 * D + d * 8, D, coord);
+                simdgroup_multiply_accumulate(acc1[d], score, right, acc1[d]);
                 if (KV) {
-                    simdgroup_load(left, prob + j * 8, 32);
-                    simdgroup_load(right, e + j * 8 * D + d * 8, D);
-                    simdgroup_multiply_accumulate(acc2[d], left, right, acc2[d]);
+                    simdgroup_float8x8 cotangent;
+                    simdgroup_load(cotangent, e + j * 8 * D + d * 8, D);
+                    simdgroup_multiply_accumulate(acc2[d], dp, cotangent, acc2[d]);
                 }
             }
         }

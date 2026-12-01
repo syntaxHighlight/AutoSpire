@@ -1,4 +1,4 @@
-"""Packed noncausal attention using cooperative SIMD-group matrix tiles.
+"""Noncausal Scene attention using cooperative SIMD-group matrix tiles.
 
 Forward: 32 queries by 32 keys, online softmax, FP32 matrix accumulation.
 Backward: separate query and key/value tiles recompute P and dS. Production
@@ -6,12 +6,13 @@ relation gradients are computed only at explicit edges, without a dense dBias.
 There is no global T² allocation and no saved probability matrix. Four SIMD
 groups share each K/V tile while Q and output accumulators stay in registers.
 
-Inputs are contiguous [T,H,D], 8 <= D <= 64 and divisible by eight, with Host-validated int32
-segment offsets. Bias can be indexed by row-major segment pairs directly or
-through an unsigned pair-to-row vector into a compact FP32 table. The int32
-bias_offsets give cumulative length**2 in both layouts. Empty segments and unused
-capacity tail are supported; tail output and Q/K/V gradients are zero. FP32,
-BF16 and FP16 inputs are supported, with bias dtype independent of QKV dtype.
+Inputs are contiguous [T,H,D], 8 <= D <= 64 and divisible by eight, with
+Host-validated int32 segment offsets. The bias-free kernel takes no relation
+inputs. When present, bias can be indexed by row-major segment pairs directly
+or through an unsigned pair-to-row vector into a compact FP32 table. The int32
+bias_offsets give cumulative length**2. Empty segments and unused packed capacity
+contribute zero to outputs and QKV gradients. FP32, BF16 and FP16 inputs are
+supported, with bias dtype independent of QKV dtype.
 Only first-order reverse-mode autodiff is implemented.
 """
 
@@ -78,6 +79,14 @@ def _scene_kernels(*, indexed: bool) -> _SceneKernels:
 
 _DENSE = _scene_kernels(indexed=False)
 _INDEXED = _scene_kernels(indexed=True)
+_NO_BIAS_HEADER = '#define AUTOSPIRE_SCENE_NO_BIAS\n' + SCENE_MMA_HEADER
+_PACKED_FORWARD = cast(_Kernel, mx.fast.metal_kernel(
+    name='scene_tiled_attention_forward_no_bias', input_names=['q', 'k', 'v', 'offsets', 'tiles'],
+    output_names=['out', 'lse'], header=_NO_BIAS_HEADER, source=_FORWARD_SOURCE))
+_PACKED_BACKWARD = cast(_Kernel, mx.fast.metal_kernel(
+    name='scene_tiled_attention_backward_no_bias',
+    input_names=['q', 'k', 'v', 'offsets', 'tiles', 'lse', 'dout', 'delta'],
+    output_names=['grad1', 'grad2'], header=_NO_BIAS_HEADER, source=_BACKWARD_SOURCE))
 
 
 def _parameters(q: mx.array) -> list[tuple[str, int | bool | mx.Dtype]]:
@@ -85,9 +94,75 @@ def _parameters(q: mx.array) -> list[tuple[str, int | bool | mx.Dtype]]:
     return [('H', heads), ('D', width), ('Grad', q.dtype)]
 
 
+_PackedInputs = tuple[mx.array, mx.array, mx.array, mx.array, mx.array]
+_PackedVJP = Callable[[_PackedInputs, _Outputs, _Outputs], _PackedInputs]
+
+
+class _PackedFunction(Protocol):
+    def __call__(self, q: mx.array, k: mx.array, v: mx.array, offsets: mx.array,
+                 tiles: mx.array) -> _Outputs: ...
+    def vjp(self, function: _PackedVJP) -> _PackedVJP: ...
+
+
 def _grid(q: mx.array, offsets: mx.array) -> tuple[int, int, int]:
     # sum ceil(length/32), including tail, is bounded by ceil(T/32) + B.
     return (128 * ((q.shape[0] + 31) // 32 + offsets.size - 1), q.shape[1], 1)
+
+
+def _tiles(q: mx.array, offsets: mx.array) -> mx.array:
+    lengths = mx.concatenate([offsets[1:] - offsets[:-1], q.shape[0] - offsets[-1:]])
+    return mx.concatenate([mx.zeros((1,), dtype=mx.int32), mx.cumsum((lengths + 31) // 32)])
+
+
+def _packed_forward(q: mx.array, k: mx.array, v: mx.array, offsets: mx.array,
+                    tiles: mx.array) -> _Outputs:
+    out, lse = _PACKED_FORWARD(inputs=[q, k, v, offsets, tiles], template=_parameters(q),
+        grid=_grid(q, offsets), threadgroup=(128, 1, 1),
+        output_shapes=[q.shape, q.shape[:-1]], output_dtypes=[mx.float32, mx.float32])
+    return out, lse
+
+
+_packed_attention = cast(_PackedFunction, mx.custom_function(_packed_forward))
+
+
+@_packed_attention.vjp
+def _packed_vjp(primals: _PackedInputs, cotangents: _Outputs, outputs: _Outputs) -> _PackedInputs:
+    q, k, v, offsets, tiles = primals
+    out, lse = outputs
+    dout = cotangents[0].astype(mx.float32)
+    delta = mx.sum(out * dout, axis=-1)
+    inputs = [*primals, lse, dout, delta]
+    parameters = _parameters(q)
+    grid = _grid(q, offsets)
+    dq, _ = _PACKED_BACKWARD(inputs=inputs, template=[*parameters, ('KV', False)],
+        grid=grid, threadgroup=(128, 1, 1),
+        output_shapes=[q.shape, (1,)], output_dtypes=[q.dtype, mx.float32])
+    dk, dv = _PACKED_BACKWARD(inputs=inputs, template=[*parameters, ('KV', True)],
+        grid=grid, threadgroup=(128, 1, 1),
+        output_shapes=[k.shape, v.shape], output_dtypes=[k.dtype, v.dtype])
+    return dq, dk, dv, mx.zeros_like(offsets), mx.zeros_like(tiles)
+
+
+def packed_scene_attention(q: mx.array, k: mx.array, v: mx.array, offsets: mx.array) -> mx.array:
+    """Attend independently within packed Scenes without relation bias.
+
+    For QKV shaped [T,H,D], the caller supplies int32 [B+1] offsets that start
+    at zero, are nondecreasing, and end at or before T. Unused capacity after
+    the last offset has zero outputs and QKV cotangents. Only first-order VJP
+    is supported.
+    """
+    if (q.ndim != 3 or q.shape != k.shape or q.shape != v.shape
+            or q.shape[1] == 0 or not 8 <= q.shape[2] <= 64 or q.shape[2] % 8):
+        raise ValueError('packed Scene attention requires matching [T,H,D] QKV, D in {8,16,...,64}')
+    if q.dtype not in (mx.float16, mx.bfloat16, mx.float32) or k.dtype != q.dtype or v.dtype != q.dtype:
+        raise ValueError('packed Scene attention requires matching float32/bfloat16/float16 QKV')
+    if offsets.ndim != 1 or offsets.size == 0 or offsets.dtype != mx.int32:
+        raise ValueError('packed Scene attention requires a nonempty int32 offset vector')
+    if not q.shape[0]:
+        return q
+    offsets = mx.stop_gradient(offsets)
+    out, _ = _packed_attention(q, k, v, offsets, _tiles(q, offsets))
+    return out.astype(q.dtype)
 
 
 def _forward(q: mx.array, k: mx.array, v: mx.array, offsets: mx.array,
@@ -275,10 +350,9 @@ def tiled_attention(q: mx.array, k: mx.array, v: mx.array, offsets: mx.array,
         raise ValueError('indexed Scene bias requires a nonempty FP32 table, unsigned pair rows and edges')
     offsets = mx.stop_gradient(offsets)
     bias_offsets = mx.stop_gradient(bias_offsets)
-    lengths = mx.concatenate([offsets[1:] - offsets[:-1], q.shape[0] - offsets[-1:]])
-    tiles = mx.concatenate([mx.zeros((1,), dtype=mx.int32), mx.cumsum((lengths + 31) // 32)])
+    tiles = mx.stop_gradient(_tiles(q, offsets))
     if edges is None:
-        out, _ = _attention(q, k, v, offsets, bias, bias_offsets, mx.stop_gradient(tiles))
+        out, _ = _attention(q, k, v, offsets, bias, bias_offsets, tiles)
     else:
         values, positions, scenes, valid = edges
         if (values.ndim != 2 or values.shape[1] != q.shape[1]
@@ -288,7 +362,7 @@ def tiled_attention(q: mx.array, k: mx.array, v: mx.array, offsets: mx.array,
                 or valid.dtype != mx.bool_):
             raise ValueError('Scene edges require [E,H] values and int32/bool [E] routing')
         out, _ = _sparse_attention(q, k, v, offsets, mx.stop_gradient(bias), bias_offsets,
-            mx.stop_gradient(tiles), values, mx.stop_gradient(positions),
+            tiles, values, mx.stop_gradient(positions),
             mx.stop_gradient(scenes), mx.stop_gradient(valid),
             bias_offsets if pair_rows is None else mx.stop_gradient(pair_rows))
     return out.astype(q.dtype)

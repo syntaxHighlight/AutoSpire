@@ -46,3 +46,15 @@ inline simdgroup_float8x8 load_fragment(device const T* x, uint token,
             ? float(x[((token + coord.y) * H + head) * D + column + coord.x + j]) : 0;
     return result;
 }
+
+template <bool Transposed, typename T>
+inline simdgroup_float8x8 load_staged_fragment(threadgroup const T* x,
+                                             uint stride, uint2 coord) {
+    simdgroup_float8x8 result;
+    for (uint j = 0; j < 2; ++j) {
+        const uint row = Transposed ? coord.x + j : coord.y;
+        const uint column = Transposed ? coord.y : coord.x + j;
+        result.thread_elements()[j] = float(x[row * stride + column]);
+    }
+    return result;
+}
