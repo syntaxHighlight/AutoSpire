@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from mlx.utils import tree_flatten
 
-from autospire.mlx_model.history import HistoryTransformer, RecurrentPrefix
+from autospire.mlx_model.history import HistoryEncoder, RecurrentPrefix
 
 
 @pytest.fixture(params=["cpu", "metal"])
@@ -24,13 +24,11 @@ def _equal(actual: mx.array, expected: mx.array, *, atol: float = 1e-5) -> None:
 def test_mingru_packed_readouts_match_online_ragged_caches(mlx_device: mx.Device, dtype: mx.Dtype) -> None:
     with mx.stream(mlx_device):
         mx.random.seed(12)
-        model = HistoryTransformer(width=16, heads=2, layers=2, slots=3, architecture="mingru")
-        assert model.recurrent is model.mingru and model.mingru is not None
-        assert model.gru is None
+        model = HistoryEncoder(width=16, heads=2, layers=2, slots=3, output_width=12)
         tokens = mx.random.normal((11, 16), key=mx.random.key(13)).astype(dtype)
         shorter = mx.random.normal((3, 16), key=mx.random.key(14)).astype(dtype)
         full, blank, small = model.read_packed([tokens, shorter[:0], shorter])
-        _equal(blank, mx.zeros((1, 3, 16), dtype=dtype))
+        _equal(blank, mx.zeros((1, 3, 12), dtype=dtype))
         tolerance = 0.01 if dtype == mx.bfloat16 else 1e-5
 
         initial = model.extend_cache(None, [tokens[0]])
@@ -48,11 +46,10 @@ def test_mingru_packed_readouts_match_online_ragged_caches(mlx_device: mx.Device
             cache = model.extend_cache(cache, [tokens[index]])
             _equal(cache.latest, full[index + 1], atol=tolerance)
 
-        assert cache.recurrent is not None
         assert len(cache.recurrent) == 2
         assert all(state.shape == (1, 16) and state.dtype == mx.float32 for state in cache.recurrent)
         assert cache.latest.dtype == dtype
-        assert cache.bytes == model.cache_bytes(len(tokens), dtype) == 2 * 16 * 4 + 3 * 16 * dtype.size
+        assert cache.bytes == initial.bytes == model.cache_bytes(dtype) == 2 * 16 * 4 + 3 * 12 * dtype.size
         _equal(model.read(tokens), full[-1], atol=tolerance)
 
         _, initial_states = model.mingru(tokens[:3][None])
@@ -66,12 +63,11 @@ def test_mingru_packed_readouts_match_online_ragged_caches(mlx_device: mx.Device
 def test_mingru_packed_vjp_matches_sequential_cached_readout(mlx_device: mx.Device, dtype: mx.Dtype) -> None:
     with mx.stream(mlx_device):
         mx.random.seed(19)
-        model = HistoryTransformer(width=8, heads=2, layers=2, slots=2, architecture="mingru")
-        assert model.mingru is not None
+        model = HistoryEncoder(width=8, heads=2, layers=2, slots=2, output_width=12)
         parameters = {"mingru": model.mingru.parameters(), "readout": model.readout.parameters()}
         lengths = (7, 4)
         batch = mx.random.normal((len(lengths), max(lengths), 8), key=mx.random.key(20)).astype(dtype)
-        probes = mx.random.normal((len(lengths), max(lengths), 2, 8), key=mx.random.key(21))
+        probes = mx.random.normal((len(lengths), max(lengths), 2, 12), key=mx.random.key(21))
 
         def online(vectors: mx.array, bound: dict[str, object]) -> mx.array:
             model.update(bound)

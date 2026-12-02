@@ -456,10 +456,7 @@ class OnlinePolicy:
                     count = len(item.history)
                     updates.append((index, RecurrentPrefix(item.cached, [vectors[j] for j in range(offset, offset + count)])))
                     offset += count
-            if model.history.recurrent is not None:
-                updated = model.history.extend_recurrent_caches([prefix for _, prefix in updates])
-            else:
-                updated = [model.history.extend_cache(prefix.cache, prefix.steps) for _, prefix in updates]
+            updated = model.history.extend_recurrent_caches([prefix for _, prefix in updates])
             for (index, _), result in zip(updates, updated, strict=True):
                 caches[index] = result
         readouts = [cache.latest if cache is not None else model.history.empty_history(model.compute_dtype)

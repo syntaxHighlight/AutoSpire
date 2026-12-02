@@ -29,4 +29,4 @@ superseded_by: null
 
 历史、场景和组合动作读取可复用 Transformer 组件，参数按模块管理。跨步历史每个已结算决策占一个位置，场景读取固定数量的历史嵌入。联合训练按两种输入视图使用共享场景主干。缓存、显存和吞吐由实现后的定向验证判断。 [模型规格及验收](../../specs/scene-policy-20261120.md)
 
-Python 配方模型的现行动作绑定、后继读出及两次前向的取舍见 [ADR-0008](0008-recipe-action-and-successor-passes.md)。
+Python 配方模型现用 MinGRU 表达已结算历史，并直接把组合动作前缀交给共享评分头。现行动作绑定、后继读出及两次前向见 [ADR-0008](0008-recipe-action-and-successor-passes.md)。

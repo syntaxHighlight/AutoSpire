@@ -37,7 +37,7 @@ def test_training_console_only_renders_to_terminal_stderr(monkeypatch: pytest.Mo
                 "planned_runs": 8, "valid_runs": 7, "wins": 2, "mean_progress": 0.6,
                 "mean_within_group_score_sd": 0.2, "mean_abs_advantage": 0.19,
                 "nonzero_advantage_fraction": 0.75, "policy_loss": -0.01, "difference_loss": 0.015,
-                "capture_seconds": 20.1, "update_seconds": 6.2,
+                "capture_seconds": 20.1, "update_seconds": 6.2, "learning_rate": 0.005, "adamw_learning_rate": 0,
             },
         })
         console.handle({"type": "rloo_evaluation_started", "round": 2, "attempts": 3})
@@ -53,6 +53,8 @@ def test_training_console_only_renders_to_terminal_stderr(monkeypatch: pytest.Mo
     assert "Round 2/3 · Updating model" in output
     assert output.count("Round 2/3 · 7/8 valid · wins 2 · mean progress 0.600") == 1
     assert "nonzero 75.0%" in output
+    assert "learning rate 0.005" in output
+    assert "AdamW rate 0" in output
     assert "Round 2/3 · Evaluating" in output
     assert output.count("Round 2/3 evaluation · 0/3 verified · wins 0 · mean progress n/a") == 1
     assert stdout.getvalue() == '{"type":"rloo_round_started"}\n'

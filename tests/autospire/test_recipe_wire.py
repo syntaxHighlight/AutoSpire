@@ -2,10 +2,12 @@ from struct import pack
 
 import numpy as np
 import pytest
+from protobuf import Oneof
 
 from autospire import public_decision_pb as wire
 from autospire.recipe_wire import RecipeContinuity, RecipeWireReply
 from autospire.recipes import RecipeError, RecipeVocabulary
+from autospire.typed_publication import PublicAssets, TypedPublicationError, decode_public_message, decode_public_reply
 
 _Kind = wire.RecipeReply.Kind
 
@@ -265,3 +267,132 @@ def test_recipe_wire_keeps_collection_and_recovery_evidence() -> None:
     after.entity_continuity = wire.RecipeContinuity(from_revision="before", to_revision="after")
     with pytest.raises(RecipeError, match="continuity"):
         RecipeWireReply.read(wire.RecipeReply(successors=[after]))
+
+
+def _critic_reply(message: wire.CriticInputs) -> RecipeWireReply:
+    successor = _successor("opening", rows=4)
+    recipes = successor.recipes
+    assert recipes is not None
+    recipes.sections = [
+        wire.RecipeSection(collection="player", count=1),
+        wire.RecipeSection(collection="enemies", count=2),
+        wire.RecipeSection(collection="map_nodes", count=1),
+    ]
+    recipes.routes = wire.RecipeRouteDomain(actions=[
+        wire.RecipeActionRoute(operation="choose", command_ordinal=i) for i in range(2)
+    ])
+    payload = wire.PublicReply(
+        body=Oneof(field="recipe", value=wire.RecipeReply(successors=[successor])),
+        critic_inputs=message,
+    ).to_binary()
+    reply = decode_public_reply(payload, lambda _: {}, PublicAssets())
+    assert isinstance(reply, RecipeWireReply)
+    return reply
+
+
+def test_critic_inputs_bind_numeric_columns_and_preserve_presence() -> None:
+    reply = _critic_reply(wire.CriticInputs(
+        revision="opening", draw_order=wire.CriticDrawOrder(),
+        normal_definition_index=4098,
+        enemy_moves=wire.CriticEnemyMoves(
+            enemy_row_u32=pack("<2I", 1, 0), move_index_u32=pack("<2I", 0, 0),
+        ),
+        unknown_rooms=wire.CriticUnknownRooms(map_node_row_u32=pack("<I", 0), room_kind_u8=b"\x04"),
+    ))
+    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(
+        vocabulary_id="catalog", definitions=["CARD.STRIKE", "ENCOUNTER.RATS"],
+    ), 4101)
+    decision, = reply.bind(vocabulary)
+    critic = reply.bind_critic_inputs(vocabulary, decision, requested=True, move_count=1)
+    assert critic is not None and critic.revision == decision.revision
+    assert critic.draw_order is not None and critic.draw_order.card_definition_index.size == 0
+    assert critic.normal_definition_index == 4098 and critic.elite_definition_index is None
+    assert critic.enemy_moves is not None and critic.unknown_rooms is not None
+    assert critic.enemy_moves.enemy_row.tolist() == [1, 0]
+    assert critic.enemy_moves.move_index.tolist() == [0, 0]
+    assert critic.unknown_rooms.room_kind.tolist() == [4]
+    assert critic.unknown_rooms.room_kind.dtype == np.uint8
+    assert not critic.enemy_moves.enemy_row.flags.writeable
+    assert "critic_inputs" not in reply.diagnostic()
+
+
+@pytest.mark.parametrize(("attachment", "error"), [
+    (wire.CriticInputs(revision="other"), "final decision revision"),
+    (wire.CriticInputs(revision="opening", draw_order=wire.CriticDrawOrder(
+        card_definition_index_u32=b"\x01",
+    )), "partial item"),
+    (wire.CriticInputs(revision="opening", draw_order=wire.CriticDrawOrder(
+        card_definition_index_u32=pack("<I", 4097),
+    )), "draw order column lengths"),
+    (wire.CriticInputs(revision="opening", draw_order=wire.CriticDrawOrder(
+        card_definition_index_u32=pack("<I", 4096), upgrade_level_u32=pack("<I", 0),
+    )), "card definition index"),
+    (wire.CriticInputs(revision="opening", normal_definition_index=0), "encounter definition index"),
+    (wire.CriticInputs(revision="opening", enemy_moves=wire.CriticEnemyMoves(
+        enemy_row_u32=pack("<2I", 0, 0), move_index_u32=pack("<2I", 0, 0),
+    )), "rows must be unique"),
+    (wire.CriticInputs(revision="opening", enemy_moves=wire.CriticEnemyMoves(
+        enemy_row_u32=pack("<I", 1), move_index_u32=pack("<I", 1),
+    )), "move index"),
+    (wire.CriticInputs(revision="opening", unknown_rooms=wire.CriticUnknownRooms(
+        map_node_row_u32=pack("<I", 1), room_kind_u8=b"\x01",
+    )), "within their recipe section"),
+    (wire.CriticInputs(revision="opening", unknown_rooms=wire.CriticUnknownRooms(
+        map_node_row_u32=pack("<I", 0), room_kind_u8=b"\x00",
+    )), "room kind"),
+])
+def test_critic_inputs_reject_malformed_online_attachments(attachment: wire.CriticInputs, error: str) -> None:
+    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="catalog", definitions=["CARD.STRIKE"]), 4100)
+    with pytest.raises((RecipeError, TypedPublicationError), match=error):
+        reply = _critic_reply(attachment)
+        decision, = reply.bind(vocabulary)
+        reply.bind_critic_inputs(vocabulary, decision, requested=True, move_count=1)
+
+
+def test_critic_inputs_require_an_opted_in_substantive_decision() -> None:
+    attached = _critic_reply(wire.CriticInputs(revision="opening"))
+    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="catalog"), 4099)
+    decision, = attached.bind(vocabulary)
+    with pytest.raises(RecipeError, match="presence disagrees"):
+        attached.bind_critic_inputs(vocabulary, decision, requested=False, move_count=0)
+    with pytest.raises(RecipeError, match="presence disagrees"):
+        detached = RecipeWireReply.read(wire.RecipeReply(successors=[_successor("opening")]))
+        detached.bind_critic_inputs(vocabulary, decision, requested=True, move_count=0)
+
+
+def test_critic_inputs_cannot_enter_the_public_or_archive_path() -> None:
+    critic = wire.CriticInputs(revision="opening")
+    public = wire.PublicReply(body=Oneof(field="decision", value=wire.PublicDecision()), critic_inputs=critic)
+    with pytest.raises(TypedPublicationError, match="require an online recipe reply"):
+        decode_public_reply(public.to_binary(), lambda _: {}, PublicAssets())
+    archive = wire.PublicReply(
+        body=public.body, archive_recipe=wire.RecipeReply(successors=[_successor("opening")]), critic_inputs=critic,
+    )
+    with pytest.raises(TypedPublicationError, match="require an online recipe reply"):
+        decode_public_message(archive, lambda _: {}, PublicAssets())
+
+
+def test_critic_inputs_bind_a_choice_at_the_pending_end_of_a_fused_reply() -> None:
+    pending = _successor("pick", completed=False)
+    assert pending.recipes is not None
+    pending.recipes.routes = wire.RecipeRouteDomain(actions=[
+        wire.RecipeActionRoute(operation="choose", command_ordinal=i) for i in range(2)
+    ])
+    message = wire.RecipeReply(
+        kind=_Kind.ACTION_ADVANCE, start_revision="direct", stop="pending",
+        successors=[_successor("direct"), pending],
+    )
+    attachment = wire.CriticInputs(revision="pick", draw_order=wire.CriticDrawOrder(
+        card_definition_index_u32=pack("<3I", 4098, 4097, 4098),
+        upgrade_level_u32=pack("<3I", 2, 0, 1),
+    ))
+    reply = RecipeWireReply.read(message, critic_inputs=attachment)
+    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(
+        vocabulary_id="catalog", definitions=["CARD.STRIKE", "CARD.DEFEND"],
+    ), 4101)
+    _, decision = reply.bind(vocabulary)
+    critic = reply.bind_critic_inputs(vocabulary, decision, requested=True, move_count=0)
+    assert critic is not None and critic.draw_order is not None
+    assert critic.draw_order.card_definition_index.tolist() == [4098, 4097, 4098]
+    assert critic.draw_order.upgrade_level.tolist() == [2, 0, 1]
+    assert critic.draw_order.upgrade_level.base is attachment.draw_order.upgrade_level_u32

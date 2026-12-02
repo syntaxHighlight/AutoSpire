@@ -16,21 +16,21 @@ import pytest
 from autospire import public_decision_pb as wire
 from autospire.actions import ActionRoot, ActionSpace, CompleteAction
 from autospire.catalog import DefinitionCatalog, RuntimeIdentity
-from autospire.checkpoint import load_checkpoint
-from autospire.config import ModelConfig, read_config
-from autospire.rloo import (
-    RLOOBehaviorAuditError,
-    RLOOOptions,
-    Rollout,
-    train_rloo,
-)
+from autospire.checkpoint import CheckpointError, load_checkpoint
+from autospire.config import CriticConfig, ModelConfig, read_config, real
+from autospire.critic_credit import CriticCreditStep
+from autospire.critic_inputs import CriticInputs
 from autospire.json_types import JSONObject, JSONValue, json_object
 from autospire.mlx_model.history import CausalCache
 from autospire.mlx_model.inputs import EntityVocabulary, SceneRecords, known
 from autospire.mlx_model.policy import ScenePolicy
-from autospire.mlx_model.recipe_policy import RecipePolicy, RecipePolicyDecision
+from autospire.mlx_model.recipe_policy import RecipePolicy, RecipePrefixRequest
 from autospire.mlx_model.recipe_runtime import RecipeActor, recipe_policy
-from autospire.mlx_model.recipe_steps import RecipeSelection, RecipeStep, RecipeTargets
+from autospire.mlx_model.recipe_steps import (
+    RecipeChoiceToken,
+    RecipeStep,
+    RecipeTargets,
+)
 from autospire.mlx_model.transitions import PolicyTrainingStep
 from autospire.publication import NativeMilestones
 from autospire.qualification import (
@@ -46,6 +46,13 @@ from autospire.recipe_collection import (
     RecipeGroupResult,
 )
 from autospire.recipes import DecisionRecipes, RecipeVocabulary
+from autospire.rloo import (
+    RLOOBehaviorAuditError,
+    RLOOOptions,
+    Rollout,
+    TrainingLossRequest,
+    train_rloo,
+)
 from autospire.trajectory import ArchiveOutcome, ArchiveScoreTarget, LiveArchiveIdentity
 
 
@@ -65,7 +72,7 @@ def _steps() -> tuple[PolicyTrainingStep, ...]:
 
 def _model() -> ScenePolicy:
     return ScenePolicy(EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "a" * 64),
-                       ModelConfig(16, 2, 2, 1, 1, 1, history_architecture="gru"))
+                       ModelConfig(16, 2, 2, 1, 1))
 
 
 def test_prepared_columns_can_serve_reference_and_auxiliary_subsets() -> None:
@@ -95,9 +102,13 @@ def _decision(vocabulary_id: str, table_size: int, revision: str, index: int) ->
     return DecisionRecipes.from_wire(frame, revision=revision, vocabulary_id=vocabulary_id, table_size=table_size)
 
 
+async def _unexpected_prefix(route: int, picks: tuple[int, ...]) -> tuple[int, ...]:
+    raise AssertionError(f"Finite fixture requested prefix {route}, {picks}")
+
+
 @pytest.mark.metal
 def test_recipe_actor_keeps_history_owned_by_the_run_through_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
-    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, 1, 1, history_architecture="gru"))
+    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, 1))
     mx.eval(model.parameters())
     opening, middle, current = (_decision("test", 8, f"r{i}", i) for i in range(3))
     first = RecipeStep(opening, 0, None, RecipeTargets((0,), middle.entities, (0,)))
@@ -125,21 +136,21 @@ def test_recipe_actor_keeps_history_owned_by_the_run_through_cancellation(monkey
 
         monkeypatch.setattr(model, "advance_histories", observe)
         async with RecipeActor(model, width=1, wait_seconds=0, work_limit=32) as actor:
-            choice = await actor("first", middle, (first,), 1)
+            choice = await actor("first", middle, (first,), 1, _unexpected_prefix)
             assert choice[3].decision is middle
-            interrupted = asyncio.create_task(actor("first", current, (first, second), 2))
+            interrupted = asyncio.create_task(actor("first", current, (first, second), 2, _unexpected_prefix))
             try:
                 await asyncio.wait_for(entered.wait(), 5)
                 interrupted.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await interrupted
-                independent = asyncio.create_task(actor("second", opening, (), 3))
+                independent = asyncio.create_task(actor("second", opening, (), 3, _unexpected_prefix))
             finally:
                 release.set()
             assert (await independent)[3].decision is opening
-            await actor("first", current, (first, second), 2)
+            await actor("first", current, (first, second), 2, _unexpected_prefix)
             actor.finish("first")
-            await actor("first", current, (first, second), 2)
+            await actor("first", current, (first, second), 2, _unexpected_prefix)
 
         initial, cancelled, independent_call, retried, restarted = observed
         assert initial[:2] == (None, (first,))
@@ -154,12 +165,82 @@ def test_recipe_actor_keeps_history_owned_by_the_run_through_cancellation(monkey
 
 
 @pytest.mark.metal
-@pytest.mark.parametrize("scenario", ["qualified", "auxiliary", "cancelled", "audit", "audit-nonfinite", "ineligible"])
+def test_recipe_actor_batches_choice_lanes_while_native_publication_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, 1))
+    mx.eval(model.parameters())
+    initial = _decision("test", 8, "start", 0)
+    frame = wire.DecisionRecipes(
+        vocabulary_id="test",
+        entities=wire.RecipeRows(
+            row_count=2, offsets_u32=pack("<III", 0, 1, 2), indices_u32=pack("<II", 1, 2),
+        ),
+        routes=wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(rows=[0, 1], minimum=2, maximum=2, ordered=True)),
+    )
+    selections = []
+    for revision in ("first", "second"):
+        frame.revision = revision
+        selections.append(DecisionRecipes.from_wire(frame, revision=revision, vocabulary_id="test", table_size=8))
+    settled = RecipeStep(initial, 0, None, RecipeTargets((0,), selections[0].entities, (0,)))
+    scored: list[tuple[RecipePrefixRequest, ...]] = []
+    sample_prefixes = model.sample_prefixes
+
+    def observe(requests: Sequence[RecipePrefixRequest]) -> tuple[tuple[RecipeChoiceToken, mx.array], ...]:
+        scored.append(tuple(requests))
+        return sample_prefixes(requests)
+
+    monkeypatch.setattr(model, "sample_prefixes", observe)
+
+    async def exercise() -> None:
+        waiting = asyncio.Event()
+        publish = asyncio.Event()
+        observed: dict[str, list[tuple[int, ...]]] = {decision.revision: [] for decision in selections}
+
+        async def run_choice(decision: DecisionRecipes, actor: RecipeActor, seed: int) -> tuple[int, ...]:
+            async def publish_prefix(route: int, picks: tuple[int, ...]) -> tuple[int, ...]:
+                assert route == 0
+                observed[decision.revision].append(picks)
+                if not picks:
+                    if all(observed.values()):
+                        waiting.set()
+                    await publish.wait()
+                return picks
+
+            ordinal, picks, behavior, prepared = await actor(decision.revision, decision, (settled,), seed, publish_prefix)
+            assert ordinal == 0 and picks in ((0, 1), (1, 0)) and prepared.decision is decision
+            position, cache = actor._histories[decision.revision]
+            assert position == 1 and cache is not None and cache.count == 1
+            expected = await actor.run(lambda: model.action_logp(model(decision, cache), ordinal, picks).item())
+            assert behavior == pytest.approx(expected, abs=1e-6)
+            assert observed[decision.revision] == [(), picks[:1], picks]
+            return picks
+
+        async with RecipeActor(model, width=2, wait_seconds=0.02, work_limit=32) as actor, asyncio.TaskGroup() as tasks:
+            for seed, decision in enumerate(selections, start=1):
+                tasks.create_task(run_choice(decision, actor, seed))
+            try:
+                await asyncio.wait_for(waiting.wait(), 5)
+                independent = await asyncio.wait_for(actor("finite", initial, (), 0, _unexpected_prefix), 5)
+                assert independent[3].decision is initial
+            finally:
+                publish.set()
+
+    asyncio.run(exercise())
+    assert any(len(batch) == 2 for batch in scored)
+    for decision in selections:
+        requests = [request for batch in scored for request in batch if request[0].decision is decision]
+        assert [len(picks) for _, _, _, picks, _ in requests] == [0, 1, 2]
+        assert all(request[1] is requests[0][1] for request in requests)
+
+
+@pytest.mark.metal
+@pytest.mark.parametrize(
+    "scenario", ["qualified", "auxiliary", "cancelled", "audit", "audit-nonfinite", "ineligible", "critic", "scheduled"],
+)
 def test_online_recipe_round_commits_only_after_collection_and_update(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str,
 ) -> None:
     from autospire import recipe_collection
-    from autospire.training import train_online
+    from autospire.training import profile_rloo, train_online
 
     root = Path(__file__).resolve().parents[2]
     fields = read_config(root / "configs/training/rloo.json")
@@ -168,9 +249,16 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
         "differenceWeight": 0 if scenario == "ineligible" else 0.5,
         "evaluation": None, "mlxCacheLimitMiB": None,
     })
+    scheduled = scenario == "scheduled"
+    if scheduled:
+        fields.update(rounds=2, differenceWeight=0, learningRateSchedule="linear", warmupUpdates=2, decayUpdates=3)
     model_path = tmp_path / "model.json"
     training_path = tmp_path / "training.json"
-    model_path.write_text(json.dumps(ModelConfig(16, 2, 2, 1, 1, 1, history_architecture="gru").to_json()))
+    critic = CriticConfig(width=16, layers=0, hidden_width=24) if scenario == "critic" else None
+    model_config = ModelConfig(
+        16, 2, 2, 1, 1, feed_forward_width=40 if critic else None, critic=critic,
+    )
+    model_path.write_text(json.dumps(model_config.to_json()))
     training_path.write_text(json.dumps(fields))
     catalog_id = "a" * 64
     profile: JSONObject = {"source": "isolated_default"}
@@ -184,10 +272,16 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
     events: list[JSONValue] = []
     qualified_ids: list[str] = []
     audit_enabled = scenario in {"audit", "audit-nonfinite"}
+    qualified = scenario in {"qualified", "critic", "scheduled"}
+    critic_move_id = "f" * 64
 
     class FrozenCollector(RecipeCollector):
         async def load_catalog(self) -> DefinitionCatalog:
             return catalog
+
+        async def bind_critic_vocabulary(self, vocabulary: RecipeVocabulary) -> tuple[str, int]:
+            assert self._collect_critic_inputs
+            return critic_move_id, 2
 
         async def prepare_grpo(
             self, seed: str, group_size: int, *, policy_id: str, policy_seed: int = 0,
@@ -210,30 +304,39 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
         ) -> tuple[RecipeGroupResult, ...]:
             assert finish is not None and on_producer_count is not None and rollout_concurrency is not None
             assert debug_validation == audit_enabled
+            assert self._collect_critic_inputs == (critic is not None)
             results = []
             completed = 0
             on_producer_count(rollout_concurrency)
             for index, (_, plan) in enumerate(outputs_and_plans):
                 assert plan.policy_id == policy_id and decision_budget >= 1
-                assert not (checkpoints / "round-1").exists()
+                round_index = int(plan.start.seed.split("-")[2])
+                assert not (checkpoints / f"round-{round_index}").exists()
                 if index == 1 and scenario == "cancelled":
                     raise asyncio.CancelledError
-                has_scores = index == 1 and (scenario == "qualified" or audit_enabled)
+                has_scores = index == 1 and (qualified or audit_enabled)
                 episodes, reports = [], []
                 for slot in plan.slots:
                     before = _decision(vocabulary.message.vocabulary_id, vocabulary.table_size, "before", 0)
                     after = _decision(vocabulary.message.vocabulary_id, vocabulary.table_size, "after", 1)
-                    sample = await choose(slot.run_id, before, (), slot.seed(0))
+                    sample = await choose(slot.run_id, before, (), slot.seed(0), _unexpected_prefix)
                     assert len(sample) == 4
                     ordinal, selection, logp, prepared = sample
                     finish(slot.run_id)
                     step = RecipeStep(before, ordinal, selection, RecipeTargets((0,), after.entities, (0,)), prepared)
-                    progress = NativeMilestones((slot.group_slot + 1, 0, 0), (0, 0, 0)) if has_scores else None
+                    progress_rank = 1 if scheduled and round_index == 1 else slot.group_slot + 1
+                    progress = NativeMilestones((progress_rank, 0, 0), (0, 0, 0)) if has_scores else None
                     if has_scores:
                         qualified_ids.append(slot.run_id)
                         if scenario == "audit" and slot.group_slot == 0:
                             logp -= 1
-                    episode = RecipeEpisode(slot.run_id, (step,), (logp,), outcome, progress, 0, policy_id, catalog_id)
+                    episode = RecipeEpisode(
+                        slot.run_id, (step,), (logp,), outcome, progress, 0, policy_id, catalog_id,
+                        critic_inputs=(CriticInputs(before.revision, None, None, None, None, None),) if critic else None,
+                        critic_move_vocabulary_id=critic_move_id if critic else None,
+                        critic_move_count=2 if critic else 0,
+                        critic_credit=(CriticCreditStep(0.0, True, 1),) if critic else None,
+                    )
                     episodes.append(episode)
                     reports.append(GrpoSlotReport(
                         plan.plan_id, slot, "terminal", 1, 1, outcome, episode.score(plan.score_target),
@@ -250,12 +353,18 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
 
     monkeypatch.setattr(recipe_collection, "RecipeCollector", FrozenCollector)
     if scenario == "audit-nonfinite":
-        def nonfinite_score(
-            _model: RecipePolicy, _state: RecipePolicyDecision, _ordinal: int, _selection: RecipeSelection = None,
-        ) -> mx.array:
-            return mx.array(-inf, dtype=mx.float32)
+        training_losses = RecipePolicy.training_batch_losses
 
-        monkeypatch.setattr(RecipePolicy, "action_logp", nonfinite_score)
+        def nonfinite_score(
+            model: RecipePolicy, requests: Sequence[TrainingLossRequest[RecipeStep]], *,
+            readout_rows: Sequence[mx.array] | None = None,
+        ) -> list[tuple[list[mx.array | None], list[mx.array | None]]]:
+            return [
+                ([mx.array(-inf, dtype=mx.float32) if score is not None else None for score in policy], difference)
+                for policy, difference in training_losses(model, requests, readout_rows=readout_rows)
+            ]
+
+        monkeypatch.setattr(RecipePolicy, "training_batch_losses", nonfinite_score)
 
     operation = train_online(model_path, training_path, experiment, emit=events.append, debug_validation=audit_enabled)
     if scenario == "cancelled":
@@ -279,13 +388,38 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
     else:
         asyncio.run(operation)
 
-    committed = scenario in {"qualified", "auxiliary"}
+    if scheduled:
+        fields["rounds"] = 3
+        training_path.write_text(json.dumps(fields))
+        asyncio.run(train_online(model_path, training_path, experiment, emit=events.append))
+
+    committed = qualified or scenario == "auxiliary"
     published = [event for event in events if isinstance(event, dict) and event["type"] == "rloo_round_committed"]
     journal = [json.loads(line) for line in (experiment / "events.jsonl").read_text().splitlines()]
     assert journal == [event for event in events if isinstance(event, dict) and event["type"] != "rloo_rollout_progress"]
     assert all(event["timestamp"].endswith("+00:00") for event in journal)
     initial = load_checkpoint(checkpoints, 0)
     assert initial.optimizer_state["step"].item() == 0
+    if scheduled:
+        assert [event["round"] for event in published] == [1, 2, 3]
+        summaries = [json_object(event["summary"], "RLOO round summary") for event in published]
+        skipped = load_checkpoint(checkpoints, 1)
+        assert skipped.metadata.policy_id == initial.metadata.policy_id
+        assert skipped.optimizer_state["step"].item() == 0
+        assert summaries[0]["did_update"] is False and "learning_rate" not in summaries[0]
+        resumed = load_checkpoint(checkpoints, 3)
+        rate = real(fields, "learningRate")
+        assert resumed.optimizer_state["step"].item() == 2
+        assert resumed.optimizer_state["learning_rate"].item() == pytest.approx(rate)
+        assert [summary["learning_rate"] for summary in summaries[1:]] == pytest.approx([rate / 2, rate])
+        assert resumed.metadata.optimizer_configuration["learningRateSchedule"] == "linear"
+        assert resumed.metadata.optimizer_configuration["warmupUpdates"] == 2
+        assert resumed.metadata.optimizer_configuration["decayUpdates"] == 3
+        with pytest.raises(CheckpointError, match="optimizer configuration disagrees"):
+            load_checkpoint(checkpoints, 3, optimizer_configuration={
+                **resumed.metadata.optimizer_configuration, "warmupUpdates": 3,
+            })
+        return
     assert len(published) == int(committed)
     assert (checkpoints / "round-1").is_dir() == committed
     if committed:
@@ -293,17 +427,48 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
         assert updated.metadata.policy_id != initial.metadata.policy_id
         assert updated.optimizer_state["step"].item() == 1
         report, = experiment.glob("rollouts/attempt-*/metrics.json")
-        metrics = read_config(report)["metrics"]
+        report_fields = read_config(report)
+        metrics = report_fields["metrics"]
         assert isinstance(metrics, list) and len(metrics) == 1
         row = json_object(metrics[0], "RLOO update")
         assert row["didUpdate"] is True
-        assert row["policyObjectiveDecisionCount"] == (2 if scenario == "qualified" else 0)
+        assert row["policyObjectiveDecisionCount"] == (2 if qualified else 0)
         assert row["differenceDecisionCount"] == 4
-        assert row["differenceOnlyDecisionCount"] == (2 if scenario == "qualified" else 4)
-        summary = published[0]["summary"]
+        assert row["differenceOnlyDecisionCount"] == (2 if qualified else 4)
+        summary = json_object(published[0]["summary"], "RLOO round summary")
         assert summary["planned_runs"] == 4
-        assert summary["valid_runs"] == (2 if scenario == "qualified" else 0)
-        assert summary["nonzero_advantage_fraction"] == (1.0 if scenario == "qualified" else None)
+        assert summary["valid_runs"] == (2 if qualified else 0)
+        assert summary["nonzero_advantage_fraction"] == (1.0 if qualified else None)
+        if critic is not None:
+            assert report_fields["sceneCompile"] == report_fields["sceneCompileAfterCapture"]
+            assert updated.metadata.model_configuration == model_config.to_json()
+            assert updated.metadata.vocabulary["criticMoveVocabularyID"] == critic_move_id
+            assert updated.metadata.vocabulary["criticMoveCount"] == 2
+            assert updated.weights["critic.enemy_move.weight"].shape == (2, critic.width)
+            assert not mx.array_equal(
+                initial.weights["critic.readout.weight"], updated.weights["critic.readout.weight"],
+            ).item()
+            assert updated.weights["scene.blocks.0.feed_forward_out.weight"].shape == (16, 40)
+            assert summary["critic_decisions"] == 2
+            value_loss = summary["critic_value_loss"]
+            assert isinstance(value_loss, float) and value_loss > 0
+            assert summary["critic_combat_value_loss"] == value_loss
+            assert summary["critic_combat_decisions"] == 2
+            assert summary["critic_between_combat_value_loss"] is None
+            assert summary["critic_between_combat_decisions"] == 0
+
+            resume_events: list[JSONValue] = []
+            asyncio.run(train_online(model_path, training_path, experiment, emit=resume_events.append))
+            resumed, = resume_events
+            assert isinstance(resumed, dict)
+            assert resumed["completed_rounds"] == 1
+            assert resumed["critic_move_vocabulary_id"] == critic_move_id
+            assert resumed["critic_value_weight"] == 0.5
+            critic_move_id = "0" * 64
+            with pytest.raises(ValueError, match="bound recipe or critic vocabulary"):
+                asyncio.run(train_online(model_path, training_path, experiment, emit=resume_events.append))
+            with pytest.raises(ValueError, match="private decision inputs unavailable in public archives"):
+                profile_rloo(updated.metadata.directory, tmp_path / "unused_archive", "g" * 64, [], emit=events.append)
     else:
         assert not list(experiment.glob("rollouts/attempt-*/metrics.json"))
 
@@ -317,7 +482,7 @@ def test_normal_recipe_update_skips_debug_audit_probes(monkeypatch: pytest.Monke
     def unexpected(*args: object, **kwargs: object) -> None:
         raise AssertionError("normal training called a diagnostic probe")
 
-    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, 1, 1, history_architecture="gru"))
+    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, 1))
     optimizer = Adam(0.001)
     before = _decision("test", 8, "before", 0)
     after = _decision("test", 8, "after", 1)

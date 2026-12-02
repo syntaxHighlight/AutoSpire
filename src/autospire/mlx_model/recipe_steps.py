@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
 type RecipeChoiceToken = int | Literal["cancel", "submit"]
 type RecipeSelection = tuple[int, ...] | None
+type ScoredChoicePrefix = tuple[tuple[int, ...], tuple[RecipeChoiceToken, ...], RecipeChoiceToken]
 
 
 def _successors(choice: RecipeChoice, picks: Sequence[int]) -> tuple[RecipeChoiceToken, ...]:
@@ -73,6 +74,16 @@ def _selected_steps(
         yield legal, token
         if isinstance(token, int):
             picks.append(token)
+
+
+def scored_choice_prefixes(choice: RecipeChoice | None, selection: RecipeSelection) -> Iterator[ScoredChoicePrefix]:
+    if choice is None:
+        if selection is not None:
+            raise RecipeError("Finite recipe route does not accept a selection")
+        return
+    for count, (legal, token) in enumerate(_selected_steps(choice, selection)):
+        if len(legal) > 1:
+            yield (selection or ())[:count], legal, token
 
 
 def forced_recipe_action(decision: DecisionRecipes) -> tuple[int, RecipeSelection] | None:

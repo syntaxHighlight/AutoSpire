@@ -1,3 +1,4 @@
+# 16 个开局各 16 局。调度、梯度裁剪和 Critic 参数的注释见 rloo-critic.yaml。
 rounds: 1
 groupsPerRound: 16
 groupSize: 16

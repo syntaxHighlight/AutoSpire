@@ -1914,21 +1914,23 @@ def decode_public_reply(
         raise TypedPublicationError(f"Invalid engine public Protobuf payload: {error}") from error
     if reply.archive_recipe is not None or reply.archive_actions:
         raise TypedPublicationError("Archive recipe attachments are not valid on the live channel")
-    return decode_public_message(reply, decode_control, maps)
+    return decode_public_message(reply, decode_control, maps, online=True)
 
 
 def decode_public_message(
-    reply: wire.PublicReply, decode_control: Callable[[Struct], JSONObject], maps: PublicAssets,
+    reply: wire.PublicReply, decode_control: Callable[[Struct], JSONObject], maps: PublicAssets, *, online: bool = False,
 ) -> ReplyBody:
     body = reply.body
     if body is None:
         raise TypedPublicationError("Engine publication lacks a reply branch")
+    if reply.critic_inputs is not None and (not online or body.field != "recipe"):
+        raise TypedPublicationError("Critic inputs require an online recipe reply")
     if body.field == "recipe":
         if (reply.public_column_epoch or reply.layouts or reply.crystal_layouts or reply.crystal_cells
                 or reply.enemy_columns or reply.card_definitions or reply.card_columns or reply.scene_entity_columns):
             raise TypedPublicationError("Recipe reply must not carry public field assets")
         try:
-            return RecipeWireReply.read(body.value)
+            return RecipeWireReply.read(body.value, critic_inputs=reply.critic_inputs)
         except RecipeError as error:
             raise TypedPublicationError(str(error)) from error
     maps.begin_reply(reply, control=body.field == "control")

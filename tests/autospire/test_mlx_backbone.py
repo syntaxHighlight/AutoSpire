@@ -4,9 +4,8 @@ import mlx.core as mx
 import numpy as np
 import pytest
 from mlx import nn
-from mlx.utils import tree_flatten
 
-from autospire.mlx_model.history import HistoryTransformer, RecurrentPrefix
+from autospire.mlx_model.history import HistoryEncoder
 from autospire.mlx_model.scene import (
     ActionDecoderTransformer,
     SceneExecution,
@@ -31,8 +30,8 @@ class ActionEdge:
     role: int
 
 
-def _tokens(rows: int, *, seed: int, dtype: mx.Dtype = mx.float32) -> mx.array:
-    return mx.random.normal((rows, 16), key=mx.random.key(seed)).astype(dtype)
+def _tokens(rows: int, *, seed: int, dtype: mx.Dtype = mx.float32, width: int = 16) -> mx.array:
+    return mx.random.normal((rows, width), key=mx.random.key(seed)).astype(dtype)
 
 
 def _equal(actual: mx.array, expected: mx.array, *, atol: float = 1e-5) -> None:
@@ -119,9 +118,9 @@ def test_relation_vjp_reaches_directional_weights(precision: str) -> None:
 
 @pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
 def test_history_bucketed_pooling_retains_original_order(dtype: mx.Dtype) -> None:
-    model = HistoryTransformer(width=16, heads=2, layers=2, slots=3)
+    model = HistoryEncoder(width=16, heads=2, layers=2, slots=3, input_width=12, feed_forward_width=21)
     sizes = [2, 1, 7, 4, 5, 1, 3]
-    records = [_tokens(length, dtype=dtype, seed=i) for i, length in enumerate(sizes)]
+    records = [_tokens(length, dtype=dtype, seed=i, width=12) for i, length in enumerate(sizes)]
     baseline = mx.stack([model.encode_step(step) for step in records])
     pooled = model.encode_steps(records, strategy="bucketed")
     _equal(pooled, baseline, atol=0.01 if dtype == mx.bfloat16 else 1e-5)
@@ -131,10 +130,20 @@ def test_history_bucketed_pooling_retains_original_order(dtype: mx.Dtype) -> Non
     assert sum(metrics.batch_widths) == len(records)
 
 
-@pytest.mark.parametrize("architecture", ["transformer", "gru"])
 @pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
-def test_history_cache_matches_rebuilt_causal_prefix(architecture: str, dtype: mx.Dtype) -> None:
-    model = HistoryTransformer(width=16, heads=2, layers=2, slots=3, architecture=architecture)
+def test_history_pooling_ignores_right_padding(dtype: mx.Dtype) -> None:
+    model = HistoryEncoder(width=16, heads=4, layers=1, slots=3, input_width=7, feed_forward_width=11)
+    first = _tokens(2, dtype=dtype, seed=23, width=7)
+    second = _tokens(5, dtype=dtype, seed=25, width=7)
+    padding = _tokens(3, dtype=dtype, seed=24, width=7) * 100
+    records = mx.stack((mx.concatenate((first, padding)), second))
+    pooled = model.encode_padded_steps(records, lengths=(2, 5))
+    _equal(pooled, model.encode_steps((first, second)), atol=0.01 if dtype == mx.bfloat16 else 1e-5)
+
+
+@pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
+def test_history_cache_matches_rebuilt_causal_prefix(dtype: mx.Dtype) -> None:
+    model = HistoryEncoder(width=16, heads=2, layers=2, slots=3)
     tokens = _tokens(41, dtype=dtype, seed=10)
     shorter = _tokens(3, dtype=dtype, seed=12)
     packed, blank, small = model.read_packed([tokens, shorter[:0], shorter])
@@ -148,80 +157,28 @@ def test_history_cache_matches_rebuilt_causal_prefix(architecture: str, dtype: m
     cache = model.extend_cache(None, list(tokens[:35]))
     cache = model.extend_cache(cache, list(tokens[35:]))
     assert cache.count == tokens.shape[0]
-    assert cache.bytes == model.cache_bytes(cache.count, dtype)
+    assert cache.bytes == model.cache_bytes(dtype)
     _equal(cache.latest, packed[-1], atol=tolerance)
 
-    if architecture == "gru":
-        old = model.extend_cache(None, list(tokens[:1]))
-        results = model.extend_recurrent_caches([
-            RecurrentPrefix(old, list(tokens[1:3])),
-            RecurrentPrefix(None, list(shorter[:2])),
-            RecurrentPrefix(None, list(shorter[:1])),
-        ])
-        assert [result.count for result in results] == [3, 2, 1]
-        _equal(results[0].latest, packed[3], atol=tolerance)
-        _equal(results[1].latest, small[2], atol=tolerance)
-        _equal(results[2].latest, small[1], atol=tolerance)
 
-
-@pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
-def test_compiled_recurrent_readout_vjp_uses_live_parameters_and_cotangents(dtype: mx.Dtype) -> None:
-    model = HistoryTransformer(width=16, heads=2, layers=2, slots=3, architecture="gru")
-    assert model.gru is not None
-    vectors = mx.stack([_tokens(4, seed=17, dtype=dtype), _tokens(4, seed=18, dtype=dtype)])
-    vectors[1, 2:] = 0
-    cotangents = mx.random.normal((2, 4, 3, 16), key=mx.random.key(19))
-    cotangents[1, 2:] = 0
-    active = mx.array([[True, True, True, True], [True, True, False, False]])
-
-    def check(probe: mx.array) -> None:
-        assert model.gru is not None
-        parameters = {"gru": model.gru.parameters(), "readout": model.readout.parameters()}
-
-        def objective(batch: mx.array, bound: dict[str, object]) -> mx.array:
-            model.update(bound)
-            return mx.sum(model.read_prefix_batch(batch).astype(mx.float32) * probe)
-
-        try:
-            expected_value, (expected_vectors, expected_parameters) = mx.value_and_grad(
-                objective, argnums=(0, 1),
-            )(vectors, parameters)
-        finally:
-            model.update(parameters)
-        value, vector_grads, parameter_grads = model.recurrent_readout_vjp(vectors, probe, active)
-        tolerance = 0.025 if dtype == mx.bfloat16 else 1e-5
-        _equal(value, expected_value, atol=tolerance)
-        _equal(vector_grads, expected_vectors, atol=tolerance)
-        expected = dict(tree_flatten(expected_parameters))
-        actual = dict(tree_flatten(parameter_grads))
-        assert actual.keys() == expected.keys()
-        for key, expected_gradient in expected.items():
-            _equal(actual[key], expected_gradient, atol=tolerance)
-        _equal(vector_grads[1, 2:], mx.zeros_like(vectors[1, 2:]))
-
-    check(cotangents)
-    model.gru.layers[0].Wx = model.gru.layers[0].Wx * 0.5
-    model.readout.weight = model.readout.weight * -0.7
-    check(-cotangents[:, :, ::-1])
-
-
-def test_compiled_recurrent_readout_does_not_contract_padding() -> None:
-    model = HistoryTransformer(width=1, heads=1, layers=1, slots=1, architecture="gru")
-    assert model.gru is not None
-    layer = model.gru.layers[0]
-    layer.Wx = mx.array([[0.0], [0.0], [1.0]])
-    layer.Wh = mx.zeros((3, 1))
-    layer.b = mx.array([0.0, -20.0, 1.0])
-    layer.bhn = mx.zeros((1,))
+def test_packed_history_discards_padded_readouts() -> None:
+    model = HistoryEncoder(width=1, heads=1, layers=1, slots=1)
+    layer = model.mingru.layers[0]
+    layer.weight = mx.array([[0.0], [1.0]])
+    layer.bias = mx.zeros((2,))
     model.readout.weight = mx.array([[3e38]])
     model.readout.bias = mx.array([3e38])
-    vectors = mx.array([[[-3.0], [0.0]]])
-    projected = model.read_prefix_batch(vectors)
-    assert mx.isinf(projected[0, 1]).item()
-    value, _, _ = model.recurrent_readout_vjp(
-        vectors, mx.array([[[[1e-37]], [[0.0]]]]), mx.array([[True, False]]),
-    )
-    _equal(value, projected[0, 0].sum() * 1e-37)
+    short = mx.array([[-3.0]])
+    long = mx.array([[-3.0], [-3.0]])
+    padded_prefix = model.read_prefix_batch(mx.array([[[-3.0], [0.0]]]))
+    assert mx.isinf(padded_prefix[0, 1]).item()
+
+    packed_short, packed_long = model.read_packed((short, long))
+    assert packed_short.shape == (2, 1, 1)
+    assert packed_long.shape == (3, 1, 1)
+    contraction = (packed_short[1:] * 1e-37).sum() + (packed_long[1:] * 1e-37).sum()
+    expected = mx.stack([model.read(short), model.read(short), model.read(long)])
+    _equal(contraction, (expected * 1e-37).sum())
 
 
 def test_action_decoder_does_not_observe_future_prefix_positions() -> None:

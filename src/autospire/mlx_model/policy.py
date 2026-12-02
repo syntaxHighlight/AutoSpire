@@ -47,7 +47,7 @@ from autospire.mlx_model.geometry import (
     plan_scene_packs,
     scene_geometry,
 )
-from autospire.mlx_model.history import HistoryTransformer
+from autospire.mlx_model.history import HistoryEncoder
 from autospire.mlx_model.inputs import (
     EntityRecord,
     EntityTokenPreparation,
@@ -877,16 +877,16 @@ class ScenePolicy(nn.Module):
         self.encoder = EntityTokenEncoder(
             vocabulary, width, compute_dtype=self.compute_dtype, field_projection=configuration.field_projection,
         )
-        self.history = HistoryTransformer(
+        self.history = HistoryEncoder(
             width=width, heads=heads, layers=configuration.history_layers,
-            slots=configuration.history_slots, architecture=configuration.history_architecture,
+            slots=configuration.history_slots,
         )
         self.backbone = SceneTransformer(
             width=width, heads=heads, layers=configuration.scene_layers, precision=configuration.precision,
         )
         self.scene_execution: SceneExecution = "eager"
         self.scene_pack_limits = ScenePackLimits()
-        self.action_decoder = ActionDecoderTransformer(width=width, heads=heads, layers=configuration.decoder_layers)
+        self.action_decoder = ActionDecoderTransformer(width=width, heads=heads, layers=1)
         self.rootCandidate = nn.Linear(6 * width, width)
         self.rootEnergy = nn.Linear(width, 1)
         self.objectContext = nn.Linear(width, width, bias=False)
@@ -980,7 +980,7 @@ class ScenePolicy(nn.Module):
     def online_suffix_work[SceneInput](self, prepared: PreparedAction[SceneInput]) -> int:
         """Charge every fixed decoder stage in scheduler token and attention-pair units."""
         memory = len(prepared.scene.entities)
-        layers = self.configuration.decoder_layers
+        layers = len(self.action_decoder.layers.blocks)
         work = 0
         for root in prepared.roots:
             if root.action is not None:

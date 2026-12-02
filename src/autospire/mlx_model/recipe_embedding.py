@@ -6,14 +6,17 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cache
 from itertools import accumulate
-from typing import Protocol, cast
+from typing import Literal, Protocol, cast
 
 import mlx.core as mx
 import numpy as np
 from mlx import nn
 from numpy.typing import NDArray
 
+from autospire.config import Precision
 from autospire.recipes import RecipeRowGroup, RecipeRows, RecipeUnsignedColumn
+
+from .layers import policy_linear, policy_norm
 
 
 class _Kernel(Protocol):
@@ -208,7 +211,11 @@ def _combine_coefficients(groups: Sequence[RecipeRows], item_count: int) -> NDAr
 
 
 class EntityRecipeEncoder(nn.Module):
-    def __init__(self, table_size: int, width: int, compute_dtype: mx.Dtype | str = mx.float32) -> None:
+    def __init__(
+        self, table_size: int, width: int, compute_dtype: mx.Dtype | str = mx.float32, *,
+        embedding_width: int | None = None, embedding_precision: Precision | None = None,
+        embedding_normalization: Literal["none", "rmsnorm"] = "none",
+    ) -> None:
         super().__init__()
         if isinstance(compute_dtype, str):
             if compute_dtype not in ("float32", "bfloat16"):
@@ -218,7 +225,14 @@ class EntityRecipeEncoder(nn.Module):
             raise ValueError(f"Unsupported recipe compute dtype {compute_dtype}")
         self.width = width
         self.compute_dtype = compute_dtype
-        self.embedding = nn.Embedding(table_size, width)
+        self.embedding_width = width if embedding_width is None else embedding_width
+        self.embedding_compute_dtype = compute_dtype if embedding_precision is None else (
+            mx.bfloat16 if embedding_precision == "bfloat16" else mx.float32
+        )
+        self.embedding = nn.Embedding(table_size, self.embedding_width)
+        # Keep zero-term recipes zero in both the pooled and projected spaces.
+        self.projection = nn.Linear(self.embedding_width, width, bias=False) if self.embedding_width != width else None
+        self.normalization = nn.RMSNorm(width) if embedding_normalization == "rmsnorm" else None
 
     def prepare_batch(self, rows: Sequence[RecipeRowGroup]) -> PreparedRecipeBatch:
         """Lay out all groups consecutively, retaining their row counts for routing."""
@@ -241,9 +255,14 @@ class EntityRecipeEncoder(nn.Module):
         if not batch.indices.size:
             return mx.zeros((batch.row_count, self.width), dtype=self.compute_dtype)
         coefficients = None if batch.coefficients is None else mx.array(batch.coefficients)
-        return segmented_embedding(self.compute_dtype)(
+        rows = segmented_embedding(self.embedding_compute_dtype)(
             self.embedding.weight, mx.array(batch.indices), mx.array(batch.offsets), coefficients,
         )
+        if self.projection is not None:
+            rows = policy_linear(self.projection, rows)
+        if self.normalization is not None:
+            rows = policy_norm(self.normalization, rows)
+        return rows if self.embedding_compute_dtype == self.compute_dtype else rows.astype(self.compute_dtype)
 
     def encode_packed_batches(self, batches: Sequence[PreparedRecipeBatch]) -> mx.array:
         """Encode retained columns into a single row buffer."""

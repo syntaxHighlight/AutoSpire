@@ -9,13 +9,26 @@ from autospire.mlx_model.recipe_batching import RecipeDecisionWork, RecipeTraini
 def test_mingru_history_estimate_scales_with_the_padded_gather() -> None:
     memory = RecipeTrainingMemory(active_bytes=80 << 20, gradient_bytes=64 << 20, width=352, heads=11,
                                   scene_layers=4, scene_hidden=960, scene_compute_bytes=2, history_slots=4,
-                                  history_layers=1, history_hidden=960, history_architecture="mingru")
+                                  history_layers=1, history_hidden=960)
     fixed_bytes = memory.active_bytes + 4 * memory.gradient_bytes
-    one, _ = memory.history_peak(1, 160, 160 * 34, 160, 33, backward=True)
-    two, _ = memory.history_peak(2, 160, 320 * 34, 320, 33, backward=True)
-    wider, _ = memory.history_peak(1, 160, 160 * 34, 160, 65, backward=True)
+    one, _ = memory.history_peak(1, 160, 160 * 34, 160, 33)
+    two, _ = memory.history_peak(2, 160, 320 * 34, 320, 33)
+    wider, _ = memory.history_peak(1, 160, 160 * 34, 160, 65)
     assert two - fixed_bytes == 2 * (one - fixed_bytes)
     assert wider > one
+
+
+def test_history_peak_covers_many_pooling_queries_over_short_records() -> None:
+    memory = RecipeTrainingMemory(active_bytes=0, gradient_bytes=0, width=16, heads=2,
+                                  scene_layers=1, scene_hidden=64, scene_compute_bytes=4, history_slots=64,
+                                  history_layers=1, history_hidden=1,
+                                  history_width=256, history_heads=1)
+    episodes, longest, pool_length = 32, 128, 2
+    steps = episodes * longest
+    peak, _ = memory.history_peak(episodes, longest, steps * pool_length, steps, pool_length)
+    # The projected queries and the pooled result each occupy this shape in FP32.
+    query_bytes = 4 * steps * 64 * 256
+    assert peak >= memory.history_resident_bytes(episodes, longest) + 2 * query_bytes
 
 
 @pytest.mark.parametrize(("budget_mib", "feasible"), [(140, False), (420, True), (2048, True)])
@@ -25,7 +38,7 @@ def test_scene_planning_prunes_only_cuts_that_cannot_be_optimal(budget_mib: int,
                    for rows in (1, 833, *(random.randrange(1, 1000) for _ in range(85)), 143, 3097))
     memory = RecipeTrainingMemory(active_bytes=0, gradient_bytes=1 << 20, width=32, heads=4, scene_layers=2,
                                   scene_hidden=64, scene_compute_bytes=2, history_slots=2, history_layers=1,
-                                  history_hidden=64, history_architecture="gru")
+                                  history_hidden=64)
     resident = 32 << 20
     budget = budget_mib << 20
     exhaustive = []

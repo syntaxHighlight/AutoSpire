@@ -71,7 +71,7 @@ def test_distinct_field_rows_preserve_first_occurrence_and_exact_bits() -> None:
 
 
 def test_field_projection_is_part_of_model_configuration() -> None:
-    dense = ModelConfig(16, 2, 3, 1, 1, 1)
+    dense = ModelConfig(16, 2, 3, 1, 1)
     assert "fieldProjection" not in dense.to_json()
     gather = ModelConfig.from_json({**dense.to_json(), "fieldProjection": "gather"})
     assert gather.field_projection == "gather"

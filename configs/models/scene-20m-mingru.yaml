@@ -1,8 +1,8 @@
+# 20M 基线。场景用 SwiGLU 和前置 RMSNorm，历史用 MinGRU。
+# 模型结构选项和默认值见 scene-20m-mingru-critic.yaml。
 width: 352
 heads: 11
 historySlots: 4
 historyLayers: 1
 sceneLayers: 4
-decoderLayers: 2
 precision: bfloat16
-historyArchitecture: mingru

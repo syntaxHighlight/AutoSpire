@@ -338,6 +338,10 @@ def native_score(
         progress.bosses_by_act, (1, 1, 2 if ascension == 10 else 1), strict=True,
     )):
         raise LiveArchiveError("progress exceeds the available native boss victories")
+    return native_progress_score(progress)
+
+
+def native_progress_score(progress: NativeMilestones) -> float:
     points = sum(
         act * (floors + 10 * bosses)
         for act, (floors, bosses) in enumerate(zip(progress.floors_by_act, progress.bosses_by_act, strict=True), 1)

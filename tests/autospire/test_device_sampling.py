@@ -70,7 +70,7 @@ def test_policy_reads_back_only_complete_actions_and_fp32_logp(
 ) -> None:
     mx.random.seed(654)
     vocabulary = EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "b" * 64)
-    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, 1, 1, precision))
+    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, 1, precision=precision))
     keys = ("d", "a", "b", "c")
     scene = SceneRecords.from_observation({
         "player": {}, "scene": {"type": "card_select", "options": [{"key": "small"}, {"key": "large"}],
@@ -148,7 +148,7 @@ def test_policy_reads_back_only_complete_actions_and_fp32_logp(
 @pytest.mark.metal
 def test_policy_cost_accounts_for_every_scored_composition() -> None:
     vocabulary = EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "b" * 64)
-    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, 1, 2))
+    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, 1))
     keys = ("a", "b", "c", "d")
     scene = SceneRecords.from_observation({"player": {}, "scene": {
         "type": "rest", "options": [{"key": "small"}, {"key": "large"}, {"key": "all"}],
@@ -165,7 +165,7 @@ def test_policy_cost_accounts_for_every_scored_composition() -> None:
     assert roots[0].action == all_cards.complete(keys)
     prepared = model.host.action(scene, space)
     memory = len(scene.entities)
-    # The two decoders execute fixed prefixes (2, 3) and (2, 3, 4) respectively.
-    small_work = 2 + 3 * 6 + 2 * (5 + 2 * memory + (13 + 5 * memory + 31) // 32)
-    large_work = 2 + 4 * 6 + 2 * (9 + 3 * memory + (29 + 9 * memory + 31) // 32)
+    # The single decoder layer executes fixed prefixes (2, 3) and (2, 3, 4) for the two compositions.
+    small_work = 2 + 3 * 6 + 5 + 2 * memory + (13 + 5 * memory + 31) // 32
+    large_work = 2 + 4 * 6 + 9 + 3 * memory + (29 + 9 * memory + 31) // 32
     assert model.online_suffix_work(prepared) == small_work + large_work

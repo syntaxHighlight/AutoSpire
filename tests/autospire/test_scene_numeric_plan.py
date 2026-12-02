@@ -149,7 +149,7 @@ def test_compiled_scene_changes_layout_weights_and_cotangent_without_retracing()
         inputs = [model.action_view(mx.array(rng.standard_normal((g.scene_length, 16), dtype=np.float32)),
                                     mx.zeros((g.history_length, 16))) for g in geometries]
         model.relation_weights = model.relation_weights + 0.25 * variant
-        model.layers.final_norm.bias = model.layers.final_norm.bias + 0.5 * variant
+        model.layers.final_norm.weight = model.layers.final_norm.weight + 0.5 * variant
         prepared = model.prepare_execution(inputs, plan)
         weights, tokens = model.execution_values(inputs, plan)
         batch = scene_numeric_batch(tokens[0], plan.packs[0].layout, prepared.batches[0].capacity)

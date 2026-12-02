@@ -7,16 +7,20 @@ from pathlib import Path
 from struct import pack
 
 import pytest
+from protobuf import Oneof
 
 from autospire import public_decision_pb as wire
+from autospire.critic_credit import CriticCreditStep
+from autospire.critic_inputs import CriticInputs
 from autospire.engine import EngineOptions
-from autospire.identity import canonical_json, digest_bytes
+from autospire.identity import canonical_json, digest_bytes, is_content_id
 from autospire.json_types import json_object, load_json
 from autospire.mlx_model.inputs import EntityVocabulary
 from autospire.mlx_model.recipe_steps import RecipeStep
 from autospire.native_archive import NativeArchiveAction, NativePublicArchiveError
 from autospire.recipe_collection import (
     RecipeCollector,
+    RecipePrefixPublisher,
     RecipeSample,
     _Ledger,
     _uniform_recipe,
@@ -43,10 +47,13 @@ def _frame(revision: str, *, commands: int, source: str | None = None, completed
     )
 
 
-def test_recipe_ledger_composes_forced_continuity_and_keeps_confirmed_prefix() -> None:
+@pytest.mark.parametrize("collect_critic_inputs", [False, True])
+def test_recipe_ledger_composes_forced_continuity_and_keeps_confirmed_prefix(collect_critic_inputs: bool) -> None:
     vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
     opening, = RecipeWireReply.read(wire.RecipeReply(successors=[_frame("r0", commands=2)])).bind(vocabulary)
-    ledger = _Ledger(opening, archive=True)
+    ledger = _Ledger(opening, archive=True, collect_critic_inputs=collect_critic_inputs)
+    critic = CriticInputs("r0", None, None, None, None, None) if collect_critic_inputs else None
+    ledger.current_critic_inputs = critic
     fused = RecipeWireReply.read(wire.RecipeReply(
         kind=wire.RecipeReply.Kind.ACTION_ADVANCE, start_revision="r1", stop="interrupted",
         successors=[_frame("r1", commands=1, source="r0"), _frame("r2", commands=2, source="r1", completed=True)],
@@ -56,6 +63,7 @@ def test_recipe_ledger_composes_forced_continuity_and_keeps_confirmed_prefix() -
         fused.bind_with_continuity(vocabulary, opening), fused.successors, strict=True,
     )):
         ledger.commit(after, receipt, proof, (1, None, -0.3) if i == 0 else None, 5, None if i == 0 else i - 1)
+        ledger.current_critic_inputs = None
     assert ledger.count == 2 and ledger.outcome is None
     assert ledger.current.revision == "r2" and ledger.logps == [-0.3]
     step, = ledger.steps
@@ -63,8 +71,44 @@ def test_recipe_ledger_composes_forced_continuity_and_keeps_confirmed_prefix() -
     assert step.targets.before_rows == (0,) and step.targets.target_rows == (0,)
     assert step.targets.after is ledger.current.entities
     assert ledger.evidence is not None and len(ledger.evidence) == 2
+    assert ledger.critic_inputs == ([critic] if collect_critic_inputs else None)
+    assert ledger.critic_credit is None  # This interrupted receipt's progress is unknown.
     with pytest.raises(RecipeError, match="unique direct successor"):
         ledger.commit(ledger.current, fused.successors[-1], None, None, 5, 1)
+
+
+def test_critic_credit_uses_progress_before_each_sample_and_counts_forced_boundaries() -> None:
+    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    first, = RecipeWireReply.read(wire.RecipeReply(successors=[_frame("start", commands=1)])).bind(vocabulary)
+    ledger = _Ledger(first, archive=False, collect_critic_inputs=True)
+
+    def delta(floors: list[int], bosses: list[int]) -> wire.ExecutionProgress:
+        return wire.ExecutionProgress(change=Oneof(
+            field="delta", value=wire.ProgressByAct(floors_by_act=floors, bosses_by_act=bosses),
+        ))
+
+    zero = wire.ExecutionProgress(change=Oneof(field="zero", value=wire.EmptyFact()))
+    floor1 = delta([1, 0, 0], [0, 0, 0])
+    boss1 = delta([0, 0, 0], [1, 0, 0])
+    floor2 = delta([0, 1, 0], [0, 0, 0])
+    boss2 = delta([0, 0, 0], [0, 1, 0])
+    for i, (commands, combat, progress) in enumerate((
+        (2, True, floor1), (2, True, zero), (1, False, boss1), (2, True, floor2), (0, False, boss2),
+    )):
+        successor = _frame(f"r{i}", commands=commands)
+        assert successor.recipes is not None
+        if combat:
+            successor.recipes.sections = [wire.RecipeSection(collection="combat", count=1)]
+        successor.execution_progress = progress
+        reply = RecipeWireReply.read(wire.RecipeReply(successors=[successor]))
+        (after, proof), = reply.bind_with_continuity(vocabulary, ledger.current)
+        sample = (1, None, -0.3) if ledger.forced is None else None
+        ledger.commit(after, reply.successors[0], proof, sample, i, None)
+
+    assert [step.decision.revision for step in ledger.steps] == ["r0", "r1", "r3"]
+    assert ledger.critic_credit == [
+        CriticCreditStep(1 / 191, True, 1), CriticCreditStep(1 / 191, True, 1), CriticCreditStep(13 / 191, True, 2),
+    ]
 
 
 def test_cold_receipt_checks_selected_ordinals_on_same_legal_choice_route() -> None:
@@ -90,19 +134,23 @@ def test_cold_receipt_checks_selected_ordinals_on_same_legal_choice_route() -> N
 @pytest.mark.native_engine
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
 def test_native_recipe_episode_and_cold_read_share_action_history_and_qualification(tmp_path: Path) -> None:
-    async def choose(run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int) -> RecipeSample:
+    async def choose(
+        run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
+        publish_prefix: RecipePrefixPublisher,
+    ) -> RecipeSample:
         assert decision.routes is not None
         for route in decision.routes.actions:
             if route.operation == "end_turn":
                 return route.command_ordinal, None, 0.0
-        return await _uniform_recipe(run_id, decision, steps, seed)
+        return await _uniform_recipe(run_id, decision, steps, seed, publish_prefix)
 
     async def run() -> None:
         options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
-        async with RecipeCollector(options, 1) as collector:
+        async with RecipeCollector(options, 1, critic_inputs=True) as collector:
             catalog = await collector.load_catalog()
             vocabulary = RecipeVocabulary.from_entities(EntityVocabulary.from_catalog(catalog.record, catalog.id),
                                                          catalog.canonical_card_parameters)
+            move_vocabulary = await collector.bind_critic_vocabulary(vocabulary)
             result = await collector.collect_recipes(
                 tmp_path, ("RECIPE-COLLECT",), vocabulary=vocabulary, choose=choose, policy_id="end-turn-test",
                 decision_budget=128, native_archive=True,
@@ -110,10 +158,30 @@ def test_native_recipe_episode_and_cold_read_share_action_history_and_qualificat
         episode, = result.episodes
         assert episode is not None, result.manifest
         assert episode.outcome.result == "defeat" and episode.steps
+        assert is_content_id(episode.critic_move_vocabulary_id)
+        assert episode.critic_move_count > 0
+        assert move_vocabulary == (episode.critic_move_vocabulary_id, episode.critic_move_count)
+        assert episode.critic_inputs is not None
+        assert [inputs.revision for inputs in episode.critic_inputs if inputs is not None] == [
+            step.decision.revision for step in episode.steps
+        ]
+        assert any(inputs is not None and inputs.draw_order is not None for inputs in episode.critic_inputs)
+        assert episode.critic_credit is not None
+        score = episode.score()
+        assert score is not None
+        assert any(credit.in_combat and credit.battle for credit in episode.critic_credit)
+        assert all(0 <= credit.score_before <= score for credit in episode.critic_credit)
+        assert [credit.in_combat for credit in episode.critic_credit] == [
+            ("combat", 1) in step.decision.sections for step in episode.steps
+        ]
         digest = digest_bytes((tmp_path / "summary.json").read_bytes())
         vocab = load_recipe_archive_vocabulary(tmp_path, digest)
         assert vocab.message.vocabulary_id == vocabulary.message.vocabulary_id
         restored = load_recipe_episode(tmp_path, digest, episode.run_id, vocab)
+        assert restored.critic_inputs is None
+        assert restored.critic_move_vocabulary_id is None
+        assert restored.critic_move_count == 0
+        assert restored.critic_credit is None
         assert restored.policy_id == "end-turn-test" and restored.outcome == episode.outcome
         assert restored.score() == episode.score() and restored.behavior_logps == episode.behavior_logps
         assert [(s.decision.revision, s.command_ordinal, s.selection, s.targets.before_rows) for s in restored.steps] == [
@@ -157,6 +225,41 @@ def test_native_recipe_episode_and_cold_read_share_action_history_and_qualificat
 
 @pytest.mark.native_engine
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
+def test_invalid_opening_critic_inputs_preserve_public_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def invalid_inputs(*args: object, **kwargs: object) -> None:
+        raise RecipeError("invalid opening critic inputs")
+
+    async def choose(*args: object) -> RecipeSample:
+        pytest.fail("policy received an unqualified decision")
+
+    async def run() -> None:
+        options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
+        monkeypatch.setattr(RecipeWireReply, "bind_critic_inputs", invalid_inputs)
+        async with RecipeCollector(options, 1, critic_inputs=True) as collector:
+            catalog = await collector.load_catalog()
+            vocabulary = RecipeVocabulary.from_entities(EntityVocabulary.from_catalog(catalog.record, catalog.id),
+                                                         catalog.canonical_card_parameters)
+            result = await collector.collect_recipes(
+                tmp_path, ("RECIPE-CRITIC-OPENING",), vocabulary=vocabulary, choose=choose, policy_id="test",
+                decision_budget=1, native_archive=True,
+            )
+        assert result.episodes == (None,)
+        lanes = result.manifest["lanes"]
+        assert isinstance(lanes, list)
+        episodes = json_object(lanes[0], "lane")["episodes"]
+        assert isinstance(episodes, list)
+        row = json_object(episodes[0], "episode")
+        assert row["stop"] == "interrupted" and row["failure"] == "invalid opening critic inputs"
+        binding = json_object(row["native_archive"], "prefix")
+        assert binding["frame_count"] == 1
+        evidence, = tmp_path.glob("*.actions.json")
+        assert json_object(load_json(evidence.read_bytes()), "evidence")["actions"] == []
+
+    asyncio.run(run())
+
+
+@pytest.mark.native_engine
+@pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
 def test_native_recipe_round_retries_same_frozen_slot_after_policy_failure(tmp_path: Path) -> None:
     async def run() -> None:
         options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
@@ -168,7 +271,10 @@ def test_native_recipe_round_retries_same_frozen_slot_after_policy_failure(tmp_p
             seen: dict[str, int] = {}
             finished: list[str] = []
 
-            async def sample(run_id: str, current: DecisionRecipes, history: Sequence[RecipeStep], seed: int) -> RecipeSample:
+            async def sample(
+                run_id: str, current: DecisionRecipes, history: Sequence[RecipeStep], seed: int,
+                publish_prefix: RecipePrefixPublisher,
+            ) -> RecipeSample:
                 if not history:
                     original = seen.setdefault(run_id, seed)
                     assert original == seed
@@ -178,7 +284,7 @@ def test_native_recipe_round_retries_same_frozen_slot_after_policy_failure(tmp_p
                 for route in current.routes.actions:
                     if route.operation == "end_turn":
                         return route.command_ordinal, None, 0.0
-                return await _uniform_recipe(run_id, current, history, seed)
+                return await _uniform_recipe(run_id, current, history, seed, publish_prefix)
 
             result, = await collector.collect_recipe_round(
                 ((tmp_path, plan),), vocabulary=vocabulary, decision_budget=128, policy_id=plan.policy_id,
@@ -246,6 +352,7 @@ def test_native_recipe_archive_recovers_only_acknowledged_packets_after_ipc_loss
 
             async def lose_engine(
                 run_id: str, decision: DecisionRecipes, history: Sequence[RecipeStep], seed: int,
+                publish_prefix: RecipePrefixPublisher,
             ) -> RecipeSample:
                 nonlocal interrupted_at
                 if history:
@@ -256,7 +363,7 @@ def test_native_recipe_archive_recovers_only_acknowledged_packets_after_ipc_loss
                     # A crashed writer can leave an unacknowledged partial suffix.
                     with path.open("ab") as stream:
                         stream.write(b"\x80")
-                return await _uniform_recipe(run_id, decision, history, seed)
+                return await _uniform_recipe(run_id, decision, history, seed, publish_prefix)
 
             result = await collector.collect_recipes(
                 tmp_path, ("RECIPE-IPC-LOSS",), vocabulary=vocabulary, choose=lose_engine, policy_id="loss-test",

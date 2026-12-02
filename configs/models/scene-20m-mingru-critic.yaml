@@ -1,0 +1,35 @@
+# 场景 Transformer 使用 SwiGLU 和前置 RMSNorm。
+width: 352              # 公共场景的特征宽度
+heads: 11               # 场景注意力头数。BF16 的每头宽度须为 8 至 64 的 8 的倍数
+sceneLayers: 4          # 公共场景的 Transformer 层数
+precision: bfloat16     # 场景计算精度，也用于未单独指定精度的实体嵌入
+# feedForwardWidth: 960    # 省略时按场景宽度自动计算
+
+# 实体配方嵌入。缩小词表宽度时，聚合后投影到公共场景宽度。
+# embeddingWidth: 192         # 默认跟随 width
+# embeddingPrecision: float32 # float32 或 bfloat16，控制查表聚合和可选投影
+# embeddingNormalization: rmsnorm  # 默认 none，可选 rmsnorm
+
+# MinGRU 历史。每个历史读出槽输出 width 维给场景。
+historySlots: 4              # 历史读出 token 数
+historyLayers: 1             # MinGRU 层数
+# historyWidth: 192           # 省略时跟随 width，设置后确认能被历史头数整除
+# historyHeads: 6             # 历史池化的注意力头数，省略时跟随 heads
+# historyFeedForwardWidth: 384  # 历史池化的 MLP 宽度
+
+# 动作与后继头。隐藏层深度为 0 时使用线性读出。
+# 每个需要评分的多选前缀在共享场景中标记已选实体。有序选择保留位置。
+# policyHeadHiddenWidth: 192       # 动作根与多选前缀共享的评分 MLP
+# policyHeadLayers: 1             # 只指定隐藏宽度时启用一层。只指定层数时使用场景宽度
+# successorHeadHiddenWidth: 256   # 后继行预测的 MLP，输出维持场景宽度
+# successorHeadLayers: 1          # 未指定宽度和层数时使用线性读出
+
+# 特权价值头在公开编码后融合特权列，Transformer 使用 SwiGLU 和前置 RMSNorm。
+critic:
+  width: 64         # 价值头的 token 宽度
+  heads: 2          # 价值 Transformer 的注意力头数
+  layers: 1         # 设为 0 使用带掩码池化
+  hiddenWidth: 128  # 两种前馈宽度未单独指定时的共同默认值
+  # transformerFeedForwardWidth: 128  # 私有 token 交互的前馈宽度
+  # readoutHiddenWidth: 64            # 最后标量读出的 MLP 宽度
+  # readoutLayers: 1                  # 隐藏层数，设为 0 使用线性读出

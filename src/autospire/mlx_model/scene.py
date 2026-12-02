@@ -12,6 +12,7 @@ import mlx.core as mx
 from mlx import nn
 from mlx.utils import tree_map
 
+from autospire.config import scene_feed_forward_width
 from autospire.history import DecisionRef
 from kernels.scene_layout import pack_scene_layout
 
@@ -193,12 +194,7 @@ class SceneTransformer(nn.Module):
     def __init__(self, *, width: int, heads: int, layers: int, feed_forward_width: int | None = None,
                  precision: str = "float32", compile_cache_entries: int = DEFAULT_SCENE_COMPILE_CACHE_ENTRIES) -> None:
         super().__init__()
-        hidden = _feed_forward_width(width, heads, layers, feed_forward_width)
-        if feed_forward_width is None:
-            # Three SwiGLU matrices replace two GELU matrices. Match their parameter budget
-            # while keeping the hidden width tile-aligned for the aligned model sizes.
-            tile = 32 if width % 32 == 0 else 1
-            hidden = tile * round(2 * hidden / (3 * tile))
+        hidden = _feed_forward_width(width, heads, layers, scene_feed_forward_width(width, feed_forward_width))
         if precision not in {"float32", "bfloat16"}:
             raise ValueError("scene precision must be float32 or bfloat16")
         if precision == "bfloat16" and (not 8 <= width // heads <= 64 or (width // heads) % 8):
@@ -208,7 +204,7 @@ class SceneTransformer(nn.Module):
         self.segment_embeddings = mx.random.normal((3, width), scale=1 / math.sqrt(width))
         self.action_queries = mx.random.normal((ACTION_READOUT_SLOTS, width), scale=1 / math.sqrt(width))
         self.relation_weights = mx.random.normal((RELATION_KINDS, heads), scale=0.1)
-        self.layers = TransformerStack(width, heads, layers, hidden, causal=False, swiglu=True)
+        self.layers = TransformerStack(width, heads, layers, hidden, causal=False)
         self.configure_execution(cache_entries=compile_cache_entries)
 
     def configure_execution(self, *, cache_entries: int, compact_relation_bias: bool = False) -> None:

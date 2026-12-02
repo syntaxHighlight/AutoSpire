@@ -13,11 +13,28 @@ from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng_mode
 
 type Precision = Literal["float32", "bfloat16"]
-type HistoryArchitecture = Literal["gru", "mingru", "transformer"]
 type FieldProjection = Literal["dense", "gather"]
+type EmbeddingNormalization = Literal["none", "rmsnorm"]
 
-RECIPE_SCENE_ARCHITECTURE = "recipe-pre-rmsnorm-swiglu-mixed-packed-v2"
+RECIPE_MODEL_ARCHITECTURE = "recipe-swiglu-rmsnorm-mingru-scene-prefix-v1"
 DEFAULT_TRAINING_MEMORY_BUDGET_MIB = 12_288
+MIN_ADAM_EPSILON = float.fromhex("0x1p-126")
+
+
+def default_feed_forward_width(width: int) -> int:
+    return 4 * width
+
+
+def scene_feed_forward_width(width: int, requested: int | None) -> int:
+    if requested is not None:
+        return requested
+    tile = 32 if width % 32 == 0 else 1
+    return tile * round(2 * default_feed_forward_width(width) / (3 * tile))
+
+
+def readout_hidden_widths(width: int, hidden_width: int | None, layers: int | None) -> tuple[int, ...]:
+    depth = int(hidden_width is not None) if layers is None else layers
+    return (width if hidden_width is None else hidden_width,) * depth
 
 
 def integer(fields: JSONObject, key: str, default: int | None = None, *, minimum: int = 1) -> int:
@@ -27,6 +44,10 @@ def integer(fields: JSONObject, key: str, default: int | None = None, *, minimum
     if type(value) is not int or value < minimum:
         raise ValueError(f"{key} must be an integer of at least {minimum}")
     return value
+
+
+def _optional_integer(fields: JSONObject, key: str, *, minimum: int = 1) -> int | None:
+    return None if fields.get(key) is None else integer(fields, key, minimum=minimum)
 
 
 def real(fields: JSONObject, key: str, default: float | None = None, *, minimum: float = 0) -> float:
@@ -83,48 +104,125 @@ def read_config(path: Path) -> JSONObject:
 
 
 @dataclass(frozen=True, slots=True)
+class CriticConfig:
+    width: int = 64
+    heads: int = 2
+    layers: int = 1
+    hidden_width: int = 128
+    transformer_feed_forward_width: int | None = None
+    readout_hidden_width: int | None = None
+    readout_layers: int = 1
+
+    @classmethod
+    def from_json(cls, fields: JSONObject) -> CriticConfig:
+        defaults = cls()
+        width = integer(fields, "width", defaults.width)
+        heads = integer(fields, "heads", defaults.heads)
+        layers = integer(fields, "layers", defaults.layers, minimum=0)
+        if width % heads:
+            raise ValueError("critic.heads must divide critic.width")
+        return cls(
+            width, heads, layers, integer(fields, "hiddenWidth", defaults.hidden_width),
+            transformer_feed_forward_width=_optional_integer(fields, "transformerFeedForwardWidth"),
+            readout_hidden_width=_optional_integer(fields, "readoutHiddenWidth"),
+            readout_layers=integer(fields, "readoutLayers", defaults.readout_layers, minimum=0),
+        )
+
+    def to_json(self) -> JSONObject:
+        result: JSONObject = {"width": self.width, "heads": self.heads, "layers": self.layers,
+                              "hiddenWidth": self.hidden_width}
+        if self.transformer_feed_forward_width is not None:
+            result["transformerFeedForwardWidth"] = self.transformer_feed_forward_width
+        if self.readout_hidden_width is not None:
+            result["readoutHiddenWidth"] = self.readout_hidden_width
+        if self.readout_layers != 1:
+            result["readoutLayers"] = self.readout_layers
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class ModelConfig:
     width: int
     heads: int
     history_slots: int
     history_layers: int
     scene_layers: int
-    decoder_layers: int
     precision: Precision = "float32"
-    history_architecture: HistoryArchitecture = "transformer"
     field_projection: FieldProjection = "dense"
+    feed_forward_width: int | None = None
+    critic: CriticConfig | None = None
+    embedding_width: int | None = None
+    embedding_precision: Precision | None = None
+    embedding_normalization: EmbeddingNormalization = "none"
+    history_width: int | None = None
+    history_heads: int | None = None
+    history_feed_forward_width: int | None = None
+    policy_head_hidden_width: int | None = None
+    policy_head_layers: int | None = None
+    successor_head_hidden_width: int | None = None
+    successor_head_layers: int | None = None
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> ModelConfig:
         width, heads = integer(fields, "width"), integer(fields, "heads")
         history_slots = integer(fields, "historySlots")
         precision = string(fields, "precision", "float32")
-        architecture = string(fields, "historyArchitecture", "transformer")
         field_projection = string(fields, "fieldProjection", "dense")
         if width % heads or width * max(6, history_slots) > 2**31 - 1:
             raise ValueError("Invalid model width or number of attention heads")
-        if precision not in ("float32", "bfloat16") or architecture not in ("gru", "mingru", "transformer"):
-            raise ValueError("Unsupported model precision or history architecture")
+        if precision not in ("float32", "bfloat16"):
+            raise ValueError("Unsupported model precision")
         if precision == "bfloat16" and width // heads not in range(8, 65, 8):
             raise ValueError("BF16 attention requires a head width in 8, 16, …, 64")
         if field_projection not in ("dense", "gather"):
             raise ValueError("fieldProjection must be dense or gather")
+        history_width = _optional_integer(fields, "historyWidth")
+        history_heads = _optional_integer(fields, "historyHeads")
+        if ((history_width or width) % (history_heads or heads)
+                or (history_width or width) * max(6, history_slots) > 2**31 - 1):
+            raise ValueError("historyHeads must divide historyWidth and the history dimensions must fit int32")
+        embedding_precision = fields.get("embeddingPrecision")
+        embedding_normalization = string(fields, "embeddingNormalization", "none")
+        if embedding_precision is not None and embedding_precision not in ("float32", "bfloat16"):
+            raise ValueError("embeddingPrecision must be float32 or bfloat16")
+        if embedding_normalization not in ("none", "rmsnorm"):
+            raise ValueError("embeddingNormalization must be none or rmsnorm")
+        critic = fields.get("critic")
         return cls(
-            width, heads, history_slots, integer(fields, "historyLayers"),
-            integer(fields, "sceneLayers"), integer(fields, "decoderLayers"),
-            precision, architecture, field_projection,
+            width, heads, history_slots, integer(fields, "historyLayers"), integer(fields, "sceneLayers"),
+            precision, field_projection,
+            feed_forward_width=_optional_integer(fields, "feedForwardWidth"),
+            critic=CriticConfig.from_json(json_object(critic, "critic")) if critic is not None else None,
+            embedding_width=_optional_integer(fields, "embeddingWidth"),
+            embedding_precision=embedding_precision, embedding_normalization=embedding_normalization,
+            history_width=history_width, history_heads=history_heads,
+            history_feed_forward_width=_optional_integer(fields, "historyFeedForwardWidth"),
+            policy_head_hidden_width=_optional_integer(fields, "policyHeadHiddenWidth"),
+            policy_head_layers=_optional_integer(fields, "policyHeadLayers", minimum=0),
+            successor_head_hidden_width=_optional_integer(fields, "successorHeadHiddenWidth"),
+            successor_head_layers=_optional_integer(fields, "successorHeadLayers", minimum=0),
         )
 
     def to_json(self) -> JSONObject:
         result: JSONObject = {
             "width": self.width, "heads": self.heads, "historySlots": self.history_slots,
-            "historyLayers": self.history_layers, "sceneLayers": self.scene_layers,
-            "decoderLayers": self.decoder_layers, "precision": self.precision,
+            "historyLayers": self.history_layers, "sceneLayers": self.scene_layers, "precision": self.precision,
         }
-        if self.history_architecture != "transformer":
-            result["historyArchitecture"] = self.history_architecture
         if self.field_projection != "dense":
             result["fieldProjection"] = self.field_projection
+        optional = {
+            "feedForwardWidth": self.feed_forward_width,
+            "embeddingWidth": self.embedding_width, "embeddingPrecision": self.embedding_precision,
+            "historyWidth": self.history_width, "historyHeads": self.history_heads,
+            "historyFeedForwardWidth": self.history_feed_forward_width,
+            "policyHeadHiddenWidth": self.policy_head_hidden_width, "policyHeadLayers": self.policy_head_layers,
+            "successorHeadHiddenWidth": self.successor_head_hidden_width, "successorHeadLayers": self.successor_head_layers,
+        }
+        result.update({key: value for key, value in optional.items() if value is not None})
+        if self.embedding_normalization != "none":
+            result["embeddingNormalization"] = self.embedding_normalization
+        if self.critic is not None:
+            result["critic"] = self.critic.to_json()
         return result
 
 
@@ -144,9 +242,71 @@ _EXECUTION_OPTIONS = frozenset({
     "preparedEvidenceBudgetMiB",
 })
 
+_TRAINING_IDENTITY_DEFAULTS: JSONObject = {
+    "adamBetas": [0.9, 0.999], "adamEpsilon": 1e-8, "adamBiasCorrection": False,
+    "muonMomentum": 0.95, "muonWeightDecay": 0, "muonNesterov": True, "muonNsSteps": 5,
+    "learningRateSchedule": "constant", "warmupUpdates": 0, "minLearningRateRatio": 0,
+    "criticValueReduction": "perDecision", "criticWarmupRounds": 0,
+}
+
 
 def normalize_seed(value: str) -> str:
     return value.strip().upper().replace("O", "0").replace("I", "1")
+
+
+def _optimizer_configuration(fields: JSONObject) -> JSONObject:
+    name = string(fields, "optimizer", "adam")
+    rate = real(fields, "learningRate")
+    betas = fields.get("adamBetas")
+    if betas is None:
+        betas = [0.9, 0.999]
+    if (not isinstance(betas, list) or len(betas) != 2
+            or any(type(value) not in (int, float) or not 0 <= value < 1 for value in betas)):
+        raise ValueError("adamBetas must contain two numbers in [0, 1)")
+    epsilon = real(fields, "adamEpsilon", 1e-8)
+    if not rate:
+        raise ValueError("learningRate must be positive")
+    if epsilon < MIN_ADAM_EPSILON:
+        raise ValueError("adamEpsilon must be at least the smallest positive normal FP32 value")
+    result: JSONObject = {
+        "kind": name, "learningRate": rate, "beta1": betas[0], "beta2": betas[1],
+        "epsilon": epsilon, "biasCorrection": flag(fields, "adamBiasCorrection"),
+    }
+    if name == "muon":
+        muon_rate = real(fields, "muonLearningRate")
+        momentum = real(fields, "muonMomentum", 0.95)
+        if not muon_rate or momentum >= 1:
+            raise ValueError("muonLearningRate must be positive and muonMomentum must be in [0, 1)")
+        result.update({
+            "learningRate": muon_rate, "adamWLearningRate": rate,
+            "weightDecay": real(fields, "adamWWeightDecay", 0.01),
+            "muonWeightDecay": real(fields, "muonWeightDecay", 0),
+            "momentum": momentum, "nesterov": flag(fields, "muonNesterov", True),
+            "nsSteps": integer(fields, "muonNsSteps", 5),
+        })
+    elif name != "adam":
+        raise ValueError("optimizer must be adam or muon")
+    elif any(fields.get(key) is not None for key in (
+        "muonLearningRate", "muonMomentum", "muonWeightDecay", "muonNesterov", "muonNsSteps", "adamWWeightDecay",
+    )):
+        raise ValueError("Muon and companion AdamW settings require optimizer: muon")
+
+    schedule = string(fields, "learningRateSchedule", "constant")
+    warmup = integer(fields, "warmupUpdates", 0, minimum=0)
+    if schedule not in ("constant", "linear", "cosine"):
+        raise ValueError("learningRateSchedule must be constant, linear or cosine")
+    if schedule == "constant":
+        if fields.get("decayUpdates") is not None or fields.get("minLearningRateRatio") is not None:
+            raise ValueError("decayUpdates and minLearningRateRatio require a linear or cosine learningRateSchedule")
+    else:
+        decay = integer(fields, "decayUpdates")
+        floor = real(fields, "minLearningRateRatio", 0)
+        if floor > 1:
+            raise ValueError("minLearningRateRatio must be in [0, 1]")
+        result.update(decayUpdates=decay, minLearningRateRatio=floor)
+    if warmup or schedule != "constant":
+        result.update(learningRateSchedule=schedule, warmupUpdates=warmup)
+    return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,16 +338,9 @@ class TrainingConfig:
                 integer(fields, key, minimum=0)
         flag(fields, "profileDeviceMemory")
         real(fields, "differenceWeight")
-        for key in ("learningRate", "behaviorLogProbabilityTolerance"):
-            if real(fields, key) <= 0:
-                raise ValueError(f"{key} must be positive")
-        optimizer = string(fields, "optimizer", "adam")
-        if optimizer == "muon":
-            if real(fields, "muonLearningRate") <= 0:
-                raise ValueError("muonLearningRate must be positive")
-            real(fields, "adamWWeightDecay", 0.01)
-        elif optimizer != "adam" or fields.get("muonLearningRate") is not None or fields.get("adamWWeightDecay") is not None:
-            raise ValueError("Invalid optimizer configuration")
+        if not real(fields, "behaviorLogProbabilityTolerance"):
+            raise ValueError("behaviorLogProbabilityTolerance must be positive")
+        _optimizer_configuration(fields)
         if (adaptive := fields.get("adaptiveRollout")) is not None:
             settings = json_object(adaptive, "adaptiveRollout")
             integer(settings, "peakMLXBudgetMiB")
@@ -216,6 +369,14 @@ class TrainingConfig:
 
     def experiment_id(self, model: ModelConfig) -> str:
         contract: JSONObject = {key: value for key, value in self.fields.items() if key not in _EXECUTION_OPTIONS and value is not None}
+        for key, default in _TRAINING_IDENTITY_DEFAULTS.items():
+            if contract.get(key) == default:
+                del contract[key]
+        if model.critic is not None:
+            shared = real(contract, "criticCreditWeight", 0.5)
+            for key in ("combatCreditWeight", "betweenCombatCreditWeight"):
+                if contract.get(key) == shared:
+                    del contract[key]
         contract["engine"] = self.engine
         if string(contract, "optimizer", "adam") == "adam":
             contract.pop("optimizer", None)
@@ -224,21 +385,9 @@ class TrainingConfig:
         contract["trainingSeed"] = str(integer(contract, "trainingSeed", minimum=0))
         return content_id("rloo-experiment-v1", {
             "model": model.to_json(), "model_input": "recipe-scene-input-v1",
-            "scene_architecture": RECIPE_SCENE_ARCHITECTURE, "training": contract,
+            "model_architecture": RECIPE_MODEL_ARCHITECTURE, "training": contract,
             "score_target": "remaining-progress-v1",
         })
 
     def optimizer_configuration(self) -> JSONObject:
-        name = string(self.fields, "optimizer", "adam")
-        rate = real(self.fields, "learningRate")
-        result: JSONObject = {
-            "kind": name, "learningRate": rate,
-            "beta1": 0.9, "beta2": 0.999, "epsilon": 1e-8, "biasCorrection": False,
-        }
-        if name == "muon":
-            result.update({
-                "learningRate": real(self.fields, "muonLearningRate"), "adamWLearningRate": rate,
-                "weightDecay": real(self.fields, "adamWWeightDecay", 0.01), "muonWeightDecay": 0,
-                "momentum": 0.95, "nesterov": True, "nsSteps": 5,
-            })
-        return result
+        return _optimizer_configuration(self.fields)

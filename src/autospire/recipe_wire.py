@@ -5,7 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from . import public_decision_pb as wire
+from .critic_inputs import CriticInputs
 from .json_types import JSONObject
+from .mlx_model.recipe_steps import forced_recipe_action
 from .publication import AdvanceStop
 from .recipes import DecisionRecipes, RecipeError, RecipeVocabulary
 
@@ -174,9 +176,22 @@ class RecipeWireReply:
     start_revision: str | None
     stop: AdvanceStop | None
     failure: wire.EngineFailure | None
+    _critic_inputs: wire.CriticInputs | None = field(default=None, repr=False)
 
     @classmethod
-    def read(cls, message: wire.RecipeReply) -> RecipeWireReply:
+    def read(
+        cls, message: wire.RecipeReply, *, critic_inputs: wire.CriticInputs | None = None,
+    ) -> RecipeWireReply:
+        reply = cls._read(message)
+        if critic_inputs is None:
+            return reply
+        last = reply._critic_successor()
+        if last is None or last.revision != critic_inputs.revision:
+            raise RecipeError("Critic inputs do not bind the final decision revision")
+        return cls(reply.kind, reply.successors, reply.start_revision, reply.stop, reply.failure, critic_inputs)
+
+    @classmethod
+    def _read(cls, message: wire.RecipeReply) -> RecipeWireReply:
         kind = message.kind
         start = message.start_revision if message.has_field("start_revision") else None
         stop_value = message.stop if message.has_field("stop") else None
@@ -226,6 +241,33 @@ class RecipeWireReply:
     @property
     def response_type(self) -> str:
         return _RESPONSE_TYPES[self.kind]
+
+    def _critic_successor(self) -> RecipeWireSuccessor | None:
+        if (not self.successors or self.failure is not None
+                or self.stop not in (None, AdvanceStop.EXTERNAL, AdvanceStop.EMPTY, AdvanceStop.PENDING)
+                or any(step.recovered_from is not None or step.collection_issues for step in self.successors)):
+            return None
+        last = self.successors[-1]
+        return last if last.victory is None else None
+
+    def bind_critic_inputs(
+        self, vocabulary: RecipeVocabulary, decision: DecisionRecipes, *, requested: bool, move_count: int,
+    ) -> CriticInputs | None:
+        message = self._critic_inputs
+        if not requested and message is None:
+            return None
+        routes = decision.routes
+        expected = (
+            requested and self._critic_successor() is not None and routes is not None
+            and (bool(routes.actions) or routes.choice is not None) and forced_recipe_action(decision) is None
+        )
+        if (message is not None) != expected:
+            raise RecipeError("Critic inputs presence disagrees with the requested substantive decision")
+        if message is None:
+            return None
+        if decision.revision != message.revision or decision.vocabulary_id != vocabulary.message.vocabulary_id:
+            raise RecipeError("Critic inputs disagree with the bound decision revision or vocabulary")
+        return CriticInputs._bind(message, decision, vocabulary, move_count)
 
     def bind(
         self, vocabulary: RecipeVocabulary, previous: DecisionRecipes | None = None,

@@ -1,0 +1,54 @@
+# 特权价值输入与数值传输
+
+**状态　已接入在线训练。** C# 生成领域记录，在线回执传输数值列，Python 轨迹保留逐步对齐的只读列。已接入真实抽牌顺序、当前幕遭遇队首和下一次敌人招式预览。问号房预留了独立列块，启用取决于原生规则核验。
+
+## 1. 决策边界
+
+在动作提交前的稳定决策上，C# 用同一份原生状态生成公开配方与特权输入。每份特权输入绑定当前决策修订。训练采集会话在现有在线回执中接收特权输入。一个回执含多步强制结算时，只为即将交给策略的实质决策生成一份。开局后的首个实质决策适用同样规则。终局和指令失败走现有的结算与错误回执。
+
+模型配置启用 `critic` 后，在线训练以 `RecipeCollector(..., critic_inputs=True)` 采集。轨迹中的 `critic_inputs`、`critic_credit` 与 `steps` 逐项对应。检查点绑定招式词表 ID 和大小。价值头读取动作前的公开编码及同修订的特权列。策略和已结算历史读取公开配方，后继监督读取已确认的公开后态，评估和公开归档仍使用公开记录。 [采集器](../src/autospire/recipe_collection.py) · [配方输入边界](typed-decision-embedding-20261129.md#a1-配方和输入边界) · [线上与归档回执](../vendor/sts2-cli/src/Sts2Headless/Program.cs#L104)
+
+## 2. C# 领域 schema
+
+| 记录 | 内容与来源 | 适用条件 |
+| --- | --- | --- |
+| 抽牌堆快照 | 沿实际抽取方向取前 8 张。每项为原生卡牌定义 ID 和当前升级等级，位置由列表顺序确定。 | 在可信的出牌阶段发布。已知空牌堆发布空列表。策略继续通过公开配方获得游戏规则已经揭示的位置。 [原生快照](../vendor/sts2-cli/src/Sts2Headless/Training/RunSimulator.CriticInputs.cs) · [公开顺序契约](scene-action-schema-20261117/reference.md#2-组装共享和实例) |
+| 当前幕遭遇快照 | 普通、精英两队各自尚未消费的首项，取原生队列的遭遇定义 ID。两队独立表示可用性。 | 本幕队列存在时发布。首项表示进入该类型房间时所取的队列项。具体怪物组成按实际入场时的原生生成规则决定。 [遭遇生成](scene-action-schema-20261117/native-audit/run-generation/README.md#全部幕池遭遇) |
+| 敌人招式预览 | 每项包含当前敌人引用，以及预览招式的怪物定义 ID 和原生 `MoveState.StateId`。复制 `MonsterAi` 随机流，按原生敌人行顺序推演当前招式完成后的下一次抽签。 | 在可信的出牌阶段发布已取得结果的行。首版支持直接后继和已核实的原生常量权重分支。遇到无法安全推演的分支时保留此前确定的前缀。玩家动作、召唤和其他随机消耗都可能改变真实结果。 [原生预览](../vendor/sts2-cli/src/Sts2Headless/Training/CriticMovePreview.cs) · [AlphaDefect 的敌招推演](https://github.com/hmty-CHEN/AlphaDefect-Public/blob/51b6ccba61d181740a040be0d76874a8f72ad544/engine/Sts2Headless/Engine/Obs/Privileged.cs#L23-L50) |
+| 问号房预览 | 每项包含一个当前合法的问号节点引用及该节点的预测房间类型。每个候选独立从同一份动作前 RNG、概率表和相关状态副本推演，应用其自身的原生过滤和 Hook。 | 地图决策上适用。原生限制与预览隔离获得验证后启用，未覆盖的候选缺席。 [原生问号房规则](scene-action-schema-20261117/native-audit/run-generation/README.md#问号事件与覆盖规则) |
+
+前两类是已物化的原生事实，后两类是基于明确假设的预测。推演使用隔离的随机流及可变状态。问号候选在采样前统一生成，敌招预览使用当前局面。实际选中动作后的随机结果通过其真实回执进入后继和监督。
+
+## 3. 线上数值布局
+
+沿用现行 varint32 分帧与 Protobuf 回执。新增一个可选的训练附件，挂在在线信封上，携带一个对应的决策修订。当前归档写入会复用 `RecipeReply`，因此附件挂在它外面。训练采集器使用同一回执里的 `DecisionRecipes` 核对修订，并沿用会话词表绑定。 [信封定义](../vendor/sts2-cli/src/Sts2Headless/Protocol/public_decision.proto#L11) · [现有配方列](../vendor/sts2-cli/src/Sts2Headless/Protocol/public_decision.proto#L1098)
+
+| 列块 | 列布局 | 行的解释 |
+| --- | --- | --- |
+| 抽牌堆 | `card_definition_index: u32[]`，`upgrade_level: u32[]` | 两列同长。第 0 行是下一张牌。允许重复卡牌定义及等级 |
+| 遭遇队首 | 可选的 `normal_definition_index: u32`，可选的 `elite_definition_index: u32` | 两种类型由字段确定，各自最多一个词表索引 |
+| 敌招预览 | `enemy_row: u32[]`，`move_index: u32[]` | 两列同长。敌人行号是同修订完整公开配方的 `enemies` 区块内零基行号 |
+| 问号房预览 | `map_node_row: u32[]`，`room_kind: u8[]` | 两列同长。节点行号是同修订完整公开配方的 `map_nodes` 区块内零基行号。房间类型编码为 1 事件、2 普通遭遇、3 宝箱、4 商店、5 精英遭遇 |
+
+每类列块有独立的存在性。块内数组各自放在 `bytes` 字段中。多字节列采用小端，行数由字节长度除以元素宽度确定。卡牌与遭遇使用已安装配方词表的定义嵌入索引。招式词表从原生图鉴中各怪物的初始状态机生成，按 `(怪物定义 ID, StateId)` 排序后分配零基索引。会话安装时传词表 ID 和大小，运行时新增且不在表中的招式行缺席。价值头的检查点应绑定该词表 ID。 [定义索引](../vendor/sts2-cli/src/Sts2Headless/Preparation/RecipeVocabularyLookup.cs#L16) · [招式词表](../vendor/sts2-cli/src/Sts2Headless/Training/CriticMoveVocabulary.cs)
+
+缺席块或稀疏列里缺失的行，在价值输入中用可用性掩码表示。显式空牌堆和升级等级 0 保持各自的已知语义。Python 在收帧时一次核对修订、词表绑定、列长度、索引范围和行引用唯一性。错位或损坏的附件按现有无效回执路径处理。合法的未知结果以缺席表达。校验后由轨迹持有只读数值视图，模型组批时直接消费。
+
+## 4. 价值训练与信用分配
+
+价值回归的目标是同一套原生分数的剩余增量，记作 `R - P(s)`。其中 `R` 是终局进度分，`P(s)` 是该决策前已确认的累计进度分，包含此前强制推进。价值输入经带掩码的 SwiGLU pre-RMSNorm Transformer 融合，零层配置采用掩码池化。价值损失同时训练价值头和共享场景编码器。更新前在同一冻结权重下计算用于策略的价值预测。 [融合头](../src/autospire/mlx_model/critic.py) · [更新目标](../src/autospire/rloo.py)
+
+- 战斗内将同一场战斗的实质决策逐步展开。TD 残差为进度增量加下一前态价值、减当前前态价值。递推止于这场战斗的边界，接第一个后续实质决策的价值或终局零值。战斗序号随原生后继推进，强制跨战也会推进序号。
+- 战斗间按第一条局外决策聚合。起点为上一场战斗之后的第一个局外决策，终点为经过下一场战斗后的第一个局外决策或终局。如果连续两战之间只有强制推进，用后一战的第一个实质前态作为可用边界。每段局外决策共享一次粗时间尺度 GAE，开场与终局的局外尾段也计入。
+- 每个策略优势为原始留一优势，加上 `当前阶段的信用权重 × (局部 GAE − 开局价值残差)`。开局价值残差是终局分减去首个采样前态的累计分和价值。`combatCreditWeight` 和 `betweenCombatCreditWeight` 分别覆盖共享默认值 `criticCreditWeight`。`criticWarmupRounds` 的前 N 轮让两个阶段都使用原始留一策略优势，价值回归继续训练。
+
+只对有已知进度且所在组取得资格的轨迹使用价值和策略更新。未取得组资格但有真实后继的轨迹继续贡献后继监督。 [信用计算](../src/autospire/critic_credit.py) · [训练配置](../docs/engine.md#特权-critic)
+
+## 5. 验收和待核实事项
+
+- [x] **数值与语义。** 原生检查覆盖抽取方向、升级等级、已知空牌堆、队列首项、同种怪物实例和无结果的预览。Python 检查覆盖错修订、错误列长度和越界行。 [原生检查](../vendor/sts2-cli/tests/Observation.Checks/NativeCriticInputChecks.cs) · [回执校验](../tests/autospire/test_recipe_wire.py)
+- [x] **随机流隔离。** 同种子配对经过两次结束回合，公开配方、合法行动、执行进度及后继一致。同一稳定前态的重复读取一致。原生检查覆盖共享随机流上三只同种敌人的实际抽签。 [线上配对](../tests/autospire/test_native_recipe_session.py) · [原生检查](../vendor/sts2-cli/tests/Observation.Checks/NativeCriticInputChecks.cs)
+- [x] **消费者隔离。** 同一公开帧带有特权附件时，固定权重的策略输出和行为 logP 保持一致。冷读归档重建相同的动作历史，归档仅含公开数据。首帧特权输入校验失败时保留公开开局。 [采集验证](../tests/autospire/test_recipe_collection.py) · [策略验证](../tests/autospire/test_native_recipe_session.py)
+- [x] **价值训练。** 数值组批覆盖输入缺席、空牌堆、稀疏行与填充。梯度回归核对固定的策略信用和共享特征梯度。轨迹检查覆盖战斗中选牌、强制跨战和局外尾段。 [价值头测试](../tests/autospire/test_recipe_critic.py) · [信用测试](../tests/autospire/test_critic_credit.py) · [更新测试](../tests/autospire/test_rloo.py)
+
+问号房仍需核对节点级过滤、档案前缀与 Hook 的覆盖，再开启原生预测。

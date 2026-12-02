@@ -156,13 +156,13 @@ def test_identity_checks_precede_tensor_reads(tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("stub_tensor_io")
-@pytest.mark.parametrize("legacy_binding", [{}, {"scene_architecture": "recipe-pre-rmsnorm-swiglu-mixed-v1"}])
-def test_checkpoint_binds_recipe_scene_architecture(tmp_path: Path, legacy_binding: JSONObject) -> None:
+@pytest.mark.parametrize("legacy_binding", [{}, {"scene_architecture": "recipe-pre-rmsnorm-swiglu-mixed-packed-v2"}])
+def test_checkpoint_binds_recipe_model_architecture(tmp_path: Path, legacy_binding: JSONObject) -> None:
     saved = _publish_without_tensors(tmp_path, 0)
     manifest_path = saved.directory / "checkpoint.json"
     manifest = json.loads(manifest_path.read_bytes())
     policy = manifest["policy"]
-    assert policy.pop("scene_architecture") == "recipe-pre-rmsnorm-swiglu-mixed-packed-v2"
+    assert policy.pop("model_architecture") == "recipe-swiglu-rmsnorm-mingru-scene-prefix-v1"
     assert policy["input_schema"] == "recipe-scene-input-v1"
     assert policy["configuration"] == MODEL
     policy.update(legacy_binding)
@@ -298,13 +298,13 @@ def test_execution_budgets_do_not_change_experiment_identity() -> None:
             TrainingConfig.from_json({**fields, key: value})
 
 
-def test_scene_architecture_changes_experiment_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_model_architecture_changes_experiment_identity(monkeypatch: pytest.MonkeyPatch) -> None:
     root = Path(__file__).resolve().parents[2]
     training = TrainingConfig.from_json(read_config(root / "configs/training/rloo.json"))
     model = ModelConfig.from_json(read_config(root / "configs/models/scene.json"))
     experiment_id = training.experiment_id(model)
 
-    monkeypatch.setattr(config, "RECIPE_SCENE_ARCHITECTURE", "recipe-pre-rmsnorm-swiglu-mixed-v1")
+    monkeypatch.setattr(config, "RECIPE_MODEL_ARCHITECTURE", "recipe-pre-rmsnorm-swiglu-mixed-v1")
 
     assert training.experiment_id(model) != experiment_id
 
@@ -324,15 +324,14 @@ def test_experiment_identity_binds_rloo_objective(monkeypatch: pytest.MonkeyPatc
     assert kinds == ["rloo-experiment-v1"]
 
 
-def test_mingru_preset_round_trips_with_distinct_experiment_identity() -> None:
+def test_model_size_presets_have_distinct_experiment_identities() -> None:
     root = Path(__file__).resolve().parents[2]
     training = TrainingConfig.from_json(read_config(root / "configs/training/rloo-local-48.yaml"))
     model = ModelConfig.from_json(read_config(root / "configs/models/scene-20m-mingru.yaml"))
-    gru = ModelConfig.from_json(read_config(root / "configs/models/scene-20m-gru.yaml"))
+    larger = ModelConfig.from_json(read_config(root / "configs/models/scene-40m.json"))
 
-    assert model.history_architecture == "mingru"
     assert ModelConfig.from_json(model.to_json()) == model
-    assert training.experiment_id(model) != training.experiment_id(gru)
+    assert training.experiment_id(model) != training.experiment_id(larger)
 
 
 def test_retired_prepared_evidence_budget_does_not_change_experiment_identity() -> None:

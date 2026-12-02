@@ -34,11 +34,11 @@
 
 有限候选沿用根分布。组合动作发布入口、带角色的同修订候选行和通用选择约束。公开候选顺序和可提交结果的顺序语义分别表达。通用解码覆盖有限数量上下界、候选项可用性与复用约束、可取消、空提交、隐含目标，以及有序序列与无序集合的规范编码。每个合法前缀只在可补全为合法完整动作的后继上归一化。提交仍走原生路由，一次提交完整动作。一个完整动作的行为 logP 由根及需要的前缀条件概率组成。 [词表与合法前缀](scene-action-schema-20261117/action-encoding.md)
 
-保留引擎当步发布的无目标读数、逐目标费用和伤害等读数，以及升级查阅。原生路由将对应来源和目标的公开读数作为行操作数。第一次场景前向读取前态和已结算历史，动作头从其输出评分，组合动作只推进自身的选择前缀。第二次场景前向从第一层读取完整已选动作、同一前态和历史，后继头从其输出预测真实后继。两次前向使用同一套主干权重。目标来自实际结算。省去逐目标读数属于可单独比较的输入变化。 [公开读数来源](scene-action-schema-20261117/reference.md#4-参数预览与静态资料)
+保留引擎当步发布的无目标读数、逐目标费用和伤害等读数，以及升级查阅。原生路由将对应来源和目标的公开读数作为行操作数。动作根、每个需评分的选择前缀和完整动作的后继预测各自编码场景，共用主干权重和结算前历史。后继目标来自实际结算。省去逐目标读数属于可单独比较的输入变化。 [公开读数来源](scene-action-schema-20261117/reference.md#4-参数预览与静态资料)
 
-第二次前向用关系边将多选动作槽连到实际选中的前态实体行。有序选择保留边的提交位置，集合选择使用规范顺序。提交和取消分别编码。决策内行号用于定位关系端点，实体向量继续由配方决定。
+在线用 `autospire_recipe_prefix` 获得当前修订下的选择入口、前缀序号和所选实体行。回复沿用 Protobuf 控制外层和已有场景列。训练用相同的决策配方和已提交动作重建前缀。策略前缀与后继前向使用同一套实体标记，有序选择保留位置，集合选择使用规范顺序。提交和取消分别编码。前缀发布与历史、信用和归档的结算边界独立。
 
-两次前向的选择依据见 [ADR-0008](../docs/adr/0008-recipe-action-and-successor-passes.md)。术语和边界以 [项目术语表](../GLOSSARY.md#术语) 为准。
+共享前向的选择依据见 [ADR-0008](../docs/adr/0008-recipe-action-and-successor-passes.md)。术语和边界以 [项目术语表](../GLOSSARY.md#术语) 为准。
 
 ### A3. 已结算历史与稀疏后继监督
 
@@ -74,7 +74,7 @@ C# 使用原生回执界定实际动作、强制结算、可信后继或终局�
 - 模型配方从 C# 的权威公开事实生成。Python 用通用 gather、可选系数、分段求和、行引用和角色组装输入，按共享词表与发布身份解读。默认训练采用内存配方。显式采集由原生发布器写入权威归档。这项边界更新了现行 ADR 中 Python 策略接收类型化公开列的约定。 [ADR-0006](../docs/adr/0006-csharp-engine-python-mlx.md)
 - 策略历史沿用实际结算，简单实体预测用真实后继嵌入、特殊符号和覆盖掩码。对齐消费单独实施的原生公开连续性边界。 [ADR-0003](../docs/adr/0003-action-before-difference.md) · [ADR-0005](../docs/adr/0005-shared-scene-and-transformer-history.md)
 - 现行预览是等价基线。外层沿用现行分帧和 Protobuf 是第一版实现建议。连续列原型证明了小样本卡牌项的字节和固定字段读取表现，配方及完整路径的性能需要下列验收。
-- 生产策略只走配方。CPU 在原生回执的消费协程准备数值，已准备决策由轨迹直接持有。常驻设备线程执行编译的 SwiGLU 场景主干、手写 Metal 加权分段聚合、采样与训练。动作与后继使用两次场景前向，共享主干权重。线上权重、历史和轮次使用现行配方检查点身份。 [训练入口](../docs/engine.md#整局-grpo-训练)
+- 生产策略只走配方。CPU 在原生回执的消费协程准备数值，已准备决策由轨迹直接持有。常驻设备线程执行编译的 SwiGLU 场景主干、手写 Metal 加权分段聚合、采样与训练。动作根、选择前缀和后继视图共享场景权重。线上权重、历史和轮次使用现行配方检查点身份。 [训练入口](../docs/engine.md#整局-rloo-训练)
 
 ## 5. 验收与验证入口
 
@@ -85,7 +85,7 @@ C# 使用原生回执界定实际动作、强制结算、可信后继或终局�
 
 从仓库根目录构建 Release 引擎并运行原生观察与操作检查。原生观察检查包含重复读取时的预览、RNG、HP 和能量，操作检查覆盖自动选择以及可信终局。存在影响动作或观察的新用例时从原生检查项目扩展固定样本。 [构建命令](../docs/engine.md#构建与执行) · [原生检查命令](../docs/engine.md#原生检查)
 
-Python 验证沿用 `.gnosis/project.json` 的 `uv run --project . --locked python -m pytest -q tests/autospire`，先按工单选择直接相关测试。固定训练输入用 `autospire-model profile-grpo <checkpoint> <group-directory> <trusted-manifest-sha256> <run-id> ...`。配对实局以现有 48 槽训练配置运行 `uv run --project . --locked autospire-model train configs/models/scene-20m-gru.yaml configs/training/grpo-local-48.yaml <experiment-directory>`，至少提交一次完整轮更新并恢复。固定传输对照保持权重、词表、精确 RNG、种子、动作、预览、批形状与预算一致。实局记录相同预承诺计划、并发、资源预算和计时范围，以及实际动作与资格差别。正式计时关闭深度诊断，另在有界窗口捕获阶段证据。两臂每局各执行一次并同步采集证据，优先复用已验证档案和分层样本。 [项目检查入口](../.gnosis/project.json) · [基准运行](../docs/engine.md#整局-grpo-训练) · [性能剖析](../docs/profiling.md)
+Python 验证沿用 `.gnosis/project.json` 的 `uv run --project . --locked python -m pytest -q tests/autospire`，先按工单选择直接相关测试。固定训练输入用 `autospire-model profile-rloo <checkpoint> <group-directory> <trusted-manifest-sha256> <run-id> ...`。配对实局以现有 48 槽训练配置运行 `uv run --project . --locked autospire-model train configs/models/scene-20m-mingru.yaml configs/training/rloo-local-48.yaml <experiment-directory>`，至少提交一次完整轮更新并恢复。固定传输对照保持权重、词表、精确 RNG、种子、动作、预览、批形状与预算一致。实局记录相同预承诺计划、并发、资源预算和计时范围，以及实际动作与资格差别。正式计时关闭深度诊断，另在有界窗口捕获阶段证据。两臂每局各执行一次并同步采集证据，优先复用已验证档案和分层样本。 [项目检查入口](../.gnosis/project.json) · [基准运行](../docs/engine.md#整局-rloo-训练) · [性能剖析](../docs/profiling.md)
 
 ## 6. 就绪状态
 

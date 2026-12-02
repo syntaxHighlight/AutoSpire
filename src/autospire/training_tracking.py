@@ -25,6 +25,13 @@ _CONFIG_FIELDS = (
     "experiment_id", "rounds", "completed_rounds", "groups_per_round", "group_size", "rollout_concurrency",
     "history_architecture", "optimizer", "training_seed", "learning_rate", "character", "ascension",
 )
+_OPTIONAL_CONFIG_FIELDS = (
+    "critic_move_vocabulary_id", "critic_move_count", "critic_value_weight", "critic_credit_weight",
+    "combat_lambda", "between_combat_lambda", "critic_warmup_rounds", "critic_value_reduction",
+    "combat_credit_weight", "between_combat_credit_weight",
+    "learning_rate_schedule", "warmup_updates", "decay_updates", "min_learning_rate_ratio", "muon_learning_rate",
+    "max_grad_norm",
+)
 _REMOTE_VARIABLES = (
     "TRACKIO_SPACE_ID", "TRACKIO_SERVER_URL", "TRACKIO_WEBHOOK_URL",
     "TRACKIO_BUCKET_ID", "TRACKIO_DATASET_ID", "TRACKIO_WRITE_TOKEN",
@@ -123,7 +130,10 @@ def _start_run(event: JSONObject) -> _Run:
     run_hash = hashlib.sha256(identity).hexdigest()[:10]
     return trackio.init(
         project=_PROJECT, name=f"{directory.name}-{run_hash}", resume="allow",
-        config={key: event[key] for key in _CONFIG_FIELDS},
+        config={
+            **{key: event[key] for key in _CONFIG_FIELDS},
+            **{key: event[key] for key in _OPTIONAL_CONFIG_FIELDS if key in event},
+        },
         auto_log_cpu=False, auto_log_gpu=False, embed=False,
     )
 
@@ -153,7 +163,12 @@ def _round_metrics(event: dict[str, object]) -> dict[str, int | float]:
     assert isinstance(summary, dict)
     metrics = (
         _scalars(summary, "train", "policy_loss", "difference_loss", "mean_within_group_score_sd",
-                 "mean_abs_advantage", "nonzero_advantage_fraction", "policy_active_decision_fraction")
+                 "mean_abs_advantage", "nonzero_advantage_fraction", "policy_active_decision_fraction",
+                 "gradient_norm", "clip_scale", "learning_rate", "adamw_learning_rate",
+                 "critic_value_loss", "critic_explained_variance", "critic_decisions",
+                 "critic_combat_value_loss", "critic_combat_explained_variance", "critic_combat_decisions",
+                 "critic_between_combat_value_loss", "critic_between_combat_explained_variance",
+                 "critic_between_combat_decisions")
         | _scalars(summary, "rollout", "planned_runs", "valid_runs", "wins", "act1_boss_wins", "mean_progress",
                    "eligible_groups", "tied_groups", "min_valid_group_size")
         | _scalars(summary, "system", "capture_seconds", "update_seconds")

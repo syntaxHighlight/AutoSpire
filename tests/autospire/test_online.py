@@ -24,7 +24,7 @@ from autospire.history import (
 )
 
 if TYPE_CHECKING:
-    from autospire.config import HistoryArchitecture
+    from autospire.config import Precision
     from autospire.mlx_model.online import _PersistedReadout, _PolicyPreparation
 
 
@@ -494,8 +494,8 @@ def test_repeated_cancellation_waits_for_started_training_packet(monkeypatch: py
 
 
 @pytest.mark.metal
-@pytest.mark.parametrize("architecture", ["gru", "transformer"])
-def test_online_causal_state_extends_only_the_settled_suffix(architecture: HistoryArchitecture) -> None:
+@pytest.mark.parametrize("precision", ["float32", "bfloat16"])
+def test_online_causal_state_extends_only_the_settled_suffix(precision: Precision) -> None:
     import mlx.core as mx
 
     from autospire.actions import ActionRoot, ActionSpace, CompleteAction
@@ -505,7 +505,7 @@ def test_online_causal_state_extends_only_the_settled_suffix(architecture: Histo
     from autospire.mlx_model.policy import ScenePolicy
 
     vocabulary = EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "a" * 64)
-    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 4, 1, 1, 1, history_architecture=architecture))
+    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 4, 1, 1, precision=precision))
     mx.eval(model.parameters())
     action = CompleteAction("leave", scope="room")
     actions = ActionSpace([ActionRoot(action=action), ActionRoot(action=CompleteAction("end_turn"))])
@@ -567,7 +567,7 @@ def test_scene_cache_reuses_rows_and_samples_over_budget(
     from autospire.mlx_model.policy import Decision, ScenePolicy
 
     vocabulary = EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "a" * 64)
-    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 4, 1, 1, 1, history_architecture="gru"))
+    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 4, 1, 1))
     mx.eval(model.parameters())
     actions = ActionSpace([
         ActionRoot(action=CompleteAction("leave", scope="room")), ActionRoot(action=CompleteAction("end_turn")),
@@ -647,7 +647,7 @@ def test_history_budget_preserves_other_active_runs_and_releases_at_end() -> Non
 
     async def exercise() -> None:
         policy = OnlinePolicy(object(), history_cache_bytes=8)
-        cache = CausalCache(count=1, latest=mx.zeros((1,), dtype=mx.float32))
+        cache = CausalCache(count=1, latest=mx.zeros((1,), dtype=mx.float32), recurrent=())
 
         def request(run_id: str) -> SimpleNamespace:
             return SimpleNamespace(boundary=DecisionRef(run_id, 1), indexed=_Indexed(), retained=())
@@ -762,7 +762,7 @@ def test_finite_and_composed_rows_keep_their_own_sampling_stream() -> None:
 
     mx.random.seed(108)
     vocabulary = EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "b" * 64)
-    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, 1, 1))
+    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, 1))
     scene = SceneRecords.from_observation({
         "player": {},
         "scene": {"type": "card_select", "selection": {"candidates": [
@@ -845,7 +845,7 @@ def test_training_routes_keep_expanded_roots_and_ordered_choice_scores(monkeypat
 
     mx.random.seed(109)
     vocabulary = EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "b" * 64)
-    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, 1, 1))
+    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, 1))
     preparations = [model.host.action(scene, space) for space in (finite, bounded, ordered)]
     assert tuple(root.action for root in preparations[1].roots) == (end, CANCEL_ACTION, submit(),
                                                                   *(submit(key) for key in keys), leave)

@@ -77,20 +77,20 @@ Python 的在线采样和训练共用 C# 生成的嵌入配方。模型在启动
 ```sh
 uv run --project . --locked autospire-model train \
   configs/models/scene-20m-mingru.yaml configs/training/rloo-local-48.yaml \
-  .local/experiments/py-rloo-mingru-3x16
+  .local/experiments/py-rloo-scene-prefix-3x16
 ```
 
-每轮冻结采样权重，同组各槽使用相同开局和独立策略随机流。未取得资格的槽使用原计划重试一次。封组后，每个合格槽用自己的 `remaining-progress-v1` 得分减去同组其他合格槽的平均得分。策略组至少需要两个合格槽，优势保留奖励原有尺度，同分组的优势为零。 [槽级资格](../specs/online-training-performance-20261126.md#b4-槽级资格一次重试与封组)
+每轮冻结采样权重，同组各槽使用相同开局和独立策略随机流。未取得资格的槽使用原计划重试一次。封组后，每个合格槽用自己的 `remaining-progress-v1` 得分减去同组其他合格槽的平均得分。策略组至少需要两个合格槽。留一优势保留奖励原有尺度，同分组的留一优势为零。 [槽级资格](../specs/online-training-performance-20261126.md#b4-槽级资格一次重试与封组)
 
 策略损失使用当前策略计算每个完整动作的 logP，按局求和，乘以负优势，再依次按组内合格槽和策略组取平均。只有强制动作的合格槽也计入基线与平均，其策略损失为零。用于诊断的行为 logP 仍保存在采集证据中。确立了终局且有监督目标的轨迹继续供后继预测。每轮样本合成一个训练批，设备分块累积梯度，整个批次只执行一次优化器更新，随后原子发布检查点。
 
 C# 发布嵌入索引、系数、行偏移、行关系、合法动作路由和已确认回执。词表归会话。未变化的永久牌组和地图行由轨迹持有只读段。CPU 在接收回执的协程完成配方绑定和数值准备，已准备决策与轨迹直接交给后续消费者。常驻设备线程负责推理和梯度更新，设备执行期间 CPU 可以接收和准备其他引擎的决策。[调度实现](../src/autospire/mlx_model/recipe_runtime.py)
 
-Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前应用 RMSNorm，末层残差后再应用一次 RMSNorm。注意力头宽为 8 到 64 的 8 的倍数时，沿用 SIMD 组协作的 Metal 注意力。BF16 模式下，场景矩阵乘法使用 BF16，残差流、RMS 统计、场景最终输出和注意力的跨 tile QKV 梯度归并使用 FP32。手写 Metal 内核融合嵌入查表、加权和分段聚合。[模型实现](../src/autospire/mlx_model/recipe_policy.py)
+Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前应用 RMSNorm，末层残差后再应用一次 RMSNorm。注意力头宽为 8 到 64 的 8 的倍数时，沿用 SIMD 组协作的 Metal 注意力。BF16 模式下，场景矩阵乘法使用 BF16，残差流、归一化统计、场景最终输出和注意力的跨 tile QKV 梯度归并使用 FP32。手写 Metal 内核融合嵌入查表、加权和分段聚合。 [模型实现](../src/autospire/mlx_model/recipe_policy.py)
 
 每次设备调用把多个场景的有效 token 连续打包，由 `int32` 偏移标记各场景边界并隔离注意力。容量分桶只在整包末尾预留填充，场景段之间直接相接。QKV 投影、RMSNorm 和 SwiGLU 都在打包缓冲区执行，读出时用同一段边界取回各场景结果。
 
-第一次场景前向给动作头评分，组合动作逐项更新合法前缀。第二次用同一套场景主干权重，从第一层就读取完整已选动作，供后继头预测相应实体。已证实的真实后继行使用同一嵌入表并停止目标侧梯度，原生回执给出移除或连续性证据。已结算历史在可信回执后追加，历史读出只含当前动作之前的因果前缀。常用配置采用融合 FP32 MinGRU，在线逐步推进缓存，训练沿完整前缀做反传。[动作和后继前向](adr/0008-recipe-action-and-successor-passes.md)
+动作根和每个需评分的多选前缀分别编码，再用共享动作头评分。引擎重新发布选择前缀和已选实体行，其他列沿用同一修订的配方。模型把选中标记加到实体 token，有序选择纳入位置。后继预测用同一套标记和场景主干读取完整动作，原生回执为真实目标行提供移除或连续性证据，目标侧停止梯度。完整动作结算后推进 FP32 MinGRU 历史，缓存只保存各层当前状态和最新读出。 [动作和后继前向](adr/0008-recipe-action-and-successor-passes.md)
 
 | 配置 | 作用 |
 | --- | --- |
@@ -105,9 +105,40 @@ Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前�
 
 `train --debug-validation` 会在更新前按训练批次重算完整动作的 logP，并与在线采样记录比较。BF16 样例的误差阈值为 `0.005`。正常训练在更新前验证归约目标、累积梯度和候选优化器状态的有限性。
 
-`metrics.json` 记录采集和资格墙钟、更新墙钟、实际批宽、训练内存估算峰值 `estimatedPeakActiveBytes`、CPU 准备及设备服务时间。`rloo_round_committed` 给出有效策略决策数、整轮吞吐和 MLX 实测活跃峰值。实验身份与检查点策略身份均绑定 `recipe-pre-rmsnorm-swiglu-mixed-packed-v2` 场景架构和模型配置里的历史架构，归档行为分数随其采样时的策略身份记录。
+`metrics.json` 记录采集和资格墙钟、更新墙钟、实际批宽、训练内存估算峰值 `estimatedPeakActiveBytes`、CPU 准备及设备服务时间。`rloo_round_committed` 给出有效策略决策数、整轮吞吐和 MLX 实测活跃峰值。实验与检查点身份绑定现行架构 `recipe-swiglu-rmsnorm-mingru-scene-prefix-v1` 及模型配置。采用前缀场景重编码时从新实验目录开始。归档行为分数随其采样时的策略身份记录。
 
 每组记录计划与有效局数、胜局数、第一幕 Boss 击败数、平均进度和组内分数标准差。每轮另记录同分组数、留一优势的平均绝对值和非零比例，以及实际进入策略损失的决策比例。常用配置每两轮在相同的 8 个留出开局上评估。评估曲线可用来观察趋势，胜率比较需要更多开局。
+
+#### 特权 Critic
+
+模型配置中加入 `critic` 即可启用特权价值头。下面的命令使用带注释的小规模配置，每轮采集 4 局。 [模型 YAML](../configs/models/scene-20m-mingru-critic.yaml) · [训练 YAML](../configs/training/rloo-critic.yaml)
+
+```sh
+uv run --project . --locked autospire-model train \
+  configs/models/scene-20m-mingru-critic.yaml configs/training/rloo-critic.yaml \
+  .local/experiments/py-rloo-critic-scene-prefix
+```
+
+价值头在公开场景编码后读入特权列，用短 SwiGLU Transformer 和标量读出预测剩余进度。价值损失回传至共享编码器。策略打分、历史和评估使用公开输入。更新前用冻结权重算一遍价值，作为固定的信用系数。战斗内逐步计算 GAE，并在战斗结束时截断递推。每组局外决策从上一场战斗结束后开始，共享下一场战斗及其前后进度所产生的信用。组内留一优势仍保留。 [信用公式与输入](../specs/privileged-critic-input-20261201.md)
+
+| 配置位置 | 字段 | 默认值与含义 |
+| --- | --- | --- |
+| 模型 | `embeddingWidth`、`embeddingPrecision`、`embeddingNormalization` | 词表的宽度与加权聚合精度默认跟随场景，归一化默认 `none`，也可设 `rmsnorm`。聚合后按需投影到场景宽度。 |
+| 模型 | `feedForwardWidth` | 场景 SwiGLU 前馈宽度，默认按场景宽度自动计算。 |
+| 模型 | `historyWidth`、`historyHeads`、`historyFeedForwardWidth` | MinGRU 宽度和池化头数默认跟随场景。前馈宽度用于历史池化 MLP。 |
+| 模型 | `policyHeadHiddenWidth`、`policyHeadLayers`、`successorHeadHiddenWidth`、`successorHeadLayers` | 动作评分和后继预测可各自加 GELU 隐藏层。两项都省略时使用线性读出，指定宽度时默认加一层，指定层数时默认使用场景宽度。 |
+| 模型 `critic` | `width`、`heads`、`layers` | 64、2、1。设 `layers: 0` 使用带掩码的池化。 |
+| 模型 `critic` | `transformerFeedForwardWidth`、`readoutHiddenWidth`、`readoutLayers` | 两种宽度均默认取 `hiddenWidth`（128）。读出默认一层隐藏层，设为 0 使用线性读出。 |
+| 训练 | `learningRateSchedule`、`warmupUpdates`、`decayUpdates`、`minLearningRateRatio` | 默认恒定且无预热。线性或余弦调度需要指定衰减长度。按实际优化器更新计数，续训从检查点步数恢复。 |
+| 训练 | `maxGradNorm` | 默认关闭。设为正值后，对整轮累积的梯度做一次全局裁剪。 |
+| 训练 | `adamBetas`、`adamEpsilon`、`adamBiasCorrection` | 用于 Adam 和 Muon 模式下的伴随 AdamW。Muon 还可配置动量、权重衰减、Nesterov 和 Newton–Schulz 步数。 |
+| 训练 | `criticValueWeight` | 0.5。价值回归的损失权重，启用时须为正。 |
+| 训练 | `criticValueReduction` | 默认 `perDecision`，按决策平均误差。`balancedByPhase` 先计算战斗内和局外各自的平均误差，再对有样本的阶段取平均。 |
+| 训练 | `criticCreditWeight`、`combatCreditWeight`、`betweenCombatCreditWeight` | 共享默认值为 0.5，两个阶段可各自覆盖，范围 `[0, 1]`。两者均为 0 时省去信用预计算。 |
+| 训练 | `combatLambda`、`betweenCombatLambda` | 0.95、0.9。分别控制战斗内步级和战斗间组级的 GAE，范围 `[0, 1]`。 |
+| 训练 | `criticWarmupRounds` | 默认 0。前 N 轮训练价值回归，策略沿用原始留一优势。 |
+
+检查点保存招式词表 ID 和大小，续训时与原生引擎核对。轮次指标记录整体及战斗内外的价值损失、解释方差与样本数。解释方差用更新前的预测计算，目标恒定时留空。公开归档仍可由启用 Critic 的检查点采集，固定轨迹的 `profile-rloo` 更新只支持无 Critic 的检查点。
 
 交互终端用 Rich 在 stderr 显示采集、更新、评估进度和轮次摘要。管道中的 stdout 输出 JSONL。实验目录的 `events.jsonl` 追加保存重要事件，组摘要及轮次指标保留完整采集证据。Trackio 0.28.0 在训练的 CPython 3.14t 进程内，把已提交轮次和评估指标写入本地 `autospire` 项目的 SQLite 数据库，默认目录是 `.local/trackio`。同一实验目录重启后沿用原有 run。在临时数据库副本中已验证 0.28.0 可接续 0.45.1 创建的 run，并保留原指标。
 
@@ -126,9 +157,9 @@ RLOO 使用独立的训练实验身份和新的优化器状态。切换组数、
 ```sh
 uv run --project . --locked autospire collect \
   vendor/sts2-cli .local/runtime/dotnet/dotnet .local/rloo-recipe-capture 2 1500 EXAMPLE-SEED EXAMPLE-SEED \
-  --checkpoint .local/experiments/py-rloo-mingru-3x16/checkpoints/round-1
+  --checkpoint .local/experiments/py-rloo-scene-prefix-3x16/checkpoints/round-1
 uv run --project . --locked autospire-model profile-rloo \
-  .local/experiments/py-rloo-mingru-3x16/checkpoints/round-1 .local/rloo-recipe-capture \
+  .local/experiments/py-rloo-scene-prefix-3x16/checkpoints/round-1 .local/rloo-recipe-capture \
   "$trusted_manifest_sha256" "$run_id_1" "$run_id_2"
 ```
 

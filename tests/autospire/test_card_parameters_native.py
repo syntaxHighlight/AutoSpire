@@ -88,7 +88,7 @@ def test_native_combat_and_empty_hand_submission_match_frozen_policy() -> None:
 
     mx.random.seed(912)
     vocabulary = EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "a" * 64)
-    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, 1, 1, history_architecture="gru"))
+    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, 1))
     mx.eval(model.parameters())
     reference = asyncio.run(_combat_boundaries(False))
     columns = asyncio.run(_combat_boundaries(True))

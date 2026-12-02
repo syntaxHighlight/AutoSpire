@@ -1,0 +1,60 @@
+# 小规模 RLOO+Critic 示例。模型使用 ../models/scene-20m-mingru-critic.yaml。
+rounds: 4
+groupsPerRound: 1   # 每轮不同开局数
+groupSize: 4        # 每个开局的计划局数，至少为 2
+trainingSeed: 20261121
+
+# 采样并发和设备预算。整轮梯度累积完成后执行一次更新。
+rolloutConcurrency: 2
+rolloutBatchWaitMilliseconds: 2
+rolloutBatchWorkLimit: 65536
+onlineMaximumInFlight: 16
+adaptiveRollout: null
+mlxCacheLimitMiB: 2048
+# trainingMemoryBudgetMiB: 12288  # 更新阶段的 MLX 活跃内存估算上限
+behaviorLogProbabilityTolerance: 0.005  # debug-validation 的行为 logP 审计阈值
+# profileDeviceMemory: true       # 同步统计设备阶段耗时和峰值
+
+# 优化器与学习率。Muon 模式下 learningRate 对应伴随的 AdamW。
+learningRate: 0.0003
+# optimizer: adam                 # adam 或 muon
+# adamBetas: [0.9, 0.999]          # Adam 或伴随 AdamW 的两个动量系数
+# adamEpsilon: 1e-8
+# adamBiasCorrection: false
+# muonLearningRate: 0.09          # 选择 muon 时须配置
+# muonMomentum: 0.95
+# muonWeightDecay: 0.0
+# muonNesterov: true
+# muonNsSteps: 5
+# adamWWeightDecay: 0.01           # 仅用于 Muon 模式下的伴随 AdamW
+
+# 学习率调度按实际优化器更新次数计数，续训从检查点的步数接着走。
+# learningRateSchedule: cosine    # 默认 constant，也支持 linear、cosine
+# warmupUpdates: 2                # 默认 0，恒定学习率也支持预热
+# decayUpdates: 12                # linear/cosine 必填，预热后从峰值到下限的更新间隔数
+# minLearningRateRatio: 0.1       # 衰减下限相对各自基础学习率的比例，默认 0
+# maxGradNorm: 1.0                # 默认关闭，启用后裁剪整轮已经累积的全局梯度
+
+# 后继监督、价值回归和固定的战斗内外信用分配。
+differenceWeight: 0.5
+# criticValueWeight: 0.5
+# criticValueReduction: perDecision   # perDecision 或 balancedByPhase
+# criticCreditWeight: 0.5             # 两个阶段共用的默认信用权重
+# combatCreditWeight: 0.5             # 显式覆盖战斗内权重，设为 0 可关闭该阶段的修正
+# betweenCombatCreditWeight: 0.5     # 显式覆盖两战之间的权重
+# combatLambda: 0.95
+# betweenCombatLambda: 0.9
+# criticWarmupRounds: 0               # 前 N 轮关闭信用修正，价值回归继续训练
+
+engine:
+  fork: vendor/sts2-cli
+  dotnet: ".local/runtime/dotnet/dotnet"
+  character: Ironclad
+  ascension: 0
+  actPool: legacy_default
+  locale: en
+  decisionBudget: 1500
+  timeoutSeconds: 120
+evaluation:
+  everyRounds: 2
+  seeds: [EVAL01, EVAL02]

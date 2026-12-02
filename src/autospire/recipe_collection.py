@@ -21,6 +21,8 @@ from .collector import (
     _milliseconds,
     _write_json,
 )
+from .critic_credit import CriticCreditStep
+from .critic_inputs import CriticInputs
 from .engine import EngineOptions, EngineSession, parse_native_archive_seal
 from .history import PolicyRequestResourceError, PolicyResourceError
 from .identity import canonical_json, digest_bytes
@@ -52,12 +54,14 @@ from .trajectory import (
     ArchiveScoreTarget,
     LiveArchiveError,
     LiveArchiveIdentity,
+    native_progress_score,
     native_score,
 )
 from .transport import CommandTrace, EngineError
 
 type RecipeSample = tuple[int, RecipeSelection, float] | tuple[int, RecipeSelection, float, PreparedRecipeDecision]
-type RecipeChooser = Callable[[str, DecisionRecipes, Sequence[RecipeStep], int], Awaitable[RecipeSample]]
+type RecipePrefixPublisher = Callable[[int, tuple[int, ...]], Awaitable[tuple[int, ...]]]
+type RecipeChooser = Callable[[str, DecisionRecipes, Sequence[RecipeStep], int, RecipePrefixPublisher], Awaitable[RecipeSample]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +74,10 @@ class RecipeEpisode:
     ascension: int
     policy_id: str
     catalog_id: str
+    critic_inputs: tuple[CriticInputs | None, ...] | None = None
+    critic_move_vocabulary_id: str | None = None
+    critic_move_count: int = 0
+    critic_credit: tuple[CriticCreditStep, ...] | None = None
 
     def score(self, target: ArchiveScoreTarget = ArchiveScoreTarget.REMAINING_PROGRESS) -> float | None:
         return native_score(target, self.outcome, self.progress, self.ascension)
@@ -94,6 +102,8 @@ class _Pending:
     decision: DecisionRecipes
     sample: RecipeSample
     continuity: RecipeContinuity | None
+    critic_inputs: CriticInputs | None
+    critic_credit: CriticCreditStep | None
 
 
 @dataclass(slots=True)
@@ -102,14 +112,14 @@ class _Progress:
     floors: list[int] = field(default_factory=lambda: [0, 0, 0])
     bosses: list[int] = field(default_factory=lambda: [0, 0, 0])
 
-    def add(self, progress: wire.ExecutionProgress | None) -> None:
+    def add(self, progress: wire.ExecutionProgress | None) -> bool:
         if progress is None:
             self.known = False
-            return
+            return False
         change = progress.change
         assert change is not None
         if change.field == "zero":
-            return
+            return False
         delta = change.value
         floors, bosses = delta.floors_by_act, delta.bosses_by_act
         if (len(floors) != 3 or len(bosses) != 3
@@ -119,6 +129,7 @@ class _Progress:
         for act in range(3):
             self.floors[act] += floors[act]
             self.bosses[act] += bosses[act]
+        return True
 
     def total(self) -> NativeMilestones | None:
         if not self.known:
@@ -139,12 +150,20 @@ class _ArchiveCursor:
 class _Ledger:
     """Hold a substantive action until its native forced continuation ends."""
 
-    def __init__(self, current: DecisionRecipes, *, archive: bool) -> None:
+    def __init__(
+        self, current: DecisionRecipes, *, archive: bool, collect_critic_inputs: bool = False,
+    ) -> None:
         self.current = current
         self.forced = forced_recipe_action(current)
         self.seen = {current.revision}
         self.steps: list[RecipeStep] = []
         self.logps: list[float] = []
+        self.critic_inputs: list[CriticInputs | None] | None = [] if collect_critic_inputs else None
+        self.critic_credit: list[CriticCreditStep] | None = [] if collect_critic_inputs else None
+        self._in_combat = collect_critic_inputs and ("combat", 1) in current.sections
+        self._battle = int(self._in_combat)
+        self._score_before = 0.0
+        self.current_critic_inputs: CriticInputs | None = None
         self.pending: _Pending | None = None
         self.substantive = 0
         self.progress = _Progress()
@@ -183,7 +202,11 @@ class _Ledger:
             raise RecipeError("Recipe action domain disagrees with the native outcome")
         if sample is not None:
             route, selection, logp = sample[:3]
-            self.pending = _Pending(before, sample, continuity)
+            credit = None
+            if self.critic_credit is not None:
+                # Only receipts preceding this sampled action contribute to its initial score.
+                credit = CriticCreditStep(self._score_before, self._in_combat, self._battle)
+            self.pending = _Pending(before, sample, continuity, self.current_critic_inputs, credit)
             self.substantive += 1
         else:
             if self.forced is None:
@@ -193,7 +216,19 @@ class _Ledger:
             if self.pending is not None:
                 proof = self.pending.continuity
                 self.pending.continuity = proof.then(continuity) if proof is not None and continuity is not None else None
-        self.progress.add(receipt.execution_progress)
+        progress_changed = self.progress.add(receipt.execution_progress)
+        if self.critic_credit is not None:
+            if not self.progress.known:
+                self.critic_credit = None
+            else:
+                if progress_changed:
+                    progress = self.progress.total()
+                    assert progress is not None
+                    self._score_before = native_progress_score(progress)
+                in_combat = ("combat", 1) in after.sections
+                if in_combat and not self._in_combat:
+                    self._battle += 1
+                self._in_combat = in_combat
         self.current = after
         self.seen.add(after.revision)
         if receipt.victory is not None:
@@ -212,6 +247,11 @@ class _Ledger:
             prepared = pending.sample[3] if len(pending.sample) == 4 else None
             self.steps.append(RecipeStep(pending.decision, ordinal, selected, targets, prepared, after=after))
             self.logps.append(probability)
+            if self.critic_inputs is not None:
+                self.critic_inputs.append(pending.critic_inputs)
+            if self.critic_credit is not None:
+                assert pending.critic_credit is not None
+                self.critic_credit.append(pending.critic_credit)
             self.pending = None
         if self.evidence is not None:
             self.evidence.append({
@@ -239,12 +279,17 @@ async def _play(
     session: EngineSession, ledger: _Ledger, vocabulary: RecipeVocabulary, run_id: str,
     budget: int, choose: RecipeChooser, seed_for: Callable[[int], int],
 ) -> tuple[str, str | None]:
+    async def publish_prefix(route: int, picks: tuple[int, ...]) -> tuple[int, ...]:
+        published, trace = await session.publish_recipe_prefix(ledger.current, route, picks)
+        ledger.trace(trace)
+        return published
+
     while ledger.count < budget:
         sample = None
         if ledger.forced is None:
             started = perf_counter()
             try:
-                sample = await choose(run_id, ledger.current, ledger.steps, seed_for(ledger.count))
+                sample = await choose(run_id, ledger.current, ledger.steps, seed_for(ledger.count), publish_prefix)
                 route, selection, logp = sample[:3]
                 if isinstance(logp, bool) or not isfinite(logp) or logp > 0:
                     raise RecipeError("Invalid behavior log probability")
@@ -252,7 +297,7 @@ async def _play(
                     raise RecipeError("Prepared recipe action belongs to another decision")
             except PolicyRequestResourceError as error:
                 return "policy_failure", str(error)
-            except PolicyResourceError:
+            except (EngineError, PolicyResourceError):
                 raise
             except Exception as error:  # noqa: BLE001 - a caller policy failure applies only to its slot
                 return "policy_failure", str(error) or type(error).__name__
@@ -281,9 +326,13 @@ async def _play(
             raise RecipeError("Native recipe continuation exceeds the requested budget")
         started = perf_counter()
         bound = body.bind_with_continuity(vocabulary, ledger.current)
+        critic_inputs = body.bind_critic_inputs(
+            vocabulary, bound[-1][0], requested=ledger.critic_inputs is not None, move_count=session.critic_move_count,
+        )
         for index, ((after, proof), successor) in enumerate(zip(bound, body.successors, strict=True)):
             ledger.commit(after, successor, proof, None if index else sample, reply.trace.sequence,
                           index - 1 if index else None)
+        ledger.current_critic_inputs = critic_inputs
         ledger.timings["recipe_binding_and_settlement_ms"] += _milliseconds(started)
         if (cursor := ledger.archive_cursor) is not None:
             cursor.frames += 1
@@ -363,6 +412,36 @@ async def _archive_prefix(
 class RecipeCollector(LiveCollector):
     """Lease one attested recipe-only native session per live slot."""
 
+    def __init__(self, options: EngineOptions, concurrency: int, *, critic_inputs: bool = False) -> None:
+        super().__init__(options, concurrency)
+        self._collect_critic_inputs = critic_inputs
+        self._critic_move_vocabulary: tuple[str, int] | None = None
+
+    def _register_critic_vocabulary(self, session: EngineSession) -> tuple[str, int]:
+        move_id = session.critic_move_vocabulary_id
+        assert move_id is not None
+        binding = (move_id, session.critic_move_count)
+        if self._critic_move_vocabulary is None:
+            self._critic_move_vocabulary = binding
+        elif self._critic_move_vocabulary != binding:
+            raise CollectionError("Worker critic move vocabulary differs from the collection vocabulary")
+        return binding
+
+    async def bind_critic_vocabulary(self, vocabulary: RecipeVocabulary) -> tuple[str, int]:
+        """Install the recipe vocabulary and identify the native critic moves before training."""
+        if not self._collect_critic_inputs:
+            raise CollectionError("Recipe collector has not enabled critic inputs")
+        lease = await self._pool.acquire()
+        retained = False
+        try:
+            session = lease.session
+            await session.install_recipe_vocabulary(vocabulary.message, critic_inputs=True)
+            binding = self._register_critic_vocabulary(session)
+            retained = True
+            return binding
+        finally:
+            await lease.release(reuse=retained)
+
     async def _capture_recipe(
         self, *, vocabulary: RecipeVocabulary, seed: str, run_id: str, policy_id: str, catalog_id: str,
         choose: RecipeChooser, finish: Callable[[str], None] | None, seed_for: Callable[[int], int],
@@ -377,9 +456,12 @@ class RecipeCollector(LiveCollector):
             lease = await self._pool.acquire()
             try:
                 row["cold_process_ready"] = lease.session.is_primed
-                opening = await lease.start_recipe_run(seed, vocabulary, native_archive=archive)
+                opening = await lease.start_recipe_run(
+                    seed, vocabulary, native_archive=archive, critic_inputs=self._collect_critic_inputs,
+                )
                 session = lease.session
                 runtime = await session.load_identity()
+                move_id, move_count = self._register_critic_vocabulary(session) if self._collect_critic_inputs else (None, 0)
                 identity = self._identity(
                     opening.effective, session, runtime, run_id=run_id,
                     startup=REUSED_PROCESS if opening.reused else FRESH_PROCESS, policy_id=policy_id,
@@ -399,9 +481,15 @@ class RecipeCollector(LiveCollector):
                 initial = opening.body.successors[0]
                 if initial.recovered_from is not None:
                     raise RecipeError("Native recipe start has recovered execution")
-                ledger = _Ledger(current, archive=archive is not None or debug_validation)
+                ledger = _Ledger(
+                    current, archive=archive is not None or debug_validation,
+                    collect_critic_inputs=self._collect_critic_inputs,
+                )
                 ledger.trace(opening.trace)
                 try:
+                    ledger.current_critic_inputs = opening.body.bind_critic_inputs(
+                        vocabulary, current, requested=self._collect_critic_inputs, move_count=session.critic_move_count,
+                    )
                     if initial.collection_issues:
                         stop, detail = "policy_failure", ", ".join(initial.collection_issues)
                     else:
@@ -419,8 +507,13 @@ class RecipeCollector(LiveCollector):
                         row.update(stop=stop, failure=detail or recovery)
                 if stop == "terminal":
                     assert ledger.outcome is not None
-                    result.run = RecipeEpisode(run_id, tuple(ledger.steps), tuple(ledger.logps),
-                                               ledger.outcome, ledger.progress.total(), identity.ascension, policy_id, catalog_id)
+                    inputs = None if ledger.critic_inputs is None else tuple(ledger.critic_inputs)
+                    result.run = RecipeEpisode(
+                        run_id, tuple(ledger.steps), tuple(ledger.logps), ledger.outcome,
+                        ledger.progress.total(), identity.ascension, policy_id, catalog_id,
+                        inputs, move_id, move_count,
+                        None if ledger.critic_credit is None else tuple(ledger.critic_credit),
+                    )
                 retained = stop != "interrupted" and session.can_reuse
             finally:
                 await lease.release(reuse=retained)
@@ -656,6 +749,7 @@ def _manifest(
 
 async def _uniform_recipe(
     _run_id: str, decision: DecisionRecipes, _history: Sequence[RecipeStep], seed: int,
+    publish_prefix: RecipePrefixPublisher,
 ) -> RecipeSample:
     rng = Random(seed)
     routes = decision.routes
@@ -668,16 +762,17 @@ async def _uniform_recipe(
     choice = routes.actions[ordinal].choice if ordinal < len(routes.actions) else routes.choice
     if choice is None:
         return ordinal, None, logp
-    picks: list[int] = []
+    picks: tuple[int, ...] = ()
     while True:
+        picks = await publish_prefix(ordinal, picks)
         legal = _successors(choice, picks)
         token = rng.choice(legal) if len(legal) != 1 else legal[0]
         logp -= log(len(legal))
         if token == "cancel":
             return ordinal, None, logp
         if token == "submit":
-            return ordinal, tuple(picks), logp
-        picks.append(token)
+            return ordinal, picks, logp
+        picks += (token,)
 
 
 async def collect_recipe_diagnostic(

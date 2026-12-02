@@ -5,7 +5,11 @@ from pytest import CaptureFixture, MonkeyPatch
 
 from autospire import training_tracking
 from autospire.json_types import JSONObject
-from autospire.training_tracking import TrainingTracking, _evaluation_metrics
+from autospire.training_tracking import (
+    TrainingTracking,
+    _evaluation_metrics,
+    _round_metrics,
+)
 
 
 class _RecordingRun:
@@ -148,3 +152,18 @@ def test_evaluation_boss_rate_uses_only_runs_with_known_progress() -> None:
     metrics = _evaluation_metrics({"verified_terminal_runs": 2, "known_scores": 1, "wins": 1, "act1_boss_wins": 1})
     assert metrics["eval/win_rate"] == 0.5
     assert metrics["eval/act1_boss_win_rate"] == 1.0
+
+
+def test_tracking_reports_effective_rates_and_phase_critic_metrics() -> None:
+    metrics = _round_metrics({"summary": {
+        "gradient_norm": 2.0, "clip_scale": 0.5, "learning_rate": 0.0, "adamw_learning_rate": 0.001,
+        "critic_combat_value_loss": 0.5, "critic_combat_explained_variance": None, "critic_combat_decisions": 15,
+        "critic_between_combat_value_loss": 0.75, "critic_between_combat_explained_variance": -0.1,
+        "critic_between_combat_decisions": 3,
+    }})
+    assert metrics == {
+        "train/gradient_norm": 2.0, "train/clip_scale": 0.5, "train/learning_rate": 0.0,
+        "train/adamw_learning_rate": 0.001, "train/critic_combat_value_loss": 0.5, "train/critic_combat_decisions": 15,
+        "train/critic_between_combat_value_loss": 0.75, "train/critic_between_combat_explained_variance": -0.1,
+        "train/critic_between_combat_decisions": 3,
+    }

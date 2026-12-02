@@ -25,7 +25,7 @@
 uv sync --locked
 uv run --project . --locked autospire-model train \
   configs/models/scene-20m-mingru.yaml configs/training/rloo-local-48.yaml \
-  .local/experiments/py-rloo-mingru-3x16
+  .local/experiments/py-rloo-scene-prefix-3x16
 ```
 
 项目锁定 CPython 3.14.10t，训练使用 Apple Silicon 与 Metal。首次运行 RLOO 时使用独立实验目录，从新的优化器状态开始。用相同配置重跑同一 RLOO 实验可恢复最近完整检查点。

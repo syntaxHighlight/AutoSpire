@@ -37,11 +37,18 @@ from autospire.config import (
     string,
 )
 from autospire.engine import EngineOptions
-from autospire.identity import canonical_json
+from autospire.identity import canonical_json, is_content_id
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.mlx_model.inputs import EntityVocabulary
 from autospire.mlx_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.mlx_model.recipe_steps import RecipeStep
+from autospire.optimizing import (
+    LEARNING_RATE_SCHEDULE_FIELDS,
+    adam_comparison_configuration,
+    make_optimizer,
+    muon_parameter_names,
+    optimizer_learning_rates,
+)
 from autospire.qualification import GrpoGroupPlan
 from autospire.recipe_collection import RecipeGroupResult
 from autospire.recipes import RecipeVocabulary
@@ -49,8 +56,6 @@ from autospire.rloo import (
     RLOOBehaviorAuditError,
     RLOOOptions,
     Rollout,
-    make_optimizer,
-    muon_parameter_names,
     train_rloo,
 )
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
@@ -172,9 +177,18 @@ async def train_online(
     model_config = ModelConfig.from_json(read_config(model_path))
     configuration = TrainingConfig.from_json(read_config(training_path))
     fields = configuration.fields
-    options = RLOOOptions.from_config(fields)
+    critic_enabled = model_config.critic is not None
+    options = RLOOOptions.from_config(fields, critic_enabled=critic_enabled)
     memory_budget_mib = configuration.training_memory_budget_mib
     optimizer_config = configuration.optimizer_configuration()
+    scheduled = "learningRateSchedule" in optimizer_config
+    optimizer_settings: JSONObject = {
+        event: optimizer_config[key] for key, event in LEARNING_RATE_SCHEDULE_FIELDS if key in optimizer_config
+    }
+    if options.max_grad_norm is not None:
+        optimizer_settings["max_grad_norm"] = options.max_grad_norm
+    if scheduled and optimizer_config["kind"] == "muon":
+        optimizer_settings["muon_learning_rate"] = optimizer_config["learningRate"]
     experiment_id = configuration.experiment_id(model_config)
     checkpoints = experiment / "checkpoints"
     evidence = experiment / "rollouts"
@@ -204,11 +218,29 @@ async def train_online(
             raise ValueError(f"Rollout attempts exist without a published checkpoint in {experiment}")
 
         async with RecipeCollector(_engine(configuration, command_timing=debug_validation),
-                                   concurrency=concurrency) as collector:
+                                   concurrency=concurrency, critic_inputs=critic_enabled) as collector:
             catalog = await collector.load_catalog()
             entities = EntityVocabulary.from_catalog(catalog.record, catalog.id)
             vocabulary = RecipeVocabulary.from_entities(entities, catalog.canonical_card_parameters)
             checkpoint_vocabulary = {**entities.to_json(), "recipeVocabularyID": vocabulary.message.vocabulary_id}
+            critic_move_count = 0
+            critic_settings: JSONObject = {}
+            if critic_enabled:
+                move_id, critic_move_count = await collector.bind_critic_vocabulary(vocabulary)
+                checkpoint_vocabulary.update({"criticMoveVocabularyID": move_id, "criticMoveCount": critic_move_count})
+                critic_settings = {
+                    "critic_move_vocabulary_id": move_id, "critic_move_count": critic_move_count,
+                    "critic_value_weight": options.critic_value_weight, "critic_credit_weight": options.critic_credit_weight,
+                    "combat_lambda": options.combat_lambda, "between_combat_lambda": options.between_combat_lambda,
+                    "critic_warmup_rounds": options.critic_warmup_rounds,
+                    "critic_value_reduction": options.critic_value_reduction,
+                    "combat_credit_weight": options.critic_credit_weights[0],
+                    "between_combat_credit_weight": options.critic_credit_weights[1],
+                }
+            if checkpoint is not None and (
+                checkpoint.metadata.catalog_id != catalog.id or checkpoint.metadata.vocabulary != checkpoint_vocabulary
+            ):
+                raise ValueError("Restored checkpoint disagrees with the bound recipe or critic vocabulary")
 
             def save(completed_rounds: int) -> CheckpointMetadata:
                 mx.eval(model.parameters(), optimizer.state)
@@ -219,14 +251,12 @@ async def train_online(
                 )
 
             mx.random.seed(training_seed)
-            model = recipe_policy(vocabulary.table_size, model_config)
+            model = recipe_policy(vocabulary.table_size, model_config, critic_move_count=critic_move_count)
             if checkpoint is None:
                 optimizer = make_optimizer(model, optimizer_config)
                 metadata = save(0)
             else:
                 metadata = checkpoint.metadata
-                if metadata.catalog_id != catalog.id or metadata.vocabulary != checkpoint_vocabulary:
-                    raise ValueError("Restored checkpoint disagrees with the bound recipe vocabulary")
                 model.load_weights(list(checkpoint.weights.items()), strict=True)
                 optimizer = _optimizer(model, metadata, checkpoint.optimizer_state)
                 mx.eval(model.parameters(), optimizer.state)
@@ -246,13 +276,15 @@ async def train_online(
                     "ascension": configuration.engine.get("ascension"),
                     "rng_mode": string(configuration.engine, "rngMode"), "rng_implementation": NATIVE_RNG_IMPLEMENTATION,
                     "catalog_id": catalog.id, "completed_rounds": metadata.completed_rounds,
-                    "precision": model_config.precision, "history_architecture": model_config.history_architecture,
+                    "precision": model_config.precision, "history_architecture": "mingru",
                     "optimizer": optimizer_config["kind"], "rollout_concurrency": tuner.active,
                     "scene_execution": "compiled", "training_scene_execution": "joint_autodiff",
                     "host_preparation_backend": "recipe",
                     "training_memory_budget_mib": memory_budget_mib,
                     "parameter_count": sum(value.size for _, value in tree_flatten(model.parameters())),
                     "elapsed_seconds": perf_counter() - started,
+                    **optimizer_settings,
+                    **critic_settings,
                 })
                 await _evaluate_recipes(experiment, metadata, actor, vocabulary, configuration, emit)
                 process_peak = mx.get_peak_memory()
@@ -304,7 +336,8 @@ async def train_online(
                             "previous": previous, "next": tuner.active, "reason": tuning,
                         })
 
-                    if not groups and (not options.difference_weight or not any(
+                    round_options = options.for_round(round_index)
+                    if not groups and (not round_options.difference_weight or not any(
                         step.targets for steps in auxiliary for step in steps
                     )):
                         raise ValueError("No eligible RLOO group or usable successor targets")
@@ -313,7 +346,7 @@ async def train_online(
                           "valid_runs": summary["valid_runs"], "mean_progress": summary["mean_progress"]})
                     try:
                         metrics = await actor.run(partial(
-                            train_rloo, model, optimizer, groups, options=options, auxiliary=auxiliary,
+                            train_rloo, model, optimizer, groups, options=round_options, auxiliary=auxiliary,
                             debug_validation=debug_validation, training_memory_budget_bytes=memory_budget_mib * _MIB,
                             profile_device_memory=flag(fields, "profileDeviceMemory"),
                         ))
@@ -337,7 +370,22 @@ async def train_online(
                             if metrics.policy_decision_count else None
                         ),
                         "policy_loss": metrics.policy_loss, "difference_loss": metrics.difference_loss,
+                        "gradient_norm": metrics.gradient_norm, "clip_scale": metrics.gradient_clip_scale,
                     })
+                    if scheduled and metrics.did_update:
+                        summary.update(optimizer_learning_rates(optimizer))
+                    if critic_enabled:
+                        summary.update({
+                            "critic_value_loss": metrics.critic_value_loss,
+                            "critic_explained_variance": metrics.critic_explained_variance,
+                            "critic_decisions": metrics.critic_decisions,
+                            "critic_combat_value_loss": metrics.critic_combat_value_loss,
+                            "critic_combat_explained_variance": metrics.critic_combat_explained_variance,
+                            "critic_combat_decisions": metrics.critic_combat_decisions,
+                            "critic_between_combat_value_loss": metrics.critic_between_combat_value_loss,
+                            "critic_between_combat_explained_variance": metrics.critic_between_combat_explained_variance,
+                            "critic_between_combat_decisions": metrics.critic_between_combat_decisions,
+                        })
                     profile = metrics.device_profile
                     _write_json(attempt / "metrics.json", {
                         "round": round_index, "behaviorPolicyID": behavior_id, "eligibleGroups": len(groups),
@@ -396,7 +444,10 @@ def _round_objectives(
             group_wins += episode.outcome.victory_score
             group_act1_boss_wins += int(episode.progress.bosses_by_act[0] > 0)
             if eligible:
-                group.append(Rollout(episode.steps, report.score, episode.behavior_logps))
+                group.append(Rollout(
+                    episode.steps, report.score, episode.behavior_logps,
+                    critic_inputs=episode.critic_inputs, critic_credit=episode.critic_credit,
+                ))
                 sources.append(episode.run_id)
             else:
                 auxiliary.append(episode.steps)
@@ -433,6 +484,13 @@ async def collect_checkpoint_recipes(
 
     checkpoint = _read_recipe_checkpoint(checkpoint_path)
     metadata = checkpoint.metadata
+    model_config = ModelConfig.from_json(metadata.model_configuration)
+    critic_move_count = 0
+    if model_config.critic is not None:
+        move_id = metadata.vocabulary.get("criticMoveVocabularyID")
+        if not is_content_id(move_id):
+            raise ValueError("Critic checkpoint requires a valid critic move vocabulary ID")
+        critic_move_count = integer(metadata.vocabulary, "criticMoveCount")
     async with RecipeCollector(options, concurrency=lanes) as collector:
         catalog = await collector.load_catalog()
         vocabulary = RecipeVocabulary.from_entities(
@@ -440,7 +498,7 @@ async def collect_checkpoint_recipes(
         )
         if metadata.catalog_id != catalog.id or metadata.vocabulary["recipeVocabularyID"] != vocabulary.message.vocabulary_id:
             raise ValueError("Checkpoint and collected recipe vocabulary disagree")
-        model = recipe_policy(vocabulary.table_size, ModelConfig.from_json(metadata.model_configuration))
+        model = recipe_policy(vocabulary.table_size, model_config, critic_move_count=critic_move_count)
         model.load_weights(list(checkpoint.weights.items()), strict=True)
         mx.eval(model.parameters())
         async with RecipeActor(model, width=lanes, wait_seconds=0.002, work_limit=65_536) as actor:
@@ -521,10 +579,12 @@ def profile_rloo(
     checkpoint = _read_recipe_checkpoint(checkpoint_path)
     metadata = checkpoint.metadata
     model_config = ModelConfig.from_json(metadata.model_configuration)
+    if model_config.critic is not None:
+        raise ValueError("Profiling a critic-enabled RLOO update requires private decision inputs unavailable in public archives")
     config_path = optimizer_comparison or device_memory
     configuration = TrainingConfig.from_json(read_config(config_path)) if config_path else None
     fields = configuration.fields if configuration else {}
-    options = RLOOOptions.from_config(fields) if configuration else RLOOOptions(
+    options = RLOOOptions.from_config(fields).for_round(metadata.completed_rounds + 1) if configuration else RLOOOptions(
         behavior_log_probability_tolerance=0.005 if model_config.precision == "bfloat16" else 1e-4,
     )
     if configuration:
@@ -553,7 +613,7 @@ def profile_rloo(
         rollouts.append(Rollout(steps, score, run.behavior_logps))
     emit({
         "type": "rloo_profile_input", "policy_id": metadata.policy_id, "manifest_sha256": manifest_digest,
-        "history_architecture": model_config.history_architecture,
+        "history_architecture": "mingru",
         "archive_read_seconds": read_seconds, "preparation_seconds": perf_counter() - preparing,
         "episode_steps": [len(row.steps) for row in rollouts],
         "scene_row_lengths": [step.decision.entities.row_count for row in rollouts for step in row.steps],
@@ -567,7 +627,7 @@ def profile_rloo(
         optimizer_config = configuration.optimizer_configuration()
         if optimizer_config["kind"] != "muon":
             raise ValueError("Optimizer comparison requires a configured Muon learning rate")
-        adam_config = {"kind": "adam", "learningRate": optimizer_config["adamWLearningRate"]}
+        adam_config = adam_comparison_configuration(optimizer_config)
         optimizer_configs = (adam_config, optimizer_config, optimizer_config, adam_config)
 
     muon_names = muon_parameter_names(model) if optimizer_comparison else frozenset()
@@ -595,6 +655,8 @@ def profile_rloo(
         }
         if device_profile is not None:
             report["device_profile"] = device_profile.to_json()
+        if "learningRateSchedule" in optimizer_config and metrics.did_update:
+            report.update(optimizer_learning_rates(optimizer))
         if optimizer_comparison:
             report["weight_update_rms"] = _weight_update_rms(model, checkpoint.weights, muon_names)
         emit(report)

@@ -16,10 +16,11 @@ from typing import Self
 from uuid import uuid4
 
 from . import public_decision_pb as wire
+from .identity import is_content_id
 from .json_types import JSONObject, JSONValue
 from .publication import Publication, PublicationError, wire_integer
 from .recipe_wire import RecipeWireReply
-from .recipes import RecipeVocabulary
+from .recipes import DecisionRecipes, RecipeVocabulary
 from .rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng_mode
 from .transport import CommandTrace, EngineError, EngineReply, EngineTransport
 from .typed_publication import (
@@ -290,6 +291,18 @@ def _is_rejection(frame: JSONObject) -> bool:
     return frame.get("type") == "error" and frame.get("error_kind") == "rejection"
 
 
+def _prefix_coordinates(value: JSONValue) -> tuple[int, ...]:
+    if not isinstance(value, list):
+        raise EngineError("native prefix did not publish a coordinate list")
+    result = []
+    for coordinate in value:
+        number = wire_integer(coordinate)
+        if number is None or number < 0:
+            raise EngineError("native prefix published an invalid coordinate")
+        result.append(number)
+    return tuple(result)
+
+
 def _invalidated_session(body: ReplyBody) -> bool:
     if isinstance(body, RecipeWireReply):
         return body.failure is not None
@@ -362,7 +375,9 @@ class EngineSession:
         self._started_once = False
         self._public_archive_active = False
         self._startup_traces: list[CommandTrace] = []
-        self._recipe_vocabulary_id: str | None = None
+        self._recipe_binding: tuple[str, bool] | None = None
+        self._critic_move_count = 0
+        self._critic_move_vocabulary_id: str | None = None
         self._lock = asyncio.Lock()
 
     @classmethod
@@ -501,17 +516,66 @@ class EngineSession:
                 await self.retire()
                 raise
 
-    async def install_recipe_vocabulary(self, vocabulary: wire.RecipeVocabulary) -> None:
-        if self._recipe_vocabulary_id == vocabulary.vocabulary_id:
-            return
-        reply = await self.send({
-            "cmd": "autospire_install_recipe_vocabulary",
-            "vocabulary": b64encode(vocabulary.to_binary()).decode("ascii"),
+    async def install_recipe_vocabulary(self, vocabulary: wire.RecipeVocabulary, *, critic_inputs: bool = False) -> None:
+        binding = (vocabulary.vocabulary_id, critic_inputs)
+        async with self._lock:
+            if self._recipe_binding == binding:
+                return
+            command: JSONObject = {
+                "cmd": "autospire_install_recipe_vocabulary",
+                "vocabulary": b64encode(vocabulary.to_binary()).decode("ascii"),
+            }
+            if critic_inputs:
+                command["critic_inputs"] = True
+            reply = (await self._send(command)).frame
+            if (reply.get("type") != "recipe_vocabulary_installed"
+                    or reply.get("vocabulary_id") != vocabulary.vocabulary_id):
+                raise EngineError("engine did not install the model recipe vocabulary")
+            if critic_inputs:
+                move_count = wire_integer(reply.get("critic_move_count"))
+                move_id = reply.get("critic_move_vocabulary_id")
+                if move_count is None or not 0 <= move_count <= 2**32:
+                    raise EngineError("engine did not identify the critic move vocabulary size")
+                if not isinstance(move_id, str) or not is_content_id(move_id):
+                    raise EngineError("engine did not identify the critic move vocabulary")
+                self._critic_move_count = move_count
+                self._critic_move_vocabulary_id = move_id
+            self._recipe_binding = binding
+
+    @property
+    def critic_move_count(self) -> int:
+        return self._critic_move_count
+
+    @property
+    def critic_move_vocabulary_id(self) -> str | None:
+        return self._critic_move_vocabulary_id
+
+    async def publish_recipe_prefix(
+        self, decision: DecisionRecipes, route: int, picks: tuple[int, ...],
+    ) -> tuple[tuple[int, ...], CommandTrace]:
+        """Bind a transport-only choice scene to the still-unsettled public recipe."""
+        reply = await self.send_reply({
+            "cmd": "autospire_recipe_prefix", "revision": decision.revision,
+            "recipe_route": route, "selection": list(picks),
         })
-        if (reply.get("type") != "recipe_vocabulary_installed"
-                or reply.get("vocabulary_id") != vocabulary.vocabulary_id):
-            raise EngineError("engine did not install the model recipe vocabulary")
-        self._recipe_vocabulary_id = vocabulary.vocabulary_id
+        frame = reply.body
+        if not isinstance(frame, dict):
+            raise EngineError("expected native recipe prefix publication")
+        if frame.get("type") == "error":
+            raise EngineError(str(frame.get("message", "native recipe prefix was rejected")))
+        if (frame.get("type") != "recipe_prefix" or frame.get("revision") != decision.revision
+                or wire_integer(frame.get("recipe_route")) != route):
+            raise EngineError("native recipe prefix names a different decision or route")
+        published = _prefix_coordinates(frame.get("selection"))
+        if published != picks:
+            raise EngineError("native recipe prefix names a different selection")
+        routes = decision.routes
+        assert routes is not None
+        choice = routes.actions[route].choice if route < len(routes.actions) else routes.choice
+        assert choice is not None
+        if _prefix_coordinates(frame.get("selected_rows")) != tuple(choice.rows[pick] for pick in published):
+            raise EngineError("native recipe prefix selected rows disagree with the decision layout")
+        return published, reply.trace
 
     async def send_recipe_action(
         self, revision: str, route: int, selection: Sequence[int] | None = None,
@@ -744,10 +808,10 @@ class EngineLease:
         return await self._start(start)
 
     async def start_recipe_run(
-        self, seed: str, vocabulary: RecipeVocabulary, *, native_archive: Path | None = None,
+        self, seed: str, vocabulary: RecipeVocabulary, *, native_archive: Path | None = None, critic_inputs: bool = False,
     ) -> StartedRecipeRun:
         async def start(session: EngineSession) -> StartedRecipeRun:
-            await session.install_recipe_vocabulary(vocabulary.message)
+            await session.install_recipe_vocabulary(vocabulary.message, critic_inputs=critic_inputs)
             return await session.start_recipe_run(seed, reuse=session.can_reuse, native_archive=native_archive)
         return await self._start(start)
 

@@ -54,7 +54,7 @@ def _step(*, composition: bool = False) -> PolicyTrainingStep:
 def _model() -> ScenePolicy:
     with mx.stream(mx.cpu):
         return ScenePolicy(EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "a" * 64),
-                           ModelConfig(16, 2, 2, 1, 1, 1, history_architecture="gru"))
+                           ModelConfig(16, 2, 2, 1, 1))
 
 
 @pytest.mark.parametrize("policy,difference", [(False, False), (False, True), (True, False), (True, True)])

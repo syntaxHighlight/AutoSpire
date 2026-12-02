@@ -86,6 +86,11 @@ class TrainingConsole:
             case "rloo_round_committed":
                 progress.stop()
                 summary = json_object(event["summary"], "Round summary")
+                rate = summary.get("learning_rate")
+                adamw_rate = summary.get("adamw_learning_rate")
+                rates = f" · learning rate {_metric(rate, '.3g')}" if rate is not None else ""
+                if adamw_rate is not None:
+                    rates += f" · AdamW rate {_metric(adamw_rate, '.3g')}"
                 progress.console.print(
                     f"{self._round_label(event)} · {summary['valid_runs']}/{summary['planned_runs']} valid · "
                     f"wins {summary['wins']} · mean progress {_metric(summary['mean_progress'])}\n"
@@ -95,7 +100,7 @@ class TrainingConsole:
                     f"  Policy loss {_metric(summary['policy_loss'])} · "
                     f"difference loss {_metric(summary['difference_loss'])} · "
                     f"rollouts {_metric(summary['capture_seconds'], '.1f')}s · "
-                    f"update {_metric(summary['update_seconds'], '.1f')}s",
+                    f"update {_metric(summary['update_seconds'], '.1f')}s{rates}",
                     markup=False, highlight=False,
                 )
             case "rloo_evaluation_started":
