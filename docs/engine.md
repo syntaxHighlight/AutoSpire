@@ -86,18 +86,20 @@ C# 将精确公开观察、同次发布的配方和动作见证写入 `lane-N-ru
 
 Python 的在线采样和训练共用 C# 生成的嵌入配方。模型在启动时绑定原生定义目录和配方词表，并按 `trainingSeed` 初始化第 0 轮检查点。默认训练持有一轮内存轨迹，落盘计划、组摘要、更新指标与检查点。[当前配方契约](../specs/typed-decision-embedding-20261129.md)
 
-`preview` 从 YAML 或 JSON 导出 Netron 可读的模块结构图，默认保存到 `.local/previews/<模型名>-training.netron`。用 `--view sampling` 查看在线采样路径，用 `--output` 指定 `.netron` 文件位置。导出只需模型配置。加上 `--extra preview` 和 `--open` 会在浏览器打开本机 Netron，按 Ctrl+C 停止查看器。 [Netron](https://github.com/lutzroeder/netron)
+`preview` 从 YAML 或 JSON 导出 Netron 可读的模块结构图，默认保存到 `.local/previews/<模型名>-training.netron`。用 `--view sampling` 查看在线采样路径，用 `--output` 指定 `.netron` 文件位置。模型属性显示参数总量，各模块显示独立参数量及其在当前视图中的占比。循环执行的层和跨分支复用的权重只计一次。加上 `--extra preview` 和 `--open` 会在浏览器打开本机 Netron，按 Ctrl+C 停止查看器。 [Netron](https://github.com/lutzroeder/netron)
+
+只提供模型配置时，占比基于配置可确定的参数，预览标出仍待绑定的词表项。加 `--vocabulary-from <检查点目录>` 可从权重文件头读取实体词表和招式词表大小，按指定模型配置计算完整参数量。用于对照的检查点应绑定将用于训练的原生目录。导出可独立于引擎和 MLX 完成。
 
 ```sh
 uv run --project . --locked --extra preview autospire-model preview configs/models/scene-20m-mingru-critic.yaml --open
 ```
 
-`train` 依次接收模型配置、训练配置和实验目录。下例使用 MinGRU，每轮采集 3 个不同开局、每组 16 局。需要小规模验收时可用单独的训练配置。 [小规模验收配置](../configs/training/rloo.json)
+`train` 依次接收模型配置、训练配置和实验目录。下例使用 MinGRU 和 Critic，每轮采集 16 个不同开局、每组 8 局。 [示例训练配置](../configs/training/rloo-critic.yaml)
 
 ```sh
 uv run --project . --locked autospire-model train \
-  configs/models/scene-20m-mingru.yaml configs/training/rloo-local-48.yaml \
-  py-rloo-scene-prefix-3x16
+  configs/models/scene-20m-mingru-critic.yaml configs/training/rloo-critic.yaml \
+  py-rloo-critic-scene-prefix
 ```
 
 每轮冻结采样权重，同组各槽使用相同开局和独立策略随机流。未取得资格的槽使用原计划重试一次。封组后，每个合格槽用自己的 `remaining-progress-v1` 得分减去同组其他合格槽的平均得分。策略组至少需要两个合格槽。留一优势保留奖励原有尺度，同分组的留一优势为零。 [槽级资格](../specs/online-training-performance-20261126.md#b4-槽级资格一次重试与封组)
@@ -106,14 +108,17 @@ uv run --project . --locked autospire-model train \
 
 C# 发布嵌入索引、系数、行偏移、行关系、合法动作路由和已确认回执。词表归会话。未变化的永久牌组和地图行由轨迹持有只读段。CPU 在接收回执的协程完成配方绑定和数值准备，已准备决策与轨迹直接交给后续消费者。常驻设备线程负责推理和梯度更新，设备执行期间 CPU 可以接收和准备其他引擎的决策。[调度实现](../src/autospire/mlx_model/recipe_runtime.py)
 
-Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前应用 RMSNorm，末层残差后再应用一次 RMSNorm。注意力头宽为 8 到 64 的 8 的倍数时，沿用 SIMD 组协作的 Metal 注意力。BF16 模式下，场景矩阵乘法使用 BF16，残差流、归一化统计、场景最终输出和注意力的跨 tile QKV 梯度归并使用 FP32。手写 Metal 内核融合嵌入查表、加权和分段聚合。 [模型实现](../src/autospire/mlx_model/recipe_policy.py)
+Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前应用 RMSNorm，末层残差后再应用一次 RMSNorm。全场景注意力的头宽为 8 到 64 的 8 的倍数时，沿用 SIMD 组协作的 Metal 注意力。BF16 模式下，全场景矩阵乘法使用 BF16，按需读出的末层使用 FP32。残差流、归一化统计、场景最终输出和注意力的跨 tile QKV 梯度归并也使用 FP32。手写 Metal 内核融合嵌入查表、加权和分段聚合。 [模型实现](../src/autospire/mlx_model/recipe_policy.py)
 
 每次设备调用把多个场景的有效 token 连续打包，由 `int32` 偏移标记各场景边界并隔离注意力。容量分桶只在整包末尾预留填充，场景段之间直接相接。QKV 投影、RMSNorm 和 SwiGLU 都在打包缓冲区执行，读出时用同一段边界取回各场景结果。
 
-动作根和每个需评分的多选前缀分别编码，再用共享动作头评分。引擎重新发布选择前缀和已选实体行，其他列沿用同一修订的配方。模型把选中标记加到实体 token，有序选择纳入位置。后继预测用同一套标记和场景主干读取完整动作，原生回执为真实目标行提供移除或连续性证据，目标侧停止梯度。完整动作结算后推进 FP32 MinGRU 历史，缓存只保存各层当前状态和最新读出。 [动作和后继前向](adr/0008-recipe-action-and-successor-passes.md)
+场景首段读取操作、来源、目标查询、MinGRU 历史和完整公开实体。查询通过点积给合法动作打分，按概率采样并记录 logP。后继段复用首段的实体和查询表示，追加实际操作、带角色的操作数及完整选择，直接从实体行读后态。原生回执提供连续性或移除证据，目标侧停止梯度。Critic 用独立权重执行相同配置的打包 Transformer block，从完整公开实体、历史和同修订特权列估值。后继和 Critic 的末层保留全场 K/V，只生成请求的实体行或价值查询行。启用信用修正时，Critic 同一次前向提供固定信用所需的预测值和价值回归所需的梯度。价值回归与策略、后继共享历史批，并各自规划设备批。 [动作和后继前向](adr/0008-recipe-action-and-successor-passes.md)
+
+`autospire_recipe_prefix` 接收场景修订、原动作路由、已选前缀及可选的待添加目标，返回新前缀、选中行和合法后继。训练和回放使用当时发布的合法后继。添加只更新选择前缀，确认或取消通过 `action` 执行一次完整动作；该动作的 logP 是根和各选择步的 logP 之和。原生结算后推进一次 MinGRU 历史。 [前缀接口](../src/autospire/engine/session.py)
 
 | 配置 | 作用 |
 | --- | --- |
+| `sceneLayers` | 场景层执行顺序，如 `ABCABC DE \| DE`。左侧给动作评分，右侧续算后继。同一字母共用权重，空格仅用于阅读。 |
 | `groupsPerRound`、`groupSize`、`rolloutConcurrency` | 每轮开局数、每个开局的计划槽数、同时运行的引擎数。 |
 | `rolloutBatchSize`、`rolloutBatchWorkLimit`、`rolloutBatchWaitMilliseconds` | 就绪决策的目标批宽、工作量上限和凑批等待。 |
 | `trainingMemoryBudgetMiB` | RLOO 更新的 MLX 活跃内存峰值估算上限，默认 12288 MiB。约 16 GiB 的总内存目标另外预留 4 GiB 给缓存、主机数据和引擎。 |
@@ -125,7 +130,7 @@ Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前�
 
 `train --debug-validation` 会在更新前按训练批次重算完整动作的 logP，并与在线采样记录比较。BF16 样例的误差阈值为 `0.005`。正常训练在更新前验证归约目标、累积梯度和候选优化器状态的有限性。
 
-`metrics.json` 记录采集和资格墙钟、更新墙钟、实际批宽、训练内存估算峰值 `estimatedPeakActiveBytes`、CPU 准备及设备服务时间。`rloo_round_committed` 给出有效策略决策数、整轮吞吐和 MLX 实测活跃峰值。实验与检查点身份绑定现行架构 `recipe-swiglu-rmsnorm-mingru-scene-prefix-v1` 及模型配置。采用前缀场景重编码时从新实验目录开始。归档行为分数随其采样时的策略身份记录。
+`metrics.json` 记录采集和资格墙钟、更新墙钟、实际批宽、训练内存估算峰值 `estimatedPeakActiveBytes`、CPU 准备及设备服务时间。`rloo_round_committed` 给出有效策略决策数、整轮吞吐和 MLX 实测活跃峰值。实验与检查点身份绑定现行架构 `recipe-swiglu-rmsnorm-mingru-action-slots-v2` 及模型配置。使用新架构时从新实验目录开始。归档行为分数随其采样时的策略身份记录。
 
 每组记录计划与有效局数、胜局数、第一幕 Boss 击败数、平均进度和组内分数标准差。每轮另记录同分组数、留一优势的平均绝对值和非零比例，以及实际进入策略损失的决策比例。常用配置每两轮在相同的 8 个留出开局上评估。评估曲线可用来观察趋势，胜率比较需要更多开局。
 
@@ -139,16 +144,15 @@ uv run --project . --locked autospire-model train \
   py-rloo-critic-scene-prefix
 ```
 
-价值头在公开场景编码后读入特权列，用短 SwiGLU Transformer 和标量读出预测剩余进度。价值损失回传至共享编码器。策略打分、历史和评估使用公开输入。更新前用冻结权重算一遍价值，作为固定的信用系数。战斗内逐步计算 GAE，并在战斗结束时截断递推。每组局外决策从上一场战斗结束后开始，共享下一场战斗及其前后进度所产生的信用。组内留一优势仍保留。 [信用公式与输入](../specs/privileged-critic-input-20261201.md)
+独立的价值 Transformer 读取完整公开实体、MinGRU 历史和特权列，经标量读出预测剩余进度。价值与策略共用公开实体嵌入及历史编码。策略打分、历史和评估使用公开输入。更新前用冻结权重算一遍价值，作为固定的信用系数。战斗内逐步计算 GAE，并在战斗结束时截断递推。每组局外决策从上一场战斗结束后开始，共享下一场战斗及其前后进度所产生的信用。组内留一优势仍保留。 [信用公式与输入](../specs/privileged-critic-input-20261201.md)
 
 | 配置位置 | 字段 | 默认值与含义 |
 | --- | --- | --- |
 | 模型 | `embeddingWidth`、`embeddingPrecision`、`embeddingNormalization` | 词表的宽度与加权聚合精度默认跟随场景，归一化默认 `none`，也可设 `rmsnorm`。聚合后按需投影到场景宽度。 |
 | 模型 | `feedForwardWidth` | 场景 SwiGLU 前馈宽度，默认按场景宽度自动计算。 |
 | 模型 | `historyWidth`、`historyHeads`、`historyFeedForwardWidth` | MinGRU 宽度和池化头数默认跟随场景。前馈宽度用于历史池化 MLP。 |
-| 模型 | `policyHeadHiddenWidth`、`policyHeadLayers`、`successorHeadHiddenWidth`、`successorHeadLayers` | 动作评分和后继预测可各自加 GELU 隐藏层。两项都省略时使用线性读出，指定宽度时默认加一层，指定层数时默认使用场景宽度。 |
-| 模型 `critic` | `width`、`heads`、`layers` | 64、2、1。设 `layers: 0` 使用带掩码的池化。 |
-| 模型 `critic` | `transformerFeedForwardWidth`、`readoutHiddenWidth`、`readoutLayers` | 两种宽度均默认取 `hiddenWidth`（128）。读出默认一层隐藏层，设为 0 使用线性读出。 |
+| 模型 `critic` | `layers` | 默认 1 层，设为 0 使用池化。每层继承主干的宽度、头数、SwiGLU 宽度和计算精度。 |
+| 模型 `critic` | `readoutHiddenWidth`、`readoutLayers` | 价值读出默认使用主干 SwiGLU 宽度和一层隐藏层。将 `readoutLayers` 设为 0 使用线性读出。 |
 | 训练 | `learningRateSchedule`、`warmupUpdates`、`decayUpdates`、`minLearningRateRatio` | 默认恒定且无预热。线性或余弦调度需要指定衰减长度。按实际优化器更新计数，续训从检查点步数恢复。 |
 | 训练 | `maxGradNorm` | 默认关闭。设为正值后，对整轮累积的梯度做一次全局裁剪。 |
 | 训练 | `adamBetas`、`adamEpsilon`、`adamBiasCorrection` | 用于 Adam 和 Muon 模式下的伴随 AdamW。Muon 还可配置动量、权重衰减、Nesterov 和 Newton–Schulz 步数。 |

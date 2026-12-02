@@ -70,7 +70,7 @@ def test_policy_reads_back_only_complete_actions_and_fp32_logp(
 ) -> None:
     mx.random.seed(654)
     vocabulary = EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "b" * 64)
-    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, 1, precision=precision))
+    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, "A | A", precision=precision))
     keys = ("d", "a", "b", "c")
     scene = SceneRecords.from_observation({
         "player": {}, "scene": {"type": "card_select", "options": [{"key": "small"}, {"key": "large"}],
@@ -148,7 +148,7 @@ def test_policy_reads_back_only_complete_actions_and_fp32_logp(
 @pytest.mark.metal
 def test_policy_cost_accounts_for_every_scored_composition() -> None:
     vocabulary = EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "b" * 64)
-    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, 1))
+    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, "A | A"))
     keys = ("a", "b", "c", "d")
     scene = SceneRecords.from_observation({"player": {}, "scene": {
         "type": "rest", "options": [{"key": "small"}, {"key": "large"}, {"key": "all"}],

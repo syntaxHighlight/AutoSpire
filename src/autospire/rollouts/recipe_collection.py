@@ -17,6 +17,7 @@ from autospire.critic_inputs import CriticInputs
 from autospire.engine.session import (
     EngineOptions,
     EngineSession,
+    RecipeChoicePrefix,
     parse_native_archive_seal,
 )
 from autospire.engine.transport import CommandTrace, EngineError
@@ -28,7 +29,8 @@ from autospire.mlx_model.recipe_steps import (
     RecipeSelection,
     RecipeStep,
     RecipeTargets,
-    _successors,
+    ScoredChoicePrefix,
+    bind_choice_prefixes,
     forced_recipe_action,
 )
 from autospire.publication import AdvanceStop, NativeMilestones
@@ -64,7 +66,7 @@ from autospire.rollouts.trajectory import (
 from autospire.training.critic_credit import CriticCreditStep
 
 type RecipeSample = tuple[int, RecipeSelection, float] | tuple[int, RecipeSelection, float, PreparedRecipeDecision]
-type RecipePrefixPublisher = Callable[[int, tuple[int, ...]], Awaitable[tuple[int, ...]]]
+type RecipePrefixPublisher = Callable[[int, tuple[int, ...], int | None], Awaitable[RecipeChoicePrefix]]
 type RecipeChooser = Callable[[str, DecisionRecipes, Sequence[RecipeStep], int, RecipePrefixPublisher], Awaitable[RecipeSample]]
 
 
@@ -108,6 +110,7 @@ class _Pending:
     continuity: RecipeContinuity | None
     critic_inputs: CriticInputs | None
     critic_credit: CriticCreditStep | None
+    choice_prefixes: tuple[ScoredChoicePrefix, ...]
 
 
 @dataclass(slots=True)
@@ -195,6 +198,7 @@ class _Ledger:
     def commit(
         self, after: DecisionRecipes, receipt: RecipeWireSuccessor, continuity: RecipeContinuity | None,
         sample: RecipeSample | None, sequence: int, automatic_index: int | None,
+        *, choice_prefixes: tuple[ScoredChoicePrefix, ...] = (),
     ) -> None:
         before = self.current
         if after.revision in self.seen or receipt.recovered_from is not None or receipt.run_start is not None:
@@ -210,7 +214,7 @@ class _Ledger:
             if self.critic_credit is not None:
                 # Only receipts preceding this sampled action contribute to its initial score.
                 credit = CriticCreditStep(self._score_before, self._in_combat, self._battle)
-            self.pending = _Pending(before, sample, continuity, self.current_critic_inputs, credit)
+            self.pending = _Pending(before, sample, continuity, self.current_critic_inputs, credit, choice_prefixes)
             self.substantive += 1
         else:
             if self.forced is None:
@@ -249,7 +253,10 @@ class _Ledger:
             )
             ordinal, selected, probability = pending.sample[:3]
             prepared = pending.sample[3] if len(pending.sample) == 4 else None
-            self.steps.append(RecipeStep(pending.decision, ordinal, selected, targets, prepared, after=after))
+            self.steps.append(RecipeStep(
+                pending.decision, ordinal, selected, targets, prepared, after=after,
+                choice_prefixes=pending.choice_prefixes,
+            ))
             self.logps.append(probability)
             if self.critic_inputs is not None:
                 self.critic_inputs.append(pending.critic_inputs)
@@ -262,7 +269,7 @@ class _Ledger:
                 "before": before.revision, "after": after.revision, "sequence": sequence,
                 "automatic_index": automatic_index, "route": route,
                 "selection": None if selection is None else list(selection), "behavior_logp": logp,
-                "completed": receipt.completed,
+                "completed": receipt.completed, "choice_domains": [list(domain) for _, domain, _ in choice_prefixes],
             })
 
     def audit_behavior(self) -> None:
@@ -275,6 +282,7 @@ class _Ledger:
         for step, logp, record in zip(self.steps, self.logps, recorded, strict=True):
             if (record["before"] != step.decision.revision or record["route"] != step.command_ordinal
                     or record["selection"] != (list(step.selection) if step.selection is not None else None)
+                    or record["choice_domains"] != [list(domain) for _, domain, _ in step.choice_prefixes]
                     or record["behavior_logp"] != logp):
                 raise RecipeError("Recorded recipe behavior disagrees with settled history")
 
@@ -283,18 +291,33 @@ async def _play(
     session: EngineSession, ledger: _Ledger, vocabulary: RecipeVocabulary, run_id: str,
     budget: int, choose: RecipeChooser, seed_for: Callable[[int], int],
 ) -> tuple[str, str | None]:
-    async def publish_prefix(route: int, picks: tuple[int, ...]) -> tuple[int, ...]:
-        published, trace = await session.publish_recipe_prefix(ledger.current, route, picks)
+    published_prefixes: list[tuple[int, RecipeChoicePrefix]] = []
+
+    async def publish_prefix(route: int, picks: tuple[int, ...], target: int | None) -> RecipeChoicePrefix:
+        published, trace = await session.publish_recipe_prefix(ledger.current, route, picks, target)
         ledger.trace(trace)
+        published_prefixes.append((route, published))
         return published
 
     while ledger.count < budget:
         sample = None
+        choice_prefixes = ()
         if ledger.forced is None:
+            published_prefixes.clear()
             started = perf_counter()
             try:
                 sample = await choose(run_id, ledger.current, ledger.steps, seed_for(ledger.count), publish_prefix)
                 route, selection, logp = sample[:3]
+                routes = ledger.current.routes
+                assert routes is not None
+                choice = routes.actions[route].choice if route < len(routes.actions) else routes.choice
+                if choice is not None:
+                    choice_prefixes = bind_choice_prefixes(selection, [view.legal for _, view in published_prefixes])
+                if len(choice_prefixes) != len(published_prefixes) or any(
+                    issued_route != route or view.selection != picks
+                    for (issued_route, view), (picks, _, _) in zip(published_prefixes, choice_prefixes, strict=True)
+                ):
+                    raise RecipeError("Policy selection disagrees with the published choice path")
                 if isinstance(logp, bool) or not isfinite(logp) or logp > 0:
                     raise RecipeError("Invalid behavior log probability")
                 if len(sample) == 4 and sample[3].decision is not ledger.current:
@@ -335,7 +358,7 @@ async def _play(
         )
         for index, ((after, proof), successor) in enumerate(zip(bound, body.successors, strict=True)):
             ledger.commit(after, successor, proof, None if index else sample, reply.trace.sequence,
-                          index - 1 if index else None)
+                          index - 1 if index else None, choice_prefixes=() if index else choice_prefixes)
         ledger.current_critic_inputs = critic_inputs
         ledger.timings["recipe_binding_and_settlement_ms"] += _milliseconds(started)
         if (cursor := ledger.archive_cursor) is not None:
@@ -766,17 +789,16 @@ async def _uniform_recipe(
     choice = routes.actions[ordinal].choice if ordinal < len(routes.actions) else routes.choice
     if choice is None:
         return ordinal, None, logp
-    picks: tuple[int, ...] = ()
+    prefix = await publish_prefix(ordinal, (), None)
     while True:
-        picks = await publish_prefix(ordinal, picks)
-        legal = _successors(choice, picks)
+        legal = prefix.legal
         token = rng.choice(legal) if len(legal) != 1 else legal[0]
         logp -= log(len(legal))
         if token == "cancel":
             return ordinal, None, logp
         if token == "submit":
-            return ordinal, picks, logp
-        picks += (token,)
+            return ordinal, prefix.selection, logp
+        prefix = await publish_prefix(ordinal, prefix.selection, token)
 
 
 async def collect_recipe_diagnostic(

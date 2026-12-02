@@ -129,10 +129,18 @@ class _CriticModel(_Model):
     def __init__(self) -> None:
         super().__init__()
         self.value_weight = mx.array(0.2, dtype=mx.float32)
+        self._critic_decisions = 0
+        self._joint_critic_decisions = 0
 
     def training_critic_values(
         self, requests: Sequence[TrainingLossRequest[_Step]], *, readout_rows: Sequence[mx.array],
         critic_inputs: Sequence[CriticInputs],
+    ) -> mx.array:
+        self._critic_decisions += len(critic_inputs)
+        return self._value_predictions(requests, readout_rows)
+
+    def _value_predictions(
+        self, requests: Sequence[TrainingLossRequest[_Step]], readout_rows: Sequence[mx.array],
     ) -> mx.array:
         return self.value_weight * mx.array([steps[i].value for steps, rows, _, _ in requests for i in rows])
 
@@ -140,9 +148,26 @@ class _CriticModel(_Model):
         self, requests: Sequence[TrainingLossRequest[_Step]], *, readout_rows: Sequence[mx.array],
         critic_inputs: Sequence[CriticInputs | None],
     ) -> tuple[list[_ModelLosses], list[mx.array | None]]:
+        self._joint_critic_decisions += sum(inputs is not None for inputs in critic_inputs)
         losses = self.training_batch_losses(requests, readout_rows=readout_rows)
-        values = [self.value_weight * steps[i].value for steps, rows, _, _ in requests for i in rows]
+        values = self._value_predictions(requests, readout_rows)
         return losses, [value if inputs is not None else None for value, inputs in zip(values, critic_inputs, strict=True)]
+
+
+class _CriticWithSharedHistory(_CriticModel):
+    def __init__(self) -> None:
+        super().__init__()
+        self.history_weight = mx.array(0.0, dtype=mx.float32)
+
+    def _project_history(self, prefixes: mx.array) -> mx.array:
+        return self.history_weight * prefixes
+
+    def _value_predictions(
+        self, requests: Sequence[TrainingLossRequest[_Step]], readout_rows: Sequence[mx.array],
+    ) -> mx.array:
+        base = super()._value_predictions(requests, readout_rows)
+        shared = self.weight * mx.array([steps[i].value for steps, rows, _, _ in requests for i in rows])
+        return base + shared + mx.stack(readout_rows).reshape(-1)
 
 
 @pytest.mark.parametrize("balanced", [False, True])
@@ -161,6 +186,7 @@ def test_rloo_critic_credit_uses_detached_preupdate_values_and_trains_on_remaini
             critic_value_reduction="balancedByPhase" if balanced else "perDecision",
         ),
     )
+    assert model._critic_decisions == 4 and model._joint_critic_decisions == 0
     # Values .2 and .4 give TD residuals .45 and .35 against a frozen run-start residual .8.
     assert metrics.tied_group_count == 1 and metrics.policy_objective_decision_count == metrics.critic_decisions == 4
     assert metrics.policy_loss == pytest.approx(-1.6)
@@ -174,6 +200,70 @@ def test_rloo_critic_credit_uses_detached_preupdate_values_and_trains_on_remaini
     assert metrics.loss == pytest.approx(-1.6 + 0.5 * 0.38125)
     assert optimizer.state["weight"]["m"].item() == pytest.approx(0.17)
     assert optimizer.state["value_weight"]["m"].item() == pytest.approx(-0.075)
+
+
+def test_rloo_critic_value_gradient_reaches_shared_parameters_and_causal_history() -> None:
+    steps = (_Step(_Space(True), 1, scene_rows=4096), _Step(_Space(True), 2, scene_rows=4096))
+    episode = Rollout(
+        steps, 1.0, (-2.0, -2.0),
+        critic_inputs=tuple(CriticInputs(str(i), None, None, None, None, None) for i in range(2)),
+        critic_credit=(CriticCreditStep(0.0, True, 1), CriticCreditStep(0.25, True, 1)),
+    )
+    model, optimizer = _CriticWithSharedHistory(), Adam(0.001)
+    # Exercise two actor batches regardless of the dispatch cost used by the planner.
+    budget = _scene_budget(model, rows=8192, episodes=2, longest=1)
+    metrics = train_rloo(
+        model, optimizer, ((episode, episode),), training_memory_budget_bytes=budget,
+        options=RLOOOptions(difference_weight=0, critic_value_weight=0.5, critic_credit_weight=1, combat_lambda=0),
+    )
+    assert metrics.device_batch_count == 2 and metrics.critic_device_batch_count == 1
+    assert model._critic_decisions == 4
+    # The shared weight gets both the actor's decision gradient and the value gradient.
+    # The value residual at the second step also reaches the previous step's history.
+    assert optimizer.state["weight"]["m"].item() == pytest.approx(0.05)
+    assert optimizer.state["history_weight"]["m"].item() == pytest.approx(-0.0175)
+    assert optimizer.state["value_weight"]["m"].item() == pytest.approx(-0.075)
+
+
+def test_rloo_critic_warmup_does_one_value_forward_without_credit() -> None:
+    episode = Rollout(
+        (_Step(_Space(True), 1),), 1.0, (-2.0,),
+        critic_inputs=(CriticInputs("only", None, None, None, None, None),),
+        critic_credit=(CriticCreditStep(0.0, True, 1),),
+    )
+    model, optimizer = _CriticModel(), Adam(0.001)
+    metrics = train_rloo(
+        model, optimizer, ((episode, episode),), training_memory_budget_bytes=_LARGE_BUDGET,
+        options=RLOOOptions(
+            difference_weight=0, critic_value_weight=0.5, critic_credit_weight=1, critic_warmup_rounds=1,
+        ).for_round(1),
+    )
+    assert model._critic_decisions == 0 and model._joint_critic_decisions == 2
+    assert metrics.device_batch_count == 1 and metrics.critic_device_batch_count == 0
+    assert metrics.policy_objective_decision_count == 0 and metrics.critic_decisions == 2
+    assert metrics.critic_value_loss == pytest.approx(0.64)
+    assert optimizer.state["value_weight"]["m"].item() == pytest.approx(-0.08)
+
+
+def test_rloo_only_batches_selected_actor_steps_and_keeps_all_critic_steps() -> None:
+    steps = (_Step(_Space(False), 1), _Step(_Space(True), 2), _Step(_Space(False), 3))
+    episode = Rollout(
+        steps, 1.0, (0.0, -2.0, 0.0),
+        critic_inputs=tuple(CriticInputs(str(i), None, None, None, None, None) for i in range(3)),
+        critic_credit=tuple(CriticCreditStep(position / 4, True, 1) for position in range(3)),
+    )
+    model, optimizer = _CriticModel(), Adam(0.001)
+    metrics = train_rloo(
+        model, optimizer, ((episode, episode),), training_memory_budget_bytes=_LARGE_BUDGET,
+        debug_validation=True, profile_device_memory=True,
+        options=RLOOOptions(difference_weight=0, critic_value_weight=0.5, critic_credit_weight=1, combat_lambda=0),
+    )
+    assert metrics.device_profile is not None
+    assert [row["decisions"] for row in metrics.device_profile.intervals if row["phase"] == "gradient_batch"] == [2]
+    assert [row["decisions"] for row in metrics.device_profile.intervals if row["phase"] == "critic_gradient_batch"] == [6]
+    assert metrics.policy_loss == pytest.approx(-0.7)
+    assert metrics.critic_value_loss == pytest.approx((0.8**2 + 0.35**2 + 0.1**2) / 3)
+    assert optimizer.step.item() == 1
 
 
 @pytest.mark.parametrize(

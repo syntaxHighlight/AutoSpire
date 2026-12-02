@@ -7,6 +7,10 @@ from autospire.config import ModelConfig, TrainingConfig, read_config
 from autospire.json_types import JSONObject
 
 _CONFIGS = Path(__file__).resolve().parents[2] / "configs"
+_MODEL_FIELDS: JSONObject = {
+    "width": 32, "heads": 4, "historySlots": 4, "historyLayers": 1,
+    "sceneLayers": "AB | B", "precision": "bfloat16",
+}
 
 
 def test_yaml_and_json_configurations_load_the_same_values(tmp_path: Path) -> None:
@@ -48,11 +52,10 @@ def test_read_config_reports_invalid_yaml_with_its_path(tmp_path: Path, contents
         read_config(path)
 
 
-@pytest.mark.parametrize("preset", ["scene.json", "scene-40m.json", "scene-20m-mingru.yaml", "scene-20m-mingru-critic.yaml"])
-def test_retained_model_presets_round_trip(preset: str) -> None:
-    fields = read_config(_CONFIGS / "models" / preset)
+def test_retained_model_preset_round_trips() -> None:
+    fields = read_config(_CONFIGS / "models/scene-20m-mingru-critic.yaml")
     model = ModelConfig.from_json(fields)
-    assert model.to_json() == fields
+    assert model.to_json() == {**fields, "sceneLayers": f"{model.actor_scene_layers} | {model.successor_scene_layers}"}
 
 
 def test_critic_preset_keeps_the_same_training_identity_in_yaml_and_json(tmp_path: Path) -> None:
@@ -67,45 +70,49 @@ def test_critic_preset_keeps_the_same_training_identity_in_yaml_and_json(tmp_pat
     assert yaml.experiment_id(model) == equivalent.experiment_id(model)
 
 
-def test_model_config_round_trips_explicit_scene_and_critic_widths(tmp_path: Path) -> None:
-    fields = read_config(_CONFIGS / "models/scene.json")
+def test_model_config_round_trips_shared_layer_width_and_critic_readout(tmp_path: Path) -> None:
     path = tmp_path / "model.json"
-    path.write_text(
-        '{"width":32,"heads":4,"historySlots":4,"historyLayers":1,"sceneLayers":2,'
-        '"feedForwardWidth":96,"precision":"bfloat16","critic":{"width":48,"heads":3,"layers":0,"hiddenWidth":72}}',
-    )
+    path.write_text(json.dumps({
+        **_MODEL_FIELDS, "feedForwardWidth": 96, "critic": {"layers": 0, "readoutHiddenWidth": 72},
+    }))
     raw = read_config(path)
     model = ModelConfig.from_json(raw)
     training = TrainingConfig.from_json(read_config(_CONFIGS / "training/rloo.json"))
     assert model.to_json() == raw
-    assert training.experiment_id(model) != training.experiment_id(ModelConfig.from_json(fields))
+    assert training.experiment_id(model) != training.experiment_id(ModelConfig.from_json(_MODEL_FIELDS))
 
 
 def test_critic_config_uses_defaults_for_omitted_fields() -> None:
-    fields = read_config(_CONFIGS / "models/scene.json")
-    model = ModelConfig.from_json({**fields, "critic": {}})
-    assert model.to_json() == {**fields, "critic": {"width": 64, "heads": 2, "layers": 1, "hiddenWidth": 128}}
+    model = ModelConfig.from_json({**_MODEL_FIELDS, "critic": {}})
+    assert model.to_json() == {**_MODEL_FIELDS, "critic": {"layers": 1}}
 
 
-def test_model_round_trips_independent_embedding_history_and_head_settings() -> None:
+def test_model_round_trips_independent_embedding_history_and_critic_settings() -> None:
     model = {
-        **read_config(_CONFIGS / "models/scene.json"),
+        **_MODEL_FIELDS,
         "embeddingWidth": 48,
         "embeddingPrecision": "bfloat16",
         "embeddingNormalization": "rmsnorm",
         "historyWidth": 128,
         "historyHeads": 4,
         "historyFeedForwardWidth": 240,
-        "policyHeadHiddenWidth": 64,
-        "policyHeadLayers": 2,
-        "successorHeadHiddenWidth": 112,
-        "successorHeadLayers": 1,
-        "critic": {
-            "width": 64, "heads": 2, "layers": 1, "hiddenWidth": 128,
-            "transformerFeedForwardWidth": 96, "readoutHiddenWidth": 48, "readoutLayers": 2,
-        },
+        "critic": {"layers": 1, "readoutHiddenWidth": 48, "readoutLayers": 2},
     }
     assert ModelConfig.from_json(model).to_json() == model
+
+
+def test_scene_schedule_keeps_execution_order_and_shared_layer_names() -> None:
+    model = ModelConfig.from_json({**_MODEL_FIELDS, "sceneLayers": " ABCABC   DE|  DE "})
+    assert model.to_json()["sceneLayers"] == "ABCABCDE | DE"
+    assert model.actor_scene_layers == "ABCABCDE"
+    assert model.scene_layers == 8
+    assert model.successor_scene_layers == "DE"
+
+
+@pytest.mark.parametrize("schedule", [2, "A", " | B", "A |", "A | B | C", "Ab | C", "A, B | C"])
+def test_scene_schedule_rejects_invalid_syntax(schedule: int | str) -> None:
+    with pytest.raises(ValueError, match="sceneLayers"):
+        ModelConfig.from_json({**_MODEL_FIELDS, "sceneLayers": schedule})
 
 
 def test_training_writes_optimizer_parameters_and_schedule_to_checkpoint_contract() -> None:
@@ -154,16 +161,13 @@ def test_explicit_new_defaults_preserve_experiment_and_checkpoint_identity() -> 
     ({"embeddingWidth": 0}, "embeddingWidth"),
     ({"embeddingPrecision": "float16"}, "embeddingPrecision"),
     ({"historyWidth": 31, "historyHeads": 2}, "historyWidth"),
-    ({"policyHeadLayers": -1}, "policyHeadLayers"),
     ({"critic": True}, "critic must be an object"),
-    ({"critic": {"width": 63, "heads": 2}}, "critic"),
     ({"critic": {"layers": -1}}, "layers"),
-    ({"critic": {"hiddenWidth": 0}}, "hiddenWidth"),
+    ({"critic": {"readoutHiddenWidth": 0}}, "readoutHiddenWidth"),
 ])
-def test_model_rejects_invalid_critic_or_scene_width(override: JSONObject, error: str) -> None:
-    fields = read_config(_CONFIGS / "models/scene.json")
+def test_model_rejects_invalid_critic_or_model_dimensions(override: JSONObject, error: str) -> None:
     with pytest.raises(ValueError, match=error):
-        ModelConfig.from_json({**fields, **override})
+        ModelConfig.from_json({**_MODEL_FIELDS, **override})
 
 
 @pytest.mark.parametrize(("override", "error"), [

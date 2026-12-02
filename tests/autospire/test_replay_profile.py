@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from autospire.cli import model_main
-from autospire.config import TrainingConfig, read_config
+from autospire.config import ModelConfig, TrainingConfig, read_config
 from autospire.engine.session import EngineOptions
 from autospire.publication import NativeMilestones
 from autospire.rollouts.recipe_collection import RecipeEpisode, RecipeEvaluation
@@ -22,7 +22,7 @@ def test_replay_requires_the_recorded_round_even_with_identical_state(
 
     config_path = _CONFIGS / "training/rloo.json"
     configuration = TrainingConfig.from_json(read_config(config_path))
-    model = read_config(_CONFIGS / "models/scene.json")
+    model = ModelConfig(16, 2, 4, 1, "A | A").to_json()
     catalog = "a" * 64
     weights = {"fixture": mx.array([1.0])}
     checkpoints = [

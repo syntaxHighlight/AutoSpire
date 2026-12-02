@@ -1,6 +1,6 @@
 """Scene kernel checks with a per-scene FP32 reference."""
 
-from itertools import pairwise
+from itertools import accumulate, pairwise
 from math import prod
 
 import mlx.core as mx
@@ -10,6 +10,7 @@ import pytest
 from kernels.mlx_scene_attention import (
     compact_relation_bias,
     packed_scene_attention,
+    packed_scene_readout_attention,
     scene_attention,
     tiled_attention,
 )
@@ -72,6 +73,49 @@ def test_packed_scene_without_bias_forward_and_vjp_with_dynamic_offsets(width: i
             _assert_close(actual, target, atol=tolerance)
             assert mx.all(actual[offsets[-1]:] == 0).item()
     assert traces == 1
+
+
+@pytest.mark.parametrize('device', [mx.cpu, mx.gpu])
+@pytest.mark.parametrize('dtype,width', [(mx.float32, 12), (mx.bfloat16, 32)])
+@pytest.mark.parametrize('lengths,selections', [
+    ((3, 9, 35), ((1,), (3,), (34,))),
+    ((7, 7, 7), ((0, 6), (2,), (1, 3, 6))),
+    ((7, 16, 35), ((0, 6), (15,), (1, 9, 31))),
+])
+def test_packed_scene_readout_matches_dense_rows_and_vjp(
+    device: mx.DeviceType, dtype: mx.Dtype, width: int,
+    lengths: tuple[int, ...], selections: tuple[tuple[int, ...], ...],
+) -> None:
+    with mx.stream(device):
+        key_starts = tuple(accumulate(lengths, initial=0))
+        query_starts = tuple(accumulate(map(len, selections), initial=0))
+        selected = mx.array([start + row for start, rows in zip(key_starts[:-1], selections, strict=True)
+                             for row in rows], dtype=mx.int32)
+        shape = (key_starts[-1] + 5, 2, width)
+        q, k, v = (_pattern(shape, step).astype(dtype) for step in (7, 41, 83))
+        seed = _pattern((query_starts[-1], *shape[1:]), 23).astype(dtype)
+        attend = packed_scene_readout_attention(key_starts, query_starts)
+
+        def readout(queries: mx.array, keys: mx.array, values: mx.array) -> mx.array:
+            return attend(queries[selected], keys, values)
+
+        def reference(queries: mx.array, keys: mx.array, values: mx.array) -> mx.array:
+            results = []
+            for (start, stop), rows in zip(pairwise(key_starts), selections, strict=True):
+                a, b, c = (x[start:stop].astype(mx.float32).transpose(1, 0, 2)
+                           for x in (queries, keys, values))
+                probabilities = mx.softmax((a @ b.transpose(0, 2, 1)) * width ** -0.5,
+                                           axis=-1, precise=True)
+                results.append((probabilities @ c).transpose(1, 0, 2)[mx.array(rows)])
+            return mx.concatenate(results).astype(dtype)
+
+        outputs, gradients = mx.vjp(readout, [q, k, v], [seed])
+        expected, expected_gradients = mx.vjp(reference, [q, k, v], [seed])
+        tolerance = 2e-6 if dtype == mx.float32 else 0.004
+        for actual, target in zip((*outputs, *gradients), (*expected, *expected_gradients), strict=True):
+            assert actual.dtype == dtype
+            _assert_close(actual, target, atol=tolerance)
+        assert all(mx.all(x[key_starts[-1]:] == 0).item() for x in gradients)
 
 
 def test_packed_scene_forward_and_edge_vjp() -> None:

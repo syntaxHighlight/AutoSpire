@@ -1,20 +1,32 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from itertools import accumulate, pairwise, product
-from math import exp, prod
+from itertools import product
+from math import exp, log1p, prod
 from struct import pack
 
 import mlx.core as mx
 import numpy as np
 import pytest
 from mlx import nn
-from numpy.typing import NDArray
 from protobuf import Oneof
 
 from autospire import public_decision_pb as wire
-from autospire.mlx_model.recipe_policy import RecipePolicy
-from autospire.recipes import DecisionRecipes, RecipeError, RecipeRows
+from autospire.mlx_model.recipe_policy import (
+    RecipePolicy,
+    RecipePolicyDecision,
+    RecipePolicySample,
+    RecipeSelection,
+    RecipeStep,
+    RecipeTargets,
+)
+from autospire.mlx_model.recipe_steps import (
+    PreparedRecipeDecision,
+    RecipeChoiceToken,
+    ScoredChoicePrefix,
+    bind_choice_prefixes,
+)
+from autospire.recipes import DecisionRecipes, RecipeChoice, RecipeError, RecipeRows
 
 pytestmark = pytest.mark.metal
 
@@ -38,10 +50,161 @@ def _decode(
                                      revision="decision", vocabulary_id="test", table_size=8)
 
 
-@pytest.mark.parametrize("precision", ["float32", "bfloat16"])
-def test_combat_policy_pools_passive_piles_and_keeps_legal_route_rows(precision: str) -> None:
-    from autospire.mlx_model.recipe_steps import RecipeStep, RecipeTargets
+def _synthetic_domain(choice: RecipeChoice, picks: Sequence[int]) -> tuple[RecipeChoiceToken, ...]:
+    count = len(picks)
+    tokens: list[RecipeChoiceToken] = []
+    if count == 0 and choice.cancelable:
+        tokens.append("cancel")
+    if count >= choice.minimum:
+        tokens.append("submit")
+    if count == choice.maximum:
+        return tuple(tokens)
 
+    needed = max(1, choice.minimum - count)
+    size = len(choice.rows)
+    if not choice.ordered:
+        start = picks[-1] + int(not choice.allow_repeated) if picks else 0
+        stop = size if choice.allow_repeated else size - needed + 1
+        tokens.extend(range(start, stop))
+        return tuple(tokens)
+
+    used = set() if choice.allow_repeated else set(picks)
+    available = [index for index in range(size) if index not in used]
+    ranks = choice.order_groups
+    if ranks:
+        if picks:
+            available = [index for index in available if ranks[index] >= ranks[picks[-1]]]
+        if not choice.allow_repeated and needed > 1:
+            # A viable prefix needs at least `needed` unused positions at its rank or higher.
+            cutoff = sorted((ranks[index] for index in available), reverse=True)[needed - 1]
+            available = [index for index in available if ranks[index] <= cutoff]
+    tokens.extend(available)
+    return tuple(tokens)
+
+
+def _synthetic_trace(choice: RecipeChoice | None, selection: RecipeSelection) -> tuple[ScoredChoicePrefix, ...]:
+    if choice is None:
+        return ()
+    selected = selection or ()
+    domains = tuple(_synthetic_domain(choice, selected[:count]) for count in range(len(selected) + 1))
+    return bind_choice_prefixes(selection, domains)
+
+
+def _synthetic_step(
+    frame: DecisionRecipes, ordinal: int, selection: RecipeSelection, targets: RecipeTargets,
+    prepared: PreparedRecipeDecision | None = None,
+) -> RecipeStep:
+    assert frame.routes is not None
+    choice = frame.routes.actions[ordinal].choice if ordinal < len(frame.routes.actions) else frame.routes.choice
+    return RecipeStep(frame, ordinal, selection, targets, prepared, choice_prefixes=_synthetic_trace(choice, selection))
+
+
+def _sample_synthetic_selector(
+    model: RecipePolicy, state: RecipePolicyDecision, key: mx.array,
+) -> tuple[RecipePolicySample, tuple[ScoredChoicePrefix, ...]]:
+    key, root_key = mx.random.split(key)
+    root, = model.sample_roots((state,), (root_key,))
+    ordinal = root.command_ordinal
+    choice = state.choices[ordinal]
+    if choice is None:
+        return root, ()
+    picks: tuple[int, ...] = ()
+    prefixes: list[ScoredChoicePrefix] = []
+    probability = root.logp
+    while True:
+        key, draw = mx.random.split(key)
+        legal = _synthetic_domain(choice, picks)
+        (token, logp), = model.sample_prefixes(((state, ordinal, picks, legal, draw),))
+        probability = probability + logp
+        prefixes.append((picks, legal, token))
+        if not isinstance(token, int):
+            return RecipePolicySample(ordinal, None if token == "cancel" else picks, probability), tuple(prefixes)
+        picks = (*picks, token)
+
+
+def test_recipe_scene_reads_three_learned_policy_queries() -> None:
+    model = RecipePolicy(8, 8, operations=("wait",), roles=(), schedule="ABCABC DE | DE")
+    assert model.scene_query.shape == (3, 8)
+    assert len(model.scene.blocks) == 5
+    assert model._scene_programs.order == (0, 1, 2, 0, 1, 2, 3, 4)
+    assert model._successor_programs.order == (3, 4)
+
+
+def test_recipe_policy_scores_only_legal_operations_and_typed_operands_by_dot_product() -> None:
+    mx.random.seed(12)
+    model = RecipePolicy(8, 8, operations=("use", "wait"), roles=("source", "target", "amount", "mode"),
+                         categories=("normal",))
+    frame = _decode(_rows(1, 3), wire.RecipeRouteDomain(actions=[
+        wire.RecipeActionRoute(operation="wait"),
+        wire.RecipeActionRoute(operation="use", command_ordinal=1, operands=[
+            wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=0)),
+            wire.RecipeActionOperand(role="target", value=Oneof(field="row", value=1)),
+            wire.RecipeActionOperand(role="amount", value=Oneof(field="scalar", value=-2)),
+            wire.RecipeActionOperand(role="mode", value=Oneof(field="category", value="normal")),
+        ], choice=wire.RecipeChoiceRoute(command_ordinal=1, rows=[0, 1], maximum=2, cancelable=True)),
+    ]))
+    state = model(frame)
+    operation, source, target = np.asarray(state.query_outputs)
+    first, second = np.asarray(model.entities(frame.entities))
+    use, wait = np.asarray(model.operation_embeddings.weight)
+    source_role, target_role, amount_role, mode_role = np.asarray(model.role_embeddings.weight)
+    normal, = np.asarray(model.category_embeddings.weight)
+    logits = np.array([
+        operation @ wait,
+        operation @ use + source @ np.tanh(source_role + first) + target @ np.tanh(target_role + second)
+        + target @ np.tanh(amount_role - 2 * np.asarray(model.scalar_weight)) + target @ np.tanh(mode_role + normal),
+    ]) / np.sqrt(3 * 8)
+    np.testing.assert_allclose(state.root_log_probs.tolist(), logits - np.logaddexp.reduce(logits), atol=1e-6)
+
+    _, cancel, submit, add_target = np.asarray(model.controls.weight)
+    parent = np.mean([use, np.tanh(source_role + first), np.tanh(target_role + second),
+                      np.tanh(amount_role - 2 * np.asarray(model.scalar_weight)), np.tanh(mode_role + normal)], axis=0)
+    operation = operation + parent
+    target = target + parent + log1p(2) * np.asarray(model.scalar_weight)
+    selected_legal = (1, "cancel", "submit")
+    legal, prefix = model.prefix_distribution(state, 1, legal=selected_legal)
+    assert legal == selected_legal
+    logits = np.array([operation @ add_target + target @ second, operation @ cancel, operation @ submit]) / np.sqrt(3 * 8)
+    np.testing.assert_allclose(prefix.tolist(), logits - np.logaddexp.reduce(logits), atol=1e-6)
+
+
+def test_root_and_choice_keys_are_independent_of_backbone_entity_outputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from autospire.mlx_model.layers import PackedStackParameters
+
+    mx.random.seed(41)
+    model = RecipePolicy(8, 8, operations=("use", "wait"), roles=("source", "target"), relation_kinds=("linked",))
+    frame = _decode(_rows(1, 2, 3), wire.RecipeRouteDomain(actions=[
+        wire.RecipeActionRoute(operation="wait"),
+        wire.RecipeActionRoute(operation="use", command_ordinal=1, operands=[
+            wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=0)),
+            wire.RecipeActionOperand(role="target", value=Oneof(field="row", value=1)),
+        ], choice=wire.RecipeChoiceRoute(command_ordinal=1, rows=[0, 1, 2], maximum=2)),
+    ]), wire.RecipeRelation(source=0, target=2, kind="linked"))
+    original = model._scene_forward
+    baseline = model(frame)
+
+    def perturb_entities(
+        weights: PackedStackParameters, tokens: Sequence[mx.array], *, online: bool,
+    ) -> list[mx.array]:
+        return [output.at[4:].add(mx.arange(8)) for output in original(weights, tokens, online=online)]
+
+    monkeypatch.setattr(model, "_scene_forward", perturb_entities)
+    altered = model(frame)
+    assert not mx.array_equal(baseline.residuals, altered.residuals).item()
+    assert mx.array_equal(baseline.entity_keys, altered.entity_keys).item()
+    assert not mx.array_equal(baseline.entity_keys, model.entities(frame.entities)).item()
+    assert mx.array_equal(baseline.root_log_probs, altered.root_log_probs).item()
+    legal = (1, 2, "submit")
+    _, expected = model.prefix_distribution(baseline, 1, (0,), legal=legal)
+    _, actual = model.prefix_distribution(altered, 1, (0,), legal=legal)
+    assert mx.array_equal(expected, actual).item()
+    original_body = model._successor_tokens(baseline.prepared, 1, (0,), baseline.residuals, baseline.entity_keys)
+    altered_body = model._successor_tokens(altered.prepared, 1, (0,), altered.residuals, altered.entity_keys)
+    assert mx.array_equal(original_body[len(baseline.residuals):], altered_body[len(altered.residuals):]).item()
+
+
+@pytest.mark.parametrize("precision", ["float32", "bfloat16"])
+def test_combat_policy_and_successor_keep_every_public_row(precision: str) -> None:
     model = RecipePolicy(8, 8, operations=("use",), roles=("source",), relation_kinds=("parameter",),
                          compute_dtype=precision)
     routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(
@@ -56,38 +219,18 @@ def test_combat_policy_pools_passive_piles_and_keeps_legal_route_rows(precision:
     item = model.prepare_decision(frame)
     target = RecipeTargets((13,), frame.entities, (13,))
     step = RecipeStep(frame, 0, None, target, prepared=item)
-    chosen = model._successor_action(item, 0, None)
-    readout = model.history.empty_history(mx.float32)
-    _, pack = model._scene_inputs((item,), (readout,), online=False, views=((0, None), (0, chosen)))
-    # Three passive deck rows and a parameter unique to them become one token.
-    # Parameters belonging to the addressed card or shared with the hand stay separate.
-    assert tuple(end - start for start, end in pairwise(pack.starts)) == (13, 18)
-    work, = model.training_memory_work((step,), include_policy=(True,), include_difference=(True,))
-    assert work.scene_rows == 31
-    # Two roots, one operand, two successor rows, four relations and all raw rows.
-    assert work.scene_auxiliary_rows == 2 + 1 + 2 + len(edges) + frame.entities.row_count
     state = model(item)
-    assert {0, 1} == set(model.prefix_distribution(state, 1)[0])
-    assert item.policy_scene is not None
-    kept = item.policy_scene.kept
-    assert 8 in kept and 9 in kept
-    prefix = model._prefix_action(item, 1, (0,), ("submit", 1))
-    successor = model._successor_action(item, 1, (0,))
-    _, marked = model._scene_inputs((item,), (readout,), online=False,
-                                    views=((0, None), (0, prefix), (0, successor)))
-    root_tokens, prefix_tokens, successor_tokens = model._unpack_views(marked, marked.tokens)
-    selected = 1 + model.history.slots + item.policy_scene.positions[8]
-    assert mx.array_equal(prefix_tokens[selected], successor_tokens[2 + 8]).item()
-    assert not mx.array_equal(root_tokens[selected], prefix_tokens[selected]).item()
-    assert mx.array_equal(root_tokens[:selected], prefix_tokens[:selected]).item()
-    assert mx.array_equal(root_tokens[selected + 1:], prefix_tokens[selected + 1:13]).item()
+    assert state.residuals.shape == (18, 8)
+    assert {0, 1} == set(model.prefix_distribution(state, 1, legal=(0, 1))[0])
+    work, = model.training_memory_work((step,), include_policy=(True,), include_difference=(True,))
+    assert (work.scene_rows, work.successor_rows, work.public_rows) == (18, 20, 14)
+    assert work.scene_auxiliary_rows == 2 + 1 + 2 + len(edges)
     probability, difference = model.training_batch_losses([((step,), (0,), (True,), True)])[0]
     assert probability[0].item() == pytest.approx(model.action_logp(state, 0).item())
     assert difference[0].item() == pytest.approx(model.next_row_loss(state, 0, None, (13,), frame.entities, (13,)).item())
 
     outside_combat = _decode(entities, routes, *edges, sections=(("context", 2), *sections[2:]))
-    _, outside_pack = model._scene_inputs((model.prepare_decision(outside_combat),), (readout,), online=False)
-    assert outside_pack.starts == (0, 16)
+    assert model(outside_combat).residuals.shape == state.residuals.shape
 
 
 @pytest.mark.parametrize("ordered", [False, True])
@@ -100,28 +243,31 @@ def test_choice_prefix_retains_earlier_picks_and_replays_the_joint_probability(o
     state = model(frame)
 
     def remaining_card_log_odds(first: int) -> float:
-        tokens, logp = model.prefix_distribution(state, 0, (first, 2))
+        choice = state.choices[0]
+        assert choice is not None
+        picks = (first, 2)
+        tokens, logp = model.prefix_distribution(state, 0, picks, legal=_synthetic_domain(choice, picks))
         return (logp[tokens.index(3)] - logp[tokens.index("submit")]).item()
 
     # A different earlier pick can change the odds of the same next two actions.
     assert remaining_card_log_odds(0) != pytest.approx(remaining_card_log_odds(1), abs=1e-6)
     selections = []
-    for seed in range(12):
-        sample = model.sample(state, mx.random.key(seed))
+    for seed in range(64):
+        sample, trace = _sample_synthetic_selector(model, state, mx.random.key(seed))
         selections.append(sample.selection)
-        assert sample.logp.item() == pytest.approx(model.action_logp(state, 0, sample.selection).item(), abs=1e-6)
+        assert sample.logp.item() == pytest.approx(model.action_logp(state, 0, sample.selection, choice_prefixes=trace).item(), abs=1e-6)
         if not ordered and sample.selection is not None:
             assert sample.selection == tuple(sorted(sample.selection))
     assert any(selection is not None and len(selection) == 2 for selection in selections)
     assert any(selection is not None and len(selection) == 3 for selection in selections)
     if not ordered:
-        with pytest.raises(RecipeError, match="legal action prefix"):
-            model.action_logp(state, 0, (2, 0))
+        with pytest.raises(RecipeError, match="published choice domain"):
+            _synthetic_trace(state.choices[0], (2, 0))
 
 
-def test_ordered_choice_prefix_batch_matches_individual_scene_distributions(monkeypatch: pytest.MonkeyPatch) -> None:
-    from autospire.mlx_model.layers import PackedStackParameters
-    from autospire.mlx_model.recipe_policy import _ScenePack
+def test_ordered_choice_prefixes_reuse_first_pass_and_score_published_domain(monkeypatch: pytest.MonkeyPatch) -> None:
+    from typing import NoReturn
+
 
     mx.random.seed(97)
     model = RecipePolicy(8, 8, operations=(), roles=())
@@ -130,30 +276,71 @@ def test_ordered_choice_prefix_batch_matches_individual_scene_distributions(monk
     )))
     state = model(frame)
     picks = ((0, 1), (1, 0), (0, 1, 2))
-    expected = [model.prefix_distribution(state, 0, picked) for picked in picks]
-    assert [tokens for tokens, _ in expected] == [("submit", 2), ("submit", 2), ("submit",)]
-    assert not mx.allclose(expected[0][1], expected[1][1], atol=1e-6, rtol=0).item()
-    forward = model._scene_forward
-    calls: list[tuple[int, ...]] = []
+    masks = (("submit", 2), (2, "submit"), ("submit",))
+    expected = [model.prefix_distribution(state, 0, picked, legal=mask)
+                for picked, mask in zip(picks, masks, strict=True)]
+    assert not mx.allclose(expected[0][1], expected[1][1][::-1], atol=1e-6, rtol=0).item()
 
-    def record(weights: PackedStackParameters, pack: _ScenePack) -> mx.array:
-        calls.append(pack.starts)
-        return forward(weights, pack)
+    def unexpected(*args: object, **kwargs: object) -> NoReturn:
+        pytest.fail("scoring a choice prefix must reuse the first pass")
 
     keys = tuple(mx.random.key(i) for i in range(len(picks)))
-    monkeypatch.setattr(model, "_scene_forward", record)
-    sampled = model.sample_prefixes(tuple((state.prepared, state.history, 0, picked, key)
-                                          for picked, key in zip(picks, keys, strict=True)))
-    assert calls == [(0, 7, 14)]  # Two packed scenes and a forced submit.
+    with monkeypatch.context() as scoped:
+        scoped.setattr(model, "_scene_forward", unexpected)
+        sampled = model.sample_prefixes(tuple((state, 0, picked, mask, key)
+                                              for picked, mask, key in zip(picks, masks, keys, strict=True)))
     for (token, logp), (legal, expected_logp), key in zip(sampled, expected, keys, strict=True):
         index = mx.random.categorical(expected_logp, key=key).item()
         assert token == legal[index]
         assert logp.item() == pytest.approx(expected_logp[index].item(), abs=1e-6)
 
+    # The first two native stages narrow the legal domain compared with the root selector.
+    trace = (((), (0, 2), 0), ((0,), (1,), 1), ((0, 1), ("submit",), "submit"))
+    expected_logp = model.prefix_distribution(state, 0, legal=trace[0][1])[1][0]
+    step = RecipeStep(frame, 0, (0, 1), RecipeTargets((), frame.entities, ()), choice_prefixes=trace)
+    policy, _ = model.training_losses((step,), positions=(0,), include_policy=(True,), include_difference=False)
+    assert policy[0].item() == pytest.approx(expected_logp.item())
+    complete_domain = _synthetic_trace(state.choices[0], step.selection)
+    assert model.action_logp(state, 0, step.selection, choice_prefixes=complete_domain).item() != pytest.approx(
+        expected_logp.item(),
+    )
+
+
+def test_choice_likelihood_requires_a_trace_covering_each_pick_and_completion() -> None:
+    model = RecipePolicy(8, 8, operations=(), roles=())
+    frame = _decode(_rows(0, 1), wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
+        rows=[0, 1], minimum=1, maximum=1,
+    )))
+    state = model(frame)
+    with pytest.raises(RecipeError, match="complete published choice trace"):
+        model.action_logp(state, 0, (1,), choice_prefixes=())
+    with pytest.raises(RecipeError, match="complete published choice trace"):
+        model.action_logp(state, 0, (1,), choice_prefixes=(((), (0, 1), 1),))
+
+
+def test_prefix_log_probs_condition_on_parent_action_and_choice_bounds() -> None:
+    mx.random.seed(916)
+    model = RecipePolicy(8, 8, operations=("use", "buy"), roles=("source",))
+
+    def state(operation: str, source: int, *, minimum: int, maximum: int) -> DecisionRecipes:
+        return _decode(_rows(1, 2, 3), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(
+            operation=operation,
+            operands=[wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=source))],
+            choice=wire.RecipeChoiceRoute(rows=[0, 1, 2], minimum=minimum, maximum=maximum, ordered=True),
+        )]))
+
+    baseline = model(state("use", 0, minimum=0, maximum=3))
+    others = [model(state(op, row, minimum=lower, maximum=upper))
+              for op, row, lower, upper in (("buy", 0, 0, 3), ("use", 1, 0, 3), ("use", 0, 1, 3), ("use", 0, 0, 2))]
+    legal = ("submit", 1, 2)
+    _, expected = model.prefix_distribution(baseline, 0, (0,), legal=legal)
+    for alternative in others:
+        assert mx.array_equal(baseline.residuals, alternative.residuals).item()
+        _, got = model.prefix_distribution(alternative, 0, (0,), legal=legal)
+        assert not mx.allclose(expected, got, atol=1e-6, rtol=0).item()
+
 
 def test_settled_choices_keep_completion_and_pick_order() -> None:
-    from autospire.mlx_model.recipe_policy import RecipeStep, RecipeTargets
-
     mx.random.seed(312)
     model = RecipePolicy(8, 8, operations=(), roles=())
     frame = _decode(_rows(0, 1), wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
@@ -167,7 +354,7 @@ def test_settled_choices_keep_completion_and_pick_order() -> None:
     assert not mx.allclose(forward.latest, reverse.latest).item()
 
 
-def test_mixed_scene_batch_combines_relations_and_piles_without_changing_packed_tokens(
+def test_mixed_scene_batch_combines_relations_without_changing_public_tokens(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from autospire.mlx_model import recipe_policy
@@ -183,12 +370,8 @@ def test_mixed_scene_batch_combines_relations_and_piles_without_changing_packed_
     )
     prepared = tuple(map(model.prepare_decision, frames))
     readout = model.history.empty_history(mx.float32)
-    chosen = model._successor_action(prepared[0], 0, None)
-    views = ((0, None), (0, chosen), (1, None), (2, None))
-    expected = []
-    for index, action in views:
-        _, pack = model._scene_inputs((prepared[index],), (readout,), online=False, views=((0, action),))
-        expected.append(pack.tokens[:pack.starts[-1]])
+    raw = model._encoded_entities(prepared)
+    expected = [model._scene_inputs((item,), model._encoded_entities((item,)), (readout,))[0] for item in prepared]
 
     calls: list[mx.Dtype] = []
     reduce_rows = recipe_policy.segmented_embedding
@@ -198,10 +381,10 @@ def test_mixed_scene_batch_combines_relations_and_piles_without_changing_packed_
         return reduce_rows(dtype)
 
     monkeypatch.setattr(recipe_policy, "segmented_embedding", counted)
-    _, result = model._scene_inputs(prepared, (readout,) * len(prepared), online=False, views=views)
-    assert calls == [mx.float32, mx.float32]
-    for tokens, start, stop in zip(expected, result.starts[:-1], result.starts[1:], strict=True):
-        assert mx.array_equal(result.tokens[start:stop], tokens).item()
+    result = model._scene_inputs(prepared, raw, (readout,) * len(prepared))
+    assert calls == [mx.float32]
+    for actual, tokens in zip(result, expected, strict=True):
+        assert mx.array_equal(actual, tokens).item()
 
 
 @pytest.mark.parametrize(("ordered", "repeated", "groups", "minimum", "maximum"), [
@@ -216,7 +399,9 @@ def test_recipe_model_distribution_matches_enumerated_complete_routes(
     ordered: bool, repeated: bool, groups: tuple[int, ...], minimum: int, maximum: int,
 ) -> None:
     policy = RecipePolicy(8, 4, operations=("finite", "nested"), roles=())
-    policy.score.weight = mx.zeros_like(policy.score.weight)
+    policy.entities.embedding.weight = mx.zeros_like(policy.entities.embedding.weight)
+    policy.operation_embeddings.weight = mx.zeros_like(policy.operation_embeddings.weight)
+    policy.controls.weight = mx.zeros_like(policy.controls.weight)
     choice = wire.RecipeChoiceRoute(rows=[2, 0, 3, 1], minimum=minimum, maximum=maximum, command_ordinal=1,
                                    ordered=ordered, allow_repeated=repeated, order_groups=list(groups), cancelable=True)
     frame = _decode(_rows(0, 1, 2, 3), wire.RecipeRouteDomain(actions=[
@@ -238,6 +423,8 @@ def test_recipe_model_distribution_matches_enumerated_complete_routes(
 
     prefixes = {picks[:end] for picks in possible for end in range(len(picks) + 1)}
     branch_sizes: dict[tuple[int, ...], int] = {}
+    domain = state.choices[1]
+    assert domain is not None
     for prefix in prefixes:
         expected = {picks[len(prefix)] for picks in possible
                     if len(picks) > len(prefix) and picks[:len(prefix)] == prefix}
@@ -247,26 +434,28 @@ def test_recipe_model_distribution_matches_enumerated_complete_routes(
         if prefix in possible:
             legal.add("submit")
         branch_sizes[prefix] = len(legal)
-        tokens, logp = policy.prefix_distribution(state, 1, prefix)
+        tokens, logp = policy.prefix_distribution(state, 1, prefix, legal=_synthetic_domain(domain, prefix))
         assert set(tokens) == legal
         np.testing.assert_allclose(np.exp(np.asarray(logp)), np.full(len(legal), 1 / len(legal)), atol=1e-7)
 
-    total = exp(policy.action_logp(state, 1, None).item())
+    total = exp(policy.action_logp(state, 1, None, choice_prefixes=_synthetic_trace(domain, None)).item())
     assert total == pytest.approx(0.5 / branch_sizes[()])
     for complete in possible:
-        observed = exp(policy.action_logp(state, 1, complete).item())
+        observed = exp(policy.action_logp(state, 1, complete, choice_prefixes=_synthetic_trace(domain, complete)).item())
         reference = 0.5 / prod(branch_sizes[complete[:size]] for size in range(len(complete) + 1))
         assert observed == pytest.approx(reference, rel=1e-6)
         total += observed
     assert total == pytest.approx(0.5, rel=1e-6)
-    with pytest.raises(RecipeError, match="legal action prefix"):
-        policy.action_logp(state, 1, (4,))
+    with pytest.raises(RecipeError, match="disagrees with its published choice trace"):
+        policy.action_logp(state, 1, (4,), choice_prefixes=(((), (0, 1), 0), ((0,), ("submit",), "submit")))
     with pytest.raises(RecipeError, match="Finite recipe route"):
         policy.action_logp(state, 0, ())
 
     for seed in range(3):
-        draw = policy.sample(state, mx.random.key(seed))
-        assert draw.logp.item() == pytest.approx(policy.action_logp(state, draw.command_ordinal, draw.selection).item())
+        draw, trace = _sample_synthetic_selector(policy, state, mx.random.key(seed))
+        assert draw.logp.item() == pytest.approx(
+            policy.action_logp(state, draw.command_ordinal, draw.selection, choice_prefixes=trace).item(),
+        )
         if draw.command_ordinal == 1 and draw.selection is not None:
             assert draw.selection in possible
 
@@ -275,35 +464,37 @@ def test_pending_empty_submit_is_a_complete_route() -> None:
     model = RecipePolicy(8, 4, operations=(), roles=())
     frame = _decode(_rows(), wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute()))
     state = model(frame)
-    tokens, probabilities = model.prefix_distribution(state, 0)
+    tokens, probabilities = model.prefix_distribution(state, 0, legal=("submit",))
     assert tokens == ("submit",)
     assert probabilities.tolist() == [0.0]
-    draw = model.sample(state, mx.random.key(1))
+    draw, _ = _sample_synthetic_selector(model, state, mx.random.key(1))
     assert draw.command_ordinal == 0
     assert draw.selection == ()
     assert draw.logp.item() == 0.0
-    with pytest.raises(RecipeError, match="legal action prefix"):
-        model.action_logp(state, 0, None)
+    with pytest.raises(RecipeError, match="disagrees with its published choice trace"):
+        model.action_logp(state, 0, None, choice_prefixes=(((), ("submit",), "submit"),))
 
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
 def test_recipe_policy_trains_entity_roles_relations_and_only_evidenced_next_rows(precision: str) -> None:
     mx.random.seed(42)
-    model = RecipePolicy(8, 4, operations=("move",), roles=("from", "to", "amount", "mode"),
-                         categories=("normal",), relation_kinds=("linked",), compute_dtype=precision)
+    model = RecipePolicy(8, 4, operations=("move", "wait"), roles=("source", "target", "amount", "mode"),
+                         categories=("normal",), relation_kinds=("linked",), compute_dtype=precision, schedule="AB | B")
     route = wire.RecipeActionRoute(
         operation="move", command_ordinal=0,
-        operands=[wire.RecipeActionOperand(role="from", value=Oneof(field="row", value=0)),
-                  wire.RecipeActionOperand(role="to", value=Oneof(field="row", value=1)),
+        operands=[wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=0)),
+                  wire.RecipeActionOperand(role="target", value=Oneof(field="row", value=1)),
                   wire.RecipeActionOperand(role="amount", value=Oneof(field="scalar", value=-2)),
                   wire.RecipeActionOperand(role="mode", value=Oneof(field="category", value="normal"))],
     )
     reversed_route = wire.RecipeActionRoute(
         operation="move", command_ordinal=1,
-        operands=[wire.RecipeActionOperand(role="from", value=Oneof(field="row", value=1)),
-                  wire.RecipeActionOperand(role="to", value=Oneof(field="row", value=0))],
+        operands=[wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=1)),
+                  wire.RecipeActionOperand(role="target", value=Oneof(field="row", value=0))],
     )
-    frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[route, reversed_route]),
+    frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
+        route, reversed_route, wire.RecipeActionRoute(operation="wait", command_ordinal=2),
+    ]),
                     wire.RecipeRelation(source=1, target=2, kind="linked", position=0))
     after = RecipeRows.from_wire(_rows(6, 7), 8)
     state = model(frame)
@@ -326,7 +517,9 @@ def test_recipe_policy_trains_entity_roles_relations_and_only_evidenced_next_row
     np.testing.assert_array_equal(detached_entities[6:], 0)
     assert np.any(attached_entities[6])
     np.testing.assert_array_equal(attached_entities[7], 0)
-    assert np.any(np.asarray(detached["next_row"]["weight"]))
+    assert mx.linalg.norm(detached["scene_query"]).item() > 0
+    for block in detached["scene"]["blocks"]:
+        assert mx.linalg.norm(block["feed_forward_in"]["weight"]).item() > 0
     assert model.next_row_loss(state, 0, None, (), after, ()).item() == 0.0
 
     def action_loss(policy: RecipePolicy) -> mx.array:
@@ -336,6 +529,7 @@ def test_recipe_policy_trains_entity_roles_relations_and_only_evidenced_next_row
     for table in ("operation_embeddings", "role_embeddings", "category_embeddings", "relation_embeddings"):
         assert np.any(np.asarray(policy_grad[table]["weight"])), table
     assert np.any(np.asarray(policy_grad["scalar_weight"]))
+    assert mx.all(mx.linalg.norm(policy_grad["scene_query"], axis=-1) > 0).item()
 
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
@@ -345,19 +539,12 @@ def test_causal_recipe_training_matches_frozen_sampling_and_updates_shared_param
     from mlx.optimizers import SGD
 
     from autospire.mlx_model.layers import PackedStackParameters
-    from autospire.mlx_model.recipe_policy import (
-        RecipeStep,
-        RecipeTargets,
-        _ScenePack,
-        _SceneView,
-    )
-    from autospire.mlx_model.recipe_steps import PreparedRecipeDecision
     from autospire.training.rloo import RLOOError, RLOOOptions, Rollout, train_rloo
 
     mx.random.seed(62)
 
     model = RecipePolicy(8, 16, operations=("rest", "move"), roles=("from",), compute_dtype=precision,
-                         heads=2, layers=2, history_layers=2, history_slots=2)
+                         heads=2, schedule="AB | B", history_layers=2, history_slots=2)
     nested = wire.RecipeChoiceRoute(rows=[0, 1], minimum=2, maximum=2, ordered=True, command_ordinal=1)
     frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
         wire.RecipeActionRoute(operation="rest"),
@@ -367,11 +554,12 @@ def test_causal_recipe_training_matches_frozen_sampling_and_updates_shared_param
     prepared = model.prepare_decision(frame)
     after = RecipeRows.from_wire(_rows(5, 6, 7), 8)
     targets = RecipeTargets((0,), after, (1,), (2,))
-    steps = (RecipeStep(frame, 1, (1, 0), targets, prepared), RecipeStep(frame, 1, (0, 1), targets, prepared))
+    steps = tuple(_synthetic_step(frame, 1, selection, targets, prepared) for selection in ((1, 0), (0, 1)))
     zero = model(prepared)
     cache = model.commit_history(zero, 1, (1, 0), targets)
     with_history = model(prepared, cache)
-    observed = (model.action_logp(zero, 1, (1, 0)).item(), model.action_logp(with_history, 1, (0, 1)).item())
+    observed = tuple(model.action_logp(state, 1, step.selection, choice_prefixes=step.choice_prefixes).item()
+                     for state, step in zip((zero, with_history), steps, strict=True))
     assert not np.allclose(zero.root_log_probs.tolist(), with_history.root_log_probs.tolist())
     # A different observed successor first affects the following decision.
     altered = RecipeTargets((0,), after, (0,), (2,))
@@ -380,23 +568,29 @@ def test_causal_recipe_training_matches_frozen_sampling_and_updates_shared_param
     readouts = model.training_history_readouts(((steps, 2),))[0]
     np.testing.assert_allclose(readouts[1].tolist(), cache.latest.tolist(), atol=3e-6)
 
-    calls: list[list[int]] = []
-    original = model._scene_inputs
+    calls: list[tuple[str, list[int]]] = []
+    actor = model._scene_forward
+    successor = model._successor_readout
 
     def counted(
-        prepared: Sequence[PreparedRecipeDecision], readouts: Sequence[mx.array], *, online: bool,
-        views: Sequence[_SceneView] | None = None,
-    ) -> tuple[PackedStackParameters, _ScenePack]:
-        weights, scene_pack = original(prepared, readouts, online=online, views=views)
-        calls.append([end - start for start, end in pairwise(scene_pack.starts)])
-        return weights, scene_pack
+        weights: PackedStackParameters, tokens: Sequence[mx.array], *, online: bool,
+    ) -> list[mx.array]:
+        calls.append(("actor", list(map(len, tokens))))
+        return actor(weights, tokens, online=online)
+
+    def counted_successor(
+        weights: PackedStackParameters, tokens: Sequence[mx.array], rows: Sequence[tuple[int, ...]],
+    ) -> list[mx.array]:
+        calls.append(("successor", list(map(len, tokens))))
+        assert rows == [(0, 2), (0, 2)]
+        return successor(weights, tokens, rows)
 
     with monkeypatch.context() as scoped:
-        scoped.setattr(model, "_scene_inputs", counted)
+        scoped.setattr(model, "_scene_forward", counted)
+        scoped.setattr(model, "_successor_readout", counted_successor)
         scores, differences = model.training_losses(steps, positions=(0, 1), include_policy=(True, True),
                                                     include_difference=True)
-    # Each step packs the root, the only scored prefix, and the completed action.
-    assert calls == [[6, 9, 9, 6, 9, 9]]
+    assert calls == [("actor", [8, 8]), ("successor", [13, 13])]
     assert [value.item() for value in scores if value is not None] == pytest.approx(observed, abs=1e-4)
     expected = model.predict_next_rows(zero, 1, (1, 0), (0, 2))
     truth = mx.stack((model.entities(after)[1].astype(mx.float32), model.removed))
@@ -447,18 +641,15 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
 
     from autospire.config import ModelConfig
     from autospire.critic_inputs import CriticDrawOrder, CriticInputs
-    from autospire.mlx_model.recipe_policy import RecipeStep, RecipeTargets
     from autospire.mlx_model.recipe_runtime import recipe_policy
 
     mx.random.seed(62)
     config = ModelConfig.from_json({
-        "width": 16, "heads": 2, "historySlots": 2, "historyLayers": 2, "sceneLayers": 2, "feedForwardWidth": 30,
+        "width": 16, "heads": 2, "historySlots": 2, "historyLayers": 2, "sceneLayers": "AB | B", "feedForwardWidth": 30,
         "precision": precision, "embeddingWidth": 12,
         "embeddingPrecision": embedding_precision, "embeddingNormalization": "rmsnorm",
         "historyWidth": history_width, "historyHeads": history_heads, "historyFeedForwardWidth": 30,
-        "policyHeadHiddenWidth": 19, "policyHeadLayers": 2, "successorHeadHiddenWidth": 21,
-        "critic": {"width": 16, "heads": 2, "layers": 1, "transformerFeedForwardWidth": 23,
-                   "readoutHiddenWidth": 13, "readoutLayers": 2},
+        "critic": {"layers": 2, "readoutHiddenWidth": 13, "readoutLayers": 2},
     })
     model = recipe_policy(8, config, critic_move_count=3)
     assert model.entities.embedding.weight.shape == (8, 12)
@@ -468,9 +659,12 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     assert model.history.pooling_attention.num_heads == history_heads
     assert model.history.pool_in.weight.shape == (30, 2 * history_width)
     assert model.history.readout.weight.shape == (32, history_width)
-    assert model.score.weight.shape == (1, 19)
-    assert model.next_row.weight.shape == (16, 21)
     assert model.critic is not None and model.critic.definition_projection.weight.shape == (16, 12)
+    assert model.critic.transformer is not None
+    for layer in model.critic.transformer.blocks:
+        assert layer.feed_forward_in.weight.shape == model.scene.blocks[0].feed_forward_in.weight.shape
+        assert layer.self_attention.num_heads == model.scene.blocks[0].self_attention.num_heads
+        assert layer.feed_forward_in.weight is not model.scene.blocks[0].feed_forward_in.weight
 
     nested = wire.RecipeChoiceRoute(rows=[0, 1], minimum=2, maximum=2, ordered=True, command_ordinal=1)
     frame = _decode(_rows(0, 1, 2), wire.RecipeRouteDomain(actions=[
@@ -482,15 +676,15 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     targets = RecipeTargets((0,), RecipeRows.from_wire(_rows(5, 6, 7), 8), (1,), (2,))
     prepared = model.prepare_decision(frame)
     initial = model(prepared)
-    samples = model.sample_batch((initial,) * 16, tuple(mx.random.key(i) for i in range(16)))
-    first = next(sample for sample in samples if sample.command_ordinal == 1)
+    samples = (_sample_synthetic_selector(model, initial, mx.random.key(i)) for i in range(16))
+    first, first_trace = next((sample, trace) for sample, trace in samples if sample.command_ordinal == 1)
     history = model.commit_history(initial, first.command_ordinal, first.selection, targets)
     assert history.latest.shape == (2, 16)
     assert history.bytes == model.history.cache_bytes(mx.float32)
     continued = model(prepared, history)
-    second = model.sample(continued, mx.random.key(42))
-    steps = tuple(RecipeStep(frame, sample.command_ordinal, sample.selection, targets, prepared)
-                  for sample in (first, second))
+    second, second_trace = _sample_synthetic_selector(model, continued, mx.random.key(42))
+    steps = tuple(RecipeStep(frame, sample.command_ordinal, sample.selection, targets, prepared, choice_prefixes=trace)
+                  for sample, trace in ((first, first_trace), (second, second_trace)))
     readouts = model.training_history_readouts(((steps, 2),))[0]
     np.testing.assert_allclose(readouts[1].tolist(), history.latest.tolist(), atol=3e-6)
     _, extended = model.advance_histories((None, history), (steps[:1], steps[1:]))
@@ -522,18 +716,18 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     assert mx.isfinite(value).item()
     flattened = dict(tree_flatten(gradients))
     for name in ("entities.projection.weight", "history.pooling_attention.key_proj.weight",
-                 "history.readout.weight", "policy_head_hidden.1.weight", "successor_head_hidden.0.weight",
+                 "history.readout.weight", "scene_query", "scene.blocks.1.feed_forward_in.weight",
                  "critic.definition_projection.weight", "critic.readout.weight"):
         assert mx.any(flattened[name] != 0).item(), name
 
     memory = model.training_memory(0, 0)
     shape, = model.training_memory_work(steps[:1], include_policy=(True,), include_difference=(True,))
     assert memory.history_width == history_width and memory.history_heads == history_heads
-    assert (memory.critic_feed_forward, memory.critic_readout) == (23, 26)
-    assert (memory.policy_readout, memory.successor_readout) == (38, 21)
-    assert (shape.policy_head_rows, shape.successor_head_rows) == (4, 2)
-    without_heads = memory.scene(1, shape.scene_rows, shape.scene_pairs, shape.scene_auxiliary_rows, 0)
-    assert memory.plan_scenes((shape,), resident_bytes=0, budget_bytes=without_heads.peak_bytes) is None
+    assert (memory.critic_feed_forward, memory.critic_readout) == (30, 26)
+    assert (memory.scene_layers, memory.successor_layers) == (2, 1)
+    assert (shape.scene_rows, shape.successor_rows) == (8, 13)
+    actor_only = memory.scene(1, shape.scene_rows, shape.scene_pairs, shape.scene_auxiliary_rows, 0)
+    assert memory.plan_scenes((shape,), resident_bytes=0, budget_bytes=actor_only.peak_bytes) is None
     history_args = (2, 3, 60, 5, 7)
     baseline_peak, _ = memory.history_peak(*history_args)
     for larger in (replace(memory, history_width=history_width + 16), replace(memory, history_heads=history_heads + 1)):
@@ -542,8 +736,6 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
 
 
 def test_native_preview_operand_distinguishes_otherwise_identical_targets() -> None:
-    from autospire.mlx_model.recipe_policy import RecipeStep, RecipeTargets
-
     mx.random.seed(734)
     model = RecipePolicy(8, 8, operations=("use",), roles=("source", "target", "target_preview"))
 
@@ -569,94 +761,54 @@ def test_native_preview_operand_distinguishes_otherwise_identical_targets() -> N
     np.testing.assert_allclose(original.latest.tolist(), matched.latest.tolist(), atol=1e-6)
 
 
-def test_selection_marks_are_shared_by_prefix_and_successor_scenes(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_successor_extends_residuals_with_actual_choice_and_reads_entity_outputs(monkeypatch: pytest.MonkeyPatch) -> None:
     from autospire.mlx_model.layers import PackedStackParameters
-    from autospire.mlx_model.recipe_policy import (
-        RecipeStep,
-        RecipeTargets,
-        _ScenePack,
-        _SceneView,
-    )
-    from autospire.mlx_model.recipe_steps import PreparedRecipeDecision
 
     mx.random.seed(123)
-    model = RecipePolicy(8, 16, operations=(), roles=(), layers=2)
-
-    def frame(rows: list[int], *, ordered: bool) -> DecisionRecipes:
-        return _decode(_rows(1, 1, 3), wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
-            rows=rows, minimum=0, maximum=3, ordered=ordered, allow_repeated=True, cancelable=True,
-        )))
-
-    ordered = frame([0, 1, 2], ordered=True)
-    targets = RecipeTargets((0,), ordered.entities, (2,))
-    steps = [RecipeStep(ordered, 0, picks, targets) for picks in ((0, 1), (1, 0), (0, 0), (0,), (), None)]
-    # Canonical unordered picks bind the same two rows even if the engine permutes its candidates.
-    steps.extend(RecipeStep(frame(rows, ordered=False), 0, (0, 1), targets) for rows in ([0, 2, 1], [2, 0, 1]))
-    no_targets = RecipeStep(ordered, 0, (1,), RecipeTargets((), ordered.entities, ()))
-    online = model(ordered)
-    original = model._scene_inputs
-    policy_inputs: list[NDArray[np.float32]] = []
-    prefix_inputs: list[NDArray[np.float32]] = []
-    conditioned: list[NDArray[np.float32]] = []
-    packed_layouts: list[tuple[int, list[int]]] = []
+    model = RecipePolicy(8, 16, operations=(), roles=(), schedule="AB | B")
+    frame = _decode(_rows(1, 2, 3), wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
+        rows=[0, 1, 2], minimum=0, maximum=3, ordered=True, allow_repeated=True, cancelable=True,
+    )))
+    state = model(frame)
+    original = model._successor_readout
+    inputs: list[mx.array] = []
+    expected: list[mx.array] = []
 
     def record(
-        prepared: Sequence[PreparedRecipeDecision], readouts: Sequence[mx.array], *, online: bool,
-        views: Sequence[_SceneView] | None = None,
-    ) -> tuple[PackedStackParameters, _ScenePack]:
-        weights, scene_pack = original(prepared, readouts, online=online, views=views)
-        packed_layouts.append((len(scene_pack.tokens), scene_pack.offsets.tolist()))
-        assert views is not None
-        for (_, action), (start, end) in zip(views, pairwise(scene_pack.starts), strict=True):
-            value = np.asarray(scene_pack.tokens[start:end])
-            if action is None:
-                policy_inputs.append(value)
-            elif action.legal is not None:
-                prefix_inputs.append(value)
-            else:
-                conditioned.append(value)
-        return weights, scene_pack
+        weights: PackedStackParameters, tokens: Sequence[mx.array], rows: Sequence[tuple[int, ...]],
+    ) -> list[mx.array]:
+        inputs.extend(tokens)
+        packed = model._scene_pack(tokens)
+        dense = model._successor_programs.run(packed.tokens, packed.offsets, weights, packed.starts)
+        expected.append(model.scene.final_norm(dense[mx.array((4, 6))]))
+        return original(weights, tokens, rows)
 
-    requests = [((step,), (0,), (i < 2,), True) for i, step in enumerate(steps)]
-    requests.append(((no_targets,), (0,), (True,), True))
+    selections = ((0, 1), (1, 0), (0, 0), (0,), (), None)
     with monkeypatch.context() as scoped:
-        scoped.setattr(model, "_scene_inputs", record)
-        losses = model.training_batch_losses(requests)
-    assert (len(policy_inputs), len(prefix_inputs), len(conditioned)) == (3, 8, 8)
-    lengths = (5, 7, 7, 7, 7) * 2 + (7,) * 6 + (5, 7, 7)
-    assert packed_layouts == [(128, [*accumulate(lengths, initial=0), *([127] * 13)])]
-    for value in policy_inputs:
-        np.testing.assert_array_equal(value, policy_inputs[0])
-    for i in (0, 1):
-        score = losses[i][0][0]
-        assert score is not None
-        assert score.item() == pytest.approx(model.action_logp(online, 0, steps[i].selection).item())
-    assert all(block[0][0] is None for block in losses[2:-1])
-    assert losses[-1][1] == [None]
-
-    # Equal world rows have no intrinsic instance ID. Swapping picks swaps the marks,
-    # and repeating a pick changes only the row selected twice.
-    first, reverse, repeated, single, empty, canceled, unordered, permuted = conditioned
-    np.testing.assert_array_equal(prefix_inputs[0][:-1], empty[:-1])
-    np.testing.assert_array_equal(prefix_inputs[2][:-1], first[:-1])
-    np.testing.assert_array_equal(prefix_inputs[5][:-1], reverse[:-1])
-    assert not np.array_equal(prefix_inputs[0][-1], prefix_inputs[2][-1])
-    assert not np.array_equal(prefix_inputs[2][-1], first[-1])
-    np.testing.assert_array_equal(first[[2, 3]], reverse[[3, 2]])
-    assert not np.array_equal(first[2], first[3])
-    assert not np.array_equal(repeated[2], single[2])
-    np.testing.assert_array_equal(repeated[3:], single[3:])
-    np.testing.assert_array_equal(empty[:-1], canceled[:-1])
-    assert not np.array_equal(empty[-1], canceled[-1])
-    np.testing.assert_array_equal(unordered, permuted)
-    assert losses[0][1][0] is not None and losses[1][1][0] is not None
-    assert losses[0][1][0].item() != pytest.approx(losses[1][1][0].item())
+        scoped.setattr(model, "_successor_readout", record)
+        rows = [model.predict_next_rows(state, 0, picks, (0, 2)) for picks in selections]
+    assert [len(tokens) for tokens in inputs] == [11, 11, 11, 10, 9, 9]
+    for tokens, reference, prediction in zip(inputs, expected, rows, strict=True):
+        assert mx.array_equal(tokens[:7], state.residuals).item()
+        np.testing.assert_allclose(prediction.tolist(), reference.tolist(), atol=1e-6)
+    for i, j in ((0, 1), (2, 3), (4, 5)):
+        assert not mx.allclose(rows[i], rows[j], rtol=0, atol=1e-6).item()
+    # Identical unordered selections can arrive in either candidate order.
+    unordered = [_decode(_rows(1, 2, 3), wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
+        rows=candidates, minimum=0, maximum=2,
+    ))) for candidates in ([0, 2, 1], [2, 0, 1])]
+    first, second = [model.predict_next_rows(model(item), 0, (0, 1), (1,)) for item in unordered]
+    np.testing.assert_allclose(first.tolist(), second.tolist(), atol=1e-6)
+    with pytest.raises(RecipeError, match="outside the recipe choice"):
+        model.predict_next_rows(state, 0, (-1,), (1,))
+    with pytest.raises(RecipeError, match="cannot be canceled"):
+        model.predict_next_rows(model(unordered[0]), 0, None, (1,))
 
 
 def test_bf16_frozen_batches_reuse_traces_with_different_boundaries_and_match_single_scores() -> None:
     mx.random.seed(43)
     model = RecipePolicy(8, 352, operations=("use",), roles=("source", "target"), relation_kinds=("preview_target",),
-                         compute_dtype="bfloat16", heads=11, layers=4)
+                         compute_dtype="bfloat16", heads=11, schedule="ABCD | D")
     frames = []
     routes = wire.RecipeRouteDomain(actions=[
         wire.RecipeActionRoute(operation="use", command_ordinal=i, operands=[
@@ -671,7 +823,7 @@ def test_bf16_frozen_batches_reuse_traces_with_different_boundaries_and_match_si
         frames.append(model.prepare_decision(frame))
     prepared = [frames[i % 2] for i in range(32)]
     states = model.decisions(prepared, [None] * 32)
-    actor = model.sample_batch(states, [mx.random.key(i) for i in range(32)])
+    actor = model.sample_roots(states, [mx.random.key(i) for i in range(32)])
     batched = model.scene_compile_metrics()
     reversed_states = model.decisions(prepared[::-1], [None] * 32)[::-1]
     # Reversing the order changes the offsets while keeping both capacities fixed.
@@ -684,30 +836,29 @@ def test_bf16_frozen_batches_reuse_traces_with_different_boundaries_and_match_si
         assert reordered.item() == pytest.approx(reference.item(), abs=0.005)
     metrics = model.scene_compile_metrics()
     assert metrics["traces"] == metrics["cache_entries"] == 3
-    assert metrics["online_input_buckets"] == {"rows=3072,segments=32": 2, "rows=96,segments=1": 1,
+    assert metrics["online_input_buckets"] == {"rows=3328,segments=32": 2, "rows=96,segments=1": 1,
                                               "rows=128,segments=1": 1}
 
 
 def test_training_memory_matches_the_shared_capacity_tail_across_a_bucket_boundary() -> None:
     from autospire.mlx_model.recipe_batching import scene_capacity
-    from autospire.mlx_model.recipe_policy import RecipeStep, RecipeTargets
 
     model = RecipePolicy(8, 16, operations=("end",), roles=(), heads=2)
     routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end")])
-    frames = [_decode(_rows(*(0,) * length), routes) for length in (254, 255)]
+    frames = [_decode(_rows(*(0,) * length), routes) for length in (252, 253)]
     prepared = [model.prepare_decision(frame) for frame in frames]
     steps = [RecipeStep(frame, 0, None, RecipeTargets((), frame.entities, ()), item)
              for frame, item in zip(frames, prepared, strict=True)]
     work = model.training_memory_work(steps, include_policy=(True, True), include_difference=(False, False))
-    _, pack = model._scene_inputs(prepared, [model.history.empty_history(mx.float32)] * 2, online=False)
+    tokens = model._scene_inputs(prepared, model._encoded_entities(prepared),
+                                 [model.history.empty_history(mx.float32)] * 2)
+    pack = model._scene_pack(tokens)
     assert pack.starts == (0, 256, 513)
     assert tuple(item.scene_rows for item in work) == (256, 257)
     assert len(pack.tokens) == scene_capacity(sum(item.scene_rows for item in work)) == 576
 
 
 def test_successor_scene_estimate_matches_finite_nested_and_top_level_routes() -> None:
-    from autospire.mlx_model.recipe_policy import RecipeStep, RecipeTargets
-
     def choice(ordinal: int) -> wire.RecipeChoiceRoute:
         return wire.RecipeChoiceRoute(rows=[1, 2], minimum=0, maximum=2, cancelable=True, command_ordinal=ordinal)
 
@@ -723,72 +874,65 @@ def test_successor_scene_estimate_matches_finite_nested_and_top_level_routes() -
     ], choice=choice(5)))
     model = RecipePolicy(8, 16, operations=("use",), roles=("arg",), categories=("preview",), heads=2)
     targets = RecipeTargets((0,), decision.entities, (0,))
-    steps = tuple(RecipeStep(decision, i, selection, targets)
+    steps = tuple(_synthetic_step(decision, i, selection, targets)
                   for i, selection in enumerate((None, None, None, (), (0, 1), None)))
     policies = (False,) * len(steps)
-    requests = tuple(((step,), (0,), (policy,), True) for step, policy in zip(steps, policies, strict=True))
-    _, _, prepared, views = model._training_plan(requests)
-    _, packed = model._scene_inputs(prepared, [model.history.empty_history(mx.float32)] * len(steps),
-                                    online=False, views=views)
+    state = model(decision)
+    rows = tuple(len(model._successor_tokens(state.prepared, step.command_ordinal, step.selection,
+                                            state.residuals, state.entity_keys))
+                 for step in steps)
     estimated = model.training_memory_work(steps, include_policy=policies, include_difference=(True,) * len(steps))
-    rows = tuple(end - start for start, end in pairwise(packed.starts))
-    assert rows == tuple(shape.scene_rows for shape in estimated) == (31, 32, 33, 32, 33, 32)
-    assert tuple(shape.scene_pairs for shape in estimated) == (1024, 1024, 4096, 1024, 4096, 1024)
+    assert tuple(shape.scene_rows for shape in estimated) == (32,) * 6
+    assert rows == tuple(shape.successor_rows for shape in estimated) == (33, 34, 36, 34, 39, 34)
+    assert tuple(shape.successor_pairs for shape in estimated) == (4096,) * 6
 
 
-def test_memory_plan_counts_only_scored_ranked_choice_prefixes() -> None:
-    from autospire.mlx_model.recipe_policy import RecipeStep, RecipeTargets
-
+def test_memory_plan_counts_choice_scoring_without_repeating_backbone() -> None:
     frame = _decode(_rows(0, 1, 2, 3), wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
         rows=[0, 1, 2, 3], minimum=2, maximum=3, ordered=True, order_groups=[1, 0, 1, 0],
     )))
-    model = RecipePolicy(8, 8, operations=(), roles=(), policy_head_layers=1)
+    model = RecipePolicy(8, 8, operations=(), roles=())
     targets = RecipeTargets((), frame.entities, ())
-    ranked, flexible = (RecipeStep(frame, 0, picks, targets) for picks in ((0, 2), (1, 0)))
+    ranked, flexible = (_synthetic_step(frame, 0, picks, targets) for picks in ((0, 2), (1, 0)))
     estimated = model.training_memory_work((ranked, flexible), include_policy=(True, True),
                                            include_difference=(False, False))
     first, second = estimated
-    assert [(work.scene_rows, work.scene_pairs, work.policy_head_rows) for work in estimated] == [
-        (14, 2 * 32**2, 5), (30, 4 * 32**2, 10),
-    ]
-    for step, work in zip((ranked, flexible), estimated, strict=True):
-        _, _, prepared, views = model._training_plan((((step,), (0,), (True,), False),))
-        readout = model.history.empty_history(mx.float32)
-        _, pack = model._scene_inputs(prepared, (readout,), online=False, views=views)
-        assert pack.starts[-1] == work.scene_rows
-        assert len(pack.starts) - 1 == work.scene_pairs // 32**2
+    assert [(work.scene_rows, work.scene_pairs, work.scene_auxiliary_rows, work.successor_rows)
+            for work in estimated] == [(8, 32**2, 6, 0), (8, 32**2, 14, 0)]
     memory = model.training_memory(0, 0)
-    budget = memory.scene(1, first.scene_rows, first.scene_pairs, first.scene_auxiliary_rows, 0,
-                          policy_head_rows=first.policy_head_rows).peak_bytes
+    budget = memory.scene(1, first.scene_rows, first.scene_pairs, first.scene_auxiliary_rows, 0).peak_bytes
     assert memory.plan_scenes((first,), resident_bytes=0, budget_bytes=budget) is not None
     assert memory.plan_scenes((second,), resident_bytes=0, budget_bytes=budget) is None
 
 
-def test_critic_only_memory_budgets_public_scene_without_policy_prefixes() -> None:
-    from autospire.critic_inputs import CriticInputs
-    from autospire.mlx_model.recipe_policy import RecipeStep, RecipeTargets
+def test_critic_only_reuses_raw_entities_and_history_without_scene_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    from typing import NoReturn
 
-    model = RecipePolicy(8, 8, operations=(), roles=(), policy_head_layers=1, successor_head_layers=1)
+    from autospire.config import CriticConfig
+    from autospire.critic_inputs import CriticInputs
+
+    model = RecipePolicy(8, 8, operations=(), roles=(), critic=CriticConfig(layers=1))
     frame = _decode(_rows(0, 1, 2, 3), wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
         rows=[0, 1, 2, 3], minimum=1, maximum=3, ordered=True, cancelable=True,
     )))
     step = RecipeStep(frame, 0, (0, 1), RecipeTargets((2,), frame.entities, (2,)))
     private = CriticInputs(frame.revision, None, None, None, None, None)
-    for difference, lengths in ((False, (6,)), (True, (6, 8))):
-        work, = model.training_memory_work((step,), include_policy=(False,), include_difference=(difference,),
-                                            include_critic=(True,))
-        assert (work.scene_rows, work.scene_pairs, work.scene_auxiliary_rows) == (
-            sum(lengths), len(lengths) * 32**2, 4 if difference else 0,
-        )
-        assert (work.policy_head_rows, work.successor_head_rows) == (0, int(difference))
-        _, _, prepared, views = model._training_plan((((step,), (0,), (False,), difference),), (private,))
-        readout = model.history.empty_history(mx.float32)
-        _, pack = model._scene_inputs(prepared, (readout,), online=False, views=views)
-        assert tuple(end - start for start, end in pairwise(pack.starts)) == lengths
+    readout = model.history.empty_history(mx.float32)
+    requests = (((step,), (0,), (False,), False),)
+
+    def unexpected(*args: object, **kwargs: object) -> NoReturn:
+        pytest.fail("a critic-only request must bypass the policy backbone")
+
+    monkeypatch.setattr(model, "_scene_forward", unexpected)
+    terms, values = model.training_batch_critic_losses(requests, readout_rows=(readout,), critic_inputs=(private,))
+    assert terms == [([None], [None])]
+    expected = model.training_critic_values(requests, readout_rows=(readout,), critic_inputs=(private,))
+    assert values[0].item() == pytest.approx(expected[0].item())
+    work, = model.training_memory_work((step,), include_policy=(False,), include_difference=(False,), include_critic=(True,))
+    assert (work.scene_rows, work.scene_pairs, work.scene_auxiliary_rows, work.public_rows) == (0, 0, 0, 4)
 
 
 def test_mingru_history_budget_admits_heavy_prefix_and_rejects_larger_one() -> None:
-    from autospire.mlx_model.recipe_policy import RecipeStep, RecipeTargets
     from autospire.training.rloo import RLOOError, _Episode, _plan_recipe_update
 
     routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait"),
@@ -797,7 +941,7 @@ def test_mingru_history_budget_admits_heavy_prefix_and_rejects_larger_one() -> N
     after = _decode(_rows(*((2,) * 16 + (1,) * 16)), routes)
     step = RecipeStep(before, 0, None, RecipeTargets((), after.entities, ()), after=after)
     assert step.observed is not None and len(step.observed.before) == len(step.observed.after) == 16
-    model = RecipePolicy(8, 352, operations=("wait",), roles=(), heads=11, layers=4, history_slots=4,
+    model = RecipePolicy(8, 352, operations=("wait",), roles=(), heads=11, schedule="ABCD | D", history_slots=4,
                          compute_dtype=mx.bfloat16)
     memory = model.training_memory(96 << 20, 64 << 20)
     budget = 768 << 20
@@ -809,19 +953,18 @@ def test_mingru_history_budget_admits_heavy_prefix_and_rejects_larger_one() -> N
                         advantage=1.0, policy_scale=1.0, policy_signal=True)
 
     plan = _plan_recipe_update(model, (episode(160),), memory=memory, budget_bytes=budget,
-                               optimizer_peak_bytes=optimizer_peak)
+                               optimizer_peak_bytes=optimizer_peak, separate_critic=False)
     assert len(plan.cohorts) == 1 and plan.cohorts[0].batches[0][0].positions == (160,)
     assert plan.peak_bytes <= budget
     with pytest.raises(RLOOError, match="cannot fit episode 0 with its causal history"):
         _plan_recipe_update(model, (episode(640),), memory=memory, budget_bytes=budget,
-                            optimizer_peak_bytes=optimizer_peak)
+                            optimizer_peak_bytes=optimizer_peak, separate_critic=False)
 
 
 @pytest.mark.parametrize("include_changes", [False, True])
 def test_settled_history_batch_matches_single_step_pooling_through_prefix_vjp(include_changes: bool) -> None:
     from mlx.utils import tree_flatten
 
-    from autospire.mlx_model.recipe_policy import RecipeStep, RecipeTargets
 
     mx.random.seed(735)
     model = RecipePolicy(8, 16, operations=("end",), roles=(), compute_dtype=mx.bfloat16, heads=2,
@@ -864,7 +1007,6 @@ def test_settled_history_batch_matches_single_step_pooling_through_prefix_vjp(in
 def test_actual_block_changes_enter_only_settled_history_without_instance_supervision() -> None:
     from dataclasses import replace
 
-    from autospire.mlx_model.recipe_policy import RecipeStep, RecipeTargets
 
     mx.random.seed(124)
     model = RecipePolicy(8, 16, operations=("use", "end"), roles=())
@@ -898,7 +1040,6 @@ def test_actual_block_changes_enter_only_settled_history_without_instance_superv
 def test_history_compares_logical_row_values_across_offsets_and_coefficient_layouts() -> None:
     from dataclasses import replace
 
-    from autospire.mlx_model.recipe_policy import RecipeStep, RecipeTargets
     from autospire.recipes import SegmentedRecipeRows
 
     routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="use")])
@@ -920,15 +1061,15 @@ def test_history_compares_logical_row_values_across_offsets_and_coefficient_layo
     assert changed.observed is not None and changed.observed.before == changed.observed.after == (0, 1)
 
 
-def test_joint_recipe_gradients_match_single_views_with_settled_history() -> None:
+@pytest.mark.parametrize("precision", ["float32", "bfloat16"])
+def test_joint_recipe_gradients_match_single_steps_with_settled_history(precision: str) -> None:
     from mlx.utils import tree_flatten
 
-    from autospire.mlx_model.recipe_policy import RecipeStep, RecipeTargets
     from autospire.training.rloo import _ParameterTree
 
     mx.random.seed(42)
     model = RecipePolicy(8, 16, operations=("end", "use"), roles=("source", "amount", "mode"),
-                         categories=("normal",), compute_dtype="bfloat16", heads=2, layers=2)
+                         categories=("normal",), compute_dtype=precision, heads=2, schedule="AB | B")
     routes = wire.RecipeRouteDomain(actions=[
         wire.RecipeActionRoute(operation="end"), wire.RecipeActionRoute(operation="use", command_ordinal=1, operands=[
             wire.RecipeActionOperand(role="source", value=Oneof(field="row", value=1)),
@@ -939,7 +1080,7 @@ def test_joint_recipe_gradients_match_single_views_with_settled_history() -> Non
     frames = [_decode(_rows(*(1 + i % 7 for i in range(count))), routes) for count in (11, 12)]
     prepared = [model.prepare_decision(frame) for frame in frames]
     steps = tuple(
-        RecipeStep(frame, 1, selection, RecipeTargets((0,), frame.entities, (1,)), item)
+        _synthetic_step(frame, 1, selection, RecipeTargets((0,), frame.entities, (1,)), item)
         for frame, item, selection in (
             (frames[0], prepared[0], (1, 0)), (frames[1], prepared[1], (0,)),
             (frames[0], prepared[0], (1,)), (frames[1], prepared[1], (0, 1)),
@@ -947,11 +1088,11 @@ def test_joint_recipe_gradients_match_single_views_with_settled_history() -> Non
         )
     )
     positions = tuple(range(len(steps)))
-    # Four views per step cover uneven segments and the shared capacity tail.
+    # The first pass and the action-conditioned tail have independently padded capacities.
     work = model.training_memory_work(steps, include_policy=(True,) * len(steps),
                                       include_difference=(True,) * len(steps))
-    assert [(item.scene_rows, item.scene_pairs) for item in work] == [
-        (4 * step.decision.entities.row_count + 17, 4 * 32**2) for step in steps
+    assert [(item.scene_rows, item.successor_rows) for item in work] == [
+        (step.decision.entities.row_count + 4, step.decision.entities.row_count + 9 + len(step.selection)) for step in steps
     ]
     readout = model.training_history_readouts(((steps, positions[-1]),))[0]
 
@@ -963,11 +1104,8 @@ def test_joint_recipe_gradients_match_single_views_with_settled_history() -> Non
             return list(zip(policy, difference, strict=True))
         result = []
         for position in positions:
-            [(policy, _)] = model.training_batch_losses(
-                ((steps, (position,), (True,), False),), readout_rows=[rows[position]],
-            )
-            [(_, difference)] = model.training_batch_losses(
-                ((steps, (position,), (False,), True),), readout_rows=[rows[position]],
+            [(policy, difference)] = model.training_batch_losses(
+                ((steps, (position,), (True,), True),), readout_rows=[rows[position]],
             )
             result.append((policy[0], difference[0]))
         return result
@@ -990,7 +1128,15 @@ def test_joint_recipe_gradients_match_single_views_with_settled_history() -> Non
     np.testing.assert_allclose(actual_terms.tolist(), expected_terms.tolist(), atol=2e-3, rtol=0.015)
     for (name, left), (other_name, right) in zip(tree_flatten(actual_grads), tree_flatten(expected_grads), strict=True):
         assert name == other_name
-        np.testing.assert_allclose(left.tolist(), right.tolist(), atol=2e-3, rtol=0.015, err_msg=name)
+        reference = np.asarray(right)
+        if precision == "bfloat16" and reference.size:
+            # A batched projection rounds its full cotangent once. Separate passes
+            # round before summing, so cancellation inherits the scale of the tensor.
+            tolerance = 2e-3 + np.max(np.abs(reference)) * 2**-8
+            np.testing.assert_allclose(np.asarray(left), reference, atol=tolerance, rtol=0.015, err_msg=name)
+            assert np.linalg.norm(np.asarray(left) - reference) <= 0.015 * np.linalg.norm(reference) + 1e-5, name
+        else:
+            np.testing.assert_allclose(np.asarray(left), reference, atol=1e-5, rtol=1e-4, err_msg=name)
     assert mx.all(mx.linalg.norm(expected_readout[1:], axis=-1) > 0).item()
     np.testing.assert_allclose(actual_readout.tolist(), expected_readout.tolist(), atol=1e-3, rtol=0.015)
 
@@ -1000,7 +1146,7 @@ def test_recipe_scene_keeps_fp32_residuals_and_packed_weight_cotangents(dtype: m
     from autospire.mlx_model.layers import PackedStackParameters
 
     mx.random.seed(57)
-    model = RecipePolicy(8, 16, operations=("end_turn",), roles=(), heads=2, layers=2, compute_dtype=dtype)
+    model = RecipePolicy(8, 16, operations=("end_turn",), roles=(), heads=2, schedule="ABA | B", compute_dtype=dtype)
     lengths = (9, 3, 16)
     tokens = mx.random.normal((len(lengths), 16, 16)).astype(dtype)
     weights = model.scene.packed_parameters([block.fused_projection(mx.float32) for block in model.scene.blocks])
@@ -1013,7 +1159,8 @@ def test_recipe_scene_keeps_fp32_residuals_and_packed_weight_cotangents(dtype: m
         return mx.addmm(layer.bias.astype(dtype), value, layer.weight.astype(dtype).T)
 
     expected = tokens.astype(mx.float32)
-    for block in model.scene.blocks:
+    for index in (0, 1, 0):
+        block = model.scene.blocks[index]
         assert isinstance(block.self_norm, nn.RMSNorm)
         assert isinstance(block.feed_forward_norm, nn.RMSNorm)
         norm = rms(expected, block.self_norm.weight, block.self_norm.eps).astype(dtype)
@@ -1028,9 +1175,6 @@ def test_recipe_scene_keeps_fp32_residuals_and_packed_weight_cotangents(dtype: m
         norm = rms(expected, block.feed_forward_norm.weight, block.feed_forward_norm.eps).astype(dtype)
         gate, value = mx.split(project(norm, block.feed_forward_in), 2, -1)
         expected = expected + project(nn.silu(gate) * value, block.feed_forward_out)
-    assert isinstance(model.scene.final_norm, nn.RMSNorm)
-    expected = rms(expected, model.scene.final_norm.weight, model.scene.final_norm.eps)
-
     packed_tokens = mx.concatenate([*(row[:length] for row, length in zip(tokens, lengths, strict=True)),
                                     mx.zeros((32 - sum(lengths), 16), dtype=dtype)])
     # Odd boundaries split SIMD tiles, and repeating the end leaves one unused segment.

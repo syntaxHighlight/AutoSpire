@@ -13,10 +13,9 @@ def test_preview_resolves_the_network_without_importing_training(
 ) -> None:
     model = tmp_path / "model<&>.yaml"
     model.write_text(
-        "width: 64\nheads: 4\nhistorySlots: 3\nhistoryLayers: 2\nsceneLayers: 1\n"
-        "historyWidth: 24\nhistoryHeads: 3\nembeddingWidth: 32\n"
-        "policyHeadHiddenWidth: 48\nsuccessorHeadLayers: 2\n"
-        "critic: {width: 24, heads: 3, transformerFeedForwardWidth: 48, readoutLayers: 0}\n"
+        "width: 64\nheads: 4\nhistorySlots: 3\nhistoryLayers: 2\nsceneLayers: ABA | BA\n"
+        "historyWidth: 24\nhistoryHeads: 3\nembeddingWidth: 32\nprecision: bfloat16\n"
+        "critic: {readoutLayers: 0}\n"
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setitem(sys.modules, "autospire.training.online", None)
@@ -31,37 +30,77 @@ def test_preview_resolves_the_network_without_importing_training(
     assert document.startswith('{\n  "signature": "netron:')
     graph = json.loads(document)
     assert graph["description"] == "model<&>.yaml (training)"
+    metadata = {entry["name"]: entry["value"] for entry in graph["metadata"]}
+    assert "Known trainable parameters" in metadata and "Trainable parameters" not in metadata
     module, = graph["modules"]
     nodes = {node["name"]: node for node in module["nodes"]}
     attributes = {name: {item["name"]: item["value"] for item in node["attributes"]} for name, node in nodes.items()}
     assert attributes["Public entities"]["embedding_width"] == 32
     assert attributes["Public entities"]["output_width"] == 64
+    assert attributes["Public entities"]["unbound_parameters"] == "32 × entity vocabulary rows"
     assert nodes["Settled decision history"]["type"]["name"] == "MinGRU"
     assert attributes["Settled decision history"]["output_slots"] == 3
     assert attributes["Settled decision history"]["output_width"] == 64
-    assert attributes["Public scene"] == attributes["Scene at each scored choice prefix"] == attributes["Action-conditioned scene"]
-    assert attributes["Public scene"]["weight_set"] == "scene"
+    assert attributes["Public scene"]["weight_set"] == attributes["Action-conditioned scene"]["weight_set"] == "scene"
+    assert attributes["Public scene"]["schedule"] == "ABA"
+    assert attributes["Action-conditioned scene"]["schedule"] == "BA"
+    assert attributes["Public scene"]["distinct_blocks"] == 2
+    assert attributes["Action-conditioned scene"]["parameter_count"] == "0"
+    assert attributes["Action-conditioned scene"]["blocks_reused_from_actor"] == "BA"
+    assert attributes["Action slots"]["slots"] == ["operation", "source", "target"]
     assert attributes["Public scene"]["feed_forward_width"] == 160
     assert attributes["Public scene"]["activation"] == "SwiGLU"
     assert attributes["Public scene"]["normalization"] == "Pre-RMSNorm"
     assert {port["value"][0] for port in nodes["Action-conditioned scene"]["inputs"]} == {
-        "action_entities", "history_tokens", "committed_action",
+        "augmented_scene",
+    }
+    assert {port["value"][0] for port in nodes["Append committed action"]["inputs"]} == {
+        "actor_residual", "entity_keys", "committed_action",
     }
     assert {port["value"][0] for port in nodes["Action route scoring"]["inputs"]} == {
-        "public_scene", "legal_action_routes",
+        "actor_residual", "entity_keys", "legal_action_routes",
     }
-    assert {port["value"][0] for port in nodes["Scene at each scored choice prefix"]["inputs"]} == {
-        "prefix_entities", "history_tokens", "choice_prefix",
+    assert {port["value"][0] for port in nodes["Next choice scoring"]["inputs"]} == {
+        "actor_residual", "entity_keys", "choice_prefix",
     }
-    assert attributes["Mark picked entities"] == attributes["Mark final selections"]
-    assert attributes["Action route scoring"] == attributes["Next choice scoring"]
     assert "selection_prefix" not in {port["name"] for port in module["inputs"]}
-    assert attributes["Action route scoring"]["readout"] == "GELU MLP: 1 × 48"
-    assert attributes["Successor entity prediction"]["readout"] == "GELU MLP: 2 × 64"
+    assert nodes["Action route scoring"]["type"]["name"] == "Dot Product"
+    assert nodes["Successor entity prediction"]["type"]["name"] == "Entity Rows"
+    assert attributes["Privileged value estimation"]["weight_set"] == "critic"
     assert attributes["Privileged value estimation"]["readout"] == "Linear"
+    for key in ("width", "heads", "feed_forward_width", "compute_precision"):
+        assert attributes["Privileged value estimation"][key] == attributes["Public scene"][key]
     assert {port["value"][0] for port in nodes["Privileged value estimation"]["inputs"]} == {
-        "public_scene", "privileged_columns",
+        "entity_tokens", "history_tokens", "privileged_columns",
     }
+
+
+@pytest.mark.parametrize("move_count", [17, 0])
+def test_preview_can_bind_vocabulary_sizes_from_safetensors_header(tmp_path: Path, move_count: int) -> None:
+    model = tmp_path / "model.yaml"
+    model.write_text("width: 16\nheads: 2\nhistorySlots: 1\nhistoryLayers: 1\nsceneLayers: A | B\ncritic: {}\n")
+    checkpoint = tmp_path / "round-0"
+    checkpoint.mkdir()
+    tensors = {"entities.embedding.weight": {"shape": [128, 72]},
+               "critic.enemy_move.weight": {"shape": [move_count, 72]}}
+    header = json.dumps(tensors).encode()
+    (checkpoint / "model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header)
+    output = tmp_path / "model.netron"
+
+    assert model_main(["preview", str(model), "--vocabulary-from", str(checkpoint), "--output", str(output)]) == 0
+
+    graph = json.loads(output.read_text())
+    metadata = {entry["name"]: entry["value"] for entry in graph["metadata"]}
+    assert metadata["Parameter share basis"] == "Unique parameters in this view"
+    assert metadata["Entity vocabulary rows"] == "128"
+    assert metadata["Enemy move vocabulary rows"] == str(move_count)
+    layers = {node["name"]: {item["name"]: item["value"] for item in node["attributes"]}
+              for node in graph["modules"][0]["nodes"]}
+    assert layers["Public entities"]["parameter_count"] == "2,048"
+    total = sum(int(node["parameter_count"].replace(",", "")) for node in layers.values() if "parameter_count" in node)
+    assert metadata["Trainable parameters"] == f"{total:,}"
+    assert layers["Public entities"]["parameter_share"] == f"{2048 / total:.2%}"
+    assert int(layers["Action-conditioned scene"]["parameter_count"].replace(",", "")) > 0
 
 
 @pytest.mark.parametrize(("view", "critic", "expected"), [
@@ -72,7 +111,7 @@ def test_preview_opens_requested_view(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view: str, critic: dict[str, int] | None, expected: list[str],
 ) -> None:
     model = tmp_path / "model.json"
-    config = {"width": 16, "heads": 2, "historySlots": 1, "historyLayers": 1, "sceneLayers": 1}
+    config = {"width": 16, "heads": 2, "historySlots": 1, "historyLayers": 1, "sceneLayers": "A | A"}
     model.write_text(json.dumps(config if critic is None else {**config, "critic": critic}))
     output = tmp_path / "graphs/network.netron"
     opened: list[str] = []
@@ -88,7 +127,7 @@ def test_preview_opens_requested_view(
 
 def test_preview_does_not_overwrite_its_model_config(tmp_path: Path) -> None:
     model = tmp_path / "model.yaml"
-    original = "width: 16\nheads: 2\nhistorySlots: 1\nhistoryLayers: 1\nsceneLayers: 1\n"
+    original = "width: 16\nheads: 2\nhistorySlots: 1\nhistoryLayers: 1\nsceneLayers: A | A\n"
     model.write_text(original)
 
     assert model_main(["preview", str(model), "--output", str(model)]) == 1

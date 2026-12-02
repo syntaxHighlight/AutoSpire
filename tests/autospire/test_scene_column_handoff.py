@@ -210,7 +210,7 @@ def test_training_and_online_consume_the_same_typed_scene_fragments(
     from autospire.mlx_model.transitions import PolicyTrainingStep
 
     with mx.stream(mx.cpu):
-        model = ScenePolicy(_vocabulary(), ModelConfig(16, 2, 2, 1, 1))
+        model = ScenePolicy(_vocabulary(), ModelConfig(16, 2, 2, 1, "A | A"))
         host = model.host
         host.reset_training_cache(1 << 20)
         host.scene(_typed_map_scene())
@@ -305,7 +305,7 @@ def test_single_scene_pack_preserves_mixed_training_losses_and_gradients() -> No
     from autospire.mlx_model.transitions import PolicyTrainingStep
 
     with mx.stream(mx.cpu):
-        model = ScenePolicy(_vocabulary(), ModelConfig(16, 2, 2, 1, 1))
+        model = ScenePolicy(_vocabulary(), ModelConfig(16, 2, 2, 1, "A | A"))
         before, after = _typed_map_scene(), _typed_map_scene(31)
         first, second = CompleteAction("leave", scope="room"), CompleteAction("end_turn")
         space = ActionSpace((ActionRoot(action=first), ActionRoot(action=second)))

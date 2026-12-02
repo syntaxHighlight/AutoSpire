@@ -525,7 +525,7 @@ def test_live_policy_history_and_training_share_one_exact_column_buffer() -> Non
         assert settled[0].after_scene.public_columns[0] is before.public_columns[0]
         steps = prepare_episode(run)
         model = ScenePolicy(EntityVocabulary.from_catalog(_CATALOG, _CATALOG_ID),
-                            ModelConfig(16, 2, 2, 1, 1))
+                            ModelConfig(16, 2, 2, 1, "A | A"))
         return model.prepare_training_batch(((steps, (0,), (True,), True),)), ref(block.numeric["upgrade"])
 
     with mx.stream(mx.cpu):
@@ -676,7 +676,7 @@ def test_verified_run_reuses_online_inputs_and_rebuilds_terminal_labels(
     async def exercise() -> None:
         mx.random.seed(104)
         vocabulary = EntityVocabulary.from_catalog(_CATALOG, _CATALOG_ID)
-        model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, 1))
+        model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, "A | A"))
         model.host.reset_training_cache(1024 * 1024)
         mx.eval(model.parameters())
         snapshots = [snapshot(index, space) for index, space in enumerate((finite, forced, combination, finite, None))]

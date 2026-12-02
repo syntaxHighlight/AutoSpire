@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from itertools import accumulate
 from typing import TYPE_CHECKING, Literal
@@ -30,60 +30,18 @@ type RecipeSelection = tuple[int, ...] | None
 type ScoredChoicePrefix = tuple[tuple[int, ...], tuple[RecipeChoiceToken, ...], RecipeChoiceToken]
 
 
-def _successors(choice: RecipeChoice, picks: Sequence[int]) -> tuple[RecipeChoiceToken, ...]:
-    count = len(picks)
-    tokens: list[RecipeChoiceToken] = []
-    if count == 0 and choice.cancelable:
-        tokens.append("cancel")
-    if count >= choice.minimum:
-        tokens.append("submit")
-    if count == choice.maximum:
-        return tuple(tokens)
-
-    needed = max(1, choice.minimum - count)
-    size = len(choice.rows)
-    if not choice.ordered:
-        start = picks[-1] + int(not choice.allow_repeated) if picks else 0
-        stop = size if choice.allow_repeated else size - needed + 1
-        tokens.extend(range(start, stop))
-        return tuple(tokens)
-
-    used = set() if choice.allow_repeated else set(picks)
-    available = [index for index in range(size) if index not in used]
-    ranks = choice.order_groups
-    if ranks:
-        if picks:
-            available = [index for index in available if ranks[index] >= ranks[picks[-1]]]
-        if not choice.allow_repeated and needed > 1:
-            # A viable prefix needs at least `needed` unused positions at its rank or higher.
-            cutoff = sorted((ranks[index] for index in available), reverse=True)[needed - 1]
-            available = [index for index in available if ranks[index] <= cutoff]
-    tokens.extend(available)
-    return tuple(tokens)
-
-
-def _selected_steps(
-    choice: RecipeChoice, selection: RecipeSelection,
-) -> Iterator[tuple[tuple[RecipeChoiceToken, ...], RecipeChoiceToken]]:
-    steps: tuple[RecipeChoiceToken, ...] = ("cancel",) if selection is None else (*selection, "submit")
-    picks: list[int] = []
-    for token in steps:
-        legal = _successors(choice, picks)
-        if token not in legal:
-            raise RecipeError("Recipe selection is outside the legal action prefix")
-        yield legal, token
-        if isinstance(token, int):
-            picks.append(token)
-
-
-def scored_choice_prefixes(choice: RecipeChoice | None, selection: RecipeSelection) -> Iterator[ScoredChoicePrefix]:
-    if choice is None:
-        if selection is not None:
-            raise RecipeError("Finite recipe route does not accept a selection")
-        return
-    for count, (legal, token) in enumerate(_selected_steps(choice, selection)):
-        if len(legal) > 1:
-            yield (selection or ())[:count], legal, token
+def bind_choice_prefixes(
+    selection: RecipeSelection, domains: Sequence[tuple[RecipeChoiceToken, ...]],
+) -> tuple[ScoredChoicePrefix, ...]:
+    tokens: tuple[RecipeChoiceToken, ...] = ("cancel",) if selection is None else (*selection, "submit")
+    if len(tokens) != len(domains):
+        raise RecipeError("Published choice domains do not cover the completed selection")
+    steps: list[ScoredChoicePrefix] = []
+    for position, (domain, token) in enumerate(zip(domains, tokens, strict=True)):
+        if token not in domain:
+            raise RecipeError("Selection is outside the published choice domain")
+        steps.append(((selection or ())[:position], domain, token))
+    return tuple(steps)
 
 
 def forced_recipe_action(decision: DecisionRecipes) -> tuple[int, RecipeSelection] | None:
@@ -93,15 +51,21 @@ def forced_recipe_action(decision: DecisionRecipes) -> tuple[int, RecipeSelectio
     choice = routes.actions[0].choice if routes.actions else routes.choice
     if choice is None:
         return 0, None
-    picks: list[int] = []
-    while True:
-        legal = _successors(choice, picks)
-        if len(legal) != 1:
-            return None
-        token = legal[0]
-        if not isinstance(token, int):
-            return 0, None if token == "cancel" else tuple(picks)
-        picks.append(token)
+    if choice.cancelable:
+        return None
+    size = len(choice.rows)
+    if not size or choice.maximum == 0:
+        return 0, ()
+    if choice.maximum > choice.minimum:
+        return None
+    if choice.allow_repeated:
+        return (0, (0,) * choice.minimum) if size == 1 else None
+    if choice.minimum < size:
+        return None
+    if not choice.ordered or size == 1:
+        return 0, tuple(range(size))
+    ranks = choice.order_groups
+    return (0, tuple(sorted(range(size), key=ranks.__getitem__))) if len(set(ranks)) == size else None
 
 
 def selected_rows(group: RecipeRowGroup, rows: tuple[int, ...]) -> RecipeRowGroup:
@@ -170,19 +134,6 @@ class RelationRoutes:
     source_offsets: tuple[int, ...]
 
 
-@dataclass(frozen=True, slots=True)
-class PolicySceneRows:
-    kept: tuple[int, ...]
-    pooled: tuple[int, ...]
-    offsets: tuple[int, ...]
-    inverse_counts: tuple[float, ...]
-    positions: tuple[int, ...]
-
-    @property
-    def row_count(self) -> int:
-        return len(self.kept) + len(self.inverse_counts)
-
-
 @dataclass(frozen=True, slots=True, eq=False)
 class PreparedRecipeDecision:
     decision: DecisionRecipes
@@ -190,55 +141,6 @@ class PreparedRecipeDecision:
     actions: ActionRoutes
     choices: tuple[RecipeChoice | None, ...]
     relations: RelationRoutes | None
-    policy_scene: PolicySceneRows | None
-
-
-def policy_scene_rows(decision: DecisionRecipes) -> PolicySceneRows | None:
-    sections = _sections(decision)
-    if "combat" not in sections:
-        return None
-    piles = [(start, count) for name, (start, count) in sections.items() if name in ("deck", "draw", "discard", "exhaust")]
-    if not piles:
-        return None
-    routes = decision.routes
-    assert routes is not None
-    addressed = {int(operand.value) for action in routes.actions for operand in action.operands if operand.kind == "row"}
-    for choice in (routes.choice, *(action.choice for action in routes.actions)):
-        if choice is not None:
-            addressed.update(choice.rows)
-    pile_by_row = {row: index for index, (start, count) in enumerate(piles)
-                   for row in range(start, start + count) if row not in addressed}
-    if not pile_by_row:
-        return None
-    details = {row for name, (start, count) in sections.items()
-               if name in ("upgrade_previews", "card_effects", "target_damage", "parameters")
-               for row in range(start, start + count) if row not in addressed}
-    owners: dict[int, list[int]] = {}
-    for edge in decision.relations:
-        if (edge.target in details
-                and edge.kind in ("upgrade_preview", "enchantment", "affliction", "target_damage", "parameter")):
-            owners.setdefault(edge.target, []).append(edge.source)
-    # Native detail rows follow their owners. A row shared with a core entity
-    # or across piles keeps its own token.
-    for row, parents in sorted(owners.items()):
-        if (pile := pile_by_row.get(parents[0])) is not None and all(pile_by_row.get(parent) == pile for parent in parents[1:]):
-            pile_by_row[row] = pile
-    by_pile: list[list[int]] = [[] for _ in piles]
-    for row, pile in pile_by_row.items():
-        by_pile[pile].append(row)
-    groups = [group for group in by_pile if len(group) > 1]
-    if not groups:
-        return None
-    group_for_row = {row: i for i, group in enumerate(groups) for row in group}
-    kept = tuple(row for row in range(decision.entities.row_count) if row not in group_for_row)
-    positions = [0] * decision.entities.row_count
-    for i, row in enumerate(kept):
-        positions[row] = i
-    for row, group_index in group_for_row.items():
-        positions[row] = len(kept) + group_index
-    counts = tuple(map(len, groups))
-    return PolicySceneRows(kept, tuple(group_for_row), tuple(accumulate(counts, initial=0)),
-                           tuple(1 / count for count in counts), tuple(positions))
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,6 +260,7 @@ class RecipeStep:
     targets: RecipeTargets
     prepared: PreparedRecipeDecision | None = None
     after: DecisionRecipes | None = None
+    choice_prefixes: tuple[ScoredChoicePrefix, ...] = ()
 
     observed: ObservedSectionRows | None = field(init=False, repr=False)
     history_after: RecipeRowGroup = field(init=False, repr=False)

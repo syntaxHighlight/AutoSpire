@@ -29,6 +29,7 @@ from autospire.training.checkpoint import (
 
 CATALOG_ID = content_id("test-catalog", {"sample": 1})
 MODEL: JSONObject = {"width": 2, "precision": "float32"}
+_MODEL_CONFIG = ModelConfig(16, 2, 4, 1, "A | A")
 OPTIMIZER: JSONObject = {"kind": "adam", "learningRate": 0.01}
 VOCABULARY: JSONObject = {"definitionCatalogID": CATALOG_ID}
 
@@ -163,7 +164,7 @@ def test_checkpoint_binds_recipe_model_architecture(tmp_path: Path, legacy_bindi
     manifest_path = saved.directory / "checkpoint.json"
     manifest = json.loads(manifest_path.read_bytes())
     policy = manifest["policy"]
-    assert policy.pop("model_architecture") == "recipe-swiglu-rmsnorm-mingru-scene-prefix-v1"
+    assert policy.pop("model_architecture") == "recipe-swiglu-rmsnorm-mingru-action-slots-v2"
     assert policy["input_schema"] == "recipe-scene-input-v1"
     assert policy["configuration"] == MODEL
     policy.update(legacy_binding)
@@ -180,7 +181,7 @@ def test_checkpoint_binds_effective_rng_mode_and_implementation(tmp_path: Path) 
     root = Path(__file__).resolve().parents[2]
     fields = read_config(root / "configs/training/rloo.json")
     native = json_object(fields["engine"], "engine")
-    model = ModelConfig.from_json(read_config(root / "configs/models/scene.json"))
+    model = _MODEL_CONFIG
     default = TrainingConfig.from_json(fields)
     explicit = TrainingConfig.from_json({**fields, "engine": {**native, "rngMode": "exact"}})
     expected = explicit.experiment_id(model)
@@ -280,7 +281,7 @@ def test_mlx_checkpoint_resumes_next_update_and_keeps_optimizer_separate(tmp_pat
 def test_execution_budgets_do_not_change_experiment_identity() -> None:
     root = Path(__file__).resolve().parents[2]
     fields = read_config(root / "configs/training/rloo.json")
-    model = ModelConfig.from_json(read_config(root / "configs/models/scene.json"))
+    model = _MODEL_CONFIG
     expected = TrainingConfig.from_json(fields).experiment_id(model)
     changed = TrainingConfig.from_json({
         **fields, "rolloutConcurrency": 4, "rolloutBatchSize": 8, "rolloutBatchWorkLimit": 32768,
@@ -302,7 +303,7 @@ def test_execution_budgets_do_not_change_experiment_identity() -> None:
 def test_model_architecture_changes_experiment_identity(monkeypatch: pytest.MonkeyPatch) -> None:
     root = Path(__file__).resolve().parents[2]
     training = TrainingConfig.from_json(read_config(root / "configs/training/rloo.json"))
-    model = ModelConfig.from_json(read_config(root / "configs/models/scene.json"))
+    model = _MODEL_CONFIG
     experiment_id = training.experiment_id(model)
 
     monkeypatch.setattr(config, "RECIPE_MODEL_ARCHITECTURE", "recipe-pre-rmsnorm-swiglu-mixed-v1")
@@ -313,7 +314,7 @@ def test_model_architecture_changes_experiment_identity(monkeypatch: pytest.Monk
 def test_experiment_identity_binds_rloo_objective(monkeypatch: pytest.MonkeyPatch) -> None:
     root = Path(__file__).resolve().parents[2]
     training = TrainingConfig.from_json(read_config(root / "configs/training/rloo.json"))
-    model = ModelConfig.from_json(read_config(root / "configs/models/scene.json"))
+    model = _MODEL_CONFIG
     kinds: list[str] = []
 
     def record_id(kind: str, payload: JSONValue) -> str:
@@ -325,11 +326,11 @@ def test_experiment_identity_binds_rloo_objective(monkeypatch: pytest.MonkeyPatc
     assert kinds == ["rloo-experiment-v1"]
 
 
-def test_model_size_presets_have_distinct_experiment_identities() -> None:
+def test_model_width_changes_experiment_identity() -> None:
     root = Path(__file__).resolve().parents[2]
     training = TrainingConfig.from_json(read_config(root / "configs/training/rloo-local-48.yaml"))
-    model = ModelConfig.from_json(read_config(root / "configs/models/scene-20m-mingru.yaml"))
-    larger = ModelConfig.from_json(read_config(root / "configs/models/scene-40m.json"))
+    model = _MODEL_CONFIG
+    larger = replace(model, width=32)
 
     assert ModelConfig.from_json(model.to_json()) == model
     assert training.experiment_id(model) != training.experiment_id(larger)
@@ -339,7 +340,7 @@ def test_retired_prepared_evidence_budget_does_not_change_experiment_identity() 
     root = Path(__file__).resolve().parents[2]
     fields = read_config(root / "configs/training/rloo.json")
     fields.pop("preparedEvidenceBudgetMiB", None)
-    model = ModelConfig.from_json(read_config(root / "configs/models/scene.json"))
+    model = _MODEL_CONFIG
     expected = TrainingConfig.from_json(fields).experiment_id(model)
     for budget in (128, 256):
         assert TrainingConfig.from_json({**fields, "preparedEvidenceBudgetMiB": budget}).experiment_id(model) == expected

@@ -1,17 +1,17 @@
 # 小规模 RLOO+Critic 示例。模型使用 ../models/scene-20m-mingru-critic.yaml。
 rounds: 4
-groupsPerRound: 1   # 每轮不同开局数
-groupSize: 4        # 每个开局的计划局数，至少为 2
+groupsPerRound: 16   # 每轮不同开局数
+groupSize: 8        # 每个开局的计划局数，至少为 2
 trainingSeed: 20261121
 
 # 采样并发和设备预算。整轮梯度累积完成后执行一次更新。
-rolloutConcurrency: 2
+rolloutConcurrency: 64
 rolloutBatchWaitMilliseconds: 2
 rolloutBatchWorkLimit: 65536
 onlineMaximumInFlight: 16
 adaptiveRollout: null
 mlxCacheLimitMiB: 2048
-# trainingMemoryBudgetMiB: 12288  # 更新阶段的 MLX 活跃内存估算上限
+trainingMemoryBudgetMiB: 12288  # 更新阶段的 MLX 活跃内存估算上限
 behaviorLogProbabilityTolerance: 0.005  # debug-validation 的行为 logP 审计阈值
 # profileDeviceMemory: true       # 同步统计设备阶段耗时和峰值
 

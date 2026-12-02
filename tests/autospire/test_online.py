@@ -505,7 +505,7 @@ def test_online_causal_state_extends_only_the_settled_suffix(precision: Precisio
     from autospire.mlx_model.policy import ScenePolicy
 
     vocabulary = EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "a" * 64)
-    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 4, 1, 1, precision=precision))
+    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 4, 1, "A | A", precision=precision))
     mx.eval(model.parameters())
     action = CompleteAction("leave", scope="room")
     actions = ActionSpace([ActionRoot(action=action), ActionRoot(action=CompleteAction("end_turn"))])
@@ -567,7 +567,7 @@ def test_scene_cache_reuses_rows_and_samples_over_budget(
     from autospire.mlx_model.policy import Decision, ScenePolicy
 
     vocabulary = EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "a" * 64)
-    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 4, 1, 1))
+    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 4, 1, "A | A"))
     mx.eval(model.parameters())
     actions = ActionSpace([
         ActionRoot(action=CompleteAction("leave", scope="room")), ActionRoot(action=CompleteAction("end_turn")),
@@ -762,7 +762,7 @@ def test_finite_and_composed_rows_keep_their_own_sampling_stream() -> None:
 
     mx.random.seed(108)
     vocabulary = EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "b" * 64)
-    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, 1))
+    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, "A | A"))
     scene = SceneRecords.from_observation({
         "player": {},
         "scene": {"type": "card_select", "selection": {"candidates": [
@@ -845,7 +845,7 @@ def test_training_routes_keep_expanded_roots_and_ordered_choice_scores(monkeypat
 
     mx.random.seed(109)
     vocabulary = EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "b" * 64)
-    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, 1))
+    model = ScenePolicy(vocabulary, ModelConfig(16, 2, 2, 1, "A | A"))
     preparations = [model.host.action(scene, space) for space in (finite, bounded, ordered)]
     assert tuple(root.action for root in preparations[1].roots) == (end, CANCEL_ACTION, submit(),
                                                                   *(submit(key) for key in keys), leave)

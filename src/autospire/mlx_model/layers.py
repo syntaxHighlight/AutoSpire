@@ -5,11 +5,13 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from itertools import accumulate, pairwise
 
 import mlx.core as mx
 from mlx import nn
 
 from autospire.config import default_feed_forward_width
+from kernels.mlx_scene_attention import packed_scene_attention
 from kernels.mlx_scene_ffn import RMS_NORM_BF16_MAX_WIDTH, rms_norm_bf16, swiglu_bf16
 
 type PackedAttention = Callable[[mx.array, mx.array, mx.array], mx.array]
@@ -28,6 +30,39 @@ class PackedStackStructure:
     final_epsilon: float
 
 
+@dataclass(frozen=True, slots=True)
+class PackedReadout:
+    rows: mx.array
+    attention: PackedAttention
+
+
+def packed_readout_rows(
+    starts: tuple[int, ...], rows: Sequence[Sequence[int]],
+) -> tuple[mx.array, tuple[int, ...]]:
+    positions = [start + row for start, selected in zip(starts[:-1], rows, strict=True) for row in selected]
+    return mx.array(positions, dtype=mx.int32), tuple(accumulate(map(len, rows), initial=0))
+
+
+def uses_packed_scene_attention(head_width: int) -> bool:
+    return mx.default_device().type == mx.gpu and head_width in range(8, 65, 8)
+
+
+def packed_self_attention(offsets: mx.array, starts: tuple[int, ...], *, use_metal: bool) -> PackedAttention:
+    if use_metal:
+        def tiled(q: mx.array, k: mx.array, v: mx.array) -> mx.array:
+            return packed_scene_attention(q, k, v, offsets)
+        return tiled
+
+    def native(q: mx.array, k: mx.array, v: mx.array) -> mx.array:
+        outputs = []
+        for start, stop in pairwise(starts):
+            inputs = [values[start:stop].transpose(1, 0, 2)[None] for values in (q, k, v)]
+            result = mx.fast.scaled_dot_product_attention(*inputs, scale=q.shape[-1] ** -0.5)
+            outputs.append(result[0].transpose(1, 0, 2))
+        return mx.pad(mx.concatenate(outputs), [(0, len(q) - starts[-1]), (0, 0), (0, 0)])
+    return native
+
+
 def _affine(parameters: AffineParameters, inputs: mx.array) -> mx.array:
     weight, bias = parameters
     return mx.addmm(bias.astype(inputs.dtype), inputs, weight.astype(inputs.dtype).T)
@@ -44,14 +79,21 @@ def _swiglu(projected: mx.array) -> mx.array:
 
 def _packed_layer(
     tokens: mx.array, attention: PackedAttention, parameters: PackedLayerParameters,
-    heads: int, epsilons: tuple[float, float], compute_dtype: mx.Dtype,
+    heads: int, epsilons: tuple[float, float], compute_dtype: mx.Dtype, rows: mx.array | None = None,
 ) -> mx.array:
     qkv, self_norm, attention_out, feed_forward_norm, feed_forward_in, feed_forward_out = parameters
-    normalized = _packed_norm(self_norm, tokens, epsilons[0]).astype(compute_dtype)
-    q, k, v = mx.split(normalized @ qkv.astype(compute_dtype), 3, axis=-1)
+    normalized = _packed_norm(self_norm, tokens, epsilons[0])
     length, width = tokens.shape
-    attended = attention(q.reshape(length, heads, -1), k.reshape(length, heads, -1),
-                         v.reshape(length, heads, -1)).reshape(length, width)
+    projection = qkv.astype(compute_dtype)
+    if rows is None:
+        q, k, v = mx.split(normalized.astype(compute_dtype) @ projection, 3, axis=-1)
+    else:
+        # Only these rows need an output. Every input row still participates as a key and value.
+        q = normalized[rows].astype(compute_dtype) @ projection[:, :width]
+        k, v = mx.split(normalized.astype(compute_dtype) @ projection[:, width:], 2, axis=-1)
+        tokens = tokens[rows]
+    attended = attention(q.reshape(len(q), heads, -1), k.reshape(length, heads, -1),
+                         v.reshape(length, heads, -1)).reshape(len(q), width)
     tokens = tokens + attended @ attention_out.astype(attended.dtype).T
     fused_swiglu = compute_dtype == mx.bfloat16
     if fused_swiglu and width <= RMS_NORM_BF16_MAX_WIDTH:
@@ -66,13 +108,24 @@ def _packed_layer(
 def packed_stack(
     tokens: mx.array, attention: PackedAttention, parameters: PackedStackParameters,
     structure: PackedStackStructure, *, normalize: bool = True, fp32_residuals: bool = False,
+    layer_order: Sequence[int] | None = None, compute_dtype: mx.Dtype | None = None,
+    readout: PackedReadout | None = None,
 ) -> mx.array:
     layers, final_norm = parameters
-    compute_dtype = tokens.dtype
+    if compute_dtype is None:
+        compute_dtype = tokens.dtype
     if fp32_residuals:
         tokens = tokens.astype(mx.float32)
-    for block, epsilons in zip(layers, structure.layer_epsilons, strict=True):
-        tokens = _packed_layer(tokens, attention, block, structure.heads, epsilons, compute_dtype)
+    order = range(len(layers)) if layer_order is None else layer_order
+    for index in order if readout is None else order[:-1]:
+        tokens = _packed_layer(tokens, attention, layers[index], structure.heads,
+                               structure.layer_epsilons[index], compute_dtype)
+    if readout is not None:
+        index = order[-1]
+        # Thin query and dense K/V projections meet again in the input gradient.
+        # Keep that reduction and the small readout GEMMs in FP32 across batch shapes.
+        tokens = _packed_layer(tokens, readout.attention, layers[index], structure.heads,
+                               structure.layer_epsilons[index], mx.float32, readout.rows)
     return _packed_norm(final_norm, tokens, structure.final_epsilon).astype(tokens.dtype) if normalize else tokens
 
 
@@ -254,9 +307,13 @@ class TransformerStack(nn.Module):
         return policy_norm(self.final_norm, tokens)
 
     def packed(
-        self, tokens: mx.array, attention: PackedAttention, projections: Sequence[mx.array]
+        self, tokens: mx.array, attention: PackedAttention, projections: Sequence[mx.array], *,
+        compute_dtype: mx.Dtype, readout: PackedReadout | None = None,
     ) -> mx.array:
-        return packed_stack(tokens, attention, self.packed_parameters(projections), self.packed_structure())
+        return packed_stack(
+            tokens, attention, self.packed_parameters(projections), self.packed_structure(),
+            fp32_residuals=True, compute_dtype=compute_dtype, readout=readout,
+        )
 
     def packed_parameters(self, projections: Sequence[mx.array]) -> PackedStackParameters:
         return (tuple(block.packed_parameters(projection)

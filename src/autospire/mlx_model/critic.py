@@ -1,4 +1,4 @@
-"""Late fusion of public scene outputs and training-only value inputs."""
+"""Independent value network for public entity and history rows and private inputs."""
 
 from __future__ import annotations
 
@@ -11,8 +11,9 @@ from mlx import nn
 from numpy.typing import NDArray
 
 from autospire.critic_inputs import CriticInputs
+from kernels.mlx_scene_attention import packed_scene_readout_attention
 
-from .layers import TransformerStack
+from .layers import PackedReadout, TransformerStack, packed_self_attention, uses_packed_scene_attention
 
 
 class _TokenKind(IntEnum):
@@ -24,8 +25,9 @@ class _TokenKind(IntEnum):
 
 
 def critic_token_count(inputs: CriticInputs) -> int:
+    """Count the query, availability, and private rows in a decision."""
     return (
-        2  # public query and availability
+        2
         + (0 if inputs.draw_order is None else inputs.draw_order.card_definition_index.size)
         + int(inputs.normal_definition_index is not None) + int(inputs.elite_definition_index is not None)
         + (0 if inputs.enemy_moves is None else inputs.enemy_moves.enemy_row.size)
@@ -35,17 +37,18 @@ def critic_token_count(inputs: CriticInputs) -> int:
 
 class CriticHead(nn.Module):
     def __init__(
-        self, public_width: int, move_count: int, *, width: int, heads: int, layers: int, hidden_width: int,
-        definition_width: int | None = None, transformer_feed_forward_width: int | None = None,
+        self, width: int, move_count: int, *, heads: int, layers: int, feed_forward_width: int,
+        definition_width: int | None = None, compute_dtype: mx.Dtype = mx.float32,
         readout_hidden_width: int | None = None, readout_layers: int = 1,
     ) -> None:
         super().__init__()
-        definition_width = public_width if definition_width is None else definition_width
-        feed_forward_width = hidden_width if transformer_feed_forward_width is None else transformer_feed_forward_width
-        readout_width = hidden_width if readout_hidden_width is None else readout_hidden_width
-        self.query_projection = nn.Linear(public_width, width)
+        definition_width = width if definition_width is None else definition_width
+        readout_width = feed_forward_width if readout_hidden_width is None else readout_hidden_width
+        self._compute_dtype = compute_dtype
+        self.query = mx.random.normal((1, width), scale=width**-0.5)
+        self.history_projection = nn.Linear(width, width, bias=False)
         self.definition_projection = nn.Linear(definition_width, width, bias=False)
-        self.entity_projection = nn.Linear(public_width, width, bias=False)
+        self.entity_projection = nn.Linear(width, width, bias=False)
         self.availability = nn.Linear(len(_TokenKind), width)
         self.token_kind = nn.Embedding(len(_TokenKind), width)
         self.draw_position = nn.Embedding(8, width)
@@ -68,12 +71,20 @@ class CriticHead(nn.Module):
         self.readout.bias = mx.zeros_like(self.readout.bias)
 
     def __call__(
-        self, public_queries: Sequence[mx.array], enemy_sections: Sequence[mx.array], map_sections: Sequence[mx.array],
-        inputs: Sequence[CriticInputs], definition_embedding: nn.Embedding,
+        self, public_entities: Sequence[mx.array], history_rows: Sequence[mx.array], enemy_sections: Sequence[mx.array],
+        map_sections: Sequence[mx.array], inputs: Sequence[CriticInputs], definition_embedding: nn.Embedding,
     ) -> mx.array:
-        lengths = np.fromiter(map(critic_token_count, inputs), dtype=np.int32, count=len(inputs))
-        length = int(lengths.max())
+        lengths = np.fromiter(
+            (critic_token_count(entry) + len(entities) + len(history)
+             for entry, entities, history in zip(inputs, public_entities, history_rows, strict=True)),
+            dtype=np.int32, count=len(inputs),
+        )
+        starts = np.empty(len(lengths) + 1, dtype=np.int32)
+        starts[0] = 0
+        np.cumsum(lengths, out=starts[1:])
         availability: list[tuple[bool, ...]] = []
+        entity_slots: list[int] = []
+        history_slots: list[int] = []
         draw_slots: list[int] = []
         draw_cards: list[NDArray[np.uint32]] = []
         draw_levels: list[NDArray[np.uint32]] = []
@@ -87,11 +98,17 @@ class CriticHead(nn.Module):
         room_slots: list[int] = []
         room_vectors: list[mx.array] = []
         room_kinds: list[NDArray[np.uint8]] = []
-        for row, (entry, enemies, nodes) in enumerate(zip(inputs, enemy_sections, map_sections, strict=True)):
+        for row, (entry, entities, history, enemies, nodes) in enumerate(
+            zip(inputs, public_entities, history_rows, enemy_sections, map_sections, strict=True)
+        ):
             draw, moves, rooms = entry.draw_order, entry.enemy_moves, entry.unknown_rooms
             availability.append((draw is not None, entry.normal_definition_index is not None,
                                  entry.elite_definition_index is not None, moves is not None, rooms is not None))
-            slot = row * length + 2
+            slot = int(starts[row]) + 2
+            entity_slots.extend(range(slot, slot + len(entities)))
+            slot += len(entities)
+            history_slots.extend(range(slot, slot + len(history)))
+            slot += len(history)
             if draw is not None and (count := draw.card_definition_index.size):
                 draw_slots.extend(range(slot, slot + count))
                 draw_cards.append(draw.card_definition_index)
@@ -115,9 +132,11 @@ class CriticHead(nn.Module):
                 room_vectors.append(nodes[mx.array(rooms.map_node_row)])
                 room_kinds.append(rooms.room_kind)
 
-        queries = self.query_projection(mx.stack(public_queries).astype(mx.float32))
+        queries = mx.broadcast_to(self.query, (len(inputs), self.query.shape[1]))
         status = self.availability(mx.array(availability, dtype=mx.float32))
-        values = [queries, status]
+        public = self.entity_projection(mx.concatenate(public_entities).astype(mx.float32))
+        history = self.history_projection(mx.concatenate(history_rows).astype(mx.float32))
+        values = [queries, status, public, history]
         if draw_slots:
             cards = definition_embedding(mx.array(np.concatenate(draw_cards))).astype(mx.float32)
             levels = mx.array(np.concatenate(draw_levels), dtype=mx.float32)[:, None]
@@ -135,23 +154,32 @@ class CriticHead(nn.Module):
             values.append(self.entity_projection(mx.concatenate(room_vectors).astype(mx.float32))
                           + self.room_kind(kinds) + self.token_kind.weight[_TokenKind.UNKNOWN_ROOM])
 
-        # Grouped projections above touch only valid tokens. Gather them back
-        # into each decision's sequence and mask the tail of shorter sequences.
+        # Gather by decision into the shared Transformer block's packed layout.
         packed = mx.concatenate(values)
-        slots = [*range(0, length * len(inputs), length), *range(1, length * len(inputs), length),
-                 *draw_slots, *encounter_slots, *enemy_slots, *room_slots]
-        gather = np.zeros((len(inputs), length), dtype=np.int32)
-        gather.flat[slots] = np.arange(len(slots), dtype=np.int32)
+        slots = [*starts[:-1].tolist(), *(starts[:-1] + 1).tolist(),
+                 *entity_slots, *history_slots, *draw_slots, *encounter_slots, *enemy_slots, *room_slots]
+        gather = np.empty(len(slots), dtype=np.int32)
+        gather[slots] = np.arange(len(slots), dtype=np.int32)
         tokens = packed[mx.array(gather)]
-        valid = mx.arange(length) < mx.array(lengths)[:, None]
         if self.transformer is not None:
-            mask = mx.where(valid[:, None, None, :], 0.0, -mx.inf)
-            context = self.transformer(tokens, attention_mask=mask)[:, 0]
+            offsets = tuple(starts.tolist())
+            blocks = self.transformer.blocks
+            head_width = tokens.shape[-1] // blocks[0].self_attention.num_heads
+            attention = packed_self_attention(mx.array(starts), offsets, use_metal=uses_packed_scene_attention(head_width))
+            readout = PackedReadout(mx.array(starts[:-1]), packed_scene_readout_attention(
+                offsets, tuple(range(len(inputs) + 1)),
+            ))
+            context = self.transformer.packed(
+                tokens, attention, [block.fused_projection(mx.float32) for block in blocks],
+                compute_dtype=self._compute_dtype, readout=readout,
+            )
         else:
-            # Activating each token before pooling preserves its content/position
-            # interaction even when the optional Transformer has no layers.
-            private = mx.where(valid[:, 1:, None], nn.gelu(tokens[:, 1:]), 0.0)
-            context = tokens[:, 0] + private.sum(axis=1) / mx.array(lengths - 1, dtype=mx.float32)[:, None]
+            nonquery = np.ones(len(slots), dtype=np.bool_)
+            nonquery[starts[:-1]] = False
+            rows = mx.array(np.flatnonzero(nonquery), dtype=mx.int32)
+            owners = mx.array(np.repeat(np.arange(len(inputs), dtype=np.int32), lengths - 1))
+            pooled = mx.zeros_like(queries).at[owners].add(nn.gelu(tokens[rows]))
+            context = queries + pooled / mx.array(lengths - 1, dtype=mx.float32)[:, None]
         if self.readout_hidden is not None:
             context = nn.gelu(self.readout_hidden(context))
         return self.readout(context)[:, 0].astype(mx.float32)

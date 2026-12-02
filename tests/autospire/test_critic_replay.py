@@ -106,7 +106,7 @@ def archive(tmp_path: Path) -> str:
             ordinal = int(previous != "forced")
             witnesses.append(wire.RecipeArchiveAction(revision=previous, command_ordinal=ordinal))
             actions.append({"before": previous, "after": revision, "sequence": index, "route": ordinal,
-                            "behavior_logp": -0.3 if ordinal else None})
+                            "behavior_logp": -0.3 if ordinal else None, "choice_domains": []})
         frames.append(_packet(wire.PublicReply(
             body=Oneof(field="decision", value=decision), archive_recipe=wire.RecipeReply(successors=[successor]),
             archive_actions=witnesses, public_column_epoch=1, scene_entity_columns=columns if index == 0 else None,

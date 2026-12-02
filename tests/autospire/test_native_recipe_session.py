@@ -2,20 +2,22 @@
 
 import asyncio
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
+from struct import pack
 
 import pytest
 
 from autospire import public_decision_pb as wire
 from autospire.engine.catalog import CatalogSources, build_definition_catalog
-from autospire.engine.session import EngineOptions, EngineSession
-from autospire.engine.transport import EngineError
+from autospire.engine.session import EngineOptions, EngineSession, RecipeChoicePrefix
+from autospire.engine.transport import CommandTrace, EngineError, EngineReply
 from autospire.identity import digest_bytes
+from autospire.json_types import JSONObject, JSONValue
 from autospire.mlx_model.inputs import EntityVocabulary
 from autospire.recipe_wire import RecipeWireReply
-from autospire.recipes import RecipeVocabulary
+from autospire.recipes import DecisionRecipes, RecipeVocabulary
 from autospire.rollouts.native_archive import (
     NativeArchiveAction,
     iter_native_archive_packets,
@@ -37,6 +39,51 @@ async def _recipe_engine(*, critic_inputs: bool = False) -> AsyncIterator[tuple[
         yield engine, vocabulary
 
 
+@pytest.mark.parametrize(("override", "error"), [
+    ({}, None),
+    ({"revision": "stale"}, "different decision or route"),
+    ({"selection": [0]}, "different selection"),
+    ({"selected_rows": [1]}, "selected rows"),
+    ({"legal_add_ordinals": [True]}, "coordinate"),
+    ({"legal_add_ordinals": [1, 0]}, "add ordinals"),
+    ({"legal_add_ordinals": [0, 0]}, "add ordinals"),
+    ({"legal_add_ordinals": [2]}, "add ordinals"),
+    ({"can_confirm": 1}, "completion flags"),
+    ({"can_cancel": None}, "completion flags"),
+    ({"legal_add_ordinals": [], "can_confirm": False}, "no legal successor"),
+])
+def test_recipe_prefix_checks_authoritative_reply(
+    monkeypatch: pytest.MonkeyPatch, override: JSONObject, error: str | None,
+) -> None:
+    message = wire.DecisionRecipes(
+        revision="current", vocabulary_id="test",
+        entities=wire.RecipeRows(row_count=2, offsets_u32=pack("<III", 0, 1, 2), indices_u32=pack("<II", 1, 2)),
+        routes=wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(rows=[1, 0], maximum=2, ordered=True)),
+    )
+    decision = DecisionRecipes.from_wire(message, revision="current", vocabulary_id="test", table_size=3)
+    trace = CommandTrace("autospire_recipe_prefix", 2, "recipe_prefix", 1, 1.0, 1.0, 1.0, None)
+    frame: JSONObject = {
+        "type": "recipe_prefix", "revision": "current", "recipe_route": 0.0, "selection": [1.0],
+        "selected_rows": [0.0], "legal_add_ordinals": [0.0], "can_confirm": True, "can_cancel": False,
+        **override,
+    }
+
+    async def send_reply(_session: EngineSession, command: Mapping[str, JSONValue]) -> EngineReply:
+        assert command == {"cmd": "autospire_recipe_prefix", "revision": "current", "recipe_route": 0,
+                           "selection": [], "target": 1}
+        return EngineReply(frame, b"", trace)
+
+    monkeypatch.setattr(EngineSession, "send_reply", send_reply)
+    session = EngineSession.__new__(EngineSession)
+    if error is None:
+        prefix, returned_trace = asyncio.run(session.publish_recipe_prefix(decision, 0, (), 1))
+        assert prefix.selection == (1,) and prefix.legal == ("submit", 0)
+        assert returned_trace == trace
+    else:
+        with pytest.raises(EngineError, match=error):
+            asyncio.run(session.publish_recipe_prefix(decision, 0, (), 1))
+
+
 @pytest.mark.metal
 @pytest.mark.native_engine
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
@@ -45,7 +92,11 @@ def test_native_recipe_prefix_publications_leave_the_complete_action_unsettled()
 
     from autospire.config import ModelConfig
     from autospire.mlx_model.recipe_runtime import RecipeActor, recipe_policy
-    from autospire.mlx_model.recipe_steps import RecipeStep, RecipeTargets
+    from autospire.mlx_model.recipe_steps import (
+        RecipeStep,
+        RecipeTargets,
+        bind_choice_prefixes,
+    )
 
     async def run() -> None:
         async with _recipe_engine(critic_inputs=True) as (engine, vocabulary):
@@ -70,14 +121,21 @@ def test_native_recipe_prefix_publications_leave_the_complete_action_unsettled()
             assert isinstance(opened_picker.body, RecipeWireReply)
             picker, = opened_picker.body.bind(vocabulary, event)
             assert picker.routes is not None and picker.routes.choice is not None
-            route = picker.routes.choice.command_ordinal
-            assert len(picker.routes.choice.rows) >= 2 and picker.routes.choice.ordered
+            choice = picker.routes.choice
+            route = choice.command_ordinal
+            assert len(choice.rows) >= 2 and choice.ordered and choice.minimum == choice.maximum == 2
 
-            for picks in ((), (1,), (1, 0)):
-                published, trace = await engine.publish_recipe_prefix(picker, route, picks)
-                assert published == picks and trace.response_type == "recipe_prefix"
+            initial, trace = await engine.publish_recipe_prefix(picker, route, ())
+            assert initial == RecipeChoicePrefix((), tuple(range(len(choice.rows))))
+            assert trace.response_type == "recipe_prefix"
+            first, _ = await engine.publish_recipe_prefix(picker, route, initial.selection, 1)
+            assert first == RecipeChoicePrefix((1,), tuple(pick for pick in initial.legal if pick != 1))
+            complete, _ = await engine.publish_recipe_prefix(picker, route, first.selection, 0)
+            assert complete == RecipeChoicePrefix((1, 0), ("submit",))
             with pytest.raises(EngineError, match="selection"):
                 await engine.publish_recipe_prefix(picker, route, (1, 1))
+            with pytest.raises(EngineError, match="selection"):
+                await engine.publish_recipe_prefix(picker, route, first.selection, 1)
             with pytest.raises(EngineError, match="current decision"):
                 await engine.publish_recipe_prefix(event, route, ())
 
@@ -86,20 +144,20 @@ def test_native_recipe_prefix_publications_leave_the_complete_action_unsettled()
             current, = queried.body.bind(vocabulary, picker)
             assert current.revision == picker.revision and current.routes == picker.routes
 
-            prefixes: list[tuple[int, ...]] = []
+            prefixes: list[RecipeChoicePrefix] = []
 
-            async def publish_prefix(command_ordinal: int, picks: tuple[int, ...]) -> tuple[int, ...]:
-                published, _ = await engine.publish_recipe_prefix(picker, command_ordinal, picks)
+            async def publish_prefix(command_ordinal: int, picks: tuple[int, ...], target: int | None) -> RecipeChoicePrefix:
+                published, _ = await engine.publish_recipe_prefix(picker, command_ordinal, picks, target)
                 prefixes.append(published)
                 return published
 
             mx.random.seed(3)
-            model = recipe_policy(vocabulary.table_size, ModelConfig(32, 4, 2, 1, 1, precision="bfloat16"))
+            model = recipe_policy(vocabulary.table_size, ModelConfig(32, 4, 2, 1, "A | A", precision="bfloat16"))
             mx.eval(model.parameters())
             async with RecipeActor(model, width=1, wait_seconds=0, work_limit=4096) as actor:
                 ordinal, selected, behavior_logp, prepared = await actor("picker", picker, (), 4, publish_prefix)
             assert ordinal == route and selected is not None
-            assert prefixes == [selected[:index] for index in range(len(selected) + 1)]
+            assert [prefix.selection for prefix in prefixes] == [selected[:index] for index in range(len(selected) + 1)]
 
             settled = await engine.send_recipe_action(picker.revision, ordinal, selected)
             assert isinstance(settled.body, RecipeWireReply)
@@ -109,7 +167,8 @@ def test_native_recipe_prefix_publications_leave_the_complete_action_unsettled()
                 await engine.publish_recipe_prefix(picker, route, (1,))
 
             target = RecipeTargets((), after.entities, ())
-            step = RecipeStep(picker, ordinal, selected, target, prepared=prepared)
+            evidence = bind_choice_prefixes(selected, [prefix.legal for prefix in prefixes])
+            step = RecipeStep(picker, ordinal, selected, target, prepared=prepared, choice_prefixes=evidence)
             (probabilities, _), = model.training_batch_losses((((step,), (0,), (True,), False),))
             (replayed_logp,) = probabilities
             assert replayed_logp is not None and replayed_logp.item() == pytest.approx(behavior_logp, abs=1e-5)
@@ -274,7 +333,6 @@ def test_recipe_policy_updates_from_an_actual_native_action() -> None:
     from mlx import nn, optimizers
 
     from autospire.mlx_model.recipe_policy import RecipePolicy
-    from autospire.recipes import DecisionRecipes
 
     def player_row(frame: DecisionRecipes) -> int:
         offset = 0
@@ -308,7 +366,7 @@ def test_recipe_policy_updates_from_an_actual_native_action() -> None:
             decision = model(before)
             public_only = model(without_critic)
             assert mx.array_equal(decision.root_log_probs, public_only.root_log_probs).item()
-            sampled = model.sample(decision, mx.random.key(7))
+            sampled, = model.sample_roots((decision,), (mx.random.key(7),))
             assert (
                 model.action_logp(decision, sampled.command_ordinal, sampled.selection).item()
                 == model.action_logp(public_only, sampled.command_ordinal, sampled.selection).item()

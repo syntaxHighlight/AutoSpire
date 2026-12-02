@@ -17,9 +17,12 @@ Only first-order reverse-mode autodiff is implemented.
 """
 
 from collections.abc import Callable
+from itertools import pairwise
 from typing import NamedTuple, Protocol, cast
 
 import mlx.core as mx
+import numpy as np
+from numpy.typing import NDArray
 
 from kernels._metal_resources import SCENE_MMA_HEADER, metal_source
 
@@ -163,6 +166,53 @@ def packed_scene_attention(q: mx.array, k: mx.array, v: mx.array, offsets: mx.ar
     offsets = mx.stop_gradient(offsets)
     out, _ = _packed_attention(q, k, v, offsets, _tiles(q, offsets))
     return out.astype(q.dtype)
+
+
+def _padded_readout_rows(starts: tuple[int, ...], width: int) -> tuple[NDArray[np.int32], NDArray[np.bool_]]:
+    offsets = np.asarray(starts, dtype=np.int32)
+    lengths = np.diff(offsets)[:, None]
+    local = np.arange(width, dtype=np.int32)[None, :]
+    return offsets[:-1, None] + np.minimum(local, lengths - 1), local < lengths
+
+
+def packed_scene_readout_attention(
+    key_starts: tuple[int, ...], query_starts: tuple[int, ...],
+) -> Callable[[mx.array, mx.array, mx.array], mx.array]:
+    """Attend from selected packed rows to each scene's full key/value span.
+
+    Both offset lists describe the same nonempty scenes with at least one query
+    each. Q contains only selected rows, in scene order, and K/V can have extra
+    capacity after the last scene. Only SDPA sees rectangular padded batches.
+    """
+    scenes = len(key_starts) - 1
+    longest_key = max(stop - start for start, stop in pairwise(key_starts))
+    longest_query = max(stop - start for start, stop in pairwise(query_starts))
+    key_positions, query_positions, readout, mask = None, None, None, None
+    if scenes * longest_key != key_starts[-1]:
+        positions, valid = _padded_readout_rows(key_starts, longest_key)
+        key_positions = mx.array(positions)
+        mask = mx.array(valid)[:, None, None, :]
+    if scenes * longest_query != query_starts[-1]:
+        positions, valid = _padded_readout_rows(query_starts, longest_query)
+        query_positions = mx.array(positions)
+        readout = mx.array(np.flatnonzero(valid).astype(np.int32))
+
+    def attend(q: mx.array, k: mx.array, v: mx.array) -> mx.array:
+        query_batch = (q.reshape(scenes, longest_query, *q.shape[1:]) if query_positions is None
+                       else q[query_positions])
+        if key_positions is None:
+            shape = (scenes, longest_key, *k.shape[1:])
+            key_batch = k[:key_starts[-1]].reshape(shape)
+            value_batch = v[:key_starts[-1]].reshape(shape)
+        else:
+            key_batch, value_batch = k[key_positions], v[key_positions]
+        result = mx.fast.scaled_dot_product_attention(
+            query_batch.transpose(0, 2, 1, 3), key_batch.transpose(0, 2, 1, 3),
+            value_batch.transpose(0, 2, 1, 3), scale=q.shape[-1] ** -0.5, mask=mask,
+        ).transpose(0, 2, 1, 3).reshape(-1, *q.shape[1:])
+        return result if readout is None else result[readout]
+
+    return attend
 
 
 def _forward(q: mx.array, k: mx.array, v: mx.array, offsets: mx.array,

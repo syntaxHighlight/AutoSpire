@@ -22,52 +22,52 @@ from .history import CausalCache
 from .recipe_policy import (
     PreparedRecipeDecision,
     RecipePolicy,
+    RecipePolicyDecision,
+    RecipePrefixRequest,
     RecipeSelection,
     RecipeStep,
 )
 from .recipe_steps import RecipeChoiceToken
+from .recipe_symbols import CATEGORIES, OPERATIONS, RELATIONS, ROLES
 
 if TYPE_CHECKING:
+    from autospire.engine.session import RecipeChoicePrefix
     from autospire.rollouts.recipe_collection import RecipePrefixPublisher
 
 type Choice = tuple[int, RecipeSelection, float, PreparedRecipeDecision]
 
-# The recipe protocol uses a closed alphabet for relationship types and action operands.
-_OPERATIONS = ("buy", "choose", "discard", "divine", "end_turn", "leave", "open_chest",
-               "skip_reward", "take_reward", "travel", "use")
-_ROLES = ("bundle", "choice", "col", "leave_scope", "map_node", "reward", "reward_alternative",
-          "reward_card", "row", "shop_entry", "source", "target", "target_preview", "tool", "x", "y")
-_CATEGORIES = ("big", "rewards", "room", "small")
-_RELATIONS = ("affliction", "alternative", "boss", "bundle_card", "candidate", "card_group", "choice_candidate",
-              "choice_card", "choice_cell", "enchantment", "enchantment_preview", "event", "held_card", "hover_card", "intent",
-              "map_child", "orb", "parameter", "pet", "potion", "power", "preview_target", "relic", "reward_card",
-              "sly_gold_candidate", "target_damage", "target_highlight", "transform_preview", "unupgraded_preview",
-              "upgrade_preview")
-
-
 def recipe_policy(table_size: int, config: ModelConfig, *, critic_move_count: int = 0) -> RecipePolicy:
     model = RecipePolicy(
-        table_size, config.width, operations=_OPERATIONS, roles=_ROLES, categories=_CATEGORIES,
-        relation_kinds=_RELATIONS, compute_dtype=config.precision, heads=config.heads, layers=config.scene_layers,
+        table_size, config.width, operations=OPERATIONS, roles=ROLES, categories=CATEGORIES,
+        relation_kinds=RELATIONS, compute_dtype=config.precision, heads=config.heads, schedule=config.scene_schedule,
         history_slots=config.history_slots, history_layers=config.history_layers, feed_forward=config.feed_forward_width,
         critic=config.critic, critic_move_count=critic_move_count,
         embedding_width=config.embedding_width, embedding_precision=config.embedding_precision,
         embedding_normalization=config.embedding_normalization, history_width=config.history_width,
         history_heads=config.history_heads, history_feed_forward_width=config.history_feed_forward_width,
-        policy_head_hidden_width=config.policy_head_hidden_width, policy_head_layers=config.policy_head_layers,
-        successor_head_hidden_width=config.successor_head_hidden_width, successor_head_layers=config.successor_head_layers,
     )
     model.configuration = config
     return model
 
 
-@dataclass(slots=True)
-class _Request:
+@dataclass(frozen=True, slots=True)
+class _RootInputs:
     prepared: PreparedRecipeDecision
     history: CausalCache | None
     unsettled: tuple[RecipeStep, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _PrefixInputs:
+    state: RecipePolicyDecision
+    ordinal: int
+    prefix: RecipeChoicePrefix
+
+
+@dataclass(slots=True)
+class _Request:
+    inputs: _RootInputs | _PrefixInputs
     key: int | mx.array
-    prefix: tuple[int, tuple[int, ...]] | None
     work: int
     queued: float
     result: asyncio.Future[_Draw]
@@ -78,7 +78,7 @@ class _Draw:
     token: RecipeChoiceToken
     logp: float
     next_key: mx.array
-    history: CausalCache | None
+    state: RecipePolicyDecision
 
 
 class RecipeActor:
@@ -127,33 +127,28 @@ class RecipeActor:
         prepared = self.model.prepare_decision(decision)
         self._preparation_total += perf_counter() - started
         work = decision.entities.row_count + sum(part.indices.size for part in decision.entities.parts)
-        root = await self._draw(prepared, history, tuple(steps[position:]), seed, None, work)
-        ordinal, probability, history = root.token, root.logp, root.history
+        root = await self._draw(_RootInputs(prepared, history, tuple(steps[position:])), seed, work)
+        ordinal, probability, state = root.token, root.logp, root.state
         assert isinstance(ordinal, int)
         selection: RecipeSelection = None
-        if prepared.choices[ordinal] is not None:
-            picks: tuple[int, ...] = ()
+        if state.choices[ordinal] is not None:
             key = root.next_key
+            prefix = await publish_prefix(ordinal, (), None)
             while True:
-                picks = await publish_prefix(ordinal, picks)
-                draw = await self._draw(prepared, history, (), key, (ordinal, picks), work)
+                draw = await self._draw(_PrefixInputs(state, ordinal, prefix), key, work)
                 probability += draw.logp
                 key = draw.next_key
                 if draw.token == "submit":
-                    selection = picks
+                    selection = prefix.selection
                     break
                 if draw.token == "cancel":
                     break
-                picks += (draw.token,)
-        self._histories[run_id] = len(steps), history
+                prefix = await publish_prefix(ordinal, prefix.selection, draw.token)
+        self._histories[run_id] = len(steps), state.history
         return ordinal, selection, probability, prepared
 
-    async def _draw(
-        self, prepared: PreparedRecipeDecision, history: CausalCache | None, unsettled: tuple[RecipeStep, ...],
-        key: int | mx.array, prefix: tuple[int, tuple[int, ...]] | None, work: int,
-    ) -> _Draw:
-        task = _Request(prepared, history, unsettled, key, prefix, work, perf_counter(),
-                        asyncio.get_running_loop().create_future())
+    async def _draw(self, inputs: _RootInputs | _PrefixInputs, key: int | mx.array, work: int) -> _Draw:
+        task = _Request(inputs, key, work, perf_counter(), asyncio.get_running_loop().create_future())
         self._ready.put_nowait(task)
         return await task.result
 
@@ -184,15 +179,16 @@ class RecipeActor:
 
     def _sample(self, batch: Sequence[_Request]) -> list[_Draw]:
         roots = []
-        prefixes = []
+        prefixes: list[tuple[int, mx.array, RecipePrefixRequest]] = []
         for index, item in enumerate(batch):
             key = mx.random.key(item.key) if isinstance(item.key, int) else item.key
             next_key, draw = mx.random.split(key)
-            if item.prefix is None:
-                roots.append((index, item, next_key, draw))
+            inputs = item.inputs
+            if isinstance(inputs, _RootInputs):
+                roots.append((index, inputs, next_key, draw))
             else:
-                ordinal, picks = item.prefix
-                prefixes.append((index, next_key, (item.prepared, item.history, ordinal, picks, draw)))
+                prefix = inputs.prefix
+                prefixes.append((index, next_key, (inputs.state, inputs.ordinal, prefix.selection, prefix.legal, draw)))
         results: dict[int, _Draw] = {}
         if roots:
             histories = self.model.advance_histories(
@@ -200,12 +196,12 @@ class RecipeActor:
             )
             decisions = self.model.decisions(tuple(item.prepared for _, item, _, _ in roots), histories)
             root_samples = self.model.sample_roots(decisions, tuple(draw for _, _, _, draw in roots))
-            for (index, _, next_key, _), sample, history in zip(roots, root_samples, histories, strict=True):
-                results[index] = _Draw(sample.command_ordinal, sample.logp.item(), next_key, history)
+            for (index, _, next_key, _), sample, state in zip(roots, root_samples, decisions, strict=True):
+                results[index] = _Draw(sample.command_ordinal, sample.logp.item(), next_key, state)
         if prefixes:
             prefix_samples = self.model.sample_prefixes(tuple(request for _, _, request in prefixes))
             for (index, next_key, request), (token, logp) in zip(prefixes, prefix_samples, strict=True):
-                results[index] = _Draw(token, logp.item(), next_key, request[1])
+                results[index] = _Draw(token, logp.item(), next_key, request[0])
         return [results[index] for index in range(len(batch))]
 
     async def _dispatch(self) -> None:

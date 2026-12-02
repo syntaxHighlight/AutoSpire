@@ -31,6 +31,23 @@ def test_history_peak_covers_many_pooling_queries_over_short_records() -> None:
     assert peak >= memory.history_resident_bytes(episodes, longest) + 2 * query_bytes
 
 
+def test_successor_readout_budget_covers_ragged_fp32_attention() -> None:
+    memory = RecipeTrainingMemory(active_bytes=0, gradient_bytes=0, width=1024, heads=16, scene_layers=1,
+                                  scene_hidden=64, scene_compute_bytes=2, history_slots=1, history_layers=1,
+                                  history_hidden=1, successor_layers=1)
+    shapes = tuple(RecipeDecisionWork(0, 0, rows, rows * rows, 0, successor_rows=rows,
+                                      successor_pairs=rows * rows, successor_readout_rows=1)
+                   for rows in (6,) * 79 + (1024,))
+    batches = memory.plan_scenes(shapes, resident_bytes=0, budget_bytes=640 << 20)
+    assert batches is not None and len(batches) > 1
+    start = 0
+    for batch in batches:
+        longest = max(shape.successor_rows for shape in shapes[start:batch.stop])
+        padded_kv_bytes = 2 * 4 * (batch.stop - start) * longest * memory.width
+        assert batch.peak_bytes >= padded_kv_bytes
+        start = batch.stop
+
+
 @pytest.mark.parametrize(("budget_mib", "feasible"), [(140, False), (420, True), (2048, True)])
 def test_scene_planning_prunes_only_cuts_that_cannot_be_optimal(budget_mib: int, feasible: bool) -> None:
     random = Random(20261130)
@@ -53,3 +70,20 @@ def test_scene_planning_prunes_only_cuts_that_cannot_be_optimal(budget_mib: int,
     expected = plan_batches(exhaustive, budget)
     assert (expected is not None) == feasible
     assert memory.plan_scenes(shapes, resident_bytes=resident, budget_bytes=budget) == expected
+
+
+def test_critic_planning_matches_contiguous_optimum_under_its_own_memory_budget() -> None:
+    random = Random(20261202)
+    lengths = (92, 340, *(random.randrange(80, 250) for _ in range(180)))
+    memory = RecipeTrainingMemory(active_bytes=0, gradient_bytes=1 << 20, width=32, heads=4, scene_layers=2,
+                                  scene_hidden=64, scene_compute_bytes=2, history_slots=2, history_layers=1,
+                                  history_hidden=64, critic_width=32, critic_heads=4, critic_layers=2,
+                                  critic_feed_forward=64, critic_readout=64)
+    resident = 32 << 20
+    for budget in (96 << 20, 210 << 20, 4096 << 20):
+        exhaustive = tuple(tuple(memory.critic(stop, stop - start, max(lengths[start:stop]), sum(lengths[start:stop]),
+                                               resident) for stop in range(start + 1, len(lengths) + 1))
+                           for start in range(len(lengths)))
+        expected = plan_batches(exhaustive, budget)
+        actual = memory.plan_critic(lengths, resident_bytes=resident, budget_bytes=budget)
+        assert actual == expected

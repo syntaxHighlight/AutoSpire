@@ -12,9 +12,11 @@ from autospire.critic_inputs import CriticInputs
 from autospire.identity import canonical_json, content_id, digest_bytes
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.mlx_model.recipe_steps import (
+    RecipeChoiceToken,
     RecipeSelection,
     RecipeStep,
-    _selected_steps,
+    ScoredChoicePrefix,
+    bind_choice_prefixes,
 )
 from autospire.publication import NativeMilestones
 from autospire.recipes import DecisionRecipes, RecipeVocabulary
@@ -94,7 +96,9 @@ def _rows(manifest: JSONObject) -> Iterator[JSONObject]:
             yield json_object(episode, "archive episode")
 
 
-def _accepted(decision: DecisionRecipes, command: JSONObject, witness: NativeArchiveAction) -> tuple[int, RecipeSelection]:
+def _accepted(
+    decision: DecisionRecipes, command: JSONObject, witness: NativeArchiveAction,
+) -> tuple[int, RecipeSelection, tuple[ScoredChoicePrefix, ...]]:
     routes = decision.routes
     assert routes is not None
     ordinal = command.get("route")
@@ -105,15 +109,29 @@ def _accepted(decision: DecisionRecipes, command: JSONObject, witness: NativeArc
     if selection is not None and (not isinstance(selection, list) or any(type(pick) is not int for pick in selection)):
         raise NativePublicArchiveError("Invalid archived recipe selection")
     picks = tuple(pick for pick in selection if type(pick) is int) if isinstance(selection, list) else None
-    if choice is None:
-        if picks is not None:
-            raise NativePublicArchiveError("Finite recipe route has unexpected selection")
-    else:
-        for _ in _selected_steps(choice, picks):
-            pass
     if (witness.revision != decision.revision or witness.ordinal != ordinal or witness.selection != picks):
         raise NativePublicArchiveError("Archived behavior differs from the action accepted by the native engine")
-    return ordinal, picks
+    domains = command.get("choice_domains")
+    if choice is None or command.get("behavior_logp") is None:
+        if domains != [] or (choice is None and picks is not None):
+            raise NativePublicArchiveError("Archived action has unexpected choice evidence")
+        return ordinal, picks, ()
+    if not isinstance(domains, list):
+        raise NativePublicArchiveError("Archived choice domains must be an ordered list")
+    published: list[tuple[RecipeChoiceToken, ...]] = []
+    for domain in domains:
+        if not isinstance(domain, list):
+            raise NativePublicArchiveError("Archived choice domain must be an ordered list")
+        tokens: list[RecipeChoiceToken] = []
+        for token in domain:
+            if token == "cancel" or token == "submit" or type(token) is int and 0 <= token < len(choice.rows):
+                tokens.append(token)
+            else:
+                raise NativePublicArchiveError("Archived choice domain contains an invalid action")
+        if len(set(tokens)) != len(tokens):
+            raise NativePublicArchiveError("Archived choice domain repeats a legal action")
+        published.append(tuple(tokens))
+    return ordinal, picks, bind_choice_prefixes(picks, published)
 
 
 def _prefix(
@@ -196,7 +214,7 @@ def _prefix(
                     or record.get("automatic_index") != automatic_index or record.get("completed") is not receipt.completed):
                 raise NativePublicArchiveError("Archived action does not bind the confirmed execution boundary")
             sequence = entry_sequence
-            route, picks = _accepted(ledger.current, record, witness)
+            route, picks, choice_prefixes = _accepted(ledger.current, record, witness)
             probability = record.get("behavior_logp")
             sample: RecipeSample | None = None
             if ledger.forced is None:
@@ -216,7 +234,7 @@ def _prefix(
                     )
             elif (route, picks) != ledger.forced or probability is not None:
                 raise NativePublicArchiveError("Archived forced action disagrees with its native route")
-            ledger.commit(after, receipt, proof, sample, sequence, automatic_index)
+            ledger.commit(after, receipt, proof, sample, sequence, automatic_index, choice_prefixes=choice_prefixes)
     if (ledger is None or next(records, None) is not None
             or stop == "terminal" and (interrupted or ledger.outcome is None)
             or row.get("last_verified_native_step") != {"revision": ledger.count, "native_revision": ledger.current.revision}):

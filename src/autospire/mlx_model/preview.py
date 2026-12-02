@@ -1,16 +1,41 @@
 """Describe the configured architecture for Netron's native graph viewer."""
 
 import json
+from os import fstat
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from autospire.config import (
     ModelConfig,
     default_feed_forward_width,
-    readout_hidden_widths,
     scene_feed_forward_width,
 )
-from autospire.json_types import JSONObject, JSONValue
+from autospire.json_types import JSONObject, JSONValue, json_object, load_json
+
+from .preview_parameters import parameter_breakdown
+
+
+def preview_vocabulary_sizes(checkpoint: Path, *, include_critic: bool) -> tuple[int, int]:
+    """Read the two vocabulary dimensions without loading tensors or MLX."""
+    weights = checkpoint / "model.safetensors"
+    with weights.open("rb") as stream:
+        prefix = stream.read(8)
+        size = int.from_bytes(prefix, "little")
+        if len(prefix) != 8 or not 2 <= size <= min(100_000_000, fstat(stream.fileno()).st_size - 8):
+            raise ValueError(f"Invalid Safetensors header in {weights}")
+        header = json_object(load_json(stream.read(size)), str(weights))
+
+    def rows(name: str, *, minimum: int) -> int:
+        tensor = json_object(header.get(name), name)
+        shape = tensor.get("shape")
+        if not isinstance(shape, list) or len(shape) != 2:
+            raise ValueError(f"Invalid embedding shape for {name} in {weights}")
+        count, width = shape
+        if type(count) is not int or count < minimum or type(width) is not int or width < 1:
+            raise ValueError(f"Invalid embedding shape for {name} in {weights}")
+        return count
+
+    return rows("entities.embedding.weight", minimum=1), rows("critic.enemy_move.weight", minimum=0) if include_critic else 0
 
 
 def _port(name: str) -> JSONObject:
@@ -29,86 +54,110 @@ def _readout(widths: tuple[int, ...]) -> str:
     return f"GELU MLP: {len(widths)} × {widths[0]}" if widths else "Linear"
 
 
-def render_model_preview(config: ModelConfig, title: str, *, training: bool) -> str:
+def render_model_preview(
+    config: ModelConfig, title: str, *, training: bool, vocabulary_sizes: tuple[int, int] | None = None,
+) -> str:
     width = config.width
     history_width = config.history_width or width
+    scene_hidden = scene_feed_forward_width(width, config.feed_forward_width)
+    vocabulary_size, critic_move_count = vocabulary_sizes or (0, 0)
+    counts = parameter_breakdown(config, training=training, vocabulary_size=vocabulary_size,
+                                 critic_move_count=critic_move_count)
+    total = sum(counts.values())
+    sizes = {key: {"parameter_count": f"{count:,}", "parameter_share": f"{count / total:.2%}"}
+             for key, count in counts.items()}
+    include_critic = training and config.critic is not None
+    if vocabulary_sizes is None:
+        sizes["embedding"]["unbound_parameters"] = f"{config.embedding_width or width} × entity vocabulary rows"
+        if include_critic:
+            sizes["critic"]["unbound_parameters"] = f"{width} × enemy move vocabulary rows"
+    metadata = [
+        {"name": "Trainable parameters" if vocabulary_sizes is not None else "Known trainable parameters",
+         "value": f"{total:,}"},
+        {"name": "Parameter share basis", "value": "Unique parameters in this view" if vocabulary_sizes is not None
+         else "Known unique parameters in this view. Bind vocabulary sizes for the full count."},
+    ]
+    if vocabulary_sizes is not None:
+        metadata.append({"name": "Entity vocabulary rows", "value": f"{vocabulary_size:,}"})
+        if include_critic:
+            metadata.append({"name": "Enemy move vocabulary rows", "value": f"{critic_move_count:,}"})
     scene_attributes: JSONObject = {
-        "weight_set": "scene", "layers": config.scene_layers, "width": width,
+        "weight_set": "scene", "width": width,
         "heads": config.heads, "head_width": width // config.heads,
-        "feed_forward_width": scene_feed_forward_width(width, config.feed_forward_width),
+        "feed_forward_width": scene_hidden,
         "activation": "SwiGLU", "normalization": "Pre-RMSNorm", "compute_precision": config.precision,
     }
-    scene_inputs = ("entity_tokens", "history_tokens")
     inputs = ["public_entity_recipes", "settled_history", "legal_action_routes"]
     outputs = ["action_scores", "choice_scores"]
     choice_source = "committed_action" if training else "action_scores"
     policy_attributes: JSONObject = {
-        "weight_set": "policy",
-        "readout": _readout(readout_hidden_widths(width, config.policy_head_hidden_width, config.policy_head_layers)),
-        "score": "One scalar per legal candidate",
-    }
-    marker_attributes: JSONObject = {
-        "weight_set": "selection_markers", "ordered": "Include pick positions",
-        "repeated": "Accumulate one marker per pick", "retain_selected_rows": True,
+        "readout": "Dot products with legal operation and typed operand keys",
+        "operand_slots": "Source roles use the source slot. Other operand roles use the target slot.",
     }
     nodes: list[JSONValue] = [
         _node("Public entities", "Entity Embedding", ("public_entity_recipes",), "entity_tokens",
               embedding_width=config.embedding_width or width, output_width=width,
               compute_precision=config.embedding_precision or config.precision,
-              normalization=config.embedding_normalization),
+              normalization=config.embedding_normalization, **sizes["embedding"]),
+        _node("Public relation messages", "Relation Encoding", ("entity_tokens", "public_entity_recipes"), "entity_keys",
+              **sizes["relations"]),
         _node("Settled decision history", "MinGRU", ("settled_history",), "history_tokens",
               layers=config.history_layers, width=history_width,
               pooling_heads=config.history_heads or config.heads,
               pooling_feed_forward_width=config.history_feed_forward_width or default_feed_forward_width(history_width),
-              output_slots=config.history_slots, output_width=width),
-        _node("Public scene", "Scene Transformer", scene_inputs, "public_scene", **scene_attributes),
-        _node("Action route scoring", "Policy Head", ("public_scene", "legal_action_routes"),
-              "action_scores", **policy_attributes),
-        _node("Choice prefix", "Choice Prompt", (choice_source, "legal_action_routes"), "choice_prefix",
-              source="Replay the recorded action" if training else "Republish the scene after each selection",
-              prompt_fields="Operation, picked count and choice bounds"),
-        _node("Mark picked entities", "Selection Markers", ("entity_tokens", "choice_prefix"), "prefix_entities",
-              **marker_attributes),
-        _node("Scene at each scored choice prefix", "Scene Transformer",
-              ("prefix_entities", "history_tokens", "choice_prefix"), "choice_scene", **scene_attributes),
-        _node("Next choice scoring", "Policy Head", ("choice_scene", "choice_prefix"), "choice_scores",
-              **policy_attributes),
+              output_slots=config.history_slots, output_width=width, **sizes["history"]),
+        _node("Action slots", "Learned Tokens", (), "action_slots", slots=["operation", "source", "target"],
+              **sizes["action_slots"]),
+        _node("Public scene", "Scene Transformer", ("entity_keys", "history_tokens", "action_slots"),
+              "actor_residual", schedule=config.actor_scene_layers, layers=config.scene_layers,
+              distinct_blocks=len(set(config.actor_scene_layers)), **scene_attributes, **sizes["actor_scene"]),
+        _node("Action route scoring", "Dot Product", ("actor_residual", "entity_keys", "legal_action_routes"),
+              "action_scores", **policy_attributes, **sizes["action_scoring"]),
+        _node("Choice prefix", "Choice Controls", (choice_source, "legal_action_routes"), "choice_prefix",
+              source="Replay the recorded action" if training else "Previously sampled choices",
+              context="Operation, choice bounds and picked candidate history"),
+        _node("Next choice scoring", "Dot Product", ("actor_residual", "entity_keys", "choice_prefix"), "choice_scores",
+              readout="Condition the slots on the prefix and score legal next choices"),
     ]
     if training:
         inputs.append("committed_action")
         outputs.append("predicted_entity_rows")
         nodes.extend((
-            _node("Mark final selections", "Selection Markers", ("entity_tokens", "committed_action"),
-                  "action_entities", **marker_attributes),
-            _node("Action-conditioned scene", "Scene Transformer", ("action_entities", "history_tokens", "committed_action"),
-                  "conditioned_scene", **scene_attributes),
-            _node("Successor entity prediction", "Successor Head", ("conditioned_scene",), "predicted_entity_rows",
-                  readout=_readout(readout_hidden_widths(
-                      width, config.successor_head_hidden_width, config.successor_head_layers,
-                  )), output_width=width),
+            _node("Append committed action", "Action Tokens", ("actor_residual", "entity_keys", "committed_action"),
+                  "augmented_scene", tokens="Operation, typed operands, choice completion and selected entities"),
+            _node("Action-conditioned scene", "Scene Transformer", ("augmented_scene",), "conditioned_scene",
+                  schedule=config.successor_scene_layers, layers=len(config.successor_scene_layers),
+                  blocks_reused_from_actor="".join(dict.fromkeys(letter for letter in config.successor_scene_layers
+                                                                 if letter in config.actor_scene_layers)),
+                  **scene_attributes, **sizes["successor_scene"]),
+            _node("Successor entity prediction", "Entity Rows", ("conditioned_scene",), "predicted_entity_rows",
+                  readout="Read supervised entity rows directly", output_width=width),
         ))
         if (critic := config.critic) is not None:
             inputs.append("privileged_columns")
             outputs.append("remaining_progress")
             critic_attributes: JSONObject = {
-                "width": critic.width, "compute_precision": "float32",
-                "readout": _readout((critic.readout_hidden_width or critic.hidden_width,) * critic.readout_layers),
+                "weight_set": "critic", "width": width,
+                "query": "Learned value token",
+                "readout": _readout((critic.readout_hidden_width or scene_hidden,) * critic.readout_layers),
+                **sizes["critic"],
             }
             if critic.layers:
                 critic_attributes.update(
-                    layers=critic.layers, heads=critic.heads,
-                    feed_forward_width=critic.transformer_feed_forward_width or critic.hidden_width,
+                    layers=critic.layers, heads=config.heads, feed_forward_width=scene_hidden,
+                    compute_precision=config.precision, readout_layer_precision="float32",
                     activation="SwiGLU", normalization="Pre-RMSNorm",
                 )
             nodes.append(_node(
                 "Privileged value estimation", "Critic Transformer" if critic.layers else "Critic Masked Pooling",
-                ("public_scene", "privileged_columns"), "remaining_progress", **critic_attributes,
+                ("entity_tokens", "history_tokens", "privileged_columns"), "remaining_progress", **critic_attributes,
             ))
 
     # Netron detects native messages by the signature at the start of the file.
     document: JSONObject = {
         "signature": "netron:autospire", "format": "AutoSpire Architecture", "producer": "AutoSpire",
         "description": f"{title} ({'training' if training else 'sampling'})",
+        "metadata": metadata,
         "modules": [{"inputs": [_port(name) for name in inputs],
                      "outputs": [_port(name) for name in outputs], "nodes": nodes}],
     }

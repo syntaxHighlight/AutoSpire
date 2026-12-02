@@ -30,7 +30,7 @@ def _model(*, precision: str = "float32") -> ScenePolicy:
     vocabulary = EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "a" * 64)
     config = ModelConfig.from_json({
         "width": 16, "heads": 2, "historySlots": 2, "historyLayers": 1,
-        "sceneLayers": 1, "precision": precision,
+        "sceneLayers": "A | A", "precision": precision,
     })
     return ScenePolicy(vocabulary, config)
 

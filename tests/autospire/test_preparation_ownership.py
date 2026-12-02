@@ -18,6 +18,7 @@ from autospire.actions import ActionRoot, ActionSpace, CompleteAction
 from autospire.config import CriticConfig, ModelConfig, read_config, real
 from autospire.critic_inputs import CriticInputs
 from autospire.engine.catalog import DefinitionCatalog, RuntimeIdentity
+from autospire.engine.session import RecipeChoicePrefix
 from autospire.json_types import JSONObject, JSONValue, json_object
 from autospire.mlx_model.history import CausalCache
 from autospire.mlx_model.inputs import EntityVocabulary, SceneRecords, known
@@ -28,6 +29,7 @@ from autospire.mlx_model.recipe_steps import (
     RecipeChoiceToken,
     RecipeStep,
     RecipeTargets,
+    bind_choice_prefixes,
 )
 from autospire.mlx_model.transitions import PolicyTrainingStep
 from autospire.publication import NativeMilestones
@@ -76,7 +78,7 @@ def _steps() -> tuple[PolicyTrainingStep, ...]:
 
 def _model() -> ScenePolicy:
     return ScenePolicy(EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "a" * 64),
-                       ModelConfig(16, 2, 2, 1, 1))
+                       ModelConfig(16, 2, 2, 1, "A | A"))
 
 
 def test_prepared_columns_can_serve_reference_and_auxiliary_subsets() -> None:
@@ -106,13 +108,13 @@ def _decision(vocabulary_id: str, table_size: int, revision: str, index: int) ->
     return DecisionRecipes.from_wire(frame, revision=revision, vocabulary_id=vocabulary_id, table_size=table_size)
 
 
-async def _unexpected_prefix(route: int, picks: tuple[int, ...]) -> tuple[int, ...]:
-    raise AssertionError(f"Finite fixture requested prefix {route}, {picks}")
+async def _unexpected_prefix(route: int, picks: tuple[int, ...], target: int | None) -> RecipeChoicePrefix:
+    raise AssertionError(f"Finite fixture requested prefix {route}, {picks}, {target}")
 
 
 @pytest.mark.metal
 def test_recipe_actor_keeps_history_owned_by_the_run_through_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
-    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, 1))
+    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | A"))
     mx.eval(model.parameters())
     opening, middle, current = (_decision("test", 8, f"r{i}", i) for i in range(3))
     first = RecipeStep(opening, 0, None, RecipeTargets((0,), middle.entities, (0,)))
@@ -170,7 +172,7 @@ def test_recipe_actor_keeps_history_owned_by_the_run_through_cancellation(monkey
 
 @pytest.mark.metal
 def test_recipe_actor_batches_choice_lanes_while_native_publication_waits(monkeypatch: pytest.MonkeyPatch) -> None:
-    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, 1))
+    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | A"))
     mx.eval(model.parameters())
     initial = _decision("test", 8, "start", 0)
     frame = wire.DecisionRecipes(
@@ -197,25 +199,39 @@ def test_recipe_actor_batches_choice_lanes_while_native_publication_waits(monkey
     async def exercise() -> None:
         waiting = asyncio.Event()
         publish = asyncio.Event()
-        observed: dict[str, list[tuple[int, ...]]] = {decision.revision: [] for decision in selections}
+        observed: dict[str, list[tuple[tuple[int, ...], int | None]]] = {decision.revision: [] for decision in selections}
 
         async def run_choice(decision: DecisionRecipes, actor: RecipeActor, seed: int) -> tuple[int, ...]:
-            async def publish_prefix(route: int, picks: tuple[int, ...]) -> tuple[int, ...]:
+            published: list[RecipeChoicePrefix] = []
+
+            async def publish_prefix(route: int, picks: tuple[int, ...], target: int | None) -> RecipeChoicePrefix:
                 assert route == 0
-                observed[decision.revision].append(picks)
-                if not picks:
+                observed[decision.revision].append((picks, target))
+                legal: tuple[RecipeChoiceToken, ...]
+                if target is None:
                     if all(observed.values()):
                         waiting.set()
                     await publish.wait()
-                return picks
+                    legal = (1,) if decision.revision == "first" else (0, 1)
+                else:
+                    picks = (*picks, target)
+                    legal = (1 - picks[0],) if len(picks) == 1 else ("submit",)
+                prefix = RecipeChoicePrefix(picks, legal)
+                published.append(prefix)
+                return prefix
 
             ordinal, picks, behavior, prepared = await actor(decision.revision, decision, (settled,), seed, publish_prefix)
             assert ordinal == 0 and picks in ((0, 1), (1, 0)) and prepared.decision is decision
+            if decision.revision == "first":
+                assert picks == (1, 0) and behavior == 0
             position, cache = actor._histories[decision.revision]
             assert position == 1 and cache is not None and cache.count == 1
-            expected = await actor.run(lambda: model.action_logp(model(decision, cache), ordinal, picks).item())
+            prefixes = bind_choice_prefixes(picks, [view.legal for view in published])
+            expected = await actor.run(lambda: model.action_logp(
+                model(decision, cache), ordinal, picks, choice_prefixes=prefixes,
+            ).item())
             assert behavior == pytest.approx(expected, abs=1e-6)
-            assert observed[decision.revision] == [(), picks[:1], picks]
+            assert observed[decision.revision] == [((), None), ((), picks[0]), (picks[:1], picks[1])]
             return picks
 
         async with RecipeActor(model, width=2, wait_seconds=0.02, work_limit=32) as actor, asyncio.TaskGroup() as tasks:
@@ -231,9 +247,10 @@ def test_recipe_actor_batches_choice_lanes_while_native_publication_waits(monkey
     asyncio.run(exercise())
     assert any(len(batch) == 2 for batch in scored)
     for decision in selections:
-        requests = [request for batch in scored for request in batch if request[0].decision is decision]
-        assert [len(picks) for _, _, _, picks, _ in requests] == [0, 1, 2]
-        assert all(request[1] is requests[0][1] for request in requests)
+        requests = [request for batch in scored for request in batch if request[0].prepared.decision is decision]
+        assert [len(picks) for _, _, picks, _, _ in requests] == [0, 1, 2]
+        assert all(request[0] is requests[0][0] for request in requests)
+        assert requests[0][3] == ((1,) if decision.revision == "first" else (0, 1))
 
 
 @pytest.mark.metal
@@ -258,9 +275,9 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
         fields.update(rounds=2, differenceWeight=0, learningRateSchedule="linear", warmupUpdates=2, decayUpdates=3)
     model_path = tmp_path / "model.json"
     training_path = tmp_path / "training.json"
-    critic = CriticConfig(width=16, layers=0, hidden_width=24) if scenario == "critic" else None
+    critic = CriticConfig(layers=0, readout_hidden_width=24) if scenario == "critic" else None
     model_config = ModelConfig(
-        16, 2, 2, 1, 1, feed_forward_width=40 if critic else None, critic=critic,
+        16, 2, 2, 1, "A | A", feed_forward_width=40 if critic else None, critic=critic,
     )
     model_path.write_text(json.dumps(model_config.to_json()))
     training_path.write_text(json.dumps(fields))
@@ -448,7 +465,7 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
             assert updated.metadata.model_configuration == model_config.to_json()
             assert updated.metadata.vocabulary["criticMoveVocabularyID"] == critic_move_id
             assert updated.metadata.vocabulary["criticMoveCount"] == 2
-            assert updated.weights["critic.enemy_move.weight"].shape == (2, critic.width)
+            assert updated.weights["critic.enemy_move.weight"].shape == (2, model_config.width)
             assert not mx.array_equal(
                 initial.weights["critic.readout.weight"], updated.weights["critic.readout.weight"],
             ).item()
@@ -484,7 +501,7 @@ def test_normal_recipe_update_skips_debug_audit_probes(monkeypatch: pytest.Monke
     def unexpected(*args: object, **kwargs: object) -> None:
         raise AssertionError("normal training called a diagnostic probe")
 
-    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, 1))
+    model = recipe_policy(8, ModelConfig(16, 2, 2, 1, "A | A"))
     optimizer = Adam(0.001)
     before = _decision("test", 8, "before", 0)
     after = _decision("test", 8, "after", 1)

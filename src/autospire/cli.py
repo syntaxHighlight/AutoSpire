@@ -115,6 +115,8 @@ def model_main(arguments: Sequence[str] | None = None) -> int:
     preview.add_argument("model", type=Path)
     preview.add_argument("--view", choices=("training", "sampling"), default="training", help="network path to export")
     preview.add_argument("--output", type=Path, help=".netron destination (default: .local/previews/<model>-<view>.netron)")
+    preview.add_argument("--vocabulary-from", type=Path, metavar="CHECKPOINT",
+                         help="use vocabulary dimensions from a checkpoint directory for exact parameter counts")
     preview.add_argument("--open", action="store_true", dest="open_browser", help="launch the local Netron viewer")
     train = commands.add_parser("train", help="train online with whole-run RLOO")
     train.add_argument("model", type=Path)
@@ -151,6 +153,7 @@ def model_main(arguments: Sequence[str] | None = None) -> int:
             from autospire.config import ModelConfig, read_config
             from autospire.mlx_model.preview import (
                 open_model_preview,
+                preview_vocabulary_sizes,
                 render_model_preview,
             )
 
@@ -159,8 +162,11 @@ def model_main(arguments: Sequence[str] | None = None) -> int:
                 raise ValueError("Preview output must differ from the model configuration")
             if output.suffix.lower() != ".netron":
                 raise ValueError("Preview output must have a .netron extension")
-            document = render_model_preview(ModelConfig.from_json(read_config(args.model)), args.model.name,
-                                            training=args.view == "training")
+            config = ModelConfig.from_json(read_config(args.model))
+            training = args.view == "training"
+            sizes = (preview_vocabulary_sizes(args.vocabulary_from, include_critic=training and config.critic is not None)
+                     if args.vocabulary_from is not None else None)
+            document = render_model_preview(config, args.model.name, training=training, vocabulary_sizes=sizes)
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_text(document, encoding="utf-8")
             print(output, flush=True)

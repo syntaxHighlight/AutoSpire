@@ -11,7 +11,7 @@ from protobuf import Oneof
 
 from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticInputs
-from autospire.engine.session import EngineOptions
+from autospire.engine.session import EngineOptions, EngineSession, RecipeChoicePrefix
 from autospire.identity import canonical_json, digest_bytes, is_content_id
 from autospire.json_types import json_object, load_json
 from autospire.mlx_model.inputs import EntityVocabulary
@@ -27,6 +27,7 @@ from autospire.rollouts.recipe_collection import (
     RecipePrefixPublisher,
     RecipeSample,
     _Ledger,
+    _play,
     _uniform_recipe,
 )
 from autospire.rollouts.recipe_replay import (
@@ -130,11 +131,44 @@ def test_cold_receipt_checks_selected_ordinals_on_same_legal_choice_route() -> N
     vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
     choice, = RecipeWireReply.read(wire.RecipeReply(successors=[frame])).bind(vocabulary)
     accepted = NativeArchiveAction("pick", 0, (0,))
-    assert _accepted(choice, {"route": 0, "selection": [0]}, accepted) == (0, (0,))
+    assert _accepted(choice, {
+        "route": 0, "selection": [0], "behavior_logp": -1.1,
+        "choice_domains": [["cancel", 0, 1], ["submit"]],
+    }, accepted) == (0, (0,), (((), ("cancel", 0, 1), 0), ((0,), ("submit",), "submit")))
     with pytest.raises(NativePublicArchiveError, match="action accepted by the native engine"):
         _accepted(choice, {"route": 0, "selection": [1]}, accepted)
     with pytest.raises(NativePublicArchiveError, match="action accepted by the native engine"):
         _accepted(choice, {"route": 0, "selection": None}, accepted)
+
+
+def test_collector_rejects_a_domain_from_another_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    frame = _frame("pick", commands=1)
+    assert frame.recipes is not None
+    frame.recipes.routes = wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
+        minimum=0, maximum=2, rows=[0, 1], ordered=True,
+    ))
+    frame.recipes.entities = wire.RecipeRows(row_count=2, offsets_u32=pack("<III", 0, 1, 2),
+                                             indices_u32=pack("<II", 0, 0))
+    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    decision, = RecipeWireReply.read(wire.RecipeReply(successors=[frame])).bind(vocabulary)
+    ledger = _Ledger(decision, archive=False)
+    session = object.__new__(EngineSession)
+
+    async def publish(*_args: object) -> tuple[RecipeChoicePrefix, None]:
+        return RecipeChoicePrefix((), ("submit", 0, 1)), None
+
+    async def choose(
+        _run: str, _decision: DecisionRecipes, _steps: Sequence[RecipeStep], _seed: int, publish_prefix: RecipePrefixPublisher,
+    ) -> RecipeSample:
+        await publish_prefix(0, (), None)
+        await publish_prefix(0, (), None)
+        return 0, (0,), -1.0
+
+    monkeypatch.setattr(EngineSession, "publish_recipe_prefix", publish)
+    monkeypatch.setattr(_Ledger, "trace", lambda *_: None)
+    result = asyncio.run(_play(session, ledger, vocabulary, "run", 1, choose, lambda _: 1))
+    assert result == ("policy_failure", "Policy selection disagrees with the published choice path")
+    assert ledger.current is decision
 
 
 @pytest.mark.native_engine

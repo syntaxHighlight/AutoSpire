@@ -9,10 +9,11 @@ import stat
 from base64 import b64encode
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import pairwise
 from math import isfinite
 from pathlib import Path
 from types import TracebackType
-from typing import Self
+from typing import TYPE_CHECKING, Self
 from uuid import uuid4
 
 from autospire import public_decision_pb as wire
@@ -35,6 +36,9 @@ from autospire.typed_publication import (
     TypedDecision,
     TypedPublicationError,
 )
+
+if TYPE_CHECKING:
+    from autospire.mlx_model.recipe_steps import RecipeChoiceToken
 
 GAME_BUILD = "24724944"
 ORIGINAL_GAME_SHA256 = "9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4"
@@ -272,6 +276,12 @@ class StartedRun(EffectiveStart):
 class StartedRecipeRun(EngineReply):
     effective: EffectiveStart
     reused: bool
+
+
+@dataclass(frozen=True, slots=True)
+class RecipeChoicePrefix:
+    selection: tuple[int, ...]
+    legal: tuple[RecipeChoiceToken, ...]
 
 
 class StartFailure(EngineError):
@@ -556,13 +566,16 @@ class EngineSession:
         return self._critic_move_vocabulary_id
 
     async def publish_recipe_prefix(
-        self, decision: DecisionRecipes, route: int, picks: tuple[int, ...],
-    ) -> tuple[tuple[int, ...], CommandTrace]:
-        """Bind a transport-only choice scene to the still-unsettled public recipe."""
-        reply = await self.send_reply({
+        self, decision: DecisionRecipes, route: int, picks: tuple[int, ...], target: int | None = None,
+    ) -> tuple[RecipeChoicePrefix, CommandTrace]:
+        """Read the legal successors after an optional add to the unsettled choice."""
+        command: JSONObject = {
             "cmd": "autospire_recipe_prefix", "revision": decision.revision,
             "recipe_route": route, "selection": list(picks),
-        })
+        }
+        if target is not None:
+            command["target"] = target
+        reply = await self.send_reply(command)
         frame = reply.body
         if not isinstance(frame, dict):
             raise EngineError("expected native recipe prefix publication")
@@ -572,15 +585,33 @@ class EngineSession:
                 or wire_integer(frame.get("recipe_route")) != route):
             raise EngineError("native recipe prefix names a different decision or route")
         published = _prefix_coordinates(frame.get("selection"))
-        if published != picks:
+        expected = picks if target is None else (*picks, target)
+        if published != expected:
             raise EngineError("native recipe prefix names a different selection")
         routes = decision.routes
-        assert routes is not None
+        if routes is None or not 0 <= route <= len(routes.actions):
+            raise EngineError("native recipe prefix has no decision route")
         choice = routes.actions[route].choice if route < len(routes.actions) else routes.choice
-        assert choice is not None
-        if _prefix_coordinates(frame.get("selected_rows")) != tuple(choice.rows[pick] for pick in published):
+        if choice is None:
+            raise EngineError("native recipe prefix names a route without a choice")
+        if (any(pick >= len(choice.rows) for pick in published)
+                or _prefix_coordinates(frame.get("selected_rows")) != tuple(choice.rows[pick] for pick in published)):
             raise EngineError("native recipe prefix selected rows disagree with the decision layout")
-        return published, reply.trace
+        additions = _prefix_coordinates(frame.get("legal_add_ordinals"))
+        if (additions and additions[-1] >= len(choice.rows)) or any(a >= b for a, b in pairwise(additions)):
+            raise EngineError("native recipe prefix published invalid add ordinals")
+        can_confirm, can_cancel = frame.get("can_confirm"), frame.get("can_cancel")
+        if not isinstance(can_confirm, bool) or not isinstance(can_cancel, bool):
+            raise EngineError("native recipe prefix published invalid completion flags")
+        legal: list[RecipeChoiceToken] = []
+        if can_cancel:
+            legal.append("cancel")
+        if can_confirm:
+            legal.append("submit")
+        legal.extend(additions)
+        if not legal:
+            raise EngineError("native recipe prefix published no legal successor")
+        return RecipeChoicePrefix(published, tuple(legal)), reply.trace
 
     async def send_recipe_action(
         self, revision: str, route: int, selection: Sequence[int] | None = None,

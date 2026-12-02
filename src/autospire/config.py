@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
+from re import fullmatch
 from typing import Literal, TypeGuard, cast
 
 from ruamel.yaml import YAML
@@ -16,7 +17,7 @@ type Precision = Literal["float32", "bfloat16"]
 type FieldProjection = Literal["dense", "gather"]
 type EmbeddingNormalization = Literal["none", "rmsnorm"]
 
-RECIPE_MODEL_ARCHITECTURE = "recipe-swiglu-rmsnorm-mingru-scene-prefix-v1"
+RECIPE_MODEL_ARCHITECTURE = "recipe-swiglu-rmsnorm-mingru-action-slots-v2"
 DEFAULT_TRAINING_MEMORY_BUDGET_MIB = 12_288
 MIN_ADAM_EPSILON = float.fromhex("0x1p-126")
 
@@ -32,9 +33,11 @@ def scene_feed_forward_width(width: int, requested: int | None) -> int:
     return tile * round(2 * default_feed_forward_width(width) / (3 * tile))
 
 
-def readout_hidden_widths(width: int, hidden_width: int | None, layers: int | None) -> tuple[int, ...]:
-    depth = int(hidden_width is not None) if layers is None else layers
-    return (width if hidden_width is None else hidden_width,) * depth
+def parse_scene_schedule(schedule: str) -> tuple[str, str]:
+    actor, _, successor = "".join(schedule.split()).partition("|")
+    if not fullmatch(r"[A-Z]+", actor) or not fullmatch(r"[A-Z]+", successor):
+        raise ValueError("sceneLayers must contain uppercase layer letters on both sides of one '|'")
+    return actor, successor
 
 
 def integer(fields: JSONObject, key: str, default: int | None = None, *, minimum: int = 1) -> int:
@@ -105,34 +108,21 @@ def read_config(path: Path) -> JSONObject:
 
 @dataclass(frozen=True, slots=True)
 class CriticConfig:
-    width: int = 64
-    heads: int = 2
     layers: int = 1
-    hidden_width: int = 128
-    transformer_feed_forward_width: int | None = None
     readout_hidden_width: int | None = None
     readout_layers: int = 1
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> CriticConfig:
         defaults = cls()
-        width = integer(fields, "width", defaults.width)
-        heads = integer(fields, "heads", defaults.heads)
-        layers = integer(fields, "layers", defaults.layers, minimum=0)
-        if width % heads:
-            raise ValueError("critic.heads must divide critic.width")
         return cls(
-            width, heads, layers, integer(fields, "hiddenWidth", defaults.hidden_width),
-            transformer_feed_forward_width=_optional_integer(fields, "transformerFeedForwardWidth"),
+            layers=integer(fields, "layers", defaults.layers, minimum=0),
             readout_hidden_width=_optional_integer(fields, "readoutHiddenWidth"),
             readout_layers=integer(fields, "readoutLayers", defaults.readout_layers, minimum=0),
         )
 
     def to_json(self) -> JSONObject:
-        result: JSONObject = {"width": self.width, "heads": self.heads, "layers": self.layers,
-                              "hiddenWidth": self.hidden_width}
-        if self.transformer_feed_forward_width is not None:
-            result["transformerFeedForwardWidth"] = self.transformer_feed_forward_width
+        result: JSONObject = {"layers": self.layers}
         if self.readout_hidden_width is not None:
             result["readoutHiddenWidth"] = self.readout_hidden_width
         if self.readout_layers != 1:
@@ -146,7 +136,7 @@ class ModelConfig:
     heads: int
     history_slots: int
     history_layers: int
-    scene_layers: int
+    scene_schedule: str
     precision: Precision = "float32"
     field_projection: FieldProjection = "dense"
     feed_forward_width: int | None = None
@@ -157,10 +147,18 @@ class ModelConfig:
     history_width: int | None = None
     history_heads: int | None = None
     history_feed_forward_width: int | None = None
-    policy_head_hidden_width: int | None = None
-    policy_head_layers: int | None = None
-    successor_head_hidden_width: int | None = None
-    successor_head_layers: int | None = None
+
+    @property
+    def scene_layers(self) -> int:
+        return len(self.actor_scene_layers)
+
+    @property
+    def actor_scene_layers(self) -> str:
+        return "".join(self.scene_schedule.partition("|")[0].split())
+
+    @property
+    def successor_scene_layers(self) -> str:
+        return "".join(self.scene_schedule.partition("|")[2].split())
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> ModelConfig:
@@ -187,9 +185,10 @@ class ModelConfig:
             raise ValueError("embeddingPrecision must be float32 or bfloat16")
         if embedding_normalization not in ("none", "rmsnorm"):
             raise ValueError("embeddingNormalization must be none or rmsnorm")
+        actor, successor = parse_scene_schedule(string(fields, "sceneLayers"))
         critic = fields.get("critic")
         return cls(
-            width, heads, history_slots, integer(fields, "historyLayers"), integer(fields, "sceneLayers"),
+            width, heads, history_slots, integer(fields, "historyLayers"), f"{actor} | {successor}",
             precision, field_projection,
             feed_forward_width=_optional_integer(fields, "feedForwardWidth"),
             critic=CriticConfig.from_json(json_object(critic, "critic")) if critic is not None else None,
@@ -197,16 +196,13 @@ class ModelConfig:
             embedding_precision=embedding_precision, embedding_normalization=embedding_normalization,
             history_width=history_width, history_heads=history_heads,
             history_feed_forward_width=_optional_integer(fields, "historyFeedForwardWidth"),
-            policy_head_hidden_width=_optional_integer(fields, "policyHeadHiddenWidth"),
-            policy_head_layers=_optional_integer(fields, "policyHeadLayers", minimum=0),
-            successor_head_hidden_width=_optional_integer(fields, "successorHeadHiddenWidth"),
-            successor_head_layers=_optional_integer(fields, "successorHeadLayers", minimum=0),
         )
 
     def to_json(self) -> JSONObject:
         result: JSONObject = {
             "width": self.width, "heads": self.heads, "historySlots": self.history_slots,
-            "historyLayers": self.history_layers, "sceneLayers": self.scene_layers, "precision": self.precision,
+            "historyLayers": self.history_layers, "sceneLayers": f"{self.actor_scene_layers} | {self.successor_scene_layers}",
+            "precision": self.precision,
         }
         if self.field_projection != "dense":
             result["fieldProjection"] = self.field_projection
@@ -215,8 +211,6 @@ class ModelConfig:
             "embeddingWidth": self.embedding_width, "embeddingPrecision": self.embedding_precision,
             "historyWidth": self.history_width, "historyHeads": self.history_heads,
             "historyFeedForwardWidth": self.history_feed_forward_width,
-            "policyHeadHiddenWidth": self.policy_head_hidden_width, "policyHeadLayers": self.policy_head_layers,
-            "successorHeadHiddenWidth": self.successor_head_hidden_width, "successorHeadLayers": self.successor_head_layers,
         }
         result.update({key: value for key, value in optional.items() if value is not None})
         if self.embedding_normalization != "none":
