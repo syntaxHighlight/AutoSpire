@@ -12,13 +12,13 @@ from mlx import nn
 from mlx.optimizers import MultiOptimizer, Optimizer
 from mlx.utils import tree_flatten, tree_map
 
-from autospire.batch_planning import BatchCandidate, plan_batches
 from autospire.config import integer, real, string
-from autospire.critic_credit import CriticCreditStep, critic_advantages
 from autospire.critic_inputs import CriticInputs
 from autospire.json_types import JSONObject
 from autospire.mlx_model.critic import critic_token_count
 from autospire.mlx_model.recipe_batching import RecipeDecisionWork, RecipeTrainingMemory
+from autospire.training.batch_planning import BatchCandidate, plan_batches
+from autospire.training.critic_credit import CriticCreditStep, critic_advantages
 
 _FLOAT32_MAX = float.fromhex("0x1.fffffep127")
 type _ParameterTree = dict[str, _ParameterNode]

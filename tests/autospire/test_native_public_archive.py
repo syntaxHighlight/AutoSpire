@@ -9,14 +9,14 @@ from protobuf import Oneof
 from protobuf.wkt import Struct
 
 from autospire import public_decision_pb as wire
-from autospire.engine import EngineOptions, EngineSession
-from autospire.native_archive import (
+from autospire.engine.session import EngineOptions, EngineSession
+from autospire.publication import Publication
+from autospire.rollouts.native_archive import (
     NativeArchiveAction,
     NativePublicArchiveError,
     iter_native_archive_packets,
     iter_native_public_archive,
 )
-from autospire.publication import Publication
 from autospire.typed_publication import TypedActionAdvance, TypedAdvance, TypedDecision
 
 _Family = wire.InstalledSceneEntityColumns.Family

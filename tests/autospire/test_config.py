@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -54,13 +55,16 @@ def test_retained_model_presets_round_trip(preset: str) -> None:
     assert model.to_json() == fields
 
 
-def test_commented_critic_presets_preserve_existing_default_training_settings() -> None:
+def test_critic_preset_keeps_the_same_training_identity_in_yaml_and_json(tmp_path: Path) -> None:
     model = ModelConfig.from_json(read_config(_CONFIGS / "models/scene-20m-mingru-critic.yaml"))
     assert model.critic is not None
-    stock = TrainingConfig.from_json(read_config(_CONFIGS / "training/rloo.json"))
-    yaml = TrainingConfig.from_json(read_config(_CONFIGS / "training/rloo-critic.yaml"))
-    assert yaml.optimizer_configuration() == stock.optimizer_configuration()
-    assert yaml.experiment_id(model) == stock.experiment_id(model)
+    fields = read_config(_CONFIGS / "training/rloo-critic.yaml")
+    yaml = TrainingConfig.from_json(fields)
+    path = tmp_path / "rloo-critic.json"
+    path.write_text(json.dumps(fields), encoding="utf-8")
+    equivalent = TrainingConfig.from_json(read_config(path))
+    assert yaml.optimizer_configuration() == equivalent.optimizer_configuration()
+    assert yaml.experiment_id(model) == equivalent.experiment_id(model)
 
 
 def test_model_config_round_trips_explicit_scene_and_critic_widths(tmp_path: Path) -> None:

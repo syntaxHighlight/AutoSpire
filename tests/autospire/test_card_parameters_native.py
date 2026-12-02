@@ -6,12 +6,12 @@ from pathlib import Path
 import pytest
 
 from autospire.actions import BoundActions, CompleteAction
-from autospire.engine import EngineOptions, EngineSession
+from autospire.engine.session import EngineOptions, EngineSession
+from autospire.engine.transport import EngineReply
 from autospire.json_types import JSONObject
 from autospire.mlx_model.inputs import SceneRecords
 from autospire.observation import project_sections
 from autospire.publication import Publication
-from autospire.transport import EngineReply
 from autospire.typed_publication import TypedDecision
 
 pytestmark = [

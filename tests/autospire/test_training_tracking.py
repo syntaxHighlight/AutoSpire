@@ -3,9 +3,9 @@ from threading import Event
 
 from pytest import CaptureFixture, MonkeyPatch
 
-from autospire import training_tracking
 from autospire.json_types import JSONObject
-from autospire.training_tracking import (
+from autospire.training import tracking as training_tracking
+from autospire.training.tracking import (
     TrainingTracking,
     _evaluation_metrics,
     _round_metrics,

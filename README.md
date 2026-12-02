@@ -3,7 +3,7 @@
 | 路径 | 内容 |
 |---|---|
 | [MLX／Metal 内核](src/kernels/) | 自研算子、Metal 源码和数值参考。 [数值检查](tests/kernels/) |
-| [Python 在线采集与训练](src/autospire/) | 运行 C# 引擎，采集原生轨迹并使用嵌入配方进行 MLX 训练。 [采集命令](docs/engine.md#在线策略与采集) |
+| [Python 在线采集与训练](src/autospire/) | [C# 引擎连接](src/autospire/engine/)、[轨迹采集与归档](src/autospire/rollouts/)、[在线训练与离线回放](src/autospire/training/)。 [采集命令](docs/engine.md#在线策略与采集) |
 | [STS2 CLI](vendor/sts2-cli/) | 定制 C# 源码与原生回归检查。 [构建与运行](docs/engine.md) |
 | [场景与动作 schema](specs/scene-action-schema-20261117/schema.md) | [首版训练观察及覆盖结论](issues/schema-017.md)、完整动作、执行回执及在线轨迹定义。 [类型声明](specs/scene-action-schema-20261117/schema.d.ts) · [领域术语](GLOSSARY.md) |
 | [实验结论](reports/rebuild-evidence.md) | 原生行为、失败反例和历史测量的适用范围。 |
@@ -19,17 +19,17 @@
 
 ## Python MLX 训练
 
-在仓库根目录运行。先构建 C# 引擎并准备本地 .NET 运行时。首次同步依赖需要 Rust 工具链来构建 `orjson`。下面的命令使用 MinGRU，每轮采集 3 个开局、每组 16 局。 [引擎准备](docs/engine.md#构建与执行)
+在仓库根目录运行。先构建 C# 引擎并准备本地 .NET 运行时。首次同步依赖需要 Rust 工具链来构建 `orjson`，uv 使用用户级默认缓存。下面的命令使用当前的 RLOO + Critic 配置。 [引擎准备](docs/engine.md#构建与执行)
 
 ```sh
 uv sync --locked
-uv run --project . --locked --extra preview autospire-model preview configs/models/scene-20m-mingru.yaml --open
+uv run --project . --locked --extra preview autospire-model preview configs/models/scene-20m-mingru-critic.yaml --open
 uv run --project . --locked autospire-model train \
-  configs/models/scene-20m-mingru.yaml configs/training/rloo-local-48.yaml \
-  .local/experiments/py-rloo-scene-prefix-3x16
+  configs/models/scene-20m-mingru-critic.yaml configs/training/rloo-critic.yaml \
+  py-rloo-critic-scene-prefix
 ```
 
-项目锁定 CPython 3.14.10t，训练使用 Apple Silicon 与 Metal。首次运行 RLOO 时使用独立实验目录，从新的优化器状态开始。用相同配置重跑同一 RLOO 实验可恢复最近完整检查点。
+项目锁定 CPython 3.14.10t，训练使用 Apple Silicon 与 Metal。示例写入 `.local/runs/train/py-rloo-critic-scene-prefix`。首次运行 RLOO 时使用独立实验目录，从新的优化器状态开始。用相同配置重跑同一 RLOO 实验可恢复最近完整检查点。 [运行目录](docs/engine.md#运行目录)
 
 [256 局配置](configs/training/rloo-local-256.yaml)每轮采集 16 个开局，使用最多 24 个 C# 引擎。Rich 终端显示轮次和进度，实验目录下的 `events.jsonl` 可供脚本读取，Trackio 0.28.0 在训练进程内默认写入 `.local/trackio` 下的 SQLite 数据库。 [训练配置和本地面板](docs/engine.md#整局-rloo-训练)
 
@@ -37,6 +37,6 @@ uv run --project . --locked autospire-model train \
 
 Swift 与 Python 的历史实测与数值审计见 [迁移验收记录](reports/python-mlx-migration-20261123.md)。
 
-旧实验的主要数字、测量口径和现行可用回放见 [本地实验结论与现行对照](reports/local-experiment-conclusions-20261201.md)。历史文档中的旧 `.local` 路径用于标识测量来源。
+旧实验的主要数字和测量口径见 [本地实验历史结论](reports/local-experiment-conclusions-20261201.md)。历史文档中的旧 `.local` 路径用于标识测量来源。
 
 Python 模型使用编译的 SwiGLU 场景主干、Metal 加权分段嵌入和融合 FP32 MinGRU。训练按 `trainingMemoryBudgetMiB` 解算历史批和场景批。常用配置给估算 MLX 活跃峰值预留 12 GiB，在约 16 GiB 的总内存目标下给主机数据、缓存和引擎留出 4 GiB。 [训练配置](docs/engine.md#整局-rloo-训练)

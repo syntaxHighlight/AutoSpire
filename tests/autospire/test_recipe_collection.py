@@ -10,24 +10,30 @@ import pytest
 from protobuf import Oneof
 
 from autospire import public_decision_pb as wire
-from autospire.critic_credit import CriticCreditStep
 from autospire.critic_inputs import CriticInputs
-from autospire.engine import EngineOptions
+from autospire.engine.session import EngineOptions
 from autospire.identity import canonical_json, digest_bytes, is_content_id
 from autospire.json_types import json_object, load_json
 from autospire.mlx_model.inputs import EntityVocabulary
 from autospire.mlx_model.recipe_steps import RecipeStep
-from autospire.native_archive import NativeArchiveAction, NativePublicArchiveError
-from autospire.recipe_collection import (
+from autospire.recipe_wire import RecipeWireReply
+from autospire.recipes import DecisionRecipes, RecipeError, RecipeVocabulary
+from autospire.rollouts.native_archive import (
+    NativeArchiveAction,
+    NativePublicArchiveError,
+)
+from autospire.rollouts.recipe_collection import (
     RecipeCollector,
     RecipePrefixPublisher,
     RecipeSample,
     _Ledger,
     _uniform_recipe,
 )
-from autospire.recipe_replay import load_recipe_archive_vocabulary, load_recipe_episode
-from autospire.recipe_wire import RecipeWireReply
-from autospire.recipes import DecisionRecipes, RecipeError, RecipeVocabulary
+from autospire.rollouts.recipe_replay import (
+    load_recipe_archive_vocabulary,
+    load_recipe_episode,
+)
+from autospire.training.critic_credit import CriticCreditStep
 
 
 def _frame(revision: str, *, commands: int, source: str | None = None, completed: bool | None = None) -> wire.RecipeSuccessor:
@@ -112,7 +118,7 @@ def test_critic_credit_uses_progress_before_each_sample_and_counts_forced_bounda
 
 
 def test_cold_receipt_checks_selected_ordinals_on_same_legal_choice_route() -> None:
-    from autospire.recipe_replay import _accepted
+    from autospire.rollouts.recipe_replay import _accepted
 
     frame = _frame("pick", commands=1)
     assert frame.recipes is not None
@@ -305,7 +311,7 @@ def test_native_recipe_round_retries_same_frozen_slot_after_policy_failure(tmp_p
 @pytest.mark.native_engine
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
 def test_native_recipe_budget_prefix_and_distinct_concurrent_seeds(tmp_path: Path) -> None:
-    from autospire.recipe_replay import load_recipe_prefix
+    from autospire.rollouts.recipe_replay import load_recipe_prefix
 
     async def run() -> None:
         options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
@@ -340,7 +346,7 @@ def test_native_recipe_budget_prefix_and_distinct_concurrent_seeds(tmp_path: Pat
 @pytest.mark.native_engine
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
 def test_native_recipe_archive_recovers_only_acknowledged_packets_after_ipc_loss(tmp_path: Path) -> None:
-    from autospire.recipe_replay import load_recipe_prefix
+    from autospire.rollouts.recipe_replay import load_recipe_prefix
 
     async def run() -> None:
         options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))

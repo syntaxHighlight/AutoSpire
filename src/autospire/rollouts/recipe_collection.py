@@ -12,22 +12,18 @@ from pathlib import Path
 from random import Random
 from time import perf_counter
 
-from . import public_decision_pb as wire
-from .collector import (
-    CollectionError,
-    LiveCollector,
-    _collection_output,
-    _identifier,
-    _milliseconds,
-    _write_json,
+from autospire import public_decision_pb as wire
+from autospire.critic_inputs import CriticInputs
+from autospire.engine.session import (
+    EngineOptions,
+    EngineSession,
+    parse_native_archive_seal,
 )
-from .critic_credit import CriticCreditStep
-from .critic_inputs import CriticInputs
-from .engine import EngineOptions, EngineSession, parse_native_archive_seal
-from .history import PolicyRequestResourceError, PolicyResourceError
-from .identity import canonical_json, digest_bytes
-from .json_types import JSONObject, JSONValue
-from .mlx_model.recipe_steps import (
+from autospire.engine.transport import CommandTrace, EngineError
+from autospire.history import PolicyRequestResourceError, PolicyResourceError
+from autospire.identity import canonical_json, digest_bytes
+from autospire.json_types import JSONObject, JSONValue
+from autospire.mlx_model.recipe_steps import (
     PreparedRecipeDecision,
     RecipeSelection,
     RecipeStep,
@@ -35,19 +31,27 @@ from .mlx_model.recipe_steps import (
     _successors,
     forced_recipe_action,
 )
-from .native_archive import recover_native_recipe_prefix
-from .publication import AdvanceStop, NativeMilestones
-from .qualification import (
+from autospire.publication import AdvanceStop, NativeMilestones
+from autospire.recipe_wire import RecipeContinuity, RecipeWireReply, RecipeWireSuccessor
+from autospire.recipes import DecisionRecipes, RecipeError, RecipeVocabulary
+from autospire.rng import NATIVE_RNG_IMPLEMENTATION
+from autospire.rollouts.collector import (
+    CollectionError,
+    LiveCollector,
+    _collection_output,
+    _identifier,
+    _milliseconds,
+    _write_json,
+)
+from autospire.rollouts.native_archive import recover_native_recipe_prefix
+from autospire.rollouts.qualification import (
     GrpoGroupPlan,
     GrpoSlot,
     GrpoSlotReport,
     online_policy_seed,
     qualified_scores,
 )
-from .recipe_wire import RecipeContinuity, RecipeWireReply, RecipeWireSuccessor
-from .recipes import DecisionRecipes, RecipeError, RecipeVocabulary
-from .rng import NATIVE_RNG_IMPLEMENTATION
-from .trajectory import (
+from autospire.rollouts.trajectory import (
     FRESH_PROCESS,
     REUSED_PROCESS,
     ArchiveOutcome,
@@ -57,7 +61,7 @@ from .trajectory import (
     native_progress_score,
     native_score,
 )
-from .transport import CommandTrace, EngineError
+from autospire.training.critic_credit import CriticCreditStep
 
 type RecipeSample = tuple[int, RecipeSelection, float] | tuple[int, RecipeSelection, float, PreparedRecipeDecision]
 type RecipePrefixPublisher = Callable[[int, tuple[int, ...]], Awaitable[tuple[int, ...]]]
@@ -779,7 +783,7 @@ async def collect_recipe_diagnostic(
     options: EngineOptions, *, output: Path, seeds: Sequence[str], lanes: int, decision_budget: int,
     debug_validation: bool = False,
 ) -> JSONObject:
-    from .mlx_model.inputs import EntityVocabulary
+    from autospire.mlx_model.inputs import EntityVocabulary
 
     if not seeds or any(not seed.strip() for seed in seeds) or decision_budget <= 0:
         raise CollectionError("Recipe collection needs seeds and a positive decision budget")

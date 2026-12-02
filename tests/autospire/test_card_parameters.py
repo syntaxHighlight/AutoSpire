@@ -3,11 +3,14 @@ import base64
 import pytest
 
 from autospire.actions import BoundActions, CompleteAction
-from autospire.card_parameters import ObservationProjectionError, read_card_columns
+from autospire.engine.card_parameters import (
+    ObservationProjectionError,
+    read_card_columns,
+)
+from autospire.engine.transport import decode_payload, encode_frame
 from autospire.json_types import JSONObject, JSONValue
 from autospire.observation import project_observation
 from autospire.publication import Publication
-from autospire.transport import decode_payload, encode_frame
 
 
 def _columns() -> JSONObject:

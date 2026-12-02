@@ -5,13 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from autospire.catalog import (
+from autospire.engine.catalog import (
     CatalogError,
     CatalogSources,
     RuntimeIdentity,
     build_definition_catalog,
 )
-from autospire.engine import EngineOptions, EnginePool
+from autospire.engine.session import EngineOptions, EnginePool
 from autospire.identity import digest_bytes
 
 _ROOT = Path(__file__).resolve().parents[2]

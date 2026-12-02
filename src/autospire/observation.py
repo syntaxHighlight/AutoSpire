@@ -13,13 +13,14 @@ from hashlib import sha256
 from math import isfinite
 from typing import TYPE_CHECKING
 
-from .card_parameters import (
+from autospire.engine.card_parameters import (
     CardParameter,
     ObservationProjectionError,
     exact_decimal,
     public_parameter,
     read_card_columns,
 )
+
 from .identity import canonical_json, content_id
 from .json_types import JSONObject, JSONValue
 from .structural_diff import utf16_key

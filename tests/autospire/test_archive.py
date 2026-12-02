@@ -12,20 +12,25 @@ from protobuf import Oneof
 
 from autospire import public_decision_pb as wire
 from autospire.actions import ActionSpace, CompleteAction
-from autospire.archive import ArchiveAssets, ArchiveReader, ArchiveWriter, project_snapshot
 from autospire.history import ArchiveContinuity, DecisionRef, DecisionSnapshot
 from autospire.identity import canonical_json, content_id, digest_bytes
 from autospire.json_types import JSONObject, JSONValue
-from autospire.native_archive import iter_native_public_archive
 from autospire.publication import AdvanceReceipt, NativeMilestones, Publication
-from autospire.qualification import (
+from autospire.rollouts.archive import (
+    ArchiveAssets,
+    ArchiveReader,
+    ArchiveWriter,
+    project_snapshot,
+)
+from autospire.rollouts.native_archive import iter_native_public_archive
+from autospire.rollouts.qualification import (
     BoundSlotResult,
     GrpoGroupPlan,
     qualified_scores,
     qualify_group,
     qualify_slot,
 )
-from autospire.trajectory import (
+from autospire.rollouts.trajectory import (
     ASSETS_FILENAME,
     CATALOG_FILENAME,
     FRESH_PROCESS,
@@ -40,7 +45,12 @@ from autospire.trajectory import (
     MemoryTrajectoryResult,
     VerifiedLiveRun,
 )
-from autospire.typed_publication import TypedActionAdvance, TypedAdvance, TypedDecision, _layout_digest
+from autospire.typed_publication import (
+    TypedActionAdvance,
+    TypedAdvance,
+    TypedDecision,
+    _layout_digest,
+)
 
 _ENGINE = "a" * 64
 _POLICY = "frozen-policy"

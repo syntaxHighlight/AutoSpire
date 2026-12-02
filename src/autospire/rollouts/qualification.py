@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 
 from autospire.identity import content_id
 from autospire.json_types import JSONObject, JSONValue
-from autospire.trajectory import (
+from autospire.rollouts.trajectory import (
     FRESH_PROCESS,
     GAME_BUILD,
     ArchiveOutcome,

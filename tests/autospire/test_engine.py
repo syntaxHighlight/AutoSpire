@@ -7,9 +7,15 @@ from pathlib import Path
 
 import pytest
 
-from autospire.engine import EngineOptions, EnginePool, StartedRun, StartFailure, _effective_start
+from autospire.engine.session import (
+    EngineOptions,
+    EnginePool,
+    StartedRun,
+    StartFailure,
+    _effective_start,
+)
+from autospire.engine.transport import CommandTrace, EngineError, EngineReply
 from autospire.json_types import JSONObject
-from autospire.transport import CommandTrace, EngineError, EngineReply
 
 _OPTIONS = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
 _TRACE = CommandTrace("start_run", 2, "error", 1, 1.0, 1.0, 1.0, None)

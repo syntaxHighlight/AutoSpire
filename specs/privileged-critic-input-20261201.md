@@ -6,7 +6,7 @@
 
 在动作提交前的稳定决策上，C# 用同一份原生状态生成公开配方与特权输入。每份特权输入绑定当前决策修订。训练采集会话在现有在线回执中接收特权输入。一个回执含多步强制结算时，只为即将交给策略的实质决策生成一份。开局后的首个实质决策适用同样规则。终局和指令失败走现有的结算与错误回执。
 
-模型配置启用 `critic` 后，在线训练以 `RecipeCollector(..., critic_inputs=True)` 采集。轨迹中的 `critic_inputs`、`critic_credit` 与 `steps` 逐项对应。检查点绑定招式词表 ID 和大小。价值头读取动作前的公开编码及同修订的特权列。策略和已结算历史读取公开配方，后继监督读取已确认的公开后态，评估和公开归档仍使用公开记录。 [采集器](../src/autospire/recipe_collection.py) · [配方输入边界](typed-decision-embedding-20261129.md#a1-配方和输入边界) · [线上与归档回执](../vendor/sts2-cli/src/Sts2Headless/Program.cs#L104)
+模型配置启用 `critic` 后，在线训练以 `RecipeCollector(..., critic_inputs=True)` 采集。轨迹中的 `critic_inputs`、`critic_credit` 与 `steps` 逐项对应。检查点绑定招式词表 ID 和大小。价值头读取动作前的公开编码及同修订的特权列。策略和已结算历史读取公开配方，后继监督读取已确认的公开后态，评估和公开归档仍使用公开记录。专用的 `record` 命令将特权数值列写入单独的本地文件，`replay` 以公开回执重建信用边界。 [采集器](../src/autospire/rollouts/recipe_collection.py) · [配方输入边界](typed-decision-embedding-20261129.md#a1-配方和输入边界) · [线上与归档回执](../vendor/sts2-cli/src/Sts2Headless/Program.cs#L104) · [录制与回放](../docs/engine.md#录制与回放)
 
 ## 2. C# 领域 schema
 
@@ -36,13 +36,13 @@
 
 ## 4. 价值训练与信用分配
 
-价值回归的目标是同一套原生分数的剩余增量，记作 `R - P(s)`。其中 `R` 是终局进度分，`P(s)` 是该决策前已确认的累计进度分，包含此前强制推进。价值输入经带掩码的 SwiGLU pre-RMSNorm Transformer 融合，零层配置采用掩码池化。价值损失同时训练价值头和共享场景编码器。更新前在同一冻结权重下计算用于策略的价值预测。 [融合头](../src/autospire/mlx_model/critic.py) · [更新目标](../src/autospire/rloo.py)
+价值回归的目标是同一套原生分数的剩余增量，记作 `R - P(s)`。其中 `R` 是终局进度分，`P(s)` 是该决策前已确认的累计进度分，包含此前强制推进。价值输入经带掩码的 SwiGLU pre-RMSNorm Transformer 融合，零层配置采用掩码池化。价值损失同时训练价值头和共享场景编码器。更新前在同一冻结权重下计算用于策略的价值预测。 [融合头](../src/autospire/mlx_model/critic.py) · [更新目标](../src/autospire/training/rloo.py)
 
 - 战斗内将同一场战斗的实质决策逐步展开。TD 残差为进度增量加下一前态价值、减当前前态价值。递推止于这场战斗的边界，接第一个后续实质决策的价值或终局零值。战斗序号随原生后继推进，强制跨战也会推进序号。
 - 战斗间按第一条局外决策聚合。起点为上一场战斗之后的第一个局外决策，终点为经过下一场战斗后的第一个局外决策或终局。如果连续两战之间只有强制推进，用后一战的第一个实质前态作为可用边界。每段局外决策共享一次粗时间尺度 GAE，开场与终局的局外尾段也计入。
 - 每个策略优势为原始留一优势，加上 `当前阶段的信用权重 × (局部 GAE − 开局价值残差)`。开局价值残差是终局分减去首个采样前态的累计分和价值。`combatCreditWeight` 和 `betweenCombatCreditWeight` 分别覆盖共享默认值 `criticCreditWeight`。`criticWarmupRounds` 的前 N 轮让两个阶段都使用原始留一策略优势，价值回归继续训练。
 
-只对有已知进度且所在组取得资格的轨迹使用价值和策略更新。未取得组资格但有真实后继的轨迹继续贡献后继监督。 [信用计算](../src/autospire/critic_credit.py) · [训练配置](../docs/engine.md#特权-critic)
+只对有已知进度且所在组取得资格的轨迹使用价值和策略更新。未取得组资格但有真实后继的轨迹继续贡献后继监督。 [信用计算](../src/autospire/training/critic_credit.py) · [训练配置](../docs/engine.md#特权-critic)
 
 ## 5. 验收和待核实事项
 

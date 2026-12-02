@@ -9,21 +9,21 @@ from threading import Event, get_ident
 
 import pytest
 
-from autospire import transport
-from autospire.json_types import JSONObject
-from autospire.transport import (
+from autospire.engine import transport
+from autospire.engine.transport import (
     EngineTransport,
     EngineTransportError,
     decode_payload,
     encode_frame,
 )
+from autospire.json_types import JSONObject
 
 _FAKE_ENGINE = """
 import json
 from pathlib import Path
 import sys
 import time
-from autospire.transport import decode_payload, encode_frame
+from autospire.engine.transport import decode_payload, encode_frame
 
 def send(frame):
     wire = encode_frame(frame)

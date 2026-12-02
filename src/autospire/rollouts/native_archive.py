@@ -9,10 +9,10 @@ from typing import BinaryIO, Never
 
 from protobuf.wkt import Struct
 
-from . import public_decision_pb as wire
-from .recipe_wire import RecipeWireReply
-from .transport import MAX_PAYLOAD_BYTES
-from .typed_publication import (
+from autospire import public_decision_pb as wire
+from autospire.engine.transport import MAX_PAYLOAD_BYTES
+from autospire.recipe_wire import RecipeWireReply
+from autospire.typed_publication import (
     PublicAssets,
     TypedActionAdvance,
     TypedAdvance,

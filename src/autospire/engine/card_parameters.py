@@ -6,8 +6,8 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from .json_types import JSONObject, JSONValue
-from .publication import wire_index
+from autospire.json_types import JSONObject, JSONValue
+from autospire.publication import wire_index
 
 
 class ObservationProjectionError(ValueError):

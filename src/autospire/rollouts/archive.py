@@ -21,7 +21,6 @@ from autospire.history import (
 )
 from autospire.identity import canonical_json, content_id, digest_bytes
 from autospire.json_types import JSONObject, JSONValue, load_json
-from autospire.native_archive import NativePublicArchiveError, NativePublicReply, iter_native_public_archive
 from autospire.observation import (
     ModelDeckProjection,
     project_disclosures,
@@ -37,7 +36,12 @@ from autospire.publication import (
     Publication,
     PublicationError,
 )
-from autospire.trajectory import (
+from autospire.rollouts.native_archive import (
+    NativePublicArchiveError,
+    NativePublicReply,
+    iter_native_public_archive,
+)
+from autospire.rollouts.trajectory import (
     ASSETS_FILENAME,
     CATALOG_FILENAME,
     FRESH_PROCESS,

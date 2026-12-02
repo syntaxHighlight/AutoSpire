@@ -2,7 +2,7 @@
 
 ## 当前 Python 引擎协议
 
-Python 的 `EngineSession` 固定通过 `--protobuf --public-decisions` 启动 C#。stdin 命令仍为 `google.protobuf.Struct`；stdout 每帧为 `PublicReply`。两向均使用「无符号 varint32 字节长度 + 消息体」，单帧消息体上限 64 MiB。stderr 独立输出命令计时和诊断。Python 不探测或自动退回旧回复格式。[会话](../../src/autospire/engine.py) · [领域消息](../../vendor/sts2-cli/src/Sts2Headless/Protocol/public_decision.proto) · [消费端](../../src/autospire/typed_publication.py)
+Python 的 `EngineSession` 固定通过 `--protobuf --public-decisions` 启动 C#。stdin 命令仍为 `google.protobuf.Struct`；stdout 每帧为 `PublicReply`。两向均使用「无符号 varint32 字节长度 + 消息体」，单帧消息体上限 64 MiB。stderr 独立输出命令计时和诊断。Python 不探测或自动退回旧回复格式。[会话](../../src/autospire/engine/session.py) · [领域消息](../../vendor/sts2-cli/src/Sts2Headless/Protocol/public_decision.proto) · [消费端](../../src/autospire/typed_publication.py)
 
 `PublicReply.body` 区分 `control`、`decision`、`advance` 和 `action_advance`。ready、catalog、preflight、命令错误及清理回执属于控制面，封装现行 Struct；决策、合法域、场景和有序执行证据使用命名领域消息。`action_advance` 分别保留显式动作的可信后继及自动推进结果或失败；续行步骤在提交前完成领域转换，后续失败仍返回已经确认的前缀。[发布器](../../vendor/sts2-cli/src/Sts2Headless/Runtime/PublicDecisionPublisher.cs) · [续行](../../vendor/sts2-cli/src/Sts2Headless/AutoSpireAutomaticAdvance.cs)
 
@@ -31,9 +31,9 @@ protoc -I "$protocol" -I "$autospire_protobuf_include" \
 
 C# 发布的类型化列承载公开实体事实，Python 为当前词表组装模型字段。静态目录和不可变列块首次随内容 ID 发布，变化只重发受影响的块。Python 在接收边界校验内容、类型、布局和引用。在线输入、已结算轨迹和训练计划借用只读缓冲。诊断观察按需从同一份公开事实还原。决策、关系端点、合法域和执行回执各自沿用其语义身份。 [性能契约](../online-training-performance-20261126.md#b2-c-全量公开实体数值列)
 
-配方传输已接通独立会话和实机策略实验。安装词表后，配方专用回复给出嵌入索引、可选系数、行偏移、关系、合法路由及结算前缀。复用只绑定上一条已确认修订，按行和静态地图关系借用只读缓冲。正式 GRPO 切换按配方规格的端到端验收执行。 [配方规格](../typed-decision-embedding-20261129.md) · [Python 会话](../../src/autospire/engine.py)
+配方传输已接通独立会话和实机策略实验。安装词表后，配方专用回复给出嵌入索引、可选系数、行偏移、关系、合法路由及结算前缀。复用只绑定上一条已确认修订，按行和静态地图关系借用只读缓冲。正式 GRPO 切换按配方规格的端到端验收执行。 [配方规格](../typed-decision-embedding-20261129.md) · [Python 会话](../../src/autospire/engine/session.py)
 
-显式采集在原生进程写 `*.public.pb`。Python 伴随记录保存动作、行为概率、修订及封存证明。原生封存以字节数、帧数和摘要绑定同一局的有序前缀，宿主同时核对最后提交修订。冷读从原生帧重建公开观察和执行证据。纯配方会话亦可显式写独立公开归档。 [原生归档](../../vendor/sts2-cli/src/Sts2Headless/Runtime/NativePublicArchive.cs) · [冷读](../../src/autospire/archive.py)
+显式采集在原生进程写 `*.public.pb`。Python 伴随记录保存动作、行为概率、修订及封存证明。原生封存以字节数、帧数和摘要绑定同一局的有序前缀，宿主同时核对最后提交修订。冷读从原生帧重建公开观察和执行证据。纯配方会话亦可显式写独立公开归档。 [原生归档](../../vendor/sts2-cli/src/Sts2Headless/Runtime/NativePublicArchive.cs) · [冷读](../../src/autospire/rollouts/archive.py)
 
 ## 独立诊断通道
 

@@ -9,8 +9,12 @@ from threading import Barrier
 
 import pytest
 
-from autospire import checkpoint, config
-from autospire.checkpoint import (
+from autospire import config
+from autospire.config import ModelConfig, TrainingConfig, read_config
+from autospire.identity import content_id
+from autospire.json_types import JSONObject, JSONValue, json_object
+from autospire.training import checkpoint
+from autospire.training.checkpoint import (
     CheckpointError,
     CheckpointExistsError,
     CheckpointMetadata,
@@ -22,9 +26,6 @@ from autospire.checkpoint import (
     read_checkpoint_metadata,
     save_checkpoint,
 )
-from autospire.config import ModelConfig, TrainingConfig, read_config
-from autospire.identity import content_id
-from autospire.json_types import JSONObject, JSONValue, json_object
 
 CATALOG_ID = content_id("test-catalog", {"sample": 1})
 MODEL: JSONObject = {"width": 2, "precision": "float32"}

@@ -5,7 +5,7 @@ from random import Random
 
 import pytest
 
-from autospire.batch_planning import BatchCandidate, plan_batches
+from autospire.training.batch_planning import BatchCandidate, plan_batches
 
 z3 = pytest.importorskip("z3")
 

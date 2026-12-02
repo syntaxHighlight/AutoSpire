@@ -12,9 +12,9 @@ from autospire.actions import (
     IncompleteActionDomain,
 )
 from autospire.combat_action_pb import CombatActionIr, CombatPicker
+from autospire.engine.transport import _read_struct
 from autospire.json_types import JSONValue
 from autospire.publication import Publication, PublicationError
-from autospire.transport import _read_struct
 from autospire.typed_publication import (
     PublicAssets,
     TypedDecision,

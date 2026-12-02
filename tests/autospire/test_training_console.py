@@ -4,7 +4,7 @@ import sys
 import pytest
 
 from autospire.json_types import JSONObject
-from autospire.training_console import TrainingConsole
+from autospire.training.console import TrainingConsole
 
 _START: JSONObject = {
     "type": "rloo_started", "rounds": 3, "completed_rounds": 1, "groups_per_round": 2,

@@ -15,16 +15,15 @@ from weakref import ReferenceType, ref
 
 import pytest
 
-import autospire.collector as collector_module
+import autospire.rollouts.collector as collector_module
 from autospire.actions import ActionRoot, ActionSpace, BoundActions, CompleteAction
-from autospire.collector import (
-    CollectionError,
-    CollectionResult,
-    LiveCollector,
-    StatelessPolicy,
-    collect_diagnostic,
+from autospire.engine.session import (
+    EffectiveStart,
+    EngineOptions,
+    RuntimeIdentity,
+    StartedRun,
 )
-from autospire.engine import EffectiveStart, EngineOptions, RuntimeIdentity, StartedRun
+from autospire.engine.transport import CommandTrace, EngineError, EngineReply
 from autospire.history import (
     ArchiveContinuity,
     DecisionRef,
@@ -37,13 +36,20 @@ from autospire.identity import content_id, digest_bytes
 from autospire.json_types import JSONObject
 from autospire.observation import ModelDeckProjection
 from autospire.publication import Publication
-from autospire.qualification import (
+from autospire.rollouts.collector import (
+    CollectionError,
+    CollectionResult,
+    LiveCollector,
+    StatelessPolicy,
+    collect_diagnostic,
+)
+from autospire.rollouts.qualification import (
     BoundSlotResult,
     GrpoGroupPlan,
     GrpoSlot,
     GrpoSlotReport,
 )
-from autospire.trajectory import (
+from autospire.rollouts.trajectory import (
     GAME_BUILD,
     ORIGINAL_GAME_SHA256,
     ArchiveScoreTarget,
@@ -51,7 +57,6 @@ from autospire.trajectory import (
     VerifiedLiveRun,
     _ValidatedTrajectory,
 )
-from autospire.transport import CommandTrace, EngineError, EngineReply
 
 _OPTIONS = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
 _ENGINE = "a" * 64

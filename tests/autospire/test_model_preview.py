@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from autospire import model_preview
 from autospire.cli import model_main
+from autospire.mlx_model import preview as model_preview
 
 
 def test_preview_resolves_the_network_without_importing_training(
@@ -19,7 +19,8 @@ def test_preview_resolves_the_network_without_importing_training(
         "critic: {width: 24, heads: 3, transformerFeedForwardWidth: 48, readoutLayers: 0}\n"
     )
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setitem(sys.modules, "autospire.training", None)
+    monkeypatch.setitem(sys.modules, "autospire.training.online", None)
+    monkeypatch.setitem(sys.modules, "autospire.training.replay", None)
     monkeypatch.setitem(sys.modules, "mlx.core", None)
     monkeypatch.setitem(sys.modules, "netron", None)
 

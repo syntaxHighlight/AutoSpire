@@ -1,14 +1,28 @@
 # 性能剖析
 
-从仓库根目录运行。在线阶段以 `rloo_round_committed`、轮次 `metrics.json` 和组 `summary.json` 对齐采集、准备、更新、检查点和批宽。正式吞吐使用正常 `train`。下面的工具会增加测量开销，用于定位具体阶段。固定输入优先复用少量已核验的回放。 [训练与回放入口](engine.md#整局-rloo-训练)
+从仓库根目录运行。在线阶段以 `rloo_round_committed`、轮次 `metrics.json` 和组 `summary.json` 对齐采集、准备、更新、检查点和批宽。固定输入优先复用少量已核验的回放。 [训练与回放入口](engine.md#整局-rloo-训练)
+
+## 在线 RLOO 吞吐
+
+`autospire-model profile` 用正式训练路径从新权重开始跑短测，支持带特权输入的 Critic。默认预热 1 轮、测量 3 轮。预热照常执行采集和更新。入口关闭周期评估和自适应并发，使用训练配置里的每轮局数和种子，输出目录须是新路径。
+
+```sh
+uv run --project . --locked autospire-model profile \
+  configs/models/scene-20m-mingru-critic.yaml configs/training/rloo-critic.yaml \
+  critic-concurrency-4 --rollout-concurrency 4
+```
+
+示例写入 `.local/runs/profile/critic-concurrency-4`。终端表格和目录下的 `profile.json` 都给出测量轮次、有效局数、参与策略损失的决策数、采集与更新耗时、检查点耗时和 MLX 活跃内存峰值。总吞吐按测量轮次的上述决策总数除以总墙钟时间。调并发时保持其余设置一致，并确保每轮局数足以用满待测并发。
+
+`--warmup-rounds` 和 `--measure-rounds` 可调整测量长度。若要测启用价值信用分配后的更新，预热轮数至少覆盖训练配置的 `criticWarmupRounds`。加 `--device-memory` 会同步设备，额外汇总更新阶段耗时。这种诊断模式会影响吞吐，应单独比较。
 
 ## Python 调用和线程
 
 VizTracer 随 uv 的可选 `profiling` 组安装。下面用 CPU 配置读取测试验证工具，输出可在本地 `vizviewer` 中查看。时间线记录函数墙钟跨度，包含该函数内的子调用和等待。比较函数时先按线程区分，避免叠加嵌套调用。环形缓冲满后只保留尾部事件。
 
 ```sh
-mkdir -p .local
-out="$(mktemp -d "$PWD/.local/profile-XXXXXXXX")"
+mkdir -p .local/runs/profile
+out="$(mktemp -d "$PWD/.local/runs/profile/python-XXXXXXXX")"
 uv run --project . --locked --group profiling viztracer \
   --tracer_entries 150000 --min_duration 15us \
   --ignore_c_function --ignore_multiprocess -o "$out/python.json" \
@@ -16,7 +30,7 @@ uv run --project . --locked --group profiling viztracer \
 uv run --project . --locked --group profiling vizviewer "$out/python.json"
 ```
 
-分析固定回放时，将采集命令中的 `-m pytest -- -q tests/autospire/test_config.py` 换成 `-- .venv/bin/autospire-model profile-rloo` 及固定回放参数。使用 `--include_files` 时需要包含入口的调用链，否则采集可能只留下线程元数据。 [VizTracer 并发文档](https://viztracer.readthedocs.io/en/latest/concurrency.html)
+分析固定回放时，将采集命令中的 `-m pytest -- -q tests/autospire/test_config.py` 换成 `-- .venv/bin/autospire-model replay <检查点> <录制目录>`。使用 `--include_files` 时需要包含入口的调用链，否则采集可能只留下线程元数据。 [录制与回放](engine.md#录制与回放) · [VizTracer 并发文档](https://viztracer.readthedocs.io/en/latest/concurrency.html)
 
 ## C# 引擎
 

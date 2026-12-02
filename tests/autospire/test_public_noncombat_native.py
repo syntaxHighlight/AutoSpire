@@ -12,13 +12,13 @@ import pytest
 
 from autospire import public_decision_pb as wire
 from autospire.actions import BoundActions, CompleteAction
-from autospire.catalog import (
+from autospire.engine.catalog import (
     CatalogSources,
     DefinitionCatalog,
     build_definition_catalog,
 )
-from autospire.collector import _native_outcome, _prepare
-from autospire.engine import EngineOptions, EngineSession
+from autospire.engine.session import EngineOptions, EngineSession
+from autospire.engine.transport import CommandTrace, EngineReply
 from autospire.history import (
     ActionSubmission,
     DecisionRef,
@@ -53,7 +53,7 @@ from autospire.publication import (
     _exact,
     as_object,
 )
-from autospire.transport import CommandTrace, EngineReply
+from autospire.rollouts.collector import _native_outcome, _prepare
 from autospire.typed_publication import TypedAdvance, TypedDecision
 
 

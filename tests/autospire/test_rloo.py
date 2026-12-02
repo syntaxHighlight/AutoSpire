@@ -8,12 +8,12 @@ from mlx import nn
 from mlx.optimizers import Adam, AdamW, MultiOptimizer, Muon
 from mlx.utils import tree_flatten, tree_map
 
-from autospire.critic_credit import CriticCreditStep
 from autospire.critic_inputs import CriticInputs
 from autospire.json_types import JSONObject
 from autospire.mlx_model.recipe_batching import RecipeDecisionWork, RecipeTrainingMemory
-from autospire.optimizing import make_optimizer, muon_parameter_names
-from autospire.rloo import (
+from autospire.training.critic_credit import CriticCreditStep
+from autospire.training.optimizing import make_optimizer, muon_parameter_names
+from autospire.training.rloo import (
     RLOOBehaviorAuditError,
     RLOODeviceProfile,
     RLOOError,

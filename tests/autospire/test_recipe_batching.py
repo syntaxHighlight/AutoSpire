@@ -2,8 +2,8 @@ from random import Random
 
 import pytest
 
-from autospire.batch_planning import plan_batches
 from autospire.mlx_model.recipe_batching import RecipeDecisionWork, RecipeTrainingMemory
+from autospire.training.batch_planning import plan_batches
 
 
 def test_mingru_history_estimate_scales_with_the_padded_gather() -> None:

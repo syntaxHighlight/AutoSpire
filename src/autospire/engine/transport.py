@@ -20,8 +20,8 @@ from weakref import WeakValueDictionary
 from protobuf import Oneof
 from protobuf.wkt import ListValue, NullValue, Struct, Value
 
-from .json_types import JSONObject, JSONValue
-from .typed_publication import (
+from autospire.json_types import JSONObject, JSONValue
+from autospire.typed_publication import (
     PublicAssets,
     ReplyBody,
     TypedPublicationError,

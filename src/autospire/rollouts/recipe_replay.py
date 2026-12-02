@@ -3,23 +3,33 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import isfinite
 from pathlib import Path
 
-from . import public_decision_pb as wire
-from .identity import canonical_json, content_id, digest_bytes
-from .json_types import JSONObject, JSONValue, json_object, load_json
-from .mlx_model.recipe_steps import RecipeSelection, RecipeStep, _selected_steps
-from .native_archive import (
+from autospire import public_decision_pb as wire
+from autospire.critic_inputs import CriticInputs
+from autospire.identity import canonical_json, content_id, digest_bytes
+from autospire.json_types import JSONObject, JSONValue, json_object, load_json
+from autospire.mlx_model.recipe_steps import (
+    RecipeSelection,
+    RecipeStep,
+    _selected_steps,
+)
+from autospire.publication import NativeMilestones
+from autospire.recipes import DecisionRecipes, RecipeVocabulary
+from autospire.rollouts.critic_replay import CriticReplay
+from autospire.rollouts.native_archive import (
     NativeArchiveAction,
     NativePublicArchiveError,
     iter_native_archive_packets,
 )
-from .publication import NativeMilestones
-from .recipe_collection import RecipeEpisode, RecipeSample, _Ledger
-from .recipes import DecisionRecipes, RecipeVocabulary
-from .trajectory import OBSERVATION_WIRE, ORIGINAL_GAME_SHA256, ArchiveOutcome
+from autospire.rollouts.recipe_collection import RecipeEpisode, RecipeSample, _Ledger
+from autospire.rollouts.trajectory import (
+    OBSERVATION_WIRE,
+    ORIGINAL_GAME_SHA256,
+    ArchiveOutcome,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,7 +68,10 @@ def _manifest(output: Path, digest: str) -> JSONObject:
 
 
 def load_recipe_archive_vocabulary(output: Path, manifest_sha256: str) -> RecipeVocabulary:
-    manifest = _manifest(output, manifest_sha256)
+    return _archive_vocabulary(output, _manifest(output, manifest_sha256))
+
+
+def _archive_vocabulary(output: Path, manifest: JSONObject) -> RecipeVocabulary:
     binding = json_object(manifest.get("recipe_vocabulary"), "archive recipe vocabulary")
     if binding.get("file") != "recipe-vocabulary.pb":
         raise NativePublicArchiveError("Invalid archive vocabulary filename")
@@ -103,7 +116,10 @@ def _accepted(decision: DecisionRecipes, command: JSONObject, witness: NativeArc
     return ordinal, picks
 
 
-def _prefix(output: Path, manifest: JSONObject, row: JSONObject, vocabulary: RecipeVocabulary) -> RecipePrefix:
+def _prefix(
+    output: Path, manifest: JSONObject, row: JSONObject, vocabulary: RecipeVocabulary, *,
+    critic: CriticReplay | None = None,
+) -> tuple[RecipePrefix, _Ledger]:
     stop = row.get("stop")
     if (not isinstance(stop, str)
             or stop == "terminal" and (row.get("failure") is not None or row.get("native_archive_recovery") is not None)):
@@ -148,6 +164,7 @@ def _prefix(output: Path, manifest: JSONObject, row: JSONObject, vocabulary: Rec
                                           prefix_sha256=archive_digest)
     ledger: _Ledger | None = None
     records = iter(actions)
+    private = iter(critic.runs[run_id]) if critic is not None else None
     sequence = -1
     interrupted = False
     for _, reply, witnesses in packets:
@@ -164,7 +181,7 @@ def _prefix(output: Path, manifest: JSONObject, row: JSONObject, vocabulary: Rec
                            ("seed", "character", "ascension", "act_pool", "rng_mode", "rng_implementation"))):
                 raise NativePublicArchiveError("Recipe archive opening disagrees with the native start")
             initial, = reply.bind(vocabulary)
-            ledger = _Ledger(initial, archive=False)
+            ledger = _Ledger(initial, archive=False, collect_critic_inputs=private is not None)
             continue
         if ledger.outcome is not None or reply.kind == wire.RecipeReply.Kind.ADVANCE:
             raise NativePublicArchiveError("Unexpected recipe archive continuation")
@@ -187,6 +204,16 @@ def _prefix(output: Path, manifest: JSONObject, row: JSONObject, vocabulary: Rec
                         or not isfinite(probability) or probability > 0):
                     raise NativePublicArchiveError("Invalid archived behavior probability")
                 sample = route, picks, probability
+                if private is not None:
+                    assert critic is not None
+                    message = next(private, None)
+                    if message is None:
+                        raise NativePublicArchiveError("Private Critic inputs do not cover the archived substantive decisions")
+                    if message.revision != ledger.current.revision:
+                        raise NativePublicArchiveError("Private Critic inputs do not match the archived decision revision")
+                    ledger.current_critic_inputs = CriticInputs._bind(
+                        message, ledger.current, vocabulary, critic.move_count,
+                    )
             elif (route, picks) != ledger.forced or probability is not None:
                 raise NativePublicArchiveError("Archived forced action disagrees with its native route")
             ledger.commit(after, receipt, proof, sample, sequence, automatic_index)
@@ -194,11 +221,13 @@ def _prefix(output: Path, manifest: JSONObject, row: JSONObject, vocabulary: Rec
             or stop == "terminal" and (interrupted or ledger.outcome is None)
             or row.get("last_verified_native_step") != {"revision": ledger.count, "native_revision": ledger.current.revision}):
         raise NativePublicArchiveError("Recipe archive does not cover the reported execution")
+    if private is not None and next(private, None) is not None:
+        raise NativePublicArchiveError("Private Critic inputs exceed the archived substantive decisions")
     ascension = start.get("ascension")
     if type(ascension) is not int:
         raise NativePublicArchiveError("Invalid recipe archive ascension")
     return RecipePrefix(run_id, stop, ledger.current, ledger.count, tuple(ledger.steps), tuple(ledger.logps), ledger.outcome,
-                        ledger.progress.total(), ascension, policy, catalog_id)
+                        ledger.progress.total(), ascension, policy, catalog_id), ledger
 
 
 def load_recipe_prefix(output: Path, manifest_sha256: str, run_id: str, vocabulary: RecipeVocabulary) -> RecipePrefix:
@@ -206,16 +235,19 @@ def load_recipe_prefix(output: Path, manifest_sha256: str, run_id: str, vocabula
     matches = [row for row in _rows(manifest) if row.get("run_id") == run_id]
     if len(matches) != 1:
         raise NativePublicArchiveError("Expected one selected run in the recipe archive")
-    return _prefix(output, manifest, matches[0], vocabulary)
+    prefix, _ = _prefix(output, manifest, matches[0], vocabulary)
+    return prefix
 
 
 def load_recipe_group(
-    output: Path, manifest_sha256: str, run_ids: Sequence[str], vocabulary: RecipeVocabulary,
-) -> tuple[RecipeEpisode, ...]:
+    output: Path, manifest_sha256: str, run_ids: Sequence[str], *, critic: CriticReplay | None = None,
+) -> tuple[RecipeVocabulary, tuple[RecipeEpisode, ...]]:
     manifest = _manifest(output, manifest_sha256)
     selected = set(run_ids)
     if len(selected) < 2 or len(run_ids) != len(selected):
         raise NativePublicArchiveError("An RLOO profile needs at least two distinct runs")
+    if critic is not None and critic.runs.keys() != selected:
+        raise NativePublicArchiveError("Private Critic inputs must cover exactly the selected archive runs")
     rows: dict[str, JSONObject] = {}
     for row in _rows(manifest):
         run_id = row.get("run_id")
@@ -228,7 +260,20 @@ def load_recipe_group(
     first = rows[run_ids[0]]
     if any(row.get(key) != first.get(key) for row in rows.values() for key in ("start_id", "publication_id")):
         raise NativePublicArchiveError("An RLOO profile requires a shared native start and publication")
-    return tuple(_prefix(output, manifest, rows[run_id], vocabulary).episode() for run_id in run_ids)
+    vocabulary = _archive_vocabulary(output, manifest)
+    episodes: list[RecipeEpisode] = []
+    for run_id in run_ids:
+        prefix, ledger = _prefix(output, manifest, rows[run_id], vocabulary, critic=critic)
+        episode = prefix.episode()
+        if critic is not None:
+            assert ledger.critic_inputs is not None
+            episode = replace(
+                episode, critic_inputs=tuple(ledger.critic_inputs), critic_move_vocabulary_id=critic.move_vocabulary_id,
+                critic_move_count=critic.move_count,
+                critic_credit=None if ledger.critic_credit is None else tuple(ledger.critic_credit),
+            )
+        episodes.append(episode)
+    return vocabulary, tuple(episodes)
 
 
 def load_recipe_episode(output: Path, manifest_sha256: str, run_id: str, vocabulary: RecipeVocabulary) -> RecipeEpisode:

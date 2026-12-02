@@ -15,11 +15,9 @@ import pytest
 
 from autospire import public_decision_pb as wire
 from autospire.actions import ActionRoot, ActionSpace, CompleteAction
-from autospire.catalog import DefinitionCatalog, RuntimeIdentity
-from autospire.checkpoint import CheckpointError, load_checkpoint
 from autospire.config import CriticConfig, ModelConfig, read_config, real
-from autospire.critic_credit import CriticCreditStep
 from autospire.critic_inputs import CriticInputs
+from autospire.engine.catalog import DefinitionCatalog, RuntimeIdentity
 from autospire.json_types import JSONObject, JSONValue, json_object
 from autospire.mlx_model.history import CausalCache
 from autospire.mlx_model.inputs import EntityVocabulary, SceneRecords, known
@@ -33,27 +31,33 @@ from autospire.mlx_model.recipe_steps import (
 )
 from autospire.mlx_model.transitions import PolicyTrainingStep
 from autospire.publication import NativeMilestones
-from autospire.qualification import (
+from autospire.recipes import DecisionRecipes, RecipeVocabulary
+from autospire.rollouts.qualification import (
     GrpoGroupPlan,
     GrpoSlot,
     GrpoSlotReport,
     qualified_scores,
 )
-from autospire.recipe_collection import (
+from autospire.rollouts.recipe_collection import (
     RecipeChooser,
     RecipeCollector,
     RecipeEpisode,
     RecipeGroupResult,
 )
-from autospire.recipes import DecisionRecipes, RecipeVocabulary
-from autospire.rloo import (
+from autospire.rollouts.trajectory import (
+    ArchiveOutcome,
+    ArchiveScoreTarget,
+    LiveArchiveIdentity,
+)
+from autospire.training.checkpoint import CheckpointError, load_checkpoint
+from autospire.training.critic_credit import CriticCreditStep
+from autospire.training.rloo import (
     RLOOBehaviorAuditError,
     RLOOOptions,
     Rollout,
     TrainingLossRequest,
     train_rloo,
 )
-from autospire.trajectory import ArchiveOutcome, ArchiveScoreTarget, LiveArchiveIdentity
 
 
 def _steps() -> tuple[PolicyTrainingStep, ...]:
@@ -239,8 +243,8 @@ def test_recipe_actor_batches_choice_lanes_while_native_publication_waits(monkey
 def test_online_recipe_round_commits_only_after_collection_and_update(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str,
 ) -> None:
-    from autospire import recipe_collection
-    from autospire.training import profile_rloo, train_online
+    from autospire.rollouts import recipe_collection
+    from autospire.training.online import train_online
 
     root = Path(__file__).resolve().parents[2]
     fields = read_config(root / "configs/training/rloo.json")
@@ -467,8 +471,6 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
             critic_move_id = "0" * 64
             with pytest.raises(ValueError, match="bound recipe or critic vocabulary"):
                 asyncio.run(train_online(model_path, training_path, experiment, emit=resume_events.append))
-            with pytest.raises(ValueError, match="private decision inputs unavailable in public archives"):
-                profile_rloo(updated.metadata.directory, tmp_path / "unused_archive", "g" * 64, [], emit=events.append)
     else:
         assert not list(experiment.glob("rollouts/attempt-*/metrics.json"))
 
@@ -477,7 +479,7 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
 def test_normal_recipe_update_skips_debug_audit_probes(monkeypatch: pytest.MonkeyPatch) -> None:
     from mlx.optimizers import Adam
 
-    from autospire import rloo
+    from autospire.training import rloo
 
     def unexpected(*args: object, **kwargs: object) -> None:
         raise AssertionError("normal training called a diagnostic probe")

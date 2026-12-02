@@ -3,7 +3,7 @@
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
-from autospire.batch_planning import BatchCandidate, plan_batches
+from autospire.training.batch_planning import BatchCandidate, plan_batches
 
 _SCENE_COST_SCALE = 8192
 _SCENE_DISPATCH_COST = 2048

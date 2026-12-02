@@ -343,7 +343,7 @@ def test_causal_recipe_training_matches_frozen_sampling_and_updates_shared_param
     precision: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from mlx.optimizers import SGD
-    from autospire.rloo import RLOOError, RLOOOptions, Rollout, train_rloo
+
     from autospire.mlx_model.layers import PackedStackParameters
     from autospire.mlx_model.recipe_policy import (
         RecipeStep,
@@ -352,6 +352,7 @@ def test_causal_recipe_training_matches_frozen_sampling_and_updates_shared_param
         _SceneView,
     )
     from autospire.mlx_model.recipe_steps import PreparedRecipeDecision
+    from autospire.training.rloo import RLOOError, RLOOOptions, Rollout, train_rloo
 
     mx.random.seed(62)
 
@@ -570,7 +571,12 @@ def test_native_preview_operand_distinguishes_otherwise_identical_targets() -> N
 
 def test_selection_marks_are_shared_by_prefix_and_successor_scenes(monkeypatch: pytest.MonkeyPatch) -> None:
     from autospire.mlx_model.layers import PackedStackParameters
-    from autospire.mlx_model.recipe_policy import RecipeStep, RecipeTargets, _ScenePack, _SceneView
+    from autospire.mlx_model.recipe_policy import (
+        RecipeStep,
+        RecipeTargets,
+        _ScenePack,
+        _SceneView,
+    )
     from autospire.mlx_model.recipe_steps import PreparedRecipeDecision
 
     mx.random.seed(123)
@@ -782,8 +788,8 @@ def test_critic_only_memory_budgets_public_scene_without_policy_prefixes() -> No
 
 
 def test_mingru_history_budget_admits_heavy_prefix_and_rejects_larger_one() -> None:
-    from autospire.rloo import RLOOError, _Episode, _plan_recipe_update
     from autospire.mlx_model.recipe_policy import RecipeStep, RecipeTargets
+    from autospire.training.rloo import RLOOError, _Episode, _plan_recipe_update
 
     routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="wait"),
                                            wire.RecipeActionRoute(operation="wait", command_ordinal=1)])
@@ -917,8 +923,8 @@ def test_history_compares_logical_row_values_across_offsets_and_coefficient_layo
 def test_joint_recipe_gradients_match_single_views_with_settled_history() -> None:
     from mlx.utils import tree_flatten
 
-    from autospire.rloo import _ParameterTree
     from autospire.mlx_model.recipe_policy import RecipeStep, RecipeTargets
+    from autospire.training.rloo import _ParameterTree
 
     mx.random.seed(42)
     model = RecipePolicy(8, 16, operations=("end", "use"), roles=("source", "amount", "mode"),

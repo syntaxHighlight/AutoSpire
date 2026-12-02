@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING
 from .json_types import JSONObject, JSONValue
 
 if TYPE_CHECKING:
-    from .card_parameters import CardParameter
+    from autospire.engine.card_parameters import CardParameter
+
     from .combat_action_ir import CombatDomain
     from .mlx_model.inputs import SceneRecords
     from .typed_publication import (

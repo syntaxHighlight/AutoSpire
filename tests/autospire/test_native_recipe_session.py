@@ -9,14 +9,17 @@ from pathlib import Path
 import pytest
 
 from autospire import public_decision_pb as wire
-from autospire.catalog import CatalogSources, build_definition_catalog
-from autospire.engine import EngineOptions, EngineSession
+from autospire.engine.catalog import CatalogSources, build_definition_catalog
+from autospire.engine.session import EngineOptions, EngineSession
+from autospire.engine.transport import EngineError
 from autospire.identity import digest_bytes
 from autospire.mlx_model.inputs import EntityVocabulary
-from autospire.native_archive import NativeArchiveAction, iter_native_archive_packets
 from autospire.recipe_wire import RecipeWireReply
 from autospire.recipes import RecipeVocabulary
-from autospire.transport import EngineError
+from autospire.rollouts.native_archive import (
+    NativeArchiveAction,
+    iter_native_archive_packets,
+)
 from autospire.typed_publication import TypedDecision
 
 

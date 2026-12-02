@@ -18,13 +18,17 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Protocol, Self
 from uuid import uuid4
 
-from .actions import ActionSpace, BoundActions, CompleteAction
-from .archive import ArchiveAssets, ArchiveWriter, project_snapshot
-from .catalog import CatalogSources, DefinitionCatalog, build_definition_catalog
+from autospire.actions import ActionSpace, BoundActions, CompleteAction
+from autospire.engine.catalog import (
+    CatalogSources,
+    DefinitionCatalog,
+    build_definition_catalog,
+)
+from autospire.rollouts.archive import ArchiveAssets, ArchiveWriter, project_snapshot
 
 if TYPE_CHECKING:
-    from .mlx_model.online import EpisodePreparation
-from .engine import (
+    from autospire.mlx_model.online import EpisodePreparation
+from autospire.engine.session import (
     EffectiveStart,
     EngineOptions,
     EnginePool,
@@ -33,7 +37,8 @@ from .engine import (
     StartFailure,
     parse_native_archive_seal,
 )
-from .history import (
+from autospire.engine.transport import EngineError, EngineReply
+from autospire.history import (
     DecisionRef,
     DecisionSnapshot,
     PolicyInput,
@@ -41,10 +46,10 @@ from .history import (
     PolicyResourceError,
     SampledAction,
 )
-from .identity import canonical_json, digest_bytes
-from .json_types import JSONObject
-from .observation import ModelDeckProjection
-from .publication import (
+from autospire.identity import canonical_json, digest_bytes
+from autospire.json_types import JSONObject
+from autospire.observation import ModelDeckProjection
+from autospire.publication import (
     AdvanceReceipt,
     AdvanceStop,
     ExecutionEvidence,
@@ -54,7 +59,8 @@ from .publication import (
     get,
     wire_string,
 )
-from .qualification import (
+from autospire.rng import NATIVE_RNG_IMPLEMENTATION
+from autospire.rollouts.qualification import (
     BoundSlotResult,
     GrpoGroup,
     GrpoGroupPlan,
@@ -64,8 +70,7 @@ from .qualification import (
     qualified_scores,
     qualify_slot,
 )
-from .rng import NATIVE_RNG_IMPLEMENTATION
-from .trajectory import (
+from autospire.rollouts.trajectory import (
     ASSETS_FILENAME,
     CATALOG_FILENAME,
     FRESH_PROCESS,
@@ -80,8 +85,7 @@ from .trajectory import (
     TrajectoryResult,
     VerifiedLiveRun,
 )
-from .transport import EngineError, EngineReply
-from .typed_publication import (
+from autospire.typed_publication import (
     TypedActionAdvance,
     TypedAdvance,
     TypedDecision,

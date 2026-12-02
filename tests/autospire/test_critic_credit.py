@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from autospire.critic_credit import CriticCreditStep, critic_advantages
+from autospire.training.critic_credit import CriticCreditStep, critic_advantages
 
 
 def test_combat_credit_stops_at_each_battle_and_outer_credit_is_shared() -> None:

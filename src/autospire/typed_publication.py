@@ -18,12 +18,13 @@ import numpy as np
 from protobuf import DescFieldValueList, Message
 from protobuf.wkt import Struct
 
-from . import public_decision_pb as wire
-from .card_parameters import (
+from autospire.engine.card_parameters import (
     CardParameter,
     ObservationProjectionError,
     read_card_column_values,
 )
+
+from . import public_decision_pb as wire
 from .combat_action_pb import CombatActionIr
 from .json_types import JSONObject, JSONValue
 from .recipe_wire import RecipeWireReply

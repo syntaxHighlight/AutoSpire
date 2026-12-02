@@ -1,8 +1,6 @@
-"""Fixed trajectory diagnostics and online whole-run RLOO."""
+"""Run online whole-run RLOO training and held-out evaluation."""
 
-import os
-import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
@@ -13,20 +11,9 @@ from time import perf_counter
 from typing import cast
 
 import mlx.core as mx
-from mlx import nn
-from mlx.optimizers import Optimizer
-from mlx.utils import tree_flatten, tree_unflatten
+from mlx.utils import tree_flatten
 
-from autospire.checkpoint import (
-    CheckpointMetadata,
-    ExperimentLock,
-    LoadedCheckpoint,
-    load_checkpoint,
-    load_latest_checkpoint,
-    save_checkpoint,
-)
 from autospire.config import (
-    DEFAULT_TRAINING_MEMORY_BUDGET_MIB,
     ModelConfig,
     TrainingConfig,
     flag,
@@ -36,40 +23,40 @@ from autospire.config import (
     real,
     string,
 )
-from autospire.engine import EngineOptions
-from autospire.identity import canonical_json, is_content_id
+from autospire.identity import canonical_json
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.mlx_model.inputs import EntityVocabulary
 from autospire.mlx_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.mlx_model.recipe_steps import RecipeStep
-from autospire.optimizing import (
+from autospire.recipes import RecipeVocabulary
+from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
+from autospire.rollouts.qualification import GrpoGroupPlan
+from autospire.rollouts.recipe_collection import RecipeGroupResult
+from autospire.training._support import (
+    _MIB,
+    Emit,
+    _configure_memory,
+    _engine,
+    _optimizer,
+    _write_json,
+)
+from autospire.training.checkpoint import (
+    CheckpointMetadata,
+    ExperimentLock,
+    load_latest_checkpoint,
+    save_checkpoint,
+)
+from autospire.training.optimizing import (
     LEARNING_RATE_SCHEDULE_FIELDS,
-    adam_comparison_configuration,
     make_optimizer,
-    muon_parameter_names,
     optimizer_learning_rates,
 )
-from autospire.qualification import GrpoGroupPlan
-from autospire.recipe_collection import RecipeGroupResult
-from autospire.recipes import RecipeVocabulary
-from autospire.rloo import (
+from autospire.training.rloo import (
     RLOOBehaviorAuditError,
     RLOOOptions,
     Rollout,
     train_rloo,
 )
-from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
-
-_MIB = 1024 * 1024
-type Emit = Callable[[JSONValue], None]
-
-
-def _write_json(path: Path, value: JSONValue) -> None:
-    data = canonical_json(value) + b"\n"
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.") as stream:
-        stream.write(data)
-        stream.flush()
-        os.link(stream.name, path)
 
 
 def _new_directory(parent: Path, name: str) -> Path:
@@ -91,30 +78,6 @@ def _attempt_directory(parent: Path, round_index: int, policy_id: str) -> Path:
     result.mkdir()
     _write_json(result / "attempt.json", {"round": round_index, "behavior_policy_id": policy_id})
     return result
-
-
-def _engine(configuration: TrainingConfig, *, command_timing: bool = False) -> EngineOptions:
-    engine = configuration.engine
-    return EngineOptions(
-        fork=Path(string(engine, "fork")), dotnet=Path(string(engine, "dotnet")),
-        character=string(engine, "character"), act_pool=string(engine, "actPool"), locale=string(engine, "locale"),
-        ascension=integer(engine, "ascension", minimum=0) if engine.get("ascension") is not None else None,
-        timeout=real(engine, "timeoutSeconds"),
-        rng_mode=string(engine, "rngMode"),
-        command_timing=command_timing,
-    )
-
-
-def _optimizer(model: nn.Module, metadata: CheckpointMetadata, state: dict[str, mx.array]) -> Optimizer:
-    optimizer = make_optimizer(model, metadata.optimizer_configuration)
-    optimizer.state = tree_unflatten(list(state.items()))
-    return optimizer
-
-
-def _configure_memory(configuration: TrainingConfig) -> None:
-    fields = configuration.fields
-    if fields.get("mlxCacheLimitMiB") is not None:
-        mx.set_cache_limit(integer(fields, "mlxCacheLimitMiB", minimum=0) * _MIB)
 
 
 class _RolloutTuner:
@@ -172,10 +135,18 @@ class _RolloutTuner:
 async def train_online(
     model_path: Path, training_path: Path, experiment: Path, *, emit: Emit, debug_validation: bool = False,
 ) -> None:
-    from autospire.recipe_collection import RecipeCollector
+    await train_configured_online(
+        ModelConfig.from_json(read_config(model_path)), TrainingConfig.from_json(read_config(training_path)),
+        experiment, emit=emit, debug_validation=debug_validation,
+    )
 
-    model_config = ModelConfig.from_json(read_config(model_path))
-    configuration = TrainingConfig.from_json(read_config(training_path))
+
+async def train_configured_online(
+    model_config: ModelConfig, configuration: TrainingConfig, experiment: Path,
+    *, emit: Emit, debug_validation: bool = False,
+) -> None:
+    from autospire.rollouts.recipe_collection import RecipeCollector
+
     fields = configuration.fields
     critic_enabled = model_config.critic is not None
     options = RLOOOptions.from_config(fields, critic_enabled=critic_enabled)
@@ -412,6 +383,7 @@ async def train_online(
                         "peak_mlx_active_bytes": process_peak,
                         "mlx_active_bytes": mx.get_active_memory(), "mlx_cache_bytes": mx.get_cache_memory(),
                         "metrics": str(attempt / "metrics.json"), "summary": summary,
+                        **({"device_phase_seconds": {**profile.phases}} if profile is not None else {}),
                     })
                     groups.clear()
                     auxiliary.clear()
@@ -476,44 +448,11 @@ def _round_objectives(
     return groups, auxiliary, sources, summary
 
 
-async def collect_checkpoint_recipes(
-    checkpoint_path: Path, options: EngineOptions, output: Path, seeds: Sequence[str], lanes: int, budget: int,
-    *, debug_validation: bool = False,
-) -> JSONObject:
-    from autospire.recipe_collection import RecipeCollector
-
-    checkpoint = _read_recipe_checkpoint(checkpoint_path)
-    metadata = checkpoint.metadata
-    model_config = ModelConfig.from_json(metadata.model_configuration)
-    critic_move_count = 0
-    if model_config.critic is not None:
-        move_id = metadata.vocabulary.get("criticMoveVocabularyID")
-        if not is_content_id(move_id):
-            raise ValueError("Critic checkpoint requires a valid critic move vocabulary ID")
-        critic_move_count = integer(metadata.vocabulary, "criticMoveCount")
-    async with RecipeCollector(options, concurrency=lanes) as collector:
-        catalog = await collector.load_catalog()
-        vocabulary = RecipeVocabulary.from_entities(
-            EntityVocabulary.from_catalog(catalog.record, catalog.id), catalog.canonical_card_parameters,
-        )
-        if metadata.catalog_id != catalog.id or metadata.vocabulary["recipeVocabularyID"] != vocabulary.message.vocabulary_id:
-            raise ValueError("Checkpoint and collected recipe vocabulary disagree")
-        model = recipe_policy(vocabulary.table_size, model_config, critic_move_count=critic_move_count)
-        model.load_weights(list(checkpoint.weights.items()), strict=True)
-        mx.eval(model.parameters())
-        async with RecipeActor(model, width=lanes, wait_seconds=0.002, work_limit=65_536) as actor:
-            capture = await collector.collect_recipes(
-                output, seeds, vocabulary=vocabulary, decision_budget=budget, policy_id=metadata.policy_id,
-                choose=actor, finish=actor.finish, native_archive=True, debug_validation=debug_validation,
-            )
-        return capture.manifest
-
-
 async def _evaluate_recipes(
     experiment: Path, metadata: CheckpointMetadata, actor: RecipeActor, vocabulary: RecipeVocabulary,
     configuration: TrainingConfig, emit: Emit,
 ) -> None:
-    from autospire.recipe_collection import RecipeCollector
+    from autospire.rollouts.recipe_collection import RecipeCollector
 
     settings = configuration.evaluation
     completed = metadata.completed_rounds
@@ -558,119 +497,3 @@ async def _evaluate_recipes(
     }
     _write_json(directory / "metrics.json", report)
     emit(report)
-
-
-def _read_recipe_checkpoint(path: Path) -> LoadedCheckpoint:
-    prefix, separator, suffix = path.name.partition("-")
-    if prefix != "round" or not separator or not suffix.isascii() or not suffix.isdigit() or str(int(suffix)) != suffix:
-        raise ValueError("Expected a Python checkpoint directory named round-N")
-    return load_checkpoint(path.parent, int(suffix))
-
-
-def profile_rloo(
-    checkpoint_path: Path, group: Path, manifest_digest: str, run_ids: Sequence[str], *, emit: Emit,
-    optimizer_comparison: Path | None = None, device_memory: Path | None = None,
-) -> None:
-    from autospire.recipe_replay import (
-        load_recipe_archive_vocabulary,
-        load_recipe_group,
-    )
-
-    checkpoint = _read_recipe_checkpoint(checkpoint_path)
-    metadata = checkpoint.metadata
-    model_config = ModelConfig.from_json(metadata.model_configuration)
-    if model_config.critic is not None:
-        raise ValueError("Profiling a critic-enabled RLOO update requires private decision inputs unavailable in public archives")
-    config_path = optimizer_comparison or device_memory
-    configuration = TrainingConfig.from_json(read_config(config_path)) if config_path else None
-    fields = configuration.fields if configuration else {}
-    options = RLOOOptions.from_config(fields).for_round(metadata.completed_rounds + 1) if configuration else RLOOOptions(
-        behavior_log_probability_tolerance=0.005 if model_config.precision == "bfloat16" else 1e-4,
-    )
-    if configuration:
-        _configure_memory(configuration)
-    if device_memory and configuration and configuration.optimizer_configuration() != metadata.optimizer_configuration:
-        raise ValueError("Device memory profiling requires the checkpoint's optimizer configuration")
-
-    read_started = perf_counter()
-    vocabulary = load_recipe_archive_vocabulary(group, manifest_digest)
-    if metadata.vocabulary["recipeVocabularyID"] != vocabulary.message.vocabulary_id:
-        raise ValueError("Fixed profiling requires the checkpoint's recipe vocabulary")
-    runs = load_recipe_group(group, manifest_digest, run_ids, vocabulary)
-    if any(run.catalog_id != metadata.catalog_id for run in runs):
-        raise ValueError("Fixed profiling requires the checkpoint's native catalog")
-    if any(run.policy_id != metadata.policy_id for run in runs):
-        raise ValueError("Fixed profiling requires rollouts from the selected frozen policy")
-    read_seconds = perf_counter() - read_started
-    preparing = perf_counter()
-    model = recipe_policy(vocabulary.table_size, model_config)
-    rollouts = []
-    for run in runs:
-        score = run.score()
-        if score is None:
-            raise ValueError("Fixed profiling requires known remaining-progress scores")
-        steps = tuple(replace(step, prepared=model.prepare_decision(step.decision)) for step in run.steps)
-        rollouts.append(Rollout(steps, score, run.behavior_logps))
-    emit({
-        "type": "rloo_profile_input", "policy_id": metadata.policy_id, "manifest_sha256": manifest_digest,
-        "history_architecture": "mingru",
-        "archive_read_seconds": read_seconds, "preparation_seconds": perf_counter() - preparing,
-        "episode_steps": [len(row.steps) for row in rollouts],
-        "scene_row_lengths": [step.decision.entities.row_count for row in rollouts for step in row.steps],
-        "history_row_lengths": [step.history_before.row_count for row in rollouts for step in row.steps],
-    })
-    memory_budget_mib = configuration.training_memory_budget_mib if configuration else DEFAULT_TRAINING_MEMORY_BUDGET_MIB
-    optimizer_configs: tuple[JSONObject, ...] = (metadata.optimizer_configuration,)
-    phase = "synchronized_update" if device_memory else "update"
-    if optimizer_comparison and configuration:
-        phase = "optimizer"
-        optimizer_config = configuration.optimizer_configuration()
-        if optimizer_config["kind"] != "muon":
-            raise ValueError("Optimizer comparison requires a configured Muon learning rate")
-        adam_config = adam_comparison_configuration(optimizer_config)
-        optimizer_configs = (adam_config, optimizer_config, optimizer_config, adam_config)
-
-    muon_names = muon_parameter_names(model) if optimizer_comparison else frozenset()
-    for iteration, optimizer_config in enumerate(optimizer_configs):
-        model.load_weights(list(checkpoint.weights.items()), strict=True)
-        optimizer = (make_optimizer(model, optimizer_config) if optimizer_comparison
-                     else _optimizer(model, metadata, checkpoint.optimizer_state))
-        mx.eval(model.parameters(), optimizer.state)
-        mx.reset_peak_memory()
-        started = perf_counter()
-        metrics = train_rloo(
-            model, optimizer, [rollouts], options=options, debug_validation=True,
-            profile_device_memory=device_memory is not None, training_memory_budget_bytes=memory_budget_mib * _MIB,
-        )
-        mx.eval(model.parameters(), optimizer.state)
-        device_profile = metrics.device_profile
-        report: JSONObject = {
-            "type": "rloo_update_profile", "phase": phase, "optimizer": optimizer_config["kind"],
-            "iteration": iteration,
-            "trainingMemoryBudgetMiB": memory_budget_mib,
-            "wall_seconds": perf_counter() - started,
-            "mlx_peak_active_bytes": max(mx.get_peak_memory(), device_profile.peak_active_bytes if device_profile else 0),
-            "mlx_active_bytes": mx.get_active_memory(), "mlx_cache_bytes": mx.get_cache_memory(),
-            "metrics": metrics.to_json(),
-        }
-        if device_profile is not None:
-            report["device_profile"] = device_profile.to_json()
-        if "learningRateSchedule" in optimizer_config and metrics.did_update:
-            report.update(optimizer_learning_rates(optimizer))
-        if optimizer_comparison:
-            report["weight_update_rms"] = _weight_update_rms(model, checkpoint.weights, muon_names)
-        emit(report)
-
-
-def _weight_update_rms(
-    model: nn.Module, original: dict[str, mx.array], muon_names: frozenset[str],
-) -> JSONObject:
-    partitions: dict[str, list[mx.array]] = {"routed_to_muon": [], "remaining": []}
-    counts: dict[str, int] = dict.fromkeys(partitions, 0)
-    for name, updated in tree_flatten(model.parameters()):
-        key = "routed_to_muon" if name in muon_names else "remaining"
-        delta = updated.astype(mx.float32) - original[name].astype(mx.float32)
-        partitions[key].append(mx.sum(mx.square(delta)))
-        counts[key] += delta.size
-    return {key: mx.sqrt(mx.sum(mx.stack(terms)) / counts[key]).item() if terms else 0.0
-            for key, terms in partitions.items()}

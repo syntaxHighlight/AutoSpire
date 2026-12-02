@@ -35,8 +35,8 @@ from autospire.mlx_model.transitions import (
     SettledHistoryTokens,
     prepare_settled_history,
 )
+from autospire.rollouts.trajectory import VerifiedLiveRun
 from autospire.runtime import require_free_threaded_runtime
-from autospire.trajectory import VerifiedLiveRun
 
 if TYPE_CHECKING:
     from autospire.mlx_model.history_checkpoints import HistoryReadoutCheckpoints

@@ -63,7 +63,7 @@ C# 使用原生回执界定实际动作、强制结算、可信后继或终局�
 
 ### A5. 公开审计与归档
 
-现行在线 GRPO 的内存轨迹持有真实公开观察和执行证据供当轮核验。默认训练持久化计划、摘要、诊断和检查点，显式诊断采集可将完整公开观察落盘。新路径的默认训练以数值配方和执行证据为准，继续把轨迹留在内存，并按现行训练入口持久化计划、摘要、诊断与检查点。 [在线训练采集入口](../src/autospire/training.py#L690) · [内存与落盘轨迹分支](../src/autospire/collector.py#L910) · [诊断归档](../docs/engine.md#在线策略与采集)
+现行在线 GRPO 的内存轨迹持有真实公开观察和执行证据供当轮核验。默认训练持久化计划、摘要、诊断和检查点，显式诊断采集可将完整公开观察落盘。新路径的默认训练以数值配方和执行证据为准，继续把轨迹留在内存，并按现行训练入口持久化计划、摘要、诊断与检查点。 [在线训练采集入口](../src/autospire/training/online.py#L277) · [内存与落盘轨迹分支](../src/autospire/rollouts/collector.py#L1015) · [诊断归档](../docs/engine.md#在线策略与采集)
 
 显式采集时，C# 发布器从生成配方的同一份已确认公开观察把权威记录直接流式写入同一局归档。策略 IPC 继续消费配方和路由。Python 若参与采样，按运行身份、决策修订和执行顺序附加行为 logP、模型与检查点绑定等训练证据。归档保留公开 schema 的精确值、作用域和引用，允许核对同一局的操作与实际公开结果。显式采集的端到端计量包含原生写入、发布及归档读取成本。
 
@@ -85,7 +85,7 @@ C# 使用原生回执界定实际动作、强制结算、可信后继或终局�
 
 从仓库根目录构建 Release 引擎并运行原生观察与操作检查。原生观察检查包含重复读取时的预览、RNG、HP 和能量，操作检查覆盖自动选择以及可信终局。存在影响动作或观察的新用例时从原生检查项目扩展固定样本。 [构建命令](../docs/engine.md#构建与执行) · [原生检查命令](../docs/engine.md#原生检查)
 
-Python 验证沿用 `.gnosis/project.json` 的 `uv run --project . --locked python -m pytest -q tests/autospire`，先按工单选择直接相关测试。固定训练输入用 `autospire-model profile-rloo <checkpoint> <group-directory> <trusted-manifest-sha256> <run-id> ...`。配对实局以现有 48 槽训练配置运行 `uv run --project . --locked autospire-model train configs/models/scene-20m-mingru.yaml configs/training/rloo-local-48.yaml <experiment-directory>`，至少提交一次完整轮更新并恢复。固定传输对照保持权重、词表、精确 RNG、种子、动作、预览、批形状与预算一致。实局记录相同预承诺计划、并发、资源预算和计时范围，以及实际动作与资格差别。正式计时关闭深度诊断，另在有界窗口捕获阶段证据。两臂每局各执行一次并同步采集证据，优先复用已验证档案和分层样本。 [项目检查入口](../.gnosis/project.json) · [基准运行](../docs/engine.md#整局-rloo-训练) · [性能剖析](../docs/profiling.md)
+Python 验证沿用 `.gnosis/project.json` 的 `uv run --project . --locked python -m pytest -q tests/autospire`，先按工单选择直接相关测试。用 `autospire-model record` 保存固定训练输入，再用 `autospire-model replay <checkpoint> <recording-directory>` 测试。配对实局以现有 48 槽训练配置运行 `uv run --project . --locked autospire-model train configs/models/scene-20m-mingru.yaml configs/training/rloo-local-48.yaml <experiment-directory>`，至少提交一次完整轮更新并恢复。固定传输对照保持权重、词表、精确 RNG、种子、动作、预览、批形状与预算一致。实局记录相同预承诺计划、并发、资源预算和计时范围，以及实际动作与资格差别。正式计时关闭深度诊断，另在有界窗口捕获阶段证据。两臂每局各执行一次并同步采集证据，优先复用已验证档案和分层样本。 [项目检查入口](../.gnosis/project.json) · [录制与回放](../docs/engine.md#录制与回放) · [性能剖析](../docs/profiling.md)
 
 ## 6. 就绪状态
 

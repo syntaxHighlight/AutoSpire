@@ -29,7 +29,7 @@ from autospire.recipes import (
     RecipeError,
     RecipeRowGroup,
 )
-from autospire.rloo import TrainingLossRequest
+from autospire.training.rloo import TrainingLossRequest
 from kernels.mlx_scene_attention import packed_scene_attention
 
 from .critic import CriticHead

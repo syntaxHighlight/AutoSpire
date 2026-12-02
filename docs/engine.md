@@ -41,6 +41,20 @@ printf '%s\n' '{"cmd":"quit"}' | STS2_LIB="$engine/lib" \
 
 Python 采集可通过 `autospire collect --rng-mode exact` 显式选择，训练配置使用 `engine.rngMode`。轨迹、组计划和检查点实验身份都绑定生效模式与实现版本。正式留出评估使用精确模式。同一组的策略随机流仍由各槽的行为策略身份独立确定。原生 RNG 内部状态仅从测试或受控诊断读取。
 
+## 运行目录
+
+从仓库根目录执行以下命令时，单独给出的运行名按命令归入 `.local/runs/`。
+
+| 命令 | 运行名对应的目录 |
+|---|---|
+| `autospire-model train <模型> <训练配置> <运行名>` | `.local/runs/train/<运行名>` |
+| `autospire-model profile <模型> <训练配置> <运行名>` | `.local/runs/profile/<运行名>` |
+| `autospire-model record <检查点> <训练配置> <运行名>` | `.local/runs/replay/<运行名>` |
+| `autospire-model replay <检查点> <运行名>` | `.local/runs/replay/<运行名>` |
+| `autospire collect <引擎> <dotnet> <运行名> …` | `.local/runs/collect/<运行名>` |
+
+传入 `./name`、其他带 `/` 的相对路径或绝对路径时，命令使用指定位置。模型、训练配置与检查点继续使用显式路径。uv 使用用户级默认缓存，可用 `uv cache dir` 查看位置。
+
 ## 在线策略与采集
 
 Python 的 `autospire collect` 直接启动 C# headless。以下命令在项目根目录运行，输出目录须为空。 [采集入口](../src/autospire/cli.py)
@@ -49,10 +63,10 @@ Python 的 `autospire collect` 直接启动 C# headless。以下命令在项目�
 
 ```sh
 uv run --project . --locked autospire collect \
-  vendor/sts2-cli .local/runtime/dotnet/dotnet .local/online-run-01 1 300 EXAMPLE-SEED
+  vendor/sts2-cli .local/runtime/dotnet/dotnet online-run-01 1 300 EXAMPLE-SEED
 ```
 
-示例用一个通道运行一个种子，每局最多记录 300 个动作后继，含自动推进。默认诊断策略在各通道按给定顺序运行所有种子，均匀采样合法动作根和所选前缀的合法后继。用 `--checkpoint` 可加载冻结的训练策略，种子列表中的每项只分配给一个可用通道。 [采集实现](../src/autospire/recipe_collection.py)
+示例用一个通道运行一个种子，每局最多记录 300 个动作后继，含自动推进。默认诊断策略在各通道按给定顺序运行所有种子，均匀采样合法动作根和所选前缀的合法后继。用 `--checkpoint` 可加载冻结的训练策略，种子列表中的每项只分配给一个可用通道。 [采集实现](../src/autospire/rollouts/recipe_collection.py)
 
 手工诊断的公开观察使用 `autospire-observation-v5`。决策的基础事实在顶层，`autospire` 保存结构化扩展、修订和合法动作 IR。Python 策略会话从公开事实派生的嵌入配方读取模型输入，并按原生动作路由提交完整动作。 [Python 配方契约](../specs/typed-decision-embedding-20261129.md)
 
@@ -62,9 +76,9 @@ uv run --project . --locked autospire collect \
 
 ### 从完整局读出胜败和按幕进度
 
-C# 将精确公开观察、同次发布的配方和动作见证写入 `lane-N-run-M.public.pb`，Python 保存对应的 `lane-N-run-M.public.actions.json` 行为证据。采集目录还包含 `catalog.json`、`recipe-vocabulary.pb` 和 `summary.json`。 [采集实现](../src/autospire/recipe_collection.py)
+C# 将精确公开观察、同次发布的配方和动作见证写入 `lane-N-run-M.public.pb`，Python 保存对应的 `lane-N-run-M.public.actions.json` 行为证据。采集目录还包含 `catalog.json`、`recipe-vocabulary.pb` 和 `summary.json`。 [采集实现](../src/autospire/rollouts/recipe_collection.py)
 
-留存可信 `summary.json` 的 SHA-256 和各局 `run_id`。回放核对清单、原生归档和行为证据，并从已确认的动作和后继重建轨迹。完整局提供原生终局结果，分幕进度缺证时保留未知。 [回放实现](../src/autospire/recipe_replay.py)
+留存可信 `summary.json` 的 SHA-256 和各局 `run_id`。回放核对清单、原生归档和行为证据，并从已确认的动作和后继重建轨迹。完整局提供原生终局结果，分幕进度缺证时保留未知。 [回放实现](../src/autospire/rollouts/recipe_replay.py)
 
 <a name="整局-grpo-训练"></a>
 
@@ -83,7 +97,7 @@ uv run --project . --locked --extra preview autospire-model preview configs/mode
 ```sh
 uv run --project . --locked autospire-model train \
   configs/models/scene-20m-mingru.yaml configs/training/rloo-local-48.yaml \
-  .local/experiments/py-rloo-scene-prefix-3x16
+  py-rloo-scene-prefix-3x16
 ```
 
 每轮冻结采样权重，同组各槽使用相同开局和独立策略随机流。未取得资格的槽使用原计划重试一次。封组后，每个合格槽用自己的 `remaining-progress-v1` 得分减去同组其他合格槽的平均得分。策略组至少需要两个合格槽。留一优势保留奖励原有尺度，同分组的留一优势为零。 [槽级资格](../specs/online-training-performance-20261126.md#b4-槽级资格一次重试与封组)
@@ -117,12 +131,12 @@ Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前�
 
 #### 特权 Critic
 
-模型配置中加入 `critic` 即可启用特权价值头。下面的命令使用带注释的小规模配置，每轮采集 4 局。 [模型 YAML](../configs/models/scene-20m-mingru-critic.yaml) · [训练 YAML](../configs/training/rloo-critic.yaml)
+模型配置中加入 `critic` 即可启用特权价值头。每轮的计划局数由训练配置中的 `groupsPerRound × groupSize` 决定。 [模型 YAML](../configs/models/scene-20m-mingru-critic.yaml) · [训练 YAML](../configs/training/rloo-critic.yaml)
 
 ```sh
 uv run --project . --locked autospire-model train \
   configs/models/scene-20m-mingru-critic.yaml configs/training/rloo-critic.yaml \
-  .local/experiments/py-rloo-critic-scene-prefix
+  py-rloo-critic-scene-prefix
 ```
 
 价值头在公开场景编码后读入特权列，用短 SwiGLU Transformer 和标量读出预测剩余进度。价值损失回传至共享编码器。策略打分、历史和评估使用公开输入。更新前用冻结权重算一遍价值，作为固定的信用系数。战斗内逐步计算 GAE，并在战斗结束时截断递推。每组局外决策从上一场战斗结束后开始，共享下一场战斗及其前后进度所产生的信用。组内留一优势仍保留。 [信用公式与输入](../specs/privileged-critic-input-20261201.md)
@@ -144,7 +158,7 @@ uv run --project . --locked autospire-model train \
 | 训练 | `combatLambda`、`betweenCombatLambda` | 0.95、0.9。分别控制战斗内步级和战斗间组级的 GAE，范围 `[0, 1]`。 |
 | 训练 | `criticWarmupRounds` | 默认 0。前 N 轮训练价值回归，策略沿用原始留一优势。 |
 
-检查点保存招式词表 ID 和大小，续训时与原生引擎核对。轮次指标记录整体及战斗内外的价值损失、解释方差与样本数。解释方差用更新前的预测计算，目标恒定时留空。公开归档仍可由启用 Critic 的检查点采集，固定轨迹的 `profile-rloo` 更新只支持无 Critic 的检查点。
+检查点保存招式词表 ID 和大小，续训时与原生引擎核对。轮次指标记录整体及战斗内外的价值损失、解释方差与样本数。解释方差用更新前的预测计算，目标恒定时留空。离线测试通过专用录制保留 Critic 输入。 [录制与回放](#录制与回放)
 
 交互终端用 Rich 在 stderr 显示采集、更新、评估进度和轮次摘要。管道中的 stdout 输出 JSONL。实验目录的 `events.jsonl` 追加保存重要事件，组摘要及轮次指标保留完整采集证据。Trackio 0.28.0 在训练的 CPython 3.14t 进程内，把已提交轮次和评估指标写入本地 `autospire` 项目的 SQLite 数据库，默认目录是 `.local/trackio`。同一实验目录重启后沿用原有 run。在临时数据库副本中已验证 0.28.0 可接续 0.45.1 创建的 run，并保留原指标。
 
@@ -156,20 +170,23 @@ TRACKIO_DIR="$PWD/.local/trackio" uv run --project . --locked trackio show --pro
 
 可用 `TRACKIO_DIR` 指定另一个本地记录目录，训练和面板应使用同一路径。Trackio 记录本次训练实时提交的指标，故障期间的记录可在 `events.jsonl` 和 `metrics.json` 中查看。
 
+短测在线训练吞吐使用 `autospire-model profile`。该命令支持 Critic，默认先跑预热轮，再汇总测量轮。 [在线 RLOO 吞吐](profiling.md#在线-rloo-吞吐)
+
 RLOO 使用独立的训练实验身份和新的优化器状态。切换组数、组大小、评估开局、场景或历史架构时，使用新实验目录。用相同配置在同一 RLOO 目录重跑可恢复最近完整检查点，未提交轮使用原计划种子采集。
 
-以下示例用冻结的训练策略采集同一开局的两局，并用该检查点对已核验的轨迹做固定输入剖析。
+#### 录制与回放
+
+`record` 用指定检查点和训练配置，按 `groupSize` 采集同一开局的一组轨迹，至少两局须有可信终局和得分。开局默认沿用检查点下一轮的第一个种子，可用 `--seed` 指定。录制目录保存训练配置、选中局、公开归档摘要，以及 Critic 启用时的私有数值列。公开归档位于 `public/`，权限受限的 `critic-inputs.json` 留在录制根目录。录制目录需要是新路径。
 
 ```sh
-uv run --project . --locked autospire collect \
-  vendor/sts2-cli .local/runtime/dotnet/dotnet .local/rloo-recipe-capture 2 1500 EXAMPLE-SEED EXAMPLE-SEED \
-  --checkpoint .local/experiments/py-rloo-scene-prefix-3x16/checkpoints/round-1
-uv run --project . --locked autospire-model profile-rloo \
-  .local/experiments/py-rloo-scene-prefix-3x16/checkpoints/round-1 .local/rloo-recipe-capture \
-  "$trusted_manifest_sha256" "$run_id_1" "$run_id_2"
+checkpoint=.local/runs/train/py-rloo-critic-scene-prefix/checkpoints/round-1
+recording=critic-round-1
+uv run --project . --locked autospire-model record \
+  "$checkpoint" configs/training/rloo-critic.yaml "$recording"
+uv run --project . --locked autospire-model replay "$checkpoint" "$recording"
 ```
 
-`profile-rloo` 选取至少两局已核验、得分已知、开局相同的轨迹，使用实际采样检查点和相同配方做固定输入对照。每次更新都按训练内存预算解算批次，默认使用 12288 MiB，指定训练配置时使用其中的 `trainingMemoryBudgetMiB`。`--optimizer-comparison <训练配置>` 从相同权重和各自的新优化器状态出发，依次比较 Adam、Muon、Muon、Adam。`--device-memory <训练配置>` 使用与检查点相同的优化器配置，记录同步内存和阶段耗时。普通和设备内存剖析均恢复检查点的优化器状态。 [性能剖析](profiling.md)
+`replay` 使用录制时的原检查点和训练配置，核对归档与词表，从确认回执重新计算战斗内外的信用边界。每个优化器先用相同设置预热一次。正式更新恢复起始状态，输出读入、准备和更新耗时、MLX 峰值与训练指标。加 `--device-memory` 可统计同步设备阶段，加 `--debug-validation` 可审计行为 logP。`--optimizer-comparison <含 Muon 的训练配置>` 从相同权重和各自的新优化器状态对照 Adam、Muon、Muon、Adam。 [性能剖析](profiling.md)
 
 离线校验批次切点可运行 `uv run --project . --locked --group planning-oracle python -m pytest -q tests/autospire/test_batch_planning_z3.py`。Z3 比对在 CPU 上独立求解同一批候选区间。
 
@@ -185,7 +202,7 @@ uv run --project . --locked autospire-model profile-rloo \
 
 批次若在已有确认步骤之后发生故障，响应以 `stop: "interrupted"` 交付已确认的前缀及 `failure`。该通道随即失去推进和复用资格。在线采集器用会话的 `advance` 在策略调用前处理自动路线，自动步骤以空行为概率存档。会话仍把每一步的公开披露、进度和可信后继交给历史。归档按 `sequence` 和批内的 `automatic_index` 关联，批次协议耗时只计一次。 [会话入口](../src/schema/cli-session.mjs) · [在线验收](../issues/bridge-008.md#在线训练接入)
 
-Python 在线采集可在 `action` 上附带 `"advance":{"revision":"<当步 revision>","max_steps":4}`。引擎先校验修订和预算，再执行显式动作。后继允许自动续行时，回复 `action_advance_result`，其中 `action_after` 保存显式动作的后继，`advance` 保存从该后继起算的 v2 批次。显式动作和自动步骤共用命令序号，行为概率只归显式动作。续行发生故障时，回复仍交付显式动作已确认的后继，进程退役。显式动作直接到达的选择及终局使用普通动作回复。 [采集入口](../src/autospire/collector.py) · [续行实现](../vendor/sts2-cli/src/Sts2Headless/AutoSpireAutomaticAdvance.cs)
+Python 在线采集可在 `action` 上附带 `"advance":{"revision":"<当步 revision>","max_steps":4}`。引擎先校验修订和预算，再执行显式动作。后继允许自动续行时，回复 `action_advance_result`，其中 `action_after` 保存显式动作的后继，`advance` 保存从该后继起算的 v2 批次。显式动作和自动步骤共用命令序号，行为概率只归显式动作。续行发生故障时，回复仍交付显式动作已确认的后继，进程退役。显式动作直接到达的选择及终局使用普通动作回复。 [采集入口](../src/autospire/rollouts/collector.py) · [续行实现](../vendor/sts2-cli/src/Sts2Headless/AutoSpireAutomaticAdvance.cs)
 
 Slippery Bridge 的 Overcome 由玩家提交，完成页跟随那次动作返回，随后查询地图时不会重发。已核实的战斗单牌预览也按实际执行归属。玩家持有 Sozu 时仍可以尝试购买商店药水，原生的禁止购买反馈随该次购买返回，并保留可以继续购物的后继。选择器尚未提交时，只有原生队列能当场结算的用药或弃药才会作为当前合法动作发布。采集器可以用 `createCliHistory` 在可信回执返回后提交历史，下一次决策才能读到这些内容。[回执和时序](../tests/schema/cli-session.mjs) · [历史读写](../src/schema/cli-history.mjs)
 

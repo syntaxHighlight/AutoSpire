@@ -5,7 +5,7 @@ from mlx.optimizers import Adam, AdamW, MultiOptimizer, Muon
 from mlx.utils import tree_flatten, tree_map, tree_unflatten
 
 from autospire.json_types import JSONObject
-from autospire.optimizing import (
+from autospire.training.optimizing import (
     adam_comparison_configuration,
     make_optimizer,
     muon_parameter_names,

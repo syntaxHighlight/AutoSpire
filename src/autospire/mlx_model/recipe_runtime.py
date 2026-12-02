@@ -28,7 +28,7 @@ from .recipe_policy import (
 from .recipe_steps import RecipeChoiceToken
 
 if TYPE_CHECKING:
-    from autospire.recipe_collection import RecipePrefixPublisher
+    from autospire.rollouts.recipe_collection import RecipePrefixPublisher
 
 type Choice = tuple[int, RecipeSelection, float, PreparedRecipeDecision]
 
