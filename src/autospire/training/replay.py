@@ -10,6 +10,7 @@ from mlx import nn
 from mlx.utils import tree_flatten
 
 from autospire.config import (
+    MOONLIGHT_MUON_KIND,
     ModelConfig,
     TrainingConfig,
     integer,
@@ -165,8 +166,8 @@ def replay_rloo(
     if optimizer_comparison:
         phase = "optimizer"
         optimizer_config = TrainingConfig.from_json(read_config(optimizer_comparison)).optimizer_configuration()
-        if optimizer_config["kind"] != "muon":
-            raise ValueError("Optimizer comparison requires a configured Muon learning rate")
+        if optimizer_config["kind"] != MOONLIGHT_MUON_KIND:
+            raise ValueError("Optimizer comparison requires optimizer: muon")
         adam_config = adam_comparison_configuration(optimizer_config)
         optimizer_configs = (adam_config, optimizer_config, optimizer_config, adam_config)
 

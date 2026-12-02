@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from autospire.config import ModelConfig, TrainingConfig, read_config
+from autospire.config import MOONLIGHT_MUON_KIND, ModelConfig, TrainingConfig, read_config
 from autospire.json_types import JSONObject
 
 _CONFIGS = Path(__file__).resolve().parents[2] / "configs"
@@ -67,6 +67,7 @@ def test_critic_preset_keeps_the_same_training_identity_in_yaml_and_json(tmp_pat
     path.write_text(json.dumps(fields), encoding="utf-8")
     equivalent = TrainingConfig.from_json(read_config(path))
     assert yaml.optimizer_configuration() == equivalent.optimizer_configuration()
+    assert yaml.optimizer_configuration()["kind"] == MOONLIGHT_MUON_KIND
     assert yaml.experiment_id(model) == equivalent.experiment_id(model)
 
 
@@ -120,27 +121,34 @@ def test_training_writes_optimizer_parameters_and_schedule_to_checkpoint_contrac
     updated = TrainingConfig.from_json({
         **fields,
         "optimizer": "muon",
-        "muonLearningRate": 0.09,
         "adamBetas": [0.85, 0.97],
         "adamEpsilon": 1e-7,
         "adamBiasCorrection": True,
         "muonMomentum": 0.9,
-        "muonWeightDecay": 0.02,
         "muonNesterov": False,
         "muonNsSteps": 4,
-        "adamWWeightDecay": 0.005,
+        "weightDecay": 0.005,
         "learningRateSchedule": "cosine",
         "warmupUpdates": 3,
         "decayUpdates": 15,
         "minLearningRateRatio": 0.1,
     })
     assert updated.optimizer_configuration() == {
-        "kind": "muon", "learningRate": 0.09, "adamWLearningRate": 0.0003,
+        "kind": MOONLIGHT_MUON_KIND, "learningRate": 0.0003,
         "beta1": 0.85, "beta2": 0.97, "epsilon": 1e-7, "biasCorrection": True,
-        "weightDecay": 0.005, "muonWeightDecay": 0.02,
+        "weightDecay": 0.005,
         "momentum": 0.9, "nesterov": False, "nsSteps": 4,
         "learningRateSchedule": "cosine", "warmupUpdates": 3, "decayUpdates": 15, "minLearningRateRatio": 0.1,
     }
+
+
+def test_muon_implicit_shared_decay_keeps_experiment_identity() -> None:
+    model = ModelConfig.from_json(read_config(_CONFIGS / "models/scene-20m-mingru-critic.yaml"))
+    fields = read_config(_CONFIGS / "training/rloo-critic.yaml")
+    before = TrainingConfig.from_json(fields)
+    after = TrainingConfig.from_json({key: value for key, value in fields.items() if key != "weightDecay"})
+    assert before.optimizer_configuration() == after.optimizer_configuration()
+    assert before.experiment_id(model) == after.experiment_id(model)
 
 
 def test_explicit_new_defaults_preserve_experiment_and_checkpoint_identity() -> None:
@@ -176,6 +184,7 @@ def test_model_rejects_invalid_critic_or_model_dimensions(override: JSONObject, 
     ({"adamEpsilon": 0}, "adamEpsilon"),
     ({"adamEpsilon": 1e-50}, "adamEpsilon"),
     ({"muonMomentum": 0.9}, "Muon"),
+    ({"optimizer": "muon", "weightDecay": -0.01}, "weightDecay"),
     ({"learningRateSchedule": "cosine"}, "decayUpdates"),
     ({"learningRateSchedule": "linear", "decayUpdates": 3, "minLearningRateRatio": 1.1}, "minLearningRateRatio"),
     ({"learningRateSchedule": "constant", "decayUpdates": 3}, "decayUpdates"),

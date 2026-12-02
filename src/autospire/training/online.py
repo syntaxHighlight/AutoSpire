@@ -14,6 +14,7 @@ import mlx.core as mx
 from mlx.utils import tree_flatten
 
 from autospire.config import (
+    MOONLIGHT_MUON_KIND,
     ModelConfig,
     TrainingConfig,
     flag,
@@ -158,7 +159,7 @@ async def train_configured_online(
     }
     if options.max_grad_norm is not None:
         optimizer_settings["max_grad_norm"] = options.max_grad_norm
-    if scheduled and optimizer_config["kind"] == "muon":
+    if scheduled and optimizer_config["kind"] == MOONLIGHT_MUON_KIND:
         optimizer_settings["muon_learning_rate"] = optimizer_config["learningRate"]
     experiment_id = configuration.experiment_id(model_config)
     checkpoints = experiment / "checkpoints"

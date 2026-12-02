@@ -28,4 +28,3 @@ evaluation:
 profileDeviceMemory: false
 trainingMemoryBudgetMiB: 8192
 optimizer: muon
-muonLearningRate: 0.09

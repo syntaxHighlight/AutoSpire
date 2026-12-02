@@ -5,14 +5,15 @@ from math import inf, nextafter
 import mlx.core as mx
 import pytest
 from mlx import nn
-from mlx.optimizers import Adam, AdamW, MultiOptimizer, Muon
+from mlx.optimizers import Adam, AdamW, MultiOptimizer
 from mlx.utils import tree_flatten, tree_map
 
+from autospire.config import MOONLIGHT_MUON_KIND
 from autospire.critic_inputs import CriticInputs
 from autospire.json_types import JSONObject
 from autospire.mlx_model.recipe_batching import RecipeDecisionWork, RecipeTrainingMemory
 from autospire.training.critic_credit import CriticCreditStep
-from autospire.training.optimizing import make_optimizer, muon_parameter_names
+from autospire.training.optimizing import MoonlightMuon, make_optimizer, muon_parameter_names
 from autospire.training.rloo import (
     RLOOBehaviorAuditError,
     RLOODeviceProfile,
@@ -704,15 +705,22 @@ def test_muon_routes_hidden_linears_and_recurrent_matrices_only() -> None:
     model.history.mingru = nn.Module()
     model.history.mingru.layers = [nn.Linear(4, 8)]
     model.history.pool_in = nn.Linear(4, 4)
-    model.rootCandidate = nn.Linear(4, 4)
+    model.critic = nn.Module()
+    model.critic.transformer = nn.Sequential(nn.Linear(4, 4), nn.RMSNorm(4))
+    model.critic.readout_hidden = nn.Linear(4, 8)
+    model.critic.readout = nn.Linear(8, 1)
+    model.critic.upgrade_projection = nn.Linear(1, 4)
+    model.critic.embedding = nn.Embedding(3, 4)
+    model.critic.query = mx.ones((2, 4))
 
     expected = frozenset({
         "backbone.layers.blocks.0.projection.weight", "history.mingru.layers.0.weight", "history.pool_in.weight",
+        "critic.transformer.layers.0.weight", "critic.readout_hidden.weight",
     })
     assert muon_parameter_names(model) == expected
-    optimizer = make_optimizer(model, {"kind": "muon", "learningRate": 0.01, "adamWLearningRate": 0.001})
+    optimizer = make_optimizer(model, {"kind": MOONLIGHT_MUON_KIND, "learningRate": 0.01})
     assert isinstance(optimizer, MultiOptimizer)
-    assert isinstance(optimizer.optimizers[0], Muon)
+    assert isinstance(optimizer.optimizers[0], MoonlightMuon)
     assert isinstance(optimizer.optimizers[1], AdamW)
     parameters = model.trainable_parameters()
     updated = optimizer.apply_gradients(tree_map(mx.ones_like, parameters), parameters)

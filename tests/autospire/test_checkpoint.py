@@ -216,19 +216,23 @@ def test_latest_ignores_stages_but_exposes_corruption(tmp_path: Path) -> None:
 
 
 @pytest.mark.metal
-@pytest.mark.parametrize("kind", ["adam", "muon"])
+@pytest.mark.parametrize("kind", ["adam", config.MOONLIGHT_MUON_KIND])
 def test_mlx_checkpoint_resumes_next_update_and_keeps_optimizer_separate(tmp_path: Path, kind: str) -> None:
     from mlx import core as mx
     from mlx import optimizers as optim
     from mlx.utils import tree_flatten, tree_unflatten
 
+    from autospire.training.optimizing import MoonlightMuon
+
     configuration: JSONObject = {"kind": kind, "learningRate": 0.01}
+    if kind == config.MOONLIGHT_MUON_KIND:
+        configuration["weightDecay"] = 0.01
 
     def make_optimizer() -> optim.Optimizer:
         if kind == "adam":
             return optim.Adam(learning_rate=0.01)
         return optim.MultiOptimizer(
-            [optim.Muon(0.01, weight_decay=0), optim.AdamW(0.01)],
+            [MoonlightMuon(0.01, weight_decay=0.01), optim.AdamW(0.01, weight_decay=0.01)],
             [lambda name, _: name == "weight"],
         )
 

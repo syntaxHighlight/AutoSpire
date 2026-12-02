@@ -18,6 +18,7 @@ type FieldProjection = Literal["dense", "gather"]
 type EmbeddingNormalization = Literal["none", "rmsnorm"]
 
 RECIPE_MODEL_ARCHITECTURE = "recipe-swiglu-rmsnorm-mingru-action-slots-v2"
+MOONLIGHT_MUON_KIND = "moonlight-muon"
 DEFAULT_TRAINING_MEMORY_BUDGET_MIB = 12_288
 MIN_ADAM_EPSILON = float.fromhex("0x1p-126")
 
@@ -238,7 +239,7 @@ _EXECUTION_OPTIONS = frozenset({
 
 _TRAINING_IDENTITY_DEFAULTS: JSONObject = {
     "adamBetas": [0.9, 0.999], "adamEpsilon": 1e-8, "adamBiasCorrection": False,
-    "muonMomentum": 0.95, "muonWeightDecay": 0, "muonNesterov": True, "muonNsSteps": 5,
+    "muonMomentum": 0.95, "muonNesterov": True, "muonNsSteps": 5,
     "learningRateSchedule": "constant", "warmupUpdates": 0, "minLearningRateRatio": 0,
     "criticValueReduction": "perDecision", "criticWarmupRounds": 0,
 }
@@ -267,21 +268,19 @@ def _optimizer_configuration(fields: JSONObject) -> JSONObject:
         "epsilon": epsilon, "biasCorrection": flag(fields, "adamBiasCorrection"),
     }
     if name == "muon":
-        muon_rate = real(fields, "muonLearningRate")
         momentum = real(fields, "muonMomentum", 0.95)
-        if not muon_rate or momentum >= 1:
-            raise ValueError("muonLearningRate must be positive and muonMomentum must be in [0, 1)")
+        if momentum >= 1:
+            raise ValueError("muonMomentum must be in [0, 1)")
         result.update({
-            "learningRate": muon_rate, "adamWLearningRate": rate,
-            "weightDecay": real(fields, "adamWWeightDecay", 0.01),
-            "muonWeightDecay": real(fields, "muonWeightDecay", 0),
+            "kind": MOONLIGHT_MUON_KIND,
+            "weightDecay": real(fields, "weightDecay", 0.01),
             "momentum": momentum, "nesterov": flag(fields, "muonNesterov", True),
             "nsSteps": integer(fields, "muonNsSteps", 5),
         })
     elif name != "adam":
         raise ValueError("optimizer must be adam or muon")
     elif any(fields.get(key) is not None for key in (
-        "muonLearningRate", "muonMomentum", "muonWeightDecay", "muonNesterov", "muonNsSteps", "adamWWeightDecay",
+        "muonMomentum", "muonNesterov", "muonNsSteps", "weightDecay",
     )):
         raise ValueError("Muon and companion AdamW settings require optimizer: muon")
 
@@ -375,7 +374,8 @@ class TrainingConfig:
         if string(contract, "optimizer", "adam") == "adam":
             contract.pop("optimizer", None)
         else:
-            contract["adamWWeightDecay"] = real(contract, "adamWWeightDecay", 0.01)
+            contract["optimizer"] = MOONLIGHT_MUON_KIND
+            contract["weightDecay"] = real(contract, "weightDecay", 0.01)
         contract["trainingSeed"] = str(integer(contract, "trainingSeed", minimum=0))
         return content_id("rloo-experiment-v1", {
             "model": model.to_json(), "model_input": "recipe-scene-input-v1",

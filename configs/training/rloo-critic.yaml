@@ -15,18 +15,16 @@ trainingMemoryBudgetMiB: 12288  # 更新阶段的 MLX 活跃内存估算上限
 behaviorLogProbabilityTolerance: 0.005  # debug-validation 的行为 logP 审计阈值
 # profileDeviceMemory: true       # 同步统计设备阶段耗时和峰值
 
-# 优化器与学习率。Muon 模式下 learningRate 对应伴随的 AdamW。
+# Moonlight Muon 与 AdamW 共用学习率、权重衰减和调度。
+optimizer: muon
 learningRate: 0.0003
-# optimizer: adam                 # adam 或 muon
+weightDecay: 0.01
 # adamBetas: [0.9, 0.999]          # Adam 或伴随 AdamW 的两个动量系数
 # adamEpsilon: 1e-8
 # adamBiasCorrection: false
-# muonLearningRate: 0.09          # 选择 muon 时须配置
 # muonMomentum: 0.95
-# muonWeightDecay: 0.0
 # muonNesterov: true
 # muonNsSteps: 5
-# adamWWeightDecay: 0.01           # 仅用于 Muon 模式下的伴随 AdamW
 
 # 学习率调度按实际优化器更新次数计数，续训从检查点的步数接着走。
 # learningRateSchedule: cosine    # 默认 constant，也支持 linear、cosine

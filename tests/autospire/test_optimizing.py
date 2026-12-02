@@ -1,11 +1,16 @@
+from math import sqrt
+
+import numpy as np
 import pytest
 from mlx import core as mx
 from mlx import nn
-from mlx.optimizers import Adam, AdamW, MultiOptimizer, Muon
+from mlx.optimizers import Adam, AdamW, MultiOptimizer
 from mlx.utils import tree_flatten, tree_map, tree_unflatten
 
+from autospire.config import MOONLIGHT_MUON_KIND
 from autospire.json_types import JSONObject
 from autospire.training.optimizing import (
+    MoonlightMuon,
     adam_comparison_configuration,
     make_optimizer,
     muon_parameter_names,
@@ -21,14 +26,46 @@ class _Model(nn.Module):
 
 
 @pytest.mark.metal
-def test_muon_routes_hidden_head_weights_to_muon() -> None:
-    model = _Model()
-    model.policy_head_hidden = [nn.Linear(2, 3), nn.Linear(3, 2)]
-    model.successor_head_hidden = [nn.Linear(2, 4)]
-    assert muon_parameter_names(model) == {
-        "scene.blocks.0.weight", "policy_head_hidden.0.weight", "policy_head_hidden.1.weight",
-        "successor_head_hidden.0.weight",
-    }
+def test_muon_routes_linear_weights_at_the_model_root() -> None:
+    assert muon_parameter_names(nn.Linear(2, 3)) == {"weight"}
+
+
+@pytest.mark.metal
+def test_moonlight_decay_uses_unscaled_learning_rate_at_zero_gradient() -> None:
+    weight = mx.full((2, 7), 4.0)
+    optimizer = MoonlightMuon(0.1, weight_decay=0.2)
+    observed = optimizer.apply_gradients({"weight": mx.zeros_like(weight)}, {"weight": weight})
+    np.testing.assert_allclose(np.asarray(observed["weight"]), 4 * (1 - 0.1 * 0.2), rtol=1e-6)
+    assert mx.all(optimizer.state["weight"]["v"] == 0).item()
+
+
+@pytest.mark.metal
+@pytest.mark.parametrize("shape", [(2, 3), (3, 2)])
+@pytest.mark.parametrize("nesterov", [False, True])
+def test_moonlight_matches_rectangular_update_equation(shape: tuple[int, int], nesterov: bool) -> None:
+    rate, decay, beta = 0.03, 0.2, 0.8
+    steps = 3
+    optimizer = MoonlightMuon(rate, momentum=beta, weight_decay=decay, nesterov=nesterov, ns_steps=steps)
+    weight = np.linspace(-1, 1, 6, dtype=np.float32).reshape(shape)
+    params = {"weight": mx.array(weight)}
+    momentum = np.zeros_like(weight)
+    first_gradient = np.array([0.7, 0.4, -0.2, -0.5, 0.1, 0.3], dtype=np.float32)
+
+    for gradient in (first_gradient.reshape(shape), np.roll(first_gradient, 2).reshape(shape)):
+        momentum = beta * momentum + gradient
+        direction = gradient + beta * momentum if nesterov else momentum
+        transpose = shape[0] > shape[1]
+        orthogonal = direction.T if transpose else direction
+        orthogonal = orthogonal / (np.linalg.norm(orthogonal) + 1e-7)
+        for _ in range(steps):
+            gram = orthogonal @ orthogonal.T
+            orthogonal = 3.4445 * orthogonal + (-4.7750 * gram + 2.0315 * (gram @ gram)) @ orthogonal
+        if transpose:
+            orthogonal = orthogonal.T
+        weight = (1 - rate * decay) * weight - rate * 0.2 * sqrt(max(shape)) * orthogonal
+        params = optimizer.apply_gradients({"weight": mx.array(gradient)}, params)
+        np.testing.assert_allclose(np.asarray(params["weight"]), weight, rtol=1e-6, atol=1e-7)
+        np.testing.assert_allclose(np.asarray(optimizer.state["weight"]["v"]), momentum, rtol=1e-6, atol=1e-7)
 
 
 @pytest.mark.metal
@@ -53,26 +90,26 @@ def test_learning_rate_schedule_uses_completed_updates(
 
 
 @pytest.mark.metal
-def test_muon_resumes_both_scheduled_rates_from_optimizer_state() -> None:
+def test_moonlight_resumes_shared_schedule_from_optimizer_state() -> None:
     model = _Model()
     config: JSONObject = {
-        "kind": "muon", "learningRate": 0.1, "adamWLearningRate": 0.01,
+        "kind": MOONLIGHT_MUON_KIND, "learningRate": 0.1,
         "beta1": 0.75, "beta2": 0.95, "epsilon": 0.002, "biasCorrection": True,
-        "momentum": 0.8, "muonWeightDecay": 0.05, "weightDecay": 0.1, "nesterov": False, "nsSteps": 3,
+        "momentum": 0.8, "weightDecay": 0.1, "nesterov": False, "nsSteps": 3,
         "learningRateSchedule": "cosine", "warmupUpdates": 3, "decayUpdates": 4, "minLearningRateRatio": 0.2,
     }
     optimizer = make_optimizer(model, config)
     assert isinstance(optimizer, MultiOptimizer)
     muon, adam = optimizer.optimizers
-    assert isinstance(muon, Muon) and isinstance(adam, AdamW)
-    assert (muon.momentum, muon.weight_decay, muon.nesterov, muon.ns_steps) == (0.8, 0.05, False, 3)
+    assert isinstance(muon, MoonlightMuon) and isinstance(adam, AdamW)
+    assert (muon.momentum, muon.weight_decay, muon.nesterov, muon.ns_steps) == (0.8, 0.1, False, 3)
     assert (adam.betas, adam.eps, adam.bias_correction, adam.weight_decay) == ([0.75, 0.95], 0.002, True, 0.1)
     params = model.trainable_parameters()
     grads = tree_map(mx.ones_like, params)
     params = optimizer.apply_gradients(grads, params)
     mx.eval(params, optimizer.state)
     assert muon.learning_rate.item() == pytest.approx(0.1 / 3)
-    assert adam.learning_rate.item() == pytest.approx(0.01 / 3)
+    assert adam.learning_rate.item() == muon.learning_rate.item()
 
     baseline = make_optimizer(model, adam_comparison_configuration(config))
     assert isinstance(baseline, Adam)
@@ -87,7 +124,7 @@ def test_muon_resumes_both_scheduled_rates_from_optimizer_state() -> None:
     mx.eval(observed, expected, restored.state, optimizer.state)
     assert isinstance(restored, MultiOptimizer)
     assert [opt.step.item() for opt in restored.optimizers] == [2, 2]
-    assert [opt.learning_rate.item() for opt in restored.optimizers] == pytest.approx([0.1 * 2 / 3, 0.01 * 2 / 3])
+    assert [opt.learning_rate.item() for opt in restored.optimizers] == pytest.approx([0.1 * 2 / 3] * 2)
     observed_leaves, expected_leaves = dict(tree_flatten(observed)), dict(tree_flatten(expected))
     assert observed_leaves.keys() == expected_leaves.keys()
     assert all(mx.array_equal(value, expected_leaves[key]).item() for key, value in observed_leaves.items())

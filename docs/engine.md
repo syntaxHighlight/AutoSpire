@@ -155,12 +155,15 @@ uv run --project . --locked autospire-model train \
 | 模型 `critic` | `readoutHiddenWidth`、`readoutLayers` | 价值读出默认使用主干 SwiGLU 宽度和一层隐藏层。将 `readoutLayers` 设为 0 使用线性读出。 |
 | 训练 | `learningRateSchedule`、`warmupUpdates`、`decayUpdates`、`minLearningRateRatio` | 默认恒定且无预热。线性或余弦调度需要指定衰减长度。按实际优化器更新计数，续训从检查点步数恢复。 |
 | 训练 | `maxGradNorm` | 默认关闭。设为正值后，对整轮累积的梯度做一次全局裁剪。 |
-| 训练 | `adamBetas`、`adamEpsilon`、`adamBiasCorrection` | 用于 Adam 和 Muon 模式下的伴随 AdamW。Muon 还可配置动量、权重衰减、Nesterov 和 Newton–Schulz 步数。 |
+| 训练 | `optimizer`、`learningRate`、`weightDecay` | `optimizer: muon` 使用 Moonlight Muon 和 AdamW，二者共用基础学习率、解耦权重衰减（默认 0.01）及调度。 |
+| 训练 | `adamBetas`、`adamEpsilon`、`adamBiasCorrection` | 用于 Adam 和 Muon 模式下的 AdamW。Muon 可单独配置动量、Nesterov 和 Newton–Schulz 步数。 |
 | 训练 | `criticValueWeight` | 0.5。价值回归的损失权重，启用时须为正。 |
 | 训练 | `criticValueReduction` | 默认 `perDecision`，按决策平均误差。`balancedByPhase` 先计算战斗内和局外各自的平均误差，再对有样本的阶段取平均。 |
 | 训练 | `criticCreditWeight`、`combatCreditWeight`、`betweenCombatCreditWeight` | 共享默认值为 0.5，两个阶段可各自覆盖，范围 `[0, 1]`。两者均为 0 时省去信用预计算。 |
 | 训练 | `combatLambda`、`betweenCombatLambda` | 0.95、0.9。分别控制战斗内步级和战斗间组级的 GAE，范围 `[0, 1]`。 |
 | 训练 | `criticWarmupRounds` | 默认 0。前 N 轮训练价值回归，策略沿用原始留一优势。 |
+
+Moonlight Muon 更新隐藏线性矩阵，包括策略与 Critic 的注意力和前馈层。嵌入表、学习查询、归一化权重、偏置和标量投影由 AdamW 更新。各参数在整轮梯度累积后由对应优化器更新一次。
 
 检查点保存招式词表 ID 和大小，续训时与原生引擎核对。轮次指标记录整体及战斗内外的价值损失、解释方差与样本数。解释方差用更新前的预测计算，目标恒定时留空。离线测试通过专用录制保留 Critic 输入。 [录制与回放](#录制与回放)
 
@@ -176,7 +179,7 @@ TRACKIO_DIR="$PWD/.local/trackio" uv run --project . --locked trackio show --pro
 
 短测在线训练吞吐使用 `autospire-model profile`。该命令支持 Critic，默认先跑预热轮，再汇总测量轮。 [在线 RLOO 吞吐](profiling.md#在线-rloo-吞吐)
 
-RLOO 使用独立的训练实验身份和新的优化器状态。切换组数、组大小、评估开局、场景或历史架构时，使用新实验目录。用相同配置在同一 RLOO 目录重跑可恢复最近完整检查点，未提交轮使用原计划种子采集。
+RLOO 使用独立的训练实验身份和新的优化器状态。切换优化器、组数、组大小、评估开局、场景或历史架构时，使用新实验目录。用相同配置在同一 RLOO 目录重跑可恢复最近完整检查点，未提交轮使用原计划种子采集。
 
 #### 录制与回放
 
@@ -190,7 +193,7 @@ uv run --project . --locked autospire-model record \
 uv run --project . --locked autospire-model replay "$checkpoint" "$recording"
 ```
 
-`replay` 使用录制时的原检查点和训练配置，核对归档与词表，从确认回执重新计算战斗内外的信用边界。每个优化器先用相同设置预热一次。正式更新恢复起始状态，输出读入、准备和更新耗时、MLX 峰值与训练指标。加 `--device-memory` 可统计同步设备阶段，加 `--debug-validation` 可审计行为 logP。`--optimizer-comparison <含 Muon 的训练配置>` 从相同权重和各自的新优化器状态对照 Adam、Muon、Muon、Adam。 [性能剖析](profiling.md)
+`replay` 使用录制时的原检查点和训练配置，核对归档与词表，从确认回执重新计算战斗内外的信用边界。每个优化器先用相同设置预热一次。正式更新恢复起始状态，输出读入、准备和更新耗时、MLX 峰值与训练指标。加 `--device-memory` 可统计同步设备阶段，加 `--debug-validation` 可审计行为 logP。`--optimizer-comparison <含 Muon 的训练配置>` 从相同权重和各自的新优化器状态对照 Adam 与 Moonlight Muon。 [性能剖析](profiling.md)
 
 离线校验批次切点可运行 `uv run --project . --locked --group planning-oracle python -m pytest -q tests/autospire/test_batch_planning_z3.py`。Z3 比对在 CPU 上独立求解同一批候选区间。
 
