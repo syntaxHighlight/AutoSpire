@@ -23,6 +23,7 @@
 
 ```sh
 uv sync --locked
+uv run --project . --locked --extra preview autospire-model preview configs/models/scene-20m-mingru.yaml --open
 uv run --project . --locked autospire-model train \
   configs/models/scene-20m-mingru.yaml configs/training/rloo-local-48.yaml \
   .local/experiments/py-rloo-scene-prefix-3x16

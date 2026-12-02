@@ -101,6 +101,11 @@ def main(arguments: Sequence[str] | None = None) -> int:
 def model_main(arguments: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="autospire-model")
     commands = parser.add_subparsers(dest="command", required=True)
+    preview = commands.add_parser("preview", help="export the configured network for Netron")
+    preview.add_argument("model", type=Path)
+    preview.add_argument("--view", choices=("training", "sampling"), default="training", help="network path to export")
+    preview.add_argument("--output", type=Path, help=".netron destination (default: .local/previews/<model>-<view>.netron)")
+    preview.add_argument("--open", action="store_true", dest="open_browser", help="launch the local Netron viewer")
     train = commands.add_parser("train", help="train online with whole-run RLOO")
     train.add_argument("model", type=Path)
     train.add_argument("training", type=Path)
@@ -116,6 +121,23 @@ def model_main(arguments: Sequence[str] | None = None) -> int:
     profile.add_argument("run_ids", nargs="+")
     args = parser.parse_args(arguments)
     try:
+        if args.command == "preview":
+            from autospire.config import ModelConfig, read_config
+            from autospire.model_preview import open_model_preview, render_model_preview
+
+            output = (args.output or Path(".local/previews") / f"{args.model.stem}-{args.view}.netron").resolve()
+            if output == args.model.resolve():
+                raise ValueError("Preview output must differ from the model configuration")
+            if output.suffix.lower() != ".netron":
+                raise ValueError("Preview output must have a .netron extension")
+            document = render_model_preview(ModelConfig.from_json(read_config(args.model)), args.model.name,
+                                            training=args.view == "training")
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(document, encoding="utf-8")
+            print(output, flush=True)
+            if args.open_browser:
+                open_model_preview(document)
+            return 0
         require_free_threaded_runtime()
         from autospire.training import profile_rloo, train_online
 

@@ -72,6 +72,12 @@ C# 将精确公开观察、同次发布的配方和动作见证写入 `lane-N-ru
 
 Python 的在线采样和训练共用 C# 生成的嵌入配方。模型在启动时绑定原生定义目录和配方词表，并按 `trainingSeed` 初始化第 0 轮检查点。默认训练持有一轮内存轨迹，落盘计划、组摘要、更新指标与检查点。[当前配方契约](../specs/typed-decision-embedding-20261129.md)
 
+`preview` 从 YAML 或 JSON 导出 Netron 可读的模块结构图，默认保存到 `.local/previews/<模型名>-training.netron`。用 `--view sampling` 查看在线采样路径，用 `--output` 指定 `.netron` 文件位置。导出只需模型配置。加上 `--extra preview` 和 `--open` 会在浏览器打开本机 Netron，按 Ctrl+C 停止查看器。 [Netron](https://github.com/lutzroeder/netron)
+
+```sh
+uv run --project . --locked --extra preview autospire-model preview configs/models/scene-20m-mingru-critic.yaml --open
+```
+
 `train` 依次接收模型配置、训练配置和实验目录。下例使用 MinGRU，每轮采集 3 个不同开局、每组 16 局。需要小规模验收时可用单独的训练配置。 [小规模验收配置](../configs/training/rloo.json)
 
 ```sh

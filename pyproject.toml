@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 cpu-jit = ["numba==0.68.1", "llvmlite==0.50.0"]
+preview = ["netron==9.3.8"]
 
 [project.scripts]
 autospire = "autospire.cli:main"
