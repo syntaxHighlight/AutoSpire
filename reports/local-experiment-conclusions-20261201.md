@@ -25,6 +25,25 @@ Apple M4 Pro，约 20M 参数，宽 192、38 层、BF16，使用第 103 轮原�
 
 较早样本的事件确认参数总量，具体结构以同日仓库原配置推定（场景宽 352／4 层，MinGRU 4 槽／1 层，Critic 宽 64／1 层）。两次首轮的策略身份和实际场景桶分布不同，因此耗时和峰值反映各自配置的整轮成本。24 层配置在同一进程继续提交第 2 至 4 轮，依次提交 256、314、219 个决策，整轮为 4.38、6.39、4.24 s，更新为 2.63、3.08、2.61 s。后续轮次的策略与局面已经变化，仅用于确认连续更新。
 
+## 12 月 2 日双段主干与同构 Critic
+
+同一台 M4 Pro 上，每个版本先跑一轮预热，再计时一轮。每轮 16 组 × 8 局，64 路并发，128 局均有效。模型宽 192，场景使用 BF16，优化器为 Adam。计时关闭评估、行为审计和设备同步剖析。峰值为整轮 MLX 活跃内存。各版采样轨迹和决策数不同，表内数据适用于各自的在线负载，同输入的更新对照另见下文。
+
+| 版本 | 策略决策 | 决策/s | 采集与验真 | 更新 | 整轮 | MLX 活跃峰值 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 24 层场景主干 | 8,192 | 106.91 | 12.24 s | 64.26 s | 76.62 s | 2.70 GiB |
+| 双段主干与动作槽 `ABCABCDE \| DE` | 9,405 | 162.85 | 13.37 s | 44.31 s | 57.75 s | 2.04 GiB |
+| 后继与 Critic 稀疏读出、Critic 单次价值前向 | 9,002 | 202.78 | 13.08 s | 31.24 s | 44.39 s | 3.39 GiB |
+| 同构 Critic block、策略与价值独立组包 | 9,265 | 219.75 | 13.44 s | 28.64 s | 42.16 s | 2.02 GiB |
+
+本地原始记录。 [24 层基线](../.local/runs/profile/critic-bottleneck-R19OyPvl/run/profile.json) · [双段主干](../.local/runs/profile/action-slots-warm-QygOQVDp/run/profile.json) · [稀疏读出](../.local/runs/profile/packed-readout-warm-H0DFpkC4/run/profile.json) · [同构 Critic](../.local/runs/profile/isomorphic-critic-warm-xa8quu3Z/run/profile.json)
+
+用同一份四局、313 策略决策的固定回放测独立组包，基线与所选计划各重复三次，更新中位数由 1.033 s 降至 0.919 s，活跃峰值由 0.76 GiB 升至 1.85 GiB。该计划使用 4 个策略设备批和 6 个价值设备批。独立行为审计的最大 logP 误差为 0.003245，低于 0.005。在线测量轮使用 121 个策略设备批和 179 个价值设备批，更新占整轮约 68%。 [固定回放基线](../.local/runs/profile/isomorphic-critic-warm-xa8quu3Z/batch-baseline.jsonl) · [独立组包扫描](../.local/runs/profile/isomorphic-critic-warm-xa8quu3Z/batch-tuning.jsonl) · [行为审计](../.local/runs/profile/isomorphic-critic-warm-xa8quu3Z/behavior-audit.jsonl)
+
+Netron 用本机原生词表核对训练视图，共 8,860,481 个独立参数。历史编码占 31.70%，共享场景 block 占 25.06%，Critic 占 23.24%，实体嵌入占 19.02%。场景前段执行 8 次 block，后继段续算 2 次，共用 A–E 五套权重，后继段新增独立参数为零。词表规模取自固定回放的第 0 轮检查点。 [预览用法](../docs/engine.md#整局-rloo-训练) · [本地检查点](../.local/runs/profile/action-slots-final-WdpYfGsS/train/checkpoints/round-0)
+
+现行示例已切换至 Moonlight Muon。Muon 和 AdamW 共用基础学习率 0.0003、解耦权重衰减 0.01 和调度。开启行为审计的实机冒烟完成四局、141 个策略决策和一次更新，保存了包含两类优化器状态的检查点。表中吞吐来自切换前的 Adam，Moonlight 的整轮吞吐和长期训练效果尚未测量。 [现行训练配置](../configs/training/rloo-critic.yaml) · [Moonlight 论文](https://arxiv.org/abs/2502.16982)
+
 ## 历史实验结论
 
 ### Swift GRPO 历史对照
