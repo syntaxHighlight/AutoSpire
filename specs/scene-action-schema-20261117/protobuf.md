@@ -12,6 +12,8 @@ Python 的 `EngineSession` 固定通过 `--protobuf --public-decisions` 启动 C
 
 静态地图以校验过的 `layout_id` 随 `InstalledMap` 安装，之后发送身份及本修订的 current/visited/quest 索引。卡牌根据内容 ID 分成牌组和当步两块，共享静态定义。升级预览在权威卡牌列中，展示面引用本修订行号。活动和留场敌体、水晶球、力量、药水、召唤物、遗物、球、奖励、场景选项、选择候选及卡包成员也使用具名列块。非控制回复携带 `public_column_epoch`，宿主按换代和内容身份接收引用，快照可继续持有已借用的数值缓冲。诊断按需恢复展示结构。 [当前实施记录](../../reports/online-training-performance-20261126.md)
 
+Python 跨进程回归使用真实引擎，比较诊断 JSON 与现行二进制回执在消费者中的观察、合法动作和执行证据。 [定向回归](../../tests/autospire/test_public_noncombat_native.py)
+
 ## 战斗动作域与生成
 
 普通可操作战斗和已知手牌、网格选牌直接嵌入 `CombatActionIr`，不再以 base64 包在 Struct。C# 从同一次原生合法性查询写入动作、来源和目标三列；端点按本修订公开索引解析，`-1` 表示省略。选牌引用权威卡牌行，候选序列位置对应原生提交索引。其他阶段使用领域合法动作消息。选择顺序、取消、空提交、修订绑定及原生回执继续使用现行校验。Python 正常入口不再提供 `--combat-action-ir`、`--card-parameter-columns` 或相应训练开关。[动作消息](../../vendor/sts2-cli/src/Sts2Headless/Protocol/combat_action.proto) · [动作消费](../../src/autospire/combat_action_ir.py)

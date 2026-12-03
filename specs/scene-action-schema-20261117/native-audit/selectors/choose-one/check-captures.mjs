@@ -1,7 +1,26 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { bindCliActions } from '../../../../../src/schema/cli-actions.mjs';
-import { readCliDecision } from '../../../../../src/schema/cli-publication.mjs';
+
+function offeredCards(frame, minimum) {
+  assert.equal(frame.decision, 'card_select');
+  const { cards, prompt } = frame.autospire;
+  assert.equal(prompt.kind, 'card_select');
+  assert.equal(prompt.min_select, minimum);
+  assert.equal(prompt.max_select, 1);
+  assert.equal(prompt.selection_order_schema, 'autospire-selection-order-v3');
+  assert.equal(prompt.selection_order, 'unordered');
+  assert.equal(prompt.allow_repeated, false);
+  assert.equal(prompt.parameter_role, 'selected');
+  const { candidates } = prompt;
+  assert.equal(new Set(candidates.map(candidate => candidate.ref)).size, candidates.length);
+  return candidates.map(({ ref, index }, position) => {
+    assert.equal(index, position);
+    assert.ok(ref, 'Candidate is missing its published card reference');
+    const card = cards.find(card => card.ref === ref);
+    assert.equal(card?.zone, 'offer', `Missing offered card for candidate ${ref}`);
+    return card;
+  });
+}
 
 const [path, heftyPath, earringPath] = process.argv.slice(2);
 assert.ok(path, 'Usage: node check-captures.mjs <Knowledge Demon JSON> [Hefty Tablet JSON] [Whispering Earring JSON]');
@@ -10,21 +29,15 @@ assert.equal(identity.runtime_identity.game.sha256, '9cb4f1ad8c9f284aa8fec3122ff
 assert.equal(before.decision, 'combat_play');
 assert.equal(before.round, 1);
 assert.ok(before.autospire.enemies.some(enemy => enemy.kind === 'MONSTER.KNOWLEDGE_DEMON'));
-assert.equal(prompt.decision, 'card_select');
 assert.equal(prompt.autospire.prompt.source, 'end_turn');
 assert.equal(reject.type, 'error');
 assert.equal(reject.error_kind, 'rejection');
 assert.deepEqual(cached.autospire, prompt.autospire);
 
 const revision = prompt.autospire.revision;
-const binding = bindCliActions(readCliDecision(prompt));
-const { selection } = binding.scene;
-assert.equal(selection.minimum, 1);
-assert.equal(selection.maximum, 1);
-assert.equal(selection.cancelable, false);
-assert.equal(selection.order, 'unordered');
-const offered = selection.candidates.map(candidate => prompt.autospire.cards.find(card => card.ref === candidate.key));
-assert.deepEqual(offered.map(card => [card.kind, card.zone]), [['CARD.DISINTEGRATION', 'offer'], ['CARD.MIND_ROT', 'offer']]);
+assert.equal(prompt.autospire.prompt.cancelable, false);
+const offered = offeredCards(prompt, 1);
+assert.deepEqual(offered.map(card => card.kind), ['CARD.DISINTEGRATION', 'CARD.MIND_ROT']);
 const disintegration = offered[0].stats.find(row => row.scope === 'instance_base' && row.field_key === 'DisintegrationPower');
 assert.equal(disintegration.value, '6');
 assert.equal(disintegration.source_ref, offered[0].ref);
@@ -43,13 +56,10 @@ if (heftyPath) {
   const option = hefty.before.autospire.choices.find(choice => choice.option_key === 'NEOW.pages.INITIAL.options.HEFTY_TABLET');
   assert.equal(option.enabled, true);
   assert.deepEqual(hefty.command, { cmd: 'action', action: 'choose_option', args: { option_index: option.index } });
-  const choice = bindCliActions(readCliDecision(hefty.prompt)).scene.selection;
-  assert.equal(choice.minimum, 0);
-  assert.equal(choice.maximum, 1);
-  assert.equal(choice.candidates.length, 3);
+  const heftyOffers = offeredCards(hefty.prompt, 0);
+  assert.equal(heftyOffers.length, 3);
   assert.equal(hefty.prompt.autospire.prompt.source, option.option_key);
-  assert.ok(choice.candidates.every(candidate => hefty.prompt.autospire.cards.some(card =>
-    card.ref === candidate.key && card.zone === 'offer' && card.rarity === 'Rare' && card.upgrade === 0)));
+  assert.ok(heftyOffers.every(card => card.rarity === 'Rare' && card.upgrade === 0));
   assert.equal(hefty.response.decision, 'map_select');
   const deck = frame => frame.autospire.cards.filter(card => card.zone === 'deck').map(card => card.kind);
   assert.deepEqual(deck(hefty.response), [...deck(hefty.before), 'CARD.INJURY']);

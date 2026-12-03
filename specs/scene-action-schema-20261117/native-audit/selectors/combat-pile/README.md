@@ -1,5 +1,7 @@
 # 战斗牌堆选择
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 固定原版 Steam build 24724944，MVID `57785517-0b16-42b9-8b36-bad6fb28384b`，SHA256 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`。两个重载共有 19 个直接 IL 调用点。[逐点表](sites.tsv)包括一个四参到五参转发、17 个常规单人来源、一个仅多人来源。单人类 17 个入口中，五个可要求多选，十二个最多选一。这里的 explained 仅覆盖方法到选择窗口、候选和第一层结果消费者。卡牌或药水的取得概率、一个结算的全部后续 Hook 和动态排队交互另计。
 
 ## 共用路径
@@ -11,7 +13,7 @@
 
 ## 底栏说明与来源边界
 
-1. **原版底栏说明已发布。** `NCombatPileCardSelectScreen._Ready` 显示 `prefs.Prompt.GetFormattedText()`，其数值由本次构造的 `Amount`、`MinCount`、`MaxCount` 注入。桥接在实际挂起的本地 `FromCombatPile` 请求建立时按原生 prefs 格式化一次，并以 `autospire.prompt.combat_pile_instruction` 发布玩家可读的文本。缺本地化、空文本或其他网格均省略。相同的渲染文本没有额外的内部模板键。已有原生专项通过英文普通与中文紧凑两种协议验证了四张相同候选的 Cleanse 消耗、Séance 变形、Dredge 必取三张与 Neow’s Fury 至多两张。重复投影的文本一致，缺本地化时以及无关 `SimpleGrid` 均无此字段。两种协议的实帧亦通过观察投影、共享块冷读及模型历史验证。`scene.selection.instruction` 保留当步文字和强调样式。旧帧缺字段时保持缺席，候选与合法动作域保留。 [CLI 提示来源](../../../../../vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.CardSelector.cs#L67) · [字段发布](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs#L545) · [原生专项](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeCombatPileInstructionChecks.cs) · [观察与归档专项](../../../../../tests/schema/selection-instruction.mjs)
+1. **原版底栏说明已发布。** `NCombatPileCardSelectScreen._Ready` 显示 `prefs.Prompt.GetFormattedText()`，其数值由本次构造的 `Amount`、`MinCount`、`MaxCount` 注入。桥接在实际挂起的本地 `FromCombatPile` 请求建立时按原生 prefs 格式化一次，并以 `autospire.prompt.combat_pile_instruction` 发布玩家可读的文本。缺本地化、空文本或其他网格均省略。相同的渲染文本没有额外的内部模板键。已有原生专项通过英文普通与中文紧凑两种协议验证了四张相同候选的 Cleanse 消耗、Séance 变形、Dredge 必取三张与 Neow’s Fury 至多两张。重复投影的文本一致，缺本地化时以及无关 `SimpleGrid` 均无此字段。两种协议的实帧亦通过观察投影、共享块冷读及模型历史验证。`scene.selection.instruction` 保留当步文字和强调样式。旧帧缺字段时保持缺席，候选与合法动作域保留。 [CLI 提示来源](../../../../../vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.CardSelector.cs#L67) · [字段发布](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs#L545) · [原生专项](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeCombatPileInstructionChecks.cs) · 观察与归档专项（`tests/schema/selection-instruction.mjs`）
 2. **两个 Power 是两次独立的原生选择。** Foregone Conclusion 仅在所有者的 BeforeHandDraw 中触发。其 `ShuffleIfNecessary` 遇空 Draw 且 Discard 非空，等待 Shuffle 内的 AfterShuffle。Stratagem 若也有效，即可先按当前 Amount 打开 Draw 选牌并依序取牌。Foregone 回来用这时剩余的 Draw 和自己的 Amount。它即使拿不到牌也在结算后移除，Stratagem 则保留。一个外层 end_turn 可以前后对应不同的原生候选和数量。固定版两者的中英文模板在相同 Amount 时渲染同字，不能据显示文字推断实际 Hook 身份。
 3. **Tutor 的选择属于多人域。** 它在 Regent 卡池中有定义，但明确声明 MultiplayerOnly。普通手动出牌的 `CardModel.CanPlay` 还要求至少两位活着的 PlayerCreature，默认无显式目标的原生自动出牌也找不到另一位活着的玩家。目标一旦合法，负责选牌的是目标玩家，牌堆和手牌都属于目标。不能从程序集直引数推断普通单人多了一个选择来源。
 

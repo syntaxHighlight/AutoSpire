@@ -1,5 +1,7 @@
 # 伤害修正调用与生命条警示
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 固定 Steam build `24724944`，原版程序集 MVID `57785517-0b16-42b9-8b36-bad6fb28384b`，SHA-256 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`。范围为无运行 modifiers、调试注入和外部订阅的常规单人局。原版 IL、调用者、界面消费者及本地桥接源码相互核对。 [完整签名及偏移](sites.tsv)
 
 ## 同一原生 Hook 的七个调用点
@@ -22,7 +24,7 @@ D05–D07 的公开对象是实际显示的牌面和当步允许的目标预览�
 
 - `NCreature._Ready` 读取怪物的 `IsHealthBarVisible`，`ToggleIsInteractable` 据此控制状态显示，并受调试隐藏开关约束。只有当步允许玩家读取的、实际可见的生命条可作为证据。原版 `RefreshText` 在当前生命不大于零时给出死亡文字。其余情况先检查 `HpDisplay.ShowsNumbers()`，无数字时不走警示文字分支。`InfiniteWithNumbers` 保留数字并使用无限血的固定样式。`RefreshForeground` 对已死或无限生命也隐藏中毒和毁灭覆盖层。其他叠层的显示门单独核实。站点 H01–H09 定位这些决定所用的原生调用。
 - 定义 `p` 为原版中毒计算值，缺 Poison 时为零。定义 `d` 为当前 `GetPowerAmount<DoomPower>()`。对活着、可见、有数字的有限生命条，`RefreshText` 在确有 Poison、`p > 0` 且 `p >= 当前生命` 时用 `76FF40` 的文字色。否则，确有 Doom、`d > 0` 且 `d >= 当前生命 - p` 时用 `FB8DFF`。两项同时满足时只显示前者。`RefreshForeground` 同样抑制已被致死中毒遮住的毁灭层。仍有非致死的独立彩色条段，条段宽度依原版尺寸和裁切规则，本专项只证明警示类别。
-- 在已证窗口向模型提供 `lethal_cues` 的三个值 `[]`、`['poison']`、`['doom']`。未知或旧帧缺少证据时保留缺席。对无数字、无限、隐藏或已死亡等已有证据的场景依据各自状态处理。不得从警示补写生命、原始中毒计算值、修饰者或未来是否实际死亡。隐藏数值不能通过单独重算警示旁路进入观察。 [观察合同](../../../reference.md#5-场景与条目) · [观察读取](../../../../../src/schema/cli-observation.mjs#L540)
+- 在已证窗口向模型提供 `lethal_cues` 的三个值 `[]`、`['poison']`、`['doom']`。未知或旧帧缺少证据时保留缺席。对无数字、无限、隐藏或已死亡等已有证据的场景依据各自状态处理。不得从警示补写生命、原始中毒计算值、修饰者或未来是否实际死亡。隐藏数值不能通过单独重算警示旁路进入观察。 [观察合同](../../../reference.md#5-场景与条目) · 观察读取（`src/schema/cli-observation.mjs#L540`）
 
 ## 玩家免费可查的 Peek 窗口
 
@@ -41,11 +43,11 @@ D05–D07 的公开对象是实际显示的牌面和当步允许的目标预览�
 
 桥接对已完成的稳定战斗决策和已证明能 Peek 的稳定挂起选择发布 `autospire.health_bar_cues_source = native_health_bar_v1`。后者要求活动的本机单人战斗房、原生待选任务未完成、选择已经可发布且当前同步上下文已空闲。已核对的提供者是普通手牌、丢弃转发、手牌升级、Choose a Card、战斗牌堆和非奖励 `FromSimpleGrid`。不把 `FromSimpleGridForRewards`、选包、无证据来源或恢复出的诊断结果作为 Peek 证据。原生挂起任务仍等待当前选择。 [原生窗口门控与警示](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireHealthBarCues.cs) · [选择器的待选证据](../../../../../vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.CardSelector.cs)
 
-分行发布的 `lethal_cues` 只归属当前有限数字血条，覆盖本地玩家、实际敌人和本玩家宠物。标记仅说明当前范围允许读出，单行缺证据仍保持缺席。模型端验证来源、窗口、生命条和实例行，其中可查的空数组明确表示无警示。读取不从 Power 徽标、旧镜像或整帧来源标记推算每一行。 [桥接发布](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs) · [观察读取](../../../../../src/schema/cli-observation.mjs#L540)
+分行发布的 `lethal_cues` 只归属当前有限数字血条，覆盖本地玩家、实际敌人和本玩家宠物。标记仅说明当前范围允许读出，单行缺证据仍保持缺席。模型端验证来源、窗口、生命条和实例行，其中可查的空数组明确表示无警示。读取不从 Power 徽标、旧镜像或整帧来源标记推算每一行。 [桥接发布](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs) · 观察读取（`src/schema/cli-observation.mjs#L540`）
 
 早期生产者 `1b0b99fa15ce15ac6d08c17e1ee48ca8b0ca6a2c6a30a095b4f6c6a48a3b7c05` 的两种协议在 Discovery 前各有玩家与敌人的中毒警示。挂起选择时，敌人的数字标签条件与相关能力仍在，警示字段已缺席。修复后的生产者 `756755e2c660c8f285f0a5730050d8428644972a96ba863163a704bbd793c425` 在实际 Discovery、Armaments 与 Dredge 等待选择时均保留玩家与敌人警示。Choices Paradox 的原生开回合网格保留确定的空警示。同一场战斗中受控打开永久牌组网格时，外层 `source` 仍为 `CARD.DREDGE`，牌堆标为 `blocked`，健康来源和警示均不发布。健康标签可查的证据绑定实际挂起选择的提供者。
 
-两代夹具从定向的原生短检查取得，同一原生状态分别走普通发布与紧凑编码。早期文件 SHA-256 为 `1861253d336471988bc9f7dd4be22d281f5eafad5da27e6d94f99b47f9afa5ce`，Peek 文件为 `571665f2f48baa80353e17fa4c65890cd64dce9ea1e3602b15f11f920430e4db`。将两者路径分别传给 `AUTOSPIRE_HEALTH_BAR_CUES_FIXTURE` 和 `AUTOSPIRE_HEALTH_BAR_PEEK_CUES_FIXTURE`，运行 `node --test tests/schema/lethal-health-cues.mjs`。8 项通过，包含两协议共享块冷读、模型历史入口的当前观察和同帧去掉警示后的合法域。旧帧无警示仍为缺席。该短测验证原生状态和桥接输出，Peek 遮挡本身的证明来自固定 DLL。 [旧夹具](../../../../../.local/bridge-20261118/native-observation/health-bar/before-peek.json) · [Peek 夹具](../../../../../.local/bridge-20261118/native-observation/health-bar/peek.json) · [原生短检查](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeHealthBarCueChecks.cs) · [两协议与归档检查](../../../../../tests/schema/lethal-health-cues.mjs)
+两代夹具从定向的原生短检查取得，同一原生状态分别走普通发布与紧凑编码。早期文件 SHA-256 为 `1861253d336471988bc9f7dd4be22d281f5eafad5da27e6d94f99b47f9afa5ce`，Peek 文件为 `571665f2f48baa80353e17fa4c65890cd64dce9ea1e3602b15f11f920430e4db`。历史 JS 用例通过 `AUTOSPIRE_HEALTH_BAR_CUES_FIXTURE` 和 `AUTOSPIRE_HEALTH_BAR_PEEK_CUES_FIXTURE` 读取这两份样本，8 项通过，包含两协议共享块冷读、模型历史入口的当前观察和同帧去掉警示后的合法域。旧帧无警示仍为缺席。该短测验证原生状态和桥接输出，Peek 遮挡本身的证明来自固定 DLL。 [旧夹具](../../../../../.local/bridge-20261118/native-observation/health-bar/before-peek.json) · [Peek 夹具](../../../../../.local/bridge-20261118/native-observation/health-bar/peek.json) · [原生短检查](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeHealthBarCueChecks.cs) · 两协议与归档检查（`tests/schema/lethal-health-cues.mjs`）
 
 ## 复核与开放事项
 

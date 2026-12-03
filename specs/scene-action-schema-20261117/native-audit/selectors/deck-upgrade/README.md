@@ -1,5 +1,7 @@
 # 永久牌组的升级选择
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 固定 Steam build `24724944`，原版程序集 SHA-256 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`。`CardSelectCmd.FromDeckForUpgrade` 的 7 个实际调用点皆可由常规本地单人局到达。`sites.tsv` 的 `closure` 标记原游戏来源和结算是否解释完毕，桥接在修复前的差异另列 `bridge_boundary`。 [逐项来源与后继](sites.tsv) · [原版方法和调用点](../members.tsv)
 
 ## 同一个原生选择器
@@ -23,7 +25,7 @@ Trial Merchant Innocent 至少有三张候选，或 Yummy Cookie 至少有五张
 
 以 Trial 可升级实例 A 和 B 为例。能够先按 A、B 确认，也能先按 B、A 确认。调用方分别以两种次序调用 `CardCmd.Upgrade`，每次对当前地点 `PlayerMapPointHistoryEntry.UpgradedCards` 追加该牌的定义 ID。两次升级可能得到相同永久牌组。走到下一格并查看旧格时，`NMapPointHistoryHoverTip.PopulateRewardAndSkippedEntries` 按该列表直接生成升级历史行。选择不同牌名的 A 和 B，玩家可查到顺序相反的两条记录。Yummy Cookie 的前两张对换，另外两张保持次序，同理。原版即时动画是否也可区分不影响这个已证的长期后果。 [同版 CoreLib 枚举证明](../README.md)
 
-修复前 `HeadlessCardSelector.ResolvePendingByIndices` 已按原始输入索引次序把牌送回调用者，A 却给这个网格标 `selection_order=unordered`，B 的 `selectionIndices` 只允许按候选索引升序的同集提交。这样，两个合法的原游戏顺序中只有一个能由策略表达。所需改动限实际多选的 `FromDeckForUpgrade` 请求及其模型路由。Smith、单候选、无选择回退、原生自动全选仍依原来的基数和时序。上述七项 `closure=explained` 表示原游戏规则已解释；两条历史顺序反例及集成验收仍分别归属桥接改动。 [A 选择器](../../../../../vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.CardSelector.cs) · [B 提交路由](../../../../../src/schema/cli-actions.mjs)
+修复前 `HeadlessCardSelector.ResolvePendingByIndices` 已按原始输入索引次序把牌送回调用者，A 却给这个网格标 `selection_order=unordered`，B 的 `selectionIndices` 只允许按候选索引升序的同集提交。这样，两个合法的原游戏顺序中只有一个能由策略表达。所需改动限实际多选的 `FromDeckForUpgrade` 请求及其模型路由。Smith、单候选、无选择回退、原生自动全选仍依原来的基数和时序。上述七项 `closure=explained` 表示原游戏规则已解释；两条历史顺序反例及集成验收仍分别归属桥接改动。 [A 选择器](../../../../../vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.CardSelector.cs) · B 提交路由（`src/schema/cli-actions.mjs`）
 
 ## 复算与证据边界
 

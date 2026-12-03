@@ -1,5 +1,7 @@
 # 普通手牌选择
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 固定原版 Steam build 24724944，MVID `57785517-0b16-42b9-8b36-bad6fb28384b`，SHA256 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`。原版 `CardSelectCmd.FromHand` 有 24 个直接调用，其中 23 个外部效果入口纳入此表，另一个来自 `FromHandForDiscard` 的内部转发。专用手牌丢弃、升级与内部转发由各自分母负责。表的 `explained-single-player` 指普通单人中可调用的效果状态、原生选择规则与第一层结果消费者。这一级的判断不推出完整游戏后继或 CLI 字段已齐备。 [逐点表](sites.tsv) · [原版全选择器提取](../README.md)
 
 ## 原版手牌选择的边界
@@ -7,7 +9,7 @@
 - `CardSelectCmd.FromHand` 在战斗已经结束或正结束时返回空。普通本地路径收起手中未提交的出牌操作，检查是否须撤回结束回合标记。没有全局 selector 时分配 choice ID，并以 `CancelPlayCardActions` 启动 choice context。它先于枚举手牌和免提示分支。实际取消了 GUI 拖拽、已排队动作或两者，须沿各自所有权继续核对。CLI 自有 selector 的 Harmony gate 保留原版 choice context。 [现有 A 的选择上下文](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireChoiceContext.cs#L70) · [原版排队另案](../../rule-ledger/queue-timing/README.md)
 - 候选来自目标玩家的当前 Hand 实例，按实际手牌顺序应用谓词。23 处中有 2 个 CombatOnly、AnyPlayer 药水读取实际目标的手牌，普通单人目标为自己。入口可以完全自动执行。零候选直接返空，确定数量且 (n≤min) 时无需选择并按原始候选序传回。Whispering Earring 的原生 chooser override 可在自动出牌作用域中取前 max 项。只有正常本地 `NPlayerHand.SelectCards` 才有等待玩家选择的界面，远端、回放及另设 selector 分开。
 - 正常手牌界面先隐藏不符合谓词的牌，Peek 时可以看见原手牌与允许查阅的牌堆。Peek 不接受选中或扩大候选。候选卡被添加到 `List<CardModel>`，移除时从列表剔除，重选追加。确认返回 `ToList()`，无重复实例，候选展示顺序不限制提交次序。单一有效选择的完成仍按该调用的自动分支或界面确认处理。Guards、Purity、Ashwater 在非空候选时可以从 0 张开始确认。23 个调用都没有设置 Cancelable，零张确认与解除整个操作不同。战斗结束时不打开选择界面、手牌为空、玩家主动选空、组件退出取消分别保留其语义。
-- 五个来源可多选。Guards、Entropy 依提交序逐张变形。后者每次调用 `TransformToRandom` 使用同一原生 CombatCardSelection RNG。Purity、Ashwater、Tyranny 依序消耗，顺序进入战斗牌堆和对应 Hook。当前 CLI 手选保留序列，并按有效候选数量截断上界。因此 Guards 和 Ashwater 原版用的 999999999 参数不会作为模型动作上界。 [当前选择列表与顺序](../../../../../vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.CardSelector.cs#L88) · [消费者有效上界](../../../../../src/schema/cli-actions.mjs#L307)
+- 五个来源可多选。Guards、Entropy 依提交序逐张变形。后者每次调用 `TransformToRandom` 使用同一原生 CombatCardSelection RNG。Purity、Ashwater、Tyranny 依序消耗，顺序进入战斗牌堆和对应 Hook。当前 CLI 手选保留序列，并按有效候选数量截断上界。因此 Guards 和 Ashwater 原版用的 999999999 参数不会作为模型动作上界。 [当前选择列表与顺序](../../../../../vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.CardSelector.cs#L88) · 消费者有效上界（`src/schema/cli-actions.mjs#L307`）
 
 ## 额外可见语义
 
@@ -31,7 +33,7 @@
 
 英文普通与中文紧凑的原生夹具覆盖 Transfigure、Begone、专用弃牌转发、只有一张候选仍可确认零张的 Purity，以及基础 Armaments 的零、一、两张可升级候选。零或一张的 Armaments 自动结算时无标题。Decisions, Decisions 选择 Purity 后，内外待选请求的外层 `source` 相同，外层标题要求选择 Skill，内层标题要求选择至多三张牌以消耗。重复投影保留当前请求文本，缺本地化时省略。 [当前请求创建](../../../../../vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.CardSelector.cs#L116) · [原生标题专项](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeHandInstructionChecks.cs)
 
-两种协议的实帧通过共享块冷读后，模型历史入口的当前观察在 `scene.selection.instruction` 保留当步文本及原有强调样式。专项同时核对合法候选、提交和旧帧缺字段时的缺席语义。 [观察与归档专项](../../../../../tests/schema/selection-instruction.mjs)
+两种协议的实帧通过共享块冷读后，模型历史入口的当前观察在 `scene.selection.instruction` 保留当步文本及原有强调样式。专项同时核对合法候选、提交和旧帧缺字段时的缺席语义。 观察与归档专项（`tests/schema/selection-instruction.mjs`）
 
 ## 复核
 

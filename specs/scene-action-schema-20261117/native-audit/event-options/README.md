@@ -1,5 +1,7 @@
 # 原生事件选项的可见边界
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 审核的是 Steam 构建 24724944 的原版程序集，SHA-256 为 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`。[`construction.tsv`](construction.tsv) 按 64 个外层类型归并 IL 调用点，包含闭包和异步状态机。共有 176 个按键构造、4 个带继续或重入标志的构造、7 个显式传入两个 `LocString` 的构造、1 个复制构造，以及 102 个 `EventModel.RelicOption` 调用。通用工厂、测试和目录入口仍按源码归在各自类型中。这些是构造调用点数。实际可用按钮始终由当前原生实例的 `CurrentOptions` 和其页面决定。
 
 ## 原生消费入口
@@ -26,7 +28,7 @@
 
 ## 复验
 
-`Operations.Checks event_option_boundaries` 固定种子检验同键药水的两个独立按钮和实际交换奖励、锁定的随机线索、恰好等于生命的红光、古神遗物回退和格式器不可见分支。有效 IPC 样本使用相同种子 `event-option-boundaries`，该次 headless SHA-256 为 `ba944ff2bd3ca63cc6108ef85703fb2d875aea5a0fe5b54e670971100ea1cf38`。一条普通英文（200 金币）、一条紧凑中文（150 金币），两条都验证重复读取返回同一决策。独立用例使用调试入口设置起始生命、金币或药水并进入目标房间，覆盖目标事件本身，无需跑完整局。将实帧目录传入 `AUTOSPIRE_EVENT_OPTION_FIXTURES`，可用 `node --test tests/schema/event-options.mjs` 验证消费及共享资产读回。
+`Operations.Checks event_option_boundaries` 固定种子检验同键药水的两个独立按钮和实际交换奖励、锁定的随机线索、恰好等于生命的红光、古神遗物回退和格式器不可见分支。有效 IPC 样本使用相同种子 `event-option-boundaries`，该次 headless SHA-256 为 `ba944ff2bd3ca63cc6108ef85703fb2d875aea5a0fe5b54e670971100ea1cf38`。一条普通英文（200 金币）、一条紧凑中文（150 金币），两条都验证重复读取返回同一决策。独立用例使用调试入口设置起始生命、金币或药水并进入目标房间，覆盖目标事件本身，无需跑完整局。历史用例 `tests/schema/event-options.mjs` 从 `AUTOSPIRE_EVENT_OPTION_FIXTURES` 读取实帧目录，验证消费及共享资产读回。
 
 从仓库根复算以下两个按调用点归并的表。默认目标为 .NET 9，当前本机可使用 `-p:AuditTarget=net11.0`。
 

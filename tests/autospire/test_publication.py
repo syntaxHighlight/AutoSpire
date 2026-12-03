@@ -67,6 +67,15 @@ def test_advance_checks_chain_budget_step_ownership_and_progress_attribution() -
     with pytest.raises(PublicationError, match="milestone disagrees"):
         ExecutionEvidence.from_receipt(Publication(map_frame), leave, Publication(combat), receipt["steps"][1])
 
+    # Experimental travel previews have no public disclosure contract.
+    disclosure = {"scope": "stone_cracker_room_upgrade_preview_v1"}
+    with pytest.raises(PublicationError, match="Invalid native disclosure scope"):
+        ExecutionEvidence.from_receipt(Publication(map_frame), travel, Publication({**combat, "disclosures": disclosure}))
+    invalid = deepcopy(receipt)
+    invalid["steps"][1]["disclosures"] = disclosure
+    with pytest.raises(PublicationError, match="Invalid native disclosure scope"):
+        AdvanceReceipt.parse(Publication(rewards), invalid)
+
 
 def test_event_completion_requires_the_paid_option_and_exact_successor_and_preserves_markup() -> None:
     event = "EVENT.SLIPPERY_BRIDGE"
@@ -98,6 +107,10 @@ def test_event_completion_requires_the_paid_option_and_exact_successor_and_prese
     altered = deepcopy(after_frame)
     altered["autospire"]["revision"] = "stale"
     with pytest.raises(PublicationError, match="Event completion"):
+        ExecutionEvidence.from_receipt(before, command, Publication(altered))
+    altered = deepcopy(after_frame)
+    del altered["disclosures"]["before_revision"]
+    with pytest.raises(PublicationError, match="Invalid CLI completion disclosure"):
         ExecutionEvidence.from_receipt(before, command, Publication(altered))
 
 

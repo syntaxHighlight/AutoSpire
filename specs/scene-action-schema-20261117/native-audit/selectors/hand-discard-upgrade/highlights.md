@@ -1,5 +1,7 @@
 # 丢弃手牌时的 Sly 金框
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 固定 Steam build `24724944`，原版 DLL SHA-256 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`，MVID `57785517-0b16-42b9-8b36-bad6fb28384b`。范围是常规单人局中，原生已经打开的本地手牌丢弃选择。丢弃候选和手动出牌许可相同的两张 Sly 牌可以有不同的金框。金框提示的是当前窗口的原生呈现，其中资源判定大多可用已发布的当步牌面和资源复算。实际颜色还受原版红框优先级及当前窗口条件控制。[丢弃入口与候选分母](sites.tsv) · [手动出牌许可](../../action-permissions/card-targets/README.md)
 
 ## 绘制条件
@@ -32,8 +34,8 @@ Sly 自动出牌按实际丢弃顺序收集，先让丢弃 Hook 和可能的抽�
 
 现有 A/B 已发布候选实例、`sly_this_turn`、`can_play`、修正后的费用与当时可见资源。固定版的资源位出自 `PlayerCombatState.HasEnoughResourcesFor`。它比较非负修正费用，能量 X 的额度等于当前能量且不会单独造成不足，星 X 同理。能量用星代付的 Hook 槽在固定版无覆盖。因而资源足够／不足的大部分分支已有公开数据可推导。通用 `selection_ui: "hand"` 与外层 `source` 无法证明当前安装了丢弃覆盖。当前发布从原生选择器确认覆盖，直接表达实际金框。
 
-普通和紧凑发布都使用可选 `prompt.sly_gold_candidates`，值只含初始普通手牌上实际画金的候选实例引用。已核实没有金框时发布空数组，旧帧或窗口无确证时字段缺席。A 识别实际安装的丢弃谓词并复用当帧原生 `CanPlay(out reason, …)` 结果，应用红框优先级。B 校验引用是当前 v3 手牌选择中按候选次序列出的 Sly 实例，保留已知空与未提供的区别。画框只提供观察，Peek 仍属免费查阅，提交依现有候选和约束执行。[原生发布](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs) · [B 读出](../../../../../src/schema/cli-observation.mjs)
+普通和紧凑发布都使用可选 `prompt.sly_gold_candidates`，值只含初始普通手牌上实际画金的候选实例引用。已核实没有金框时发布空数组，旧帧或窗口无确证时字段缺席。A 识别实际安装的丢弃谓词并复用当帧原生 `CanPlay(out reason, …)` 结果，应用红框优先级。B 校验引用是当前 v3 手牌选择中按候选次序列出的 Sly 实例，保留已知空与未提供的区别。画框只提供观察，Peek 仍属免费查阅，提交依现有候选和约束执行。[原生发布](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs) · B 读出（`src/schema/cli-observation.mjs`）
 
-两种格式各有五个原生决定帧。Gambling Chip 在 Play 前得到候选索引 `[1,2]`。Survivor 的候选索引 `[0,1,4]` 保留能量不足、可打和星数不足的三种金框，排除显示红框的 Sacrifice 和普通金框被覆盖的 FTL。Normality 的纯阻挡发布 `[]`，同时有资源失败的反例发布 `[0]`，通用手牌选择保持缺席。原生夹具确认采集不改变手牌或 RNG，被监视牌的单次观察只调用一次原生 `CanPlay`。B 在同一批运行帧验收冷读、模型输入与原索引路由，并以相同定义的不同实例校验引用不归并。[原生短链检查](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeSlyGoldChecks.cs) · [B 定向检查](../../../../../tests/schema/sly-discard-highlights.mjs)
+两种格式各有五个原生决定帧。Gambling Chip 在 Play 前得到候选索引 `[1,2]`。Survivor 的候选索引 `[0,1,4]` 保留能量不足、可打和星数不足的三种金框，排除显示红框的 Sacrifice 和普通金框被覆盖的 FTL。Normality 的纯阻挡发布 `[]`，同时有资源失败的反例发布 `[0]`，通用手牌选择保持缺席。原生夹具确认采集不改变手牌或 RNG，被监视牌的单次观察只调用一次原生 `CanPlay`。B 在同一批运行帧验收冷读、模型输入与原索引路由，并以相同定义的不同实例校验引用不归并。[原生短链检查](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeSlyGoldChecks.cs) · B 定向检查（`tests/schema/sly-discard-highlights.mjs`）
 
 可用固定 DLL 上的 `ilspycmd -il -t <类型名>` 核对 `Core.Commands.CardSelectCmd`、`Core.Nodes.Combat.NPlayerHand`、`Core.Nodes.Combat.NPeekButton`、`Core.Nodes.Cards.Holders.NHandCardHolder`、`Core.Entities.Players.PlayerCombatState` 及表中的模型。红框覆盖计数取固定程序集的虚方法 `get_ShouldGlowRedInternal`，去除 CardModel 基类项。UI 节点绑定、覆盖优先级、Peek 与已选容器时序由原版方法体核对。定向运行帧来自加载固定程序集的 headless 宿主，未采集 GUI 画面或实际动画余色。

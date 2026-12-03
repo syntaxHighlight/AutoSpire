@@ -1,5 +1,7 @@
 # Pandora’s Box 的整批变形结果页
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 固定 Steam build `24724944` 的普通单人游戏中，已解锁 Darv 的玩家可能实际获得 `RELIC.PANDORAS_BOX`。选择这份礼物后，原版先完成整批变形，再向本地玩家打开独立的结果页。原始依据为游戏 DLL `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`，MVID `57785517-0b16-42b9-8b36-bad6fb28384b`。[全部结果页调用](sites.tsv) · [牌组变形的其他来源](../direct/README.md)
 
 ## 怎样实际取得礼物
@@ -38,11 +40,11 @@
 
 ## 模型在何时获得哪些信息
 
-在 Darv 当步选择魔盒，普通和紧凑发布均从同一次原版调用取得结果。非空批次形成一条 `card_result_batch`，含页脚、原生顺序的牌面和各自可查的对照。关闭页面的确认没有选牌含义。消费者把批次写入这次提交的历史，地图轮询和同请求重放沿用此前记录。空批没有结果页。[桥接入口](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpirePandorasBoxDisclosure.cs) · [回执与模型读回](../../../../../tests/schema/pandora-box.mjs)
+在 Darv 当步选择魔盒，普通和紧凑发布均从同一次原版调用取得结果。非空批次形成一条 `card_result_batch`，含页脚、原生顺序的牌面和各自可查的对照。关闭页面的确认没有选牌含义。消费者把批次写入这次提交的历史，地图轮询和同请求重放沿用此前记录。空批没有结果页。[桥接入口](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpirePandorasBoxDisclosure.cs) · 回执与模型读回（`tests/schema/pandora-box.mjs`）
 
 六个定向原生用例覆盖 0、1、9、34 张结果。正常 Darv 选项生成的九张中有两张 Bloodletting，两张实际入组牌带 Nimble 2。模型读到四张可查下一级和五张可查基础面的牌。34 张无 Bing Bong 的用例中，初始 25 个卡位新增发现 22 种，后段还有七种未发现。六份用例中结果读取自身均未额外消耗 Chaotic RNG。原版变形仍每个来源消耗一次 Niche RNG。[原生检查](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativePandorasBoxDisclosureChecks.cs)
 
-Bing Bong 会在变形中另行预览新加入的牌。能证明预览容器有余量时，同一组 34 张结果实际登记 29 种新发现。容量上界已达饱和时，初始网格能保证 22 种，另七种的发现状态未知。此时仅卡牌卷标为未提供，其他三卷各保留自身状态，结果批次仍有全部 34 张。定向检查随后调用原生发现入口登记这七种牌，再从新修订查询图鉴。两种传输都恢复了卡牌卷，独立读回的历史仍保留之前的未知状态，整段只有一次策略选择。CLI 采用固定的 1920×1080 初始布局。原版主动滚动可带来额外发现，CLI 尚未表达这次交互。下一帧闪示的来源与时序也仍待核实。[发现与查询](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireCompendium.cs) · [冷读回归](../../../../../tests/schema/pandora-box.mjs)
+Bing Bong 会在变形中另行预览新加入的牌。能证明预览容器有余量时，同一组 34 张结果实际登记 29 种新发现。容量上界已达饱和时，初始网格能保证 22 种，另七种的发现状态未知。此时仅卡牌卷标为未提供，其他三卷各保留自身状态，结果批次仍有全部 34 张。定向检查随后调用原生发现入口登记这七种牌，再从新修订查询图鉴。两种传输都恢复了卡牌卷，独立读回的历史仍保留之前的未知状态，整段只有一次策略选择。CLI 采用固定的 1920×1080 初始布局。原版主动滚动可带来额外发现，CLI 尚未表达这次交互。下一帧闪示的来源与时序也仍待核实。[发现与查询](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireCompendium.cs) · 冷读回归（`tests/schema/pandora-box.mjs`）
 
 本机 `.local/bridge-20261118/native-observation/pandora-box/` 保留每份原始回执及实际加载的程序集身份。零张、单张和无 Bing Bong 的 34 张来自隔离 Release `8ecb7cea…`，九张和预览容量可证的 Bing Bong 对照来自 `9e3fb43c…`，容量不明和后续恢复来自工作区标准 Release `7a5f22a1…`。六份均使用本文所列原版 DLL。
 

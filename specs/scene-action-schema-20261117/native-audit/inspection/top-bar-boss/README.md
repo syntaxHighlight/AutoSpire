@@ -1,5 +1,7 @@
 # 顶栏 Boss 图标
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 证据绑定 Steam `24724944` 的原版 `sts2.dll.original`。SHA-256 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`，MVID `57785517-0b16-42b9-8b36-bad6fb28384b`。控件类的原版命名空间写作 `MegaCrit.sts2.Core.Nodes.TopBar`，可从 Godot 程序集脚本注册表定位。[当前来源分母](../../rule-ledger/RULES.md#从原版注册补足界面类型) 资源目录 SHA-256 `5f3b15c4d01f6574ee4c450053ab29b3f4632f3868b214f321b7fe77dd7bfafe`。
 
 ## 当前控件
@@ -54,7 +56,6 @@ AUTOSPIRE_TOP_BAR_BOSS_CAPTURE="$topbar_path/dual.json" \
   .local/runtime/dotnet/dotnet "$topbar_dll" "$PWD/vendor/sts2-cli" top_bar_boss
 AUTOSPIRE_TOP_BAR_BOSS_CAPTURE="$topbar_path/single.json" \
   .local/runtime/dotnet/dotnet "$topbar_dll" "$PWD/vendor/sts2-cli" top_bar_boss_single
-AUTOSPIRE_TOP_BAR_BOSS_DUAL_FIXTURE="$topbar_path/dual.json" \
-  AUTOSPIRE_TOP_BAR_BOSS_SINGLE_FIXTURE="$topbar_path/single.json" \
-  node --test tests/schema/top-bar-boss.mjs
 ```
+
+历史用例 `tests/schema/top-bar-boss.mjs` 通过 `AUTOSPIRE_TOP_BAR_BOSS_DUAL_FIXTURE` 和 `AUTOSPIRE_TOP_BAR_BOSS_SINGLE_FIXTURE` 分别读取双 Boss 与单 Boss 样本。

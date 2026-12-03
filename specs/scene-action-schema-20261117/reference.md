@@ -1,5 +1,7 @@
 # 字段规则、来源与验收
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 首版策略需要读取的观察、适用时点与覆盖结论见 [017 工单](../../issues/schema-017.md)。本页解释已有字段的取值、关联、数量和因果约束，供使用这些字段的读者查询。[类型声明](schema.d.ts) · [变化监督草案](model-change-draft.md) · [接口规格](schema.md)
 
 观察、动作与执行共同使用同一套schema。结构校验、当前合法域校验与执行前状态校验共同使用同一套类型和规则；静态类型通过并不表示在当前快照可执行。合法域由引擎按当前公开状态发布，不能仅从静态类型猜出。
@@ -29,7 +31,7 @@ DecimalString使用无指数十进制文本，接受可精确表示的原生Deci
 
 训练从 `sts2-cli` 的本次决策取得策略使用的公开观察和实质选择，并从同次提交取得后继。本文描述现有字段可表达的内容。新字段按策略输入、动作路由或训练标签的实际用途引入。结构化原始观察可无损分组和共享，数值化、汇聚及降采样由模型输入层执行。私有状态与未来信息不参与补值。 [公开接口覆盖与缺口](../../reports/rebuild-evidence.md#公开接口覆盖与缺口)
 
-在线采集在开局时计算一次 `publication_id`，绑定引擎与游戏版本、观察协议、语言、幕池、目录和晶球可见性缓存。各步引用同一身份。类型表中的 `PublicationProfile` 可用于描述配置，训练快照直接使用 `publication_id`。[身份计算与归档读回](../../src/schema/cli-live-run.mjs)
+在线采集在开局时计算一次 `publication_id`，绑定引擎与游戏版本、观察协议、语言、幕池、目录和晶球可见性缓存。各步引用同一身份。类型表中的 `PublicationProfile` 可用于描述配置，训练快照直接使用 `publication_id`。身份计算与归档读回（`src/schema/cli-live-run.mjs`）
 
 发布器允许 `not_provided` 的字段须为辅助观察。构造合法域所需的对象、候选、坐标和规则仍须齐全。当步未提供的机制说明可标 `not_provided`。已实测的空药水列表送 `known([])`。已遮蔽的牌序用 `unknown`，适用性按当前公开规则判定。一个父区块有状态时，只发布其状态，已知区块内才可以对成员各自标状态。
 
@@ -41,9 +43,9 @@ v5 顶层发布 `decision`、`context`、`player` 和场景当步事实。`autos
 
 同一 `ObjectKey` 在观察内唯一标识一个具体实例。`CardUse.reference` 解析到本步的 `Card` 或 `CardRef`。当前公开关系足以确定候选属于现有牌堆时使用引用，独立公开的候选可以内联为 `offer`。引用链、悬空引用和同键冲突均非法。
 
-普通商店的旧发布若同时显示玩家持有 Lord’s Parasol、删牌仍可购买且服务使用状态未经证实，历史在该决策起停止向策略供样，整局从训练资格中排除。动作仍可在原始回执中诊断。若旧策略输入曾包含已禁用删牌服务的未证实报价或候选，冷读可恢复经筛选的公开观察，但不能追认当时的采样概率。[来源与反例](native-audit/selectors/deck-removal/README.md#商店服务的消耗时点) · [终局资格检查](../../tests/schema/cli-live-run.mjs)
+普通商店的旧发布若同时显示玩家持有 Lord’s Parasol、删牌仍可购买且服务使用状态未经证实，历史在该决策起停止向策略供样，整局从训练资格中排除。动作仍可在原始回执中诊断。若旧策略输入曾包含已禁用删牌服务的未证实报价或候选，冷读可恢复经筛选的公开观察，但不能追认当时的采样概率。[来源与反例](native-audit/selectors/deck-removal/README.md#商店服务的消耗时点) · 终局资格检查（`tests/schema/cli-live-run.mjs`）
 
-活跃战斗发布 `autospire.card_ref_scope=combat_decision_v1` 时，非永久牌组的战斗卡引用只在当前决策内关联牌面、候选和实际命令。读回同一 revision 保留引用，下一次发布重新分配。永久牌组仍可在已证实的披露中关联提交前的原牌。旧生产者在弃牌、洗牌和重抽后仍会复用对象键。无作用域证明且含战斗实例键的旧观察，只能用于相应诊断。历史视图在首次出现这类观察时截断。`history.policyInputSource()` 自该决策起持续返回 `null`，即使稍后读到新的带标记发布。可信链上，该入口将当前观察、动作和历史交给策略特征编码器。原始作用域标记、对象引用的字面值及 CPU 专用 `audit_text` 均须排除在模型特征之外。 [原生反例与作用域](native-audit/ordered-continuity.md) · [输入与采样](../../src/schema/online-policy.mjs) · [旧轨迹历史截断](../../tests/schema/old-card-history.mjs)
+活跃战斗发布 `autospire.card_ref_scope=combat_decision_v1` 时，非永久牌组的战斗卡引用只在当前决策内关联牌面、候选和实际命令。读回同一 revision 保留引用，下一次发布重新分配。永久牌组仍可在已证实的披露中关联提交前的原牌。旧生产者在弃牌、洗牌和重抽后仍会复用对象键。无作用域证明且含战斗实例键的旧观察，只能用于相应诊断。历史视图在首次出现这类观察时截断。`history.policyInputSource()` 自该决策起持续返回 `null`，即使稍后读到新的带标记发布。可信链上，该入口将当前观察、动作和历史交给策略特征编码器。原始作用域标记、对象引用的字面值及 CPU 专用 `audit_text` 均须排除在模型特征之外。 [原生反例与作用域](native-audit/ordered-continuity.md) · 输入与采样（`src/schema/online-policy.mjs`） · 旧轨迹历史截断（`tests/schema/old-card-history.mjs`）
 
 Python 生产协议的战斗敌人引用也按修订分配。两次同一战斗、已完成且已排空动作队列的公开可操作场景之间，可随真实回执记录仍在同一公开区块的手牌、play 和敌人对应。回执用前后两次发布各自的区块行号。原生移出、隐藏往返、无法证明可见性的叠层或战斗切换会切断相关对应。敌体仍以留场身体公开时，活敌列表中的消失不足以生成删除标签。强制结算仅沿连续有证据的分步对应合成。 [回执线格式](protobuf.md#当前-python-引擎协议) · [原生观察窗口](native-audit/ordered-continuity.md#可证明的连续性范围)
 
@@ -51,7 +53,7 @@ deck、draw、discard、exhaust 分别发布 `CardCollection`。按完整公开 
 
 `display_order` 记录原生免费查看的默认展示顺序。`sequence` 记录游戏规则另外公开的实际顺序，下标从公开序列起点零计，抽牌顺序的首位指下一张。两种完整顺序均要求组下标有效、各组出现次数等于该组 `count`。部分公开的 `sequence.positions` 至少一项，按有效位置递增、位置唯一、组使用次数不超过该组 `count`，已完整公开时用 `complete`。`unknown` 表示该顺序适用但当前未公开，`not_applicable` 表示无该顺序语义。`NCardPileScreen.ShowScreen` 对抽牌列表按稀有度和定义 ID 排序后显示；必须使用实际公开结果，隐藏序列不参与分组、排序或候选位置。
 
-固定构建在常规 `combat_play` 中允许查阅牌堆。弃牌与消耗牌格沿用发布列表的顺序。抽牌格按原版 `CardRarity` 的数值和定义 ID 的 Ordinal 顺序排序。一个稀有度与定义只对应一种公开牌面时，以该组张数重复组下标，可以还原 `display_order`。同键有不同牌面时，现行发布缺少其牌格相对位置，完整展示顺序记为 `not_provided`。以上各情况的实际抽取顺序都保持 `unknown`。选牌叠层还受 peek 与牌堆按钮是否启用限制，嵌套选牌中的展示顺序保留缺席。[牌堆正反例](../../tests/schema/cli-observation.mjs)
+固定构建在常规 `combat_play` 中允许查阅牌堆。弃牌与消耗牌格沿用发布列表的顺序。抽牌格按原版 `CardRarity` 的数值和定义 ID 的 Ordinal 顺序排序。一个稀有度与定义只对应一种公开牌面时，以该组张数重复组下标，可以还原 `display_order`。同键有不同牌面时，现行发布缺少其牌格相对位置，完整展示顺序记为 `not_provided`。以上各情况的实际抽取顺序都保持 `unknown`。选牌叠层还受 peek 与牌堆按钮是否启用限制，嵌套选牌中的展示顺序保留缺席。牌堆正反例（`tests/schema/cli-observation.mjs`）
 
 `Observation.card_refs` 只收录当前观察引用、候选或动作需要的分组牌实例。`zone` 指向已知集合，`group` 是有效下标，同组具体引用数至多为 `count`。`display_position` 和 `sequence_position` 各自仅在实例与相应顺序位置的关联确已公开时为已知，位置小于总张数、同集合和同位置类型内唯一，并与对应公开顺序一致。即使知道某位置的组，也不能据此把它强行绑定到同组某个具体候选。实例键只供 CPU 寻址，模型可复用组描述编码。
 
@@ -148,7 +150,7 @@ SceneBase.battle/map是可用性明确的公共资料，不是要求每个场景
 
 固定 v4 的战斗展示从不同原生入口生成意图的 `damage,hits,total_damage` 和敌人级 `intends_attack`，分别保存。原生明确给出的总伤害优先保持其原值，尤其是不同单位的量不能一律按每击伤害乘次数反推。敌人级攻击提示与当前各条意图的可用性分别记录。
 
-普通及紧凑模式都把原生显示相同的强、普通减益发布为 `Debuff`，旧帧里的 `DebuffStrong` 按同一公开类别读取。`DeathBlow` 保留单独图标类别和单击伤害，`StatusCard` 保留卡数。完整的意图悬停说明与各叠层可查状态仍缺 CLI 来源。[原生意图来源](native-audit/intent-readout/README.md) · [读出检查](../../tests/schema/intent-readout.mjs)
+普通及紧凑模式都把原生显示相同的强、普通减益发布为 `Debuff`，旧帧里的 `DebuffStrong` 按同一公开类别读取。`DeathBlow` 保留单独图标类别和单击伤害，`StatusCard` 保留卡数。完整的意图悬停说明与各叠层可查状态仍缺 CLI 来源。[原生意图来源](native-audit/intent-readout/README.md) · 读出检查（`tests/schema/intent-readout.mjs`）
 
 The Architect 终章的当前阶段和唯一继续项进入 `EventScene`。真实执行最终 Proceed 后，由原生引擎确认胜利。[原生推进](../../vendor/sts2-cli/src/Sts2Headless/AutoSpireArchitect.cs)
 
@@ -240,7 +242,7 @@ CLI 的 `advance_result` v2 从客户端持有的 `start_revision` 逐步展开�
 | 商店拒绝购买仍上架的药水 | `merchant_purchase_failure` 保存本次购买的商品引用以及禁止获取或空间不足的反馈。玩家仍可继续购物。 |
 | Whispering Earring 首回合台词 | 普通 Monster 地图目的地的实际旅行在持有者存活的首回合出牌处完成时，`dialogue` 保存本次发出的 approval 或 warning、遗物来源、说话角色及本地化正文。零次自动出牌或玩家已死的实帧没有台词。 |
 
-这些披露进入所属动作的回执，随后查询只返回后继决策。已覆盖的回执标为 `partial`，缺少披露字段的回执标为 `not_provided`。Stone Cracker 的入场预览在地图过场中触发，此时玩家能否读到被选牌面尚待证明。训练历史不从这次内部选牌或最终牌堆补写结果。[多张战斗牌面](../../tests/schema/card-preview-disclosures.mjs) · [地图入场条件](native-audit/card-previews/direct/README.md) · [变形配对](../../tests/schema/astrolabe.mjs)
+这些披露进入所属动作的回执，随后查询只返回后继决策。已覆盖的回执标为 `partial`，缺少披露字段的回执标为 `not_provided`。Stone Cracker 的入场预览在地图过场中触发，此时玩家能否读到被选牌面尚待证明。训练历史不从这次内部选牌或最终牌堆补写结果。多张战斗牌面（`tests/schema/card-preview-disclosures.mjs`） · [地图入场条件](native-audit/card-previews/direct/README.md) · 变形配对（`tests/schema/astrolabe.mjs`）
 
 发布 `game_over.outcome_source` 的版本须验证两者一致。原生胜利来源对应 `victory=true`，原生失败与本局死亡完成来源对应 `victory=false`。未知来源、与 bool 冲突或无法关联到本次执行的终局观测留下中断与诊断。
 
@@ -250,7 +252,7 @@ CLI 的 `advance_result` v2 从客户端持有的 `start_revision` 逐步展开�
 
 `behavior` 绑定实际行为策略版本和有限、非正的完整动作 log probability。该概率覆盖全部实际选择和采样规则。人工动作或未记录真实行为分布的动作可用 null，只在需要行为概率的目标中屏蔽。动作前策略只能读取此前已提交的历史。
 
-同局实际触发 Rolling Boulder 多目标批量结算时，采集证据记录 `rolling_boulder_multi_target_batch_v1`，整局从合格训练计数中移出，包括此前的决策。模型观察、动作和公共历史继续只含玩家可知的数据。裸存档恢复不了此前的取证。历史记录没有这个标记时，其资格仍由采集时的来源和其他证据决定。[原生差异](native-audit/test-mode/combat-models.md) · [在线采集](../../tests/schema/tools/measure-online.mjs)
+同局实际触发 Rolling Boulder 多目标批量结算时，采集证据记录 `rolling_boulder_multi_target_batch_v1`，整局从合格训练计数中移出，包括此前的决策。模型观察、动作和公共历史继续只含玩家可知的数据。裸存档恢复不了此前的取证。历史记录没有这个标记时，其资格仍由采集时的来源和其他证据决定。[原生差异](native-audit/test-mode/combat-models.md) · 在线采集（`tests/schema/tools/measure-online.mjs`）
 
 | 结尾 | 数据与训练含义 |
 |---|---|
@@ -263,13 +265,13 @@ CLI 的 `advance_result` v2 从客户端持有的 `start_revision` 逐步展开�
 
 回执中的 `progress` 按幕保存本步实际新增楼层与击败 Boss 的计数。执行端从该动作及其自动结算的原生实际进度收集，每个里程碑计一次。A10 额外 Boss 单独记，退出战斗区或敌人消失不足以给 Boss 计分。已知没有进度时计数全为零，无法确定进度时用 unknown。`remaining-progress-v1` 将三幕楼层计 1/2/3 分、Boss 计 10/20/30 分，总分除以 191。总分只累计上述里程碑。
 
-固定单人构建从普通动作响应或某个已执行的自动步骤取 `execution_progress`。协议整数 `0` 明确表示已证零，非零按 `floors_by_act` 和 `bosses_by_act` 各三个计数传输，来源缺席为 `unknown`。真实地图旅行须新添与所选坐标一致的同幕历史条目。Boss 则须来自自然进入的对应 Boss 房间并收到本次原生胜利回调。一动作内两个类别分别最多记一次。A10 第三幕可分别记录两个 Boss，临时死亡、重生和调试进入的同名遭遇均不给击败分。它们属于训练回执，首帧与 `get_state` 保持纯决策。[原生进度捕获](../../vendor/sts2-cli/src/Sts2Headless/AutoSpireProgress.cs) · [回执及分幕计数验收](../../tests/schema/native-progress.mjs)
+固定单人构建从普通动作响应或某个已执行的自动步骤取 `execution_progress`。协议整数 `0` 明确表示已证零，非零按 `floors_by_act` 和 `bosses_by_act` 各三个计数传输，来源缺席为 `unknown`。真实地图旅行须新添与所选坐标一致的同幕历史条目。Boss 则须来自自然进入的对应 Boss 房间并收到本次原生胜利回调。一动作内两个类别分别最多记一次。A10 第三幕可分别记录两个 Boss，临时死亡、重生和调试进入的同名遭遇均不给击败分。它们属于训练回执，首帧与 `get_state` 保持纯决策。[原生进度捕获](../../vendor/sts2-cli/src/Sts2Headless/AutoSpireProgress.cs) · 回执及分幕计数验收（`tests/schema/native-progress.mjs`）
 
 191 是此版设计固定的计分尺度。按固定构建的标准单人路线推算，起点 Neow 在首个决策前已经进入，后两幕起点都由实际旅行进入。A0–9 胜局的逐幕新增楼层为 `[16,16,15]`，Boss 为 `[1,1,1]`，得 `153/191`。A10 的第二 Boss 另占一个节点，逐幕楼层为 `[16,16,16]`、Boss 为 `[1,1,2]`，得 `186/191`。第二幕使用 Golden Compass 特殊地图时多两个可计数楼层，分别得 `157/191` 和 `190/191`。这些值来自地图生成、旅行和终局规则的推导。其他地图与开局规则须另行核算。[固定原版的地图生成、古神与 Boss 条件](native-audit/run-generation/README.md) · [单人开局配置](../../vendor/sts2-cli/src/Sts2Headless/RunSimulator.cs)
 
 本版在线训练入口只读 `CompleteLiveRun`。变化监督来自策略步两端真实公开观察的部分内容差分。执行证据用于对齐记录、确认归因和限定覆盖。训练奖励未知时，已有覆盖证据的变化仍可监督。TD 另外要求该步奖励已知，进度 MC 要求从该决策到终局的进度已知。标签从已提交事实按需派生。显式缓存需绑定两端决策、规范化规则和目标版本。 [变化监督草案](model-change-draft.md)
 
-`scoreCliLiveRun(run)` 从受信任原生开局连续记录到原生胜败的完整局计算 `remaining-progress-v1`。任一步进度未知时返回 `null`，全部已知且没有里程碑时返回 0。显式选择 `victory-binary-v1` 可独立取得胜败。决策间缺乏逐实例对应只影响需要此对应的标签，历史披露可按实际发布保留 `partial`。已证执行差异、策略曾能读取隐藏战斗引用，或暖开局继承未经隔离的档案，仍会使受影响的局失去资格。冻结策略、行为概率和采样组按使用它们的目标另行验证。[完整局读取](../../src/schema/cli-live-run.mjs) · [两局实测](../../issues/schema-015.md#原生胜败监督的合格局)
+`scoreCliLiveRun(run)` 从受信任原生开局连续记录到原生胜败的完整局计算 `remaining-progress-v1`。任一步进度未知时返回 `null`，全部已知且没有里程碑时返回 0。显式选择 `victory-binary-v1` 可独立取得胜败。决策间缺乏逐实例对应只影响需要此对应的标签，历史披露可按实际发布保留 `partial`。已证执行差异、策略曾能读取隐藏战斗引用，或暖开局继承未经隔离的档案，仍会使受影响的局失去资格。冻结策略、行为概率和采样组按使用它们的目标另行验证。完整局读取（`src/schema/cli-live-run.mjs`） · [两局实测](../../issues/schema-015.md#原生胜败监督的合格局)
 
 ### GRPO 采样组
 

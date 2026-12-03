@@ -6,9 +6,11 @@ category: enhancement
 depends_on: []
 ---
 
+本文引用的旧 Node 源码和用例可按[历史提交与文件回查方法](../reports/rebuild-evidence.md#node-诊断与历史用例)查阅。
+
 减少引擎发布前的展示、观察与合法域构建成本，保留完整与紧凑输出各自的字段及公开动作 IR。线序列化与传输由 008 验收，读取和使用已发布数据的开销由 015 验收。 [RL 采集性能](../specs/sts2-cli-bridge-20261118.md#rl-采集性能) · [传输与自动推进](bridge-008.md) · [Schema 消费与采集归因](schema-015.md)
 
-原生选牌在发布时按实例引用核对候选，提交时再次检查数量、范围和重复索引。原写法 `Distinct().Count()` 在这两个步骤都分配集合。当前实现对少量候选直接比较引用，大列表使用按数量分配的集合；索引域不超过 64 时用一个 64 位整数记已选项，超过时用集合。仍在各自原有的锁和待决请求上核对，保留合法顺序。固定 .NET 9.0.20，分别预热 2,000 次、实跑 50,000 次。20 个不同实例的候选查重从 473.9 ns／1,656 B 降至 133.5 ns／0 B，64 张从 1,155.4 ns／3,488 B 降至 877.7 ns／1,576 B。提交 24 个不同索引的单次校验从 196.6 ns／768 B 降至 13.1 ns／0 B。对实际选择器另验空选、单选、同名不同实例、引用重复、64／65 边界、负数、超量和并发双提交只完成一次。这些测量只涵盖校验本身。[候选与提交](../vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.CardSelector.cs) · [实帧路由与公开后继](../tests/schema/choose-one-actions.mjs)
+原生选牌在发布时按实例引用核对候选，提交时再次检查数量、范围和重复索引。原写法 `Distinct().Count()` 在这两个步骤都分配集合。当前实现对少量候选直接比较引用，大列表使用按数量分配的集合；索引域不超过 64 时用一个 64 位整数记已选项，超过时用集合。仍在各自原有的锁和待决请求上核对，保留合法顺序。固定 .NET 9.0.20，分别预热 2,000 次、实跑 50,000 次。20 个不同实例的候选查重从 473.9 ns／1,656 B 降至 133.5 ns／0 B，64 张从 1,155.4 ns／3,488 B 降至 877.7 ns／1,576 B。提交 24 个不同索引的单次校验从 196.6 ns／768 B 降至 13.1 ns／0 B。对实际选择器另验空选、单选、同名不同实例、引用重复、64／65 边界、负数、超量和并发双提交只完成一次。这些测量只涵盖校验本身。[候选与提交](../vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.CardSelector.cs) · 实帧路由与公开后继（`tests/schema/choose-one-actions.mjs`）
 
 战斗观察逐实例反射提取 canonical 变量，而同种牌共享定义。展示、观察和合法域还会重复调用原生卡牌预览或 `CanPlay`，`CanPlayTargeting` 在目标有效时会再次调用 `CanPlay`。事件展示对普通选项尝试取遗物并捕获查找失败，逐选项复制事件变量。结构化事件观察也逐选项重建同一页的变量覆盖和模板匹配。[卡牌观察](../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs) · [静态声明提取](../vendor/sts2-cli/src/Sts2Headless/AutoSpireStaticCatalog.cs) · [事件展示](../vendor/sts2-cli/src/Sts2Headless/Presentation/RunSimulator.EventState.cs) · [事件观察](../vendor/sts2-cli/src/Sts2Headless/AutoSpireNoncombat.cs)
 

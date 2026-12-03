@@ -7,6 +7,8 @@ category: bug
 depends_on: []
 ---
 
+本文引用的旧 Node 源码和用例可按[历史提交与文件回查方法](../reports/rebuild-evidence.md#node-诊断与历史用例)查阅。
+
 工单草稿，关联[桥接规格](../specs/sts2-cli-bridge-20261118.md)。
 
 结束回合提交给原生引擎后，等待后继超时仍可能已经扣血或进入下一回合。目前批量兼容性脚本会重发任意报错的 `end_turn`，而 CLI 清除已发布决策后仍接收普通 `action`。在 Steam build `24724944` 和 .NET `9.0.20` 上，`MAWLER_NORMAL` 的定向检查中，首次报错前原生回合从 2 走到 3。原生流程恢复后，重发又走到 4 并扣除额外 HP。 [结束回合入口](../vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.CombatActions.cs#L150) · [客户端重试](../vendor/sts2-cli/python/play_full_run.py#L201) · [CLI 错误处理](../vendor/sts2-cli/src/Sts2Headless/Program.cs#L158)
@@ -23,5 +25,5 @@ depends_on: []
 ## 验证记录
 
 - 运行 `Operations.Checks` 的 `lifecycle_turn_recover`、`lifecycle_turn_fault`、`automatic_turn_selection` 和 `selection_failure`。Mawler 单次提交推进 2→3，挂起期间出牌、离开、继续、推进、调试写入和存档请求均被拦截。成功释放后首次请求原样交付第 3 回合及 HP，后续新提交才到第 4 回合。故障保留原生回调异常和首个超时诊断。发生未确认执行的进程均拒绝复用。 [原生检查](../vendor/sts2-cli/tests/Operations.Checks/NativeLifecycleChecks.cs) · [执行状态](../vendor/sts2-cli/src/Sts2Headless/Runtime/RunSimulator.ExecutionBoundary.cs)
-- JSON 行集成测试核对输入拒绝后 `get_state` 返回逐字段相同的决策及 revision。5 个客户端模拟响应检查均只提交一次动作。会话的 17 个定向测试覆盖故障、超时或失去同次执行的连续性后截断，并验证迟到的恢复帧不成为该次提交的回执。 [CLI 检查](../vendor/sts2-cli/tests/test_run_protocol.py) · [客户端检查](../vendor/sts2-cli/tests/test_execution_failure_clients.py) · [会话检查](../tests/schema/cli-session.mjs)
+- JSON 行集成测试核对输入拒绝后 `get_state` 返回逐字段相同的决策及 revision。5 个客户端模拟响应检查均只提交一次动作。会话的 17 个定向测试覆盖故障、超时或失去同次执行的连续性后截断，并验证迟到的恢复帧不成为该次提交的回执。 [CLI 检查](../vendor/sts2-cli/tests/test_run_protocol.py) · [客户端检查](../vendor/sts2-cli/tests/test_execution_failure_clients.py) · 会话检查（`tests/schema/cli-session.mjs`）
 - 存档写入成功、无效参数、文件读写失败及失败的保存退出均保留原决策。已有局时拒绝挂接存档，空闲进程在拒绝残缺存档后可读入合法存档。Wood Carvings 的待决选牌拒绝 `end_turn`，Neow 的普通事件页拒绝 `skip_select`，原决策可经 `get_state` 取回并继续提交合法动作。 [存档检查](../vendor/sts2-cli/tests/test_save_load.py) · [待决选择检查](../vendor/sts2-cli/tests/test_event_continuation.py)

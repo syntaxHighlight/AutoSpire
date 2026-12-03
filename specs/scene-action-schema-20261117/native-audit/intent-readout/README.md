@@ -1,5 +1,7 @@
 # 稳定战斗中的怪物意图
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 固定 Steam build `24724944`，单人常规局，无运行 modifiers。发现并修复两处差异。Shrinker Beetle 的内部强减益枚举曾泄漏为不同的公开类别，它和普通减益的原生显示相同。Gas Bomb 的死亡打击原生显示伤害，CLI 已保留该数字，原 schema 投影曾将它标为不适用。 [原版程序集与位置](sources.tsv) · [遭遇池](../run-generation/members.tsv)
 
 ## 原版显示和查阅入口
@@ -21,9 +23,9 @@
 ## 局内反例与验收
 
 - **Shrinker Beetle** 在 Overgrowth 普通弱遭遇使用 `SHRINKER_MOVE`，`new DebuffIntent(true)` 是原生第一步。Soul Nexus 的 `DRAIN_LIFE_MOVE` 是第二个明确 `true`，与攻击并列。原生 `intent_debuff` 检查了实际强减益模型与普通减益的标签、动画、hover 键相等。修复后旧兼容镜像与 v4 均发布 `{"type":"Debuff"}`。 [CLI 投影](../../../../vendor/sts2-cli/src/Sts2Headless/Presentation/RunSimulator.CombatState.cs) · [遭遇池](../run-generation/members.tsv)
-- **Gas Bomb** 在 Underdocks 常规遭遇 `LIVING_FOG_NORMAL` 中由 Living Fog 的第二步 `BLOAT_MOVE` 召出。第三次进入玩家行动阶段时，Gas Bomb 自己的原生意图是 `DeathBlow`，`FORMAT_DAMAGE_SINGLE` 数字标签及 `DEATH_BLOW.description` 的 `Damage` 均为 8（A0）。CLI 的两份镜像均为 `{"type":"DeathBlow","damage":8}`，schema 回归确认为 8 点、1 次。Waterfall Giant 的 `EXPLODE_MOVE` 是另一个原生 `DeathBlowIntent` 来源。 [原生检查](../../../../vendor/sts2-cli/tests/Observation.Checks/NativeIntentReadoutChecks.cs) · [schema 检查](../../../../tests/schema/intent-readout.mjs)
+- **Gas Bomb** 在 Underdocks 常规遭遇 `LIVING_FOG_NORMAL` 中由 Living Fog 的第二步 `BLOAT_MOVE` 召出。第三次进入玩家行动阶段时，Gas Bomb 自己的原生意图是 `DeathBlow`，`FORMAT_DAMAGE_SINGLE` 数字标签及 `DEATH_BLOW.description` 的 `Damage` 均为 8（A0）。CLI 的两份镜像均为 `{"type":"DeathBlow","damage":8}`，schema 回归确认为 8 点、1 次。Waterfall Giant 的 `EXPLODE_MOVE` 是另一个原生 `DeathBlowIntent` 来源。 [原生检查](../../../../vendor/sts2-cli/tests/Observation.Checks/NativeIntentReadoutChecks.cs) · schema 检查（`tests/schema/intent-readout.mjs`）
 
-CLI 目前从怪物的当前意图直接构造语义行，v4 镜像复用这些行。`Intent` 的可辨类别、数字与顺序已经有字段。`buildInspections` 仍未从生产者取得意图 hover 本身，当前没有 `subject.kind=intent` 的独立本地化查阅记录，也没有逐图标可点击状态。上面的原生检查核对本地化键和实际变量，未启动图形客户端验证像素、窗口遮蔽或手牌选择叠层。 [v4 敌方镜像](../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs) · [schema 投影](../../../../src/schema/cli-observation.mjs)
+CLI 目前从怪物的当前意图直接构造语义行，v4 镜像复用这些行。`Intent` 的可辨类别、数字与顺序已经有字段。`buildInspections` 仍未从生产者取得意图 hover 本身，当前没有 `subject.kind=intent` 的独立本地化查阅记录，也没有逐图标可点击状态。上面的原生检查核对本地化键和实际变量，未启动图形客户端验证像素、窗口遮蔽或手牌选择叠层。 [v4 敌方镜像](../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs) · schema 投影（`src/schema/cli-observation.mjs`）
 
 ## 单次公开投影复用每击伤害
 

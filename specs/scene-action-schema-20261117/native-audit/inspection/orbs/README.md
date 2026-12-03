@@ -1,5 +1,7 @@
 # 充能球与空槽提示
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 固定原版 `sts2.dll` SHA-256 为 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`，MVID 为 `57785517-0b16-42b9-8b36-bad6fb28384b`。
 
 | 原版入口 | 公开条件与内容 |
@@ -11,7 +13,7 @@
 
 发布范围是固定版、无修饰器、本机活着的单人战斗。稳定 `combat_play` 和确实就绪且公开 Peek 权限的原生手牌选择可以查阅当前球与空槽。Grid 选择、受遮挡的选择和恢复帧缺少该认证。缺少词条或格式化失败时省略提示，仍保留能核实的槽位数字标签。旧帧的标签为 `not_provided`。空槽使用一个共同文本来源，模型可结合容量与已占用槽查阅。普通兼容镜像保留原来的显示字段与数值转换。
 
-生产者依照原版 `HoverTips` 的三个实参使用 native `SmartDescription`。`CombatObservationProjection` 每帧按实例读一次被动与激发的原生十进制值，向兼容镜像、结构化数值和提示分别派生。Plasma 只有两个固定能量图标调用、且有明确非回退前缀时，允许同一模拟器复用最近一次经过原生格式化的静态文本。缓存命中还要求两个原词条、语言、文化、前缀及该帧读取的两个数值吻合。动态 Dark 球及其他球仍按各自实例当步渲染。[原生发布](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireOrbInspection.cs) · [模型绑定](../../../../../src/schema/cli-observation.mjs)
+生产者依照原版 `HoverTips` 的三个实参使用 native `SmartDescription`。`CombatObservationProjection` 每帧按实例读一次被动与激发的原生十进制值，向兼容镜像、结构化数值和提示分别派生。Plasma 只有两个固定能量图标调用、且有明确非回退前缀时，允许同一模拟器复用最近一次经过原生格式化的静态文本。缓存命中还要求两个原词条、语言、文化、前缀及该帧读取的两个数值吻合。动态 Dark 球及其他球仍按各自实例当步渲染。[原生发布](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireOrbInspection.cs) · 模型绑定（`src/schema/cli-observation.mjs`）
 
 ## 重算
 
@@ -23,10 +25,9 @@ runtime="$PWD/.local/runtime/dotnet/dotnet"
 capture=/private/tmp/autospire-orb-inspection.json
 AUTOSPIRE_ORB_INSPECTION_CAPTURE="$capture" STS2_LIB="$engine/lib" \
   "$runtime" "$engine/tests/Observation.Checks/bin/Release/net9.0/Observation.Checks.dll" "$engine" orb_inspection
-AUTOSPIRE_ORB_INSPECTION_FIXTURE="$capture" node --test tests/schema/orb-inspection.mjs
 ```
 
-同一局只进入一场 `SHRINKER_BEETLE_WEAK`。测试通过原生 Defect 起始遗物、四张生成球的出牌和 Capacitor，得到五种在列球。第二个 Dark 和 Focus 通过原生命令准备，测试另调用实际的 Discovery 和 Scavenge 出牌以打开两类待决窗口。受阻 Deck 选择和恢复标记属于定向守门样本。普通英文与紧凑中文在同一当前原生状态各编码一次，逐槽正文与原生 `HoverTips` 对照。模型专项经共享 `public_face` 块冷读，核对数值、图标、场景门槛和旧帧降级。[原生专项](../../../../../vendor/sts2-cli/tests/Observation.Checks/NativeOrbInspectionChecks.cs) · [模型专项](../../../../../tests/schema/orb-inspection.mjs)
+同一局只进入一场 `SHRINKER_BEETLE_WEAK`。测试通过原生 Defect 起始遗物、四张生成球的出牌和 Capacitor，得到五种在列球。第二个 Dark 和 Focus 通过原生命令准备，测试另调用实际的 Discovery 和 Scavenge 出牌以打开两类待决窗口。受阻 Deck 选择和恢复标记属于定向守门样本。普通英文与紧凑中文在同一当前原生状态各编码一次，逐槽正文与原生 `HoverTips` 对照。模型专项经共享 `public_face` 块冷读，核对数值、图标、场景门槛和旧帧降级。[原生专项](../../../../../vendor/sts2-cli/tests/Observation.Checks/NativeOrbInspectionChecks.cs) · 模型专项（`tests/schema/orb-inspection.mjs`）
 
 ## 局部测量
 

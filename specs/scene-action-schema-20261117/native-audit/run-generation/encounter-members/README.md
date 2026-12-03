@@ -1,5 +1,7 @@
 # 遭遇与怪物的登记、取得和初始构成
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 固定原版 Steam build `24724944`，程序集 SHA-256 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`，MVID `57785517-0b16-42b9-8b36-bad6fb28384b`。范围为可自然创建的普通单人局，各幕、A0–A10、无 modifier。保存的旧版或外部 ID 可经存档解析，另列边界。逐条的原版身份、入口、生成次序与引用偏移在 [成员表](members.tsv)。
 
 共享的战斗激活、金币与奖励、保存以及可查阅内容见 [遭遇方法审计](encounter-rules.md) 和 [原版方法及调用索引](rules.tsv)。
@@ -34,7 +36,7 @@
 
 Decimillipede 曾有一处呈现缺口。首节死亡且别的节段仍活时，`ReattachPower.AfterDeath` 将其切到 DeadState 并关闭 hitbox，`ShouldCreatureBeRemovedFromCombatAfterDeath` 保留实体。原版 `NCreature.AnimDie` 在需移除时才走淡出，`DecimillipedeSegment.ShouldFadeAfterDeath` 恒假，Phobia 模式还专门切换死亡贴图。原有 CLI 观察按 `IsAlive` 筛掉了稳定决策中可见但不可选的保留节段。 [实战动作回归](../../action-permissions/card-targets/README.md) · [身份连续性边界](../../ordered-continuity.md)
 
-`native_visible_body_v1` 让已结算且队列为空的单人战斗另带 `retained_enemy_bodies`，只发布当前可见实体的引用、定义和槽位。原有 `enemies` 继续提供活敌索引与动作路由。范围还包含 Test Subject 活跃的 Adaptable 两阶段，以及有活主怪时被击倒的 Eye with Teeth 和 Parafright。前者的两次 Knocked Out 循环与后者的动画守门均保留原版节点，它们在此时也不会被 Doom 的独立动画移除。Waterfall Giant 的 Steam Eruption 死亡回调先把原对象恢复为无数字的无限血。Test Subject 最终阶段的 Painful Stabs 可以保留实体，但该次死亡会结束独怪战。DieForYou 属于玩家侧 Osty。其余三条均没有可发布的稳定敌方尸体。实际短回归用 `card_target_enemies` 一次走通首节击倒、不可选但可观察、中节继续保有目标索引 0、首次结束回合后仍留场、同实体复活。两种 wire 读回与冷存取复用该轨迹。Test Subject 和两种幻影已从固定原版动画与生命周期核实，实战回归只覆盖 Decimillipede。 [CLI 发布](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireRetainedEnemyBodies.cs) · [回归入口](../../../../../tests/schema/cli-observation.mjs)
+`native_visible_body_v1` 让已结算且队列为空的单人战斗另带 `retained_enemy_bodies`，只发布当前可见实体的引用、定义和槽位。原有 `enemies` 继续提供活敌索引与动作路由。范围还包含 Test Subject 活跃的 Adaptable 两阶段，以及有活主怪时被击倒的 Eye with Teeth 和 Parafright。前者的两次 Knocked Out 循环与后者的动画守门均保留原版节点，它们在此时也不会被 Doom 的独立动画移除。Waterfall Giant 的 Steam Eruption 死亡回调先把原对象恢复为无数字的无限血。Test Subject 最终阶段的 Painful Stabs 可以保留实体，但该次死亡会结束独怪战。DieForYou 属于玩家侧 Osty。其余三条均没有可发布的稳定敌方尸体。实际短回归用 `card_target_enemies` 一次走通首节击倒、不可选但可观察、中节继续保有目标索引 0、首次结束回合后仍留场、同实体复活。两种 wire 读回与冷存取复用该轨迹。Test Subject 和两种幻影已从固定原版动画与生命周期核实，实战回归只覆盖 Decimillipede。 [CLI 发布](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireRetainedEnemyBodies.cs) · 回归入口（`tests/schema/cli-observation.mjs`）
 
 ## 复验和仍待核实的义务
 

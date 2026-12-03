@@ -1,5 +1,7 @@
 # 遗物与药水的公开详情
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 固定 Steam build `24724944`。原版 `sts2.dll.original` 的 SHA-256 是 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`。[原生索引](relic-potion-members.tsv)列出 299 个非抽象 `RelicModel` 后裔及 66 个非抽象 `PotionModel` 后裔，还有相关 getter 的实际声明类型和方法 token。分母包含废弃、调试或未证实可达的定义。这里只用原版界面消费点、条件及有区分力的样例确定公开范围。
 
 ## 实例查阅入口
@@ -30,7 +32,7 @@ ToyBox 在公开奖励建立时给实际奖励实例置 `IsWax`，之后每隔�
 
 普通及紧凑模式在已持有的蜡制遗物、已显示的 Wax 奖励和已有角色归属的 Sea Glass 上发布可选 `inspection_title`。支持原生 `TOY_BOX.waxRelicPrefix` 和五个 `SEA_GLASS.{角色}.title` 精确键。读取器在当前持有索引或实际奖励引用下存为详情标题。局内实体和静态目录继续使用各自的定义 ID。缺失时不补猜，错误键、类型和普通模式中的冲突标题都会被拒绝。生产按原生实例、当前语言与变体复用标题，普通遗物跳过这条格式化路径。
 
-`Observation.Checks relic_inspection` 以一个受控非战斗地图局启动。普通 Burning Blood 两旗为假，获得实际 Wax Anchor 后为真／假，执行原生 `RelicCmd.Melt` 后为真／真。熔化前后是同一实例引用。随后验证持有 Sea Glass 的 Venom Glass、Lich Glass 两种标题及缓存失效。在同局触发 Toy Box 的真实奖励任务，领取前的五项 Wax 标题、奖励引用与定义在默认和紧凑投影一致。JS 用同一原生夹具读回两模式并验证坏键、错误主体和旧帧缺失。这个用例复验原生模型、奖励创建与公开传输，无需打开原版 GUI。 [原生检查](../../../../vendor/sts2-cli/tests/Observation.Checks/NativeRelicInspectionChecks.cs) · [读取回归](../../../../tests/schema/relic-inspection.mjs)
+`Observation.Checks relic_inspection` 以一个受控非战斗地图局启动。普通 Burning Blood 两旗为假，获得实际 Wax Anchor 后为真／假，执行原生 `RelicCmd.Melt` 后为真／真。熔化前后是同一实例引用。随后验证持有 Sea Glass 的 Venom Glass、Lich Glass 两种标题及缓存失效。在同局触发 Toy Box 的真实奖励任务，领取前的五项 Wax 标题、奖励引用与定义在默认和紧凑投影一致。JS 用同一原生夹具读回两模式并验证坏键、错误主体和旧帧缺失。这个用例复验原生模型、奖励创建与公开传输，无需打开原版 GUI。 [原生检查](../../../../vendor/sts2-cli/tests/Observation.Checks/NativeRelicInspectionChecks.cs) · 读取回归（`tests/schema/relic-inspection.mjs`）
 
 ## 重算成员索引
 

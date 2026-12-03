@@ -1,12 +1,14 @@
 # 固定原版的选一张牌界面
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 Steam build `24724944`，原版程序集 SHA-256 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`。表中 13 处 `CardSelectCmd.FromChooseACardScreen` 已逐项追到原生调用者、候选工厂和选牌后继。其中 12 处可在普通无 modifiers 的本地单人路径调用，Massive Scroll 的普通来源限制在多人。`false` 调用为 Abundance、Knowledge Demon 和 Toolbox。逐项列出独立实帧与仅查源码的边界。 [调用表](sites.tsv) · [原版调用分母](../members.tsv)
 
 ## 原版边界和桥接
 
 - 0 张在撤销结束回合准备、发出选择信号和建立界面前触发 `ReportSoftlock`，记录错误后返回 `null`。这是原生兜底。超过 3 张在界面之前抛 `ArgumentException`。
 - 1–3 张进入真实界面时均保持等待。界面依次从当前 `CardModel` 构造可点卡，使用 `PileType.None`、`CardPreviewMode.Normal`。点牌结束并返回该实例。右击查看和战斗牌堆 Peek 不提交。`canSkip` 决定 Skip 是否连接并显示，只有有效 Skip 正常返回空列表，继而由调用方得到 `null`。界面被拆除时未完成的任务会取消，和按 Skip 后恢复原操作有不同后继。
-- `CardSelectCmd` 的全局 `Selector` 和本地测试 `LocalSelector` 分支，都将区间 `0..1` 传给 `ICardSelector`。桥接在 `CaptureSelectionPreferences` 取被调方法的实际 `canSkip`，`CardSelector.GetSelectedCards` 把 `false` 还原成 `1..1`，保留单候选时的人工提交。当前选择命令按实例引用及其原索引绑定，普通命令 `skip_select` 和空 `indices` 收敛为同一个空答复，仅允许最少张数为 0 的提示。B 将已绑定提示投影为 `pending_cards` 域；模型动作仍受同一 `min_select/max_select` 约束。 [A 参数捕获](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireCompatibility.cs) · [A 选择器](../../../../../vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.CardSelector.cs) · [B 路由](../../../../../src/schema/cli-actions.mjs)
+- `CardSelectCmd` 的全局 `Selector` 和本地测试 `LocalSelector` 分支，都将区间 `0..1` 传给 `ICardSelector`。桥接在 `CaptureSelectionPreferences` 取被调方法的实际 `canSkip`，`CardSelector.GetSelectedCards` 把 `false` 还原成 `1..1`，保留单候选时的人工提交。当前选择命令按实例引用及其原索引绑定，普通命令 `skip_select` 和空 `indices` 收敛为同一个空答复，仅允许最少张数为 0 的提示。B 将已绑定提示投影为 `pending_cards` 域；模型动作仍受同一 `min_select/max_select` 约束。 [A 参数捕获](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireCompatibility.cs) · [A 选择器](../../../../../vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.CardSelector.cs) · B 路由（`src/schema/cli-actions.mjs`）
 
 此核对只涉及稳定提交、候选与后继。原 UI 的开窗、按键冷却、选择前队列撤销、牌面几何和真实过程时间仍分别由其原生和桥接证据覆盖。 [选择和队列](../README.md)
 

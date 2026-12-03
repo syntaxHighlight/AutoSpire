@@ -7,11 +7,13 @@ triage: ready-for-agent
 depends_on: []
 ---
 
+本文引用的旧 Node 源码和用例可按[历史提交与文件回查方法](../reports/rebuild-evidence.md#node-诊断与历史用例)查阅。
+
 这份固定版本的发布清单供查找字段生产者。全字段扫描和发布分支比对随旧验收退役，以下保留当时的检查结果。首版训练必读字段见 [017](schema-017.md)。 [验收调整](schema-018.md)
 
 当时为 CLI 到 schema 的接口建立可重查的输入清单。按 fork、协议版本和 RL 所用的发布配置分别推导。观察、动作与轨迹设计可从已有发布器开始，原版游戏审计在桥接工单独立推进。[总规格](../specs/sts2-cli-bridge-20261118.md) · [CLI 覆盖方法](../specs/scene-action-schema-20261117/coverage.md#从-cli-生产入口推导-schema-覆盖范围)
 
-单选附魔的 `previews[].before` 由候选引用绑定到当步实际牌面。模型可以分别读取升级实例的名称和伤害、拟附加的 Momentum 5，以及选择后的真实结果。旧帧缺少前牌面时保留未提供。假商人货位使用同一查阅结构，消费时核对事件库存来源和在售引用。两种协议的帧都验证了查阅、真实提交及归档读回。[附魔确认](../tests/schema/enchantment-selection.mjs) · [遗物货位](../tests/schema/shop-relic-inspection.mjs)
+单选附魔的 `previews[].before` 由候选引用绑定到当步实际牌面。模型可以分别读取升级实例的名称和伤害、拟附加的 Momentum 5，以及选择后的真实结果。旧帧缺少前牌面时保留未提供。假商人货位使用同一查阅结构，消费时核对事件库存来源和在售引用。两种协议的帧都验证了查阅、真实提交及归档读回。附魔确认（`tests/schema/enchantment-selection.mjs`） · 遗物货位（`tests/schema/shop-relic-inspection.mjs`）
 
 当时核对开局时三个幕池模式各自取得独立进度、启动失败时恢复前一进度的条件，并核对等待选牌的原生来源如何决定有序性。永久牌组升级、变形和奖励网格各有可区分顺序的原版后继。Astrolabe 的结果来源与 Claws 的预览判据独立核对，普通事件使用同一种选择器时仍只获得本来源的公开信息。 [历史发布证据](../specs/scene-action-schema-20261117/cli-publication-v4.md#求差和证据等级) · [字段与顺序](../specs/scene-action-schema-20261117/cli-observation-fields.md)
 
@@ -51,6 +53,6 @@ Astrolabe 的 `transform_source` 绑定前景三张牌选择。Darv 直接处理
 
 Release `23a2794e…` 增加假人二档升级回执、稳定地图和待领奖励上的药水查阅。普通和紧凑发布均从实际物件获得查阅内容；资金和槽位等选择条件仍由合法域单独约束。源规则 129 组，Roslyn 530 个位置和 1,261 条候选写入，均与审定清单双向相符。关联检查 269 项通过。[协议字段](../specs/scene-action-schema-20261117/cli-observation-fields.md)
 
-标准 Release `9e4829c0…` 的累计楼层、商店药水及服务消耗状态已接入生产字段清单。固定基点及审阅工作树各核对 133 组规则，Roslyn 的 533 个源码位置、1,264 条候选写入与审定清单双向相符。观察、动作、存取及在线采集的联合回归共 334 项，全部通过，零跳过。[字段及来源](../specs/scene-action-schema-20261117/cli-observation-fields.md) · [服务新旧帧](../tests/schema/parasol-shop.mjs)
+标准 Release `9e4829c0…` 的累计楼层、商店药水及服务消耗状态已接入生产字段清单。固定基点及审阅工作树各核对 133 组规则，Roslyn 的 533 个源码位置、1,264 条候选写入与审定清单双向相符。观察、动作、存取及在线采集的联合回归共 334 项，全部通过，零跳过。[字段及来源](../specs/scene-action-schema-20261117/cli-observation-fields.md) · 服务新旧帧（`tests/schema/parasol-shop.mjs`）
 
-标准 Release `7a5f22a1…` 接入 Darv 魔盒的实际结果批次与发现条件。固定基点及审阅工作树分别核对 135 组发布规则。Roslyn 的 544 个源码位置、1,285 条候选写入与审定清单双向相符。普通及紧凑读回保留结果次序、重复牌与对照牌面，卡牌卷的暂缺与后续恢复分别绑定各自修订。381 项联合回归通过，零跳过。[字段审计](../specs/scene-action-schema-20261117/cli-observation-fields.md) · [真实回执与冷读](../tests/schema/pandora-box.mjs)
+标准 Release `7a5f22a1…` 接入 Darv 魔盒的实际结果批次与发现条件。固定基点及审阅工作树分别核对 135 组发布规则。Roslyn 的 544 个源码位置、1,285 条候选写入与审定清单双向相符。普通及紧凑读回保留结果次序、重复牌与对照牌面，卡牌卷的暂缺与后续恢复分别绑定各自修订。381 项联合回归通过，零跳过。[字段审计](../specs/scene-action-schema-20261117/cli-observation-fields.md) · 真实回执与冷读（`tests/schema/pandora-box.mjs`）

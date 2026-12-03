@@ -1,5 +1,7 @@
 # 单人档案开局的 Neow 对白
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 本页保留原版行为与当时的验证记录。相关展示桥接及专项入口已退役。
 
 固定 Steam build 24724944，原版 `sts2.dll.original` SHA-256 为 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`。适用范围为每局新启的单人 `native_profile`，本局确实开启 Neow，且进入可提交祝福的初始页。
@@ -16,10 +18,10 @@
 
 原版 TestMode 不创建该 NEventRoom。实际新局在初始 Neow 礼物决策前执行同一个候选查询与一次原生 `Chaotic` 选取，整理顺序后随首响应发布。英文、简中两种受支持语言只发选择出的讲话和其非末行继续标签，不带访问次数、未选版本或 SFX。继续只依原版必经前进，到礼物出现时可查已经过的行。批次表示游戏呈现的先后顺序，无法据此判断人是否实际读完。
 
-`opening_dialogue` 在有效 `start_run` 返回的顶层，与该原生 revision 绑定。`scope: native_profile_neow_opening_v1`、Neow 身份、语言及 `lines` 随普通或紧凑响应发一次。行包含独立 `speaker_id`、`text`，只有确实显示按钮的中间行带 `continue_text`。JS 将行用于首决策历史，继续文字保留独立字段。既有礼物继续由原生选项提交，复查状态、后续执行及存档恢复不重发批次。原生直接打开地图或事件已预完成时没有开场对白。[生产入口](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireNeowDialogue.cs) · [消费校验](../../../../../src/schema/cli-publication.mjs)
+`opening_dialogue` 在有效 `start_run` 返回的顶层，与该原生 revision 绑定。`scope: native_profile_neow_opening_v1`、Neow 身份、语言及 `lines` 随普通或紧凑响应发一次。行包含独立 `speaker_id`、`text`，只有确实显示按钮的中间行带 `continue_text`。JS 将行用于首决策历史，继续文字保留独立字段。既有礼物继续由原生选项提交，复查状态、后续执行及存档恢复不重发批次。原生直接打开地图或事件已预完成时没有开场对白。旧生产入口（`vendor/sts2-cli/src/Sts2Headless/AutoSpireNeowDialogue.cs`） · 消费校验（`src/schema/cli-publication.mjs`）
 
 ## 定向验收
 
-- `Observation.Checks.dll <fork 目录> neow_opening_dialogue` 使用真实已启动 Neow 和多候选档案，以复制的原生 Chaotic 状态核对实际选中的正文与结果状态恰好前进一次。检查该调用前后的运行、玩家 RNG、礼物候选和档案访问次数保持一致。预完成房间既无发布也不调用这次随机。原版未解锁 Neow 的新局直接回地图。
+- `Observation.Checks.dll <fork 目录> neow_opening_dialogue` 的历史原生检查使用真实已启动 Neow 和多候选档案，以复制的原生 Chaotic 状态核对实际选中的正文与结果状态恰好前进一次。检查该调用前后的运行、玩家 RNG、礼物候选和档案访问次数保持一致。预完成房间既无发布也不调用这次随机。原版未解锁 Neow 的新局直接回地图。
 - 原生公开短链覆盖首次访问的一句、英文铁甲战士第五次访问的三句、简中故障机器人第五次访问的角色插话与两处不同按钮词、Neow 未开启的初始地图。普通与紧凑 `get_state` 在同 revision 回读同一决策，首响应独有字段消失。简中样本随后执行了一个实际祝福。
-- `AUTOSPIRE_NEOW_OPENING_FIXTURE=<短链捕获>` 下的 `node --test tests/schema/native-dialogue.mjs` 检查两种原生发布经消费与首历史接入，以及错误来源、修订和按钮位置。验证复用了固定原版资产，范围为开局至首个礼物动作。
+- 历史用例 `tests/schema/native-dialogue.mjs` 通过 `AUTOSPIRE_NEOW_OPENING_FIXTURE` 读取短链捕获，检查两种原生发布经消费与首历史接入，以及错误来源、修订和按钮位置。验证复用了固定原版资产，范围为开局至首个礼物动作。

@@ -1,5 +1,7 @@
 # 永久牌组删除与通用选择
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 固定 Steam build `24724944`，原版程序集 SHA-256 为 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`，MVID 为 `57785517-0b16-42b9-8b36-bad6fb28384b`。共 19 个外部调用点，16 个调用 `FromDeckForRemoval`，3 个直接调用 `FromDeckGeneric`。原版 `FromDeckForRemoval` 在 `@003e` 转给 `FromDeckGeneric`，这是后者第四个调用点。逐点表保留完整位置、原生参数、候选处理与后继。`closure` 表示原版的选择与结算有源码依据，桥接边界单列。 [逐项来源](sites.tsv) · [原版调用点](../members.tsv)
 
 ## 实际选项和取消
@@ -24,9 +26,9 @@ Pael’s Tooth 在序列化并删除之前，按 `Id.Entry` 以 `StringComparer.
 
 ## 桥接实现与验证
 
-`FromDeckForRemoval` 和它转发的 `FromDeckGeneric` 都保留挂起网格的多选顺序。Cook 从父休息点提交两张牌时也按给定索引执行；有独立操作窗口时，玩家可以打开网格逐次决策。两条路径都保留诅咒优先的展示次序、接受正反提交并拒绝重复实例。商店删除和三个直接 Generic 调用仍为单选。 [A 选择上下文](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireCompatibility.cs) · [A 父页参数](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireDeckArguments.cs) · [B 路由](../../../../../src/schema/cli-actions.mjs)
+`FromDeckForRemoval` 和它转发的 `FromDeckGeneric` 都保留挂起网格的多选顺序。Cook 从父休息点提交两张牌时也按给定索引执行；有独立操作窗口时，玩家可以打开网格逐次决策。两条路径都保留诅咒优先的展示次序、接受正反提交并拒绝重复实例。商店删除和三个直接 Generic 调用仍为单选。 [A 选择上下文](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireCompatibility.cs) · [A 父页参数](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireDeckArguments.cs) · B 路由（`src/schema/cli-actions.mjs`）
 
-实际 Pael’s Tooth 请求在满足五张有序玩家选择时发布 `definition_ordinal_v1`。桥接按公开牌定义约束模型的提交前缀，只保留跨定义的一个代表次序。同定义的不同实例仍接受两种相对次序。早期缺标记的帧沿用原有合法域。已有定向原生执行用真实 Tooth 选项与六张候选，确认附魔 Bash 在普通 Bash 之前时，稳定排序后遗物也按该相对顺序存储。观察与动作检查还覆盖两条同定义次序及旧帧。两种实例顺序在后续奖励 RNG 中分别返还哪张牌，仍以固定 DLL 的调用链为证据。 [原生 Tooth 检查](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativePaelsToothOrderChecks.cs) · [合法前缀](../../../../../src/schema/action-codec.mjs) · [桥接与实帧检查](../../../../../tests/schema/choose-one-actions.mjs)
+实际 Pael’s Tooth 请求在满足五张有序玩家选择时发布 `definition_ordinal_v1`。桥接按公开牌定义约束模型的提交前缀，只保留跨定义的一个代表次序。同定义的不同实例仍接受两种相对次序。早期缺标记的帧沿用原有合法域。已有定向原生执行用真实 Tooth 选项与六张候选，确认附魔 Bash 在普通 Bash 之前时，稳定排序后遗物也按该相对顺序存储。观察与动作检查还覆盖两条同定义次序及旧帧。两种实例顺序在后续奖励 RNG 中分别返还哪张牌，仍以固定 DLL 的调用链为证据。 [原生 Tooth 检查](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativePaelsToothOrderChecks.cs) · 合法前缀（`src/schema/action-codec.mjs`） · 桥接与实帧检查（`tests/schema/choose-one-actions.mjs`）
 
 Cook 的定向原生夹具涵盖父页复合提交和原生挂起网格。两路对同一组牌分别以 `2,0` 与 `0,2` 提交，后续地图历史各自保留实际删除顺序。打开网格后的取消、重复索引拒绝、实际生命变化与从归档冷读的顺序也有对照。已有 `deck_argument_remove` 夹具覆盖普通商店单选候选与结算。删除、变形动画和自然局触发频率未做实况验证。 [原生 Cook 检查](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeCookRemovalOrderChecks.cs) · [商店父页检查](../../../../../vendor/sts2-cli/tests/Observation.Checks/NativeCombatObservationChecks.cs)
 
@@ -36,9 +38,9 @@ Cook 的定向原生夹具涵盖父页复合提交和原生挂起网格。两路
 
 在 `NMerchantCardRemoval.UpdateVisual` 的已用分支，服务仍有已用外观，价格与选牌入口均已隐藏。当前协议在该服务选择行发 `used:true`，停算价格及候选。未用但钱不足时仍显示价格。旧帧单有 `enabled:false` 无法区分两者；从这种原始帧重新投影时，价格为未提供，候选不进入观察或模型引用表。
 
-旧档案还有两处需在模型或训练入口处理。普通商店里已知持有 Lord’s Parasol，却仍有一项可购买、缺少未用证明的删牌服务时，旧动作域无法认证。从该修订起不再提供策略输入，原执行记录仍可诊断。已经归一化的旧禁用服务若含隐藏报价或候选，模型读回会去掉它们，保留其他公开来源引用的牌。这类原始策略输入没有此次修复的行为证明，不能用来认证训练轨迹。原始档案不改写。[历史模型入口](../../../../../src/schema/cli-history.mjs) · [正式轨迹资格](../../../../../src/schema/cli-live-run.mjs)
+旧档案还有两处需在模型或训练入口处理。普通商店里已知持有 Lord’s Parasol，却仍有一项可购买、缺少未用证明的删牌服务时，旧动作域无法认证。从该修订起不再提供策略输入，原执行记录仍可诊断。已经归一化的旧禁用服务若含隐藏报价或候选，模型读回会去掉它们，保留其他公开来源引用的牌。这类原始策略输入没有此次修复的行为证明，不能用来认证训练轨迹。原始档案不改写。历史模型入口（`src/schema/cli-history.mjs`） · 正式轨迹资格（`src/schema/cli-live-run.mjs`）
 
-普通和紧凑的真实 CLI 轨迹核实强制选择须提交一张，之后金币不变、药水余货可查、离店可提交、第二次删牌不可提交。最终标准构建还在两间先后进入的商店核实服务各自消费一次，恢复查看剩余药水的证据来自同一库存的实际已用状态。执行中或无成功删牌证明的 Parasol 货架仍可能被遮挡。将 `AUTOSPIRE_PARASOL_SHOP_FIXTURES` 指向 `.local/bridge-20261118/native-observation/parasol-shop` 可读回修复前反例、旧禁用帧与当前回执。[原生测试](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeShopCardRemovalChecks.cs) · [会话与档案复验](../../../../../tests/schema/parasol-shop.mjs)
+普通和紧凑的真实 CLI 轨迹核实强制选择须提交一张，之后金币不变、药水余货可查、离店可提交、第二次删牌不可提交。最终标准构建还在两间先后进入的商店核实服务各自消费一次，恢复查看剩余药水的证据来自同一库存的实际已用状态。执行中或无成功删牌证明的 Parasol 货架仍可能被遮挡。历史用例用 `AUTOSPIRE_PARASOL_SHOP_FIXTURES` 从 `.local/bridge-20261118/native-observation/parasol-shop` 读回修复前反例、旧禁用帧与当前回执。[原生测试](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeShopCardRemovalChecks.cs) · 会话与档案复验（`tests/schema/parasol-shop.mjs`）
 
 ## 复算
 

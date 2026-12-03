@@ -1,5 +1,7 @@
 # 普通商店药水货架
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 普通单人局在商人处可以免费展开货架，聚焦任一在售药水，读到这瓶药的本地化主说明和附加提示。缺钱、药带已满和禁止获得药水均不影响聚焦。此结论适用于可操作的货架，入店动画、自动购买期间、地图及其他覆盖货架的页面各有自己的输入条件。固定原版为 Steam arm64 build 24724944，`sts2.dll` SHA-256 为 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`，MVID 为 `57785517-0b16-42b9-8b36-bad6fb28384b`。
 
 ## 从进入房间到读出一瓶药
@@ -34,4 +36,4 @@
 
 在项目根运行 `node specs/scene-action-schema-20261117/native-audit/inspection/shop-potion/verify.mjs` 可检查三份已固定来源的成员关系和上述分母。行为偏移以固定 DLL 为准。用 ILSpy 选择相应完整类型并检查 IL 及异步状态机的 `MoveNext` 即可复算，例如 `MegaCrit.Sts2.Core.Nodes.Screens.Shops.NMerchantPotion`、`MegaCrit.Sts2.Core.Nodes.Rooms.NMerchantRoom`、`MegaCrit.Sts2.Core.Entities.Merchant.MerchantEntry`。本专项使用已导出的原版 IL、程序集和先前的来源表；没有运行新对局或重新扫描 PCK。这里不据此认证与游戏的端到端读出、历史存取或正式策略编码。
 
-普通和紧凑两种模式的实帧分别验证了余额不足、药槽已满、同定义不同数值、升级 Shiv 和售出后提示消失。持有 Lord’s Parasol 的实际删牌后继进一步验证，成功免费删牌后可以查看剩余三瓶药水，满槽时三瓶均不可购买。[货架实帧与冷读](../../../../../tests/schema/shop-potion-inspection.mjs) · [免费删牌后继](../../../../../tests/schema/parasol-shop.mjs)
+普通和紧凑两种模式的实帧分别验证了余额不足、药槽已满、同定义不同数值、升级 Shiv 和售出后提示消失。持有 Lord’s Parasol 的实际删牌后继进一步验证，成功免费删牌后可以查看剩余三瓶药水，满槽时三瓶均不可购买。货架实帧与冷读（`tests/schema/shop-potion-inspection.mjs`） · 免费删牌后继（`tests/schema/parasol-shop.mjs`）

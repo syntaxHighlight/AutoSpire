@@ -1,5 +1,7 @@
 # 稳定战斗中的手牌目标
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 核对 Steam build 24724944、`v0.111.0+41cef1ea` 的原版程序集。SHA-256 为 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`，MVID 为 `57785517-0b16-42b9-8b36-bad6fb28384b`。范围为常规单人局中，先前命令已经结算的本地玩家手动出牌窗口。排队期间的原版交互另见 [011-QUEUE-01](../../rule-ledger/RULES.md)。
 
 ## 原版入口和分母
@@ -52,4 +54,6 @@ CLI 把当下实例、公开预览、合法目标和实际命令分别发布，s
 
 用本地 Mono.Cecil 0.11.6 为 [CardTargets.csproj](CardTargets.csproj) 传入 `CecilDll` 构建，再以固定原版 DLL 为唯一参数运行 `CardTargets.dll`。stdout 应逐字匹配 [members.tsv](members.tsv)。`constructor` 行最后一列是最后两个入栈常量中的目标枚举，不能按字面确定的输入标 `unresolved`。`multiplayer_constraint` 行仅认定返回常量的 getter。普通测试入口是 `dotnet <Operations.Checks.dll> <fork目录> card_target_stars` 或 `card_target_enemies`，程序集参数指向原版依赖所在的 fork。两条检查的成功标记分别为 `NATIVE_CARD_STAR_TARGET_OK` 和 `NATIVE_CARD_TARGET_ACTORS_OK`。
 
-星数 X 的单人实例来自 Regent 的 Stardust。其当前星费由原生 `GetStarCostWithModifiers` 读取持有人战斗星数；`ResolveStarXValue` 在实际执行中使用已支付星数并经过 X 效果修正。普通协议的原生短片段中，正常起始遗物 Divine Right 提供 3 星，打出第一张 Stardust 后另一张当前费用为 0，随后打出 Venerate 变为 2。牌组及弃牌里的 Stardust 保留费用类型。此处分别验证可支付金额、动作许可和执行后继，不从当前付款额推测未来攻击次数。[标准会话与模型冷读](../../../../../tests/schema/online-collector.mjs)
+星数 X 的单人实例来自 Regent 的 Stardust。其当前星费由原生 `GetStarCostWithModifiers` 读取持有人战斗星数；`ResolveStarXValue` 在实际执行中使用已支付星数并经过 X 效果修正。普通协议的原生短片段中，正常起始遗物 Divine Right 提供 3 星，打出第一张 Stardust 后另一张当前费用为 0，随后打出 Venerate 变为 2。牌组及弃牌里的 Stardust 保留费用类型。此处分别验证可支付金额、动作许可和执行后继，不从当前付款额推测未来攻击次数。
+
+`Operations.Checks card_cost_stardust` 复验三次星费发布（3、0、2）及各手牌的合法出牌动作，并实际验证第二张 Stardust 消耗恢复的两颗星。 [原生专项](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeCardTargetChecks.cs) · 标准会话与模型冷读（`tests/schema/online-collector.mjs`）

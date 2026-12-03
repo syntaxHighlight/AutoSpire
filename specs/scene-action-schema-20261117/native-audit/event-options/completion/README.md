@@ -26,14 +26,11 @@ Headless 会在实际格式化之前把某些嵌入文本降级成本地化键�
 
 ## 复验
 
-用已构建的 Release 从主仓库运行。一种传输各启动一局受控短链，覆盖相同的选择路径。
+按[原生检查](../../../../../docs/engine.md#原生检查)构建并运行 `Operations.Checks` 的 `event_completion_sources` 和 `event_completion_sources_zh`。两项各用一个受控短链核对相同的事件选择路径。
 
-```sh
-AUTOSPIRE_EVENT_COMPLETION_CAPTURE=/tmp/event-completion.json \
-  node vendor/sts2-cli/tests/test_event_completion_native.mjs "$PWD/.local/runtime/dotnet/dotnet"
-```
+历史夹具由 vendor 提交 `5e5a309c9b6bd4091b83784064ad54a5443496d3` 的 `tests/test_event_completion_native.mjs` 生成，输出路径由 `AUTOSPIRE_EVENT_COMPLETION_CAPTURE` 指定。
 
-普通英语与紧凑中文均实测通过。两套都核对 Slippery Bridge 后续页的 Overcome 实际减一张牌，Sunken Treasury 实际增加金币并解析当前角色的整句本地化插入，Lantern Key ReturnTheKey 增加金币并省略不存在的标题，以及原生 Relic Trader 的一步 `advance`。Self Help Book 的 Read the Back 在打开选牌时只增加来源记录，拒绝空提交，实际选牌后同一牌组实例获得 Sharp 2，只有这次提交返回完成页。Read Passage、Read the Entire Book 的配对核对了固定原版方法，实跑采用 Read the Back。已有进入战斗、Neow 和未完成中间页保留为负例。每个正例随后读取相同修订，回执字段不重复。
+历史普通英语与紧凑中文样本均通过旧验证，两套都核对 Slippery Bridge 后续页的 Overcome 实际减一张牌，Sunken Treasury 实际增加金币并解析当前角色的整句本地化插入，Lantern Key ReturnTheKey 增加金币并省略不存在的标题，以及原生 Relic Trader 的一步 `advance`。Self Help Book 的 Read the Back 在打开选牌时只增加来源记录，拒绝空提交，实际选牌后同一牌组实例获得 Sharp 2，只有这次提交返回完成页。Read Passage、Read the Entire Book 的配对核对了固定原版方法，实跑采用 Read the Back。已有进入战斗、Neow 和未完成中间页保留为负例。每个正例随后读取相同修订，回执字段不重复。
 
 最新实际帧包含两端修订。普通与紧凑回执新增的未压缩 UTF-8 JSON 分别为 Slippery Bridge 563 / 557 B、Sunken Treasury 890 / 923 B、Lantern Key 611 / 602 B、Relic Trader 单步 518 / 524 B、Self Help Book 811 / 806 B。Book 选牌观察的来源另增加 212 / 210 B。采样生产者 SHA-256 `29a9525f5ef02b3e4a1ecd8294623377c5aec98f8fa566cbf8cd4ba234a20d43`，捕获文件 SHA-256 `9d4a5081a86328484f63d9952057bf9da36841c488b9e210b7cf6db66636e624`。这些数字衡量的是发布字节增量。
 

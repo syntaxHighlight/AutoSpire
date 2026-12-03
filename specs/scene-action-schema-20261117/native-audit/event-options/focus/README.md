@@ -1,5 +1,7 @@
 # 原版事件按钮的悬停提示
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 审核固定原版 Steam 24724944。程序集 SHA-256 为 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`，MVID 为 `57785517-0b16-42b9-8b36-bad6fb28384b`。范围为常规单人事件按钮。同一程序集中的多人和非正常入口单列。复用[事件选项构造表](../construction.tsv)和[卡牌提示资源证据](../../scene-closure/dynamic/README.md)。
 
 ## 当前按钮、去重与渲染
@@ -63,8 +65,9 @@ done
 base=specs/scene-action-schema-20261117/native-audit/event-options/focus
 capture=$(mktemp -d)
 node "$base/capture.mjs" "$RUNTIME" "$HEADLESS_DLL" "$capture"
-AUTOSPIRE_EVENT_FOCUS_FIXTURES="$capture" node --test tests/schema/event-option-tips.mjs
 ```
+
+历史用例 `tests/schema/event-option-tips.mjs` 从 `AUTOSPIRE_EVENT_FOCUS_FIXTURES` 读取这组样本。
 
 ## Tinker Time 局部格式化成本
 

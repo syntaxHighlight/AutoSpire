@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from dataclasses import dataclass, replace
 from pathlib import Path
+from subprocess import run
 from typing import Literal
 
 import pytest
 
 from autospire import public_decision_pb as wire
 from autospire.actions import BoundActions, CompleteAction
-from autospire.engine.session import EngineOptions, EngineSession
+from autospire.engine.session import EngineOptions, EngineRuntime, EngineSession
 from autospire.engine.transport import CommandTrace, EngineReply
 from autospire.json_types import JSONObject, JSONValue
 from autospire.observation import project_sections
@@ -235,6 +237,21 @@ async def _boundaries(typed: bool) -> tuple[_NativeTrace, list[CommandTrace]]:
         await visit(_command("open_chest"), "revealed treasure", "treasure")
         assert current.frame["treasure_stage"] == "revealed"
         await visit(_command("take_reward", reward_index=0), "take treasure")
+        await visit({"cmd": "enter_room", "type": "event", "event": "SLIPPERY_BRIDGE"}, "slippery bridge", "event_choice")
+        for suffix, phase in ((".HOLD_ON_0", "event_choice"), (".OVERCOME", "map_select")):
+            option = next(row for row in current.extensions["choices"] if row["option_key"].endswith(suffix))
+            await visit(_command("choose_option", option_index=option["index"]), suffix, phase)
+            evidence = boundaries[-1].evidence
+            assert evidence is not None
+            if phase == "event_choice":
+                assert evidence.disclosure_coverage == "not_provided" and not evidence.disclosures
+            else:
+                assert evidence.disclosure_coverage == "partial"
+                notice, = evidence.disclosures
+                assert notice["kind"] == "notice"
+                assert notice["event_page"]["page_key"] == "SLIPPERY_BRIDGE.pages.OVERCOME.description"
+        repeated = await visit({"cmd": "get_state"}, "bridge successor read", "map_select")
+        assert "disclosures" not in _phase(repeated, typed).frame
         await visit({"cmd": "enter_room", "type": "event", "event": "CRYSTAL_SPHERE"}, "crystal event", "event_choice")
         offer = next(row for row in current.extensions["choices"] if row["option_key"].endswith(".PAYMENT_PLAN"))
         opened = await visit(_command("choose_option", option_index=offer["index"]), "crystal board", "event_choice")
@@ -353,12 +370,12 @@ class _NativeTrace:
                                          evidence))
 
 
-async def _confirmed_trace(typed: bool, scenario: Literal["automatic", "ordered", "empty"]) -> _NativeTrace:
+async def _confirmed_trace(typed: bool, scenario: Literal["automatic", "ordered"]) -> _NativeTrace:
     options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
     flags = None if typed else ("--card-parameter-columns", "--combat-action-ir")
     async with await EngineSession.launch(options, legacy_diagnostic=flags) as session:
         trace = _NativeTrace()
-        seed = {"automatic": "ADVANCE-PROBE", "ordered": "jester-2nd", "empty": "card-parameter-columns"}[scenario]
+        seed = {"automatic": "ADVANCE-PROBE", "ordered": "jester-2nd"}[scenario]
         start = await session.start_run(seed)
         trace.reset(start.publication, "initial")
 
@@ -368,29 +385,6 @@ async def _confirmed_trace(typed: bool, scenario: Literal["automatic", "ordered"
             after = _phase(await session.send_reply(command), typed)
             assert after.phase == phase
             trace.record(after, command, action)
-
-        if scenario == "empty":
-            await session.send_reply({"cmd": "set_player", "deck": [
-                "PURITY", "BASH", "STRIKE_IRONCLAD", "DEFEND_IRONCLAD", "WOUND",
-            ]})
-            reply = await session.send_reply({"cmd": "enter_room", "type": "combat", "encounter": "NIBBITS_NORMAL"})
-            trace.reset(_phase(reply, typed), "purity combat")
-            current = trace.current
-            purity = next(row for row in current.publication.extensions["cards"]
-                          if row["zone"] == "hand" and row["kind"] == "CARD.PURITY")
-            action = CompleteAction("use", source=purity["ref"])
-            command = current.binding.route(action, current.publication.revision)
-            assert command is not None
-            trace.record(_phase(await session.send_reply(command), typed), command, action)
-            current = trace.current
-            assert current.publication.phase == "card_select"
-            action = CompleteAction("choose", selected=(), control="submit")
-            command = current.binding.route(action, current.publication.revision)
-            assert command == _command("select_cards", indices="")
-            trace.record(_phase(await session.send_reply(command), typed), command, action)
-            assert trace.current.publication.phase == "combat_play"
-            assert {"kind": "list_end"} in trace.executions[-1].prefixes[-1]["root"]
-            return trace
 
         if scenario == "ordered":
             for _ in range(5):
@@ -463,9 +457,9 @@ async def _confirmed_trace(typed: bool, scenario: Literal["automatic", "ordered"
 
 @pytest.mark.native_engine
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
-@pytest.mark.parametrize("scenario", ["automatic", "ordered", "empty"])
+@pytest.mark.parametrize("scenario", ["automatic", "ordered"])
 def test_fixed_native_execution_preserves_routes_and_advance_evidence(
-    scenario: Literal["automatic", "ordered", "empty"],
+    scenario: Literal["automatic", "ordered"],
 ) -> None:
     candidate = asyncio.run(_confirmed_trace(True, scenario))
     reference = asyncio.run(_confirmed_trace(False, scenario))
@@ -571,39 +565,59 @@ def test_native_picker_boundaries_and_architect_outcome(scenario: _PickerOrVicto
     _assert_trace(reference, candidate)
 
 
-async def _defeat(typed: bool) -> _NativeTrace:
-    options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
-    flags = None if typed else ("--card-parameter-columns", "--combat-action-ir")
-    async with await EngineSession.launch(options, legacy_diagnostic=flags) as session:
-        trace = _NativeTrace()
-        await session.start_run("typed-terminal-fixture")
-        await session.send_reply({"cmd": "set_player", "hp": 1})
-        current = _phase(await session.send_reply({"cmd": "enter_room", "type": "combat", "encounter": "NIBBITS_NORMAL"}), typed)
-        trace.reset(current, "low hp")
-        for _ in range(4):
-            action = CompleteAction("end_turn")
-            command = trace.current.binding.route(action, current.revision)
-            assert command is not None
-            current = _phase(await session.send_reply(command), typed)
-            trace.record(current, command, action)
-            if current.is_terminal:
-                break
-        assert current.is_terminal and current.frame["victory"] is False
-        assert trace.executions[-1].outcome in ("run_ended_defeat", "player_death_completed")
-        assert trace.boundaries[-1].scene_type == "terminal"
-        if typed:
-            assert current.retained_public_columns and current.extensions["cards"]
-            player_numbers = next(block for block in current.retained_public_columns if block.kind == "player_numbers")
-            assert player_numbers.numeric["hp"].tolist() == [0]
-            assert current.diagnostic()["player"]["hp"] == current.frame["player"]["hp"] == 0
-        return trace
+async def _binary_defeat(
+    runtime: EngineRuntime, seed: str, setup: JSONObject, enter: JSONObject, end_turn: JSONObject,
+) -> tuple[Publication, Publication]:
+    async with await EngineSession.launch(runtime.options, runtime=runtime) as session:
+        await session.start_run(seed)
+        await session.send_reply(setup)
+        before = _phase(await session.send_reply(enter), True)
+        assert BoundActions.bind(before).route(CompleteAction("end_turn"), before.revision) == end_turn
+        after = _phase(await session.send_reply(end_turn), True)
+        return before, after
 
 
 @pytest.mark.native_engine
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
 def test_typed_terminal_preserves_native_defeat_evidence() -> None:
-    candidate = asyncio.run(_defeat(True))
-    _assert_trace(asyncio.run(_defeat(False)), candidate)
+    options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
+    runtime = EngineRuntime.resolve(options)
+    seed = "typed-terminal-fixture"
+    setup: JSONObject = {"cmd": "set_player", "hp": 1}
+    enter: JSONObject = {"cmd": "enter_room", "type": "combat", "encounter": "NIBBITS_NORMAL"}
+    end_turn = _command("end_turn")
+    binary_before, binary_after = asyncio.run(_binary_defeat(runtime, seed, setup, enter, end_turn))
+
+    # The diagnostic EngineSession uses framed Struct. Invoke the text CLI here
+    # so this comparison also covers wire-level JSON.
+    commands = (options.start_command(seed), setup, enter, end_turn, {"cmd": "quit"})
+    result = run(
+        [str(runtime.host.path), str(runtime.assembly.path), "--card-parameter-columns", "--combat-action-ir"],
+        cwd=runtime.fork, env=runtime.environment, encoding="utf-8", capture_output=True, check=True,
+        input="".join(json.dumps(command) + "\n" for command in commands), timeout=options.timeout,
+    )
+    ready, start, configured, combat, defeat, quit_reply = (
+        json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")
+    )
+    assert [frame["type"] for frame in (ready, start, configured, combat, defeat, quit_reply)] == [
+        "ready", "decision", "decision", "decision", "decision", "quit_result",
+    ]
+
+    reference, candidate = _NativeTrace(), _NativeTrace()
+    for trace, before, after in (
+        (reference, Publication.from_frame(combat), Publication.from_frame(defeat)),
+        (candidate, binary_before, binary_after),
+    ):
+        assert after.is_terminal and after.frame["victory"] is False
+        trace.reset(before, "low hp")
+        trace.record(after, end_turn, CompleteAction("end_turn"))
+        assert trace.executions[-1].outcome == "player_death_completed"
+        assert trace.boundaries[-1].scene_type == "terminal"
+    assert binary_after.extensions["cards"]
+    player_numbers = next(block for block in binary_after.retained_public_columns if block.kind == "player_numbers")
+    assert player_numbers.numeric["hp"].tolist() == [0]
+    assert binary_after.diagnostic()["player"]["hp"] == binary_after.frame["player"]["hp"] == 0
+    _assert_trace(reference, candidate)
 
 
 async def _single_enchantment(typed: bool) -> tuple[tuple[JSONValue, ...], JSONValue, JSONObject]:
@@ -870,7 +884,7 @@ def test_typed_retained_enemy_body_is_visible_but_not_a_legal_target() -> None:
 
 async def _combat_boundaries(
     columns: bool, *, action_ir: bool = False, typed: bool = False,
-) -> list[_Boundary]:
+) -> _NativeTrace:
     options = EngineOptions(
         Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"),
     )
@@ -882,7 +896,8 @@ async def _combat_boundaries(
         await session.start_run("card-parameter-columns")
         await session.send({"cmd": "set_player", "deck": ["PURITY", "BASH", "STRIKE_IRONCLAD", "DEFEND_IRONCLAD", "WOUND"]})
         publication = _phase(await session.send_reply(enter), typed)
-        boundaries: list[_Boundary] = []
+        trace = _NativeTrace()
+        trace.reset(publication, "purity combat")
         for expected in ("combat_play", "card_select", "combat_play"):
             assert publication.phase == expected
             assert ("card_parameter_format" in publication.extensions) is columns
@@ -892,9 +907,7 @@ async def _combat_boundaries(
             if expected == "card_select":
                 prompt = publication.extensions["prompt"]
                 assert isinstance(prompt, dict) and ("candidates" in prompt) is not action_ir
-            binding = BoundActions.bind(publication)
-            boundaries.append(_boundary(publication, binding, expected))
-            if len(boundaries) == 3:
+            if len(trace.boundaries) == 3:
                 break
             if expected == "combat_play":
                 cards = publication.extensions["cards"]
@@ -905,24 +918,26 @@ async def _combat_boundaries(
                 action = CompleteAction("use", source=ref)
             else:
                 action = CompleteAction("choose", control="submit", selected=())
-            command = binding.route(action, publication.revision)
+            command = trace.current.binding.route(action, publication.revision)
             assert command is not None
             if expected == "card_select":
                 assert command == _command("select_cards", indices="")
             publication = _phase(await session.send_reply(command), typed)
+            trace.record(publication, command, action)
+        assert {"kind": "list_end"} in trace.executions[-1].prefixes[-1]["root"]
         warm = await session.start_run("card-column-warm", reuse=True)
         assert ("card_parameter_format" in warm.publication.extensions) is columns
         if action_ir:
             warmed_combat = _phase(await session.send_reply(enter), typed)
             assert warmed_combat.combat_domain is not None
             assert "legal_actions" not in warmed_combat.extensions
-        return boundaries
+        return trace
 
 
 @pytest.mark.native_engine
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
 def test_native_card_parameters_and_empty_hand_submission_match_public_channels() -> None:
     reference = asyncio.run(_combat_boundaries(False))
-    for columns, action_ir, typed in ((True, False, False), (False, True, False), (True, True, True)):
+    for columns, action_ir, typed in ((True, False, False), (False, True, False), (True, True, False), (True, True, True)):
         candidate = asyncio.run(_combat_boundaries(columns, action_ir=action_ir, typed=typed))
-        _assert_boundaries(reference, candidate)
+        _assert_trace(reference, candidate)

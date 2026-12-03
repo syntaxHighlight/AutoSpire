@@ -12,7 +12,7 @@
 
 在可使用 Metal 的 Apple Silicon 会话中，从仓库根目录运行 `uv run --project . --locked python -m pytest -q tests/kernels`。项目锁定 MLX 0.32.4。
 
-`tests/schema/` 中的 Node 脚本用于原生行为审计和迁移对照。 [场景策略与历史规格](specs/scene-policy-20261120.md)
+公开游戏行为由 C# 原生检查验证，Python 回归对照真实引擎的 JSON 与二进制回执。卡池、遭遇和补丁等证据可从原版资源和独立采样重算。 [原生与协议检查](docs/engine.md#原生检查) · [原版审计](specs/scene-action-schema-20261117/native-audit/README.md)
 
 
 ## Python MLX 训练

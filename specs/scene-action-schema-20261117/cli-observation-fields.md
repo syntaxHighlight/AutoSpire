@@ -1,5 +1,7 @@
 # sts2-cli v4 观察字段历史对照
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 图鉴、地图展示历史、终局徽章、晶球原始图层和开场对白的条目记录的是历史协议，当前生产界面见[引擎文档](../../docs/engine.md)。
 
 这里记录 v4 普通、紧凑 CLI 发布及可选查阅的字段来源和存取行为。现行训练使用 v5。首版训练范围以 017 工单为准。 [现行协议](../../docs/engine.md#在线策略与采集) · [首版范围](../../issues/schema-017.md) · [历史发布清单](cli-publication-v4.md)
@@ -18,11 +20,11 @@
 
 Pandora’s Box 的隔离反例分别倒转结果次序、改名页脚、改变同节点后继条件、把所有结果标为已见、用普通模式制作升级比较、扩大 Bing Bong 预览容量及把未知卡牌发现的图鉴标成完整。七个变体均被发布审计检出，Roslyn 对页脚改名另报一条新增和一条消失。 [挂点回归](native-audit/runtime-patches/README.md#重算与双向验收)
 
-全字段扫描和发布分支比对已随旧验收退役。协议回归仍核对两种格式的决策、合法动作和回执。 [验收调整](../../issues/schema-018.md) · [协议回归](../../tests/schema/cli-publication.mjs) · [动作回归](../../tests/schema/cli-actions.mjs)
+全字段扫描和发布分支比对已随旧验收退役。历史协议回归核对两种格式的决策、合法动作和回执。现行跨进程协议见 [Python 引擎协议](protobuf.md#当前-python-引擎协议)。 [验收调整](../../issues/schema-018.md) · 协议回归（`tests/schema/cli-publication.mjs`） · 动作回归（`tests/schema/cli-actions.mjs`）
 
 ## 普通与紧凑模式
 
-普通模式从 `autospire.state` 读取权威值并校验顶层副本。紧凑模式删去同名顶层副本（`type` 保留），递归清理空展示占位，生产者还跳过部分展示计算。其他顶层字段如 `from_event`、商店兼容面板和包面板仍可发布。本表的存取位置采用 [schema 类型](schema.d.ts) 的语义路径。落盘层将适用的牌组、可见文字、地图布局和栅格替换为可解析的共享块，局与动作仍保存当步的实例引用。 [读取](../../src/schema/cli-publication.mjs) · [观察](../../src/schema/cli-observation.mjs) · [存取](../../src/schema/shared-assets.mjs)
+普通模式从 `autospire.state` 读取权威值并校验顶层副本。紧凑模式删去同名顶层副本（`type` 保留），递归清理空展示占位，生产者还跳过部分展示计算。其他顶层字段如 `from_event`、商店兼容面板和包面板仍可发布。本表的存取位置采用 [schema 类型](schema.d.ts) 的语义路径。落盘层将适用的牌组、可见文字、地图布局和栅格替换为可解析的共享块，局与动作仍保存当步的实例引用。 读取（`src/schema/cli-publication.mjs`） · 观察（`src/schema/cli-observation.mjs`） · 存取（`src/schema/shared-assets.mjs`）
 
 | 表中分类 | 生产条件、取值与绑定 | 两模式消费与存取 |
 | --- | --- | --- |
@@ -31,7 +33,7 @@ Pandora’s Box 的隔离反例分别倒转结果次序、改名页脚、改变�
 | HEALTH_BAR_CUES | 本地常规战斗的稳定出牌决策，或已就绪且可 Peek 的原生选牌决策发布一次 `health_bar_cues_source=native_health_bar_v1`。玩家、敌人和宠物分别绑定各自可见且有限的数值血条，以 `lethal_cues` 记录实际警示。 | 已证无警示为已知空列表，致命中毒和毁灭两者最多取一项。中毒颜色优先；无数字、隐藏或缺少可靠预测的实体不补警示。模型仅见警示类别。[原版显示条件及七处调用](native-audit/inspection/health-bar/README.md) |
 | VISIBLE_COMBAT_QUEUE | 稳定本地常规出牌决策中，原生动作队列和执行器均成功排空时发布 `autospire.visible_queue=[]`。 | `player.combat.visible_queue` 读回已知空列表。旧帧和未证明队列可见的窗口保留缺席。[等待牌与执行中牌的区别](native-audit/rule-ledger/queue-timing/README.md) |
 | SLY_DISCARD_GOLD | `sly_gold_candidates` 在本地手牌丢弃窗口列出原版金框的候选实例。来源为此次丢弃选择的实际委托，使用同帧出牌许可及资源失败位，并按原生阶段扣除红框优先的牌。 | 显示金框的实例按当步候选次序保存，已证无金框时保存空列表。其余窗口可缺席。该提示独立于合法弃牌域、能否手动出牌和未来自动结算。[原版反例](native-audit/selectors/hand-discard-upgrade/highlights.md) |
-| SELECTION_INSTRUCTION | 已打开的本地战斗牌堆窗口发 `combat_pile_instruction`，手牌窗口发 `hand_instruction`。原生请求格式化一次，Armaments 的专用标题位于实际打开升级页的分支。 | 两种模式与共享块冷读均保留 `scene.selection.instruction` 的文字、高亮与数量。Decisions, Decisions 自动打出 Purity 后，公开触发相同，内层用 Purity 自己的说明。翻译键不会作为模型可知身份。[原版手牌](native-audit/selectors/combat-hand/README.md) · [读回反例](../../tests/schema/selection-instruction.mjs) |
+| SELECTION_INSTRUCTION | 已打开的本地战斗牌堆窗口发 `combat_pile_instruction`，手牌窗口发 `hand_instruction`。原生请求格式化一次，Armaments 的专用标题位于实际打开升级页的分支。 | 两种模式与共享块冷读均保留 `scene.selection.instruction` 的文字、高亮与数量。Decisions, Decisions 自动打出 Purity 后，公开触发相同，内层用 Purity 自己的说明。翻译键不会作为模型可知身份。[原版手牌](native-audit/selectors/combat-hand/README.md) · 读回反例（`tests/schema/selection-instruction.mjs`） |
 | INTENT_HOVER | `autospire.enemies[i].intents[j].hover_tip` 在稳定单人战斗可查时给出当步文案，Hidden 明示无提示。两种模式的兼容显示行只承载数值及顺序。 | 以敌人实例引用和意图下标绑定一次查阅。已读、明确为空、未发布可分别辨认。归档与公开历史保留实际本地化内容。 |
 | RUN_START | `native_profile` 新局首次成功回复的顶层 `run_start` 给出真实角色、种子、进阶和开局模式。 | 采集端读取实际配置来计算 `start_id`。首帧之后用原生修订追踪，模型输入使用当步公开事实。 |
 | OPENING_DIALOGUE | 首个 Neow 礼物决策有已展示的对白时，`opening_dialogue` 绑定这次启动修订、语言及各行说话者。只有中间行带继续标签。 | `session.initial_disclosures` 保存实际顺序。采集端将其写入初始记录并交给 `createCliHistory`，第 0 步即可取用。后续轮询及回执不重复附加。 |
@@ -56,16 +58,16 @@ Pandora’s Box 的隔离反例分别倒转结果次序、改名页脚、改变�
 | EVENT_FOCUS | 当前启用的原生事件按钮按原顺序发布去重的焦点提示 `choices[].hover_tips={complete,items}`。实际卡牌面、文字、附有定义身份的遗物或药水均来自同一按钮。锁定按钮和无此原生来源的继续或确认项省略。 | `Inspection.tooltip` 的 `source=event_option_focus` 绑定同帧选项引用，保留顺序、牌面、已有文字和完整性。明确空、已知部分及旧帧缺席可区分。策略输入和共享块读回都保持该绑定。双模式真实选项中 Stone 的 LIFT 显示 Fire Potion 20、PUSH 显示 Vigorous 8，Cheese 的 SEARCH 显示 Chosen Cheese +1，GORGE 为明确空。同定义药水若有依原持有人变化的能量图标，仍保留部分提示。 |
 | CHOICE、REST_LEGACY、SHOP_DISPLAY | 事件／商店／休息的条目引用、顺序、语义 ID、原生命令与参数路由、角色、可用性、可空价格、关联牌及数值。结构商品行仅在有货时发布。既有三类顶层货架行另有 `index,is_stocked`。休息的兼容 `name` 来自 CLR 类名。SMITH／COOK／删牌若存在参数域，候选为永久牌组引用并明确最小／最大、顺序、禁重。 | `scene.entries/options` 与绑定 IR。现行观察从既有普通和紧凑货架行存取 `ShopScene.slots`，有货位置绑定同索引商品，空货位只保存序号与无货状态。原始哨兵、空货位的旧价及旧按钮启用信号留诊断。普通商品文字仅关联同索引有货行，`on_sale` 独立于价格。禁用且无原生候选域的删牌服务保留展示。 |
 | SHOP_RELIC_INSPECTION | 普通商店与已证明可打开当前库存的假商人共用 `relics[].relic_inspection` 带商品引用、定义和当前查阅。主面板状态由原生存档的解锁及已见状态共同决定，解锁且已见时才发实际标题、格式化正文、原生稀有度枚举、稀有度标签和风味文字。锁定及未发现态各取原生占位标题与正文。提示独立使用已见标记，覆盖原生继承的空列表、固定模块的 30 种遗物 Power 提示，以及 `FakeAnchor`、`FakeOrichalcum` 的 `BLOCK`，与 `FakeHappyFlower`、`FakeVenerableTeaSet` 的 `ENERGY`。附加提示按原生顺序去重，核对原生提示 ID 和本地化词条，按语言及遗物类型缓存。假商人仅在通过固定原版、本地存活单人及真实库存身份核对、操作结束、战斗未开始且至少有一个遗物有货时附顶层 `shop_relic_inspection_source=fake_merchant_inventory_v1`。 | 两模式按有货索引、引用和定义绑定当步商品。标题正文进 `Inspection.detail`，`shop_relic` 保存锁定、未发现或可见，以及可见时的枚举和文字。提示进 `Inspection.tooltip` 并带 `source=shop_relic_preview`。已知空与缺席分别保存。旧普通商店沿用已证位置，旧事件售货帧无来源标记时保留实际公布的已有货架字段。读取只使用同帧资料，保留原有买卖合法域。 |
-| TOP_BAR_BOSS | 稳定地图和已核实的前景战斗从当前幕及地图坐标确定所绘 Boss 图标和原生悬停文字。首 Boss 坐标只显示第二枚。 | 图标次序进 `scene.top_bar_bosses`，当前可查的标题和说明归属顶栏。已隐藏为空列表，来源不明保留未知。[原生切换与协议](../../tests/schema/top-bar-boss.mjs) |
+| TOP_BAR_BOSS | 稳定地图和已核实的前景战斗从当前幕及地图坐标确定所绘 Boss 图标和原生悬停文字。首 Boss 坐标只显示第二枚。 | 图标次序进 `scene.top_bar_bosses`，当前可查的标题和说明归属顶栏。已隐藏为空列表，来源不明保留未知。原生切换与协议（`tests/schema/top-bar-boss.mjs`） |
 | TOP_BAR_FLOOR | 稳定地图和已证前景战斗从当步原版顶栏取得累计楼层 `autospire.top_bar_floor`。 | `player.total_floor` 与幕内 `player.floor` 分别存取。已隐藏的最终 Boss 图标仍可与已显示的楼层共存。旧帧未提供该读数。[楼层规则及实帧](native-audit/inspection/top-bar-controls/README.md) |
-| POTION_SHOP_HOVER | 普通商店在售 `buy_potion` 行的 `potion_hover_tips` 来自该货位当步实际的瓶子，含主提示和有序附加提示。价格和可购买条件从同一修订独立读取。 | `inspections` 以 `potion_shop_hover` 绑定货位引用。部分译文、已售、补货和恢复分别处理，同种定义的不同瓶可显示不同数值。[货架来源](native-audit/inspection/shop-potion/README.md) · [模型冷读](../../tests/schema/shop-potion-inspection.mjs) |
-| CHOICE、SHOP_DISPLAY 中的删牌服务 | `used` 为真时行禁用，价格为空且无选牌参数；未用但钱不足的行仍有价。 | 模型保留已用状态，价格为不适用。对缺消耗标记的旧禁用行，重新读取时价格为未提供，原始候选不会加入模型输入。真实下单、取消及拒绝由对应回执证明。[修复前后](../../tests/schema/parasol-shop.mjs) |
+| POTION_SHOP_HOVER | 普通商店在售 `buy_potion` 行的 `potion_hover_tips` 来自该货位当步实际的瓶子，含主提示和有序附加提示。价格和可购买条件从同一修订独立读取。 | `inspections` 以 `potion_shop_hover` 绑定货位引用。部分译文、已售、补货和恢复分别处理，同种定义的不同瓶可显示不同数值。[货架来源](native-audit/inspection/shop-potion/README.md) · 模型冷读（`tests/schema/shop-potion-inspection.mjs`） |
+| CHOICE、SHOP_DISPLAY 中的删牌服务 | `used` 为真时行禁用，价格为空且无选牌参数；未用但钱不足的行仍有价。 | 模型保留已用状态，价格为不适用。对缺消耗标记的旧禁用行，重新读取时价格为未提供，原始候选不会加入模型输入。真实下单、取消及拒绝由对应回执证明。修复前后（`tests/schema/parasol-shop.mjs`） |
 | REWARD（按钮文字与图标） | 每一已展示奖励行有其真实按钮文字。卡奖的灰色、蓝绿色或金色图标在原生父页建立时取值，随后随按钮保留。 | 每行的 `display_text` 与 `icon_variant` 分别存取，旧帧和不可读项保留未知。未打开的卡奖不展开候选。[六种实物奖励](native-audit/rule-ledger/rewards/README.md) |
 | REWARD | Gold、Potion、Relic、Card、SpecialCard、CardRemoval 的行域。金额只对金币，模型定义和实卡关联各按奖励种类。满药带时有效 Sozu 仍可消耗药水奖励并推进套组，普通玩家可先弃药再领取。宝箱 `unopened` 没有遗物，`revealed` 按原生顺序列出遗物。 | `scene.entries/relics` 保存种类、金额／定义、候选、可用性和实例身份。`take_reward` 由当步发布的可用行决定。`reward_type` 同 `kind`，`index` 属路由位置，放弃资格从实际动作行取得。 |
 | PROMPT、PROMPT_DISPLAY | 卡包选一、卡奖候选／专用替代、待决卡牌选择。来源是发起动作的公开因果线索。两模式的新版卡奖在 `autospire.prompt.from_event` 再用当步已求出的同源布尔值，顶层保留兼容。当前所有 `card_select` 发 `autospire-selection-order-v3`，独立列 UI、有效数量边界、取消资格、提交顺序与禁重。抽牌堆网格额外发条件布尔值 `candidate_display_order_known`。 | `scene.selection`、`scene.cards/bundles/alternatives` 及绑定 IR。候选引用为当前修订内引用，`selection.ui` 独立于提交顺序。v2 多选网格保留旧的无序规则，并标记顺序未验证。重复的 min/max 和 can_skip 可由约束或 Skip 替代行恢复。优先读取结构卡奖来源并校验顶层副本，只有顶层的旧帧以已核实产物能力回退。 |
 | TRANSFORM_PREVIEW | 只有已核对的 Claws 原生预览委托，且当前每个候选都能独立进入并取消确认预览时，才发 `transform_previews.source=claws_confirm_preview_v1`。两模式按当前候选顺序，各发一次原牌 `ref` 及不注册实例的 Maul 牌面。兼容附魔附定义、可见数值、状态、名称和描述键，可为空。 | `SelectionContract.transform_previews` 逐项绑定同帧永久牌组候选和排序。预览内容只读。提交仍引用原牌，预览牌没有独立实例键。Astrolabe 的随机新牌在提交前保持未知。 |
 | PROMPT、DISCLOSURE | `autospire.prompt.transform_source` 只在同一玩家的原生 Astrolabe 待选窗标记遗物来源，三张牌按提交顺序变形。Darv 的 Astrolabe 事件选项也可在没有待选窗时由原生直接处理一至三张合格牌。两条路径共用 `disclosures.scope=card_cmd_transform_astrolabe_v1` 及有序的 `pairs[].{original_ref,original,replacement}`，无合格牌时不发批次。 | 会话根据提交命令绑定当前 Darv 选项或前景选牌窗。引用来自提交前的牌组，独立验证命令顺序或原生直接选取顺序、原牌移除及后继牌组中的新牌顺序。每对牌面记录实际公开的变形，保留在执行与公开动作历史。稳定 `get_state` 不重复披露。 |
-| PANDORA_CARDS_VIEW | `pandoras_box_cards_view_v1` 的 `command`、`source` 及前后修订共同绑定真实的 Darv/Pandora’s Box 直接结算。原版结果屏接到的实际牌按顺序保存，含具体附魔与有原版查看路径的升级或未升级比较。 | 读取端核对本次合法选项、同一地图后继及新取得的遗物。整个页面作为一个 `card_result_batch` 写入当次公开动作历史和冷存档。牌面没有动作路由。缓存决策和后续查询不重发结果。Bing Bong 可能改变图鉴发现且当时预览容量不明时，独立的 `compendium_result.sections.cards.state` 为 `unprovided`，其余书册仍按实际状态发布。 [原生阶段与回执](cli-publication-v4.md#执行披露) · [模型读回](../../tests/schema/pandora-box.mjs) |
+| PANDORA_CARDS_VIEW | `pandoras_box_cards_view_v1` 的 `command`、`source` 及前后修订共同绑定真实的 Darv/Pandora’s Box 直接结算。原版结果屏接到的实际牌按顺序保存，含具体附魔与有原版查看路径的升级或未升级比较。 | 读取端核对本次合法选项、同一地图后继及新取得的遗物。整个页面作为一个 `card_result_batch` 写入当次公开动作历史和冷存档。牌面没有动作路由。缓存决策和后续查询不重发结果。Bing Bong 可能改变图鉴发现且当时预览容量不明时，独立的 `compendium_result.sections.cards.state` 为 `unprovided`，其余书册仍按实际状态发布。 [原生阶段与回执](cli-publication-v4.md#执行披露) · 模型读回（`tests/schema/pandora-box.mjs`） |
 | IR | 行带 tokens、command、parameters，原生参数为由场景生产者约束的整数索引与选择输入，晶球另有 tool 与坐标角色。已证的非战斗待选窗可同时发布当步独立用药／弃药行。若合并父参数会跳过这样的选择机会，`card_argument.submission=open_selection` 表示先开启原生选择窗。 | 原生命令和槽位由 IR 验证。父条目带 `open_selection` 时只提交打开父原生窗，候选由后继实际选择窗决定，其他情况按原结合参数规则。独立药水服从当步发布的合法域，不消费候选答案。 |
 | MAP、MAP_QUERY | 静态地图节点和边、幕内坐标、访问和当前状态。两模式在决策节点和查询的 `rows/start/boss/second_boss` 发布任务旗标。原版普通节点和非 Ancient 起点按实际任务列表是否非空显示，Ancient 专用起点与两 Boss 专用节点为 false。当前实际的古神起点还能发布已证 `ancient_icon_id`。查询边仍为坐标对，Boss 附 Entry 和条件显示名，第二 Boss 可空。 | `MapState.layout/current/visited/quest_markers`。旗标是真坐标集合，已知空与旧全缺席分开，旗标更新不改变共享布局。古神图标按同一节点保存到共享布局。查询必须同一决策并逐节点校验。任务 ID、数量及隐藏任务留在生产端。Boss 名可从同修订查询补充，紧凑名称缺席。合法域独立来自有限行。 |
 | MAP_HISTORY | 仅当前幕已访、非当前坐标。楼层、房间种类与可选模型。HP/max HP/Gold 必须有 `player_stats_source=native_map_history_update_v1`，商店完整未买货架必须有 `merchant_stock_source=native_merchant_exit_v1`。动作、奖励和略过来自原生记录，有序且带类型。附魔和变换有独立的两字段对象。 | `MapState.history` 保持已知空／缺席、条目顺序和带类型的值。旧 HP/max HP/Gold 没有来源标记时缺席，真实 0 可保留。缺少完整来源的旧商店 `skipped` 为未知，并保留已经记录的非空子集 `recorded_skips`。普通与紧凑采用同一行来源，查询与当步结构观察校验一致。 |
@@ -73,10 +75,10 @@ Pandora’s Box 的隔离反例分别倒转结果次序、改名页脚、改变�
 | HOPPER_CARDS | 稳定的 Thieving Hopper 遭遇，以当前活敌上的本机 Swipe 实例为来源，按玩家可以查看的 Deck/Normal 牌面发布已扣留的牌。 | 模型保留独立可读牌面，不给出手牌或目标的动作引用。没有扣牌与资料未知可区分。[原生来源及短战斗](native-audit/run-generation/encounter-members/encounter-rules.md) |
 | RETAINED_ENEMY_BODIES | 稳定战斗按四个原生遭遇及其保留身体的规则单列仍可见的死敌。 | 只保存当前身体的引用、定义及槽位。合法目标和索引来自当步动作。[原版入口与读回](native-audit/run-generation/encounter-members/README.md) |
 | TERMINAL、OPERATION | 原生胜／败带 `outcome_source`，主动弃局单独返回 abandon。ready、配置、退出、保存、恢复和错误信号在操作协议。 | 终局胜负与最终 HP 留场景，来源用于 session 信任判断和回执证据。错误、失败、弃局与主动退出不发虚假终局。路径、回溯、错误诊断留原始传输或运维，debug `top_cards` 不进观察。 |
-| COMBAT_CARD_PREVIEW | `card_cmd_preview_combat_v2` 绑定当次出牌的实际参数、前后修订和有序 `reveals`。已确认显示的牌按调用和批内顺序发布。 | 每个牌面进入所属动作的 `card_result`。相同牌面多次出现时保留张数。成立的 `preview`／`pile_add` 来源按相同下标写入采集端 `evidence.disclosure_sources`，仅用于核对原生来源。[源码与存取检查](../../tests/schema/card-preview-disclosures.mjs) |
+| COMBAT_CARD_PREVIEW | `card_cmd_preview_combat_v2` 绑定当次出牌的实际参数、前后修订和有序 `reveals`。已确认显示的牌按调用和批内顺序发布。 | 每个牌面进入所属动作的 `card_result`。相同牌面多次出现时保留张数。成立的 `preview`／`pile_add` 来源按相同下标写入采集端 `evidence.disclosure_sources`，仅用于核对原生来源。源码与存取检查（`tests/schema/card-preview-disclosures.mjs`） |
 | ADVANCE、DISCLOSURE | v2 有起始修订及按序步骤，各有原生命令、同模式后继、`completed`、可选披露和可选进度。单人本地无修饰器、地图移动进入普通怪物格并稳定停在活着的首回合出牌时，Whispering Earring 发布原生回调实际播放的一句提示。范围 `whispering_earring_talk_v1` 带遗物、`player` 说话者、`relics` 定位表、`WHISPERING_EARRING.approval` 或 `WHISPERING_EARRING.warning`、语言和文字。买药拒绝范围仍用同一实际货位和原生 `FailureForbidden/FailureSpace`。 | 普通提交按原生命令与后继校验因果。单卡保存公开牌面，完成页保存带身份和语言的 notice，买药拒绝保存为 `merchant_purchase_failure`。唯一地图移动的强制步可以携带已绑定到本步前后场景的 Whispering Earring 对白。披露保留在该步执行与公开历史，稳定 `get_state` 不重复。 |
-| DUMMY_COMPLETION | 同一 Battleworn Dummy 父事件恢复真实战斗子房间时取得原生 Resume 任务，在遮蔽结果页的奖励与嵌套选择结束后发布实际事件文字。 | 受控源、原命令和前后修订共同确定归属。模型历史只接收实际露出的胜负页，同次已展示的卡面按发生顺序保留。该挑战的失利可以继续本局。[收据与冷读](../../tests/schema/dummy-completion.mjs) |
-| DUMMY_UPGRADE | 二档实际恢复时原版最多调用两次升级。已证明可读的牌面随击杀或完成战斗选择的动作发布，每次升级记录一项。 | 有额外奖励时先记录升级，完成页等原生遮挡结束。相同定义的牌也按顺序读回，每项只含公开牌面。[原版调用与显示](native-audit/run-generation/encounter-members/encounter-rules.md) · [回执与冷读](../../tests/schema/dummy-completion.mjs) |
+| DUMMY_COMPLETION | 同一 Battleworn Dummy 父事件恢复真实战斗子房间时取得原生 Resume 任务，在遮蔽结果页的奖励与嵌套选择结束后发布实际事件文字。 | 受控源、原命令和前后修订共同确定归属。模型历史只接收实际露出的胜负页，同次已展示的卡面按发生顺序保留。该挑战的失利可以继续本局。收据与冷读（`tests/schema/dummy-completion.mjs`） |
+| DUMMY_UPGRADE | 二档实际恢复时原版最多调用两次升级。已证明可读的牌面随击杀或完成战斗选择的动作发布，每次升级记录一项。 | 有额外奖励时先记录升级，完成页等原生遮挡结束。相同定义的牌也按顺序读回，每项只含公开牌面。[原版调用与显示](native-audit/run-generation/encounter-members/encounter-rules.md) · 回执与冷读（`tests/schema/dummy-completion.mjs`） |
 | DISCLOSURE（事件完成页） | `event_completion_page_v2` 在同一单人本地事件的原生状态更新中捕捉已完成的新页。当步返回地图且操作已结束时，在回执发布事件、原页面、选项键、选项引用和索引。默认布局保留标题和正文。The Lantern Key 交还钥匙分支只显示正文。 | 仅在实际提交和同一步后继对应时读成公开历史的 `notice`，按页保留语言、身份和实际内容。普通提交和自动步都绑定原始前后修订。旧 Slippery Bridge v1 按已证选项和页面路径读回，缓存查询无完成页。 |
 | DISCLOSURE（Self Help Book 选牌） | 三个已知事件选项打开挑一张牌的原生牌组网格。只有同一局、同一未结束事件和同一待执行选择才发 `prompt.event_origin`。实际提交后，`self_help_book_selection_completion_v1` 绑定前后修订、原事件页、选项、所选牌引用以及原生完成页。 | 核对同节点的前后决策、牌候选和实际附魔。Read the Back、Read Passage、Read Entire Book 分别要求 Sharp、Nimble、Swift 等级 2。通过后，所显示的完成页写入这次选牌的公开回执。Read the Back 已有双模式实帧，其余两条按固定原版调用路径核对。 |
 | EXECUTION_PROGRESS | `execution_progress` 在普通动作回复顶层或 `advance_result.steps[]`。缺席表示无充分证据，`0` 表示证实无增量，其他值为 `floors_by_act`、`bosses_by_act` 两个三项 0/1 数组。楼层须由命令实际到达同幕同一地图的请求坐标，原生当幕节点历史恰增一条。Boss 由原生 `CombatWon` 证明，核对已跟踪的 Boss 房间、坐标与遭遇定义，含第三幕第二 Boss。 | 会话按命令和前后幕／房间核对证据，保存在对应 `ExecutionReceipt.progress`。决策缓存、步内 `after` 与观察没有回执进度，避免重复归账。 |
@@ -108,9 +110,9 @@ Power 的提示数值和徽标有各自的显示来源，例如 Panache 的打�
 
 引擎在授权查询中按实际依赖构造各册，复用可证明未受变化影响的已交付分册。生成前后核对同一活动档案和版本。进度对象、档案身份、已揭示纪元、影响内容的发现或胜利变化，以及可见 Test Subject 标题中的数字，用于内部版本检查或实际可见面。各册从当前档案解锁与发现的原生来源读取。看不见的模型标题可用于重现原版排序，发布仅保存玩家可知的顺序、遮蔽类别和占位内容。通用文字赋值的键只来自 `title`、`description`、`flavor`、`rarity_label` 四种调用。古神子组的 `Ancient` 是本地化替换参数，组标题渲染后才发布。 [入口](native-audit/compendium/entry/README.md) · [卡牌](native-audit/compendium/cards/README.md) · [遗物与药水](native-audit/compendium/inventory/README.md) · [怪物](native-audit/compendium/bestiary/README.md)
 
-会话在一个版本首次可读时用串行通道取得四册，按查询修订核对结果并保留不可用、欠缺和部分覆盖。后续版本可带最近一次验证收到的 `known_version`。引擎在同一局、同一档案、语言及线格式范围内，以最近一次已成功写出的版本为基线比较四册公开内容。相等时只发双版本和修订；基线未知或内容改变时回完整四册。读取器必须核对同次请求、当前决策和已验证基线，才复用同一份结构化图鉴对象。有效负载进 `Observation.compendium` 后按内容身份复用，存取仍校验遮蔽行字段。查询失败可留下缺口，已发生的动作及回执仍归原提交。查询本身无动作或训练后继。 [会话与存取验证](../../tests/schema/compendium-session.mjs) · [采集回放](../../tests/schema/online-collector.mjs)
+会话在一个版本首次可读时用串行通道取得四册，按查询修订核对结果并保留不可用、欠缺和部分覆盖。后续版本可带最近一次验证收到的 `known_version`。引擎在同一局、同一档案、语言及线格式范围内，以最近一次已成功写出的版本为基线比较四册公开内容。相等时只发双版本和修订；基线未知或内容改变时回完整四册。读取器必须核对同次请求、当前决策和已验证基线，才复用同一份结构化图鉴对象。有效负载进 `Observation.compendium` 后按内容身份复用，存取仍校验遮蔽行字段。查询失败可留下缺口，已发生的动作及回执仍归原提交。查询本身无动作或训练后继。 采集回放（`tests/schema/online-collector.mjs`）
 
-显式启动档案经隔离的 `MockGodotFileIo` 运行原生装载与迁移，进程把校验后的 `ProgressState` 安装到活动档案。独立身份查询在有显式配置时等待这次初始化，再返回所读文件的 SHA-256。默认隔离档案只发布来源类型，旧生产者可以省略。启动来源描述初始化输入，之后图鉴版本仍取活动档案变化。单人测量沿用不保存的运行设置，启动来源及 `start_id` 留在 CPU 账本。 [装载器](../../vendor/sts2-cli/src/Sts2Headless/AutoSpireProgressProfile.cs) · [来源读取](../../src/schema/cli-catalog.mjs)
+显式启动档案经隔离的 `MockGodotFileIo` 运行原生装载与迁移，进程把校验后的 `ProgressState` 安装到活动档案。独立身份查询在有显式配置时等待这次初始化，再返回所读文件的 SHA-256。默认隔离档案只发布来源类型，旧生产者可以省略。启动来源描述初始化输入，之后图鉴版本仍取活动档案变化。单人测量沿用不保存的运行设置，启动来源及 `start_id` 留在 CPU 账本。 [装载器](../../vendor/sts2-cli/src/Sts2Headless/AutoSpireProgressProfile.cs) · 来源读取（`src/schema/cli-catalog.mjs`）
 
 ### 其余待核对的字段
 
@@ -127,7 +129,7 @@ Power 的提示数值和徽标有各自的显示来源，例如 Panache 的打�
 
 `available` 才组装完整成员与可见 Replay。弃牌／消耗用原生面板顺序。抽牌免费面板按原生稀有度枚举和定义 ID 比较，若并列的两个公开组可区分，展示顺序仍为缺席。抽取序列一直为未知。牌堆大小独立读取已经发布的当步 `draw_pile_count/discard_pile_count`，可以查阅完整成员时核对计数。消耗的计数只从完整成员恢复。关闭或未证窗口的剩余牌堆行不进入模型。仍可直接操作的选择牌在该分支用 `offer`，旧帧也只内联这张候选的牌面，省去牌堆实例绑定、成员关系与位置。
 
-现行 `autospire.stars` 读取本地战斗 HUD 的可见源。原生要求始终显示时直接发数值。其他角色首次出现正星数后，按本玩家的原生星数变化历史保留可见性，随后归零也继续发 0。隐藏时为 null。旧实现会因不可查牌的星费而改变零值的发送；缺现行门标记且非 Regent 时，旧的 0、null 和缺字段等同为未知，原生已知正值继续可用。 [牌堆与 HUD 生产条件](../../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs) · [遮蔽与读回](../../tests/schema/cli-observation.mjs)
+现行 `autospire.stars` 读取本地战斗 HUD 的可见源。原生要求始终显示时直接发数值。其他角色首次出现正星数后，按本玩家的原生星数变化历史保留可见性，随后归零也继续发 0。隐藏时为 null。旧实现会因不可查牌的星费而改变零值的发送；缺现行门标记且非 Regent 时，旧的 0、null 和缺字段等同为未知，原生已知正值继续可用。 [牌堆与 HUD 生产条件](../../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs) · 遮蔽与读回（`tests/schema/cli-observation.mjs`）
 
 手牌结构行和兼容摘要复用同一 `CardModel.CanPlay` 与 `GetStarCostWithModifiers`。原生减免后的固定星费可为 0，两处保留真实零值。X 星费在手牌结构行可带当步读数，其他牌区保存 X 种类及未提供的数值。 [星费与目标验收](native-audit/action-permissions/card-targets/README.md)
 
@@ -145,13 +147,13 @@ SMITH、COOK 与删牌服务若当前条目已启用、有可弃的药水且满�
 
 ### 地图历史原生记录来源
 
-恢复地图历史的玩家数值写入和商店退出库存记录时，两个窄补丁保留各自的原版写入时点。`player_stats_source` 需要证明该条目三项数值已由原生更新，包括由游戏保存的最大生命值大于零的旧存档行。`merchant_stock_source` 需要同一条目有本进程实际执行商店退出后记录的证据；存档读回仍保留原生选择子集，发布方保守省略完整性标记。加载记录或投影不会以现地图和玩家状态补写历史。 [玩家数值补丁](../../vendor/sts2-cli/src/Sts2Headless/Headless/Compatibility/MapHistory.cs) · [读取校验](../../src/schema/cli-observation.mjs)
+恢复地图历史的玩家数值写入和商店退出库存记录时，两个窄补丁保留各自的原版写入时点。`player_stats_source` 需要证明该条目三项数值已由原生更新，包括由游戏保存的最大生命值大于零的旧存档行。`merchant_stock_source` 需要同一条目有本进程实际执行商店退出后记录的证据；存档读回仍保留原生选择子集，发布方保守省略完整性标记。加载记录或投影不会以现地图和玩家状态补写历史。 [玩家数值补丁](../../vendor/sts2-cli/src/Sts2Headless/Headless/Compatibility/MapHistory.cs) · 读取校验（`src/schema/cli-observation.mjs`）
 
 ### 抽牌堆选择网格
 
 原生抽牌堆待选网格与普通可免费查阅的抽牌堆面板各有顺序。现行发布器只对 `CardSelectCmd.FromCombatPile(Draw)` 的自有 grid 选择用原生稀有度等级、本地化标题和定义身份排列候选。已核对 en／zh locale、所有标题可用且排序无并列时，`candidate_display_order_known=true`。无法证明整个排列时为 false，仍输出安全候选排列，并列以不含牌序的随机实例引用打破。未证明排列只记 `SelectionContract.candidate_display_order=unverified`。普通查询面板的顺序仍保持独立来源。
 
-旧帧缺少该标记，原始候选及旧索引留给 CPU 路由。模型候选和实例引用表按不含牌序的引用排列旧 draw 槽位。选择时使用同一集合并还原成原生索引，按原生空选、数量上限及禁重语义提交。合成旧帧只改变候选的抽取相对顺序，得到相同公开快照而回译各自真实索引。 [原生选择排序](../../vendor/sts2-cli/src/Sts2Headless/Headless/Compatibility/CombatPileChoice.cs) · [顺序与路由反例](../../tests/schema/cli-observation.mjs)
+旧帧缺少该标记，原始候选及旧索引留给 CPU 路由。模型候选和实例引用表按不含牌序的引用排列旧 draw 槽位。选择时使用同一集合并还原成原生索引，按原生空选、数量上限及禁重语义提交。合成旧帧只改变候选的抽取相对顺序，得到相同公开快照而回译各自真实索引。 [原生选择排序](../../vendor/sts2-cli/src/Sts2Headless/Headless/Compatibility/CombatPileChoice.cs) · 顺序与路由反例（`tests/schema/cli-observation.mjs`）
 
 v3 的 `selection_order` 表示提交给原生消费者的顺序。有效最多选一为 `unordered`。`FromCombatPile` 的 Dredge、Neow’s Fury、Foregone Conclusion 和可叠加 Stratagem 多选按序入手，Charge 则逐项执行变形和触发。排序字段与候选网格展示位置独立。已保存的原生 Dredge 定向检查以同组三张牌提交正序与逆序，得到不同的手牌位置，重复项被拒绝。其余四项按原版源码位置和返回列表顺序审计。v2 多选网格不补认顺序。 [原版调用与验证](../../issues/schema-011.md#011-select-combat-pile-sequence-战斗牌堆多选) · [fork 提交规则](../../vendor/sts2-cli/docs/selection-order.md)
 
@@ -162,20 +164,20 @@ Room Full of Cheese 和 Sea Glass 的奖励网格多选也按提交次序逐张�
 ## 已证实的映射反例
 
 - 用保存的两模式真实卡奖帧，只将 `from_event` 从 false 变为 true，早期读取器生成完全相同的观察。现行读取优先选 `prompt.from_event`，并拒绝同帧顶层副本冲突。只有顶层时仍需核实旧生产者能力。固定基点永远填 true，无来源时按缺席。该位与 `prompt.source` 的因果线索含义不同。
-- 卡牌 `stats[].scope=canonical` 已独立发布。用已保存地图帧改动一条已知数值，早期观察完全相同。当前的共享规则使用同源静态定义，并保留其未覆盖的实际行。实例基础值不用于推算定义值。当前静态目录的 603 张卡含 758 个已知值、43 个未知字段和 2 个未知整组。早期两模式实帧的 454 条 canonical 行与目录一致。后续以 49 张原生牌覆盖两种模式下全部 43 个未知字段和 2 个未知整组，逐项核实保留的状态及当步公开行。[实际发布测试](../../tests/schema/card-publication.mjs)
+- 卡牌 `stats[].scope=canonical` 已独立发布。用已保存地图帧改动一条已知数值，早期观察完全相同。当前的共享规则使用同源静态定义，并保留其未覆盖的实际行。实例基础值不用于推算定义值。当前静态目录的 603 张卡含 758 个已知值、43 个未知字段和 2 个未知整组。早期两模式实帧的 454 条 canonical 行与目录一致。后续以 49 张原生牌覆盖两种模式下全部 43 个未知字段和 2 个未知整组，逐项核实保留的状态及当步公开行。实际发布测试（`tests/schema/card-publication.mjs`）
 - 用同一牌的 1.5、2.5 替换一个真实预览键，早期观察完全相同。现行带编码标志的生产者可无损保留二进制可精确表达的数字，其余通过稀疏的 Decimal 覆写保留精度。此前可能有舍入的 JSON 小数保留未知。
 - 普通牌区单独发布附魔及灾厄标题，早期只保存定义和参数。当前从同帧牌面保留标题，并将普通 Osty 名按已存在的宠物引用存入查阅。紧凑裁剪后的标题仍为缺席。
 - 页面 `language` 未在早期场景类型中保留，当前从同一渲染对象存取实际配置值。只改语言标签的测试保持区别。仅从文本字符推断语言会合并不同发布。
 - 两模式各有最多选一的原生 grid 实帧。只将 `selection_ui` 改为 hand，仍然是 unordered，但早期投影将两种界面合并。当前 `SelectionContract.ui` 保留实际 UI，合法完成动作仍按原有顺序约束。
 
-这些反例只改变独立公开字段或依据来源证明其唯一性。源表与存取映射分开复查，确证等价需要读回能回答相同的公开问题。原生定向预览的当前目标现在可按玩家或同帧可见生物恢复，敌人伤害摘要仍使用活敌路由索引。已验证的形状需要与实际原生实例范围分开记录。 [观察反例入口](../../tests/schema/cli-observation.mjs) · [生产者](../../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs)
+这些反例只改变独立公开字段或依据来源证明其唯一性。源表与存取映射分开复查，确证等价需要读回能回答相同的公开问题。原生定向预览的当前目标现在可按玩家或同帧可见生物恢复，敌人伤害摘要仍使用活敌路由索引。已验证的形状需要与实际原生实例范围分开记录。 观察反例入口（`tests/schema/cli-observation.mjs`） · [生产者](../../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs)
 
 ### 当前实例的可见数值
 
-- 已持有遗物或药水的参数由当前语言实际模板、启用的分支、精确数值或经核对的固定字面决定。来源标记 `inventory_values_source` 保存在 CPU 侧。旧资料缺乏证明的字段从模型输入中撤下。数值不可精确反推时也保留缺项。遗物内部的 `StackCount` 没有这条公开来源。[原生条件](native-audit/inspection/inventory-values/README.md) · [读回](../../tests/schema/inventory-parameters.mjs)
-- 283 个原版具体 Power 中，37 个具有动态字段，共 43 项。40 项各有可核验的显示条件，当前值可能因模板、远端持有者、取整或精度而缺席。Barricade 的选择变量、Thievery 的累计值和 Tangled 未使用的操作数共 3 项不公开。12 项独立的提示 `Amount` 另计。旧 v1 只认证该独立 `Amount` 及 Thievery 的排除条件。[原版字段表](native-audit/inspection/power-values/fields.tsv) · [读回](../../tests/schema/power-values.mjs)
-- `EventOption.lethal_warning` 表示原生按钮实际是否显示危险提示。锁定按钮不显示警示，可以提交的按钮也可能有警示。旧帧缺少该字段时返回未提供。已知旧本地化中的未展开键与未启用分支不会变成模型特征。[按钮和文字来源](native-audit/event-options/README.md) · [旧历史反例](../../tests/schema/event-options.mjs)
-- 事件焦点的消费可用同键两槽药水、包含卡牌和关键字文字的选项、锁定、明确无提示与部分文字的例子复查。完成页的原生回调及回执匹配另有独立验证。[焦点来源](native-audit/event-options/focus/README.md) · [焦点读回](../../tests/schema/event-option-tips.mjs) · [完成页来源](native-audit/event-options/completion/README.md) · [完成页读回](../../tests/schema/event-completions.mjs)
+- 已持有遗物或药水的参数由当前语言实际模板、启用的分支、精确数值或经核对的固定字面决定。来源标记 `inventory_values_source` 保存在 CPU 侧。旧资料缺乏证明的字段从模型输入中撤下。数值不可精确反推时也保留缺项。遗物内部的 `StackCount` 没有这条公开来源。[原生条件](native-audit/inspection/inventory-values/README.md) · 读回（`tests/schema/inventory-parameters.mjs`）
+- 283 个原版具体 Power 中，37 个具有动态字段，共 43 项。40 项各有可核验的显示条件，当前值可能因模板、远端持有者、取整或精度而缺席。Barricade 的选择变量、Thievery 的累计值和 Tangled 未使用的操作数共 3 项不公开。12 项独立的提示 `Amount` 另计。旧 v1 只认证该独立 `Amount` 及 Thievery 的排除条件。[原版字段表](native-audit/inspection/power-values/fields.tsv) · 读回（`tests/schema/power-values.mjs`）
+- `EventOption.lethal_warning` 表示原生按钮实际是否显示危险提示。锁定按钮不显示警示，可以提交的按钮也可能有警示。旧帧缺少该字段时返回未提供。已知旧本地化中的未展开键与未启用分支不会变成模型特征。[按钮和文字来源](native-audit/event-options/README.md) · 旧历史反例（`tests/schema/event-options.mjs`）
+- 事件焦点的消费可用同键两槽药水、包含卡牌和关键字文字的选项、锁定、明确无提示与部分文字的例子复查。完成页的原生回调及回执匹配另有独立验证。[焦点来源](native-audit/event-options/focus/README.md) · 焦点读回（`tests/schema/event-option-tips.mjs`） · [完成页来源](native-audit/event-options/completion/README.md) · 完成页读回（`tests/schema/event-completions.mjs`）
 
 ### 从恒缺字段反查
 
@@ -183,9 +185,9 @@ Room Full of Cheese 和 Sea Glass 的奖励网格多选也按提交次序逐张�
 
 | 模型位置 | 发布依据与可复查的边界 |
 | --- | --- |
-| `player.combat.visible_queue` | 模型只在收到当前发布的空列表时知道没有等候出牌。原版 Hologram 获得选择时，人类可有一张尚未执行的预排牌；反过来，动作队列也可能仍有正在等待选择的父动作。牌堆和执行器空闲标志都不足以推断待决选牌中可见的队列。旧帧继续缺席。 [原版时间与取消见证](native-audit/rule-ledger/queue-timing/README.md) · [读回条件](../../tests/schema/visible-queue.mjs) |
-| `player.hp_display` | 普通局 `NTopBarHp.UpdateHealth` 直接显示当前 HP／上限。两线旧 combat 实帧的 `80/80` 作为数值读回，保留展示方式未提供。现行稳定单人战斗已有 `autospire.player_health.hp_visibility=numbers` 时，B 读取 `normal`。地图和其他未认证窗口可读已发的数字，模式标签仍缺席。敌人及 Osty 各自的 `hp_visibility` 已在对应行消费。 [数值源](../../vendor/sts2-cli/src/Sts2Headless/Presentation/RunSimulator.PlayerState.cs) · [显示模式发布／读回](../../src/schema/cli-observation.mjs) |
-| `player.relics[].stack_count` | 旧紧凑实帧的 Anchor 有 `stack_count:1`，该值是内部叠数，原版实际可见徽标取 `ShowCounter` 下的 `DisplayAmount`。现行发布已移除叠数，两线 Winged Boots 实帧的 `counter:2` 正常读回。旧快照原值留诊断，当前和历史策略观察都按已审阅的来源隔离。 [原版库存来源](native-audit/inspection/inventory-values/README.md) · [旧包及现行帧读回](../../tests/schema/inventory-parameters.mjs) |
+| `player.combat.visible_queue` | 模型只在收到当前发布的空列表时知道没有等候出牌。原版 Hologram 获得选择时，人类可有一张尚未执行的预排牌；反过来，动作队列也可能仍有正在等待选择的父动作。牌堆和执行器空闲标志都不足以推断待决选牌中可见的队列。旧帧继续缺席。 [原版时间与取消见证](native-audit/rule-ledger/queue-timing/README.md) · 读回条件（`tests/schema/visible-queue.mjs`） |
+| `player.hp_display` | 普通局 `NTopBarHp.UpdateHealth` 直接显示当前 HP／上限。两线旧 combat 实帧的 `80/80` 作为数值读回，保留展示方式未提供。现行稳定单人战斗已有 `autospire.player_health.hp_visibility=numbers` 时，B 读取 `normal`。地图和其他未认证窗口可读已发的数字，模式标签仍缺席。敌人及 Osty 各自的 `hp_visibility` 已在对应行消费。 [数值源](../../vendor/sts2-cli/src/Sts2Headless/Presentation/RunSimulator.PlayerState.cs) · 显示模式发布／读回（`src/schema/cli-observation.mjs`） |
+| `player.relics[].stack_count` | 旧紧凑实帧的 Anchor 有 `stack_count:1`，该值是内部叠数，原版实际可见徽标取 `ShowCounter` 下的 `DisplayAmount`。现行发布已移除叠数，两线 Winged Boots 实帧的 `counter:2` 正常读回。旧快照原值留诊断，当前和历史策略观察都按已审阅的来源隔离。 [原版库存来源](native-audit/inspection/inventory-values/README.md) · 旧包及现行帧读回（`tests/schema/inventory-parameters.mjs`） |
 | `CardPreview.face`、普通升级查阅的附魔／灾厄与 `tips` | 稳定战斗发布的定向预览有数值、目标引用和可用的攻击摘要，普通 `hand[].description` 属原牌展示。普通升级行的已发费用、关键词、精确参数和原文已读入查阅，升级后的附魔／灾厄对象及提示无对应字段。现场未发的牌面或提示保持未提供，避免把原牌文字或静态词条当成另一状态的原生显示。 [预览生产](../../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs) · [升级生产](../../vendor/sts2-cli/src/Sts2Headless/Presentation/RunSimulator.PlayerState.cs) |
-| `EventOption.subjects`、`PublicFace.notes` | 事件行没有当前可寻址对象关联，实际焦点的药水／遗物定义、卡面和文字已在 `inspections` 按选项键保存。真实双模式焦点夹具可复查这种绑定。现行公开提示单列于查阅，通用牌面无独立 `notes` 载荷。 [焦点读回](../../tests/schema/event-option-tips.mjs) |
+| `EventOption.subjects`、`PublicFace.notes` | 事件行没有当前可寻址对象关联，实际焦点的药水／遗物定义、卡面和文字已在 `inspections` 按选项键保存。真实双模式焦点夹具可复查这种绑定。现行公开提示单列于查阅，通用牌面无独立 `notes` 载荷。 焦点读回（`tests/schema/event-option-tips.mjs`） |
 | 牌区 `sequence/sequence_position`、嵌套选择的 `battle.phase` | 普通／紧凑帧都用真实展示顺序构造 `display_order`，独立机械顺序需要另有公开来源。当前隐藏抽取序列保持未知。战斗的普通 `combat_play` 可判定为玩家阶段，Gambling Chip 的实际选牌发生在进入 Play 之前，当前选牌帧的回合和外层触发不足以还原通用阶段字段。 [顺序规范](reference.md#2-组装共享和实例) · [Gambling Chip 原生分支](native-audit/selectors/hand-discard-upgrade/highlights.md) |

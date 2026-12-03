@@ -7,6 +7,8 @@ triage: needs-triage
 depends_on: []
 ---
 
+本文引用的旧 Node 源码和用例可按[历史提交与文件回查方法](../reports/rebuild-evidence.md#node-诊断与历史用例)查阅。
+
 **已取消全游戏穷举交付 · 2026-11-19。** 原工单目标是在 build `24724944` 的单人常规局、无运行 modifiers、A0–A10 范围内枚举所有原生入口、可达规则和例外，并逐项与 CLI 求差。训练范围已收敛至所选配置的稳定决策采集，旧验收条件由定向核验取代。已有来源、反例、回归和未证范围留作参考。此前暂停的全游戏运行目标仍保持暂停。[总规格](../specs/sts2-cli-bridge-20261118.md) · [定向核验口径](../specs/scene-action-schema-20261117/coverage.md#从原生入口推导覆盖范围)
 
 后续只在具体问题影响所选配置的公开策略输入、实质动作及路由、真实后继或奖励、或实测吞吐时，复用这里的原版材料定位受影响路径。既有上游报告、联调和发布证据仍可独立使用。[上游 #103 的报告和维护者复现](https://github.com/wuhao21/sts2-cli/issues/103) · [本地决策链与回归证据](bridge-010.md) · [CLI 发布清单](schema-016.md)
@@ -17,7 +19,7 @@ depends_on: []
 
 ## 预览与预排动作的覆盖边界
 
-原版入堆预览有 70 个直接调用点。按调用和批内的真实顺序取成功结果所指的本地卡，可以解释两条原先缺失的动作历史。普通协议中 Overclock 先展示 Soot、再展示 Burn。紧凑协议中 Dirge 连续三张 Soul，不能按牌种去重。从最终手牌或目标牌堆无法重建这两条历史。默认采集只接入已提交出牌期间、实际战斗牌堆和已证可读的展示。选择器随后恢复、其他布局及战后永久牌组各有独立公开条件。[原版调用点与反例](../specs/scene-action-schema-20261117/native-audit/card-previews/pile/README.md) · [回执验收](../tests/schema/card-preview-disclosures.mjs)
+原版入堆预览有 70 个直接调用点。按调用和批内的真实顺序取成功结果所指的本地卡，可以解释两条原先缺失的动作历史。普通协议中 Overclock 先展示 Soot、再展示 Burn。紧凑协议中 Dirge 连续三张 Soul，不能按牌种去重。从最终手牌或目标牌堆无法重建这两条历史。默认采集只接入已提交出牌期间、实际战斗牌堆和已证可读的展示。选择器随后恢复、其他布局及战后永久牌组各有独立公开条件。[原版调用点与反例](../specs/scene-action-schema-20261117/native-audit/card-previews/pile/README.md) · 回执验收（`tests/schema/card-preview-disclosures.mjs`）
 
 Stone Cracker 在地图旅行中会从实际抽牌堆选取并升级至多两张牌，随后调用批量预览。地图过场在进房前已进入遮蔽，其他进房效果还能延迟恢复。默认发布保持这次选牌未知。原生调用、顺序、随机流及最终升级只作为来源证据。另一个规则边界是 Survivor 触发的弃牌会取消预排的 Defend。同样的两张牌，预排和等候可分别结算为 8 和 13 格挡。串行策略省略 Defend 也可得到前一种后继，因而尚未证明存在只能预排才可抵达的稳定状态。[入场预览](../specs/scene-action-schema-20261117/native-audit/card-previews/direct/README.md) · [自然开局与预排规则](../specs/scene-action-schema-20261117/native-audit/rule-ledger/queue-timing/README.md)
 
@@ -25,9 +27,9 @@ Stone Cracker 在地图旅行中会从实际抽牌堆选取并升级至多两张
 
 `native_profile` 从隔离档案取得命名角色、进阶偏好与上限、解锁池和已发现幕。成功开局才安装新局的档案实例。原生在战斗胜利后可改动该实例；下次开局从进程初始档案重新派生。固定原版上，五种档案条件各比较 32 个种子，三幕身份和随机状态全部相同。三组生成对照还覆盖首局遭遇前缀、Neow 与 A10 第二 Boss。同种子同坐标的首个问号在零完成局时进入 Byrdonis Nest 且不消耗问号随机数，一完成局时进入 Fuzzy Wurm Crawler 并消耗一次。[角色与进阶](../specs/scene-action-schema-20261117/native-audit/run-generation/profile-start/README.md) · [房间生成](../specs/scene-action-schema-20261117/native-audit/run-generation/profile-acts/README.md) · [问号](../specs/scene-action-schema-20261117/native-audit/run-generation/profile-discovery/README.md)
 
-普通和紧凑协议都验证了四类短开局的真实出口。A4 铁甲进入 Neow 时为 64/80 HP，无 Neow 时从 80/80 HP 的地图开始。固定首场使用攻击药水时，两份档案的候选随解锁池改变，与独立的原版生成结果一致。禁止锁定角色的复用请求保留原终局，后继合法复用成功。随机角色按钮及教程拦截尚待覆盖。[协议检查](../tests/schema/profile-start.mjs)
+普通和紧凑协议都验证了四类短开局的真实出口。A4 铁甲进入 Neow 时为 64/80 HP，无 Neow 时从 80/80 HP 的地图开始。固定首场使用攻击药水时，两份档案的候选随解锁池改变，与独立的原版生成结果一致。禁止锁定角色的复用请求保留原终局，后继合法复用成功。随机角色按钮及教程拦截尚待覆盖。协议检查（`tests/schema/profile-start.mjs`）
 
-稳定单人战斗读取原生单个意图图标的本地化标题与说明，按当步敌人和图标位置保存。明确无提示与尚无可靠读出分开表示。固定程序的 15 个具体意图类已追到查阅入口；两种协议各取五个真实战斗帧验证了并列图标、多击、死亡打击、状态牌与强减益。未见的叠层窗口不从静态目录补文。[原生意图规则](../specs/scene-action-schema-20261117/native-audit/intent-readout/README.md) · [当步模型读回](../tests/schema/intent-readout.mjs)
+稳定单人战斗读取原生单个意图图标的本地化标题与说明，按当步敌人和图标位置保存。明确无提示与尚无可靠读出分开表示。固定程序的 15 个具体意图类已追到查阅入口；两种协议各取五个真实战斗帧验证了并列图标、多击、死亡打击、状态牌与强减益。未见的叠层窗口不从静态目录补文。[原生意图规则](../specs/scene-action-schema-20261117/native-audit/intent-readout/README.md) · 当步模型读回（`tests/schema/intent-readout.mjs`）
 
 ## 暂停菜单可查的四册
 
@@ -47,7 +49,7 @@ Stone Cracker 在地图旅行中会从实际抽牌堆选取并升级至多两张
 
 210 个选择器直接调用位置均已归类，204 个有局部解释，6 个限于多人、测试、AutoSlayer 或运行 modifier。它们包括 82 个辅助调用、5 个内部转发，以及指向实际游戏效果的外部位置。原版候选、是否可以选零张、顺序是否影响后继、可读标题和恢复行为按调用点分别记录。普通与紧凑发布的局部验证另存；这一分母不含全部公开信息。[选择器索引](../specs/scene-action-schema-20261117/native-audit/selectors/README.md) · [永久删牌](../specs/scene-action-schema-20261117/native-audit/selectors/deck-removal/README.md) · [附魔](../specs/scene-action-schema-20261117/native-audit/selectors/deck-enchant/README.md) · [专用手牌](../specs/scene-action-schema-20261117/native-audit/selectors/hand-discard-upgrade/README.md)
 
-三份原生定向记录验证了这个局部修复。Trial 普通模式提交 `3,0` 后，玩家离开该点才可查到 Anger、Strike 的升级记录。Yummy Cookie 紧凑模式提交 `4,2,0,3`，随后可查到 Bludgeon、Bash、Strike、Anger。Morphic Grove 的四张候选中提交 `3,0`，事件随机流推进两次，原生历史记为 Finesse → The Bomb 和 Bash → Fight Me，最终牌组吻合。观察层能读回已公开的升级历史，并在第三个事件只读回当时实际发布的内容。该事件的原生变形配对仅用于核查。三个用例均通过定向房间进入，各自的常规局入口由上表的原游戏来源说明。[原生升级检查](../vendor/sts2-cli/tests/Operations.Checks/NativeSelectionOrderChecks.cs) · [原生变形检查](../vendor/sts2-cli/tests/Operations.Checks/NativeMorphicGroveTransformChecks.cs) · [动作与归档读回](../tests/schema/choose-one-actions.mjs)
+三份原生定向记录验证了这个局部修复。Trial 普通模式提交 `3,0` 后，玩家离开该点才可查到 Anger、Strike 的升级记录。Yummy Cookie 紧凑模式提交 `4,2,0,3`，随后可查到 Bludgeon、Bash、Strike、Anger。Morphic Grove 的四张候选中提交 `3,0`，事件随机流推进两次，原生历史记为 Finesse → The Bomb 和 Bash → Fight Me，最终牌组吻合。观察层能读回已公开的升级历史，并在第三个事件只读回当时实际发布的内容。该事件的原生变形配对仅用于核查。三个用例均通过定向房间进入，各自的常规局入口由上表的原游戏来源说明。[原生升级检查](../vendor/sts2-cli/tests/Operations.Checks/NativeSelectionOrderChecks.cs) · [原生变形检查](../vendor/sts2-cli/tests/Operations.Checks/NativeMorphicGroveTransformChecks.cs) · 动作与归档读回（`tests/schema/choose-one-actions.mjs`）
 
 Room Full of Cheese 的奖励网格另有同样的动作遗漏。原版从八张候选中选二，逐张按序入组。修复后定向事件提交 `1,0`，实际牌组和 CLI 公开牌组末尾均为 Setup Strike、Cinder。冷读保留父选项和该次选牌两步。此用例直接验证牌组次序；离开旧格后可查的获牌记录由原版写入与地图查阅来源独立核实。Sea Glass 也使用此网格，允许选择零张直至实际候选总数。[原生奖励网格](../specs/scene-action-schema-20261117/native-audit/selectors/README.md#奖励网格的三个直接调用) · [Gorge 定向检查](../vendor/sts2-cli/tests/Operations.Checks/NativeRewardGridOrderChecks.cs)
 
@@ -85,7 +87,7 @@ Ironclad A0 的固定种子 `ADVANCE-PROBE` 通过正常 JSON 行入口验证。
 
 桥接随原生调用捕获 `canSkip`，必选发布 `1..1` 且禁止取消，只有一个候选时也等待提交。旧版选择字段与标准 prompt 使用同一参数域。空 `select_cards` 和旧 `skip_select` 在必选页都于原生继续前被拒绝。可跳过场景仍发布 `0..1`，两个旧入口继续接受空选，规范动作使用同一个空提交。 [参数捕获](../vendor/sts2-cli/src/Sts2Headless/AutoSpireCompatibility.cs) · [选择请求](../vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.CardSelector.cs)
 
-在 .NET 9.0.20 上，`Observation.Checks choose_a_card` 从真实战斗打出 Abundance 和 Discovery，验证完整与 policy prompt、两个旧入口、拒绝后候选不变及原生单候选手动提交。实际选中的 Abundance 升级牌进入手牌。Toolbox 和 Knowledge Demon 的权限来自固定原版 IL 核对。原生 SMITH 和两类原生选择顺序检查通过，JS 动作与 CLI 绑定的 18 项检查通过。 [原生回归](../vendor/sts2-cli/tests/Observation.Checks/NativeCombatObservationChecks.cs) · [编解码回归](../tests/schema/cli-actions.mjs)
+在 .NET 9.0.20 上，`Observation.Checks choose_a_card` 从真实战斗打出 Abundance 和 Discovery，验证完整与 policy prompt、两个旧入口、拒绝后候选不变及原生单候选手动提交。实际选中的 Abundance 升级牌进入手牌。Toolbox 和 Knowledge Demon 的权限来自固定原版 IL 核对。原生 SMITH 和两类原生选择顺序检查通过，JS 动作与 CLI 绑定的 18 项检查通过。 [原生回归](../vendor/sts2-cli/tests/Observation.Checks/NativeCombatObservationChecks.cs) · 编解码回归（`tests/schema/cli-actions.mjs`）
 
 ### 011-SELECT-DECK-ENCHANT 附魔页的空提交权限
 
@@ -131,11 +133,11 @@ Ironclad A0 的固定种子 `ADVANCE-PROBE` 通过正常 JSON 行入口验证。
 
 从地图生成、房间队列和五个能进入真实战斗的事件倒推，88 个遭遇定义中，80 个来自幕池，7 个是事件战斗，Architect 的一个定义只用于终章对白布局。158 个来源成员和全部 36 个事件资格覆写已核对。Battleworn Dummy 挑战失败可回事件，不能据战斗失败直接判整局败北。Fur Coat 把地图怪物或精英标记为特殊遭遇，实际进入时敌人只剩 1 HP。普通和紧凑配置在同一张 62 节点地图均能读回 8 个标记；移除标记后原查询随之更新。A10 两个 Boss 均没有普通节点的任务图标。 [生成规则与全成员](../specs/scene-action-schema-20261117/native-audit/run-generation/README.md) · [原生地图验证](../vendor/sts2-cli/tests/Observation.Checks/NativeMapQuestChecks.cs)
 
-本幕古神身份在 Ancient 起点图标上可辨。八枚原生主图逐对检验，28 对在 208×208 显示框中均有明确轮廓差异。当前地图的古神起点可用 `EVENT.*` 编码已公开的图案；未访问的起点没有悬停标题，未来幕和改成普通怪物的开局也没有这份图标信息。普通与紧凑模式在 (0,3) 读回同一 Neow 图标及完整旅行合法域。[原版窗口和资源](../specs/scene-action-schema-20261117/native-audit/run-generation/README.md) · [原生与 schema 实帧](../tests/schema/cli-observation.mjs)
+本幕古神身份在 Ancient 起点图标上可辨。八枚原生主图逐对检验，28 对在 208×208 显示框中均有明确轮廓差异。当前地图的古神起点可用 `EVENT.*` 编码已公开的图案；未访问的起点没有悬停标题，未来幕和改成普通怪物的开局也没有这份图标信息。普通与紧凑模式在 (0,3) 读回同一 Neow 图标及完整旅行合法域。[原版窗口和资源](../specs/scene-action-schema-20261117/native-audit/run-generation/README.md) · 原生与 schema 实帧（`tests/schema/cli-observation.mjs`）
 
 ### 011-COMBAT-INSPECT 选牌时的牌堆与星数
 
-能否免费查牌由打开的选择器和 Peek 权限决定。普通稳定战斗及允许 Peek 的选择页提供牌面、可见 Replay 和展示顺序。禁用查牌的叠层只留下独立可见的手牌、计数和候选，候选不得暴露不可查的原牌堆位置。抽牌堆的展示顺序也不会给出真实抽取次序。非 Regent 的星数来自当前战斗 HUD 的启用条件；仅持有一张隐藏的星费牌不能从零值探出其存在。普通与紧凑实帧覆盖可查和受控的阻挡情形，受控阻挡在常规局的自然可达性尚待证实。 [原生投影](../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs) · [观察与存取回归](../tests/schema/cli-observation.mjs)
+能否免费查牌由打开的选择器和 Peek 权限决定。普通稳定战斗及允许 Peek 的选择页提供牌面、可见 Replay 和展示顺序。禁用查牌的叠层只留下独立可见的手牌、计数和候选，候选不得暴露不可查的原牌堆位置。抽牌堆的展示顺序也不会给出真实抽取次序。非 Regent 的星数来自当前战斗 HUD 的启用条件；仅持有一张隐藏的星费牌不能从零值探出其存在。普通与紧凑实帧覆盖可查和受控的阻挡情形，受控阻挡在常规局的自然可达性尚待证实。 [原生投影](../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs) · 观察与存取回归（`tests/schema/cli-observation.mjs`）
 
 ### 011-COMBAT-TARGET 复活标记与可提交目标
 
@@ -169,7 +171,7 @@ Rolling Boulder 的原版常规路径按实际碰撞逐一启动伤害，TestMod
 
 对 603 个具体卡牌类追到实际目标和可用性入口后，用原版 Regent 的 Void Form 复现固定星费的 2 → 0 → 2。修复后，手牌摘要、结构卡行、可打目标与实际支付一致。三节 Decimillipede 的前节留场死亡、其后复活时，CLI 的敌人下标均按当时可被命中的序列解释。药水的 66 个具体定义另按实际 Usage、TargetType、OnUse 与等待中的子选择列出；Foul Potion 的商店、战内效果各沿原生结算。旧直接命令对部分多余参数的宽容不增加模型动作域。[卡牌](../specs/scene-action-schema-20261117/native-audit/action-permissions/card-targets/README.md) · [药水](../specs/scene-action-schema-20261117/native-audit/action-permissions/potions/README.md)
 
-持有物品的变量沿原生显示模板追到当前语言和分支，真实实例证明 Tea 的 Heal、Combats 可变而公开结果不变。事件的致死提示则是能改变决策的独立公开维度，原版允许玩家提交带红色警示的选项。Future of Potions 的两个同键选项必须各绑定当步实际列出的药水与奖励类别。玩家购买前未知的具体奖励，不能从后继补写到输入。[物品](../specs/scene-action-schema-20261117/native-audit/inspection/inventory-values/README.md) · [事件读回与反例](../tests/schema/event-options.mjs)
+持有物品的变量沿原生显示模板追到当前语言和分支，真实实例证明 Tea 的 Heal、Combats 可变而公开结果不变。事件的致死提示则是能改变决策的独立公开维度，原版允许玩家提交带红色警示的选项。Future of Potions 的两个同键选项必须各绑定当步实际列出的药水与奖励类别。玩家购买前未知的具体奖励，不能从后继补写到输入。[物品](../specs/scene-action-schema-20261117/native-audit/inspection/inventory-values/README.md) · 事件读回与反例（`tests/schema/event-options.mjs`）
 
 固定原版的无窗口 Godot 进程在 Normal 速度下运行同一 Kaiser Crab 战斗场景。两爪各余 1 HP、零格挡，滚石伤害为 1。第 437 帧 Crusher 死亡，第 451 帧 Rocket 已有 6 力量并获得 99 格挡，第 488 帧 Rocket 受击，留下 98 格挡和 1 HP。批量分支在这组初值下会杀死两只爪。该场景保留原生节点、过程帧、碰撞和死亡回调。不同帧调度的碰撞可能交错，故现有采集继续标记实际多目标批处理的局。[原版信号、方法与适用边界](../specs/scene-action-schema-20261117/native-audit/test-mode/rolling-boulder/README.md)
 
@@ -177,7 +179,7 @@ Rolling Boulder 的原版常规路径按实际碰撞逐一启动伤害，TestMod
 
 原版数值血条会结合中毒预测和 Doom 层数决定是否显示致死警示。敌人余 5 HP、3 层中毒与 2 层 Doom 是一个可区分两种算法的局面。通常显示 Doom，若对侧 Accelerant 使预测中毒达到 5，则显示中毒。七处伤害修正调用已按实际消费者区分，原版 18 处 Peek 与叠层绑定进一步说明，Discovery 等选择挂起时底层原生警示仍然可查。稳定选牌和出牌的普通及紧凑实帧保留同一警示，阻挡窗口、隐藏宠物和无限血条单独处理。[原版调用与作用条件](../specs/scene-action-schema-20261117/native-audit/inspection/health-bar/README.md)
 
-原版等待出牌列表已核对入队、开始打出、取消和异常排空四种时点。常规单人稳定决策在队列与执行器的完成任务均成功后，能确认没有等候牌。Hologram 的待选动作和排队的后继牌可以共存。仅凭当前出牌堆或一个“为空”标志会给出错误结论。此次也修正了超时恢复帧把普通战斗的意图悬停说明附到诊断观察的问题。正常决策的说明继续可读。[时序和原生失败反例](../specs/scene-action-schema-20261117/native-audit/rule-ledger/queue-timing/README.md) · [恢复读回](../tests/schema/visible-queue.mjs)
+原版等待出牌列表已核对入队、开始打出、取消和异常排空四种时点。常规单人稳定决策在队列与执行器的完成任务均成功后，能确认没有等候牌。Hologram 的待选动作和排队的后继牌可以共存。仅凭当前出牌堆或一个“为空”标志会给出错误结论。此次也修正了超时恢复帧把普通战斗的意图悬停说明附到诊断观察的问题。正常决策的说明继续可读。[时序和原生失败反例](../specs/scene-action-schema-20261117/native-audit/rule-ledger/queue-timing/README.md) · 恢复读回（`tests/schema/visible-queue.mjs`）
 
 ## 死亡、免死与终局标签
 

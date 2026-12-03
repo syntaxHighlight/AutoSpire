@@ -1,5 +1,7 @@
 # 固定原版的战后奖励生成与领取
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 固定 Steam build 24724944，MVID `57785517-0b16-42b9-8b36-bad6fb28384b`，程序集 SHA-256 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`。六个 Hook 共 8 个直接调用、24 个固定模型覆盖。Midas、Vintage 属于运行 modifier，保留范围外判定。其余行解释固定原版局部控制流。完整调用签名、IL 偏移和模型基类槽可用于主账核对。[成员表](members.tsv)
 
 ## 从生成到打开奖励页
@@ -42,7 +44,7 @@ CLI 在普通战后套装和原生 `Offer` 的共同父页入口调用实际奖�
 
 固定程序集有 7 个 `Reward` 子类。逐个检查所有方法体，90 个直接构造点分别创建金币（13）、卡奖（24）、药水（22）、遗物（26）、特殊单卡（3）和删牌（2）。其中包含存档还原、教学与 modifier 的入口。第七类 `LinkedRewardSet` 没有构造调用，普通存档的 `Reward.FromSerializable` 也没有相应分支。它的构造器是唯一写入 `Reward.ParentRewardSet` 的位置；奖励节点的类型判断只能显示已经拿到的对象。固定单人局的这些生成及恢复入口均未产生关联奖励组。[构造与引用清单](sources.tsv)
 
-六类实物按钮都经 `NRewardButton.Reload` 取当前 `Reward.Description.GetFormattedText()`。金币奖励由来源区分普通或偷回。特殊单卡分别来自 `TheLanternKey.Fight`、`SwipePower.BeforeDeath` 与存档还原。偷牌怪死亡时把遭遇的自定义说明附给已取回的实际牌，读档保留该来源；普通特殊奖励在渲染时取这张牌的当前标题，包括升级后缀。未打开的普通卡奖只显示按钮说明，获得什么牌仍由打开后的实际网格决定。两种协议均将按钮文字绑定到当前奖励行。缺少所需翻译或格式错误时，这一行仍有原本的领取动作，文字留为未知。[按钮发布](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireRewards.cs) · [短战斗验证](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeRewardRowTextChecks.cs) · [模型冷读](../../../../../tests/schema/reward-row-text.mjs)
+六类实物按钮都经 `NRewardButton.Reload` 取当前 `Reward.Description.GetFormattedText()`。金币奖励由来源区分普通或偷回。特殊单卡分别来自 `TheLanternKey.Fight`、`SwipePower.BeforeDeath` 与存档还原。偷牌怪死亡时把遭遇的自定义说明附给已取回的实际牌，读档保留该来源；普通特殊奖励在渲染时取这张牌的当前标题，包括升级后缀。未打开的普通卡奖只显示按钮说明，获得什么牌仍由打开后的实际网格决定。两种协议均将按钮文字绑定到当前奖励行。缺少所需翻译或格式错误时，这一行仍有原本的领取动作，文字留为未知。[按钮发布](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireRewards.cs) · [短战斗验证](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeRewardRowTextChecks.cs) · 模型冷读（`tests/schema/reward-row-text.mjs`）
 
 同一场偷牌怪短战斗产生两张外观相同的升级打击。普通模式分别显示添加打击与取回失牌，紧凑中文分别显示“将打击+加入你的牌组。”与“取回你被偷走的牌。”。相同实况另有 17 金币的偷回标签。修改缺失、空白或损坏的本地化项后，通用单卡文案、归还提示与合法动作分别核对。未揭开奖励候选的实例身份不进入父页。
 
@@ -54,9 +56,9 @@ CLI 在普通战后套装和原生 `Offer` 的共同父页入口调用实际奖�
 
 单一稀有度分支枚举当前 `AllCards` 并执行已有筛选条件，沿用原生的池缓存。该分支会物化全池列表，有筛选时会再物化一个过滤后的列表。已审常规筛选只读牌池元数据。Getter 不会通过解锁规则重建候选，不调用卡牌工厂或发现写入，也不取用奖励 RNG 或 Crystal Sphere 提供的 RNG 覆盖。原生卡奖 `REROLL` 改写子页的候选，Skip 和领取相邻条目后原页保留尚存按钮。即使回到父页时直接重读 getter 会得到另一种颜色，尚存按钮仍保留建立时的纹理。
 
-CLI 只在固定版、本机普通单人、已填充的父页卡奖上读取这个 getter，并按本次奖励页及奖励实例保留当时的图标。普通和紧凑协议都在相应行发布 `icon_variant`。旧帧、陌生的图标路径、读取失败和范围外来源均降级为 `not_provided`。读取失败的奖励仍可照常领取。联机、运行修饰器和关联奖励组尚未覆盖。[父页发布](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireRewards.cs) · [模型绑定](../../../../../src/schema/cli-observation.mjs)
+CLI 只在固定版、本机普通单人、已填充的父页卡奖上读取这个 getter，并按本次奖励页及奖励实例保留当时的图标。普通和紧凑协议都在相应行发布 `icon_variant`。旧帧、陌生的图标路径、读取失败和范围外来源均降级为 `not_provided`。读取失败的奖励仍可照常领取。联机、运行修饰器和关联奖励组尚未覆盖。[父页发布](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireRewards.cs) · 模型绑定（`src/schema/cli-observation.mjs`）
 
-`Operations.Checks reward_card_icons` 用同一短局的原生 Glass Eye 页和定向自定义奖励验证颜色、重复读取、重掷后跳过、相邻领取及可选图标读取失败。双协议回读验证旧帧保留缺席，父页未提前发布卡牌候选。局部预热后各测 512 次 getter，Boss 分支平均约 0.021 µs 和 128 B，未筛选的普通分支约 0.367 µs 和 1,104 B，按稀有度筛选的分支约 1.194 µs 和 1,608 B。测量范围限于 getter。重复读取已有页未再执行筛选，也未推进随机流。原生专项通过 `AUTOSPIRE_CARD_REWARD_ICON_CAPTURE` 保存夹具，模型专项通过 `AUTOSPIRE_CARD_REWARD_ICON_FIXTURE` 冷读同一文件。[原生专项](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeCardRewardIconChecks.cs) · [模型冷读](../../../../../tests/schema/card-reward-icons.mjs)
+`Operations.Checks reward_card_icons` 用同一短局的原生 Glass Eye 页和定向自定义奖励验证颜色、重复读取、重掷后跳过、相邻领取及可选图标读取失败。双协议回读验证旧帧保留缺席，父页未提前发布卡牌候选。局部预热后各测 512 次 getter，Boss 分支平均约 0.021 µs 和 128 B，未筛选的普通分支约 0.367 µs 和 1,104 B，按稀有度筛选的分支约 1.194 µs 和 1,608 B。测量范围限于 getter。重复读取已有页未再执行筛选，也未推进随机流。原生专项通过 `AUTOSPIRE_CARD_REWARD_ICON_CAPTURE` 保存夹具，历史模型专项通过 `AUTOSPIRE_CARD_REWARD_ICON_FIXTURE` 冷读同一文件。[原生专项](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeCardRewardIconChecks.cs) · 模型冷读（`tests/schema/card-reward-icons.mjs`）
 
 ## 复算
 
@@ -68,4 +70,4 @@ CLI 只在固定版、本机普通单人、已填充的父页卡奖上读取这�
 
 `NRewardButton.OnFocus` 取当前按钮的奖励实例，`PotionReward.ExtraHoverTips` 转交这瓶药水的原生主说明及附加条目。容量不足时仍可查看。CLI 在已呈现的本机单人常规父奖励页从实际瓶读取，保持入槽前的所有者状态，复用标题与分离的格式化变量。按原生顺序去重的提示随该奖励引用发布。恢复诊断帧只保留已确认的奖励与动作，后续正常页再提供查阅。密封卡奖没有药水提示或隐藏候选。
 
-一次真实满槽奖励页同时提供两瓶同定义 Fire Potion，原生说明分别为 13 和 37 点伤害，另有 Cunning Potion 的 Shiv+ 和 Energy Potion 的本机能量图标。普通和紧凑模式都保留这些差别。损坏标题或正文时，仍能读回另一字段及有效的附加项。读取前后库存、已见和 RNG 相同。设 `AUTOSPIRE_POTION_REWARD_HOVER_FIXTURE` 为 `.local/bridge-20261118/native-observation/potion-reward-hover/fixture.json` 可复验同一批帧。[原生检查](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativePotionRewardHoverChecks.cs) · [冷读模型输入](../../../../../tests/schema/reward-row-text.mjs)
+一次真实满槽奖励页同时提供两瓶同定义 Fire Potion，原生说明分别为 13 和 37 点伤害，另有 Cunning Potion 的 Shiv+ 和 Energy Potion 的本机能量图标。普通和紧凑模式都保留这些差别。损坏标题或正文时，仍能读回另一字段及有效的附加项。读取前后库存、已见和 RNG 相同。历史模型专项通过 `AUTOSPIRE_POTION_REWARD_HOVER_FIXTURE` 读回同一批帧，保存在 `.local/bridge-20261118/native-observation/potion-reward-hover/fixture.json`。[原生检查](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativePotionRewardHoverChecks.cs) · 冷读模型输入（`tests/schema/reward-row-text.mjs`）

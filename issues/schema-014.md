@@ -7,6 +7,8 @@ triage: needs-triage
 depends_on: [bridge-010, schema-011, schema-012, schema-013, schema-016]
 ---
 
+本文引用的旧 Node 源码和用例可按[历史提交与文件回查方法](../reports/rebuild-evidence.md#node-诊断与历史用例)查阅。
+
 本票保存旧范围的分层验收。当前训练可读性按 [017 工单](schema-017.md) 的有限清单判断。
 
 当时将游戏到 CLI 的验收与 CLI 到 schema 的验收按同一发布配置关联。各层可独立得出限定范围的结论。本票裁定两者联合用于模型输入和 RL 时能覆盖哪些场景。[总规格](../specs/sts2-cli-bridge-20261118.md) · [原生规则清单](schema-011.md) · [CLI 发布清单](schema-016.md)
@@ -32,8 +34,8 @@ depends_on: [bridge-010, schema-011, schema-012, schema-013, schema-016]
 
 水晶球的实际反例区分了两层验收。一次 `PAYMENT_PLAN` 发布中的 126 个非透明像素经 schema 存取后字节完全一致，97 个隐藏格也全零。但固定版原场景的前景边框盖住了这些像素。它们不得进入模型。这组实帧保留用于检测错误的生产配置，证明隐藏内容可以通过一次无损往返。[006](bridge-006.md) · [012](schema-012.md)
 
-另一例涉及有序决策。旧版可将真实洗牌后两张外观相同的牌实例关联，原采集的三个短轨迹各有 36 次跨决策复用，两个已投影归档各有 34 次手牌或出牌区键复用。新构建发布决策内别名。默认 `policyInputSource()` 只交付可信前缀、当前公开观察和合法域，遇到旧战斗引用的整局仅供诊断。可见动作连续性仍按具体来源取证。[原版与桥接](../specs/scene-action-schema-20261117/native-audit/ordered-continuity.md) · [模型历史入口](../src/schema/cli-history.mjs)
+另一例涉及有序决策。旧版可将真实洗牌后两张外观相同的牌实例关联，原采集的三个短轨迹各有 36 次跨决策复用，两个已投影归档各有 34 次手牌或出牌区键复用。新构建发布决策内别名。默认 `policyInputSource()` 只交付可信前缀、当前公开观察和合法域，遇到旧战斗引用的整局仅供诊断。可见动作连续性仍按具体来源取证。[原版与桥接](../specs/scene-action-schema-20261117/native-audit/ordered-continuity.md) · 模型历史入口（`src/schema/cli-history.mjs`）
 
-商店提供另一个分层例子。已上架遗物的货架可以暴露身份，锁定的详情弹窗仍只显示占位。两模式均保留这两个可见入口的差异，已售货位终止该项查阅。地图或背景资源即便登记于原包中，仍须确认它实际改变模型可区分的事实、决策或后继。[原版来源追溯](../specs/scene-action-schema-20261117/native-audit/scene-closure/dynamic/path-origins/README.md) · [商店查阅存取](../tests/schema/shop-relic-inspection.mjs)
+商店提供另一个分层例子。已上架遗物的货架可以暴露身份，锁定的详情弹窗仍只显示占位。两模式均保留这两个可见入口的差异，已售货位终止该项查阅。地图或背景资源即便登记于原包中，仍须确认它实际改变模型可区分的事实、决策或后继。[原版来源追溯](../specs/scene-action-schema-20261117/native-audit/scene-closure/dynamic/path-origins/README.md) · 商店查阅存取（`tests/schema/shop-relic-inspection.mjs`）
 
 本轮在两个接口间区分了三个量。603 张卡是原版注册类型的分母；公开候选要沿实际开局和生成路径核对。92 组是 CLI 发布检查的分母；完整回执读回只证明该配置已发布的语义。218 项回归验证已实现的边界，其中有意把真实大箱披露贴到同层错误后继，也有同名牌实际效果不同的正例。这些量均不能换算为全游戏玩家可见信息百分比。[卡牌来源](../specs/scene-action-schema-20261117/native-audit/run-generation/card-sources/README.md) · [发布字段](../specs/scene-action-schema-20261117/cli-observation-fields.md) · [两层验收](../specs/scene-action-schema-20261117/coverage.md)

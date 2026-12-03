@@ -1,5 +1,7 @@
 # 顶栏楼层、资源与房间
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 固定 Steam build 24724944，原版程序集 SHA-256 为 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`。Godot 注册的 `MegaCrit.sts2.Core.Nodes.TopBar` 下有八个控件，其中 Boss 图标已有独立的房间切换规则。可从固定 DLL 逐类型查看 `_Ready`、`Initialize`、`OnFocus` 和它们调用的 getter，再与 `scenes/ui/top_bar.tscn` 的实际绑定核对。[原版脚本分母](../../rule-ledger/RULES.md#从原版注册补足界面类型) · [Boss 图标](../top-bar-boss/README.md)
 
 | 控件 | 固定原版的读出与边界 |
@@ -13,6 +15,6 @@
 
 ## 已发布的累计楼层
 
-桥接在已确认的稳定地图和普通战斗从原版取得 `autospire.top_bar_floor`，模型读到 `player.total_floor`，原有 `player.floor` 保留幕内含义。缺席时无需从足迹、地图坐标或上一帧估算。顶栏隐藏、过渡、特殊叠层和其他房间的可见窗口仍须各自解释。地图无当前房间时原版不会更新楼层标签，场景文件内的占位字样不能建立一个当步数值。[引擎条件](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireTopBarBoss.cs) · [观察投影](../../../../../src/schema/cli-observation.mjs)
+桥接在已确认的稳定地图和普通战斗从原版取得 `autospire.top_bar_floor`，模型读到 `player.total_floor`，原有 `player.floor` 保留幕内含义。缺席时无需从足迹、地图坐标或上一帧估算。顶栏隐藏、过渡、特殊叠层和其他房间的可见窗口仍须各自解释。地图无当前房间时原版不会更新楼层标签，场景文件内的占位字样不能建立一个当步数值。[引擎条件](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireTopBarBoss.cs) · 观察投影（`src/schema/cli-observation.mjs`）
 
-普通英文与紧凑简中各读回首幕及跨幕地图。受控短路径跳过了若干坐标，进入新幕时幕内楼层为 0，累计仍为 1。A10 最终 Boss 的幕内楼层为 16，累计为 6，图标列表为空；这些累计数只描述实际走过的短路径。无当前房间、恢复、奖励页及终局均未发布该字段。将 `AUTOSPIRE_TOP_BAR_FLOOR_FIXTURES` 指向 `.local/bridge-20261118/native-observation/top-bar-floor` 可以从两种实帧复验。[定向原生链](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeTopBarBossChecks.cs) · [历史存取与策略输入](../../../../../tests/schema/top-bar-boss.mjs)
+普通英文与紧凑简中各读回首幕及跨幕地图。受控短路径跳过了若干坐标，进入新幕时幕内楼层为 0，累计仍为 1。A10 最终 Boss 的幕内楼层为 16，累计为 6，图标列表为空；这些累计数只描述实际走过的短路径。无当前房间、恢复、奖励页及终局均未发布该字段。将 `AUTOSPIRE_TOP_BAR_FLOOR_FIXTURES` 指向 `.local/bridge-20261118/native-observation/top-bar-floor` 可以从两种实帧复验。[定向原生链](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeTopBarBossChecks.cs) · 历史存取与策略输入（`tests/schema/top-bar-boss.mjs`）

@@ -1,10 +1,12 @@
 # 完整动作与合法前缀
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 公开 `ActionSpace` 定义当前可执行的完整动作。CPU 编解码器按 `action-prefix-v1` 将一次完整动作编成规范 token 序列，并从同一构造派生逐前缀的合法候选。执行与在线轨迹中的动作字段使用 `CompleteAction`。采样、监督和概率重算共用同一语法。 [公开动作规则](reference.md#7-动作合法性与执行) · [编解码类型](action-encoding.d.ts)
 
 ## 1. 规范序列
 
-在线采样在打分前确认已编译的编解码器属于当前决策。前缀到达 `complete` 就返回该动作和采样时累计的对数概率。提交端负责检查请求与当前可执行域，离线编解码的往返性质由定向回归验证。[在线采样器](../../src/schema/online-policy.mjs)
+在线采样在打分前确认已编译的编解码器属于当前决策。前缀到达 `complete` 就返回该动作和采样时累计的对数概率。提交端负责检查请求与当前可执行域，离线编解码的往返性质由定向回归验证。在线采样器（`src/schema/online-policy.mjs`）
 
 每条序列从一个 `operation` 开始，随后按下表填写参数。表内角色均为 `object` token，值是本决策内的实例键。坐标、工具、离开范围和控制符使用各自的 token 类型。运行时可为本批候选分配整数行号，按原角色和值还原。实例键只用于寻址。同组的多个合法牌实例可共享描述特征，保留独立候选和各自的执行引用。
 
@@ -32,7 +34,7 @@
 
 带有序父参数的 COOK 按顺序生成两个 `argument_card`，再以 `list_end` 提交。交换两张候选实例会得到另一条合法序列，已有真实地图历史可区分两种移除顺序。 [COOK 提交边界](action-normalization.md#3-已核实的具体边界)
 
-现行 CLI 决策使用 `autospire-observation-v5`。其中的 `autospire-action-ir-v2` 合法行发布 `command` 和带角色的 `parameters`。消费端绑定原生命令和当步实例，再从 `ActionSpace` 生成 `action-prefix-v1` 的规范序列。地图位置和水晶球工具、原格按联合参数校验，组合选牌由 `prompt` 的候选、数量和顺序约束。 [CLI 读口](../../src/schema/cli-publication.mjs) · [动作绑定](../../src/schema/cli-actions.mjs)
+现行 CLI 决策使用 `autospire-observation-v5`。其中的 `autospire-action-ir-v2` 合法行发布 `command` 和带角色的 `parameters`。消费端绑定原生命令和当步实例，再从 `ActionSpace` 生成 `action-prefix-v1` 的规范序列。地图位置和水晶球工具、原格按联合参数校验，组合选牌由 `prompt` 的候选、数量和顺序约束。 CLI 读口（`src/schema/cli-publication.mjs`） · 动作绑定（`src/schema/cli-actions.mjs`）
 
 ## 2. 合法前缀与变长选择
 
@@ -44,7 +46,7 @@
 - **提交**在已选数量满足当前约束时开放 `list_end`。`minimum = 0` 时，列表起点就允许 `list_end`。达到上限时，提交分支只允许 `list_end`。
 - **取消**只在待决选择的起点开放，前提是 `cancelable` 确认原生存在独立且有效的取消结果。`minimum = 0` 的空提交与独立取消可同时合法。同一原生结果只有一个规范回答。取消可占一条合法路径，列表中间的减选、退回或免费取消参数准备可在提交前完成。选择游戏提供的 `Skip` 替代项仍是选中该对象后提交。
 
-当前选牌绑定将允许空提交的原生空结果编码为 `list_end`。下限为正且原生允许取消时，使用 `cancel`。不同的公开执行结果各有自己的条件概率。 [原生选牌绑定](../../src/schema/cli-actions.mjs)
+当前选牌绑定将允许空提交的原生空结果编码为 `list_end`。下限为正且原生允许取消时，使用 `cancel`。不同的公开执行结果各有自己的条件概率。 原生选牌绑定（`src/schema/cli-actions.mjs`）
 
 `encode` 接受当前合法的规范动作。未规范化的无序成员排列应在公开动作进入该接口前根据原候选顺序整理。`decode` 要求 `codec`、`decision`、`catalog_id` 和 `publication_id` 均与重建时使用的版本和快照匹配，且只能在完整序列结束后得到动作。对于同一个快照，合法规范动作与完整序列互相往返，并且已完成序列没有合法扩展。版本、局 ID、revision、共享资料身份和实例键用于绑定、预处理或执行寻址。 [在线执行绑定](reference.md#7-动作合法性与执行)
 

@@ -1,5 +1,7 @@
 # Wongo 的离场降级预览
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 固定 Steam build `24724944` 的 Normal 或 Fast 普通单人局中，从已稳定展示的 Wongo 事件页选择 Leave，如果原版在无遮挡、有容量的 Run 预览容器中建立牌节点，玩家可在完成正文出现前看见这张降级后的牌。当前 CLI 在确认原生展示条件时，将降级后的牌面与完成正文放入同一份动作回执。没有已升级牌、遮蔽或容器容量未知、Instant 和异常后继分别处理。原先的父页样本用于验证按钮。后续原生专项在一次受控的第二幕事件链上验证实际提交、原版随机数消耗、降为 0 的真实牌、图鉴发现和两种协议的冷读。[已有页面证据](README.md) · [通用预览入口](../card-previews/direct/README.md)
 
 ## 提交后的原生顺序
@@ -27,6 +29,6 @@
 
 仅在已发布的普通单人 Wongo 初始 LEAVE 提交中，为固定 `MoveNext@0069` 调用读取该真实卡一次，继续呼叫相同原生 Preview。可沿已有 action scope 和公共占用跟踪固定容量，格式化 Deck 的正常降级面，不重抽 RNG，也不从升级级别的前后差分猜卡。绑定当前 run、EventRoom、玩家、选项与版本，先拿到实际设置的完成页，再核原生操作成功且同坐标归一为地图。没有预览、恢复、超时、终局、失败和重复观察均不生成可重复消费的牌面。组合收据按 Normal/Fast 原版顺序保留本次牌面与已有完成页，不以新值覆盖现有 `disclosures`。牌面只表示当时显示的内容，不必发布被抽牌的旧级别、随机序号或牌组引用。
 
-原生专项已覆盖有候选、无候选、预览已有占用和容量不明四种情形。同一定向执行各输出普通与紧凑帧。展示得到证实时，回执先保存降级后的 Headbutt 9 点伤害牌面，再保存完成正文；占用或附着状态未能证明牌面时，仅保留完成正文。图鉴发现沿原版实际创建牌节点的门槛单独处理。`get_state` 读取同一修订不重发披露。[原生专项](../../../../vendor/sts2-cli/tests/Operations.Checks/NativeEventChecks.cs) · [模型历史冷读](../../../../tests/schema/event-completions.mjs) 当前 CLI 的事件按钮路径调用 `option.Chosen`，跳过 GUI `EventSynchronizer` 自己的选项历史记录；原生降级历史写入由 `CardCmd` 发出，仍是独立证据。两者都不足以回放预览中所见的完整瞬时牌面。
+原生专项已覆盖有候选、无候选、预览已有占用和容量不明四种情形。同一定向执行各输出普通与紧凑帧。展示得到证实时，回执先保存降级后的 Headbutt 9 点伤害牌面，再保存完成正文；占用或附着状态未能证明牌面时，仅保留完成正文。图鉴发现沿原版实际创建牌节点的门槛单独处理。`get_state` 读取同一修订不重发披露。[原生专项](../../../../vendor/sts2-cli/tests/Operations.Checks/NativeEventChecks.cs) · 模型历史冷读（`tests/schema/event-completions.mjs`） 当前 CLI 的事件按钮路径调用 `option.Chosen`，跳过 GUI `EventSynchronizer` 自己的选项历史记录；原生降级历史写入由 `CardCmd` 发出，仍是独立证据。两者都不足以回放预览中所见的完整瞬时牌面。
 
 复核可用固定原版 SHA-256 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`，以 ILSpy `-il -t MegaCrit.Sts2.Core.Models.Events.WelcomeToWongos` 核对上表，配合 `Cmd`、`CardCmd`、`NCardPreviewContainer`、`NEventRoom` 与既有提取的 `run.tscn` 核实布局。当前调查未启动游戏，也未提取资源。[完整现有 Preview 调用集](../card-previews/direct/native-callers.tsv) · [预览容量和动画来源](../card-previews/pile/README.md)

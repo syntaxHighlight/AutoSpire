@@ -1,5 +1,7 @@
 # 观测差分与预测差分 schema 草案
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 场景 schema 是权威的公开观察契约。当前观察、历史更新和预测后值沿用同一套公开记录。[ADR-0003](../../docs/adr/0003-action-before-difference.md) 确定因果输入次序。本文列出操作、首版候选字段和输出规模。 [TypeScript 草案](model-change-draft.d.ts)
 
 本文的字段覆盖和连续性证据用于新模型标签。本草案的逐字段预测槽及容量统计对应旧候选布局。Swift 模型采用共享主干的实体位置标签，历史汇聚与监督接口见 [现行模型规格草案](../scene-policy-20261120.md)。
@@ -106,4 +108,4 @@ I_n = [A_0, D_0, A_1, D_1, ..., A_{n-1}, D_{n-1}, S_n]
 | 商店买入已公开的 Fire Potion | 132 | 68 | 3 |
 | 击杀 Dummy 并生成删牌奖励 | 112 | 55 | 3 |
 
-上表沿用原生样本动作前的表长。COOK 直提交覆盖 HP、最大 HP、楼层、选中牌移除、地图当前位置和新访问节点。Fire Potion 覆盖金币、药槽和原商品。Dummy 覆盖战斗关闭、奖励页和删牌奖励数量。真实后帧包含升级结果，表中未把随机升级过程另计一位。位置数是逻辑输出槽数，运行时张量宽度和训练开销待测。 [COOK 夹具](../../tests/schema/choose-one-actions.mjs#L332) · [药水购买夹具](../../tests/schema/shop-potion-inspection.mjs#L267) · [Dummy 原生后继](native-audit/run-generation/encounter-members/encounter-rules.md#L28)
+上表沿用原生样本动作前的表长。COOK 直提交覆盖 HP、最大 HP、楼层、选中牌移除、地图当前位置和新访问节点。Fire Potion 覆盖金币、药槽和原商品。Dummy 覆盖战斗关闭、奖励页和删牌奖励数量。真实后帧包含升级结果，表中未把随机升级过程另计一位。位置数是逻辑输出槽数，运行时张量宽度和训练开销待测。 COOK 夹具（`tests/schema/choose-one-actions.mjs#L332`） · 药水购买夹具（`tests/schema/shop-potion-inspection.mjs#L267`） · [Dummy 原生后继](native-audit/run-generation/encounter-members/encounter-rules.md#L28)

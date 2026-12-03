@@ -1,5 +1,7 @@
 # 场景、玩家与动作 schema
 
+本文记录首版公开场景契约。其中 JS 调用示例、归档接口和测试路径保存在历史提交。现行训练使用引擎发布的嵌入配方和原生公开归档。 [历史证据与提交](../../reports/rebuild-evidence.md#node-诊断与历史用例) · [现行传输与配方](../typed-decision-embedding-20261129.md)
+
 2026-11-19 · `scene-action-v2` · 单人在线 RL，build 24724944，无运行 modifiers，A0–A10
 
 首版训练观察以 [017 工单](../../issues/schema-017.md) 的八组字段为准。工单给出每项适用的决策、CLI 来源、模型读口和已知缺口。动作由当步合法域约束，训练使用已提交动作的真实后继和经确认的终局。[动作编码](action-encoding.md) · [轨迹及监督](reference.md#8-在线轨迹与监督资格)
@@ -10,7 +12,7 @@
 
 ## 2. 一次决策
 
-策略编码器从 `history.policyInputSource()` 取得当前观察、当前合法域，以及此前有选择分支且已提交的观察与动作。强制结算更新后继观察。采样器在当步合法前缀上选出一个 `CompleteAction`。`DecisionSnapshot.decision` 由采集端关联提交，`catalog_id` 和 `publication_id` 在局内固定。归档重放使用同一模型历史规则。[策略输入](../../src/schema/cli-history.mjs) · [采样](../../src/schema/online-policy.mjs) · [归档重放](../../src/schema/cli-live-run.mjs)
+首版策略编码器从 `history.policyInputSource()` 取得当前观察、当前合法域，以及此前有选择分支且已提交的观察与动作。强制结算更新后继观察。采样器在当步合法前缀上选出一个 `CompleteAction`。`DecisionSnapshot.decision` 由采集端关联提交，`catalog_id` 和 `publication_id` 在局内固定。归档重放使用同一模型历史规则。策略输入（`src/schema/cli-history.mjs`） · 采样（`src/schema/online-policy.mjs`） · 归档重放（`src/schema/cli-live-run.mjs`）
 
 - `observation.player`描述玩家身份、进度、资源、持有物、永久牌组和自身战斗状态。
 - `observation.scene`描述当前交互、房间/Boss、公开战斗和可查地图，以及本类场景的专属内容。
@@ -22,11 +24,11 @@
 
 原生共用的展示入口负责物化结构化字段与实际显示的文本。例如事件页保留本地化后正文，意图附带可查 tooltip。遇到暂未解析的句子仍可保留原始显示文本。无需逐个事件为每一种机制新增字段。免费查看的投影在同一 revision 下完成，粘贴到下一步的旧数据不能证明本步可见。仅在两步之间公开的结果通过 `PublicDisclosure` 附于本次执行回执，提供给后继决策的历史。
 
-事件按钮按当前实例保留可查提示。两张预览即使共用卡牌定义，牌型、效果和升级情况也可以不同。[按钮查阅](../../tests/schema/event-option-tips.mjs)
+事件按钮按当前实例保留可查提示。两张预览即使共用卡牌定义，牌型、效果和升级情况也可以不同。按钮查阅（`tests/schema/event-option-tips.mjs`）
 
 牌组归玩家，地图归场景，均可作为独立资料查阅。`Shared` 可内联或者引用完整不可变块。牌组块只包含公开描述、数量及公开顺序，内容相同即复用同一身份。当前决策的引用在快照中单独发布。
 
-采集端可对每步调用 `createSharedAssetStore().writeSnapshot`，同一局复用一个 store。返回值包含引用形式的快照及本次新增块。先保存新增块，再发布引用它们的快照。读者以 `readAsset(id)` 提供块，用 `readSnapshot` 恢复该步的完整观察和动作域。会话在相邻决策间可复用公开牌面的分组键，始终重新绑定当步的可执行实例。[共享读写实现](../../src/schema/shared-assets.mjs) · [读回与跨决策测试](../../tests/schema/shared-assets.mjs)
+首版采集端对每步调用 `createSharedAssetStore().writeSnapshot`，同一局复用一个 store。返回值包含引用形式的快照及本次新增块。先保存新增块，再发布引用它们的快照。读者以 `readAsset(id)` 提供块，用 `readSnapshot` 恢复该步的完整观察和动作域。会话在相邻决策间可复用公开牌面的分组键，始终重新绑定当步的可执行实例。共享读写实现（`src/schema/shared-assets.mjs`） · 读回与跨决策测试（`tests/schema/shared-assets.mjs`）
 
 ## 3. 状态、实例与共享
 
@@ -122,13 +124,13 @@ CardArgument 描述当前候选、有效数量、顺序及公开变化预览。�
 
 当前已实现 `CompleteLiveRun` 的逐行冷读、默认按幕进度评分与显式胜败评分。采集时保留独立的受信来源和运行身份，写端摘要绑定实际落盘的观察、行为、完整动作及其后继。读端核对同一局的公开输入和合法域，直到唯一原生终局。两局不同种子的真实数据已分别经过冷启动和进程复用。正式模型及 GRPO 组的入库条件独立于这项胜败监督。[读取示例](../../docs/engine.md#从完整局读出胜败和按幕进度) · [实测](../../issues/schema-015.md#原生胜败监督的合格局)
 
-归档将会话返回的提交和回执作为同一条记录保存，按局、步号和请求 ID 读回。如果事后重写已存动作并沿用原请求 ID，历史接口无法从这个 ID 恢复原动作。[历史接口契约](../../src/schema/cli-history.mjs)
+归档将会话返回的提交和回执作为同一条记录保存，按局、步号和请求 ID 读回。如果事后重写已存动作并沿用原请求 ID，历史接口无法从这个 ID 恢复原动作。历史接口契约（`src/schema/cli-history.mjs`）
 
 场景 schema 是权威的公开观察契约。`D_i` 表达真实 `S_i` 到 `S_{i+1}` 的部分内容差分。模型输入为 `[A_0,D_0,...,A_{n-1},D_{n-1},S_n]`，先预测 `A_n`，再以已选动作预测 `D_n`。 [架构决定](../../docs/adr/0003-action-before-difference.md) · [差分 schema 草案](model-change-draft.md)
 
 ## 9. 接口验收
 
-观察读回按 [017 的字段及适用条件](../../issues/schema-017.md) 验收。动作和监督从改动影响的训练路径验收。例如，改动目标选择时，用一个多目标决策验证策略只能采到当步合法目标、执行器能指回所选实例、回执交付同次提交的后继。改动评分时，用已有终局和缺失进度的记录验证对应标签。复用同一批数据；仅在已有证据无法区分结果时补一个反例。[动作采样](../../tests/schema/online-policy.mjs) · [整局评分](../../tests/schema/cli-live-run.mjs)
+观察读回按 [017 的字段及适用条件](../../issues/schema-017.md) 验收。动作和监督从改动影响的训练路径验收。例如，改动目标选择时，用一个多目标决策验证策略只能采到当步合法目标、执行器能指回所选实例、回执交付同次提交的后继。改动评分时，用已有终局和缺失进度的记录验证对应标签。复用同一批数据；仅在已有证据无法区分结果时补一个反例。动作采样（`tests/schema/online-policy.mjs`） · 整局评分（`tests/schema/cli-live-run.mjs`）
 
 在 CLI 消费边界校验会影响训练的语义，在提交边界校验当前决策和动作，在归档读回时校验来源与连续性。采样器可以直接使用同一编解码器刚刚生成的完整动作。发生隐藏游戏状态泄漏、遗漏实质选择、错误后继或已测吞吐回退时，按受影响的路径回查引擎。[覆盖与已知缺口](coverage.md)
 

@@ -205,17 +205,17 @@ uv run --project . --locked autospire-model replay "$checkpoint" "$recording"
 {"type":"advance_result","version":2,"start_revision":"<当前 revision>","steps":[],"stop":"external"}
 ```
 
-每个已执行步骤包含 `command`、`completed` 和唯一的 `after` 决策，有途中披露时另含 `disclosures`。单步和批次使用同一套原生后继发布和训练端校验。读取批次时沿用手中的起点作为第一步的前态，把每个后继交给下一步。零步保持原决策。只自动推进唯一目的地、空奖励页离开或唯一标为继续的事件选项。查询 `get_state` 能读回最终决策。[实现](../vendor/sts2-cli/src/Sts2Headless/AutoSpireAutomaticAdvance.cs) · [接收端](../src/schema/cli-publication.mjs)
+每个已执行步骤包含 `command`、`completed` 和唯一的 `after` 决策，有途中披露时另含 `disclosures`。单步和批次使用同一套原生后继发布和训练端校验。读取批次时沿用手中的起点作为第一步的前态，把每个后继交给下一步。零步保持原决策。只自动推进唯一目的地、空奖励页离开或唯一标为继续的事件选项。查询 `get_state` 能读回最终决策。 [原生推进](../vendor/sts2-cli/src/Sts2Headless/AutoSpireAutomaticAdvance.cs) · [Python 回执解析](../src/autospire/publication.py#L461)
 
-批次若在已有确认步骤之后发生故障，响应以 `stop: "interrupted"` 交付已确认的前缀及 `failure`。该通道随即失去推进和复用资格。在线采集器用会话的 `advance` 在策略调用前处理自动路线，自动步骤以空行为概率存档。会话仍把每一步的公开披露、进度和可信后继交给历史。归档按 `sequence` 和批内的 `automatic_index` 关联，批次协议耗时只计一次。 [会话入口](../src/schema/cli-session.mjs) · [在线验收](../issues/bridge-008.md#在线训练接入)
+诊断 JSON 批次若在已有确认步骤之后发生故障，响应以 `stop: "interrupted"` 交付已确认的前缀及 `failure`。诊断调用也可在 `action` 上附带 `advance` 预算。融合响应 `action_advance_result` 用 `action_after` 记录显式动作的后继，并用 `advance` 记录随后的 v2 批次。 [原生续行实现](../vendor/sts2-cli/src/Sts2Headless/AutoSpireAutomaticAdvance.cs) · [断点验收](../vendor/sts2-cli/tests/Operations.Checks/NativeAutomaticAdvanceFaultChecks.cs)
 
 Python 在线采集用 `recipe_route` 提交当前修订的动作，并在剩余决策预算内请求自动续行。Protobuf 回执的 `successors` 按原生顺序记录显式动作和已确认的续行后继。它们共用命令序号，行为概率归第一个后继，后续步骤按自动推进序号记录。续行故障时，采集器保留已确认的前缀并停止复用该会话。 [会话入口](../src/autospire/engine/session.py#L616) · [采集和归档](../src/autospire/rollouts/recipe_collection.py)
 
-Slippery Bridge 的 Overcome 由玩家提交，完成页跟随那次动作返回，随后查询地图时不会重发。已核实的战斗单牌预览也按实际执行归属。玩家持有 Sozu 时仍可以尝试购买商店药水，原生的禁止购买反馈随该次购买返回，并保留可以继续购物的后继。选择器尚未提交时，只有原生队列能当场结算的用药或弃药才会作为当前合法动作发布。采集器可以用 `createCliHistory` 在可信回执返回后提交历史，下一次决策才能读到这些内容。[回执和时序](../tests/schema/cli-session.mjs) · [历史读写](../src/schema/cli-history.mjs)
+Slippery Bridge 的 Overcome 由玩家提交，完成页跟随那次动作返回，随后查询地图时不会重发。已核实的战斗单牌预览也按实际执行归属。玩家持有 Sozu 时仍可以尝试购买商店药水，原生的禁止购买反馈随该次购买返回，并保留可以继续购物的后继。选择器尚未提交时，只有原生队列能当场结算的用药或弃药才会作为当前合法动作发布。 [事件回执](../vendor/sts2-cli/tests/Operations.Checks/NativeEventChecks.cs) · [战斗披露](../vendor/sts2-cli/tests/Operations.Checks/NativeCardPileDisclosureChecks.cs) · [药水操作](../vendor/sts2-cli/tests/Operations.Checks/NativeRewardChecks.cs)
 
-单人受支持的三幕里，普通动作在响应顶层发布 `execution_progress`，自动推进在实际执行的那一步发布。整数 `0` 表示已核实没有进度。其余已知值按 `floors_by_act`、`bosses_by_act` 分别给出三个计数，缺席时保留未知。普通地图旅行按正式进入的格计数，Boss 按在自然进入的对应房间实际获胜计数。开局与重复查询只返回当前决策。[原生采集](../vendor/sts2-cli/src/Sts2Headless/AutoSpireProgress.cs) · [协议验收](../tests/schema/native-progress.mjs)
+单人受支持的三幕里，普通动作在响应顶层发布 `execution_progress`，自动推进在实际执行的那一步发布。整数 `0` 表示已核实没有进度。其余已知值按 `floors_by_act`、`bosses_by_act` 分别给出三个计数，缺席时保留未知。普通地图旅行按正式进入的格计数，Boss 按在自然进入的对应房间实际获胜计数。开局与重复查询只返回当前决策。 [原生进度](../vendor/sts2-cli/src/Sts2Headless/AutoSpireProgress.cs) · [Python 端到端对照](../tests/autospire/test_public_noncombat_native.py)
 
-战斗中 `autospire.card_ref_scope = "combat_decision_v1"` 表明手牌、牌堆与战斗候选的实例键仅在当前决策有效。可用这些键提交本步动作，读缓存仍得到同一批键。新决策重新分配键，永久牌组保留其独立引用。跨步训练要求当步战斗引用具备这个作用域。特征编码器通过 `history.policyInputSource()` 取得当前观察、合法动作和历史。[原版洗牌和引用](../specs/scene-action-schema-20261117/native-audit/ordered-continuity.md)
+战斗中 `autospire.card_ref_scope = "combat_decision_v1"` 表明手牌、牌堆与战斗候选的实例键仅在当前决策有效。可用这些键提交本步动作，读缓存仍得到同一批键。新决策重新分配键，永久牌组保留其独立引用。配方使用本修订的实体行定位动作参数，跨修订的关联来自引擎发布的实体连续性证据。 [原生洗牌和引用](../specs/scene-action-schema-20261117/native-audit/ordered-continuity.md) · [配方契约](../specs/typed-decision-embedding-20261129.md)
 
 ## 水晶球格子可见性
 
@@ -243,6 +243,8 @@ dotnet build -c Release tests/Operations.Checks/Operations.Checks.csproj
 ```
 
 公开观察检查覆盖重复投影时的 live preview、RNG、HP 和能量。操作检查另有 `automatic_turn_death` 及 [选择顺序场景](../vendor/sts2-cli/docs/selection-order.md)。代表性场景的既有测量和 v4 当前缺口见 [重建证据](../reports/rebuild-evidence.md#公开接口覆盖与缺口)。
+
+切换 `Operations.Checks` 的末尾参数可执行 `card_cost_stardust`、`card_cost_dirge`、`card_pile_disclosures`、`event_completion_sources`、`event_completion_sources_zh`、`potion_hover_locale_reuse` 和 `crystal_visibility`。水晶球检查默认使用无缓存可见性。提供本节前述的 `AUTOSPIRE_CRYSTAL_APPEARANCE` 可检查遮罩可见性。跨进程消费端对照从主仓根运行 `AUTOSPIRE_NATIVE_TESTS=1 uv run --project . --locked python -m pytest -q tests/autospire/test_public_noncombat_native.py`。 [审计重算入口](../specs/scene-action-schema-20261117/native-audit/README.md)
 
 ## 子模块迁移
 

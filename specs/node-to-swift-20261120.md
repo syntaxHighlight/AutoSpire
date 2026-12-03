@@ -1,5 +1,7 @@
 # Node.js 采集链路迁移到 Swift
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 规格草案 · 2026-11-20
 
 ## 1. 目标与范围
@@ -20,17 +22,17 @@ Node 的协议、场景投影、动作编码、会话、采集和归档样本用
 
 ### B1 公开协议、观察和动作域
 
-Swift 读取 C# 当前的 `autospire-observation-v5`、合法动作 IR 和 `advance` v2。用一次发布构造 `Observation` 和与同一决策绑定的合法动作域。公开字段的可见性、空集合、缺失值、顺序和实例引用服从现行场景契约。场景投影使用已验证的目录、共享资料和当步公开事实。一个并发组复用已验证目录，其他原生进程先核对来源再引用同一份目录。公开发布缺失、来源冲突或动作无法绑定时，在进入打分或写命令之前报告对应失败。 [观察契约](scene-action-schema-20261117/schema.md) · [首版字段范围](../issues/schema-017.md#当前读口) · [当前适配](../src/schema/cli-session.mjs)
+Swift 读取 C# 当前的 `autospire-observation-v5`、合法动作 IR 和 `advance` v2。用一次发布构造 `Observation` 和与同一决策绑定的合法动作域。公开字段的可见性、空集合、缺失值、顺序和实例引用服从现行场景契约。场景投影使用已验证的目录、共享资料和当步公开事实。一个并发组复用已验证目录，其他原生进程先核对来源再引用同一份目录。公开发布缺失、来源冲突或动作无法绑定时，在进入打分或写命令之前报告对应失败。 [观察契约](scene-action-schema-20261117/schema.md) · [首版字段范围](../issues/schema-017.md#当前读口) · 迁移前的适配器（`src/schema/cli-session.mjs`）
 
 ### B2 合法前缀、原生提交和历史边界
 
 在同一决策内，完整规范动作与合法 token 序列可往返。有限动作保留联合参数，组合选择沿用候选、数量、顺序、空提交和取消约束，按需生成合法下一项。只在存在多个合法后继的前缀上打分，采样后将各前缀条件对数概率加总到实际完整动作。单写会话绑定请求和决策，同请求同载荷共享首次结果，过期或载荷冲突的请求在客户端拒绝。提交后的结果无法确认时，终止该会话的写入资格，并保留已确认前缀。 [动作编码及概率](scene-action-schema-20261117/action-encoding.md) · [真实会话边界](../issues/bridge-010.md)
 
-执行记录按实际顺序保存确认的动作、自动推进步骤、披露及后继。唯一合法动作和自动推进由采集侧折叠。策略只在下一实质决策看到完整的当前观察及此前已提交的有分支动作。迁移先对照现有 CPU 输入的观察、动作域和历史，诊断策略可直接读取这些资料。模型编码按 `[A_0,D_0,...,A_{n-1},D_{n-1},S_n]` 组织特征，在各自的原决策内解析对象引用，训练每个 `A_i` 使用真实 `S_i` 的决策边界。 [当前历史入口](../src/schema/cli-history.mjs#L227) · [执行与采集边界](../docs/engine.md#自动推进) · [历史顺序](../docs/adr/0003-action-before-difference.md)
+执行记录按实际顺序保存确认的动作、自动推进步骤、披露及后继。唯一合法动作和自动推进由采集侧折叠。策略只在下一实质决策看到完整的当前观察及此前已提交的有分支动作。迁移先对照现有 CPU 输入的观察、动作域和历史，诊断策略可直接读取这些资料。模型编码按 `[A_0,D_0,...,A_{n-1},D_{n-1},S_n]` 组织特征，在各自的原决策内解析对象引用，训练每个 `A_i` 使用真实 `S_i` 的决策边界。 迁移前的历史入口（`src/schema/cli-history.mjs#L227`） · [执行与采集边界](../docs/engine.md#自动推进) · [历史顺序](../docs/adr/0003-action-before-difference.md)
 
 ### B3 归档与监督读回
 
-保存发布身份、初始观察、实际提交、可信回执与后继，只有已确认的实质策略动作携带行为概率。共享目录和内容寻址资产在组内按身份复用。冷读以独立取得的受信来源证明绑定归档前缀原始字节及清单，校验引用、摘要、动作合法域和连续执行证据，使用在线采集的同一策略历史语义回放。原生胜利、败北、主动弃局、预算停止和不可信中断分别记录。完整胜败资格来自可信原生终局。逐幕进度按已知原生里程碑计算，缺证据保留未知。 [存取与监督资格](scene-action-schema-20261117/reference.md#8-在线轨迹与监督资格) · [原有归档回读](../src/schema/cli-live-run.mjs)
+保存发布身份、初始观察、实际提交、可信回执与后继，只有已确认的实质策略动作携带行为概率。共享目录和内容寻址资产在组内按身份复用。冷读以独立取得的受信来源证明绑定归档前缀原始字节及清单，校验引用、摘要、动作合法域和连续执行证据，使用在线采集的同一策略历史语义回放。原生胜利、败北、主动弃局、预算停止和不可信中断分别记录。完整胜败资格来自可信原生终局。逐幕进度按已知原生里程碑计算，缺证据保留未知。 [存取与监督资格](scene-action-schema-20261117/reference.md#8-在线轨迹与监督资格) · 原有归档回读（`src/schema/cli-live-run.mjs`）
 
 ### B4 在线调度与故障隔离
 
@@ -56,11 +58,11 @@ Swift 读取 C# 当前的 `autospire-observation-v5`、合法动作 IR 和 `adva
 
 | 验收 | 可观察结果和验证入口 | 工单 |
 |---|---|---|
-| A1 | 对已有现行公开帧、目录及回执做 Swift 对照，核对训练字段、可用状态、公开排序、合法动作 IR、决策绑定和共享目录身份。缺证据或坏引用在提交前失败。沿用 [观察回归](../tests/schema/cli-observation.mjs)、[发布回归](../tests/schema/cli-publication.mjs) 和 [目录回归](../tests/schema/cli-catalog.mjs)。 | [swift-001](../issues/swift-001.md) |
-| A2 | 比较有限、有序、无序、可空取消及组合域的前缀、完整序列和原生命令。固定 logits 核对概率，覆盖过期提交、重复请求、自动推进批次、失败后禁止写入及历史可见性。现有 [动作回归](../tests/schema/action-codec.mjs)、[会话回归](../tests/schema/cli-session.mjs)、[策略历史](../tests/schema/cli-history.mjs) 和 [打分回归](../tests/schema/online-policy.mjs) 提供入参与预期。 | [swift-002](../issues/swift-002.md) |
+| A1 | 对已有现行公开帧、目录及回执做 Swift 对照，核对训练字段、可用状态、公开排序、合法动作 IR、决策绑定和共享目录身份。缺证据或坏引用在提交前失败。以退役前的样本作对照。观察回归（`tests/schema/cli-observation.mjs`）、发布回归（`tests/schema/cli-publication.mjs`）和目录回归（`tests/schema/cli-catalog.mjs`）。 | [swift-001](../issues/swift-001.md) |
+| A2 | 比较有限、有序、无序、可空取消及组合域的前缀、完整序列和原生命令。固定 logits 核对概率，覆盖过期提交、重复请求、自动推进批次、失败后禁止写入及历史可见性。迁移前的动作回归（`tests/schema/action-codec.mjs`）、会话回归（`tests/schema/cli-session.mjs`）、策略历史（`tests/schema/cli-history.mjs`）和打分回归（`tests/schema/online-policy.mjs`） 提供入参与预期。 | [swift-002](../issues/swift-002.md) |
 | A3 | 用通用对象验证字段缺席、空值、零、稳定键、行插入与重排。用 Swift MLX 验证混合字段、稀疏更新、空批次以及掩码占位值的梯度。沿用结构差分和记录嵌入原型的测试行为。 [历史用例位置](../reports/local-experiment-conclusions-20261201.md#通用结构差分原型) | [swift-003](../issues/swift-003.md) |
-| A4 | 在正常消费中冷读现行归档样本，在线与回放的动作前输入及行为记录语义一致。来源、缺块、篡改及不连续回执的反例被检出，胜败及逐幕进度按证据取得。复用 [归档反例](../tests/schema/cli-live-run.mjs) 和 [现有合格局证据](../issues/schema-015.md#原生胜败监督的合格局)。 | [swift-004](../issues/swift-004.md) |
-| A5 | 多通道诊断采集与回放贯通，验证跨局隔离、批次请求归属、局部失败与进程复用。沿用 [批打分回归](../tests/schema/online-policy-batch.mjs)、[采集回归](../tests/schema/online-group.mjs) 和 [进程生命周期回归](../tests/schema/online-worker.mjs)。用少量代表性实局补足 Swift 调用真实 C# 的证据，同次执行采集轨迹与耗时。 | [swift-005](../issues/swift-005.md) |
+| A4 | 在正常消费中冷读现行归档样本，在线与回放的动作前输入及行为记录语义一致。来源、缺块、篡改及不连续回执的反例被检出，胜败及逐幕进度按证据取得。参考历史归档反例（`tests/schema/cli-live-run.mjs`） 和 [现有合格局证据](../issues/schema-015.md#原生胜败监督的合格局)。 | [swift-004](../issues/swift-004.md) |
+| A5 | 多通道诊断采集与回放贯通，验证跨局隔离、批次请求归属、局部失败与进程复用。参考历史批打分回归（`tests/schema/online-policy-batch.mjs`）、采集回归（`tests/schema/online-group.mjs`）和进程生命周期回归（`tests/schema/online-worker.mjs`）。用少量代表性实局补足 Swift 调用真实 C# 的证据，同次执行采集轨迹与耗时。 | [swift-005](../issues/swift-005.md) |
 | A6 | 从正式 Swift 入口启动 C#、提交至少一个可信实质决策、写出并冷读轨迹。仓库的正式命令和项目验证入口指向 Swift。运行时依赖检查证明该路径可在没有 Node 的环境运行，并记录保留的独立审计入口。 | [swift-006](../issues/swift-006.md) |
 
 验收证据记录在各工单。Swift 双通道采集和进程复用均已用真实 C# 运行验证。训练验证复用同批归档，核对了混合长度轨迹的批量和逐步动作概率。正式吞吐和模型有效性各自验收。 [采集验证](../issues/swift-005.md) · [切换验证](../issues/swift-006.md) · [模型验证](../issues/model-005.md)

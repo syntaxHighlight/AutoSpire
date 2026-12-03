@@ -1,5 +1,7 @@
 # 原版预排牌会改变相同出牌意图的结算
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 固定 Steam build 24724944，原版 DLL SHA-256 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`。在普通单人战斗中，预排下一张牌和等当前牌结算后再提交同一张牌，可以得到不同的稳定格挡、能量和手牌。下面的见证用原有起始牌，前一张牌的选牌结算会取消仍在等待的后一张。
 
 ## 单人见证
@@ -51,6 +53,6 @@ CLI 一次处理一条请求。一次 `play_card` 至多提交一个实际 `Play
 
 `ActionQueueSet.get_IsEmpty@0013` 只测试现有完成任务的 `IsCompleted`。`PopAction@01ac` 在当前动作失败时会把任务置为 faulted，队首之后仍可有动作。成功排空用 `BecameEmpty().IsCompletedSuccessfully`，该成员只返回现有任务或 `Task.CompletedTask`，读取为 O(1)，无枚举、无新任务。真正遍历玩家队列的工作已经由原生排队生命周期中的 `CheckIfQueuesEmpty` 完成。普通 headless 在启动时开启 `TestMode`，原版 `NCombatRoom.Create` 此时返回 `null`。桥接应以成功排空与当前稳定发布条件作证，不依赖 GUI 对象存在。 [初始化](../../../../../vendor/sts2-cli/src/Sts2Headless/Runtime/RunSimulator.Initialization.cs)
 
-桥接在普通、未恢复、无 modifier 的单人稳定 `combat_play` 检查本方 Play 阶段和 `OperationCompleted()`，并要求 native executor 的 `FinishedExecutingActions()` 与 queue set 的 `BecameEmpty()` 都成功完成。普通和紧凑 wire 都只在权威块写 `autospire.visible_queue: []`，B 据此还原 `known([])`。原有缺字段帧、无法证明排空的帧以及所有挂起 `card_select` 保留 `not_provided`。B 拒绝非空列表、战斗选择中的列表以及顶层或兼容状态中的镜像。当前串行接口无非空发布依据，源证据未覆盖所有选牌遮挡组合和 GUI 残影像素。 [发布边界](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs) · [读回检查](../../../../../tests/schema/visible-queue.mjs)
+桥接在普通、未恢复、无 modifier 的单人稳定 `combat_play` 检查本方 Play 阶段和 `OperationCompleted()`，并要求 native executor 的 `FinishedExecutingActions()` 与 queue set 的 `BecameEmpty()` 都成功完成。普通和紧凑 wire 都只在权威块写 `autospire.visible_queue: []`，B 据此还原 `known([])`。原有缺字段帧、无法证明排空的帧以及所有挂起 `card_select` 保留 `not_provided`。B 拒绝非空列表、战斗选择中的列表以及顶层或兼容状态中的镜像。当前串行接口无非空发布依据，源证据未覆盖所有选牌遮挡组合和 GUI 残影像素。 [发布边界](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs) · 读回检查（`tests/schema/visible-queue.mjs`）
 
 首次进入战斗时，`NCombatRulesFtue` 的翻页和关闭只更新教学记录与画面，关闭后仍是同一可操作回合。`NCanPlayCardsFtue` 在尝试结束仍可出牌的回合时提供可免费关闭的说明。`NCannotPlayCardFtue` 在仅因能量不足而出牌失败时打开；关闭说明与点击高亮的结束回合是两个独立入口，后者才提交 `EndPlayerTurnAction`。因此普通单人局在这些教学后的策略决策点仍可查看同一等待队列。即时教学弹窗的内容及遮挡另外归档。[开局教学的范围](../../run-generation/profile-start/README.md)

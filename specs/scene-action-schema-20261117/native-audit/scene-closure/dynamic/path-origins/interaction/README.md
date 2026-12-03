@@ -1,5 +1,7 @@
 # 动态场景中的交互控件
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 本表按上层路径表逐键复核其余 28 个交互候选和 19 个通用控件。固定 Steam build 24724944 的原版程序集 SHA-256 为 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`，MVID 为 `57785517-0b16-42b9-8b36-bad6fb28384b`。固定 PCK 目录 SHA-256 为 `5f3b15c4d01f6574ee4c450053ab29b3f4632f3868b214f321b7fe77dd7bfafe`。上层候选表保持原样。[路径来源](../README.md)
 
 [成员表](members.tsv) 为 47 个目录键分别记录来源与普通单人决策边界。31 项追到实际节点实例或导出的 `PackedScene` 绑定，9 项目前只在已读取的设置父场景前缀中声明，7 项保留加载入口未决。场景的类型、声明、实例和原版可操作条件各有自己的证据。`card_intent.tscn` 是一个例子。实际多人场景直接声明了 `CardIntent` 节点并挂脚本，当前已证明的消费入口没有经过这个独立资源。宝箱实际调用的 `treasure_relic_holder.tscn` 与这里未定位的 `relic_holder.tscn` 绑定同一脚本，路径仍是两个不同资源。[程序集与静态闭包](../../../README.md)
@@ -26,7 +28,7 @@
 | Fake Snecko Eye | 一个 `FromPower<ConfusedPower>`。 |
 | Fake Blood Vial、Fake Lee’s Waffle、Fake Mango、Fake Strike Dummy | 继承空附加列表。 |
 
-同一原生货架的普通与紧凑夹具覆盖余额不足、余额充足和购买后售空。生产程序集 SHA-256 为 `fbe98bafbc888be2968408ccb75f82e0412b853b2a661114b520f7fc0da578b3`，夹具为 `c5bdfb62532d0ac524ec6bc94aa2dc84df2a40b0f21b21b5a1a921eebf252c08`。假蛇眼、假锚和假茶具分别提供混乱、格挡和能量的原版提示。购买赝品芒果后只撤回已售货位的查阅。图形窗口过渡期间的可见性仍未测。[归档冷读与购买](../../../../../../../tests/schema/shop-relic-inspection.mjs)
+同一原生货架的普通与紧凑夹具覆盖余额不足、余额充足和购买后售空。生产程序集 SHA-256 为 `fbe98bafbc888be2968408ccb75f82e0412b853b2a661114b520f7fc0da578b3`，夹具为 `c5bdfb62532d0ac524ec6bc94aa2dc84df2a40b0f21b21b5a1a921eebf252c08`。假蛇眼、假锚和假茶具分别提供混乱、格挡和能量的原版提示。购买赝品芒果后只撤回已售货位的查阅。图形窗口过渡期间的可见性仍未测。归档冷读与购买（`tests/schema/shop-relic-inspection.mjs`）
 
 ## 其他可见边界
 

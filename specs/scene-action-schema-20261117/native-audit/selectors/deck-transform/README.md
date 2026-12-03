@@ -1,5 +1,7 @@
 # 永久牌组的变形选择
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 固定 Steam build `24724944` 原版程序集 SHA-256 为 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`，MVID 为 `57785517-0b16-42b9-8b36-bad6fb28384b`。本表涵盖 `CardSelectCmd.FromDeckForTransformation` 的九个直接调用点，六个来自房间事件，三个来自领到古神遗物。九处都可由常规本地单人局进入。`closure` 指原版的输入、选择和结算已从来源解释。`bridge_boundary` 另列桥接能表达到哪里。 [逐项来源与后继](sites.tsv) · [原版成员索引](../members.tsv)
 
 ## 原生候选与确认
@@ -36,7 +38,7 @@ Trial 和 Morphic Grove 对两个不同的原牌分别按 A、B 与 B、A 确认
 
 Claws 的排序也不能合并同集提交。设正常永久牌组任意连续三张为 `[X,A+,B]`，三张都可变形，A+ 与 B 选不同名字，正常锻造即可形成 A+。提交 `[A+,X,B]` 时，取索引过程中 A+ 的位置比 B 大。改为 `[B,X,A+]` 时，B 的位置比 A+ 大。即使 X 与其中一张排序键相等，A+ 和 B 两者的次序也一定反过来。地图历史能看到相反的原牌顺序，升级继承的 Maul 与普通 Maul 在变形追加段的相对顺序也随之改变。在固定替换下仍有可区分的结果。
 
-修复前 A 将变形网格归为无序，B 拒绝保留候选索引非升序的同集提交。当前源码已将 `FromDeckForTransformation` 纳入 `SupportsOrderedSubmission`。超过一张可提交时，A 标记为有序并将索引按提交顺序交回，B 按有效基数、唯一引用和有序规则绑定。Claws 的零张使用合法 `select_cards`，整页取消依据仍为 false。自动少牌与固定单选遵守原生基数。 [A 选择器](../../../../../vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.CardSelector.cs) · [B 提交路由](../../../../../src/schema/cli-actions.mjs)
+修复前 A 将变形网格归为无序，B 拒绝保留候选索引非升序的同集提交。当前源码已将 `FromDeckForTransformation` 纳入 `SupportsOrderedSubmission`。超过一张可提交时，A 标记为有序并将索引按提交顺序交回，B 按有效基数、唯一引用和有序规则绑定。Claws 的零张使用合法 `select_cards`，整页取消依据仍为 false。自动少牌与固定单选遵守原生基数。 [A 选择器](../../../../../vendor/sts2-cli/src/Sts2Headless/Simulation/RunSimulator.CardSelector.cs) · B 提交路由（`src/schema/cli-actions.mjs`）
 
 ## 复算与演示范围
 
@@ -44,6 +46,6 @@ Claws 的排序也不能合并同集提交。设正常永久牌组任意连续�
 
 `node recompute.mjs` 双向核对 `selectors/members.tsv` 的九个 MoveNext 完整位置、签名、prefs 和唯一 Claws 预览委托。`NativeIndex.dll <原版 DLL> PlayerMapPointHistoryEntry.get_CardsTransformed` 可复算历史生产及界面消费，明确匹配 `CardCmd/<Transform>d__13::MoveNext` 与 `NMapPointHistoryHoverTip.PopulateRewardAndSkippedEntries`。 [原版查询工具](../../model-index/NativeIndex.csproj)
 
-针对 Morphic Grove 的原生检查以 100 金币和四张候选打开 Group，扣金后发布 4 选 2 有序网格，此时事件 RNG 和变形历史尚未变化。首次定向进房提交 `[3,0]`，得到 `FINESSE → THE_BOMB`、`BASH → FIGHT_ME`。补查时先正常完成 Neow，再从可达坐标进入带有 Morphic Grove 身份的地图历史项；这一种子得到 `FINESSE → MIND_BLAST`、`BASH → STOMP`。两次原生 RNG 都与独立克隆一致并前进两次，原生历史按顺序追加两组，未选的 Defend、Strike 留在牌组，两张结果按同一次序追加。后继均为 `map_select`。默认配置下，schema 从实帧还原所选动作和公开牌组，原生配对单独用于核对。两份实帧保存在本机 `.local/bridge-20261118/native-observation/` 下的 `morphic-transform-order.json` 和 `morphic-transform-history.json`。Overgrowth 的自然生成入口由原版来源表独立核对。[Morphic Grove 原生检查](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeMorphicGroveTransformChecks.cs) · [动作读回](../../../../../tests/schema/choose-one-actions.mjs)
+针对 Morphic Grove 的原生检查以 100 金币和四张候选打开 Group，扣金后发布 4 选 2 有序网格，此时事件 RNG 和变形历史尚未变化。首次定向进房提交 `[3,0]`，得到 `FINESSE → THE_BOMB`、`BASH → FIGHT_ME`。补查时先正常完成 Neow，再从可达坐标进入带有 Morphic Grove 身份的地图历史项；这一种子得到 `FINESSE → MIND_BLAST`、`BASH → STOMP`。两次原生 RNG 都与独立克隆一致并前进两次，原生历史按顺序追加两组，未选的 Defend、Strike 留在牌组，两张结果按同一次序追加。后继均为 `map_select`。默认配置下，schema 从实帧还原所选动作和公开牌组，原生配对单独用于核对。两份实帧保存在本机 `.local/bridge-20261118/native-observation/` 下的 `morphic-transform-order.json` 和 `morphic-transform-history.json`。Overgrowth 的自然生成入口由原版来源表独立核对。[Morphic Grove 原生检查](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeMorphicGroveTransformChecks.cs) · 动作读回（`tests/schema/choose-one-actions.mjs`）
 
 已有 `Operations.Checks <fork> transform_preview` 的诊断入口用实际 Claws 领取方法验证普通、紧凑读取的 Maul 预览、升级与附魔，且读取不改 RNG、牌组和卡牌登记。该诊断不证明每个自然 Tanx 组合的动画。已有 `transform_astrolabe`、`transform_astrolabe_automatic` 及确实在 Darv 触发的普通／紧凑 CLI 记录，覆盖手选三张、自动一至三张和零张无披露。Astrolabe 的当步结果回执还有自己的本地所有者、Darv 选项、真实结算和展示条件。五个一般单选与 Trial 的逐牌多选按原版静态证据核实。普通轮播和其余动画的可见时点各自保留证据边界。 [Claws 检查](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeTransformPreviewChecks.cs) · [Astrolabe 检查](../../../../../vendor/sts2-cli/tests/Operations.Checks/NativeAstrolabeDisclosureChecks.cs) · [Astrolabe 限定发布](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireAstrolabeDisclosure.cs)

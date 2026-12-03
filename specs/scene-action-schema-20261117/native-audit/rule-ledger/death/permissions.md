@@ -1,5 +1,7 @@
 # 死亡是否发生、死亡后是否留场与原生终局
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../../../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 固定 Steam build `24724944`，原版 DLL SHA-256 `9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4`，MVID `57785517-0b16-42b9-8b36-bad6fb28384b`。固定程序集有 3 个所选 Hook、6 处直接调用、4 个模型虚槽、12 个覆盖。9 个覆盖属于普通模型，3 个由 `IsMock=true` 的测试能力实现，按普通单人范围归 `out_of_scope`。固定 `extras.mocks` 对这三个类型各仅有一个外部操作数，均为 `AbstractModelSubtypes..cctor` 的注册 token。ModelDb 的预载仅访问图标；要获得实际监听实例需要显式测试或调试注入。每行 `explained` 只说明该签名的入参、判定或调用分支。运行时是否有这个具体实例，沿用已核实的监听者集合和原生设置者。[调用点及 IL 偏移](callers.tsv) · [覆盖实现及虚槽](permissions.tsv) · [当局监听者资格](../activation/README.md)
 
 | 原版入口 | 接收者和默认值 | 合并与实际输出 |
@@ -24,7 +26,7 @@
 
 1. **角色败局。** `CreatureCmd.Kill(IReadOnlyCollection<Creature>,force)` 依次等完本批每个目标和续命回调，再判断本批是否含玩家、有仍在进行且未清理的 run，以及该 run 的玩家是否全部死亡。普通单人只需检查唯一玩家；宠物和敌人不计入。战斗中 `CombatManager.LoseCombat` 设置 PendingLoss，`CheckWinCondition` 优先处理此状态并发 CombatEnded。正常游戏的 `TestMode.IsOff` 分支调用 `RunManager.OnEnded(false)` 并打开结束界面。
 2. **战斗胜利。** 在已开始且无 PendingLoss 的战斗中，`CombatManager.IsCombatEnding` 检查有没有仍然存活的主要敌人；`Creature.IsSecondaryEnemy` 取此敌人任一原生 power 的 `OwnerIsSecondaryEnemy`。没有活主要敌人之后，还须 `Hook.ShouldStopCombatFromEnding` 没有阻止。随后 `CheckWinCondition → EndCombatInternal` 结算战斗、执行 AfterCombatVictory、记录房间、并在 turn state 仍存在时发出 CombatWon。该原生事件属于当前房间。
-3. **整局胜利。** 原版最终幕在实际最后 Boss 房间胜利后记录 WinTime，可包含第二个 Boss 地格。随后 `RunManager.EnterNextAct` 进入 The Architect 的事件。当前玩家完成其终点选项才进入 `RunManager.WinRun → OnEnded(true) → GuaranteeKillAllPlayers`。后者强制杀死角色。原版 `OnEnded` 以 `_runHistoryWasUploaded` 保留第一次已经记录的结果；取此时 HP 或再次进入结束处理都会丢失胜负的先后关系。Headless 的 TestMode 接线是另一层，已有针对 Test Subject 临时死亡、真实 Boss 胜利和 Architect 终局对话的检查。[进度实证](../../../../../tests/schema/native-progress.mjs) · [公开对白](../../../../../tests/schema/native-dialogue.mjs) · [fork 的终局发布来源](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireRunOutcome.cs)
+3. **整局胜利。** 原版最终幕在实际最后 Boss 房间胜利后记录 WinTime，可包含第二个 Boss 地格。随后 `RunManager.EnterNextAct` 进入 The Architect 的事件。当前玩家完成其终点选项才进入 `RunManager.WinRun → OnEnded(true) → GuaranteeKillAllPlayers`。后者强制杀死角色。原版 `OnEnded` 以 `_runHistoryWasUploaded` 保留第一次已经记录的结果；取此时 HP 或再次进入结束处理都会丢失胜负的先后关系。Headless 的 TestMode 接线是另一层，已有针对 Test Subject 临时死亡、真实 Boss 胜利和 Architect 终局对话的检查。进度实证（`tests/schema/native-progress.mjs`） · 公开对白（`tests/schema/native-dialogue.mjs`） · [fork 的终局发布来源](../../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireRunOutcome.cs)
 
 ## 复算边界
 

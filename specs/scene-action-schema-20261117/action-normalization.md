@@ -1,5 +1,7 @@
 # 动作意图与决策边界
 
+本文中的 `src/schema/` 和 `tests/schema/` 指向历史实现与用例，可从退役前的提交定位。 [历史证据与提交](../../reports/rebuild-evidence.md#node-诊断与历史用例)
+
 2026-11-18 · 在线决策与完整动作
 
 本页定义公开合法域、执行与轨迹共用的完整动作。模型用唯一的规范 token 序列生成这些动作。 [模型动作编码](action-encoding.md)
@@ -62,7 +64,7 @@ buy合并合理：它们接受同类交易。use合并合理：都是主动使�
 
 普通删牌、SMITH、COOK 的父选项根据当步的实际权限使用一种提交方式。没有可插入的行动时，父页直接提交牌参数。可以打开原生选择后使用或丢弃药水时，父页的 `card_argument.submission="open_selection"` 对应唯一的无牌参数动作。打开后以子决策发布候选和此时能结算的药水动作。用药可以改变生命或药带，也可以改变下一步选择。完成候选选择后才继续父流程。免费预览与撤选仍属于参数准备；能够结束已启动父流程的取消保留在真实待决选择中。[单人药水窗口](native-audit/potion-windows.md)
 
-现行 COOK 父参数发布 `card_argument.order: "ordered"`。直接提交时，`cards` 的顺序就是 `choose_option.indices` 的顺序。独立选牌开放时，同一顺序由原生子页的有序选择契约约束。两条实测路径选中同两张永久牌，分别以 `2,0` 折叠提交和 `0,2` 在子页提交。重新进入地图后，公开历史保留了相反的移除顺序。普通商店单张删牌和 SMITH 使用各自的选择契约。 [COOK 实帧检查](../../tests/schema/choose-one-actions.mjs)
+现行 COOK 父参数发布 `card_argument.order: "ordered"`。直接提交时，`cards` 的顺序就是 `choose_option.indices` 的顺序。独立选牌开放时，同一顺序由原生子页的有序选择契约约束。两条实测路径选中同两张永久牌，分别以 `2,0` 折叠提交和 `0,2` 在子页提交。重新进入地图后，公开历史保留了相反的移除顺序。普通商店单张删牌和 SMITH 使用各自的选择契约。 COOK 实帧检查（`tests/schema/choose-one-actions.mjs`）
 
 ## 4. 合法域直接由新契约给出
 
