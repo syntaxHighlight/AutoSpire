@@ -7,15 +7,11 @@ from weakref import ref
 import pytest
 from protobuf import Oneof
 
-import autospire.observation as observations
 from autospire import public_decision_pb as wire
 from autospire.actions import BoundActions, CompleteAction
 from autospire.combat_action_pb import CombatActionIr, CombatPicker
-from autospire.engine.card_parameters import public_parameter
 from autospire.engine.transport import _read_struct, _write_struct
-from autospire.json_types import JSONObject, JSONValue
-from autospire.mlx_model import transitions
-from autospire.mlx_model.inputs import SceneRecords
+from autospire.json_types import JSONObject
 from autospire.observation import project_observation, project_sections
 from autospire.publication import (
     AdvanceReceipt,
@@ -149,18 +145,16 @@ def _decode(
 def test_typed_scene_projects_values_and_routes_without_diagnostic_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
     typed = _decode(_reward("1"))
     frame = typed.diagnostic()
-    cold = project_observation(frame, model_view=True)
-    expected = SceneRecords.from_observation(cold)
+    cold = project_observation(frame)
 
     def forbidden(_decision: TypedDecision) -> None:
-        pytest.fail("model projection materialized a diagnostic decision")
+        pytest.fail("typed projection materialized a diagnostic decision")
 
     monkeypatch.setattr(TypedDecision, "diagnostic", forbidden)
     publication = Publication.from_typed(typed)
     binding = BoundActions.bind(publication)
-    projected = project_sections(publication, binding, model_view=True, index_scene=True)
+    projected = project_sections(publication, binding)
     assert projected.canonical() == cold
-    assert projected.scene_records == expected
     assert projected.player["hp"] == {"state": "known", "value": 0}
     assert projected.player["gold"] == {"state": "unknown"}
     assert projected.player["block"] == {"state": "not_provided"}
@@ -275,7 +269,9 @@ def test_typed_direct_receipt_decodes_zero_row_and_checks_native_revisions() -> 
     proof = ArchiveContinuity(hand_pairs=((0, 0),))
     assert before.has_same_public_state(after)
     assert ExecutionEvidence.from_receipt(before, command, after).continuity == proof
-    assert after.frame["entity_continuity"] == proof.to_receipt("before", "after")
+    assert after.frame["entity_continuity"] == {
+        "from_revision": "before", "to_revision": "after", "hand": [{"before": 0, "after": 0}],
+    }
     with pytest.raises(ValueError, match="bind the native revisions"):
         ExecutionEvidence.from_receipt(Publication.from_typed(_decode(_reward("stale"))), command, after)
 
@@ -308,8 +304,8 @@ def test_typed_map_reuses_verified_static_layout_and_preserves_visit_order() -> 
     other_session = _decode(same_map, layout=layout)
     end = _decode(last, maps, install_cards=False)
     assert start.same_state(other_session) and not start.same_state(end)
-    a = project_observation(Publication.from_typed(start), model_view=True)["scene"]
-    b = project_observation(Publication.from_typed(end), model_view=True)["scene"]
+    a = project_observation(Publication.from_typed(start))["scene"]
+    b = project_observation(Publication.from_typed(end))["scene"]
     assert isinstance(a, dict) and isinstance(b, dict)
     a_map = a["map"]["value"]
     b_map = b["map"]["value"]
@@ -338,8 +334,8 @@ def test_typed_empty_map_is_unpublished_outside_map_selection() -> None:
     diagnostic = decoded.diagnostic()
     assert diagnostic["autospire"]["map"] == []
     for decision in (decoded, _decode(raw, maps, install_cards=False)):
-        projected = project_observation(Publication.from_typed(decision), model_view=True)
-        assert projected == project_observation(diagnostic, model_view=True)
+        projected = project_observation(Publication.from_typed(decision))
+        assert projected == project_observation(diagnostic)
         assert projected["scene"]["map"] == {"state": "not_provided"}
 
     raw.decision = "map_select"
@@ -347,7 +343,7 @@ def test_typed_empty_map_is_unpublished_outside_map_selection() -> None:
     publication = Publication.from_typed(_decode(raw, maps, install_cards=False))
     binding = BoundActions(publication.revision, None, {"type": "map"})
     with pytest.raises(ValueError, match="map decision has no known map"):
-        project_observation(publication, binding, model_view=True)
+        project_observation(publication, binding)
 
 
 @pytest.mark.parametrize("field", ["visited", "current", "quest_markers"])
@@ -705,7 +701,7 @@ def test_independent_public_sessions_share_validated_buffer_until_its_last_borro
     assert public_column_residency() == original
 
 
-def test_archived_scene_retains_exact_values_and_numeric_views_without_card_protobuf() -> None:
+def test_canonical_scene_and_borrowed_columns_keep_exact_values_without_card_protobuf() -> None:
     assets = PublicAssets()
     decimal = "1.0000000000000000000000000001"
     typed = _decode(_reward("before"), assets, cards=(wire.PublicCard(
@@ -718,24 +714,21 @@ def test_archived_scene_retains_exact_values_and_numeric_views_without_card_prot
     assert typed._cards is not None
     old_detail = ref(typed._cards.deck.details[0])
     publication = Publication.from_typed(typed)
-    binding = BoundActions.bind(publication)
-    projected = project_sections(publication, binding, model_view=True, index_scene=True)
-    assert projected.scene_records is not None
-    archived = publication.bind_public_scene(projected.scene_records)
-    assert archived.public_columns[0] is typed.retained_public_columns[0]
+    projected = project_observation(publication)
+    cards = next(block for block in typed.retained_public_columns if block.kind == "cards")
 
     _decode(_reward("after"), assets, install_cards=False)
     assert old_detail() is not None  # The old live publication can still diagnose the card.
     assert publication.diagnostic()["autospire"]["cards"][0]["upgrade"] == 16_777_217
-    del typed, publication, binding, projected
+    del typed, publication
     collect()
 
     assert old_detail() is None
-    upgrades = archived.public_columns[0].numeric["upgrade"]
+    upgrades = cards.numeric["upgrade"]
     assert isinstance(upgrades.base, bytes) and not upgrades.flags.writeable
     assert upgrades.tolist() == [16_777_217]
-    card = next(entity.record.fields for entity in archived.entities if entity.record.kind == "card_group")
-    assert card["description"]["parameters"]["instance_base"]["value"][0]["value"] == {
+    description = projected["player"]["deck"]["value"]["value"]["groups"][0]["description"]
+    assert description["parameters"]["instance_base"]["value"][0]["value"] == {
         "state": "known", "value": {"kind": "decimal", "value": decimal},
     }
 
@@ -995,7 +988,7 @@ def test_typed_combat_picker_binds_order_empty_submission_and_cancel(ordered: bo
         Publication.from_typed(_decode(raw, enemies=wire.EnemyColumns(), cards=cards))
 
 
-def test_typed_parameter_columns_preserve_exact_values_and_known_false(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_typed_parameter_columns_preserve_exact_values_and_known_false() -> None:
     raw = _reward("parameters")
     assert raw.autospire is not None
     decimal = "1.0000000000000000000000000001"
@@ -1007,13 +1000,9 @@ def test_typed_parameter_columns_preserve_exact_values_and_known_false(monkeypat
         ),
     ),)
     publication = Publication.from_typed(_decode(raw, cards=cards))
-    cold = project_observation(publication.diagnostic(), model_view=True)
+    cold = project_observation(publication.diagnostic())
 
-    def forbidden(_value: bytes) -> bytes:
-        pytest.fail("typed projection must consume parameter tags as raw bytes")
-
-    monkeypatch.setattr("autospire.typed_publication.b64encode", forbidden)
-    projected = project_observation(publication, model_view=True)
+    projected = project_observation(publication)
     assert projected == cold
     player = projected["player"]
     fields = player["deck"]["value"]["value"]["groups"][0]["description"]
@@ -1050,7 +1039,7 @@ def test_typed_diagnostic_resolves_upgrade_from_authoritative_revision_card() ->
     assert first == {"id": "CARD.STRIKE_IRONCLAD", "after_upgrade": {"cost": 0, "cost_kind": "fixed", "description": "Preview"}}
     assert first["after_upgrade"] is rendered["autospire"]["cards"][0]["after_upgrade"]
     assert second["after_upgrade"] is None and "upgrade_card_row" not in second
-    assert project_observation(publication, model_view=True) == project_observation(rendered, model_view=True)
+    assert project_observation(publication) == project_observation(rendered)
 
 
 @pytest.mark.parametrize("ordinal", [1, 2])
@@ -1077,212 +1066,3 @@ def test_typed_upgrade_reference_rejects_explicit_null_marker() -> None:
     raw.player.deck[0] = wire.CardFace(null_fields=[12])
     with pytest.raises(TypedPublicationError, match="Public card upgrade reference cannot be null"):
         _decode(raw, cards=cards).diagnostic()
-
-
-def test_model_projection_uses_authoritative_upgrade_without_display_link_validation() -> None:
-    valid, cards = _upgrade_publication()
-    expected = project_observation(Publication.from_typed(_decode(valid, cards=cards)), model_view=True)
-    invalid_display, cards = _upgrade_publication()
-    assert invalid_display.player is not None
-    invalid_display.player.deck[0].upgrade_card_row = 99
-    decision = _decode(invalid_display, cards=cards)
-    assert project_observation(Publication.from_typed(decision), model_view=True) == expected
-    with pytest.raises(TypedPublicationError, match="Invalid public card upgrade reference"):
-        decision.diagnostic()
-
-
-def test_unchanged_exact_model_deck_skips_grouping_across_decisions(monkeypatch: pytest.MonkeyPatch) -> None:
-    def publication(revision: str) -> Publication:
-        raw, cards = _upgrade_publication()
-        assert raw.autospire is not None
-        raw.autospire.revision = revision
-        if revision == "after":
-            cards += (wire.PublicCard(ref="new-offer", kind="CARD.DEFEND_IRONCLAD", zone="offer", upgrade=0),)
-        return Publication.from_typed(_decode(raw, cards=cards))
-
-    before, after = publication("before"), publication("after")
-    calls = 0
-    group_key = observations._model_card_group_key
-
-    def count(description: JSONObject, views: JSONObject) -> bytes:
-        nonlocal calls
-        calls += 1
-        return group_key(description, views)
-
-    monkeypatch.setattr(observations, "_model_card_group_key", count)
-    prior = project_sections(before, BoundActions.bind(before), model_view=True, index_scene=True)
-    assert calls == 2
-    cold = project_sections(after, BoundActions.bind(after), model_view=True, index_scene=True)
-    assert calls == 4
-    warm = project_sections(after, BoundActions.bind(after), model_view=True, index_scene=True,
-                            previous_model_deck=prior.model_deck)
-    assert calls == 4
-    assert warm.player["deck"] is prior.player["deck"]
-    assert warm.canonical() == cold.canonical() and warm.scene_records == cold.scene_records
-    assert prior.scene_records is not None and warm.scene_records is not None
-    archive_prior = transitions.PolicyTransitionFrame(SceneRecords.from_observation(prior.canonical()))
-    archive_after = transitions.PolicyTransitionFrame(SceneRecords.from_observation(warm.canonical()))
-
-    def reject_serialization(_value: JSONValue) -> bytes:
-        pytest.fail("Typed deck group identity should come from the projection")
-
-    monkeypatch.setattr(transitions, "canonical_json", reject_serialization)
-    native_prior = transitions.PolicyTransitionFrame(prior.scene_records)
-    native_after = transitions.PolicyTransitionFrame(warm.scene_records)
-    assert native_prior == archive_prior and native_after == archive_after
-    assert transitions.transition_records(native_prior, archive_after) == transitions.transition_records(
-        archive_prior, native_after,
-    )
-
-
-def test_typed_combat_group_identities_match_archived_piles(monkeypatch: pytest.MonkeyPatch) -> None:
-    raw = _reward("combat-piles")
-    assert raw.autospire is not None
-    raw.decision = "card_select"
-    raw.autospire.empty_fields = []
-    raw.autospire.legal_actions.clear()
-    raw.autospire.prompt = wire.PublicPrompt(kind="card_select")
-    raw.autospire.combat_action_ir_v1 = CombatActionIr(picker=CombatPicker(
-        card_row=[0], minimum=1, maximum=1, hand_ui=False, ordered=False, cancelable=True,
-    ))
-    raw.autospire.combat_pile_inspection = "available"
-    zones = ("draw", "discard", "exhaust")
-    cards = tuple(wire.PublicCard(ref=zone, zone=zone, kind="CARD.STRIKE", rarity="Basic") for zone in zones)
-    publication = Publication.from_typed(_decode(raw, enemies=wire.EnemyColumns(), cards=cards))
-    sections = project_sections(publication, BoundActions.bind(publication), model_view=True, index_scene=True)
-    assert sections.scene_records is not None
-    archive = transitions.PolicyTransitionFrame(SceneRecords.from_observation(sections.canonical()))
-
-    def reject_serialization(_value: JSONValue) -> bytes:
-        pytest.fail("Typed pile group identity should come from the projection")
-
-    monkeypatch.setattr(transitions, "canonical_json", reject_serialization)
-    native = transitions.PolicyTransitionFrame(sections.scene_records)
-    assert native == archive
-    identities = {row.card_group_identity for row in native.scene.entities if row.address.collection in zones}
-    assert None not in identities and len(identities) == len(zones)
-
-
-@pytest.mark.parametrize("change", ["asset", "order", "explicit_null", "missing_display", "embedded_preview", "catalog"])
-def test_model_deck_recomputes_when_inputs_change(change: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    raw, cards = _upgrade_publication()
-    changed, current = _upgrade_publication()
-    assert changed.autospire is not None and changed.player is not None
-    changed.autospire.revision = "new-deck-input"
-    canonical: dict[str, JSONObject] = {}
-    if change == "asset":
-        current[1].upgrade = 2
-    elif change == "order":
-        changed.player.deck.reverse()
-        current = tuple(reversed(current))
-    elif change == "explicit_null":
-        changed.player.deck[1].null_fields.clear()
-    elif change == "missing_display":
-        changed.player.deck.clear()
-    elif change == "embedded_preview":
-        changed.player.deck[1] = wire.CardFace(after_upgrade=wire.UpgradeFace(cost=7, cost_kind="fixed"))
-    else:
-        for card in (cards[0], current[0]):
-            card.parameter_columns_v1 = wire.CardParameters(
-                name=["Power"], type=["System.Int32"], field=[0], tags=b"\1",
-                target=[wire.OptionalText()], value=[wire.OptionalText(value="1")],
-            )
-        canonical["CARD.STRIKE_IRONCLAD"] = {"value": [
-            public_parameter("sts2.dynamic_vars", "Power", "System.Int32", "canonical", "known", "number", "1"),
-        ]}
-
-    before = Publication.from_typed(_decode(raw, cards=cards))
-    after = Publication.from_typed(_decode(changed, cards=current))
-    prior = project_sections(before, BoundActions.bind(before), model_view=True)
-    binding = BoundActions.bind(after)
-    expected = project_sections(after, binding, canonical_card_parameters=canonical or None, model_view=True)
-    assert expected.player["deck"] != prior.player["deck"]
-
-    calls = 0
-    group_key = observations._model_card_group_key
-
-    def count(description: JSONObject, views: JSONObject) -> bytes:
-        nonlocal calls
-        calls += 1
-        return group_key(description, views)
-
-    monkeypatch.setattr(observations, "_model_card_group_key", count)
-    warm = project_sections(after, binding, canonical_card_parameters=canonical or None, model_view=True,
-                            previous_model_deck=prior.model_deck)
-    assert calls == len(current)
-    assert warm.canonical() == expected.canonical()
-def test_typed_inventory_model_reads_shared_columns_without_wire_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    from autospire.mlx_model.inputs import EntityColumnSource
-    from autospire.typed_publication import _CardColumns, _SceneEntityColumns
-
-    def snapshot(
-        revision: str, assets: PublicAssets, *, install: bool = True, counter: int = 16_777_217,
-    ) -> TypedDecision:
-        decision = _reward(revision)
-        assert decision.autospire is not None
-        inventory = wire.RelicColumns(
-            ref=["known-relic", "unchanged-relic"], kind=["RELIC.BURNING_BLOOD", "RELIC.ANCHOR"],
-            status=["Normal", "Normal"], counter=pack("<2i", counter, 0), wax=bytes(2), melted=bytes(2),
-            presence=wire.SceneColumnPresence(known=b"\x47\x47", nulls=bytes(2), empty=bytes(2)),
-        )
-        reply = wire.PublicReply(body=Oneof(field="decision", value=decision), public_column_epoch=1)
-        identity = _install_scene_asset(reply, wire.InstalledSceneEntityColumns.Family.RELIC, inventory.to_binary())
-        decision.autospire.entity_columns = wire.SceneEntityColumns(relics=identity)
-        _card_fixture(reply, decision, (wire.PublicCard(ref="deck-0", zone="deck", kind="CARD.STRIKE"),))
-        if not install:
-            reply.card_columns.clear()
-            reply.card_definitions.clear()
-            reply.scene_entity_columns = [item for item in reply.scene_entity_columns
-                                          if item.columns_id == identity and counter != 16_777_217]
-        body = decode_public_reply(reply.to_binary(), _read_struct, assets)
-        assert isinstance(body, TypedDecision)
-        return body
-
-    diagnostic = Publication.from_frame(snapshot("comparison", PublicAssets()).diagnostic())
-    expected = project_sections(diagnostic, BoundActions.bind(diagnostic), model_view=True, index_scene=True)
-    assets = PublicAssets()
-    active = snapshot("before", assets)
-    repeated = snapshot("after", assets, install=False)
-    changed = snapshot("changed", assets, install=False, counter=16_777_218)
-    original = _SceneEntityColumns.rows
-
-    def no_relic_rows(columns: _SceneEntityColumns) -> list[JSONValue]:
-        assert columns.family.section != "relics", "Model projection reconstructed raw relic rows"
-        return original(columns)
-
-    monkeypatch.setattr(_SceneEntityColumns, "rows", no_relic_rows)
-
-    def no_card_rows(_columns: _CardColumns, *, diagnostic: bool = False) -> list[JSONValue]:
-        pytest.fail("Model projection reconstructed raw card rows")
-
-    monkeypatch.setattr(_CardColumns, "rows", no_card_rows)
-
-    first = Publication.from_typed(active)
-    second = Publication.from_typed(repeated)
-    before = project_sections(first, BoundActions.bind(first), model_view=True, index_scene=True)
-    after = project_sections(second, BoundActions.bind(second), model_view=True, index_scene=True)
-    assert before.canonical() == after.canonical() == expected.canonical()
-    assert before.scene_records is not None and after.scene_records is not None
-    assert expected.scene_records is not None
-    assert before.scene_records.entities == after.scene_records.entities == expected.scene_records.entities
-    left = next(row.record for row in before.scene_records.entities if row.record.kind == "relic")
-    right = next(row.record for row in after.scene_records.entities if row.record.kind == "relic")
-    assert isinstance(left.column_source, EntityColumnSource) and isinstance(right.column_source, EntityColumnSource)
-    assert left.column_source.block is right.column_source.block
-    assert left.fields is right.fields
-    assert left.fields["counter"] == {"state": "known", "value": 16_777_217}
-
-    updated = Publication.from_typed(changed)
-    projected = project_sections(updated, BoundActions.bind(updated), model_view=True, index_scene=True)
-    assert projected.scene_records is not None
-    before_keys = [key for entity, (key, _) in
-                   zip(before.scene_records.entities, before.scene_records.keyed_features(), strict=True)
-                   if entity.record.kind == "relic"]
-    after_keys = [key for entity, (key, _) in
-                  zip(projected.scene_records.entities, projected.scene_records.keyed_features(), strict=True)
-                  if entity.record.kind == "relic"]
-    expected_keys = [key for entity, (key, _) in
-                     zip(expected.scene_records.entities, expected.scene_records.keyed_features(), strict=True)
-                     if entity.record.kind == "relic"]
-    assert before_keys == expected_keys
-    assert before_keys[0] != after_keys[0] and before_keys[1] == after_keys[1]

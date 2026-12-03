@@ -58,7 +58,7 @@ Swift 读取 C# 当前的 `autospire-observation-v5`、合法动作 IR 和 `adva
 |---|---|---|
 | A1 | 对已有现行公开帧、目录及回执做 Swift 对照，核对训练字段、可用状态、公开排序、合法动作 IR、决策绑定和共享目录身份。缺证据或坏引用在提交前失败。沿用 [观察回归](../tests/schema/cli-observation.mjs)、[发布回归](../tests/schema/cli-publication.mjs) 和 [目录回归](../tests/schema/cli-catalog.mjs)。 | [swift-001](../issues/swift-001.md) |
 | A2 | 比较有限、有序、无序、可空取消及组合域的前缀、完整序列和原生命令。固定 logits 核对概率，覆盖过期提交、重复请求、自动推进批次、失败后禁止写入及历史可见性。现有 [动作回归](../tests/schema/action-codec.mjs)、[会话回归](../tests/schema/cli-session.mjs)、[策略历史](../tests/schema/cli-history.mjs) 和 [打分回归](../tests/schema/online-policy.mjs) 提供入参与预期。 | [swift-002](../issues/swift-002.md) |
-| A3 | 用通用对象验证字段缺席、空值、零、稳定键、行插入与重排。用 Swift MLX 验证混合字段、稀疏更新、空批次以及掩码占位值的梯度。沿用现有 [结构差分测试](../tests/structure/diff.mjs) 和 [记录嵌入测试](../tests/model/test_record_embedding.py) 的行为。 | [swift-003](../issues/swift-003.md) |
+| A3 | 用通用对象验证字段缺席、空值、零、稳定键、行插入与重排。用 Swift MLX 验证混合字段、稀疏更新、空批次以及掩码占位值的梯度。沿用结构差分和记录嵌入原型的测试行为。 [历史用例位置](../reports/local-experiment-conclusions-20261201.md#通用结构差分原型) | [swift-003](../issues/swift-003.md) |
 | A4 | 在正常消费中冷读现行归档样本，在线与回放的动作前输入及行为记录语义一致。来源、缺块、篡改及不连续回执的反例被检出，胜败及逐幕进度按证据取得。复用 [归档反例](../tests/schema/cli-live-run.mjs) 和 [现有合格局证据](../issues/schema-015.md#原生胜败监督的合格局)。 | [swift-004](../issues/swift-004.md) |
 | A5 | 多通道诊断采集与回放贯通，验证跨局隔离、批次请求归属、局部失败与进程复用。沿用 [批打分回归](../tests/schema/online-policy-batch.mjs)、[采集回归](../tests/schema/online-group.mjs) 和 [进程生命周期回归](../tests/schema/online-worker.mjs)。用少量代表性实局补足 Swift 调用真实 C# 的证据，同次执行采集轨迹与耗时。 | [swift-005](../issues/swift-005.md) |
 | A6 | 从正式 Swift 入口启动 C#、提交至少一个可信实质决策、写出并冷读轨迹。仓库的正式命令和项目验证入口指向 Swift。运行时依赖检查证明该路径可在没有 Node 的环境运行，并记录保留的独立审计入口。 | [swift-006](../issues/swift-006.md) |

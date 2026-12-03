@@ -107,15 +107,12 @@ def _packed_layer(
 
 def packed_stack(
     tokens: mx.array, attention: PackedAttention, parameters: PackedStackParameters,
-    structure: PackedStackStructure, *, normalize: bool = True, fp32_residuals: bool = False,
-    layer_order: Sequence[int] | None = None, compute_dtype: mx.Dtype | None = None,
+    structure: PackedStackStructure, *, compute_dtype: mx.Dtype, normalize: bool = True,
+    layer_order: Sequence[int] | None = None,
     readout: PackedReadout | None = None,
 ) -> mx.array:
     layers, final_norm = parameters
-    if compute_dtype is None:
-        compute_dtype = tokens.dtype
-    if fp32_residuals:
-        tokens = tokens.astype(mx.float32)
+    tokens = tokens.astype(mx.float32)
     order = range(len(layers)) if layer_order is None else layer_order
     for index in order if readout is None else order[:-1]:
         tokens = _packed_layer(tokens, attention, layers[index], structure.heads,
@@ -205,14 +202,14 @@ class PolicyAttention(nn.MultiHeadAttention):
     ) -> mx.array:
         if queries.dtype == mx.float32:
             return super().__call__(queries, keys, values, mask=mask)
-        return self.compute_projected(
+        return self._compute_projected(
             policy_linear(self.query_proj, queries),
             policy_linear(self.key_proj, keys),
             policy_linear(self.value_proj, values),
             mask=mask,
         )
 
-    def compute_projected(
+    def _compute_projected(
         self, queries: mx.array, keys: mx.array, values: mx.array, *, mask: mx.array | None
     ) -> mx.array:
         # Small BF16 query batches use FP32 arithmetic and the same
@@ -222,50 +219,15 @@ class PolicyAttention(nn.MultiHeadAttention):
         v = self._heads(values).astype(mx.float32)
         return self._output(self._explicit_attention(q, k, v, mask), queries.dtype)
 
-    def relation_attention(self, tokens: mx.array, bias: mx.array) -> mx.array:
-        # The fused SDPA backward does not differentiate an additive mask.
-        q = self._heads(self.query_proj(tokens))
-        k = self._heads(self.key_proj(tokens))
-        v = self._heads(self.value_proj(tokens))
-        attended = self._explicit_attention(q, k, v, bias).transpose(0, 2, 1, 3)
-        return self.out_proj(attended.flatten(-2, -1))
-
-
-class MemoryAttention(nn.Module):
-    def __init__(self, width: int, heads: int) -> None:
-        super().__init__()
-        self.query_norm = nn.RMSNorm(width)
-        self.attention = PolicyAttention(width, heads)
-
-    def __call__(self, tokens: mx.array, memory: mx.array) -> mx.array:
-        return tokens + self.attention.compute(policy_norm(self.query_norm, tokens), memory, memory)
-
 
 class TransformerLayer(nn.Module):
-    def __init__(self, width: int, heads: int, hidden: int, *, attends_to_memory: bool) -> None:
+    def __init__(self, width: int, heads: int, hidden: int) -> None:
         super().__init__()
         self.self_norm = nn.RMSNorm(width)
-        self.self_attention = PolicyAttention(width, heads)
-        self.memory_attention = MemoryAttention(width, heads) if attends_to_memory else None
+        self.self_attention = nn.MultiHeadAttention(width, heads)
         self.feed_forward_norm = nn.RMSNorm(width)
         self.feed_forward_in = nn.Linear(width, 2 * hidden)
         self.feed_forward_out = nn.Linear(hidden, width)
-
-    def __call__(
-        self, tokens: mx.array, *, attention_mask: mx.array | None, relation_bias: mx.array | None,
-        memory: mx.array | None,
-    ) -> mx.array:
-        normalized = policy_norm(self.self_norm, tokens)
-        if relation_bias is None:
-            attended = self.self_attention.compute(normalized, normalized, normalized, mask=attention_mask)
-        else:
-            attended = self.self_attention.relation_attention(normalized, relation_bias)
-        tokens = tokens + attended
-        if self.memory_attention is not None and memory is not None:
-            tokens = self.memory_attention(tokens, memory)
-        normalized = policy_norm(self.feed_forward_norm, tokens)
-        activated = _swiglu(policy_linear(self.feed_forward_in, normalized))
-        return tokens + policy_linear(self.feed_forward_out, activated)
 
     def fused_projection(self, dtype: mx.Dtype) -> mx.array:
         attention = self.self_attention
@@ -282,29 +244,10 @@ class TransformerLayer(nn.Module):
 
 
 class TransformerStack(nn.Module):
-    def __init__(
-        self, width: int, heads: int, layers: int, hidden: int, *, causal: bool, attends_to_memory: bool = False,
-    ) -> None:
+    def __init__(self, width: int, heads: int, layers: int, hidden: int) -> None:
         super().__init__()
-        self.blocks = [
-            TransformerLayer(width, heads, hidden, attends_to_memory=attends_to_memory)
-            for _ in range(layers)
-        ]
+        self.blocks = [TransformerLayer(width, heads, hidden) for _ in range(layers)]
         self.final_norm = nn.RMSNorm(width)
-        self.causal = causal
-
-    def __call__(
-        self, tokens: mx.array, *, memory: mx.array | None = None, relation_bias: mx.array | None = None,
-        attention_mask: mx.array | None = None,
-    ) -> mx.array:
-        if self.causal:
-            causal_mask = PolicyAttention.create_additive_causal_mask(tokens.shape[1])
-            attention_mask = causal_mask if attention_mask is None else attention_mask + causal_mask
-        if relation_bias is not None and attention_mask is not None:
-            relation_bias = relation_bias + attention_mask
-        for block in self.blocks:
-            tokens = block(tokens, attention_mask=attention_mask, relation_bias=relation_bias, memory=memory)
-        return policy_norm(self.final_norm, tokens)
 
     def packed(
         self, tokens: mx.array, attention: PackedAttention, projections: Sequence[mx.array], *,
@@ -312,7 +255,7 @@ class TransformerStack(nn.Module):
     ) -> mx.array:
         return packed_stack(
             tokens, attention, self.packed_parameters(projections), self.packed_structure(),
-            fp32_residuals=True, compute_dtype=compute_dtype, readout=readout,
+            compute_dtype=compute_dtype, readout=readout,
         )
 
     def packed_parameters(self, projections: Sequence[mx.array]) -> PackedStackParameters:

@@ -508,7 +508,7 @@ def test_packed_row_split_routes_gradients_across_more_than_eight_scenes() -> No
 
 @pytest.mark.metal
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
-def test_compiled_segmented_recipe_differentiates_each_coefficient(precision: str) -> None:
+def test_compiled_segmented_recipe_matches_weight_gradients_with_fixed_coefficients(precision: str) -> None:
     import mlx.core as mx
 
     from autospire.mlx_model.recipe_embedding import segmented_embedding
@@ -522,18 +522,16 @@ def test_compiled_segmented_recipe_differentiates_each_coefficient(precision: st
     owners = mx.array([1, 1, 1, 2, 2])
     embed = segmented_embedding(dtype)
 
-    def objective(weight: mx.array, coefficient: mx.array) -> mx.array:
-        output = embed(weight, indices, offsets, coefficient)
+    def objective(weight: mx.array) -> mx.array:
+        output = embed(weight, indices, offsets, coefficients)
         return mx.sum(output.astype(mx.float32) * probe)
 
-    def reference(weight: mx.array, coefficient: mx.array) -> mx.array:
+    def reference(weight: mx.array) -> mx.array:
         gathered = weight[indices].astype(dtype).astype(mx.float32)
-        output = mx.zeros((3, 33), dtype=mx.float32).at[owners].add(gathered * coefficient[:, None])
+        output = mx.zeros((3, 33), dtype=mx.float32).at[owners].add(gathered * coefficients[:, None])
         return mx.sum(output.astype(dtype).astype(mx.float32) * probe)
 
-    actual, gradients = mx.compile(mx.value_and_grad(objective, argnums=(0, 1)))(weights, coefficients)
-    expected, expected_gradients = mx.value_and_grad(reference, argnums=(0, 1))(weights, coefficients)
+    actual, gradient = mx.compile(mx.value_and_grad(objective))(weights)
+    expected, expected_gradient = mx.value_and_grad(reference)(weights)
     np.testing.assert_allclose(np.asarray(actual), np.asarray(expected), rtol=1e-6, atol=1e-6)
-    for actual_grad, expected_grad in zip(gradients, expected_gradients, strict=True):
-        np.testing.assert_allclose(np.asarray(actual_grad), np.asarray(expected_grad), rtol=1e-6, atol=1e-6)
-    assert gradients[1][1].item() != 0.0
+    np.testing.assert_allclose(np.asarray(gradient), np.asarray(expected_gradient), rtol=1e-6, atol=1e-6)

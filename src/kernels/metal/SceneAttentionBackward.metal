@@ -1,16 +1,5 @@
     const uint T = uint(q_shape[0]);
     const uint B = uint(offsets_shape[0] - 1);
-#ifndef AUTOSPIRE_SCENE_NO_BIAS
-    const uint P = uint(bias_shape[0]);
-
-    // Compact bias buckets have an unused tail. Initialize it before tile
-    // location can return, using each head's complete launched thread range.
-    if (!KV && !SPARSE) {
-        for (uint pair = uint(bias_offsets[B]) + thread_position_in_grid.x;
-             pair < P; pair += 128 * ((T + 31) / 32 + B))
-            dbias[pair * H + threadgroup_position_in_grid.y] = 0;
-    }
-#endif
 
     uint lid = thread_position_in_threadgroup.x;
     uint lane = lid % 32, sg = lid / 32;
@@ -76,20 +65,9 @@
                 float p = 0, dz = 0;
                 if (qr < length && kr < length) {
                     float z = score.thread_elements()[u] * rsqrt(float(D));
-#ifndef AUTOSPIRE_SCENE_NO_BIAS
-                    uint pair = uint(bias_offsets[seg]) + qr * length + kr;
-                    uint row = pair;
-#ifdef AUTOSPIRE_INDEXED_SCENE_BIAS
-                    row = uint(pair_rows[pair]);
-#endif
-                    z += float(bias[row * H + head]);
-#endif
                     uint qi = (start + qr) * H + head;
                     p = isfinite(lse[qi]) ? exp(z - lse[qi]) : 0;
                     dz = p * (dp.thread_elements()[u] - delta[qi]);
-#ifndef AUTOSPIRE_SCENE_NO_BIAS
-                    if (!KV && !SPARSE) dbias[pair * H + head] = dz;
-#endif
                 }
                 score.thread_elements()[u] = dz;
                 dp.thread_elements()[u] = p;

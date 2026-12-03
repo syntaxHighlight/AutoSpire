@@ -1,9 +1,8 @@
-"""Noncausal segmented read attention and its first-order VJP on MLX Metal.
+"""Single-query packed Scene readout and its first-order VJP on Metal.
 
-Q is [scene, head, query, width], K/V are [total entity, head, width].
+Q is [scene, head, width], K/V are [total entity, head, width].
 All reductions use FP32. Each SIMD group owns a query or an entity/head, so
 backward needs neither atomics nor a scene-by-total-entity score matrix.
-The equations are ordinary softmax attention; no third-party kernel is copied.
 """
 
 from collections.abc import Callable
@@ -39,7 +38,7 @@ _FORWARD = cast(_MetalKernel, mx.fast.metal_kernel(
     output_names=['out', 'lse'], source=r'''
     uint lane = thread_position_in_grid.x;
     uint row = thread_position_in_grid.y;
-    uint scene = row / (H * Q), head = (row / Q) % H;
+    uint scene = row / H, head = row % H;
     uint start = offsets[scene], end = offsets[scene + 1];
     float accum[(D + 31) / 32];
     for (uint t = 0; t < (D + 31) / 32; ++t) accum[t] = 0.0f;
@@ -57,8 +56,8 @@ _FORWARD = cast(_MetalKernel, mx.fast.metal_kernel(
         maximum = next;
     }
     for (uint d = lane; d < D; d += 32)
-        out[row * D + d] = end > start ? accum[d / 32] / denominator : 0.0f;
-    if (lane == 0) lse[row] = end > start ? maximum + log(denominator) : -INFINITY;
+        out[row * D + d] = accum[d / 32] / denominator;
+    if (lane == 0) lse[row] = maximum + log(denominator);
 '''))
 
 _QUERY_BACKWARD = cast(_MetalKernel, mx.fast.metal_kernel(
@@ -67,7 +66,7 @@ _QUERY_BACKWARD = cast(_MetalKernel, mx.fast.metal_kernel(
     output_names=['dq'], source=r'''
     uint lane = thread_position_in_grid.x;
     uint row = thread_position_in_grid.y;
-    uint scene = row / (H * Q), head = (row / Q) % H;
+    uint scene = row / H, head = row % H;
     float delta = 0.0f;
     for (uint d = lane; d < D; d += 32)
         delta += float(cotangent[row * D + d]) * out[row * D + d];
@@ -94,46 +93,42 @@ _ENTITY_BACKWARD = cast(_MetalKernel, mx.fast.metal_kernel(
     output_names=['dk', 'dv'], source=r'''
     uint lane = thread_position_in_grid.x;
     uint item = thread_position_in_grid.y, entity = item / H, head = item % H;
-    // Upper-bound search skips empty segments and excludes unused capacity.
-    // PMA can have thousands of short Action segments, so a linear owner scan
-    // would make this entity/head backward quadratic in the segment count.
+    // Find the first scene whose end offset is greater than this entity.
     uint scene = 0, upper = B;
     while (scene < upper) {
         uint middle = scene + (upper - scene) / 2;
         if (entity >= uint(offsets[middle + 1])) scene = middle + 1;
         else upper = middle;
     }
-    float ak[(D + 31) / 32], av[(D + 31) / 32];
-    for (uint t = 0; t < (D + 31) / 32; ++t) { ak[t] = 0.0f; av[t] = 0.0f; }
-    if (scene < B && entity >= uint(offsets[scene])) {
-        for (uint query = 0; query < Q; ++query) {
-            uint row = (scene * H + head) * Q + query;
-            float dot = 0.0f, dp = 0.0f, delta = 0.0f;
-            for (uint d = lane; d < D; d += 32) {
-                dot += float(q[row * D + d]) * float(k[item * D + d]);
-                dp += float(cotangent[row * D + d]) * float(v[item * D + d]);
-                delta += float(cotangent[row * D + d]) * out[row * D + d];
-            }
-            float probability = exp(simd_sum(dot) * rsqrt(float(D)) - lse[row]);
-            float dz = probability * (simd_sum(dp) - simd_sum(delta)) * rsqrt(float(D));
-            for (uint d = lane; d < D; d += 32) {
-                ak[d / 32] += dz * float(q[row * D + d]);
-                av[d / 32] += probability * float(cotangent[row * D + d]);
-            }
+    if (scene == B) {
+        for (uint d = lane; d < D; d += 32) {
+            dk[item * D + d] = 0;
+            dv[item * D + d] = 0;
         }
+        return;
     }
+    uint row = scene * H + head;
+    float dot = 0.0f, dp = 0.0f, delta = 0.0f;
     for (uint d = lane; d < D; d += 32) {
-        dk[item * D + d] = ak[d / 32]; dv[item * D + d] = av[d / 32];
+        dot += float(q[row * D + d]) * float(k[item * D + d]);
+        dp += float(cotangent[row * D + d]) * float(v[item * D + d]);
+        delta += float(cotangent[row * D + d]) * out[row * D + d];
+    }
+    float probability = exp(simd_sum(dot) * rsqrt(float(D)) - lse[row]);
+    float dz = probability * (simd_sum(dp) - simd_sum(delta)) * rsqrt(float(D));
+    for (uint d = lane; d < D; d += 32) {
+        dk[item * D + d] = dz * float(q[row * D + d]);
+        dv[item * D + d] = probability * float(cotangent[row * D + d]);
     }
 '''))
 
 
 def _segmented_forward(q: mx.array, k: mx.array, v: mx.array,
-               offsets: mx.array) -> tuple[mx.array, mx.array]:
-    batch, heads, queries, width = q.shape
+                       offsets: mx.array) -> _Outputs:
+    batch, heads, width = q.shape
     out, lse = _FORWARD(inputs=[q, k, v, offsets],
-        template=[('H', heads), ('Q', queries), ('D', width)],
-        grid=(32, batch * heads * queries, 1), threadgroup=(32, 1, 1),
+        template=[('H', heads), ('D', width)],
+        grid=(32, batch * heads, 1), threadgroup=(32, 1, 1),
         output_shapes=[q.shape, q.shape[:-1]], output_dtypes=[mx.float32, mx.float32])
     return out, lse
 
@@ -142,28 +137,21 @@ _segmented = cast(_SegmentedFunction, mx.custom_function(_segmented_forward))
 
 
 @_segmented.vjp
-def _segmented_vjp(primals: tuple[mx.array, mx.array, mx.array, mx.array],
-                   cotangents: tuple[mx.array, mx.array],
-                   outputs: tuple[mx.array, mx.array]
-                   ) -> tuple[mx.array, mx.array, mx.array, mx.array]:
+def _segmented_vjp(primals: _Primals, cotangents: _Outputs, outputs: _Outputs) -> _Primals:
     q, k, v, offsets = primals
-    batch, heads, queries, width = q.shape
+    batch, heads, width = q.shape
     inputs = [q, k, v, offsets, *outputs, cotangents[0]]
-    template = [('B', batch), ('H', heads), ('Q', queries), ('D', width)]
+    template = [('H', heads), ('D', width)]
     dq, = _QUERY_BACKWARD(inputs=inputs, template=template,
-        grid=(32, batch * heads * queries, 1), threadgroup=(32, 1, 1),
+        grid=(32, batch * heads, 1), threadgroup=(32, 1, 1),
         output_shapes=[q.shape], output_dtypes=[mx.float32])
-    dk, dv = _ENTITY_BACKWARD(inputs=inputs, template=template,
+    dk, dv = _ENTITY_BACKWARD(inputs=inputs, template=[*template, ('B', batch)],
         grid=(32, k.shape[0] * heads, 1), threadgroup=(32, 1, 1),
         output_shapes=[k.shape, v.shape], output_dtypes=[mx.float32, mx.float32])
     return dq.astype(q.dtype), dk.astype(k.dtype), dv.astype(v.dtype), mx.zeros_like(offsets)
 
 
-def segmented_attention(q: mx.array, k: mx.array, v: mx.array, offsets: mx.array) -> mx.array:
-    """Offsets are validated Host data; empty segments and trailing entities contribute zero."""
-    if (q.ndim != 4 or k.ndim != 3 or k.shape != v.shape
-            or q.shape[1] != k.shape[1] or q.shape[-1] != k.shape[-1]
-            or offsets.shape != (q.shape[0] + 1,)):
-        raise ValueError('segmented Scene attention requires matching Q/K/V and scene offsets')
-    output, _ = _segmented(q, k, v, mx.stop_gradient(offsets))
+def segmented_readout(q: mx.array, k: mx.array, v: mx.array, offsets: mx.array) -> mx.array:
+    """Read one query per nonempty segment with matching Q/K/V head layouts."""
+    output, _ = _segmented(q, k, v, offsets)
     return output.astype(q.dtype)

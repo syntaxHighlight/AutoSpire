@@ -58,13 +58,6 @@
                 float s = -INFINITY;
                 if (qr < length && kr < length) {
                     s = scores[j].thread_elements()[u] * rsqrt(float(D));
-#ifndef AUTOSPIRE_SCENE_NO_BIAS
-                    uint row = uint(bias_offsets[seg]) + qr * length + kr;
-#ifdef AUTOSPIRE_INDEXED_SCENE_BIAS
-                    row = uint(pair_rows[row]);
-#endif
-                    s += float(bias[row * H + head]);
-#endif
                 }
                 scores[j].thread_elements()[u] = s;
                 local_maximum = max(local_maximum, s);

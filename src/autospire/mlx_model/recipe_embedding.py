@@ -75,23 +75,8 @@ _WEIGHT_BACKWARD_SOURCE = _ELEMENT + r'''
     }
 '''
 
-_COEFFICIENT_BACKWARD_SOURCE = r'''
-    uint lane = thread_position_in_grid.x, row = thread_position_in_grid.y;
-    for (uint term = offsets[row]; term < uint(offsets[row + 1]); ++term) {
-        uint index = uint(indices[term]) * WIDTH;
-        float dot = 0.0f;
-        for (uint feature = lane; feature < WIDTH; feature += 32) {
-            float value = float(Compute(weight[index + feature]));
-            dot += value * float(cotangent[row * WIDTH + feature]);
-        }
-        dot = simd_sum(dot);
-        if (lane == 0) grad[term] = dot;
-    }
-'''
-
-
 @cache
-def _kernels() -> tuple[_Kernel, _Kernel, _Kernel]:
+def _kernels() -> tuple[_Kernel, _Kernel]:
     forward = cast(_Kernel, mx.fast.metal_kernel(
         name="recipe_segmented_embedding", input_names=["weight", "indices", "offsets", "coefficients"],
         output_names=["out"], source=_FORWARD_SOURCE,
@@ -101,18 +86,13 @@ def _kernels() -> tuple[_Kernel, _Kernel, _Kernel]:
         input_names=["cotangent", "indices", "offsets", "coefficients"], output_names=["grad"],
         source=_WEIGHT_BACKWARD_SOURCE, atomic_outputs=True,
     ))
-    coefficient_backward = cast(_Kernel, mx.fast.metal_kernel(
-        name="recipe_segmented_embedding_coefficient_backward",
-        input_names=["weight", "cotangent", "indices", "offsets"], output_names=["grad"],
-        source=_COEFFICIENT_BACKWARD_SOURCE,
-    ))
-    return forward, weight_backward, coefficient_backward
+    return forward, weight_backward
 
 
 @cache
 def segmented_embedding(dtype: mx.Dtype) -> _SegmentedEmbedding:
-    """Return the weighted gather and sum for validated, zero-based CSR offsets."""
-    forward, weight_backward, coefficient_backward = _kernels()
+    """Sum gathered weights with fixed recipe coefficients and validated CSR offsets."""
+    forward, weight_backward = _kernels()
     # The unit-weight specialization never reads the coefficient buffer.
     unit = mx.array([], dtype=mx.float32)
 
@@ -134,8 +114,8 @@ def segmented_embedding(dtype: mx.Dtype) -> _SegmentedEmbedding:
     def backward(primals: _Inputs, cotangent: mx.array, _output: mx.array) -> _Inputs:
         weight, indices, offsets, coefficients = primals
         rows, width = cotangent.shape
+        grad_coefficients = None if coefficients is None else mx.zeros_like(coefficients)
         if not indices.size:
-            grad_coefficients = None if coefficients is None else mx.zeros_like(coefficients)
             return mx.zeros_like(weight), mx.zeros_like(indices), mx.zeros_like(offsets), grad_coefficients
         grad_weight, = weight_backward(
             inputs=[cotangent, indices, offsets, unit if coefficients is None else coefficients],
@@ -143,13 +123,6 @@ def segmented_embedding(dtype: mx.Dtype) -> _SegmentedEmbedding:
             grid=(rows * width, 1, 1), threadgroup=(128, 1, 1),
             output_shapes=[weight.shape], output_dtypes=[mx.float32], init_value=0.0,
         )
-        grad_coefficients = None
-        if coefficients is not None:
-            grad_coefficients, = coefficient_backward(
-                inputs=[weight, cotangent, indices, offsets], template=[("WIDTH", width), ("Compute", dtype)],
-                grid=(32, rows, 1), threadgroup=(32, 4, 1),
-                output_shapes=[coefficients.shape], output_dtypes=[mx.float32],
-            )
         return grad_weight.astype(weight.dtype), mx.zeros_like(indices), mx.zeros_like(offsets), grad_coefficients
 
     return operation

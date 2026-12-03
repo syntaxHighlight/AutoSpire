@@ -6,7 +6,6 @@ import math
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import accumulate
 
 import mlx.core as mx
 from mlx import nn
@@ -14,11 +13,7 @@ from mlx import nn
 from kernels.mlx_affine_scan import affine_scan
 
 from .layers import PolicyAttention, pad_tokens, policy_linear, token_count
-from .layers import (
-    feed_forward_width as _feed_forward_width,
-)
-
-_POOLING_ROW_BUDGET = 4_096
+from .layers import feed_forward_width as _feed_forward_width
 
 
 class HistoryMinGRU(nn.Module):
@@ -90,53 +85,6 @@ class RecurrentPrefix:
     steps: Sequence[mx.array]
 
 
-@dataclass(frozen=True, slots=True)
-class HistoryPoolingMetrics:
-    groups: int
-    records: int
-    padded_records: int
-    projected_records: int
-    max_bucket_length: int
-    batch_widths: tuple[int, ...]
-    projection_batches: int
-
-
-type PoolingGroup = tuple[list[int], int]
-
-
-def _pooling_groups(lengths: Sequence[int], dtype: mx.Dtype, strategy: str) -> list[PoolingGroup]:
-    if strategy not in {"baseline", "bucketed"}:
-        raise ValueError("history pooling strategy must be baseline or bucketed")
-    if not lengths:
-        return []
-    if strategy == "baseline":
-        longest = max(lengths)
-        if dtype != mx.bfloat16 or all(length == longest for length in lengths):
-            return [(list(range(len(lengths))), longest)]
-        by_length: defaultdict[int, list[int]] = defaultdict(list)
-        for index, length in enumerate(lengths):
-            by_length[length].append(index)
-        return [(by_length[length], length) for length in sorted(by_length)]
-
-    by_band: defaultdict[int, list[int]] = defaultdict(list)
-    for index, length in enumerate(lengths):
-        by_band[(length - 1).bit_length()].append(index)
-    groups: list[PoolingGroup] = []
-    for band in sorted(by_band):
-        indices: list[int] = []
-        longest = 0
-        for index in by_band[band]:
-            length = lengths[index]
-            if indices and max(longest, length) * (len(indices) + 1) > _POOLING_ROW_BUDGET:
-                groups.append((indices, longest))
-                indices = []
-                longest = 0
-            indices.append(index)
-            longest = max(longest, length)
-        groups.append((indices, longest))
-    return groups
-
-
 def _pooling_mask(counts: Sequence[int], length: int, dtype: mx.Dtype) -> mx.array | None:
     if all(count == length for count in counts):
         return None
@@ -155,95 +103,26 @@ class HistoryEncoder(nn.Module):
         if slots <= 0:
             raise ValueError("history slots must be positive")
         self.width = width
-        self.input_width = width if input_width is None else input_width
         self.output_width = width if output_width is None else output_width
         self.slots = slots
         self.pooling_queries = mx.random.normal((slots, width), scale=1 / math.sqrt(width))
-        self.pooling_attention = PolicyAttention(width, heads, key_input_dims=self.input_width)
+        key_width = width if input_width is None else input_width
+        self.pooling_attention = PolicyAttention(width, heads, key_input_dims=key_width)
         self.pool_in = nn.Linear(slots * width, hidden)
         self.pool_out = nn.Linear(hidden, width)
         self.mingru = HistoryMinGRU(width, layers)
         self.readout = nn.Linear(width, slots * self.output_width)
-
-    def encode_step(self, records: mx.array) -> mx.array:
-        return self.encode_steps((records,))[0]
-
-    def encode_steps(self, steps: Sequence[mx.array], strategy: str = "baseline") -> mx.array:
-        lengths = [token_count(step, self.input_width, f"steps[{i}]") for i, step in enumerate(steps)]
-        if not steps:
-            return mx.zeros((0, self.width))
-        dtype = steps[0].dtype
-        if any(step.dtype != dtype for step in steps):
-            raise ValueError("history records in a batch must share a dtype")
-        groups = _pooling_groups(lengths, dtype, strategy)
-        flat_projection = self._uses_flat_projection(len(steps), dtype, strategy)
-        if flat_projection:
-            outputs = self._pool_projected(steps, lengths, groups)
-        else:
-            outputs = [
-                self.encode_padded_steps(
-                    mx.stack([pad_tokens(steps[i], length) for i in indices]),
-                    [lengths[i] for i in indices],
-                )
-                for indices, length in groups
-            ]
-        if len(outputs) == 1:
-            ordered = outputs[0]
-        else:
-            positions = [0] * len(steps)
-            for position, index in enumerate(i for indices, _ in groups for i in indices):
-                positions[index] = position
-            ordered = mx.concatenate(outputs)[mx.array(positions, dtype=mx.int32)]
-        return self._read_pooled(ordered) if flat_projection else ordered
 
     def encode_padded_steps(self, steps: mx.array, lengths: Sequence[int] | None = None) -> mx.array:
         """Pool already batched records, with optional valid lengths before right padding."""
         mask = None if lengths is None else _pooling_mask(lengths, steps.shape[1], steps.dtype)
         return self._read_pooled(self._pool(steps, mask))
 
-    @staticmethod
-    def _uses_flat_projection(count: int, dtype: mx.Dtype, strategy: str) -> bool:
-        return strategy == "bucketed" and dtype == mx.bfloat16 and count > 1
-
-    def pooling_metrics(self, lengths: Sequence[int], dtype: mx.Dtype, strategy: str) -> HistoryPoolingMetrics:
-        if any(length <= 0 for length in lengths):
-            raise ValueError("history pooling lengths must be positive")
-        groups = _pooling_groups(lengths, dtype, strategy)
-        records = sum(lengths)
-        padded = sum(len(indices) * length for indices, length in groups)
-        flat = self._uses_flat_projection(len(lengths), dtype, strategy)
-        return HistoryPoolingMetrics(
-            len(groups), records, padded, records if flat else padded,
-            max((length for _, length in groups), default=0),
-            tuple(len(indices) for indices, _ in groups), 1 if flat else len(groups),
-        )
-
     def _pool(self, tokens: mx.array, mask: mx.array | None) -> mx.array:
         queries = mx.broadcast_to(
             self.pooling_queries.astype(tokens.dtype)[None], (tokens.shape[0], self.slots, self.width)
         )
         return queries + self.pooling_attention.compute(queries, tokens, tokens, mask=mask)
-
-    def _pool_projected(
-        self, steps: Sequence[mx.array], lengths: Sequence[int], groups: Sequence[PoolingGroup]
-    ) -> list[mx.array]:
-        tokens = mx.concatenate(steps)
-        queries = self.pooling_queries.astype(tokens.dtype)[None]
-        attention = self.pooling_attention
-        q = policy_linear(attention.query_proj, queries)
-        k = policy_linear(attention.key_proj, tokens)
-        v = policy_linear(attention.value_proj, tokens)
-        starts = tuple(accumulate(lengths, initial=0))
-        outputs: list[mx.array] = []
-        for indices, length in groups:
-            # Masked columns may gather any input row. Project only actual
-            # records and reuse row 0 as the padding route.
-            routes = mx.array([
-                list(range(starts[i], starts[i + 1])) + [0] * (length - lengths[i]) for i in indices
-            ], dtype=mx.int32)
-            mask = _pooling_mask([lengths[i] for i in indices], length, tokens.dtype)
-            outputs.append(queries + attention.compute_projected(q, k[routes], v[routes], mask=mask))
-        return outputs
 
     def _read_pooled(self, pooled: mx.array) -> mx.array:
         return policy_linear(self.pool_out, nn.gelu(policy_linear(

@@ -2,8 +2,6 @@ from copy import deepcopy
 
 import pytest
 
-from autospire import observation as projector
-from autospire.actions import BoundActions
 from autospire.identity import canonical_json
 from autospire.json_types import JSONObject
 from autospire.observation import (
@@ -11,12 +9,8 @@ from autospire.observation import (
     absent,
     at,
     known,
-    project_model_observation,
     project_observation,
-    project_sections,
-    validate_model_observation,
 )
-from autospire.publication import Publication
 
 
 def _frame(phase: str, extra: JSONObject | None = None, extensions: JSONObject | None = None) -> JSONObject:
@@ -37,7 +31,7 @@ def _frame(phase: str, extra: JSONObject | None = None, extensions: JSONObject |
     }
 
 
-def test_model_groups_by_structured_facts_but_preserves_selection_routes() -> None:
+def test_canonical_deck_preserves_card_faces_and_selection_routes() -> None:
     frame = _frame("card_select", {
         "player": {
             "hp": 70, "max_hp": 80, "deck": [
@@ -57,65 +51,19 @@ def test_model_groups_by_structured_facts_but_preserves_selection_routes() -> No
             "candidates": [{"ref": "second", "index": 0}, {"ref": "first", "index": 1}],
         },
     })
-    display = project_observation(frame)
-    model = project_observation(frame, model_view=True)
-    display_groups = at(display, "player", "deck", "value", "value", "groups")
-    model_groups = at(model, "player", "deck", "value", "value", "groups")
-    assert isinstance(display_groups, list) and len(display_groups) == 2
-    assert isinstance(model_groups, list) and len(model_groups) == 1
-    assert at(model_groups[0], "count") == 2
-    assert at(model, "scene", "selection", "candidates") == [
+    observation = project_observation(frame)
+    groups = at(observation, "player", "deck", "value", "value", "groups")
+    assert isinstance(groups, list) and [at(group, "count") for group in groups] == [1, 1]
+    assert at(observation, "scene", "selection", "candidates") == [
         {"kind": "reference", "key": "second"}, {"kind": "reference", "key": "first"},
     ]
-    assert isinstance(refs := model["card_refs"], list)
-    assert [(at(row, "key"), at(row, "group"), at(row, "display_position")) for row in refs] == [
-        ("second", 0, known(1)), ("first", 0, known(0)),
+    assert isinstance(refs := observation["card_refs"], list)
+    assert [(at(row, "key"), at(row, "display_position")) for row in refs] == [
+        ("second", known(1)), ("first", known(0)),
     ]
-    assert b"display title" in canonical_json(display)
-    assert b"display title" not in canonical_json(model)
-    validate_model_observation(model)
-    publication = Publication.from_frame(deepcopy(frame))
-    previous_deck = at(model, "player", "deck")
-    assert isinstance(previous_deck, dict)
-    prior = project_sections(publication, BoundActions.bind(publication), model_view=True)
-    reused = project_sections(
-        publication, BoundActions.bind(publication), model_view=True, previous_model_deck=prior.model_deck,
-    )
-    assert reused.player["deck"] is prior.player["deck"]
-    assert reused.canonical() == model
-
-
-def test_model_card_group_keys_match_canonical_json(monkeypatch: pytest.MonkeyPatch) -> None:
-    def card(ref: str, amount: str, upgrade: int) -> JSONObject:
-        stats: list[JSONObject] = [
-            {
-                "namespace": "sts2.dynamic_vars", "field_key": '值😀\x00\u2028"',
-                "native_type": "Test.Decimal", "scope": "instance_base", "source_ref": ref,
-                "availability": "known", "value": amount,
-            },
-            {
-                "namespace": "sts2.dynamic_vars", "field_key": "Available", "native_type": "System.Boolean",
-                "scope": "instance", "source_ref": ref, "availability": "known", "value": "1",
-                "metadata": {"value_kind": "boolean"},
-            },
-        ]
-        return {"ref": ref, "kind": "CARD.BASH", "zone": "deck", "upgrade": upgrade, "stats": stats}
-
-    frame = _frame("game_over", {"victory": True}, {"cards": [
-        card("c1", "0.125", 1), card("c2", "-0.125", 0), card("c3", "-0.1250", 0),
-    ]})
-    optimized = project_observation(frame, model_view=True)
-    group_key = projector._model_card_group_key
-
-    def checked_key(description: JSONObject, views: JSONObject) -> bytes:
-        expected = projector._card_group_key(description, views)
-        assert group_key(description, views) == expected
-        return expected
-
-    monkeypatch.setattr(projector, "_model_card_group_key", checked_key)
-    assert project_observation(frame, model_view=True) == optimized
-    groups = at(optimized, "player", "deck", "value", "value", "groups")
-    assert isinstance(groups, list) and sorted(at(group, "count") for group in groups) == [1, 2]
+    assert {at(row, "group") for row in refs} == {0, 1}
+    rendered = canonical_json(observation)
+    assert b"First display title" in rendered and b"Second display title" in rendered
 
 
 def test_map_cross_checks_query_edges_and_retains_only_public_graph() -> None:
@@ -151,30 +99,6 @@ def test_map_cross_checks_query_edges_and_retains_only_public_graph() -> None:
         project_observation(frame, map_query=query)
 
 
-def test_model_inspections_keep_structured_tips_and_drop_display_markup() -> None:
-    source: JSONObject = {"inspections": known([
-        {"kind": "detail", "subject": {"kind": "scene"}, "content": "display details"},
-        {"kind": "tooltip", "source": "event_option_focus", "complete": True, "tips": [
-            {"kind": "text", "content": "display text"},
-            {"kind": "card", "card": {"definition": known("CARD.BASH"), "face": known("display card"),
-                                     "parameters": {"instance_base": known([{"value_kind": "audit_text"}])}}},
-        ]},
-        {"kind": "detail", "subject": {"kind": "object", "key": "relic"},
-         "content": "display relic", "shop_relic": {"visibility": "visible", "rarity": "Rare"}},
-    ])}
-    result = project_model_observation(source)
-    expected = known([
-        {"kind": "tooltip", "source": "event_option_focus", "complete": True,
-         "tips": [{"kind": "card", "card": {"definition": known("CARD.BASH"), "parameters": {"instance_base": absent()}}}]},
-        {"kind": "detail", "subject": {"kind": "object", "key": "relic"},
-         "shop_relic": {"visibility": "visible", "rarity": "Rare"}},
-    ])
-    assert result == {"inspections": expected}
-    assert project_model_observation(result) is result
-    with pytest.raises(ObservationProjectionError, match="presentation data"):
-        validate_model_observation(source)
-
-
 def test_combat_preserves_visibility_zero_and_private_draw_positions() -> None:
     hidden: JSONObject = {"ref": "hidden", "index": 0, "kind": "MONSTER.HIDDEN", "hp_visibility": "hidden",
                           "hp": None, "max_hp": None, "block": 0, "slot": None,
@@ -195,7 +119,7 @@ def test_combat_preserves_visibility_zero_and_private_draw_positions() -> None:
         ],
         "legal_actions": [{"command": {"cmd": "action", "action": "end_turn", "args": {}}, "parameters": []}],
     })
-    observation = project_observation(frame, model_view=True)
+    observation = project_observation(frame)
     combat = at(observation, "player", "combat", "value")
     assert at(combat, "stars") == {"state": "not_applicable"}
     assert at(combat, "orb_slots") == absent()

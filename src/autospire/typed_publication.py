@@ -947,16 +947,6 @@ _SCENE_ENTITY_BITS = {
 }
 
 
-type EntityProjector = Callable[[Mapping[str, JSONValue], bool], JSONValue]
-
-
-@dataclass(frozen=True, slots=True)
-class ProjectedEntityColumns:
-    block: PublicColumnBlock
-    rows: list[JSONValue]
-    model_keys: dict[tuple[int, str], bytes] = field(default_factory=dict, compare=False)
-
-
 @dataclass(frozen=True, slots=True)
 class _EntityColumnRow(Mapping[str, JSONValue]):
     columns: _SceneEntityColumns
@@ -1008,7 +998,6 @@ class _SceneEntityColumns:
     texts: dict[str, tuple[str, ...]]
     children: dict[str, tuple[Message, ...]]
     block: PublicColumnBlock
-    _projected_rows: dict[tuple[EntityProjector, bool], ProjectedEntityColumns] = field(default_factory=dict, compare=False)
 
     def iter_rows(self) -> Iterator[Mapping[str, JSONValue]]:
         numeric = self.block.numeric
@@ -1018,15 +1007,6 @@ class _SceneEntityColumns:
             present, nulls, empty = map(int, states)
             yield _EntityColumnRow(self, bits, index, present, nulls, empty,
                                    {name: next(items) for name, items in children.items() if present & bits[name]})
-
-    def project(self, projector: EntityProjector, include_parameters: bool) -> ProjectedEntityColumns:
-        """Read model fields from verified columns and share unchanged projections."""
-        key = projector, include_parameters
-        if (cached := self._projected_rows.get(key)) is not None:
-            return cached
-        rows = [projector(row, include_parameters) for row in self.iter_rows()]
-        # The session may publish the same immutable asset for another decision.
-        return self._projected_rows.setdefault(key, ProjectedEntityColumns(self.block, rows))
 
     def rows(self) -> list[JSONValue]:
         bits = _SCENE_ENTITY_BITS[self.family.section]
@@ -1683,10 +1663,6 @@ class TypedDecision:
     def model_card_rows(self) -> Iterator[_CardColumnRow]:
         return chain(self._cards.deck.model_rows, self._cards.current.model_rows) if self._cards is not None else iter(())
 
-    @property
-    def deck_columns_id(self) -> bytes | None:
-        return self._cards.deck.block.identity if self._cards is not None else None
-
     def retained_enemy_bodies(self) -> Iterator[tuple[str, str, str | None]] | None:
         bodies = self._retained_bodies
         if bodies is None:
@@ -1694,21 +1670,6 @@ class TypedDecision:
         return ((ref, kind, None if is_null else slot) for ref, kind, slot, is_null in zip(
             bodies.texts["ref"], bodies.texts["kind"], bodies.texts["slot"], bodies.block.numeric["nulls"], strict=True,
         ))
-
-    def project_entity_rows(
-        self, section: str, projector: EntityProjector, *, include_parameters: bool,
-    ) -> ProjectedEntityColumns | None:
-        columns = self.extensions.entity_columns(section)
-        if columns is not None:
-            return columns.project(projector, include_parameters)
-        return None
-
-    def entity_rows(self, section: str) -> Iterator[Mapping[str, JSONValue]]:
-        if section == "enemies":
-            enemies = self.extensions.enemy_columns
-            return enemies.iter_rows() if enemies is not None else iter(())
-        columns = self.extensions.entity_columns(section)
-        return columns.iter_rows() if columns is not None else iter(())
 
     def has_row_collection(self, section: str) -> bool:
         return self.extensions.has_row_collection(section)
@@ -1772,13 +1733,6 @@ class TypedDecision:
         if act is None or not 1 <= act <= 3:
             raise TypedPublicationError("invalid map act")
         return self._map.projection(act)
-
-    @property
-    def map_column_binding(self) -> tuple[bytes, frozenset[int]] | None:
-        layout = self._map
-        if layout is not None and layout._definition.refs:
-            return layout.identity, layout.visited
-        return None
 
     def diagnostic(self) -> JSONObject:
         prompt = self.extensions.get("prompt")

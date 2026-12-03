@@ -83,10 +83,10 @@ def _frame(compact: bool, *, selection: str | None = None) -> JSONObject:
 def test_columns_preserve_public_scene_and_bound_routes(selection: str | None) -> None:
     publications = [Publication(_frame(compact, selection=selection)) for compact in (False, True)]
     reference, compact = [BoundActions.bind(pub) for pub in publications]
-    for model in (False, True):
-        observations = [project_observation(pub, binding, model_view=model)
-                        for pub, binding in zip(publications, (reference, compact), strict=True)]
-        assert observations[0] == observations[1]
+    reference_observation, compact_observation = (
+        project_observation(pub, binding) for pub, binding in zip(publications, (reference, compact), strict=True)
+    )
+    assert reference_observation == compact_observation
     assert reference.actions == compact.actions
     assert reference.space is not None and compact.space is not None
     actions = [CompleteAction("choose", control="submit", selected=keys) for keys in ((), ("c", "d"), ("d", "c"))]

@@ -2,7 +2,7 @@
 
 | 路径 | 内容 |
 |---|---|
-| [MLX／Metal 内核](src/kernels/) | 自研算子、Metal 源码和数值参考。 [数值检查](tests/kernels/) |
+| [MLX／Metal 内核](src/kernels/) | 配方模型的打包注意力、SwiGLU、RMSNorm、加权分段嵌入及 MinGRU 扫描。 [数值检查](tests/kernels/) |
 | [Python 在线采集与训练](src/autospire/) | [C# 引擎连接](src/autospire/engine/)、[轨迹采集与归档](src/autospire/rollouts/)、[在线训练与离线回放](src/autospire/training/)。 [采集命令](docs/engine.md#在线策略与采集) |
 | [STS2 CLI](vendor/sts2-cli/) | 定制 C# 源码与原生回归检查。 [构建与运行](docs/engine.md) |
 | [场景与动作 schema](specs/scene-action-schema-20261117/schema.md) | [首版训练观察及覆盖结论](issues/schema-017.md)、完整动作、执行回执及在线轨迹定义。 [类型声明](specs/scene-action-schema-20261117/schema.d.ts) · [领域术语](GLOSSARY.md) |
@@ -10,9 +10,7 @@
 
 在线训练统一使用 Python 的 `autospire-model train`，以原生终局和分幕进度做整局 RLOO。模型形状和训练参数分别配置。 [训练与恢复](docs/engine.md#整局-rloo-训练)
 
-在 Apple Silicon 的 Python 环境中安装 MLX、NumPy 和 pytest 后，运行 `PYTHONPATH=src python -m pytest -q tests/kernels`。历史内核检查使用 MLX 0.32.4。
-
-稀疏 attention 和布局参考分别用 `PYTHONPATH=src python tests/kernels/check_sparse_attention.py` 和同命令的 `--metadata-only` 检查。Packed causal attention 读取 MLX 0.32.4 随附的 Steel 头文件。
+在可使用 Metal 的 Apple Silicon 会话中，从仓库根目录运行 `uv run --project . --locked python -m pytest -q tests/kernels`。项目锁定 MLX 0.32.4。
 
 `tests/schema/` 中的 Node 脚本用于原生行为审计和迁移对照。 [场景策略与历史规格](specs/scene-policy-20261120.md)
 

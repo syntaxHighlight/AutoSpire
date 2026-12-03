@@ -176,54 +176,38 @@ def test_native_recipe_prefix_publications_leave_the_complete_action_unsettled()
     asyncio.run(run())
 
 
-@pytest.mark.native_engine
-@pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
-def test_privileged_recipe_attachment_is_opt_in_and_kept_out_of_archive(tmp_path: Path) -> None:
-    async def run() -> None:
-        path = tmp_path / "critic.public.pb"
-        async with _recipe_engine(critic_inputs=True) as (engine, vocabulary):
-            opening = await engine.start_recipe_run("RECIPE-ONLY-WIRE", native_archive=path)
-            envelope = wire.PublicReply.from_binary(opening.payload)
-            assert isinstance(opening.body, RecipeWireReply)
-            decision, = opening.body.bind(vocabulary)
-            critic = envelope.critic_inputs
-            assert critic is not None
-            assert critic.revision == decision.revision
-            assert critic.normal_definition_index >= 4097
-            assert critic.elite_definition_index >= 4097
-            assert critic.draw_order is None and critic.enemy_moves is None
-            assert engine.critic_move_count > 0 and engine.critic_move_vocabulary_id is not None
-            assert opening.body.bind_critic_inputs(
-                vocabulary, decision, requested=True, move_count=engine.critic_move_count,
-            ) is not None
-            queried = await engine.send_reply({"cmd": "get_state"})
-            assert wire.PublicReply.from_binary(queried.payload).critic_inputs == critic
-            sealed = await engine.seal_public_archive()
-            noop = await engine.send_reply({"cmd": "advance", "revision": decision.revision, "max_steps": 1})
-            assert wire.PublicReply.from_binary(noop.payload).critic_inputs is None
+async def _assert_opening_archive(
+    engine: EngineSession, vocabulary: RecipeVocabulary, path: Path, revision: str, critic: wire.CriticInputs | None,
+) -> None:
+    if critic is not None:
+        assert critic.revision == revision
+        assert critic.normal_definition_index >= 4097
+        assert critic.elite_definition_index >= 4097
+        assert critic.draw_order is None and critic.enemy_moves is None
+        assert engine.critic_move_count > 0 and engine.critic_move_vocabulary_id is not None
+    queried = await engine.send_reply({"cmd": "get_state"})
+    assert wire.PublicReply.from_binary(queried.payload).critic_inputs == critic
+    sealed = await engine.seal_public_archive()
+    noop = await engine.send_reply({"cmd": "advance", "revision": revision, "max_steps": 1})
+    assert wire.PublicReply.from_binary(noop.payload).critic_inputs is None
 
-        byte_count, frame_count, digest = (sealed[name] for name in ("byte_count", "frame_count", "prefix_sha256"))
-        assert isinstance(byte_count, int) and isinstance(frame_count, int) and isinstance(digest, str)
-        (exact, archived_recipe, _), = iter_native_archive_packets(
-            path, byte_count=byte_count, frame_count=frame_count, prefix_sha256=digest,
-        )
-        assert exact.revision == decision.revision
-        assert archived_recipe is not None
-        assert archived_recipe.bind(vocabulary)[0].revision == decision.revision
-
-        async with _recipe_engine() as (engine, _):
-            opening = await engine.start_recipe_run("RECIPE-ONLY-WIRE")
-            assert wire.PublicReply.from_binary(opening.payload).critic_inputs is None
-
-    asyncio.run(run())
+    byte_count, frame_count, digest = (sealed[name] for name in ("byte_count", "frame_count", "prefix_sha256"))
+    assert isinstance(byte_count, int) and isinstance(frame_count, int) and isinstance(digest, str)
+    (exact, archived_recipe, _), = iter_native_archive_packets(
+        path, byte_count=byte_count, frame_count=frame_count, prefix_sha256=digest,
+    )
+    assert exact.revision == revision
+    assert archived_recipe is not None
+    assert archived_recipe.bind(vocabulary)[0].revision == revision
 
 
 @pytest.mark.native_engine
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
-def test_critic_previews_preserve_same_seed_public_combat_prefix() -> None:
+def test_opt_in_critic_previews_stay_out_of_archive_and_preserve_public_combat_prefix(tmp_path: Path) -> None:
     async def play(enabled: bool) -> list[wire.RecipeReply]:
         async with _recipe_engine(critic_inputs=enabled) as (engine, vocabulary):
-            reply = await engine.start_recipe_run("RECIPE-ONLY-WIRE")
+            archive = tmp_path / ("critic-on.public.pb" if enabled else "critic-off.public.pb")
+            reply: EngineReply = await engine.start_recipe_run("RECIPE-ONLY-WIRE", native_archive=archive)
             frames: list[wire.RecipeReply] = []
             revisions: dict[str, str] = {}
 
@@ -255,6 +239,9 @@ def test_critic_previews_preserve_same_seed_public_combat_prefix() -> None:
                 critic = reply.body.bind_critic_inputs(
                     vocabulary, decision, requested=enabled, move_count=engine.critic_move_count,
                 )
+                if previous is None:
+                    assert (critic is not None) == enabled
+                    await _assert_opening_archive(engine, vocabulary, archive, decision.revision, message.critic_inputs)
                 saw_draw |= critic is not None and critic.draw_order is not None
                 if turns == 2:
                     break

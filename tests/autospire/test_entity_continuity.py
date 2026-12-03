@@ -1,174 +1,68 @@
+from struct import pack
+
 import pytest
 
-from autospire.actions import ActionRoot, ActionSpace, CompleteAction
-from autospire.history import (
-    ActionSubmission,
-    DecisionRef,
-    DecisionSnapshot,
-    PolicyHistory,
-    SessionResult,
-    SessionStatus,
-)
-from autospire.json_types import JSONObject, JSONValue
-from autospire.mlx_model.inputs import EntityAddress, EntityRecord, SceneRecords, known
-from autospire.mlx_model.transitions import (
-    CollectionChange,
-    CombatLabelCoverage,
-    DifferenceSymbol,
-    EntityChange,
-    PolicyTrainingStep,
-    prepare_settled_history,
-    transition_records,
-)
-from autospire.publication import ArchiveContinuity, ExecutionEvidence, NativeProgress
+from autospire import public_decision_pb as wire
+from autospire.recipe_wire import RecipeWireReply
+from autospire.recipes import RecipeVocabulary
+from autospire.rollouts.recipe_collection import _Ledger
 
 
-def _observation(
-    *, enemies: list[JSONObject] | None = None, hand: list[JSONObject] | None = None,
-    play: list[JSONObject] | None = None,
-) -> JSONObject:
-    return {
-        "player": {"combat": known({"hand": known([*(hand or ())]), "play": known([*(play or ())])})},
-        "scene": {"type": "combat", "battle": known({"enemies": known([*(enemies or ())])})},
-    }
-
-
-def _battle(*enemies: JSONObject) -> SceneRecords:
-    return SceneRecords.from_observation(_observation(enemies=list(enemies)))
-
-
-def _enemy(key: str, hp: JSONValue, block: int = 0) -> JSONObject:
-    return {
-        "key": key, "definition": known("MONSTER.A"), "hp": hp, "block": known(block),
-        "max_hp": known(20), "powers": known([]),
-    }
-
-
-def _card(key: str, amount: JSONValue, *, cost_kind: str = "fixed", can_play: bool = True) -> JSONObject:
-    return {
-        "key": key, "description": {
-            "definition": known("CARD.A"), "cost": {"kind": known(cost_kind), "amount": amount},
-            "can_play": known(can_play),
-        },
-    }
-
-
-def test_reordered_enemies_use_proven_pairs_and_removals_for_targets() -> None:
-    before = _battle(
-        _enemy("prior-0", known(6)), _enemy("prior-1", known(18)),
-        _enemy("prior-2", known(2)), _enemy("same-alias", known(10)),
+def _successor(
+    revision: str, indices: tuple[int, ...], commands: int, continuity: wire.RecipeContinuity | None = None,
+    *, completed: bool | None = None,
+) -> wire.RecipeSuccessor:
+    rows = len(indices)
+    return wire.RecipeSuccessor(
+        recipes=wire.DecisionRecipes(
+            revision=revision, vocabulary_id="catalog",
+            entities=wire.RecipeRows(
+                row_count=rows, offsets_u32=pack(f"<{rows + 1}I", *range(rows + 1)),
+                indices_u32=pack(f"<{rows}I", *indices),
+            ),
+            routes=wire.RecipeRouteDomain(actions=[
+                wire.RecipeActionRoute(operation="end_turn" if i == 0 else "leave", command_ordinal=i)
+                for i in range(commands)
+            ]),
+        ),
+        completed=completed,
+        entity_continuity=continuity,
     )
-    after = _battle(
-        _enemy("after-0", known(12), 2), _enemy("after-1", {"state": "unknown"}, 4),
-        _enemy("same-alias", known(10)),
+
+
+@pytest.mark.parametrize("keep_proof", [True, False])
+def test_settled_recipe_targets_follow_continuity_through_forced_steps(keep_proof: bool) -> None:
+    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="catalog"), 10)
+    initial = _successor("before", (0, 1, 2, 3), 2)
+    opening, = RecipeWireReply.read(wire.RecipeReply(successors=[initial])).bind(vocabulary)
+    ledger = _Ledger(opening, archive=False)
+    first = wire.RecipeContinuity(
+        from_revision="before", to_revision="middle",
+        pairs=[wire.EntityContinuation(before=0, after=1), wire.EntityContinuation(before=1, after=0)],
+        removed_rows=[2],
     )
-    proof = ArchiveContinuity(enemy_pairs=((0, 1), (1, 0)), removed_enemies=(2,))
-    result = transition_records(before, after, proof)
-    first, second, removed, unproven = (EntityAddress("enemies", i) for i in range(4))
-    assert result.labels == {
-        first: EntityRecord("enemy", {
-            "definition": known("MONSTER.A"), "block": known(4), "max_hp": known(20), "powers": {"state": "known"},
-        }),
-        second: EntityRecord("enemy", {
-            "definition": known("MONSTER.A"), "hp": known(12), "block": known(2), "max_hp": known(20),
-            "powers": {"state": "known"},
-        }),
-        removed: DifferenceSymbol.DELETE,
-    }
-    assert unproven not in result.labels
-    assert len(result.changes) == 1
-    assert isinstance(result.changes[0], CollectionChange)
-    assert result.changes[0].collection == "enemies"
-    assert transition_records(before, after).labels == {}
-
-    covered = transition_records(
-        before, after, proof, combat_coverage=CombatLabelCoverage(fields={second: frozenset({"hp"})}),
+    second = wire.RecipeContinuity(
+        from_revision="middle", to_revision="after",
+        pairs=[wire.EntityContinuation(before=1, after=1)], removed_rows=[0],
     )
-    assert set(covered.labels) == {second, removed}
-    target = covered.labels[second]
-    assert isinstance(target, EntityRecord) and target.fields["block"] == known(0)
+    reply = RecipeWireReply.read(wire.RecipeReply(
+        kind=wire.RecipeReply.Kind.ACTION_ADVANCE, start_revision="middle", stop="external",
+        successors=[_successor("middle", (4, 5), 1, first),
+                    _successor("after", (6, 7, 3), 2, second if keep_proof else None, completed=True)],
+    ))
+    (middle, before), (after, continuation) = reply.bind_with_continuity(vocabulary, opening)
+    ledger.commit(middle, reply.successors[0], before, (1, None, -0.3), 0, None)
+    assert not ledger.steps
+    ledger.commit(after, reply.successors[1], continuation, None, 1, 0)
 
-
-def test_history_uses_entity_edits_when_all_prior_enemies_are_accounted_for() -> None:
-    before = _battle(_enemy("prior-0", known(6)), _enemy("prior-1", known(10)))
-    after = _battle(_enemy("after-0", known(4)), _enemy("after-1", known(12)))
-    proof = ArchiveContinuity(enemy_pairs=((1, 0),), removed_enemies=(0,))
-    edits = transition_records(before, after, proof).changes
-    assert [(edit.kind, edit.address.index) for edit in edits if isinstance(edit, EntityChange)] == [
-        ("difference.remove", 0), ("difference.replace", 1), ("difference.add", 1),
-    ]
-    assert len(edits) == 3
-
-    sparse = transition_records(before, after, ArchiveContinuity(enemy_pairs=((1, 0),)))
-    assert len(sparse.changes) == 1 and isinstance(sparse.changes[0], CollectionChange)
-
-
-def test_settled_history_retains_pairs_and_removals_through_forced_steps() -> None:
-    action = CompleteAction("end_turn")
-    alternate = CompleteAction("use", source="card")
-    choice = ActionSpace([ActionRoot(action=action), ActionRoot(action=alternate)])
-    forced = ActionSpace([ActionRoot(action=action)])
-    snapshots = [
-        DecisionSnapshot(
-            DecisionRef("run", index), f"native-{index}", "catalog", "publication",
-            _observation(enemies=enemies, hand=[_card("card", known(1))]),
-            forced if index == 1 else choice, card_ref_scope="combat_decision_v1",
-        ) for index, enemies in enumerate((
-            [_enemy("a", known(6)), _enemy("b", known(10)), _enemy("c", known(5))],
-            [_enemy("b2", known(8)), _enemy("a2", known(5))],
-            [_enemy("a3", known(3)), _enemy("new", known(12))],
-        ))
-    ]
-    start, middle, after = snapshots
-    proofs = (
-        ArchiveContinuity(hand_pairs=((0, 0),), enemy_pairs=((0, 1), (1, 0)), removed_enemies=(2,)),
-        ArchiveContinuity(hand_pairs=((0, 0),), enemy_pairs=((1, 0),), removed_enemies=(0,)),
-    )
-    ledger = PolicyHistory(start)
-    for previous, later, proof in zip((start, middle), (middle, after), proofs, strict=True):
-        substantive = previous is start
-        ledger.apply(SessionResult(
-            ActionSubmission(previous.ref, f"request-{previous.ref.revision}", action), SessionStatus.ADVANCED,
-            previous_native_revision=previous.native_revision, next=later, substantive=substantive,
-            automatic=not substantive, evidence=ExecutionEvidence(NativeProgress(), continuity=proof),
-        ))
-    entry, = ledger.settled
-    before_scene = SceneRecords.from_observation(entry.observation)
-    after_scene = SceneRecords.from_observation(entry.next_observation)
-    step = PolicyTrainingStep.from_transition(before_scene, after_scene, entry.action_space, entry.action, entry.continuity)
-    changes = [token.components[0].record.kind for token in step.history_tokens[len(step.action_tokens):]]
-    assert changes == ["difference.replace", "difference.remove", "difference.remove", "difference.add"]
-    assert step.targets[EntityAddress("enemies", 0)].components[0].record.fields["hp"] == known(3)
-    for position in (1, 2):
-        assert step.targets[EntityAddress("enemies", position)].components[0].record.fields["symbol"] == "DELETE"
-
-
-@pytest.mark.parametrize("zone", ["hand", "play"])
-def test_card_cost_uses_the_shared_entity_target_at_the_prior_row(zone: str) -> None:
-    old = _card("old", known(1))
-    replacement = _card("new", known(0), can_play=False)
-    before = SceneRecords.from_observation(_observation(**{zone: [old]}))
-    after = SceneRecords.from_observation(_observation(**{zone: [_card("unpaired", known(2)), replacement]}))
-    proof = ArchiveContinuity(hand_pairs=((0, 1),)) if zone == "hand" else ArchiveContinuity(play_pairs=((0, 1),))
-    action = CompleteAction("end_turn")
-    space = ActionSpace([ActionRoot(action=action)])
-    settled = prepare_settled_history(before, after, space, action, proof)
-    step = PolicyTrainingStep.from_transition(before, after, space, action, proof, settled=settled)
-    assert step.history_tokens == settled.history
-    assert [token.components[0].record.kind for token in settled.history[len(settled.action):]] == [
-        "difference.replace", "difference.add",
-    ]
-    location = settled.history[-1].components[0].record
-    assert location.fields == ({"collection": "play", "position": 0} if zone == "play" else {"collection": "hand"})
-    assert step.targets.keys() == {EntityAddress(zone, 0)}
-    target = step.targets[EntityAddress(zone, 0)].components[0].record
-    assert target == EntityRecord("card", {
-        "zone": zone, "description": {
-            "definition": known("CARD.A"), "cost": {"kind": known("fixed"), "amount": known(0)},
-            "can_play": known(True),
-        },
-    })
-    assert not PolicyTrainingStep.from_transition(before, after, space, action).targets
-    unknown_card = _card("new", {"state": "unknown"}, cost_kind="x")
-    unknown = SceneRecords.from_observation(_observation(**{zone: [_card("unpaired", known(1)), unknown_card]}))
-    assert not PolicyTrainingStep.from_transition(before, unknown, space, action, proof).targets
+    step, = ledger.steps
+    assert step.decision is opening and step.after is after
+    assert step.targets.after is after.entities
+    if keep_proof:
+        assert step.targets.before_rows == (0,)
+        assert step.targets.target_rows == (1,)
+        assert step.targets.removed_rows == (2, 1)
+        part, = step.targets.sparse_after.parts
+        assert part.indices.tolist() == [7]
+    else:
+        assert not step.targets.before_rows and not step.targets.target_rows and not step.targets.removed_rows

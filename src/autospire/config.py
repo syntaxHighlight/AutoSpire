@@ -14,7 +14,6 @@ from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng_mode
 
 type Precision = Literal["float32", "bfloat16"]
-type FieldProjection = Literal["dense", "gather"]
 type EmbeddingNormalization = Literal["none", "rmsnorm"]
 
 RECIPE_MODEL_ARCHITECTURE = "recipe-swiglu-rmsnorm-mingru-action-slots-v2"
@@ -139,7 +138,6 @@ class ModelConfig:
     history_layers: int
     scene_schedule: str
     precision: Precision = "float32"
-    field_projection: FieldProjection = "dense"
     feed_forward_width: int | None = None
     critic: CriticConfig | None = None
     embedding_width: int | None = None
@@ -166,15 +164,12 @@ class ModelConfig:
         width, heads = integer(fields, "width"), integer(fields, "heads")
         history_slots = integer(fields, "historySlots")
         precision = string(fields, "precision", "float32")
-        field_projection = string(fields, "fieldProjection", "dense")
         if width % heads or width * max(6, history_slots) > 2**31 - 1:
             raise ValueError("Invalid model width or number of attention heads")
         if precision not in ("float32", "bfloat16"):
             raise ValueError("Unsupported model precision")
         if precision == "bfloat16" and width // heads not in range(8, 65, 8):
             raise ValueError("BF16 attention requires a head width in 8, 16, …, 64")
-        if field_projection not in ("dense", "gather"):
-            raise ValueError("fieldProjection must be dense or gather")
         history_width = _optional_integer(fields, "historyWidth")
         history_heads = _optional_integer(fields, "historyHeads")
         if ((history_width or width) % (history_heads or heads)
@@ -190,7 +185,7 @@ class ModelConfig:
         critic = fields.get("critic")
         return cls(
             width, heads, history_slots, integer(fields, "historyLayers"), f"{actor} | {successor}",
-            precision, field_projection,
+            precision,
             feed_forward_width=_optional_integer(fields, "feedForwardWidth"),
             critic=CriticConfig.from_json(json_object(critic, "critic")) if critic is not None else None,
             embedding_width=_optional_integer(fields, "embeddingWidth"),
@@ -205,8 +200,6 @@ class ModelConfig:
             "historyLayers": self.history_layers, "sceneLayers": f"{self.actor_scene_layers} | {self.successor_scene_layers}",
             "precision": self.precision,
         }
-        if self.field_projection != "dense":
-            result["fieldProjection"] = self.field_projection
         optional = {
             "feedForwardWidth": self.feed_forward_width,
             "embeddingWidth": self.embedding_width, "embeddingPrecision": self.embedding_precision,
@@ -223,18 +216,9 @@ class ModelConfig:
 
 _EXECUTION_OPTIONS = frozenset({
     "rounds", "rolloutConcurrency", "rolloutBatchWaitMilliseconds",
-    # Execution-only keys include retired settings to preserve experiment identities.
-    "rolloutBatchSize", "onlinePreparationBudgetMiB", "trajectoryPreparationBudgetMiB", "trajectoryMemoryBudgetMiB",
-    "rolloutBatchWorkLimit", "rolloutProjectionConcurrency", "onlinePreparationConcurrency",
-    "onlineMaximumInFlight", "onlineHistoryCacheMiB", "hostColumnCacheMiB",
-    "trajectoryPreparationConcurrency", "episodePreparationCacheEntries",
-    "multiEpisodeDeviceBatches", "adaptiveRollout", "deviceBatchBudget", "profileDeviceMemory",
-    "decisionsPerGradientBlock", "mlxCacheLimitMiB", "mlxMemoryLimitMiB", "trainingMemoryBudgetMiB",
-    "behaviorLogProbabilityTolerance", "compileHistoryAdjoint",
-    "sceneExecution", "scenePhysicalBudget", "numericCompileCacheEntries", "hostPreparationBackend",
-    "prefetchTrainingBatches", "compactSceneRelationBias",
-    # Retired Python execution option; existing experiments retain their identities.
-    "preparedEvidenceBudgetMiB",
+    "rolloutBatchSize", "rolloutBatchWorkLimit", "onlineMaximumInFlight",
+    "adaptiveRollout", "profileDeviceMemory", "mlxCacheLimitMiB",
+    "trainingMemoryBudgetMiB", "behaviorLogProbabilityTolerance",
 })
 
 _TRAINING_IDENTITY_DEFAULTS: JSONObject = {

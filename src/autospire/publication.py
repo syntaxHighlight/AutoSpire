@@ -6,7 +6,7 @@ import re
 from collections import ChainMap
 from collections.abc import Callable, Iterator, Mapping
 from copy import copy
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
@@ -16,7 +16,6 @@ if TYPE_CHECKING:
     from autospire.engine.card_parameters import CardParameter
 
     from .combat_action_ir import CombatDomain
-    from .mlx_model.inputs import SceneRecords
     from .typed_publication import (
         CrystalColumns,
         PublicColumnBlock,
@@ -107,12 +106,6 @@ class Publication:
     power_values_source: str | None = field(init=False)
     collection_issues: tuple[str, ...] = field(init=False)
 
-    def bind_public_scene(self, scene: SceneRecords) -> SceneRecords:
-        if self._typed is None:
-            return scene
-        blocks = self._typed.retained_public_columns
-        return replace(scene, public_columns=blocks) if blocks else scene
-
     schema = "autospire-observation-v5"
     action_ir_schema = "autospire-action-ir-v2"
 
@@ -191,10 +184,6 @@ class Publication:
     def is_typed(self) -> bool:
         return self._typed is not None
 
-    @property
-    def map_column_binding(self) -> tuple[bytes, frozenset[int]] | None:
-        return self._typed.map_column_binding if self._typed is not None else None
-
     def diagnostic(self) -> JSONObject:
         if self._typed is not None:
             return self._typed.diagnostic()
@@ -202,10 +191,6 @@ class Publication:
 
     def typed_card_parameters(self) -> dict[str, tuple[CardParameter, ...]] | None:
         return self._typed.card_parameters() if self._typed is not None else None
-
-    @property
-    def deck_columns_id(self) -> bytes | None:
-        return self._typed.deck_columns_id if self._typed is not None else None
 
     def typed_retained_enemy_bodies(self) -> Iterator[tuple[str, str, str | None]] | None:
         return self._typed.retained_enemy_bodies() if self._typed is not None else None
@@ -404,19 +389,6 @@ def _continuity_pairs(receipt: JSONObject, name: str) -> _RowPairs:
     return tuple(sorted(pairs))
 
 
-def _projected_value(value: JSONValue) -> JSONValue:
-    return get(value, "value") if get(value, "state") == "known" else None
-
-
-def _projected_rows(record: JSONValue, name: str) -> int:
-    rows = as_rows(_projected_value(get(record, name)))
-    return len(rows) if rows is not None else 0
-
-
-def _join_pairs(before: _RowPairs, after: dict[int, int]) -> _RowPairs:
-    return tuple((source, after[middle]) for source, middle in before if middle in after)
-
-
 @dataclass(frozen=True, slots=True)
 class ArchiveContinuity:
     """Partial correspondences of continuously observable rows within a command or settled step."""
@@ -439,45 +411,6 @@ class ArchiveContinuity:
         if len(unique_removals) != len(removed) or any(source in unique_removals for source, _ in enemies):
             raise PublicationError("Duplicate or contradictory enemy removal in entity continuity")
         return cls(_continuity_pairs(receipt, "hand"), _continuity_pairs(receipt, "play"), enemies, removed)
-
-    def to_receipt(self, before_revision: str, after_revision: str) -> JSONObject:
-        value: JSONObject = {"from_revision": before_revision, "to_revision": after_revision}
-        for name, pairs in (("hand", self.hand_pairs), ("play", self.play_pairs), ("enemies", self.enemy_pairs)):
-            if pairs:
-                value[name] = [{"before": before, "after": after} for before, after in pairs]
-        if self.removed_enemies:
-            value["removed_enemies"] = list(self.removed_enemies)
-        return value
-
-    def validate_rows(self, before: JSONObject, after: JSONObject) -> None:
-        if self.hand_pairs or self.play_pairs:
-            old_combat = _projected_value(get(before.get("player"), "combat"))
-            new_combat = _projected_value(get(after.get("player"), "combat"))
-            for name, pairs in (("hand", self.hand_pairs), ("play", self.play_pairs)):
-                if pairs:
-                    self._validate_pairs(pairs, _projected_rows(old_combat, name), _projected_rows(new_combat, name))
-        if self.enemy_pairs or self.removed_enemies:
-            old_battle = _projected_value(get(before.get("scene"), "battle"))
-            new_battle = _projected_value(get(after.get("scene"), "battle"))
-            old_count, new_count = _projected_rows(old_battle, "enemies"), _projected_rows(new_battle, "enemies")
-            self._validate_pairs(self.enemy_pairs, old_count, new_count)
-            if any(not 0 <= source < old_count for source in self.removed_enemies):
-                raise PublicationError("Entity continuity removal is outside the published rows")
-
-    @staticmethod
-    def _validate_pairs(pairs: _RowPairs, old_count: int, new_count: int) -> None:
-        if any(not (0 <= source < old_count and 0 <= target < new_count) for source, target in pairs):
-            raise PublicationError("Entity continuity pair is outside the published rows")
-
-    def joined(self, after: ArchiveContinuity) -> ArchiveContinuity:
-        removed = set(after.removed_enemies)
-        current_removals = tuple(source for source, middle in self.enemy_pairs if middle in removed)
-        return ArchiveContinuity(
-            _join_pairs(self.hand_pairs, dict(after.hand_pairs)),
-            _join_pairs(self.play_pairs, dict(after.play_pairs)),
-            _join_pairs(self.enemy_pairs, dict(after.enemy_pairs)),
-            tuple(sorted(self.removed_enemies + current_removals)),
-        )
 
 
 @dataclass(frozen=True, slots=True)

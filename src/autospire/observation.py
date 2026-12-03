@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from dataclasses import field as dataclass_field
 from enum import Enum, auto
-from hashlib import sha256
 from math import isfinite
 from typing import TYPE_CHECKING
 
@@ -22,20 +19,13 @@ from autospire.engine.card_parameters import (
 )
 
 from .identity import canonical_json, content_id
-from .json_types import JSONObject, JSONValue
-from .structural_diff import utf16_key
+from .json_types import JSONObject, JSONValue, utf16_key
 from .typed_publication import MAP_ANCIENT_ICONS
 
 if TYPE_CHECKING:
     from .actions import BoundActions
-    from .mlx_model.inputs import SceneRecords
     from .publication import Publication
-    from .typed_publication import (
-        CrystalColumns,
-        EntityProjector,
-        ProjectedEntityColumns,
-        TypedDecision,
-    )
+    from .typed_publication import CrystalColumns
 
 
 class _Missing(Enum):
@@ -45,8 +35,6 @@ class _Missing(Enum):
 MISSING = _Missing.value
 type Field = JSONValue | _Missing
 
-MODEL_OBSERVATION_SCHEMA = "scene-action-model-v1"
-_DISPLAYS = {"content", "description_key", "display_text", "face", "instruction", "title"}
 _NO_CANONICAL_PARAMETERS: Mapping[str, JSONValue] = {}
 
 
@@ -284,98 +272,6 @@ def _face(title: Field, description: Field = MISSING, notes: JSONObject | None =
     return absent() if all(item == absent() for item in cells.values()) else known(_inline(cells))
 
 
-def _project(value: JSONValue) -> Field:
-    if isinstance(value, list):
-        result: list[JSONValue] | None = None
-        for index, row in enumerate(value):
-            cleaned = _project(row)
-            if cleaned is not row and result is None:
-                result = value[:index]
-            if result is not None and cleaned is not MISSING:
-                result.append(cleaned)
-        return value if result is None else result
-    if not isinstance(value, dict):
-        return value
-    if value.get("kind") == "text" or value.get("value_kind") == "audit_text":
-        return MISSING
-    copy: JSONObject | None = None
-    for key, row in value.items():
-        cleaned = MISSING if key in _DISPLAYS or (
-            key == "before" and isinstance(row, dict) and row.keys() == {"face"}
-        ) else _project(row)
-        if cleaned is row:
-            continue
-        if copy is None:
-            copy = value.copy()
-        if cleaned is MISSING:
-            del copy[key]
-        else:
-            copy[key] = cleaned
-    projected = value if copy is None else copy
-    original_value = value.get("value")
-    if isinstance(original_value, list) and original_value and projected.get("value") == [] and value.get("state") == "known":
-        return absent()
-    tips = projected.get("tips")
-    if isinstance(tips, dict) and tips.get("state") == "known" and tips.get("value") == []:
-        return {**projected, "tips": absent()}
-    return projected
-
-
-def project_structured(source: JSONValue) -> JSONValue | None:
-    result = _project(source)
-    return None if result is MISSING else result
-
-
-def project_disclosures(source: Sequence[JSONValue]) -> list[JSONValue]:
-    result: list[JSONValue] = []
-    for disclosure in source:
-        kind = at(disclosure, "kind")
-        if kind == "dialogue" and not isinstance(at(disclosure, "source"), str):
-            continue
-        if kind == "notice" and at(disclosure, "event_page") is MISSING:
-            continue
-        projected = _project(disclosure)
-        if projected is not MISSING:
-            result.append(projected)
-    return result
-
-
-def _keep_inspection(value: JSONValue) -> bool:
-    match at(value, "kind"):
-        case "detail":
-            return at(value, "shop_relic") is not MISSING
-        case "tooltip":
-            return bool(_array(at(value, "tips")))
-        case "help" | "notice" | "confirmation" | "availability":
-            return False
-        case _:
-            return True
-
-
-def project_model_observation(observation: JSONObject) -> JSONObject:
-    projected = _project(observation)
-    if not isinstance(projected, dict):
-        return observation
-    wrapper = _object(at(projected, "inspections"))
-    inspections = _model_inspections(wrapper)
-    return projected if inspections is wrapper else {**projected, "inspections": inspections}
-
-
-def _model_inspections(wrapper: JSONObject) -> JSONObject:
-    rows = wrapper.get("value")
-    if not isinstance(rows, list):
-        return wrapper
-    inspected = [row for row in rows if _keep_inspection(row)]
-    if inspected and len(inspected) == len(rows) and wrapper.keys() == {"state", "value"} and wrapper["state"] == "known":
-        return wrapper
-    return known(inspected) if inspected else absent()
-
-
-def validate_model_observation(observation: JSONObject) -> None:
-    if project_model_observation(observation) is not observation:
-        raise ObservationProjectionError("observation contains presentation data")
-
-
 def _card_group_key(description: JSONObject, views: JSONObject) -> bytes:
     def rewrite(value: JSONValue) -> JSONValue:
         if isinstance(value, list):
@@ -394,23 +290,6 @@ def _card_group_key(description: JSONObject, views: JSONObject) -> bytes:
         return output
 
     return canonical_json(rewrite({"description": description, "views": views}))
-
-
-def _model_card_group_key(description: JSONObject, views: JSONObject) -> bytes:
-    # Projected cards have fixed ASCII field names, integer amounts, and exact
-    # decimals stored as strings. Compact sorted UTF-8 JSON therefore matches
-    # the canonical key byte for byte, preserving both grouping and group order.
-    return json.dumps(
-        {"description": description, "views": views},
-        ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
-    ).encode()
-
-
-def _model_card_group_identity(key: bytes, zone_suffix: bytes) -> bytes:
-    # Zone sorts after the two existing canonical keys. Hash without rebuilding the full record.
-    digest = sha256(memoryview(key)[:-1])
-    digest.update(zone_suffix)
-    return digest.digest()
 
 
 _PILE_ZONES = ("draw", "discard", "exhaust")
@@ -435,7 +314,7 @@ def _card_cost(row: Mapping[str, JSONValue], prefix: str = "") -> JSONObject:
     return {"kind": _string_field(kind), "amount": amount}
 
 
-def _card_effect(value: Field, display: Field, *, enchantment: bool, model_view: bool) -> JSONObject:
+def _card_effect(value: Field, display: Field, *, enchantment: bool) -> JSONObject:
     if value is MISSING:
         return absent()
     if value is None:
@@ -445,8 +324,7 @@ def _card_effect(value: Field, display: Field, *, enchantment: bool, model_view:
         "definition": _string_field(at(row, "kind")),
         "amount": _int_field(at(row, "amount"), "not_applicable"),
     }
-    if not model_view:
-        fields["title"] = public_text(display)
+    fields["title"] = public_text(display)
     if enchantment:
         state = at(row, "stats_availability")
         if state == "unknown":
@@ -463,8 +341,7 @@ def _card_effect(value: Field, display: Field, *, enchantment: bool, model_view:
         else:
             raise ObservationProjectionError("invalid enchantment description availability")
         fields["status"] = _string_field(at(row, "status"))
-        if not model_view:
-            fields["description_key"] = _string_field(at(row, "description_key"))
+        fields["description_key"] = _string_field(at(row, "description_key"))
         fields["description_parameters"] = parameters
     return known(fields)
 
@@ -492,7 +369,7 @@ def _card_facts(
     row: Mapping[str, JSONValue],
     display: JSONObject | None,
     replay_count: Field = MISSING,
-    canonical: JSONValue = None, parameters: Sequence[CardParameter] = (), *, model_view: bool = False,
+    canonical: JSONValue = None, parameters: Sequence[CardParameter] = (),
 ) -> JSONObject:
     base = _sorted_parameters(stat.field for stat in parameters if stat.scope == "instance_base" and stat.target is None)
     complete = "parameter_columns_v1" in row or isinstance(row.get("stats"), list)
@@ -528,13 +405,12 @@ def _card_facts(
         "keywords": known(sorted((required_string(item, "card keyword") for item in keywords), key=utf16_key))
         if isinstance(keywords, list) else absent(),
         "enchantment": _card_effect(row.get("enchantment", MISSING), at(display, "enchantment"),
-                                    enchantment=True, model_view=model_view),
+                                    enchantment=True),
         "affliction": _card_effect(row.get("affliction", MISSING), at(display, "affliction"),
-                                   enchantment=False, model_view=model_view),
+                                   enchantment=False),
         "parameters": live,
+        "face": _face(at(display, "name"), at(display, "description")),
     }
-    if not model_view:
-        fields["face"] = _face(at(display, "name"), at(display, "description"))
     rows = [stat for stat in parameters if stat.scope == "canonical"]
     if rows:
         seen: set[str] = set()
@@ -574,7 +450,6 @@ def _keywords(value: Field, *, allow_absent: bool = True) -> set[str]:
 
 def _card_views(
     row: Mapping[str, JSONValue], description: JSONObject, display: JSONObject | None, parameters: Sequence[CardParameter],
-    *, model_view: bool,
 ) -> JSONObject:
     native = _coalesce(at(row, "after_upgrade"))
     preview = _coalesce(native, at(display, "after_upgrade"))
@@ -634,9 +509,8 @@ def _card_views(
         "keywords": known(sorted(keywords, key=utf16_key)) if keywords is not None else absent(),
         "parameters": {"instance_base": _sorted_parameters(variables), "instance": absent()},
         "enchantment": absent(), "affliction": absent(),
+        "face": _face(at(display, "name"), at(upgraded, "description")),
     }
-    if not model_view:
-        result["face"] = _face(at(display, "name"), at(upgraded, "description"))
     return known([{
         "variant": "upgrade", "certainty": "canonical_preview" if native is MISSING else "exact_preview",
         "card": result, "tips": absent(),
@@ -712,19 +586,17 @@ def _card_previews(
 def _inline_card(
     row: Mapping[str, JSONValue], display: JSONObject | None, canonical: JSONValue, parameters: Sequence[CardParameter],
     *, show_replay: bool = False, enemies: dict[int, str] | None = None, pets: set[str] | None = None,
-    model_view: bool,
 ) -> JSONObject:
     reference = required_string(row.get("ref", MISSING), "card reference")
     zone = required_string(row.get("zone", MISSING), "card zone")
-    facts = _card_facts(row, display, row.get("replay_count", MISSING) if show_replay else MISSING, canonical, parameters,
-                        model_view=model_view)
+    facts = _card_facts(row, display, row.get("replay_count", MISSING) if show_replay else MISSING, canonical, parameters)
     description: JSONObject = {
         **facts,
         "can_play": _bool_field(row.get("can_play", MISSING)) if zone == "hand" else inapplicable(),
         "position": _int_field(row.get("index", MISSING)) if zone == "hand" else inapplicable(),
         "target_highlights": _highlights(row, pets or set()),
         "previews": _card_previews(row, display, enemies or {}, pets or set(), parameters),
-        "views": _card_views(row, facts, display, parameters, model_view=model_view),
+        "views": _card_views(row, facts, display, parameters),
     }
     return {"key": reference, "zone": zone, "description": description}
 
@@ -736,54 +608,18 @@ class _Group:
     count: int = 0
 
 
-@dataclass(frozen=True, slots=True)
-class ModelDeckProjection:
-    """Share a rollout's model deck and its per-instance bindings."""
-
-    key: tuple[bytes, int, bool] | None
-    canonical_parameters: Mapping[str, JSONValue]
-    deck: JSONObject
-    members: dict[str, JSONObject]
-    upgrades: dict[str, JSONObject]
-    group_identities: tuple[bytes, ...]
-
-
-def _deck_display_nulls(display: list[JSONValue] | None, count: int) -> int | None:
-    # With a full positional display, model views use authoritative upgrade
-    # facts and only distinguish an explicitly empty display upgrade.
-    if display is None or len(display) != count:
-        return None
-    nulls = 0
-    for index, face in enumerate(display):
-        if not isinstance(face, dict) or face.get("id") is not None or face.get("after_upgrade") is not None:
-            return None
-        if "after_upgrade" in face:
-            nulls |= 1 << index
-    return nulls
-
-
 class _Cards:
     def __init__(
-        self, source: _Observation, model_view: bool, typed_parameters: dict[str, tuple[CardParameter, ...]] | None,
-        *, index_scene: bool, deck_columns_id: bytes | None = None, previous_model_deck: ModelDeckProjection | None = None,
+        self, source: _Observation, typed_parameters: dict[str, tuple[CardParameter, ...]] | None,
     ) -> None:
         self.source = source
-        self.model_view = model_view
-        self.index_scene = index_scene
-        self.raw_rows: dict[str, Mapping[str, JSONValue]]
-        if source.model_columns is not None:
-            if not source.model_columns.has_row_collection("cards"):
-                raise ObservationProjectionError("invalid card publication")
-            columns = True
-            self.raw_rows = {row.ref: row for row in source.model_columns.model_card_rows()}
-        else:
-            raw = object_rows(at(source.wire, "cards"), "card publication")
-            columns = "card_parameter_format" in source.wire
-            if columns and source.wire["card_parameter_format"] != "columns_v1":
-                raise ObservationProjectionError("unknown card parameter format")
-            if any(("parameter_columns_v1" in row) != columns or columns and "stats" in row for row in raw):
-                raise ObservationProjectionError("card parameter fields disagree with the published format")
-            self.raw_rows = _references(raw)
+        raw = object_rows(at(source.wire, "cards"), "card publication")
+        columns = "card_parameter_format" in source.wire
+        if columns and source.wire["card_parameter_format"] != "columns_v1":
+            raise ObservationProjectionError("unknown card parameter format")
+        if any(("parameter_columns_v1" in row) != columns or columns and "stats" in row for row in raw):
+            raise ObservationProjectionError("card parameter fields disagree with the published format")
+        self.raw_rows = _references(raw)
         self._parameters = typed_parameters if typed_parameters is not None else {
             ref: _card_parameters(row) for ref, row in self.raw_rows.items()
         }
@@ -793,7 +629,6 @@ class _Cards:
         self._members: dict[str, JSONObject] = {}
         self._inline_cards: dict[str, JSONObject] = {}
         self._upgrades: dict[str, JSONObject] = {}
-        self.group_identities: dict[str, tuple[bytes, ...]] = {}
         inspection = at(source.wire, "combat_pile_inspection")
         if inspection is not MISSING and (not source.active_combat or inspection not in ("available", "blocked", "unknown")):
             raise ObservationProjectionError("invalid combat pile inspection availability")
@@ -818,9 +653,7 @@ class _Cards:
         if deck_size is not None and integer(deck_size) != len(deck):
             raise ObservationProjectionError("published deck size disagrees with its instances")
         deck_display = source.player.get("deck")
-        self.deck, self.model_deck = self._project_deck(
-            deck, deck_display if isinstance(deck_display, list) else None, deck_columns_id, previous_model_deck,
-        )
+        self.deck = known(_inline(self._collection("deck", deck, deck_display if isinstance(deck_display, list) else None)))
         display_hand = _indexed(_object_rows(at(source.frame, "hand"), "displayed hand"))
         enemies = source.enemy_indices()
         pets = {_string(at(row, "ref")) for row in source.public_entity_rows("pets", "pets") if row.get("alive") is True}
@@ -832,8 +665,7 @@ class _Cards:
                 _check_display(shown, row)
                 ref = required_string(row.get("ref", MISSING), "inline card reference")
                 card = _inline_card(row, shown, self.canonical(row), self._parameters[ref],
-                                    show_replay=zone == "hand" and source.phase == "combat_play", enemies=enemies, pets=pets,
-                                    model_view=model_view)
+                                    show_replay=zone == "hand" and source.phase == "combat_play", enemies=enemies, pets=pets)
                 self._inline_cards[ref] = card
                 cards.append(card)
         self._displayed_candidates = _indexed(_object_rows(at(source.frame, "cards"), "displayed candidates")) if (
@@ -864,29 +696,6 @@ class _Cards:
     def canonical(self, row: Mapping[str, JSONValue]) -> JSONValue:
         return self.source.canonical_parameters.get(_string(row.get("kind", MISSING)))
 
-    def _project_deck(
-        self, rows: Sequence[Mapping[str, JSONValue]], display: list[JSONValue] | None, columns_id: bytes | None,
-        previous: ModelDeckProjection | None,
-    ) -> tuple[JSONObject, ModelDeckProjection | None]:
-        parameters = self.source.canonical_parameters
-        key = None
-        if self.model_view and columns_id is not None and (nulls := _deck_display_nulls(display, len(rows))) is not None:
-            key = (columns_id, nulls, self.source.phase == "rest_site")
-            # The rollout borrows its verified catalog's stable parameter mapping.
-            if previous is not None and previous.key == key and previous.canonical_parameters is parameters:
-                self._deck_members = previous.members
-                self._upgrades = previous.upgrades
-                self.group_identities["deck"] = previous.group_identities
-                return previous.deck, previous
-        deck = known(_inline(self._collection("deck", rows, display)))
-        if not self.model_view:
-            return deck, None
-        if previous is not None and deck == previous.deck:
-            deck = previous.deck
-        return deck, ModelDeckProjection(
-            key, parameters, deck, self._deck_members, self._upgrades, self.group_identities.get("deck", ()),
-        )
-
     def _collection(self, zone: str, rows: Sequence[Mapping[str, JSONValue]], display: list[JSONValue] | None = None) -> JSONObject:
         groups: dict[bytes, _Group] = {}
         members: list[tuple[str, bytes]] = []
@@ -896,14 +705,9 @@ class _Cards:
             ref = required_string(at(row, "ref"), "collection member")
             parameters = self._parameters[ref]
             replay = at(row, "replay_count") if zone in _PILE_ZONES else MISSING
-            facts = _card_facts(row, shown, replay, self.canonical(row), parameters, model_view=self.model_view)
-            views = _card_views(row, facts, shown, parameters, model_view=self.model_view)
-            if self.model_view:
-                facts = json_object(_project(facts), "model card facts")
-                views = json_object(_project(views), "model card views")
-                group_key = _model_card_group_key(facts, views)
-            else:
-                group_key = _card_group_key(facts, views)
+            facts = _card_facts(row, shown, replay, self.canonical(row), parameters)
+            views = _card_views(row, facts, shown, parameters)
+            group_key = _card_group_key(facts, views)
             if group_key not in groups:
                 groups[group_key] = _Group(facts, views)
             groups[group_key].count += 1
@@ -916,9 +720,6 @@ class _Cards:
                             self._upgrades[ref] = {"card": ref, "description": card}
                         break
         order = sorted(groups)
-        if self.source.model_columns is not None and (zone == "deck" or self.index_scene):
-            suffix = f',"zone":"{zone}"}}'.encode()
-            self.group_identities[zone] = tuple(_model_card_group_identity(key, suffix) for key in order)
         ordered = [groups[key] for key in order]
         indices = {key: index for index, key in enumerate(order)}
         real_display = (display is not None and len(display) == len(rows)) if zone == "deck" else zone in ("discard", "exhaust")
@@ -964,7 +765,7 @@ class _Cards:
             if row is None or row.get("zone") != "offer":
                 raise ObservationProjectionError("unpublished card candidate")
             return {"kind": "inline", "card": _inline_card(
-                row, display, self.canonical(row), self._parameters[ref], model_view=self.model_view,
+                row, display, self.canonical(row), self._parameters[ref],
             )}
         return {"kind": "reference", "key": ref}
 
@@ -1036,18 +837,12 @@ class _Observation:
     canonical_parameters: Mapping[str, JSONValue]
     crystal: CrystalColumns | None = None
     retained_bodies: Iterable[tuple[str, str, str | None]] | None = None
-    model_columns: TypedDecision | None = None
-    inventory_columns: dict[str, ProjectedEntityColumns] = dataclass_field(default_factory=dict)
 
     @property
     def active_combat(self) -> bool:
-        if self.model_columns is not None:
-            return self.model_columns.has_row_collection("enemies")
         return isinstance(self.wire.get("enemies"), list)
 
     def enemy_indices(self) -> dict[int, str]:
-        if self.model_columns is not None:
-            return self.model_columns.combat_enemy_indices() or {}
         return {index: _string(at(row, "ref")) for index, row in
                 _indexed(_object_rows(at(self.wire, "enemies"), "enemies")).items()}
 
@@ -1132,33 +927,15 @@ class _Observation:
     def _owned_powers(self, powers: dict[str, list[JSONValue]], owner: str) -> JSONObject:
         return known(powers.get(owner, [])) if self.has_entity_rows("effects") else absent()
 
-    def _inventory_rows(self, section: str, projector: EntityProjector, *, include_parameters: bool) -> JSONObject:
-        if self.model_columns is not None:
-            rows = self.model_columns.project_entity_rows(section, projector, include_parameters=include_parameters)
-            if rows is None:
-                return absent()
-            self.inventory_columns[section] = rows
-            return known(rows.rows)
+    def _inventory_rows(
+        self, section: str, projector: Callable[[Mapping[str, JSONValue], bool], JSONValue], *, include_parameters: bool,
+    ) -> JSONObject:
         return _entries(at(self.wire, section), lambda row: projector(row, include_parameters))
 
     def public_entity_rows(self, section: str, subject: str) -> Iterable[Mapping[str, JSONValue]]:
-        if self.model_columns is not None:
-            return self.model_columns.entity_rows(section)
         return _object_rows(at(self.wire, section), subject)
 
-    def prompt_entity_rows(
-        self, prompt: JSONObject, section: str, subject: str,
-    ) -> Iterable[Mapping[str, JSONValue]]:
-        if self.model_columns is None:
-            return object_rows(at(prompt, section), subject)
-        rows = self.model_columns.action_rows(section)
-        if rows is None:
-            raise ObservationProjectionError(f"invalid {subject}")
-        return rows
-
     def has_entity_rows(self, section: str) -> bool:
-        if self.model_columns is not None:
-            return self.model_columns.has_row_collection(section)
         return isinstance(self.wire.get(section), list)
 
     def project_rows(
@@ -1516,7 +1293,7 @@ def _shop_shelves(source: _Observation) -> tuple[JSONObject, _Shelves]:
         raise ObservationProjectionError("invalid native shop relic inspection source")
     choices = tuple(source.public_entity_rows("choices", "shop choices"))
     removal = next((row for row in choices if row.get("action") == "remove_card"), {})
-    if source.model_columns is None and "used" in removal and "card_removal_cost" in source.frame:
+    if "used" in removal and "card_removal_cost" in source.frame:
         expected = None if removal["used"] is True else at(removal, "price")
         if source.frame["card_removal_cost"] != expected:
             raise ObservationProjectionError("shop removal price disagrees with the authoritative service status")
@@ -1541,7 +1318,7 @@ def _shop_shelves(source: _Observation) -> tuple[JSONObject, _Shelves]:
                 raise ObservationProjectionError("potion shop hover belongs to the authoritative shop choice")
             if row.get("is_stocked") is not (offer is not None):
                 raise ObservationProjectionError(f"shop {kind} slot stock disagrees with its offer")
-            if source.model_columns is None and offer is not None and "cost" in row and row["cost"] != at(offer, "price"):
+            if offer is not None and "cost" in row and row["cost"] != at(offer, "price"):
                 raise ObservationProjectionError(f"shop {kind} slot price disagrees with its offer")
             if "relic_inspection" in row and (kind != "relic" or offer is None or (room != "Shop" and not fake_inventory)):
                 raise ObservationProjectionError("relic inspection outside an occupied native merchant slot")
@@ -1768,8 +1545,8 @@ def _scene_fields(
                 raise ObservationProjectionError("invalid chest reveal")
             return {"stage": "revealed", "relics": [_reward(row, cards) for row in rows]}
         case "card_reward":
-            candidates = source.prompt_entity_rows(prompt, "candidates", "card reward candidates")
-            alternatives = source.prompt_entity_rows(prompt, "alternatives", "card reward alternatives")
+            candidates = object_rows(at(prompt, "candidates"), "card reward candidates")
+            alternatives = object_rows(at(prompt, "alternatives"), "card reward alternatives")
             source_event = at(prompt, "from_event")
             if source_event is not MISSING and (
                 not isinstance(source_event, bool) or ("from_event" in source.frame and source.frame["from_event"] is not source_event)
@@ -1789,7 +1566,7 @@ def _scene_fields(
         case "bundle_select":
             displayed = _indexed(_object_rows(at(source.frame, "bundles"), "displayed bundles"))
             bundles: list[JSONValue] = []
-            for row in source.prompt_entity_rows(prompt, "candidates", "bundle candidates"):
+            for row in object_rows(at(prompt, "candidates"), "bundle candidates"):
                 ref = required_string(at(row, "ref"), "bundle reference")
                 keys = row.get("cards")
                 if not isinstance(keys, list):
@@ -1943,8 +1720,6 @@ class ObservationSections:
     scene: JSONObject
     card_refs: list[JSONValue]
     inspections: JSONObject
-    scene_records: SceneRecords | None = None
-    model_deck: ModelDeckProjection | None = dataclass_field(default=None, compare=False, repr=False)
 
     def canonical(self) -> JSONObject:
         return {"player": self.player, "scene": self.scene, "card_refs": self.card_refs, "inspections": self.inspections}
@@ -1956,9 +1731,6 @@ def project_sections(
     *,
     canonical_card_parameters: Mapping[str, JSONValue] | None = None,
     map_query: JSONObject | None = None,
-    model_view: bool = False,
-    index_scene: bool = False,
-    previous_model_deck: ModelDeckProjection | None = None,
 ) -> ObservationSections:
     scene_type = binding.scene.get("type")
     if binding.revision != publication.revision or not isinstance(scene_type, str):
@@ -1967,24 +1739,17 @@ def project_sections(
     wire = publication.extensions
     source = _Observation(raw, wire, json_object(at(raw, "player"), "player"), json_object(at(raw, "context"), "context"),
                           publication.phase, canonical_card_parameters if canonical_card_parameters is not None else _NO_CANONICAL_PARAMETERS,
-                          publication.crystal_columns, publication.typed_retained_enemy_bodies(),
-                          publication.typed_decision if model_view else None)
-    cards = _Cards(source, model_view, publication.typed_card_parameters(), index_scene=index_scene,
-                   deck_columns_id=publication.deck_columns_id,
-                   previous_model_deck=previous_model_deck)
+                          publication.crystal_columns, publication.typed_retained_enemy_bodies())
+    cards = _Cards(source, publication.typed_card_parameters())
     powers = source.powers()
     battle = source.battle(powers)
     map_state = publication.project_map(integer(at(source.context, "act")), source.map)
     if scene_type == "map" and map_state.get("state") != "known":
         raise ObservationProjectionError("map decision has no known map")
     slots, shelves = _shop_shelves(source) if scene_type == "shop" else (None, {})
-    prompt = publication.prompt_header if model_view else _object(at(wire, "prompt"))
-    scene = _scene_fields(scene_type, source, binding, cards, slots, shelves, prompt or {})
+    scene = _scene_fields(scene_type, source, binding, cards, slots, shelves, _object(at(wire, "prompt")))
     scene.update(type=scene_type, room_type=_string_field(at(source.context, "room_type")),
                  boss=_string_field(at(source.context, "boss", "id")))
-    if model_view:
-        scene = json_object(_project(scene), "model scene")
-        battle = json_object(_project(battle), "model battle")
     scene.update(map=map_state, battle=battle)
     top_bar_boss = source.top_boss()
     if source.phase in ("map_select", "combat_play"):
@@ -1994,31 +1759,10 @@ def project_sections(
         if (wire["health_bar_cues_source"] != "native_health_bar_v1" or not source.active_combat or
                 (source.phase != "combat_play" and not can_peek)):
             raise ObservationProjectionError("invalid native health bar warning source")
-    layout = None
-    if index_scene:
-        from .mlx_model.inputs import SceneRecordBuilder
-
-        layout = SceneRecordBuilder(source.inventory_columns, card_group_identities=cards.group_identities)
-        layout.scene_header(scene)
     player = source.player_fields(cards, powers)
-    if model_view:
-        deck = player.pop("deck")  # Model card grouping already projects the deck.
-        player = json_object(_project(player), "model player")
-        player["deck"] = deck
-    if layout is not None:
-        layout.player(player)
-        layout.battle(scene["battle"])
-        layout.add_map(scene["map"], columns=publication.map_column_binding)
-        layout.scene_rows(scene_type, scene, cards.resolved)
-    bosses = () if model_view and map_query is None else _boss_details(source, map_state, map_query)
-    inspections = _inspections(source, scene_type, top_bar_boss, shelves, bosses, model_view=model_view)
-    if model_view:
-        inspections = _model_inspections(json_object(_project(inspections), "model inspections"))
-    records = None
-    if layout is not None:
-        layout.append_rows("inspections", "inspection", inspections)
-        records = layout.finish(scene_type, scene["map"], scene.get("slots"))
-    return ObservationSections(player, scene, cards.resolved, inspections, records, cards.model_deck)
+    bosses = _boss_details(source, map_state, map_query)
+    inspections = _inspections(source, scene_type, top_bar_boss, shelves, bosses)
+    return ObservationSections(player, scene, cards.resolved, inspections)
 
 
 def project_observation(
@@ -2027,7 +1771,6 @@ def project_observation(
     *,
     canonical_card_parameters: Mapping[str, JSONValue] | None = None,
     map_query: JSONObject | None = None,
-    model_view: bool = False,
 ) -> JSONObject:
     """Project the authoritative decision into its canonical representation."""
     from .actions import BoundActions
@@ -2036,7 +1779,7 @@ def project_observation(
     publication = frame if isinstance(frame, Publication) else Publication.from_frame(frame)
     return project_sections(
         publication, BoundActions.bind(publication) if binding is None else binding,
-        canonical_card_parameters=canonical_card_parameters, map_query=map_query, model_view=model_view,
+        canonical_card_parameters=canonical_card_parameters, map_query=map_query,
     ).canonical()
 
 
@@ -2244,7 +1987,6 @@ def _shop_relic(offer: JSONObject, raw: Field, subject: JSONObject) -> list[JSON
 def _inspections(
     source: _Observation, scene_type: str, top_boss: JSONObject | None, shelves: _Shelves,
     bosses: Sequence[tuple[JSONObject, JSONValue]],
-    *, model_view: bool,
 ) -> JSONObject:
     frame, wire = source.frame, source.wire
     if "potion_hover_tips" in frame or "potion_hover_tips" in wire or any(
@@ -2254,8 +1996,6 @@ def _inspections(
     details: list[JSONValue] = []
 
     def detail(subject: JSONObject, title: Field, description: Field = MISSING) -> None:
-        if model_view:
-            return
         content = at(_face(title, description), "value")
         if content is not MISSING:
             details.append({"kind": "detail", "subject": subject, "content": content})
@@ -2272,10 +2012,9 @@ def _inspections(
     detail({"kind": "map"}, at(source.context, "act_name"))
     for subject, name in bosses:
         detail(subject, name)
-    if not model_view:
-        content = at(_face(at(top_boss, "title"), at(top_boss, "description")), "value")
-        if content is not MISSING:
-            details.append(_tooltip({"kind": "top_bar_boss"}, [{"kind": "text", "content": content}]))
+    content = at(_face(at(top_boss, "title"), at(top_boss, "description")), "value")
+    if content is not MISSING:
+        details.append(_tooltip({"kind": "top_bar_boss"}, [{"kind": "text", "content": content}]))
 
     displayed_relics = _array(at(source.player, "relics"))
     for index, relic in enumerate(source.public_entity_rows("relics", "relics")):
@@ -2306,7 +2045,7 @@ def _inspections(
     for index, holder in enumerate(holders):
         subject = _object_subject(holder)
         display = _display(displayed_potions, holder)
-        if source.model_columns is None and display is not None and at(display, "slot") != at(holder, "slot"):
+        if display is not None and at(display, "slot") != at(holder, "slot"):
             raise ObservationProjectionError("potion display references a different slot")
         display_detail(subject, display)
         batch = at(holder, "holder_hover_tips")
@@ -2371,8 +2110,6 @@ def _inspections(
             raise ObservationProjectionError("event option identity does not match its display")
         if display is not None and at(display, "lethal_warning") != at(choice, "lethal_warning"):
             raise ObservationProjectionError("conflicting native event button warning")
-        if model_view:
-            continue
         title = _when_present(_coalesce(at(choice, "title")), at(display, "title"))
         description = _when_present(_coalesce(at(choice, "description")), at(display, "description"))
         content = at(_face(title, description), "value")

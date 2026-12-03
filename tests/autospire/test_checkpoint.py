@@ -158,8 +158,8 @@ def test_identity_checks_precede_tensor_reads(tmp_path: Path) -> None:
 
 
 @pytest.mark.usefixtures("stub_tensor_io")
-@pytest.mark.parametrize("legacy_binding", [{}, {"scene_architecture": "recipe-pre-rmsnorm-swiglu-mixed-packed-v2"}])
-def test_checkpoint_binds_recipe_model_architecture(tmp_path: Path, legacy_binding: JSONObject) -> None:
+@pytest.mark.parametrize("architecture", [None, "mismatched-architecture"], ids=["missing", "mismatched"])
+def test_checkpoint_binds_recipe_model_architecture(tmp_path: Path, architecture: str | None) -> None:
     saved = _publish_without_tensors(tmp_path, 0)
     manifest_path = saved.directory / "checkpoint.json"
     manifest = json.loads(manifest_path.read_bytes())
@@ -167,7 +167,8 @@ def test_checkpoint_binds_recipe_model_architecture(tmp_path: Path, legacy_bindi
     assert policy.pop("model_architecture") == "recipe-swiglu-rmsnorm-mingru-action-slots-v2"
     assert policy["input_schema"] == "recipe-scene-input-v1"
     assert policy["configuration"] == MODEL
-    policy.update(legacy_binding)
+    if architecture is not None:
+        policy["model_architecture"] = architecture
     manifest["policy_id"] = content_id("python-policy-v1", policy)
     assert manifest["policy_id"] != saved.policy_id
     manifest_path.write_text(json.dumps(manifest))
@@ -295,8 +296,6 @@ def test_execution_budgets_do_not_change_experiment_identity() -> None:
     assert changed.experiment_id(model) == expected
     assert changed.training_memory_budget_mib == 8192
     assert TrainingConfig.from_json(fields).training_memory_budget_mib == 12288
-    retired = TrainingConfig.from_json({**fields, "sceneExecution": "compiled", "compactSceneRelationBias": True})
-    assert retired.experiment_id(model) == expected
     for key, value in (("rolloutBatchSize", 0), ("rolloutBatchWorkLimit", 0),
                        ("profileDeviceMemory", 1), ("mlxCacheLimitMiB", -1),
                        ("trainingMemoryBudgetMiB", 0), ("trainingMemoryBudgetMiB", True)):
@@ -310,7 +309,7 @@ def test_model_architecture_changes_experiment_identity(monkeypatch: pytest.Monk
     model = _MODEL_CONFIG
     experiment_id = training.experiment_id(model)
 
-    monkeypatch.setattr(config, "RECIPE_MODEL_ARCHITECTURE", "recipe-pre-rmsnorm-swiglu-mixed-v1")
+    monkeypatch.setattr(config, "RECIPE_MODEL_ARCHITECTURE", "different-architecture")
 
     assert training.experiment_id(model) != experiment_id
 
@@ -338,13 +337,3 @@ def test_model_width_changes_experiment_identity() -> None:
 
     assert ModelConfig.from_json(model.to_json()) == model
     assert training.experiment_id(model) != training.experiment_id(larger)
-
-
-def test_retired_prepared_evidence_budget_does_not_change_experiment_identity() -> None:
-    root = Path(__file__).resolve().parents[2]
-    fields = read_config(root / "configs/training/rloo.json")
-    fields.pop("preparedEvidenceBudgetMiB", None)
-    model = _MODEL_CONFIG
-    expected = TrainingConfig.from_json(fields).experiment_id(model)
-    for budget in (128, 256):
-        assert TrainingConfig.from_json({**fields, "preparedEvidenceBudgetMiB": budget}).experiment_id(model) == expected

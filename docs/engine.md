@@ -108,9 +108,9 @@ uv run --project . --locked autospire-model train \
 
 C# 发布嵌入索引、系数、行偏移、行关系、合法动作路由和已确认回执。词表归会话。未变化的永久牌组和地图行由轨迹持有只读段。CPU 在接收回执的协程完成配方绑定和数值准备，已准备决策与轨迹直接交给后续消费者。常驻设备线程负责推理和梯度更新，设备执行期间 CPU 可以接收和准备其他引擎的决策。[调度实现](../src/autospire/mlx_model/recipe_runtime.py)
 
-Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前应用 RMSNorm，末层残差后再应用一次 RMSNorm。全场景注意力的头宽为 8 到 64 的 8 的倍数时，沿用 SIMD 组协作的 Metal 注意力。BF16 模式下，全场景矩阵乘法使用 BF16，按需读出的末层使用 FP32。残差流、归一化统计、场景最终输出和注意力的跨 tile QKV 梯度归并也使用 FP32。手写 Metal 内核融合嵌入查表、加权和分段聚合。 [模型实现](../src/autospire/mlx_model/recipe_policy.py)
+Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前应用 RMSNorm，末层残差后再应用一次 RMSNorm。BF16 模式下，全场景矩阵乘法使用 BF16，按需读出的末层使用 FP32。残差流、归一化统计、场景最终输出和注意力的跨 tile QKV 梯度归并也使用 FP32。手写 Metal 内核融合嵌入查表、加权和分段聚合。 [模型实现](../src/autospire/mlx_model/recipe_policy.py)
 
-每次设备调用把多个场景的有效 token 连续打包，由 `int32` 偏移标记各场景边界并隔离注意力。容量分桶只在整包末尾预留填充，场景段之间直接相接。QKV 投影、RMSNorm 和 SwiGLU 都在打包缓冲区执行，读出时用同一段边界取回各场景结果。
+每次设备调用把多个场景的有效 token 连续打包，由 `int32` 偏移标记各场景边界并隔离注意力。容量分桶只在整包末尾预留填充，场景段之间直接相接。QKV 投影、RMSNorm 和 SwiGLU 都在打包缓冲区执行。全场景路径使用分块 SIMD Metal 注意力，支持 8 到 64 的 8 的倍数头宽。按需读出只投影请求行的 Q，同一场景的全部 token 仍提供 K/V。 [注意力实现](../src/kernels/mlx_scene_attention.py) · [读出分派](adr/0008-recipe-action-and-successor-passes.md#现行实现)
 
 场景首段读取操作、来源、目标查询、MinGRU 历史和完整公开实体。查询通过点积给合法动作打分，按概率采样并记录 logP。后继段复用首段的实体和查询表示，追加实际操作、带角色的操作数及完整选择，直接从实体行读后态。原生回执提供连续性或移除证据，目标侧停止梯度。Critic 用独立权重执行相同配置的打包 Transformer block，从完整公开实体、历史和同修订特权列估值。后继和 Critic 的末层保留全场 K/V，只生成请求的实体行或价值查询行。启用信用修正时，Critic 同一次前向提供固定信用所需的预测值和价值回归所需的梯度。价值回归与策略、后继共享历史批，并各自规划设备批。 [动作和后继前向](adr/0008-recipe-action-and-successor-passes.md)
 
@@ -209,7 +209,7 @@ uv run --project . --locked autospire-model replay "$checkpoint" "$recording"
 
 批次若在已有确认步骤之后发生故障，响应以 `stop: "interrupted"` 交付已确认的前缀及 `failure`。该通道随即失去推进和复用资格。在线采集器用会话的 `advance` 在策略调用前处理自动路线，自动步骤以空行为概率存档。会话仍把每一步的公开披露、进度和可信后继交给历史。归档按 `sequence` 和批内的 `automatic_index` 关联，批次协议耗时只计一次。 [会话入口](../src/schema/cli-session.mjs) · [在线验收](../issues/bridge-008.md#在线训练接入)
 
-Python 在线采集可在 `action` 上附带 `"advance":{"revision":"<当步 revision>","max_steps":4}`。引擎先校验修订和预算，再执行显式动作。后继允许自动续行时，回复 `action_advance_result`，其中 `action_after` 保存显式动作的后继，`advance` 保存从该后继起算的 v2 批次。显式动作和自动步骤共用命令序号，行为概率只归显式动作。续行发生故障时，回复仍交付显式动作已确认的后继，进程退役。显式动作直接到达的选择及终局使用普通动作回复。 [采集入口](../src/autospire/rollouts/collector.py) · [续行实现](../vendor/sts2-cli/src/Sts2Headless/AutoSpireAutomaticAdvance.cs)
+Python 在线采集用 `recipe_route` 提交当前修订的动作，并在剩余决策预算内请求自动续行。Protobuf 回执的 `successors` 按原生顺序记录显式动作和已确认的续行后继。它们共用命令序号，行为概率归第一个后继，后续步骤按自动推进序号记录。续行故障时，采集器保留已确认的前缀并停止复用该会话。 [会话入口](../src/autospire/engine/session.py#L616) · [采集和归档](../src/autospire/rollouts/recipe_collection.py)
 
 Slippery Bridge 的 Overcome 由玩家提交，完成页跟随那次动作返回，随后查询地图时不会重发。已核实的战斗单牌预览也按实际执行归属。玩家持有 Sozu 时仍可以尝试购买商店药水，原生的禁止购买反馈随该次购买返回，并保留可以继续购物的后继。选择器尚未提交时，只有原生队列能当场结算的用药或弃药才会作为当前合法动作发布。采集器可以用 `createCliHistory` 在可信回执返回后提交历史，下一次决策才能读到这些内容。[回执和时序](../tests/schema/cli-session.mjs) · [历史读写](../src/schema/cli-history.mjs)
 

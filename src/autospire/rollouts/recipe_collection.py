@@ -11,17 +11,27 @@ from math import isfinite, log
 from pathlib import Path
 from random import Random
 from time import perf_counter
+from types import TracebackType
+from typing import Self
+from uuid import uuid4
 
 from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticInputs
+from autospire.engine.catalog import (
+    CatalogSources,
+    DefinitionCatalog,
+    build_definition_catalog,
+)
 from autospire.engine.session import (
+    EffectiveStart,
     EngineOptions,
+    EnginePool,
     EngineSession,
     RecipeChoicePrefix,
+    RuntimeIdentity,
     parse_native_archive_seal,
 )
 from autospire.engine.transport import CommandTrace, EngineError
-from autospire.history import PolicyRequestResourceError, PolicyResourceError
 from autospire.identity import canonical_json, digest_bytes
 from autospire.json_types import JSONObject, JSONValue
 from autospire.mlx_model.recipe_steps import (
@@ -37,14 +47,6 @@ from autospire.publication import AdvanceStop, NativeMilestones
 from autospire.recipe_wire import RecipeContinuity, RecipeWireReply, RecipeWireSuccessor
 from autospire.recipes import DecisionRecipes, RecipeError, RecipeVocabulary
 from autospire.rng import NATIVE_RNG_IMPLEMENTATION
-from autospire.rollouts.collector import (
-    CollectionError,
-    LiveCollector,
-    _collection_output,
-    _identifier,
-    _milliseconds,
-    _write_json,
-)
 from autospire.rollouts.native_archive import recover_native_recipe_prefix
 from autospire.rollouts.qualification import (
     GrpoGroupPlan,
@@ -54,6 +56,7 @@ from autospire.rollouts.qualification import (
     qualified_scores,
 )
 from autospire.rollouts.trajectory import (
+    CATALOG_FILENAME,
     FRESH_PROCESS,
     REUSED_PROCESS,
     ArchiveOutcome,
@@ -322,8 +325,6 @@ async def _play(
                     raise RecipeError("Invalid behavior log probability")
                 if len(sample) == 4 and sample[3].decision is not ledger.current:
                     raise RecipeError("Prepared recipe action belongs to another decision")
-            except PolicyRequestResourceError as error:
-                return "policy_failure", str(error)
             except (EngineError, PolicyResourceError):
                 raise
             except Exception as error:  # noqa: BLE001 - a caller policy failure applies only to its slot
@@ -436,13 +437,121 @@ async def _archive_prefix(
     return recovery
 
 
-class RecipeCollector(LiveCollector):
-    """Lease one attested recipe-only native session per live slot."""
+class CollectionError(ValueError):
+    """Collection inputs or native boundaries cannot satisfy the rollout contract."""
+
+
+class PolicyResourceError(RuntimeError):
+    """The policy cannot continue collection within its resource budget."""
+
+
+def _identifier() -> str:
+    return str(uuid4()).upper()
+
+
+def _milliseconds(since: float) -> float:
+    return (perf_counter() - since) * 1000
+
+
+def _write_json(path: Path, content: JSONObject) -> None:
+    with path.open("xb") as output:
+        output.write(canonical_json(content) + b"\n")
+
+
+def _collection_output(output: Path, catalog: DefinitionCatalog, *, native_archive: bool) -> None:
+    output.mkdir(parents=True, exist_ok=True)
+    if any(output.iterdir()):
+        raise CollectionError(f"collection output must be empty: {output}")
+    if native_archive:
+        _write_json(output / CATALOG_FILENAME, catalog.record)
+
+
+class RecipeCollector:
+    """Own the shared definition catalog and lease attested native recipe sessions."""
 
     def __init__(self, options: EngineOptions, concurrency: int, *, critic_inputs: bool = False) -> None:
-        super().__init__(options, concurrency)
+        self.options = options
+        self.concurrency = concurrency
+        self._pool = EnginePool(options, concurrency)
+        self._catalog: DefinitionCatalog | None = None
+        self._runtime: RuntimeIdentity | None = None
+        self._catalog_lock = asyncio.Lock()
         self._collect_critic_inputs = critic_inputs
         self._critic_move_vocabulary: tuple[str, int] | None = None
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self, exc_type: type[BaseException] | None, error: BaseException | None, traceback: TracebackType | None,
+    ) -> None:
+        await self._pool.close()
+
+    async def load_catalog(self) -> DefinitionCatalog:
+        async with self._catalog_lock:
+            if self._catalog is not None:
+                return self._catalog
+            lease = await self._pool.acquire()
+            retained = False
+            try:
+                session = lease.session
+                reply = await session.load_catalog()
+                runtime = await session.load_identity()
+                sources = await asyncio.to_thread(CatalogSources.read, self.options.repository)
+                catalog = await asyncio.to_thread(
+                    build_definition_catalog, reply.frame, sources, game_sha256=runtime.game_sha256,
+                    source_id=digest_bytes(reply.payload),
+                )
+                catalog_runtime = catalog.runtime_identity
+                if (catalog_runtime.engine_sha256 != runtime.engine_sha256
+                        or catalog_runtime.game_sha256 != runtime.game_sha256
+                        or catalog_runtime.progress_profile != runtime.progress_profile):
+                    raise CollectionError("definition catalog runtime does not match the engine")
+                self._runtime = runtime
+                self._catalog = catalog
+                retained = True
+                return catalog
+            finally:
+                await lease.release(reuse=retained)
+
+    def _identity(
+        self, effective: EffectiveStart, session: EngineSession, runtime: RuntimeIdentity, *,
+        run_id: str, startup: str, policy_id: str,
+    ) -> LiveArchiveIdentity:
+        expected = self._runtime
+        if (expected is None or runtime.engine_sha256 != expected.engine_sha256
+                or runtime.game_sha256 != expected.game_sha256 or runtime.progress_profile != expected.progress_profile):
+            raise CollectionError("worker runtime identity differs from the shared definition catalog")
+        return LiveArchiveIdentity(
+            run_id, runtime.engine_sha256, runtime.game_sha256, effective.seed, effective.character,
+            effective.ascension, effective.act_pool, self.options.locale, runtime.progress_profile, startup,
+            session.runtime.crystal_sha256, policy_id,
+            rng_mode=effective.rng_mode, rng_implementation=effective.rng_implementation,
+        )
+
+    async def prepare_grpo(
+        self, seed: str, group_size: int, *, policy_id: str, policy_seed: int = 0,
+        score_target: ArchiveScoreTarget = ArchiveScoreTarget.REMAINING_PROGRESS,
+    ) -> GrpoGroupPlan:
+        if type(group_size) is not int or group_size < 2:
+            raise CollectionError("GRPO requires at least two original slots")
+        catalog = await self.load_catalog()
+        lease = await self._pool.acquire()
+        retained = False
+        try:
+            session = lease.session
+            effective = await session.probe_start(seed)
+            runtime = await session.load_identity()
+            identity = self._identity(
+                effective, session, runtime, run_id=_identifier(), startup=FRESH_PROCESS, policy_id=policy_id,
+            )
+            plan = GrpoGroupPlan.create(
+                identity, catalog.id, group_size=group_size, policy_seed=policy_seed, score_target=score_target,
+            )
+            retained = True
+            return plan
+        finally:
+            await lease.release(reuse=retained)
 
     def _register_critic_vocabulary(self, session: EngineSession) -> tuple[str, int]:
         move_id = session.critic_move_vocabulary_id
@@ -589,7 +698,7 @@ class RecipeCollector(LiveCollector):
         finish: Callable[[str], None] | None, policy_seed: int, native_archive: bool, debug_validation: bool,
     ) -> RecipeEvaluation:
         catalog = await self.load_catalog()
-        _collection_output(output, catalog, in_memory=not native_archive)
+        _collection_output(output, catalog, native_archive=native_archive)
         started = perf_counter()
         async def capture(lane: int, work: Sequence[_ScheduledSeed]) -> list[_Attempt]:
             attempts = []
@@ -614,7 +723,7 @@ class RecipeCollector(LiveCollector):
             {"lane": number + 1, "episodes": [item.row for item in lane.result()]} for number, lane in enumerate(lanes)
         ])
         if native_archive:
-            manifest["catalog"] = {"id": catalog.id, "file": "catalog.json"}
+            manifest["catalog"] = {"id": catalog.id, "file": CATALOG_FILENAME}
             filename = "recipe-vocabulary.pb"
             payload = vocabulary.message.to_binary()
             with (output / filename).open("xb") as stream:
@@ -647,7 +756,7 @@ class RecipeCollector(LiveCollector):
             if (plan.start.rng_mode != self.options.rng_mode or plan.start.rng_implementation != NATIVE_RNG_IMPLEMENTATION
                     or plan.policy_id != policy_id or plan.catalog_id != catalog.id):
                 raise CollectionError("Recipe round does not match the frozen plan identities")
-            _collection_output(output, catalog, in_memory=True)
+            _collection_output(output, catalog, native_archive=False)
             _write_json(output / "grpo-plan.json", plan.to_json())
 
         started = perf_counter()

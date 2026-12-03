@@ -14,15 +14,12 @@ import mlx.core as mx
 import pytest
 
 from autospire import public_decision_pb as wire
-from autospire.actions import ActionRoot, ActionSpace, CompleteAction
 from autospire.config import CriticConfig, ModelConfig, read_config, real
 from autospire.critic_inputs import CriticInputs
 from autospire.engine.catalog import DefinitionCatalog, RuntimeIdentity
 from autospire.engine.session import RecipeChoicePrefix
 from autospire.json_types import JSONObject, JSONValue, json_object
 from autospire.mlx_model.history import CausalCache
-from autospire.mlx_model.inputs import EntityVocabulary, SceneRecords, known
-from autospire.mlx_model.policy import ScenePolicy
 from autospire.mlx_model.recipe_policy import RecipePolicy, RecipePrefixRequest
 from autospire.mlx_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.mlx_model.recipe_steps import (
@@ -31,7 +28,6 @@ from autospire.mlx_model.recipe_steps import (
     RecipeTargets,
     bind_choice_prefixes,
 )
-from autospire.mlx_model.transitions import PolicyTrainingStep
 from autospire.publication import NativeMilestones
 from autospire.recipes import DecisionRecipes, RecipeVocabulary
 from autospire.rollouts.qualification import (
@@ -60,40 +56,6 @@ from autospire.training.rloo import (
     TrainingLossRequest,
     train_rloo,
 )
-
-
-def _steps() -> tuple[PolicyTrainingStep, ...]:
-    before = SceneRecords.from_observation({
-        "player": {"hp": known(30), "combat": {"state": "not_applicable"}},
-        "scene": {"type": "map", "battle": {"state": "not_applicable"}},
-    })
-    after = SceneRecords.from_observation({
-        "player": {"hp": known(29), "combat": {"state": "not_applicable"}},
-        "scene": {"type": "map", "battle": {"state": "not_applicable"}},
-    })
-    action = CompleteAction("leave", scope="room")
-    space = ActionSpace((ActionRoot(action=action), ActionRoot(action=CompleteAction("end_turn"))))
-    return (PolicyTrainingStep.from_transition(before, after, space, action),)
-
-
-def _model() -> ScenePolicy:
-    return ScenePolicy(EntityVocabulary.from_catalog({"definitions": [], "accepted_tag_vocabulary": []}, "a" * 64),
-                       ModelConfig(16, 2, 2, 1, "A | A"))
-
-
-def test_prepared_columns_can_serve_reference_and_auxiliary_subsets() -> None:
-    with mx.stream(mx.cpu):
-        model = _model()
-    model.host.reset_training_cache(1 << 20)
-    accepted, auxiliary = _steps(), _steps()
-    full = model.host.step(accepted[0])
-    reference = model.host.step(accepted[0], include_difference=False)
-    assert reference.action is not None and full.action is not None
-    assert reference.action.root_tokens is full.action.root_tokens and reference.difference is None
-    model.host.step(auxiliary[0])
-    assert model.host.step(accepted[0]).difference is full.difference
-    aux = model.host.step(auxiliary[0], include_policy=False)
-    assert aux.action is aux.route is None and aux.difference is not None
 
 
 def _decision(vocabulary_id: str, table_size: int, revision: str, index: int) -> DecisionRecipes:

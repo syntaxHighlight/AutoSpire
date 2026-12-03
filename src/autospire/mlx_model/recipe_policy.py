@@ -109,7 +109,7 @@ class _ScenePrograms:
             return tokens.astype(mx.float32)
         attend = packed_self_attention(offsets, native_starts, use_metal=self.uses_metal)
         return packed_stack(
-            tokens, attend, weights, self.structure, normalize=False, fp32_residuals=True,
+            tokens, attend, weights, self.structure, normalize=False,
             layer_order=self.order, compute_dtype=self.compute_dtype, readout=readout,
         )
 
@@ -193,9 +193,7 @@ class RecipePolicy(nn.Module):
         actor, successor = parse_scene_schedule(schedule)
         blocks = _symbols(tuple(dict.fromkeys(actor + successor)))
         scene_hidden = scene_feed_forward_width(width, feed_forward)
-        self.scene = TransformerStack(
-            width, heads, len(blocks), scene_hidden, causal=False,
-        )
+        self.scene = TransformerStack(width, heads, len(blocks), scene_hidden)
         structure = self.scene.packed_structure()
         self._scene_programs = _ScenePrograms(
             structure, width // heads, tuple(blocks[symbol] for symbol in actor), self.entities.compute_dtype,

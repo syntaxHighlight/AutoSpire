@@ -7,6 +7,10 @@ type JSONValue = None | bool | int | float | str | list[JSONValue] | JSONObject
 type JSONObject = dict[str, JSONValue]
 
 
+def utf16_key(value: str) -> bytes:
+    return value.encode("utf-16-be")
+
+
 def _reject_constant(value: str) -> JSONValue:
     raise ValueError(f"Invalid JSON numeric literal {value}")
 

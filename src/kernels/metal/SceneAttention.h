@@ -1,4 +1,4 @@
-// Experimental register-fragment SIMD-group attention helpers.
+// Register-fragment SIMD-group attention helpers.
 // fragment_coord adapts BaseMMAFrag<float,8,8>::get_coord from MLX Steel:
 // mlx/backend/metal/kernels/steel/attn/mma.h, Copyright © 2024 Apple Inc.
 //

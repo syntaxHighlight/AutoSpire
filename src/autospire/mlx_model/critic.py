@@ -13,7 +13,12 @@ from numpy.typing import NDArray
 from autospire.critic_inputs import CriticInputs
 from kernels.mlx_scene_attention import packed_scene_readout_attention
 
-from .layers import PackedReadout, TransformerStack, packed_self_attention, uses_packed_scene_attention
+from .layers import (
+    PackedReadout,
+    TransformerStack,
+    packed_self_attention,
+    uses_packed_scene_attention,
+)
 
 
 class _TokenKind(IntEnum):
@@ -55,7 +60,7 @@ class CriticHead(nn.Module):
         self.upgrade_projection = nn.Linear(1, width, bias=False)
         self.enemy_move = nn.Embedding(move_count, width)
         self.room_kind = nn.Embedding(5, width)
-        self.transformer = TransformerStack(width, heads, layers, feed_forward_width, causal=False) if layers else None
+        self.transformer = TransformerStack(width, heads, layers, feed_forward_width) if layers else None
         self.readout_hidden: nn.Linear | nn.Sequential | None
         if readout_layers == 0:
             self.readout_hidden = None

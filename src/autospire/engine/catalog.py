@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Self
 
 from autospire.identity import canonical_json, content_id, digest_bytes, is_content_id
-from autospire.json_types import JSONObject, JSONValue
+from autospire.json_types import JSONObject, JSONValue, utf16_key
 from autospire.observation import (
     MISSING,
     ObservationProjectionError,
@@ -19,7 +19,6 @@ from autospire.observation import (
     parameter,
     unknown,
 )
-from autospire.structural_diff import utf16_key
 
 GAME_BUILD = "24724944"
 _REVIEWED_MANIFEST = "8c2d678471e043b0fb4a412ccda00623fcc71b8dea62d1010541835be217a60f"

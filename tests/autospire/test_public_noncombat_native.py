@@ -12,48 +12,19 @@ import pytest
 
 from autospire import public_decision_pb as wire
 from autospire.actions import BoundActions, CompleteAction
-from autospire.engine.catalog import (
-    CatalogSources,
-    DefinitionCatalog,
-    build_definition_catalog,
-)
 from autospire.engine.session import EngineOptions, EngineSession
 from autospire.engine.transport import CommandTrace, EngineReply
-from autospire.history import (
-    ActionSubmission,
-    DecisionRef,
-    PolicyHistory,
-    PolicyHistoryDisposition,
-    SessionResult,
-    SessionStatus,
-)
-from autospire.identity import digest_bytes
 from autospire.json_types import JSONObject, JSONValue
-from autospire.mlx_model.inputs import (
-    ActionSceneRelation,
-    EntityAddress,
-    EntityTokenPreparation,
-    EntityVocabulary,
-    ModelToken,
-    SceneEntity,
-    SceneRecords,
-    SceneRelation,
-    action_attention_relations,
-    prepared_token_key,
-)
-from autospire.mlx_model.transitions import PolicyTrainingStep
-from autospire.observation import project_observation, project_sections
+from autospire.observation import project_sections
 from autospire.publication import (
     AdvanceReceipt,
     AdvanceStop,
-    ArchiveContinuity,
     ExecutionEvidence,
     NativeProgress,
     Publication,
     _exact,
     as_object,
 )
-from autospire.rollouts.collector import _native_outcome, _prepare
 from autospire.typed_publication import TypedAdvance, TypedDecision
 
 
@@ -61,14 +32,10 @@ from autospire.typed_publication import TypedAdvance, TypedDecision
 class _Boundary:
     label: str
     scene_type: str
-    rows: tuple[SceneEntity, ...]
-    relations: tuple[SceneRelation, ...]
-    known_collections: frozenset[str]
     routes: tuple[JSONObject | None, ...]
     progress: NativeProgress
     map_choices: JSONValue
     observation: JSONObject
-    public_observation: JSONObject
     action_domain: JSONObject
     evidence: ExecutionEvidence | None
 
@@ -85,9 +52,24 @@ def _phase(reply: EngineReply, typed: bool) -> Publication:
     return Publication.from_frame(reply.frame)
 
 
-def _references(records: SceneRecords) -> dict[str, str]:
-    return {row.native_reference: f"{row.address.collection}:{row.address.index}"
-            for row in records.entities if row.native_reference is not None}
+def _references(*values: JSONValue) -> dict[str, str]:
+    references: dict[str, str] = {}
+
+    def visit(value: JSONValue) -> None:
+        if isinstance(value, dict):
+            for field in ("key", "ref"):
+                if isinstance(reference := value.get(field), str):
+                    references.setdefault(reference, f"reference:{len(references)}")
+            for child in value.values():
+                visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+
+    # Native object references are allocated independently in each process.
+    for value in values:
+        visit(value)
+    return references
 
 
 def _normalize(value: JSONValue, references: dict[str, str]) -> JSONValue:
@@ -101,29 +83,28 @@ def _normalize(value: JSONValue, references: dict[str, str]) -> JSONValue:
 
 
 def _boundary(
-    publication: Publication, binding: BoundActions, observation: JSONObject, records: SceneRecords,
+    publication: Publication, binding: BoundActions,
     label: str, evidence: ExecutionEvidence | None = None,
 ) -> _Boundary:
-    references = _references(records)
+    sections = project_sections(publication, binding)
+    observation = sections.canonical()
+    references = _references(observation, binding.actions, publication.extensions)
     facts = _normalize(observation, references)
-    public = _normalize(project_observation(publication, binding), references)
     domain = _normalize(binding.actions, references)
-    assert isinstance(facts, dict) and isinstance(public, dict) and isinstance(domain, dict)
+    assert isinstance(facts, dict) and isinstance(domain, dict)
     routes = () if binding.space is None else tuple(
         binding.route(root.action, publication.revision) if root.action is not None else None
         for root in binding.space.roots
     )
-    return _Boundary(label, records.scene_type, tuple(replace(row, native_reference=None) for row in records.entities),
-                     records.attention_relations, records.known_collections, routes,
+    return _Boundary(label, sections.scene["type"], routes,
                      evidence.progress if evidence is not None else NativeProgress(),
                      publication.diagnostic().get("choices") if publication.phase == "map_select" else None,
-                     facts, public, domain, evidence)
+                     facts, domain, evidence)
 
 
 def _assert_boundaries(reference: list[_Boundary], candidate: list[_Boundary]) -> None:
     for left, right in zip(reference, candidate, strict=True):
         assert _exact(left.observation, right.observation), left.label
-        assert _exact(left.public_observation, right.public_observation), left.label
         assert _exact(left.action_domain, right.action_domain), left.label
         if left.evidence is not None and right.evidence is not None:
             assert _exact(list(left.evidence.disclosures), list(right.evidence.disclosures)), left.label
@@ -149,11 +130,11 @@ def _assert_stock_price_sources(reply: EngineReply, publication: Publication) ->
     return decision
 
 
-async def _boundaries(typed: bool, catalog: DefinitionCatalog | None = None) -> tuple[_NativeTrace, list[CommandTrace]]:
+async def _boundaries(typed: bool) -> tuple[_NativeTrace, list[CommandTrace]]:
     options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
     flags = None if typed else ("--card-parameter-columns", "--combat-action-ir")
     async with await EngineSession.launch(options, legacy_diagnostic=flags) as session:
-        trace = _NativeTrace(catalog if catalog is not None else await _trace_catalog(session, options))
+        trace = _NativeTrace()
         start = await session.start_run("ADVANCE-PROBE")
         current = start.publication
         trace.reset(current, "initial start")
@@ -183,16 +164,15 @@ async def _boundaries(typed: bool, catalog: DefinitionCatalog | None = None) -> 
                 trace.reset(successor, label)
             if typed and label in ("rest", "smith selection"):
                 binding = BoundActions.bind(successor)
-                sections = project_sections(successor, binding, model_view=True, index_scene=True)
-                assert project_observation(successor.diagnostic(), model_view=True) == sections.canonical()
+                sections = project_sections(successor, binding)
+                diagnostic = Publication.from_frame(successor.diagnostic())
+                assert project_sections(diagnostic, BoundActions.bind(diagnostic)).canonical() == sections.canonical()
                 if label == "rest":
                     repeated = _phase(await session.send_reply({"cmd": "get_state"}), True)
-                    warm = project_sections(repeated, BoundActions.bind(repeated), model_view=True, index_scene=True,
-                                            previous_model_deck=sections.model_deck)
+                    warm = project_sections(repeated, BoundActions.bind(repeated))
                     smith = next(row for row in warm.scene["entries"]["value"] if row.get("option_kind") == "SMITH")
                     assert smith["card_argument"]["previews"]["value"]
-                    assert warm.model_deck is sections.model_deck and warm.card_refs
-                    assert warm.canonical() == sections.canonical() and warm.scene_records == sections.scene_records
+                    assert warm.card_refs and warm.canonical() == sections.canonical()
             traces.append(reply.trace)
             current = trace.current.publication
             return reply
@@ -217,9 +197,10 @@ async def _boundaries(typed: bool, catalog: DefinitionCatalog | None = None) -> 
         command = BoundActions.bind(current).route(purchase, current.revision)
         assert command == _command("remove_card", indices="0")
         await visit(command, "shop used removal", "shop", action=purchase)
-        used = next(row for row in boundaries[-1].rows if row.record.fields.get("kind") == "removal_service")
-        assert used.record.fields["used"] == {"state": "known", "value": True}
-        assert used.record.fields["price"] == {"state": "not_applicable"}
+        entries = boundaries[-1].observation["scene"]["entries"]["value"]
+        used = next(row for row in entries if row.get("kind") == "removal_service")
+        assert used["used"] == {"state": "known", "value": True}
+        assert used["price"] == {"state": "not_applicable"}
         stocked = next(row for row in current.extensions["choices"] if row["action"] == "buy_potion" and row["enabled"])
         sold = await visit(_command("buy_potion", potion_index=stocked["index"]), "shop sold potion", "shop")
         if typed:
@@ -258,7 +239,7 @@ async def _boundaries(typed: bool, catalog: DefinitionCatalog | None = None) -> 
         offer = next(row for row in current.extensions["choices"] if row["option_key"].endswith(".PAYMENT_PLAN"))
         opened = await visit(_command("choose_option", option_index=offer["index"]), "crystal board", "event_choice")
         assert boundaries[-1].scene_type == "crystal"
-        assert sum(row.record.kind == "crystal_cell" for row in boundaries[-1].rows) == 121
+        assert len(boundaries[-1].observation["scene"]["cells"]) == 121
         first = current.crystal_columns
         if typed:
             assert first is not None
@@ -271,12 +252,10 @@ async def _boundaries(typed: bool, catalog: DefinitionCatalog | None = None) -> 
             assert reply.body.crystal is not None
             assert reply.body.crystal.references is first.references
             assert reply.body.crystal._cells is first._cells
-            projected = project_sections(current, BoundActions.bind(current), model_view=True, index_scene=True).scene_records
-            assert projected is not None
-            first_scene = current.bind_public_scene(projected)
-            second_scene = Publication.from_typed(reply.body).bind_public_scene(projected)
-            first_crystal = tuple(block for block in first_scene.public_columns if block.kind.startswith("crystal_"))
-            second_crystal = tuple(block for block in second_scene.public_columns if block.kind.startswith("crystal_"))
+            first_crystal = tuple(block for block in current.retained_public_columns
+                                  if block.kind.startswith("crystal_"))
+            second_crystal = tuple(block for block in reply.body.retained_public_columns
+                                   if block.kind.startswith("crystal_"))
             assert first_crystal == second_crystal
             assert first_crystal[-1].nbytes == 363
         binding = BoundActions.bind(current)
@@ -300,7 +279,7 @@ async def _boundaries(typed: bool, catalog: DefinitionCatalog | None = None) -> 
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
 def test_typed_noncombat_scenes_preserve_rows_routes_and_progress() -> None:
     candidate, typed_calls = asyncio.run(_boundaries(True))
-    reference, legacy_calls = asyncio.run(_boundaries(False, candidate.catalog))
+    reference, legacy_calls = asyncio.run(_boundaries(False))
     assert [(call.command, call.response_type) for call in legacy_calls] == [
         (call.command, call.response_type) for call in typed_calls
     ]
@@ -308,51 +287,27 @@ def test_typed_noncombat_scenes_preserve_rows_routes_and_progress() -> None:
 
 
 @dataclass(frozen=True, slots=True)
-class _Settlement:
-    start: int
-    end: int
-    history: tuple[bytes, ...]
-    action_positions: tuple[int | None, ...]
-    action_relations: tuple[ActionSceneRelation, ...]
-    targets: tuple[tuple[EntityAddress, int | None, bytes], ...]
-    disclosures: tuple[JSONValue, ...]
-
-
-@dataclass(frozen=True, slots=True)
 class _Execution:
     command: JSONObject
     automatic: bool
     prefixes: tuple[JSONObject, ...]
-    history_count: int
-    settled: tuple[_Settlement, ...]
     outcome: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class _BoundDecision:
+    publication: Publication
+    binding: BoundActions
+
+
 class _NativeTrace:
-    def __init__(self, catalog: DefinitionCatalog, reference_proof: tuple[ArchiveContinuity, ...] = ()) -> None:
-        self.catalog = catalog
-        self.encoder = EntityTokenPreparation(EntityVocabulary.from_catalog(catalog.record, catalog.id))
+    def __init__(self) -> None:
         self.boundaries: list[_Boundary] = []
         self.executions: list[_Execution] = []
-        self.tag_rows = 0
-        self.reference_proof = reference_proof
 
     def reset(self, publication: Publication, label: str) -> None:
-        self.current = _prepare(publication, DecisionRef(label, 0), self.catalog, "fixed-native")
-        self.ledger = PolicyHistory(self.current.snapshot)
-        self.boundary(label)
-
-    def boundary(self, label: str, evidence: ExecutionEvidence | None = None) -> None:
-        current = self.current
-        snapshot = current.snapshot
-        records = snapshot.scene_records or SceneRecords.from_observation(snapshot.observation)
-        self.boundaries.append(_boundary(current.publication, current.binding, snapshot.observation,
-                                         records, label, evidence))
-
-    def _keys(self, tokens: tuple[ModelToken, ...]) -> tuple[bytes, ...]:
-        columns = self.encoder.prepare(tokens)
-        self.tag_rows += len(columns.tag_rows)
-        return tuple(prepared_token_key(columns, index) for index in range(columns.count))
+        self.current = _BoundDecision(publication, BoundActions.bind(publication))
+        self.boundaries.append(_boundary(publication, self.current.binding, label))
 
     def action(self, command: JSONObject) -> CompleteAction:
         current = self.current
@@ -366,9 +321,7 @@ class _NativeTrace:
         automatic: bool = False, evidence: ExecutionEvidence | None = None, label: str | None = None,
     ) -> None:
         before = self.current
-        snapshot = before.snapshot
-        scene = snapshot.scene_records or SceneRecords.from_observation(snapshot.observation)
-        space = snapshot.actions
+        space = before.binding.space
         assert space is not None and before.publication.is_direct_successor(after)
         assert before.binding.route(action, before.publication.revision) == command
         after = after.carrying_issues_from(before.publication)
@@ -377,7 +330,8 @@ class _NativeTrace:
         binding = space.root_and_tokens_for(action)
         assert binding is not None
         root, sequence = binding
-        references = _references(scene)
+        references = _references(project_sections(before.publication, before.binding).canonical(),
+                                 before.binding.actions, before.publication.extensions)
         prefixes = []
         for index, token in enumerate(sequence):
             prefix = space.inspect(sequence[:index], root)
@@ -391,62 +345,19 @@ class _NativeTrace:
         complete = space.inspect(sequence, root)
         assert complete.kind == "complete" and complete.action == action
         assert not automatic or not space.has_choice
-        successor = _prepare(after, DecisionRef(snapshot.ref.run_id, snapshot.ref.revision + 1),
-                             self.catalog, snapshot.publication_id, before.model_deck)
-        old_count = self.ledger.settled.count
-        outcome = _native_outcome(after)
-        # Compare equivalent model inputs across channels using the proof from
-        # the typed native execution. The diagnostic channel publishes facts only.
-        training_evidence = (
-            replace(evidence, continuity=self.reference_proof[len(self.executions)])
-            if self.reference_proof else evidence
-        )
-        result = self.ledger.apply(SessionResult(
-            ActionSubmission(snapshot.ref, str(successor.snapshot.ref.revision), action),
-            SessionStatus.TERMINAL if after.is_terminal else SessionStatus.ADVANCED,
-            snapshot.native_revision, successor.snapshot, native_command=command, evidence=training_evidence,
-            substantive=not automatic and space.has_choice, automatic=automatic, outcome_source=outcome,
-            producer_id=self.catalog.runtime_identity.engine_sha256,
-        ))
-        assert result is PolicyHistoryDisposition.COMMITTED and self.ledger.first_issue is None
-        settled = []
-        for entry in self.ledger.settled.entries(old_count):
-            origin = entry.before_scene or SceneRecords.from_observation(entry.observation)
-            destination = entry.after_scene or SceneRecords.from_observation(entry.next_observation)
-            step = PolicyTrainingStep.from_transition(origin, destination, entry.action_space, entry.action, entry.continuity)
-            prefix = tuple(feature.token for feature in step.action_tokens)
-            assert step.history_tokens[:len(prefix)] == prefix
-            addresses = tuple(step.targets)
-            positions = tuple(origin.position(address) for address in addresses)
-            assert all(position is not None for position in positions)
-            target_keys = self._keys(tuple(step.targets.values()))
-            settled.append(_Settlement(
-                entry.before.revision, entry.after.revision, self._keys(step.history_tokens),
-                tuple(feature.scene_position for feature in step.action_tokens),
-                action_attention_relations(step.action_tokens),
-                tuple(zip(addresses, positions, target_keys, strict=True)),
-                entry.disclosures,
-            ))
-        self.executions.append(_Execution(command, automatic, tuple(prefixes), self.ledger.settled.count, tuple(settled), outcome))
-        self.current = successor
-        self.boundary(label if label is not None else after.phase, evidence)
+        outcome = after.frame["outcome_source"] if after.is_terminal else None
+        assert outcome is None or isinstance(outcome, str)
+        self.executions.append(_Execution(command, automatic, tuple(prefixes), outcome))
+        self.current = _BoundDecision(after, BoundActions.bind(after))
+        self.boundaries.append(_boundary(after, self.current.binding, label if label is not None else after.phase,
+                                         evidence))
 
 
-async def _trace_catalog(session: EngineSession, options: EngineOptions) -> DefinitionCatalog:
-    reply = await session.load_catalog()
-    runtime = await session.load_identity()
-    return build_definition_catalog(reply.frame, CatalogSources.read(options.repository),
-                                    game_sha256=runtime.game_sha256, source_id=digest_bytes(reply.payload))
-
-
-async def _confirmed_trace(
-    typed: bool, scenario: Literal["automatic", "ordered", "empty"], catalog: DefinitionCatalog | None = None,
-    reference_proof: tuple[ArchiveContinuity, ...] = (),
-) -> _NativeTrace:
+async def _confirmed_trace(typed: bool, scenario: Literal["automatic", "ordered", "empty"]) -> _NativeTrace:
     options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
     flags = None if typed else ("--card-parameter-columns", "--combat-action-ir")
     async with await EngineSession.launch(options, legacy_diagnostic=flags) as session:
-        trace = _NativeTrace(catalog if catalog is not None else await _trace_catalog(session, options), reference_proof)
+        trace = _NativeTrace()
         seed = {"automatic": "ADVANCE-PROBE", "ordered": "jester-2nd", "empty": "card-parameter-columns"}[scenario]
         start = await session.start_run(seed)
         trace.reset(start.publication, "initial")
@@ -479,7 +390,6 @@ async def _confirmed_trace(
             trace.record(_phase(await session.send_reply(command), typed), command, action)
             assert trace.current.publication.phase == "combat_play"
             assert {"kind": "list_end"} in trace.executions[-1].prefixes[-1]["root"]
-            assert trace.executions[-1].settled
             return trace
 
         if scenario == "ordered":
@@ -502,7 +412,6 @@ async def _confirmed_trace(
             assert command == _command("select_cards", indices="1,0")
             trace.record(_phase(await session.send_reply(command), typed), command, action)
             assert trace.current.publication.phase == "map_select"
-            assert any(step.targets for entry in trace.executions for step in entry.settled)
             return trace
 
         # The same opening and fixed commands as the native automatic-advance fixture.
@@ -526,15 +435,13 @@ async def _confirmed_trace(
         if typed:
             proof = trace.boundaries[-1].evidence
             assert proof is not None and not proof.continuity.hand_pairs
-            assert any(address.collection == "enemies" for execution in trace.executions[-2:]
-                       for step in execution.settled for address, _, _ in step.targets)
+            assert proof.continuity.enemy_pairs == ((0, 0),)
         await submit("play_card", "reward_screen", card_index=0, target_index=0)
         await submit("take_reward", "reward_screen", reward_index=0)
         await submit("take_reward", "reward_screen", reward_index=0)
         await submit("discard_potion", "reward_screen", potion_index=0)
         await submit("take_reward", "card_reward", reward_index=0)
         await submit("select_card_reward", "reward_screen", card_index=0)
-        open_count = trace.ledger.settled.count
         for command_name, phase, stop in (("leave_rewards", "map_select", AdvanceStop.BUDGET),
                                           ("select_map_node", "combat_play", AdvanceStop.EXTERNAL)):
             current = trace.current.publication
@@ -548,10 +455,6 @@ async def _confirmed_trace(
             assert transition.command["action"] == command_name and receipt.final.phase == phase
             trace.record(transition.after, transition.command, trace.action(transition.command), automatic=True,
                          evidence=transition.evidence)
-        assert trace.executions[-2].history_count == open_count
-        closed, = trace.executions[-1].settled
-        assert closed.end - closed.start == 3 and closed.targets
-        assert trace.tag_rows > 0
         assert trace.boundaries[-1].progress.value == {
             "state": "known", "value": {"floors_by_act": [1, 0, 0], "bosses_by_act": [0, 0, 0]},
         }
@@ -561,18 +464,16 @@ async def _confirmed_trace(
 @pytest.mark.native_engine
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
 @pytest.mark.parametrize("scenario", ["automatic", "ordered", "empty"])
-def test_fixed_native_execution_preserves_settled_history_and_difference(
+def test_fixed_native_execution_preserves_routes_and_advance_evidence(
     scenario: Literal["automatic", "ordered", "empty"],
 ) -> None:
     candidate = asyncio.run(_confirmed_trace(True, scenario))
-    proof = tuple(row.evidence.continuity for row in candidate.boundaries if row.evidence is not None)
-    reference = asyncio.run(_confirmed_trace(False, scenario, candidate.catalog, proof))
+    reference = asyncio.run(_confirmed_trace(False, scenario))
     _assert_trace(reference, candidate)
 
 
 def _assert_trace(reference: _NativeTrace, candidate: _NativeTrace) -> None:
     _assert_boundaries(reference.boundaries, candidate.boundaries)
-    assert reference.tag_rows == candidate.tag_rows
     for left, right in zip(reference.executions, candidate.executions, strict=True):
         assert left == right, left.command
 
@@ -581,13 +482,13 @@ type _PickerOrVictory = Literal["cancel", "normalized", "victory"]
 
 
 async def _picker_or_victory(
-    typed: bool, scenario: _PickerOrVictory, catalog: DefinitionCatalog | None = None,
+    typed: bool, scenario: _PickerOrVictory,
 ) -> _NativeTrace:
     options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
     flags = None if typed else ("--card-parameter-columns", "--combat-action-ir")
     seeds = {"cancel": "cook-removal-order", "normalized": "paels-tooth-order-1", "victory": "death-wait"}
     async with await EngineSession.launch(options, legacy_diagnostic=flags) as session:
-        trace = _NativeTrace(catalog if catalog is not None else await _trace_catalog(session, options))
+        trace = _NativeTrace()
         start = await session.start_run(seeds[scenario])
         trace.reset(start.publication, "initial")
 
@@ -614,7 +515,6 @@ async def _picker_or_victory(
             assert restored.phase == "rest_site"
             assert {"kind": "cancel"} in trace.executions[-1].prefixes[-1]["root"]
             assert {"kind": "list_end"} not in trace.executions[-1].prefixes[-1]["root"]
-            assert trace.executions[-1].settled
             assert _exact(restored.frame["player"], rest.frame["player"])
             assert _exact(restored.extensions["cards"], rest.extensions["cards"])
             return trace
@@ -640,7 +540,7 @@ async def _picker_or_victory(
             other_tie_order = replace(normalized, selected=tuple(refs[index] for index in (2, 0, 1, 5, 3)))
             assert binding.route(other_tie_order, picker.revision) == _command("select_cards", indices="2,0,1,5,3")
             after = await send(command, normalized)
-            assert after.phase == "map_select" and trace.executions[-1].settled
+            assert after.phase == "map_select"
             deck = [row["kind"] for row in after.extensions["cards"] if row["zone"] == "deck"]
             assert deck == ["CARD.BLUDGEON"]
             assert any(row["kind"] == "RELIC.PAELS_TOOTH" for row in after.extensions["relics"])
@@ -659,7 +559,6 @@ async def _picker_or_victory(
         assert current.is_terminal and current.frame["victory"] is True
         assert trace.executions[-1].outcome == "run_ended_victory"
         assert current.frame["player"]["hp"] == 45
-        assert trace.ledger.end is SessionStatus.TERMINAL and trace.ledger.execution.count > 0
         return trace
 
 
@@ -668,15 +567,15 @@ async def _picker_or_victory(
 @pytest.mark.parametrize("scenario", ["cancel", "normalized", "victory"])
 def test_native_picker_boundaries_and_architect_outcome(scenario: _PickerOrVictory) -> None:
     candidate = asyncio.run(_picker_or_victory(True, scenario))
-    reference = asyncio.run(_picker_or_victory(False, scenario, candidate.catalog))
+    reference = asyncio.run(_picker_or_victory(False, scenario))
     _assert_trace(reference, candidate)
 
 
-async def _defeat(typed: bool, catalog: DefinitionCatalog | None = None) -> _NativeTrace:
+async def _defeat(typed: bool) -> _NativeTrace:
     options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
     flags = None if typed else ("--card-parameter-columns", "--combat-action-ir")
     async with await EngineSession.launch(options, legacy_diagnostic=flags) as session:
-        trace = _NativeTrace(catalog if catalog is not None else await _trace_catalog(session, options))
+        trace = _NativeTrace()
         await session.start_run("typed-terminal-fixture")
         await session.send_reply({"cmd": "set_player", "hp": 1})
         current = _phase(await session.send_reply({"cmd": "enter_room", "type": "combat", "encounter": "NIBBITS_NORMAL"}), typed)
@@ -689,11 +588,9 @@ async def _defeat(typed: bool, catalog: DefinitionCatalog | None = None) -> _Nat
             trace.record(current, command, action)
             if current.is_terminal:
                 break
-        outcome = _native_outcome(current)
-        assert outcome in ("run_ended_defeat", "player_death_completed")
-        assert trace.ledger.end is SessionStatus.TERMINAL and trace.boundaries[-1].scene_type == "terminal"
-        final, = trace.executions[-1].settled
-        assert final.end == trace.ledger.execution.count
+        assert current.is_terminal and current.frame["victory"] is False
+        assert trace.executions[-1].outcome in ("run_ended_defeat", "player_death_completed")
+        assert trace.boundaries[-1].scene_type == "terminal"
         if typed:
             assert current.retained_public_columns and current.extensions["cards"]
             player_numbers = next(block for block in current.retained_public_columns if block.kind == "player_numbers")
@@ -706,10 +603,10 @@ async def _defeat(typed: bool, catalog: DefinitionCatalog | None = None) -> _Nat
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
 def test_typed_terminal_preserves_native_defeat_evidence() -> None:
     candidate = asyncio.run(_defeat(True))
-    _assert_trace(asyncio.run(_defeat(False, candidate.catalog)), candidate)
+    _assert_trace(asyncio.run(_defeat(False)), candidate)
 
 
-async def _single_enchantment(typed: bool) -> tuple[tuple[JSONValue, ...], tuple[SceneEntity, ...], JSONObject]:
+async def _single_enchantment(typed: bool) -> tuple[tuple[JSONValue, ...], JSONValue, JSONObject]:
     options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
     flags = None if typed else ("--card-parameter-columns", "--combat-action-ir")
     async with await EngineSession.launch(options, legacy_diagnostic=flags) as session:
@@ -722,9 +619,7 @@ async def _single_enchantment(typed: bool) -> tuple[tuple[JSONValue, ...], tuple
         faces = tuple(row["before"] for row in header["previews"] if "before" in row)
         assert faces and all(isinstance(face, dict) and face.keys() <= {"name", "description"} for face in faces)
         binding = BoundActions.bind(pending)
-        sections = project_sections(pending, binding, model_view=True, index_scene=typed)
-        records = sections.scene_records if typed else SceneRecords.from_observation(sections.canonical())
-        assert records is not None
+        observation = project_sections(pending, binding).canonical()
         action = CompleteAction("choose", selected=(binding.selection_candidates[0].ref,), control="submit")
         command = binding.route(action, pending.revision)
         assert command == _command("select_cards", indices="0")
@@ -732,7 +627,7 @@ async def _single_enchantment(typed: bool) -> tuple[tuple[JSONValue, ...], tuple
         assert after.phase == "event_choice"
         assert sum(row.get("enchantment", {}).get("kind") == "ENCHANTMENT.CLONE"
                    for row in after.extensions["cards"] if row.get("enchantment") is not None) == 1
-        return faces, tuple(replace(row, native_reference=None) for row in records.entities), command
+        return faces, _normalize(observation, _references(observation, pending.extensions)), command
 
 
 @pytest.mark.native_engine
@@ -741,10 +636,9 @@ def test_typed_single_enchantment_preserves_original_faces_and_submission() -> N
     assert asyncio.run(_single_enchantment(False)) == asyncio.run(_single_enchantment(True))
 
 
-async def _inventory_boundaries(typed: bool, character: str) -> tuple[tuple[SceneEntity, ...], ...]:
+async def _inventory_boundaries(typed: bool, character: str) -> tuple[JSONValue, ...]:
     options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"), character=character)
     flags = None if typed else ("--card-parameter-columns", "--combat-action-ir")
-    kinds = {"power", "potion", "potion_slot", "pet", "relic", "orb", "player", "battle", "scene"}
     async with await EngineSession.launch(options, legacy_diagnostic=flags) as session:
         await session.start_run("exact-inventory-columns")
         if character == "Defect":
@@ -754,17 +648,16 @@ async def _inventory_boundaries(typed: bool, character: str) -> tuple[tuple[Scen
         opened = await session.send_reply({"cmd": "enter_room", "type": "combat", "encounter": "NIBBITS_NORMAL"})
         before = _phase(opened, typed)
 
-        def rows(publication: Publication) -> tuple[SceneEntity, ...]:
-            observed = project_sections(publication, BoundActions.bind(publication), model_view=True, index_scene=typed)
-            records = observed.scene_records if typed else SceneRecords.from_observation(observed.canonical())
-            assert records is not None
+        def rows(publication: Publication) -> JSONValue:
+            observed = project_sections(publication, BoundActions.bind(publication))
+            facts = observed.canonical()
             if typed:
                 diagnostic = publication.diagnostic()
                 for field in ("hp", "max_hp", "block", "gold", "max_potion_count", "deck_size"):
                     assert diagnostic["player"][field] == publication.frame["player"][field]
                 assert diagnostic["energy"] == publication.frame["energy"]
                 assert diagnostic["autospire"]["orb_slots"] == publication.extensions["orb_slots"]
-            return tuple(replace(row, native_reference=None) for row in records.entities if row.record.kind in kinds)
+            return _normalize(facts, _references(facts, publication.extensions))
 
         captured = [rows(before)]
         if typed:
@@ -775,8 +668,8 @@ async def _inventory_boundaries(typed: bool, character: str) -> tuple[tuple[Scen
             assert current_blocks == {block.kind: block for block in rebound.retained_public_columns if block.kind in current_blocks}
 
         if character == "Defect":
-            assert any(row.record.kind == "orb" for row in captured[0])
-            assert any(row.record.kind == "relic" for row in captured[0])
+            assert captured[0]["player"]["combat"]["value"]["orbs"]["value"]
+            assert captured[0]["player"]["relics"]["value"]
             potion = before.extensions["potions"][0]
             action = CompleteAction("use", source=potion["ref"])
         else:
@@ -791,17 +684,16 @@ async def _inventory_boundaries(typed: bool, character: str) -> tuple[tuple[Scen
             remaining, = after.extensions["potions"]
             assert (remaining["kind"], remaining["index"], remaining["slot"]) == ("POTION.FIRE_POTION", 0, 1)
             assert after.diagnostic()["player"]["potions"][0]["index"] == 0
-            potion_slots = {row.address.index: row.record.fields["definition"] for row in captured[1]
-                            if row.record.kind == "potion_slot"}
-            assert potion_slots[0] == {"state": "known", "value": None}
-            assert potion_slots[1] == {"state": "known", "value": "POTION.FIRE_POTION"}
-            assert any(row.record.kind == "power" and row.owner is not None and row.owner.collection == "player"
-                       for row in captured[1])
+            potion, = captured[1]["player"]["potions"]["value"]
+            assert potion["position"] == {"state": "known", "value": 1}
+            assert potion["definition"] == {"state": "known", "value": "POTION.FIRE_POTION"}
+            assert any(power["definition"] == {"state": "known", "value": "POWER.STRENGTH_POWER"}
+                       for power in captured[1]["player"]["powers"]["value"])
             if typed:
                 families = {asset.family for asset in wire.PublicReply.from_binary(updated.payload).scene_entity_columns}
                 assert families == {wire.InstalledSceneEntityColumns.Family.POWER, wire.InstalledSceneEntityColumns.Family.POTION}
         else:
-            assert any(row.record.kind == "pet" for row in captured[1])
+            assert captured[1]["player"]["combat"]["value"]["pets"]["value"]
         return tuple(captured)
 
 
@@ -812,7 +704,7 @@ def test_typed_inventory_families_preserve_exact_rows_and_change_independently(c
     assert asyncio.run(_inventory_boundaries(False, character)) == asyncio.run(_inventory_boundaries(True, character))
 
 
-async def _reward_boundaries(typed: bool) -> tuple[tuple[SceneEntity, ...], ...]:
+async def _reward_boundaries(typed: bool) -> tuple[JSONValue, JSONValue]:
     options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
     flags = None if typed else ("--card-parameter-columns", "--combat-action-ir")
     async with await EngineSession.launch(options, legacy_diagnostic=flags) as session:
@@ -836,11 +728,9 @@ async def _reward_boundaries(typed: bool) -> tuple[tuple[SceneEntity, ...], ...]
                                               "potion": "STRENGTH_POTION", "relic": "SILVER_CRUCIBLE"})
         current = _phase(installed, typed)
 
-        def rows(publication: Publication) -> tuple[SceneEntity, ...]:
-            observed = project_sections(publication, BoundActions.bind(publication), model_view=True, index_scene=typed)
-            records = observed.scene_records if typed else SceneRecords.from_observation(observed.canonical())
-            assert records is not None
-            return tuple(replace(row, native_reference=None) for row in records.entities if row.record.kind == "reward")
+        def rows(publication: Publication) -> JSONValue:
+            observed = project_sections(publication, BoundActions.bind(publication))
+            return _normalize(observed.scene["entries"], _references(observed.scene))
 
         initial = current.extensions["rewards"]
         assert [row["index"] for row in initial] == [0, 1, 2]
@@ -868,13 +758,13 @@ def test_typed_rewards_preserve_exact_values_and_rebased_native_indices() -> Non
 
 
 async def _selection_prompt(
-    typed: bool, phase: str, catalog: DefinitionCatalog | None = None,
+    typed: bool, phase: str,
 ) -> tuple[_NativeTrace, tuple[JSONObject, ...]]:
     options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
     flags = None if typed else ("--card-parameter-columns", "--combat-action-ir")
     bundle = phase == "bundle_select"
     async with await EngineSession.launch(options, legacy_diagnostic=flags) as session:
-        trace = _NativeTrace(catalog if catalog is not None else await _trace_catalog(session, options))
+        trace = _NativeTrace()
         start = await session.start_run("run_5" if bundle else "jester-2nd")
         event = start.publication
         trace.reset(event, "opening prompt event")
@@ -917,7 +807,6 @@ async def _selection_prompt(
         result = _phase(await session.send_reply(exact_routes[0]), typed)
         assert result.phase != phase
         trace.record(result, exact_routes[0], trace.action(exact_routes[0]))
-        assert any(entry.settled for entry in trace.executions)
         return trace, tuple(exact_routes)
 
 
@@ -926,12 +815,12 @@ async def _selection_prompt(
 @pytest.mark.parametrize("phase", ["bundle_select", "card_reward"])
 def test_typed_prompt_assets_preserve_bundle_and_card_reward_choices(phase: str) -> None:
     candidate, typed_routes = asyncio.run(_selection_prompt(True, phase))
-    reference, legacy_routes = asyncio.run(_selection_prompt(False, phase, candidate.catalog))
+    reference, legacy_routes = asyncio.run(_selection_prompt(False, phase))
     assert legacy_routes == typed_routes
     _assert_trace(reference, candidate)
 
 
-async def _retained_enemy_body(typed: bool) -> tuple[SceneEntity, ...]:
+async def _retained_enemy_body(typed: bool) -> JSONValue:
     options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
     flags = None if typed else ("--card-parameter-columns", "--combat-action-ir")
     async with await EngineSession.launch(options, legacy_diagnostic=flags) as session:
@@ -960,9 +849,9 @@ async def _retained_enemy_body(typed: bool) -> tuple[SceneEntity, ...]:
         assert all(row["ref"] != retained for row in current.extensions["enemies"])
         binding = BoundActions.bind(current)
         assert binding.space is not None and all(root.action is None or root.action.target != retained for root in binding.space.roots)
-        observed = project_sections(current, binding, model_view=True, index_scene=typed)
-        records = observed.scene_records if typed else SceneRecords.from_observation(observed.canonical())
-        assert records is not None
+        observed = project_sections(current, binding)
+        bodies = observed.scene["battle"]["value"]["retained_enemy_bodies"]
+        assert [body["key"] for body in bodies["value"]] == [retained]
         if typed:
             columns = wire.PublicReply.from_binary(reply.payload).scene_entity_columns
             family = wire.InstalledSceneEntityColumns.Family.RETAINED_ENEMY_BODY
@@ -970,10 +859,70 @@ async def _retained_enemy_body(typed: bool) -> tuple[SceneEntity, ...]:
             repeated = await session.send_reply({"cmd": "get_state"})
             assert not any(asset.family == family for asset in wire.PublicReply.from_binary(repeated.payload).scene_entity_columns)
             assert _phase(repeated, True).extensions["retained_enemy_bodies"] == census
-        return tuple(replace(row, native_reference=None) for row in records.entities if row.record.kind == "retained_enemy_body")
+        return _normalize(bodies, _references(bodies))
 
 
 @pytest.mark.native_engine
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
 def test_typed_retained_enemy_body_is_visible_but_not_a_legal_target() -> None:
     assert asyncio.run(_retained_enemy_body(False)) == asyncio.run(_retained_enemy_body(True))
+
+
+async def _combat_boundaries(
+    columns: bool, *, action_ir: bool = False, typed: bool = False,
+) -> list[_Boundary]:
+    options = EngineOptions(
+        Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"),
+    )
+    flags = tuple(flag for selected, flag in (
+        (columns, "--card-parameter-columns"), (action_ir, "--combat-action-ir"),
+    ) if selected)
+    enter = {"cmd": "enter_room", "type": "combat", "encounter": "NIBBITS_NORMAL"}
+    async with await EngineSession.launch(options, legacy_diagnostic=None if typed else flags) as session:
+        await session.start_run("card-parameter-columns")
+        await session.send({"cmd": "set_player", "deck": ["PURITY", "BASH", "STRIKE_IRONCLAD", "DEFEND_IRONCLAD", "WOUND"]})
+        publication = _phase(await session.send_reply(enter), typed)
+        boundaries: list[_Boundary] = []
+        for expected in ("combat_play", "card_select", "combat_play"):
+            assert publication.phase == expected
+            assert ("card_parameter_format" in publication.extensions) is columns
+            assert (publication.combat_domain is not None) is action_ir
+            assert publication.is_typed is typed
+            assert ("legal_actions" in publication.extensions) is not action_ir
+            if expected == "card_select":
+                prompt = publication.extensions["prompt"]
+                assert isinstance(prompt, dict) and ("candidates" in prompt) is not action_ir
+            binding = BoundActions.bind(publication)
+            boundaries.append(_boundary(publication, binding, expected))
+            if len(boundaries) == 3:
+                break
+            if expected == "combat_play":
+                cards = publication.extensions["cards"]
+                assert isinstance(cards, list)
+                purity = next(row for row in cards if isinstance(row, dict) and row["zone"] == "hand" and row["kind"] == "CARD.PURITY")
+                ref = purity["ref"]
+                assert isinstance(ref, str)
+                action = CompleteAction("use", source=ref)
+            else:
+                action = CompleteAction("choose", control="submit", selected=())
+            command = binding.route(action, publication.revision)
+            assert command is not None
+            if expected == "card_select":
+                assert command == _command("select_cards", indices="")
+            publication = _phase(await session.send_reply(command), typed)
+        warm = await session.start_run("card-column-warm", reuse=True)
+        assert ("card_parameter_format" in warm.publication.extensions) is columns
+        if action_ir:
+            warmed_combat = _phase(await session.send_reply(enter), typed)
+            assert warmed_combat.combat_domain is not None
+            assert "legal_actions" not in warmed_combat.extensions
+        return boundaries
+
+
+@pytest.mark.native_engine
+@pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
+def test_native_card_parameters_and_empty_hand_submission_match_public_channels() -> None:
+    reference = asyncio.run(_combat_boundaries(False))
+    for columns, action_ir, typed in ((True, False, False), (False, True, False), (True, True, True)):
+        candidate = asyncio.run(_combat_boundaries(columns, action_ir=action_ir, typed=typed))
+        _assert_boundaries(reference, candidate)

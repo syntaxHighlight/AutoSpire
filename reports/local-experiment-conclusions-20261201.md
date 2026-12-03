@@ -2,6 +2,12 @@
 
 本页保留 2026 年 11 月下旬至 12 月 2 日的实验条件、主要数字和结论。随现行 Critic 架构切换，旧轨迹、权重、临时程序及构建产物退出复测流程。各组数字适用于表中记录的模型、工作量和计时范围。现行训练入口见项目说明。 [训练入口](../README.md)
 
+被退役的 Python 实现和专用测试可在提交 `27b60094` 查看。历史报告中的旧路径用于定位测量对象。
+
+## 通用结构差分原型
+
+Node 和 Python 的通用结构差分在退役前仅由各自的测试调用。提交 `27b60094` 保留了原型测试 `tests/structure/diff.mjs`、`tests/autospire/test_structural_diff.py`，以及早期记录嵌入对照 `tests/model/test_record_embedding.py`。现行配方由引擎按决策发布实体连续性，目录和观测投影继续用 UTF‑16 顺序稳定排列公开字段。 [配方与后继](../docs/adr/0008-recipe-action-and-successor-passes.md)
+
 ## 旧 38 层 RLOO 的固定回放
 
 Apple M4 Pro，约 20M 参数，宽 192、38 层、BF16，使用第 103 轮原检查点。A、B 分别有 249、305 个策略决策。固定回放用于比较同输入的更新耗时，下面的结果只覆盖更新阶段。
@@ -42,7 +48,29 @@ Apple M4 Pro，约 20M 参数，宽 192、38 层、BF16，使用第 103 轮原�
 
 Netron 用本机原生词表核对训练视图，共 8,860,481 个独立参数。历史编码占 31.70%，共享场景 block 占 25.06%，Critic 占 23.24%，实体嵌入占 19.02%。场景前段执行 8 次 block，后继段续算 2 次，共用 A–E 五套权重，后继段新增独立参数为零。词表规模取自固定回放的第 0 轮检查点。 [预览用法](../docs/engine.md#整局-rloo-训练) · [本地检查点](../.local/runs/profile/action-slots-final-WdpYfGsS/train/checkpoints/round-0)
 
-现行示例已切换至 Moonlight Muon。Muon 和 AdamW 共用基础学习率 0.0003、解耦权重衰减 0.01 和调度。开启行为审计的实机冒烟完成四局、141 个策略决策和一次更新，保存了包含两类优化器状态的检查点。表中吞吐来自切换前的 Adam，Moonlight 的整轮吞吐和长期训练效果尚未测量。 [现行训练配置](../configs/training/rloo-critic.yaml) · [Moonlight 论文](https://arxiv.org/abs/2502.16982)
+现行示例已切换至 Moonlight Muon。Muon 和 AdamW 共用基础学习率 0.0003、解耦权重衰减 0.01 和调度。开启行为审计的实机冒烟完成四局、141 个策略决策和一次更新，保存了包含两类优化器状态的检查点。上表的吞吐来自切换前的 Adam。Moonlight 的后续短测见下节，长期训练效果尚未测量。 [现行训练配置](../configs/training/rloo-critic.yaml) · [Moonlight 论文](https://arxiv.org/abs/2502.16982)
+
+## 12 月 2 日更新瓶颈与注意力对照
+
+同构 Critic 的另一次在线测量在预热后有效完成 128 局，提交 9,327 个策略决策。按矩阵乘法和注意力的工作量估算，采集约 12.35 TFLOP／11.88 s，更新约 59.70 TFLOP／27.62 s。用本机 4096 方阵的 GEMM 中位速率（BF16 6.97 TFLOP/s、FP32 5.44 TFLOP/s）按精度加权作参照，二者分别约为 15.6% 和 33.2%。该比例是端到端阶段的估算算力利用率。另一次实局的系统级 GPU 活跃度采样在第二轮采集和更新均值分别为 53.9% 和 81.0%，包含同机其他 GPU 工作，采样口径与训练 FLOP 估算各自独立。 [FLOP 工作量与 GEMM 参照](../.local/runs/profile/training-flops-8j2g7gvf/utilization.json) · [系统级采样](../.local/runs/profile/gpu-utilization-e05fcw4v/gpu-summary.json)
+
+同一个四局固定回放含 313 个策略与价值决策、295 个后继监督。各臂从同一权重和优化器初态开始，单独预热。另做的同步分阶段基线中，策略及后继设备求值约 474 ms，Critic 设备求值约 163 ms，批规划约 73 ms，历史前反向设备求值合计约 29 ms。阶段求值包含设备等待。
+
+| 改动 | 热态更新中位数 | 观察 |
+| --- | ---: | --- |
+| 全场景分块 Metal 换成填充后的 MLX 原生注意力 | 0.898 → 1.099 s | 每臂 3 次，策略／价值批数仍为 4／6，MLX 活跃峰值 1.85 → 1.82 GiB。 |
+| 提高批规划中的设备调用成本以扩大批宽 | 0.898 → 0.902 s | 每臂 3 次，策略／价值批数从 4／6 降至 3／4，峰值 1.85 → 2.12 GiB。 |
+| 后继分组原型 | 0.884 → 0.891 s | 独立的每臂 5 次，策略／价值批数仍为 4／6，峰值均约 1.85 GiB。这两项批次调整均未见稳定更新收益。 |
+
+本地原始记录。 [全场景注意力与批宽](../.local/runs/profile/update-diagnostic-wfp3thn6/updates.json) · [后继分组](../.local/runs/profile/update-diagnostic-6mgnjapp/updates.json)
+
+固定回放的 Critic 末层实际设备批含 48–56 个价值查询，对应约 8,100 个 K/V 行。使用 48 和 56 个单查询场景及同量级 K/V 的 FP32 合成前向加 VJP 对照，填充后的 MLX 原生路径约 0.91–0.92 ms，矩形分块路径约 0.57–0.58 ms，单查询分段路径约 0.46 ms。与 MLX 参考相比，误差最大绝对值小于 6×10⁻⁷。计时范围为单层注意力的前向及反向。 [固定回放形状](../.local/runs/profile/update-diagnostic-wfp3thn6/shapes.json)
+
+接入分段读出后，从相同权重和新建 Moonlight Muon 状态交错测了每侧六次完整更新。填充 SDPA 与分段读出的中位数分别为 0.930 s 和 0.915 s，样本范围分别为 0.899–1.069 s 和 0.897–1.038 s。这个样本未显示稳定的整次更新提速。分段路径的最大行为 logP 误差是 0.00272，低于 0.005 门槛。相对填充基线的梯度 L2 差为 0.49%，填充基线自身重跑差为 0.51%。保留单查询分段实现以直接消费打包 K/V，场景分块与单查询读出共用 Python 调用边界，各自保留适用的 Metal 前后向调度。 [读出实现](../src/kernels/mlx_scene_attention.py#L126)
+
+旧路径清理后，使用现行模型和 Moonlight Muon 完成了一次四局原生训练，216 个策略决策提交一次更新并保存检查点。最大行为 logP 误差是 0.00451，低于 0.005 门槛。
+
+早期 causal-tiled 内核在旧 Trace 的 3,233 事件对照中将前反向从 181.16 ms 增至 322.65 ms。后续内置注意力加自定义 VJP 的对照为 185.87 → 182.47 ms。旧 BF16 MMA、半精度暂存与零拷贝组合也缺少稳定整步收益。 [历史内核记录](rebuild-evidence.md#mlx-与原生热路径测量)
 
 ## 历史实验结论
 
