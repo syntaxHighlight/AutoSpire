@@ -4,17 +4,15 @@
 
 ## 在线 RLOO 吞吐
 
-`autospire-model profile` 用正式训练路径从新权重开始跑短测，支持带特权输入的 Critic。默认预热 1 轮、测量 3 轮。预热照常执行采集和更新。入口关闭周期评估和自适应并发，使用训练配置里的每轮局数和种子，输出目录须是新路径。
+`autospire profile` 用正式训练路径从新权重开始跑短测，支持带特权输入的 Critic。用 `--model` 和 `--training` 可覆盖默认配置。默认预热 1 轮、测量 3 轮。预热照常执行采集和更新。入口关闭周期评估、自适应并发和进阶课程，使用训练配置里的角色、起始进阶、每轮局数和种子，输出目录须是新路径。 [CLI 配置](engine.md#命令配置)
 
 ```sh
-uv run --project . --locked autospire-model profile \
-  configs/models/scene-20m-mingru-critic.yaml configs/training/rloo-critic.yaml \
-  critic-concurrency-4 --rollout-concurrency 4
+uv run --project . --locked autospire profile critic-concurrency-4 --rollout-concurrency 4
 ```
 
-示例写入 `.local/runs/profile/critic-concurrency-4`。终端表格和目录下的 `profile.json` 都给出测量轮次、有效局数、参与策略损失的决策数、采集与更新耗时、检查点耗时和 MLX 活跃内存峰值。总吞吐按测量轮次的上述决策总数除以总墙钟时间。调并发时保持其余设置一致，并确保每轮局数足以用满待测并发。
+示例写入 `.local/runs/profile/critic-concurrency-4`。终端表格和目录下的 `profile.json` 都给出测量轮次、有效局数、参与策略损失的决策数、采集与更新耗时、检查点耗时和 MLX 活跃内存峰值。总吞吐按测量轮次的上述决策总数除以提交间隔之和。启用流水线后，采集与上一轮更新的重叠时长另行记录。`profile.json` 同时记录采集和训练的版本差。调并发时保持其余设置一致，并确保每轮局数足以用满待测并发。
 
-`--warmup-rounds` 和 `--measure-rounds` 可调整测量长度。若要测启用价值信用分配后的更新，预热轮数至少覆盖训练配置的 `criticWarmupRounds`。加 `--device-memory` 会同步设备，额外汇总更新阶段耗时。这种诊断模式会影响吞吐，应单独比较。
+`--warmup-rounds` 和 `--measure-rounds` 可调整测量长度。若要测启用价值信用分配后的更新，预热轮数至少覆盖训练配置的 `criticWarmupRounds`。加 `--device-memory` 会同步设备，额外汇总更新阶段耗时。流水线模式下，阶段内存读数使用包含 actor 活动的进程峰值窗口。这种诊断模式会影响吞吐，应单独比较。
 
 ## 模型更新与单算子对照
 
@@ -34,7 +32,7 @@ uv run --project . --locked --group profiling viztracer \
 uv run --project . --locked --group profiling vizviewer "$out/python.json"
 ```
 
-分析固定回放时，将采集命令中的 `-m pytest -- -q tests/autospire/test_config.py` 换成 `-- .venv/bin/autospire-model replay <检查点> <录制目录>`。使用 `--include_files` 时需要包含入口的调用链，否则采集可能只留下线程元数据。 [录制与回放](engine.md#录制与回放) · [VizTracer 并发文档](https://viztracer.readthedocs.io/en/latest/concurrency.html)
+分析固定回放时，将采集命令中的 `-m pytest -- -q tests/autospire/test_config.py` 换成 `-- .venv/bin/autospire replay <检查点> <录制目录>`。使用 `--include_files` 时需要包含入口的调用链，否则采集可能只留下线程元数据。 [录制与回放](engine.md#录制与回放) · [VizTracer 并发文档](https://viztracer.readthedocs.io/en/latest/concurrency.html)
 
 ## C# 引擎
 

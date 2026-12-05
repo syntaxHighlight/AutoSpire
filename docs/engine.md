@@ -31,9 +31,9 @@ printf '%s\n' '{"cmd":"quit"}' | STS2_LIB="$engine/lib" \
 
 ## 档案来源
 
-默认进程以独立空档启动。按已有档案的解锁进度开局时，将 `AUTOSPIRE_PROGRESS_FILE` 指向原版进度 JSON 副本。引擎在隔离档案内读取这份进度。运行身份中的 `progress_profile` 记录实际来源和指定副本的 SHA-256。
+默认进程以独立空档启动。按已有档案的解锁进度开局时，将 `AUTOSPIRE_PROGRESS_FILE` 指向当前游戏版本的进度 JSON 副本。引擎用原生存档读取器解析这份进度，每局从同一基线生成独立副本。运行身份中的 `progress_profile` 记录实际来源和指定文件原始字节的 SHA-256。
 
-需要按照档案开局时，发送 `{"cmd":"start_run","act_pool":"native_profile","character":"Ironclad"}`。角色须已解锁。省略进阶时采用该角色可用的偏好，显式进阶按角色与档案上限约束。省略或留空种子时原生生成种子，显式种子经原生标准化。首个成功回复的顶层 `run_start` 返回实际种子、角色、进阶和模式，供采集端计算开局身份。下一局复用进程时仍从同一份初始档案派生。默认模式与 `standard_unlocked` 保留各自的旧开局规则。[开局依据](../specs/scene-action-schema-20261117/native-audit/run-generation/profile-start/README.md)
+省略 `start_run.act_pool` 或 `autospire_grpo_start.act_pool` 时使用 `standard_unlocked`，按种子从全解锁幕池选择首幕。需要按照档案开局时，发送 `{"cmd":"start_run","act_pool":"native_profile","character":"Ironclad"}`。角色须已解锁。省略进阶时采用该角色可用的偏好，显式进阶按角色与档案上限约束。省略或留空种子时原生生成种子，显式种子经原生标准化。首个成功回复的顶层 `run_start` 返回实际种子、角色、进阶和模式，供采集端计算开局身份。下一局复用进程时仍从同一份初始档案派生。[开局依据](../specs/scene-action-schema-20261117/native-audit/run-generation/profile-start/README.md)
 
 ## 精确 RNG
 
@@ -41,36 +41,41 @@ printf '%s\n' '{"cmd":"quit"}' | STS2_LIB="$engine/lib" \
 
 Python 采集可通过 `autospire collect --rng-mode exact` 显式选择，训练配置使用 `engine.rngMode`。轨迹、组计划和检查点实验身份都绑定生效模式与实现版本。正式留出评估使用精确模式。同一组的策略随机流仍由各槽的行为策略身份独立确定。原生 RNG 内部状态仅从测试或受控诊断读取。
 
+## 命令配置
+
+从仓库根目录运行 `autospire`。`configs/autospire.yaml` 中的 `model` 和 `training` 路径相对于该文件，分别指向 `models/` 和 `training/` 下的配置。用 `autospire --config PATH <子命令>` 可指定另一份入口文件。子命令的 `--model PATH` 和 `--training PATH` 独立覆盖各自的默认值，显式路径相对于工作目录。
+
+`replay` 和 `inspect-frame` 直接读取各自产物，无需项目配置。
+
 ## 运行目录
 
 从仓库根目录执行以下命令时，单独给出的运行名按命令归入 `.local/runs/`。
 
 | 命令 | 运行名对应的目录 |
 |---|---|
-| `autospire-model train <模型> <训练配置> <运行名>` | `.local/runs/train/<运行名>` |
-| `autospire-model profile <模型> <训练配置> <运行名>` | `.local/runs/profile/<运行名>` |
-| `autospire-model record <检查点> <训练配置> <运行名>` | `.local/runs/replay/<运行名>` |
-| `autospire-model replay <检查点> <运行名>` | `.local/runs/replay/<运行名>` |
-| `autospire collect <引擎> <dotnet> <运行名> …` | `.local/runs/collect/<运行名>` |
+| `autospire train <运行名>` | `.local/runs/train/<运行名>` |
+| `autospire profile <运行名>` | `.local/runs/profile/<运行名>` |
+| `autospire record <检查点> <运行名>` | `.local/runs/replay/<运行名>` |
+| `autospire replay <检查点> <运行名>` | `.local/runs/replay/<运行名>` |
+| `autospire collect <运行名> <种子>…` | `.local/runs/collect/<运行名>` |
 
-传入 `./name`、其他带 `/` 的相对路径或绝对路径时，命令使用指定位置。模型、训练配置与检查点继续使用显式路径。uv 使用用户级默认缓存，可用 `uv cache dir` 查看位置。
+传入 `./name`、其他带 `/` 的相对路径或绝对路径时，命令使用指定位置。检查点始终按指定路径读取。uv 使用用户级默认缓存，可用 `uv cache dir` 查看位置。
 
 ## 在线策略与采集
 
-Python 的 `autospire collect` 直接启动 C# headless。以下命令在项目根目录运行，输出目录须为空。 [采集入口](../src/autospire/cli.py)
+`autospire collect` 按默认训练配置中的 `engine` 启动 C# headless，继承引擎路径、.NET 运行时、角色、进阶、幕池、语言、超时、RNG 模式和决策预算。`--training PATH` 可选择另一份训练配置，`--rng-mode` 可覆盖 RNG 模式。输出目录须为空。 [采集入口](../src/autospire/cli.py)
 
-采集工具支持 `AUTOSPIRE_ACT_POOL=native_profile`，配合可选的 `AUTOSPIRE_PROGRESS_FILE`、`AUTOSPIRE_CHARACTER` 和 `AUTOSPIRE_ASCENSION`。档案模式把引擎回执的生效值与档案来源一起绑定到 CPU 账本的 `start_id`。模型从当步观察读取实际可见的角色、进阶、当前幕和选项。
+可用 `AUTOSPIRE_ACT_POOL`、`AUTOSPIRE_CHARACTER` 和 `AUTOSPIRE_ASCENSION` 覆盖开局设置。用 `AUTOSPIRE_ACT_POOL=native_profile` 切到档案模式时，可用 `AUTOSPIRE_PROGRESS_FILE` 指定档案副本。此时若未通过环境变量指定进阶，采用档案偏好。档案模式把引擎回执的生效值与档案来源一起绑定到 CPU 账本的 `start_id`。模型从当步观察读取实际可见的角色、进阶、当前幕和选项。
 
 ```sh
-uv run --project . --locked autospire collect \
-  vendor/sts2-cli .local/runtime/dotnet/dotnet online-run-01 1 300 EXAMPLE-SEED
+uv run --project . --locked autospire collect online-run-01 EXAMPLE-SEED --budget 300
 ```
 
-示例用一个通道运行一个种子，每局最多记录 300 个动作后继，含自动推进。默认诊断策略在各通道按给定顺序运行所有种子，均匀采样合法动作根和所选前缀的合法后继。用 `--checkpoint` 可加载冻结的训练策略，种子列表中的每项只分配给一个可用通道。 [采集实现](../src/autospire/rollouts/recipe_collection.py)
+`--lanes` 默认为 1，`--budget` 默认为训练配置中的 `engine.decisionBudget`。示例用一个通道运行一个种子，每局最多记录 300 个动作后继，含自动推进。默认诊断策略在各通道按给定顺序运行所有种子，均匀采样合法动作根和所选前缀的合法后继。用 `--checkpoint` 可加载冻结的训练策略，种子列表中的每项只分配给一个可用通道。 [采集实现](../src/autospire/rollouts/recipe_collection.py)
 
-手工诊断的公开观察使用 `autospire-observation-v5`。决策的基础事实在顶层，`autospire` 保存结构化扩展、修订和合法动作 IR。Python 策略会话从公开事实派生的嵌入配方读取模型输入，并按原生动作路由提交完整动作。 [Python 配方契约](../specs/typed-decision-embedding-20261129.md)
+手工诊断的公开观察使用 `autospire-observation-v5`。用 `autospire inspect-frame <帧文件>` 从保存的 JSON 帧读取修订、观察和合法动作。决策的基础事实在顶层，`autospire` 保存结构化扩展、修订和合法动作 IR。Python 策略会话从公开事实派生的嵌入配方读取模型输入，并按原生动作路由提交完整动作。 [Python 配方契约](../specs/typed-decision-embedding-20261129.md)
 
-引擎声明 `ready.run_reuse_version=2`。上一局停在已知原生命令边界时，下一局可以用 `start_run` 的 `reuse_process:true` 请求清场续开。C# 负责验证旧局所有权并清理原生任务、动作和选择器。安静的地图、普通商店、战斗决策以及已确认完成的 Trial 弃局可以在没有胜负时清场。新局沿用该进程的静态目录，从修订 0 和空动作历史开始。`ready.run_progress_scope="per_run_v1"` 表示三种开局模式均从初始档案创建独立副本，前局的发现和胜场属于前局。
+引擎声明 `ready.run_reuse_version=2`。上一局停在已知原生命令边界时，下一局可以用 `start_run` 的 `reuse_process:true` 请求清场续开。C# 负责验证旧局所有权并清理原生任务、动作和选择器。安静的地图、普通商店、战斗决策以及已确认完成的 Trial 弃局可以在没有胜负时清场。新局沿用该进程的静态目录，从修订 0 和空动作历史开始。`ready.run_progress_scope="per_run_v1"` 表示每次开局都从初始档案创建独立副本，前局的发现和胜场属于前局。
 
 若暖启回执为 `reuse_unavailable` 且明确证明 `start_attempted:false`，采集器退役该进程并允许同一槽冷开一次。未确认动作、失联或启动结果不明会退役进程并保留原槽结果。失败暖尝试和最终冷开分别计时。样本资格取决于原局的连续回执、完整合法动作和可信原生终局。 [结算与复用规格](../specs/grpo-engine-lifecycle-20261122.md)
 
@@ -84,73 +89,111 @@ C# 将精确公开观察、同次发布的配方和动作见证写入 `lane-N-ru
 
 ### 整局 RLOO 训练
 
-Python 的在线采样和训练共用 C# 生成的嵌入配方。模型在启动时绑定原生定义目录和配方词表，并按 `trainingSeed` 初始化第 0 轮检查点。默认训练持有一轮内存轨迹，落盘计划、组摘要、更新指标与检查点。[当前配方契约](../specs/typed-decision-embedding-20261129.md)
+Python 的在线采样和训练共用 C# 生成的嵌入配方。模型在启动时绑定原生定义目录和配方词表，并按 `trainingSeed` 初始化第 0 轮检查点。内存中保留正在更新的一轮轨迹，启用流水线时额外保留至多一轮待更新轨迹。训练落盘计划、组摘要、更新指标与检查点。 [当前配方契约](../specs/typed-decision-embedding-20261129.md)
 
-`preview` 从 YAML 或 JSON 导出 Netron 可读的模块结构图，默认保存到 `.local/previews/<模型名>-training.netron`。用 `--view sampling` 查看在线采样路径，用 `--output` 指定 `.netron` 文件位置。模型属性显示参数总量，各模块显示独立参数量及其在当前视图中的占比。循环执行的层和跨分支复用的权重只计一次。加上 `--extra preview` 和 `--open` 会在浏览器打开本机 Netron，按 Ctrl+C 停止查看器。 [Netron](https://github.com/lutzroeder/netron)
+`autospire model-info` 只读显示模型面板，包括精度、模型结构及各模块的参数量和占比。默认读取入口配置中的模型。使用 `--model PATH` 覆盖模型，或通过全局 `--config PATH` 选择入口配置。默认统计配置可确定的参数。添加 `--vocabulary-from <检查点目录>` 可从权重文件头读取词表大小，计算完整参数量。
+
+`preview` 从 YAML 或 JSON 导出 Netron 可读的模块结构图，默认保存到 `.local/previews/<模型名>-training.netron`。用 `--model PATH` 预览其他模型，用 `--view sampling` 查看在线采样路径，用 `--output` 指定 `.netron` 文件位置。模型属性显示参数总量，各模块显示独立参数量及其在当前视图中的占比。循环执行的层和跨分支复用的权重只计一次。加上 `--extra preview` 和 `--open` 会在浏览器打开本机 Netron，按 Ctrl+C 停止查看器。 [Netron](https://github.com/lutzroeder/netron)
 
 只提供模型配置时，占比基于配置可确定的参数，预览标出仍待绑定的词表项。加 `--vocabulary-from <检查点目录>` 可从权重文件头读取实体词表和招式词表大小，按指定模型配置计算完整参数量。用于对照的检查点应绑定将用于训练的原生目录。导出可独立于引擎和 MLX 完成。
 
 ```sh
-uv run --project . --locked --extra preview autospire-model preview configs/models/scene-20m-mingru-critic.yaml --open
+uv run --project . --locked --extra preview autospire preview --open
 ```
 
-`train` 依次接收模型配置、训练配置和实验目录。下例使用 MinGRU 和 Critic，每轮采集 16 个不同开局、每组 8 局。 [示例训练配置](../configs/training/rloo-critic.yaml)
+`train` 接收实验名或目录，可加 `--model` 和 `--training` 选择配置。下例显式选择逐槽 MinGRU 和 Critic，每轮采集 16 个不同开局、每组 8 局。 [示例训练配置](../configs/training/rloo-critic.yaml)
 
 ```sh
-uv run --project . --locked autospire-model train \
-  configs/models/scene-20m-mingru-critic.yaml configs/training/rloo-critic.yaml \
-  py-rloo-critic-scene-prefix
+uv run --project . --locked autospire train py-rloo-critic-slot-mingru \
+  --model configs/models/scene-20m-mingru-critic.yaml \
+  --training configs/training/rloo-critic.yaml
 ```
 
 每轮冻结采样权重，同组各槽使用相同开局和独立策略随机流。未取得资格的槽使用原计划重试一次。封组后，每个合格槽用自己的 `remaining-progress-v1` 得分减去同组其他合格槽的平均得分。策略组至少需要两个合格槽。留一优势保留奖励原有尺度，同分组的留一优势为零。 [槽级资格](../specs/online-training-performance-20261126.md#b4-槽级资格一次重试与封组)
 
-策略损失使用当前策略计算每个完整动作的 logP，按局求和，乘以负优势，再依次按组内合格槽和策略组取平均。只有强制动作的合格槽也计入基线与平均，其策略损失为零。用于诊断的行为 logP 仍保存在采集证据中。确立了终局且有监督目标的轨迹继续供后继预测。每轮样本合成一个训练批，设备分块累积梯度，整个批次只执行一次优化器更新，随后原子发布检查点。
+策略损失使用当前策略计算每个完整动作的 logP，按局求和，乘以负优势，再依次按组内合格槽和策略组取平均。只有强制动作的合格槽也计入基线与平均，其策略损失为零。滞后批次按完整动作乘以停止梯度的 `min(2, exp(learner_logP - behavior_logP))`。轨迹继续保留行为 logP。确立了终局且有监督目标的轨迹继续供后继预测。每轮按设备批累积梯度，整轮最多成功更新一次，更新后的权重作为内存快照供在线采样使用。
 
-C# 发布嵌入索引、系数、行偏移、行关系、合法动作路由和已确认回执。词表归会话。未变化的永久牌组和地图行由轨迹持有只读段。CPU 在接收回执的协程完成配方绑定和数值准备，已准备决策与轨迹直接交给后续消费者。常驻设备线程负责推理和梯度更新，设备执行期间 CPU 可以接收和准备其他引擎的决策。[调度实现](../src/autospire/mlx_model/recipe_runtime.py)
+C# 发布嵌入索引、系数、行偏移、行关系、合法动作路由和已确认回执。词表归会话。未变化的永久牌组和地图行由轨迹持有只读段。CPU 在接收回执的协程完成配方绑定和数值准备，已准备决策与轨迹直接交给后续消费者。Actor 和 learner 各自持有模型、常驻线程与 MLX stream，共享本机设备。正的 `maxPolicyLag` 允许在更新本轮时，用上一个策略快照采集下一轮。留出评估使用对应轮次提交的内存快照。 [训练调度](../src/autospire/training/online.py)
 
 Python 配方场景主干在注意力和 SwiGLU 前馈各自的残差分支前应用 RMSNorm，末层残差后再应用一次 RMSNorm。BF16 模式下，全场景矩阵乘法使用 BF16，按需读出的末层使用 FP32。残差流、归一化统计、场景最终输出和注意力的跨 tile QKV 梯度归并也使用 FP32。手写 Metal 内核融合嵌入查表、加权和分段聚合。 [模型实现](../src/autospire/mlx_model/recipe_policy.py)
 
 每次设备调用把多个场景的有效 token 连续打包，由 `int32` 偏移标记各场景边界并隔离注意力。容量分桶只在整包末尾预留填充，场景段之间直接相接。QKV 投影、RMSNorm 和 SwiGLU 都在打包缓冲区执行。全场景路径使用分块 SIMD Metal 注意力，支持 8 到 64 的 8 的倍数头宽。按需读出只投影请求行的 Q，同一场景的全部 token 仍提供 K/V。 [注意力实现](../src/kernels/mlx_scene_attention.py) · [读出分派](adr/0008-recipe-action-and-successor-passes.md#现行实现)
 
-场景首段读取操作、来源、目标查询、MinGRU 历史和完整公开实体。查询通过点积给合法动作打分，按概率采样并记录 logP。后继段复用首段的实体和查询表示，追加实际操作、带角色的操作数及完整选择，直接从实体行读后态。原生回执提供连续性或移除证据，目标侧停止梯度。Critic 用独立权重执行相同配置的打包 Transformer block，从完整公开实体、历史和同修订特权列估值。后继和 Critic 的末层保留全场 K/V，只生成请求的实体行或价值查询行。启用信用修正时，Critic 同一次前向提供固定信用所需的预测值和价值回归所需的梯度。价值回归与策略、后继共享历史批，并各自规划设备批。 [动作和后继前向](adr/0008-recipe-action-and-successor-passes.md)
+场景编码器在战斗中将附属行通过 `Linear + SiLU + 残差加法` 合入其主体。四类牌堆各用两个可学习查询，经单层交叉注意力汇总。战斗主干保留角色、敌人、手牌等关键行和牌堆摘要，省去地图拓扑。局外仍读取完整场景。场景首段用操作、来源、目标查询给合法候选打分，逐目标预览行供动作匹配。根和每个选择前缀各自归一化。
+
+后继段复用首段的残差流，只追加实际操作和选择，读出有连续性证据的实体和同场战斗的抽牌、弃牌、消耗堆摘要。标签由真实后态的场景编码器 EMA 生成，停止目标侧梯度，已证移除单独编码。Critic 使用独立权重读取完整公开实体、历史和同修订特权列。后继和 Critic 末层保留全场 K/V，只生成请求的读出行。启用信用修正时，同一次 Critic 前向提供固定信用和价值回归。价值回归与策略、后继共享历史批，各自规划设备批。 [动作和后继前向](adr/0008-recipe-action-and-successor-passes.md)
 
 `autospire_recipe_prefix` 接收场景修订、原动作路由、已选前缀及可选的待添加目标，返回新前缀、选中行和合法后继。训练和回放使用当时发布的合法后继。添加只更新选择前缀，确认或取消通过 `action` 执行一次完整动作；该动作的 logP 是根和各选择步的 logP 之和。原生结算后推进一次 MinGRU 历史。 [前缀接口](../src/autospire/engine/session.py)
 
 | 配置 | 作用 |
 | --- | --- |
-| `sceneLayers` | 场景层执行顺序，如 `ABCABC DE \| DE`。左侧给动作评分，右侧续算后继。同一字母共用权重，空格仅用于阅读。 |
+| `sceneLayers` | 场景层执行顺序，如 `ABCABC DE \| DE`。左侧给动作评分，右侧续算后继。同一字母共用权重，空格仅用于阅读。`[A-D]` 按字母顺序展开为 `ABCD`，在 YAML 中用引号包住整个值。 |
 | `groupsPerRound`、`groupSize`、`rolloutConcurrency` | 每轮开局数、每个开局的计划槽数、同时运行的引擎数。 |
+| `maxPolicyLag` | 已提交优化器更新数的滞后上限，默认 0，采集与更新串行。设为 1 启用下一轮预取。当前只有一轮预取，实际最大滞后为 1。可在续训时修改。 |
+| `sceneEncoderEmaDecay` | 后继目标编码器的 EMA 衰减率，默认 0.98。每次成功更新后推进，检查点保存其权重。 |
 | `rolloutBatchSize`、`rolloutBatchWorkLimit`、`rolloutBatchWaitMilliseconds` | 就绪决策的目标批宽、工作量上限和凑批等待。 |
 | `trainingMemoryBudgetMiB` | RLOO 更新的 MLX 活跃内存峰值估算上限，默认 12288 MiB。约 16 GiB 的总内存目标另外预留 4 GiB 给缓存、主机数据和引擎。 |
 | `mlxCacheLimitMiB` | MLX 空闲缓冲的缓存上限。 |
 | `adaptiveRollout` | 可选的引擎并发搜索。使用固定配置时设为 `null`。 |
 | `profileDeviceMemory` | 同步记录设备包的耗时和峰值。正式吞吐测量关闭该选项。 |
+| `evaluation.seeds` | 可填写种子列表，或用 `{prefix: EVAL, count: 64}` 从 `EVAL01` 依次生成到 `EVAL64`。编号从 1 开始，至少两位。 |
 
-训练解算器保持轨迹和决策顺序，先切历史批，再在每批历史内切场景批。两次动态规划都以同一个预算筛选候选批，按估算工作量选切点。峰值估算从更新入口的 MLX 活跃字节出发，分别计入历史反传、历史读出与场景反传的重叠、以及优化器更新。单局历史、单个决策或优化器更新超预算时，训练会在发出反传前报错。在线采样、分配器缓存和 C# 引擎各有独立的执行开销。8 GiB 的训练批估算预算有单独配置。 [8 GiB 实验配置](../configs/training/rloo-local-48-8g-experimental.yaml)
+训练解算器保持轨迹和决策顺序，先切历史批，再在每批历史内切场景批。相邻轨迹以短策略场景为主时，历史规划更倾向合批。两次动态规划都以同一个预算筛选候选批，按估算工作量选切点。峰值估算从更新入口的 MLX 活跃字节出发，分别计入逐槽历史反传、历史读出与场景反传的重叠、以及优化器更新。单局历史、单个决策或优化器更新超预算时，训练会在发出反传前报错。在线采样、分配器缓存和 C# 引擎各有独立的执行开销。要按 8 GiB 预算划分更新批，可设 `trainingMemoryBudgetMiB: 8192`。
 
-`train --debug-validation` 会在更新前按训练批次重算完整动作的 logP，并与在线采样记录比较。BF16 样例的误差阈值为 `0.005`。正常训练在更新前验证归约目标、累积梯度和候选优化器状态的有限性。
+`train --debug-validation` 会在同版轮次按训练批次重算完整动作的 logP，并与在线采样记录比较。BF16 样例的误差阈值为 `0.005`。滞后轮次校验记录的行为 logP，并用它计算策略损失的权重。正常训练在更新前验证归约目标、累积梯度和候选优化器状态的有限性。
 
-`metrics.json` 记录采集和资格墙钟、更新墙钟、实际批宽、训练内存估算峰值 `estimatedPeakActiveBytes`、CPU 准备及设备服务时间。`rloo_round_committed` 给出有效策略决策数、整轮吞吐和 MLX 实测活跃峰值。实验与检查点身份绑定现行架构 `recipe-swiglu-rmsnorm-mingru-action-slots-v2` 及模型配置。使用新架构时从新实验目录开始。归档行为分数随其采样时的策略身份记录。
+`metrics.json` 记录采集和资格墙钟、更新墙钟、实际批宽、训练内存估算峰值 `estimatedPeakActiveBytes`、CPU 准备及设备服务时间。`rloo_round_committed` 给出有效策略决策数、提交间隔、重叠时长、实际滞后和 MLX 活跃峰值。实验与检查点身份绑定现行架构 `recipe-swiglu-rmsnorm-mingru-scene-encoder-v4` 及模型配置。使用新架构时从新实验目录开始。归档行为分数随采样时的策略身份一起保存。
 
-每组记录计划与有效局数、胜局数、第一幕 Boss 击败数、平均进度和组内分数标准差。每轮另记录同分组数、留一优势的平均绝对值和非零比例，以及实际进入策略损失的决策比例。常用配置每两轮在相同的 8 个留出开局上评估。评估曲线可用来观察趋势，胜率比较需要更多开局。
+每组记录计划与有效局数、胜局数、第一幕 Boss 击败数、平均进度和组内分数标准差。每轮另记录同分组数、留一优势的平均绝对值和非零比例，以及实际进入策略损失的决策比例。本节示例的训练和评估都用 `standard_unlocked` 按种子选择第一幕，每 32 轮在同一组 64 个留出开局上评估。
+
+#### 多角色与自适应进阶
+
+训练配置的 `rolloutCharacters` 默认按列表顺序轮转分配 RLOO 组。每组共享角色、进阶和开局种子，组内各局使用独立的策略随机流。模型和引擎进程池由各组共享。下例使用 8×8 时，每轮有 4 组 Ironclad 和 4 组 Silent。省略 `rolloutCharacters` 时，训练使用 `engine.character`。
+
+把下列字段合入训练 YAML，并将 `engine.actPool` 设为 `standard_unlocked`、`engine.ascension` 设为起始进阶，例如 0。只需要固定进阶混训时，添加 `rolloutCharacters` 即可。
+
+```yaml
+rolloutCharacters: [Ironclad, Silent]
+curriculum:
+  maxAscension: 10
+  promotionWinRate: 0.5
+  consecutivePasses: 2
+  frontierMinFraction: 0.5
+  retentionFraction: 0.25
+evaluation:
+  everyRounds: 32
+  seeds: {prefix: EVAL, count: 64}
+```
+
+每个角色单独在当前最高进阶做留出评估。该角色在两次连续评估中都确认了全部 64 局的原生终局、且每次至少胜出 32 局时，下一轮开放高一级。旧难度的采样权重来自训练局，评估局数由 `evaluation` 配置决定。
+
+有多个已开放进阶后，示例把 50% 的组保留给当前最高进阶，把 25% 在练过的较低进阶间轮转，其余 25% 在全部已开放进阶之间加权分配。每个角色和进阶使用最近 8 个合格训练组的胜负估计胜率，接近 50% 的档位权重较高。新档位用均衡先验起步，采到训练结果后再更新。分配按角色跨组累计，检查点保存胜负窗口。恢复时使用同轮次、同在线策略和目标进阶的评估结果重建该轮的晋级。开启该课程时使用新的实验目录。
+
+五角色训练预设使用 8×8，每轮采集 64 局，并启用 `curriculum.roleSampling`。每个角色从 A0 起步，按自己的留出胜率逐级解锁。预设每 32 轮评估各角色的当前最高进阶，每角色 32 局，共 160 局。 [五角色训练 YAML](../configs/training/rloo-all-characters.yaml)
+
+角色抽样用各角色当前最高进阶的训练成绩。分别取最近 8 个和前 8 个合格开局组的平均层数，两段均值差的绝对值减去按组估计的标准误，再把负值截为零，得到角色权重。样本不足的角色权重为零，权重全为零时均分这一部分。默认 75% 的概率按权重分配，25% 偏向久未采样的角色。每轮的角色组数可以变化，各角色的最高进阶和旧进阶配额分别在自己的开局组中累计。角色抽样历史随检查点恢复，留出评估的频率和局数由 `evaluation` 指定。启用此策略时使用新的训练目录。
+
+```sh
+uv run --project . --locked autospire train rloo-all-characters-adaptive \
+  --training configs/training/rloo-all-characters.yaml
+```
+
+`collect` 和 `record` 的单次采集开局由选中的训练配置里的 `engine.character` 和 `engine.ascension` 指定。
 
 #### 特权 Critic
 
 模型配置中加入 `critic` 即可启用特权价值头。每轮的计划局数由训练配置中的 `groupsPerRound × groupSize` 决定。 [模型 YAML](../configs/models/scene-20m-mingru-critic.yaml) · [训练 YAML](../configs/training/rloo-critic.yaml)
 
-```sh
-uv run --project . --locked autospire-model train \
-  configs/models/scene-20m-mingru-critic.yaml configs/training/rloo-critic.yaml \
-  py-rloo-critic-scene-prefix
-```
+独立的价值 Transformer 读取完整公开实体、MinGRU 历史和特权列。价值与策略共用公开实体嵌入及历史编码。主读出在所有决策预测整局剩余进度，辅助读出在战斗决策预测本战存活（存活 `10/191`，失败 0）。对战斗决策先将两个平方误差相加，再按 Critic 的阶段设置汇总。战斗存活 MSE 按战斗决策平均，单独记录。
 
-独立的价值 Transformer 读取完整公开实体、MinGRU 历史和特权列，经标量读出预测剩余进度。价值与策略共用公开实体嵌入及历史编码。策略打分、历史和评估使用公开输入。更新前用冻结权重算一遍价值，作为固定的信用系数。战斗内逐步计算 GAE，并在战斗结束时截断递推。每组局外决策从上一场战斗结束后开始，共享下一场战斗及其前后进度所产生的信用。组内留一优势仍保留。 [信用公式与输入](../specs/privileged-critic-input-20261201.md)
+更新前用冻结权重计算信用。战斗 GAE 递推到本战最后一步，用下一个真实决策点的整局剩余价值作引导。终局以真实终局分结算奖励，末值为 0。局部 GAE 减去本战首个决策的整局剩余残差，再按权重修正整局 RLOO 优势。局外 GAE 在真实局外决策间递推，以首次局外决策的整局剩余残差为基准。新的价值目标和辅助输出需要使用新实验目录。 [信用公式与输入](../specs/privileged-critic-input-20261201.md)
 
 | 配置位置 | 字段 | 默认值与含义 |
 | --- | --- | --- |
 | 模型 | `embeddingWidth`、`embeddingPrecision`、`embeddingNormalization` | 词表的宽度与加权聚合精度默认跟随场景，归一化默认 `none`，也可设 `rmsnorm`。聚合后按需投影到场景宽度。 |
 | 模型 | `feedForwardWidth` | 场景 SwiGLU 前馈宽度，默认按场景宽度自动计算。 |
-| 模型 | `historyWidth`、`historyHeads`、`historyFeedForwardWidth` | MinGRU 宽度和池化头数默认跟随场景。前馈宽度用于历史池化 MLP。 |
+| 模型 | `historySlots`、`historyLayers` | 每个历史槽独立递推，所有槽共用同一套 MinGRU 权重。 |
+| 模型 | `historyWidth`、`historyHeads` | MinGRU 宽度和池化头数默认跟随场景。宽度不同时，各槽用同一个线性层投影到场景宽度。 |
 | 模型 `critic` | `layers` | 默认 1 层，设为 0 使用池化。每层继承主干的宽度、头数、SwiGLU 宽度和计算精度。 |
 | 模型 `critic` | `readoutHiddenWidth`、`readoutLayers` | 价值读出默认使用主干 SwiGLU 宽度和一层隐藏层。将 `readoutLayers` 设为 0 使用线性读出。 |
 | 训练 | `learningRateSchedule`、`warmupUpdates`、`decayUpdates`、`minLearningRateRatio` | 默认恒定且无预热。线性或余弦调度需要指定衰减长度。按实际优化器更新计数，续训从检查点步数恢复。 |
@@ -167,30 +210,38 @@ Moonlight Muon 更新隐藏线性矩阵，包括策略与 Critic 的注意力和
 
 检查点保存招式词表 ID 和大小，续训时与原生引擎核对。轮次指标记录整体及战斗内外的价值损失、解释方差与样本数。解释方差用更新前的预测计算，目标恒定时留空。离线测试通过专用录制保留 Critic 输入。 [录制与回放](#录制与回放)
 
-交互终端用 Rich 在 stderr 显示采集、更新、评估进度和轮次摘要。管道中的 stdout 输出 JSONL。实验目录的 `events.jsonl` 追加保存重要事件，组摘要及轮次指标保留完整采集证据。Trackio 0.28.0 在训练的 CPython 3.14t 进程内，把已提交轮次和评估指标写入本地 `autospire` 项目的 SQLite 数据库，默认目录是 `.local/trackio`。同一实验目录重启后沿用原有 run。在临时数据库副本中已验证 0.28.0 可接续 0.45.1 创建的 run，并保留原指标。
+交互终端在 stderr 显示中文训练面板。面板更新训练、采集和评估进度，显示最近一轮的平均层数、最高层数、通关率和首幕 Boss 胜场，按角色与进阶给出采样明细，并保留最近一次分角色评估。损失和吞吐列在训练指标中。终端空间不足时优先显示进度和结果摘要。
+
+层数取已确认进入的各幕地图节点之和。训练取合格局，评估取已确认终局且进度已知的局。历次训练和评估事件写入 `events.jsonl`，管道中的 stdout 输出 JSONL。Trackio 0.28.0 在训练进程内把已提交轮次和评估指标写入本地 `autospire` 项目的 SQLite 数据库，默认目录是 `.local/trackio`。同一实验目录重启后沿用原有 run。在临时数据库副本中已验证 0.28.0 可接续 0.45.1 创建的 run，并保留原指标。
 
 Trackio 从 0.28.1 起引入 Brotli 依赖，因此项目锁定 0.28.0。首次运行 `uv sync --locked` 需要 Rust 工具链，uv 按项目的 `extra-build-variables` 设置从源码构建 `orjson`。从仓库根目录打开面板。
 
 ```sh
-TRACKIO_DIR="$PWD/.local/trackio" uv run --project . --locked trackio show --project autospire --host 127.0.0.1
+TRACKIO_DIR="$PWD/.local/trackio" \
+TRACKIO_PLOT_ORDER='训练进度/平均层数,训练进度/最高层数,训练进度/通关率,分角色训练/*,留出评估/*,train/*' \
+  uv run --project . --locked trackio show --project autospire --host 127.0.0.1
 ```
 
-可用 `TRACKIO_DIR` 指定另一个本地记录目录，训练和面板应使用同一路径。Trackio 记录本次训练实时提交的指标，故障期间的记录可在 `events.jsonl` 和 `metrics.json` 中查看。
+可用 `TRACKIO_DIR` 指定另一个本地记录目录，训练和面板应使用同一路径。`训练进度` 显示总体层数、通关率和首幕首领胜场，`分角色训练` 与 `留出评估` 按角色与进阶显示同一组指标。已提交轮次的耗时、策略决策数与吞吐、MLX 内存写入 **System Metrics** 页，横轴从首条系统记录起算。故障期间的记录可在 `events.jsonl` 和 `metrics.json` 中查看。
 
-短测在线训练吞吐使用 `autospire-model profile`。该命令支持 Critic，默认先跑预热轮，再汇总测量轮。 [在线 RLOO 吞吐](profiling.md#在线-rloo-吞吐)
+短测在线训练吞吐使用 `autospire profile`。该命令支持 Critic，默认先跑预热轮，再汇总测量轮。 [在线 RLOO 吞吐](profiling.md#在线-rloo-吞吐)
 
-RLOO 使用独立的训练实验身份和新的优化器状态。切换优化器、组数、组大小、评估开局、场景或历史架构时，使用新实验目录。用相同配置在同一 RLOO 目录重跑可恢复最近完整检查点，未提交轮使用原计划种子采集。
+训练在初始化、距上次保存满 10 分钟后的第一个完整轮次以及正常结束时保存。新检查点原子落盘后清理旧轮次，每个实验只保留最新一份。在线轮次和评估记录使用策略快照 ID，检查点另外保留基于文件内容的权重和优化器身份。
+
+按 `Ctrl+C` 或发送 `SIGINT` 会停止采集、等已经开始的更新收尾，并在退出前保存最近完整轮次。该轮已经保存时直接沿用，命令以状态码 `130` 退出。用相同配置和实验目录可从最近的完整检查点继续。进程被强制终止时，检查点之后的轮次会按原计划种子重采，历史指标仍可在日志中查看。
+
+RLOO 使用独立的训练实验身份和新的优化器状态。切换优化器、组数、组大小、评估开局、场景或历史架构时，使用新实验目录。
 
 #### 录制与回放
 
-`record` 用指定检查点和训练配置，按 `groupSize` 采集同一开局的一组轨迹，至少两局须有可信终局和得分。开局默认沿用检查点下一轮的第一个种子，可用 `--seed` 指定。录制目录保存训练配置、选中局、公开归档摘要，以及 Critic 启用时的私有数值列。公开归档位于 `public/`，权限受限的 `critic-inputs.json` 留在录制根目录。录制目录需要是新路径。
+`record` 接收检查点和新的录制目录，按 `groupSize` 采集同一开局的一组轨迹，至少两局须有可信终局和得分。仅当默认训练配置的实验身份与检查点的 `experiment_id` 匹配时才可省略 `--training`。显式指定训练配置时仍会核对优化器。开局默认沿用检查点下一轮的第一个种子，可用 `--seed` 指定。录制目录保存训练配置、选中局、公开归档摘要，以及 Critic 启用时的私有数值列。公开归档位于 `public/`，权限受限的 `critic-inputs.json` 留在录制根目录。
 
 ```sh
-checkpoint=.local/runs/train/py-rloo-critic-scene-prefix/checkpoints/round-1
+checkpoint=.local/runs/train/py-rloo-critic-slot-mingru/checkpoints/round-1
 recording=critic-round-1
-uv run --project . --locked autospire-model record \
-  "$checkpoint" configs/training/rloo-critic.yaml "$recording"
-uv run --project . --locked autospire-model replay "$checkpoint" "$recording"
+uv run --project . --locked autospire record "$checkpoint" "$recording" \
+  --training configs/training/rloo-critic.yaml
+uv run --project . --locked autospire replay "$checkpoint" "$recording"
 ```
 
 `replay` 使用录制时的原检查点和训练配置，核对归档与词表，从确认回执重新计算战斗内外的信用边界。每个优化器先用相同设置预热一次。正式更新恢复起始状态，输出读入、准备和更新耗时、MLX 峰值与训练指标。加 `--device-memory` 可统计同步设备阶段，加 `--debug-validation` 可审计行为 logP。`--optimizer-comparison <含 Muon 的训练配置>` 从相同权重和各自的新优化器状态对照 Adam 与 Moonlight Muon。 [性能剖析](profiling.md)

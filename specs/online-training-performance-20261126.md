@@ -104,7 +104,7 @@
 - [x] 分别报告已接受并参与策略更新的决策、差分辅助决策、重试和缺失、采集及资格、准备尾部、训练更新、提交墙钟、提交吞吐以及实际 MLX 活跃峰值、训练进程和进程树峰值 RSS。用阶段时间戳和队列深度对齐引擎推进、宿主准备、等批、设备推理、回读及训练包，量出重叠区间和设备无就绪工作的空窗。正式配对记录低成本计数，有限样本单独跑 debug。检查点独立冷读恢复。 [阶段记录](../reports/online-training-performance-20261126.md)
 - [x] 推荐默认组合须有超过基线波动的提交吞吐改善，并列出策略响应 p95、内存和有效样本规模的实际代价。固定输入复用现有信任证据，活体验收按项目采集成本规则执行。候选的提交吞吐超过两次同快照基线实测范围。 [基线复测与正式结果](../reports/online-training-performance-20261126.md#权威列切换后的正式提交)
 
-验证入口以 C# `Preparation.Checks`、原生回归及 Python `tests/autospire` 为主。现有的列与所有权、采集和归档、在线发批、GRPO、预取及检查点测试随接口一起迁移。设备数值回归沿用 `tests/kernels/test_scene_layout.py` 和 `test_mlx_scene_attention.py`。
+该轮验收使用了 C# `Preparation.Checks`、原生回归及 Python `tests/autospire`。独立准备实验已退役。现行原生检查见[引擎文档](../docs/engine.md#原生检查)。设备数值回归见 `tests/kernels`。
 
 ## 6. 实施交接
 
