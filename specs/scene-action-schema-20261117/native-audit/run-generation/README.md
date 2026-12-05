@@ -6,7 +6,7 @@
 
 ## 从开局到地图
 
-1. `StartRunLobby.BeginRunLocally` 用 seed 的 `act_selection` Rng 调用 `ActModel.GetRandomList`。幕位 0 选 Overgrowth 或 Underdocks，幕位 1、2 为 Hive、Glory。Underdocks 需要揭示 `UnderdocksEpoch`。单人已解锁但未在档案中发现的非默认幕优先，启动配置显式指定的 `Act1` 还能覆盖随机的首幕。标准局夹紧角色的可用进阶。现有 CLI 的 `legacy_default`、`standard_unlocked` 分别支持旧默认幕池和全解锁、全发现抽取。`native_profile` 另从初始档案取当前角色的解锁、进阶与发现。选幕和房间生成已对照原版；教学面板和最初的交互阻挡仍有缺口。 [CLI 新局入口](../../../../vendor/sts2-cli/src/Sts2Headless/RunSimulator.cs) · [开局证据](../../../../issues/schema-011.md)
+1. `StartRunLobby.BeginRunLocally` 用 seed 的 `act_selection` Rng 调用 `ActModel.GetRandomList`。幕位 0 选 Overgrowth 或 Underdocks，幕位 1、2 为 Hive、Glory。Underdocks 需要揭示 `UnderdocksEpoch`。单人已解锁但未在档案中发现的非默认幕优先，启动配置显式指定的 `Act1` 还能覆盖随机的首幕。标准局夹紧角色的可用进阶。CLI 默认使用 `standard_unlocked`，从全解锁且视为已发现的幕池抽取。`native_profile` 另从初始档案取当前角色的解锁、进阶与发现。选幕和房间生成已对照原版；教学面板和最初的交互阻挡仍有缺口。 [CLI 新局入口](../../../../vendor/sts2-cli/src/Sts2Headless/RunSimulator.cs) · [开局证据](../../../../issues/schema-011.md)
 2. `RunManager.GenerateRooms` 在地图进入前以 UpFront Rng 为本局各幕生成队列。后续每幕先分到尚未分配的共享古神随机子集，再从该幕本身已解锁古神与子集的并集中选一位。达成 `DarvEpoch` 后，唯一共享成员 Darv 最多分给一幕，也可能不分给任何一幕。两种首幕共用 Neow 与 `NeowEpoch`；Hive 的 Orobas 额外受 `OrobasEpoch` 控制；Glory 的三个专属古神没有这一层过滤。
 3. `RunManager.EnterAct` 大体先清理旧房间，选幕、重置问号概率并生成地图。开局若 `StartedWithNeow` 为真则自动进入起点古神，否则把首幕起点改为怪物并先打开地图。后续幕先到地图，后由玩家前往古神起点。存档读取使用保存的幕列表、房间队列和访问进度；有保存地图时用 `SavedActMap`，仍运行 late 与 after 钩子。
 4. 标准地图使用独立 `act_{n}_map` Rng，宽度 7。单人幕房间数依次是 15、15、14、13。行号从 0 算，起点古神为行 0，行 1 固定怪物，进入 Boss 前一行固定休息，标准宝箱在 `GetRowCount()-7`。余量按休息、商店、精英、问号分配，未分配者成为怪物。普通随机放置禁止行 6 前的精英、休息，以及末三行的随机休息；固定末行是有意例外。相邻父子和同一父节点的兄弟还有分类型限制。连线在类型分配后经 pruning、修复、居中与拉直。玩家实际行动按可达连线和已公开的出发条件，飞靴等行进权限另在 `MapTravel` 生效。 [地图覆盖证据](../../../../issues/bridge-006.md)

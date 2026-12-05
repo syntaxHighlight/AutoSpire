@@ -14,7 +14,7 @@
 | --- | --- | --- |
 | `SingleAttackIntent`、`MultiAttackIntent` | `GetSingleDamage` 根据实际本地玩家调用原生伤害修正。单击显示伤害，多击显示每击伤害和次数。普通攻击图标分档使用总伤害。 | 读取同一当前意图。多击发布每击、次数和总伤害。单击发布伤害，schema 据此表示一次命中。读数是意图提示，实际扣血另由执行结算。 |
 | `DeathBlowIntent` | 继承 `SingleAttackIntent`，使用独立死亡打击图标和 `DEATH_BLOW.description`，保留单击伤害。 | CLI 保留 `DeathBlow` 和伤害。schema 原先只处理 `Attack` 的数值，现对 `DeathBlow` 同样读出每击伤害和次数。只在源实际发布时保留单列总伤害。 |
-| `DebuffIntent` | `strong` 决定内部 `IntentType`，两值均走 `DEBUFF` 标题、正文、贴图、动画及空数字标签。英中资源虽有 `DEBUFF_STRONG` 文案，当前这个原生类并未选用。 | 现统一发布 `Debuff`，旧帧的 `DebuffStrong` 也投影为 `Debuff`。Soul Nexus 同时显示的另一个攻击图标仍保留。 |
+| `DebuffIntent` | `strong` 决定内部 `IntentType`，两值均走 `DEBUFF` 标题、正文、贴图、动画及空数字标签。英中资源虽有 `DEBUFF_STRONG` 文案，当前这个原生类并未选用。 | 发布器将两种原生意图统一表示为 `Debuff`。Soul Nexus 同时显示的另一个攻击图标仍保留。 |
 | `StatusIntent` | 图标旁显示原生 `CardCount`，hover 再显示同一数量。 | CLI `card_count` 投影为 `status_card_count`。其他普通意图无需推断效果量，比如 `Heal`、`Defend`、`Buff` 和 `Summon`。 |
 | `HiddenIntent`、`UnknownIntent` | Hidden 无 tooltip，`SpritePath=null`，但 `IntentAnimData` 为 `hidden` 绑定专用单帧 `intent_hidden`，不能从 `SpritePath` 判定它透明。Unknown 有独立问号动画及 Unknown 提示。 | 两者未合并。索引没有找到 `UnknownIntent` 的直接构造点。Hidden 的 10 个直接构造点含终章对白布景 Architect，其余为测试、调试或废弃模型，当前未证明它能出现在范围内的普通战斗决策。 |
 

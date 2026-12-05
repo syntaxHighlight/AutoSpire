@@ -27,8 +27,6 @@ protoc -I "$protocol" -I "$autospire_protobuf_include" \
   "$protocol/combat_action.proto" "$protocol/public_decision.proto"
 ```
 
-独立纯准备实验使用 `preparation.proto`，由不加载游戏的 `Preparation.Checks` 探针消费。 [实验结果](../../reports/model-input-pipeline-20261124.md)
-
 ## Python 生产数值列
 
 C# 发布的类型化列承载公开实体事实，Python 为当前词表组装模型字段。静态目录和不可变列块首次随内容 ID 发布，变化只重发受影响的块。Python 在接收边界校验内容、类型、布局和引用。在线输入、已结算轨迹和训练计划借用只读缓冲。诊断观察按需从同一份公开事实还原。决策、关系端点、合法域和执行回执各自沿用其语义身份。 [性能契约](../online-training-performance-20261126.md#b2-c-全量公开实体数值列)
@@ -79,7 +77,7 @@ message PendingAnswer {
 }
 ```
 
-`publication_id` 随决策快照和 GRPO 采集计划传递，并参与模型侧动作编码绑定。它标识已知发布能力，`catalog_id` 标识静态目录。使用现有 v4 发布器做源对照时，能证明字段未被发布则记 `not_provided`，能证明游戏侧信息未公开则记 `unknown`。缺失的合法分支不能用空动作域补齐。线格式解析成功后，仍须校验发布器、身份、必需字段、合法域与候选引用。 [字段规则](reference.md) · [合法前缀](action-encoding.md)
+`publication_id` 标识采集归档采用的发布环境，其中包含静态目录的 `catalog_id`。配方决策携带 `revision` 和 `vocabulary_id`。选择前缀按决策修订、动作路由和已选候选序号查询。使用 v4 发布器做源对照时，能证明字段未被发布则记 `not_provided`，能证明游戏侧信息未公开则记 `unknown`。缺失的合法分支不能用空动作域补齐。线格式解析成功后，仍须校验发布器、身份、必需字段、合法域与候选引用。 [归档身份](../../src/autospire/rollouts/trajectory.py) · [字段规则](reference.md) · [合法前缀](action-encoding.md)
 
 `ContentId` 按语义规格对规范 `{kind, value}` 计算 SHA-256，先规范化子块引用。解码后要能恢复同一规范表示。Protobuf 的 deterministic 序列化也允许不同字节表示。发布身份、共享块去重与跨语言语义相等均基于同一规范规则。 [共享块身份](reference.md#2-组装共享和实例) · [Protobuf 序列化与规范化](https://protobuf.dev/programming-guides/serialization-not-canonical/)
 

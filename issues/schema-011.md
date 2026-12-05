@@ -63,9 +63,9 @@ Room Full of Cheese 的奖励网格另有同样的动作遗漏。原版从八张
 
 `011-START-01` 原版 `StartRunLobby.BeginRunLocally` 用种子派生 `act_selection`，再按 `ActModel.GetRandomList` 与局档解锁、发现进度选幕。相同角色与种子在不同档案条件下可有不同首幕，已解锁且首次发现的 Underdocks 是反例。基线 `ee61633` 的 `StartRun` 使用 `UnlockState.all` 和 `GetDefaultList()`，常规新局只到 Overgrowth。55 次基线开局均不能证明第二首幕可达。相关档案条件及旧 seed 重现策略随新局配置留存。[CLI 新局](../vendor/sts2-cli/src/Sts2Headless/RunSimulator.cs)
 
-### 011-START-01 实施与验证
+### 011-START-01 当时的实现与验证
 
-`start_run.act_pool` 省略时使用 `legacy_default`，同种子保留历史默认幕池。`standard_unlocked` 通过原版 `act_selection` RNG 和 `ActModel.GetRandomList` 选幕，对应全解锁、全发现的配置。首发现保底及解锁生效顺序取决于原版档案，仍由来源清单核对。读档继续使用存档中的幕序列。 [CLI 新局](../vendor/sts2-cli/src/Sts2Headless/RunSimulator.cs)
+工单验收时，省略 `start_run.act_pool` 会使用 `legacy_default`，同种子保留历史默认幕池。现行默认值为 `standard_unlocked`，通过原版 `act_selection` RNG 和 `ActModel.GetRandomList` 选幕，对应全解锁、全发现的配置。首发现保底及解锁生效顺序取决于原版档案。读档继续使用存档中的幕序列。[现行开局契约](../docs/engine.md)
 
 Ironclad A0 的固定种子 `ADVANCE-PROBE` 通过正常 JSON 行入口验证。省略幕池和显式旧幕池得到相同开局，首幕 Overgrowth，Boss 为 `CEREMONIAL_BEAST_BOSS`。新幕池在两次独立进程中均为 Underdocks，Boss 为 `SOUL_FYSH_BOSS`，首个决策一致。无效配置的拒绝保留 `get_state` 的原决策及 revision。 [CLI 对照](../vendor/sts2-cli/tests/test_run_protocol.py)
 

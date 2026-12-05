@@ -182,7 +182,7 @@ CLI 的下列差集只衡量发布端。原版固定资源包的 1,037 个场景
 
 同一稳定出牌决策中，`autospire.visible_queue=[]` 表示队列和执行器均已成功排空，此时没有等候出牌的牌面。当前发布者在待决选择、执行中断、恢复诊断或队列完成任务失败时省略该字段。等候队列与已开始结算的牌分别读出。[原版入队、移除及失败条件](native-audit/rule-ledger/queue-timing/README.md)
 
-活跃战斗两模式均可发布 `autospire.combat_pile_inspection`。`available` 仅在本地稳定战斗与已验证 Peek 的选择页开放完整抽牌、弃牌、消耗牌行。已证阻挡时为 `blocked`，未证或结束中的活跃窗口为 `unknown`。非活跃场景省略字段。受限时仍保留实际合法候选，单独可见的候选使用 `offer`，数量字段仍独立。产物 SHA-256 `36e686b5aed37a4db41ebeb60adc12e879f37c87f3b0061299680fb422f7c61f` 的普通、紧凑投影验证标准战斗、自然 Droplet Peek 与受控牌组升级阻挡。受控阻挡两模式均无三个牌堆成员行，Peek 中排序并列仍不暴露抽取次序。 [读取和旧帧回退](cli-observation-fields.md#战斗牌堆查阅和星数)
+活跃战斗两模式均可发布 `autospire.combat_pile_inspection`。`available` 仅在本地稳定战斗与已验证 Peek 的选择页开放完整抽牌、弃牌、消耗牌行。已证阻挡时为 `blocked`，未证或结束中的活跃窗口为 `unknown`。非活跃场景省略字段。受限时仍保留实际合法候选，单独可见的候选使用 `offer`，数量字段仍独立。产物 SHA-256 `36e686b5aed37a4db41ebeb60adc12e879f37c87f3b0061299680fb422f7c61f` 的普通、紧凑投影验证标准战斗、自然 Droplet Peek 与受控牌组升级阻挡。受控阻挡两模式均无三个牌堆成员行，Peek 中排序并列仍不暴露抽取次序。 [牌堆查阅规则](cli-observation-fields.md#战斗牌堆查阅和星数)
 
 `autospire.stars` 现在只从本地战斗 HUD 可见规则发数值。始终可见的原生角色据实发送，其他角色曾出现正值后归零仍会发送 0。首次可见性参考实际本玩家原生星数历史，先前对隐藏牌星费的启发式已移除。旧非 Regent 的 0、null 或缺席统一为未知，旧正值仍可使用。 [星数可见来源](../../vendor/sts2-cli/src/Sts2Headless/AutoSpireObservation.cs)
 
@@ -220,7 +220,7 @@ Claws 可独立打开单牌确认预览时，`autospire.prompt.transform_preview
 
 修复工作树的 Release DLL `ef633c394e8a54a9629cf2868ffd205c3a34f285654345fb164bd2490d3933eb` 在 .NET 9.0.20 用两条短场景核对 JSON。Ironclad A0、种子 `online-treasure` 的开局帧在 `get_state` 回读及无效事件索引的前置拒绝后完全一致。注入 `FRUIT_JUICE` 后进入宝箱，未开时有开箱、用药和丢药，揭示后有遗物取弃。重复开箱被拒后仍可回读原帧，放弃回到地图且有 `map_history` 数组。种子 `jester-2nd` 的 Trial 样本先拒绝、取消确认、再确认，返回 `{type:"abandon_result",outcome:"abandoned"}`，随后回读因无已发布决策而拒绝。地图历史内容、双 Boss、遮蔽、事件页全面保真及新版完整消费链仍待验。 [宝箱场景](../../vendor/sts2-cli/tests/test_treasure.py) · [事件场景](../../vendor/sts2-cli/tests/test_event_continuation.py)
 
-开局模式控制角色与生成规则。`native_profile` 按独立初始档案开局，成功的 `start_run` 回执在顶层用 `run_start` 返回实际种子、角色 ID、进阶及模式。采集端在 CPU 账本绑定该信息，模型读取当步已公开的事实。现行源码接受可选 `start_run.act_pool`，`legacy_default` 和省略该键使用旧开局行为，`standard_unlocked` 使用原版 `act_selection` 随机流和全部解锁。规范化后的有效值随种子、解锁条件写入 `start_id` 对应的采集端来源记录。已测两条实场证据仅绑定其既有默认行为，新模式另以其版本和开局条件核对。模型观察仍取当前公开地图及当步合法域。
+开局模式控制角色与生成规则。`native_profile` 按独立初始档案开局，成功的 `start_run` 回执在顶层用 `run_start` 返回实际种子、角色 ID、进阶及模式。采集端在 CPU 账本绑定该信息，模型读取当步已公开的事实。现行源码省略 `start_run.act_pool` 时使用 `standard_unlocked`，以原版 `act_selection` 随机流从全解锁幕池选幕。规范化后的有效值随种子、解锁条件写入 `start_id` 对应的采集端来源记录。下文两条历史实场记录保留采集时的固定幕池身份。模型观察仍取当前公开地图及当步合法域。
 
 生命周期分项的实际开局对照使用 Ironclad A0、`ADVANCE-PROBE`。旧池复现 Overgrowth 和 `CEREMONIAL_BEAST_BOSS`，新池复现 Underdocks 和 `SOUL_FYSH_BOSS`，各配置重复结果一致。包含新开局参数和终局来源字段的 Release 构建身份为 `bbefb06d31486e6849a4953e2a457dff92114abac382d20028a6794d54b9d765`，与上述宝箱和 Trial 旧产物分别记录。 [开局与终局协议测试](../../vendor/sts2-cli/tests/test_run_protocol.py)
 
@@ -242,7 +242,7 @@ Claws 可独立打开单牌确认预览时，`autospire.prompt.transform_preview
 | `advance` → `advance_result` 或 `error` | 强制推进。实帧分别覆盖外部零步、默认两步、策略预算停在地图后再前进一步、待决零步及陈旧或超预算拒绝。真实 session 验证原生败北后的空终局响应。两种真实发布模式的唯一地图旅行在所属步骤读回耳环台词，合成反例核对自动步骤不能归入出牌或 Overcome 的披露。旧 v1 帧只保留历史证据。 [v2 证据](../../issues/bridge-008.md) · 真实会话（`tests/schema/cli-session-native.mjs`） | `empty` 和 `no_progress` 尚无实帧 |
 | `get_state` → `decision` 或 `error` | 同一步查阅及拒绝复核。两模式 v2 捕获明确在拒绝后回读同一帧，定向协议已核对空闲进程、开局、宝箱及终局边界。 [获取状态测试](../../vendor/sts2-cli/tests/test_run_protocol.py) · 生产会话（`tests/schema/cli-session-native.mjs`） | 终端外部调用方的接入 |
 | `get_map` → `map` | 当前地图拓扑、当前位置及 Boss 查阅，由终端和训练读端使用。实样覆盖 A10 两 Boss 和 Winged Boots 非邻接旅行。 地图与进度检查（`tests/schema/training-observation-native.mjs`） | 各幕全部地图变体 |
-| `autospire_catalog` → `catalog` | 类别和范围说明。两种模式实读 `autospire-catalog-v1`；原生公开检查另外核对目录序列化稳定。 [原生目录检查](../../vendor/sts2-cli/tests/Observation.Checks/NativePublicObservationChecks.cs) | 独立外部客户端逐字段消费 |
+| `autospire_catalog` → `catalog` | 历史类别采集命令已退役。固定 build 的[类别快照](../../data/catalog-24724944.json)继续参与训练词表构建。历史采集脚本可在主仓 `4b8f60f3` 的 `scripts/maintenance/capture_catalog.py` 查阅，该版本记录的引擎提交为 `d11eba1b`。 | 独立外部客户端逐字段消费 |
 | `autospire_static_catalog` → `static_catalog` | 原版与已核实的旧队列补丁分别绑定其真实游戏 SHA。两者和固定参数清单的精确组合均经 1,660 项定义与原生字段校验，生成相同的静态目录身份。训练发布身份仍区分实际运行产物。在线启动复用这一次目录响应中的身份。目录验证（`tests/schema/cli-catalog.mjs`） · [唯一 IL 差异](native-audit/assembly-diff/README.md) · 采集入口（`tests/schema/tools/measure-online.mjs`） | 各定义、参数、图鉴内容在游戏具体场景中的可达性及当次公开条件 |
 | `autospire_runtime_identity` → `runtime_identity` | Release `d50cdb83c1d2b095ee2cc19e21bcc0d145abb43a4db12d6b0de1793ab1d1c7f7` 的普通及紧凑 CLI 均在开局前后查询，验证查询前后 `get_state` 完整相等。普通模式的静态目录身份与轻量回复相同。配置的 Steam 原版与两种 fallback 路径加载 SHA-256 为 `9cb4f1ad…` 的原版游戏程序集。只有旧补丁 DLL 时开局拒绝。 [命令与保留条件](../../vendor/sts2-cli/src/Sts2Headless/Program.cs) · [加载来源](native-audit/assembly-diff/README.md) | 进程运行期间磁盘 DLL 被替换的行为 |
 | `write_continue_save` → `save_result` 或 `error` | 终端检查点。终端源码使用该命令，实帧已验证写盘成功、失败响应及判断后仍保留原决策。存档不进入策略轨迹。 [终端](../../vendor/sts2-cli/python/play.py) · [存档与拒绝](../../issues/bridge-001.md) | 旧版本存档的迁移范围 |

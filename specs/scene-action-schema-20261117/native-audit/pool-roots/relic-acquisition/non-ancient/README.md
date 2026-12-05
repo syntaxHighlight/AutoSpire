@@ -35,7 +35,7 @@ SharedRelicPool 的 `GetUnlockedRelics` 应用 Relic1Epoch 到 Relic5Epoch，各
 
 ## 对 CLI 的实际含义
 
-- `native_profile` 从真实复制档构建 UnlockState。旧 `legacy_default` 和 `standard_unlocked` 使用全解锁输入。首箱 Gorget 教学、Lasting Candy 的新人排除和遗物 epoch 可区分两类局的实际候选。[启动与档案来源](../../../run-generation/profile-start/README.md)
+- `native_profile` 从真实复制档构建 UnlockState。`standard_unlocked` 使用全解锁输入。首箱 Gorget 教学、Lasting Candy 的新人排除和遗物 epoch 可区分两类局的实际候选。[启动与档案来源](../../../run-generation/profile-start/README.md)
 - Wongo 的单次事件仍按该局真实基线的 `Progress.WongoPoints` 计算。正常游戏由 `ProgressSaveManager.UpdateProgressWithRunData` 把当局 `ExtraFields.WongoPoints` 累加至账户，CLI 的 `SetUpNewSingleplayer(..., shouldSave:false)` 跳过正常结束时的账户累加。从已近阈值的档案启动可满足原公式，重复从同一隔离基线采集不会模拟真实账户积分积累。[CLI 的档案与结算边界](../../../run-generation/profile-start/README.md)
 - CLI 从 `TreasureRoomRelicSynchronizer.CurrentRelics` 发布已揭露的宝箱奖励并消费真实投票结果。Calling Bell 的原生 TestMode 分支使用固定遗物，CLI 对其局部增加 Harmony 恢复原生随机供给。Fake Merchant 的 Foul Potion 从原版 GUI 的条件接回同一事件战斗入口。表的正常取得标签仅说明取得来源。[运行时替代与边界](../../../runtime-patches/README.md)
 

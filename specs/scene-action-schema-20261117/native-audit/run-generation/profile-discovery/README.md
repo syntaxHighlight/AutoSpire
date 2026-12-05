@@ -6,7 +6,7 @@
 
 `RunManager.EnterMapPointInternal` 从当前实际历史和所选节点的直接子节点建立房型黑名单，再由 `RollRoomTypeFor` 路由。正常进入的 `MapPointType.Unknown` 调用 `UnknownMapPointOdds.Roll`。该方法读本局 `UnlockState.NumberOfRuns`。计数为零时，跨幕展平 `MapPointHistory` 并统计已经走过的 Unknown 节点。此前为 0 或 1 个就返回 Event，为 2 个就返回 Monster。这三个返回都先于候选过滤、Hook、随机抽取与机会累进。重置每幕几率不会清空用于计数的跨幕历史。计数为正或已经过三个 Unknown 后走原版 RNG 与几率累进，其结果由实际房型候选和黑名单共同决定。
 
-`UnknownMapPointOdds.Roll` 自身没有 `TestMode` 分支。`native_profile` 从档案生成真正的 `UnlockState`，因此直接使用上述原生规则。`legacy_default` 和 `standard_unlocked` 原来传入包含大于零局数的 `UnlockState.all`，也继续走各自原有的入口。本专项无需增加问号钩子。[开局接线](../../../../../vendor/sts2-cli/src/Sts2Headless/RunSimulator.cs)
+`UnknownMapPointOdds.Roll` 自身没有 `TestMode` 分支。`native_profile` 从档案生成真正的 `UnlockState`，因此直接使用上述原生规则。`standard_unlocked` 传入 `UnlockState.all`，其中的已完成局数大于零。本专项无需增加问号钩子。[开局接线](../../../../../vendor/sts2-cli/src/Sts2Headless/RunSimulator.cs)
 
 `TryGetRoomTypeForTutorial` 有独立的 TestMode 旁路。虽然 XML 称其覆盖问号，真正检查的是 `MapPointType.Unassigned`，并要求全局 `SaveManager.Progress.NumberOfRuns` 为零、单人和至今没有 Unassigned 历史。`StandardActMap.AssignPointTypes` 完成候选分配后把剩余 Unassigned 改成 Monster，并把独立起点设为 Ancient。`RunManager.GenerateMap` 则在尚未揭示 Neow 的首幕把该起点设成 Monster。普通地图的有效选择不会进入该 Unassigned 旁路。恢复预先完成的问号房另用已存房间对象，由 `EnterMapPointInternal` 的加载分支处理。
 

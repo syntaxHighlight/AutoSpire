@@ -35,4 +35,4 @@ Python 生成绑定 schema/catalog/vocabulary/编码规则身份的有限声明�
 
 两种结果必须分开解释，不能用离线测试的额外入站 IPC 否定所有源头执行方案，也不能把预安装的规范化事实当作原生引擎已完成的工作。当前完整生产边界尚未取得 C# 收益证明，继续使用 Python。主代理已按本票的择优条件明确选择不扩大为 C# 完整模型规范化 visitor；生产接入、暖开恢复和新增模型数值图的检查因不采用候选而不适用，现有动作 logP、梯度、更新和恢复门槛仍由集成验收执行。独立审阅对两处 P2 修复后的源码和当前 DLL 进行了最小复核，确认边界拒绝与合法 Unicode/数组/有符号零逐位一致，没有新的 P1/P2；本实验按不采用候选的交付分支关闭。
 
-可用 `python -m autospire.encoding_plan <fixture> <sha256> --mode both --rounds 32` 重放，最终完整结果在 `.local/model-input-pipeline-20261124/preparation-comparison-validated.json`（保留修复前 `preparation-comparison-final.json` 作为阶段记录），原生共同公开帧和正常训练成本由集成结果记录。保留探针和小夹具用于独立复现，没有第二个生产常驻后端、逐行 IPC 或后置目标的引擎租约。
+当时使用 `python -m autospire.encoding_plan <fixture> <sha256> --mode both --rounds 32` 重放，最终完整结果在 `.local/model-input-pipeline-20261124/preparation-comparison-validated.json`（保留修复前 `preparation-comparison-final.json` 作为阶段记录），原生共同公开帧和正常训练成本由集成结果记录。独立探针已退役。历史复现所需的 Python 入口及配套 C# 探针见主仓库提交 `27b60094` 与其记录的子模块提交 `5e5a309c`。

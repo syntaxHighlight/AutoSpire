@@ -24,7 +24,7 @@
 ## 当前 headless 发布
 
 - `RunSimulator.Initialization` 在取得默认 SaveManager 前设 `TestMode.IsOn=true`，使用 profile 0，并在注册 ModelDb 后初始化进度。原版 `SaveManager.ConstructDefault` 在 TestMode 使用 `MockGodotFileIo("user://test")`，由进程内字典保存文件与目录。无已有档时，`ProgressSaveManager.LoadProgress` 创建默认档并预标 Ironclad 起始牌和遗物。原生游戏命令仍能更新进程内档案。
-- 开局的 `Player.CreateForNewRun(... UnlockState.all ...)` 使用全解锁池。standard_unlocked 的幕池用 all 的原生 seeded 选择，legacy_default 使用固定默认。all 由 epoch、遭遇和计数构造，未替档案预填发现。商店详情另用实际 `GenerateUnlockStateFromProgress` 和 `IsRelicSeen`；因此局的全解锁生成池与虚拟档案的 locked 状态可以并存。
+- 开局的 `Player.CreateForNewRun(... UnlockState.all ...)` 使用全解锁池。`standard_unlocked` 从全解锁幕池按种子选择首幕。all 由 epoch、遭遇和计数构造，未替档案预填发现。商店详情另用实际 `GenerateUnlockStateFromProgress` 和 `IsRelicSeen`；因此局的全解锁生成池与虚拟档案的 locked 状态可以并存。
 - `AutoSpireEventOptionTips` 读当前可用选项已有集合并执行 `IHoverTip.RemoveDupes`。这一步未创建 `NHoverTipSet` 或 `NCard`，也未调用三种 Mark。已有 `NativeEventOptionFocusChecks` 用同一次 Tinker Time 定向试验核对重复读取前后的档案卡牌发现、双方 RNG、牌组和预览值。该测试区分读取行为与实际 GUI focus。普通及紧凑提示帧可以提供可查内容，无法证明玩家真的使某个按钮获得过焦点。
 - CLI 当前缺少原版图鉴、结算发现统计及确证的显式 focus 输入。静态目录不具备原版图鉴的可见性。已确认的差异是 GUI 后续可查内容和发现摘要，未证实其改变当前策略动作或已发布执行后继。将来若覆盖这些界面，仍需固定真实发行版档案的解锁和暂停入口，在相同档案上比较真实 focus 与跳过，并检查卡、遗物、药水的发现和摘要。当前只读审计未执行 GUI 或游戏。
 

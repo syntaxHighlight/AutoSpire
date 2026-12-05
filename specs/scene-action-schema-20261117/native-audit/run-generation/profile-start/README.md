@@ -26,7 +26,7 @@
 
 ## CLI 对照和复用约束
 
-既有 `legacy_default` 从默认幕开始，`standard_unlocked` 在 `TestMode.IsOn` 使用全解锁且视为已发现的选幕路线。既有 `RunSimulator.StartConfiguredRun` 还用原始 seed（缺省使用 Unix 秒字符串）、允许直接提供角色和整数进阶、以 `CreateForTest` 而非 `CreateForNewRun` 构造局，强制 Neow，调用 `SetUpTest` 再手工 `GenerateRooms`，且先 Launch 再 FinalizeStartingRelics。两种 native setup 都有 `InitializeNewRun`，`SetUpTest` 缺少自动 GenerateRooms 并默认不写档。已确认五个常规角色的 19 种起始牌均未覆写 `AfterCreated`，这是当前数据范围的等价依据，不能将两套工厂视为通用等价。已有旧配置依赖其实参和原生生成结果，保持该配置身份有利于重放。 [CLI 开局调用点](../../../../../vendor/sts2-cli/src/Sts2Headless/RunSimulator.cs)
+默认的 `standard_unlocked` 在 `TestMode.IsOn` 使用全解锁且视为已发现的选幕路线。这条路径使用原始 seed（缺省使用 Unix 秒字符串）、允许直接提供角色和整数进阶、以 `CreateForTest` 而非 `CreateForNewRun` 构造局，强制 Neow，调用 `SetUpTest` 再手工 `GenerateRooms`，且先 Launch 再 FinalizeStartingRelics。两种 native setup 都有 `InitializeNewRun`，`SetUpTest` 缺少自动 GenerateRooms 并默认不写档。已确认五个常规角色的 19 种起始牌均未覆写 `AfterCreated`，这是当前数据范围的等价依据，不能将两套工厂视为通用等价。 [CLI 开局调用点](../../../../../vendor/sts2-cli/src/Sts2Headless/RunSimulator.cs)
 
 按真实档案生成时，启动层应在上局释放前校验配置类型与枚举、档案存在/可用、命名角色是否解锁、进阶范围和档案门槛。原版选择页可夹紧所选进阶；若 CLI 把越权值定义为输入拒绝，其错误必须保留上一帧 revision、合法的再次复用资格和未启动的 profile。既有 Program 先检查参数形态和角色，再在 `CreateAfterHealthyCompletion` 之前清空上一局发布和一次性资格；后续才发生的可预知参数拒绝无法恢复这些状态。修复点是把所有可预知的开局检查集为一个启动前置阶段，并把 RNG、局所有权、可变 profile 安装和释放放到它成功之后。原生运行故障仍维持既有毒化规则。 [协议入口](../../../../../vendor/sts2-cli/src/Sts2Headless/Program.cs)
 

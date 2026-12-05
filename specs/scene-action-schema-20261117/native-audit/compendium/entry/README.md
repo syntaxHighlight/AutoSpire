@@ -22,7 +22,7 @@
 
 固定 DLL 的 `NGame.IsReleaseGame()` 方法体只有 `ldc.i4.1; ret`。`NPauseMenu.Initialize` 使用 `!IsReleaseGame() || SaveManager.IsCompendiumAvailable()` 决定图鉴按钮。`SaveManager.IsCompendiumAvailable` 在 release 要求 `Progress.NumberOfRuns > 0`，即所有角色档案完成数之和 `Wins + Losses`。Start 或读入一局并不增加此计数。`NMainMenu.RefreshButtons` 也有同一个档案门槛，属于局外入口。源码里保留的非 release 绕行在这个 DLL 中不可选。原版 `NCompendiumSubmenu.Create` 另在 `TestMode.IsOn` 返回 null，所以测试宿主应投影已证的 release 条件和数据来源。
 
-默认 CLI 进程在 `TestMode` 选隔离档案 0，调用原生 `InitProgressData`。原生 `SaveManager.ConstructDefault` 使用自己的 `MockGodotFileIo("user://test")`，没有存档便创建默认进度并标记铁甲战士初始牌与遗物。`RunSimulator.StartRun` 调用 `SetUpTest` 使用默认的 `shouldSave=false`。原生结算只有在 `ShouldSave` 时才经 `UpdateProgressWithRunData` 写角色胜负统计，故重复运行或完成一局都不会打开空档的图鉴。现在也可通过 `AUTOSPIRE_PROGRESS_FILE` 显式提供进度副本。固定引擎在内存存储中用原生迁移和反序列化建立该次启动的档案，CPU 账本绑定实际读取字节的 SHA-256。验收副本由固定原版的序列化器生成。[来源与正常入口](../../../../../docs/engine.md#局内图鉴和档案来源)
+默认 CLI 进程在 `TestMode` 选隔离档案 0，调用原生 `InitProgressData`。原生 `SaveManager.ConstructDefault` 使用自己的 `MockGodotFileIo("user://test")`，没有存档便创建默认进度并标记铁甲战士初始牌与遗物。`RunSimulator.StartRun` 调用 `SetUpTest` 使用默认的 `shouldSave=false`。原生结算只有在 `ShouldSave` 时才经 `UpdateProgressWithRunData` 写角色胜负统计，故重复运行或完成一局都不会打开空档的图鉴。现在也可通过 `AUTOSPIRE_PROGRESS_FILE` 显式提供进度副本。引擎用原生存档类型反序列化当前版本的进度，每局从该基线创建独立档案，CPU 账本绑定实际读取字节的 SHA-256。验收副本由固定原版的序列化器生成。[来源与正常入口](../../../../../docs/engine.md#局内图鉴和档案来源)
 
 ## 各册真正读什么
 

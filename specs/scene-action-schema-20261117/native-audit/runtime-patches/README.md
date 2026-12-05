@@ -59,12 +59,12 @@ Architect 终章从原生 `EnterNextAct` 进入。CLI 复用原生事件同步�
 | 绑定 | 目标和作用域 |
 | --- | --- |
 | 进程启动 | 默认 `AssemblyLoadContext.Resolving` 通过 `GameLibrary.DependencyPath` 优先使用已安装的本地 `sts2.dll.original`，否则尝试配置 Steam 游戏目录和普通本地文件。`GodotSharp.dll` 由 CLI 的 GodotStubs 工程输出提供。异常事件订阅用于报告及禁止复用。启动设置全局 `TestMode.IsOn`，安装 CLR 同步上下文，等待和 Pump 复用该上下文。游戏原方法仍可依据 `TestMode` 选择已有分支。 |
-| 本地化对象 | 反射替换原生 `LocManager.Instance`，写入 `_tables` 和 `_engTables`，尝试设置 `Language` 和 `CultureInfo`，尝试调用 `LoadLocFormatters`，必要时写 `_smartFormatter`。FieldRef 读取 `LocTable._name` 供范围受限的公开文本格式化。 |
-| 新局档案 | `ready.run_progress_scope="per_run_v1"` 对应三个开局模式在创建玩家前安装独立的 `SaveManager.Progress`。初始化验证隔离默认进度或显式 `AUTOSPIRE_PROGRESS_FILE` 提供的副本，保存可重复反序列化的基线。`native_profile` 的解锁与进阶使用本局同一份副本。成功开局后原生发现及战绩继续写入当局对象，失败则恢复先前的进度对象。`LoadSave` 走已有的载入入口。 |
+| 本地化对象 | 调用原生 `LocManager.LoadLocFormatters()` 安装游戏使用的格式化器及扩展。随后绑定 `LocManager.Instance` 与本地化表，并设置语言和区域信息。FieldRef 读取 `LocTable._name` 供公开文本格式化。 |
+| 新局档案 | `ready.run_progress_scope="per_run_v1"` 表示每次开局在创建玩家前安装独立的 `SaveManager.Progress`。初始化验证隔离默认进度或显式 `AUTOSPIRE_PROGRESS_FILE` 提供的副本，保存可重复反序列化的基线。`native_profile` 的解锁与进阶使用本局同一份副本。成功开局后原生发现及战绩继续写入当局对象，失败则恢复先前的进度对象。`LoadSave` 走已有的载入入口。 |
 | 每次开局和载入 | `RunManager.SetUpTest`、`SetUpNewSingleplayer` 或 `SetUpSavedSingleplayer` 绑定单人上下文。`native_profile` 在原生新局设置中临时开启原生发现顺序。`RewardsSet.testSelector` 把原生 `RewardsSet.Offer` 的 TestMode 分支交给 `ShowNativeRewards`，避免未绑定时的原生逐项选择。`CardSelectCmd.UseSelector` 将 CLI 的 `ICardSelector` 装到原生栈。`LocPatches._bundleSimRef` 跟随同一 wrapper。CombatManager 的 `TurnStarted`、`CombatEnded` 只唤醒等待。释放时验证原生栈独占并恢复原回调或摘除本方订阅。 |
 | 临时交互 | Treasure 的 `RelicsAwarded` 与动作 `BeforeCancelled` 只订阅当前拾取，结束或失败后退订，真实原生获奖结果经 `RelicCmd.Obtain` 完成。商店药水 `PurchaseFailed` 只订阅当次购买，消费原生 FailureForbidden/FailureSpace。Trial 确认经强类型私有 `RunManager.AbandonInternal` 委托，等待原生单人弃局任务，取消只退回原生父页。 |
 | 决策执行进度 | 动作作用域订阅原生 `CombatManager.CombatWon`，在 `finally` 退订。只用当前原生幕、地图格、遭遇与进入记录认证正式首领胜利，和实际已进入楼层一起生成 `execution_progress` 证据。Inspector 和投影无需重演战斗。 |
-| 存档和诊断 | 检查点回退的反射 setter 只写序列化副本中的 `VisitedMapCoords`、`ActFloor`、`CurrentMapCoord`、`PreFinishedRoom`、`CurrentRoom`。诊断命令可通过反射写当前及最大 HP，普通公开动作不使用诊断 setter。私有字段的只读检查、普通动作调用及内容投影不改写原生方法体。 |
+| 存档和诊断 | 需要回到进房前时，`RunManager.ToSave(null)` 创建存档副本，再从副本的 `VisitedMapCoords` 移除最后一个坐标。诊断命令可通过反射写当前及最大 HP。 |
 
 历史补丁磁盘比较的 50,815 个相同 IL 方法体只说明磁盘内容相同。历史差异把原生回合排队等待替换为直接完成。当前 CLI 选中原版游戏 DLL，并在安装 Harmony 前拒绝那段已知旧替换体。运行时 Yield 和出队补丁属于另外两个调度边界。使用同一原版 DLL 的调用方仍可能经过上述回调和替代依赖，也会走原生 TestMode 分支。例如异步 `CreatureCmd.Kill` 集合重载在 TestMode 下跳过 `OnEnded(false)`，而绑定的 `RewardsSet.testSelector` 把原生快捷结算分支交给实际选择。Foul Potion、Calling Bell、Cauldron、药水价格和历史写入各有实际原生结果差异。新局使用的幕池配置和解锁条件另有审核。该清单把共享差异定位到族和调用点，一次启动只验证注册。 [历史托管 IL 差异](../assembly-diff/README.md) · [队列与规则原生来源](../rule-ledger/RULES.md) · [开局及幕池](../run-generation/README.md) · [所有权绑定](../../../../vendor/sts2-cli/src/Sts2Headless/AutoSpireSimulatorLifetime.cs)
 

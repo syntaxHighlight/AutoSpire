@@ -150,7 +150,7 @@ SceneBase.battle/map是可用性明确的公共资料，不是要求每个场景
 
 固定 v4 的战斗展示从不同原生入口生成意图的 `damage,hits,total_damage` 和敌人级 `intends_attack`，分别保存。原生明确给出的总伤害优先保持其原值，尤其是不同单位的量不能一律按每击伤害乘次数反推。敌人级攻击提示与当前各条意图的可用性分别记录。
 
-普通及紧凑模式都把原生显示相同的强、普通减益发布为 `Debuff`，旧帧里的 `DebuffStrong` 按同一公开类别读取。`DeathBlow` 保留单独图标类别和单击伤害，`StatusCard` 保留卡数。完整的意图悬停说明与各叠层可查状态仍缺 CLI 来源。[原生意图来源](native-audit/intent-readout/README.md) · 读出检查（`tests/schema/intent-readout.mjs`）
+普通及紧凑模式都把原生显示相同的强、普通减益发布为 `Debuff`。`DeathBlow` 保留单独图标类别和单击伤害，`StatusCard` 保留卡数。完整的意图悬停说明与各叠层可查状态仍缺 CLI 来源。[原生意图来源](native-audit/intent-readout/README.md) · [原生读出检查](../../vendor/sts2-cli/tests/Observation.Checks/NativeIntentReadoutChecks.cs)
 
 The Architect 终章的当前阶段和唯一继续项进入 `EventScene`。真实执行最终 Proceed 后，由原生引擎确认胜利。[原生推进](../../vendor/sts2-cli/src/Sts2Headless/AutoSpireArchitect.cs)
 
@@ -210,7 +210,7 @@ SelectionContract候选唯一，0≤minimum≤maximum≤候选数，allow_repeat
 
 固定 v4 的 `card_select` 以 `prompt` 给出候选和约束，有限列表可以为空。检查候选引用和索引双向唯一及本帧可路由后，用 `min(max_select,候选数)` 作为实际最大值。其空列表提交与 `skip_select` 返回相同空选择结果。下限为零时保留空提交，下限为正且原生允许空取消时保留取消。由其它已验证来源证实两者有各自后果时可分别发布。已发按钮若只打开后续选择且当前无法确认候选、效果或取消，保留为来源缺口，不能从牌组或展示字段推断组合域。 [固定合法域路由](cli-publication-v4.md#可执行分支和选择约束)
 
-`minimum=0` 时允许 `submit([])`。`cancelable` 独立表达取消是否具有可单独提交的合法结果，此时使用 `control:'cancel'`。原生取消与空提交效果相同时只保留 `submit([])`；否则两者可共存。游戏的 Skip 替代项使用 `submit([alternative])`。内部结束符不占游戏步骤，解码前缀只允许使用当前合法域可补全的结果。 [编解码规范](action-encoding.md)
+`minimum=0` 时允许 `submit([])`。`cancelable` 独立表达取消是否具有可单独提交的合法结果，此时使用 `control:'cancel'`。原生取消与空提交效果相同时只保留 `submit([])`，有独立效果时两者可共存。游戏的 Skip 替代项使用 `submit([alternative])`。引擎发布仍可补全为合法结果的前缀后继，实际提交后才产生完整游戏步骤。 [合法前缀与提交](action-encoding.md)
 
 `CardChangePreview` 引用当前实例，预览只包含该实例的合法公开变化，未公开字段按状态保留。Hook、随机奖励和后续选择在实际发生时记录。`SMITH` 从当前卡实例生成预览。`COOK` 和删牌的其他公开效果由选项或服务的参数表示。
 
@@ -279,7 +279,7 @@ Python GRPO 依[槽级资格契约](../online-training-performance-20261126.md#b
 
 对终局监督 GRPO，完整局是组内一个样本。采集清单先保存 `start_id` 对应的有效开局配置（build、角色、进阶、解锁等规则条件、locale 和环境 seed）。每组另在采样前提交不可变的 `GrpoGroupPlan`，指定不同且未启动的至少两个 `run_ids`、冻结的策略和评分。`plan_id` 是该计划的内容身份。每个槽独立启动新局，绑定 `group_slot`，使用独立的策略随机流。各局开局的 Trace 独立初始化。同一环境 seed 控制开局条件，之后不同动作仍可能改变原生随机调用顺序。计划、槽与 seed 都属于 CPU 元数据。 [DeepSeekMath，第 4.1 节](https://arxiv.org/html/2402.03300v3#S4.SS1)
 
-开局来源将省略的 `start_run.act_pool` 规范化为 `legacy_default`。`standard_unlocked` 选择全解锁幕池。`native_profile` 使用进程初始档案的独立副本，按原生规则限定参与角色、进阶、选幕和房间生成。其成功启动回执的 `run_start` 给出标准化种子、实际角色 ID 与进阶，采集端据此绑定开局身份。三个模式分别验证。[CLI 来源清单](cli-publication-v4.md#求差和证据等级)
+省略 `start_run.act_pool` 等同于显式传入 `standard_unlocked`，两者都从全解锁幕池按种子选幕，并将 `standard_unlocked` 写入开局回执和采集身份。`native_profile` 使用进程初始档案的独立副本，按原生规则限定参与角色、进阶、选幕和房间生成。其成功启动回执的 `run_start` 给出标准化种子、实际角色 ID 与进阶，采集端据此绑定开局身份。[CLI 来源清单](cli-publication-v4.md#求差和证据等级)
 
 `GrpoGroup` 引用原始计划。发布时逐槽核对局 ID、`group_slot`、`start_id`、`publication_id` 和实际策略与计划一致。拒绝相同开局和策略下事后重组或替换的局。每个有选择分支的动作都须有完整动作 log probability，每成员都须有同一评分定义下的已知整局分数。`policy_id` 绑定权重、模型输入、策略历史、动作编码版本和采样规则。若同一行为策略重算的概率比偏离 1，应先核对条件分布与记录。
 
