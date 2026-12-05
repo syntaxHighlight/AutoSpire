@@ -124,9 +124,8 @@ def _bind_archive_actions(
         if previous is not None or actions:
             raise NativePublicArchiveError("Native archive opening has recipe action witnesses")
         return (), successors[0].revision
-    if previous is None and recipe.kind == wire.RecipeReply.Kind.DECISION and not actions:
-        # Public diagnostics also accept exact archives that begin at a save.
-        return (), successors[0].revision
+    if previous is None:
+        raise NativePublicArchiveError("Native archive lacks its opening run receipt")
     if recipe.kind == wire.RecipeReply.Kind.ADVANCE and recipe.start_revision != previous:
         raise NativePublicArchiveError("Native archive automatic reply does not follow the archived revision")
     if len(actions) != len(successors):

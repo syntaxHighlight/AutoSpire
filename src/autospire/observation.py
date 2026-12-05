@@ -459,15 +459,13 @@ def _card_views(
     added = _keywords(_coalesce(at(upgraded, "added_keywords")))
     removed = _keywords(_coalesce(at(upgraded, "removed_keywords")))
     prior = at(description, "keywords", "value")
-    delta = (_keywords(prior) - removed) | added if isinstance(prior, list) else None
-    full = _keywords(upgraded["keywords"]) if "keywords" in upgraded else None
-    if full is not None and delta is not None and ("added_keywords" in upgraded or "removed_keywords" in upgraded) and full != delta:
+    keywords = _keywords(at(upgraded, "keywords"), allow_absent=False)
+    if (isinstance(prior, list) and ("added_keywords" in upgraded or "removed_keywords" in upgraded)
+            and keywords != (_keywords(prior) - removed) | added):
         raise ObservationProjectionError("upgrade keyword list and changes disagree")
-    keywords = full if full is not None else delta
     fields = json_object(_coalesce(at(upgraded, "stats"), {}), "upgrade stats")
     overrides = json_object(_coalesce(at(upgraded, "exact_stats"), {}), "upgrade exact stats")
-    exact = upgraded.get("stats_encoding") == "decimal_number_with_overrides_v1"
-    if not exact and ("stats_encoding" in upgraded or "exact_stats" in upgraded):
+    if upgraded.get("stats_encoding") != "decimal_number_with_overrides_v1":
         raise ObservationProjectionError("invalid upgrade preview encoding")
     for key, raw in overrides.items():
         number = fields.get(key)
@@ -484,9 +482,6 @@ def _card_views(
         number = fields[name]
         if not isinstance(number, (int, float)) or isinstance(number, bool) or not isfinite(number):
             raise ObservationProjectionError("invalid upgrade preview parameter")
-        if not exact:
-            variables.append({**field, "value": unknown()})
-            continue
         if name in overrides:
             value = overrides[name]
         else:
@@ -506,7 +501,7 @@ def _card_views(
                       if upgraded.get("star_cost_kind") == "not_applicable"
                       else {"kind": _string_field(at(upgraded, "star_cost_kind")), "amount": _int_field(at(upgraded, "star_cost"))}),
         "upgrade": known(previous + 1) if previous is not None else absent(),
-        "keywords": known(sorted(keywords, key=utf16_key)) if keywords is not None else absent(),
+        "keywords": known(sorted(keywords, key=utf16_key)),
         "parameters": {"instance_base": _sorted_parameters(variables), "instance": absent()},
         "enchantment": absent(), "affliction": absent(),
         "face": _face(at(display, "name"), at(upgraded, "description")),
@@ -550,7 +545,7 @@ def _card_previews(
             raise ObservationProjectionError("attack summary target does not match a public enemy")
         summaries[target] = known({
             "per_hit": _int_field(at(summary, "damage")),
-            "hits": _int_field(_when_present(_coalesce(at(summary, "repeat")), at(summary, "hits"))),
+            "hits": _int_field(at(summary, "repeat")),
             "total_damage": _int_field(at(summary, "total_damage")),
         })
     creatures = set(enemies.values()) | pets | {"player"}
@@ -642,9 +637,7 @@ class _Cards:
                 if not source.active_combat:
                     raise ObservationProjectionError("combat cards outside a published combat")
                 if not can_inspect:
-                    if columns:
-                        raise ObservationProjectionError("hidden combat pile in compact card publication")
-                    continue
+                    raise ObservationProjectionError("combat pile rows require a published inspection window")
             if zone == "draw" and _coalesce(row.get("index", MISSING), row.get("can_play", MISSING)) is not MISSING:
                 raise ObservationProjectionError("draw pile exposes private placement or playability")
             zones.setdefault(zone, []).append(row)
@@ -1187,16 +1180,14 @@ def _displayed_text(value: Field, error: str) -> JSONObject:
 
 
 def _intent(row: JSONObject) -> JSONObject:
-    kind = "Debuff" if row.get("type") == "DebuffStrong" else at(row, "type")
+    kind = at(row, "type")
     attack = kind in ("Attack", "DeathBlow")
     damage = _int_field(at(row, "damage")) if attack else inapplicable()
     hits = known(1) if "hits" not in row and at(damage, "state") == "known" else _int_field(at(row, "hits"))
-    has_status = "card_count" in row or "status_card_count" in row or kind == "StatusCard"
     return {
         "kind": _string_field(kind), "damage": damage, "hits": hits if attack else inapplicable(),
         "total_damage": _int_field(at(row, "total_damage")) if attack else inapplicable(),
-        "status_card_count": _int_field(_when_present(_coalesce(at(row, "card_count")), at(row, "status_card_count")))
-        if has_status else inapplicable(),
+        "status_card_count": _int_field(at(row, "card_count")) if kind == "StatusCard" else inapplicable(),
     }
 
 

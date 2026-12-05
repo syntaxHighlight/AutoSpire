@@ -109,11 +109,15 @@ def test_combat_preserves_visibility_zero_and_private_draw_positions() -> None:
         "stars": None,
         "enemies": [hidden, {
             "ref": "shown", "index": 1, "kind": "MONSTER.SHOWN", "hp_visibility": "numbers", "hp": 4, "max_hp": 9,
-            "block": 1, "intents": [{"type": "Attack", "damage": 3, "hits": 2, "total_damage": 6}],
+            "block": 1, "intents": [{"type": "Attack", "damage": 3, "hits": 2, "total_damage": 6},
+                                    {"type": "StatusCard", "card_count": 2}, {"type": "Debuff"}],
         }],
         "effects": [{"owner": "shown", "kind": "POWER.POISON_POWER", "stack_type": "Counter", "amount": 0}],
         "pets": [{"ref": "dead", "kind": "MONSTER.OSTY", "alive": False, "hp_visibility": "dead", "hp": None, "max_hp": None}],
         "cards": [
+            {"ref": "attacking-card", "index": 0, "zone": "hand", "kind": "CARD.BASH", "damage_by_target": [
+                {"target_index": 1, "target_ref": "shown", "damage": 3, "repeat": 2, "total_damage": 6},
+            ]},
             {"ref": "private-alpha", "zone": "draw", "kind": "CARD.BASH", "rarity": "Basic", "cost_kind": "x", "cost": 12},
             {"ref": "private-beta", "zone": "draw", "kind": "CARD.BASH", "rarity": "Basic", "cost_kind": "x", "cost": 30},
         ],
@@ -134,7 +138,25 @@ def test_combat_preserves_visibility_zero_and_private_draw_positions() -> None:
     powers = at(enemies[1], "powers", "value")
     assert isinstance(powers, list) and at(powers[0], "amount") == known(0)
     assert at(enemies[1], "hp") == known(4)
+    intents = at(enemies[1], "intents", "value")
+    assert isinstance(intents, list)
+    attack, status, debuff = intents
+    assert at(attack, "hits") == known(2)
+    assert at(status, "status_card_count") == known(2)
+    assert at(debuff, "kind") == known("Debuff")
+    hand = at(combat, "hand", "value")
+    assert isinstance(hand, list)
+    previews = at(hand[0], "description", "previews", "value")
+    assert isinstance(previews, list)
+    preview, = previews
+    assert at(preview, "attack_summary", "value", "hits") == known(2)
 
     hidden["hp"] = 99
     with pytest.raises(ObservationProjectionError, match="hidden creature health bar"):
+        project_observation(frame)
+    hidden["hp"] = None
+    wire = frame["autospire"]
+    assert isinstance(wire, dict)
+    wire["combat_pile_inspection"] = "blocked"
+    with pytest.raises(ObservationProjectionError, match="combat pile rows require a published inspection window"):
         project_observation(frame)

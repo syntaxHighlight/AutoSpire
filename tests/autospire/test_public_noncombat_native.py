@@ -307,7 +307,6 @@ def test_typed_noncombat_scenes_preserve_rows_routes_and_progress() -> None:
 class _Execution:
     command: JSONObject
     automatic: bool
-    prefixes: tuple[JSONObject, ...]
     outcome: str | None
 
 
@@ -344,27 +343,10 @@ class _NativeTrace:
         after = after.carrying_issues_from(before.publication)
         if evidence is None:
             evidence = ExecutionEvidence.from_receipt(before.publication, command, after)
-        binding = space.root_and_tokens_for(action)
-        assert binding is not None
-        root, sequence = binding
-        references = _references(project_sections(before.publication, before.binding).canonical(),
-                                 before.binding.actions, before.publication.extensions)
-        prefixes = []
-        for index, token in enumerate(sequence):
-            prefix = space.inspect(sequence[:index], root)
-            domain_prefix = space.inspect(sequence[:index])
-            assert prefix.kind == "branch" and token in prefix.tokens
-            assert domain_prefix.kind == "branch" and token in domain_prefix.tokens
-            prefixes.append({
-                "root": [_normalize(candidate.json, references) for candidate in prefix.tokens],
-                "domain": [_normalize(candidate.json, references) for candidate in domain_prefix.tokens],
-            })
-        complete = space.inspect(sequence, root)
-        assert complete.kind == "complete" and complete.action == action
-        assert not automatic or not space.has_choice
+        assert not automatic or space.forced_action == action
         outcome = after.frame["outcome_source"] if after.is_terminal else None
         assert outcome is None or isinstance(outcome, str)
-        self.executions.append(_Execution(command, automatic, tuple(prefixes), outcome))
+        self.executions.append(_Execution(command, automatic, outcome))
         self.current = _BoundDecision(after, BoundActions.bind(after))
         self.boundaries.append(_boundary(after, self.current.binding, label if label is not None else after.phase,
                                          evidence))
@@ -400,8 +382,8 @@ async def _confirmed_trace(typed: bool, scenario: Literal["automatic", "ordered"
             current = trace.current
             chosen = tuple(current.binding.selection_candidates[index].ref for index in (1, 0))
             action = CompleteAction("choose", selected=chosen, control="submit")
-            space = current.binding.space
-            assert space is not None and (root := space.root_for(action)) is not None and space.is_ordered(root)
+            selection = as_object(current.binding.scene.get("selection"))
+            assert selection is not None and selection["order"] == "ordered"
             command = current.binding.route(action, current.publication.revision)
             assert command == _command("select_cards", indices="1,0")
             trace.record(_phase(await session.send_reply(command), typed), command, action)
@@ -502,13 +484,15 @@ async def _picker_or_victory(
             assert cook["card_argument"]["submission"] == "open_selection"
             picker = await send(_command("choose_option", option_index=cook["index"]))
             assert picker.phase == "card_select" and picker.extensions["prompt"]["cancelable"] is True
+            binding = trace.current.binding
+            selection = as_object(binding.scene.get("selection"))
+            assert selection is not None and selection["cancelable"] is True
+            assert binding.route(CompleteAction("choose", control="submit", selected=()), picker.revision) is None
             cancel = CompleteAction("choose", control="cancel")
-            command = trace.current.binding.route(cancel, picker.revision)
+            command = binding.route(cancel, picker.revision)
             assert command == _command("select_cards", indices="")
             restored = await send(command, cancel)
             assert restored.phase == "rest_site"
-            assert {"kind": "cancel"} in trace.executions[-1].prefixes[-1]["root"]
-            assert {"kind": "list_end"} not in trace.executions[-1].prefixes[-1]["root"]
             assert _exact(restored.frame["player"], rest.frame["player"])
             assert _exact(restored.extensions["cards"], rest.extensions["cards"])
             return trace
@@ -922,9 +906,12 @@ async def _combat_boundaries(
             assert command is not None
             if expected == "card_select":
                 assert command == _command("select_cards", indices="")
+                binding = trace.current.binding
+                selection = as_object(binding.scene.get("selection"))
+                assert selection is not None and selection["minimum"] == 0 and selection["cancelable"] is False
+                assert binding.route(CompleteAction("choose", control="cancel"), publication.revision) is None
             publication = _phase(await session.send_reply(command), typed)
             trace.record(publication, command, action)
-        assert {"kind": "list_end"} in trace.executions[-1].prefixes[-1]["root"]
         warm = await session.start_run("card-column-warm", reuse=True)
         assert ("card_parameter_format" in warm.publication.extensions) is columns
         if action_ir:

@@ -524,6 +524,7 @@ export type ActionRule =
   | { kind: 'pending_cards' } // Reads the one current CardSelectScene.selection.
   | { kind: 'purchase_cards'; shop_entry: ObjectKey } // Reads the entry's card_argument.
   | { kind: 'option_cards'; option: ObjectKey }; // Reads the rest option's card_argument.
+/** Public diagnostic projection. Model routes and selection prefixes use the engine recipe protocol. */
 export type ActionSpace =
   | { kind: 'active'; rules: [ActionRule, ...ActionRule[]] }
   | { kind: 'terminal' };

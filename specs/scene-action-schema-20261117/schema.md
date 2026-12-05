@@ -108,7 +108,7 @@ Acrobatics的抽后弃牌、Discovery的生成后选牌必须在公开新结果�
 
 ActionSpace.active发布ActionRule列表：finite完整合法行，pending_cards读取当前SelectionContract，purchase_cards读取删牌服务的CardArgument，option_cards读取SMITH/COOK的CardArgument。参数域只存一份，不枚举卡牌组合，也不按旧命令拆出一个多余启动动作。
 
-模型编码按操作和参数角色生成唯一序列。每个前缀只允许仍可形成完整合法动作的下一项。有序选牌保序，无序选牌使用当前候选顺序，坐标与目标按发布的联合合法域选择。实际提交时记一次完整动作的条件对数概率。 [动作编码](action-encoding.md)
+现行策略先从引擎发布的配方动作中选择根动作。组合选择沿实际发布的前缀推进，每个前缀只开放仍可形成合法完整动作的后继。有序选牌保序，无序选牌使用当前候选顺序，坐标与目标沿发布的联合合法域选择。行为记录保存完整动作的对数概率。 [动作路由和合法前缀](action-encoding.md)
 
 CardArgument 描述当前候选、有效数量、顺序及公开变化预览。升级预览使用当前卡实例。SelectionContract.ui 保存这次发布的手牌或网格选择形式，order 表示选择顺序是否影响提交。最多选一张时，两种形式都能给出相同的无序动作。maximum 保存按候选数量收紧的有效上限。
 

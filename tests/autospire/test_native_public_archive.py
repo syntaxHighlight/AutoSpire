@@ -164,7 +164,11 @@ def test_archive_binds_empty_selection_and_automatic_progress_to_exact_execution
     directory = wire.SceneEntityColumns(null_fields=[1, 2, 3, 4, 5], player_numbers=player.columns_id,
                                         combat_numbers=combat.columns_id, scene_numbers=scene.columns_id)
     opening = _decision("opening", directory)
-    opening.run_start = wire.RunStart(seed="exact-action-witness")
+    # A loaded save publishes a run start without an act pool.
+    opening.run_start = wire.RunStart(
+        seed="exact-action-witness", character="CHARACTER.IRONCLAD", ascension=0,
+        rng_mode="exact", rng_implementation="native_v1",
+    )
 
     def successor(revision: str, completed: bool | None = None) -> wire.RecipeSuccessor:
         return wire.RecipeSuccessor(recipes=wire.DecisionRecipes(
@@ -205,8 +209,12 @@ def test_archive_binds_empty_selection_and_automatic_progress_to_exact_execution
     with pytest.raises(NativePublicArchiveError, match="exact execution evidence"):
         read()
     forced.execution_progress = progress
-    fused.archive_actions.pop()
+    removed = fused.archive_actions.pop()
     with pytest.raises(NativePublicArchiveError, match="lacks a recipe action witness"):
+        read()
+    fused.archive_actions.append(removed)
+    opening.run_start = initial.run_start = None
+    with pytest.raises(NativePublicArchiveError, match="lacks its opening run receipt"):
         read()
 
 

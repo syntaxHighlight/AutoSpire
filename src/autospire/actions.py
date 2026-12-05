@@ -1,9 +1,8 @@
-"""Complete actions, legal token prefixes and revision-bound native routing."""
+"""Public action projection and revision-bound native routing."""
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import lru_cache
-from typing import Literal
+from itertools import pairwise
 
 from .combat_action_ir import CombatMove, PickerCandidate
 from .identity import canonical_json
@@ -28,15 +27,6 @@ class IncompleteActionDomain(ActionContractError):
     """The publication cannot express the full legal domain."""
 
 
-OPERATIONS = frozenset({
-    "use", "buy", "choose", "travel", "divine", "discard", "leave",
-    "end_turn", "open_chest", "take_reward", "skip_reward",
-})
-ROLES = frozenset({"source", "target", "reward", "shop_entry", "choice_item", "selected_card", "argument_card"})
-TOOLS = frozenset({"small", "big"})
-SCOPES = frozenset({"room", "rewards"})
-
-
 def _keys(value: JSONValue) -> tuple[str, ...] | None:
     if not isinstance(value, list):
         return None
@@ -49,98 +39,9 @@ def _keys(value: JSONValue) -> tuple[str, ...] | None:
     return tuple(keys)
 
 
-def _position(value: JSONValue) -> tuple[int, int] | None:
-    row, col = wire_integer(get(value, "row")), wire_integer(get(value, "col"))
-    if (wire_fields(value, "row", "col") and row is not None and col is not None
-            and -(2**31) <= row < 2**31 and -(2**31) <= col < 2**31):
-        return row, col
-    return None
-
-
-def _name_in(value: JSONValue, choices: frozenset[str]) -> str | None:
-    return value if isinstance(value, str) and value in choices else None
-
-
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise ActionContractError(message)
-
-
-@dataclass(frozen=True, slots=True)
-class ActionToken:
-    kind: str
-    operation: str | None = None
-    role: str | None = None
-    key: str | None = None
-    row: int | None = None
-    col: int | None = None
-    x: int | None = None
-    y: int | None = None
-    tool: str | None = None
-    scope: str | None = None
-
-    @property
-    def json(self) -> JSONObject:
-        match self.kind:
-            case "operation":
-                return {"kind": self.kind, "operation": self.operation}
-            case "object":
-                return {"kind": self.kind, "role": self.role, "key": self.key}
-            case "map_position":
-                return {"kind": self.kind, "destination": {"row": self.row, "col": self.col}}
-            case "divination_tool":
-                return {"kind": self.kind, "tool": self.tool}
-            case "crystal_cell":
-                return {"kind": self.kind, "x": self.x, "y": self.y}
-            case "leave_scope":
-                return {"kind": self.kind, "scope": self.scope}
-            case _:
-                return {"kind": self.kind}
-
-    @classmethod
-    def from_json(cls, value: JSONValue) -> ActionToken:
-        kind = get(value, "kind")
-        match kind:
-            case "operation" if wire_fields(value, "kind", "operation"):
-                operation = _name_in(get(value, "operation"), OPERATIONS)
-                if operation is not None:
-                    return cls(kind, operation=operation)
-            case "object" if wire_fields(value, "kind", "role", "key"):
-                role = _name_in(get(value, "role"), ROLES)
-                key = wire_string(get(value, "key"))
-                if role is not None and key is not None:
-                    return cls(kind, role=role, key=key)
-            case "implicit_target" | "list_end" | "cancel" if wire_fields(value, "kind"):
-                return cls(kind)
-            case "map_position" if wire_fields(value, "kind", "destination"):
-                point = _position(get(value, "destination"))
-                if point is not None:
-                    return cls(kind, row=point[0], col=point[1])
-            case "divination_tool" if wire_fields(value, "kind", "tool"):
-                tool = _name_in(get(value, "tool"), TOOLS)
-                if tool is not None:
-                    return cls(kind, tool=tool)
-            case "crystal_cell" if wire_fields(value, "kind", "x", "y"):
-                x, y = wire_index(get(value, "x")), wire_index(get(value, "y"))
-                if x is not None and y is not None and x <= 10 and y <= 10:
-                    return cls(kind, x=x, y=y)
-            case "leave_scope" if wire_fields(value, "kind", "scope"):
-                scope = _name_in(get(value, "scope"), SCOPES)
-                if scope is not None:
-                    return cls(kind, scope=scope)
-        raise ActionContractError("malformed action token")
-
-
-LIST_END = ActionToken("list_end")
-CANCEL_TOKEN = ActionToken("cancel")
-
-
-def _operation(operation: str) -> ActionToken:
-    return ActionToken("operation", operation=operation)
-
-
-def _object(role: str, key: str | None) -> ActionToken:
-    return ActionToken("object", role=role, key=key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,82 +87,6 @@ class CompleteAction:
             fields["cards"] = list(self.cards)
         return fields
 
-    @classmethod
-    def from_json(cls, value: JSONValue) -> CompleteAction:
-        row = as_object(value)
-        operation = get(value, "operation")
-        if row is None or _name_in(operation, OPERATIONS) is None:
-            raise ActionContractError("malformed complete action")
-        cards = _keys(row["cards"]) if "cards" in row else None
-        if "cards" in row and cards is None:
-            raise ActionContractError("malformed card argument")
-        card_keys = ("cards",) if cards is not None else ()
-        match operation:
-            case "use" if wire_fields(row, "operation", "source", "target"):
-                source, target = wire_string(row["source"]), wire_string(row["target"])
-                if source is not None and (target is not None or row["target"] is None):
-                    return cls(operation, source=source, target=target)
-            case "discard" if wire_fields(row, "operation", "source"):
-                source = wire_string(row["source"])
-                if source is not None:
-                    return cls(operation, source=source)
-            case "buy" if wire_fields(row, "operation", "shop_entry", *card_keys):
-                entry = wire_string(row["shop_entry"])
-                if entry is not None:
-                    return cls(operation, shop_entry=entry, cards=cards)
-            case "choose":
-                if wire_fields(row, "operation", "control") and row["control"] == "cancel":
-                    return cls(operation, control="cancel")
-                if wire_fields(row, "operation", "control", "selected", *card_keys) and row["control"] == "submit":
-                    selected = _keys(row["selected"])
-                    if selected is not None and (cards is None or len(selected) == 1):
-                        return cls(operation, control="submit", selected=selected, cards=cards)
-            case "travel" if wire_fields(row, "operation", "destination"):
-                point = _position(row["destination"])
-                if point is not None:
-                    return cls(operation, row=point[0], col=point[1])
-            case "divine" if wire_fields(row, "operation", "tool", "x", "y"):
-                tool = _name_in(row["tool"], TOOLS)
-                x, y = wire_index(row["x"]), wire_index(row["y"])
-                if tool is not None and x is not None and y is not None and x <= 10 and y <= 10:
-                    return cls(operation, tool=tool, x=x, y=y)
-            case "take_reward" | "skip_reward" if wire_fields(row, "operation", "reward"):
-                reward = wire_string(row["reward"])
-                if reward is not None:
-                    return cls(operation, reward=reward)
-            case "leave" if wire_fields(row, "operation", "scope"):
-                scope = _name_in(row["scope"], SCOPES)
-                if scope is not None:
-                    return cls(operation, scope=scope)
-            case "end_turn" | "open_chest" if wire_fields(row, "operation"):
-                return cls(operation)
-        raise ActionContractError("malformed complete action")
-
-    def finite_tokens(self) -> tuple[ActionToken, ...]:
-        start = _operation(self.operation)
-        match self.operation:
-            case "use":
-                target = ActionToken("implicit_target") if self.target is None else _object("target", self.target)
-                return start, _object("source", self.source), target
-            case "discard":
-                return start, _object("source", self.source)
-            case "buy" if self.cards is None:
-                return start, _object("shop_entry", self.shop_entry)
-            case "choose" if self.cards is None and self.selected is not None and len(self.selected) == 1:
-                return start, _object("choice_item", self.selected[0])
-            case "travel":
-                return start, ActionToken("map_position", row=self.row, col=self.col)
-            case "divine":
-                return start, ActionToken("divination_tool", tool=self.tool), ActionToken("crystal_cell", x=self.x, y=self.y)
-            case "take_reward" | "skip_reward":
-                return start, _object("reward", self.reward)
-            case "leave":
-                return start, ActionToken("leave_scope", scope=self.scope)
-            case "end_turn" | "open_chest":
-                return (start,)
-            case _:
-                return ()
-
 
 CANCEL_ACTION = CompleteAction("choose", control="cancel")
 
@@ -270,21 +95,6 @@ CANCEL_ACTION = CompleteAction("choose", control="cancel")
 class Composition:
     kind: str
     key: str | None = None
-
-    @property
-    def prefix(self) -> tuple[ActionToken, ...]:
-        match self.kind:
-            case "pending_cards":
-                return (_operation("choose"),)
-            case "purchase_cards":
-                return _operation("buy"), _object("shop_entry", self.key)
-            case "option_cards":
-                return _operation("choose"), _object("choice_item", self.key)
-        raise ActionContractError("unknown composition")
-
-    @property
-    def role(self) -> str:
-        return "selected_card" if self.kind == "pending_cards" else "argument_card"
 
     @property
     def json(self) -> JSONObject:
@@ -323,35 +133,6 @@ class ActionRoot:
     action: CompleteAction | None = None
     composition: Composition | None = None
 
-    @property
-    def prefix(self) -> tuple[ActionToken, ...]:
-        if self.action is not None:
-            return self.action.finite_tokens()
-        if self.composition is not None:
-            return self.composition.prefix
-        return ()
-
-
-@dataclass(frozen=True, slots=True)
-class ActionPrefix:
-    kind: Literal["invalid", "complete", "branch"]
-    tokens: tuple[ActionToken, ...] = ()
-    action: CompleteAction | None = None
-
-
-_INVALID = ActionPrefix("invalid")
-
-
-@dataclass(slots=True)
-class _SelectionState:
-    selected: list[int] = field(default_factory=list)
-    used: set[int] = field(default_factory=set)
-    used_at_last_rank: int = 0
-
-    @property
-    def last(self) -> int:
-        return self.selected[-1] if self.selected else -1
-
 
 def _utf16(value: str) -> bytes:
     return value.encode("utf-16-be")
@@ -371,8 +152,7 @@ class CardSelection:
     ordered: bool
     cancelable: bool
     indices: Mapping[str, int] = field(repr=False)
-    _ranks: tuple[int, ...] | None = field(repr=False)
-    _eligible_counts: tuple[int, ...] = field(repr=False)
+    _definitions: tuple[str, ...] | None = field(repr=False)
 
     def __init__(
         self, candidates: Sequence[str], minimum: int, maximum: int, ordered: bool,
@@ -384,73 +164,33 @@ class CardSelection:
         indices = {key: index for index, key in enumerate(candidates)}
         _require(len(indices) == len(candidates) and all(candidates),
                  "card candidates must have distinct nonempty references")
-        ranks: tuple[int, ...] | None = None
-        eligible: list[int] = []
-        if definitions is not None:
-            names = tuple(definitions.get(key, "") for key in candidates)
-            _require(ordered and all(map(_is_card_definition, names)),
-                     "definition order requires known deck card definitions")
-            sorted_names = sorted(set(names), key=_utf16)
-            index_by_name = {name: index for index, name in enumerate(sorted_names)}
-            ranks = tuple(index_by_name[name] for name in names)
-            eligible = [0] * len(sorted_names)
-            for rank in ranks:
-                eligible[rank] += 1
-            for rank in range(len(eligible) - 2, -1, -1):
-                eligible[rank] += eligible[rank + 1]
-
         object.__setattr__(self, "candidates", candidates)
         object.__setattr__(self, "minimum", minimum)
         object.__setattr__(self, "maximum", maximum)
         object.__setattr__(self, "ordered", ordered)
         object.__setattr__(self, "cancelable", cancelable)
         object.__setattr__(self, "indices", indices)
-        object.__setattr__(self, "_ranks", ranks)
-        object.__setattr__(self, "_eligible_counts", tuple(eligible))
-
-    def _can_select(self, index: int, state: _SelectionState) -> bool:
-        count = len(state.selected)
-        if count >= self.maximum:
-            return False
-        if not self.ordered:
-            return index > state.last and count + len(self.candidates) - index >= self.minimum
-        if index in state.used:
-            return False
-        ranks = self._ranks
-        if ranks is None:
-            return True
-        last_rank = ranks[state.last] if state.last != -1 else -1
-        rank = ranks[index]
-        used = state.used_at_last_rank if rank == last_rank else 0
-        return rank >= last_rank and count + self._eligible_counts[rank] - used >= self.minimum
-
-    def _append(self, key: str | None, state: _SelectionState) -> bool:
-        index = self.indices.get(key) if key is not None else None
-        if index is None or not self._can_select(index, state):
-            return False
-        if self.ordered:
-            state.used.add(index)
-        ranks = self._ranks
-        if ranks is not None:
-            state.used_at_last_rank = (state.used_at_last_rank + 1
-                                       if state.last != -1 and ranks[state.last] == ranks[index] else 1)
-        state.selected.append(index)
-        return True
+        object.__setattr__(self, "_definitions", None if definitions is None else tuple(definitions[key] for key in candidates))
 
     def indices_for(self, picks: Sequence[str]) -> tuple[int, ...] | None:
         if not self.minimum <= len(picks) <= self.maximum:
             return None
-        state = _SelectionState()
-        if not all(self._append(key, state) for key in picks):
+        indices: list[int] = []
+        for key in picks:
+            index = self.indices.get(key)
+            if index is None:
+                return None
+            indices.append(index)
+        if self.ordered:
+            if len(set(indices)) != len(indices):
+                return None
+            # Published card definition IDs use ASCII, so string order matches native ordinal order.
+            definitions = self._definitions
+            if definitions is not None and any(definitions[left] > definitions[right] for left, right in pairwise(indices)):
+                return None
+        elif any(left >= right for left, right in pairwise(indices)):
             return None
-        return tuple(state.selected)
-
-    @property
-    def definition_order(self) -> tuple[tuple[int, ...], tuple[int, ...]] | None:
-        """Return candidate ranks and the count at or above each rank."""
-        if self._ranks is None:
-            return None
-        return self._ranks, self._eligible_counts
+        return tuple(indices)
 
     def forced_completion(self, composition: Composition) -> CompleteAction | None:
         if self.cancelable or self.minimum != self.maximum:
@@ -463,95 +203,27 @@ class CardSelection:
             return composition.complete(self.candidates)
         # An ordered all-card selection is unique only when normalization
         # fixes every position. Cards with equal definitions may swap.
-        ranks = self._ranks
-        if ranks is None or len(set(ranks)) != len(ranks):
+        definitions = self._definitions
+        if definitions is None or len(set(definitions)) != len(definitions):
             return None
-        return composition.complete(tuple(key for _, key in sorted(zip(ranks, self.candidates, strict=True))))
-
-    def inspect(self, suffix: Sequence[ActionToken], composition: Composition) -> ActionPrefix:
-        state = _SelectionState()
-        for offset, token in enumerate(suffix):
-            if token == CANCEL_TOKEN and composition == PENDING_CARDS and self.cancelable and len(suffix) == 1:
-                return ActionPrefix("complete", action=CANCEL_ACTION)
-            if token == LIST_END and offset == len(suffix) - 1 and len(state.selected) >= self.minimum:
-                action = composition.complete(tuple(self.candidates[index] for index in state.selected))
-                return ActionPrefix("complete", action=action)
-            if token.kind != "object" or token.role != composition.role or not self._append(token.key, state):
-                return _INVALID
-        tokens: list[ActionToken] = []
-        if not state.selected and self.cancelable:
-            tokens.append(CANCEL_TOKEN)
-        if len(state.selected) >= self.minimum:
-            tokens.append(LIST_END)
-        if len(state.selected) < self.maximum:
-            start = 0 if self.ordered else state.last + 1
-            tokens.extend(_object(composition.role, self.candidates[index])
-                          for index in range(start, len(self.candidates)) if self._can_select(index, state))
-        return ActionPrefix("branch", tuple(tokens)) if tokens else _INVALID
-
-
-@dataclass(slots=True)
-class _Node:
-    edges: dict[ActionToken, _Node] = field(default_factory=dict)
-    action: CompleteAction | None = None
-    composition: Composition | None = None
+        return composition.complete(tuple(key for _, key in sorted(zip(definitions, self.candidates, strict=True))))
 
 
 class ActionSpace:
-    def __init__(self, roots: Sequence[ActionRoot], selections: Mapping[Composition, CardSelection] | None = None) -> None:
+    def __init__(self, roots: Sequence[ActionRoot], selections: Mapping[Composition, CardSelection]) -> None:
         if not roots:
             raise IncompleteActionDomain("empty active domain")
         self.roots = tuple(roots)
-        self._root_set = frozenset(self.roots)
-        self._selections = dict(selections or {})
-        self._finite: set[CompleteAction] = set()
-        self._trie = _Node()
-        compositions: set[Composition] = set()
-        for root in self.roots:
-            _require((root.action is None) != (root.composition is None), "root must have exactly one action kind")
-            prefix = root.prefix
-            _require(bool(prefix), "invalid action parameter or fixed prefix")
-            for token in prefix:
-                _require(_valid_fixed_token(token), "invalid action parameter or fixed prefix")
-            node = self._trie
-            for token in prefix:
-                _require(node.action is None, "complete action has a legal extension")
-                next_node = node.edges.get(token)
-                if next_node is None:
-                    next_node = _Node()
-                    node.edges[token] = next_node
-                node = next_node
-            action, composition = root.action, root.composition
-            if action is not None:
-                _require(action not in self._finite, "duplicate complete action")
-                _require(not node.edges and node.composition is None, "complete action has a legal extension")
-                node.action = action
-                self._finite.add(action)
-            elif composition is not None:
-                selection = self._selections.get(composition)
-                _require(composition not in compositions and selection is not None and node.action is None
-                         and (not selection.cancelable or composition == PENDING_CARDS),
-                         "duplicate or invalid card argument rule")
-                node.composition = composition
-                compositions.add(composition)
-        _require(compositions == self._selections.keys(), "selection contract without matching root")
-        pending = self._selections.get(PENDING_CARDS)
-        if pending is not None and pending.minimum <= 1 <= pending.maximum:
-            _require(not any(action.operation == "choose" and action.selected and action.selected[0] in pending.indices
-                             for action in self._finite), "finite choice duplicates a pending singleton")
-        self.forced_action = self._forced_action()
-        self.has_choice = self.forced_action is None
+        self._selections = selections
 
-    def _forced_action(self) -> CompleteAction | None:
+    @property
+    def forced_action(self) -> CompleteAction | None:
         if len(self.roots) != 1:
             return None
         root = self.roots[0]
         if root.composition is None:
             return root.action
         return self._selections[root.composition].forced_completion(root.composition)
-
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, ActionSpace) and self.roots == other.roots and self._selections == other._selections
 
     @property
     def json(self) -> JSONObject:
@@ -568,38 +240,6 @@ class ActionSpace:
         if finite:
             rules.append({"kind": "finite", "legal": finite})
         return {"kind": "active", "rules": rules}
-
-    def inspect(self, prefix: Sequence[ActionToken], root: ActionRoot | None = None) -> ActionPrefix:
-        if root is not None:
-            if root not in self._root_set:
-                return _INVALID
-            supplied, fixed = tuple(prefix), root.prefix
-            if len(supplied) < len(fixed):
-                return ActionPrefix("branch", (fixed[len(supplied)],)) if fixed[:len(supplied)] == supplied else _INVALID
-            if supplied[:len(fixed)] != fixed:
-                return _INVALID
-            if root.action is not None:
-                return ActionPrefix("complete", action=root.action) if supplied == fixed else _INVALID
-            if root.composition is None:
-                return _INVALID
-            return self._selections[root.composition].inspect(supplied[len(fixed):], root.composition)
-        node = self._trie
-        for index, token in enumerate(prefix):
-            next_node = node.edges.get(token)
-            if next_node is not None:
-                node = next_node
-            elif node.composition is not None:
-                return self._selections[node.composition].inspect(prefix[index:], node.composition)
-            else:
-                return _INVALID
-        if node.action is not None:
-            return ActionPrefix("complete", action=node.action)
-        tokens = tuple(node.edges)
-        if node.composition is not None:
-            continuation = self._selections[node.composition].inspect((), node.composition)
-            if continuation.kind == "branch":
-                tokens += continuation.tokens
-        return ActionPrefix("branch", tokens) if tokens else _INVALID
 
     def completed_composition(self, action: CompleteAction) -> tuple[Composition, tuple[int, ...]] | None:
         if action.operation == "buy" and action.cards is not None:
@@ -623,183 +263,6 @@ class ActionSpace:
         indices = selection.indices_for(picks)
         return (composition, indices) if indices is not None else None
 
-    def root_for(self, action: CompleteAction) -> ActionRoot | None:
-        if action in self._finite:
-            return ActionRoot(action=action)
-        matched = self.completed_composition(action)
-        return ActionRoot(composition=matched[0]) if matched is not None else None
-
-    def root_and_tokens_for(self, action: CompleteAction) -> tuple[ActionRoot, tuple[ActionToken, ...]] | None:
-        """Bind a legal action and build its canonical sequence from the same lookup."""
-        if action in self._finite:
-            root = ActionRoot(action=action)
-            return root, root.prefix
-        matched = self.completed_composition(action)
-        if matched is None:
-            return None
-        composition, indices = matched
-        root = ActionRoot(composition=composition)
-        if action == CANCEL_ACTION:
-            return root, root.prefix + (CANCEL_TOKEN,)
-        candidates = self._selections[composition].candidates
-        return root, root.prefix + tuple(_object(composition.role, candidates[index]) for index in indices) + (LIST_END,)
-
-    def tokens_for(self, action: CompleteAction) -> tuple[ActionToken, ...] | None:
-        matched = self.root_and_tokens_for(action)
-        return matched[1] if matched is not None else None
-
-    def is_ordered(self, root: ActionRoot) -> bool:
-        selection = self._selections.get(root.composition) if root.composition is not None else None
-        return selection is not None and selection.ordered
-
-    def maximum_selection_count(self, root: ActionRoot) -> int | None:
-        selection = self._selections.get(root.composition) if root.composition is not None else None
-        return selection.maximum if selection is not None else None
-
-    def card_selection(self, composition: Composition) -> CardSelection:
-        return self._selections[composition]
-
-    @classmethod
-    def from_json(cls, actions: JSONValue, observation: JSONObject) -> ActionSpace:
-        return _decode_space(actions, observation)
-
-
-@lru_cache(maxsize=1024)
-def _valid_fixed_token(token: ActionToken) -> bool:
-    try:
-        return ActionToken.from_json(token.json) == token
-    except ActionContractError:
-        return False
-
-
-def _decode_space(actions: JSONValue, observation: JSONObject) -> ActionSpace:
-    rules = as_rows(get(actions, "rules"))
-    scene = as_object(observation.get("scene"))
-    if get(actions, "kind") != "active" or not rules or scene is None:
-        raise ActionContractError("expected active rules and a current observation")
-    scene_type = scene.get("type")
-    roots: list[ActionRoot] = []
-    selections: dict[Composition, CardSelection] = {}
-    entries: dict[str, JSONValue] | None = None
-
-    def read_entries() -> dict[str, JSONValue]:
-        nonlocal entries
-        if entries is not None:
-            return entries
-        raw = scene.get("entries")
-        rows = as_rows(get(raw, "value"))
-        if get(raw, "state") != "known" or rows is None:
-            raise ActionContractError("parameterized rules require known scene entries")
-        entries = _index_rows(rows, "key", "scene entries")
-        return entries
-
-    for rule in rules:
-        kind = get(rule, "kind")
-        if kind == "finite":
-            legal = as_rows(get(rule, "legal"))
-            if not wire_fields(rule, "kind", "legal") or not legal:
-                raise ActionContractError("empty or malformed finite rule")
-            for raw in legal:
-                action = CompleteAction.from_json(raw)
-                key: str | None = None
-                if scene_type == "shop" and action.operation == "buy" and action.cards is None:
-                    key = action.shop_entry
-                if (scene_type == "rest" and action.operation == "choose" and action.cards is None
-                        and action.selected is not None and len(action.selected) == 1):
-                    key = action.selected[0]
-                if key is not None and get(scene.get("entries"), "state") == "known":
-                    entry = as_object(read_entries().get(key))
-                    if entry is not None and "card_argument" in entry:
-                        _require(get(entry["card_argument"], "submission") == "open_selection",
-                                 "folded card argument requires a parameterized action")
-                roots.append(ActionRoot(action=action))
-            continue
-        if kind == "pending_cards":
-            _require(wire_fields(rule, "kind") and scene_type == "card_select" and "selection" in scene,
-                     "pending_cards requires a card selection scene")
-            composition, contract = PENDING_CARDS, scene["selection"]
-        elif kind in ("purchase_cards", "option_cards"):
-            purchase = kind == "purchase_cards"
-            field = "shop_entry" if purchase else "option"
-            key = wire_string(get(rule, field))
-            if not wire_fields(rule, "kind", field) or scene_type != ("shop" if purchase else "rest") or key is None:
-                raise ActionContractError("invalid parameterized action rule")
-            entry = as_object(read_entries().get(key))
-            expected = "removal_service" if purchase else "rest_option"
-            if (entry is None or entry.get("kind") != expected or "card_argument" not in entry
-                    or get(entry.get("enabled"), "state") != "known"
-                    or get(entry.get("enabled"), "value") is not True
-                    or not purchase and entry.get("option_kind") not in ("SMITH", "COOK")):
-                raise ActionContractError("parameterized action requires an enabled parent entry")
-            composition, contract = Composition(kind, key), entry["card_argument"]
-        else:
-            raise ActionContractError("unknown action rule")
-        _require(composition not in selections, "duplicate card selection rule")
-        selections[composition] = _normalized_selection(contract, composition, observation)
-        roots.append(ActionRoot(composition=composition))
-    return ActionSpace(roots, selections)
-
-
-def _normalized_selection(contract: JSONValue, composition: Composition, observation: JSONObject) -> CardSelection:
-    row = as_object(contract)
-    if row is None:
-        raise ActionContractError("malformed card selection contract")
-    pending = composition == PENDING_CARDS
-    candidates = as_rows(row.get("candidates"))
-    minimum = wire_index(row.get("minimum"))
-    requested = wire_index(row.get("maximum"))
-    order = row.get("order")
-    if candidates is None or minimum is None or requested is None or order not in ("ordered", "unordered") or row.get("allow_repeated") is not False:
-        raise ActionContractError("malformed card selection contract")
-    maximum = min(requested, len(candidates))
-    if pending and (maximum != requested or not isinstance(row.get("cancelable"), bool)):
-        raise ActionContractError("invalid pending card selection bounds")
-    if not pending and "submission" in row:
-        raise ActionContractError("separate card picker requires a finite opening action")
-    normalize = "submission_order_normalization" in row
-    if normalize:
-        _require(pending and order == "ordered" and row["submission_order_normalization"] == "definition_ordinal_v1"
-                 and all(get(candidate, "kind") == "reference" for candidate in candidates),
-                 "definition order requires an ordered pending deck selection")
-    keys: list[str] = []
-    for candidate in candidates:
-        if not pending:
-            key = wire_string(candidate)
-        elif get(candidate, "kind") == "reference":
-            key = wire_string(get(candidate, "key"))
-        elif get(candidate, "kind") == "inline" and get(get(candidate, "card"), "zone") == "offer":
-            key = wire_string(get(get(candidate, "card"), "key"))
-        else:
-            key = None
-        if key is None:
-            raise ActionContractError("invalid public selection candidate")
-        keys.append(key)
-    definitions = _deck_definitions(observation, set(keys)) if normalize else None
-    return CardSelection(keys, minimum, maximum, order == "ordered", pending and row.get("cancelable") is True, definitions)
-
-
-def _deck_definitions(observation: JSONObject, candidates: set[str]) -> dict[str, str]:
-    deck = get(observation.get("player"), "deck")
-    wrapped = get(deck, "value")
-    refs = as_rows(observation.get("card_refs"))
-    groups = as_rows(get(get(wrapped, "value"), "groups"))
-    if get(deck, "state") != "known" or get(wrapped, "kind") != "inline" or refs is None or groups is None:
-        raise ActionContractError("definition order requires an expanded public deck")
-    definitions: dict[str, str] = {}
-    for ref in refs:
-        key, group = wire_string(get(ref, "key")), wire_index(get(ref, "group"))
-        if key is None or key not in candidates:
-            continue
-        if get(ref, "zone") != "deck" or group is None or group >= len(groups):
-            raise ActionContractError("definition order requires a known deck card group")
-        definition = get(get(groups[group], "description"), "definition")
-        identity = wire_string(get(definition, "value"))
-        if get(definition, "state") != "known" or identity is None or not _is_card_definition(identity) or key in definitions:
-            raise ActionContractError("definition order requires exactly one known deck definition per candidate")
-        definitions[key] = identity
-    _require(definitions.keys() == candidates, "definition-normalized candidate missing a public deck reference")
-    return definitions
-
 
 def _index_rows[Row: JSONValue | Mapping[str, JSONValue]](
     rows: Iterable[Row], field: str, context: str,
@@ -811,45 +274,6 @@ def _index_rows[Row: JSONValue | Mapping[str, JSONValue]](
             raise ActionContractError(f"{context} must have unique instance references")
         indexed[key] = row
     return indexed
-
-
-class ActionCodec:
-    version = "action-prefix-v1"
-
-    def __init__(
-        self, space: ActionSpace, *, run_id: str, revision: int, catalog_id: str, publication_id: str,
-    ) -> None:
-        _require(bool(run_id and catalog_id and publication_id) and 0 <= revision < 2**53,
-                 "expected an active decision and its publication identity")
-        self.space = space
-        self._run_id = run_id
-        self._revision = revision
-        self._catalog_id = catalog_id
-        self._publication_id = publication_id
-
-    def encode(self, action: CompleteAction) -> JSONObject | None:
-        tokens = self.space.tokens_for(action)
-        if tokens is None:
-            return None
-        return {
-            "codec": self.version, "decision": {"run_id": self._run_id, "revision": self._revision},
-            "catalog_id": self._catalog_id, "publication_id": self._publication_id,
-            "tokens": [token.json for token in tokens],
-        }
-
-    def decode(self, envelope: JSONValue) -> CompleteAction | None:
-        tokens = as_rows(get(envelope, "tokens"))
-        actual = get(envelope, "decision")
-        if (tokens is None or not wire_fields(envelope, "codec", "decision", "catalog_id", "publication_id", "tokens")
-                or not wire_fields(actual, "run_id", "revision") or wire_integer(get(actual, "revision")) != self._revision
-                or get(actual, "run_id") != self._run_id or get(envelope, "codec") != self.version
-                or get(envelope, "catalog_id") != self._catalog_id or get(envelope, "publication_id") != self._publication_id):
-            return None
-        try:
-            prefix = tuple(ActionToken.from_json(token) for token in tokens)
-        except ActionContractError:
-            return None
-        return self.space.inspect(prefix).action
 
 
 @dataclass(frozen=True, slots=True)
@@ -1192,10 +616,11 @@ class _NativeBinder:
         return ActionRoot(action=CompleteAction("choose", selected=(ref,), control="submit"))
 
     def _bind_crystal(self, row: _NativeAction, choice: Mapping[str, JSONValue]) -> CompleteAction:
-        tool = _name_in(row.argument(1, "tool", "value"), TOOLS)
+        tool = row.argument(1, "tool", "value")
         x, y = wire_index(row.argument(2, "x", "value")), wire_index(row.argument(3, "y", "value"))
         ref = wire_string(get(choice, "cell_ref"))
-        if (tool is None or x is None or y is None or x > 10 or y > 10 or ref is None
+        if (not isinstance(tool, str) or tool not in ("small", "big")
+                or x is None or y is None or x > 10 or y > 10 or ref is None
                 or get(choice, "tool") != tool
                 or row.index("option_index") != 2 * (y * 11 + x) + (0 if tool == "small" else 1)):
             raise ActionContractError("crystal action, original cell, and native option disagree")

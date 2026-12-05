@@ -12,7 +12,7 @@ from autospire.actions import BoundActions, CompleteAction
 from autospire.combat_action_pb import CombatActionIr, CombatPicker
 from autospire.engine.transport import _read_struct, _write_struct
 from autospire.json_types import JSONObject
-from autospire.observation import project_observation, project_sections
+from autospire.observation import at, known, project_observation, project_sections
 from autospire.publication import (
     AdvanceReceipt,
     AdvanceStop,
@@ -1020,8 +1020,17 @@ def _upgrade_publication() -> tuple[wire.PublicDecision, tuple[wire.PublicCard, 
     raw.player.deck = [wire.CardFace(upgrade_card_row=0), wire.CardFace(null_fields=[7])]
     cards = (
         wire.PublicCard(ref="deck-0", kind=definition, zone="deck", upgrade=0,
-                        after_upgrade=wire.UpgradeFace(cost=0, cost_kind="fixed", description="Preview"),
-                        parameter_columns_v1=wire.CardParameters()),
+                        after_upgrade=wire.UpgradeFace(
+                            cost=0, cost_kind="fixed", description="Preview",
+                            stats_encoding="decimal_number_with_overrides_v1",
+                            stats=wire.DecimalStats(values={"damage": 0.1}),
+                            exact_stats=wire.ExactStats(values={"damage": "0.100000000000000000001"}),
+                            empty_fields=[8],
+                        ),
+                        parameter_columns_v1=wire.CardParameters(
+                            name=["Damage"], type=["System.Decimal"], field=[0], tags=b"\0",
+                            target=[wire.OptionalText()], value=[wire.OptionalText(value="1")],
+                        )),
         wire.PublicCard(ref="deck-1", kind=definition, zone="deck", upgrade=1,
                         parameter_columns_v1=wire.CardParameters()),
     )
@@ -1036,10 +1045,24 @@ def test_typed_diagnostic_resolves_upgrade_from_authoritative_revision_card() ->
     assert "id" not in publication.frame["player"]["deck"][0]
     rendered = publication.diagnostic()
     first, second = rendered["player"]["deck"]
-    assert first == {"id": "CARD.STRIKE_IRONCLAD", "after_upgrade": {"cost": 0, "cost_kind": "fixed", "description": "Preview"}}
+    assert first == {"id": "CARD.STRIKE_IRONCLAD", "after_upgrade": {
+        "cost": 0, "cost_kind": "fixed", "description": "Preview", "stats_encoding": "decimal_number_with_overrides_v1",
+        "stats": {"damage": 0.1}, "exact_stats": {"damage": "0.100000000000000000001"}, "keywords": [],
+    }}
     assert first["after_upgrade"] is rendered["autospire"]["cards"][0]["after_upgrade"]
     assert second["after_upgrade"] is None and "upgrade_card_row" not in second
-    assert project_observation(publication) == project_observation(rendered)
+    projected = project_observation(publication)
+    assert projected == project_observation(rendered)
+    groups = at(projected, "player", "deck", "value", "value", "groups")
+    assert isinstance(groups, list)
+    upgrade_group, = (group for group in groups if at(group, "views", "state") == "known"
+                      and at(group, "views", "value") != [])
+    views = at(upgrade_group, "views", "value")
+    assert isinstance(views, list)
+    assert at(views[0], "card", "keywords") == known([])
+    params = at(views[0], "card", "parameters", "instance_base", "value")
+    assert isinstance(params, list)
+    assert at(params[0], "value") == known({"kind": "decimal", "value": "0.100000000000000000001"})
 
 
 @pytest.mark.parametrize("ordinal", [1, 2])
