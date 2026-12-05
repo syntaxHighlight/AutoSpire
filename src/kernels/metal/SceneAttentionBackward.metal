@@ -30,8 +30,18 @@
     // Stage Q/K at their input precision; dO and the matrix fragments stay FP32.
     threadgroup Grad b[32 * D];
     threadgroup float e[32 * D];
+    threadgroup float secondary_lse[KV ? 32 : 1], secondary_delta[KV ? 32 : 1];
     simdgroup_float8x8 a[D / 8], c[D / 8], acc1[D / 8], acc2[D / 8];
-    for (uint d = 0; d < D / 8; ++d) {
+    // Inactive SIMD groups still stage rows and reach both barriers.
+    const bool active_primary = primary < length;
+    const uint query_row = primary + coord.y;
+    float query_lse = -INFINITY, query_delta = 0;
+    if (!KV && query_row < length) {
+        const uint index = (start + query_row) * H + head;
+        query_lse = lse[index];
+        query_delta = delta[index];
+    }
+    for (uint d = 0; active_primary && d < D / 8; ++d) {
         if (KV) {
             a[d] = load_fragment<H, D>(k, start + primary, head, d * 8, end, coord);
             c[d] = load_fragment<H, D>(v, start + primary, head, d * 8, end, coord);
@@ -43,14 +53,21 @@
         acc2[d] = zero_fragment();
     }
     for (uint secondary = 0; secondary < length; secondary += 32) {
-        for (uint i = lid; i < 32 * D; i += 128) {
+        const uint secondary_blocks = min((length - secondary + 7) / 8, 4u);
+        for (uint i = lid; i < secondary_blocks * 8 * D; i += 128) {
             uint r = secondary + i / D;
             uint p = ((start + r) * H + head) * D + i % D;
             b[i] = r < length ? (KV ? q[p] : k[p]) : Grad(0);
             e[i] = r < length ? (KV ? float(dout[p]) : float(v[p])) : 0;
         }
+        // The key/value pass shares each query's softmax state across SIMD groups.
+        if (KV && lid < 32 && secondary + lid < length) {
+            const uint index = (start + secondary + lid) * H + head;
+            secondary_lse[lid] = lse[index];
+            secondary_delta[lid] = delta[index];
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint j = 0; j < 4; ++j) {
+        for (uint j = 0; active_primary && j < secondary_blocks; ++j) {
             simdgroup_float8x8 score = zero_fragment(), dp = zero_fragment();
             for (uint d = 0; d < D / 8; ++d) {
                 const auto right1 = load_staged_fragment<true>(b + j * 8 * D + d * 8, D, coord);
@@ -65,9 +82,11 @@
                 float p = 0, dz = 0;
                 if (qr < length && kr < length) {
                     float z = score.thread_elements()[u] * rsqrt(float(D));
-                    uint qi = (start + qr) * H + head;
-                    p = isfinite(lse[qi]) ? exp(z - lse[qi]) : 0;
-                    dz = p * (dp.thread_elements()[u] - delta[qi]);
+                    const uint local_query = j * 8 + coord.x + u;
+                    const float normalizer = KV ? secondary_lse[local_query] : query_lse;
+                    const float correction = KV ? secondary_delta[local_query] : query_delta;
+                    p = isfinite(normalizer) ? exp(z - normalizer) : 0;
+                    dz = p * (dp.thread_elements()[u] - correction);
                 }
                 score.thread_elements()[u] = dz;
                 dp.thread_elements()[u] = p;
