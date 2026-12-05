@@ -107,6 +107,9 @@ class CheckpointMetadata:
     optimizer_configuration: JSONObject
     weights_sha256: str
     optimizer_sha256: str
+    optimizer_updates: int
+    curriculum_state: JSONObject | None = None
+    online_policy_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,6 +244,7 @@ def _metadata(
     optimizer_configuration = optimizer.get("configuration")
     weights_sha256 = policy.get("weights_sha256")
     optimizer_sha256 = optimizer.get("state_sha256")
+    optimizer_updates = optimizer.get("updates")
     if (
         not isinstance(catalog_id, str) or not is_content_id(catalog_id)
         or not isinstance(model_configuration, dict) or not isinstance(vocabulary, dict)
@@ -248,14 +252,24 @@ def _metadata(
         or not isinstance(optimizer_configuration, dict)
         or not isinstance(weights_sha256, str) or not is_content_id(weights_sha256)
         or not isinstance(optimizer_sha256, str) or not is_content_id(optimizer_sha256)
+        or type(optimizer_updates) is not int or not 0 <= optimizer_updates <= completed_rounds
         or any(policy.get(key) != value for key, value in _POLICY_BINDING.items())
         or content_id("python-policy-v1", policy) != policy_id
         or content_id("python-optimizer-v1", optimizer) != optimizer_id
     ):
         raise malformed()
+    curriculum_state = None
+    if "curriculum_state" in manifest:
+        curriculum_state = manifest["curriculum_state"]
+        if not isinstance(curriculum_state, dict):
+            raise malformed()
+    online_policy_id = manifest.get("online_policy_id")
+    if online_policy_id is not None and (not isinstance(online_policy_id, str) or not is_content_id(online_policy_id)):
+        raise malformed()
     return CheckpointMetadata(
         directory, completed_rounds, experiment_id, policy_id, optimizer_id, catalog_id,
-        model_configuration, vocabulary, optimizer_configuration, weights_sha256, optimizer_sha256,
+        model_configuration, vocabulary, optimizer_configuration, weights_sha256, optimizer_sha256, optimizer_updates,
+        curriculum_state, online_policy_id,
     )
 
 
@@ -270,6 +284,9 @@ def save_checkpoint(
     optimizer_configuration: JSONObject,
     weights: Mapping[str, Array],
     optimizer_state: Mapping[str, Array],
+    optimizer_updates: int = 0,
+    curriculum_state: JSONObject | None = None,
+    online_policy_id: str | None = None,
 ) -> CheckpointMetadata:
     """Save one immutable round and return the published policy and state identities."""
     directory = _round_directory(checkpoints_directory, completed_rounds)
@@ -281,6 +298,12 @@ def save_checkpoint(
         raise CheckpointError("Checkpoint experiment and catalog-bound vocabulary are required")
     if not isinstance(model_configuration, dict) or not isinstance(optimizer_configuration, dict):
         raise CheckpointError("Checkpoint model and optimizer configurations must be objects")
+    if type(optimizer_updates) is not int or not 0 <= optimizer_updates <= completed_rounds:
+        raise CheckpointError("Checkpoint optimizer updates must be between zero and the completed round")
+    if curriculum_state is not None and not isinstance(curriculum_state, dict):
+        raise CheckpointError("Checkpoint curriculum state must be an object")
+    if online_policy_id is not None and not is_content_id(online_policy_id):
+        raise CheckpointError("Invalid online policy identity")
     checkpoints_directory.mkdir(parents=True, exist_ok=True)
     if os.path.lexists(directory):
         raise CheckpointExistsError(f"Checkpoint already exists: {directory}")
@@ -298,6 +321,7 @@ def save_checkpoint(
         optimizer: JSONObject = {
             "configuration": optimizer_configuration,
             "state_sha256": optimizer_sha256,
+            "updates": optimizer_updates,
         }
         policy_id = content_id("python-policy-v1", policy)
         optimizer_id = content_id("python-optimizer-v1", optimizer)
@@ -310,9 +334,14 @@ def save_checkpoint(
             "optimizer": optimizer,
             "optimizer_id": optimizer_id,
         }
+        if curriculum_state is not None:
+            manifest["curriculum_state"] = curriculum_state
+        if online_policy_id is not None:
+            manifest["online_policy_id"] = online_policy_id
         metadata = CheckpointMetadata(
             directory, completed_rounds, experiment_id, policy_id, optimizer_id, catalog_id,
-            model_configuration, vocabulary, optimizer_configuration, weights_sha256, optimizer_sha256,
+            model_configuration, vocabulary, optimizer_configuration, weights_sha256, optimizer_sha256, optimizer_updates,
+            curriculum_state, online_policy_id,
         )
         with (stage / _MANIFEST).open("xb") as stream:
             stream.write(canonical_json(manifest))
@@ -342,8 +371,21 @@ def read_checkpoint_metadata(checkpoints_directory: Path, completed_rounds: int)
 
 def load_checkpoint_policy(checkpoints_directory: Path, completed_rounds: int) -> LoadedCheckpointPolicy:
     """Load the frozen policy without consuming or depending on optimizer tensors."""
-    metadata = read_checkpoint_metadata(checkpoints_directory, completed_rounds)
+    return load_checkpoint_policy_tensors(read_checkpoint_metadata(checkpoints_directory, completed_rounds))
+
+
+def load_checkpoint_policy_tensors(metadata: CheckpointMetadata) -> LoadedCheckpointPolicy:
+    """Load only policy tensors using already verified checkpoint metadata."""
     return LoadedCheckpointPolicy(metadata, _load_arrays(metadata.directory / _WEIGHTS, metadata.weights_sha256))
+
+
+def load_checkpoint_tensors(metadata: CheckpointMetadata) -> LoadedCheckpoint:
+    """Load tensors using already verified checkpoint metadata."""
+    return LoadedCheckpoint(
+        metadata,
+        _load_arrays(metadata.directory / _WEIGHTS, metadata.weights_sha256),
+        _load_arrays(metadata.directory / _OPTIMIZER, metadata.optimizer_sha256),
+    )
 
 
 def load_checkpoint(
@@ -365,11 +407,25 @@ def load_checkpoint(
     for field, actual, required in expect:
         if required is not None and canonical_json(actual) != canonical_json(required):
             raise CheckpointError(f"Checkpoint {field} disagrees with the requested identity: {metadata.directory}")
-    return LoadedCheckpoint(
-        metadata,
-        _load_arrays(metadata.directory / _WEIGHTS, metadata.weights_sha256),
-        _load_arrays(metadata.directory / _OPTIMIZER, metadata.optimizer_sha256),
-    )
+    return load_checkpoint_tensors(metadata)
+
+
+def _checkpoint_rounds(checkpoints_directory: Path) -> list[int]:
+    return [
+        int(match[1])
+        for entry in checkpoints_directory.iterdir()
+        if (match := _ROUND_NAME.fullmatch(entry.name)) is not None
+    ]
+
+
+def prune_checkpoints(checkpoint: CheckpointMetadata) -> None:
+    """Retire earlier checkpoints after durable publication, under the experiment lock."""
+    parent = checkpoint.directory.parent
+    earlier = [round_index for round_index in _checkpoint_rounds(parent) if round_index < checkpoint.completed_rounds]
+    for round_index in earlier:
+        shutil.rmtree(_round_directory(parent, round_index))
+    if earlier:
+        _sync_directory(parent)
 
 
 def load_latest_checkpoint(
@@ -382,11 +438,7 @@ def load_latest_checkpoint(
 ) -> LoadedCheckpoint | None:
     """Recover the latest published round. Abandoned stages are undiscoverable."""
     try:
-        rounds = [
-            int(match[1])
-            for entry in checkpoints_directory.iterdir()
-            if (match := _ROUND_NAME.fullmatch(entry.name)) is not None
-        ]
+        rounds = _checkpoint_rounds(checkpoints_directory)
     except FileNotFoundError:
         return None
     if not rounds:

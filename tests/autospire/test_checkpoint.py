@@ -53,6 +53,47 @@ def _publish_without_tensors(directory: Path, completed_rounds: int) -> Checkpoi
     )
 
 
+@pytest.mark.usefixtures("stub_tensor_io")
+def test_checkpoint_binds_optimizer_update_count_separately_from_round(tmp_path: Path) -> None:
+    saved = save_checkpoint(
+        tmp_path, 4, experiment_id="experiment", model_configuration=MODEL,
+        vocabulary=VOCABULARY, catalog_id=CATALOG_ID, optimizer_configuration=OPTIMIZER,
+        weights={}, optimizer_state={}, optimizer_updates=2,
+    )
+    assert read_checkpoint_metadata(tmp_path, 4).optimizer_updates == 2
+
+    path = saved.directory / "checkpoint.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["optimizer"]["updates"] = 3
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(CheckpointError, match="metadata or identity"):
+        read_checkpoint_metadata(tmp_path, 4)
+
+
+@pytest.mark.usefixtures("stub_tensor_io")
+def test_checkpoint_persists_optional_curriculum_state(tmp_path: Path) -> None:
+    state: JSONObject = {"sample_counts": {"seed-1": 2}, "promotions": [1]}
+    saved = save_checkpoint(
+        tmp_path, 2, experiment_id="experiment", model_configuration=MODEL,
+        vocabulary=VOCABULARY, catalog_id=CATALOG_ID, optimizer_configuration=OPTIMIZER,
+        weights={}, optimizer_state={}, curriculum_state=state,
+    )
+    assert saved.curriculum_state == state
+    assert read_checkpoint_metadata(tmp_path, 2) == saved
+
+    without_state = _publish_without_tensors(tmp_path, 1)
+    assert read_checkpoint_metadata(tmp_path, 1).curriculum_state is None
+    assert "curriculum_state" not in json.loads((without_state.directory / "checkpoint.json").read_bytes())
+    assert (saved.policy_id, saved.optimizer_id) == (without_state.policy_id, without_state.optimizer_id)
+
+    path = saved.directory / "checkpoint.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["curriculum_state"] = []
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(CheckpointError, match="metadata or identity"):
+        read_checkpoint_metadata(tmp_path, 2)
+
+
 def test_experiment_lock_is_exclusive_and_released_on_exception(tmp_path: Path) -> None:
     experiment = tmp_path / "experiment"
     with pytest.raises(RuntimeError, match="exercise exception"):
