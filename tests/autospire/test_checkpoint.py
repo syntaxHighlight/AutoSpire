@@ -30,6 +30,7 @@ from autospire.training.checkpoint import (
 CATALOG_ID = content_id("test-catalog", {"sample": 1})
 MODEL: JSONObject = {"width": 2, "precision": "float32"}
 _MODEL_CONFIG = ModelConfig(16, 2, 4, 1, "A | A")
+_RLOO_FIXTURE = Path(__file__).with_name("fixtures") / "rloo.json"
 OPTIMIZER: JSONObject = {"kind": "adam", "learningRate": 0.01}
 VOCABULARY: JSONObject = {"definitionCatalogID": CATALOG_ID}
 
@@ -205,7 +206,7 @@ def test_checkpoint_binds_recipe_model_architecture(tmp_path: Path, architecture
     manifest_path = saved.directory / "checkpoint.json"
     manifest = json.loads(manifest_path.read_bytes())
     policy = manifest["policy"]
-    assert policy.pop("model_architecture") == "recipe-swiglu-rmsnorm-mingru-action-slots-v2"
+    assert policy.pop("model_architecture") == "recipe-swiglu-rmsnorm-mingru-scene-encoder-v4"
     assert policy["input_schema"] == "recipe-scene-input-v1"
     assert policy["configuration"] == MODEL
     if architecture is not None:
@@ -220,8 +221,7 @@ def test_checkpoint_binds_recipe_model_architecture(tmp_path: Path, architecture
 
 @pytest.mark.usefixtures("stub_tensor_io")
 def test_checkpoint_binds_effective_rng_mode_and_implementation(tmp_path: Path) -> None:
-    root = Path(__file__).resolve().parents[2]
-    fields = read_config(root / "configs/training/rloo.json")
+    fields = read_config(_RLOO_FIXTURE)
     native = json_object(fields["engine"], "engine")
     model = _MODEL_CONFIG
     default = TrainingConfig.from_json(fields)
@@ -325,28 +325,37 @@ def test_mlx_checkpoint_resumes_next_update_and_keeps_optimizer_separate(tmp_pat
 
 
 def test_execution_budgets_do_not_change_experiment_identity() -> None:
-    root = Path(__file__).resolve().parents[2]
-    fields = read_config(root / "configs/training/rloo.json")
+    fields = read_config(_RLOO_FIXTURE)
     model = _MODEL_CONFIG
     expected = TrainingConfig.from_json(fields).experiment_id(model)
     changed = TrainingConfig.from_json({
         **fields, "rolloutConcurrency": 4, "rolloutBatchSize": 8, "rolloutBatchWorkLimit": 32768,
         "mlxCacheLimitMiB": 512, "profileDeviceMemory": True,
-        "trainingMemoryBudgetMiB": 8192,
+        "trainingMemoryBudgetMiB": 8192, "maxPolicyLag": 1,
     })
     assert changed.experiment_id(model) == expected
     assert changed.training_memory_budget_mib == 8192
+    assert changed.max_policy_lag == 1
     assert TrainingConfig.from_json(fields).training_memory_budget_mib == 12288
     for key, value in (("rolloutBatchSize", 0), ("rolloutBatchWorkLimit", 0),
                        ("profileDeviceMemory", 1), ("mlxCacheLimitMiB", -1),
-                       ("trainingMemoryBudgetMiB", 0), ("trainingMemoryBudgetMiB", True)):
+                       ("trainingMemoryBudgetMiB", 0), ("trainingMemoryBudgetMiB", True),
+                       ("maxPolicyLag", -1), ("maxPolicyLag", True)):
         with pytest.raises(ValueError, match=key):
             TrainingConfig.from_json({**fields, key: value})
 
 
+def test_scene_encoder_ema_decay_changes_the_experiment_identity() -> None:
+    fields = read_config(_RLOO_FIXTURE)
+    default = TrainingConfig.from_json(fields).experiment_id(_MODEL_CONFIG)
+    assert TrainingConfig.from_json({**fields, "sceneEncoderEmaDecay": 0.98}).experiment_id(_MODEL_CONFIG) == default
+    assert TrainingConfig.from_json({**fields, "sceneEncoderEmaDecay": 0.9}).experiment_id(_MODEL_CONFIG) != default
+    with pytest.raises(ValueError, match="sceneEncoderEmaDecay"):
+        TrainingConfig.from_json({**fields, "sceneEncoderEmaDecay": 1.0})
+
+
 def test_model_architecture_changes_experiment_identity(monkeypatch: pytest.MonkeyPatch) -> None:
-    root = Path(__file__).resolve().parents[2]
-    training = TrainingConfig.from_json(read_config(root / "configs/training/rloo.json"))
+    training = TrainingConfig.from_json(read_config(_RLOO_FIXTURE))
     model = _MODEL_CONFIG
     experiment_id = training.experiment_id(model)
 
@@ -356,8 +365,7 @@ def test_model_architecture_changes_experiment_identity(monkeypatch: pytest.Monk
 
 
 def test_experiment_identity_binds_rloo_objective(monkeypatch: pytest.MonkeyPatch) -> None:
-    root = Path(__file__).resolve().parents[2]
-    training = TrainingConfig.from_json(read_config(root / "configs/training/rloo.json"))
+    training = TrainingConfig.from_json(read_config(_RLOO_FIXTURE))
     model = _MODEL_CONFIG
     kinds: list[str] = []
 
@@ -372,7 +380,7 @@ def test_experiment_identity_binds_rloo_objective(monkeypatch: pytest.MonkeyPatc
 
 def test_model_width_changes_experiment_identity() -> None:
     root = Path(__file__).resolve().parents[2]
-    training = TrainingConfig.from_json(read_config(root / "configs/training/rloo-local-48.yaml"))
+    training = TrainingConfig.from_json(read_config(root / "configs/training/rloo-local-256.yaml"))
     model = _MODEL_CONFIG
     larger = replace(model, width=32)
 

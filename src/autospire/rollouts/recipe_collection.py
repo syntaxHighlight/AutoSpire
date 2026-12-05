@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from math import isfinite, log
 from pathlib import Path
@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticInputs
+from autospire.engine import RunTarget
 from autospire.engine.catalog import (
     CatalogSources,
     DefinitionCatalog,
@@ -161,13 +162,14 @@ class _Ledger:
     """Hold a substantive action until its native forced continuation ends."""
 
     def __init__(
-        self, current: DecisionRecipes, *, archive: bool, collect_critic_inputs: bool = False,
+        self, current: DecisionRecipes, *, archive: bool, collect_critic_inputs: bool = False, record_steps: bool = True,
     ) -> None:
         self.current = current
         self.forced = forced_recipe_action(current)
         self.seen = {current.revision}
         self.steps: list[RecipeStep] = []
         self.logps: list[float] = []
+        self._record_steps = record_steps
         self.critic_inputs: list[CriticInputs | None] | None = [] if collect_critic_inputs else None
         self.critic_credit: list[CriticCreditStep] | None = [] if collect_critic_inputs else None
         self._in_combat = collect_critic_inputs and ("combat", 1) in current.sections
@@ -213,11 +215,12 @@ class _Ledger:
             raise RecipeError("Recipe action domain disagrees with the native outcome")
         if sample is not None:
             route, selection, logp = sample[:3]
-            credit = None
-            if self.critic_credit is not None:
-                # Only receipts preceding this sampled action contribute to its initial score.
-                credit = CriticCreditStep(self._score_before, self._in_combat, self._battle)
-            self.pending = _Pending(before, sample, continuity, self.current_critic_inputs, credit, choice_prefixes)
+            if self._record_steps:
+                credit = None
+                if self.critic_credit is not None:
+                    # Only receipts preceding this sampled action contribute to its initial score.
+                    credit = CriticCreditStep(self._score_before, self._in_combat, self._battle)
+                self.pending = _Pending(before, sample, continuity, self.current_critic_inputs, credit, choice_prefixes)
             self.substantive += 1
         else:
             if self.forced is None:
@@ -237,6 +240,12 @@ class _Ledger:
                     assert progress is not None
                     self._score_before = native_progress_score(progress)
                 in_combat = ("combat", 1) in after.sections
+                if (self._in_combat and (not in_combat or receipt.victory is not None)
+                        and receipt.completed is not False and (pending := self.pending) is not None
+                        and (credit := pending.critic_credit) is not None and credit.in_combat
+                        and credit.battle == self._battle):
+                    # Forced settlement can enter another fight before the sample is finalized.
+                    pending.critic_credit = replace(credit, battle_survived=receipt.victory is not False)
                 if in_combat and not self._in_combat:
                     self._battle += 1
                 self._in_combat = in_combat
@@ -495,18 +504,9 @@ class RecipeCollector:
             retained = False
             try:
                 session = lease.session
-                reply = await session.load_catalog()
-                runtime = await session.load_identity()
+                profiles, runtime = await session.load_catalog()
                 sources = await asyncio.to_thread(CatalogSources.read, self.options.repository)
-                catalog = await asyncio.to_thread(
-                    build_definition_catalog, reply.frame, sources, game_sha256=runtime.game_sha256,
-                    source_id=digest_bytes(reply.payload),
-                )
-                catalog_runtime = catalog.runtime_identity
-                if (catalog_runtime.engine_sha256 != runtime.engine_sha256
-                        or catalog_runtime.game_sha256 != runtime.game_sha256
-                        or catalog_runtime.progress_profile != runtime.progress_profile):
-                    raise CollectionError("definition catalog runtime does not match the engine")
+                catalog = await asyncio.to_thread(build_definition_catalog, profiles, sources)
                 self._runtime = runtime
                 self._catalog = catalog
                 retained = True
@@ -532,6 +532,7 @@ class RecipeCollector:
     async def prepare_grpo(
         self, seed: str, group_size: int, *, policy_id: str, policy_seed: int = 0,
         score_target: ArchiveScoreTarget = ArchiveScoreTarget.REMAINING_PROGRESS,
+        target: RunTarget | None = None,
     ) -> GrpoGroupPlan:
         if type(group_size) is not int or group_size < 2:
             raise CollectionError("GRPO requires at least two original slots")
@@ -540,7 +541,7 @@ class RecipeCollector:
         retained = False
         try:
             session = lease.session
-            effective = await session.probe_start(seed)
+            effective = await session.probe_start(seed, target=target)
             runtime = await session.load_identity()
             identity = self._identity(
                 effective, session, runtime, run_id=_identifier(), startup=FRESH_PROCESS, policy_id=policy_id,
@@ -582,6 +583,7 @@ class RecipeCollector:
         self, *, vocabulary: RecipeVocabulary, seed: str, run_id: str, policy_id: str, catalog_id: str,
         choose: RecipeChooser, finish: Callable[[str], None] | None, seed_for: Callable[[int], int],
         budget: int, plan: GrpoGroupPlan | None, archive: Path | None, debug_validation: bool = False,
+        diagnostic: bool = False, target: RunTarget | None = None,
     ) -> _Attempt:
         started = perf_counter()
         row: JSONObject = {"run_id": run_id, "seed": seed}
@@ -593,7 +595,7 @@ class RecipeCollector:
             try:
                 row["cold_process_ready"] = lease.session.is_primed
                 opening = await lease.start_recipe_run(
-                    seed, vocabulary, native_archive=archive, critic_inputs=self._collect_critic_inputs,
+                    seed, vocabulary, native_archive=archive, critic_inputs=self._collect_critic_inputs, target=target,
                 )
                 session = lease.session
                 runtime = await session.load_identity()
@@ -619,7 +621,7 @@ class RecipeCollector:
                     raise RecipeError("Native recipe start has recovered execution")
                 ledger = _Ledger(
                     current, archive=archive is not None or debug_validation,
-                    collect_critic_inputs=self._collect_critic_inputs,
+                    collect_critic_inputs=self._collect_critic_inputs, record_steps=not diagnostic or debug_validation,
                 )
                 ledger.trace(opening.trace)
                 try:
@@ -641,7 +643,7 @@ class RecipeCollector:
                     if recovery is not None and stop != "interrupted":
                         stop = "interrupted"
                         row.update(stop=stop, failure=detail or recovery)
-                if stop == "terminal":
+                if stop == "terminal" and not diagnostic:
                     assert ledger.outcome is not None
                     inputs = None if ledger.critic_inputs is None else tuple(ledger.critic_inputs)
                     result.run = RecipeEpisode(
@@ -677,7 +679,9 @@ class RecipeCollector:
         self, output: Path, seeds: Sequence[str], *, vocabulary: RecipeVocabulary, decision_budget: int,
         policy_id: str, choose: RecipeChooser, finish: Callable[[str], None] | None = None,
         policy_seed: int = 0, native_archive: bool = False, debug_validation: bool = False,
+        on_run_finished: Callable[[int], None] | None = None, target: RunTarget | None = None,
     ) -> RecipeEvaluation:
+        """Collect in seed order and report the cumulative number of finished attempts across lanes."""
         if (not seeds or any(not seed.strip() for seed in seeds) or type(decision_budget) is not int or decision_budget <= 0
                 or not policy_id.strip() or type(policy_seed) is not int or not 0 <= policy_seed < 2**64):
             raise CollectionError("Recipe collection needs seeds, a policy identity, a UInt64 stream and a positive budget")
@@ -689,18 +693,22 @@ class RecipeCollector:
         return await self._collect_recipe_lanes(
             output, seeds, schedule, vocabulary=vocabulary, decision_budget=decision_budget, policy_id=policy_id,
             choose=choose, finish=finish, policy_seed=policy_seed, native_archive=native_archive,
-            debug_validation=debug_validation,
+            debug_validation=debug_validation, on_run_finished=on_run_finished, target=target,
         )
 
     async def _collect_recipe_lanes(
         self, output: Path, seeds: Sequence[str], schedule: Sequence[Sequence[_ScheduledSeed]], *,
         vocabulary: RecipeVocabulary, decision_budget: int, policy_id: str, choose: RecipeChooser,
         finish: Callable[[str], None] | None, policy_seed: int, native_archive: bool, debug_validation: bool,
+        on_run_finished: Callable[[int], None] | None = None, diagnostic: bool = False, target: RunTarget | None = None,
     ) -> RecipeEvaluation:
         catalog = await self.load_catalog()
         _collection_output(output, catalog, native_archive=native_archive)
         started = perf_counter()
+        completed_runs = 0
+
         async def capture(lane: int, work: Sequence[_ScheduledSeed]) -> list[_Attempt]:
+            nonlocal completed_runs
             attempts = []
             for number, job in enumerate(work):
                 filename = f"lane-{lane}-run-{number + 1}.public.pb"
@@ -709,10 +717,13 @@ class RecipeCollector:
                     choose=choose, finish=finish,
                     seed_for=partial(online_policy_seed, policy_seed, job.policy_lane, job.policy_episode, job.seed),
                     budget=decision_budget, plan=None, archive=output / filename if native_archive else None,
-                    debug_validation=debug_validation,
+                    debug_validation=debug_validation, diagnostic=diagnostic, target=target,
                 )
                 result.row.update(lane=lane, episode=number + 1)
                 attempts.append(result)
+                if on_run_finished is not None:
+                    completed_runs += 1
+                    on_run_finished(completed_runs)
             return attempts
 
         async with asyncio.TaskGroup() as tasks:
@@ -730,6 +741,8 @@ class RecipeCollector:
                 stream.write(payload)
             manifest["recipe_vocabulary"] = {"file": filename, "sha256": digest_bytes(payload)}
         _write_json(output / "summary.json", manifest)
+        if diagnostic:
+            return RecipeEvaluation(manifest, ())
         ordered: list[RecipeEpisode | None] = [None] * len(attempts)
         for lane, work in zip(lanes, schedule, strict=True):
             for result, job in zip(lane.result(), work, strict=True):
@@ -766,7 +779,9 @@ class RecipeCollector:
         if on_producer_count is not None:
             on_producer_count(producers)
 
-        async def collect_slot(plan: GrpoGroupPlan, slot: GrpoSlot) -> tuple[GrpoSlotReport, _Attempt, str | None]:
+        async def collect_slot(
+            plan: GrpoGroupPlan, slot: GrpoSlot, target: RunTarget,
+        ) -> tuple[GrpoSlotReport, _Attempt, str | None]:
             nonlocal producers, remaining
             retry_reason = None
             fallback = None
@@ -775,7 +790,7 @@ class RecipeCollector:
                     result = await self._capture_recipe(
                         vocabulary=vocabulary, seed=plan.start.seed, run_id=slot.run_id, policy_id=policy_id,
                         catalog_id=catalog.id, choose=choose, finish=finish, seed_for=slot.seed, budget=decision_budget,
-                        plan=plan, archive=None, debug_validation=debug_validation,
+                        plan=plan, archive=None, debug_validation=debug_validation, target=target,
                     )
                     report = _report(plan, slot, result)
                     if report.score is not None or attempt:
@@ -795,8 +810,9 @@ class RecipeCollector:
             return report, result, retry_reason
 
         async def collect_group(output: Path, plan: GrpoGroupPlan) -> RecipeGroupResult:
+            target = RunTarget(plan.start.character, plan.start.ascension)
             async with asyncio.TaskGroup() as tasks:
-                members = [tasks.create_task(collect_slot(plan, slot)) for slot in plan.slots]
+                members = [tasks.create_task(collect_slot(plan, slot, target)) for slot in plan.slots]
             results = [member.result() for member in members]
             reports = tuple(report for report, _, _ in results)
             attempts = [attempt for _, attempt, _ in results]
@@ -859,13 +875,18 @@ def _manifest(
     attempts: Sequence[_Attempt], began: float, catalog_id: str, policy_id: str, vocabulary: RecipeVocabulary,
     rng_mode: str,
 ) -> JSONObject:
-    runs = [attempt.run for attempt in attempts if attempt.run is not None]
     counts: Counter[str] = Counter()
     timings: defaultdict[str, float] = defaultdict(float)
+    eligible_runs = eligible_decisions = 0
     for item in attempts:
         raw_counts = item.row.get("counts")
         if isinstance(raw_counts, dict):
-            counts.update({k: v for k, v in raw_counts.items() if type(v) is int})
+            run_counts = {k: v for k, v in raw_counts.items() if type(v) is int}
+            counts.update(run_counts)
+            if item.row.get("stop") == "terminal":
+                # A verified terminal settles every substantive action in the confirmed prefix.
+                eligible_runs += 1
+                eligible_decisions += run_counts["substantive"]
         raw_timings = item.row.get("timings")
         if isinstance(raw_timings, dict):
             for key, value in raw_timings.items():
@@ -875,7 +896,7 @@ def _manifest(
         "type": "recipe_collection_summary", "catalog": {"id": catalog_id}, "model": {"policy_id": policy_id},
         "vocabulary_id": vocabulary.message.vocabulary_id, "rng_mode": rng_mode,
         "rng_implementation": NATIVE_RNG_IMPLEMENTATION, "wall_ms": _milliseconds(began),
-        "verified_training_eligible_runs": len(runs), "verified_training_eligible_decisions": sum(len(r.steps) for r in runs),
+        "verified_training_eligible_runs": eligible_runs, "verified_training_eligible_decisions": eligible_decisions,
         "cold_processes_ready": sum(item.row.get("cold_process_ready") is True for item in attempts),
         "failed_episodes": sum(item.row.get("failure") is not None for item in attempts),
         "reused_starts": sum(item.row.get("reuse_started") is True for item in attempts),
@@ -930,6 +951,6 @@ async def collect_recipe_diagnostic(
         result = await collector._collect_recipe_lanes(
             output, seeds, schedule, vocabulary=vocabulary, decision_budget=decision_budget, policy_seed=0,
             policy_id="recipe-diagnostic-uniform-root-prefix-v1", choose=_uniform_recipe, finish=None, native_archive=True,
-            debug_validation=debug_validation,
+            debug_validation=debug_validation, diagnostic=True,
         )
     return result.manifest

@@ -7,7 +7,14 @@ from mlx import core as mx
 from mlx import nn
 from mlx.optimizers import Adam, AdamW, MultiOptimizer, Muon, Optimizer, cosine_decay
 
-from autospire.config import MIN_ADAM_EPSILON, MOONLIGHT_MUON_KIND, flag, integer, real, string
+from autospire.config import (
+    MIN_ADAM_EPSILON,
+    MOONLIGHT_MUON_KIND,
+    flag,
+    integer,
+    real,
+    string,
+)
 from autospire.json_types import JSONObject
 
 _FLOAT32_MAX = float.fromhex("0x1.fffffep127")
@@ -47,8 +54,11 @@ def muon_parameter_names(model: nn.Module) -> frozenset[str]:
 
 
 def _schedule_ratio(config: JSONObject) -> _Schedule | None:
-    name = string(config, "learningRateSchedule", "constant")
-    warmup = integer(config, "warmupUpdates", 0, minimum=0)
+    if "learningRateSchedule" in config or "warmupUpdates" in config:
+        name = string(config, "learningRateSchedule")
+        warmup = integer(config, "warmupUpdates", minimum=0)
+    else:
+        name, warmup = "constant", 0
     if name == "constant":
         if "decayUpdates" in config or "minLearningRateRatio" in config:
             raise OptimizerConfigError("Decay settings require a linear or cosine learning rate schedule")
@@ -58,7 +68,7 @@ def _schedule_ratio(config: JSONObject) -> _Schedule | None:
     if name not in ("linear", "cosine"):
         raise OptimizerConfigError(f"Unknown learning rate schedule {name!r}")
     decay = integer(config, "decayUpdates")
-    floor = real(config, "minLearningRateRatio", 0)
+    floor = real(config, "minLearningRateRatio")
     if floor > 1:
         raise OptimizerConfigError("Expected minLearningRateRatio in [0, 1]")
 
@@ -86,9 +96,9 @@ def make_optimizer(model: nn.Module, config: JSONObject) -> Optimizer:
     """Build an MLX optimizer from the canonical training/checkpoint settings."""
     name = string(config, "kind")
     learning_rate = real(config, "learningRate")
-    beta1, beta2 = real(config, "beta1", 0.9), real(config, "beta2", 0.999)
-    epsilon = real(config, "epsilon", 1e-8)
-    bias_correction = flag(config, "biasCorrection")
+    beta1, beta2 = real(config, "beta1"), real(config, "beta2")
+    epsilon = real(config, "epsilon")
+    bias_correction = flag(config, "biasCorrection", default=None)
     if (not 0 < learning_rate <= _FLOAT32_MAX or not MIN_ADAM_EPSILON <= epsilon <= _FLOAT32_MAX
             or beta1 >= 1 or beta2 >= 1):
         raise OptimizerConfigError("Expected positive FP32 learning rate, normal FP32 epsilon, and betas in [0, 1)")
@@ -101,15 +111,15 @@ def make_optimizer(model: nn.Module, config: JSONObject) -> Optimizer:
         return Adam(rate, betas=betas, eps=epsilon, bias_correction=bias_correction)
     if name != MOONLIGHT_MUON_KIND:
         raise OptimizerConfigError(f"Unknown RLOO optimizer {name!r}")
-    weight_decay = real(config, "weightDecay", 0.01)
-    momentum = real(config, "momentum", 0.95)
+    weight_decay = real(config, "weightDecay")
+    momentum = real(config, "momentum")
     if weight_decay > _FLOAT32_MAX or momentum >= 1:
         raise OptimizerConfigError("Invalid RLOO Moonlight Muon or companion AdamW settings")
     names = muon_parameter_names(model)
     return MultiOptimizer(
         [
             MoonlightMuon(rate, momentum=momentum, weight_decay=weight_decay,
-                          nesterov=flag(config, "nesterov", True), ns_steps=integer(config, "nsSteps", 5)),
+                          nesterov=flag(config, "nesterov", default=None), ns_steps=integer(config, "nsSteps")),
             AdamW(rate, betas=betas, eps=epsilon, weight_decay=weight_decay, bias_correction=bias_correction),
         ],
         [lambda path, _gradient: path in names],

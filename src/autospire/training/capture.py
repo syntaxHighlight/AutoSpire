@@ -12,23 +12,24 @@ from autospire.mlx_model.inputs import EntityVocabulary
 from autospire.mlx_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.recipes import RecipeVocabulary
 from autospire.rollouts.recipe_collection import RecipeEvaluation
-from autospire.training._support import _critic_move_vocabulary, _read_recipe_checkpoint
-from autospire.training.checkpoint import LoadedCheckpoint
+from autospire.training._support import _critic_move_vocabulary, _read_recipe_checkpoint_metadata
+from autospire.training.checkpoint import LoadedCheckpointPolicy, load_checkpoint_policy_tensors
 
 
 async def collect_checkpoint_recipes(
     checkpoint_path: Path, options: EngineOptions, output: Path, seeds: Sequence[str], lanes: int, budget: int,
     *, debug_validation: bool = False,
 ) -> JSONObject:
+    checkpoint = load_checkpoint_policy_tensors(_read_recipe_checkpoint_metadata(checkpoint_path))
     capture = await _capture_checkpoint_recipes(
-        _read_recipe_checkpoint(checkpoint_path), options, output, seeds, lanes, budget,
+        checkpoint, options, output, seeds, lanes, budget,
         debug_validation=debug_validation,
     )
     return capture.manifest
 
 
 async def _capture_checkpoint_recipes(
-    checkpoint: LoadedCheckpoint, options: EngineOptions, output: Path, seeds: Sequence[str], lanes: int, budget: int,
+    checkpoint: LoadedCheckpointPolicy, options: EngineOptions, output: Path, seeds: Sequence[str], lanes: int, budget: int,
     *, recording: TrainingConfig | None = None, debug_validation: bool = False,
 ) -> RecipeEvaluation:
     from autospire.rollouts.recipe_collection import RecipeCollector

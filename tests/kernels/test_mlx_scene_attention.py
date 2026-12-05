@@ -1,6 +1,7 @@
 """Scene kernel checks with a per-scene FP32 reference."""
 
-from functools import partial
+from collections.abc import Callable
+from functools import cache, partial
 from itertools import accumulate, pairwise
 from math import prod
 
@@ -9,7 +10,7 @@ import numpy as np
 import pytest
 
 from kernels.mlx_scene_attention import (
-    packed_scene_attention,
+    PackedSceneAttention,
     packed_scene_readout_attention,
 )
 
@@ -27,23 +28,34 @@ def _assert_close(actual: mx.array, expected: mx.array, atol: float) -> None:
                                rtol=0, atol=atol)
 
 
-@pytest.mark.parametrize('width', range(8, 65, 8))
-@pytest.mark.parametrize('dtype', [mx.float32, mx.bfloat16])
-def test_packed_scene_without_bias_forward_and_vjp_with_dynamic_offsets(width: int, dtype: mx.Dtype) -> None:
+type _CompiledSceneVJP = Callable[
+    [mx.array, mx.array, mx.array, mx.array, mx.array], tuple[list[mx.array], list[mx.array]],
+]
+
+
+@pytest.mark.parametrize('device,width,expected_traces', [
+    *((mx.gpu, width, 1) for width in range(8, 65, 8)),
+    (mx.cpu, 32, 3),
+    (mx.gpu, 12, 3),
+])
+@pytest.mark.parametrize('dtype', [mx.float32, mx.bfloat16, mx.float16])
+def test_packed_scene_self_attention_matches_independent_scenes_and_vjp(
+    device: mx.DeviceType, width: int, expected_traces: int, dtype: mx.Dtype,
+) -> None:
     capacity, heads = 73, 2
     shape = (capacity, heads, width)
     traces = 0
 
-    @mx.compile
-    def compiled(q: mx.array, k: mx.array, v: mx.array, offsets: mx.array,
-                 cotangent: mx.array) -> tuple[list[mx.array], list[mx.array]]:
-        nonlocal traces
-        traces += 1
+    @cache
+    def program(layout: PackedSceneAttention) -> _CompiledSceneVJP:
+        @mx.compile
+        def compiled(q: mx.array, k: mx.array, v: mx.array, offsets: mx.array,
+                     cotangent: mx.array) -> tuple[list[mx.array], list[mx.array]]:
+            nonlocal traces
+            traces += 1
+            return mx.vjp(layout.bind(offsets), [q, k, v], [cotangent])
 
-        def attend(queries: mx.array, keys: mx.array, values: mx.array) -> mx.array:
-            return packed_scene_attention(queries, keys, values, offsets)
-
-        return mx.vjp(attend, [q, k, v], [cotangent])
+        return compiled
 
     def reference(q: mx.array, k: mx.array, v: mx.array, offsets: tuple[int, ...]) -> mx.array:
         outputs: list[mx.array] = []
@@ -59,23 +71,27 @@ def test_packed_scene_without_bias_forward_and_vjp_with_dynamic_offsets(width: i
         tail = mx.zeros((capacity - offsets[-1], heads, width), dtype=dtype)
         return mx.concatenate([*outputs, tail])
 
-    q, k, v, cotangent = (_pattern(shape, step).astype(dtype) for step in (7, 41, 83, 23))
-    tolerance = 2e-6 if dtype == mx.float32 else 0.004
-    for offsets in ((0, 33, 33, 38, 38), (0, 0, 5, 40, 73), (0, 0, 0, 0, 0)):
-        outputs, gradients = compiled(q, k, v, mx.array(offsets, dtype=mx.int32), cotangent)
-        expected, expected_gradients = mx.vjp(
-            partial(reference, offsets=offsets), [q, k, v], [cotangent])
-        for actual, target in zip((*outputs, *gradients), (*expected, *expected_gradients), strict=True):
-            assert actual.dtype == dtype
-            _assert_close(actual, target, atol=tolerance)
-            assert mx.all(actual[offsets[-1]:] == 0).item()
-    assert traces == 1
+    with mx.stream(device):
+        q, k, v, cotangent = (_pattern(shape, step).astype(dtype) for step in (7, 41, 83, 23))
+        tolerance = 2e-6 if dtype == mx.float32 else 0.004
+        for starts in ((0, 33, 33, 38, 38), (0, 0, 5, 40, 73), (0, 0, 0, 0, 0)):
+            layout = PackedSceneAttention.for_layout(starts, head_width=width, dtype=dtype)
+            outputs, gradients = program(layout)(q, k, v, mx.array(starts, dtype=mx.int32), cotangent)
+            expected, expected_gradients = mx.vjp(
+                partial(reference, offsets=starts), [q, k, v], [cotangent])
+            for actual, target in zip((*outputs, *gradients), (*expected, *expected_gradients), strict=True):
+                assert actual.dtype == dtype
+                _assert_close(actual, target, atol=tolerance)
+                assert mx.all(actual[starts[-1]:] == 0).item()
+    assert traces == expected_traces
 
 
 @pytest.mark.parametrize('device', [mx.cpu, mx.gpu])
 @pytest.mark.parametrize('dtype,width', [(mx.float32, 12), (mx.float32, 64), (mx.bfloat16, 32)])
 @pytest.mark.parametrize('lengths,selections', [
     ((3, 9, 193), ((1,), (3,), (192,))),
+    ((3, 9, 193), ((0, 1), (3, 5), (10, 192))),
+    ((3, 9, 193), ((0, 1), (3,), (10, 192))),
     ((7, 7, 7), ((0, 6), (2,), (1, 3, 6))),
     ((7, 16, 35), ((0, 6), (15,), (1, 9, 31))),
     ((193, 8, 59, 21, 32), ((1, 3), (2,), (1, 9), (17, 3, 17, 1), (3, 4, 31))),
@@ -88,9 +104,9 @@ def test_packed_scene_readout_matches_dense_rows_and_vjp(
     with mx.stream(device):
         key_starts = tuple(accumulate(lengths, initial=0))
         query_starts = tuple(accumulate(map(len, selections), initial=0))
-        if device == mx.gpu and query_starts[-1] == len(lengths):
+        if device == mx.gpu and max(map(len, selections)) <= 2:
             def reject_padded_attention(*args: object, **kwargs: object) -> mx.array:
-                pytest.fail("single-query GPU readout must attend directly to packed K/V")
+                pytest.fail("GPU readout with up to two queries per scene must attend directly to packed K/V")
 
             monkeypatch.setattr(mx.fast, 'scaled_dot_product_attention', reject_padded_attention)
         selected = mx.array([start + row for start, rows in zip(key_starts[:-1], selections, strict=True)

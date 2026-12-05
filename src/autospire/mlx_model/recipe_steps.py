@@ -22,6 +22,8 @@ from autospire.recipes import (
     _borrow_rows,
 )
 
+from .scene_layout import SceneEncoding, SceneLayout, scene_layout
+
 if TYPE_CHECKING:
     from .recipe_embedding import PreparedRecipeBatch
 
@@ -91,6 +93,10 @@ def selected_rows(group: RecipeRowGroup, rows: tuple[int, ...]) -> RecipeRowGrou
     return SegmentedRecipeRows(len(rows), tuple(selected))
 
 
+def scene_recipe_rows(group: RecipeRowGroup, layout: SceneEncoding) -> RecipeRowGroup:
+    return group if layout.input_rows is None else selected_rows(group, layout.input_rows)
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class RecipeTargets:
     before_rows: tuple[int, ...]
@@ -125,22 +131,14 @@ class ActionRoutes:
     category: OperandRoutes
 
 
-@dataclass(frozen=True, slots=True)
-class RelationRoutes:
-    sources: tuple[int, ...]
-    targets: tuple[int, ...]
-    kinds: tuple[int, ...]
-    positions: tuple[int, ...]
-    source_offsets: tuple[int, ...]
-
-
 @dataclass(frozen=True, slots=True, eq=False)
 class PreparedRecipeDecision:
     decision: DecisionRecipes
     entities: PreparedRecipeBatch
     actions: ActionRoutes
     choices: tuple[RecipeChoice | None, ...]
-    relations: RelationRoutes | None
+    scene: SceneLayout
+    encoding: SceneEncoding
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,6 +265,11 @@ class RecipeStep:
     history_before: RecipeRowGroup = field(init=False, repr=False)
     history_operand_rows: int = field(init=False, repr=False)
     history_picks: int = field(init=False, repr=False)
+    scene: SceneLayout = field(init=False, repr=False)
+    encoding: SceneEncoding = field(init=False, repr=False)
+    target_encoding: SceneEncoding | None = field(init=False, repr=False)
+    target_recipes: RecipeRowGroup | None = field(init=False, repr=False)
+    target_piles: tuple[int, ...] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         routes = self.decision.routes
@@ -276,6 +279,25 @@ class RecipeStep:
                     tuple(int(operand.value) for operand in action.operands if operand.kind == "row"))
         choice = routes.choice if action is None else action.choice
         picks = tuple(choice.rows[pick] for pick in self.selection) if self.selection and choice is not None else ()
+        scene = self.prepared.scene if self.prepared is not None else scene_layout(self.decision)
+        encoding = self.prepared.encoding if self.prepared is not None else scene.actor_encoding()
+        target_encoding = None
+        target_recipes = None
+        target_piles = ()
+        if self.after is not None and self.targets.target_rows:
+            after_scene = scene_layout(self.after)
+            if scene.combat_row is not None and after_scene.combat_row is not None:
+                # The combat row pair exists only with native same-fight continuity.
+                joined = zip(self.targets.before_rows, self.targets.target_rows, strict=True)
+                if (scene.combat_row, after_scene.combat_row) in joined:
+                    target_piles = tuple(pile for pile, rows in enumerate(after_scene.piles) if pile and rows is not None)
+            target_encoding = after_scene.target_encoding(self.targets.target_rows, target_piles)
+            target_recipes = scene_recipe_rows(self.after.entities, target_encoding)
+        object.__setattr__(self, "scene", scene)
+        object.__setattr__(self, "encoding", encoding)
+        object.__setattr__(self, "target_encoding", target_encoding)
+        object.__setattr__(self, "target_recipes", target_recipes)
+        object.__setattr__(self, "target_piles", target_piles)
         observed = _observed_sections(self.decision, self.after) if self.after is not None else None
         if observed is None:
             before = (*operands, *picks, *self.targets.before_rows, *self.targets.removed_rows)

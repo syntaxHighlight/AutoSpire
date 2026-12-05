@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from math import isfinite
 from pathlib import Path
 
 from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticInputs
+from autospire.engine import ORIGINAL_GAME_SHA256
 from autospire.identity import canonical_json, content_id, digest_bytes
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.mlx_model.recipe_steps import (
+    PreparedRecipeDecision,
     RecipeChoiceToken,
     RecipeSelection,
     RecipeStep,
@@ -29,9 +31,10 @@ from autospire.rollouts.native_archive import (
 from autospire.rollouts.recipe_collection import RecipeEpisode, RecipeSample, _Ledger
 from autospire.rollouts.trajectory import (
     OBSERVATION_WIRE,
-    ORIGINAL_GAME_SHA256,
     ArchiveOutcome,
 )
+
+type _PrepareDecision = Callable[[DecisionRecipes], PreparedRecipeDecision]
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,17 +63,6 @@ def _authenticated(path: Path, digest: JSONValue) -> bytes:
     if digest_bytes(payload) != digest:
         raise NativePublicArchiveError(f"Archive digest mismatch for {path.name}")
     return payload
-
-
-def _manifest(output: Path, digest: str) -> JSONObject:
-    manifest = json_object(load_json(_authenticated(output / "summary.json", digest)), "recipe manifest")
-    if manifest.get("type") != "recipe_collection_summary":
-        raise NativePublicArchiveError("Expected a recipe archive manifest")
-    return manifest
-
-
-def load_recipe_archive_vocabulary(output: Path, manifest_sha256: str) -> RecipeVocabulary:
-    return _archive_vocabulary(output, _manifest(output, manifest_sha256))
 
 
 def _archive_vocabulary(output: Path, manifest: JSONObject) -> RecipeVocabulary:
@@ -135,9 +127,10 @@ def _accepted(
 
 
 def _prefix(
-    output: Path, manifest: JSONObject, row: JSONObject, vocabulary: RecipeVocabulary, *,
-    critic: CriticReplay | None = None,
+    archive: RecipeArchive, row: JSONObject, *,
+    critic: CriticReplay | None = None, prepare_decision: _PrepareDecision | None = None,
 ) -> tuple[RecipePrefix, _Ledger]:
+    output, manifest, vocabulary = archive.directory, archive._manifest, archive.vocabulary
     stop = row.get("stop")
     if (not isinstance(stop, str)
             or stop == "terminal" and (row.get("failure") is not None or row.get("native_archive_recovery") is not None)):
@@ -151,26 +144,23 @@ def _prefix(
         raise NativePublicArchiveError("Invalid recipe archive filenames")
     evidence = json_object(load_json(_authenticated(output / (base + ".actions.json"), binding.get("actions_sha256"))),
                            "recipe behavior evidence")
-    policy = json_object(manifest.get("model"), "recipe archive policy").get("policy_id")
+    policy, catalog_id = archive.policy_id, archive.catalog_id
     run_id = row.get("run_id")
     actions = evidence.get("actions")
     archive_digest = binding.get("prefix_sha256")
     start = json_object(row.get("start"), "native start")
-    catalog_id = json_object(manifest.get("catalog"), "archive catalog").get("id")
     publication_id = digest_bytes(canonical_json([
         start.get("engine"), start.get("game"), OBSERVATION_WIRE, start.get("locale"), start.get("act_pool"),
         catalog_id, row.get("crystal_cache_sha256"),
     ]))
     start_id = content_id("cli_start", start)
-    if (not isinstance(policy, str) or not isinstance(run_id, str) or not isinstance(archive_digest, str)
-            or not isinstance(catalog_id, str)
+    if (not isinstance(run_id, str) or not isinstance(archive_digest, str)
             or evidence.get("type") != "recipe_behavior" or evidence.get("run_id") != run_id
             or evidence.get("policy_id") != policy or evidence.get("catalog_id") != catalog_id
             or evidence.get("start_id") != start_id or row.get("start_id") != start_id
             or row.get("publication_id") != publication_id or evidence.get("publication_id") != publication_id
             or evidence.get("native_archive_sha256") != archive_digest or not isinstance(actions, list)
             or vocabulary.message.vocabulary_id != evidence.get("vocabulary_id")
-            or vocabulary.message.vocabulary_id != manifest.get("vocabulary_id")
             or start.get("game") != ORIGINAL_GAME_SHA256 or start.get("rng_mode") != manifest.get("rng_mode")
             or start.get("rng_implementation") != manifest.get("rng_implementation")
             or row.get("reuse_started") is True and row.get("progress_scope") != "per_run_v1"):
@@ -221,7 +211,6 @@ def _prefix(
                 if (index or not isinstance(probability, (int, float)) or isinstance(probability, bool)
                         or not isfinite(probability) or probability > 0):
                     raise NativePublicArchiveError("Invalid archived behavior probability")
-                sample = route, picks, probability
                 if private is not None:
                     assert critic is not None
                     message = next(private, None)
@@ -232,6 +221,10 @@ def _prefix(
                     ledger.current_critic_inputs = CriticInputs._bind(
                         message, ledger.current, vocabulary, critic.move_count,
                     )
+                if prepare_decision is None:
+                    sample = route, picks, probability
+                else:
+                    sample = route, picks, probability, prepare_decision(ledger.current)
             elif (route, picks) != ledger.forced or probability is not None:
                 raise NativePublicArchiveError("Archived forced action disagrees with its native route")
             ledger.commit(after, receipt, proof, sample, sequence, automatic_index, choice_prefixes=choice_prefixes)
@@ -248,51 +241,65 @@ def _prefix(
                         ledger.progress.total(), ascension, policy, catalog_id), ledger
 
 
-def load_recipe_prefix(output: Path, manifest_sha256: str, run_id: str, vocabulary: RecipeVocabulary) -> RecipePrefix:
-    manifest = _manifest(output, manifest_sha256)
-    matches = [row for row in _rows(manifest) if row.get("run_id") == run_id]
-    if len(matches) != 1:
-        raise NativePublicArchiveError("Expected one selected run in the recipe archive")
-    prefix, _ = _prefix(output, manifest, matches[0], vocabulary)
-    return prefix
+@dataclass(frozen=True, slots=True)
+class RecipeArchive:
+    """Own the authenticated manifest and vocabulary for reads of one archive."""
 
+    directory: Path
+    vocabulary: RecipeVocabulary
+    policy_id: str
+    catalog_id: str
+    _manifest: JSONObject
 
-def load_recipe_group(
-    output: Path, manifest_sha256: str, run_ids: Sequence[str], *, critic: CriticReplay | None = None,
-) -> tuple[RecipeVocabulary, tuple[RecipeEpisode, ...]]:
-    manifest = _manifest(output, manifest_sha256)
-    selected = set(run_ids)
-    if len(selected) < 2 or len(run_ids) != len(selected):
-        raise NativePublicArchiveError("An RLOO profile needs at least two distinct runs")
-    if critic is not None and critic.runs.keys() != selected:
-        raise NativePublicArchiveError("Private Critic inputs must cover exactly the selected archive runs")
-    rows: dict[str, JSONObject] = {}
-    for row in _rows(manifest):
-        run_id = row.get("run_id")
-        if isinstance(run_id, str) and run_id in selected:
-            if run_id in rows:
-                raise NativePublicArchiveError("Duplicate selected run in the recipe archive")
-            rows[run_id] = row
-    if rows.keys() != selected:
-        raise NativePublicArchiveError("Missing selected run in the recipe archive")
-    first = rows[run_ids[0]]
-    if any(row.get(key) != first.get(key) for row in rows.values() for key in ("start_id", "publication_id")):
-        raise NativePublicArchiveError("An RLOO profile requires a shared native start and publication")
-    vocabulary = _archive_vocabulary(output, manifest)
-    episodes: list[RecipeEpisode] = []
-    for run_id in run_ids:
-        prefix, ledger = _prefix(output, manifest, rows[run_id], vocabulary, critic=critic)
-        episode = prefix.episode()
-        if critic is not None:
-            assert ledger.critic_inputs is not None
-            episode = replace(
-                episode, critic_inputs=tuple(ledger.critic_inputs), critic_move_vocabulary_id=critic.move_vocabulary_id,
-                critic_move_count=critic.move_count,
-                critic_credit=None if ledger.critic_credit is None else tuple(ledger.critic_credit),
-            )
-        episodes.append(episode)
-    return vocabulary, tuple(episodes)
+    @classmethod
+    def open(cls, directory: Path, manifest_sha256: str) -> RecipeArchive:
+        manifest = json_object(load_json(_authenticated(directory / "summary.json", manifest_sha256)), "recipe manifest")
+        if manifest.get("type") != "recipe_collection_summary":
+            raise NativePublicArchiveError("Expected a recipe archive manifest")
+        policy = json_object(manifest.get("model"), "recipe archive policy").get("policy_id")
+        catalog_id = json_object(manifest.get("catalog"), "archive catalog").get("id")
+        if not isinstance(policy, str) or not isinstance(catalog_id, str):
+            raise NativePublicArchiveError("Recipe archive manifest lacks policy or catalog identity")
+        return cls(directory, _archive_vocabulary(directory, manifest), policy, catalog_id, manifest)
 
+    def read_prefix(self, run_id: str) -> RecipePrefix:
+        matches = [row for row in _rows(self._manifest) if row.get("run_id") == run_id]
+        if len(matches) != 1:
+            raise NativePublicArchiveError("Expected one selected run in the recipe archive")
+        prefix, _ = _prefix(self, matches[0])
+        return prefix
 
-def load_recipe_episode(output: Path, manifest_sha256: str, run_id: str, vocabulary: RecipeVocabulary) -> RecipeEpisode:
-    return load_recipe_prefix(output, manifest_sha256, run_id, vocabulary).episode()
+    def read_group(
+        self, run_ids: Sequence[str], *, critic: CriticReplay | None = None,
+        prepare_decision: _PrepareDecision | None = None,
+    ) -> tuple[RecipeEpisode, ...]:
+        selected = set(run_ids)
+        if len(selected) < 2 or len(run_ids) != len(selected):
+            raise NativePublicArchiveError("An RLOO profile needs at least two distinct runs")
+        if critic is not None and critic.runs.keys() != selected:
+            raise NativePublicArchiveError("Private Critic inputs must cover exactly the selected archive runs")
+        rows: dict[str, JSONObject] = {}
+        for row in _rows(self._manifest):
+            run_id = row.get("run_id")
+            if isinstance(run_id, str) and run_id in selected:
+                if run_id in rows:
+                    raise NativePublicArchiveError("Duplicate selected run in the recipe archive")
+                rows[run_id] = row
+        if rows.keys() != selected:
+            raise NativePublicArchiveError("Missing selected run in the recipe archive")
+        first = rows[run_ids[0]]
+        if any(row.get(key) != first.get(key) for row in rows.values() for key in ("start_id", "publication_id")):
+            raise NativePublicArchiveError("An RLOO profile requires a shared native start and publication")
+        episodes = []
+        for run_id in run_ids:
+            prefix, ledger = _prefix(self, rows[run_id], critic=critic, prepare_decision=prepare_decision)
+            episode = prefix.episode()
+            if critic is not None:
+                assert ledger.critic_inputs is not None
+                episode = replace(
+                    episode, critic_inputs=tuple(ledger.critic_inputs), critic_move_vocabulary_id=critic.move_vocabulary_id,
+                    critic_move_count=critic.move_count,
+                    critic_credit=None if ledger.critic_credit is None else tuple(ledger.critic_credit),
+                )
+            episodes.append(episode)
+        return tuple(episodes)

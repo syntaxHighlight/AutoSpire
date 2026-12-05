@@ -1,0 +1,157 @@
+import asyncio
+import json
+import signal
+import sys
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+from autospire.cli import main
+from autospire.config import read_config
+from autospire.engine.session import EngineOptions
+from autospire.json_types import JSONObject, JSONValue
+from autospire.rollouts import recipe_collection
+
+
+@pytest.mark.parametrize("use_native_profile", [False, True])
+def test_collect_uses_the_training_engine_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], use_native_profile: bool,
+) -> None:
+    fields = read_config(Path(__file__).with_name("fixtures") / "rloo.json")
+    fork = tmp_path / "fork"
+    dotnet = tmp_path / "dotnet"
+    engine = {
+        "fork": str(fork), "dotnet": str(dotnet), "character": "Silent", "ascension": 7,
+        "locale": "zh", "decisionBudget": 37, "timeoutSeconds": 45,
+    }
+    (tmp_path / "training.json").write_text(json.dumps({**fields, "engine": engine}))
+    project = tmp_path / "autospire.yaml"
+    project.write_text("model: missing-model.yaml\ntraining: training.json\n")
+    archive = tmp_path / "archive"
+
+    for key in ("AUTOSPIRE_CHARACTER", "AUTOSPIRE_ASCENSION", "AUTOSPIRE_ACT_POOL"):
+        monkeypatch.delenv(key, raising=False)
+    if use_native_profile:
+        monkeypatch.setenv("AUTOSPIRE_ACT_POOL", "native_profile")
+        monkeypatch.setenv("AUTOSPIRE_CHARACTER", "Ironclad")
+
+    async def collect(
+        options: EngineOptions, *, output: Path, seeds: Sequence[str], lanes: int, decision_budget: int,
+        debug_validation: bool,
+    ) -> JSONObject:
+        assert options.fork == fork
+        assert options.dotnet == dotnet
+        assert options.character == ("Ironclad" if use_native_profile else "Silent")
+        assert options.ascension == (None if use_native_profile else 7)
+        assert options.act_pool == ("native_profile" if use_native_profile else "standard_unlocked")
+        assert options.locale == "zh"
+        assert options.timeout == 45
+        assert output == archive
+        assert list(seeds) == ["CASE01", "CASE02"]
+        assert lanes == 1
+        assert decision_budget == 37
+        return {"failed_episodes": 0, "completed_episodes": 2}
+
+    monkeypatch.setattr(recipe_collection, "collect_recipe_diagnostic", collect)
+    assert main(["--config", str(project), "collect", str(archive), "CASE01", "CASE02"]) == 0
+    assert json.loads(capsys.readouterr().out)["completed_episodes"] == 2
+
+
+def test_train_sends_progress_only_to_console(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from autospire.training.console import TrainingConsole
+    from autospire.training.tracking import TrainingTracking
+
+    rollout: JSONObject = {"type": "rloo_rollout_progress", "round": 1, "completed_runs": 2, "planned_runs": 3}
+    evaluation: JSONObject = {"type": "rloo_evaluation_progress", "round": 1, "completed_runs": 1, "attempts": 2}
+    result: JSONObject = {"type": "rloo_evaluation", "round": 1, "verified_terminal_runs": 1}
+    displayed: list[JSONValue] = []
+    tracked: list[JSONValue] = []
+
+    async def train_online(
+        model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None], debug_validation: bool,
+    ) -> None:
+        emit(rollout)
+        emit(evaluation)
+        emit(result)
+
+    online = ModuleType("autospire.training.online")
+    monkeypatch.setattr(online, "train_online", train_online, raising=False)
+    monkeypatch.setitem(sys.modules, online.__name__, online)
+    monkeypatch.setattr(TrainingConsole, "handle", lambda self, event: displayed.append(event))
+    monkeypatch.setattr(TrainingTracking, "handle", lambda self, event: tracked.append(event))
+    assert main(["train", str(tmp_path / "experiment"), "--model", "model.yaml", "--training", "training.yaml"]) == 0
+    assert displayed == [rollout, evaluation, result]
+    assert tracked == [result]
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [result]
+
+
+def test_train_handles_sigint_and_exits_after_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    cleaned_up = False
+
+    async def train_online(
+        model: Path, training: Path, experiment: Path, *, emit: Callable[[JSONValue], None], debug_validation: bool,
+    ) -> None:
+        nonlocal cleaned_up
+        asyncio.get_running_loop().call_soon(signal.raise_signal, signal.SIGINT)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaned_up = True
+
+    online = ModuleType("autospire.training.online")
+    monkeypatch.setattr(online, "train_online", train_online, raising=False)
+    monkeypatch.setitem(sys.modules, online.__name__, online)
+
+    assert main(["train", str(tmp_path / "experiment"), "--model", "model.yaml", "--training", "training.yaml"]) == 130
+    assert cleaned_up
+    output = capsys.readouterr()
+    assert not output.out
+    assert "training interrupted" in output.err
+
+
+def test_model_info_uses_project_model_without_training(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = tmp_path / "configs"
+    config.mkdir()
+    (config / "autospire.yaml").write_text("model: model.yaml\ntraining: missing.yaml\n")
+    (config / "model.yaml").write_text(
+        "width: 16\nheads: 2\nhistorySlots: 1\nhistoryLayers: 1\nsceneLayers: A | B\ncritic: {}\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    before = set(tmp_path.rglob("*"))
+
+    assert main(["model-info"]) == 0
+    output = capsys.readouterr().out
+    for field in ("Model", "known parameters", "float32", "Scene encoding", "MinGRU", "Critic"):
+        assert field in output
+    assert set(tmp_path.rglob("*")) == before
+
+
+def test_model_info_model_override_and_checkpoint_vocabulary(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    project = tmp_path / "project.yaml"
+    project.write_text("model: missing.yaml\ntraining: missing.yaml\n")
+    model = tmp_path / "model.yaml"
+    model.write_text("width: 16\nheads: 2\nhistorySlots: 1\nhistoryLayers: 1\nsceneLayers: A | B\ncritic: {}\n")
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    header = json.dumps({"entities.embedding.weight": {"shape": [128, 72]},
+                         "critic.enemy_move.weight": {"shape": [17, 72]}}).encode()
+    (checkpoint / "model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header)
+
+    assert main(["--config", str(project), "model-info", "--model", str(model),
+                 "--vocabulary-from", str(checkpoint)]) == 0
+    output = capsys.readouterr().out
+    assert "parameters" in output
+    assert "known parameters" not in output
+    assert "%" in output
+    assert "128 entity rows" in output
+    assert "17 enemy moves" in output

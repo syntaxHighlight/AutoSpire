@@ -5,13 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from autospire.engine import ACT_POOLS
 from autospire.identity import canonical_json, content_id, digest_bytes, is_content_id
 from autospire.json_types import JSONObject, JSONValue
 from autospire.publication import NativeMilestones
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION
 
-GAME_BUILD = "24724944"
-ORIGINAL_GAME_SHA256 = "9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4"
 CATALOG_FILENAME = "catalog.json"
 FRESH_PROCESS = "new_process_os_cache_uncontrolled"
 REUSED_PROCESS = "reused_process"
@@ -74,7 +73,7 @@ class LiveArchiveIdentity:
         _id(self.game_sha256, "game SHA-256")
         if not 0 <= _count(self.ascension, "ascension") <= 10:
             raise LiveArchiveError("ascension exceeds the native range")
-        if self.act_pool not in ("legacy_default", "standard_unlocked", "native_profile"):
+        if self.act_pool not in ACT_POOLS:
             raise LiveArchiveError("unknown native act pool")
         if self.startup not in (FRESH_PROCESS, REUSED_PROCESS):
             raise LiveArchiveError("unknown native startup mode")

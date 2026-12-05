@@ -3,24 +3,43 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import accumulate, pairwise
+from itertools import accumulate
+from threading import local
 
 import mlx.core as mx
 from mlx import nn
 
-from autospire.config import default_feed_forward_width
-from kernels.mlx_scene_attention import packed_scene_attention
+from kernels.mlx_scene_attention import PackedAttention
 from kernels.mlx_scene_ffn import RMS_NORM_BF16_MAX_WIDTH, rms_norm_bf16, swiglu_bf16
 
-type PackedAttention = Callable[[mx.array, mx.array, mx.array], mx.array]
 type AffineParameters = tuple[mx.array, mx.array]
 type NormParameters = tuple[mx.array]
 type PackedLayerParameters = tuple[
     mx.array, NormParameters, mx.array, NormParameters, AffineParameters, AffineParameters,
 ]
 type PackedStackParameters = tuple[tuple[PackedLayerParameters, ...], NormParameters]
+
+
+class _CompiledActivations(local):
+    """Keep MLX 0.32.4's mutable compiled-function cache handles thread-local."""
+
+    def __init__(self) -> None:
+        self.silu = mx.compile(_silu, shapeless=True)
+        self.log_softmax = mx.compile(_log_softmax, shapeless=True)
+
+
+def _silu(x: mx.array) -> mx.array:
+    return x * mx.sigmoid(x)
+
+
+def _log_softmax(x: mx.array) -> mx.array:
+    shifted = x - mx.stop_gradient(mx.max(x, axis=-1, keepdims=True))
+    return shifted - mx.logsumexp(shifted, axis=-1, keepdims=True)
+
+
+compiled_activations = _CompiledActivations()
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,26 +62,6 @@ def packed_readout_rows(
     return mx.array(positions, dtype=mx.int32), tuple(accumulate(map(len, rows), initial=0))
 
 
-def uses_packed_scene_attention(head_width: int) -> bool:
-    return mx.default_device().type == mx.gpu and head_width in range(8, 65, 8)
-
-
-def packed_self_attention(offsets: mx.array, starts: tuple[int, ...], *, use_metal: bool) -> PackedAttention:
-    if use_metal:
-        def tiled(q: mx.array, k: mx.array, v: mx.array) -> mx.array:
-            return packed_scene_attention(q, k, v, offsets)
-        return tiled
-
-    def native(q: mx.array, k: mx.array, v: mx.array) -> mx.array:
-        outputs = []
-        for start, stop in pairwise(starts):
-            inputs = [values[start:stop].transpose(1, 0, 2)[None] for values in (q, k, v)]
-            result = mx.fast.scaled_dot_product_attention(*inputs, scale=q.shape[-1] ** -0.5)
-            outputs.append(result[0].transpose(1, 0, 2))
-        return mx.pad(mx.concatenate(outputs), [(0, len(q) - starts[-1]), (0, 0), (0, 0)])
-    return native
-
-
 def _affine(parameters: AffineParameters, inputs: mx.array) -> mx.array:
     weight, bias = parameters
     return mx.addmm(bias.astype(inputs.dtype), inputs, weight.astype(inputs.dtype).T)
@@ -74,7 +73,7 @@ def _packed_norm(parameters: NormParameters, inputs: mx.array, epsilon: float) -
 
 def _swiglu(projected: mx.array) -> mx.array:
     gate, up = mx.split(projected, 2, axis=-1)
-    return nn.silu(gate) * up
+    return compiled_activations.silu(gate) * up
 
 
 def _packed_layer(
@@ -149,16 +148,6 @@ def token_count(
     if not mx.issubdtype(inputs.dtype, mx.floating):
         raise ValueError(f"{name} must have a floating-point dtype")
     return inputs.shape[0]
-
-
-def feed_forward_width(width: int, heads: int, layers: int, requested: int | None) -> int:
-    if width <= 0 or heads <= 0 or width % heads or layers <= 0:
-        raise ValueError("positive layer, width, and head counts required, with heads dividing width")
-    if requested is None:
-        return default_feed_forward_width(width)
-    if requested <= 0:
-        raise ValueError("feed-forward width must be positive")
-    return requested
 
 
 def sinusoidal_positions(length: int, width: int, dtype: mx.Dtype) -> mx.array:

@@ -68,18 +68,18 @@ def test_critic_uses_available_values_and_masks_padding(layers: int) -> None:
     enemy_sections = (enemies,) * len(inputs)
     map_sections = (nodes,) * len(inputs)
     batch = model(public_rows, histories, enemy_sections, map_sections, inputs, definitions)
-    assert batch.shape == (len(inputs),)
+    assert batch.shape == (len(inputs), 2)
     assert batch.dtype == mx.float32
-    values = batch.tolist()
+    values = batch[:, 0].tolist()
     missing_value, empty_draw, empty_enemies, empty_rooms, present_value, *variants = values
     reordered, changed_public, changed_history = variants[-3:]
     assert all(value != pytest.approx(missing_value, abs=1e-6) for value in (empty_draw, empty_enemies, empty_rooms))
     assert all(value != pytest.approx(present_value, abs=1e-6)
                for value in (*variants[:-3], changed_public, changed_history))
     assert reordered == pytest.approx(present_value, abs=1e-6)
-    for rows, history_rows, item, value in zip(public_rows, histories, inputs, values, strict=True):
+    for rows, history_rows, item, value in zip(public_rows, histories, inputs, batch.tolist(), strict=True):
         alone = model((rows,), (history_rows,), (enemies,), (nodes,), (item,), definitions)
-        assert alone.item() == pytest.approx(value, abs=1e-6)
+        assert alone[0].tolist() == pytest.approx(value, abs=1e-6)
 
 
 def test_critic_gradients_reach_public_rows_history_and_definition_embeddings() -> None:
@@ -98,12 +98,14 @@ def test_critic_gradients_reach_public_rows_history_and_definition_embeddings() 
 
         def __call__(self, public: mx.array, history: mx.array, enemies: mx.array, nodes: mx.array) -> mx.array:
             value = self.critic((public,), (history,), (enemies,), (nodes,), (inputs,), self.definitions)[0]
-            return mx.square(value - 2)
+            return mx.square(value - mx.array([2.0, 1.0])).sum()
 
     model = Model()
     loss, gradients = nn.value_and_grad(model, model.__call__)(public, history, enemies, nodes)
     assert mx.isfinite(loss).item()
     assert mx.any(gradients["critic"]["query"] != 0).item()
+    assert mx.any(gradients["critic"]["readout"]["weight"] != 0).item()
+    assert mx.any(gradients["critic"]["survival_readout"]["weight"] != 0).item()
     definition_rows = mx.any(gradients["definitions"]["weight"] != 0, axis=1)
     assert np.flatnonzero(np.asarray(definition_rows)).tolist() == [4097, 4098, 4101]
     public_grad, history_grad, enemy_grad, node_grad = mx.grad(model, argnums=(0, 1, 2, 3))(
@@ -122,6 +124,8 @@ def test_zero_layer_critic_width_one_preserves_the_public_entity_signal() -> Non
     model.entity_projection.weight = mx.ones((1, 1))
     model.availability.bias = mx.zeros((1,))
     model.readout.weight = mx.ones((1, 1))
+    model.survival_readout.weight = -model.readout.weight
+    model.survival_readout.bias = mx.ones((1,))
     sections = (mx.zeros((0, 1)),) * 2
     inputs = (CriticInputs("d0", None, None, None, None, None),) * 2
     definitions = nn.Embedding(2, 1)
@@ -130,7 +134,9 @@ def test_zero_layer_critic_width_one_preserves_the_public_entity_signal() -> Non
         (mx.array([[0.0]]), mx.array([[1.0]])), sections, sections, sections, inputs, definitions,
     ).tolist()
 
-    assert positive > baseline == 0.0
+    assert baseline == [0.0, 1.0]
+    assert positive[0] > 0.0
+    assert positive[1] == pytest.approx(1.0 - positive[0])
 
 
 @pytest.mark.parametrize("readout_layers", [0, 1, 3])
@@ -151,12 +157,13 @@ def test_critic_has_independent_definition_transformer_and_readout_widths(readou
     assert model.definition_projection.weight.shape == (16, 6)
     assert model.query.shape == (1, 16)
     assert model.history_projection.weight.shape == model.entity_projection.weight.shape == (16, 16)
-    assert model.readout.weight.shape == (1, 12 if readout_layers else 16)
-    assert model.readout.bias.item() == 0.0
-    assert mx.abs(model.readout.weight).max().item() <= 0.01 * model.readout.weight.shape[1] ** -0.5
+    for readout in (model.readout, model.survival_readout):
+        assert readout.weight.shape == (1, 12 if readout_layers else 16)
+        assert readout.bias.item() == 0.0
+        assert mx.abs(readout.weight).max().item() <= 0.01 * readout.weight.shape[1] ** -0.5
 
     def loss(head: CriticHead) -> mx.array:
-        return head((public,), (history,), (enemies,), (nodes,), (inputs,), definitions)[0]
+        return head((public,), (history,), (enemies,), (nodes,), (inputs,), definitions)[0].sum()
 
     value, gradients = nn.value_and_grad(model, loss)(model)
     assert value.dtype == mx.float32 and abs(value.item()) < 0.05
@@ -175,6 +182,7 @@ def test_explicit_critic_defaults_preserve_parameters_and_output() -> None:
     shapes = dict(tree_flatten(default.parameters()))
     assert shapes["readout_hidden.weight"].shape == (24, 16)
     assert shapes["readout.weight"].shape == (1, 24)
+    assert shapes["survival_readout.weight"].shape == (1, 24)
     assert shapes["transformer.blocks.0.feed_forward_in.weight"].shape == (2 * 24, 16)
     for (name, left), (other_name, right) in zip(shapes.items(), tree_flatten(explicit.parameters()), strict=True):
         assert name == other_name

@@ -1,14 +1,16 @@
 """Validation and identity for the current scene-model and RLOO configuration."""
 
 from dataclasses import dataclass
+from fractions import Fraction
 from math import isfinite
 from pathlib import Path
-from re import fullmatch
+from re import Match, fullmatch, sub
 from typing import Literal, TypeGuard, cast
 
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
+from autospire.engine import ACT_POOLS, STANDARD_ACT_POOL
 from autospire.identity import content_id
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng_mode
@@ -16,10 +18,11 @@ from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng
 type Precision = Literal["float32", "bfloat16"]
 type EmbeddingNormalization = Literal["none", "rmsnorm"]
 
-RECIPE_MODEL_ARCHITECTURE = "recipe-swiglu-rmsnorm-mingru-action-slots-v2"
+RECIPE_MODEL_ARCHITECTURE = "recipe-swiglu-rmsnorm-mingru-scene-encoder-v4"
 MOONLIGHT_MUON_KIND = "moonlight-muon"
 DEFAULT_TRAINING_MEMORY_BUDGET_MIB = 12_288
 MIN_ADAM_EPSILON = float.fromhex("0x1p-126")
+_PLAYABLE_CHARACTERS = frozenset({"Ironclad", "Silent", "Defect", "Regent", "Necrobinder"})
 
 
 def default_feed_forward_width(width: int) -> int:
@@ -34,9 +37,18 @@ def scene_feed_forward_width(width: int, requested: int | None) -> int:
 
 
 def parse_scene_schedule(schedule: str) -> tuple[str, str]:
-    actor, _, successor = "".join(schedule.split()).partition("|")
+    def expand(match: Match[str]) -> str:
+        first, last = map(ord, match.groups())
+        if first > last:
+            raise ValueError("sceneLayers ranges must be ascending, as in [A-D]")
+        return "".join(map(chr, range(first, last + 1)))
+
+    expanded = sub(r"\[([A-Z])-([A-Z])\]", expand, "".join(schedule.split()))
+    actor, _, successor = expanded.partition("|")
     if not fullmatch(r"[A-Z]+", actor) or not fullmatch(r"[A-Z]+", successor):
-        raise ValueError("sceneLayers must contain uppercase layer letters on both sides of one '|'")
+        raise ValueError(
+            "sceneLayers must contain uppercase layer letters or ranges such as [A-D] on both sides of one '|'"
+        )
     return actor, successor
 
 
@@ -71,10 +83,10 @@ def string(fields: JSONObject, key: str, default: str | None = None) -> str:
     return value
 
 
-def flag(fields: JSONObject, key: str, default: bool = False) -> bool:
+def flag(fields: JSONObject, key: str, default: bool | None = False) -> bool:
     value = fields.get(key)
     if value is None:
-        return default
+        value = default
     if not isinstance(value, bool):
         raise ValueError(f"{key} must be a boolean")  # noqa: TRY004
     return value
@@ -145,7 +157,10 @@ class ModelConfig:
     embedding_normalization: EmbeddingNormalization = "none"
     history_width: int | None = None
     history_heads: int | None = None
-    history_feed_forward_width: int | None = None
+
+    def __post_init__(self) -> None:
+        actor, successor = parse_scene_schedule(self.scene_schedule)
+        object.__setattr__(self, "scene_schedule", f"{actor} | {successor}")
 
     @property
     def scene_layers(self) -> int:
@@ -153,11 +168,11 @@ class ModelConfig:
 
     @property
     def actor_scene_layers(self) -> str:
-        return "".join(self.scene_schedule.partition("|")[0].split())
+        return self.scene_schedule.partition(" | ")[0]
 
     @property
     def successor_scene_layers(self) -> str:
-        return "".join(self.scene_schedule.partition("|")[2].split())
+        return self.scene_schedule.partition(" | ")[2]
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> ModelConfig:
@@ -181,30 +196,27 @@ class ModelConfig:
             raise ValueError("embeddingPrecision must be float32 or bfloat16")
         if embedding_normalization not in ("none", "rmsnorm"):
             raise ValueError("embeddingNormalization must be none or rmsnorm")
-        actor, successor = parse_scene_schedule(string(fields, "sceneLayers"))
         critic = fields.get("critic")
         return cls(
-            width, heads, history_slots, integer(fields, "historyLayers"), f"{actor} | {successor}",
+            width, heads, history_slots, integer(fields, "historyLayers"), string(fields, "sceneLayers"),
             precision,
             feed_forward_width=_optional_integer(fields, "feedForwardWidth"),
             critic=CriticConfig.from_json(json_object(critic, "critic")) if critic is not None else None,
             embedding_width=_optional_integer(fields, "embeddingWidth"),
             embedding_precision=embedding_precision, embedding_normalization=embedding_normalization,
             history_width=history_width, history_heads=history_heads,
-            history_feed_forward_width=_optional_integer(fields, "historyFeedForwardWidth"),
         )
 
     def to_json(self) -> JSONObject:
         result: JSONObject = {
             "width": self.width, "heads": self.heads, "historySlots": self.history_slots,
-            "historyLayers": self.history_layers, "sceneLayers": f"{self.actor_scene_layers} | {self.successor_scene_layers}",
+            "historyLayers": self.history_layers, "sceneLayers": self.scene_schedule,
             "precision": self.precision,
         }
         optional = {
             "feedForwardWidth": self.feed_forward_width,
             "embeddingWidth": self.embedding_width, "embeddingPrecision": self.embedding_precision,
             "historyWidth": self.history_width, "historyHeads": self.history_heads,
-            "historyFeedForwardWidth": self.history_feed_forward_width,
         }
         result.update({key: value for key, value in optional.items() if value is not None})
         if self.embedding_normalization != "none":
@@ -218,14 +230,14 @@ _EXECUTION_OPTIONS = frozenset({
     "rounds", "rolloutConcurrency", "rolloutBatchWaitMilliseconds",
     "rolloutBatchSize", "rolloutBatchWorkLimit", "onlineMaximumInFlight",
     "adaptiveRollout", "profileDeviceMemory", "mlxCacheLimitMiB",
-    "trainingMemoryBudgetMiB", "behaviorLogProbabilityTolerance",
+    "trainingMemoryBudgetMiB", "behaviorLogProbabilityTolerance", "maxPolicyLag",
 })
 
 _TRAINING_IDENTITY_DEFAULTS: JSONObject = {
     "adamBetas": [0.9, 0.999], "adamEpsilon": 1e-8, "adamBiasCorrection": False,
     "muonMomentum": 0.95, "muonNesterov": True, "muonNsSteps": 5,
     "learningRateSchedule": "constant", "warmupUpdates": 0, "minLearningRateRatio": 0,
-    "criticValueReduction": "perDecision", "criticWarmupRounds": 0,
+    "criticValueReduction": "perDecision", "criticWarmupRounds": 0, "sceneEncoderEmaDecay": 0.98,
 }
 
 
@@ -287,11 +299,84 @@ def _optimizer_configuration(fields: JSONObject) -> JSONObject:
 
 
 @dataclass(frozen=True, slots=True)
+class RoleSamplingConfig:
+    exploration_fraction: float = 0.25
+    groups_per_window: int = 8
+
+    @classmethod
+    def from_json(cls, fields: JSONObject) -> RoleSamplingConfig:
+        defaults = cls()
+        exploration = real(fields, "explorationFraction", defaults.exploration_fraction)
+        if not 0 < exploration <= 1:
+            raise ValueError("curriculum.roleSampling.explorationFraction must be in (0, 1]")
+        return cls(exploration, integer(fields, "groupsPerWindow", defaults.groups_per_window, minimum=2))
+
+    def to_json(self) -> JSONObject:
+        return {"explorationFraction": self.exploration_fraction, "groupsPerWindow": self.groups_per_window}
+
+
+@dataclass(frozen=True, slots=True)
+class CurriculumConfig:
+    max_ascension: int
+    promotion_win_rate: float
+    retention_fraction: float
+    frontier_min_fraction: float
+    consecutive_passes: int
+    role_sampling: RoleSamplingConfig | None = None
+
+    @classmethod
+    def from_json(cls, fields: JSONObject, initial_ascension: int) -> CurriculumConfig:
+        maximum = integer(fields, "maxAscension", 10, minimum=0)
+        if not initial_ascension <= maximum <= 10:
+            raise ValueError("curriculum.maxAscension must be in 0..10 and at least the initial ascension")
+        promotion = real(fields, "promotionWinRate")
+        if not 0 < promotion <= 1:
+            raise ValueError("curriculum.promotionWinRate must be in (0, 1]")
+        retention = real(fields, "retentionFraction", 0.25)
+        if not 0 < retention < 1:
+            raise ValueError("curriculum.retentionFraction must be in (0, 1)")
+        frontier = real(fields, "frontierMinFraction", 0.5)
+        if not 0 < frontier < 1:
+            raise ValueError("curriculum.frontierMinFraction must be in (0, 1)")
+        if Fraction(str(frontier)) + Fraction(str(retention)) > 1:
+            raise ValueError("curriculum.frontierMinFraction and retentionFraction must sum to at most 1")
+        role_sampling = None
+        if (sampling_fields := fields.get("roleSampling")) is not None:
+            role_sampling = RoleSamplingConfig.from_json(json_object(sampling_fields, "curriculum.roleSampling"))
+        return cls(maximum, promotion, retention, frontier, integer(fields, "consecutivePasses", 2), role_sampling)
+
+    def to_json(self) -> JSONObject:
+        result: JSONObject = {
+            "maxAscension": self.max_ascension, "promotionWinRate": self.promotion_win_rate,
+            "retentionFraction": self.retention_fraction, "frontierMinFraction": self.frontier_min_fraction,
+            "consecutivePasses": self.consecutive_passes,
+        }
+        if self.role_sampling is not None:
+            result["roleSampling"] = self.role_sampling.to_json()
+        return result
+
+
+def _rollout_characters(value: JSONValue, default: str) -> tuple[str, ...]:
+    if value is None:
+        return (default,)
+    if not isinstance(value, list) or not value:
+        raise ValueError("rolloutCharacters must be a nonempty list of playable character names")
+    characters: dict[str, None] = {}
+    for character in value:
+        if not isinstance(character, str) or character not in _PLAYABLE_CHARACTERS or character in characters:
+            raise ValueError("rolloutCharacters must contain distinct playable short names")
+        characters[character] = None
+    return tuple(characters)
+
+
+@dataclass(frozen=True, slots=True)
 class TrainingConfig:
     fields: JSONObject
     engine: JSONObject
     evaluation: JSONObject | None
     training_memory_budget_mib: int
+    rollout_characters: tuple[str, ...]
+    curriculum: CurriculumConfig | None
 
     @classmethod
     def from_json(cls, fields: JSONObject) -> TrainingConfig:
@@ -299,10 +384,16 @@ class TrainingConfig:
         mode = require_rng_mode(engine.get("rngMode", EXACT_RNG_MODE))
         if engine.get("rngImplementation", NATIVE_RNG_IMPLEMENTATION) != NATIVE_RNG_IMPLEMENTATION:
             raise ValueError("Unsupported RNG implementation")
-        engine = {**engine, "rngMode": mode, "rngImplementation": NATIVE_RNG_IMPLEMENTATION}
+        act_pool = string(engine, "actPool", STANDARD_ACT_POOL)
+        if act_pool not in ACT_POOLS:
+            raise ValueError("Invalid engine actPool")
+        engine = {**engine, "actPool": act_pool, "rngMode": mode, "rngImplementation": NATIVE_RNG_IMPLEMENTATION}
         evaluation = fields.get("evaluation")
         for key in ("rounds", "groupsPerRound", "rolloutConcurrency"):
             integer(fields, key)
+        integer(fields, "maxPolicyLag", 0, minimum=0)
+        if real(fields, "sceneEncoderEmaDecay", 0.98) >= 1:
+            raise ValueError("sceneEncoderEmaDecay must be in [0, 1)")
         memory_budget_mib = integer(fields, "trainingMemoryBudgetMiB", DEFAULT_TRAINING_MEMORY_BUDGET_MIB)
         integer(fields, "groupSize", minimum=2)
         if integer(fields, "trainingSeed", minimum=0) >= 2**64:
@@ -325,9 +416,8 @@ class TrainingConfig:
                 raise ValueError("queueWaitBudgetMilliseconds must be positive")
         for key in ("fork", "dotnet", "character", "locale"):
             string(engine, key)
-        if string(engine, "actPool") not in ("legacy_default", "standard_unlocked", "native_profile"):
-            raise ValueError("Invalid engine actPool")
-        if engine.get("ascension") is not None and integer(engine, "ascension", minimum=0) > 10:
+        ascension = _optional_integer(engine, "ascension", minimum=0)
+        if ascension is not None and ascension > 10:
             raise ValueError("ascension must be in 0..10")
         integer(engine, "decisionBudget")
         if real(engine, "timeoutSeconds") <= 0:
@@ -336,13 +426,32 @@ class TrainingConfig:
         if evaluation is not None:
             evaluation_object = json_object(evaluation, "evaluation")
             integer(evaluation_object, "everyRounds")
-            seeds = evaluation_object.get("seeds")
+            seeds: JSONValue = evaluation_object.get("seeds")
+            if isinstance(seeds, dict):
+                prefix = string(seeds, "prefix")
+                count = integer(seeds, "count")
+                seeds = [f"{prefix}{index:02d}" for index in range(1, count + 1)]
+                evaluation_object = {**evaluation_object, "seeds": seeds}
             if not isinstance(seeds, list) or not seeds or not all(isinstance(seed, str) for seed in seeds):
-                raise ValueError("evaluation.seeds must provide held-out seeds")
+                raise ValueError("evaluation.seeds must be a nonempty seed list or an object with prefix and count")
             normalized = [normalize_seed(seed) for seed in cast(list[str], seeds)]
             if len(normalized) != len(set(normalized)) or any(not seed or seed.startswith("GRP-") for seed in normalized):
                 raise ValueError("evaluation.seeds need distinct nonempty held-out seeds")
-        return cls(fields, engine, evaluation_object, memory_budget_mib)
+        characters = _rollout_characters(fields.get("rolloutCharacters"), string(engine, "character"))
+        curriculum = None
+        if (curriculum_fields := fields.get("curriculum")) is not None:
+            if act_pool != STANDARD_ACT_POOL or evaluation_object is None:
+                raise ValueError("curriculum requires standard_unlocked and a configured evaluation")
+            curriculum = CurriculumConfig.from_json(json_object(curriculum_fields, "curriculum"), ascension or 0)
+        return cls(fields, engine, evaluation_object, memory_budget_mib, characters, curriculum)
+
+    @property
+    def engine_ascension(self) -> int | None:
+        return _optional_integer(self.engine, "ascension", minimum=0)
+
+    @property
+    def max_policy_lag(self) -> int:
+        return integer(self.fields, "maxPolicyLag", 0, minimum=0)
 
     def experiment_id(self, model: ModelConfig) -> str:
         contract: JSONObject = {key: value for key, value in self.fields.items() if key not in _EXECUTION_OPTIONS and value is not None}
@@ -355,17 +464,28 @@ class TrainingConfig:
                 if contract.get(key) == shared:
                     del contract[key]
         contract["engine"] = self.engine
+        if self.rollout_characters == (self.engine["character"],):
+            contract.pop("rolloutCharacters", None)
+        else:
+            contract["rolloutCharacters"] = list(self.rollout_characters)
+        if self.curriculum is not None:
+            contract["curriculum"] = self.curriculum.to_json()
+        if self.evaluation is not None:
+            contract["evaluation"] = self.evaluation
         if string(contract, "optimizer", "adam") == "adam":
             contract.pop("optimizer", None)
         else:
             contract["optimizer"] = MOONLIGHT_MUON_KIND
             contract["weightDecay"] = real(contract, "weightDecay", 0.01)
         contract["trainingSeed"] = str(integer(contract, "trainingSeed", minimum=0))
-        return content_id("rloo-experiment-v1", {
+        identity: JSONObject = {
             "model": model.to_json(), "model_input": "recipe-scene-input-v1",
             "model_architecture": RECIPE_MODEL_ARCHITECTURE, "training": contract,
             "score_target": "remaining-progress-v1",
-        })
+        }
+        if model.critic is not None:
+            identity["critic_target"] = "combat-bootstrap-survival-v1"
+        return content_id("rloo-experiment-v1", identity)
 
     def optimizer_configuration(self) -> JSONObject:
         return _optimizer_configuration(self.fields)

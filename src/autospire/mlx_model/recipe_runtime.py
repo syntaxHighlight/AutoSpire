@@ -44,7 +44,7 @@ def recipe_policy(table_size: int, config: ModelConfig, *, critic_move_count: in
         critic=config.critic, critic_move_count=critic_move_count,
         embedding_width=config.embedding_width, embedding_precision=config.embedding_precision,
         embedding_normalization=config.embedding_normalization, history_width=config.history_width,
-        history_heads=config.history_heads, history_feed_forward_width=config.history_feed_forward_width,
+        history_heads=config.history_heads,
     )
     model.configuration = config
     return model
@@ -85,9 +85,10 @@ class RecipeActor:
     """The event loop prepares numeric batches while the device thread executes MLX."""
 
     def __init__(
-        self, model: RecipePolicy, *, width: int, wait_seconds: float, work_limit: int,
+        self, model: RecipePolicy | Callable[[], RecipePolicy], *, width: int, wait_seconds: float, work_limit: int,
     ) -> None:
-        self.model = model
+        self._model_source = model
+        self.model: RecipePolicy
         self._width = width
         self._producers = width
         self._wait_seconds = wait_seconds
@@ -102,6 +103,12 @@ class RecipeActor:
         self._task: asyncio.Task[None]
 
     async def __aenter__(self) -> Self:
+        try:
+            source = self._model_source
+            self.model = source if isinstance(source, RecipePolicy) else await self.run(source)
+        except BaseException:
+            self._executor.shutdown()
+            raise
         self._task = asyncio.create_task(self._dispatch())
         return self
 
@@ -126,7 +133,7 @@ class RecipeActor:
         started = perf_counter()
         prepared = self.model.prepare_decision(decision)
         self._preparation_total += perf_counter() - started
-        work = decision.entities.row_count + sum(part.indices.size for part in decision.entities.parts)
+        work = prepared.entities.row_count + prepared.entities.indices.size
         root = await self._draw(_RootInputs(prepared, history, tuple(steps[position:])), seed, work)
         ordinal, probability, state = root.token, root.logp, root.state
         assert isinstance(ordinal, int)
@@ -196,6 +203,12 @@ class RecipeActor:
             )
             decisions = self.model.decisions(tuple(item.prepared for _, item, _, _ in roots), histories)
             root_samples = self.model.sample_roots(decisions, tuple(draw for _, _, _, draw in roots))
+            if len(roots) > 1:
+                # Materialize the per-run carries before publishing them, so a pending
+                # gather cannot keep the other runs' batch storage alive.
+                carries = [history.recurrent for (_, item, _, _), history in zip(roots, histories, strict=True)
+                           if item.unsettled and history is not None]
+                mx.eval([sample.logp for sample in root_samples], carries)
             for (index, _, next_key, _), sample, state in zip(roots, root_samples, decisions, strict=True):
                 results[index] = _Draw(sample.command_ordinal, sample.logp.item(), next_key, state)
         if prefixes:

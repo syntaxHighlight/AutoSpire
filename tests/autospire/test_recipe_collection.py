@@ -4,23 +4,37 @@ import asyncio
 import os
 from collections.abc import Sequence
 from dataclasses import replace
+from math import log
 from pathlib import Path
 from struct import pack
+from unittest.mock import patch
 
 import pytest
 from protobuf import Oneof
 
 from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticInputs
-from autospire.engine.session import EngineOptions, EngineSession, RecipeChoicePrefix
-from autospire.engine.transport import EngineReply
+from autospire.engine import ORIGINAL_GAME_SHA256, RunTarget
+from autospire.engine.catalog import DefinitionCatalog
+from autospire.engine.session import (
+    EffectiveStart,
+    EngineOptions,
+    EnginePool,
+    EngineSession,
+    RecipeChoicePrefix,
+    RuntimeIdentity,
+    StartedRecipeRun,
+)
+from autospire.engine.transport import CommandTrace, EngineReply
 from autospire.identity import canonical_json, digest_bytes, is_content_id
 from autospire.json_types import JSONObject, json_object, load_json
 from autospire.mlx_model.inputs import EntityVocabulary
-from autospire.mlx_model.recipe_steps import RecipeStep
+from autospire.mlx_model.recipe_steps import RecipeStep, RecipeTargets
 from autospire.publication import NativeMilestones
 from autospire.recipe_wire import RecipeWireReply
 from autospire.recipes import DecisionRecipes, RecipeError, RecipeVocabulary
+from autospire.rng import NATIVE_RNG_IMPLEMENTATION
+from autospire.rollouts import recipe_collection
 from autospire.rollouts.native_archive import (
     NativeArchiveAction,
     NativePublicArchiveError,
@@ -39,10 +53,7 @@ from autospire.rollouts.recipe_collection import (
     _report,
     _uniform_recipe,
 )
-from autospire.rollouts.recipe_replay import (
-    load_recipe_archive_vocabulary,
-    load_recipe_episode,
-)
+from autospire.rollouts.recipe_replay import RecipeArchive
 from autospire.rollouts.trajectory import (
     ArchiveOutcome,
     ArchiveScoreTarget,
@@ -52,7 +63,50 @@ from autospire.rollouts.trajectory import (
 from autospire.training.critic_credit import CriticCreditStep
 
 
-def _frame(revision: str, *, commands: int, source: str | None = None, completed: bool | None = None) -> wire.RecipeSuccessor:
+def test_collect_recipes_reports_finished_attempts_across_lanes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    catalog = DefinitionCatalog("catalog", {}, {})
+    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    finished: list[str] = []
+    progress: list[tuple[int, str]] = []
+
+    async def load_catalog(self: RecipeCollector) -> DefinitionCatalog:
+        return catalog
+
+    async def collect() -> None:
+        release_slow_run = asyncio.Event()
+
+        async def capture(self: RecipeCollector, *, seed: str, **kwargs: object) -> _Attempt:
+            if seed == "SLOW":
+                await asyncio.wait_for(release_slow_run.wait(), timeout=2)
+            finished.append(seed)
+            if seed == "FAILED":
+                return _Attempt({"seed": seed, "failure": "failed"})
+            outcome = ArchiveOutcome("defeat", "run_ended_defeat")
+            return _Attempt({"seed": seed}, RecipeEpisode(seed, (), (), outcome, None, 0, "policy", catalog.id))
+
+        def on_run_finished(count: int) -> None:
+            progress.append((count, finished[-1]))
+            if count == 2:
+                release_slow_run.set()
+
+        monkeypatch.setattr(RecipeCollector, "load_catalog", load_catalog)
+        monkeypatch.setattr(RecipeCollector, "_capture_recipe", capture)
+        collector = RecipeCollector(EngineOptions(tmp_path, tmp_path / "dotnet"), concurrency=2)
+        result = await collector.collect_recipes(
+            tmp_path / "evaluation", ["SLOW", "FAILED", "LAST", "FAST"], vocabulary=vocabulary,
+            decision_budget=1, policy_id="policy", choose=_uniform_recipe, on_run_finished=on_run_finished,
+        )
+        assert progress == [(1, "FAILED"), (2, "FAST"), (3, "SLOW"), (4, "LAST")]
+        assert tuple(run.run_id if run is not None else None for run in result.episodes) == ("SLOW", None, "LAST", "FAST")
+        assert result.manifest["failed_episodes"] == 1
+
+    asyncio.run(collect())
+
+
+def _frame(
+    revision: str, *, commands: int, source: str | None = None, completed: bool | None = None,
+    combat: bool = False, victory: bool = False,
+) -> wire.RecipeSuccessor:
     proof = wire.RecipeContinuity(
         from_revision=source, to_revision=revision, pairs=[wire.EntityContinuation(before=0, after=0)],
     ) if source is not None else None
@@ -60,13 +114,134 @@ def _frame(revision: str, *, commands: int, source: str | None = None, completed
         recipes=wire.DecisionRecipes(
             revision=revision, vocabulary_id="VOCAB",
             entities=wire.RecipeRows(row_count=1, offsets_u32=pack("<II", 0, 1), indices_u32=pack("<I", 0)),
+            sections=[wire.RecipeSection(collection="combat", count=1)] if combat else [],
             routes=wire.RecipeRouteDomain(actions=[
                 wire.RecipeActionRoute(operation="choose", command_ordinal=i) for i in range(commands)
             ]),
         ),
         completed=completed, entity_continuity=proof,
-        victory=False if not commands else None, outcome_source="run_ended_defeat" if not commands else None,
+        victory=victory if not commands else None,
+        outcome_source=("run_ended_victory" if victory else "run_ended_defeat") if not commands else None,
     )
+
+
+@pytest.mark.parametrize("debug_validation", [False, True])
+def test_uniform_diagnostic_archives_a_terminal_forced_suffix_without_an_episode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, debug_validation: bool,
+) -> None:
+    options = EngineOptions(tmp_path, tmp_path / "dotnet")
+    runtime = RuntimeIdentity("a" * 64, ORIGINAL_GAME_SHA256, {"source": "isolated_default"}, {})
+    archive_bytes = b"native archive fixture"
+
+    async def load_catalog(collector: RecipeCollector) -> DefinitionCatalog:
+        collector._runtime = runtime
+        return DefinitionCatalog("b" * 64, {}, {})
+
+    class Session:
+        is_running = True
+        is_primed = False
+        can_reuse = True
+        critic_move_count = 0
+        ready: JSONObject = {"run_progress_scope": "per_run_v1"}
+        crystal_sha256 = None
+        vocabulary_id: str
+
+        def __init__(self) -> None:
+            self.runtime = self
+
+        def check_files(self) -> None:
+            pass
+
+        async def load_identity(self) -> RuntimeIdentity:
+            return runtime
+
+        async def publish_recipe_prefix(
+            self, decision: DecisionRecipes, route: int, picks: tuple[int, ...], target: int | None,
+        ) -> tuple[RecipeChoicePrefix, CommandTrace]:
+            assert (decision.revision, route, picks, target) == ("r0", 0, (), None)
+            return RecipeChoicePrefix((), (0, "submit")), CommandTrace("prefix", 2, "choice", 10, 2, 1, 0, None)
+
+        async def send_recipe_action(
+            self, revision: str, route: int, picks: tuple[int, ...] | None, *, max_steps: int | None,
+        ) -> EngineReply:
+            assert (revision, route, picks, max_steps) == ("r0", 0, (), 1)
+            successors = [_frame("r1", commands=1, source="r0"), _frame("r2", commands=0, source="r1", completed=True)]
+            for frame in successors:
+                assert frame.recipes is not None
+                frame.recipes.vocabulary_id = self.vocabulary_id
+            response = RecipeWireReply.read(wire.RecipeReply(
+                kind=wire.RecipeReply.Kind.ACTION_ADVANCE, start_revision="r1", stop="terminal",
+                successors=successors,
+            ))
+            return EngineReply(response, b"", CommandTrace("action", 3, "action_advance_result", 20, 4, 1, 0, None))
+
+        async def seal_public_archive(self) -> JSONObject:
+            return {"byte_count": len(archive_bytes), "frame_count": 2, "last_revision": "r2",
+                    "prefix_sha256": digest_bytes(archive_bytes), "write_ms": 3}
+
+    class Lease:
+        warm_start_failure = None
+
+        def __init__(self) -> None:
+            self.session = Session()
+
+        async def start_recipe_run(
+            self, seed: str, vocabulary: RecipeVocabulary, *, native_archive: Path, critic_inputs: bool,
+            target: RunTarget | None = None,
+        ) -> StartedRecipeRun:
+            assert not critic_inputs and target is None
+            native_archive.write_bytes(archive_bytes)
+            opening = _frame("r0", commands=1)
+            assert opening.recipes is not None
+            opening.recipes.vocabulary_id = self.session.vocabulary_id = vocabulary.message.vocabulary_id
+            opening.recipes.routes = wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(maximum=1, rows=[0]))
+            effective = EffectiveStart(seed, "CHARACTER.IRONCLAD", 0, options.act_pool, rng_mode=options.rng_mode,
+                                       rng_implementation=NATIVE_RNG_IMPLEMENTATION)
+            return StartedRecipeRun(
+                RecipeWireReply.read(wire.RecipeReply(successors=[opening])), b"",
+                CommandTrace("start_run", 1, "decision", 15, 3, 1, 0, None), effective, False,
+            )
+
+        async def release(self, *, reuse: bool) -> None:
+            pass
+
+    async def acquire(_pool: EnginePool) -> Lease:
+        return Lease()
+
+    monkeypatch.setattr(RecipeCollector, "load_catalog", load_catalog)
+    monkeypatch.setattr(EnginePool, "acquire", acquire)
+    with (
+        patch.object(RecipeStep, "__post_init__", autospec=True, side_effect=RecipeStep.__post_init__) as steps,
+        patch.object(RecipeTargets, "__post_init__", autospec=True, side_effect=RecipeTargets.__post_init__) as targets,
+        patch.object(_Ledger, "audit_behavior", autospec=True, side_effect=_Ledger.audit_behavior) as audit,
+        patch.object(recipe_collection, "RecipeEpisode", side_effect=AssertionError("Unexpected training episode")),
+    ):
+        result = asyncio.run(recipe_collection.collect_recipe_diagnostic(
+            options, output=tmp_path, seeds=("DIAGNOSTIC",), lanes=1, decision_budget=2, debug_validation=debug_validation,
+        ))
+        assert steps.call_count == targets.call_count == audit.call_count == int(debug_validation)
+
+    assert result["counts"] == {"substantive": 1, "trusted_successors": 2}
+    assert result["verified_training_eligible_runs"] == result["verified_training_eligible_decisions"] == 1
+    assert (tmp_path / "summary.json").read_bytes() == canonical_json(result) + b"\n"
+    rows = result["lanes"]
+    assert isinstance(rows, list) and len(rows) == 1
+    episodes = json_object(rows[0], "lane")["episodes"]
+    assert isinstance(episodes, list) and len(episodes) == 1
+    row = json_object(episodes[0], "episode")
+    assert row["stop"] == "terminal" and row["failure"] is None
+    assert row["last_verified_native_step"] == {"revision": 2, "native_revision": "r2"}
+    archive = json_object(row["native_archive"], "native archive")
+    assert archive["prefix_sha256"] == digest_bytes(archive_bytes) and archive["frame_count"] == 2
+    sidecar = (tmp_path / "lane-1-run-1.public.actions.json").read_bytes()
+    assert archive["actions_sha256"] == digest_bytes(sidecar)
+    assert json_object(load_json(sidecar), "behavior")["actions"] == [
+        {"before": "r0", "after": "r1", "sequence": 3, "automatic_index": None,
+         "route": 0, "selection": [], "behavior_logp": -log(2), "completed": None,
+         "choice_domains": [[0, "submit"]]},
+        {"before": "r1", "after": "r2", "sequence": 3, "automatic_index": 0,
+         "route": 0, "selection": None, "behavior_logp": None, "completed": True, "choice_domains": []},
+    ]
 
 
 @pytest.mark.parametrize("collect_critic_inputs", [False, True])
@@ -99,7 +274,8 @@ def test_recipe_ledger_composes_forced_continuity_and_keeps_confirmed_prefix(col
         ledger.commit(ledger.current, fused.successors[-1], None, None, 5, 1)
 
 
-def test_critic_credit_uses_progress_before_each_sample_and_counts_forced_boundaries() -> None:
+@pytest.mark.parametrize("victory", [False, True])
+def test_critic_credit_uses_progress_before_each_sample_and_counts_forced_boundaries(victory: bool) -> None:
     vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
     first, = RecipeWireReply.read(wire.RecipeReply(successors=[_frame("start", commands=1)])).bind(vocabulary)
     ledger = _Ledger(first, archive=False, collect_critic_inputs=True)
@@ -117,10 +293,7 @@ def test_critic_credit_uses_progress_before_each_sample_and_counts_forced_bounda
     for i, (commands, combat, progress) in enumerate((
         (2, True, floor1), (2, True, zero), (1, False, boss1), (2, True, floor2), (0, False, boss2),
     )):
-        successor = _frame(f"r{i}", commands=commands)
-        assert successor.recipes is not None
-        if combat:
-            successor.recipes.sections = [wire.RecipeSection(collection="combat", count=1)]
+        successor = _frame(f"r{i}", commands=commands, combat=combat, victory=victory)
         successor.execution_progress = progress
         reply = RecipeWireReply.read(wire.RecipeReply(successors=[successor]))
         (after, proof), = reply.bind_with_continuity(vocabulary, ledger.current)
@@ -129,7 +302,40 @@ def test_critic_credit_uses_progress_before_each_sample_and_counts_forced_bounda
 
     assert [step.decision.revision for step in ledger.steps] == ["r0", "r1", "r3"]
     assert ledger.critic_credit == [
-        CriticCreditStep(1 / 191, True, 1), CriticCreditStep(1 / 191, True, 1), CriticCreditStep(13 / 191, True, 2),
+        CriticCreditStep(1 / 191, True, 1),
+        CriticCreditStep(1 / 191, True, 1, battle_survived=True),
+        CriticCreditStep(13 / 191, True, 2, battle_survived=victory),
+    ]
+
+
+@pytest.mark.parametrize(("starts_in_combat", "survived"), [(False, None), (True, True)])
+def test_critic_credit_keeps_battle_outcome_through_unsampled_fights(
+    starts_in_combat: bool, survived: bool | None,
+) -> None:
+    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="VOCAB"), 1)
+    opening, = RecipeWireReply.read(wire.RecipeReply(
+        successors=[_frame("r0", commands=2, combat=starts_in_combat)],
+    )).bind(vocabulary)
+    ledger = _Ledger(opening, archive=False, collect_critic_inputs=True)
+    successors = [
+        _frame("r1", commands=1, combat=True),
+        _frame("r2", commands=1, completed=True),
+        _frame("r3", commands=1, combat=True, completed=True),
+        _frame("r4", commands=0, completed=True),
+    ]
+    for successor in successors:
+        successor.execution_progress = wire.ExecutionProgress(change=Oneof(field="zero", value=wire.EmptyFact()))
+    reply = RecipeWireReply.read(wire.RecipeReply(
+        kind=wire.RecipeReply.Kind.ACTION_ADVANCE, start_revision="r1", stop="terminal", successors=successors,
+    ))
+    for i, ((after, proof), receipt) in enumerate(zip(
+        reply.bind_with_continuity(vocabulary, opening), reply.successors, strict=True,
+    )):
+        ledger.commit(after, receipt, proof, (1, None, -0.3) if i == 0 else None, 5, None if i == 0 else i - 1)
+
+    assert ledger.outcome == ArchiveOutcome("defeat", "run_ended_defeat")
+    assert ledger.critic_credit == [
+        CriticCreditStep(0.0, starts_in_combat, int(starts_in_combat), battle_survived=survived),
     ]
 
 
@@ -222,7 +428,7 @@ def test_recipe_collection_propagates_policy_resource_failure() -> None:
 def test_recipe_qualification_retains_partial_scores_in_original_slot_order() -> None:
     start = LiveArchiveIdentity(
         "planned-start", "a" * 64, "b" * 64, "TEST", "Ironclad", 0,
-        "legacy_default", "en", {"source": "isolated_default"}, policy_id="frozen",
+        "standard_unlocked", "en", {"source": "isolated_default"}, policy_id="frozen",
     )
     plan = GrpoGroupPlan.create(start, "c" * 64, group_size=3, policy_seed=17)
     outcome = ArchiveOutcome("defeat", "run_ended_defeat")
@@ -252,7 +458,7 @@ def test_recipe_replay_authenticates_the_summary_before_reading_vocabulary(tmp_p
     payload = canonical_json({"type": "recipe_collection_summary"})
     (tmp_path / "summary.json").write_bytes(payload + b"\n")
     with pytest.raises(NativePublicArchiveError, match="digest mismatch for summary.json"):
-        load_recipe_archive_vocabulary(tmp_path, digest_bytes(payload))
+        RecipeArchive.open(tmp_path, digest_bytes(payload))
 
 
 @pytest.mark.native_engine
@@ -299,9 +505,9 @@ def test_native_recipe_episode_and_cold_read_share_action_history_and_qualificat
             ("combat", 1) in step.decision.sections for step in episode.steps
         ]
         digest = digest_bytes((tmp_path / "summary.json").read_bytes())
-        vocab = load_recipe_archive_vocabulary(tmp_path, digest)
-        assert vocab.message.vocabulary_id == vocabulary.message.vocabulary_id
-        restored = load_recipe_episode(tmp_path, digest, episode.run_id, vocab)
+        archive = RecipeArchive.open(tmp_path, digest)
+        assert archive.vocabulary.message.vocabulary_id == vocabulary.message.vocabulary_id
+        restored = archive.read_prefix(episode.run_id).episode()
         assert restored.critic_inputs is None
         assert restored.critic_move_vocabulary_id is None
         assert restored.critic_move_count == 0
@@ -317,7 +523,7 @@ def test_native_recipe_episode_and_cold_read_share_action_history_and_qualificat
         with evidence.open("ab") as stream:
             stream.write(b" ")
         with pytest.raises(NativePublicArchiveError, match="digest mismatch"):
-            load_recipe_episode(tmp_path, digest, episode.run_id, vocab)
+            archive.read_prefix(episode.run_id)
 
         # Simulate a producer recording a different legal action and authenticating that sidecar.
         # Only the independently sealed native packet still binds the actual submission.
@@ -350,7 +556,7 @@ def test_native_recipe_episode_and_cold_read_share_action_history_and_qualificat
             payload = canonical_json(manifest) + b"\n"
             manifest_file.write_bytes(payload)
             with pytest.raises(NativePublicArchiveError, match=error):
-                load_recipe_episode(tmp_path, digest_bytes(payload), episode.run_id, vocab)
+                RecipeArchive.open(tmp_path, digest_bytes(payload)).read_prefix(episode.run_id)
             target.update(original)
 
     asyncio.run(run())
@@ -446,9 +652,54 @@ def test_native_recipe_round_retries_same_frozen_slot_after_policy_failure(tmp_p
 
 @pytest.mark.native_engine
 @pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
-def test_native_recipe_budget_prefix_and_distinct_concurrent_seeds(tmp_path: Path) -> None:
-    from autospire.rollouts.recipe_replay import load_recipe_prefix
+def test_native_collector_switches_openings_and_replays_the_frozen_group_target(tmp_path: Path) -> None:
+    async def choose(
+        run_id: str, decision: DecisionRecipes, steps: Sequence[RecipeStep], seed: int,
+        publish_prefix: RecipePrefixPublisher,
+    ) -> RecipeSample:
+        assert decision.routes is not None
+        for route in decision.routes.actions:
+            if route.operation == "end_turn":
+                return route.command_ordinal, None, 0.0
+        return await _uniform_recipe(run_id, decision, steps, seed, publish_prefix)
 
+    async def run() -> None:
+        options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
+        async with RecipeCollector(options, 1) as collector:
+            catalog = await collector.load_catalog()
+            vocabulary = RecipeVocabulary.from_entities(EntityVocabulary.from_catalog(catalog.record, catalog.id),
+                                                         catalog.canonical_card_parameters)
+            seed = "RECIPE-MIXED-TARGET"
+            policy_id = "mixed-target"
+            plan = await collector.prepare_grpo(seed, 2, policy_id=policy_id, target=RunTarget("CHARACTER.SILENT", 3))
+            assert (plan.start.character, plan.start.ascension) == ("CHARACTER.SILENT", 3)
+            capture = await collector.collect_recipes(
+                tmp_path / "capture", [seed], vocabulary=vocabulary, choose=choose, policy_id=policy_id,
+                decision_budget=128, native_archive=True, target=RunTarget("CHARACTER.DEFECT", 7),
+            )
+            lanes = capture.manifest["lanes"]
+            assert isinstance(lanes, list)
+            episodes = json_object(lanes[0], "lane")["episodes"]
+            assert isinstance(episodes, list)
+            start = json_object(json_object(episodes[0], "episode")["start"], "start")
+            assert (start["character"], start["ascension"]) == ("CHARACTER.DEFECT", 7)
+            group, = await collector.collect_recipe_round(
+                [(tmp_path / "group", plan)], vocabulary=vocabulary, choose=choose, policy_id=policy_id,
+                decision_budget=128,
+            )
+            assert group.scores is not None, group.manifest
+            rows = group.manifest["lanes"]
+            assert isinstance(rows, list) and len(rows) == 2
+            for item in rows:
+                row = json_object(item, "slot")
+                assert row["start_id"] == plan.start_id and row["reuse_started"] is True and row["stop"] == "terminal", row
+
+    asyncio.run(run())
+
+
+@pytest.mark.native_engine
+@pytest.mark.skipif(os.getenv("AUTOSPIRE_NATIVE_TESTS") != "1", reason="requires the local C# game runtime")
+def test_native_recipe_budget_prefix_and_distinct_concurrent_seeds(tmp_path: Path) -> None:
     async def run() -> None:
         options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
         seeds = ("RECIPE-PREFIX-A", "RECIPE-PREFIX-B")
@@ -463,6 +714,7 @@ def test_native_recipe_budget_prefix_and_distinct_concurrent_seeds(tmp_path: Pat
         assert result.episodes == (None, None)
         assert result.manifest["failed_episodes"] == 0
         digest = digest_bytes((tmp_path / "summary.json").read_bytes())
+        archive = RecipeArchive.open(tmp_path, digest)
         lanes = result.manifest["lanes"]
         assert isinstance(lanes, list) and len(lanes) == 2
         for lane, seed in zip(lanes, seeds, strict=True):
@@ -471,7 +723,7 @@ def test_native_recipe_budget_prefix_and_distinct_concurrent_seeds(tmp_path: Pat
             row = json_object(episodes[0], "episode")
             assert row["seed"] == seed and row["stop"] == "budget"
             assert isinstance(row["run_id"], str)
-            prefix = load_recipe_prefix(tmp_path, digest, row["run_id"], vocabulary)
+            prefix = archive.read_prefix(row["run_id"])
             assert prefix.stop == "budget" and prefix.trusted_successors == 1 and prefix.outcome is None
             with pytest.raises(NativePublicArchiveError, match="verified terminal"):
                 prefix.episode()
@@ -484,8 +736,6 @@ def test_native_recipe_budget_prefix_and_distinct_concurrent_seeds(tmp_path: Pat
 def test_native_recipe_archive_recovers_only_acknowledged_packets_after_ipc_loss(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from autospire.rollouts.recipe_replay import load_recipe_prefix
-
     async def run() -> None:
         options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
         interrupted_at = ""
@@ -539,7 +789,7 @@ def test_native_recipe_archive_recovers_only_acknowledged_packets_after_ipc_loss
         assert binding["byte_count"] == path.stat().st_size - 1
         digest = digest_bytes((tmp_path / "summary.json").read_bytes())
         assert isinstance(row["run_id"], str)
-        prefix = load_recipe_prefix(tmp_path, digest, row["run_id"], vocabulary)
+        prefix = RecipeArchive.open(tmp_path, digest).read_prefix(row["run_id"])
         assert prefix.trusted_successors > 0 and prefix.current.revision == interrupted_at and prefix.steps
         assert prefix.stop == "interrupted" and prefix.outcome is None
         with pytest.raises(NativePublicArchiveError, match="verified terminal"):

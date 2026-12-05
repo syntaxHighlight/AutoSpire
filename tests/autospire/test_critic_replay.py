@@ -15,12 +15,13 @@ from autospire.critic_inputs import (
     CriticInputs,
     CriticUnknownRooms,
 )
+from autospire.engine import ORIGINAL_GAME_SHA256
 from autospire.identity import canonical_json, content_id, digest_bytes
-from autospire.json_types import JSONObject, JSONValue
+from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.publication import Publication
 from autospire.rollouts.critic_replay import read_critic_replay, write_critic_replay
-from autospire.rollouts.recipe_replay import load_recipe_group
-from autospire.rollouts.trajectory import OBSERVATION_WIRE, ORIGINAL_GAME_SHA256
+from autospire.rollouts.recipe_replay import RecipeArchive
+from autospire.rollouts.trajectory import OBSERVATION_WIRE
 from autospire.training.critic_credit import CriticCreditStep
 
 _MOVE_ID = "a" * 64
@@ -40,11 +41,15 @@ def _packet(message: wire.PublicReply) -> bytes:
 
 @pytest.fixture
 def archive(tmp_path: Path) -> str:
+    return _write_archive(tmp_path, catalog_id="catalog", policy_id="policy")
+
+
+def _write_archive(tmp_path: Path, *, catalog_id: str, policy_id: str) -> str:
     vocabulary = wire.RecipeVocabulary(vocabulary_id="VOCAB", definitions=["CARD", "ENCOUNTER"]).to_binary()
     (tmp_path / "recipe-vocabulary.pb").write_bytes(vocabulary)
     native = wire.RunStart(
-        character="CHARACTER.IRONCLAD", ascension=0, seed="REPLAY", act_pool="default",
-        rng_mode="native", rng_implementation="native_v1",
+        character="CHARACTER.IRONCLAD", ascension=0, seed="REPLAY", act_pool="standard_unlocked",
+        rng_mode="exact", rng_implementation="native_v1",
     )
     start: JSONObject = {
         "engine": "engine", "game": ORIGINAL_GAME_SHA256, "locale": "en", "seed": native.seed,
@@ -53,7 +58,7 @@ def archive(tmp_path: Path) -> str:
     }
     start_id = content_id("cli_start", start)
     publication_id = digest_bytes(canonical_json([
-        "engine", ORIGINAL_GAME_SHA256, OBSERVATION_WIRE, "en", "default", "catalog", None,
+        "engine", ORIGINAL_GAME_SHA256, OBSERVATION_WIRE, "en", native.act_pool, catalog_id, None,
     ]))
     frames: list[bytes] = []
     actions: list[JSONValue] = []
@@ -119,7 +124,7 @@ def archive(tmp_path: Path) -> str:
         base = f"lane-{index}-run-1.public"
         (tmp_path / (base + ".pb")).write_bytes(public_archive)
         behavior = canonical_json({
-            "type": "recipe_behavior", "run_id": run_id, "policy_id": "policy", "catalog_id": "catalog",
+            "type": "recipe_behavior", "run_id": run_id, "policy_id": policy_id, "catalog_id": catalog_id,
             "start_id": start_id, "publication_id": publication_id, "native_archive_sha256": public_digest,
             "vocabulary_id": "VOCAB", "initial_revision": "first", "actions": actions,
         })
@@ -136,16 +141,133 @@ def archive(tmp_path: Path) -> str:
     manifest = canonical_json({
         "type": "recipe_collection_summary", "vocabulary_id": "VOCAB",
         "recipe_vocabulary": {"file": "recipe-vocabulary.pb", "sha256": digest_bytes(vocabulary)},
-        "catalog": {"id": "catalog"}, "model": {"policy_id": "policy"},
-        "rng_mode": "native", "rng_implementation": "native_v1", "lanes": [{"episodes": rows}],
+        "catalog": {"id": catalog_id}, "model": {"policy_id": policy_id},
+        "rng_mode": native.rng_mode, "rng_implementation": native.rng_implementation, "lanes": [{"episodes": rows}],
     })
     (tmp_path / "summary.json").write_bytes(manifest)
     return digest_bytes(manifest)
 
 
+@pytest.mark.metal
+@pytest.mark.parametrize("mismatch", [None, "catalog", "policy"])
+def test_fixed_replay_validates_identity_before_preparing_settled_steps_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch: str | None,
+) -> None:
+    from mlx.utils import tree_flatten
+
+    from autospire.config import CriticConfig, ModelConfig, TrainingConfig, read_config
+    from autospire.mlx_model.recipe_policy import RecipePolicy
+    from autospire.mlx_model.recipe_runtime import recipe_policy
+    from autospire.mlx_model.recipe_steps import PreparedRecipeDecision, RecipeStep
+    from autospire.mlx_model.scene_layout import SceneEncoding, SceneLayout
+    from autospire.recipes import DecisionRecipes
+    from autospire.training._support import _training_optimizer_state
+    from autospire.training.checkpoint import save_checkpoint
+    from autospire.training.optimizing import make_optimizer
+    from autospire.training import replay as training
+
+    fields = read_config(Path(__file__).with_name("fixtures") / "rloo.json")
+    fields["mlxCacheLimitMiB"] = None
+    configuration = TrainingConfig.from_json(fields)
+    model_config = ModelConfig(16, 2, 2, 1, "A | A", critic=CriticConfig(layers=0, readout_hidden_width=24))
+    model = recipe_policy(4096 + 3 + 2, model_config, critic_move_count=2)
+    optimizer = make_optimizer(model, configuration.optimizer_configuration())
+    catalog_id = "b" * 64
+    checkpoint = save_checkpoint(
+        tmp_path / "checkpoints", 0, experiment_id=configuration.experiment_id(model_config),
+        model_configuration=model_config.to_json(), catalog_id=catalog_id,
+        vocabulary={
+            "definitionCatalogID": catalog_id, "recipeVocabularyID": "VOCAB",
+            "criticMoveVocabularyID": _MOVE_ID, "criticMoveCount": 2,
+        },
+        optimizer_configuration=configuration.optimizer_configuration(),
+        weights=dict(tree_flatten(model.parameters())), optimizer_state=_training_optimizer_state(model, optimizer),
+    )
+    public = tmp_path / "recording" / "public"
+    public.mkdir(parents=True)
+    digest = _write_archive(
+        public,
+        catalog_id="wrong-catalog" if mismatch == "catalog" else catalog_id,
+        policy_id="wrong-policy" if mismatch == "policy" else checkpoint.policy_id,
+    )
+    private_digest = _sidecar(public.parent / "critic-inputs.json", [
+        wire.CriticInputs(revision="first"), wire.CriticInputs(revision="second"),
+    ])
+    (public.parent / "recording.json").write_bytes(canonical_json({
+        "type": "rloo_recording", "checkpoint_id": training._recording_checkpoint_id(checkpoint),
+        "training_configuration": {**fields, "trainingSeed": str(fields["trainingSeed"])},
+        "public_manifest_sha256": digest, "critic_sha256": private_digest, "run_ids": list(_RUNS),
+    }))
+
+    reports: list[JSONValue] = []
+    if mismatch is not None:
+        monkeypatch.setattr(training, "recipe_policy", lambda *args, **kwargs: pytest.fail("prepared a mismatched archive"))
+        error = "checkpoint's native catalog" if mismatch == "catalog" else "selected frozen policy"
+        with pytest.raises(ValueError, match=error):
+            training.replay_rloo(checkpoint.directory, public.parent, emit=reports.append)
+        return
+
+    constructed: list[RecipeStep] = []
+    prepared: list[PreparedRecipeDecision] = []
+    post_init = RecipeStep.__post_init__
+    prepare_decision = RecipePolicy.prepare_decision
+
+    def observe(step: RecipeStep) -> None:
+        post_init(step)
+        constructed.append(step)
+
+    def observe_preparation(
+        policy: RecipePolicy, decision: DecisionRecipes, *,
+        layout: SceneLayout | None = None, encoding: SceneEncoding | None = None,
+    ) -> PreparedRecipeDecision:
+        item = prepare_decision(policy, decision, layout=layout, encoding=encoding)
+        prepared.append(item)
+        return item
+
+    monkeypatch.setattr(RecipeStep, "__post_init__", observe)
+    monkeypatch.setattr(RecipePolicy, "prepare_decision", observe_preparation)
+    training.replay_rloo(checkpoint.directory, public.parent, emit=reports.append)
+    profile, update = reports
+    assert isinstance(profile, dict) and profile["type"] == "rloo_profile_input"
+    assert profile["episode_steps"] == [2, 2]
+    assert isinstance(update, dict) and update["type"] == "rloo_update_profile"
+    assert json_object(update["metrics"], "update metrics")["didUpdate"] is True
+    assert [step.decision.revision for step in constructed] == ["first", "second", "first", "second"]
+    for step, item in zip(constructed, prepared, strict=True):
+        assert step.prepared is item and item.decision is step.decision
+        assert item.scene is step.scene and item.encoding is step.encoding
+
+
+def test_reopened_recipe_archive_authenticates_behavior_and_native_witness(tmp_path: Path, archive: str) -> None:
+    reader = RecipeArchive.open(tmp_path, archive)
+    evidence_file = tmp_path / "lane-1-run-1.public.actions.json"
+    evidence = json_object(load_json(evidence_file.read_bytes()), "recipe behavior")
+    actions = evidence["actions"]
+    assert isinstance(actions, list)
+    json_object(actions[0], "action")["route"] = 0
+    changed_evidence = canonical_json(evidence)
+    evidence_file.write_bytes(changed_evidence)
+    with pytest.raises(ValueError, match="digest mismatch"):
+        reader.read_prefix(_RUNS[0])
+
+    manifest_file = tmp_path / "summary.json"
+    manifest = json_object(load_json(manifest_file.read_bytes()), "recipe manifest")
+    lanes = manifest["lanes"]
+    assert isinstance(lanes, list)
+    episodes = json_object(lanes[0], "archive lane")["episodes"]
+    assert isinstance(episodes, list)
+    binding = json_object(json_object(episodes[0], "archive episode")["native_archive"], "archive binding")
+    binding["actions_sha256"] = digest_bytes(changed_evidence)
+    changed_manifest = canonical_json(manifest)
+    manifest_file.write_bytes(changed_manifest)
+    with pytest.raises(ValueError, match="action accepted by the native engine"):
+        RecipeArchive.open(tmp_path, digest_bytes(changed_manifest)).read_prefix(_RUNS[0])
+
+
 def test_private_critic_round_trip_matches_settled_steps_and_rebuilds_credit(tmp_path: Path, archive: str) -> None:
-    vocabulary, public = load_recipe_group(tmp_path, archive, _RUNS)
-    assert vocabulary.message.vocabulary_id == "VOCAB"
+    reader = RecipeArchive.open(tmp_path, archive)
+    public = reader.read_group(_RUNS)
+    assert reader.vocabulary.message.vocabulary_id == "VOCAB"
     assert all(episode.critic_inputs is None and episode.critic_credit is None for episode in public)
     assert [step.decision.revision for step in public[0].steps] == ["first", "second"]
     inputs = (
@@ -163,12 +285,15 @@ def test_private_critic_round_trip_matches_settled_steps_and_rebuilds_credit(tmp
     with pytest.raises(FileExistsError):
         write_critic_replay(private, episodes, move_vocabulary_id=_MOVE_ID, move_count=2)
     replay = read_critic_replay(private, digest, move_vocabulary_id=_MOVE_ID, move_count=2)
-    _, restored = load_recipe_group(tmp_path, archive, _RUNS[::-1], critic=replay)
+    restored = reader.read_group(_RUNS[::-1], critic=replay)
     assert [episode.run_id for episode in restored] == list(_RUNS[::-1])
     for episode in restored:
         assert episode.behavior_logps == (-0.3, -0.3)
         assert episode.critic_move_vocabulary_id == _MOVE_ID and episode.critic_move_count == 2
-        assert episode.critic_credit == (CriticCreditStep(0.0, True, 1), CriticCreditStep(1 / 191, True, 1))
+        assert episode.critic_credit == (
+            CriticCreditStep(0.0, True, 1),
+            CriticCreditStep(1 / 191, True, 1, battle_survived=False),
+        )
         assert episode.critic_inputs is not None
         first, second = episode.critic_inputs
         assert first is not None and first.revision == "first" and first.normal_definition_index == 4098
@@ -204,7 +329,7 @@ def test_private_replay_rejects_misaligned_revisions(
     digest = _sidecar(private, [wire.CriticInputs(revision=revision) for revision in revisions])
     with pytest.raises(ValueError, match=error):
         replay = read_critic_replay(private, digest, move_vocabulary_id=_MOVE_ID, move_count=2)
-        load_recipe_group(tmp_path, archive, _RUNS, critic=replay)
+        RecipeArchive.open(tmp_path, archive).read_group(_RUNS, critic=replay)
 
 
 def test_private_replay_validates_digest_vocabulary_and_bound_rows(tmp_path: Path, archive: str) -> None:
@@ -222,7 +347,8 @@ def test_private_replay_validates_digest_vocabulary_and_bound_rows(tmp_path: Pat
     with pytest.raises(ValueError, match="vocabulary mismatch"):
         read_critic_replay(private, digest, move_vocabulary_id="b" * 64, move_count=2)
     replay = read_critic_replay(private, digest, move_vocabulary_id=_MOVE_ID, move_count=2)
+    reader = RecipeArchive.open(tmp_path, archive)
     with pytest.raises(ValueError, match="exactly the selected archive runs"):
-        load_recipe_group(tmp_path, archive, (_RUNS[0], "absent"), critic=replay)
+        reader.read_group((_RUNS[0], "absent"), critic=replay)
     with pytest.raises(ValueError, match="enemies rows"):
-        load_recipe_group(tmp_path, archive, _RUNS, critic=replay)
+        reader.read_group(_RUNS, critic=replay)

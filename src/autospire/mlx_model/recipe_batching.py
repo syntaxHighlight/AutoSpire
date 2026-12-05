@@ -28,6 +28,13 @@ class RecipeDecisionWork:
     successor_pairs: int = 0
     public_rows: int = 0
     successor_readout_rows: int = 0
+    scene_pool_count: int = 0
+    scene_pool_keys: int = 0
+    teacher_rows: int = 0
+    teacher_auxiliary_rows: int = 0
+    teacher_pool_count: int = 0
+    teacher_pool_keys: int = 0
+    root_score_bytes: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,7 +48,7 @@ class RecipeTrainingMemory:
     scene_compute_bytes: int
     history_slots: int
     history_layers: int
-    history_hidden: int
+    history_pool_pads_keys: bool
     successor_layers: int = 0
     critic_width: int = 0
     critic_heads: int = 0
@@ -57,34 +64,49 @@ class RecipeTrainingMemory:
         return 8 * episodes * (longest + 1) * self.history_slots * self.width
 
     def history_peak(
-        self, episodes: int, longest: int, rows: int, steps: int, pool_length: int,
+        self, episodes: int, longest: int, rows: int, steps: int, pool_length: int, *, pool_rows: int,
     ) -> tuple[int, int]:
-        cells = episodes * longest
+        scan_batches = episodes * self.history_slots if longest else 0
+        scan_cells = scan_batches * longest
         resident = self.history_resident_bytes(episodes, longest)
-        # History gathers one padded FP32 batch and pools it before padding the
-        # temporal prefixes. Its gather adjoint accumulates into the shared rows.
-        padded_pool = pool_length * steps
-        # The per-record allowance includes query-side work up to the padded key
-        # length. Extra queries add four FP32 buffers in each of forward and backward:
-        # projected queries, attended values, output projection and pooled values.
-        extra_pool_queries = max(0, self.history_slots - pool_length) * steps
+        padded_pool = pool_length * steps if self.history_pool_pads_keys else 0
+        pool_queries = steps * self.history_slots
         history_width = self.history_width or self.width
         history_heads = self.history_heads or self.heads
         embedding_width = max(self.width, self.embedding_width or self.width)
+        # Assemble and project valid records once. Budget packed records, K/V
+        # projections and their adjoints, then the MLX fallback's padded K/V,
+        # indices, mask and attention workspace.
         scratch = (48 * embedding_width * rows
-                   + padded_pool * (48 * history_width + 16 * history_heads * self.history_slots + 4)
-                   + 32 * history_width * extra_pool_queries
-                   + steps * 24 * self.history_hidden
-                   + self.history_layers * cells * (64 * history_width + 8 * history_heads))
+                   + pool_rows * (16 * self.width + 16 * history_width + 4)
+                   + padded_pool * (16 * history_width + 16 * history_heads * self.history_slots + 5)
+                   + pool_queries * (32 * history_width + 4 * history_heads))
+        # Each slot has an independent scan over the cohort's padded time axis.
+        # Budget FP32 layer activations and adjoints, the byte masks and their
+        # adjoints, and the initial carry and its adjoint per episode and slot.
+        scratch += self.history_layers * (scan_cells * (64 * history_width + 4)
+                                          + scan_batches * 8 * history_width)
+        # The scan and the scene use different axis orders. Allow a dense
+        # history-width buffer and adjoint when materializing the layout change.
+        scratch += 8 * scan_cells * history_width
+        # History backward rebuilds the valid readouts and contracts them with the
+        # saved cotangents. The rebuilt buffers overlap the resident pair.
+        scratch += 8 * (steps + episodes) * self.history_slots * self.width
         if history_width != self.width:
-            scratch += 8 * padded_pool * self.width
+            # The shared readout projects to scene width after packing the
+            # valid history positions.
+            scratch += 8 * steps * self.history_slots * (history_width + self.width)
         peak = self.active_bytes + 4 * self.gradient_bytes + resident + scratch
-        return peak, 2 * cells + padded_pool // 32
+        attention_keys = padded_pool if self.history_pool_pads_keys else pool_rows
+        work = 2 * self.history_layers * scan_cells + attention_keys * self.history_slots // 32
+        return peak, work
 
     def scene(
         self, stop: int, rows: int, pairs: int, auxiliary_rows: int, resident_bytes: int, *,
         critic_count: int = 0, critic_tokens: int = 0, successor_rows: int = 0, successor_pairs: int = 0,
         successor_readout: tuple[int, int, int] = (0, 0, 0), dispatch_cost: int = _SCENE_DISPATCH_COST,
+        scene_pool: tuple[int, int] = (0, 0), teacher_rows: int = 0, teacher_auxiliary: int = 0,
+        teacher_pool: tuple[int, int] = (0, 0), root_score_bytes: int = 0,
     ) -> BatchCandidate:
         capacity = scene_capacity(rows)
         successor_capacity = scene_capacity(successor_rows)
@@ -93,6 +115,7 @@ class RecipeTrainingMemory:
         row_bytes = 44 * self.width + self.scene_compute_bytes * (14 * self.width + 10 * self.scene_hidden)
         workspace = (capacity * self.scene_layers + successor_capacity * self.successor_layers) * row_bytes
         workspace += (pairs + successor_pairs) * 8 * self.heads + auxiliary_rows * 32 * self.width
+        workspace += root_score_bytes
         scenes, max_keys, max_queries = successor_readout
         # Readout SDPA gathers a rectangle of full K/V and sparse Q, all in FP32.
         # Include its adjoints and the native fallback's attention matrix.
@@ -107,12 +130,23 @@ class RecipeTrainingMemory:
         )
         excess_embedding = max(0, (self.embedding_width or self.width) - self.width)
         workspace += 16 * (rows + auxiliary_rows) * excess_embedding
+        # Pile attention takes two queries per independent pile and pads K/V
+        # to the longest populated pile in this package.
+        count, keys = scene_pool
+        workspace += count * (keys * (32 * self.width + 32 * self.heads) + 128 * self.width)
+        count, keys = teacher_pool
+        workspace += count * (keys * (16 * self.width + 8 * self.heads) + 64 * self.width)
+        # The EMA scene encoder builds local rows and pools, without storing
+        # a scene Transformer residual or a teacher backward pass.
+        workspace += (teacher_rows * (16 * self.width + 4 * excess_embedding)
+                      + teacher_auxiliary * 24 * self.width)
         if critic_count:
             workspace += self._critic_workspace(critic_count, critic_tokens)
         # The dispatch weight was tuned on fixed M4 Pro replays. Keep the
         # convex penalty for working sets whose marginal throughput falls.
         cost = (_SCENE_COST_SCALE * (dispatch_cost + capacity + successor_capacity)
-                + rows * rows + successor_rows * successor_rows + (pairs + successor_pairs) * 8)
+                + rows * rows + successor_rows * successor_rows + (pairs + successor_pairs) * 8
+                + _SCENE_COST_SCALE * (teacher_rows + scene_pool[0] * scene_pool[1] + count * keys))
         return BatchCandidate(stop, self._device_peak(workspace, resident_bytes), cost)
 
     def _device_peak(self, workspace: int, resident_bytes: int) -> int:
@@ -139,13 +173,22 @@ class RecipeTrainingMemory:
         def candidates(start: int) -> Iterator[BatchCandidate]:
             rows = pairs = auxiliary = split_rows = critic_count = critic_tokens = successor_rows = successor_pairs = 0
             successor_count = max_successor_keys = max_successor_queries = 0
+            pool_count = pool_keys = teacher_rows = teacher_auxiliary = teacher_pool_count = teacher_pool_keys = 0
+            root_score_bytes = 0
             for index in range(start, len(shapes)):
                 shape = shapes[index]
                 rows += shape.scene_rows
                 pairs += shape.scene_pairs
                 auxiliary += shape.scene_auxiliary_rows
+                root_score_bytes += shape.root_score_bytes
                 successor_rows += shape.successor_rows
                 successor_pairs += shape.successor_pairs
+                pool_count += shape.scene_pool_count
+                pool_keys = max(pool_keys, shape.scene_pool_keys)
+                teacher_rows += shape.teacher_rows
+                teacher_auxiliary += shape.teacher_auxiliary_rows
+                teacher_pool_count += shape.teacher_pool_count
+                teacher_pool_keys = max(teacher_pool_keys, shape.teacher_pool_keys)
                 if shape.successor_readout_rows:
                     successor_count += 1
                     max_successor_keys = max(max_successor_keys, shape.successor_rows)
@@ -166,7 +209,9 @@ class RecipeTrainingMemory:
                                        critic_count=critic_count, critic_tokens=critic_tokens,
                                        successor_rows=successor_rows, successor_pairs=successor_pairs,
                                        successor_readout=(successor_count, max_successor_keys, max_successor_queries),
-                                       dispatch_cost=dispatch)
+                                       scene_pool=(pool_count, pool_keys), teacher_rows=teacher_rows,
+                                       teacher_auxiliary=teacher_auxiliary, teacher_pool=(teacher_pool_count, teacher_pool_keys),
+                                       dispatch_cost=dispatch, root_score_bytes=root_score_bytes)
                 if candidate.peak_bytes > budget_bytes:
                     break
                 yield candidate

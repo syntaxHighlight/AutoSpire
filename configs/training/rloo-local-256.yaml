@@ -6,7 +6,6 @@ rolloutConcurrency: 24
 rolloutBatchSize: 12
 rolloutBatchWaitMilliseconds: 4
 rolloutBatchWorkLimit: 65536
-onlineMaximumInFlight: 48
 adaptiveRollout: null
 mlxCacheLimitMiB: 1024
 trainingSeed: 2026112351
@@ -18,13 +17,9 @@ engine:
   dotnet: ".local/runtime/dotnet/dotnet"
   character: Ironclad
   ascension: 0
-  actPool: legacy_default
+  actPool: standard_unlocked
   locale: en
   decisionBudget: 1500
   timeoutSeconds: 120
-evaluation:
-  everyRounds: 2
-  seeds: [RLOO-EVAL-01, RLOO-EVAL-02, RLOO-EVAL-03, RLOO-EVAL-04, RLOO-EVAL-05, RLOO-EVAL-06, RLOO-EVAL-07, RLOO-EVAL-08]
-profileDeviceMemory: false
 trainingMemoryBudgetMiB: 12288
 optimizer: muon

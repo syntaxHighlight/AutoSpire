@@ -1,17 +1,18 @@
 # 小规模 RLOO+Critic 示例。模型使用 ../models/scene-20m-mingru-critic.yaml。
 rounds: 4
-groupsPerRound: 16   # 每轮不同开局数
+groupsPerRound: 8   # 每轮不同开局数
 groupSize: 8        # 每个开局的计划局数，至少为 2
 trainingSeed: 20261121
 
 # 采样并发和设备预算。整轮梯度累积完成后执行一次更新。
-rolloutConcurrency: 64
+rolloutConcurrency: 32
 rolloutBatchWaitMilliseconds: 2
 rolloutBatchWorkLimit: 65536
 onlineMaximumInFlight: 16
+maxPolicyLag: 1  # 已提交优化器步数。0 按轮同步，正值允许一个采集批提前排队。
 adaptiveRollout: null
 mlxCacheLimitMiB: 2048
-trainingMemoryBudgetMiB: 12288  # 更新阶段的 MLX 活跃内存估算上限
+trainingMemoryBudgetMiB: 16384  # 更新阶段的 MLX 活跃内存估算上限
 behaviorLogProbabilityTolerance: 0.005  # debug-validation 的行为 logP 审计阈值
 # profileDeviceMemory: true       # 同步统计设备阶段耗时和峰值
 
@@ -35,6 +36,7 @@ weightDecay: 0.01
 
 # 后继监督、价值回归和固定的战斗内外信用分配。
 differenceWeight: 0.5
+sceneEncoderEmaDecay: 0.98
 # criticValueWeight: 0.5
 # criticValueReduction: perDecision   # perDecision 或 balancedByPhase
 # criticCreditWeight: 0.5             # 两个阶段共用的默认信用权重
@@ -49,10 +51,11 @@ engine:
   dotnet: ".local/runtime/dotnet/dotnet"
   character: Ironclad
   ascension: 0
-  actPool: legacy_default
+  actPool: standard_unlocked  # 全解锁，首幕按种子选择
   locale: en
   decisionBudget: 1500
   timeoutSeconds: 120
 evaluation:
-  everyRounds: 2
-  seeds: [EVAL01, EVAL02]
+  everyRounds: 32
+  # 每次评估使用同一批留出开局，便于逐种子比较。
+  seeds: {prefix: EVAL, count: 64}

@@ -18,6 +18,7 @@ from warnings import catch_warnings, filterwarnings
 
 from autospire.json_types import JSONObject, JSONValue
 from autospire.runtime import require_free_threaded_runtime
+from autospire.training._labels import character_label
 
 _PROJECT = "autospire"
 _EVENTS = ("rloo_started", "rloo_round_committed", "rloo_evaluation")
@@ -29,17 +30,21 @@ _OPTIONAL_CONFIG_FIELDS = (
     "critic_move_vocabulary_id", "critic_move_count", "critic_value_weight", "critic_credit_weight",
     "combat_lambda", "between_combat_lambda", "critic_warmup_rounds", "critic_value_reduction",
     "combat_credit_weight", "between_combat_credit_weight",
-    "learning_rate_schedule", "warmup_updates", "decay_updates", "min_learning_rate_ratio", "muon_learning_rate",
-    "max_grad_norm",
+    "learning_rate_schedule", "warmup_updates", "decay_updates", "min_learning_rate_ratio",
+    "max_grad_norm", "max_policy_lag", "rollout_characters",
 )
 _REMOTE_VARIABLES = (
     "TRACKIO_SPACE_ID", "TRACKIO_SERVER_URL", "TRACKIO_WEBHOOK_URL",
     "TRACKIO_BUCKET_ID", "TRACKIO_DATASET_ID", "TRACKIO_WRITE_TOKEN",
 )
 
+type _Metrics = dict[str, int | float]
+
 
 class _Run(Protocol):
-    def log(self, metrics: dict[str, int | float], *, step: int) -> None: ...
+    def log(self, metrics: _Metrics, *, step: int) -> None: ...
+
+    def log_system(self, metrics: _Metrics) -> None: ...
 
     def finish(self) -> None: ...
 
@@ -48,7 +53,7 @@ class TrainingTracking:
     def __init__(self) -> None:
         self._run: _Run | None = None
         self._writer: Thread | None = None
-        self._points: Queue[tuple[int, dict[str, int | float]]] = Queue(maxsize=32)
+        self._points: Queue[tuple[int, _Metrics, _Metrics]] = Queue(maxsize=32)
         self._failed = Event()
 
     def __enter__(self) -> Self:
@@ -83,8 +88,11 @@ class TrainingTracking:
                 self._writer = Thread(target=self._write, args=(self._run,), name="trackio-metrics", daemon=True)
                 self._writer.start()
             elif self._run is not None:
-                metrics = _round_metrics(event) if kind == "rloo_round_committed" else _evaluation_metrics(event)
-                self._points.put_nowait((cast(int, event["round"]), metrics))
+                if kind == "rloo_round_committed":
+                    metrics, system_metrics = _round_metrics(event)
+                else:
+                    metrics, system_metrics = _evaluation_metrics(event), {}
+                self._points.put_nowait((cast(int, event["round"]), metrics, system_metrics))
         except Full:
             self._failed.set()
             _report("local tracking queue is full. Further metrics are available in events.jsonl.")
@@ -99,8 +107,10 @@ class TrainingTracking:
             filterwarnings("default", module=r"trackio(\.|$)")
             try:
                 while True:
-                    step, metrics = self._points.get()
+                    step, metrics, system_metrics = self._points.get()
                     run.log(metrics, step=step)
+                    if system_metrics:
+                        run.log_system(system_metrics)
             except ShutDown:
                 return
             except (OSError, SQLiteError) as error:
@@ -142,14 +152,40 @@ def _report(message: str) -> None:
     print(f"Trackio: {message}", file=sys.stderr)
 
 
-def _scalars(event: dict[str, object], group: str, *keys: str) -> dict[str, int | float]:
+def _numeric_fields(event: dict[str, object], *keys: str) -> _Metrics:
     return {
-        f"{group}/{key}": value for key in keys
+        key: value for key in keys
         if type(value := event.get(key)) is int or (isinstance(value, float) and isfinite(value))
     }
 
 
-def _outcome_rates(metrics: dict[str, int | float], group: str, valid_key: str) -> None:
+def _scalars(event: dict[str, object], group: str, *keys: str) -> _Metrics:
+    return {f"{group}/{key}": value for key, value in _numeric_fields(event, *keys).items()}
+
+
+def _progress_charts(
+    event: dict[str, object], group: str, *, valid_key: str = "valid_runs", total_key: str = "planned_runs",
+) -> _Metrics:
+    series = ""
+    if isinstance(character := event.get("character"), str):
+        group = f"{group}/{character_label(character)}"
+        ascension = event.get("ascension")
+        if ascension is None:
+            ascension = event.get("target_ascension")
+        if ascension is not None:
+            series = f"A{ascension} "
+    labels = {
+        "mean_floors_reached": "平均层数", "max_floors_reached": "最高层数",
+        "wins": "通关局数", "act1_boss_wins": "首幕首领胜场", valid_key: "有效局数", total_key: "计划局数",
+    }
+    values = _numeric_fields(event, *labels)
+    metrics = {f"{group}/{series}{labels[key]}": value for key, value in values.items()}
+    if (valid := values.get(valid_key, 0)) > 0 and (wins := values.get("wins")) is not None:
+        metrics[f"{group}/{series}通关率"] = wins / valid
+    return metrics
+
+
+def _outcome_rates(metrics: _Metrics, group: str, valid_key: str) -> None:
     valid_runs = metrics.get(f"{group}/{valid_key}", 0)
     if valid_runs > 0 and (wins := metrics.get(f"{group}/wins")) is not None:
         metrics[f"{group}/win_rate"] = wins / valid_runs
@@ -158,7 +194,7 @@ def _outcome_rates(metrics: dict[str, int | float], group: str, valid_key: str) 
         metrics[f"{group}/act1_boss_win_rate"] = boss_wins / known_progress
 
 
-def _round_metrics(event: dict[str, object]) -> dict[str, int | float]:
+def _round_metrics(event: dict[str, object]) -> tuple[_Metrics, _Metrics]:
     summary = event["summary"]
     assert isinstance(summary, dict)
     metrics = (
@@ -166,22 +202,38 @@ def _round_metrics(event: dict[str, object]) -> dict[str, int | float]:
                  "mean_abs_advantage", "nonzero_advantage_fraction", "policy_active_decision_fraction",
                  "gradient_norm", "clip_scale", "learning_rate", "adamw_learning_rate",
                  "critic_value_loss", "critic_explained_variance", "critic_decisions",
-                 "critic_combat_value_loss", "critic_combat_explained_variance", "critic_combat_decisions",
+                 "critic_combat_value_loss", "critic_combat_survival_loss", "critic_combat_explained_variance", "critic_combat_decisions",
                  "critic_between_combat_value_loss", "critic_between_combat_explained_variance",
                  "critic_between_combat_decisions")
         | _scalars(summary, "rollout", "planned_runs", "valid_runs", "wins", "act1_boss_wins", "mean_progress",
                    "eligible_groups", "tied_groups", "min_valid_group_size")
-        | _scalars(summary, "system", "capture_seconds", "update_seconds")
-        | _scalars(event, "system", "committed_policy_decisions", "committed_policy_decisions_per_second",
-                   "round_wall_seconds", "checkpoint_wall_seconds", "round_peak_mlx_active_bytes",
-                   "peak_mlx_active_bytes", "mlx_active_bytes", "mlx_cache_bytes")
+        | _progress_charts(summary, "训练进度")
     )
     _outcome_rates(metrics, "rollout", "valid_runs")
-    return metrics
+    for opening in cast(list[dict[str, object]], summary.get("by_opening", [])):
+        metrics.update(_progress_charts(opening, "分角色训练"))
+    system_metrics = (
+        _scalars(summary, "system", "capture_seconds", "update_seconds")
+        | _scalars(event, "system", "committed_policy_decisions", "committed_policy_decisions_per_second",
+                   "round_wall_seconds", "commit_interval_seconds", "capture_update_overlap_seconds",
+                   "checkpoint_wall_seconds", "round_peak_mlx_active_bytes",
+                   "behavior_optimizer_updates", "optimizer_updates", "policy_lag",
+                   "peak_mlx_active_bytes", "mlx_active_bytes", "mlx_cache_bytes")
+    )
+    return metrics, system_metrics
 
 
-def _evaluation_metrics(event: dict[str, object]) -> dict[str, int | float]:
-    metrics = _scalars(event, "eval", "attempts", "verified_terminal_runs", "known_scores", "wins", "act1_boss_wins",
+def _evaluation_metrics(event: dict[str, object]) -> _Metrics:
+    group = "eval"
+    if (character := event.get("character")) is not None:
+        group = f"{group}/{character}"
+        ascension = event.get("ascension")
+        if ascension is None:
+            ascension = event.get("target_ascension")
+        if ascension is not None:
+            group = f"{group}/A{ascension}"
+    metrics = _scalars(event, group, "attempts", "verified_terminal_runs", "known_scores", "wins", "act1_boss_wins",
                        "mean_remaining_progress")
-    _outcome_rates(metrics, "eval", "verified_terminal_runs")
+    _outcome_rates(metrics, group, "verified_terminal_runs")
+    metrics.update(_progress_charts(event, "留出评估", valid_key="verified_terminal_runs", total_key="attempts"))
     return metrics

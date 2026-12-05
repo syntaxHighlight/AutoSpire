@@ -1,4 +1,5 @@
 from math import sqrt
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -7,7 +8,7 @@ from mlx import nn
 from mlx.optimizers import Adam, AdamW, MultiOptimizer
 from mlx.utils import tree_flatten, tree_map, tree_unflatten
 
-from autospire.config import MOONLIGHT_MUON_KIND
+from autospire.config import MOONLIGHT_MUON_KIND, TrainingConfig, read_config
 from autospire.json_types import JSONObject
 from autospire.training.optimizing import (
     MoonlightMuon,
@@ -23,6 +24,21 @@ class _Model(nn.Module):
         self.scene = nn.Module()
         self.scene.blocks = [nn.Linear(2, 2)]
         self.output = nn.Linear(2, 1)
+
+
+def _optimizer_settings(overrides: JSONObject) -> JSONObject:
+    fields = read_config(Path(__file__).with_name("fixtures") / "rloo.json")
+    return TrainingConfig.from_json({**fields, **overrides}).optimizer_configuration()
+
+
+@pytest.mark.metal
+@pytest.mark.parametrize("field", ["beta1", "beta2", "epsilon", "biasCorrection", "weightDecay", "momentum",
+                                  "nesterov", "nsSteps", "learningRateSchedule", "warmupUpdates", "minLearningRateRatio"])
+def test_optimizer_requires_values_from_the_canonical_configuration(field: str) -> None:
+    settings = _optimizer_settings({"optimizer": "muon", "learningRateSchedule": "linear", "decayUpdates": 3})
+    del settings[field]
+    with pytest.raises(ValueError, match=field):
+        make_optimizer(_Model(), settings)
 
 
 @pytest.mark.metal
@@ -78,7 +94,7 @@ def test_learning_rate_schedule_uses_completed_updates(
     schedule: str, settings: JSONObject, ratios: list[float],
 ) -> None:
     model = _Model()
-    config: JSONObject = {"kind": "adam", "learningRate": 0.1, "learningRateSchedule": schedule, **settings}
+    config = _optimizer_settings({"learningRate": 0.1, "learningRateSchedule": schedule, **settings})
     optimizer = make_optimizer(model, config)
     params = model.trainable_parameters()
     grads = tree_map(mx.ones_like, params)
@@ -133,7 +149,7 @@ def test_moonlight_resumes_shared_schedule_from_optimizer_state() -> None:
 @pytest.mark.metal
 def test_unconfigured_scheduler_preserves_default_adam_update() -> None:
     model = _Model()
-    optimizer = make_optimizer(model, {"kind": "adam", "learningRate": 0.001})
+    optimizer = make_optimizer(model, _optimizer_settings({"learningRate": 0.001}))
     reference = Adam(0.001)
     params = model.trainable_parameters()
     grads = tree_map(mx.ones_like, params)

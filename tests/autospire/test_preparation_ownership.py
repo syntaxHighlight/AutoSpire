@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from math import inf
 from pathlib import Path
 from struct import pack
-from threading import Event
+from threading import Event, get_ident
 
 import mlx.core as mx
 import pytest
@@ -16,11 +16,18 @@ import pytest
 from autospire import public_decision_pb as wire
 from autospire.config import CriticConfig, ModelConfig, read_config, real
 from autospire.critic_inputs import CriticInputs
-from autospire.engine.catalog import DefinitionCatalog, RuntimeIdentity
+from autospire.engine.catalog import DefinitionCatalog
 from autospire.engine.session import RecipeChoicePrefix
 from autospire.json_types import JSONObject, JSONValue, json_object
 from autospire.mlx_model.history import CausalCache
-from autospire.mlx_model.recipe_policy import RecipePolicy, RecipePrefixRequest
+from autospire.mlx_model.layers import compiled_activations
+from autospire.mlx_model.recipe_batching import RecipeTrainingMemory
+from autospire.mlx_model.recipe_policy import (
+    RecipePolicy,
+    RecipePolicyDecision,
+    RecipePolicySample,
+    RecipePrefixRequest,
+)
 from autospire.mlx_model.recipe_runtime import RecipeActor, recipe_policy
 from autospire.mlx_model.recipe_steps import (
     RecipeChoiceToken,
@@ -41,6 +48,7 @@ from autospire.rollouts.recipe_collection import (
     RecipeCollector,
     RecipeEpisode,
     RecipeGroupResult,
+    _Attempt,
 )
 from autospire.rollouts.trajectory import (
     ArchiveOutcome,
@@ -217,24 +225,36 @@ def test_recipe_actor_batches_choice_lanes_while_native_publication_waits(monkey
 
 @pytest.mark.metal
 @pytest.mark.parametrize(
-    "scenario", ["qualified", "auxiliary", "cancelled", "audit", "audit-nonfinite", "ineligible", "critic", "scheduled"],
+    "scenario", [
+        "qualified", "auxiliary", "cancelled", "audit", "audit-nonfinite", "ineligible", "critic", "scheduled",
+        "pipelined", "pipelined-cancelled", "collection-interrupted",
+    ],
 )
 def test_online_recipe_round_commits_only_after_collection_and_update(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str,
 ) -> None:
     from autospire.rollouts import recipe_collection
+    from autospire.training import online
     from autospire.training.online import train_online
 
-    root = Path(__file__).resolve().parents[2]
-    fields = read_config(root / "configs/training/rloo.json")
+    fields = read_config(Path(__file__).with_name("fixtures") / "rloo.json")
     fields.update({
         "rounds": 1, "groupsPerRound": 2, "groupSize": 2, "rolloutConcurrency": 1,
         "differenceWeight": 0 if scenario == "ineligible" else 0.5,
-        "evaluation": None, "mlxCacheLimitMiB": None,
+        "evaluation": {"everyRounds": 1, "seeds": ["EVAL01", "EVAL02"]} if scenario == "qualified" else None,
+        "mlxCacheLimitMiB": None,
     })
     scheduled = scenario == "scheduled"
+    pipelined = scenario in {"pipelined", "pipelined-cancelled"}
+    interrupted = scenario == "collection-interrupted"
+    cancelled = scenario in {"cancelled", "pipelined-cancelled"} or interrupted
     if scheduled:
         fields.update(rounds=2, differenceWeight=0, learningRateSchedule="linear", warmupUpdates=2, decayUpdates=3)
+        monkeypatch.setattr(online, "_CHECKPOINT_INTERVAL_SECONDS", 0)
+    if pipelined:
+        fields.update(rounds=3, differenceWeight=0, maxPolicyLag=1)
+    if interrupted:
+        fields.update(rounds=3, differenceWeight=0)
     model_path = tmp_path / "model.json"
     training_path = tmp_path / "training.json"
     critic = CriticConfig(layers=0, readout_hidden_width=24) if scenario == "critic" else None
@@ -247,7 +267,7 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
     profile: JSONObject = {"source": "isolated_default"}
     catalog = DefinitionCatalog(
         catalog_id, {"definitions": [], "accepted_tag_vocabulary": []},
-        RuntimeIdentity("b" * 64, "c" * 64, profile, {}), {}, "d" * 64, "e" * 64,
+        {},
     )
     outcome = ArchiveOutcome("defeat", "run_ended_defeat")
     experiment = tmp_path / "experiment"
@@ -255,8 +275,32 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
     events: list[JSONValue] = []
     qualified_ids: list[str] = []
     audit_enabled = scenario in {"audit", "audit-nonfinite"}
-    qualified = scenario in {"qualified", "critic", "scheduled"}
+    qualified = scenario in {"qualified", "critic", "scheduled"} or pipelined or interrupted
+    initial_weights: mx.array | None = None
     critic_move_id = "f" * 64
+    prefetched = Event()
+    prefetch_drained = False
+    operation_task: asyncio.Task[object] | None = None
+    learner_owners: set[tuple[int, int, int, int]] = set()
+    actor_owners: set[tuple[int, int, int, int]] = set()
+
+    if pipelined:
+        training_memory = RecipePolicy.training_memory
+        sample_roots = RecipePolicy.sample_roots
+
+        def observe_training(model: RecipePolicy, active_bytes: int, gradient_bytes: int) -> RecipeTrainingMemory:
+            learner_owners.add((id(model), get_ident(), id(compiled_activations.silu), id(compiled_activations.log_softmax)))
+            assert prefetched.wait(5), "lookahead did not start while the learner was training"
+            return training_memory(model, active_bytes, gradient_bytes)
+
+        def observe_sampling(
+            model: RecipePolicy, decisions: Sequence[RecipePolicyDecision], keys: Sequence[mx.array],
+        ) -> tuple[RecipePolicySample, ...]:
+            actor_owners.add((id(model), get_ident(), id(compiled_activations.silu), id(compiled_activations.log_softmax)))
+            return sample_roots(model, decisions, keys)
+
+        monkeypatch.setattr(RecipePolicy, "training_memory", observe_training)
+        monkeypatch.setattr(RecipePolicy, "sample_roots", observe_sampling)
 
     class FrozenCollector(RecipeCollector):
         async def load_catalog(self) -> DefinitionCatalog:
@@ -266,13 +310,23 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
             assert self._collect_critic_inputs
             return critic_move_id, 2
 
+        async def _capture_recipe(
+            self, *, seed: str, run_id: str, policy_id: str, **kwargs: object,
+        ) -> _Attempt:
+            assert scenario == "qualified"
+            if seed == "EVAL01":
+                return _Attempt({"seed": seed, "failure": "failed"})
+            episode = RecipeEpisode(run_id, (), (), outcome, NativeMilestones((1, 0, 0), (0, 0, 0)), 0,
+                                    policy_id, catalog_id)
+            return _Attempt({"seed": seed}, episode)
+
         async def prepare_grpo(
             self, seed: str, group_size: int, *, policy_id: str, policy_seed: int = 0,
             score_target: ArchiveScoreTarget = ArchiveScoreTarget.REMAINING_PROGRESS,
         ) -> GrpoGroupPlan:
             start = LiveArchiveIdentity(
-                seed, catalog.runtime_identity.engine_sha256, catalog.runtime_identity.game_sha256,
-                seed, "Ironclad", 0, "legacy_default", "en", profile, policy_id=policy_id,
+                seed, "b" * 64, "c" * 64,
+                seed, "Ironclad", 0, "standard_unlocked", "en", profile, policy_id=policy_id,
             )
             slots = tuple(GrpoSlot(i, f"{seed}-slot-{i}", policy_seed + i) for i in range(group_size))
             return GrpoGroupPlan(start, catalog_id, slots, score_target)
@@ -285,6 +339,7 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
             on_producer_count: Callable[[int], None] | None = None,
             on_slot_finished: Callable[[int], None] | None = None,
         ) -> tuple[RecipeGroupResult, ...]:
+            nonlocal initial_weights, prefetch_drained
             assert finish is not None and on_producer_count is not None and rollout_concurrency is not None
             assert debug_validation == audit_enabled
             assert self._collect_critic_inputs == (critic is not None)
@@ -295,6 +350,24 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
                 assert plan.policy_id == policy_id and decision_budget >= 1
                 round_index = int(plan.start.seed.split("-")[2])
                 assert not (checkpoints / f"round-{round_index}").exists()
+                if critic is not None and index == 0:
+                    initial_weights = load_checkpoint(checkpoints, 0).weights["critic.readout.weight"]
+                if scheduled and round_index == 2:
+                    assert [path.name for path in checkpoints.iterdir()] == ["round-1"]
+                if interrupted and round_index == 2:
+                    assert [path.name for path in checkpoints.iterdir()] == ["round-0"]
+                    assert operation_task is not None
+                    operation_task.cancel()
+                    await asyncio.sleep(0)
+                if pipelined and round_index == 2:
+                    prefetched.set()
+                    if cancelled:
+                        assert operation_task is not None
+                        operation_task.cancel()
+                        try:
+                            await asyncio.Future[None]()
+                        finally:
+                            prefetch_drained = True
                 if index == 1 and scenario == "cancelled":
                     raise asyncio.CancelledError
                 has_scores = index == 1 and (qualified or audit_enabled)
@@ -307,7 +380,7 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
                     ordinal, selection, logp, prepared = sample
                     finish(slot.run_id)
                     step = RecipeStep(before, ordinal, selection, RecipeTargets((0,), after.entities, (0,)), prepared)
-                    progress_rank = 1 if scheduled and round_index == 1 else slot.group_slot + 1
+                    progress_rank = 1 if (scheduled or pipelined) and round_index == 1 else slot.group_slot + 1
                     progress = NativeMilestones((progress_rank, 0, 0), (0, 0, 0)) if has_scores else None
                     if has_scores:
                         qualified_ids.append(slot.run_id)
@@ -318,7 +391,7 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
                         critic_inputs=(CriticInputs(before.revision, None, None, None, None, None),) if critic else None,
                         critic_move_vocabulary_id=critic_move_id if critic else None,
                         critic_move_count=2 if critic else 0,
-                        critic_credit=(CriticCreditStep(0.0, True, 1),) if critic else None,
+                        critic_credit=(CriticCreditStep(0.0, True, 1, battle_survived=False),) if critic else None,
                     )
                     episodes.append(episode)
                     reports.append(GrpoSlotReport(
@@ -349,13 +422,17 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
 
         monkeypatch.setattr(RecipePolicy, "training_batch_losses", nonfinite_score)
 
-    operation = train_online(model_path, training_path, experiment, emit=events.append, debug_validation=audit_enabled)
-    if scenario == "cancelled":
+    async def operation() -> None:
+        nonlocal operation_task
+        operation_task = asyncio.current_task()
+        await train_online(model_path, training_path, experiment, emit=events.append, debug_validation=audit_enabled)
+
+    if cancelled:
         with pytest.raises(asyncio.CancelledError):
-            asyncio.run(operation)
+            asyncio.run(operation())
     elif audit_enabled:
         with pytest.raises(RLOOBehaviorAuditError) as caught:
-            asyncio.run(operation)
+            asyncio.run(operation())
         audit, = experiment.glob("rollouts/attempt-*/behavior-audit.json")
         report = read_config(audit)
         assert report["run_id"] == qualified_ids[0]
@@ -367,9 +444,9 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
             assert report["absolute_logp_error"] == pytest.approx(1)
     elif scenario == "ineligible":
         with pytest.raises(ValueError, match="No eligible RLOO group or usable successor targets"):
-            asyncio.run(operation)
+            asyncio.run(operation())
     else:
-        asyncio.run(operation)
+        asyncio.run(operation())
 
     if scheduled:
         fields["rounds"] = 3
@@ -379,20 +456,67 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
     committed = qualified or scenario == "auxiliary"
     published = [event for event in events if isinstance(event, dict) and event["type"] == "rloo_round_committed"]
     journal = [json.loads(line) for line in (experiment / "events.jsonl").read_text().splitlines()]
-    assert journal == [event for event in events if isinstance(event, dict) and event["type"] != "rloo_rollout_progress"]
+    assert journal == [event for event in events if isinstance(event, dict)
+                       and event["type"] not in ("rloo_rollout_progress", "rloo_evaluation_progress")]
     assert all(event["timestamp"].endswith("+00:00") for event in journal)
-    initial = load_checkpoint(checkpoints, 0)
-    assert initial.optimizer_state["step"].item() == 0
+    if cancelled:
+        assert [event["type"] for event in journal].count("rloo_stopping") == 1
+    started = [event for event in journal if event["type"] == "rloo_started"]
+    assert started and all(event["model_configuration"] == model_config.to_json() for event in started)
+    initial_policy_id = started[0]["policy_id"]
+    saves = [(event["round"], event["reason"]) for event in journal if event["type"] == "rloo_checkpoint_saved"]
+    expected_round = published[-1]["round"] if published else 0
+    assert sorted(item.name for item in checkpoints.iterdir()) == [f"round-{expected_round}"]
+    if scenario == "qualified":
+        progress = [event for event in events if isinstance(event, dict) and event["type"] == "rloo_evaluation_progress"]
+        assert progress == [
+            {"type": "rloo_evaluation_progress", "round": 1, "completed_runs": count, "attempts": 2}
+            for count in (1, 2)
+        ]
+        result, = (event for event in journal if event["type"] == "rloo_evaluation")
+        assert result["verified_terminal_runs"] == 1
+    if cancelled and (pipelined or interrupted):
+        assert prefetch_drained == pipelined
+        assert [event["round"] for event in published] == [1]
+        assert published[0]["checkpoint"] is None
+        assert saves == [(0, "initial"), (1, "interrupt")]
+        saved = load_checkpoint(checkpoints, 1)
+        assert saved.metadata.online_policy_id == published[0]["policy_id"]
+        assert saved.metadata.optimizer_updates == saved.optimizer_state["step"].item() == int(interrupted)
+        assert [read_config(path)["round"] for path in sorted(experiment.glob("rollouts/attempt-*/attempt.json"))] == [1, 2]
+        return
+    if pipelined:
+        (actor_model, actor_thread, actor_silu, actor_log_softmax), = actor_owners
+        (learner_model, learner_thread, learner_silu, learner_log_softmax), = learner_owners
+        assert actor_model != learner_model and actor_thread != learner_thread
+        assert actor_silu != learner_silu
+        assert actor_log_softmax != learner_log_softmax
+        assert [event["round"] for event in published] == [1, 2, 3]
+        assert [event["optimizer_updates"] for event in published] == [0, 1, 2]
+        assert [event["behavior_optimizer_updates"] for event in published] == [0, 0, 0]
+        assert [event["policy_lag"] for event in published] == [0, 0, 1]
+        assert [event["behavior_policy_id"] for event in published] == [initial_policy_id] * 3
+        assert [event["checkpoint"] for event in published] == [None, None, str(checkpoints / "round-3")]
+        assert saves == [(0, "initial"), (3, "final")]
+        assert load_checkpoint(checkpoints, 3).metadata.optimizer_updates == 2
+        assert real(published[1], "capture_update_overlap_seconds") > 0
+        assert [(event["type"], event["round"]) for event in journal if event["type"] in {
+            "rloo_round_started", "rloo_round_committed",
+        }] == [("rloo_round_started", 1), ("rloo_round_started", 2), ("rloo_round_committed", 1),
+               ("rloo_round_started", 3), ("rloo_round_committed", 2), ("rloo_round_committed", 3)]
+        return
     if scheduled:
         assert [event["round"] for event in published] == [1, 2, 3]
         summaries = [json_object(event["summary"], "RLOO round summary") for event in published]
-        skipped = load_checkpoint(checkpoints, 1)
-        assert skipped.metadata.policy_id == initial.metadata.policy_id
-        assert skipped.optimizer_state["step"].item() == 0
+        assert saves == [(0, "initial"), (1, "periodic"), (2, "final"), (3, "final")]
+        assert started[1]["policy_id"] == published[1]["policy_id"]
+        assert published[0]["policy_id"] == initial_policy_id
+        assert published[0]["optimizer_updates"] == 0
         assert summaries[0]["did_update"] is False and "learning_rate" not in summaries[0]
         resumed = load_checkpoint(checkpoints, 3)
         rate = real(fields, "learningRate")
         assert resumed.optimizer_state["step"].item() == 2
+        assert resumed.metadata.optimizer_updates == 2
         assert resumed.optimizer_state["learning_rate"].item() == pytest.approx(rate)
         assert [summary["learning_rate"] for summary in summaries[1:]] == pytest.approx([rate / 2, rate])
         assert resumed.metadata.optimizer_configuration["learningRateSchedule"] == "linear"
@@ -407,7 +531,8 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
     assert (checkpoints / "round-1").is_dir() == committed
     if committed:
         updated = load_checkpoint(checkpoints, 1)
-        assert updated.metadata.policy_id != initial.metadata.policy_id
+        assert updated.metadata.online_policy_id == published[0]["policy_id"] != initial_policy_id
+        assert saves == [(0, "initial"), (1, "final")]
         assert updated.optimizer_state["step"].item() == 1
         report, = experiment.glob("rollouts/attempt-*/metrics.json")
         report_fields = read_config(report)
@@ -428,14 +553,14 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
             assert updated.metadata.vocabulary["criticMoveVocabularyID"] == critic_move_id
             assert updated.metadata.vocabulary["criticMoveCount"] == 2
             assert updated.weights["critic.enemy_move.weight"].shape == (2, model_config.width)
-            assert not mx.array_equal(
-                initial.weights["critic.readout.weight"], updated.weights["critic.readout.weight"],
-            ).item()
+            assert initial_weights is not None
+            assert not mx.array_equal(initial_weights, updated.weights["critic.readout.weight"]).item()
             assert updated.weights["scene.blocks.0.feed_forward_out.weight"].shape == (16, 40)
             assert summary["critic_decisions"] == 2
             value_loss = summary["critic_value_loss"]
             assert isinstance(value_loss, float) and value_loss > 0
             assert summary["critic_combat_value_loss"] == value_loss
+            assert isinstance(summary["critic_combat_survival_loss"], float)
             assert summary["critic_combat_decisions"] == 2
             assert summary["critic_between_combat_value_loss"] is None
             assert summary["critic_between_combat_decisions"] == 0
@@ -451,6 +576,8 @@ def test_online_recipe_round_commits_only_after_collection_and_update(
             with pytest.raises(ValueError, match="bound recipe or critic vocabulary"):
                 asyncio.run(train_online(model_path, training_path, experiment, emit=resume_events.append))
     else:
+        assert saves == [(0, "initial")]
+        assert load_checkpoint(checkpoints, 0).optimizer_state["step"].item() == 0
         assert not list(experiment.glob("rollouts/attempt-*/metrics.json"))
 
 

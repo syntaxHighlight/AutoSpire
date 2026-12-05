@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
 
+from autospire.engine import GAME_BUILD, ORIGINAL_GAME_SHA256
 from autospire.identity import canonical_json, content_id, digest_bytes, is_content_id
 from autospire.json_types import JSONObject, JSONValue, utf16_key
 from autospire.observation import (
@@ -20,10 +21,7 @@ from autospire.observation import (
     unknown,
 )
 
-GAME_BUILD = "24724944"
 _REVIEWED_MANIFEST = "8c2d678471e043b0fb4a412ccda00623fcc71b8dea62d1010541835be217a60f"
-_ORIGINAL_GAME = "9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4"
-_PATCHED_GAME = "6e142d54e4abc39298b7f5df292905c4ef4c261d6b51afbde90e61f447c05711"
 _STATES = ("known", "unknown", "not_applicable")
 _CANONICAL_KINDS = {"CARD", "ENCHANTMENT", "EVENT", "POTION", "POWER", "RELIC"}
 
@@ -44,46 +42,19 @@ class CatalogSources:
     def read(cls, repository: Path) -> Self:
         data = repository / "data"
         static = data / "static"
-        return cls((data / "catalog-24724944.json").read_bytes(), (static / "definition-inventory.json").read_bytes(),
-                   (static / "native-parameter-sources.json").read_bytes(), (static / "reviewed-mechanism-tags-24724944.json").read_bytes())
-
-
-@dataclass(frozen=True, slots=True)
-class RuntimeIdentity:
-    engine_sha256: str
-    game_sha256: str
-    progress_profile: JSONObject | None
-    frame: JSONObject
-
-    @classmethod
-    def read(cls, value: object) -> Self:
-        raw = _object(value, "runtime identity")
-        engine, game = at(raw, "headless", "sha256"), at(raw, "game", "sha256")
-        if not isinstance(engine, str) or not isinstance(game, str) or not is_content_id(engine) or not is_content_id(game):
-            raise CatalogError("missing runtime assembly hashes")
-        profile = None
-        if "progress_profile" in raw:
-            profile = _object(raw["progress_profile"], "starting progress profile")
-            source = profile.get("source")
-            if not (source == "isolated_default" and profile.keys() == {"source"} or (
-                source == "native_progress_copy" and profile.keys() == {"source", "sha256"} and is_content_id(profile["sha256"])
-            )):
-                raise CatalogError("invalid starting progress profile")
-        return cls(engine, game, profile, raw)
+        return cls(
+            (data / f"catalog-{GAME_BUILD}.json").read_bytes(),
+            (static / "definition-inventory.json").read_bytes(),
+            (static / "native-parameter-sources.json").read_bytes(),
+            (static / f"reviewed-mechanism-tags-{GAME_BUILD}.json").read_bytes(),
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class DefinitionCatalog:
     id: str
     record: JSONObject
-    runtime_identity: RuntimeIdentity
     canonical_card_parameters: dict[str, JSONValue]
-    canonical_card_parameters_id: str
-    source_id: str
-
-    @property
-    def catalog(self) -> JSONObject:
-        return self.record
 
 
 def _object(value: object, subject: str) -> JSONObject:
@@ -151,7 +122,6 @@ def _require_same(expected: set[str], actual: set[str], subject: str) -> None:
 class _ParameterSources:
     id: str
     types: set[str]
-    game_sha256: str
     inventory_sha256: str
     decompiled_sha256: str
 
@@ -200,7 +170,11 @@ def _parameters_manifest(data: bytes) -> _ParameterSources:
         _text(row.get("reason"), "parameter boundary case reason")
     for name in ("number", "boolean", "audit_text", "calculated_base"):
         _text(at(raw, "value_rules", name), "parameter value rule")
-    return _ParameterSources(digest_bytes(data), types, hashes[whole_game], hashes[whole_inventory], hashes[decompiled])
+    manifest_id = digest_bytes(data)
+    # The reviewed parameter evidence was captured before the original game DLL was restored.
+    if hashes[whole_game] != ORIGINAL_GAME_SHA256 and manifest_id != _REVIEWED_MANIFEST:
+        raise CatalogError("parameter manifest does not describe the original game build")
+    return _ParameterSources(manifest_id, types, hashes[whole_inventory], hashes[decompiled])
 
 
 @dataclass(frozen=True, slots=True)
@@ -396,17 +370,15 @@ def _native_fields(kind: str, fields: JSONObject, categories: dict[str, set[str]
             return None
 
 
-def build_definition_catalog(
-    response: JSONObject, sources: CatalogSources, *, source_id: str | None = None, game_sha256: str | None = None,
-) -> DefinitionCatalog:
+def build_definition_catalog(profiles: list[JSONValue], sources: CatalogSources) -> DefinitionCatalog:
     """Bind the native static response to the build, registry, parameters, and reviewed evidence."""
     try:
-        return _build(response, sources, source_id, game_sha256)
+        return _build(profiles, sources)
     except ObservationProjectionError as error:
         raise CatalogError(str(error).removeprefix("Invalid CLI observation: ")) from error
 
 
-def _build(response: JSONObject, sources: CatalogSources, source_id: str | None, game_sha256: str | None) -> DefinitionCatalog:
+def _build(native_profiles: list[JSONValue], sources: CatalogSources) -> DefinitionCatalog:
     labels_raw = _json(sources.categories, "category catalog")
     inventory_raw = _json(sources.inventory, "definition inventory")
     if labels_raw.get("schema") != "autospire-catalog-v1" or labels_raw.get("type") != "catalog" or labels_raw.get("game_build") != GAME_BUILD:
@@ -428,21 +400,7 @@ def _build(response: JSONObject, sources: CatalogSources, source_id: str | None,
         raise CatalogError("definition inventory digest does not match the manifest")
     vocabulary, labels = _reviewed_labels(sources.mechanism_tags, ids, digest_bytes(sources.categories), manifest)
 
-    allowed = {manifest.game_sha256}
-    if manifest.id == _REVIEWED_MANIFEST and manifest.game_sha256 == _PATCHED_GAME:
-        allowed.add(_ORIGINAL_GAME)
-    if game_sha256 is not None:
-        if game_sha256 not in allowed:
-            raise CatalogError("game SHA does not match the parameter manifest")
-        allowed = {game_sha256}
-    if response.get("type") != "static_catalog" or response.get("schema") != "autospire-native-static-catalog-v1" or (
-        response.get("game_build") != GAME_BUILD
-    ):
-        raise CatalogError("static catalog has a different game build or identity")
-    runtime = RuntimeIdentity.read(response.get("runtime_identity"))
-    if runtime.game_sha256 not in allowed:
-        raise CatalogError("static catalog has a different game build or identity")
-    profiles = _index(response.get("profiles"), "model_id", "native static profile")
+    profiles = _index(native_profiles, "model_id", "native static profile")
     _require_same(ids, set(profiles), "native static catalog")
     definitions: list[JSONValue] = []
     cards: dict[str, JSONValue] = {}
@@ -480,8 +438,6 @@ def _build(response: JSONObject, sources: CatalogSources, source_id: str | None,
         definitions.append(definition)
     if not cards:
         raise CatalogError("canonical card catalog is empty")
-    cards_id = content_id("canonical_card_parameters", {"game_build": GAME_BUILD, "game_sha256": runtime.game_sha256,
-                                                       "definitions": [[name, value] for name, value in cards.items()]})
     value: JSONObject = {
         "game_build": GAME_BUILD, "definitions": definitions, "parameter_sources_id": manifest.id,
         "categories": [{"field": name, "values": sorted(categories[name], key=utf16_key)}
@@ -490,6 +446,4 @@ def _build(response: JSONObject, sources: CatalogSources, source_id: str | None,
     }
     identity = content_id("definition_catalog", value)
     value["id"] = identity
-    if source_id is None:
-        source_id = digest_bytes(canonical_json(response))
-    return DefinitionCatalog(identity, value, runtime, cards, cards_id, source_id)
+    return DefinitionCatalog(identity, value, cards)

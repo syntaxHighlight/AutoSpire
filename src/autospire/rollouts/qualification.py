@@ -7,11 +7,11 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from autospire.engine import GAME_BUILD
 from autospire.identity import content_id
 from autospire.json_types import JSONObject
 from autospire.rollouts.trajectory import (
     FRESH_PROCESS,
-    GAME_BUILD,
     ArchiveOutcome,
     ArchiveScoreTarget,
     LiveArchiveError,

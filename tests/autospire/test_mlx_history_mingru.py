@@ -21,36 +21,69 @@ def _equal(actual: mx.array, expected: mx.array, *, atol: float = 1e-5) -> None:
 
 
 @pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
-def test_history_pooling_ignores_right_padding(dtype: mx.Dtype) -> None:
+@pytest.mark.parametrize("slots", [1, 2, 3])
+def test_history_pooling_matches_independent_steps_and_gradients(dtype: mx.Dtype, slots: int) -> None:
     mx.random.seed(23)
-    model = HistoryEncoder(width=16, heads=4, layers=1, slots=3, input_width=7, feed_forward_width=11)
-    first = mx.random.normal((2, 7), key=mx.random.key(23)).astype(dtype)
-    second = mx.random.normal((5, 7), key=mx.random.key(25)).astype(dtype)
-    padding = mx.random.normal((3, 7), key=mx.random.key(24)).astype(dtype) * 100
-    records = mx.stack((mx.concatenate((first, padding)), second))
-    pooled = model.encode_padded_steps(records, lengths=(2, 5))
-    unpadded = mx.concatenate((model.encode_padded_steps(first[None]), model.encode_padded_steps(second[None])))
-    _equal(pooled, unpadded, atol=0.01 if dtype == mx.bfloat16 else 1e-5)
+    model = HistoryEncoder(width=16, heads=4, layers=1, slots=slots, input_width=7)
+    actions = mx.random.normal((3, 7)).astype(dtype)
+    changes = mx.random.normal((5, 7)).astype(dtype)
+
+    def packed(action_rows: mx.array, change_rows: mx.array) -> mx.array:
+        return model.encode_steps(action_rows, change_rows, (0, 1, 1, 5))
+
+    def independent(action_rows: mx.array, change_rows: mx.array) -> mx.array:
+        queries = model.pooling_queries.astype(dtype)[None]
+        records = (mx.concatenate((action_rows[:1], change_rows[:1])), action_rows[1:2],
+                   mx.concatenate((action_rows[2:], change_rows[1:])))
+        return mx.concatenate(tuple(
+            queries + model.pooling_attention.compute(queries, rows[None], rows[None]) for rows in records
+        ))
+
+    seed = mx.random.normal((3, slots, 16)).astype(dtype)
+    (pooled,), grads = mx.vjp(packed, (actions, changes), (seed,))
+    (expected,), reference_grads = mx.vjp(independent, (actions, changes), (seed,))
+    tolerance = 0.015 if dtype == mx.bfloat16 else 1e-5
+    assert pooled.dtype == expected.dtype == dtype
+    _equal(pooled, expected, atol=tolerance)
+    for grad, reference in zip(grads, reference_grads, strict=True):
+        _equal(grad, reference, atol=tolerance)
 
 
 def test_packed_history_discards_padded_readouts() -> None:
-    model = HistoryEncoder(width=1, heads=1, layers=1, slots=1)
+    model = HistoryEncoder(width=1, heads=1, layers=1, slots=1, output_width=2)
     layer = model.mingru.layers[0]
     layer.weight = mx.array([[0.0], [1.0]])
     layer.bias = mx.zeros((2,))
-    model.readout.weight = mx.array([[3e38]])
-    model.readout.bias = mx.array([3e38])
-    short = mx.array([[-3.0]])
-    long = mx.array([[-3.0], [-3.0]])
-    padded_prefix = model.read_prefix_batch(mx.array([[[-3.0], [0.0]]]))
-    assert mx.isinf(padded_prefix[0, 1]).item()
+    assert model.readout is not None
+    model.readout.weight = mx.array([[3e38], [3e38]])
+    model.readout.bias = mx.array([3e38, 3e38])
+    short = mx.array([[[-3.0]]])
+    long = mx.array([[[-3.0]], [[-3.0]]])
+    padded_prefix = model.read_prefix_batch(mx.array([[[[-3.0]], [[0.0]]]]))
+    assert mx.all(mx.isinf(padded_prefix[0, 1])).item()
 
     packed_short, packed_long = model.read_packed((short, long))
-    assert packed_short.shape == (2, 1, 1)
-    assert packed_long.shape == (3, 1, 1)
+    assert packed_short.shape == (2, 1, 2)
+    assert packed_long.shape == (3, 1, 2)
     contraction = (packed_short[1:] * 1e-37).sum() + (packed_long[1:] * 1e-37).sum()
     expected = mx.stack([model.read(short), model.read(short), model.read(long)])
     _equal(contraction, (expected * 1e-37).sum())
+
+
+def test_history_slots_match_independent_scans_with_shared_weights(mlx_device: mx.Device) -> None:
+    with mx.stream(mlx_device):
+        model = HistoryEncoder(width=8, heads=2, layers=2, slots=3)
+        vectors = mx.random.normal((5, 3, 8), key=mx.random.key(17))
+        expected = mx.stack([model.mingru(vectors[:, slot][None])[0][0] for slot in range(3)], axis=1)
+        _equal(model.read_all(vectors)[1:], expected)
+
+        first, second = model.extend_recurrent_caches([
+            RecurrentPrefix(None, list(vectors)), RecurrentPrefix(None, list(-vectors)),
+        ])
+        _equal(first.latest, expected[-1])
+        _equal(second.latest, model.read(-vectors))
+        assert first.latest is first.recurrent[-1]
+        assert first.bytes == model.cache_bytes(mx.float32) == 2 * 3 * 8 * 4
 
 
 @pytest.mark.parametrize("dtype", [mx.float32, mx.bfloat16])
@@ -58,8 +91,8 @@ def test_mingru_packed_readouts_match_online_ragged_caches(mlx_device: mx.Device
     with mx.stream(mlx_device):
         mx.random.seed(12)
         model = HistoryEncoder(width=16, heads=2, layers=2, slots=3, output_width=12)
-        tokens = mx.random.normal((41, 16), key=mx.random.key(13)).astype(dtype)
-        shorter = mx.random.normal((3, 16), key=mx.random.key(14)).astype(dtype)
+        tokens = mx.random.normal((41, 3, 16), key=mx.random.key(13)).astype(dtype)
+        shorter = mx.random.normal((3, 3, 16), key=mx.random.key(14)).astype(dtype)
         full, blank, small = model.read_packed([tokens, shorter[:0], shorter])
         assert (full.shape, blank.shape, small.shape) == ((42, 3, 12), (1, 3, 12), (4, 3, 12))
         assert mx.array_equal(blank, mx.zeros((1, 3, 12), dtype=dtype)).item()
@@ -89,14 +122,14 @@ def test_mingru_packed_readouts_match_online_ragged_caches(mlx_device: mx.Device
         _equal(cache.latest, full[-1], atol=tolerance)
 
         assert len(cache.recurrent) == 2
-        assert all(state.shape == (1, 16) and state.dtype == mx.float32 for state in cache.recurrent)
+        assert all(state.shape == (3, 16) and state.dtype == mx.float32 for state in cache.recurrent)
         assert cache.latest.dtype == dtype
-        assert cache.bytes == initial.bytes == model.cache_bytes(dtype) == 2 * 16 * 4 + 3 * 12 * dtype.size
+        assert cache.bytes == initial.bytes == model.cache_bytes(dtype) == 2 * 3 * 16 * 4 + 3 * 12 * dtype.size
         _equal(model.read(tokens), full[-1], atol=tolerance)
         _equal(model.read(shorter), small[-1], atol=tolerance)
 
-        _, initial_states = model.mingru(tokens[:3][None])
-        suffix, final_states = model.mingru(tokens[3:][None], initial_states)
+        _, initial_states = model.mingru(tokens[:3].transpose(1, 0, 2))
+        suffix, final_states = model.mingru(tokens[3:].transpose(1, 0, 2), initial_states)
         _equal(suffix[:, -1], cache.recurrent[-1].astype(dtype), atol=tolerance)
         for actual, online in zip(final_states, cache.recurrent, strict=True):
             _equal(actual, online, atol=tolerance)
@@ -107,9 +140,10 @@ def test_mingru_packed_vjp_matches_sequential_cached_readout(mlx_device: mx.Devi
     with mx.stream(mlx_device):
         mx.random.seed(19)
         model = HistoryEncoder(width=8, heads=2, layers=2, slots=2, output_width=12)
+        assert model.readout is not None
         parameters = {"mingru": model.mingru.parameters(), "readout": model.readout.parameters()}
         lengths = (7, 4)
-        batch = mx.random.normal((len(lengths), max(lengths), 8), key=mx.random.key(20)).astype(dtype)
+        batch = mx.random.normal((len(lengths), max(lengths), 2, 8), key=mx.random.key(20)).astype(dtype)
         probes = mx.random.normal((len(lengths), max(lengths), 2, 12), key=mx.random.key(21))
 
         def online(vectors: mx.array, bound: dict[str, object]) -> mx.array:

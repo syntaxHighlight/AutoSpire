@@ -6,7 +6,8 @@ Readout attention uses only the requested query rows in each scene.
 """
 
 from collections.abc import Callable
-from functools import cache
+from dataclasses import dataclass
+from functools import cache, partial
 from itertools import pairwise
 from typing import Protocol, cast
 
@@ -16,6 +17,37 @@ from numpy.typing import NDArray
 
 from kernels._metal_resources import metal_source
 from kernels._mlx_segmented_readout import segmented_readout
+
+type PackedAttention = Callable[[mx.array, mx.array, mx.array], mx.array]
+_MAX_SEGMENTED_QUERIES = 2
+
+
+@dataclass(frozen=True, slots=True)
+class PackedSceneAttention:
+    """Attend independently within each scene over matching [T,H,D] Q/K/V.
+
+    Offsets are nondecreasing int32 boundaries from zero to the last valid
+    row. Any capacity after that boundary has zero outputs and cotangents.
+    This layout is a compilation cache key. It retains exact scene boundaries
+    when they affect the graph. Boundaries passed into the graph can vary
+    without changing the key. The operator supports first-order VJP.
+    """
+
+    _static_starts: tuple[int, ...] | None
+
+    @classmethod
+    def for_layout(cls, starts: tuple[int, ...], *, head_width: int, dtype: mx.Dtype) -> PackedSceneAttention:
+        """Prepare for the active device and the shared Q/K/V head layout."""
+        if (mx.default_device().type == mx.gpu and head_width in range(8, 65, 8)
+                and dtype in (mx.float16, mx.bfloat16, mx.float32)):
+            return cls(None)
+        return cls(starts)
+
+    def bind(self, offsets: mx.array) -> PackedAttention:
+        """Bind runtime offsets for the layout's scenes, including empty segments."""
+        if self._static_starts is None:
+            return partial(_tiled_scene_attention, offsets=offsets)
+        return partial(_native_scene_attention, starts=self._static_starts)
 
 
 class _Kernel(Protocol):
@@ -91,26 +123,23 @@ def _packed_vjp(primals: _PackedInputs, cotangents: _Outputs, outputs: _Outputs)
     return dq, dk, dv, mx.zeros_like(offsets), mx.zeros_like(tiles)
 
 
-def packed_scene_attention(q: mx.array, k: mx.array, v: mx.array, offsets: mx.array) -> mx.array:
-    """Attend independently within packed Scenes without relation bias.
-
-    For QKV shaped [T,H,D], the caller supplies int32 [B+1] offsets that start
-    at zero, are nondecreasing, and end at or before T. Unused capacity after
-    the last offset has zero outputs and QKV cotangents. Only first-order VJP
-    is supported.
-    """
-    if (q.ndim != 3 or q.shape != k.shape or q.shape != v.shape
-            or q.shape[1] == 0 or not 8 <= q.shape[2] <= 64 or q.shape[2] % 8):
-        raise ValueError('packed Scene attention requires matching [T,H,D] QKV, D in {8,16,...,64}')
-    if q.dtype not in (mx.float16, mx.bfloat16, mx.float32) or k.dtype != q.dtype or v.dtype != q.dtype:
-        raise ValueError('packed Scene attention requires matching float32/bfloat16/float16 QKV')
-    if offsets.ndim != 1 or offsets.size == 0 or offsets.dtype != mx.int32:
-        raise ValueError('packed Scene attention requires a nonempty int32 offset vector')
+def _tiled_scene_attention(q: mx.array, k: mx.array, v: mx.array, *, offsets: mx.array) -> mx.array:
     if not q.shape[0]:
         return q
     offsets = mx.stop_gradient(offsets)
     out, _ = _packed_attention(q, k, v, offsets, _tiles(q, offsets))
     return out.astype(q.dtype)
+
+
+def _native_scene_attention(q: mx.array, k: mx.array, v: mx.array, *, starts: tuple[int, ...]) -> mx.array:
+    outputs = []
+    for start, stop in pairwise(starts):
+        if start != stop:
+            inputs = [values[start:stop].transpose(1, 0, 2)[None] for values in (q, k, v)]
+            result = mx.fast.scaled_dot_product_attention(*inputs, scale=q.shape[-1] ** -0.5)
+            outputs.append(result[0].transpose(1, 0, 2))
+    packed = mx.concatenate(outputs) if outputs else q[:0]
+    return mx.pad(packed, [(0, len(q) - starts[-1]), (0, 0), (0, 0)])
 
 
 def _padded_readout_rows(
@@ -174,37 +203,38 @@ def _readout_buckets(
     return (first, second) if first[0] == 0 else (second, first)
 
 
-type _Readout = Callable[[mx.array, mx.array, mx.array], mx.array]
+def packed_scene_readout_uses_padding(max_queries: int) -> bool:
+    """Whether readout with matching Q/K/V layouts can require padded K/V."""
+    return max_queries > _MAX_SEGMENTED_QUERIES or mx.default_device().type != mx.gpu
 
 
 def packed_scene_readout_attention(
     key_starts: tuple[int, ...], query_starts: tuple[int, ...],
-) -> _Readout:
+) -> PackedAttention:
     """Attend from selected packed rows to each scene's full key/value span.
 
     Both offset lists describe the same nonempty scenes with at least one query
-    each. Q contains only selected rows, in scene order, and K/V can have extra
-    capacity after the last scene. GPU single-query readouts with matching
-    Q/K/V layouts read packed K/V directly. Other layouts use MLX SDPA.
+    each. Q contains only the requested queries in scene order, and K/V can
+    have extra capacity after the last scene.
     """
     longest_query = max(stop - start for start, stop in pairwise(query_starts))
-    if longest_query > 2:
+    if longest_query > _MAX_SEGMENTED_QUERIES:
         buckets = _readout_buckets(key_starts, query_starts, longest_query)
         if buckets is not None:
             return _bucketed_scene_readout(key_starts, query_starts, buckets)
-    if longest_query != 1:
         return _padded_scene_readout(key_starts, query_starts, longest_query)
 
     offsets = mx.array(key_starts, dtype=mx.int32)
+    query_offsets = mx.array(query_starts, dtype=mx.int32)
 
     @cache
-    def native_readout() -> _Readout:
+    def native_readout() -> PackedAttention:
         return _padded_scene_readout(key_starts, query_starts, longest_query)
 
     def attend(q: mx.array, k: mx.array, v: mx.array) -> mx.array:
-        if (mx.default_device().type == mx.gpu and q.shape[1:] == k.shape[1:]
+        if (not packed_scene_readout_uses_padding(longest_query) and q.shape[1:] == k.shape[1:]
                 and k.shape == v.shape and q.dtype == k.dtype == v.dtype):
-            return segmented_readout(q, k, v, offsets)
+            return segmented_readout(q, k, v, offsets, query_offsets)
         return native_readout()(q, k, v)
 
     return attend
@@ -213,7 +243,7 @@ def packed_scene_readout_attention(
 def _bucketed_scene_readout(
     key_starts: tuple[int, ...], query_starts: tuple[int, ...],
     buckets: tuple[tuple[int, ...], tuple[int, ...]],
-) -> _Readout:
+) -> PackedAttention:
     query_sizes = tuple(stop - start for start, stop in pairwise(query_starts))
     first, second = (
         _padded_scene_readout(
@@ -242,7 +272,7 @@ def _bucketed_scene_readout(
 def _padded_scene_readout(
     key_starts: tuple[int, ...], query_starts: tuple[int, ...], longest_query: int, *,
     members: tuple[int, ...] | None = None,
-) -> _Readout:
+) -> PackedAttention:
     if members is None:
         scenes = len(key_starts) - 1
         longest_key = max(stop - start for start, stop in pairwise(key_starts))

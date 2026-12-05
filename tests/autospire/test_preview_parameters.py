@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from autospire.config import ModelConfig
@@ -10,6 +12,9 @@ def test_parameter_counts_can_include_vocabulary_dependent_tables() -> None:
         "embeddingWidth": 16, "critic": {"layers": 0},
     })
     fixed = parameter_breakdown(config, training=True)
+    assert fixed["history"] == 4728
+    more_slots = parameter_breakdown(replace(config, history_slots=3), training=True)
+    assert more_slots["history"] - fixed["history"] == config.width
     resolved = parameter_breakdown(config, training=True, vocabulary_size=5100, critic_move_count=21)
     assert resolved == {**fixed, "embedding": fixed["embedding"] + 5100 * 16, "critic": fixed["critic"] + 21 * 24}
     assert parameter_breakdown(config, training=False, vocabulary_size=5100, critic_move_count=21) == {
@@ -35,7 +40,8 @@ def test_parameter_breakdown_matches_model_weights(schedule: str, critic_layers:
     config = ModelConfig.from_json({
         "width": 32, "heads": 4, "historySlots": 3, "historyLayers": 2, "sceneLayers": schedule,
         "embeddingWidth": 19 if critic is not None else 32, "embeddingNormalization": "rmsnorm",
-        "historyWidth": 24, "historyHeads": 3, "historyFeedForwardWidth": 28, "critic": critic,
+        "historyWidth": 24 if critic is not None else None,
+        "historyHeads": 3 if critic is not None else None, "critic": critic,
         "feedForwardWidth": 40 if critic is not None else None, "precision": "bfloat16",
     })
     vocabulary_size, move_count = 5111, 21
@@ -48,7 +54,7 @@ def test_parameter_breakdown_matches_model_weights(schedule: str, critic_layers:
     successor_blocks = tuple(f"scene.blocks.{i}." for i, letter in enumerate(blocks) if letter not in config.actor_scene_layers)
     groups = {
         "embedding": ("entities.",),
-        "relations": ("relation_",),
+        "scene_encoding": ("scene_encoder.",),
         "history": ("history.", "history_before.", "history_after.", "removed"),
         "action_slots": ("scene_query",),
         "actor_scene": (*actor_blocks, "scene.final_norm."),

@@ -1,6 +1,5 @@
 """Record and profile fixed-trajectory RLOO updates."""
 
-from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
 from typing import cast
@@ -18,21 +17,24 @@ from autospire.config import (
     read_config,
     string,
 )
+from autospire.engine.session import EngineOptions
 from autospire.identity import content_id, digest_bytes
 from autospire.json_types import JSONObject, json_object, load_json
 from autospire.mlx_model.recipe_runtime import recipe_policy
+from autospire.mlx_model.recipe_steps import PreparedRecipeDecision
+from autospire.recipes import DecisionRecipes
 from autospire.training._support import (
     _MIB,
     Emit,
     _configure_memory,
     _critic_move_vocabulary,
-    _engine,
     _optimizer,
-    _read_recipe_checkpoint,
+    _read_recipe_checkpoint_metadata,
+    _restore_scene_ema,
     _write_json,
 )
 from autospire.training.capture import _capture_checkpoint_recipes
-from autospire.training.checkpoint import CheckpointMetadata
+from autospire.training.checkpoint import CheckpointMetadata, load_checkpoint_policy_tensors, load_checkpoint_tensors
 from autospire.training.optimizing import (
     adam_comparison_configuration,
     make_optimizer,
@@ -51,18 +53,24 @@ def _recording_checkpoint_id(metadata: CheckpointMetadata) -> str:
 
 async def record_rloo(
     checkpoint_path: Path, training_path: Path, output: Path, *, seed: str | None, emit: Emit,
+    require_experiment_match: bool = False,
 ) -> None:
     from autospire.rollouts.critic_replay import write_critic_replay
 
-    checkpoint = _read_recipe_checkpoint(checkpoint_path)
-    metadata = checkpoint.metadata
+    metadata = _read_recipe_checkpoint_metadata(checkpoint_path)
     configuration = TrainingConfig.from_json(read_config(training_path))
     fields = configuration.fields
     model_config = ModelConfig.from_json(metadata.model_configuration)
+    if require_experiment_match and configuration.experiment_id(model_config) != metadata.experiment_id:
+        raise ValueError(
+            f"Default training configuration {training_path} does not match the checkpoint's experiment. "
+            "Use --training to specify the training configuration."
+        )
     critic = _critic_move_vocabulary(metadata, model_config)
     RLOOOptions.from_config(fields, critic_enabled=critic is not None)
     if configuration.optimizer_configuration() != metadata.optimizer_configuration:
         raise ValueError("Recording requires the checkpoint's optimizer configuration")
+    checkpoint = load_checkpoint_policy_tensors(metadata)
     _configure_memory(configuration)
     training_seed = integer(fields, "trainingSeed", minimum=0)
     game_seed = normalize_seed(seed) if seed is not None else f"GRP-{training_seed:X}-{metadata.completed_rounds + 1}-1"
@@ -71,7 +79,7 @@ async def record_rloo(
     output.mkdir(mode=0o700, parents=True)
     public = output / "public"
     capture = await _capture_checkpoint_recipes(
-        checkpoint, _engine(configuration), public, [game_seed] * group_size, lanes,
+        checkpoint, EngineOptions.from_config(configuration.engine), public, [game_seed] * group_size, lanes,
         integer(configuration.engine, "decisionBudget"), recording=configuration,
     )
     episodes = [run for run in capture.episodes if run is not None and run.score() is not None]
@@ -101,10 +109,10 @@ def replay_rloo(
     optimizer_comparison: Path | None = None, device_memory: bool = False, debug_validation: bool = False,
 ) -> None:
     from autospire.rollouts.critic_replay import read_critic_replay
-    from autospire.rollouts.recipe_replay import load_recipe_group
+    from autospire.rollouts.recipe_replay import RecipeArchive
 
-    checkpoint = _read_recipe_checkpoint(checkpoint_path)
-    metadata = checkpoint.metadata
+    metadata = _read_recipe_checkpoint_metadata(checkpoint_path)
+    checkpoint = load_checkpoint_tensors(metadata)
     model_config = ModelConfig.from_json(metadata.model_configuration)
     critic = _critic_move_vocabulary(metadata, model_config)
     read_started = perf_counter()
@@ -123,6 +131,15 @@ def replay_rloo(
     run_ids = recording.get("run_ids")
     if not isinstance(run_ids, list) or not all(isinstance(run_id, str) and run_id for run_id in run_ids):
         raise ValueError("Recording must specify its selected run IDs")
+    manifest_digest = string(recording, "public_manifest_sha256")
+    archive = RecipeArchive.open(recording_path / "public", manifest_digest)
+    if metadata.vocabulary["recipeVocabularyID"] != archive.vocabulary.message.vocabulary_id:
+        raise ValueError("Fixed profiling requires the checkpoint's recipe vocabulary")
+    if archive.catalog_id != metadata.catalog_id:
+        raise ValueError("Fixed profiling requires the checkpoint's native catalog")
+    if archive.policy_id != metadata.policy_id:
+        raise ValueError("Fixed profiling requires rollouts from the selected frozen policy")
+
     private = None
     if critic is not None:
         move_id, move_count = critic
@@ -130,32 +147,34 @@ def replay_rloo(
             recording_path / "critic-inputs.json", string(recording, "critic_sha256"),
             move_vocabulary_id=move_id, move_count=move_count,
         )
-    manifest_digest = string(recording, "public_manifest_sha256")
-    vocabulary, runs = load_recipe_group(
-        recording_path / "public", manifest_digest, cast(list[str], run_ids), critic=private,
-    )
-    if metadata.vocabulary["recipeVocabularyID"] != vocabulary.message.vocabulary_id:
-        raise ValueError("Fixed profiling requires the checkpoint's recipe vocabulary")
-    if any(run.catalog_id != metadata.catalog_id for run in runs):
-        raise ValueError("Fixed profiling requires the checkpoint's native catalog")
-    if any(run.policy_id != metadata.policy_id for run in runs):
-        raise ValueError("Fixed profiling requires rollouts from the selected frozen policy")
-    read_seconds = perf_counter() - read_started
     preparing = perf_counter()
-    model = recipe_policy(vocabulary.table_size, model_config, critic_move_count=critic[1] if critic else 0)
+    model = recipe_policy(archive.vocabulary.table_size, model_config, critic_move_count=critic[1] if critic else 0)
+    preparation_seconds = perf_counter() - preparing
+
+    def prepare_decision(decision: DecisionRecipes) -> PreparedRecipeDecision:
+        nonlocal preparation_seconds
+        started = perf_counter()
+        prepared = model.prepare_decision(decision)
+        preparation_seconds += perf_counter() - started
+        return prepared
+
+    runs = archive.read_group(cast(list[str], run_ids), critic=private, prepare_decision=prepare_decision)
+    # Report archive reading separately from model setup and input preparation.
+    read_seconds = perf_counter() - read_started - preparation_seconds
+    preparing = perf_counter()
     rollouts = []
     for run in runs:
         score = run.score()
         if score is None:
             raise ValueError("Fixed profiling requires known remaining-progress scores")
-        steps = tuple(replace(step, prepared=model.prepare_decision(step.decision)) for step in run.steps)
         rollouts.append(Rollout(
-            steps, score, run.behavior_logps, critic_inputs=run.critic_inputs, critic_credit=run.critic_credit,
+            run.steps, score, run.behavior_logps, critic_inputs=run.critic_inputs, critic_credit=run.critic_credit,
         ))
+    preparation_seconds += perf_counter() - preparing
     emit({
         "type": "rloo_profile_input", "policy_id": metadata.policy_id, "manifest_sha256": manifest_digest,
         "history_architecture": "mingru",
-        "archive_read_seconds": read_seconds, "preparation_seconds": perf_counter() - preparing,
+        "archive_read_seconds": read_seconds, "preparation_seconds": preparation_seconds,
         "episode_steps": [len(row.steps) for row in rollouts],
         "scene_row_lengths": [step.decision.entities.row_count for row in rollouts for step in row.steps],
         "history_row_lengths": [step.history_before.row_count for row in rollouts for step in row.steps],
@@ -175,8 +194,11 @@ def replay_rloo(
     warmups = optimizer_configs[:2] if optimizer_comparison else optimizer_configs
     for iteration, optimizer_config in enumerate((*warmups, *optimizer_configs), start=-len(warmups)):
         model.load_weights(list(checkpoint.weights.items()), strict=True)
-        optimizer = (make_optimizer(model, optimizer_config) if optimizer_comparison
-                     else _optimizer(model, metadata, checkpoint.optimizer_state))
+        if optimizer_comparison:
+            _restore_scene_ema(model, checkpoint.optimizer_state)
+            optimizer = make_optimizer(model, optimizer_config)
+        else:
+            optimizer = _optimizer(model, metadata, checkpoint.optimizer_state)
         mx.eval(model.parameters(), optimizer.state)
         mx.reset_peak_memory()
         started = perf_counter()

@@ -4,14 +4,17 @@ from pathlib import Path
 
 import pytest
 
-from autospire.cli import model_main
+from autospire.cli import main
 from autospire.mlx_model import preview as model_preview
 
 
 def test_preview_resolves_the_network_without_importing_training(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    model = tmp_path / "model<&>.yaml"
+    config_dir = tmp_path / "configs"
+    config_dir.mkdir()
+    (config_dir / "autospire.yaml").write_text("model: model<&>.yaml\ntraining: missing-training.yaml\n")
+    model = config_dir / "model<&>.yaml"
     model.write_text(
         "width: 64\nheads: 4\nhistorySlots: 3\nhistoryLayers: 2\nsceneLayers: ABA | BA\n"
         "historyWidth: 24\nhistoryHeads: 3\nembeddingWidth: 32\nprecision: bfloat16\n"
@@ -23,7 +26,7 @@ def test_preview_resolves_the_network_without_importing_training(
     monkeypatch.setitem(sys.modules, "mlx.core", None)
     monkeypatch.setitem(sys.modules, "netron", None)
 
-    assert model_main(["preview", str(model)]) == 0
+    assert main(["preview"]) == 0
     output = Path(capsys.readouterr().out.strip())
     assert output == tmp_path / ".local/previews/model<&>-training.netron"
     document = output.read_text(encoding="utf-8")
@@ -39,8 +42,22 @@ def test_preview_resolves_the_network_without_importing_training(
     assert attributes["Public entities"]["output_width"] == 64
     assert attributes["Public entities"]["unbound_parameters"] == "32 × entity vocabulary rows"
     assert nodes["Settled decision history"]["type"]["name"] == "MinGRU"
-    assert attributes["Settled decision history"]["output_slots"] == 3
-    assert attributes["Settled decision history"]["output_width"] == 64
+    history = attributes["Settled decision history"]
+    assert history["pooling"] == "One attention query per slot"
+    assert history["pooling_heads"] == 3
+    assert history["recurrence"] == "Independent state per slot, shared MinGRU weights"
+    assert history["output_slots"] == 3
+    assert history["output_width"] == 64
+    assert history["output_projection"] == "Shared linear projection per slot"
+    assert history["parameter_count"] == "16,552"
+    encoder = attributes["Public scene encoding"]
+    assert encoder["pile_tokens_per_section"] == 2
+    assert len(encoder["combat_piles"]) == 4
+    assert [port["name"] for port in nodes["Public scene encoding"]["outputs"]] == [
+        "scene_tokens", "entity_keys", "scene_row_mapping",
+    ]
+    assert "scene_tokens" in {port["name"] for port in nodes["Public scene"]["inputs"]}
+    assert "scene_row_mapping" in {port["name"] for port in nodes["Successor entity prediction"]["inputs"]}
     assert attributes["Public scene"]["weight_set"] == attributes["Action-conditioned scene"]["weight_set"] == "scene"
     assert attributes["Public scene"]["schedule"] == "ABA"
     assert attributes["Action-conditioned scene"]["schedule"] == "BA"
@@ -73,6 +90,9 @@ def test_preview_resolves_the_network_without_importing_training(
     assert {port["value"][0] for port in nodes["Privileged value estimation"]["inputs"]} == {
         "entity_tokens", "history_tokens", "privileged_columns",
     }
+    critic_outputs = ["remaining_progress", "combat_survival"]
+    assert [port["name"] for port in nodes["Privileged value estimation"]["outputs"]] == critic_outputs
+    assert [port["name"] for port in module["outputs"]][-2:] == critic_outputs
 
 
 @pytest.mark.parametrize("move_count", [17, 0])
@@ -87,7 +107,7 @@ def test_preview_can_bind_vocabulary_sizes_from_safetensors_header(tmp_path: Pat
     (checkpoint / "model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header)
     output = tmp_path / "model.netron"
 
-    assert model_main(["preview", str(model), "--vocabulary-from", str(checkpoint), "--output", str(output)]) == 0
+    assert main(["preview", "--model", str(model), "--vocabulary-from", str(checkpoint), "--output", str(output)]) == 0
 
     graph = json.loads(output.read_text())
     metadata = {entry["name"]: entry["value"] for entry in graph["metadata"]}
@@ -97,6 +117,7 @@ def test_preview_can_bind_vocabulary_sizes_from_safetensors_header(tmp_path: Pat
     layers = {node["name"]: {item["name"]: item["value"] for item in node["attributes"]}
               for node in graph["modules"][0]["nodes"]}
     assert layers["Public entities"]["parameter_count"] == "2,048"
+    assert layers["Settled decision history"]["output_projection"] == "Identity"
     total = sum(int(node["parameter_count"].replace(",", "")) for node in layers.values() if "parameter_count" in node)
     assert metadata["Trainable parameters"] == f"{total:,}"
     assert layers["Public entities"]["parameter_share"] == f"{2048 / total:.2%}"
@@ -117,7 +138,7 @@ def test_preview_opens_requested_view(
     opened: list[str] = []
 
     monkeypatch.setattr(model_preview, "open_model_preview", opened.append)
-    assert model_main(["preview", str(model), "--view", view, "--output", str(output), "--open"]) == 0
+    assert main(["preview", "--model", str(model), "--view", view, "--output", str(output), "--open"]) == 0
     document = output.read_text(encoding="utf-8")
     assert opened == [document]
     module, = json.loads(document)["modules"]
@@ -130,5 +151,5 @@ def test_preview_does_not_overwrite_its_model_config(tmp_path: Path) -> None:
     original = "width: 16\nheads: 2\nhistorySlots: 1\nhistoryLayers: 1\nsceneLayers: A | A\n"
     model.write_text(original)
 
-    assert model_main(["preview", str(model), "--output", str(model)]) == 1
+    assert main(["preview", "--model", str(model), "--output", str(model)]) == 1
     assert model.read_text() == original

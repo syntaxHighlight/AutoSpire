@@ -43,7 +43,7 @@ def test_recipe_decision_borrows_rows_and_binds_the_installed_vocabulary() -> No
     successor = _successor("opening")
     successor.run_start = wire.RunStart(
         seed="RECIPE-WIRE", character="CHARACTER.IRONCLAD", ascension=0,
-        rng_mode="exact", rng_implementation="native_v1", act_pool="legacy_default",
+        rng_mode="exact", rng_implementation="native_v1", act_pool="standard_unlocked",
     )
     message = wire.RecipeReply(successors=[successor])
     message = wire.RecipeReply.from_binary(message.to_binary())
@@ -56,7 +56,7 @@ def test_recipe_decision_borrows_rows_and_binds_the_installed_vocabulary() -> No
         "type": "decision", "revision": "opening",
         "run_start": {
             "seed": "RECIPE-WIRE", "character": "CHARACTER.IRONCLAD", "ascension": 0,
-            "rng_mode": "exact", "rng_implementation": "native_v1", "act_pool": "legacy_default",
+            "rng_mode": "exact", "rng_implementation": "native_v1", "act_pool": "standard_unlocked",
         },
     }
     vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="catalog"), 3)

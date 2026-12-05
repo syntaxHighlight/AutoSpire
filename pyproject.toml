@@ -22,7 +22,6 @@ preview = ["netron==9.3.8"]
 
 [project.scripts]
 autospire = "autospire.cli:main"
-autospire-model = "autospire.cli:model_main"
 
 [dependency-groups]
 dev = ["pytest==9.2.0"]

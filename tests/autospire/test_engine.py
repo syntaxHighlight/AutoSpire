@@ -4,17 +4,26 @@ import asyncio
 import os
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from autospire.engine import RunTarget
 from autospire.engine.session import (
     EngineOptions,
     EnginePool,
+    EngineRuntime,
+    EngineSession,
     StartedRun,
     StartFailure,
     _effective_start,
 )
-from autospire.engine.transport import CommandTrace, EngineError, EngineReply
+from autospire.engine.transport import (
+    CommandTrace,
+    EngineError,
+    EngineReply,
+    EngineTransport,
+)
 from autospire.json_types import JSONObject
 
 _OPTIONS = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
@@ -56,7 +65,7 @@ class _FakeSession:
             await self.retire()
             raise self.warm_failure
         return StartedRun(
-            seed, "CHARACTER.IRONCLAD", 0, "legacy_default", {}, _TRACE, reuse,
+            seed, "CHARACTER.IRONCLAD", 0, "standard_unlocked", {}, _TRACE, reuse,
             rng_mode="exact", rng_implementation="native_v1",
         )
 
@@ -79,18 +88,66 @@ def test_rng_mode_is_validated_and_explicit_in_native_commands() -> None:
         replace(_OPTIONS, rng_mode="distribution_equivalent")
 
 
+def test_act_pool_defaults_to_standard_and_native_profile_uses_reported_start() -> None:
+    assert _OPTIONS.start_command("SAMPLE")["act_pool"] == "standard_unlocked"
+    assert _OPTIONS.start_command("SAMPLE", preflight=True)["act_pool"] == "standard_unlocked"
+    profile = replace(_OPTIONS, act_pool="native_profile")
+    command = profile.start_command("SAMPLE")
+    assert command["act_pool"] == "native_profile" and "ascension" not in command
+    receipt: JSONObject = {
+        "seed": "NATIVESEED", "character": "CHARACTER.IRONCLAD", "ascension": 6,
+        "act_pool": "native_profile", **_EXACT,
+    }
+    effective = _effective_start(profile, "SAMPLE", receipt)
+    assert (effective.seed, effective.ascension, effective.act_pool) == ("NATIVESEED", 6, "native_profile")
+    with pytest.raises(EngineError, match="effective start"):
+        _effective_start(_OPTIONS, "SAMPLE", receipt)
+
+
+def test_explicit_target_sets_native_command_and_expected_receipt() -> None:
+    options = replace(_OPTIONS, ascension=3)
+    target = RunTarget("CHARACTER.SILENT", 7)
+    command = options.start_command("SAMPLE", preflight=True, target=target)
+    assert command["character"] == "SILENT" and command["ascension"] == 7
+    assert options.start_command("SAMPLE")["character"] == "Ironclad"
+    assert "ascension" not in options.start_command("SAMPLE", target=RunTarget("SILENT", None))
+    receipt: JSONObject = {
+        "seed": "SAMPLE", "character": "CHARACTER.SILENT", "ascension": 7,
+        "act_pool": "standard_unlocked", **_EXACT,
+    }
+    assert _effective_start(options, "SAMPLE", receipt, target=target).ascension == 7
+    with pytest.raises(EngineError, match="different seed or ascension"):
+        _effective_start(options, "SAMPLE", {**receipt, "ascension": 3}, target=target)
+    with pytest.raises(EngineError, match="effective start"):
+        _effective_start(options, "SAMPLE", {**receipt, "character": "CHARACTER.IRONCLAD"}, target=target)
+
+
 @pytest.mark.parametrize(("key", "value"), [
     ("rng_mode", "distribution_equivalent"), ("rng_implementation", "native_v2"),
 ])
 def test_native_rng_receipt_must_match_requested_mode_and_expected_implementation(key: str, value: str) -> None:
     receipt: JSONObject = {
-        "seed": "SAMPLE", "character": "CHARACTER.IRONCLAD", "ascension": 0, "act_pool": "legacy_default",
+        "seed": "SAMPLE", "character": "CHARACTER.IRONCLAD", "ascension": 0, "act_pool": "standard_unlocked",
         **_EXACT,
     }
     assert _effective_start(_OPTIONS, "SAMPLE", receipt).rng_mode == "exact"
     receipt[key] = value
     with pytest.raises(EngineError, match="different RNG mode or implementation"):
         _effective_start(_OPTIONS, "SAMPLE", receipt)
+
+
+@pytest.mark.parametrize("ready", [
+    {"automatic_advance_version": 2, "run_progress_scope": "per_run_v1", "run_reuse_version": 1},
+    {"automatic_advance_version": 2, "run_reuse_version": 2},
+])
+def test_launch_requires_the_isolated_run_contract(monkeypatch: pytest.MonkeyPatch, ready: JSONObject) -> None:
+    transport = AsyncMock(spec=EngineTransport)
+    transport.ready = ready
+    monkeypatch.setattr(EngineTransport, "launch", AsyncMock(return_value=transport))
+    runtime = Mock(spec=EngineRuntime, options=_OPTIONS)
+    with pytest.raises(EngineError, match="per-run isolation"):
+        asyncio.run(EngineSession.launch(_OPTIONS, runtime=runtime))
+    transport.retire.assert_awaited_once()
 
 
 @pytest.mark.parametrize(("attempted", "expected_launches"), [(False, 2), (True, 1), (None, 1)])
@@ -191,9 +248,8 @@ def test_real_engine_reuses_process_with_isolated_profile() -> None:
             session = first.session
             ready = session.ready
             assert ready["run_progress_scope"] == "per_run_v1"
-            cat = await session.load_catalog()
-            identity = await session.load_identity()
-            assert cat.frame["runtime_identity"] == identity.frame
+            _, identity = await session.load_catalog()
+            assert await session.load_identity() == identity
             assert identity.progress_profile["source"] in ("isolated_default", "native_progress_copy")
             preflight = await session.probe_start("PY314TPROTO")
             cold = await first.start_run(preflight.seed)

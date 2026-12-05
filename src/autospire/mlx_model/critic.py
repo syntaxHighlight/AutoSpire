@@ -11,14 +11,12 @@ from mlx import nn
 from numpy.typing import NDArray
 
 from autospire.critic_inputs import CriticInputs
-from kernels.mlx_scene_attention import packed_scene_readout_attention
-
-from .layers import (
-    PackedReadout,
-    TransformerStack,
-    packed_self_attention,
-    uses_packed_scene_attention,
+from kernels.mlx_scene_attention import (
+    PackedSceneAttention,
+    packed_scene_readout_attention,
 )
+
+from .layers import PackedReadout, TransformerStack
 
 
 class _TokenKind(IntEnum):
@@ -70,15 +68,19 @@ class CriticHead(nn.Module):
                 first, *(module for _ in range(readout_layers - 1)
                          for module in (nn.gelu, nn.Linear(readout_width, readout_width))),
             )
-        self.readout = nn.Linear(readout_width if readout_layers else width, 1)
-        # Keep a new critic's untrained predictions small on the progress scale.
-        self.readout.weight = 0.01 * self.readout.weight
-        self.readout.bias = mx.zeros_like(self.readout.bias)
+        output_width = readout_width if readout_layers else width
+        self.readout = nn.Linear(output_width, 1)
+        self.survival_readout = nn.Linear(output_width, 1)
+        # Keep a new critic's untrained predictions close to zero.
+        for readout in (self.readout, self.survival_readout):
+            readout.weight = 0.01 * readout.weight
+            readout.bias = mx.zeros_like(readout.bias)
 
     def __call__(
         self, public_entities: Sequence[mx.array], history_rows: Sequence[mx.array], enemy_sections: Sequence[mx.array],
         map_sections: Sequence[mx.array], inputs: Sequence[CriticInputs], definition_embedding: nn.Embedding,
     ) -> mx.array:
+        """Return remaining progress and combat survival in columns 0 and 1."""
         lengths = np.fromiter(
             (critic_token_count(entry) + len(entities) + len(history)
              for entry, entities, history in zip(inputs, public_entities, history_rows, strict=True)),
@@ -167,12 +169,14 @@ class CriticHead(nn.Module):
         gather[slots] = np.arange(len(slots), dtype=np.int32)
         tokens = packed[mx.array(gather)]
         if self.transformer is not None:
-            offsets = tuple(starts.tolist())
+            bounds = tuple(starts.tolist())
             blocks = self.transformer.blocks
             head_width = tokens.shape[-1] // blocks[0].self_attention.num_heads
-            attention = packed_self_attention(mx.array(starts), offsets, use_metal=uses_packed_scene_attention(head_width))
+            attention = PackedSceneAttention.for_layout(
+                bounds, head_width=head_width, dtype=self._compute_dtype,
+            ).bind(mx.array(starts))
             readout = PackedReadout(mx.array(starts[:-1]), packed_scene_readout_attention(
-                offsets, tuple(range(len(inputs) + 1)),
+                bounds, tuple(range(len(inputs) + 1)),
             ))
             context = self.transformer.packed(
                 tokens, attention, [block.fused_projection(mx.float32) for block in blocks],
@@ -187,4 +191,4 @@ class CriticHead(nn.Module):
             context = queries + pooled / mx.array(lengths - 1, dtype=mx.float32)[:, None]
         if self.readout_hidden is not None:
             context = nn.gelu(self.readout_hidden(context))
-        return self.readout(context)[:, 0].astype(mx.float32)
+        return mx.concatenate((self.readout(context), self.survival_readout(context)), axis=-1).astype(mx.float32)

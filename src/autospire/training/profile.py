@@ -22,11 +22,13 @@ class _Timing:
     update_seconds: float
     checkpoint_wall_seconds: float
     round_wall_seconds: float
+    commit_interval_seconds: float
+    capture_update_overlap_seconds: float
     round_peak_mlx_active_bytes: int
 
     @property
     def decisions_per_second(self) -> float:
-        return self.committed_policy_decisions / self.round_wall_seconds
+        return self.committed_policy_decisions / self.commit_interval_seconds
 
     @classmethod
     def from_event(cls, event: JSONObject) -> _Timing:
@@ -39,6 +41,8 @@ class _Timing:
             update_seconds=real(summary, "update_seconds"),
             checkpoint_wall_seconds=real(event, "checkpoint_wall_seconds"),
             round_wall_seconds=real(event, "round_wall_seconds"),
+            commit_interval_seconds=real(event, "commit_interval_seconds"),
+            capture_update_overlap_seconds=real(event, "capture_update_overlap_seconds"),
             round_peak_mlx_active_bytes=integer(event, "round_peak_mlx_active_bytes", minimum=0),
         )
 
@@ -49,7 +53,7 @@ class _Timing:
         table.add_row(
             label, f"{self.valid_runs}/{self.planned_runs}", str(self.committed_policy_decisions),
             f"{self.decisions_per_second:.2f}", f"{self.capture_seconds:.2f}", f"{self.update_seconds:.2f}",
-            f"{self.checkpoint_wall_seconds:.2f}", f"{self.round_wall_seconds:.2f}",
+            f"{self.checkpoint_wall_seconds:.2f}", f"{self.commit_interval_seconds:.2f}",
             f"{self.round_peak_mlx_active_bytes / 2**30:.2f}",
         )
 
@@ -68,6 +72,7 @@ async def profile_rloo_online(
         "rounds": warmup_rounds + measure_rounds, "evaluation": None,
         "adaptiveRollout": None, "profileDeviceMemory": device_memory,
     }
+    fields.pop("curriculum", None)
     if rollout_concurrency is not None:
         fields["rolloutConcurrency"] = rollout_concurrency
     configuration = TrainingConfig.from_json(fields)
@@ -84,6 +89,7 @@ async def profile_rloo_online(
 
     measured = commits[warmup_rounds:]
     timings = [_Timing.from_event(event) for event in measured]
+    measured_elapsed = sum(row.commit_interval_seconds for row in timings)
     total = _Timing(
         planned_runs=sum(row.planned_runs for row in timings),
         valid_runs=sum(row.valid_runs for row in timings),
@@ -91,7 +97,9 @@ async def profile_rloo_online(
         capture_seconds=sum(row.capture_seconds for row in timings),
         update_seconds=sum(row.update_seconds for row in timings),
         checkpoint_wall_seconds=sum(row.checkpoint_wall_seconds for row in timings),
-        round_wall_seconds=sum(row.round_wall_seconds for row in timings),
+        round_wall_seconds=measured_elapsed,
+        commit_interval_seconds=measured_elapsed,
+        capture_update_overlap_seconds=sum(row.capture_update_overlap_seconds for row in timings),
         round_peak_mlx_active_bytes=max(row.round_peak_mlx_active_bytes for row in timings),
     )
     report: JSONObject = {
@@ -99,7 +107,9 @@ async def profile_rloo_online(
         "model_configuration": model.to_json(),
         "training_configuration": fields,
         "measured_rounds": [
-            {"round": event["round"], **timing.to_json()}
+            {"round": event["round"], "policy_lag": event["policy_lag"],
+             "optimizer_updates": event["optimizer_updates"], "behavior_optimizer_updates": event["behavior_optimizer_updates"],
+             **timing.to_json()}
             for event, timing in zip(measured, timings, strict=True)
         ],
         "total": total.to_json(),

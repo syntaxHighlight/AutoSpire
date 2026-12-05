@@ -1,7 +1,7 @@
 # 场景 Transformer 使用 SwiGLU 和前置 RMSNorm。
-width: 192              # 公共场景的特征宽度
-heads: 6                # 场景注意力头数。BF16 的每头宽度须为 8 至 64 的 8 的倍数
-sceneLayers: ABCABC DE | DE  # 竖线左侧编码前态，右侧在追加实际动作后执行。同字母共享权重。
+width: 256              # 公共场景的特征宽度
+heads: 8                # 场景注意力头数。BF16 的每头宽度须为 8 至 64 的 8 的倍数
+sceneLayers: "[A-L] | [I-L]" # 竖线左侧编码前态，右侧在追加实际动作后执行。同字母共享权重。
 precision: bfloat16     # 场景计算精度，也用于未单独指定精度的实体嵌入
 # feedForwardWidth: 960    # 省略时按场景宽度自动计算
 
@@ -10,18 +10,17 @@ precision: bfloat16     # 场景计算精度，也用于未单独指定精度的
 # embeddingPrecision: float32 # float32 或 bfloat16，控制查表聚合和可选投影
 # embeddingNormalization: rmsnorm  # 默认 none，可选 rmsnorm
 
-# MinGRU 历史。每个历史读出槽输出 width 维给场景。
-historySlots: 12              # 历史读出 token 数
-historyLayers: 3              # MinGRU 层数
-# historyWidth: 192           # 省略时跟随 width，设置后确认能被历史头数整除
+# 各历史槽独立递推，共享 MinGRU 权重并各输出 width 维给场景。
+historySlots: 8               # 历史读出 token 数
+historyLayers: 2              # MinGRU 层数
+# historyWidth: 384           # 省略时跟随 width，设置后确认能被历史头数整除
 # historyHeads: 6             # 历史池化的注意力头数，省略时跟随 heads
-# historyFeedForwardWidth: 384  # 历史池化的 MLP 宽度
 
 # 动作槽与合法操作、带角色的操作数做点积。多选按已选前缀继续评分，复用第一段场景编码。
 # 后继在第一段的残差上追加完整动作并执行第二段，直接读取受监督的实体行。
 
 # 特权价值头继承主干的单层配置，用独立权重编码公开实体、已结算历史和特权列。
 critic:
-  layers: 4         # 设为 0 使用带掩码池化
+  layers: 2                           # 设为 0 使用带掩码池化
   # readoutHiddenWidth: 512           # 标量读出 MLP 的宽度，默认沿用主干前馈宽度
   # readoutLayers: 1                  # 隐藏层数，设为 0 使用线性读出

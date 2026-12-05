@@ -17,7 +17,7 @@
     "dotnet": ".local/runtime/dotnet/dotnet",
     "character": "Ironclad",
     "ascension": 0,
-    "actPool": "legacy_default",
+    "actPool": "standard_unlocked",
     "locale": "en",
     "decisionBudget": 1500,
     "timeoutSeconds": 120

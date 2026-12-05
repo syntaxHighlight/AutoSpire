@@ -13,7 +13,6 @@ from autospire import public_decision_pb as wire
 from autospire.engine.catalog import CatalogSources, build_definition_catalog
 from autospire.engine.session import EngineOptions, EngineSession, RecipeChoicePrefix
 from autospire.engine.transport import CommandTrace, EngineError, EngineReply
-from autospire.identity import digest_bytes
 from autospire.json_types import JSONObject, JSONValue
 from autospire.mlx_model.inputs import EntityVocabulary
 from autospire.recipe_wire import RecipeWireReply
@@ -29,10 +28,8 @@ from autospire.typed_publication import TypedDecision
 async def _recipe_engine(*, critic_inputs: bool = False) -> AsyncIterator[tuple[EngineSession, RecipeVocabulary]]:
     options = EngineOptions(Path("vendor/sts2-cli"), Path(".local/runtime/dotnet/dotnet"))
     async with await EngineSession.launch(options) as engine:
-        source = await engine.load_catalog()
-        runtime = await engine.load_identity()
-        catalog = build_definition_catalog(source.frame, CatalogSources.read(options.repository),
-                                            source_id=digest_bytes(source.payload), game_sha256=runtime.game_sha256)
+        profiles, _ = await engine.load_catalog()
+        catalog = build_definition_catalog(profiles, CatalogSources.read(options.repository))
         vocabulary = RecipeVocabulary.from_entities(EntityVocabulary.from_catalog(catalog.record, catalog.id),
                                                      catalog.canonical_card_parameters)
         await engine.install_recipe_vocabulary(vocabulary.message, critic_inputs=critic_inputs)
@@ -320,6 +317,8 @@ def test_recipe_policy_updates_from_an_actual_native_action() -> None:
     from mlx import nn, optimizers
 
     from autospire.mlx_model.recipe_policy import RecipePolicy
+    from autospire.mlx_model.recipe_steps import RecipeStep, RecipeTargets
+    from autospire.mlx_model.recipe_symbols import RELATIONS
 
     def player_row(frame: DecisionRecipes) -> int:
         offset = 0
@@ -348,7 +347,7 @@ def test_recipe_policy_updates_from_an_actual_native_action() -> None:
                 roles=sorted({operand.role for route in routes for operand in route.operands}),
                 categories=sorted({str(operand.value) for route in routes for operand in route.operands
                                    if operand.kind == "category"}),
-                relation_kinds=sorted({edge.kind for edge in before.relations}), compute_dtype=mx.bfloat16,
+                relation_kinds=RELATIONS, compute_dtype=mx.bfloat16,
             )
             decision = model(before)
             public_only = model(without_critic)
@@ -361,13 +360,16 @@ def test_recipe_policy_updates_from_an_actual_native_action() -> None:
             reply = await engine.send_recipe_action(before.revision, sampled.command_ordinal, sampled.selection)
             assert isinstance(reply.body, RecipeWireReply)
             after, = reply.body.bind(vocabulary, previous=before)
+            step = RecipeStep(
+                before, sampled.command_ordinal, sampled.selection,
+                RecipeTargets((player_row(before),), after.entities, (player_row(after),)), after=after,
+            )
+            model.scene_ema_parameters()
 
             def loss(policy: RecipePolicy) -> mx.array:
-                decision = policy(before)
-                policy_loss = -policy.action_logp(decision, sampled.command_ordinal, sampled.selection)
-                world_loss = policy.next_row_loss(decision, sampled.command_ordinal, sampled.selection,
-                                                  (player_row(before),), after.entities, (player_row(after),))
-                return policy_loss + world_loss
+                ([logp], [difference]), = policy.training_batch_losses([((step,), (0,), (True,), True)])
+                assert logp is not None and difference is not None
+                return -logp + difference
 
             old_weight = model.entities.embedding.weight
             value, gradients = nn.value_and_grad(model, loss)(model)

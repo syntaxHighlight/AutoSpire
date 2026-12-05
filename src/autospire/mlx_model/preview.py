@@ -5,14 +5,11 @@ from os import fstat
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from autospire.config import (
-    ModelConfig,
-    default_feed_forward_width,
-    scene_feed_forward_width,
-)
+from autospire.config import ModelConfig, scene_feed_forward_width
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 
 from .preview_parameters import parameter_breakdown
+from .scene_layout import PILE_QUERIES, PILE_SECTIONS
 
 
 def preview_vocabulary_sizes(checkpoint: Path, *, include_critic: bool) -> tuple[int, int]:
@@ -42,10 +39,13 @@ def _port(name: str) -> JSONObject:
     return {"name": name, "value": [name]}
 
 
-def _node(name: str, kind: str, inputs: tuple[str, ...], output: str, **attributes: JSONValue) -> JSONObject:
+def _node(
+    name: str, kind: str, inputs: tuple[str, ...], outputs: str | tuple[str, ...], **attributes: JSONValue,
+) -> JSONObject:
     return {
         "name": name, "type": {"name": kind},
-        "inputs": [_port(value) for value in inputs], "outputs": [_port(output)],
+        "inputs": [_port(value) for value in inputs],
+        "outputs": [_port(value) for value in ((outputs,) if isinstance(outputs, str) else outputs)],
         "attributes": [{"name": key, "value": value} for key, value in attributes.items()],
     }
 
@@ -94,21 +94,29 @@ def render_model_preview(
         "readout": "Dot products with legal operation and typed operand keys",
         "operand_slots": "Source roles use the source slot. Other operand roles use the target slot.",
     }
+    encoded_outputs = ("scene_tokens", "entity_keys", "scene_row_mapping") if training else ("scene_tokens", "entity_keys")
     nodes: list[JSONValue] = [
         _node("Public entities", "Entity Embedding", ("public_entity_recipes",), "entity_tokens",
               embedding_width=config.embedding_width or width, output_width=width,
               compute_precision=config.embedding_precision or config.precision,
               normalization=config.embedding_normalization, **sizes["embedding"]),
-        _node("Public relation messages", "Relation Encoding", ("entity_tokens", "public_entity_recipes"), "entity_keys",
-              **sizes["relations"]),
+        _node("Public scene encoding", "Scene Encoder",
+              ("entity_tokens", "public_entity_recipes", "legal_action_routes"), encoded_outputs,
+              relations="Relation-enhanced entity keys",
+              combat_details="Typed projections fold details into their owning rows",
+              combat_piles=list(PILE_SECTIONS), pile_tokens_per_section=PILE_QUERIES,
+              **sizes["scene_encoding"]),
         _node("Settled decision history", "MinGRU", ("settled_history",), "history_tokens",
               layers=config.history_layers, width=history_width,
+              pooling="One attention query per slot",
               pooling_heads=config.history_heads or config.heads,
-              pooling_feed_forward_width=config.history_feed_forward_width or default_feed_forward_width(history_width),
-              output_slots=config.history_slots, output_width=width, **sizes["history"]),
+              recurrence="Independent state per slot, shared MinGRU weights",
+              output_slots=config.history_slots, output_width=width,
+              output_projection="Shared linear projection per slot" if history_width != width else "Identity",
+              **sizes["history"]),
         _node("Action slots", "Learned Tokens", (), "action_slots", slots=["operation", "source", "target"],
               **sizes["action_slots"]),
-        _node("Public scene", "Scene Transformer", ("entity_keys", "history_tokens", "action_slots"),
+        _node("Public scene", "Scene Transformer", ("scene_tokens", "history_tokens", "action_slots"),
               "actor_residual", schedule=config.actor_scene_layers, layers=config.scene_layers,
               distinct_blocks=len(set(config.actor_scene_layers)), **scene_attributes, **sizes["actor_scene"]),
         _node("Action route scoring", "Dot Product", ("actor_residual", "entity_keys", "legal_action_routes"),
@@ -130,12 +138,15 @@ def render_model_preview(
                   blocks_reused_from_actor="".join(dict.fromkeys(letter for letter in config.successor_scene_layers
                                                                  if letter in config.actor_scene_layers)),
                   **scene_attributes, **sizes["successor_scene"]),
-            _node("Successor entity prediction", "Entity Rows", ("conditioned_scene",), "predicted_entity_rows",
-                  readout="Read supervised entity rows directly", output_width=width),
+            _node("Successor entity prediction", "Entity Rows", ("conditioned_scene", "scene_row_mapping"),
+                  "predicted_entity_rows", readout="Read retained entity rows at mapped scene positions",
+                  combat_pile_readout="Predict changed pile summaries against EMA-encoded successor piles",
+                  output_width=width),
         ))
         if (critic := config.critic) is not None:
             inputs.append("privileged_columns")
-            outputs.append("remaining_progress")
+            critic_outputs = ("remaining_progress", "combat_survival")
+            outputs.extend(critic_outputs)
             critic_attributes: JSONObject = {
                 "weight_set": "critic", "width": width,
                 "query": "Learned value token",
@@ -150,7 +161,7 @@ def render_model_preview(
                 )
             nodes.append(_node(
                 "Privileged value estimation", "Critic Transformer" if critic.layers else "Critic Masked Pooling",
-                ("entity_tokens", "history_tokens", "privileged_columns"), "remaining_progress", **critic_attributes,
+                ("entity_tokens", "history_tokens", "privileged_columns"), critic_outputs, **critic_attributes,
             ))
 
     # Netron detects native messages by the signature at the start of the file.
