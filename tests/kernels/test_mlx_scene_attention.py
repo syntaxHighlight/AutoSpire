@@ -78,6 +78,7 @@ def test_packed_scene_without_bias_forward_and_vjp_with_dynamic_offsets(width: i
     ((3, 9, 193), ((1,), (3,), (192,))),
     ((7, 7, 7), ((0, 6), (2,), (1, 3, 6))),
     ((7, 16, 35), ((0, 6), (15,), (1, 9, 31))),
+    ((193, 8, 59, 21, 32), ((1, 3), (2,), (1, 9), (17, 3, 17, 1), (3, 4, 31))),
 ])
 def test_packed_scene_readout_matches_dense_rows_and_vjp(
     device: mx.DeviceType, dtype: mx.Dtype, width: int,
@@ -119,6 +120,35 @@ def test_packed_scene_readout_matches_dense_rows_and_vjp(
             assert actual.dtype == dtype
             _assert_close(actual, target, atol=tolerance)
         assert all(mx.all(x[key_starts[-1]:] == 0).item() for x in gradients)
+
+
+@pytest.mark.parametrize('device,keys,queries,rectangles', [
+    (mx.gpu, (193, 8, 59, 21, 32), (2, 1, 2, 4, 3), ((1, 2, 193), (4, 4, 59))),
+    (mx.cpu, (193, 8, 59, 21, 32), (2, 1, 2, 4, 3), ((5, 4, 193),)),
+    (mx.gpu, (193, 8, 59, 21, 32), (3, 3, 3, 3, 3), ((5, 3, 193),)),
+    (mx.gpu, (63, 62), (2, 3), ((2, 3, 63),)),
+    (mx.gpu, (40, 200, 50, 40), (3, 2, 3, 4), ((3, 4, 50), (1, 2, 200))),
+    (mx.gpu, (80, 80, 80, 80), (2, 6, 2, 2), ((3, 2, 80), (1, 6, 80))),
+])
+def test_packed_readout_buckets_only_useful_ragged_gpu_layouts(
+    device: mx.DeviceType, keys: tuple[int, ...], queries: tuple[int, ...],
+    rectangles: tuple[tuple[int, int, int], ...], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observed = []
+
+    def echo_queries(q: mx.array, k: mx.array, v: mx.array, **kwargs: object) -> mx.array:
+        observed.append((q.shape[0], q.shape[-2], k.shape[-2]))
+        return q
+
+    monkeypatch.setattr(mx.fast, 'scaled_dot_product_attention', echo_queries)
+    with mx.stream(device):
+        key_starts = tuple(accumulate(keys, initial=0))
+        query_starts = tuple(accumulate(queries, initial=0))
+        q = mx.arange(query_starts[-1], dtype=mx.float32).reshape(-1, 1, 1)
+        kv = mx.zeros((key_starts[-1] + 5, 1, 1))
+        attend = packed_scene_readout_attention(key_starts, query_starts)
+        assert mx.array_equal(attend(q, kv, kv), q).item()
+    assert tuple(observed) == rectangles
 
 
 def test_single_query_readout_supports_grouped_query_heads() -> None:

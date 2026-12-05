@@ -48,6 +48,23 @@ def test_successor_readout_budget_covers_ragged_fp32_attention() -> None:
         start = batch.stop
 
 
+def test_successor_readout_budget_reserves_space_to_restore_bucket_order() -> None:
+    memory = RecipeTrainingMemory(active_bytes=0, gradient_bytes=0, width=256, heads=8, scene_layers=1,
+                                  scene_hidden=64, scene_compute_bytes=4, history_slots=1, history_layers=1,
+                                  history_hidden=1, successor_layers=1)
+    shapes = tuple(RecipeDecisionWork(0, 0, keys, keys**2, 0, successor_rows=keys,
+                                      successor_pairs=keys**2, successor_readout_rows=queries)
+                   for keys, queries in ((16, 2), (64, 5)))
+    rows = sum(shape.scene_rows for shape in shapes)
+    pairs = sum(shape.scene_pairs for shape in shapes)
+    without_readout = memory.scene(2, rows, pairs, 0, 0, successor_rows=rows, successor_pairs=pairs)
+    # This budget covers the original readout rectangle but leaves no room for its reordered output.
+    budget = without_readout.peak_bytes + 2 * (32 * memory.width * (64 + 5) + 16 * memory.heads * 64 * 5)
+    batches = memory.plan_scenes(shapes, resident_bytes=0, budget_bytes=budget)
+    assert batches is not None
+    assert [batch.stop for batch in batches] == [1, 2]
+
+
 @pytest.mark.parametrize(("budget_mib", "feasible"), [(140, False), (420, True), (2048, True)])
 def test_scene_planning_prunes_only_cuts_that_cannot_be_optimal(budget_mib: int, feasible: bool) -> None:
     random = Random(20261130)

@@ -113,11 +113,65 @@ def packed_scene_attention(q: mx.array, k: mx.array, v: mx.array, offsets: mx.ar
     return out.astype(q.dtype)
 
 
-def _padded_readout_rows(starts: tuple[int, ...], width: int) -> tuple[NDArray[np.int32], NDArray[np.bool_]]:
+def _padded_readout_rows(
+    starts: tuple[int, ...], width: int, members: tuple[int, ...] | None,
+) -> tuple[mx.array | slice, NDArray[np.bool_] | None]:
+    if members is None and (len(starts) - 1) * width == starts[-1]:
+        return slice(starts[-1]), None
+
     offsets = np.asarray(starts, dtype=np.int32)
-    lengths = np.diff(offsets)[:, None]
+    lengths = np.diff(offsets)
+    offsets = offsets[:-1]
+    if members is not None:
+        indices = np.asarray(members, dtype=np.int32)
+        offsets, lengths = offsets[indices], lengths[indices]
+        if np.all(lengths == width):
+            if members[-1] - members[0] + 1 == len(members):
+                return slice(starts[members[0]], starts[members[-1] + 1]), None
+            return mx.array(offsets[:, None] + np.arange(width, dtype=np.int32)), None
+
     local = np.arange(width, dtype=np.int32)[None, :]
-    return offsets[:-1, None] + np.minimum(local, lengths - 1), local < lengths
+    valid = local < lengths[:, None]
+    positions = offsets[:, None] + np.minimum(local, lengths[:, None] - 1)
+    return mx.array(positions), valid
+
+
+def _readout_buckets(
+    key_starts: tuple[int, ...], query_starts: tuple[int, ...], longest_query: int,
+) -> tuple[tuple[int, ...], tuple[int, ...]] | None:
+    scenes = len(key_starts) - 1
+    if mx.default_device().type != mx.gpu or scenes * longest_query == query_starts[-1]:
+        return None
+
+    sizes = np.column_stack((np.diff(key_starts), np.diff(query_starts)))
+    padded_keys = scenes * int(sizes[:, 0].max())
+    # An unsplit batch scores 2: one unit for padded K/V rows and one for Q×K pairs.
+    # Require a 25% saving in this estimate before paying for another submission.
+    best_score = 1.5
+    best_split: tuple[NDArray[np.intp], int] | None = None
+    for axis in (0, 1):
+        order = np.argsort(sizes[:, axis], kind="stable")
+        ordered = sizes[order]
+        boundaries = np.flatnonzero(ordered[:-1, axis] != ordered[1:, axis])
+        if not boundaries.size:
+            continue
+        left = np.maximum.accumulate(ordered, axis=0)[boundaries]
+        right = np.maximum.accumulate(ordered[::-1], axis=0)[::-1][boundaries + 1]
+        cuts = boundaries + 1
+        left_keys = cuts * left[:, 0]
+        right_keys = (scenes - cuts) * right[:, 0]
+        scores = (left_keys * (1 + left[:, 1] / longest_query)
+                  + right_keys * (1 + right[:, 1] / longest_query)) / padded_keys
+        candidate = int(scores.argmin())
+        if scores[candidate] <= best_score:
+            best_score = float(scores[candidate])
+            best_split = order, int(cuts[candidate])
+    if best_split is None:
+        return None
+    order, cut = best_split
+    first = tuple(sorted(order[:cut].tolist()))
+    second = tuple(sorted(order[cut:].tolist()))
+    return (first, second) if first[0] == 0 else (second, first)
 
 
 type _Readout = Callable[[mx.array, mx.array, mx.array], mx.array]
@@ -134,6 +188,10 @@ def packed_scene_readout_attention(
     Q/K/V layouts read packed K/V directly. Other layouts use MLX SDPA.
     """
     longest_query = max(stop - start for start, stop in pairwise(query_starts))
+    if longest_query > 2:
+        buckets = _readout_buckets(key_starts, query_starts, longest_query)
+        if buckets is not None:
+            return _bucketed_scene_readout(key_starts, query_starts, buckets)
     if longest_query != 1:
         return _padded_scene_readout(key_starts, query_starts, longest_query)
 
@@ -152,34 +210,56 @@ def packed_scene_readout_attention(
     return attend
 
 
-def _padded_scene_readout(
-    key_starts: tuple[int, ...], query_starts: tuple[int, ...], longest_query: int,
+def _bucketed_scene_readout(
+    key_starts: tuple[int, ...], query_starts: tuple[int, ...],
+    buckets: tuple[tuple[int, ...], tuple[int, ...]],
 ) -> _Readout:
-    scenes = len(key_starts) - 1
-    longest_key = max(stop - start for start, stop in pairwise(key_starts))
-    key_positions, query_positions, readout = None, None, None
-    if scenes * longest_key != key_starts[-1]:
-        positions, valid = _padded_readout_rows(key_starts, longest_key)
-        key_positions = mx.array(positions)
-        mask = mx.array(valid)[:, None, None, :]
-    else:
-        # MLX 0.32.4 needs an explicit mask to select a backward-capable
-        # GPU kernel for some short-query shapes, even with uniform keys.
-        mask = mx.ones((1, 1, 1, longest_key), dtype=mx.bool_)
-    if scenes * longest_query != query_starts[-1]:
-        positions, valid = _padded_readout_rows(query_starts, longest_query)
-        query_positions = mx.array(positions)
-        readout = mx.array(np.flatnonzero(valid).astype(np.int32))
+    query_sizes = tuple(stop - start for start, stop in pairwise(query_starts))
+    first, second = (
+        _padded_scene_readout(
+            key_starts, query_starts, max(query_sizes[i] for i in members), members=members,
+        )
+        for members in buckets
+    )
+    restore = None
+    if buckets[0][-1] >= buckets[1][0]:
+        original_rows = np.empty(query_starts[-1], dtype=np.int32)
+        cursor = 0
+        for members in buckets:
+            for i in members:
+                stop = cursor + query_sizes[i]
+                original_rows[query_starts[i]:query_starts[i + 1]] = np.arange(cursor, stop, dtype=np.int32)
+                cursor = stop
+        restore = mx.array(original_rows)
 
     def attend(q: mx.array, k: mx.array, v: mx.array) -> mx.array:
-        query_batch = (q.reshape(scenes, longest_query, *q.shape[1:]) if query_positions is None
-                       else q[query_positions])
-        if key_positions is None:
-            shape = (scenes, longest_key, *k.shape[1:])
-            key_batch = k[:key_starts[-1]].reshape(shape)
-            value_batch = v[:key_starts[-1]].reshape(shape)
-        else:
-            key_batch, value_batch = k[key_positions], v[key_positions]
+        packed = mx.concatenate((first(q, k, v), second(q, k, v)))
+        return packed if restore is None else packed[restore]
+
+    return attend
+
+
+def _padded_scene_readout(
+    key_starts: tuple[int, ...], query_starts: tuple[int, ...], longest_query: int, *,
+    members: tuple[int, ...] | None = None,
+) -> _Readout:
+    if members is None:
+        scenes = len(key_starts) - 1
+        longest_key = max(stop - start for start, stop in pairwise(key_starts))
+    else:
+        scenes = len(members)
+        longest_key = max(key_starts[i + 1] - key_starts[i] for i in members)
+    key_positions, valid_keys = _padded_readout_rows(key_starts, longest_key, members)
+    query_positions, valid_queries = _padded_readout_rows(query_starts, longest_query, members)
+    # MLX 0.32.4 needs a mask to select a backward-capable GPU kernel for some short queries.
+    mask = (mx.ones((1, 1, 1, longest_key), dtype=mx.bool_) if valid_keys is None
+            else mx.array(valid_keys)[:, None, None, :])
+    readout = None if valid_queries is None else mx.array(np.flatnonzero(valid_queries).astype(np.int32))
+
+    def attend(q: mx.array, k: mx.array, v: mx.array) -> mx.array:
+        query_batch = q[query_positions].reshape(scenes, longest_query, *q.shape[1:])
+        key_batch = k[key_positions].reshape(scenes, longest_key, *k.shape[1:])
+        value_batch = v[key_positions].reshape(scenes, longest_key, *v.shape[1:])
         result = mx.fast.scaled_dot_product_attention(
             query_batch.transpose(0, 2, 1, 3), key_batch.transpose(0, 2, 1, 3),
             value_batch.transpose(0, 2, 1, 3), scale=q.shape[-1] ** -0.5, mask=mask,

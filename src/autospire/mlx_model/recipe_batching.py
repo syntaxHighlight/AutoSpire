@@ -98,6 +98,10 @@ class RecipeTrainingMemory:
         # Include its adjoints and the native fallback's attention matrix.
         workspace += scenes * (32 * self.width * (max_keys + max_queries)
                                + 16 * self.heads * max_keys * max_queries)
+        if scenes > 1:
+            # Two readout buckets fit within the same rectangle bound. Allow
+            # FP32 concatenation and reordering buffers, cotangents, and row indices.
+            workspace += scenes * max_queries * (16 * self.width + 4)
         workspace += (4 - self.scene_compute_bytes) * (
             14 * self.width * successor_capacity + 10 * self.scene_hidden * scenes * max_queries
         )
