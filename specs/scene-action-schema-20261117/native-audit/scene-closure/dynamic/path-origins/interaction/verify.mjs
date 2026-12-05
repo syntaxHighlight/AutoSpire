@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readPck, verifyMember } from '../../../../pck-reader.mjs';
 
 const [gamePck, mode = '--check'] = process.argv.slice(2);
 assert(gamePck && ['--check', '--emit'].includes(mode), 'Usage: node verify.mjs game.pck [--check|--emit]');
@@ -16,36 +17,6 @@ assert.equal(candidates.size, 47);
 const resources = table('resources.tsv');
 const routes = new Set(['scenes/merchant/merchant_relic.tscn', 'scenes/ui/vertical_popup.tscn']);
 const selected = new Set([...candidates.keys(), ...routes]);
-
-function readDirectory(fd) {
-  const read = (offset, count) => {
-    const buffer = Buffer.alloc(count);
-    assert.equal(readSync(fd, buffer, 0, count, offset), count, 'Short PCK read');
-    return buffer;
-  };
-  const header = read(0, 40);
-  assert.equal(header.readUInt32LE(0), 0x43504447);
-  assert.equal(header.readUInt32LE(4), 3);
-  assert.equal(header.readUInt32LE(20) & 1, 0);
-  const base = Number(header.readBigUInt64LE(24));
-  const offset = Number(header.readBigUInt64LE(32));
-  const length = fstatSync(fd).size - offset;
-  assert(length > 0 && length <= 32 * 1024 * 1024, 'PCK directory bound');
-  const directory = read(offset, length);
-  const files = new Map();
-  let cursor = 4;
-  for (let i = 0; i < directory.readUInt32LE(0); i++) {
-    const metadata = cursor + 4 + directory.readUInt32LE(cursor);
-    const name = key(directory.toString('utf8', cursor + 4, metadata).replace(/\0+$/, ''));
-    files.set(name, {
-      offset: base + Number(directory.readBigUInt64LE(metadata)), length: Number(directory.readBigUInt64LE(metadata + 8)),
-      md5: directory.subarray(metadata + 16, metadata + 32).toString('hex'), flags: directory.readUInt32LE(metadata + 32),
-    });
-    cursor = metadata + 36;
-  }
-  assert.equal(hash('sha256', directory.subarray(0, cursor)), '5f3b15c4d01f6574ee4c450053ab29b3f4632f3868b214f321b7fe77dd7bfafe');
-  return { files, read };
-}
 
 function bindings(parent, body) {
   const declared = new Map();
@@ -81,7 +52,9 @@ function bindings(parent, body) {
 
 const pck = openSync(gamePck, 'r');
 try {
-  const { files, read } = readDirectory(pck);
+  const { indexSHA256, rows: entries, readMember } = readPck(pck);
+  assert.equal(indexSHA256, '5f3b15c4d01f6574ee4c450053ab29b3f4632f3868b214f321b7fe77dd7bfafe');
+  const files = new Map(entries.map(entry => [entry.path, entry]));
   for (const path of candidates.keys()) assert(files.has(path), `Missing candidate ${path}`);
   assert.equal(new Set(resources.map(([path]) => path)).size, resources.length, 'Unique resource reads');
   const total = resources.reduce((sum, [, , length]) => sum + Number(length), 0);
@@ -89,13 +62,13 @@ try {
   const cache = process.env.AUTOSPIRE_INTERACTION_RESOURCE_CACHE;
   const rows = resources.flatMap(([path, kind, readBytes, entryBytes, md5, sha256]) => {
     const entry = files.get(path);
-    assert(entry && entry.flags === 0 && entry.length === Number(entryBytes) && entry.md5 === md5, path);
+    assert(entry && entry.flags === 0 && entry.size === Number(entryBytes) && entry.md5 === md5, path);
     const count = Number(readBytes);
-    assert(count > 0 && (kind === 'prefix' ? count < entry.length && count <= 12288 : count === entry.length), path);
-    const payload = cache ? readFileSync(join(cache, path)) : read(entry.offset, count);
+    assert(count > 0 && (kind === 'prefix' ? count < entry.size && count <= 12288 : count === entry.size), path);
+    const payload = cache ? readFileSync(join(cache, path)) : readMember(entry, count);
     assert.equal(payload.length, count, path);
     assert.equal(hash('sha256', payload), sha256, path);
-    if (count === entry.length) assert.equal(hash('md5', payload), md5, path);
+    if (cache && count === entry.size) verifyMember(entry, payload);
     return bindings(path, payload.toString('utf8'));
   }).map(row => row.join('\t')).sort();
   const report = 'target\tparent\tbinding\tnode\n' + rows.join('\n') + '\n';

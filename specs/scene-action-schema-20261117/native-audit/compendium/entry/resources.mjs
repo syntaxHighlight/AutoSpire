@@ -1,5 +1,5 @@
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { closeSync, openSync } from 'node:fs';
+import { readPck } from '../../pck-reader.mjs';
 
 const input = process.argv[2];
 if (!input) throw Error('Usage: node resources.mjs <original PCK>');
@@ -14,46 +14,17 @@ const paths = new Set([
   'scenes/screens/compendium_submenu.tscn',
   'scenes/screens/game_over_screen.tscn',
 ]);
-function read(at, size) {
-  const buffer = Buffer.alloc(size);
-  if (readSync(fd, buffer, 0, size, at) !== size) throw Error('Truncated fixed PCK');
-  return buffer;
-}
-const hash = (algorithm, bytes) => createHash(algorithm).update(bytes).digest('hex');
 try {
-  const header = read(0, 40);
-  if (header.readUInt32LE(0) !== 0x43504447 || header.readUInt32LE(4) !== 3 || header.readUInt32LE(20) & 1) {
-    throw Error('Unsupported original PCK');
-  }
-  const base = Number(header.readBigUInt64LE(24));
-  const directoryAt = Number(header.readBigUInt64LE(32));
-  const remaining = fstatSync(fd).size - directoryAt;
-  if (remaining < 4 || remaining > 32e6) throw Error('Unexpected PCK directory bounds');
-  const directory = read(directoryAt, remaining);
-  const count = directory.readUInt32LE(0);
-  const selected = new Map();
-  let cursor = 4;
-  for (let i = 0; i < count; i++) {
-    const length = directory.readUInt32LE(cursor);
-    const name = directory.subarray(cursor + 4, cursor + 4 + length).toString('utf8')
-      .replace(/\0+$/, '').replace(/^res:\/\//, '');
-    const start = cursor + 4 + length;
-    if (paths.has(name)) selected.set(name, {
-      offset: Number(directory.readBigUInt64LE(start)),
-      size: Number(directory.readBigUInt64LE(start + 8)),
-      md5: directory.subarray(start + 16, start + 32).toString('hex'),
-      flags: directory.readUInt32LE(start + 32),
-    });
-    cursor += 40 + length;
-  }
-  if (hash('sha256', directory.subarray(0, cursor)) !== expectedDirectory || selected.size !== paths.size) {
+  const { indexSHA256, rows, readMember } = readPck(fd, 32e6);
+  const selected = new Map(rows.filter(entry => paths.has(entry.path)).map(entry => [entry.path, entry]));
+  if (indexSHA256 !== expectedDirectory || selected.size !== paths.size) {
     throw Error('Original directory identity or target paths differ');
   }
   const snippets = [];
-  for (const [name, { offset, size, md5, flags }] of selected) {
+  for (const [name, entry] of selected) {
+    const { size, md5, flags } = entry;
     if (flags !== 0 || size > 75_000) throw Error('Unexpected scene size or flags ' + name);
-    const data = read(base + offset, size);
-    if (hash('md5', data) !== md5) throw Error('Original scene does not match directory ' + name);
+    const data = readMember(entry);
     const rows = [];
     let current;
     for (const line of data.toString('utf8').split('\n')) {

@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
-import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, openSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { readPck } from '../pck-reader.mjs';
 import { memberScriptScenes, pckIndexSHA256 as fixedIndex, registeredScriptTypes, rootScriptScenes, savedScriptScenes, verifyScriptPaths } from './script-paths.mjs';
 
 const here = new URL('./', import.meta.url);
@@ -23,7 +23,6 @@ function sameMembers(expected, actual, name) {
   if (missing.length || extra.length) throw Error(name + ' ' + JSON.stringify({ missing, extra }));
 }
 
-const digest = (algorithm, bytes) => createHash(algorithm).update(bytes).digest('hex');
 const rootPath = uri => uri.replace(/^res:\/\//, '');
 const field = (line, name) => new RegExp('(?:^|\\s)' + name + '="([^"]+)"').exec(line)?.[1];
 const checkFile = name => readFileSync(new URL(name, here), 'utf8').trimEnd().split('\n');
@@ -33,33 +32,17 @@ const row = (...fields) => {
 };
 
 function directoryAt(fd) {
-  function read(at, length) {
-    const bytes = Buffer.alloc(length);
-    if (readSync(fd, bytes, 0, length, at) !== length) throw Error('Short PCK read');
-    return bytes;
+  const { size, rows, indexSHA256, readMember } = readPck(fd);
+  const files = new Map();
+  for (const file of rows) {
+    if (files.has(file.path)) throw Error('Duplicate PCK path ' + file.path);
+    files.set(file.path, file);
   }
-  const header = read(0, 40), size = fstatSync(fd).size;
-  const base = Number(header.readBigUInt64LE(24)), dir = Number(header.readBigUInt64LE(32));
-  if (header.readUInt32LE(0) !== 0x43504447 || header.readUInt32LE(4) !== 3 || header.readUInt32LE(20) & 1 ||
-      size <= dir || size - dir > 32 * 1024 * 1024) throw Error('Unexpected PCK format');
-  const data = read(dir, size - dir), files = new Map();
-  let cursor = 4;
-  for (let i = 0; i < data.readUInt32LE(0); i++) {
-    const len = data.readUInt32LE(cursor);
-    const at = cursor + 4 + len;
-    const path = rootPath(data.subarray(cursor + 4, at).toString('utf8').replace(/\0+$/, ''));
-    if (files.has(path)) throw Error('Duplicate PCK path ' + path);
-    files.set(path, { offset: Number(data.readBigUInt64LE(at)), size: Number(data.readBigUInt64LE(at + 8)),
-      md5: data.subarray(at + 16, at + 32).toString('hex'), flags: data.readUInt32LE(at + 32) });
-    cursor = at + 36;
-  }
-  if (digest('sha256', data.subarray(0, cursor)) !== fixedIndex) throw Error('Unverified PCK directory');
+  if (indexSHA256 !== fixedIndex) throw Error('Unverified PCK directory');
   function sceneBody(path) {
     const file = files.get(path);
-    if (!path.endsWith('.tscn') || !file || file.flags) throw Error('Unsupported scene ' + path);
-    const bytes = read(base + file.offset, file.size);
-    if (digest('md5', bytes) !== file.md5) throw Error('PCK payload checksum failed ' + path);
-    return bytes.toString('utf8');
+    if (!path.endsWith('.tscn') || !file) throw Error('Unsupported scene ' + path);
+    return readMember(file).toString('utf8');
   }
   return { size, files, sceneBody };
 }
