@@ -52,7 +52,7 @@ def _assert_oracle(gate: mx.array, candidate: mx.array, state: mx.array,
         np.testing.assert_allclose(np.asarray(actual), reference, atol=3e-5, rtol=5e-4)
 
 
-@pytest.mark.parametrize('length', [1, 7, 65, 129, 1025])
+@pytest.mark.parametrize('length', [1, 2, 7, 64, 65, 129, 1025])
 @pytest.mark.parametrize('masks', ['no-reset', 'reset-padding', 'all-padding'])
 @pytest.mark.parametrize('final_only', [False, True])
 def test_hidden_and_all_three_vjps_match_independent_oracle(

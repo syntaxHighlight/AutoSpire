@@ -1,10 +1,9 @@
 """FP32 minGRU recurrence with a fused first-order Metal VJP.
 
-Each lane scans one batch/feature pair. Padding is an exact identity, and a
-valid reset cuts the carry and its adjoint. The Metal path supports first-order
-reverse differentiation only; MLX exposes unsupported transformations as
-errors. CPU execution uses native positive affine composition with the same
-math, without constructing or evaluating Metal kernels.
+Each lane prepares gates for two steps before applying them in recurrent order.
+Padding is an exact identity, and a valid reset cuts the carry and its adjoint.
+The Metal path supports first-order reverse differentiation only. CPU execution
+uses native positive affine composition with the same math.
 """
 
 from collections.abc import Callable
@@ -30,43 +29,117 @@ class _Function(Protocol):
     def vjp(self, function: _VJP) -> _VJP: ...
 
 
+_METAL_HEADER = r'''
+#include <metal_stdlib>
+
+struct ForwardStep {
+    float a;
+    float z;
+    float p;
+};
+
+inline ForwardStep forward_step(float g, float c) {
+    const float a = 1.0f / (1.0f + metal::exp(g));
+    const float z = 1.0f / (1.0f + metal::exp(-g));
+    const float p = c >= 0.0f ? c + 0.5f : 1.0f / (1.0f + metal::exp(-c));
+    return {a, z, p};
+}
+
+struct BackwardStep {
+    float a;
+    float z;
+    float s;
+    float p;
+    float previous;
+    bool positive;
+};
+
+inline BackwardStep backward_step(float g, float c, float previous) {
+    // Both sigmoid branches preserve gate gradients at saturation.
+    const float a = 1.0f / (1.0f + metal::exp(g));
+    const float z = 1.0f / (1.0f + metal::exp(-g));
+    const float s = 1.0f / (1.0f + metal::exp(-c));
+    const bool positive = c >= 0.0f;
+    return {a, z, s, positive ? c + 0.5f : s, previous, positive};
+}
+
+inline void pullback(BackwardStep step, bool reset, thread float& adjoint,
+                     device float& d_gate, device float& d_candidate) {
+    d_gate = adjoint * step.z * step.a * (step.p - step.previous);
+    d_candidate = adjoint * step.z * (step.positive ? 1.0f : step.s * (1.0f - step.s));
+    adjoint *= reset ? 0.0f : step.a;
+}
+'''
+
+
 _FORWARD_SOURCE = r'''
-    uint lane = thread_position_in_grid.x;
+    const uint lane = thread_position_in_grid.x;
     if (lane >= B * D) return;
-    uint batch = lane / D, feature = lane % D;
+    const uint batch = lane / D, feature = lane % D;
     float h = state[lane];
-    for (uint t = 0; t < T; ++t) {
-        uint mask = batch * T + t, i = mask * D + feature;
+    uint t = 0;
+    for (; t + 1 < T; t += 2) {
+        const uint m0 = batch * T + t, m1 = m0 + 1;
+        const uint i0 = m0 * D + feature, i1 = i0 + D;
+        const bool valid0 = valid[m0], valid1 = valid[m1];
+        ForwardStep first{}, second{};
+        // Coefficients for both steps are independent of the incoming carry.
+        if (valid0) first = forward_step(gate[i0], candidate[i0]);
+        if (valid1) second = forward_step(gate[i1], candidate[i1]);
+
+        if (valid0) h = first.z * first.p + (reset[m0] ? 0.0f : first.a * h);
+        hidden[i0] = h;
+        if (valid1) h = second.z * second.p + (reset[m1] ? 0.0f : second.a * h);
+        hidden[i1] = h;
+    }
+    if (t < T) {
+        const uint mask = batch * T + t, i = mask * D + feature;
         if (valid[mask]) {
-            float g = gate[i], c = candidate[i];
-            float a = 1.0f / (1.0f + metal::exp(g));
-            float z = 1.0f / (1.0f + metal::exp(-g));
-            float p = c >= 0.0f ? c + 0.5f : 1.0f / (1.0f + metal::exp(-c));
-            h = z * p + (reset[mask] ? 0.0f : a * h);
+            const ForwardStep step = forward_step(gate[i], candidate[i]);
+            h = step.z * step.p + (reset[mask] ? 0.0f : step.a * h);
         }
         hidden[i] = h;
     }
 '''
 
 _BACKWARD_SOURCE = r'''
-    uint lane = thread_position_in_grid.x;
+    const uint lane = thread_position_in_grid.x;
     if (lane >= B * D) return;
-    uint batch = lane / D, feature = lane % D;
+    const uint batch = lane / D, feature = lane % D;
     float adjoint = 0.0f;
-    for (int t = T - 1; t >= 0; --t) {
-        uint mask = batch * T + uint(t), i = mask * D + feature;
+    int t = T - 1;
+    for (; t > 0; t -= 2) {
+        const uint m0 = batch * T + uint(t), m1 = m0 - 1;
+        const uint i0 = m0 * D + feature, i1 = i0 - D;
+        const float dh0 = dh[i0], dh1 = dh[i1];
+        const bool valid0 = valid[m0], valid1 = valid[m1];
+        const bool reset0 = reset[m0], reset1 = reset[m1];
+        BackwardStep first{}, second{};
+        if (valid0) {
+            const float previous = reset0 ? 0.0f : hidden[i1];
+            first = backward_step(gate[i0], candidate[i0], previous);
+        }
+        if (valid1) {
+            const float previous = reset1 ? 0.0f : (t == 1 ? state[lane] : hidden[i1 - D]);
+            second = backward_step(gate[i1], candidate[i1], previous);
+        }
+
+        // Apply each cotangent and reset in reverse time order.
+        adjoint += dh0;
+        if (valid0) pullback(first, reset0, adjoint, dg[i0], dc[i0]);
+        else { dg[i0] = 0.0f; dc[i0] = 0.0f; }
+        adjoint += dh1;
+        if (valid1) pullback(second, reset1, adjoint, dg[i1], dc[i1]);
+        else { dg[i1] = 0.0f; dc[i1] = 0.0f; }
+    }
+    if (t == 0) {
+        const uint mask = batch * T, i = mask * D + feature;
         adjoint += dh[i];
         if (valid[mask]) {
-            float g = gate[i], c = candidate[i];
-            // Compute both sigmoid branches: 1-z loses saturated gate VJPs.
-            float a = 1.0f / (1.0f + metal::exp(g));
-            float z = 1.0f / (1.0f + metal::exp(-g));
-            float s = 1.0f / (1.0f + metal::exp(-c));
-            float p = c >= 0.0f ? c + 0.5f : s;
-            float previous = reset[mask] ? 0.0f : (t == 0 ? state[lane] : hidden[i-D]);
-            dg[i] = adjoint * z * a * (p - previous);
-            dc[i] = adjoint * z * (c >= 0.0f ? 1.0f : s * (1.0f-s));
-            adjoint *= reset[mask] ? 0.0f : a;
+            const bool cut = reset[mask];
+            const float previous = cut ? 0.0f : state[lane];
+            const BackwardStep step = backward_step(gate[i], candidate[i], previous);
+            pullback(step, cut, adjoint, dg[i], dc[i]);
         } else {
             dg[i] = 0.0f;
             dc[i] = 0.0f;
@@ -84,7 +157,7 @@ def _kernels() -> tuple[_Kernel, _Kernel]:
         (['hidden', 'dh'] if backward else []),
         output_names=['dg', 'dc', 'ds'] if backward else ['hidden'],
         source=_BACKWARD_SOURCE if backward else _FORWARD_SOURCE,
-        ensure_row_contiguous=True)) for name, backward in (
+        header=_METAL_HEADER, ensure_row_contiguous=True)) for name, backward in (
             ('trace_affine_forward', False), ('trace_affine_backward', True)))
     return forward, backward
 
