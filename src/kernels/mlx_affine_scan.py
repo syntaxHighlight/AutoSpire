@@ -2,8 +2,8 @@
 
 Each lane prepares gates for two steps before applying them in recurrent order.
 Padding is an exact identity, and a valid reset cuts the carry and its adjoint.
-The Metal path supports first-order reverse differentiation only. CPU execution
-uses native positive affine composition with the same math.
+The Metal path supports first-order reverse differentiation only. CUDA and CPU
+execution use native positive affine composition with the same math.
 """
 
 from collections.abc import Callable
@@ -11,6 +11,8 @@ from functools import cache
 from typing import Protocol, cast
 
 import mlx.core as mx
+
+from .mlx_device import metal_active
 
 _Inputs = tuple[mx.array, mx.array, mx.array, mx.array, mx.array]
 _VJP = Callable[[_Inputs, mx.array, mx.array], _Inputs]
@@ -211,10 +213,10 @@ def _affine_prefix(a: mx.array, b: mx.array) -> tuple[mx.array, mx.array]:
     return a, b
 
 
-_cpu = cast(_Function, mx.custom_function(_native))
+_portable = cast(_Function, mx.custom_function(_native))
 
 
-@_cpu.vjp
+@_portable.vjp
 def _native_backward(primals: _Inputs, cotangent: mx.array, hidden: mx.array) -> _Inputs:
     gate, candidate, state, reset, valid = primals
     zero = mx.array(0., dtype=mx.float32)
@@ -243,8 +245,7 @@ def affine_scan(gate: mx.array, candidate: mx.array, state: mx.array,
     State is ``[batch, width]`` and masks are boolean ``[batch, time]``. Empty
     dimensions are rejected at this kernel boundary before dispatch. Inputs
     may be noncontiguous; Metal materializes row-contiguous inputs as needed.
-    Native CPU dispatch follows the active device/stream, without changing it.
-    Metal errors propagate rather than silently selecting a different backend.
+    Native execution follows the active device/stream. Metal errors propagate.
     """
     if gate.ndim != 3 or any(size < 1 for size in gate.shape):
         raise ValueError('affine scan requires nonempty [batch, time, width] projections')
@@ -257,6 +258,6 @@ def affine_scan(gate: mx.array, candidate: mx.array, state: mx.array,
     if reset.dtype != mx.bool_ or valid.dtype != mx.bool_:
         raise ValueError('affine scan masks must be boolean')
     reset, valid = mx.stop_gradient(reset), mx.stop_gradient(valid)
-    if mx.default_device().type == mx.cpu:
-        return _cpu(gate, candidate, state, reset, valid)
-    return _fused(gate, candidate, state, reset, valid)
+    if metal_active():
+        return _fused(gate, candidate, state, reset, valid)
+    return _portable(gate, candidate, state, reset, valid)

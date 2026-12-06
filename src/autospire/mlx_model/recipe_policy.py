@@ -31,12 +31,14 @@ from autospire.recipes import (
     RecipeAction,
     RecipeChoice,
     RecipeError,
+    RecipeRowGroup,
 )
 from autospire.training.rloo import (
     TrainingLossRequest,
     TrainingParameterGroups,
     _ParameterTree,
 )
+from kernels.mlx_device import cuda_active
 from kernels.mlx_scene_attention import (
     PackedSceneAttention,
     packed_scene_readout_attention,
@@ -99,6 +101,10 @@ type _DecisionReadout = tuple[PreparedRecipeDecision, mx.array, mx.array]
 type _CriticScene = tuple[DecisionRecipes, mx.array, mx.array, CriticInputs]
 type _ChoiceContext = tuple[RecipeChoice, SceneEncoding, mx.array, mx.array, mx.array]
 type RecipePrefixRequest = tuple[RecipePolicyDecision, int, tuple[int, ...], tuple[RecipeChoiceToken, ...], mx.array]
+
+
+def _recipe_term_count(rows: RecipeRowGroup) -> int:
+    return sum(part.indices.size for part in rows.parts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1051,6 +1057,7 @@ class RecipePolicy(nn.Module):
         critic = self._critic_configuration
         compression = self._compression_configuration
         compression_width, compression_heads = compression.dimensions(self.entities.width, heads)
+        cuda = cuda_active()
         return RecipeTrainingMemory(
             active_bytes=active_bytes, gradient_bytes=gradient_bytes, width=self.entities.width,
             heads=heads, scene_layers=len(self._scene_programs.order),
@@ -1068,6 +1075,7 @@ class RecipePolicy(nn.Module):
                             if critic is not None else 0),
             history_width=history.width, history_heads=history.pooling_attention.num_heads,
             embedding_width=self.entities.embedding_width,
+            cuda_attention=cuda, cuda_recipe_embedding=cuda,
         )
 
     def training_memory_work(
@@ -1081,6 +1089,7 @@ class RecipePolicy(nn.Module):
         # operation logits with their cotangents. The legal roots also use
         # segmented normalization buffers beyond the operand workspace.
         dense_score_bytes = 8 * (self.scene_query.size + len(self._operation_ids) + 1)
+        cuda = cuda_active()
         for step, policy, difference, joint_critic in zip(steps, include_policy, include_difference, critic, strict=True):
             public_rows = step.decision.entities.row_count
             history_rows = step.history_before.row_count + step.history_after.row_count + 1
@@ -1115,6 +1124,19 @@ class RecipePolicy(nn.Module):
                 successor = base + 1 + operands + int(choice is not None) + len(step.selection or ())
                 auxiliary += 2 * (len(step.targets) + PILE_QUERIES * len(step.target_piles))
             teacher = step.target_encoding if difference else None
+            history_recipe_terms = scene_recipe_terms = teacher_recipe_terms = public_recipe_terms = 0
+            if cuda:
+                history_recipe_terms = _recipe_term_count(step.history_before) + _recipe_term_count(step.history_after)
+                public_recipe_terms = _recipe_term_count(step.decision.entities)
+                if active_scene:
+                    # An unprepared scene selects unique rows from the public CSR.
+                    scene_recipe_terms = (public_recipe_terms if joint_critic or step.prepared is None
+                                          else step.prepared.entities.indices.size) + len(encoding.relations)
+                elif joint_critic:
+                    scene_recipe_terms = public_recipe_terms
+                if difference:
+                    targets = step.target_recipes if step.target_recipes is not None else step.targets.sparse_after
+                    teacher_recipe_terms = _recipe_term_count(targets) + (len(teacher.relations) if teacher else 0)
             work.append(RecipeDecisionWork(
                 history_rows, pool_rows, base, ((base + 31) // 32 * 32) ** 2, auxiliary,
                 successor_rows=successor, successor_pairs=((successor + 31) // 32 * 32) ** 2, public_rows=public_rows,
@@ -1125,5 +1147,7 @@ class RecipePolicy(nn.Module):
                 teacher_auxiliary_rows=teacher.message_count if teacher is not None else 0,
                 teacher_compression=teacher.compression_work if teacher is not None else no_compression,
                 root_score_bytes=root_score_bytes,
+                history_recipe_terms=history_recipe_terms, scene_recipe_terms=scene_recipe_terms,
+                teacher_recipe_terms=teacher_recipe_terms, public_recipe_terms=public_recipe_terms,
             ))
         return tuple(work)

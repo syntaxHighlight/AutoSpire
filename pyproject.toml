@@ -19,6 +19,11 @@ dependencies = [
 
 [project.optional-dependencies]
 preview = ["netron==9.3.8"]
+cuda = [
+  "mlx[cuda12]==0.32.4; sys_platform == 'linux' and platform_machine == 'x86_64'",
+  # Match the NVRTC version family when the host toolkit headers are newer.
+  "nvidia-cuda-runtime-cu12==12.9.79; sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
 
 [project.scripts]
 autospire = "autospire.cli:main"

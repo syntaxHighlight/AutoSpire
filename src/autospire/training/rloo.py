@@ -435,6 +435,7 @@ class _RecipeEpisodeWork[Step: RLOOStep]:
     block: _Block[Step]
     positions: tuple[tuple[int, RecipeDecisionWork], ...]
     history_rows: int
+    history_recipe_terms: int
     history_pool_rows: int
     history_pool_length: int
     largest_scene: int
@@ -481,10 +482,12 @@ def _singleton_peak(memory: RecipeTrainingMemory, shape: RecipeDecisionWork, *, 
         teacher_rows=shape.teacher_rows, teacher_auxiliary=shape.teacher_auxiliary_rows,
         root_score_bytes=shape.root_score_bytes,
         scene_compression=shape.scene_compression, teacher_compression=shape.teacher_compression,
+        recipe_terms=shape.scene_recipe_terms, teacher_recipe_terms=shape.teacher_recipe_terms,
     ).peak_bytes
     if separate_critic and critic_tokens:
         return max(actor_peak, memory.critic(
             0, 1, critic_tokens, critic_tokens, 0, pool_records=shape.critic_pool_records,
+            recipe_terms=shape.public_recipe_terms,
         ).peak_bytes)
     return actor_peak
 
@@ -521,6 +524,7 @@ def _plan_recipe_update[Step: RLOOStep](
         largest_scene = max(_singleton_peak(memory, shape, separate_critic=separate_critic) for _, shape in scenes)
         history = estimates[:positions[-1]]
         rows = sum(estimate.history_rows for estimate in history)
+        recipe_terms = sum(estimate.history_recipe_terms for estimate in history)
         pool_rows = sum(estimate.history_pool_rows for estimate in history)
         pool_length = max((estimate.history_pool_rows for estimate in history), default=0)
         block = _Block(episode, positions)
@@ -530,8 +534,8 @@ def _plan_recipe_update[Step: RLOOStep](
         short_actor_scenes = sum(0 < shape.scene_rows <= _SHORT_ACTOR_SCENE_ROWS
                                  and shape.successor_rows <= _SHORT_ACTOR_SCENE_ROWS for _, shape in scenes)
         mostly_short_actor_scenes = (not has_critic or separate_critic) and 4 * short_actor_scenes > 3 * actor_scenes
-        work.append(_RecipeEpisodeWork(block, scenes, rows, pool_rows, pool_length, largest_scene, mostly_short_actor_scenes,
-                                       block.has_signal))
+        work.append(_RecipeEpisodeWork(block, scenes, rows, recipe_terms, pool_rows, pool_length, largest_scene,
+                                       mostly_short_actor_scenes, block.has_signal))
 
     peak = memory.active_bytes
     if any(row.has_signal for row in work):
@@ -540,7 +544,7 @@ def _plan_recipe_update[Step: RLOOStep](
             raise RLOOError(f"Training memory budget {budget_bytes} bytes cannot fit the estimated optimizer peak of {peak} bytes")
 
     def history_candidates(start: int) -> Iterator[BatchCandidate]:
-        rows = steps = longest = largest_scene = pool_rows = pool_length = 0
+        rows = steps = longest = largest_scene = pool_rows = pool_length = recipe_terms = 0
         dispatch = _HISTORY_DISPATCH_COST
         previous_mostly_short = False
         for index in range(start, len(work)):
@@ -548,6 +552,7 @@ def _plan_recipe_update[Step: RLOOStep](
             length = item.block.positions[-1]
             width = index - start + 1
             rows += item.history_rows
+            recipe_terms += item.history_recipe_terms
             steps += length
             longest = max(longest, length)
             largest_scene = max(largest_scene, item.largest_scene)
@@ -558,7 +563,9 @@ def _plan_recipe_update[Step: RLOOStep](
                 dispatch += _SHORT_SCENE_HISTORY_DISPATCH_PREMIUM
             previous_mostly_short = item.mostly_short_actor_scenes
             resident = memory.history_resident_bytes(width, longest)
-            history_peak, padded_work = memory.history_peak(width, longest, rows, steps, pool_length, pool_rows=pool_rows)
+            history_peak, padded_work = memory.history_peak(
+                width, longest, rows, steps, pool_length, pool_rows=pool_rows, recipe_terms=recipe_terms,
+            )
             required = max(history_peak, largest_scene + resident)
             if required > budget_bytes:
                 # Both the padded history and the largest singleton are monotone.

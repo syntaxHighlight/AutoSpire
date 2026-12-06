@@ -9,7 +9,7 @@ from pathlib import Path
 
 from autospire import public_decision_pb as wire
 from autospire.critic_inputs import CriticInputs
-from autospire.engine import ORIGINAL_GAME_SHA256
+from autospire.engine import LINUX_X86_64_GAME_SHA256, ORIGINAL_GAME_SHA256
 from autospire.identity import canonical_json, content_id, digest_bytes
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.mlx_model.recipe_steps import (
@@ -161,7 +161,8 @@ def _prefix(
             or row.get("publication_id") != publication_id or evidence.get("publication_id") != publication_id
             or evidence.get("native_archive_sha256") != archive_digest or not isinstance(actions, list)
             or vocabulary.message.vocabulary_id != evidence.get("vocabulary_id")
-            or start.get("game") != ORIGINAL_GAME_SHA256 or start.get("rng_mode") != manifest.get("rng_mode")
+            or start.get("game") not in (ORIGINAL_GAME_SHA256, LINUX_X86_64_GAME_SHA256)
+            or start.get("rng_mode") != manifest.get("rng_mode")
             or start.get("rng_implementation") != manifest.get("rng_implementation")
             or row.get("reuse_started") is True and row.get("progress_scope") != "per_run_v1"):
         raise NativePublicArchiveError("Recipe evidence disagrees with its archive identity")

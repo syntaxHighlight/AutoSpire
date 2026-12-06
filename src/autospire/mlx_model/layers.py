@@ -94,13 +94,13 @@ def _packed_layer(
     attended = attention(q.reshape(len(q), heads, -1), k.reshape(length, heads, -1),
                          v.reshape(length, heads, -1)).reshape(len(q), width)
     tokens = tokens + attended @ attention_out.astype(attended.dtype).T
-    fused_swiglu = compute_dtype == mx.bfloat16
-    if fused_swiglu and width <= RMS_NORM_BF16_MAX_WIDTH:
+    use_bf16 = compute_dtype == mx.bfloat16
+    if use_bf16 and width <= RMS_NORM_BF16_MAX_WIDTH:
         normalized = rms_norm_bf16(tokens.astype(mx.float32), feed_forward_norm[0], epsilons[1])
     else:
         normalized = _packed_norm(feed_forward_norm, tokens, epsilons[1]).astype(compute_dtype)
     projected = _affine(feed_forward_in, normalized)
-    activated = swiglu_bf16(projected) if fused_swiglu else _swiglu(projected)
+    activated = swiglu_bf16(projected) if use_bf16 else _swiglu(projected)
     return tokens + _affine(feed_forward_out, activated)
 
 

@@ -356,16 +356,21 @@ def save_checkpoint(
             shutil.rmtree(stage)
 
 
-def read_checkpoint_metadata(checkpoints_directory: Path, completed_rounds: int) -> CheckpointMetadata:
+def read_checkpoint_metadata(
+    checkpoints_directory: Path, completed_rounds: int, *, manifest_sha256: str | None = None,
+) -> CheckpointMetadata:
     """Validate the manifest without opening MLX or the tensor files."""
     directory = _round_directory(checkpoints_directory, completed_rounds)
     try:
         if not stat.S_ISDIR(directory.lstat().st_mode):
             raise CheckpointError(f"Checkpoint is not a directory: {directory}")
         with _open_regular(directory / _MANIFEST) as stream:
-            manifest = load_json(stream.read())
+            data = stream.read()
+        manifest = load_json(data)
     except (OSError, ValueError) as error:
         raise CheckpointError(f"Could not read checkpoint manifest: {directory}") from error
+    if manifest_sha256 is not None and hashlib.sha256(data).hexdigest() != manifest_sha256:
+        raise CheckpointError(f"Checkpoint manifest does not match its digest: {directory}")
     return _metadata(directory, completed_rounds, manifest)
 
 

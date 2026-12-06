@@ -20,6 +20,14 @@ def scene_capacity(rows: int) -> int:
     return (rows + quantum - 1) // quantum * quantum
 
 
+def _cuda_attention_workspace(rows: int, pairs: int, width: int, heads: int, *, backward: bool) -> int:
+    # Power-of-two length buckets have fewer than 2x the valid rows and 4x
+    # the valid score cells. The native backward may materialize the scores.
+    row_bytes = (32 if backward else 16) * width
+    score_bytes = (16 if backward else 4) * heads
+    return 2 * rows * row_bytes + 4 * pairs * score_bytes
+
+
 def compression_cost(
     work: CompressionWork, scene_width: int, width: int, hidden: int, full_layers: int, *, tiled: bool, padded: bool,
 ) -> int:
@@ -61,6 +69,10 @@ class RecipeDecisionWork:
     critic_pool_records: int = 0
     scene_compression: CompressionWork = _NO_COMPRESSION
     teacher_compression: CompressionWork = _NO_COMPRESSION
+    history_recipe_terms: int = 0
+    scene_recipe_terms: int = 0
+    teacher_recipe_terms: int = 0
+    public_recipe_terms: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,13 +100,24 @@ class RecipeTrainingMemory:
     compression_heads: int = 0
     compression_layers: int = 0
     compression_readout_pads_keys: bool = False
+    cuda_attention: bool = False
+    cuda_recipe_embedding: bool = False
+
+    def _recipe_workspace(self, terms: int, *, backward: bool) -> int:
+        if not self.cuda_recipe_embedding:
+            return 0
+        width = max(self.width, self.embedding_width or self.width)
+        # Allow the FP32 gathers, cast and multiply intermediates, and CSR
+        # routing columns. The VJP gathers and rounds a cotangent per term.
+        return terms * ((32 if backward else 16) * width + 16)
 
     def history_resident_bytes(self, episodes: int, longest: int) -> int:
         # A readout and its FP32 cotangent may both back a padded cohort.
         return 8 * episodes * (longest + 1) * self.history_slots * self.width
 
     def history_peak(
-        self, episodes: int, longest: int, rows: int, steps: int, pool_length: int, *, pool_rows: int,
+        self, episodes: int, longest: int, rows: int, steps: int, pool_length: int, *,
+        pool_rows: int, recipe_terms: int = 0,
     ) -> tuple[int, int]:
         scan_batches = episodes * self.history_slots if longest else 0
         scan_cells = scan_batches * longest
@@ -111,6 +134,7 @@ class RecipeTrainingMemory:
                    + pool_rows * (16 * self.width + 16 * history_width + 4)
                    + padded_pool * (16 * history_width + 16 * history_heads * self.history_slots + 5)
                    + pool_queries * (32 * history_width + 4 * history_heads))
+        scratch += self._recipe_workspace(recipe_terms, backward=True)
         # Each slot has an independent scan over the cohort's padded time axis.
         # Budget FP32 layer activations and adjoints, the byte masks and their
         # adjoints, and the initial carry and its adjoint per episode and slot.
@@ -137,6 +161,7 @@ class RecipeTrainingMemory:
         successor_readout: tuple[int, int, int] = (0, 0, 0), dispatch_cost: int = _SCENE_DISPATCH_COST,
         teacher_rows: int = 0, teacher_auxiliary: int = 0, root_score_bytes: int = 0, critic_pool_records: int = 0,
         scene_compression: CompressionWork = _NO_COMPRESSION, teacher_compression: CompressionWork = _NO_COMPRESSION,
+        recipe_terms: int = 0, teacher_recipe_terms: int = 0,
     ) -> BatchCandidate:
         capacity = scene_capacity(rows)
         successor_capacity = scene_capacity(successor_rows)
@@ -145,6 +170,13 @@ class RecipeTrainingMemory:
         row_bytes = 44 * self.width + self.scene_compute_bytes * (14 * self.width + 10 * self.scene_hidden)
         workspace = (capacity * self.scene_layers + successor_capacity * self.successor_layers) * row_bytes
         workspace += (pairs + successor_pairs) * 8 * self.heads + auxiliary_rows * 32 * self.width
+        if self.cuda_attention:
+            workspace += self.scene_layers * _cuda_attention_workspace(
+                rows, pairs, self.width, self.heads, backward=True,
+            )
+            workspace += max(0, self.successor_layers - 1) * _cuda_attention_workspace(
+                successor_rows, successor_pairs, self.width, self.heads, backward=True,
+            )
         workspace += root_score_bytes
         scenes, max_keys, max_queries = successor_readout
         # Readout SDPA gathers a rectangle of full K/V and sparse Q, all in FP32.
@@ -165,6 +197,8 @@ class RecipeTrainingMemory:
         workspace += actor_bytes + teacher_bytes
         workspace += (teacher_rows * (16 * self.width + 4 * excess_embedding)
                       + teacher_auxiliary * 24 * self.width)
+        workspace += self._recipe_workspace(recipe_terms, backward=True)
+        workspace += self._recipe_workspace(teacher_recipe_terms, backward=False)
         if critic_count:
             workspace += self._critic_workspace(critic_count, critic_tokens, critic_pool_records)
         # The dispatch weight was tuned on fixed M4 Pro replays. Keep the
@@ -183,7 +217,7 @@ class RecipeTrainingMemory:
         full_layers = self.compression_layers - 1
         padded = self.compression_readout_pads_keys
         # CPU also promotes the full blocks to FP32 for their FFN.
-        compute_bytes = 4 if padded else self.scene_compute_bytes
+        compute_bytes = self.scene_compute_bytes if self.cuda_attention or not padded else 4
         tiled = not padded and width // heads in range(8, 65, 8)
 
         # Gather and assemble group inputs, project between widths and restore
@@ -201,7 +235,9 @@ class RecipeTrainingMemory:
             final_query_bytes = 28 * width + 16 * hidden + 4 * heads
             score_bytes_per_head = 4
         workspace += full_layers * full_row_bytes * work.rows
-        if not tiled:
+        if self.cuda_attention:
+            workspace += full_layers * _cuda_attention_workspace(work.rows, work.pairs, width, heads, backward=backward)
+        elif not tiled:
             workspace += full_layers * score_bytes_per_head * heads * work.pairs
 
         # The FP32 final layer builds K/V from every row and runs Q, output
@@ -235,10 +271,12 @@ class RecipeTrainingMemory:
                 + pool_records * per_record)
 
     def critic(
-        self, stop: int, count: int, longest: int, rows: int, resident_bytes: int, *, pool_records: int = 0,
+        self, stop: int, count: int, longest: int, rows: int, resident_bytes: int, *,
+        pool_records: int = 0, recipe_terms: int = 0,
     ) -> BatchCandidate:
         cost = _SCENE_COST_SCALE * (_CRITIC_DISPATCH_COST + rows + pool_records) + rows * rows
         workspace = self._critic_workspace(count, longest, pool_records)
+        workspace += self._recipe_workspace(recipe_terms, backward=True)
         return BatchCandidate(stop, self._device_peak(workspace, resident_bytes), cost)
 
     def plan_scenes(
@@ -253,6 +291,7 @@ class RecipeTrainingMemory:
             teacher_rows = teacher_auxiliary = 0
             scene_compression = teacher_compression = _NO_COMPRESSION
             root_score_bytes = critic_pool_records = 0
+            recipe_terms = teacher_recipe_terms = 0
             for index in range(start, len(shapes)):
                 shape = shapes[index]
                 rows += shape.scene_rows
@@ -263,6 +302,8 @@ class RecipeTrainingMemory:
                 successor_pairs += shape.successor_pairs
                 teacher_rows += shape.teacher_rows
                 teacher_auxiliary += shape.teacher_auxiliary_rows
+                recipe_terms += shape.scene_recipe_terms
+                teacher_recipe_terms += shape.teacher_recipe_terms
                 scene_compression += shape.scene_compression
                 teacher_compression += shape.teacher_compression
                 if shape.successor_readout_rows:
@@ -289,7 +330,8 @@ class RecipeTrainingMemory:
                                        teacher_rows=teacher_rows, teacher_auxiliary=teacher_auxiliary,
                                        dispatch_cost=dispatch, root_score_bytes=root_score_bytes,
                                        critic_pool_records=critic_pool_records,
-                                       scene_compression=scene_compression, teacher_compression=teacher_compression)
+                                       scene_compression=scene_compression, teacher_compression=teacher_compression,
+                                       recipe_terms=recipe_terms, teacher_recipe_terms=teacher_recipe_terms)
                 if candidate.peak_bytes > budget_bytes:
                     break
                 yield candidate
@@ -302,18 +344,19 @@ class RecipeTrainingMemory:
         self, shapes: Sequence[RecipeDecisionWork], *, resident_bytes: int, budget_bytes: int,
     ) -> tuple[BatchCandidate, ...] | None:
         def candidates(start: int) -> Iterator[BatchCandidate]:
-            rows = longest = split_rows = pool_records = 0
+            rows = longest = split_rows = pool_records = recipe_terms = 0
             for index in range(start, len(shapes)):
                 shape = shapes[index]
                 rows += shape.critic_tokens
                 longest = max(longest, shape.critic_tokens)
                 pool_records += shape.critic_pool_records
+                recipe_terms += shape.public_recipe_terms
                 # Once the quadratic savings exceed one dispatch, the prefix and tail
                 # are also cheaper for every longer feasible candidate.
                 if split_rows and 2 * split_rows * (rows - split_rows) > _CRITIC_DISPATCH_COST * _SCENE_COST_SCALE:
                     break
                 candidate = self.critic(index + 1, index - start + 1, longest, rows, resident_bytes,
-                                        pool_records=pool_records)
+                                        pool_records=pool_records, recipe_terms=recipe_terms)
                 if candidate.peak_bytes > budget_bytes:
                     break
                 yield candidate

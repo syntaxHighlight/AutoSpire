@@ -186,11 +186,31 @@ def test_cpu_context_uses_native_operations_without_changing_active_device(
     assert mx.default_device() == original
 
 
+def test_active_gpu_without_metal_matches_oracle(monkeypatch: pytest.MonkeyPatch) -> None:
+    if mx.default_device().type != mx.gpu:
+        pytest.skip('requires an active GPU')
+    from kernels import mlx_affine_scan
+
+    def unexpected_kernel() -> None:
+        raise AssertionError('GPU scan without Metal attempted to construct a Metal kernel')
+
+    monkeypatch.setattr(mx.metal, 'is_available', lambda: False)
+    monkeypatch.setattr(mlx_affine_scan, '_kernels', unexpected_kernel)
+    gate = mx.array([[[0.], [1.], [-2.]], [[1.], [0.], [-1.]]])
+    candidate = mx.array([[[1.], [-2.], [3.]], [[-1.], [2.], [-3.]]])
+    state = mx.array([[1.], [-1.]])
+    reset = mx.array([[False, True, True], [True, False, False]])
+    valid = mx.array([[True, False, True], [True, True, False]])
+    device = mx.default_device()
+    _assert_oracle(gate, candidate, state, reset, valid, mx.ones_like(gate))
+    assert mx.default_device() == device
+
+
 def test_metal_kernel_failure_is_not_replaced_by_native_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    if mx.default_device().type != mx.gpu:
-        pytest.skip('Metal dispatch requires active GPU')
+    if mx.default_device().type != mx.gpu or not mx.metal.is_available():
+        pytest.skip('requires active Metal')
     from kernels import mlx_affine_scan
 
     def broken_kernel() -> None:
@@ -203,7 +223,7 @@ def test_metal_kernel_failure_is_not_replaced_by_native_fallback(
 
 
 def test_metal_higher_order_gradient_is_explicitly_unsupported() -> None:
-    if mx.default_device().type != mx.gpu:
+    if mx.default_device().type != mx.gpu or not mx.metal.is_available():
         pytest.skip('Only the fused Metal path restricts differentiation to first order')
     mask = mx.ones((1, 2), mx.bool_)
 

@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import os
 import stat
+import sys
 from base64 import b64encode
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -21,6 +22,7 @@ from autospire.config import integer, real, string
 from autospire.engine import (
     ACT_POOLS,
     GAME_BUILD,
+    LINUX_X86_64_GAME_SHA256,
     NATIVE_PROFILE_ACT_POOL,
     ORIGINAL_GAME_SHA256,
     STANDARD_ACT_POOL,
@@ -164,6 +166,7 @@ class EngineRuntime:
     progress: _NativeFile | None
     crystal: _NativeFile | None
     engine_sha256: str
+    game_sha256: str
     progress_sha256: str | None
     crystal_sha256: str | None
     environment: dict[str, str]
@@ -200,7 +203,9 @@ class EngineRuntime:
         if original is None:
             raise EngineError("could not locate the configured native game assembly")
         game = _NativeFile.resolve(original)
-        if game.digest() != ORIGINAL_GAME_SHA256:
+        game_digest = game.digest()
+        expected_game = LINUX_X86_64_GAME_SHA256 if sys.platform == "linux" else ORIGINAL_GAME_SHA256
+        if game_digest != expected_game:
             raise EngineError("native game assembly differs from the original game build")
 
         def capture_input(name: str) -> _NativeFile | None:
@@ -217,7 +222,7 @@ class EngineRuntime:
         if options.command_timing:
             environment["AUTOSPIRE_COMMAND_TIMING"] = "1"
         return cls(
-            options, fork, host, assembly, release, game, progress, crystal, engine_digest,
+            options, fork, host, assembly, release, game, progress, crystal, engine_digest, game_digest,
             progress.digest() if progress else None, crystal.digest() if crystal else None,
             environment,
         )
@@ -227,7 +232,7 @@ class EngineRuntime:
         return {
             "producer": "local_fork_release_v1",
             "game_build": GAME_BUILD,
-            "game_sha256": ORIGINAL_GAME_SHA256,
+            "game_sha256": self.game_sha256,
             "engine_sha256": self.engine_sha256,
         }
 
@@ -244,7 +249,7 @@ class EngineRuntime:
             raise EngineError("engine did not publish runtime identity")
         for key, native, digest in (
             ("headless", self.assembly, self.engine_sha256),
-            ("game", self.game, ORIGINAL_GAME_SHA256),
+            ("game", self.game, self.game_sha256),
         ):
             item = data.get(key)
             path = item.get("path") if isinstance(item, dict) else None
@@ -257,7 +262,7 @@ class EngineRuntime:
             profile = {"source": "native_progress_copy", "sha256": self.progress_sha256}
         if data.get("progress_profile") != profile:
             raise EngineError("native channel did not attest the requested progress profile")
-        return RuntimeIdentity(self.engine_sha256, ORIGINAL_GAME_SHA256, profile, data)
+        return RuntimeIdentity(self.engine_sha256, self.game_sha256, profile, data)
 
 
 @dataclass(frozen=True, slots=True)
@@ -520,6 +525,8 @@ class EngineSession:
             try:
                 reply = await self._send({"cmd": "autospire_static_catalog"})
                 frame = reply.frame
+                if frame.get("type") == "error":
+                    raise EngineError(str(frame.get("message", "native static catalog failed")))
                 profiles = frame.get("profiles")
                 if (
                     frame.get("type") != "static_catalog"

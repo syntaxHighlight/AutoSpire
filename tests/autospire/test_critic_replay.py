@@ -15,7 +15,7 @@ from autospire.critic_inputs import (
     CriticInputs,
     CriticUnknownRooms,
 )
-from autospire.engine import ORIGINAL_GAME_SHA256
+from autospire.engine import LINUX_X86_64_GAME_SHA256, ORIGINAL_GAME_SHA256
 from autospire.identity import canonical_json, content_id, digest_bytes
 from autospire.json_types import JSONObject, JSONValue, json_object, load_json
 from autospire.publication import Publication
@@ -44,7 +44,9 @@ def archive(tmp_path: Path) -> str:
     return _write_archive(tmp_path, catalog_id="catalog", policy_id="policy")
 
 
-def _write_archive(tmp_path: Path, *, catalog_id: str, policy_id: str) -> str:
+def _write_archive(
+    tmp_path: Path, *, catalog_id: str, policy_id: str, game_sha256: str = ORIGINAL_GAME_SHA256,
+) -> str:
     vocabulary = wire.RecipeVocabulary(vocabulary_id="VOCAB", definitions=["CARD", "ENCOUNTER"]).to_binary()
     (tmp_path / "recipe-vocabulary.pb").write_bytes(vocabulary)
     native = wire.RunStart(
@@ -52,13 +54,13 @@ def _write_archive(tmp_path: Path, *, catalog_id: str, policy_id: str) -> str:
         rng_mode="exact", rng_implementation="native_v1",
     )
     start: JSONObject = {
-        "engine": "engine", "game": ORIGINAL_GAME_SHA256, "locale": "en", "seed": native.seed,
+        "engine": "engine", "game": game_sha256, "locale": "en", "seed": native.seed,
         "character": native.character, "ascension": native.ascension, "act_pool": native.act_pool,
         "rng_mode": native.rng_mode, "rng_implementation": native.rng_implementation,
     }
     start_id = content_id("cli_start", start)
     publication_id = digest_bytes(canonical_json([
-        "engine", ORIGINAL_GAME_SHA256, OBSERVATION_WIRE, "en", native.act_pool, catalog_id, None,
+        "engine", game_sha256, OBSERVATION_WIRE, "en", native.act_pool, catalog_id, None,
     ]))
     frames: list[bytes] = []
     actions: list[JSONValue] = []
@@ -241,6 +243,19 @@ def test_fixed_replay_validates_identity_before_preparing_settled_steps_once(
     for step, item in zip(constructed, prepared, strict=True):
         assert step.prepared is item and item.decision is step.decision
         assert item.scene is step.scene and item.encoding is step.encoding
+
+
+def test_recipe_archive_checks_the_original_game_digest(tmp_path: Path) -> None:
+    linux = tmp_path / "linux"
+    linux.mkdir()
+    digest = _write_archive(linux, catalog_id="catalog", policy_id="policy", game_sha256=LINUX_X86_64_GAME_SHA256)
+    assert RecipeArchive.open(linux, digest).read_prefix(_RUNS[0]).stop == "terminal"
+
+    unknown = tmp_path / "unknown"
+    unknown.mkdir()
+    digest = _write_archive(unknown, catalog_id="catalog", policy_id="policy", game_sha256="e" * 64)
+    with pytest.raises(ValueError, match="disagrees with its archive identity"):
+        RecipeArchive.open(unknown, digest).read_prefix(_RUNS[0])
 
 
 def test_reopened_recipe_archive_authenticates_behavior_and_native_witness(tmp_path: Path, archive: str) -> None:

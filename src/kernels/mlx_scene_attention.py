@@ -1,10 +1,11 @@
 """Noncausal attention over packed, independent scenes.
 
-Self-attention processes 32-by-32 tiles with online softmax and FP32 matrix
-accumulation. Its first-order VJP recomputes probabilities for each tile.
+Metal self-attention processes 32-by-32 tiles with online softmax and FP32
+matrix accumulation. CUDA batches scenes of similar lengths for MLX SDPA.
 Readout attention uses only the requested query rows in each scene.
 """
 
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache, partial
@@ -17,6 +18,7 @@ from numpy.typing import NDArray
 
 from kernels._metal_resources import metal_source
 from kernels._mlx_segmented_readout import segmented_readout
+from kernels.mlx_device import cuda_active, metal_active
 
 type PackedAttention = Callable[[mx.array, mx.array, mx.array], mx.array]
 _MAX_SEGMENTED_QUERIES = 2
@@ -34,19 +36,22 @@ class PackedSceneAttention:
     """
 
     _static_starts: tuple[int, ...] | None
+    _bucketed: bool = False
 
     @classmethod
     def for_layout(cls, starts: tuple[int, ...], *, head_width: int, dtype: mx.Dtype) -> PackedSceneAttention:
         """Prepare for the active device and the shared Q/K/V head layout."""
-        if (mx.default_device().type == mx.gpu and head_width in range(8, 65, 8)
+        if (metal_active() and head_width in range(8, 65, 8)
                 and dtype in (mx.float16, mx.bfloat16, mx.float32)):
             return cls(None)
-        return cls(starts)
+        return cls(starts, _bucketed=cuda_active())
 
     def bind(self, offsets: mx.array) -> PackedAttention:
         """Bind runtime offsets for the layout's scenes, including empty segments."""
         if self._static_starts is None:
             return partial(_tiled_scene_attention, offsets=offsets)
+        if self._bucketed:
+            return _bucketed_self_attention(self._static_starts)
         return partial(_native_scene_attention, starts=self._static_starts)
 
 
@@ -59,14 +64,19 @@ class _Kernel(Protocol):
 
 
 _Outputs = tuple[mx.array, mx.array]
-_SCENE_HEADER = metal_source("SceneAttention.h")
-_PACKED_FORWARD = cast(_Kernel, mx.fast.metal_kernel(
-    name='scene_tiled_attention_forward_no_bias', input_names=['q', 'k', 'v', 'offsets', 'tiles'],
-    output_names=['out', 'lse'], header=_SCENE_HEADER, source=metal_source("SceneAttentionForward.metal")))
-_PACKED_BACKWARD = cast(_Kernel, mx.fast.metal_kernel(
-    name='scene_tiled_attention_backward_no_bias',
-    input_names=['q', 'k', 'v', 'offsets', 'tiles', 'lse', 'dout', 'delta'],
-    output_names=['grad1', 'grad2'], header=_SCENE_HEADER, source=metal_source("SceneAttentionBackward.metal")))
+
+
+@cache
+def _packed_kernels() -> tuple[_Kernel, _Kernel]:
+    header = metal_source("SceneAttention.h")
+    forward = cast(_Kernel, mx.fast.metal_kernel(
+        name='scene_tiled_attention_forward_no_bias', input_names=['q', 'k', 'v', 'offsets', 'tiles'],
+        output_names=['out', 'lse'], header=header, source=metal_source("SceneAttentionForward.metal")))
+    backward = cast(_Kernel, mx.fast.metal_kernel(
+        name='scene_tiled_attention_backward_no_bias',
+        input_names=['q', 'k', 'v', 'offsets', 'tiles', 'lse', 'dout', 'delta'],
+        output_names=['grad1', 'grad2'], header=header, source=metal_source("SceneAttentionBackward.metal")))
+    return forward, backward
 
 
 def _parameters(q: mx.array) -> list[tuple[str, int | bool | mx.Dtype]]:
@@ -96,7 +106,8 @@ def _tiles(q: mx.array, offsets: mx.array) -> mx.array:
 
 def _packed_forward(q: mx.array, k: mx.array, v: mx.array, offsets: mx.array,
                     tiles: mx.array) -> _Outputs:
-    out, lse = _PACKED_FORWARD(inputs=[q, k, v, offsets, tiles], template=_parameters(q),
+    forward, _ = _packed_kernels()
+    out, lse = forward(inputs=[q, k, v, offsets, tiles], template=_parameters(q),
         grid=_grid(q, offsets), threadgroup=(128, 1, 1),
         output_shapes=[q.shape, q.shape[:-1]], output_dtypes=[mx.float32, mx.float32])
     return out, lse
@@ -114,10 +125,11 @@ def _packed_vjp(primals: _PackedInputs, cotangents: _Outputs, outputs: _Outputs)
     inputs = [*primals, lse, dout, delta]
     parameters = _parameters(q)
     grid = _grid(q, offsets)
-    dq, _ = _PACKED_BACKWARD(inputs=inputs, template=[*parameters, ('KV', False)],
+    _, backward = _packed_kernels()
+    dq, _ = backward(inputs=inputs, template=[*parameters, ('KV', False)],
         grid=grid, threadgroup=(128, 1, 1),
         output_shapes=[q.shape, (1,)], output_dtypes=[q.dtype, mx.float32])
-    dk, dv = _PACKED_BACKWARD(inputs=inputs, template=[*parameters, ('KV', True)],
+    dk, dv = backward(inputs=inputs, template=[*parameters, ('KV', True)],
         grid=grid, threadgroup=(128, 1, 1),
         output_shapes=[k.shape, v.shape], output_dtypes=[k.dtype, v.dtype])
     return dq, dk, dv, mx.zeros_like(offsets), mx.zeros_like(tiles)
@@ -142,7 +154,27 @@ def _native_scene_attention(q: mx.array, k: mx.array, v: mx.array, *, starts: tu
     return mx.pad(packed, [(0, len(q) - starts[-1]), (0, 0), (0, 0)])
 
 
-def _padded_readout_rows(
+def _bucketed_self_attention(starts: tuple[int, ...]) -> PackedAttention:
+    groups: defaultdict[int, list[int]] = defaultdict(list)
+    for scene, (start, stop) in enumerate(pairwise(starts)):
+        length = stop - start
+        if length:
+            # A scene's rectangle width is less than twice its valid length.
+            # This also bounds native backward's quadratic score workspace.
+            groups[(length - 1).bit_length()].append(scene)
+    if not groups:
+        return lambda q, k, v: mx.zeros_like(q)
+    buckets = tuple(tuple(members) for members in groups.values())
+    attention = _bucketed_scene_attention(starts, starts, buckets)
+
+    def attend(q: mx.array, k: mx.array, v: mx.array) -> mx.array:
+        packed = attention(q, k, v)
+        return mx.pad(packed, [(0, len(q) - starts[-1]), (0, 0), (0, 0)])
+
+    return attend
+
+
+def _padded_attention_rows(
     starts: tuple[int, ...], width: int, members: tuple[int, ...] | None,
 ) -> tuple[mx.array | slice, NDArray[np.bool_] | None]:
     if members is None and (len(starts) - 1) * width == starts[-1]:
@@ -169,7 +201,7 @@ def _readout_buckets(
     key_starts: tuple[int, ...], query_starts: tuple[int, ...], longest_query: int,
 ) -> tuple[tuple[int, ...], tuple[int, ...]] | None:
     scenes = len(key_starts) - 1
-    if mx.default_device().type != mx.gpu or scenes * longest_query == query_starts[-1]:
+    if not cuda_active() and (not metal_active() or scenes * longest_query == query_starts[-1]):
         return None
 
     sizes = np.column_stack((np.diff(key_starts), np.diff(query_starts)))
@@ -205,7 +237,7 @@ def _readout_buckets(
 
 def packed_scene_readout_uses_padding(max_queries: int) -> bool:
     """Whether readout with matching Q/K/V layouts can require padded K/V."""
-    return max_queries > _MAX_SEGMENTED_QUERIES or mx.default_device().type != mx.gpu
+    return max_queries > _MAX_SEGMENTED_QUERIES or not metal_active()
 
 
 def packed_scene_readout_attention(
@@ -218,21 +250,21 @@ def packed_scene_readout_attention(
     have extra capacity after the last scene.
     """
     longest_query = max(stop - start for start, stop in pairwise(query_starts))
-    if longest_query > _MAX_SEGMENTED_QUERIES:
+    if packed_scene_readout_uses_padding(longest_query):
         buckets = _readout_buckets(key_starts, query_starts, longest_query)
         if buckets is not None:
-            return _bucketed_scene_readout(key_starts, query_starts, buckets)
-        return _padded_scene_readout(key_starts, query_starts, longest_query)
+            return _bucketed_scene_attention(key_starts, query_starts, buckets)
+        return _padded_scene_attention(key_starts, query_starts, longest_query)
 
     offsets = mx.array(key_starts, dtype=mx.int32)
     query_offsets = mx.array(query_starts, dtype=mx.int32)
 
     @cache
     def native_readout() -> PackedAttention:
-        return _padded_scene_readout(key_starts, query_starts, longest_query)
+        return _padded_scene_attention(key_starts, query_starts, longest_query)
 
     def attend(q: mx.array, k: mx.array, v: mx.array) -> mx.array:
-        if (not packed_scene_readout_uses_padding(longest_query) and q.shape[1:] == k.shape[1:]
+        if (metal_active() and q.shape[1:] == k.shape[1:]
                 and k.shape == v.shape and q.dtype == k.dtype == v.dtype):
             return segmented_readout(q, k, v, offsets, query_offsets)
         return native_readout()(q, k, v)
@@ -240,19 +272,21 @@ def packed_scene_readout_attention(
     return attend
 
 
-def _bucketed_scene_readout(
+def _bucketed_scene_attention(
     key_starts: tuple[int, ...], query_starts: tuple[int, ...],
-    buckets: tuple[tuple[int, ...], tuple[int, ...]],
+    buckets: tuple[tuple[int, ...], ...],
 ) -> PackedAttention:
     query_sizes = tuple(stop - start for start, stop in pairwise(query_starts))
-    first, second = (
-        _padded_scene_readout(
+    attentions = tuple(
+        _padded_scene_attention(
             key_starts, query_starts, max(query_sizes[i] for i in members), members=members,
         )
         for members in buckets
     )
+    if len(attentions) == 1:
+        return attentions[0]
     restore = None
-    if buckets[0][-1] >= buckets[1][0]:
+    if any(left[-1] >= right[0] for left, right in pairwise(buckets)):
         original_rows = np.empty(query_starts[-1], dtype=np.int32)
         cursor = 0
         for members in buckets:
@@ -263,13 +297,13 @@ def _bucketed_scene_readout(
         restore = mx.array(original_rows)
 
     def attend(q: mx.array, k: mx.array, v: mx.array) -> mx.array:
-        packed = mx.concatenate((first(q, k, v), second(q, k, v)))
+        packed = mx.concatenate([attention(q, k, v) for attention in attentions])
         return packed if restore is None else packed[restore]
 
     return attend
 
 
-def _padded_scene_readout(
+def _padded_scene_attention(
     key_starts: tuple[int, ...], query_starts: tuple[int, ...], longest_query: int, *,
     members: tuple[int, ...] | None = None,
 ) -> PackedAttention:
@@ -279,11 +313,15 @@ def _padded_scene_readout(
     else:
         scenes = len(members)
         longest_key = max(key_starts[i + 1] - key_starts[i] for i in members)
-    key_positions, valid_keys = _padded_readout_rows(key_starts, longest_key, members)
-    query_positions, valid_queries = _padded_readout_rows(query_starts, longest_query, members)
-    # MLX 0.32.4 needs a mask to select a backward-capable GPU kernel for some short queries.
-    mask = (mx.ones((1, 1, 1, longest_key), dtype=mx.bool_) if valid_keys is None
-            else mx.array(valid_keys)[:, None, None, :])
+    key_positions, valid_keys = _padded_attention_rows(key_starts, longest_key, members)
+    if key_starts == query_starts:
+        query_positions, valid_queries = key_positions, valid_keys
+    else:
+        query_positions, valid_queries = _padded_attention_rows(query_starts, longest_query, members)
+    mask = mx.array(valid_keys)[:, None, None, :] if valid_keys is not None else None
+    if mask is None and metal_active():
+        # MLX 0.32.4 needs a mask to select a backward-capable Metal kernel for some short queries.
+        mask = mx.ones((1, 1, 1, longest_key), dtype=mx.bool_)
     readout = None if valid_queries is None else mx.array(np.flatnonzero(valid_queries).astype(np.int32))
 
     def attend(q: mx.array, k: mx.array, v: mx.array) -> mx.array:

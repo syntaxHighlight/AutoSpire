@@ -58,6 +58,7 @@ from autospire.training.checkpoint import (
     prune_checkpoints,
     save_checkpoint,
 )
+from autospire.training.checkpoint_store import CheckpointStore
 from autospire.training.curriculum import CurriculumObservation, CurriculumState
 from autospire.training.optimizing import (
     LEARNING_RATE_SCHEDULE_FIELDS,
@@ -191,16 +192,17 @@ class _RolloutTuner:
 
 async def train_online(
     model_path: Path, training_path: Path, experiment: Path, *, emit: Emit, debug_validation: bool = False,
+    checkpoint_store: Path | None = None,
 ) -> None:
     await train_configured_online(
         ModelConfig.from_json(read_config(model_path)), TrainingConfig.from_json(read_config(training_path)),
-        experiment, emit=emit, debug_validation=debug_validation,
+        experiment, emit=emit, debug_validation=debug_validation, checkpoint_store=checkpoint_store,
     )
 
 
 async def train_configured_online(
     model_config: ModelConfig, configuration: TrainingConfig, experiment: Path,
-    *, emit: Emit, debug_validation: bool = False,
+    *, emit: Emit, debug_validation: bool = False, checkpoint_store: Path | None = None,
 ) -> None:
     from autospire.rollouts.recipe_collection import RecipeCollector
 
@@ -232,6 +234,7 @@ async def train_configured_online(
     curriculum_enabled = configuration.curriculum is not None
     scheduled_openings = curriculum_enabled or configuration.rollout_characters != (engine_character,)
     tuner = _RolloutTuner(concurrency, fields)
+    store = CheckpointStore(checkpoint_store, experiment, fields) if checkpoint_store is not None else None
     _configure_memory(configuration)
 
     notify = emit
@@ -256,6 +259,9 @@ async def train_configured_online(
         ))
         if checkpoint is None and any(evidence.glob("attempt-*")):
             raise ValueError(f"Rollout attempts exist without a published checkpoint in {experiment}")
+        pending_checkpoint = checkpoint.metadata if checkpoint is not None else None
+        if store is not None:
+            await run_learner(partial(store.check_local, pending_checkpoint, experiment_id))
 
         engine = EngineOptions.from_config(configuration.engine, command_timing=debug_validation)
         async with RecipeCollector(engine, concurrency=concurrency, critic_inputs=critic_enabled) as collector:
@@ -339,11 +345,12 @@ async def train_configured_online(
                 return saved
 
             async def publish(current: _PolicySnapshot, reason: str) -> tuple[Path | None, float]:
-                nonlocal last_saved_round, last_saved_at
+                nonlocal last_saved_round, last_saved_at, pending_checkpoint
                 if current.version.completed_rounds == last_saved_round:
                     return None, 0.0
                 saving = perf_counter()
                 saved = await run_learner(partial(save, current))
+                pending_checkpoint = saved
                 last_saved_round = saved.completed_rounds
                 last_saved_at = perf_counter()
                 seconds = last_saved_at - saving
@@ -354,8 +361,23 @@ async def train_configured_online(
                 })
                 return saved.directory, seconds
 
+            async def sync_checkpoint() -> None:
+                nonlocal pending_checkpoint
+                if store is None or pending_checkpoint is None:
+                    return
+                saved = pending_checkpoint
+                syncing = perf_counter()
+                if await run_learner(partial(store.sync, saved)):
+                    emit({
+                        "type": "rloo_checkpoint_synced", "round": saved.completed_rounds,
+                        "checkpoint_store": str(store.directory),
+                        "checkpoint_store_wall_seconds": perf_counter() - syncing,
+                    })
+                pending_checkpoint = None
+
             if last_saved_round < 0:
                 await publish(snapshot, "initial")
+                await sync_checkpoint()
 
             target_width = min(integer(fields, "rolloutBatchSize", concurrency),
                                integer(fields, "onlineMaximumInFlight", concurrency))
@@ -627,6 +649,7 @@ async def train_configured_online(
                 committing: asyncio.Task[_PolicySnapshot] | None = None
                 try:
                     await evaluate(snapshot)
+                    await sync_checkpoint()
                     last_commit = perf_counter()
                     previous_update = (last_commit, last_commit)
                     for round_index in range(version.completed_rounds + 1, rounds + 1):
@@ -642,6 +665,7 @@ async def train_configured_online(
                         committing = None
                         del batch
                         await evaluate(snapshot)
+                        await sync_checkpoint()
                 except asyncio.CancelledError:
                     emit({"type": "rloo_stopping"})
                     if pending is not None:
@@ -650,6 +674,7 @@ async def train_configured_online(
                         # A learner thread can still mutate the optimizer after cancellation.
                         snapshot = await committing
                     await publish(snapshot, "interrupt")
+                    await sync_checkpoint()
                     raise
                 finally:
                     if pending is not None:

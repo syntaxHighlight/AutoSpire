@@ -173,8 +173,7 @@ class SceneEncoder(nn.Module):
         if query_count < len(queries):
             queries = queries[mx.array(output_order, dtype=mx.int32)]
         packed = mx.concatenate((queries, members))[mx.array(pack_order, dtype=mx.int32)]
-        # The BF16 packed FFN uses Metal kernels. The CPU path accepts the same
-        # input dtype and runs the Transformer in FP32.
+        # The CPU path accepts the same input dtype and runs the Transformer in FP32.
         compute_dtype = entities.dtype if mx.default_device().type == mx.gpu else mx.float32
         bounds = tuple(key_starts)
         attention = PackedSceneAttention.for_layout(

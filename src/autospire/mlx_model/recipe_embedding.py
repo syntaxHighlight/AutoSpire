@@ -1,4 +1,4 @@
-"""Metal embedding lookup and FP32 segmented sum with a first-order VJP."""
+"""Embedding lookup and FP32 segmented sum over recipe terms."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from numpy.typing import NDArray
 
 from autospire.config import Precision
 from autospire.recipes import RecipeRowGroup, RecipeRows, RecipeUnsignedColumn
+from kernels.mlx_device import metal_active
 
 from .layers import policy_linear, policy_norm
 
@@ -29,6 +30,7 @@ class _Kernel(Protocol):
 
 _Inputs = tuple[mx.array, mx.array, mx.array, mx.array | None]
 _VJP = Callable[[_Inputs, mx.array, mx.array], _Inputs]
+_Embedding = Callable[[mx.array, mx.array, mx.array, mx.array | None], mx.array]
 
 
 class _SegmentedEmbedding(Protocol):
@@ -90,8 +92,7 @@ def _kernels() -> tuple[_Kernel, _Kernel]:
 
 
 @cache
-def segmented_embedding(dtype: mx.Dtype) -> _SegmentedEmbedding:
-    """Sum gathered weights with fixed recipe coefficients and validated CSR offsets."""
+def _metal_segmented_embedding(dtype: mx.Dtype) -> _SegmentedEmbedding:
     forward, weight_backward = _kernels()
     # The unit-weight specialization never reads the coefficient buffer.
     unit = mx.array([], dtype=mx.float32)
@@ -126,6 +127,28 @@ def segmented_embedding(dtype: mx.Dtype) -> _SegmentedEmbedding:
         return grad_weight.astype(weight.dtype), mx.zeros_like(indices), mx.zeros_like(offsets), grad_coefficients
 
     return operation
+
+
+@cache
+def segmented_embedding(dtype: mx.Dtype) -> _Embedding:
+    """Sum gathered weights with fixed recipe coefficients and validated CSR offsets."""
+    def run(weight: mx.array, indices: mx.array, offsets: mx.array, coefficients: mx.array | None) -> mx.array:
+        if metal_active():
+            return _metal_segmented_embedding(dtype)(weight, indices, offsets, coefficients)
+        shape = (offsets.size - 1, weight.shape[1])
+        if not indices.size:
+            return mx.zeros(shape, dtype=dtype)
+        # Use right insertion so repeated offsets skip empty rows.
+        terms = mx.arange(indices.size, dtype=offsets.dtype)
+        owners = mx.stop_gradient(mx.searchsorted(offsets[1:], terms, side="right"))
+        # Gathering from FP32 makes the gather's VJP accumulate in FP32 too.
+        # The intermediate cast rounds each lookup and each term cotangent.
+        values = weight.astype(mx.float32)[mx.stop_gradient(indices)].astype(dtype).astype(mx.float32)
+        if coefficients is not None:
+            values = values * mx.stop_gradient(coefficients)[:, None]
+        return mx.zeros(shape, dtype=mx.float32).at[owners].add(values).astype(dtype)
+
+    return run
 
 
 @dataclass(frozen=True, slots=True, eq=False)

@@ -6,6 +6,7 @@ entity/head in the K/V backward. Softmax and gradient accumulation use FP32.
 """
 
 from collections.abc import Callable
+from functools import cache
 from typing import Protocol, cast
 
 import mlx.core as mx
@@ -40,9 +41,12 @@ _QUERY_RANGE = r'''
 _INPUTS = ['q', 'k', 'v', 'offsets', 'query_offsets']
 _BACKWARD_INPUTS = [*_INPUTS, 'out', 'lse', 'cotangent']
 
-_FORWARD = cast(_MetalKernel, mx.fast.metal_kernel(
-    name='scene_segmented_attention_forward', input_names=_INPUTS,
-    output_names=['out', 'lse'], source=r'''
+
+@cache
+def _forward_kernel() -> _MetalKernel:
+    return cast(_MetalKernel, mx.fast.metal_kernel(
+        name='scene_segmented_attention_forward', input_names=_INPUTS,
+        output_names=['out', 'lse'], source=r'''
     uint lane = thread_position_in_grid.x;
     uint item = thread_position_in_grid.y;
     uint scene = item / H, head = item % H;
@@ -98,8 +102,11 @@ _FORWARD = cast(_MetalKernel, mx.fast.metal_kernel(
     }
 '''))
 
-_QUERY_BACKWARD = cast(_MetalKernel, mx.fast.metal_kernel(
-    name='scene_segmented_attention_dq', input_names=_BACKWARD_INPUTS, output_names=['dq'], source=r'''
+
+@cache
+def _query_backward_kernel() -> _MetalKernel:
+    return cast(_MetalKernel, mx.fast.metal_kernel(
+        name='scene_segmented_attention_dq', input_names=_BACKWARD_INPUTS, output_names=['dq'], source=r'''
     uint lane = thread_position_in_grid.x;
     uint item = thread_position_in_grid.y;
     uint scene = item / H, head = item % H;
@@ -151,8 +158,11 @@ _QUERY_BACKWARD = cast(_MetalKernel, mx.fast.metal_kernel(
     }
 '''))
 
-_ENTITY_BACKWARD = cast(_MetalKernel, mx.fast.metal_kernel(
-    name='scene_segmented_attention_dkv', input_names=_BACKWARD_INPUTS, output_names=['dk', 'dv'], source=r'''
+
+@cache
+def _entity_backward_kernel() -> _MetalKernel:
+    return cast(_MetalKernel, mx.fast.metal_kernel(
+        name='scene_segmented_attention_dkv', input_names=_BACKWARD_INPUTS, output_names=['dk', 'dv'], source=r'''
     uint lane = thread_position_in_grid.x;
     uint item = thread_position_in_grid.y, entity = item / H, head = item % H;
     // Find the first scene whose end offset is greater than this entity.
@@ -212,7 +222,7 @@ def _template(q: mx.array, batch: int) -> list[tuple[str, int]]:
 def _segmented_forward(q: mx.array, k: mx.array, v: mx.array,
                        offsets: mx.array, query_offsets: mx.array) -> _Outputs:
     batch, heads = offsets.size - 1, q.shape[1]
-    out, lse = _FORWARD(inputs=[q, k, v, offsets, query_offsets],
+    out, lse = _forward_kernel()(inputs=[q, k, v, offsets, query_offsets],
         template=_template(q, batch),
         grid=(32, batch * heads, 1), threadgroup=(32, 1, 1),
         output_shapes=[q.shape, q.shape[:-1]], output_dtypes=[mx.float32, mx.float32])
@@ -228,10 +238,10 @@ def _segmented_vjp(primals: _Primals, cotangents: _Outputs, outputs: _Outputs) -
     batch, heads = offsets.size - 1, q.shape[1]
     inputs = [*primals, *outputs, cotangents[0]]
     template = _template(q, batch)
-    dq, = _QUERY_BACKWARD(inputs=inputs, template=template,
+    dq, = _query_backward_kernel()(inputs=inputs, template=template,
         grid=(32, batch * heads, 1), threadgroup=(32, 1, 1),
         output_shapes=[q.shape], output_dtypes=[mx.float32])
-    dk, dv = _ENTITY_BACKWARD(inputs=inputs, template=[*template, ('B', batch)],
+    dk, dv = _entity_backward_kernel()(inputs=inputs, template=[*template, ('B', batch)],
         grid=(32, k.shape[0] * heads, 1), threadgroup=(32, 1, 1),
         output_shapes=[k.shape, v.shape], output_dtypes=[mx.float32, mx.float32])
     return (dq.astype(q.dtype), dk.astype(k.dtype), dv.astype(v.dtype),

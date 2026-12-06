@@ -63,6 +63,37 @@ def test_history_scan_padding_cost_scales_with_slots() -> None:
     assert four_slot_work == 4 * one_slot_work
 
 
+def test_cuda_history_recipe_terms_use_embedding_width_and_leave_metal_estimate_unchanged() -> None:
+    memory = RecipeTrainingMemory(active_bytes=0, gradient_bytes=0, width=32, heads=4,
+                                  scene_layers=1, scene_hidden=64, scene_compute_bytes=2, history_slots=1,
+                                  history_layers=1, history_pool_pads_keys=False, embedding_width=128)
+    cuda = replace(memory, cuda_recipe_embedding=True)
+    shape = (1, 4, 24, 4, 3)
+    baseline = memory.history_peak(*shape, pool_rows=12)
+    assert memory.history_peak(*shape, pool_rows=12, recipe_terms=250) == baseline
+    peak, work = cuda.history_peak(*shape, pool_rows=12, recipe_terms=250)
+    assert peak >= baseline[0] + 2 * 4 * 250 * 128
+    assert work == baseline[1]
+
+
+def test_cuda_recipe_terms_split_actor_and_separate_critic_batches_at_budget() -> None:
+    memory = RecipeTrainingMemory(active_bytes=0, gradient_bytes=0, width=32, heads=4,
+                                  scene_layers=1, scene_hidden=64, scene_compute_bytes=2, history_slots=1,
+                                  history_layers=1, history_pool_pads_keys=False, cuda_recipe_embedding=True)
+    shape = RecipeDecisionWork(0, 0, 4, 16, 0, critic_tokens=4)
+    cases = (
+        (memory.plan_scenes, replace(shape, scene_recipe_terms=4096, teacher_recipe_terms=6144)),
+        (memory.plan_critic, replace(shape, public_recipe_terms=6144)),
+    )
+    for plan, dense in cases:
+        baseline = plan((shape, shape), resident_bytes=0, budget_bytes=128 << 20)
+        assert baseline is not None and len(baseline) == 1
+        budget = baseline[0].peak_bytes + (10 << 20)
+        planned = plan((dense, dense), resident_bytes=0, budget_bytes=budget)
+        assert planned is not None
+        assert [batch.stop for batch in planned] == [1, 2]
+
+
 def test_successor_readout_budget_covers_ragged_fp32_attention() -> None:
     memory = RecipeTrainingMemory(active_bytes=0, gradient_bytes=0, width=1024, heads=16, scene_layers=1,
                                   scene_hidden=64, scene_compute_bytes=2, history_slots=1, history_layers=1,

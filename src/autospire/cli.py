@@ -121,6 +121,11 @@ def main(arguments: Sequence[str] | None = None) -> int:
     train.add_argument("experiment", type=partial(_run_directory, "train"),
                        help="experiment path or name under .local/runs/train")
     train.add_argument("--debug-validation", action="store_true", help="enable deep consistency and behavior logP checks")
+    train.add_argument("--checkpoint-store", type=Path, help="sync checkpoints to a dedicated persistent directory")
+    restore = commands.add_parser("restore-checkpoint", help="restore a verified snapshot into a new local experiment")
+    restore.add_argument("store", type=Path, help="persistent checkpoint store")
+    restore.add_argument("experiment", type=partial(_run_directory, "train"),
+                         help="new local experiment path or name under .local/runs/train")
     online_profile = commands.add_parser("profile", help="benchmark online RLOO after warmup")
     online_profile.add_argument("experiment", type=partial(_run_directory, "profile"),
                                 help="new profile path or name under .local/runs/profile")
@@ -149,6 +154,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
     for command in (collect, train, online_profile, record):
         command.add_argument("--training", type=Path, help="override the project training configuration")
     args = parser.parse_args(arguments)
+    if sys.platform == "linux":
+        # Set before importing the model. MLX caches this choice at first use.
+        os.environ["MLX_ENABLE_TF32"] = "0"
     try:
         if args.command == "model-info":
             from autospire.model_console import print_model_info
@@ -187,6 +195,17 @@ def main(arguments: Sequence[str] | None = None) -> int:
             return 0
         if args.command == "collect":
             return _collect(args)
+        if args.command == "restore-checkpoint":
+            from autospire.training.checkpoint_store import restore_checkpoint
+
+            checkpoint = restore_checkpoint(args.store, args.experiment)
+            emit({
+                "type": "rloo_checkpoint_restored", "checkpoint": str(checkpoint.directory),
+                "round": checkpoint.completed_rounds, "optimizer_updates": checkpoint.optimizer_updates,
+                "experiment_id": checkpoint.experiment_id, "catalog_id": checkpoint.catalog_id,
+                "policy_id": checkpoint.policy_id, "optimizer_id": checkpoint.optimizer_id,
+            })
+            return 0
         if args.command == "train":
             from autospire.training import TRANSIENT_TRAINING_EVENT_TYPES
             from autospire.training.console import TrainingConsole
@@ -206,6 +225,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
                 asyncio.run(train_online(
                     paths["model"], paths["training"], args.experiment, emit=report,
                     debug_validation=args.debug_validation,
+                    **({"checkpoint_store": args.checkpoint_store} if args.checkpoint_store is not None else {}),
                 ))
         elif args.command == "profile":
             from autospire.training.profile import profile_rloo_online
