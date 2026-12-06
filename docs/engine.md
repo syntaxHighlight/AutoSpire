@@ -1,6 +1,6 @@
 # 本地引擎
 
-AutoSpire 的 C# 引擎位于 [`vendor/sts2-cli`](../vendor/sts2-cli)。当前验证环境为 Steam public-beta build `24724944`（`v0.111.0+41cef1ea`）和 .NET 运行时 `9.0.20`。`vendor/sts2-cli/lib/` 使用隔离的游戏 DLL 副本。游戏二进制和构建产物留在本机。
+AutoSpire 的 C# 引擎位于 [`vendor/sts2-cli`](../vendor/sts2-cli)。原生游戏版本为 Steam public-beta build `24724944`（`v0.111.0+41cef1ea`）。Mac 使用 .NET 运行时 `9.0.20`，Colab Linux 使用 `9.0.23`。`vendor/sts2-cli/lib/` 使用隔离的游戏 DLL 副本。 [Colab 运行说明](colab.md)
 
 ## 构建与执行
 
