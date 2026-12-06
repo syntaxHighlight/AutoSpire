@@ -269,7 +269,7 @@ def test_recipe_wire_keeps_collection_and_recovery_evidence() -> None:
         RecipeWireReply.read(wire.RecipeReply(successors=[after]))
 
 
-def _critic_reply(message: wire.CriticInputs) -> RecipeWireReply:
+def _critic_reply(message: wire.CriticInputs, *, travel: bool = True) -> RecipeWireReply:
     successor = _successor("opening", rows=4)
     recipes = successor.recipes
     assert recipes is not None
@@ -279,7 +279,10 @@ def _critic_reply(message: wire.CriticInputs) -> RecipeWireReply:
         wire.RecipeSection(collection="map_nodes", count=1),
     ]
     recipes.routes = wire.RecipeRouteDomain(actions=[
-        wire.RecipeActionRoute(operation="choose", command_ordinal=i) for i in range(2)
+        wire.RecipeActionRoute(operation="choose", command_ordinal=0),
+        wire.RecipeActionRoute(operation="travel" if travel else "choose", command_ordinal=1, operands=[
+            wire.RecipeActionOperand(role="map_node", value=Oneof(field="row", value=3)),
+        ] if travel else []),
     ])
     payload = wire.PublicReply(
         body=Oneof(field="recipe", value=wire.RecipeReply(successors=[successor])),
@@ -293,20 +296,22 @@ def _critic_reply(message: wire.CriticInputs) -> RecipeWireReply:
 def test_critic_inputs_bind_numeric_columns_and_preserve_presence() -> None:
     reply = _critic_reply(wire.CriticInputs(
         revision="opening", draw_order=wire.CriticDrawOrder(),
-        normal_definition_index=4098,
+        normal_definition_indices_u32=pack("<3I", 4098, 4099, 4098),
         enemy_moves=wire.CriticEnemyMoves(
             enemy_row_u32=pack("<2I", 1, 0), move_index_u32=pack("<2I", 0, 0),
         ),
         unknown_rooms=wire.CriticUnknownRooms(map_node_row_u32=pack("<I", 0), room_kind_u8=b"\x04"),
     ))
     vocabulary = RecipeVocabulary(wire.RecipeVocabulary(
-        vocabulary_id="catalog", definitions=["CARD.STRIKE", "ENCOUNTER.RATS"],
-    ), 4101)
+        vocabulary_id="catalog", definitions=["CARD.STRIKE", "ENCOUNTER.RATS", "ENCOUNTER.BATS"],
+    ), 4102)
     decision, = reply.bind(vocabulary)
     critic = reply.bind_critic_inputs(vocabulary, decision, requested=True, move_count=1)
     assert critic is not None and critic.revision == decision.revision
     assert critic.draw_order is not None and critic.draw_order.card_definition_index.size == 0
-    assert critic.normal_definition_index == 4098 and critic.elite_definition_index is None
+    assert critic.normal_definition_indices is not None and critic.elite_definition_indices is None
+    assert critic.normal_definition_indices.tolist() == [4098, 4099, 4098]
+    assert not critic.normal_definition_indices.flags.writeable
     assert critic.enemy_moves is not None and critic.unknown_rooms is not None
     assert critic.enemy_moves.enemy_row.tolist() == [1, 0]
     assert critic.enemy_moves.move_index.tolist() == [0, 0]
@@ -327,7 +332,11 @@ def test_critic_inputs_bind_numeric_columns_and_preserve_presence() -> None:
     (wire.CriticInputs(revision="opening", draw_order=wire.CriticDrawOrder(
         card_definition_index_u32=pack("<I", 4096), upgrade_level_u32=pack("<I", 0),
     )), "card definition index"),
-    (wire.CriticInputs(revision="opening", normal_definition_index=0), "encounter definition index"),
+    (wire.CriticInputs(revision="opening", normal_definition_indices_u32=pack("<I", 0)), "encounter definition index"),
+    (wire.CriticInputs(revision="opening", elite_definition_indices_u32=pack("<4I", *([4097] * 4))),
+     "encounter prefix length"),
+    (wire.CriticInputs(revision="opening", elite_definition_indices_u32=b""), "encounter prefix length"),
+    (wire.CriticInputs(revision="opening", elite_definition_indices_u32=b"\x01"), "partial item"),
     (wire.CriticInputs(revision="opening", enemy_moves=wire.CriticEnemyMoves(
         enemy_row_u32=pack("<2I", 0, 0), move_index_u32=pack("<2I", 0, 0),
     )), "rows must be unique"),
@@ -347,6 +356,16 @@ def test_critic_inputs_reject_malformed_online_attachments(attachment: wire.Crit
         reply = _critic_reply(attachment)
         decision, = reply.bind(vocabulary)
         reply.bind_critic_inputs(vocabulary, decision, requested=True, move_count=1)
+
+
+def test_critic_room_predictions_require_a_legal_route_for_each_node() -> None:
+    reply = _critic_reply(wire.CriticInputs(revision="opening", unknown_rooms=wire.CriticUnknownRooms(
+        map_node_row_u32=pack("<I", 0), room_kind_u8=b"\x04",
+    )), travel=False)
+    vocabulary = RecipeVocabulary(wire.RecipeVocabulary(vocabulary_id="catalog"), 4099)
+    decision, = reply.bind(vocabulary)
+    with pytest.raises(RecipeError, match="legal map destinations"):
+        reply.bind_critic_inputs(vocabulary, decision, requested=True, move_count=0)
 
 
 def test_critic_inputs_require_an_opted_in_substantive_decision() -> None:

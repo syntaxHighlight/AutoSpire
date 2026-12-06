@@ -12,6 +12,7 @@ from .recipes import DecisionRecipes, RecipeError, RecipeVocabulary
 
 _FIRST_DEFINITION = 4097
 _MAX_DRAW_ORDER = 8
+_MAX_ENCOUNTER_PREFIX = 3
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -36,8 +37,8 @@ class CriticUnknownRooms:
 class CriticInputs:
     revision: str
     draw_order: CriticDrawOrder | None
-    normal_definition_index: int | None
-    elite_definition_index: int | None
+    normal_definition_indices: NDArray[np.uint32] | None
+    elite_definition_indices: NDArray[np.uint32] | None
     enemy_moves: CriticEnemyMoves | None
     unknown_rooms: CriticUnknownRooms | None
 
@@ -46,10 +47,10 @@ class CriticInputs:
         cls, message: wire.CriticInputs, decision: DecisionRecipes, vocabulary: RecipeVocabulary, move_count: int,
     ) -> CriticInputs:
         definition_limit = _FIRST_DEFINITION + len(vocabulary.message.definitions)
-        normal = message.normal_definition_index if message.has_field("normal_definition_index") else None
-        elite = message.elite_definition_index if message.has_field("elite_definition_index") else None
-        if any(index is not None and not _FIRST_DEFINITION <= index < definition_limit for index in (normal, elite)):
-            raise RecipeError("Critic encounter definition index is outside the installed vocabulary")
+        normal = (_encounter_prefix(message.normal_definition_indices_u32, definition_limit)
+                  if message.has_field("normal_definition_indices_u32") else None)
+        elite = (_encounter_prefix(message.elite_definition_indices_u32, definition_limit)
+                 if message.has_field("elite_definition_indices_u32") else None)
 
         draw_order = None
         if (draw := message.draw_order) is not None:
@@ -75,11 +76,22 @@ class CriticInputs:
             rows = _u32(rooms.map_node_row_u32, "unknown rooms")
             kinds = np.frombuffer(rooms.room_kind_u8, dtype="u1")
             _validate_rows(rows, kinds.size, "map_nodes", decision)
-            if kinds.size and (int(kinds.min()) < 1 or int(kinds.max()) > 5):
-                raise RecipeError("Invalid critic room kind")
+            if kinds.size:
+                if int(kinds.min()) < 1 or int(kinds.max()) > 5:
+                    raise RecipeError("Invalid critic room kind")
+                _validate_room_destinations(rows, decision)
             unknown_rooms = CriticUnknownRooms(rows, kinds)
 
         return cls(decision.revision, draw_order, normal, elite, enemy_moves, unknown_rooms)
+
+
+def _encounter_prefix(data: bytes, definition_limit: int) -> NDArray[np.uint32]:
+    indices = _u32(data, "encounter prefix")
+    if not 1 <= indices.size <= _MAX_ENCOUNTER_PREFIX:
+        raise RecipeError("Invalid Critic encounter prefix length")
+    if int(indices.min()) < _FIRST_DEFINITION or int(indices.max()) >= definition_limit:
+        raise RecipeError("Critic encounter definition index is outside the installed vocabulary")
+    return indices
 
 
 def _u32(data: bytes, block: str) -> NDArray[np.uint32]:
@@ -97,3 +109,19 @@ def _validate_rows(
         section_count = next((count for name, count in decision.sections if name == section), 0)
         if int(rows.max()) >= section_count or len(set(rows.tolist())) != rows.size:
             raise RecipeError(f"Critic {section} rows must be unique and within their recipe section")
+
+
+def _validate_room_destinations(rows: NDArray[np.uint32], decision: DecisionRecipes) -> None:
+    node_start = 0
+    for name, count in decision.sections:
+        if name == "map_nodes":
+            break
+        node_start += count
+    assert decision.routes is not None
+    legal = {
+        int(operand.value) - node_start
+        for action in decision.routes.actions if action.operation == "travel"
+        for operand in action.operands if operand.role == "map_node" and operand.kind == "row"
+    }
+    if not legal.issuperset(rows.tolist()):
+        raise RecipeError("Critic room predictions must refer to legal map destinations")

@@ -1,8 +1,8 @@
 # 五角色共用一个策略。每轮抽取 8 个开局，每个开局 8 局。
 rounds: 2048
-groupsPerRound: 8
+groupsPerRound: 16
 groupSize: 4
-trainingSeed: 20261204
+trainingSeed: 20261205
 
 rolloutCharacters: [Ironclad, Silent, Defect, Regent, Necrobinder]
 curriculum:
@@ -44,4 +44,4 @@ engine:
 # 只测每个角色当前最高进阶，每次共 160 局。
 evaluation:
   everyRounds: 32
-  seeds: {prefix: EVAL, count: 32}
+  seeds: {prefix: rloo-all-characters, count: 32}

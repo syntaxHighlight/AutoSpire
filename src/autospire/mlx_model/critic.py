@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import IntEnum
 
 import mlx.core as mx
@@ -27,15 +28,39 @@ class _TokenKind(IntEnum):
     UNKNOWN_ROOM = 4
 
 
-def critic_token_count(inputs: CriticInputs) -> int:
-    """Count the query, availability, and private rows in a decision."""
-    return (
-        2
-        + (0 if inputs.draw_order is None else inputs.draw_order.card_definition_index.size)
-        + int(inputs.normal_definition_index is not None) + int(inputs.elite_definition_index is not None)
-        + (0 if inputs.enemy_moves is None else inputs.enemy_moves.enemy_row.size)
-        + (0 if inputs.unknown_rooms is None else inputs.unknown_rooms.map_node_row.size)
+@dataclass(frozen=True, slots=True)
+class _PrivateToken:
+    slot: int
+    count: int
+    kind: _TokenKind
+
+
+def _private_record_counts(inputs: CriticInputs) -> tuple[int, ...]:
+    draw, normal, elite, moves, rooms = (
+        inputs.draw_order, inputs.normal_definition_indices, inputs.elite_definition_indices,
+        inputs.enemy_moves, inputs.unknown_rooms,
     )
+    return (
+        0 if draw is None else draw.card_definition_index.size,
+        0 if normal is None else normal.size,
+        0 if elite is None else elite.size,
+        0 if moves is None else moves.enemy_row.size,
+        0 if rooms is None else rooms.map_node_row.size,
+    )
+
+
+def _private_token_count(counts: Sequence[int]) -> int:
+    return 2 + sum(count > 0 for count in counts)
+
+
+def critic_token_count(inputs: CriticInputs) -> int:
+    """Count the query, availability, and pooled private tokens in a decision."""
+    return _private_token_count(_private_record_counts(inputs))
+
+
+def critic_private_record_count(inputs: CriticInputs) -> int:
+    """Count the records used to build private tokens before attention."""
+    return sum(_private_record_counts(inputs))
 
 
 class CriticHead(nn.Module):
@@ -50,12 +75,15 @@ class CriticHead(nn.Module):
         self._compute_dtype = compute_dtype
         self.query = mx.random.normal((1, width), scale=width**-0.5)
         self.history_projection = nn.Linear(width, width, bias=False)
-        self.definition_projection = nn.Linear(definition_width, width, bias=False)
+        self.definition_projection = (nn.Identity() if definition_width == width
+                                      else nn.Linear(definition_width, width, bias=False))
         self.entity_projection = nn.Linear(width, width, bias=False)
-        self.availability = nn.Linear(len(_TokenKind), width)
+        self.availability = nn.Linear(2 * len(_TokenKind), width)
         self.token_kind = nn.Embedding(len(_TokenKind), width)
         self.draw_position = nn.Embedding(8, width)
+        self.encounter_position = nn.Embedding(3, width)
         self.upgrade_projection = nn.Linear(1, width, bias=False)
+        self.anchor_position = nn.Linear(1, width, bias=False)
         self.enemy_move = nn.Embedding(move_count, width)
         self.room_kind = nn.Embedding(5, width)
         self.transformer = TransformerStack(width, heads, layers, feed_forward_width) if layers else None
@@ -76,67 +104,88 @@ class CriticHead(nn.Module):
             readout.weight = 0.01 * readout.weight
             readout.bias = mx.zeros_like(readout.bias)
 
+    def _anchors(self, vectors: Sequence[mx.array], rows: Sequence[mx.array]) -> mx.array:
+        # Row identity distinguishes otherwise identical public entities.
+        positions = mx.log1p(mx.concatenate(rows).astype(mx.float32))[:, None]
+        return self.entity_projection(mx.concatenate(vectors).astype(mx.float32)) + self.anchor_position(positions)
+
+    def _pool_private(self, records: Sequence[mx.array], tokens: Sequence[_PrivateToken]) -> mx.array:
+        counts = np.fromiter((token.count for token in tokens), dtype=np.int32, count=len(tokens))
+        owners = mx.array(np.repeat(np.arange(len(tokens), dtype=np.int32), counts))
+        kinds = mx.array([token.kind for token in tokens])
+        # Nonlinearity binds attributes to their position or public anchor before reducing the records.
+        values = nn.gelu(mx.concatenate(records))
+        pooled = mx.zeros((len(tokens), values.shape[1]), dtype=mx.float32).at[owners].add(values)
+        return pooled / mx.array(counts, dtype=mx.float32)[:, None] + self.token_kind(kinds)
+
     def __call__(
         self, public_entities: Sequence[mx.array], history_rows: Sequence[mx.array], enemy_sections: Sequence[mx.array],
         map_sections: Sequence[mx.array], inputs: Sequence[CriticInputs], definition_embedding: nn.Embedding,
     ) -> mx.array:
         """Return remaining progress and combat survival in columns 0 and 1."""
+        private_counts = [_private_record_counts(entry) for entry in inputs]
         lengths = np.fromiter(
-            (critic_token_count(entry) + len(entities) + len(history)
-             for entry, entities, history in zip(inputs, public_entities, history_rows, strict=True)),
+            (_private_token_count(counts) + len(entities) + len(history)
+             for counts, entities, history in zip(private_counts, public_entities, history_rows, strict=True)),
             dtype=np.int32, count=len(inputs),
         )
         starts = np.empty(len(lengths) + 1, dtype=np.int32)
         starts[0] = 0
         np.cumsum(lengths, out=starts[1:])
-        availability: list[tuple[bool, ...]] = []
+        availability: list[tuple[int, ...]] = []
         entity_slots: list[int] = []
         history_slots: list[int] = []
-        draw_slots: list[int] = []
+        draw_tokens: list[_PrivateToken] = []
         draw_cards: list[NDArray[np.uint32]] = []
         draw_levels: list[NDArray[np.uint32]] = []
         draw_positions: list[int] = []
-        encounter_slots: list[int] = []
-        encounter_ids: list[int] = []
-        encounter_kinds: list[int] = []
-        enemy_slots: list[int] = []
+        encounter_tokens: list[_PrivateToken] = []
+        encounter_ids: list[NDArray[np.uint32]] = []
+        encounter_positions: list[int] = []
+        enemy_tokens: list[_PrivateToken] = []
         enemy_vectors: list[mx.array] = []
+        enemy_rows: list[mx.array] = []
         enemy_moves: list[NDArray[np.uint32]] = []
-        room_slots: list[int] = []
+        room_tokens: list[_PrivateToken] = []
         room_vectors: list[mx.array] = []
+        room_rows: list[mx.array] = []
         room_kinds: list[NDArray[np.uint8]] = []
-        for row, (entry, entities, history, enemies, nodes) in enumerate(
-            zip(inputs, public_entities, history_rows, enemy_sections, map_sections, strict=True)
+        for row, (entry, counts, entities, history, enemies, nodes) in enumerate(
+            zip(inputs, private_counts, public_entities, history_rows, enemy_sections, map_sections, strict=True)
         ):
             draw, moves, rooms = entry.draw_order, entry.enemy_moves, entry.unknown_rooms
-            availability.append((draw is not None, entry.normal_definition_index is not None,
-                                 entry.elite_definition_index is not None, moves is not None, rooms is not None))
+            normal, elite = entry.normal_definition_indices, entry.elite_definition_indices
+            availability.append((draw is not None, normal is not None, elite is not None,
+                                 moves is not None, rooms is not None, *counts))
             slot = int(starts[row]) + 2
             entity_slots.extend(range(slot, slot + len(entities)))
             slot += len(entities)
             history_slots.extend(range(slot, slot + len(history)))
             slot += len(history)
             if draw is not None and (count := draw.card_definition_index.size):
-                draw_slots.extend(range(slot, slot + count))
+                draw_tokens.append(_PrivateToken(slot, count, _TokenKind.DRAW))
                 draw_cards.append(draw.card_definition_index)
                 draw_levels.append(draw.upgrade_level)
                 draw_positions.extend(range(count))
-                slot += count
-            for kind, definition in ((_TokenKind.NORMAL_ENCOUNTER, entry.normal_definition_index),
-                                     (_TokenKind.ELITE_ENCOUNTER, entry.elite_definition_index)):
-                if definition is not None:
-                    encounter_slots.append(slot)
-                    encounter_ids.append(definition)
-                    encounter_kinds.append(kind)
+                slot += 1
+            for kind, definitions in ((_TokenKind.NORMAL_ENCOUNTER, normal), (_TokenKind.ELITE_ENCOUNTER, elite)):
+                if definitions is not None and (count := definitions.size):
+                    encounter_tokens.append(_PrivateToken(slot, count, kind))
+                    encounter_ids.append(definitions)
+                    encounter_positions.extend(range(count))
                     slot += 1
             if moves is not None and (count := moves.enemy_row.size):
-                enemy_slots.extend(range(slot, slot + count))
-                enemy_vectors.append(enemies[mx.array(moves.enemy_row)])
+                enemy_tokens.append(_PrivateToken(slot, count, _TokenKind.ENEMY_MOVE))
+                indices = mx.array(moves.enemy_row)
+                enemy_vectors.append(enemies[indices])
+                enemy_rows.append(indices)
                 enemy_moves.append(moves.move_index)
-                slot += count
+                slot += 1
             if rooms is not None and (count := rooms.map_node_row.size):
-                room_slots.extend(range(slot, slot + count))
-                room_vectors.append(nodes[mx.array(rooms.map_node_row)])
+                room_tokens.append(_PrivateToken(slot, count, _TokenKind.UNKNOWN_ROOM))
+                indices = mx.array(rooms.map_node_row)
+                room_vectors.append(nodes[indices])
+                room_rows.append(indices)
                 room_kinds.append(rooms.room_kind)
 
         queries = mx.broadcast_to(self.query, (len(inputs), self.query.shape[1]))
@@ -144,27 +193,28 @@ class CriticHead(nn.Module):
         public = self.entity_projection(mx.concatenate(public_entities).astype(mx.float32))
         history = self.history_projection(mx.concatenate(history_rows).astype(mx.float32))
         values = [queries, status, public, history]
-        if draw_slots:
+        records = []
+        if draw_tokens:
             cards = definition_embedding(mx.array(np.concatenate(draw_cards))).astype(mx.float32)
             levels = mx.array(np.concatenate(draw_levels), dtype=mx.float32)[:, None]
-            values.append(self.definition_projection(cards) + self.upgrade_projection(levels)
-                          + self.draw_position(mx.array(draw_positions)) + self.token_kind.weight[_TokenKind.DRAW])
-        if encounter_slots:
-            encounters = definition_embedding(mx.array(encounter_ids)).astype(mx.float32)
-            values.append(self.definition_projection(encounters) + self.token_kind(mx.array(encounter_kinds)))
-        if enemy_slots:
-            values.append(self.entity_projection(mx.concatenate(enemy_vectors).astype(mx.float32))
-                          + self.enemy_move(mx.array(np.concatenate(enemy_moves)))
-                          + self.token_kind.weight[_TokenKind.ENEMY_MOVE])
-        if room_slots:
+            records.append(self.definition_projection(cards) + self.upgrade_projection(levels)
+                           + self.draw_position(mx.array(draw_positions)))
+        if encounter_tokens:
+            encounters = definition_embedding(mx.array(np.concatenate(encounter_ids))).astype(mx.float32)
+            records.append(self.definition_projection(encounters) + self.encounter_position(mx.array(encounter_positions)))
+        if enemy_tokens:
+            records.append(self._anchors(enemy_vectors, enemy_rows) + self.enemy_move(mx.array(np.concatenate(enemy_moves))))
+        if room_tokens:
             kinds = mx.array(np.concatenate(room_kinds), dtype=mx.int32) - 1
-            values.append(self.entity_projection(mx.concatenate(room_vectors).astype(mx.float32))
-                          + self.room_kind(kinds) + self.token_kind.weight[_TokenKind.UNKNOWN_ROOM])
+            records.append(self._anchors(room_vectors, room_rows) + self.room_kind(kinds))
+        private = (*draw_tokens, *encounter_tokens, *enemy_tokens, *room_tokens)
+        if private:
+            values.append(self._pool_private(records, private))
 
         # Gather by decision into the shared Transformer block's packed layout.
         packed = mx.concatenate(values)
         slots = [*starts[:-1].tolist(), *(starts[:-1] + 1).tolist(),
-                 *entity_slots, *history_slots, *draw_slots, *encounter_slots, *enemy_slots, *room_slots]
+                 *entity_slots, *history_slots, *(token.slot for token in private)]
         gather = np.empty(len(slots), dtype=np.int32)
         gather[slots] = np.arange(len(slots), dtype=np.int32)
         tokens = packed[mx.array(gather)]

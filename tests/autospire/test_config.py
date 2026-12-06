@@ -18,6 +18,44 @@ _MODEL_FIELDS: JSONObject = {
     "width": 32, "heads": 4, "historySlots": 4, "historyLayers": 1,
     "sceneLayers": "AB | B", "precision": "bfloat16",
 }
+_DEFAULT_COMPRESSION: JSONObject = {"width": 32, "heads": 4, "layers": 2, "sharing": "shared"}
+
+
+def test_omitted_compression_matches_explicit_defaults_in_json_and_experiment_identity() -> None:
+    training = TrainingConfig.from_json(read_config(_ADAM_TRAINING))
+    implicit = ModelConfig.from_json(_MODEL_FIELDS)
+    explicit = ModelConfig.from_json({**_MODEL_FIELDS, "compression": _DEFAULT_COMPRESSION})
+    assert implicit.to_json() == explicit.to_json() == {**_MODEL_FIELDS, "compression": _DEFAULT_COMPRESSION}
+    assert training.experiment_id(implicit) == training.experiment_id(explicit)
+
+
+@pytest.mark.parametrize("settings", [{"width": 64}, {"heads": 2}, {"layers": 1}, {"sharing": "perGroup"}])
+def test_each_compression_setting_affects_experiment_identity(settings: JSONObject) -> None:
+    training = TrainingConfig.from_json(read_config(_ADAM_TRAINING))
+    default = ModelConfig.from_json(_MODEL_FIELDS)
+    model = ModelConfig.from_json({**_MODEL_FIELDS, "compression": settings})
+    serialized = model.to_json()
+    assert serialized["compression"] == {**_DEFAULT_COMPRESSION, **settings}
+    assert ModelConfig.from_json(serialized).to_json() == serialized
+    assert training.experiment_id(model) != training.experiment_id(default)
+
+
+@pytest.mark.parametrize(("compression", "error"), [
+    (True, "compression must be an object"),
+    ({"width": 0}, "width"),
+    ({"heads": 0}, "heads"),
+    ({"layers": 0}, "layers"),
+    ({"heads": 3}, "heads must divide"),
+    ({"width": 48}, "BF16 compression attention"),
+    ({"width": 2**31}, "int32"),
+    ({"heads": 2**31}, "int32"),
+    ({"layers": 2**31}, "int32"),
+    ({"sharing": "perPile"}, "shared or perGroup"),
+    ({"sharng": "perGroup"}, "Unknown compression fields: sharng"),
+])
+def test_model_rejects_invalid_compression_settings(compression: JSONValue, error: str) -> None:
+    with pytest.raises(ValueError, match=error):
+        ModelConfig.from_json({**_MODEL_FIELDS, "compression": compression})
 
 
 def test_yaml_and_json_configurations_load_the_same_values(tmp_path: Path) -> None:
@@ -229,13 +267,13 @@ def test_model_config_round_trips_shared_layer_width_and_critic_readout(tmp_path
     raw = read_config(path)
     model = ModelConfig.from_json(raw)
     training = TrainingConfig.from_json(read_config(_ADAM_TRAINING))
-    assert model.to_json() == raw
+    assert model.to_json() == {**raw, "compression": _DEFAULT_COMPRESSION}
     assert training.experiment_id(model) != training.experiment_id(ModelConfig.from_json(_MODEL_FIELDS))
 
 
 def test_critic_config_uses_defaults_for_omitted_fields() -> None:
     model = ModelConfig.from_json({**_MODEL_FIELDS, "critic": {}})
-    assert model.to_json() == {**_MODEL_FIELDS, "critic": {"layers": 1}}
+    assert model.to_json() == {**_MODEL_FIELDS, "critic": {"layers": 1}, "compression": _DEFAULT_COMPRESSION}
 
 
 def test_model_round_trips_independent_embedding_history_and_critic_settings() -> None:
@@ -246,6 +284,7 @@ def test_model_round_trips_independent_embedding_history_and_critic_settings() -
         "embeddingNormalization": "rmsnorm",
         "historyWidth": 128,
         "historyHeads": 4,
+        "compression": _DEFAULT_COMPRESSION,
         "critic": {"layers": 1, "readoutHiddenWidth": 48, "readoutLayers": 2},
     }
     assert ModelConfig.from_json(model).to_json() == model

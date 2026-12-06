@@ -129,6 +129,7 @@ class ActionRoutes:
     row: OperandRoutes
     scalar: OperandRoutes
     category: OperandRoutes
+    position: OperandRoutes
 
 
 @dataclass(frozen=True, slots=True, eq=False)

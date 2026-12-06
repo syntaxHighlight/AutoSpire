@@ -44,7 +44,7 @@ def recipe_policy(table_size: int, config: ModelConfig, *, critic_move_count: in
         critic=config.critic, critic_move_count=critic_move_count,
         embedding_width=config.embedding_width, embedding_precision=config.embedding_precision,
         embedding_normalization=config.embedding_normalization, history_width=config.history_width,
-        history_heads=config.history_heads,
+        history_heads=config.history_heads, compression=config.compression,
     )
     model.configuration = config
     return model
@@ -132,9 +132,10 @@ class RecipeActor:
         position, history = self._histories.get(run_id, (0, None))
         started = perf_counter()
         prepared = self.model.prepare_decision(decision)
-        self._preparation_total += perf_counter() - started
         work = prepared.entities.row_count + prepared.entities.indices.size
-        root = await self._draw(_RootInputs(prepared, history, tuple(steps[position:])), seed, work)
+        root_work = work + self.model.scene_encoder.rollout_work(prepared.encoding)
+        self._preparation_total += perf_counter() - started
+        root = await self._draw(_RootInputs(prepared, history, tuple(steps[position:])), seed, root_work)
         ordinal, probability, state = root.token, root.logp, root.state
         assert isinstance(ordinal, int)
         selection: RecipeSelection = None

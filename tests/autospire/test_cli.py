@@ -123,6 +123,7 @@ def test_model_info_uses_project_model_without_training(
     (config / "autospire.yaml").write_text("model: model.yaml\ntraining: missing.yaml\n")
     (config / "model.yaml").write_text(
         "width: 16\nheads: 2\nhistorySlots: 1\nhistoryLayers: 1\nsceneLayers: A | B\ncritic: {}\n"
+        "compression: {width: 24, heads: 3, layers: 3, sharing: perGroup}\n"
     )
     monkeypatch.chdir(tmp_path)
     before = set(tmp_path.rglob("*"))
@@ -131,6 +132,7 @@ def test_model_info_uses_project_model_without_training(
     output = capsys.readouterr().out
     for field in ("Model", "known parameters", "float32", "Scene encoding", "MinGRU", "Critic"):
         assert field in output
+    assert "Compression · width 24 · 3 heads · depth 3 · perGroup" in output
     assert set(tmp_path.rglob("*")) == before
 
 

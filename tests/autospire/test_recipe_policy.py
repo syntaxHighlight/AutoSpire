@@ -297,14 +297,17 @@ def test_combat_policy_and_successor_share_compact_rows_and_keep_action_addresse
     assert {0, 1} == set(model.prefix_distribution(state, 1, legal=(0, 1))[0])
     work, = model.training_memory_work((step,), include_policy=(True,), include_difference=(True,))
     assert (work.scene_rows, work.successor_rows, work.public_rows) == (17, 19, 14)
-    assert (work.scene_pool_count, work.scene_pool_keys) == (2, 4)
+    assert (work.scene_compression.groups, work.scene_compression.rows, work.scene_compression.queries) == (2, 11, 4)
     probability, difference = model.training_batch_losses([((step,), (0,), (True,), True)])[0]
     assert probability[0].item() == pytest.approx(model.action_logp(state, 0).item())
     forecast = model.predict_next_rows(state, 0, None, (13,))
     assert difference[0].item() == pytest.approx(mx.square(forecast - model.entities(target.sparse_after)).mean().item())
 
     outside_combat = _decode(entities, routes, *edges, sections=(("context", 2), *sections[2:]))
-    assert model(outside_combat).residuals.shape == (18, 8)
+    outside = model(outside_combat)
+    assert outside.residuals.shape == (14, 8)
+    assert outside.prepared.scene.piles == (range(2, 6),)
+    assert outside.prepared.scene.row_position(5) == -1
 
 
 @pytest.mark.parametrize("ordered", [False, True])
@@ -774,7 +777,7 @@ def test_configured_recipe_model_keeps_online_and_training_readouts_aligned(
     assert successor[0].item() == pytest.approx(mx.square(expected - truth).mean().item(), abs=1e-4)
 
     private = CriticInputs(frame.revision, CriticDrawOrder(np.array([3], dtype=np.uint32),
-                           np.array([0], dtype=np.uint32)), 4, None, None, None)
+                           np.array([0], dtype=np.uint32)), np.array([4], dtype=np.uint32), None, None, None)
 
     def loss(policy: RecipePolicy) -> mx.array:
         records, values = policy.training_batch_critic_losses(
@@ -834,6 +837,118 @@ def test_native_preview_operand_distinguishes_otherwise_identical_targets() -> N
 
 
 @pytest.mark.parametrize("precision", ["float32", "bfloat16"])
+def test_map_travel_scores_use_native_ordinals_and_branch_keys(precision: str) -> None:
+    mx.random.seed(654)
+    model = RecipePolicy(8, 8, operations=("travel",), roles=("map_node", "row", "col"),
+                         relation_kinds=("map_child",), compute_dtype=precision)
+
+    def frame(ids: tuple[int, ...], destinations: Sequence[tuple[int, int, int]]) -> DecisionRecipes:
+        routes = wire.RecipeRouteDomain(actions=[
+            wire.RecipeActionRoute(operation="travel", command_ordinal=ordinal, operands=[
+                wire.RecipeActionOperand(role=role, value=Oneof(field=kind, value=value))
+                for role, kind, value in (("map_node", "row", node), ("row", "scalar", floor), ("col", "scalar", col))
+            ]) for ordinal, (node, floor, col) in enumerate(destinations)
+        ])
+        edges = tuple(wire.RecipeRelation(source=source, target=target, kind="map_child")
+                      for source, target in ((2, 3), (2, 4), (3, 6), (4, 7), (6, 8), (7, 9)))
+        return _decode(_rows(*ids), routes, *edges, sections=(("context", 1), ("player", 1), ("map_nodes", 8)))
+
+    # Native order is right, jump, left. The jump shares a column with the
+    # left choice and is absent from the current node's children.
+    destinations = ((4, 1, 5), (5, 3, 1), (3, 1, 1))
+    original = frame((0, 1, 2, 3, 3, 3, 4, 4, 5, 5), destinations)
+    changed = frame((0, 1, 2, 3, 3, 3, 4, 4, 6, 5), destinations)
+    state, changed_state = model.decisions(tuple(map(model.prepare_decision, (original, changed))), (None, None))
+    encoding = state.prepared.encoding
+    assert state.prepared.scene.token_count == 2
+    assert state.prepared.actions.position.owners == (2, 0, 1)
+    assert state.prepared.actions.position.values == (0, 1, 0)
+    left, right, jump = map(encoding.input_position, (3, 4, 5))
+    assert mx.array_equal(state.entity_keys[left], state.entity_keys[right]).item()
+    assert not mx.allclose(state.root_log_probs[0], state.root_log_probs[2], atol=1e-6).item()
+    assert not mx.array_equal(state.entity_keys[left], changed_state.entity_keys[left]).item()
+    assert mx.array_equal(state.entity_keys[right], changed_state.entity_keys[right]).item()
+    assert mx.array_equal(state.entity_keys[jump], changed_state.entity_keys[jump]).item()
+
+    reversed_state = model(frame((0, 1, 2, 3, 3, 3, 4, 4, 5, 5), destinations[::-1]))
+    np.testing.assert_allclose(state.root_log_probs.tolist(), reversed_state.root_log_probs.tolist()[::-1], atol=1e-6)
+    requests = [((RecipeStep(original, i, None, RecipeTargets((), original.entities, ())),), (0,), (True,), False)
+                for i in range(len(destinations))]
+    scores = []
+    for [score], _ in model.training_batch_losses(requests):
+        assert score is not None
+        scores.append(score.item())
+    np.testing.assert_allclose(scores, state.root_log_probs.tolist(), atol=1e-6)
+
+    def objective(policy: RecipePolicy) -> mx.array:
+        [([score], _)] = policy.training_batch_losses(requests[:1])
+        assert score is not None
+        return -score
+
+    loss, grads = nn.value_and_grad(model, objective)(model)
+    assert mx.isfinite(loss).item()
+    compression = grads["scene_encoder"]["compression_stacks"]["shared"]["blocks"]
+    assert mx.any(compression[0]["self_attention"]["out_proj"]["weight"] != 0).item()
+
+
+def test_successor_ema_maps_context_across_map_visits_and_presence_changes() -> None:
+    mx.random.seed(935)
+    model = RecipePolicy(8, 8, operations=("end_turn",), roles=(), relation_kinds=("map_child",))
+    routes = wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end_turn")])
+    sections = (("context", 1), ("player", 1))
+    no_map = _decode(_rows(0, 1), routes, sections=sections)
+    edge = wire.RecipeRelation(source=2, target=3, kind="map_child")
+    before = _decode(_rows(0, 1, 2, 3), routes, edge, sections=(*sections, ("map_nodes", 2)))
+    visited = _decode(_rows(0, 1, 2, 4), routes, edge, sections=(*sections, ("map_nodes", 2)))
+    frames = ((before, visited), (before, no_map), (no_map, visited))
+    steps = tuple(RecipeStep(old, 0, None, RecipeTargets((1, 0), new.entities, (1, 0)), after=new)
+                  for old, new in frames)
+
+    model.scene_ema_parameters()
+    actual = model._successor_targets(steps)
+    assert not mx.array_equal(actual[0][1], actual[1][1]).item()
+    for step, (_, new), values in zip(steps, frames, actual, strict=True):
+        prepared = model.prepare_decision(new)
+        tokens, = model.scene_encoder((prepared.encoding,), model._encoded_entities((prepared,))).tokens
+        assert mx.allclose(values, tokens[mx.array([1, 0])], atol=1e-6).item()
+        predicted = model.predict_next_rows(model(step.decision), 0, None, (1, 0))
+        assert predicted.shape == values.shape == (2, 8)
+    observed = steps[0].observed
+    assert observed is not None and observed.before == observed.after == (3,)
+
+
+def test_public_route_and_deck_summaries_agree_across_scene_types() -> None:
+    mx.random.seed(853)
+    model = RecipePolicy(8, 8, operations=("end_turn",), roles=(), relation_kinds=("map_child",))
+    sections = (("context", 1), ("player", 1), ("deck", 3), ("map_nodes", 4))
+    relations = (
+        wire.RecipeRelation(source=0, target=6, kind="map_origin"),
+        wire.RecipeRelation(source=5, target=6, kind="map_child"),
+        wire.RecipeRelation(source=6, target=7, kind="map_child"),
+        wire.RecipeRelation(source=7, target=8, kind="map_child"),
+    )
+    public_rows = (0, 1, 2, 3, 4, 0, 5, 6, 7)
+    picker = _decode(_rows(*public_rows), wire.RecipeRouteDomain(choice=wire.RecipeChoiceRoute(
+        rows=[2, 3, 4], minimum=1, maximum=1, cancelable=True,
+    )), *relations, sections=sections)
+    combat = _decode(_rows(*public_rows, 0), wire.RecipeRouteDomain(actions=[wire.RecipeActionRoute(operation="end_turn")]),
+                     *relations, sections=(*sections, ("combat", 1)))
+    items = tuple(map(model.prepare_decision, (picker, combat)))
+    packed = model.scene_encoder(tuple(item.encoding for item in items), model._encoded_entities(items))
+    left, right = packed.tokens
+    assert len(left) == 4 and len(right) == 11
+    assert mx.allclose(left[0], right[0], atol=1e-6).item()
+    left_deck, right_deck = (item.scene.pile_positions((0,)) for item in items)
+    assert mx.allclose(left[mx.array(left_deck)], right[mx.array(right_deck)], atol=1e-6).item()
+    state = model(items[0])
+    legal, logp = model.prefix_distribution(state, 0, legal=(0, 1, 2, "cancel"))
+    assert legal == (0, 1, 2, "cancel") and mx.isfinite(logp).all().item()
+    assert items[0].scene.row_position(2) == -1
+    assert not mx.array_equal(state.entity_keys[items[0].encoding.input_position(2)],
+                              state.entity_keys[items[0].encoding.input_position(3)]).item()
+
+
+@pytest.mark.parametrize("precision", ["float32", "bfloat16"])
 def test_combat_folds_nested_details_and_excludes_preview_values_from_state(precision: str) -> None:
     mx.random.seed(912)
     model = RecipePolicy(8, 8, operations=("use",), roles=("source", "target", "target_preview"),
@@ -864,8 +979,8 @@ def test_combat_folds_nested_details_and_excludes_preview_values_from_state(prec
     assert first.prepared.scene.retained == (0, 1, 3, 5, 6, 8, 12)
     assert first.prepared.scene.row_position(5) == 3
     encoding = first.prepared.encoding
-    assert encoding.input_rows == (0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12)
-    assert first.prepared.entities.row_count == 12
+    assert any(read.owner == 0 and read.nodes == ((encoding.input_position(4), 0),) for read in encoding.map_reads)
+    assert first.prepared.entities.row_count == 13
     assert not mx.allclose(first.entity_keys[encoding.input_position(5)],
                            changed_detail.entity_keys[encoding.input_position(5)]).item()
     assert mx.array_equal(first.entity_keys[encoding.input_position(6)],
@@ -879,7 +994,8 @@ def test_combat_folds_nested_details_and_excludes_preview_values_from_state(prec
     native = first.prepared.scene
     decision = first.prepared.decision
     assert decision.routes is not None
-    dense_encoding = SceneEncoding(native.row_count, None, native.retained, native.piles, native.folds, native.relations)
+    dense_encoding = SceneEncoding(native.row_count, None, native.retained, native.piles, native.folds, native.relations,
+                                    native.map_reads)
     dense = model(replace(first.prepared, entities=model.entities.prepare_batch((decision.entities,)),
                           actions=model._routes(decision.routes.actions), encoding=dense_encoding))
     assert mx.allclose(first.residuals, dense.residuals, atol=1e-6).item()
@@ -908,7 +1024,8 @@ def test_successor_ema_uses_observed_dynamic_piles_and_detaches_target_side(prec
     original = model._successor_targets((step,))[0]
     assert original.shape == (6, 8)
     work, = model.training_memory_work((step,), include_policy=(False,), include_difference=(True,))
-    assert (work.teacher_rows, work.teacher_pool_count, work.successor_readout_rows) == (4, 1, len(original))
+    assert (work.teacher_rows, work.teacher_compression.groups, work.successor_readout_rows) == (4, 1, len(original))
+    assert (work.teacher_compression.rows, work.teacher_compression.queries) == (3, 2)
     assert step.target_encoding is not None and step.target_encoding.input_rows == (1, 2, 3, 5)
     native = scene_layout(after)
     piles = tuple(rows if i in step.target_piles else None for i, rows in enumerate(native.piles))
@@ -1108,6 +1225,7 @@ def test_critic_only_reuses_raw_entities_and_history_without_scene_pass(monkeypa
 
     from autospire.config import CriticConfig
     from autospire.critic_inputs import CriticInputs
+    from autospire.mlx_model.critic import CriticHead
     from autospire.mlx_model.recipe_policy import _CriticScene
 
     model = RecipePolicy(8, 8, operations=(), roles=(), critic=CriticConfig(layers=1))
@@ -1118,19 +1236,32 @@ def test_critic_only_reuses_raw_entities_and_history_without_scene_pass(monkeypa
     private = CriticInputs(frame.revision, None, None, None, None, None)
     readout = model.history.empty_history(mx.float32)
     requests = (((step,), (0,), (False,), False),)
-    assert step.encoding.row_count == 4
+    assert step.encoding.row_count == 6
     full = model.entities(frame.entities)
     critic = model._critic_values
+    evaluate = CriticHead.__call__
 
     def inspect_full_rows(scenes: Sequence[_CriticScene]) -> mx.array:
         for _, public, _, _ in scenes:
             assert mx.array_equal(public, full).item()
         return critic(scenes)
 
+    def inspect_value_inputs(
+        head: CriticHead, public: Sequence[mx.array], histories: Sequence[mx.array], enemies: Sequence[mx.array],
+        nodes: Sequence[mx.array], inputs: Sequence[CriticInputs], definitions: nn.Embedding,
+    ) -> mx.array:
+        for rows, anchors in zip(public, nodes, strict=True):
+            assert rows.shape[0] == 5
+            assert mx.array_equal(rows[:4], full[:4]).item()
+            assert mx.allclose(rows[4], nn.silu(full[4:]).mean(axis=0)).item()
+            assert mx.array_equal(anchors, full[4:]).item()
+        return evaluate(head, public, histories, enemies, nodes, inputs, definitions)
+
     def unexpected(*args: object, **kwargs: object) -> NoReturn:
         pytest.fail("a critic-only request must bypass the policy backbone")
 
     monkeypatch.setattr(model, "_critic_values", inspect_full_rows)
+    monkeypatch.setattr(CriticHead, "__call__", inspect_value_inputs)
     with monkeypatch.context() as scoped:
         scoped.setattr(model, "_scene_forward", unexpected)
         terms, values = model.training_batch_critic_losses(
@@ -1152,6 +1283,7 @@ def test_critic_only_reuses_raw_entities_and_history_without_scene_pass(monkeypa
     assert joint is not None and mx.allclose(joint, expected[0]).item()
     work, = model.training_memory_work((step,), include_policy=(False,), include_difference=(False,), include_critic=(True,))
     assert (work.scene_rows, work.scene_pairs, work.scene_auxiliary_rows, work.public_rows) == (0, 0, 0, 6)
+    assert work.critic_map_rows == 2
 
 
 @pytest.mark.parametrize(("choice", "credit", "audit_tie", "branches"), [

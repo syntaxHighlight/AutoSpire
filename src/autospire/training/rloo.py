@@ -16,7 +16,7 @@ from mlx.utils import tree_flatten, tree_map
 from autospire.config import integer, real, string
 from autospire.critic_inputs import CriticInputs
 from autospire.json_types import JSONObject
-from autospire.mlx_model.critic import critic_token_count
+from autospire.mlx_model.critic import critic_private_record_count, critic_token_count
 from autospire.mlx_model.recipe_batching import RecipeDecisionWork, RecipeTrainingMemory
 from autospire.training._support import SceneEncoderEMA
 from autospire.training.batch_planning import BatchCandidate, plan_batches
@@ -475,14 +475,17 @@ def _singleton_peak(memory: RecipeTrainingMemory, shape: RecipeDecisionWork, *, 
     actor_peak = memory.scene(
         0, shape.scene_rows, shape.scene_pairs, shape.scene_auxiliary_rows, 0,
         critic_count=int(critic_tokens > 0 and not separate_critic), critic_tokens=critic_tokens,
+        critic_pool_records=shape.critic_pool_records,
         successor_rows=shape.successor_rows, successor_pairs=shape.successor_pairs,
         successor_readout=(int(shape.successor_readout_rows > 0), shape.successor_rows, shape.successor_readout_rows),
-        scene_pool=(shape.scene_pool_count, shape.scene_pool_keys), teacher_rows=shape.teacher_rows,
-        teacher_auxiliary=shape.teacher_auxiliary_rows,
-        teacher_pool=(shape.teacher_pool_count, shape.teacher_pool_keys), root_score_bytes=shape.root_score_bytes,
+        teacher_rows=shape.teacher_rows, teacher_auxiliary=shape.teacher_auxiliary_rows,
+        root_score_bytes=shape.root_score_bytes,
+        scene_compression=shape.scene_compression, teacher_compression=shape.teacher_compression,
     ).peak_bytes
     if separate_critic and critic_tokens:
-        return max(actor_peak, memory.critic(0, 1, critic_tokens, critic_tokens, 0).peak_bytes)
+        return max(actor_peak, memory.critic(
+            0, 1, critic_tokens, critic_tokens, 0, pool_records=shape.critic_pool_records,
+        ).peak_bytes)
     return actor_peak
 
 
@@ -506,7 +509,12 @@ def _plan_recipe_update[Step: RLOOStep](
         )
         if episode.critic is not None:
             estimates = tuple(
-                replace(shape, critic_tokens=shape.public_rows + memory.history_slots + critic_token_count(inputs))
+                replace(
+                    shape,
+                    critic_tokens=(shape.public_rows - max(0, shape.critic_map_rows - 1)
+                                   + memory.history_slots + critic_token_count(inputs)),
+                    critic_pool_records=critic_private_record_count(inputs) + shape.critic_map_rows,
+                )
                 for shape, inputs in zip(estimates, episode.critic.inputs, strict=True)
             )
         scenes = tuple((position, estimates[position]) for position in positions)
@@ -581,7 +589,7 @@ def _plan_recipe_update[Step: RLOOStep](
             separate_critic=separate_critic,
         )
         critic_plan = memory.plan_critic(
-            tuple(shape.critic_tokens for _, _, shape in critic_positions), resident_bytes=resident, budget_bytes=budget_bytes,
+            tuple(shape for _, _, shape in critic_positions), resident_bytes=resident, budget_bytes=budget_bytes,
         ) if critic_positions else ()
         assert actor_plan is not None and critic_plan is not None  # Cohort admission checked both singleton bounds.
         for batch in (*actor_plan, *critic_plan):

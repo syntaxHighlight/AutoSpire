@@ -1,21 +1,21 @@
 # 特权价值输入与数值传输
 
-**状态　已接入在线训练。** C# 生成领域记录，在线回执传输数值列，Python 轨迹保留逐步对齐的只读列。已接入真实抽牌顺序、当前幕遭遇队首和下一次敌人招式预览。问号房预留了独立列块，启用取决于原生规则核验。
+**状态　已接入在线训练。** C# 生成领域记录，在线回执传输数值列，Python 轨迹保留逐步对齐的只读列。特权信息包含真实抽牌顺序、当前幕普通及精英遭遇短前缀、下一次敌人招式预览和受支持的合法问号房预览。
 
 ## 1. 决策边界
 
 在动作提交前的稳定决策上，C# 用同一份原生状态生成公开配方与特权输入。每份特权输入绑定当前决策修订。训练采集会话在现有在线回执中接收特权输入。一个回执含多步强制结算时，只为即将交给策略的实质决策生成一份。开局后的首个实质决策适用同样规则。终局和指令失败走现有的结算与错误回执。
 
-模型配置启用 `critic` 后，在线训练以 `RecipeCollector(..., critic_inputs=True)` 采集。轨迹中的 `critic_inputs`、`critic_credit` 与 `steps` 逐项对应。检查点绑定招式词表 ID 和大小。价值模型用独立查询、Transformer 和 MLP，读取主干之前的动作前公开实体、MinGRU 历史及同修订的特权列。策略和已结算历史读取公开配方，后继监督读取已确认的公开后态，评估和公开归档仍使用公开记录。专用的 `record` 命令将特权数值列写入单独的本地文件，`replay` 以公开回执重建信用边界。 [采集器](../src/autospire/rollouts/recipe_collection.py) · [配方输入边界](typed-decision-embedding-20261129.md#a1-配方和输入边界) · [线上与归档回执](../vendor/sts2-cli/src/Sts2Headless/Program.cs#L104) · [录制与回放](../docs/engine.md#录制与回放)
+模型配置启用 `critic` 后，在线训练以 `RecipeCollector(..., critic_inputs=True)` 采集。轨迹中的 `critic_inputs`、`critic_credit` 与 `steps` 逐项对应。检查点绑定招式词表 ID 和大小。价值模型用独立查询、Transformer 和 MLP，读取同修订的公开实体、MinGRU 历史和特权摘要。抽牌、普通遭遇、精英遭遇、敌招和问号房各自汇总为最多一个 token，按序列位置表达牌和遭遇的顺序，按公开实体锚定敌招和房间预览。可用性与各类行数随查询输入。策略和已结算历史读取公开配方，后继监督读取已确认的公开后态，评估和公开归档使用公开记录。专用的 `record` 命令将特权数值列写入单独的本地文件，`replay` 以公开回执重建信用边界。 [采集器](../src/autospire/rollouts/recipe_collection.py) · [价值头](../src/autospire/mlx_model/critic.py) · [录制与回放](../docs/engine.md#录制与回放)
 
 ## 2. C# 领域 schema
 
 | 记录 | 内容与来源 | 适用条件 |
 | --- | --- | --- |
 | 抽牌堆快照 | 沿实际抽取方向取前 8 张。每项为原生卡牌定义 ID 和当前升级等级，位置由列表顺序确定。 | 在可信的出牌阶段发布。已知空牌堆发布空列表。策略继续通过公开配方获得游戏规则已经揭示的位置。 [原生快照](../vendor/sts2-cli/src/Sts2Headless/Training/RunSimulator.CriticInputs.cs) · [公开顺序契约](scene-action-schema-20261117/reference.md#2-组装共享和实例) |
-| 当前幕遭遇快照 | 普通、精英两队各自尚未消费的首项，取原生队列的遭遇定义 ID。两队独立表示可用性。 | 本幕队列存在时发布。首项表示进入该类型房间时所取的队列项。具体怪物组成按实际入场时的原生生成规则决定。 [遭遇生成](scene-action-schema-20261117/native-audit/run-generation/README.md#全部幕池遭遇) |
+| 当前幕遭遇快照 | 按原生取用顺序读取普通、精英各自已生成的前 3 项。短队列按实际长度发布，两类独立表示可用性。 | 本幕对应队列存在时发布。首项表示进入该类型房间时所取的队列项。具体怪物组成按实际入场时的原生生成规则决定。 [遭遇生成](scene-action-schema-20261117/native-audit/run-generation/README.md#全部幕池遭遇) |
 | 敌人招式预览 | 每项包含当前敌人引用，以及预览招式的怪物定义 ID 和原生 `MoveState.StateId`。复制 `MonsterAi` 随机流，按原生敌人行顺序推演当前招式完成后的下一次抽签。 | 在可信的出牌阶段发布已取得结果的行。首版支持直接后继和已核实的原生常量权重分支。遇到无法安全推演的分支时保留此前确定的前缀。玩家动作、召唤和其他随机消耗都可能改变真实结果。 [原生预览](../vendor/sts2-cli/src/Sts2Headless/Training/CriticMovePreview.cs) · [AlphaDefect 的敌招推演](https://github.com/hmty-CHEN/AlphaDefect-Public/blob/51b6ccba61d181740a040be0d76874a8f72ad544/engine/Sts2Headless/Engine/Obs/Privileged.cs#L23-L50) |
-| 问号房预览 | 每项包含一个当前合法的问号节点引用及该节点的预测房间类型。每个候选独立从同一份动作前 RNG、概率表和相关状态副本推演，应用其自身的原生过滤和 Hook。 | 地图决策上适用。原生限制与预览隔离获得验证后启用，未覆盖的候选缺席。 [原生问号房规则](scene-action-schema-20261117/native-audit/run-generation/README.md#问号事件与覆盖规则) |
+| 问号房预览 | 每项包含一个当前合法的问号节点引用及其预测房间类型。每个候选从同一动作前状态复制 RNG 和概率表，应用该节点的原生过滤和 Hook。 | 已核实的原生地图决策上发布。 [原生问号房规则](scene-action-schema-20261117/native-audit/run-generation/README.md#问号事件与覆盖规则) |
 
 前两类是已物化的原生事实，后两类是基于明确假设的预测。推演使用隔离的随机流及可变状态。问号候选在采样前统一生成，敌招预览使用当前局面。实际选中动作后的随机结果通过其真实回执进入后继和监督。
 
@@ -26,7 +26,7 @@
 | 列块 | 列布局 | 行的解释 |
 | --- | --- | --- |
 | 抽牌堆 | `card_definition_index: u32[]`，`upgrade_level: u32[]` | 两列同长。第 0 行是下一张牌。允许重复卡牌定义及等级 |
-| 遭遇队首 | 可选的 `normal_definition_index: u32`，可选的 `elite_definition_index: u32` | 两种类型由字段确定，各自最多一个词表索引 |
+| 遭遇前缀 | 可选的 `normal_definition_indices_u32` 和 `elite_definition_indices_u32` | 两列各自按原生消费顺序保存 1–3 个词表索引 |
 | 敌招预览 | `enemy_row: u32[]`，`move_index: u32[]` | 两列同长。敌人行号是同修订完整公开配方的 `enemies` 区块内零基行号 |
 | 问号房预览 | `map_node_row: u32[]`，`room_kind: u8[]` | 两列同长。节点行号是同修订完整公开配方的 `map_nodes` 区块内零基行号。房间类型编码为 1 事件、2 普通遭遇、3 宝箱、4 商店、5 精英遭遇 |
 
@@ -51,4 +51,4 @@
 - [x] **消费者隔离。** 同一公开帧带有特权附件时，固定权重的策略输出和行为 logP 保持一致。冷读归档重建相同的动作历史，归档仅含公开数据。首帧特权输入校验失败时保留公开开局。 [采集验证](../tests/autospire/test_recipe_collection.py) · [策略验证](../tests/autospire/test_native_recipe_session.py)
 - [x] **价值训练。** 数值组批覆盖输入缺席、空牌堆、稀疏行与填充。梯度回归核对固定的策略信用和共享特征梯度。轨迹检查覆盖战斗中选牌、强制跨战和局外尾段。 [价值头测试](../tests/autospire/test_recipe_critic.py) · [信用测试](../tests/autospire/test_critic_credit.py) · [更新测试](../tests/autospire/test_rloo.py)
 
-问号房仍需核对节点级过滤、档案前缀与 Hook 的覆盖，再开启原生预测。
+问号房预览覆盖标准单人局的已结算地图选择。原生检查逐候选对照过滤、看见的房间类型、RNG 与概率表的隔离。载入模组、尚有未决操作及其他未覆盖条件时，预览列缺席。 [原生预览实现](../vendor/sts2-cli/src/Sts2Headless/Training/CriticRoomPreview.cs)

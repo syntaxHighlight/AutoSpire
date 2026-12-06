@@ -1,9 +1,10 @@
 # 场景 Transformer 使用 SwiGLU 和前置 RMSNorm。
-width: 256              # 公共场景的特征宽度
-heads: 8                # 场景注意力头数。BF16 的每头宽度须为 8 至 64 的 8 的倍数
+width: 320              # 公共场景的特征宽度
+heads: 10               # 场景注意力头数。BF16 的每头宽度须为 8 至 64 的 8 的倍数
 sceneLayers: "[A-L] | [I-L]" # 竖线左侧编码前态，右侧在追加实际动作后执行。同字母共享权重。
 precision: bfloat16     # 场景计算精度，也用于未单独指定精度的实体嵌入
 # feedForwardWidth: 960    # 省略时按场景宽度自动计算
+compression: {width: 320, heads: 10, layers: 2, sharing: shared}
 
 # 实体配方嵌入。缩小词表宽度时，聚合后投影到公共场景宽度。
 # embeddingWidth: 192         # 默认跟随 width
@@ -11,7 +12,7 @@ precision: bfloat16     # 场景计算精度，也用于未单独指定精度的
 # embeddingNormalization: rmsnorm  # 默认 none，可选 rmsnorm
 
 # 各历史槽独立递推，共享 MinGRU 权重并各输出 width 维给场景。
-historySlots: 8               # 历史读出 token 数
+historySlots: 4               # 历史读出 token 数
 historyLayers: 2              # MinGRU 层数
 # historyWidth: 384           # 省略时跟随 width，设置后确认能被历史头数整除
 # historyHeads: 6             # 历史池化的注意力头数，省略时跟随 heads

@@ -18,7 +18,7 @@ from autospire.rng import EXACT_RNG_MODE, NATIVE_RNG_IMPLEMENTATION, require_rng
 type Precision = Literal["float32", "bfloat16"]
 type EmbeddingNormalization = Literal["none", "rmsnorm"]
 
-RECIPE_MODEL_ARCHITECTURE = "recipe-swiglu-rmsnorm-mingru-scene-encoder-v4"
+RECIPE_MODEL_ARCHITECTURE = "recipe-swiglu-rmsnorm-mingru-scene-encoder-v7"
 MOONLIGHT_MUON_KIND = "moonlight-muon"
 DEFAULT_TRAINING_MEMORY_BUDGET_MIB = 12_288
 MIN_ADAM_EPSILON = float.fromhex("0x1p-126")
@@ -143,6 +143,51 @@ class CriticConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class SceneCompressionConfig:
+    width: int | None = None
+    heads: int | None = None
+    layers: int = 2
+    sharing: Literal["shared", "perGroup"] = "shared"
+
+    def dimensions(self, scene_width: int, scene_heads: int) -> tuple[int, int]:
+        return (
+            scene_width if self.width is None else self.width,
+            scene_heads if self.heads is None else self.heads,
+        )
+
+    @classmethod
+    def from_json(cls, fields: JSONObject, scene_width: int, scene_heads: int, precision: Precision) -> SceneCompressionConfig:
+        unknown = fields.keys() - {"width", "heads", "layers", "sharing"}
+        if unknown:
+            raise ValueError(f"Unknown compression fields: {', '.join(sorted(unknown))}")
+        defaults = cls()
+        sharing = string(fields, "sharing", defaults.sharing)
+        if sharing not in ("shared", "perGroup"):
+            raise ValueError("compression sharing must be shared or perGroup")
+        result = cls(
+            width=_optional_integer(fields, "width"),
+            heads=_optional_integer(fields, "heads"),
+            layers=integer(fields, "layers", defaults.layers),
+            sharing=sharing,
+        )
+        width, heads = result.dimensions(scene_width, scene_heads)
+        if max(width, heads, result.layers) > 2**31 - 1:
+            raise ValueError("compression width, heads and layers must fit int32")
+        if width % heads:
+            raise ValueError("compression heads must divide compression width")
+        if precision == "bfloat16" and width // heads not in range(8, 65, 8):
+            raise ValueError("BF16 compression attention requires a head width in 8, 16, …, 64")
+        return result
+
+    def to_json(self, scene_width: int, scene_heads: int) -> JSONObject:
+        width, heads = self.dimensions(scene_width, scene_heads)
+        return {"width": width, "heads": heads, "layers": self.layers, "sharing": self.sharing}
+
+
+DEFAULT_SCENE_COMPRESSION = SceneCompressionConfig()
+
+
+@dataclass(frozen=True, slots=True)
 class ModelConfig:
     width: int
     heads: int
@@ -157,6 +202,7 @@ class ModelConfig:
     embedding_normalization: EmbeddingNormalization = "none"
     history_width: int | None = None
     history_heads: int | None = None
+    compression: SceneCompressionConfig = DEFAULT_SCENE_COMPRESSION
 
     def __post_init__(self) -> None:
         actor, successor = parse_scene_schedule(self.scene_schedule)
@@ -197,6 +243,7 @@ class ModelConfig:
         if embedding_normalization not in ("none", "rmsnorm"):
             raise ValueError("embeddingNormalization must be none or rmsnorm")
         critic = fields.get("critic")
+        compression = fields.get("compression")
         return cls(
             width, heads, history_slots, integer(fields, "historyLayers"), string(fields, "sceneLayers"),
             precision,
@@ -205,6 +252,9 @@ class ModelConfig:
             embedding_width=_optional_integer(fields, "embeddingWidth"),
             embedding_precision=embedding_precision, embedding_normalization=embedding_normalization,
             history_width=history_width, history_heads=history_heads,
+            compression=SceneCompressionConfig.from_json(
+                {} if compression is None else json_object(compression, "compression"), width, heads, precision,
+            ),
         )
 
     def to_json(self) -> JSONObject:
@@ -212,6 +262,7 @@ class ModelConfig:
             "width": self.width, "heads": self.heads, "historySlots": self.history_slots,
             "historyLayers": self.history_layers, "sceneLayers": self.scene_schedule,
             "precision": self.precision,
+            "compression": self.compression.to_json(self.width, self.heads),
         }
         optional = {
             "feedForwardWidth": self.feed_forward_width,

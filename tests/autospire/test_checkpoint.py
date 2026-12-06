@@ -206,7 +206,7 @@ def test_checkpoint_binds_recipe_model_architecture(tmp_path: Path, architecture
     manifest_path = saved.directory / "checkpoint.json"
     manifest = json.loads(manifest_path.read_bytes())
     policy = manifest["policy"]
-    assert policy.pop("model_architecture") == "recipe-swiglu-rmsnorm-mingru-scene-encoder-v4"
+    assert policy.pop("model_architecture") == "recipe-swiglu-rmsnorm-mingru-scene-encoder-v7"
     assert policy["input_schema"] == "recipe-scene-input-v1"
     assert policy["configuration"] == MODEL
     if architecture is not None:
@@ -384,5 +384,6 @@ def test_model_width_changes_experiment_identity() -> None:
     model = _MODEL_CONFIG
     larger = replace(model, width=32)
 
-    assert ModelConfig.from_json(model.to_json()) == model
+    serialized = model.to_json()
+    assert ModelConfig.from_json(serialized).to_json() == serialized
     assert training.experiment_id(model) != training.experiment_id(larger)

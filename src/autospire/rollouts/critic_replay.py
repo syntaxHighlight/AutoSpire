@@ -31,9 +31,11 @@ class CriticReplay:
 
 def _encode(inputs: CriticInputs) -> str:
     draw, moves, rooms = inputs.draw_order, inputs.enemy_moves, inputs.unknown_rooms
+    normal, elite = inputs.normal_definition_indices, inputs.elite_definition_indices
     message = wire.CriticInputs(
-        revision=inputs.revision, normal_definition_index=inputs.normal_definition_index,
-        elite_definition_index=inputs.elite_definition_index,
+        revision=inputs.revision,
+        normal_definition_indices_u32=None if normal is None else normal.astype("<u4", copy=False).tobytes(),
+        elite_definition_indices_u32=None if elite is None else elite.astype("<u4", copy=False).tobytes(),
         draw_order=None if draw is None else wire.CriticDrawOrder(
             card_definition_index_u32=draw.card_definition_index.astype("<u4", copy=False).tobytes(),
             upgrade_level_u32=draw.upgrade_level.astype("<u4", copy=False).tobytes(),

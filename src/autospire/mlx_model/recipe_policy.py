@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
-from itertools import accumulate, repeat
+from itertools import accumulate, groupby, repeat
 from math import log1p, sqrt
 from typing import cast
 
@@ -16,9 +16,11 @@ from mlx import nn
 from mlx.utils import tree_flatten
 
 from autospire.config import (
+    DEFAULT_SCENE_COMPRESSION,
     CriticConfig,
     EmbeddingNormalization,
     Precision,
+    SceneCompressionConfig,
     parse_scene_schedule,
     scene_feed_forward_width,
 )
@@ -73,7 +75,13 @@ from .recipe_steps import (
     scene_recipe_rows,
 )
 from .scene_encoder import EncodedScenes, SceneEncoder
-from .scene_layout import PILE_QUERIES, SceneEncoding, SceneLayout, scene_layout
+from .scene_layout import (
+    PILE_QUERIES,
+    CompressionWork,
+    SceneEncoding,
+    SceneLayout,
+    scene_layout,
+)
 
 __all__ = [
     "PreparedRecipeDecision", "RecipePolicy", "RecipePolicyDecision", "RecipePolicySample", "RecipePrefixRequest", "RecipeSelection",
@@ -223,6 +231,7 @@ class RecipePolicy(nn.Module):
         embedding_width: int | None = None, embedding_precision: Precision | None = None,
         embedding_normalization: EmbeddingNormalization = "none",
         history_width: int | None = None, history_heads: int | None = None,
+        compression: SceneCompressionConfig = DEFAULT_SCENE_COMPRESSION,
     ) -> None:
         super().__init__()
         self.entities = EntityRecipeEncoder(
@@ -234,7 +243,9 @@ class RecipePolicy(nn.Module):
         self._operand_queries = tuple(1 if role == "source" else 2 for role in roles)
         self._score_scale = 1 / sqrt(3 * width)
         self._category_ids = _symbols(categories)
-        self.scene_encoder = SceneEncoder(width, heads, _symbols(relation_kinds))
+        self._compression_configuration = compression
+        self.scene_encoder = SceneEncoder(width, heads, _symbols(relation_kinds), compression=compression,
+                                          feed_forward=feed_forward)
         self._scene_teacher: _SceneTeacher | None = None
         self.operation_embeddings = nn.Embedding(len(operations), width)
         self.role_embeddings = nn.Embedding(len(roles), width)
@@ -274,6 +285,7 @@ class RecipePolicy(nn.Module):
         encoding: SceneEncoding | None = None,
     ) -> ActionRoutes:
         operands: defaultdict[str, list[tuple[int, int, int]]] = defaultdict(list)
+        travel: list[tuple[int, int, int]] = []
         operations = []
         for owner, action in enumerate(actions):
             if action is None:
@@ -281,7 +293,13 @@ class RecipePolicy(nn.Module):
                 continue
             operations.append(self._operation_ids[action.operation])
             row = settled_rows[owner] if settled_rows else 0
+            rank_travel = encoding is not None and action.operation == "travel"
+            if rank_travel:
+                coordinates = {operand.role: int(operand.value) for operand in action.operands if operand.kind == "scalar"}
+                travel.append((coordinates["row"], coordinates["col"], owner))
             for operand in action.operands:
+                if rank_travel and operand.role == "col":
+                    continue
                 if operand.kind == "category":
                     value = self._category_ids[str(operand.value)]
                 elif operand.kind == "row" and settled_rows:
@@ -293,6 +311,12 @@ class RecipePolicy(nn.Module):
                     value = int(operand.value)
                 operands[operand.kind].append((owner, self._role_ids[operand.role], value))
 
+        # Rank the legal destinations on each floor. The command ordinal and
+        # published coordinates used for execution and settled history stay native.
+        for _, floor in groupby(sorted(travel), key=lambda candidate: candidate[0]):
+            operands["position"].extend((owner, self._role_ids["col"], rank)
+                                        for rank, (_, _, owner) in enumerate(floor))
+
         def route(kind: str) -> OperandRoutes:
             rows = operands[kind]
             if not rows:
@@ -300,7 +324,7 @@ class RecipePolicy(nn.Module):
             owners, roles, values = zip(*rows, strict=True)
             return OperandRoutes(owners, roles, values)
 
-        return ActionRoutes(tuple(operations), route("row"), route("scalar"), route("category"))
+        return ActionRoutes(tuple(operations), route("row"), route("scalar"), route("category"), route("position"))
 
     def scene_compile_metrics(self) -> JSONObject:
         return self._scene_programs.metrics()
@@ -361,6 +385,8 @@ class RecipePolicy(nn.Module):
             values = entities[indices]
         elif kind == "scalar":
             values = indices[:, None] * self.scalar_weight
+        elif kind == "position":
+            values = sinusoidal_positions(max(operands) + 1, entities.shape[-1], mx.float32)[indices] * self.position_weight
         else:
             values = self.category_embeddings(indices)
         return mx.tanh(self.role_embeddings(mx.array(roles)) + values)
@@ -433,7 +459,8 @@ class RecipePolicy(nn.Module):
     def _root_log_probs(self, item: PreparedRecipeDecision, queries: mx.array, entity_keys: mx.array) -> mx.array:
         actions = item.actions
         scores = self._operations(actions) @ queries[0]
-        for kind, route in (("row", actions.row), ("scalar", actions.scalar), ("category", actions.category)):
+        for kind, route in (("row", actions.row), ("scalar", actions.scalar), ("category", actions.category),
+                            ("position", actions.position)):
             if route.owners:
                 operands = self._operand_tokens(kind, route.roles, route.values, entity_keys)
                 query_ids = mx.array([self._operand_queries[role] for role in route.roles])
@@ -457,7 +484,7 @@ class RecipePolicy(nn.Module):
         root_starts = [0]
         root_owners: list[int] = []
         operation_ids: list[int] = []
-        row, scalar, category = _TrainingOperands(), _TrainingOperands(), _TrainingOperands()
+        row, scalar, category, position = (_TrainingOperands() for _ in range(4))
         for i, ((item, _, _), key_start) in enumerate(zip(cases, key_starts, strict=True)):
             actions = item.actions
             root_start = root_starts[-1]
@@ -468,13 +495,14 @@ class RecipePolicy(nn.Module):
             row.append(actions.row, root_start, query_start, self._operand_queries, key_start)
             scalar.append(actions.scalar, root_start, query_start, self._operand_queries)
             category.append(actions.category, root_start, query_start, self._operand_queries)
+            position.append(actions.position, root_start, query_start, self._operand_queries)
 
         queries = self.scene.final_norm(mx.stack([output[:query_count] for _, output, _ in cases]))
         flat_queries = queries.reshape(-1, queries.shape[-1])
         scores_by_operation = queries[:, 0, :] @ self._operation_table().T
         owners = mx.array(root_owners, dtype=mx.int32)
         scores = scores_by_operation[owners, mx.array(operation_ids, dtype=mx.int32)]
-        for kind, route in (("row", row), ("scalar", scalar), ("category", category)):
+        for kind, route in (("row", row), ("scalar", scalar), ("category", category), ("position", position)):
             if route.owners:
                 operands = self._operand_tokens(kind, route.roles, route.values, packed_keys)
                 selected_queries = flat_queries[mx.array(route.queries, dtype=mx.int32)]
@@ -995,14 +1023,20 @@ class RecipePolicy(nn.Module):
         public, histories, enemies, nodes, private = [], [], [], [], []
         for decision, entities, history, inputs in scenes:
             enemy_section = node_section = entities[:0]
+            critic_entities = entities
             offset = 0
             for name, count in decision.sections:
                 if name == "enemies":
                     enemy_section = entities[offset:offset + count]
-                elif name == "map_nodes":
+                elif name == "map_nodes" and count:
                     node_section = entities[offset:offset + count]
+                    # The value trunk reads a single map summary. Private previews
+                    # still bind to the original node keys in the current revision.
+                    summary = compiled_activations.silu(node_section.astype(mx.float32)).mean(axis=0, keepdims=True)
+                    critic_entities = mx.concatenate((entities[:offset], summary.astype(entities.dtype),
+                                                     entities[offset + count:]))
                 offset += count
-            public.append(entities)
+            public.append(critic_entities)
             histories.append(history)
             enemies.append(enemy_section)
             nodes.append(node_section)
@@ -1015,6 +1049,8 @@ class RecipePolicy(nn.Module):
         heads = layer.self_attention.num_heads
         scene_hidden = layer.feed_forward_out.weight.shape[1]
         critic = self._critic_configuration
+        compression = self._compression_configuration
+        compression_width, compression_heads = compression.dimensions(self.entities.width, heads)
         return RecipeTrainingMemory(
             active_bytes=active_bytes, gradient_bytes=gradient_bytes, width=self.entities.width,
             heads=heads, scene_layers=len(self._scene_programs.order),
@@ -1022,6 +1058,8 @@ class RecipePolicy(nn.Module):
             scene_hidden=scene_hidden, scene_compute_bytes=self.entities.compute_dtype.size,
             history_slots=history.slots, history_layers=len(history.mingru.layers),
             history_pool_pads_keys=packed_scene_readout_uses_padding(history.slots),
+            compression_width=compression_width, compression_heads=compression_heads,
+            compression_layers=compression.layers, compression_readout_pads_keys=packed_scene_readout_uses_padding(PILE_QUERIES),
             critic_width=self.entities.width if critic is not None else 0,
             critic_heads=heads if critic is not None else 0,
             critic_layers=critic.layers if critic is not None else 0,
@@ -1037,6 +1075,7 @@ class RecipePolicy(nn.Module):
         include_critic: Sequence[bool] | None = None,
     ) -> tuple[RecipeDecisionWork, ...]:
         work = []
+        no_compression = CompressionWork()
         critic = repeat(False, len(steps)) if include_critic is None else include_critic
         # The batched scorer materializes the packed FP32 queries and dense
         # operation logits with their cotangents. The legal roots also use
@@ -1079,13 +1118,12 @@ class RecipePolicy(nn.Module):
             work.append(RecipeDecisionWork(
                 history_rows, pool_rows, base, ((base + 31) // 32 * 32) ** 2, auxiliary,
                 successor_rows=successor, successor_pairs=((successor + 31) // 32 * 32) ** 2, public_rows=public_rows,
+                critic_map_rows=next((count for name, count in step.decision.sections if name == "map_nodes"), 0),
                 successor_readout_rows=len(step.targets) + PILE_QUERIES * len(step.target_piles) if difference else 0,
-                scene_pool_count=encoding.populated_piles if active_scene else 0,
-                scene_pool_keys=encoding.longest_pile if active_scene else 0,
+                scene_compression=encoding.compression_work if active_scene else no_compression,
                 teacher_rows=teacher.row_count if teacher is not None else 0,
                 teacher_auxiliary_rows=teacher.message_count if teacher is not None else 0,
-                teacher_pool_count=teacher.populated_piles if teacher is not None else 0,
-                teacher_pool_keys=teacher.longest_pile if teacher is not None else 0,
+                teacher_compression=teacher.compression_work if teacher is not None else no_compression,
                 root_score_bytes=root_score_bytes,
             ))
         return tuple(work)

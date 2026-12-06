@@ -23,13 +23,15 @@ def test_parameter_counts_can_include_vocabulary_dependent_tables() -> None:
 
 
 @pytest.mark.metal
-@pytest.mark.parametrize(("schedule", "critic_layers", "readout_layers"), [
-    ("ABAC | CABA", None, 0),
-    ("ABAB | ADBC", 0, 0),
-    ("AAA | BBD", 1, 1),
-    ("ABA | CDD", 2, 3),
+@pytest.mark.parametrize(("schedule", "critic_layers", "readout_layers", "sharing", "compression_width"), [
+    ("ABAC | CABA", None, 0, "shared", 32),
+    ("ABAB | ADBC", 0, 0, "perGroup", 32),
+    ("AAA | BBD", 1, 1, "shared", 16),
+    ("ABA | CDD", 2, 3, "perGroup", 16),
 ])
-def test_parameter_breakdown_matches_model_weights(schedule: str, critic_layers: int | None, readout_layers: int) -> None:
+def test_parameter_breakdown_matches_model_weights(
+    schedule: str, critic_layers: int | None, readout_layers: int, sharing: str, compression_width: int,
+) -> None:
     pytest.importorskip("mlx.core")
     from mlx.utils import tree_flatten
 
@@ -39,14 +41,17 @@ def test_parameter_breakdown_matches_model_weights(schedule: str, critic_layers:
                                                   "readoutLayers": readout_layers}
     config = ModelConfig.from_json({
         "width": 32, "heads": 4, "historySlots": 3, "historyLayers": 2, "sceneLayers": schedule,
-        "embeddingWidth": 19 if critic is not None else 32, "embeddingNormalization": "rmsnorm",
+        "embeddingWidth": 19 if critic_layers in (1, 2) else 32, "embeddingNormalization": "rmsnorm",
         "historyWidth": 24 if critic is not None else None,
         "historyHeads": 3 if critic is not None else None, "critic": critic,
         "feedForwardWidth": 40 if critic is not None else None, "precision": "bfloat16",
+        "compression": {"width": compression_width, "heads": compression_width // 8, "layers": 3, "sharing": sharing},
     })
     vocabulary_size, move_count = 5111, 21
     model = recipe_policy(vocabulary_size, config, critic_move_count=move_count)
     weights = {name: array.size for name, array in tree_flatten(model.trainable_parameters())}
+    for adapter in ("compression_in", "compression_out"):
+        assert (f"scene_encoder.{adapter}.weight" in weights) == (compression_width != config.width)
     expected = parameter_breakdown(config, training=True, vocabulary_size=vocabulary_size, critic_move_count=move_count)
 
     blocks = tuple(dict.fromkeys(config.actor_scene_layers + config.successor_scene_layers))

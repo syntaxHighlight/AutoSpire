@@ -18,6 +18,7 @@ def test_preview_resolves_the_network_without_importing_training(
     model.write_text(
         "width: 64\nheads: 4\nhistorySlots: 3\nhistoryLayers: 2\nsceneLayers: ABA | BA\n"
         "historyWidth: 24\nhistoryHeads: 3\nembeddingWidth: 32\nprecision: bfloat16\n"
+        "compression: {width: 32, heads: 2, layers: 3, sharing: perGroup}\n"
         "critic: {readoutLayers: 0}\n"
     )
     monkeypatch.chdir(tmp_path)
@@ -52,7 +53,10 @@ def test_preview_resolves_the_network_without_importing_training(
     assert history["parameter_count"] == "16,552"
     encoder = attributes["Public scene encoding"]
     assert encoder["pile_tokens_per_section"] == 2
-    assert len(encoder["combat_piles"]) == 4
+    assert encoder["combat_piles"] == ["draw", "discard", "exhaust"]
+    assert "public deck" in encoder["permanent_deck"]
+    assert (encoder["compression_width"], encoder["compression_heads"], encoder["compression_layers"],
+            encoder["compression_sharing"]) == (32, 2, 3, "perGroup")
     assert [port["name"] for port in nodes["Public scene encoding"]["outputs"]] == [
         "scene_tokens", "entity_keys", "scene_row_mapping",
     ]

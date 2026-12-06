@@ -60,6 +60,8 @@ def render_model_preview(
     width = config.width
     history_width = config.history_width or width
     scene_hidden = scene_feed_forward_width(width, config.feed_forward_width)
+    compression_width, compression_heads = config.compression.dimensions(width, config.heads)
+    compression_hidden = scene_hidden if compression_width == width else scene_feed_forward_width(compression_width, None)
     vocabulary_size, critic_move_count = vocabulary_sizes or (0, 0)
     counts = parameter_breakdown(config, training=training, vocabulary_size=vocabulary_size,
                                  critic_move_count=critic_move_count)
@@ -93,6 +95,7 @@ def render_model_preview(
     policy_attributes: JSONObject = {
         "readout": "Dot products with legal operation and typed operand keys",
         "operand_slots": "Source roles use the source slot. Other operand roles use the target slot.",
+        "travel": "Score each legal native route using its floor, left-to-right rank on that floor and public branch key",
     }
     encoded_outputs = ("scene_tokens", "entity_keys", "scene_row_mapping") if training else ("scene_tokens", "entity_keys")
     nodes: list[JSONValue] = [
@@ -104,7 +107,14 @@ def render_model_preview(
               ("entity_tokens", "public_entity_recipes", "legal_action_routes"), encoded_outputs,
               relations="Relation-enhanced entity keys",
               combat_details="Typed projections fold details into their owning rows",
-              combat_piles=list(PILE_SECTIONS), pile_tokens_per_section=PILE_QUERIES,
+              compression="Grouped Transformer with a sparse final readout",
+              compression_width=compression_width, compression_heads=compression_heads,
+              compression_layers=config.compression.layers, compression_sharing=config.compression.sharing,
+              compression_feed_forward_width=compression_hidden,
+              compression_projection="Identity" if compression_width == width else "Linear adapters",
+              permanent_deck="The same public deck queries apply across scenes.",
+              combat_piles=list(PILE_SECTIONS[1:]), pile_tokens_per_section=PILE_QUERIES,
+              map_summary="Context and travel keys query reachable public map nodes, weighted by graph distance.",
               **sizes["scene_encoding"]),
         _node("Settled decision history", "MinGRU", ("settled_history",), "history_tokens",
               layers=config.history_layers, width=history_width,

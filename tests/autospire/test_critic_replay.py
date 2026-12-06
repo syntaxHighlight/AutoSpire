@@ -97,11 +97,16 @@ def _write_archive(tmp_path: Path, *, catalog_id: str, policy_id: str) -> str:
         successor = wire.RecipeSuccessor(
             recipes=wire.DecisionRecipes(
                 revision=revision, vocabulary_id="VOCAB",
-                entities=wire.RecipeRows(row_count=3, offsets_u32=pack("<4I", 0, 1, 2, 3), indices_u32=bytes(12)),
-                sections=[wire.RecipeSection(collection=name, count=1) for name in ("combat", "enemies", "map_nodes")],
+                entities=wire.RecipeRows(row_count=4, offsets_u32=pack("<5I", 0, 1, 2, 3, 4), indices_u32=bytes(16)),
+                sections=[wire.RecipeSection(collection=name, count=1)
+                          for name in ("context", "combat", "enemies", "map_nodes")],
                 routes=wire.RecipeRouteDomain(actions=[
-                    wire.RecipeActionRoute(operation="choose", command_ordinal=i) for i in range(count)
-                ]),
+                    wire.RecipeActionRoute(operation="choose", command_ordinal=0),
+                    wire.RecipeActionRoute(operation="travel", command_ordinal=1, operands=[
+                        wire.RecipeActionOperand(role=role, value=Oneof(field=kind, value=value))
+                        for role, kind, value in (("map_node", "row", 3), ("row", "scalar", 1), ("col", "scalar", 0))
+                    ]),
+                ][:count]),
             ),
             run_start=decision.run_start, execution_progress=progress, victory=False if source else None,
             outcome_source=source,
@@ -272,10 +277,11 @@ def test_private_critic_round_trip_matches_settled_steps_and_rebuilds_credit(tmp
     assert [step.decision.revision for step in public[0].steps] == ["first", "second"]
     inputs = (
         CriticInputs("first", CriticDrawOrder(np.array([4097], dtype=">u4"), np.array([0], dtype=">u4")),
-                     4098, None, CriticEnemyMoves(np.array([0], dtype="<u4"), np.array([1], dtype="<u4")),
+                     np.array([4098, 4098], dtype=">u4"), None,
+                     CriticEnemyMoves(np.array([0], dtype="<u4"), np.array([1], dtype="<u4")),
                      CriticUnknownRooms(np.array([0], dtype="<u4"), np.array([3], dtype="u1"))),
         CriticInputs("second", CriticDrawOrder(np.array([], dtype="<u4"), np.array([], dtype="<u4")),
-                     None, 4098, None, None),
+                     None, np.array([4098], dtype="<u4"), None, None),
     )
     private = tmp_path / "critic.replay"
     episodes = tuple(replace(episode, critic_inputs=inputs, critic_move_vocabulary_id=_MOVE_ID, critic_move_count=2)
@@ -296,12 +302,14 @@ def test_private_critic_round_trip_matches_settled_steps_and_rebuilds_credit(tmp
         )
         assert episode.critic_inputs is not None
         first, second = episode.critic_inputs
-        assert first is not None and first.revision == "first" and first.normal_definition_index == 4098
-        assert first.elite_definition_index is None
+        assert first is not None and first.revision == "first" and first.normal_definition_indices is not None
+        assert first.normal_definition_indices.tolist() == [4098, 4098]
+        assert first.elite_definition_indices is None
         assert first.draw_order is not None and first.draw_order.card_definition_index.tolist() == [4097]
         assert first.enemy_moves is not None and first.enemy_moves.move_index.tolist() == [1]
         assert first.unknown_rooms is not None and first.unknown_rooms.room_kind.tolist() == [3]
-        assert second is not None and second.revision == "second" and second.elite_definition_index == 4098
+        assert second is not None and second.revision == "second" and second.elite_definition_indices is not None
+        assert second.elite_definition_indices.tolist() == [4098]
         assert second.draw_order is not None and second.draw_order.card_definition_index.size == 0
         assert second.enemy_moves is None and second.unknown_rooms is None
 

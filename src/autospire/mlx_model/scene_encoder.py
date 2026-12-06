@@ -1,18 +1,36 @@
-"""Lightweight local relations and pile cross-attention shared by policy and EMA targets."""
+"""Public relations and group compression shared by policy and EMA targets."""
 
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import accumulate, pairwise
+from itertools import accumulate, chain, pairwise
 
 import mlx.core as mx
 from mlx import nn
 
-from kernels.mlx_scene_attention import packed_scene_readout_attention
+from autospire.config import (
+    DEFAULT_SCENE_COMPRESSION,
+    SceneCompressionConfig,
+    scene_feed_forward_width,
+)
+from kernels.mlx_scene_attention import (
+    PackedSceneAttention,
+    packed_scene_readout_attention,
+    packed_scene_readout_uses_padding,
+)
 
-from .layers import PolicyAttention, compiled_activations, policy_linear, policy_norm
+from .layers import PackedReadout, TransformerStack, compiled_activations, policy_linear
+from .recipe_batching import compression_cost, rollout_work_units
 from .recipe_embedding import segmented_embedding, split_packed_rows
-from .scene_layout import COMBAT_FOLD_KINDS, PILE_QUERIES, PILE_SECTIONS, SceneEncoding
+from .scene_layout import (
+    COMBAT_FOLD_KINDS,
+    MAP_QUERIES,
+    PILE_QUERIES,
+    PILE_SECTIONS,
+    SceneEncoding,
+)
+
+_COMPRESSION_TYPES = ("map", *PILE_SECTIONS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,8 +41,19 @@ class EncodedScenes:
     tokens: list[mx.array]
 
 
+@dataclass(frozen=True, slots=True)
+class _CompressionGroup:
+    kind: int
+    rows: range | tuple[int, ...]
+    queries: range
+
+
 class SceneEncoder(nn.Module):
-    def __init__(self, width: int, heads: int, relation_ids: dict[str, int]) -> None:
+    def __init__(
+        self, width: int, heads: int, relation_ids: dict[str, int],
+        compression: SceneCompressionConfig = DEFAULT_SCENE_COMPRESSION,
+        *, feed_forward: int | None = None,
+    ) -> None:
         super().__init__()
         self._relation_ids = relation_ids
         self.relation_embeddings = nn.Embedding(len(relation_ids), width)
@@ -32,13 +61,30 @@ class SceneEncoder(nn.Module):
         self.relation_target = nn.Linear(width, width, bias=False)
         self.relation_position = mx.random.normal((width,), scale=width**-0.5)
         self.fold_projection = {kind: nn.Linear(width, width, bias=False) for kind in COMBAT_FOLD_KINDS}
-        self.pile_queries = mx.random.normal((len(PILE_SECTIONS), PILE_QUERIES, width), scale=width**-0.5)
-        self.pile_status = mx.random.normal((len(PILE_SECTIONS), 2, width), scale=width**-0.5)
-        self.pile_attn_norm = nn.RMSNorm(width)
-        self.pile_attn = PolicyAttention(width, heads)
-        self.pile_ff_norm = nn.RMSNorm(width)
-        self.pile_ff_in = nn.Linear(width, 2 * width)
-        self.pile_ff_out = nn.Linear(width, width)
+        compressed_width, compressed_heads = compression.dimensions(width, heads)
+        same_width = compressed_width == width
+        hidden = scene_feed_forward_width(compressed_width, feed_forward if same_width else None)
+        self._compression_head_width = compressed_width // compressed_heads
+        self._compression_cost_dimensions = width, compressed_width, hidden, compression.layers - 1
+        self._compression_shared = compression.sharing == "shared"
+        self.compression_in = nn.Identity() if same_width else nn.Linear(width, compressed_width, bias=False)
+        self.compression_out = nn.Identity() if same_width else nn.Linear(compressed_width, width, bias=False)
+        scale = compressed_width**-0.5
+        self.compression_types = mx.random.normal((len(_COMPRESSION_TYPES), compressed_width), scale=scale)
+        self.pile_queries = mx.random.normal((len(PILE_SECTIONS), PILE_QUERIES, compressed_width), scale=scale)
+        self.pile_status = mx.random.normal((len(PILE_SECTIONS), 2, compressed_width), scale=scale)
+        self.compression_stacks = {
+            kind: TransformerStack(compressed_width, compressed_heads, compression.layers, hidden)
+            for kind in (("shared",) if self._compression_shared else _COMPRESSION_TYPES)
+        }
+
+    def rollout_work(self, layout: SceneEncoding) -> int:
+        work = layout.compression_work
+        if not work.groups:
+            return 0
+        padded = packed_scene_readout_uses_padding(PILE_QUERIES)
+        tiled = not padded and self._compression_head_width in range(8, 65, 8)
+        return rollout_work_units(compression_cost(work, *self._compression_cost_dimensions, tiled=tiled, padded=padded))
 
     def _fold(self, layouts: Sequence[SceneEncoding], starts: Sequence[int], entities: mx.array) -> mx.array:
         for depth in range(max((len(layout.folds) for layout in layouts), default=0)):
@@ -90,51 +136,133 @@ class SceneEncoder(nn.Module):
         )
         return (entities.astype(mx.float32) + summed).astype(entities.dtype)
 
-    def _pool(self, layouts: Sequence[SceneEncoding], starts: Sequence[int], entities: mx.array) -> mx.array:
-        key_rows = []
+    def _read_groups(
+        self, stack: TransformerStack, groups: Sequence[_CompressionGroup], queries: mx.array,
+        entities: mx.array, map_depths: Sequence[int],
+    ) -> tuple[mx.array, list[int]]:
         key_starts = [0]
-        pile_ids = []
-        populated_positions = []
-        slot_types = []
-        status = []
+        query_starts = [0]
+        member_rows: list[int] = []
+        member_types: list[int] = []
+        pack_order: list[int] = []
+        readout_rows: list[int] = []
+        output_order: list[int] = []
+        query_count = sum(len(group.queries) for group in groups)
+        for group in groups:
+            query_end = query_starts[-1] + len(group.queries)
+            members_start = query_count + len(member_rows)
+            member_rows.extend(group.rows)
+            member_types.extend([group.kind] * len(group.rows))
+            pack_order.extend(range(query_starts[-1], query_end))
+            pack_order.extend(range(members_start, members_start + len(group.rows)))
+            readout_rows.extend(range(key_starts[-1], key_starts[-1] + len(group.queries)))
+            output_order.extend(group.queries)
+            key_starts.append(len(pack_order))
+            query_starts.append(query_end)
+
+        members = entities[mx.array(member_rows, dtype=mx.int32)].astype(mx.float32)
+        if map_depths:
+            # Map groups form the prefix of the batch. One-hop relations have
+            # already encoded local continuations, and distance modulates each
+            # occurrence of a node relative to the group's own origin.
+            distance = mx.array(map_depths, dtype=mx.float32)[:, None]
+            order = 1 + (distance / (1 + distance)) * self.relation_position
+            nodes = compiled_activations.silu(members[:len(map_depths)] * order)
+            members = mx.concatenate((nodes, members[len(map_depths):]))
+        members = self.compression_in(members) + self.compression_types[mx.array(member_types, dtype=mx.int32)]
+        if query_count < len(queries):
+            queries = queries[mx.array(output_order, dtype=mx.int32)]
+        packed = mx.concatenate((queries, members))[mx.array(pack_order, dtype=mx.int32)]
+        # The BF16 packed FFN uses Metal kernels. The CPU path accepts the same
+        # input dtype and runs the Transformer in FP32.
+        compute_dtype = entities.dtype if mx.default_device().type == mx.gpu else mx.float32
+        bounds = tuple(key_starts)
+        attention = PackedSceneAttention.for_layout(
+            bounds, head_width=self._compression_head_width, dtype=compute_dtype,
+        ).bind(mx.array(bounds, dtype=mx.int32))
+        readout = PackedReadout(
+            mx.array(readout_rows, dtype=mx.int32), packed_scene_readout_attention(bounds, tuple(query_starts)),
+        )
+        compressed = stack.packed(
+            packed, attention, [block.fused_projection(mx.float32) for block in stack.blocks],
+            compute_dtype=compute_dtype, readout=readout,
+        )
+        return compressed, output_order
+
+    def _compress(
+        self, layouts: Sequence[SceneEncoding], starts: Sequence[int], entities: mx.array,
+    ) -> tuple[mx.array, mx.array]:
+        groups: list[_CompressionGroup] = []
+        owners: list[int] = []
+        map_depths: list[int] = []
+        for layout, start in zip(layouts, starts, strict=True):
+            for read in layout.map_reads:
+                query = len(owners)
+                owners.append(start + read.owner)
+                map_depths.extend(depth for _, depth in read.nodes)
+                nodes = tuple(start + row for row, _ in read.nodes)
+                groups.append(_CompressionGroup(0, nodes, range(query, query + MAP_QUERIES)))
+
+        pile_ids: list[int] = []
+        status_ids: list[int] = []
+        status_values: list[int] = []
+        status_rows: list[int] = []
         for layout, start in zip(layouts, starts, strict=True):
             for pile, rows in enumerate(layout.piles):
+                query = len(owners) + PILE_QUERIES * len(pile_ids)
+                queries = range(query, query + PILE_QUERIES)
+                pile_ids.append(pile)
                 if rows:
-                    key_rows.extend(range(start + rows.start, start + rows.stop))
-                    key_starts.append(len(key_rows))
-                    pile_ids.append(pile)
-                    populated_positions.append(len(slot_types))
-                status.append(int(rows is None))
-                slot_types.append(pile)
-        if not slot_types:
-            return entities[:0].reshape(0, PILE_QUERIES, entities.shape[-1])
-        types = mx.array(slot_types)
-        result = self.pile_queries[types] + self.pile_status[types, mx.array(status)][:, None]
-        if key_rows:
-            query = self.pile_queries[mx.array(pile_ids)]
-            attn = self.pile_attn
-            shape = (-1, attn.num_heads, entities.shape[-1] // attn.num_heads)
-            normalized_queries = policy_norm(self.pile_attn_norm, query.astype(entities.dtype))
-            key_value = policy_norm(self.pile_attn_norm, entities[mx.array(key_rows, dtype=mx.int32)])
-            q = policy_linear(attn.query_proj, normalized_queries).reshape(shape).astype(mx.float32)
-            k = policy_linear(attn.key_proj, key_value).reshape(shape).astype(mx.float32)
-            v = policy_linear(attn.value_proj, key_value).reshape(shape).astype(mx.float32)
-            query_starts = tuple(range(0, (len(pile_ids) + 1) * PILE_QUERIES, PILE_QUERIES))
-            attend = packed_scene_readout_attention(tuple(key_starts), query_starts)
-            attended = policy_linear(attn.out_proj, attend(q, k, v).reshape(query.shape).astype(entities.dtype))
-            query = query + attended.astype(mx.float32)
-            gate, values = mx.split(policy_linear(
-                self.pile_ff_in, policy_norm(self.pile_ff_norm, query.astype(entities.dtype)),
-            ), 2, axis=-1)
-            pooled = query + policy_linear(self.pile_ff_out, compiled_activations.silu(gate) * values).astype(mx.float32)
-            result[mx.array(populated_positions)] = pooled
-        return result
+                    groups.append(_CompressionGroup(pile + 1, range(start + rows.start, start + rows.stop), queries))
+                else:
+                    status_ids.append(pile)
+                    status_values.append(int(rows is None))
+                    status_rows.extend(queries)
+        width = entities.shape[-1]
+        if not owners and not pile_ids:
+            return entities, entities[:0].reshape(0, PILE_QUERIES, width)
+
+        owner_rows = mx.array(owners, dtype=mx.int32)
+        owner_values = entities[owner_rows].astype(mx.float32)
+        query_parts = []
+        if owners:
+            query_parts.append(self.compression_in(owner_values) + self.compression_types[0])
+        if pile_ids:
+            types = mx.array(pile_ids, dtype=mx.int32)
+            pile_queries = self.pile_queries[types] + self.compression_types[types + 1][:, None]
+            query_parts.append(pile_queries.flatten(0, 1))
+        queries = mx.concatenate(query_parts)
+
+        batches: defaultdict[str, list[_CompressionGroup]] = defaultdict(list)
+        for group in groups:
+            name = "shared" if self._compression_shared else _COMPRESSION_TYPES[group.kind]
+            batches[name].append(group)
+        readouts = [
+            self._read_groups(
+                self.compression_stacks[name], batch, queries, entities, map_depths if name in ("shared", "map") else (),
+            )
+            for name, batch in batches.items()
+        ]
+        if status_rows:
+            status = self.pile_status[mx.array(status_ids), mx.array(status_values)]
+            fallback = queries[mx.array(status_rows, dtype=mx.int32)].reshape(-1, PILE_QUERIES, queries.shape[-1])
+            readouts.append(((fallback + status[:, None]).flatten(0, 1), status_rows))
+
+        output_order = [0] * len(queries)
+        for source, dest in enumerate(chain.from_iterable(rows for _, rows in readouts)):
+            output_order[dest] = source
+        compressed = mx.concatenate([values for values, _ in readouts])
+        outputs = self.compression_out(compressed[mx.array(output_order, dtype=mx.int32)])
+        if owners:
+            residual = (owner_values + outputs[:len(owners)]).astype(entities.dtype)
+            entities = mx.put_along_axis(entities, owner_rows[:, None], residual, 0)
+        return entities, outputs[len(owners):].reshape(-1, PILE_QUERIES, width)
 
     def __call__(self, layouts: Sequence[SceneEncoding], entities: mx.array) -> EncodedScenes:
         starts = tuple(accumulate((layout.row_count for layout in layouts), initial=0))
         entities = self._fold(layouts, starts[:-1], entities)
         entities = self._relate(layouts, starts, entities)
-        pools = self._pool(layouts, starts[:-1], entities)
+        entities, pools = self._compress(layouts, starts[:-1], entities)
         pool_start = 0
         tokens = []
         row_keys = split_packed_rows(entities, starts)

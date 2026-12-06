@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from mlx import nn
 from mlx.utils import tree_flatten
+from numpy.typing import NDArray
 
 from autospire.critic_inputs import (
     CriticDrawOrder,
@@ -14,13 +15,21 @@ from autospire.critic_inputs import (
     CriticInputs,
     CriticUnknownRooms,
 )
-from autospire.mlx_model.critic import CriticHead
+from autospire.mlx_model.critic import (
+    CriticHead,
+    critic_private_record_count,
+    critic_token_count,
+)
 
 pytestmark = pytest.mark.metal
 
 
 def _draw(cards: tuple[int, ...], upgrades: tuple[int, ...]) -> CriticDrawOrder:
     return CriticDrawOrder(np.array(cards, dtype=np.uint32), np.array(upgrades, dtype=np.uint32))
+
+
+def _encounters(*definitions: int) -> NDArray[np.uint32]:
+    return np.array(definitions, dtype=np.uint32)
 
 
 def _moves(rows: tuple[int, ...], moves: tuple[int, ...]) -> CriticEnemyMoves:
@@ -31,63 +40,89 @@ def _rooms(rows: tuple[int, ...], kinds: tuple[int, ...]) -> CriticUnknownRooms:
     return CriticUnknownRooms(np.array(rows, dtype=np.uint32), np.array(kinds, dtype=np.uint8))
 
 
+def test_critic_token_count_counts_populated_types_instead_of_records() -> None:
+    missing = CriticInputs("d0", None, None, None, None, None)
+    assert critic_token_count(missing) == 2
+    assert critic_token_count(replace(missing, draw_order=_draw((), ()))) == 2
+    present = replace(missing, draw_order=_draw((4097,) * 8, (0,) * 8),
+                      normal_definition_indices=_encounters(4100, 4101, 4102),
+                      elite_definition_indices=_encounters(4103, 4104),
+                      enemy_moves=_moves((0, 1, 2), (0, 1, 2)), unknown_rooms=_rooms((2, 4, 6), (1, 2, 5)))
+    assert critic_token_count(present) == 7
+    assert critic_private_record_count(present) == 19
+
+
 @pytest.mark.parametrize("layers", [0, 1])
-def test_critic_uses_available_values_and_masks_padding(layers: int) -> None:
+def test_critic_pools_each_type_per_decision_and_retains_private_signals(layers: int) -> None:
     mx.random.seed(42)
     model = CriticHead(32, 8, heads=2, layers=layers, feed_forward_width=24, definition_width=12)
     # Use an unscaled readout to resolve individual token effects in this test.
     model.readout.weight = 100 * model.readout.weight
+    model.survival_readout.weight = 100 * model.survival_readout.weight
     definitions = nn.Embedding(4104, 12)
     history = mx.random.normal((2, 32)).astype(mx.bfloat16)
-    enemies, nodes = mx.random.normal((3, 32)), mx.random.normal((4, 32))
+    # Even when public embeddings match, changing the referenced row should matter.
+    enemies = mx.broadcast_to(mx.random.normal((1, 32)), (3, 32))
+    nodes = mx.broadcast_to(mx.random.normal((1, 32)), (4, 32))
     public = mx.concatenate((enemies, nodes, mx.random.normal((5, 32))))
     missing = CriticInputs("d0", None, None, None, None, None)
     empty = replace(missing, draw_order=_draw((), ()))
-    present = replace(missing, draw_order=_draw((4097, 4098), (0, 2)), normal_definition_index=4101,
+    present = replace(missing, draw_order=_draw((4097, 4098), (0, 2)),
+                      normal_definition_indices=_encounters(4101, 4102, 4103),
+                      elite_definition_indices=_encounters(4102, 4100),
                       enemy_moves=_moves((2, 1), (0, 2)), unknown_rooms=_rooms((3, 1), (5, 1)))
+    changed = {
+        "draw order": replace(present, draw_order=_draw((4098, 4097), (2, 0))),
+        "draw upgrade": replace(present, draw_order=_draw((4097, 4098), (0, 0))),
+        "encounter type": replace(present, normal_definition_indices=present.elite_definition_indices,
+                                  elite_definition_indices=present.normal_definition_indices),
+        "normal order": replace(present, normal_definition_indices=_encounters(4102, 4101, 4103)),
+        "normal definition": replace(present, normal_definition_indices=_encounters(4101, 4102, 4100)),
+        "elite order": replace(present, elite_definition_indices=_encounters(4100, 4102)),
+        "elite count": replace(present, elite_definition_indices=_encounters(4102)),
+        "enemy move": replace(present, enemy_moves=_moves((2, 1), (7, 2))),
+        "room kind": replace(present, unknown_rooms=_rooms((3, 1), (3, 1))),
+        "enemy row": replace(present, enemy_moves=_moves((1, 2), (0, 2))),
+        "room row": replace(present, unknown_rooms=_rooms((1, 3), (5, 1))),
+    }
     inputs = (
         missing,
         empty,
         replace(missing, enemy_moves=_moves((), ())),
         replace(missing, unknown_rooms=_rooms((), ())),
         present,
-        replace(present, draw_order=_draw((4098, 4097), (2, 0))),
-        replace(present, draw_order=_draw((4097, 4098), (0, 0))),
-        replace(present, normal_definition_index=None, elite_definition_index=4101),
-        replace(present, normal_definition_index=4102),
-        replace(present, enemy_moves=_moves((2, 1), (7, 2))),
-        replace(present, unknown_rooms=_rooms((3, 1), (3, 1))),
-        replace(present, enemy_moves=_moves((1, 2), (0, 2))),
-        replace(present, unknown_rooms=_rooms((1, 3), (5, 1))),
+        *changed.values(),
         replace(present, enemy_moves=_moves((1, 2), (2, 0)), unknown_rooms=_rooms((1, 3), (1, 5))),
         present,
         present,
     )
-    histories = (history,) * (len(inputs) - 1) + (-history,)
+    histories = (history,) * (len(inputs) - 1) + (-history[:1],)
     public_rows = (public,) * (len(inputs) - 2) + (public[:7], public)
     enemy_sections = (enemies,) * len(inputs)
     map_sections = (nodes,) * len(inputs)
     batch = model(public_rows, histories, enemy_sections, map_sections, inputs, definitions)
     assert batch.shape == (len(inputs), 2)
     assert batch.dtype == mx.float32
-    values = batch[:, 0].tolist()
+    values = batch.tolist()
     missing_value, empty_draw, empty_enemies, empty_rooms, present_value, *variants = values
     reordered, changed_public, changed_history = variants[-3:]
     assert all(value != pytest.approx(missing_value, abs=1e-6) for value in (empty_draw, empty_enemies, empty_rooms))
-    assert all(value != pytest.approx(present_value, abs=1e-6)
-               for value in (*variants[:-3], changed_public, changed_history))
+    for name, value in zip((*changed, "public rows", "history"),
+                           (*variants[:-3], changed_public, changed_history), strict=True):
+        assert value != pytest.approx(present_value, abs=1e-6), name
     assert reordered == pytest.approx(present_value, abs=1e-6)
-    for rows, history_rows, item, value in zip(public_rows, histories, inputs, batch.tolist(), strict=True):
+    for rows, history_rows, item, value in zip(public_rows, histories, inputs, values, strict=True):
         alone = model((rows,), (history_rows,), (enemies,), (nodes,), (item,), definitions)
         assert alone[0].tolist() == pytest.approx(value, abs=1e-6)
 
 
-def test_critic_gradients_reach_public_rows_history_and_definition_embeddings() -> None:
+def test_critic_gradients_reach_public_rows_history_and_pooled_private_records() -> None:
     mx.random.seed(17)
     history = mx.random.normal((2, 32))
     enemies, nodes = mx.random.normal((3, 32)), mx.random.normal((4, 32))
     public = mx.concatenate((enemies, nodes, mx.random.normal((5, 32))))
-    inputs = CriticInputs("d0", _draw((4097, 4098), (0, 1)), 4101, None, _moves((2,), (0,)), _rooms((3,), (1,)))
+    inputs = CriticInputs("d0", _draw((4097, 4098), (0, 1)), _encounters(4101, 4102), _encounters(4103),
+                          _moves((2, 0), (0, 1)), _rooms((3, 2), (1, 5)))
 
     class Model(nn.Module):
         def __init__(self) -> None:
@@ -107,14 +142,14 @@ def test_critic_gradients_reach_public_rows_history_and_definition_embeddings() 
     assert mx.any(gradients["critic"]["readout"]["weight"] != 0).item()
     assert mx.any(gradients["critic"]["survival_readout"]["weight"] != 0).item()
     definition_rows = mx.any(gradients["definitions"]["weight"] != 0, axis=1)
-    assert np.flatnonzero(np.asarray(definition_rows)).tolist() == [4097, 4098, 4101]
+    assert np.flatnonzero(np.asarray(definition_rows)).tolist() == [4097, 4098, 4101, 4102, 4103]
     public_grad, history_grad, enemy_grad, node_grad = mx.grad(model, argnums=(0, 1, 2, 3))(
         public, history, enemies, nodes,
     )
     assert mx.all(mx.any(public_grad != 0, axis=1)).item()
     assert mx.all(mx.any(history_grad != 0, axis=1)).item()
-    assert mx.any(enemy_grad != 0, axis=1).tolist() == [False, False, True]
-    assert mx.any(node_grad != 0, axis=1).tolist() == [False, False, False, True]
+    assert mx.any(enemy_grad != 0, axis=1).tolist() == [True, False, True]
+    assert mx.any(node_grad != 0, axis=1).tolist() == [False, False, True, True]
 
 
 def test_zero_layer_critic_width_one_preserves_the_public_entity_signal() -> None:
@@ -148,7 +183,8 @@ def test_critic_has_independent_definition_transformer_and_readout_widths(readou
     history = mx.ones((2, 16), dtype=mx.bfloat16)
     enemies, nodes = mx.ones((2, 16)), mx.ones((2, 16))
     public = mx.concatenate((enemies, nodes))
-    inputs = CriticInputs("d0", _draw((0, 1), (0, 1)), 2, 3, _moves((1,), (0,)), _rooms((1,), (1,)))
+    inputs = CriticInputs("d0", _draw((0, 1), (0, 1)), _encounters(2), _encounters(3),
+                          _moves((1,), (0,)), _rooms((1,), (1,)))
 
     assert model.transformer is not None
     block = model.transformer.blocks[0]
@@ -180,6 +216,8 @@ def test_explicit_critic_defaults_preserve_parameters_and_output() -> None:
     explicit = CriticHead(16, 4, heads=2, layers=1, feed_forward_width=24, definition_width=16,
                           readout_hidden_width=24, readout_layers=1)
     shapes = dict(tree_flatten(default.parameters()))
+    assert isinstance(default.definition_projection, nn.Identity)
+    assert "definition_projection.weight" not in shapes
     assert shapes["readout_hidden.weight"].shape == (24, 16)
     assert shapes["readout.weight"].shape == (1, 24)
     assert shapes["survival_readout.weight"].shape == (1, 24)
@@ -190,7 +228,7 @@ def test_explicit_critic_defaults_preserve_parameters_and_output() -> None:
 
     history = (mx.random.normal((1, 16), dtype=mx.bfloat16),)
     sections = (mx.zeros((0, 16)),)
-    inputs = (CriticInputs("d0", _draw((1,), (1,)), 0, None, None, None),)
+    inputs = (CriticInputs("d0", _draw((1,), (1,)), _encounters(0), None, None, None),)
     definitions = nn.Embedding(4, 16)
     assert mx.array_equal(default(sections, history, sections, sections, inputs, definitions),
                           explicit(sections, history, sections, sections, inputs, definitions)).item()

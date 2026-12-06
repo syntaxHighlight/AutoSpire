@@ -5,7 +5,7 @@ import os
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
-from struct import pack
+from struct import iter_unpack, pack
 
 import pytest
 
@@ -178,8 +178,11 @@ async def _assert_opening_archive(
 ) -> None:
     if critic is not None:
         assert critic.revision == revision
-        assert critic.normal_definition_index >= 4097
-        assert critic.elite_definition_index >= 4097
+        assert critic.has_field("normal_definition_indices_u32")
+        assert critic.has_field("elite_definition_indices_u32")
+        for prefix in (critic.normal_definition_indices_u32, critic.elite_definition_indices_u32):
+            indices = tuple(index for index, in iter_unpack("<I", prefix))
+            assert 1 <= len(indices) <= 3 and min(indices) >= 4097
         assert critic.draw_order is None and critic.enemy_moves is None
         assert engine.critic_move_count > 0 and engine.critic_move_vocabulary_id is not None
     queried = await engine.send_reply({"cmd": "get_state"})
